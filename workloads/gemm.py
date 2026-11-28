@@ -153,10 +153,9 @@ class GEMMFP8Workload(WorkloadBase):
             return (1, 1), (1, 1)
         if self.scale_mode not in ("block128", "block128x128"):
             raise ValueError(f"unknown FP8 GEMM scale_mode {self.scale_mode!r}")
-        if self.k % 128 != 0:
-            raise ValueError(f"{self.scale_mode} FP8 workloads require k divisible by 128")
+        scale_k = -(-self.k // 128)
         b_rows = self.n if self.scale_mode == "block128" else -(-self.n // 128)
-        return (self.m, self.k // 128), (b_rows, self.k // 128)
+        return (self.m, scale_k), (b_rows, scale_k)
 
     def gen_inputs(self) -> tuple[torch.Tensor, ...]:
         a = (torch.randn(self.m, self.k, device=run_device()) * 0.25).to(self.dtype)

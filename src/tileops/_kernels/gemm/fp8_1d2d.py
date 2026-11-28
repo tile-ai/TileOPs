@@ -45,6 +45,12 @@ _SCALE_A_BUFFERS = 2
 # One M wave of the wave program, the rows its two consumer warpgroups cover with one 64-row
 # WGMMA each, which its fitted schedule counts tiles in.
 _WAVE_M = 128
+# The wave program's scale ring, which its shared-memory model must count the same way:
+# buffers of it, so one group is written while the other is read, and fp32 per ``scale_b``
+# staging row. A group reads at most eight; 32 fp32 make each buffer a multiple of 128 bytes,
+# the alignment a TMA shared-memory destination needs.
+_WAVE_SCALE_BUFFERS = 2
+_WAVE_SCALE_B_SPAN = 32
 
 
 def _wave_scale_group(n: int, k: int, scale_b_per_row: bool) -> "int | str":
@@ -67,6 +73,27 @@ def _wave_scale_group(n: int, k: int, scale_b_per_row: bool) -> "int | str":
             f"got {k_blocks}"
         )
     return next(g for g in scale_groups if k_blocks % g == 0)
+
+
+def _wave_deepest_ring(waves: int, block_n: int, scale_group: int) -> int:
+    """The most K steps in flight the shared-memory budget holds for a 64- or 128-wide wave
+    tile under 128x128 ``scale_b`` blocks, at most one past a scale group as the program
+    requires.
+
+    Beside the ring of fp8 ``A`` waves and ``B`` tiles live the ``scale_a`` buffers of
+    ``scale_group`` K blocks, the ``scale_b`` buffers of one staging row each and one bf16
+    output staging tile per wave, each aligned to ``SHARED_BUFFER_ALIGN_BYTES``, after the
+    mbarriers' one aligned unit.
+    """
+    align = SHARED_BUFFER_ALIGN_BYTES
+    block_k = 128
+    block_m = _WAVE_M * waves
+    fixed = align
+    fixed += align_up(_WAVE_SCALE_BUFFERS * block_m * scale_group * 4, align)
+    fixed += align_up(_WAVE_SCALE_BUFFERS * _WAVE_SCALE_B_SPAN * 4, align)
+    fixed += waves * align_up(_WAVE_M * block_n * 2, align)
+    per_stage = (block_m + block_n) * block_k
+    return min(scale_group + 1, (BLOCK_SHARED_BYTES_OPT_IN[90] - fixed) // per_stage)
 
 
 def _tma_2d(tma_dtype, data, cols, rows, row_bytes, box_cols, box_rows):
@@ -467,16 +494,13 @@ def _gemm_fp8_block128_wave_kernel(
     # The two consumer warpgroups, then the producer warpgroup.
     consumer_threads = 256
     producer_threads = 128
-    # Buffers of the scale ring, so one group is written while the other is read.
-    scale_buffers = 2
+    scale_buffers = _WAVE_SCALE_BUFFERS
     # A per-row ``scale_b`` is read in the fold, after the stage that gates its refill is
     # released, so its ring keeps a third buffer: the producer reaches group g + 3 only
     # past stage (g + 3) * scale_group - num_stages, which follows group g's last fold
     # while num_stages <= 2 * scale_group.
     scale_b_buffers = 3 if scale_b_per_row else scale_buffers
-    # fp32 per ``scale_b`` staging row. A group reads at most eight; 32 fp32 make each
-    # buffer a multiple of 128 bytes, the alignment a TMA shared-memory destination needs.
-    scale_b_span = 32
+    scale_b_span = _WAVE_SCALE_B_SPAN
     # Registers a producer and a consumer thread hold after the warpgroup handoff.
     producer_regs = 24
     consumer_regs = 240
@@ -1617,16 +1641,21 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
     def _fitted_schedule(m: int, n: int, k: int, sm_count: int) -> "dict[str, object] | str":
         """The schedule of a shape no board calibrated, or why it has none.
 
-        Of ``tiles`` (waves, width, ring, time per output element relative to the two-wave
-        tile), the one whose rounds of ``sm_count`` tiles times elements times relative time
-        is least, on the fewest CTAs that take as many rounds, prefetching B into L2 below
-        ``prefetch_below`` K blocks. It refuses a call of at most one wave, a shape
-        ``_wave_scale_group`` refuses, and a call that one round of its tiles holds where one
-        round of the 1D2D kernel's tiles, which load fewer rows of A and B per K step, holds it
-        too.
+        Of ``tiles`` (waves, width, time per output element relative to the two-wave tile),
+        the one whose rounds of ``sm_count`` tiles times elements times relative time is
+        least, on the fewest CTAs that take as many rounds and the ring
+        :func:`_wave_deepest_ring` holds, prefetching B into L2 below ``prefetch_below`` K
+        blocks. It refuses a call of at most one wave, a shape ``_wave_scale_group`` refuses,
+        and a call that one round of its tiles holds where one round of the 1D2D kernel's
+        tiles, which load fewer rows of A and B per K step, holds it too.
         """
+        # A tile of fewer K blocks waits on its first loads for a large share of its K loop,
+        # which pulling B's next K block into L2 ahead of them shortens; over a longer loop
+        # the ring hides that wait and the prefetch only adds traffic.
         prefetch_below = 16
-        tiles = ((2, 128, 3, 1.0), (1, 128, 5, 1.06), (1, 64, 8, 1.4))
+        # Each tile's time per output element relative to the two-wave tile's, over many
+        # rounds: a narrower or shorter tile reloads more of A and B per output it computes.
+        tiles = ((2, 128, 1.0), (1, 128, 1.06), (1, 64, 1.4))
         if m <= _WAVE_M:
             return f"m={m} fits one {_WAVE_M}-row wave; a fitted schedule serves more rows"
         scale_group = _wave_scale_group(n, k, scale_b_per_row=False)
@@ -1637,12 +1666,12 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
             count = -(-m // block_m) * -(-n // block_n)
             return count, -(-count // sm_count)
 
-        def cost(tile: tuple[int, int, int, float]) -> float:
-            waves, block_n, _, relative_time = tile
+        def cost(tile: tuple[int, int, float]) -> float:
+            waves, block_n, relative_time = tile
             block_m = _WAVE_M * waves
             return rounds(block_m, block_n)[1] * block_m * block_n * relative_time
 
-        waves, block_n, ring, _ = min(tiles, key=cost)
+        waves, block_n, _ = min(tiles, key=cost)
         count, rounds_taken = rounds(_WAVE_M * waves, block_n)
         block_m_1d2d, block_n_1d2d = GEMMFP81D2DFwdKernel._analytic_tile(m, n, sm_count)
         if (
@@ -1657,7 +1686,7 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         return {
             "kernel": {
                 "block_n": block_n,
-                "num_stages": min(ring, scale_group + 1),
+                "num_stages": _wave_deepest_ring(waves, block_n, scale_group),
                 "group_size_m": 8,
                 "waves": waves,
                 "prefetch_b": int(-(-k // 128) < prefetch_below),
