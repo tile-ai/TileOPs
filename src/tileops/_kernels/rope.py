@@ -1199,18 +1199,26 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         x_strides = (0, *x.stride()) if packed else x.stride()
         y_strides = (0, *y.stride()) if packed else y.stride()
         unit_columns = x_strides[3] == 1 and y_strides[3] == 1
+        lanes = VECTOR_ACCESS_BYTES // self.dtype.itemsize
         vec = 1
         if unit_columns:
-            lanes = VECTOR_ACCESS_BYTES // self.dtype.itemsize
             vec = math.gcd(lanes, self.rotary_half, self.head_dim, *x_strides[:3], *y_strides[:3])
-        # One head a thread where the units fill at most half the resident threads, as in
-        # `_RoPEPositionsKernel.forward`.
         copied = 0 if self.inplace else self.head_dim - 2 * self.rotary_half
         head_units = self.rotary_half // vec + copied // vec
         tokens = x.shape[0] if packed else x.shape[0] * x.shape[1]
-        wide = 2 * tokens * self.heads * head_units <= self._resident_threads
-        # Such a call's time is mostly one thread's chain of dependent instructions, which strides
-        # known at compile time shorten.
+        # One head a thread where the units fill at most half the resident threads, as in
+        # `_RoPEPositionsKernel.forward`. A dense call whose every unit already moves two
+        # full-width vectors (a rotated low and high half, no copied columns) also takes one
+        # head once its units outnumber the resident threads: a second head then only
+        # lengthens each thread's wait on its loads. Up to that count, two heads halve the
+        # grid the resident blocks must hold. A packed thread's search for its sequence is
+        # shared by its heads, so packed calls keep two.
+        units = tokens * self.heads * head_units
+        full = not packed and vec == lanes and copied == 0
+        resident = self._resident_threads
+        wide = 2 * units <= resident or (full and units > resident)
+        # Strides known at compile time shorten a one-head thread's address arithmetic, most of
+        # its instructions.
         contiguous = wide and x.is_contiguous()
         program = self.program(self._compile, vec, unit_columns, wide, contiguous)
         launch_tokens = x.shape[0] if packed else x.shape[1]

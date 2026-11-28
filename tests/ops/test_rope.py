@@ -878,6 +878,15 @@ _COS_SIN_CASES = (
         marks=_FULL,
         id="many-units-partial",
     ),
+    # A dense call of full-width units past the resident threads gives each thread one head,
+    # with strides known at compile time across two sequences; 4095 tokens of 33 heads of 4
+    # units end each sequence's grid row inside a block.
+    pytest.param(
+        _dense(2, 4095, 33, 64, 32),
+        {"T": "bfloat16", "C": "bfloat16", "Cs": "bfloat16"},
+        marks=_FULL,
+        id="many-units-one-head",
+    ),
     # Regression: more dense sequences than CUDA's grid has rows, each at its own offset.
     pytest.param(
         _dense(65537, 1, 1, 2, 1, P=4, some=["seqlen_offsets"]),
@@ -1018,9 +1027,9 @@ def test_rope_cos_sin_unchecked_row_outside_the_tables_reads_its_nearest_row(
     "row",
     [
         pytest.param(_OFFSETS, marks=_SMOKE, id="one-head"),
-        # Units past half the resident threads: two heads a thread.
+        # Units past half the resident threads, copied columns among them: two heads a thread.
         pytest.param(
-            _dense(2, 2048, 8, 128, 64, P=4096, some=["seqlen_offsets"]),
+            _dense(2, 2048, 8, 128, 32, P=4096, some=["seqlen_offsets"]),
             marks=_FULL,
             id="two-heads",
         ),
