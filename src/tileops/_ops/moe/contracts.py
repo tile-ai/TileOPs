@@ -6,8 +6,6 @@ import dataclasses
 import enum
 import math
 
-import torch
-
 __all__ = [
     "ContiguousLayoutSpec",
     "ContiguousMetadata",
@@ -131,14 +129,11 @@ def layout_call_fields(layout: MGroupedLayoutSpec) -> dict:
 
 @dataclasses.dataclass(frozen=True)
 class RoutingEpilogueSpec:
-    """Exactly-once local routing epilogue with fixed reduction/cast semantics."""
+    """Exactly-once local routing epilogue: the weighted expert rows of a token are reduced in
+    float32, scaled by ``routed_scaling_factor`` and cast once."""
 
     routed_scaling_factor: float = 1.0
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.routed_scaling_factor) or self.routed_scaling_factor <= 0:
             raise ValueError("routed_scaling_factor must be finite and positive")
-
-    @property
-    def accumulation_dtype(self) -> torch.dtype:
-        return torch.float32
