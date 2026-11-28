@@ -36,6 +36,61 @@ __all__ = [
 FUSED_PREFILL_DIM = 128
 
 
+class _ProductTile:
+    """The tiles of a chunk's products record, which :func:`chunk_products_program` writes and
+    the walk copies in: T, which forms Vn from X, and P, which forms O from Vn; ``COUNT`` of
+    them."""
+
+    INVERSE, SCORES, COUNT = range(3)
+
+
+class _FactorRow:
+    """The rows of a chunk's token-factor record, which :func:`chunk_products_program` writes
+    and the walk copies in, one value a token: e^gc times the key's reciprocal norm, e^gc times
+    the query's, e^(gl - gc) times the key's (each norm 1 unless Q and K are normalized in
+    kernel) and e^gl; ``COUNT`` of them."""
+
+    EG, EGQ, GREV, GLAST, COUNT = range(5)
+
+
+def form_chunk_products(
+    q, k, gate, beta, nb, xb, t_out, p_out, scale, tx, barrier_id, dtype,
+    mode=None, rq=None, rk=None, eg=None, egq=None, grev=None,
+):  # fmt: skip
+    """The call of ``gdn_chunk_tp`` that forms one chunk's T and P by one warp group over
+    *dtype* tiles, each tile or vector given by its first element; the kernel states it as a
+    statement of its own. With
+    *mode*, Q and K are normalized: 1 forms their reciprocal norms into *rq* and *rk*, 2 reads
+    them there, and *eg*, *egq* and *grev* are rescaled as ``gdn_chunk_tp`` states. A plain
+    function rather than a macro, which would bind each element to a variable of its own."""
+    tiles = (T.address_of(q), T.address_of(k), T.address_of(gate), T.address_of(beta))
+    exchange = (T.address_of(nb), T.address_of(xb), T.address_of(t_out), T.address_of(p_out))
+    if mode is None:
+        return T.call_extern(
+            "handle",
+            "tileops::gdn_chunk_tp_" + ("bf16" if dtype == "bfloat16" else "fp16"),
+            *tiles,
+            T.float32(scale),
+            *exchange,
+            tx,
+            barrier_id,
+        )
+    norms = (T.address_of(rq), T.address_of(rk), T.address_of(eg), T.address_of(egq))
+    return T.call_extern(
+        "handle",
+        "tileops::gdn_chunk_tp_l2_" + ("bf16" if dtype == "bfloat16" else "fp16"),
+        *tiles,
+        T.float32(scale),
+        mode,
+        T.float32(L2NORM_EPS),
+        *norms,
+        T.address_of(grev),
+        *exchange,
+        tx,
+        barrier_id,
+    )
+
+
 def gate_factors(gate, last, valid, step):
     """What one token gives its chunk's products and walk, from its cumulative log gate
     *gate*, the chunk's last *last*, whether it lies inside its sequence, and its step size:
@@ -99,7 +154,9 @@ def _build_fused_prefill_kernel(
     chunk ahead, and a producer group copies tiles in and the output out. Under *products*,
     :func:`chunk_products_program` has formed T, P and the gate factors, which the producer
     copies in, and two CTAs walk a head: one state group holds the CTA's 64 value rows and
-    hands S^T and Vn^T to an output group, which forms O^T.
+    hands S^T and Vn^T to an output group, which forms O^T. Its copies are issued by one warp,
+    which alone waits on a stage's release, so no producer thread can lag a whole ring of
+    stages behind and wait on a release that never comes.
     """
     num_tokens = T.dynamic("num_tokens")
     batch_size = T.dynamic("batch_size")
@@ -118,8 +175,8 @@ def _build_fused_prefill_kernel(
     v_type = token_tensor((1, num_tokens, heads, dim), v_stride, dtype)
     if products:
         num_tiles = T.dynamic("num_tiles")
-        x1_type = T.Tensor((num_tiles, heads, 2, WGMMA_ROWS, WGMMA_ROWS), dtype)
-        x2_type = T.Tensor((num_tiles, heads, 4, WGMMA_ROWS), "float32")
+        x1_type = T.Tensor((num_tiles, heads, _ProductTile.COUNT, WGMMA_ROWS, WGMMA_ROWS), dtype)
+        x2_type = T.Tensor((num_tiles, heads, _FactorRow.COUNT, WGMMA_ROWS), "float32")
     else:
         x1_type = T.Tensor((1, num_tokens, heads), gate_dtype)
         x2_type = token_tensor((1, num_tokens, heads), b_stride, beta_dtype)
@@ -140,6 +197,7 @@ def _build_fused_prefill_kernel(
     state_threads = groups * WARPGROUP_THREADS
     aux_threads = WARPGROUP_THREADS
     tp_stages = stages if products else 2
+    producer_lanes = 32 if products else chunk
 
     # Registers a thread of each group may hold. A state group keeps S^T (64 floats), its
     # bfloat16 copy and three 64 x 64 accumulators live at once; the auxiliary group's inverse
@@ -243,18 +301,23 @@ def _build_fused_prefill_kernel(
             )
             if products:
                 T.tma_copy(
-                    tp[tile + i_s, bh, 0, :, :],
+                    tp[tile + i_s, bh, _ProductTile.INVERSE, :, :],
                     t_shared[ds, :, :],
                     barrier=data_ready[ds],
                     leader_scope_threads=32,
                 )
                 T.tma_copy(
-                    tp[tile + i_s, bh, 1, :, :],
+                    tp[tile + i_s, bh, _ProductTile.SCORES, :, :],
                     p_shared[ds, :, :],
                     barrier=data_ready[ds],
                     leader_scope_threads=32,
                 )
-                for row, buf in enumerate((eg_shared, egq_shared, grev_shared, glast_shared)):
+                for row, buf in (
+                    (_FactorRow.EG, eg_shared),
+                    (_FactorRow.EGQ, egq_shared),
+                    (_FactorRow.GREV, grev_shared),
+                    (_FactorRow.GLAST, glast_shared),
+                ):
                     T.tma_copy(
                         f[tile + i_s, bh, row, :],
                         buf[ds, :],
@@ -672,41 +735,40 @@ def _build_fused_prefill_kernel(
                     T.barrier_wait(aux_free[st], phase ^ 1)
                     T.barrier_wait(data_ready[ds], (i_s // stages) % 2)
                     norms = (
-                        (
-                            T.int32(1),
-                            T.float32(L2NORM_EPS),
-                            T.address_of(rq_shared[0]),
-                            T.address_of(rk_shared[0]),
-                            T.address_of(eg_shared[ds, 0]),
-                            T.address_of(egq_shared[ds, 0]),
-                            T.address_of(grev_shared[ds, 0]),
+                        dict(
+                            mode=T.int32(1),
+                            rq=rq_shared[0],
+                            rk=rk_shared[0],
+                            eg=eg_shared[ds, 0],
+                            egq=egq_shared[ds, 0],
+                            grev=grev_shared[ds, 0],
                         )
                         if l2norm
-                        else ()
+                        else {}
                     )
-                    T.call_extern(
-                        "handle",
-                        "tileops::gdn_chunk_tp_" + ("l2_" if l2norm else "") + suffix,
-                        T.address_of(q_shared[ds, 0, 0]),
-                        T.address_of(k_shared[ds, 0, 0]),
-                        T.address_of(g_shared[ds, 0]),
-                        T.address_of(b_shared[ds, 0]),
-                        T.float32(scale),
-                        *norms,
-                        T.address_of(n_shared[0, 0]),
-                        T.address_of(xd_shared[0, 0]),
-                        T.address_of(t_shared[st, 0, 0]),
-                        T.address_of(p_shared[st, 0, 0]),
+                    form_chunk_products(
+                        q_shared[ds, 0, 0],
+                        k_shared[ds, 0, 0],
+                        g_shared[ds, 0],
+                        b_shared[ds, 0],
+                        n_shared[0, 0],
+                        xd_shared[0, 0],
+                        t_shared[st, 0, 0],
+                        p_shared[st, 0, 0],
+                        scale,
                         aux_tx,
                         inverse_barrier,
+                        dtype,
+                        **norms,
                     )
                     T.barrier_arrive(aux_ready[st])
                     T.barrier_arrive(data_free[ds])
             else:
-                # Copies in by the first two warps, the output's copies out by the third.
+                # Copies in by the first two warps, or the first under products, the output's
+                # copies out by the next.
                 T.set_max_nreg(producer_regs, 0)
                 ptx = tx - state_threads - aux_threads
-                if ptx < chunk:
+                if ptx < producer_lanes:
                     for i_s in T.serial(num_iters):
                         produce(
                             i_s,
@@ -738,7 +800,7 @@ def _build_fused_prefill_kernel(
                             p_shared,
                             egq_shared,
                         )
-                elif ptx < chunk + 32:
+                elif ptx < producer_lanes + 32:
                     for i_s in T.serial(num_iters):
                         store_output(
                             i_s,
@@ -751,7 +813,7 @@ def _build_fused_prefill_kernel(
                             o_full,
                             o_empty,
                             0,
-                            ptx - chunk,
+                            ptx - producer_lanes,
                         )
                         if groups == 2:
                             store_output(
@@ -765,7 +827,7 @@ def _build_fused_prefill_kernel(
                                 o_full,
                                 o_empty,
                                 1,
-                                ptx - chunk,
+                                ptx - producer_lanes,
                             )
 
     if pooled:
@@ -859,7 +921,6 @@ def _build_chunk_products_kernel(
     inv_dtype = "float16"
     group = heads // key_heads
     assert group % heads_per_cta == 0
-    suffix = "bf16" if dtype == "bfloat16" else "fp16"
     tiling = GroupTiling(num_sequences, chunk)
     inverse_barrier = 8
     assert inverse_barrier < NAMED_BARRIERS
@@ -959,53 +1020,51 @@ def _build_chunk_products_kernel(
                         eg_shared[i_h, tx] = factors[2]
                         egq_shared[i_h, tx] = factors[2]
                         grev_shared[i_h, tx] = factors[3]
-                        f[cid, bh, 3, tx] = factors[4]
+                        f[cid, bh, _FactorRow.GLAST, tx] = factors[4]
                 T.barrier_wait(tiles_ready, 0)
                 T.sync_threads()
                 for i_h in T.serial(heads_per_cta):
                     bh = first_head + i_h
                     norms = (
-                        (
-                            T.if_then_else(i_h == 0, 1, 2),
-                            T.float32(L2NORM_EPS),
-                            T.address_of(rq_shared[0]),
-                            T.address_of(rk_shared[0]),
-                            T.address_of(eg_shared[i_h, 0]),
-                            T.address_of(egq_shared[i_h, 0]),
-                            T.address_of(grev_shared[i_h, 0]),
+                        dict(
+                            mode=T.if_then_else(i_h == 0, 1, 2),
+                            rq=rq_shared[0],
+                            rk=rk_shared[0],
+                            eg=eg_shared[i_h, 0],
+                            egq=egq_shared[i_h, 0],
+                            grev=grev_shared[i_h, 0],
                         )
                         if l2norm
-                        else ()
+                        else {}
                     )
-                    T.call_extern(
-                        "handle",
-                        "tileops::gdn_chunk_tp_" + ("l2_" if l2norm else "") + suffix,
-                        T.address_of(q_shared[0, 0]),
-                        T.address_of(k_shared[0, 0]),
-                        T.address_of(g_shared[i_h, 0]),
-                        T.address_of(b_shared[i_h, 0]),
-                        T.float32(scale),
-                        *norms,
-                        T.address_of(n_shared[0, 0]),
-                        T.address_of(xd_shared[0, 0]),
-                        T.address_of(t_shared[0, 0]),
-                        T.address_of(p_shared[0, 0]),
+                    form_chunk_products(
+                        q_shared[0, 0],
+                        k_shared[0, 0],
+                        g_shared[i_h, 0],
+                        b_shared[i_h, 0],
+                        n_shared[0, 0],
+                        xd_shared[0, 0],
+                        t_shared[0, 0],
+                        p_shared[0, 0],
+                        scale,
                         tx,
                         inverse_barrier,
+                        dtype,
+                        **norms,
                     )
                     T.sync_threads()
                     for i, j in T.Parallel(chunk, chunk):
-                        tp[cid, bh, 0, i, j] = t_shared[i, j]
+                        tp[cid, bh, _ProductTile.INVERSE, i, j] = t_shared[i, j]
                     for i, j in T.Parallel(chunk, chunk):
-                        tp[cid, bh, 1, i, j] = p_shared[i, j]
+                        tp[cid, bh, _ProductTile.SCORES, i, j] = p_shared[i, j]
                     T.sync_threads()
                     if tx < chunk:
-                        f[cid, bh, 0, tx] = eg_shared[i_h, tx]
-                        f[cid, bh, 1, tx] = egq_shared[i_h, tx]
-                        f[cid, bh, 2, tx] = grev_shared[i_h, tx]
+                        f[cid, bh, _FactorRow.EG, tx] = eg_shared[i_h, tx]
+                        f[cid, bh, _FactorRow.EGQ, tx] = egq_shared[i_h, tx]
+                        f[cid, bh, _FactorRow.GREV, tx] = grev_shared[i_h, tx]
 
-    tp_type = T.Tensor((num_tiles, heads, 2, chunk, chunk), dtype)
-    f_type = T.Tensor((num_tiles, heads, 4, chunk), accum_dtype)
+    tp_type = T.Tensor((num_tiles, heads, _ProductTile.COUNT, chunk, chunk), dtype)
+    f_type = T.Tensor((num_tiles, heads, _FactorRow.COUNT, chunk), accum_dtype)
     offsets_type = T.Tensor([num_sequences + 1], seqlen_dtype)
 
     if gate_in_kernel:
@@ -1219,8 +1278,14 @@ def fused_gdr_prefill(
     o = torch.empty(v.shape, dtype=v.dtype, device=v.device)
     if products is not None:
         tiles = GroupTiling(rows, WGMMA_ROWS).tile_upper_bound(q.shape[1])
-        tp = torch.empty((tiles, heads, 2, WGMMA_ROWS, WGMMA_ROWS), dtype=q.dtype, device=q.device)
-        f = torch.empty((tiles, heads, 4, WGMMA_ROWS), dtype=torch.float32, device=q.device)
+        tp = torch.empty(
+            (tiles, heads, _ProductTile.COUNT, WGMMA_ROWS, WGMMA_ROWS),
+            dtype=q.dtype,
+            device=q.device,
+        )
+        f = torch.empty(
+            (tiles, heads, _FactorRow.COUNT, WGMMA_ROWS), dtype=torch.float32, device=q.device
+        )
         products(q, k, g, b, *gate_parameters, cu_seqlens, tp, f)
         g, b = tp, f
     if state_indices is not None:
