@@ -356,17 +356,7 @@ jobs:
               esac
             done
 
-            if [[ "$scope" == "skip" ]]; then
-              if [[ "$allow_fast_path" == "false" ]]; then
-                scope="full-smoke"
-                pytest_targets="tests"
-                reason="${reason}; running full GPU smoke."
-              else
-                skip_gpu_smoke="true"
-                pytest_targets=""
-                reason="Docs-only or metadata-only change; GPU smoke skipped."
-              fi
-            elif [[ "$scope" == "targeted" ]]; then
+            if [[ "$scope" == "targeted" ]]; then
               if [[ "${#selected_targets[@]}" -eq 0 ]]; then
                 scope="full-smoke"
                 pytest_targets="tests"
