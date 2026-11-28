@@ -22,17 +22,15 @@ def _run(tmp_path: Path, query_output: str, status: int = 0) -> int:
 
 
 @pytest.mark.parametrize(
-    ("query_output", "returncode"),
+    ("query_output", "status", "returncode"),
     [
-        ("0, 1500\\n1, 1500\\n", 0),
-        ("0, 1500\\n1, 1980\\n", 1),
+        ("0, 1500\\n1, 1500\\n", 0, 0),
+        ("0, 1500\\n1, 1980\\n", 0, 1),
         # A query that prints nothing must not read as every GPU locked.
-        ("", 1),
+        ("", 0, 1),
+        # A failed query fails even with locked rows.
+        ("0, 1500\\n", 1, 1),
     ],
 )
-def test_check_gpu_clock(tmp_path: Path, query_output: str, returncode: int) -> None:
-    assert _run(tmp_path, query_output) == returncode
-
-
-def test_a_failed_query_fails_even_with_locked_rows(tmp_path: Path) -> None:
-    assert _run(tmp_path, "0, 1500\\n", status=1) == 1
+def test_check_gpu_clock(tmp_path: Path, query_output: str, status: int, returncode: int) -> None:
+    assert _run(tmp_path, query_output, status=status) == returncode
