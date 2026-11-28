@@ -188,14 +188,16 @@ def test_concat_flat_rows_within_one_wave_at_four(widths, monkeypatch) -> None:
 )
 def test_concat_widen_rows(dtypes, widths, monkeypatch) -> None:
     """bfloat16 and float16 rows of *widths* whole groups, promoted to float32, one row past one
-    resident wave of per-row tiles, which every launch widens. The last run is partial."""
+    resident wave of per-row tiles, which every launch widens with read-only loads: the call
+    fits in L2. The last run is partial."""
     props = torch.cuda.get_device_properties(run_device())
     wave = props.multi_processor_count * props.max_threads_per_multi_processor // _THREADS
     rows = wave // sum(1 for w in widths if w) + 1
     S = [[rows, w * _GROUP] for w in widths]
     call = manifest_call("ConcatFwdOp", {"D": dtypes}, S=S, dim=1)
     launches = _checked_launches(call, monkeypatch)
-    assert launches and all(name == "_compile_widen" for name, _ in launches), launches
+    widen = ("_compile_widen", False)
+    assert launches and all((name, facts[1]) == widen for name, facts in launches), launches
 
 
 # The bytes a row of bfloat16 and float16 inputs of 1024 elements each reads and writes: 2 x 1024
@@ -211,15 +213,15 @@ _WIDE_ROW_BYTES = 2 * 1024 * 2 + 2048 * 4
         pytest.param(
             lambda l2: l2 // 2 // _WIDE_ROW_BYTES + 1,
             [1024, 1024],
-            "_compile",
+            ("_compile", None),
             marks=_SMOKE,
             id="within-l2",
         ),
-        # Inputs and output past the device's L2: the widening program.
+        # Inputs and output past the device's L2: the widening program, read evict-last.
         pytest.param(
             lambda l2: 2 * l2 // _WIDE_ROW_BYTES + 1,
             [1024, 1024],
-            "_compile_widen",
+            ("_compile_widen", True),
             marks=_FULL,
             id="past-l2",
         ),
@@ -228,25 +230,31 @@ _WIDE_ROW_BYTES = 2 * 1024 * 2 + 2048 * 4
         pytest.param(
             lambda l2: 2**21 - 1,
             [1024, _GROUP],
-            "_compile_widen",
+            ("_compile_widen", True),
             marks=_FULL,
             id="near-32-bit-offsets",
         ),
         # A bfloat16 input of more elements than a 32-bit offset reaches: per-row tiles.
         pytest.param(
-            lambda l2: 2**21 + 1, [1024, _GROUP], "_compile", marks=_FULL, id="past-32-bit-offsets"
+            lambda l2: 2**21 + 1,
+            [1024, _GROUP],
+            ("_compile", None),
+            marks=_FULL,
+            id="past-32-bit-offsets",
         ),
     ],
 )
 def test_concat_widen_dispatch(rows, widths, program, monkeypatch) -> None:
     """A bfloat16 and a float16 input of *widths*, promoted to float32, past one resident wave of
     per-row tiles, with ``rows(l2)`` rows on a device of ``l2`` bytes of L2; every launch takes
-    *program*."""
+    *program*: its build, and for a widening launch its evict-last read."""
     l2 = torch.cuda.get_device_properties(run_device()).L2_cache_size
     S = [[rows(l2), w] for w in widths]
     call = manifest_call("ConcatFwdOp", {"D": [_BF16, _FP16]}, S=S, dim=1)
     launches = _checked_launches(call, monkeypatch)
-    assert launches and all(name == program for name, _ in launches), launches
+    # A widening launch's second fact is its evict-last read; per-row launches state none.
+    seen = [(name, facts[1] if name == "_compile_widen" else None) for name, facts in launches]
+    assert seen and all(launch == program for launch in seen), launches
 
 
 @pytest.mark.smoke
