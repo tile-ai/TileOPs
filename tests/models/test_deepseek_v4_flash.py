@@ -297,14 +297,17 @@ def test_generate_takes_the_official_argmax(checkpoint):
 def _delay_side_streams(monkeypatch) -> None:
     """Queue a sleep at the head of every side-stream block of the graphs captured from here on,
     so the current stream, reading a block's result without waiting for it, reads it
-    unfinished."""
+    unfinished. The sleep must outlast, at the fastest clock the test runs at, the longest
+    stretch of current-stream work between a fork and a join of one of its blocks: from the
+    attention's first fork, through both query projections and the indexer's selection, to
+    its last joins."""
     on = SideStreams.on
 
     def delayed_on(self, i):
         block = on(self, i)
         if self._mark is not None:
             with self.streams[i]:
-                torch.cuda._sleep(60_000)
+                torch.cuda._sleep(400_000)
         return block
 
     monkeypatch.setattr(SideStreams, "on", delayed_on)
