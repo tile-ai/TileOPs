@@ -6,6 +6,7 @@ checkpoint's formats, is loaded by both. The rounded reference is the official m
 attention probabilities rounded to bfloat16, as its TileLang kernel rounds them.
 """
 
+import contextlib
 import importlib.util
 import json
 import time
@@ -303,12 +304,12 @@ def _delay_side_streams(monkeypatch) -> None:
     its last joins."""
     on = SideStreams.on
 
+    @contextlib.contextmanager
     def delayed_on(self, i):
-        block = on(self, i)
-        if self._mark is not None:
-            with self.streams[i]:
+        with on(self, i) as ops:
+            if self._mark is not None:
                 torch.cuda._sleep(400_000)
-        return block
+            yield ops
 
     monkeypatch.setattr(SideStreams, "on", delayed_on)
 
