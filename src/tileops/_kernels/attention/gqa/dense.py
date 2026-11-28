@@ -586,6 +586,8 @@ class GQADenseWSKernel(Kernel, GQADenseFwdInterface):
         at head dimensions whose buffers fit the device."""
         if call.is_fp8 or call.max_seqlen_q == 1 or call.uses_sliding_window:
             return "does not serve this call"
+        if not call.whole_head_groups:
+            return "requires heads to be a multiple of heads_kv"
         if call.return_lse and call.has_sinks:
             return "does not return the log-sum-exp with sinks"
         reason = call.tensor_core_dim_refusal
@@ -2445,6 +2447,8 @@ class GQADenseSlidingWindowKernel(Kernel, GQADenseFwdInterface):
             return "does not return the log-sum-exp"
         if call.is_fp8 or not call.uses_sliding_window:
             return "does not serve this call"
+        if not call.whole_head_groups:
+            return "requires heads to be a multiple of heads_kv"
         if call.max_seqlen_q != call.seqlen_kv:
             return "a sliding window requires equal Q and KV lengths"
         return call.tensor_core_dim_refusal

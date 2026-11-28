@@ -950,7 +950,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
             return "requires a query of the output dtype or FP8"
         if call.dim not in cls._DIMS:
             return f"requires head dimension in {cls._DIMS}"
-        if call.heads_kv <= 0 or call.heads // call.heads_kv not in cls._GROUPS:
+        if not call.whole_head_groups or call.heads // call.heads_kv not in cls._GROUPS:
             return f"requires a query group of {cls._GROUPS} heads"
         if call.sm_scale is not None and call.sm_scale <= 0.0:
             return "requires a positive scale"
