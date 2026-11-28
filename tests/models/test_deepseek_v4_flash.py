@@ -6,6 +6,7 @@ checkpoint's formats, is loaded by both. The rounded reference is the official m
 attention probabilities rounded to bfloat16, as its TileLang kernel rounds them.
 """
 
+import contextlib
 import importlib.util
 import json
 import time
@@ -17,7 +18,7 @@ import torch
 from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from models.deepseek_v4_flash.layers import Step
 from models.deepseek_v4_flash.loader import load_outside, load_weights
-from models.deepseek_v4_flash.ops import RoPETable
+from models.deepseek_v4_flash.ops import RoPETable, SideStreams
 from tests.models.conftest import Recorded
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
@@ -162,7 +163,7 @@ def _check_decode_state(block, official_block, positions: int) -> None:
         pairs.append(("entries", attn.kv_cache[:, entries], official.kv_cache[:, entries], fp8_tol))
     if attn.indexer is not None and positions >= attn.indexer.ratio:
         n = positions // attn.indexer.ratio
-        actual = attn.indexer.cache[..., :n].transpose(1, 2)
+        actual = attn.indexer.cache[:, :n, 0].float() * attn.indexer.cache_scale[:, :n]
         expected = official.indexer.kv_cache[:, :n]
         pairs.append(("indexer entries", actual, expected, fp4_tol))
     for name, actual, expected, tol in pairs:
@@ -222,7 +223,7 @@ def test_layers_and_logits_match_the_official_model(checkpoint, prompt_len, deco
                 indexer = layer.attn.indexer
                 layer.attn.indexer = Recorded(
                     indexer,
-                    lambda idx, ops, rope, x, q, step, ratio=indexer.ratio: selections.append(
+                    lambda idx, ops, rope, q, weights, step, ratio=indexer.ratio: selections.append(
                         (idx, step.start_pos, step.offset, ratio)
                     ),
                 )
@@ -294,12 +295,37 @@ def test_generate_takes_the_official_argmax(checkpoint):
             )
 
 
+def _delay_side_streams(monkeypatch) -> None:
+    """Queue a sleep at the head of every side-stream block of the graphs captured from here on,
+    so the current stream, reading a block's result without waiting for it, reads it
+    unfinished. The sleep must outlast, at the fastest clock the test runs at, the longest
+    stretch of current-stream work between a fork and a join of one of its blocks: from the
+    attention's first fork, through both query projections and the indexer's selection, to
+    its last joins."""
+    on = SideStreams.on
+
+    @contextlib.contextmanager
+    def delayed_on(self, i):
+        with on(self, i) as ops:
+            if self._mark is not None:
+                torch.cuda._sleep(400_000)
+            yield ops
+
+    monkeypatch.setattr(SideStreams, "on", delayed_on)
+
+
 @pytest.mark.sm90
-def test_decode_replays_the_eager_step_bitwise_in_every_phase(checkpoint, graph_calls):
+@pytest.mark.parametrize("delayed", [False, True], ids=["in-order", "late-side"])
+def test_decode_replays_the_eager_step_bitwise_in_every_phase(
+    checkpoint, graph_calls, monkeypatch, delayed
+):
     """Decode steps replayed from CUDA graphs return the eager step's logits bitwise and leave
     the same KV and indexer caches, over two requests: the first, from a one-token prompt, takes
     each of the four phases at least twice; the second replays the graphs the first captured.
-    An indexer top-k of 8 lets its scores reach the logits."""
+    An indexer top-k of 8 lets its scores reach the logits. Delayed side-stream blocks change
+    no result, so the current stream waits for each block it reads."""
+    if delayed:
+        _delay_side_streams(monkeypatch)
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     eager, graph = (
@@ -323,7 +349,9 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(checkpoint, graph_
         for i, (mine, ref) in enumerate(zip(graph.layers, eager.layers, strict=True)):
             assert torch.equal(mine.attn.kv_cache, ref.attn.kv_cache), f"layer {i} KV cache"
             if ref.attn.indexer is not None:
-                assert torch.equal(mine.attn.indexer.cache, ref.attn.indexer.cache), f"layer {i}"
+                for name in ("cache", "cache_scale"):
+                    state = getattr(mine.attn.indexer, name), getattr(ref.attn.indexer, name)
+                    assert torch.equal(*state), f"layer {i} indexer {name}"
     decode_steps = sum(end - prompt_len for prompt_len, end in requests)
     assert graph_calls == {"capture_end": 4, "replay": decode_steps - 4}
 
