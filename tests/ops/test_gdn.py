@@ -302,8 +302,13 @@ FUSED_ROWS, FUSED_HEADS = 2, 64
         ),
         pytest.param(
             torch.bfloat16,
-            dict(seq_len=128, raw_gate=True, beta_sigmoid=True, allow_neg_eigval=True),
-            dict(use_gate_in_kernel=True, use_beta_sigmoid_in_kernel=True, allow_neg_eigval=True),
+            dict(seq_len=128, l2norm=True, raw_gate=True, beta_sigmoid=True, allow_neg_eigval=True),
+            dict(
+                use_qk_l2norm_in_kernel=True,
+                use_gate_in_kernel=True,
+                use_beta_sigmoid_in_kernel=True,
+                allow_neg_eigval=True,
+            ),
             marks=pytest.mark.full,
             id="in-kernel-transforms",
         ),
@@ -311,13 +316,16 @@ FUSED_ROWS, FUSED_HEADS = 2, 64
 )
 def test_gdn_fused_prefill_matches_reference(dtype: torch.dtype, params: dict, flags: dict) -> None:
     """The one-kernel prefill: a row that ends inside a chunk, a float16 call continuing a
-    value-major state, and the gate and step-size transforms taken in kernel."""
+    value-major state, and the Q/K norms, gate and step-size transforms taken in kernel. The
+    queries run at four times the keys' scale, so their norms differ and a kernel scaling by
+    the wrong one fails."""
     torch.manual_seed(42)
     seq_len = params.pop("seq_len")
     workload = GDNFwdWorkload(
         FUSED_ROWS, seq_len, 16, 128, dtype, value_heads=FUSED_HEADS, **params
     )
-    check(workload, GDNFwdOp(**flags), *workload.gen_inputs())
+    q, *rest = workload.gen_inputs()
+    check(workload, GDNFwdOp(**flags), q * 4, *rest)
 
 
 @pytest.mark.smoke
@@ -338,6 +346,88 @@ def test_gdn_fused_prefill_keeps_a_fast_decay_finite_in_fp16() -> None:
         FUSED_ROWS, 64, 16, 128, torch.float16, value_heads=FUSED_HEADS, raw_gate=True
     )
     check(workload, GDNFwdOp(use_gate_in_kernel=True), *_fast_decay(workload))
+
+
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    ("dtype", "params", "flags", "grouped"),
+    [
+        pytest.param(
+            torch.bfloat16,
+            dict(
+                seq_len=1100,
+                heads=16,
+                value_heads=48,
+                l2norm=True,
+                raw_gate=True,
+                beta_sigmoid=True,
+                allow_neg_eigval=True,
+            ),
+            dict(
+                use_qk_l2norm_in_kernel=True,
+                use_gate_in_kernel=True,
+                use_beta_sigmoid_in_kernel=True,
+                allow_neg_eigval=True,
+            ),
+            True,
+            marks=pytest.mark.smoke,
+            id="bf16-in-kernel-transforms",
+        ),
+        pytest.param(
+            torch.float16,
+            dict(seq_len=130, heads=16, value_heads=48, has_initial_state=True, state_v_first=True),
+            dict(state_v_first=True),
+            False,
+            marks=pytest.mark.smoke,
+            id="fp16-value-major-state",
+        ),
+        pytest.param(
+            torch.float16,
+            dict(
+                seq_len=0,
+                heads=8,
+                value_heads=32,
+                sequence_lengths=(100, 70),
+                has_initial_state=True,
+                l2norm=True,
+            ),
+            dict(use_qk_l2norm_in_kernel=True),
+            False,
+            marks=pytest.mark.full,
+            id="fp16-packed",
+        ),
+    ],
+)
+def test_gdn_prefill_walks_few_heads_in_value_halves(
+    dtype: torch.dtype, params: dict, flags: dict, grouped: bool, monkeypatch
+) -> None:
+    """Walks of 128-wide heads too few to hold the SMs split each head's value rows over two
+    CTAs, fed by a pass that forms every chunk's products first: a row ending inside a chunk
+    with every transform taken in kernel, long enough that one products CTA serves all the
+    value heads of a key head, a float16 call continuing a value-major state, and packed
+    float16 sequences with the Q/K norms taken in kernel. The queries run at four times the
+    keys' scale, so their norms differ and a kernel scaling by the wrong one fails."""
+    from tileops._kernels.linear_attention.gdn import prefill
+
+    calls, per_cta = [], []
+    fused, products_program = prefill.fused_gdr_prefill, prefill.chunk_products_program
+    monkeypatch.setattr(
+        prefill,
+        "fused_gdr_prefill",
+        lambda *a, **kw: calls.append(kw.get("products")) or fused(*a, **kw),
+    )
+    monkeypatch.setattr(
+        prefill,
+        "chunk_products_program",
+        lambda *a, **kw: per_cta.append(kw["heads_per_cta"]) or products_program(*a, **kw),
+    )
+    torch.manual_seed(42)
+    seq_len, heads = params.pop("seq_len"), params.pop("heads")
+    workload = GDNFwdWorkload(1, seq_len, heads, 128, dtype, **params)
+    q, *rest = workload.gen_inputs()
+    check(workload, GDNFwdOp(**flags), q * 4, *rest)
+    assert calls and all(products is not None for products in calls)
+    assert per_cta and all((count > 1) == grouped for count in per_cta)
 
 
 @pytest.mark.smoke
@@ -797,24 +887,26 @@ _QWEN_FLAGS = {
 @pytest.mark.parametrize(
     ("row", "flags", "pads"),
     [
-        # Qwen3.8-27B: q, k, v the 10240 columns of the convolution output; beta and g
-        # columns 0 and 48 of the 16480-wide input projection; block solve, whole walk.
         pytest.param(
             {"S": 1000, "H": 16, "HV": 48, "P": 2}, _QWEN_FLAGS, (0, 16384),
             marks=pytest.mark.smoke, id="qwen3.8-27b",
         ),
         # A split walk: the warmup and state passes read k, v and beta in place.
         pytest.param(
-            {"S": 8192, "H": 16, "HV": 48, "P": 1}, _QWEN_FLAGS, (8, 16),
+            {"S": 8192, "H": 16, "HV": 32, "P": 1}, _QWEN_FLAGS, (8, 16),
             marks=pytest.mark.full, id="partitioned",
         ),
-        # 24 chunks of 48 value heads: at least eight (chunk, head) pairs an SM, too few
-        # chunks for a split walk.
+        # 33 chunks of 32 value heads: at least eight (chunk, head) pairs an SM, too few
+        # value heads to walk in value halves.
         pytest.param(
-            {"S": 1536, "H": 16, "HV": 48, "P": 1}, {"use_gate_in_kernel": True}, (8, 16),
+            {"S": 2112, "H": 16, "HV": 32, "P": 1}, {"use_gate_in_kernel": True}, (8, 16),
             marks=pytest.mark.full, id="warp-group-solve",
         ),
-        # The one-kernel prefill reads packed copies.
+        pytest.param(
+            {"S": 1300, "seq_lens": [1000, 300], "some": ("cu_seqlens", "cu_seqlens_cpu"),
+             "H": 16, "HV": 48, "P": 2},
+            _QWEN_FLAGS, (0, 16384), marks=pytest.mark.full, id="packed-whole-walk",
+        ),
         pytest.param(
             {"S": 200, "H": 16, "HV": 128, "P": 1}, {}, (8, 16), marks=pytest.mark.full,
             id="one-kernel-prefill",
@@ -825,7 +917,9 @@ def test_gdn_prefill_reads_projection_columns_in_place(row: dict, flags: dict, p
     """q, k and v as columns of one wide tensor, g and beta of another: outputs and states
     match the reference, and neither wide tensor changes."""
     torch.manual_seed(42)
-    some = ("A_log", "dt_bias") if flags.get("use_gate_in_kernel") else ()
+    row = dict(row)
+    gate = ("A_log", "dt_bias") if flags.get("use_gate_in_kernel") else ()
+    some = (*row.pop("some", ()), *gate)
     workload = _pooled(torch.bfloat16, some=some, B=1, K=128, V=128, **row, **flags)
     q, k, v, g, beta, *rest = workload.gen_inputs()
     q, k, v = _columns([q, k, v], pads[0])

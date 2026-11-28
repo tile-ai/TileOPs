@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <tl_templates/cuda/common.h>
 #include <tl_templates/cuda/instruction/wgmma.h>
@@ -55,6 +56,40 @@ __device__ __forceinline__ uint32_t gdn_pack_out(float lo, float hi,
 
 __device__ __forceinline__ float2 gdn_unpack_half(uint32_t x) {
   return __half22float2(*reinterpret_cast<__half2*>(&x));
+}
+
+__device__ __forceinline__ float2 gdn_unpack(uint32_t x, bfloat16_t*) {
+  return __bfloat1622float2(*reinterpret_cast<__nv_bfloat162*>(&x));
+}
+
+__device__ __forceinline__ float2 gdn_unpack(uint32_t x, half_t*) {
+  return gdn_unpack_half(x);
+}
+
+// The reciprocal L2 norm of each of a 64 x 128 tile's rows, rsqrt(sum of
+// squares + eps), into out[0 .. 63]: thread t of the group sums row t / 2 in
+// atom t % 2, its 16-byte pieces taken from the row's own offset so the warp
+// spreads over the banks.
+template <typename InT>
+__device__ __forceinline__ void gdn_row_rnorm(const InT* tile, float* out,
+                                              float eps, int tx) {
+  int t = tx % kGdnGroupThreads;
+  int row = t >> 1;
+  const char* base = reinterpret_cast<const char*>(tile) +
+                     (t & 1) * kGdnAtomBytes + row * kGdnSwizzleRowBytes;
+  float sum = 0.0f;
+#pragma unroll
+  for (int i = 0; i < kGdnSwizzleRowBytes / 16; ++i) {
+    uint4 x = *reinterpret_cast<const uint4*>(base + (((i + row) & 7) << 4));
+    uint32_t w[4] = {x.x, x.y, x.z, x.w};
+#pragma unroll
+    for (int p = 0; p < 4; ++p) {
+      float2 f = gdn_unpack(w[p], static_cast<InT*>(nullptr));
+      sum += f.x * f.x + f.y * f.y;
+    }
+  }
+  sum += __shfl_xor_sync(0xffffffffu, sum, 1);
+  if ((t & 1) == 0) out[row] = rsqrtf(sum + eps);
 }
 
 __device__ __forceinline__ uint32_t gdn_transpose8(uint32_t x) {
@@ -363,13 +398,19 @@ __device__ __forceinline__ void gdn_chunk_inverse(const float* l,
 // P forms transposed, as K Q^T, so each place of a warp's rows takes one gate
 // factor: Lg's below the diagonal, P^T's on and above it. Every exponent is
 // clamped at zero, so a gate that rises inside a chunk cannot overflow.
+//
+// With l2norm, Q and K are normalized row by row: their reciprocal norms scale
+// K K^T and K Q^T, and the state groups' token factors are rescaled in place:
+// eg (e^gc) becomes e^gc rk, egq receives e^gc rq, and grev (e^(gl - gc))
+// becomes e^(gl - gc) rk. l2norm 1 forms the norms into rq and rk, from the
+// tiles the products are reading, after the products issue; 2 reads them there,
+// formed by an earlier call on the same tiles.
 template <tl::DataType DT, typename InT>
-__device__ __forceinline__ void gdn_chunk_tp(const InT* q, const InT* k,
-                                             const float* gate,
-                                             const float* beta, float scale,
-                                             half_t* nb, half_t* xb, InT* t_out,
-                                             InT* p_out, int tx,
-                                             int barrier_id) {
+__device__ __forceinline__ void gdn_chunk_tp(
+    const InT* q, const InT* k, const float* gate, const float* beta,
+    float scale, int l2norm, float eps, float* rq, float* rk, float* eg,
+    float* egq, float* grev, half_t* nb, half_t* xb, InT* t_out, InT* p_out,
+    int tx, int barrier_id) {
   static_assert(DT == tl::DataType::kBFloat16 || DT == tl::DataType::kFloat16,
                 "gdn_chunk_tp takes bfloat16 or float16 tiles");
   tx = gdn_opaque(tx);
@@ -396,6 +437,21 @@ __device__ __forceinline__ void gdn_chunk_tp(const InT* q, const InT* k,
                       reinterpret_cast<uint32_t*>(pt), ki > 0);
     }
     tl::warpgroup_commit_batch();
+    if (l2norm) {
+      if (l2norm == 1) {
+        asm volatile("" ::: "memory");
+        gdn_row_rnorm(q, rq, eps, tx);
+        gdn_row_rnorm(k, rk, eps, tx);
+        gdn_group_sync(barrier_id);
+      }
+      int t = tx % kGdnGroupThreads;
+      if (t < kGdnChunk) {
+        float e = eg[t];
+        egq[t] = e * rq[t];
+        eg[t] = e * rk[t];
+        grev[t] *= rk[t];
+      }
+    }
     tl::warpgroup_wait<0>();
     tl::warpgroup_fence_operand(kk, 32);
     tl::warpgroup_fence_operand(pt, 32);
@@ -407,22 +463,34 @@ __device__ __forceinline__ void gdn_chunk_tp(const InT* q, const InT* k,
   float g1 = gate[r0 + 8];
   float b0 = beta[r0];
   float b1 = beta[r0 + 8];
+  float k0 = l2norm ? rk[r0] : 1.0f;
+  float k1 = l2norm ? rk[r0 + 8] : 1.0f;
 #pragma unroll
   for (int j = 0; j < 8; ++j) {
     float2 gc =
         *reinterpret_cast<const float2*>(gate + 8 * j + ((lane & 3) << 1));
+    float2 kc =
+        l2norm
+            ? *reinterpret_cast<const float2*>(rk + 8 * j + ((lane & 3) << 1))
+            : make_float2(1.0f, 1.0f);
+    float2 qc =
+        l2norm
+            ? *reinterpret_cast<const float2*>(rq + 8 * j + ((lane & 3) << 1))
+            : make_float2(1.0f, 1.0f);
 #pragma unroll
     for (int e = 0; e < 2; ++e) {
       int col = 8 * j + ((lane & 3) << 1) + e;
       float gcol = e == 0 ? gc.x : gc.y;
+      float kcol = e == 0 ? kc.x : kc.y;
+      float qcol = e == 0 ? qc.x : qc.y;
       bool low0 = r0 > col;
       bool low1 = r0 + 8 > col;
       float f0 = exp2f(fminf(low0 ? g0 - gcol : gcol - g0, 0.0f));
       float f1 = exp2f(fminf(low1 ? g1 - gcol : gcol - g1, 0.0f));
-      kk[4 * j + e] *= low0 ? b0 * f0 : 0.0f;
-      kk[4 * j + 2 + e] *= low1 ? b1 * f1 : 0.0f;
-      pt[4 * j + e] *= low0 ? 0.0f : scale * f0;
-      pt[4 * j + 2 + e] *= low1 ? 0.0f : scale * f1;
+      kk[4 * j + e] *= low0 ? b0 * f0 * k0 * kcol : 0.0f;
+      kk[4 * j + 2 + e] *= low1 ? b1 * f1 * k1 * kcol : 0.0f;
+      pt[4 * j + e] *= low0 ? 0.0f : scale * f0 * k0 * qcol;
+      pt[4 * j + 2 + e] *= low1 ? 0.0f : scale * f1 * k1 * qcol;
     }
   }
   // P^T's 8 x 8 tile (rows 16 w + 8 m, columns 8 j) lands transposed at P's
@@ -453,15 +521,37 @@ __device__ __forceinline__ void gdn_chunk_tp_bf16(bfloat16_t* q, bfloat16_t* k,
                                                   half_t* xb, bfloat16_t* t_out,
                                                   bfloat16_t* p_out, int tx,
                                                   int barrier_id) {
-  gdn_chunk_tp<tl::DataType::kBFloat16>(q, k, gate, beta, scale, nb, xb, t_out,
-                                        p_out, tx, barrier_id);
+  gdn_chunk_tp<tl::DataType::kBFloat16>(
+      q, k, gate, beta, scale, 0, 0.0f, nullptr, nullptr, nullptr, nullptr,
+      nullptr, nb, xb, t_out, p_out, tx, barrier_id);
 }
 
 __device__ __forceinline__ void gdn_chunk_tp_fp16(
     half_t* q, half_t* k, float* gate, float* beta, float scale, half_t* nb,
     half_t* xb, half_t* t_out, half_t* p_out, int tx, int barrier_id) {
-  gdn_chunk_tp<tl::DataType::kFloat16>(q, k, gate, beta, scale, nb, xb, t_out,
-                                       p_out, tx, barrier_id);
+  gdn_chunk_tp<tl::DataType::kFloat16>(
+      q, k, gate, beta, scale, 0, 0.0f, nullptr, nullptr, nullptr, nullptr,
+      nullptr, nb, xb, t_out, p_out, tx, barrier_id);
+}
+
+__device__ __forceinline__ void gdn_chunk_tp_l2_bf16(
+    bfloat16_t* q, bfloat16_t* k, float* gate, float* beta, float scale,
+    int l2norm, float eps, float* rq, float* rk, float* eg, float* egq,
+    float* grev, half_t* nb, half_t* xb, bfloat16_t* t_out, bfloat16_t* p_out,
+    int tx, int barrier_id) {
+  gdn_chunk_tp<tl::DataType::kBFloat16>(q, k, gate, beta, scale, l2norm, eps,
+                                        rq, rk, eg, egq, grev, nb, xb, t_out,
+                                        p_out, tx, barrier_id);
+}
+
+__device__ __forceinline__ void gdn_chunk_tp_l2_fp16(
+    half_t* q, half_t* k, float* gate, float* beta, float scale, int l2norm,
+    float eps, float* rq, float* rk, float* eg, float* egq, float* grev,
+    half_t* nb, half_t* xb, half_t* t_out, half_t* p_out, int tx,
+    int barrier_id) {
+  gdn_chunk_tp<tl::DataType::kFloat16>(q, k, gate, beta, scale, l2norm, eps, rq,
+                                       rk, eg, egq, grev, nb, xb, t_out, p_out,
+                                       tx, barrier_id);
 }
 
 }  // namespace tileops
