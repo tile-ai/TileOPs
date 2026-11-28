@@ -879,6 +879,38 @@ _COS_SIN_CASES = (
         marks=_FULL,
         id="many-units-one-head",
     ),
+    # A warp searches its token's sequence together where its 32 units are one token's: 8 heads
+    # of 8 units make 32 or 64 units a token. 40 sequences, some empty, take two levels of 32
+    # probes, each at its own offset; 2729 tokens leave whole warps past the units in the last
+    # block where a thread holds two heads.
+    pytest.param(
+        _packed(
+            [0, 3, 180, 1, 0, 300, 97, 5, 96, 0] * 3 + [0, 3, 180, 1, 0, 300, 97, 5, 96, 1],
+            8,
+            128,
+            64,
+            P=512,
+            some=["seqlen_offsets"],
+        ),
+        {"T": "bfloat16", "C": "bfloat16", "Cs": "bfloat16", "I": "int32", "O": "int32"},
+        marks=_FULL,
+        id="packed-warp-search",
+    ),
+    # 1100 sequences, some empty, take three levels of 32 probes; the last token is in the
+    # last sequence.
+    pytest.param(
+        _packed([1, 0, 2, 1] * 275, 32, 128, 64, P=16, some=["seqlen_offsets"]),
+        {"T": "bfloat16", "C": "bfloat16", "Cs": "bfloat16", "I": "int32", "O": "int32"},
+        marks=_FULL,
+        id="packed-warp-search-three-levels",
+    ),
+    # One level of probes, int64 starts and offsets, in place.
+    pytest.param(
+        _packed([5, 0, 9, 1], 32, 128, 64, P=24, inplace=True, some=["seqlen_offsets"]),
+        {"T": "bfloat16", "C": "bfloat16", "Cs": "bfloat16", "I": "int64", "O": "int64"},
+        marks=_FULL,
+        id="packed-warp-search-one-level",
+    ),
     # Regression: more dense sequences than CUDA's grid has rows, each at its own offset.
     pytest.param(
         _dense(65537, 1, 1, 2, 1, P=4, some=["seqlen_offsets"]),
