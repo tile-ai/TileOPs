@@ -213,8 +213,10 @@ def _gemm_w4a8_decode_kernel(
     # WGMMA descriptors address shared memory in 16-byte units.
     desc_unit = 16
     act_stage16 = groups_per_chunk * nt * GROUP_SIZE // desc_unit
-    # TileLang numbers its own named barriers upward from 3 (3 and 4 in this program); each
+    # Named barriers: the producer warps sync on 3, the consumer warpgroups on 4, and each
     # consumer warpgroup takes 8 + its index, below the hardware's 16.
+    producer_bar, producer_threads = 3, WARP_LANES * nu
+    consumer_bar, consumer_threads = 4, WARPGROUP_THREADS * nw
     bar_base = 8
     unit_rows = W4A8_LAYOUT.unit_rows
     # A thread's accumulator rows are srow0 and srow0 + row_pair.
@@ -242,9 +244,13 @@ def _gemm_w4a8_decode_kernel(
     ws_floats = num_ctas * nw * _PARTIAL_SLOTS * slot if not shared_slots else 4
     load_slice = f"tileops::w4a8::load_slice<{uw}, {chunk_slices}, {units_per_block}, {unit_bytes}>"
 
+    # The kernel orders its shared memory itself, through the ring's mbarriers and its per-role
+    # named barriers. Why: TileLang 0.1.16's thread-sync pass adds named barriers inside branches
+    # only some consumer warpgroups take, and the M=32 tile deadlocks on them.
     @tilelang.jit(
         pass_configs={
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+            tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("w4a8_decode_helper.h")],
     )
@@ -584,7 +590,7 @@ def _gemm_w4a8_decode_kernel(
                         )
                     if ib < ie:
                         load_item_scales(nx, gs, item_of(0, gb, ge, he, ts) if rotated else ib)
-                    T.sync_threads()
+                    T.sync_threads(producer_bar, producer_threads)
                     for kk in T.serial(count // nu + 1):
                         i = item_of(kk, gb, ge, he, ts) if rotated else ib + kk
                         if (kk < count) if rotated else (i < ie):
@@ -641,8 +647,8 @@ def _gemm_w4a8_decode_kernel(
                                 T.barrier_arrive(full[pu * st + s])
                     if not rotated:
                         # The consumers' two CTA barriers: partial sums parked, then read.
-                        T.sync_threads()
-                        T.sync_threads()
+                        T.sync_threads(producer_bar, producer_threads)
+                        T.sync_threads(producer_bar, producer_threads)
                 else:
                     # Consumer warpgroup wg computes rows [sub * 64, sub * 64 + 64) of each tile
                     # of unit ul.
@@ -697,7 +703,7 @@ def _gemm_w4a8_decode_kernel(
                         scring,
                     )
                     consumes += (empty, sub * units_per_block + wi, srow0, lane)
-                    T.sync_threads()
+                    T.sync_threads(consumer_bar, consumer_threads)
 
                     if rotated:
                         seg_end = T.alloc_var("int32", init=0)
@@ -812,7 +818,7 @@ def _gemm_w4a8_decode_kernel(
                                 T.address_of(slots[sbase + (wg * _PARTIAL_SLOTS + 1) * slot]),
                                 park1.data,
                             )
-                        T.sync_threads()
+                        T.sync_threads(consumer_bar, consumer_threads)
                         if ib < ie:
                             cto = ib // nchunk
                             lfirst = T.max(gb, cto * nchunk)
@@ -854,7 +860,7 @@ def _gemm_w4a8_decode_kernel(
                                     c0 = channel_scale(ch, cto, srow0)
                                     c1 = channel_scale(ch, cto, srow0 + row_pair)
                                     store_tile(park0, cto, c0, c1, stores)
-                        T.sync_threads()
+                        T.sync_threads(consumer_bar, consumer_threads)
 
         return main
 
