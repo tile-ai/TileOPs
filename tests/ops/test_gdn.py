@@ -349,6 +349,7 @@ def test_gdn_fused_prefill_keeps_a_fast_decay_finite_in_fp16() -> None:
 
 
 @pytest.mark.sm90
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     ("dtype", "params", "flags", "grouped"),
     [
@@ -386,7 +387,7 @@ def test_gdn_fused_prefill_keeps_a_fast_decay_finite_in_fp16() -> None:
             dict(
                 seq_len=0,
                 heads=8,
-                value_heads=32,
+                value_heads=24,
                 sequence_lengths=(100, 70),
                 has_initial_state=True,
                 l2norm=True,
@@ -406,7 +407,9 @@ def test_gdn_prefill_walks_few_heads_in_value_halves(
     with every transform taken in kernel, long enough that one products CTA serves all the
     value heads of a key head, a float16 call continuing a value-major state, and packed
     float16 sequences with the Q/K norms taken in kernel. The queries run at four times the
-    keys' scale, so their norms differ and a kernel scaling by the wrong one fails."""
+    keys' scale, so their norms differ and a kernel scaling by the wrong one fails. Each cell
+    holds 48 walks, which the split serves on the H100 PCIe's SM count as on the H200's; whether
+    one products CTA serves a key head is the dispatcher's own rule for the device's SMs."""
     from tileops._kernels.linear_attention.gdn import prefill
 
     calls, per_cta = [], []
@@ -425,7 +428,10 @@ def test_gdn_prefill_walks_few_heads_in_value_halves(
     seq_len, heads = params.pop("seq_len"), params.pop("heads")
     workload = GDNFwdWorkload(1, seq_len, heads, 128, dtype, **params)
     q, *rest = workload.gen_inputs()
-    check(workload, GDNFwdOp(**flags), q * 4, *rest)
+    op = GDNFwdOp(**flags)
+    check(workload, op, q * 4, *rest)
+    (kernel,) = op.iter_kernels()
+    assert kernel._products_grouped(sum(workload.sequence_lengths or (seq_len,))) == grouped
     assert calls and all(products is not None for products in calls)
     assert per_cta and all((count > 1) == grouped for count in per_cta)
 

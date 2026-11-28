@@ -303,6 +303,14 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         whole = self._width(num_tokens, num_heads, sequence_lengths) is None
         return 1 if 2 * long_walks > sm_count and whole else 0
 
+    def _products_grouped(self, num_tokens: int) -> bool:
+        """Whether a chunk-products CTA serves every value head of its key head over
+        *num_tokens* packed tokens, reading the chunk's queries and keys once: when those CTAs
+        hold the SMs more than twice over; fewer would leave SMs idle, so each then serves one
+        value head."""
+        tiles = num_tokens // CHUNK_SIZE + self.num_sequences
+        return tiles * self.heads > 2 * self.build_target.sm_count
+
     def _width(
         self,
         num_tokens: int,
@@ -415,10 +423,6 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         they are walked whole; *state_dtype* is the initial state's dtype, ``None`` without
         one; *strides* holds the elements between two tokens of ``q``, ``k``, ``v``, ``g``
         and ``beta``, each ``None`` where that tensor is packed.
-
-        A chunk-products CTA serves every value head of its key head, reading the chunk's
-        queries and keys once, when those CTAs hold the SMs more than twice over; fewer
-        CTAs would leave SMs idle, so each then serves one value head.
         """
         q_stride, k_stride, v_stride, g_stride, beta_stride = strides
         total = self.batch * self.seq_len
@@ -427,8 +431,6 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         # The cumsum writes the gate in float32, which every later pass reads.
         gate_dtype = torch.float32
         if solve == "products":
-            tiles = total // CHUNK_SIZE + self.num_sequences
-            grouped = tiles * heads > 2 * self.build_target.sm_count
             walk = fused_gdr_prefill_program(
                 value_heads,
                 heads,
@@ -457,7 +459,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 beta_sigmoid=self.beta_sigmoid,
                 allow_neg_eigval=self.allow_neg_eigval,
                 l2norm=self.l2norm,
-                heads_per_cta=value_heads // heads if grouped else 1,
+                heads_per_cta=value_heads // heads if self._products_grouped(total) else 1,
                 strides=(q_stride, k_stride, g_stride, beta_stride),
             )
             return None, CompiledProgram(walk), None, None, None, CompiledProgram(products)
