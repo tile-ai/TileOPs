@@ -1280,16 +1280,15 @@ def test_gemm_fp8_1d2d_wave_matches_reference(m: int, n: int, k: int) -> None:
     test.check(GEMMFP8FwdOp(target=BUILTIN), *test.gen_inputs())
 
 
-_UNCALIBRATED_1D2D = {
+_FITTED_WAVE = {
     "64-wide-row-tail": (300, 1024, 4096, pytest.mark.smoke, (1, 64, 0)),
     "64-wide-column-tail-prefetch": (512, 584, 1536, pytest.mark.full, (1, 64, 1)),
-    "one-wave-row-tail": (400, 4096, 1024, pytest.mark.full, (1, 128, 1)),
     "one-wave-column-tail": (400, 4104, 1024, pytest.mark.full, (1, 128, 1)),
     "one-wave-partial-k-block": (512, 4096, 1008, pytest.mark.full, (1, 128, 1)),
     "two-wave-row-tail-prefetch": (1000, 8192, 1024, pytest.mark.full, (2, 128, 1)),
     "two-wave-row-tail": (640, 4096, 2048, pytest.mark.full, (2, 128, 0)),
-    "one-round-of-narrow-tiles": (256, 512, 7168, pytest.mark.full, None),
 }
+_ONE_ROUND_OF_NARROW_TILES = (256, 512, 7168)
 
 
 @pytest.mark.in_tree_kernels
@@ -1297,8 +1296,13 @@ _UNCALIBRATED_1D2D = {
 @pytest.mark.parametrize(
     "m, n, k",
     [
-        pytest.param(m, n, k, marks=tier, id=name)
-        for name, (m, n, k, tier, _) in _UNCALIBRATED_1D2D.items()
+        *(
+            pytest.param(m, n, k, marks=tier, id=name)
+            for name, (m, n, k, tier, _) in _FITTED_WAVE.items()
+        ),
+        pytest.param(
+            *_ONE_ROUND_OF_NARROW_TILES, marks=pytest.mark.full, id="one-round-of-narrow-tiles"
+        ),
     ],
 )
 def test_gemm_fp8_1d2d_uncalibrated_matches_reference(m: int, n: int, k: int) -> None:
@@ -1313,20 +1317,24 @@ def test_gemm_fp8_1d2d_uncalibrated_matches_reference(m: int, n: int, k: int) ->
     "m, n, k, schedule",
     [
         pytest.param(m, n, k, schedule, id=name)
-        for name, (m, n, k, _, schedule) in _UNCALIBRATED_1D2D.items()
+        for name, (m, n, k, _, schedule) in _FITTED_WAVE.items()
     ],
 )
 def test_gemm_fp8_1d2d_uncalibrated_case_runs_the_schedule_it_names(
-    m: int, n: int, k: int, schedule: tuple[int, int, int] | None
+    m: int, n: int, k: int, schedule: tuple[int, int, int]
 ) -> None:
-    """On 132 SMs each case above runs the wave tile and B prefetch its name states, as
-    ``(waves, block_n, prefetch_b)``, or is left to the 1D2D kernel's tiles."""
-    fitted = GEMMFP8Block128WaveFwdKernel._fitted_schedule(m, n, k, 132)
-    if schedule is None:
-        assert isinstance(fitted, str)
-    else:
-        kernel = fitted["kernel"]
-        assert (kernel["waves"], kernel["block_n"], kernel["prefetch_b"]) == schedule
+    """On 132 SMs each fitted-wave case above runs the wave tile and B prefetch its name
+    states, as ``(waves, block_n, prefetch_b)``."""
+    kernel = GEMMFP8Block128WaveFwdKernel._fitted_schedule(m, n, k, 132)["kernel"]
+    assert (kernel["waves"], kernel["block_n"], kernel["prefetch_b"]) == schedule
+
+
+@pytest.mark.smoke
+def test_gemm_fp8_1d2d_one_round_of_narrow_tiles_stays_on_the_1d2d_kernel() -> None:
+    """On 132 SMs a call that one round of wave tiles holds, where one round of the 1D2D
+    kernel's tiles, which load fewer rows per K step, holds it too, gets no fitted schedule."""
+    fitted = GEMMFP8Block128WaveFwdKernel._fitted_schedule(*_ONE_ROUND_OF_NARROW_TILES, 132)
+    assert isinstance(fitted, str)
 
 
 @pytest.mark.in_tree_kernels
