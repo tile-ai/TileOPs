@@ -21,9 +21,10 @@ class FP8QuantPerTokenGroupFwdOp(Op):
     vLLM's ``per_token_group_quant_fp8``. A group is ``group_size`` adjacent columns of the
     last axis.
 
-    Without ``use_ue8m0``, ``scale`` is the group's absolute maximum, floored at ``eps``, over
-    448, to within one float32 ulp, and ``q`` is the group scaled by the reciprocal of that
-    scale, so for a finite group every element is within one ``float8_e4m3fn`` code of
+    Without ``use_ue8m0``, ``scale`` is the group's absolute maximum, floored at ``eps``, times
+    the float32 nearest ``1 / 448``, which is how torch on CUDA divides a tensor by 448.0, and
+    ``q`` is the group scaled by the reciprocal of that scale to within a few float32 ulps, so
+    for a finite group every element is within one ``float8_e4m3fn`` code of
     ``clamp(x / scale, -448, 448)`` rather than equal to it. With ``out_q`` the codes are
     written there and it is returned as ``q``.
 

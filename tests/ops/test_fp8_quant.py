@@ -51,6 +51,54 @@ def test_fp8_quant_op(shape, group_size: int, dtype: torch.dtype) -> None:
     test.check(FP8QuantPerTokenGroupFwdOp(group_size), *test.gen_inputs())
 
 
+@pytest.mark.parametrize(
+    "shape, dtype",
+    [
+        # 79 rows leave a last block the block does not fill.
+        pytest.param((79, 512), torch.float16, marks=pytest.mark.smoke),
+        pytest.param((79, 512), torch.bfloat16, marks=pytest.mark.smoke),
+        pytest.param((79, 512), torch.float32, marks=pytest.mark.smoke),
+        # An input large enough for the wide launch.
+        pytest.param((32768, 128), torch.bfloat16, marks=pytest.mark.full),
+    ],
+)
+def test_fp8_quant_float32_scales_equal_the_reference(shape, dtype) -> None:
+    """Float32 scales equal the reference's bit for bit.
+
+    A scale is the floored maximum times the float32 nearest ``1 / 448``, as the reference's
+    divide by 448.0 computes it on CUDA.
+    """
+    test = FP8QuantTest(shape, 128, dtype)
+    (x,) = test.gen_inputs()
+    _q, scale, _output = FP8QuantPerTokenGroupFwdOp(128)(x)
+    _ref_q, ref_scale, _ref_output = test.ref_program(x)
+    assert torch.equal(scale, ref_scale)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pytest.param(torch.bfloat16, marks=pytest.mark.smoke),
+        pytest.param(torch.float32, marks=pytest.mark.smoke),
+    ],
+)
+def test_fp8_quant_codes_hold_across_the_float32_exponent_range(dtype) -> None:
+    """Float32-scale codes stay within one code of the reference across float32's exponents.
+
+    Group ``g`` of the 316 peaks at ``2 ** (g % 247 - 119)``: each power of two from the first
+    above ``448 / 3.4e38``, the smallest maximum whose scale has a finite reciprocal, to
+    ``2 ** 127``, whose reciprocal is subnormal. ``eps=0`` leaves each maximum unfloored. 79
+    rows leave a last block the block does not fill.
+    """
+    test = FP8QuantTest((79, 512), 128, dtype, eps=0.0)
+    groups = torch.randn(316, 128, device=run_device())
+    exponents = torch.arange(316, device=groups.device) % 247 - 119
+    peaks = torch.exp2(exponents.to(torch.float32))
+    groups = groups / groups.abs().amax(dim=1, keepdim=True) * peaks[:, None]
+    x = groups.reshape(79, 512).to(dtype)
+    test.check(FP8QuantPerTokenGroupFwdOp(128, eps=0.0), x)
+
+
 @pytest.mark.smoke
 def test_fp8_quant_writes_out_q_and_returns_it() -> None:
     test = FP8QuantTest((64, 256), 128, torch.bfloat16, out_q=True)
