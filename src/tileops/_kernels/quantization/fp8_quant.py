@@ -53,11 +53,12 @@ class FP8QuantFwdInterface(KernelInterface):
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         """Scale each group by its own maximum, writing the codes into *out_q* when given.
 
-        A group is ``call.group_size`` adjacent columns of the last axis. Its scale is the
-        absolute maximum over the group, floored at ``call.eps``, divided by 448; each element
-        is multiplied by the reciprocal of that scale and clamped to the ``float8_e4m3fn``
-        range. With ``call.use_ue8m0`` the scale is ``2 ** ceil(log2(m * r))``, ``m`` the
-        floored maximum and ``r`` the float32 nearest ``1 / 448``, and each code is
+        A group is ``call.group_size`` adjacent columns of the last axis; ``m`` is its absolute
+        maximum floored at ``call.eps``, and ``r`` the float32 nearest ``1 / 448``. Its scale
+        is ``m * r``; each element is multiplied by an approximation of ``448 / m`` within a
+        few float32 ulps of that scale's reciprocal, and clamped to the ``float8_e4m3fn``
+        range. With
+        ``call.use_ue8m0`` the scale is ``2 ** ceil(log2(m * r))``, and each code is
         ``x / scale`` clamped and rounded to nearest even, exactly. A group holding an
         infinity or a NaN, or one whose floored maximum is below ``448 / 3.4e38`` so that the
         reciprocal overflows float32, has no defined result: whether the maximum and the
@@ -116,7 +117,8 @@ def _group_scales(block_m: int, eps: float, ue8m0: bool, amax_dtype: str):
     The group maximum is reduced in *amax_dtype*: an absolute value and a maximum are exact
     in any float format, and a 16-bit one reduces two elements an instruction.
     """
-    # act_quant multiplies by the float32 reciprocal of 448 rather than dividing.
+    # torch on CUDA divides a tensor by 448.0 as a multiply by its float32 reciprocal, and
+    # act_quant multiplies by it too.
     inv_fp8_max = float32_constant(1.0 / FP8_E4M3_MAX)
 
     @T.macro
@@ -132,8 +134,16 @@ def _group_scales(block_m: int, eps: float, ue8m0: bool, amax_dtype: str):
                 scale_local[i] = exponent_scale(biased)
                 recip_local[i] = exponent_scale(T.uint32(254) - biased)
             else:
-                scale_local[i] = amax / FP8_E4M3_MAX
-                recip_local[i] = 1.0 / scale_local[i]
+                scale_local[i] = amax * inv_fp8_max
+                # 448 over the floored maximum, from one approximate reciprocal: the
+                # reciprocal of the scale to within a few float32 ulps, with no IEEE divide
+                # on the group's chain. The approximation flushes a subnormal argument or
+                # result to zero; a sixteenth of any defined maximum, from 448 / 3.4e38 up
+                # to 3.4e38, keeps both normal, and the powers of two are exact.
+                rcp_shift = 16.0
+                recip_local[i] = T.float32(FP8_E4M3_MAX / rcp_shift) * T.fast_rcp(
+                    amax * T.float32(1 / rcp_shift)
+                )
 
     return group_scales
 
