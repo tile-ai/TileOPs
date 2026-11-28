@@ -257,23 +257,38 @@ def test_rope_inplace_rotates_query_and_key_sliced_from_one_qkv_buffer(start) ->
 
 
 @pytest.mark.smoke
-@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    ("shape", "view", "message"),
+    ("shape", "view"),
     [
-        ((8, 256), (slice(None), slice(None, None, 2)), "columns must be contiguous"),
+        # Every other column, starting on a 16-byte boundary and one column past it.
+        ((8, 256), (slice(None), slice(0, None, 2))),
+        ((8, 256), (slice(None), slice(1, None, 2))),
         # Tokens 0..4 of each of 2 sequences of 8: no one stride steps from row to row.
-        ((2, 8, 128), (slice(None), slice(0, 5)), "must collapse to one row stride"),
+        ((2, 8, 128), (slice(None), slice(0, 5))),
     ],
-    ids=["strided-columns", "uncollapsible-tokens"],
+    ids=["strided-columns", "strided-columns-off-a-vector", "uncollapsible-tokens"],
 )
-def test_rope_inplace_rejects_a_layout_it_cannot_address(shape, view, message) -> None:
+def test_rope_inplace_writes_a_layout_the_kernel_cannot_address_back(shape, view) -> None:
+    """A query whose columns are strided, or whose token dimensions do not collapse to one row
+    stride, is rotated in place all the same, wherever it starts: the reference's values in
+    its rotary columns, every other element of its storage as it was."""
     dtype = torch.float16
-    op, _ = _op("RoPEFwdOp", dtype, inplace=True)
-    query = torch.randn(shape, device=run_device(), dtype=dtype)[view]
-    positions = torch.arange(query.numel() // 128, device=run_device()).view(query.shape[:-1])
-    with pytest.raises(ValueError, match=message):
-        op(positions, query)
+    op, params = _op("RoPEFwdOp", dtype, rotary_dim=32, inplace=True)
+    base = torch.randn(shape, device=run_device(), dtype=dtype)
+    query = base[view]
+    positions = torch.randint(0, 4096, query.shape[:-1], device=run_device())
+    before = base.clone()
+    (want, _), rotated = (
+        _reference("RoPEFwdOp", params, positions, query.clone(), None),
+        base.clone(),
+    )
+    rotated[view] = want
+    got, _ = op(positions, query)
+    assert got is query
+    compare_outputs(base, rotated, rope_verification())
+    untouched = torch.ones_like(base, dtype=torch.bool)
+    untouched[view] = False
+    assert torch.equal(base[untouched], before[untouched])
 
 
 @pytest.mark.smoke

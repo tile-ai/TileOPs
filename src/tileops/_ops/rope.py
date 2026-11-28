@@ -152,8 +152,13 @@ class _RotaryEmbeddingOp(Op):
         ``query`` and ``key`` themselves."""
         positions = positions.contiguous()
         offsets = None if offsets is None else offsets.contiguous()
-        row_strides = None
+        row_strides, callers = None, (query, key)
         if self.inplace:
+            # A layout the kernel cannot address runs on a contiguous copy written back after, as
+            # the executor's copy of a tensor off a 16-byte boundary does.
+            query, key = (
+                t if t is None or _row_stride(t) is not None else t.contiguous() for t in callers
+            )
             row_strides = (_row_stride(query), 0 if key is None else _row_stride(key))
         else:
             query = query.contiguous()
@@ -174,7 +179,13 @@ class _RotaryEmbeddingOp(Op):
                 device=query.device,
             ),
         )
-        return kernel(positions, query, key, offsets, cos, sin)
+        result = kernel(positions, query, key, offsets, cos, sin)
+        if not self.inplace:
+            return result
+        for caller, written in zip(callers, (query, key), strict=True):
+            if written is not caller:
+                caller.copy_(written)
+        return callers
 
     def forward(
         self, positions: torch.Tensor, query: torch.Tensor, key: torch.Tensor | None = None
@@ -194,27 +205,21 @@ class _RotaryEmbeddingOp(Op):
         return self._forward(positions, query, key)
 
 
-def _row_stride(x: torch.Tensor) -> int:
-    """The elements from one token's row of *x* to the next, for a call that writes *x*.
-
-    Raises:
-        ValueError: *x*'s token dimensions do not collapse to one stride, or its columns are
-            not contiguous.
-    """
+def _row_stride(x: torch.Tensor) -> int | None:
+    """The elements from one token's row of *x* to the next, for a call that writes *x*; None
+    where its columns are not contiguous or its token dimensions do not collapse to one
+    stride."""
     columns = x.shape[-1]
     if columns > 1 and x.stride(-1) != 1:
-        raise ValueError(f"in place, the columns must be contiguous, got strides {x.stride()}")
+        return None
     tokens = x.numel() // columns if columns else 0
     # A lone row's stride is never stepped, and a row of no columns is never read.
     if tokens <= 1:
         return columns
     try:
         return x.view(tokens, columns).stride(0)
-    except RuntimeError as exc:
-        raise ValueError(
-            f"in place, the token dimensions of a {tuple(x.shape)} tensor of strides "
-            f"{x.stride()} must collapse to one row stride"
-        ) from exc
+    except RuntimeError:
+        return None
 
 
 class RoPEFwdOp(_RotaryEmbeddingOp):
@@ -223,9 +228,10 @@ class RoPEFwdOp(_RotaryEmbeddingOp):
 
     ``is_neox_style`` rotates the two halves of each head's rotary columns against each
     other; otherwise each adjacent pair rotates (GPT-J). ``inplace`` rewrites the rotary
-    columns of ``query`` and ``key`` and leaves the rest untouched, as
-    ``RotaryEmbedding.forward_cuda`` does; ``query`` and ``key`` may then be views whose
-    token rows lie any stride apart, each row's columns contiguous.
+    columns of ``query`` and ``key`` and leaves the rest as they were, as
+    ``RotaryEmbedding.forward_cuda`` does. ``query`` and ``key`` may then be views of any
+    strides: rows of contiguous columns any stride apart are rewritten where they lie, and any
+    other layout is rotated on a contiguous copy that is copied back.
 
     Positions in the cache are the caller's obligation, checked only with
     ``validate_inputs=True``; unchecked, a position outside the cache reads its nearest row,
