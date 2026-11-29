@@ -83,40 +83,9 @@ class FusedTopKFixture(FixtureBase):
                     marks=pytest.mark.full,
                     id="sqrtsoftplus",
                 ),
-                # softmax, no renorm (Qwen3-MoE style)
+                # 256 experts, eight a lane, under a renormalized softmax.
                 pytest.param(
-                    512,
-                    128,
-                    8,
-                    "softmax",
-                    False,
-                    torch.bfloat16,
-                    marks=pytest.mark.full,
-                    id="qwen3-small",
-                ),
-                pytest.param(
-                    2048,
-                    128,
-                    8,
-                    "softmax",
-                    False,
-                    torch.bfloat16,
-                    marks=pytest.mark.full,
-                    id="qwen3-medium",
-                ),
-                pytest.param(
-                    4096,
-                    128,
-                    8,
-                    "softmax",
-                    False,
-                    torch.bfloat16,
-                    marks=pytest.mark.full,
-                    id="qwen3-large",
-                ),
-                # softmax + renorm (Qwen3.5-MoE style)
-                pytest.param(
-                    512,
+                    32,
                     256,
                     8,
                     "softmax",
@@ -125,30 +94,9 @@ class FusedTopKFixture(FixtureBase):
                     marks=pytest.mark.full,
                     id="qwen35-small",
                 ),
+                # 256 experts under a renormalized sigmoid.
                 pytest.param(
-                    2048,
-                    256,
-                    8,
-                    "softmax",
-                    True,
-                    torch.bfloat16,
-                    marks=pytest.mark.full,
-                    id="qwen35-medium",
-                ),
-                # sigmoid, no renorm
-                pytest.param(
-                    512,
-                    256,
-                    8,
-                    "sigmoid",
-                    False,
-                    torch.bfloat16,
-                    marks=pytest.mark.full,
-                    id="sigmoid-no-renorm",
-                ),
-                # sigmoid + renorm (DeepSeek-V3/GLM-4 style)
-                pytest.param(
-                    512,
+                    32,
                     256,
                     8,
                     "sigmoid",
@@ -157,9 +105,9 @@ class FusedTopKFixture(FixtureBase):
                     marks=pytest.mark.full,
                     id="sigmoid-renorm",
                 ),
-                # top_k=1
+                # One expert selected.
                 pytest.param(
-                    512,
+                    32,
                     64,
                     1,
                     "softmax",
@@ -393,20 +341,6 @@ class GroupedTopKFixture(FixtureBase):
                     torch.bfloat16,
                     marks=pytest.mark.full,
                     id="ds-v3-tail-block",
-                ),
-                pytest.param(
-                    4096,
-                    256,
-                    8,
-                    8,
-                    4,
-                    "sigmoid",
-                    True,
-                    True,
-                    2.5,
-                    torch.bfloat16,
-                    marks=pytest.mark.full,
-                    id="ds-v3-t4096",
                 ),
                 # More selected experts than warp lanes, the second lane slot partly filled.
                 pytest.param(

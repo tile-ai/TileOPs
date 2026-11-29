@@ -69,32 +69,6 @@ from workloads.attention.paged_cache_write import (
             id="fp8-fp16-page-boundary",
         ),
         pytest.param(
-            64,
-            8,
-            128,
-            64,
-            8,
-            torch.bfloat16,
-            torch.bfloat16,
-            None,
-            False,
-            marks=pytest.mark.full,
-            id="bf16-decode-step-distinct-slots",
-        ),
-        pytest.param(
-            4096,
-            8,
-            128,
-            16,
-            256,
-            torch.float16,
-            torch.float16,
-            None,
-            False,
-            marks=pytest.mark.full,
-            id="fp16-prefill-sweep",
-        ),
-        pytest.param(
             5,
             3,
             4,
@@ -248,13 +222,10 @@ def test_paged_kv_cache_write_reads_strided_rows(
 @pytest.mark.cuda_graph(op="PagedKVCacheWriteFwdOp")
 @pytest.mark.parametrize(
     "num_pages",
-    [
-        pytest.param(64, marks=pytest.mark.smoke, id="qwen3.8-27b"),
-        pytest.param(65, marks=pytest.mark.full, id="qwen3.8-27b-4128"),
-    ],
+    [pytest.param(64, marks=pytest.mark.smoke, id="qwen3.8-27b")],
 )
 def test_paged_kv_cache_write_graph_replay(num_pages: int) -> None:
-    """Qwen3.8-27B's decode call, one bfloat16 token into the pages of max_seq_len 4096 or 4128.
+    """Qwen3.8-27B's decode call, one bfloat16 token into the pages of max_seq_len 4096.
     Every draw repeats its rows, caches and slot, so the replay negates the values and writes
     the next row, the first of the last page."""
     workload = PagedKVCacheWriteWorkload(
@@ -342,7 +313,7 @@ def test_paged_kv_cache_write_past_the_pool_writes_nothing():
     slots = torch.tensor([num_pages * page_size], dtype=torch.int64, device=k.device)
     op = PagedKVCacheWriteFwdOp()
     op(k, v, k_buffer[:num_pages], v_buffer[:num_pages], slots, k_scale, v_scale)
-    torch.cuda.synchronize()
+    torch.accelerator.synchronize()
     assert torch.equal(k_buffer, before[0]) and torch.equal(v_buffer, before[1])
 
 

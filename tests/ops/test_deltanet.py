@@ -103,7 +103,10 @@ class DeltaNetChunkFwdFixture(FixtureBase):
                         ("chunk64-walk-v48", 128, 64, 48, 64, torch.bfloat16),
                     )
                 ],
-                pytest.param(2, 16384, 4, 64, 64, 64, torch.float16, False, marks=pytest.mark.full),
+                # The walk over 256 chunks: accumulated state error at length.
+                pytest.param(
+                    2, 16384, 4, 64, 64, 64, torch.float16, False, marks=pytest.mark.nightly
+                ),
                 # State walk with dim_v > dim_k: the late-load branches.
                 # This float32 forward at chunk 128, head dims 64 / 128, fits only SM90's
                 # shared memory.
@@ -211,29 +214,6 @@ def test_deltanet_chunk_accepts_strided_inputs() -> None:
 
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-def test_deltanet_fwd_serves_chunk_128_in_sm89_shared_memory() -> None:
-    """Dispatch on SM89's device facts serves dim_k 128 at chunk 128: where the state walk
-    does not fit a block's shared memory, the recurrence does."""
-    (in_tree,) = Kernel.devices
-    call = DeltaNetChunkCall(
-        arch=89,
-        sm_count=142,
-        smem_budget=101376,
-        batch=1,
-        heads=4,
-        seq_len=256,
-        chunk_size=128,
-        dim_k=128,
-        dim_v=128,
-        dtype=torch.bfloat16,
-        device=torch.device(in_tree),
-    )
-    op = DeltaNetChunkFwdOp(chunk_size=128)
-    assert op.key_for("deltanet_chunk_fwd", call) == "deltanet_chunk_fwd"
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
 def test_tune_true_reaches_the_sweep(monkeypatch) -> None:
     """A tune request on the op runs the shared delta-rule sweep for the recurrence it serves."""
     swept = []
@@ -294,20 +274,10 @@ class DeltaNetChunkBwdFixture(FixtureBase):
                     128,
                     128,
                     64,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                ),
-                pytest.param(
-                    1,
-                    256,
-                    16,
-                    128,
-                    128,
-                    64,
                     torch.bfloat16,
                     False,
                     marks=pytest.mark.full,
+                    id="1-256-16-128-128-64-dtype6-False",
                 ),
                 # 128 heads fill a wave with the walk's widest value tile, which at head dims
                 # 128 / 128 SM89's shared memory cannot hold.
@@ -321,6 +291,7 @@ class DeltaNetChunkBwdFixture(FixtureBase):
                     torch.bfloat16,
                     False,
                     marks=(pytest.mark.full, pytest.mark.sm89),
+                    id="8-256-16-128-128-64-dtype7-False",
                 ),
                 # SM89's 99 KB of shared memory per block holds the w/u program's float32 bound
                 # at head dims 64 / 64 only with its storage reused.
@@ -334,6 +305,7 @@ class DeltaNetChunkBwdFixture(FixtureBase):
                     torch.float32,
                     False,
                     marks=(pytest.mark.full, pytest.mark.sm89),
+                    id="1-256-4-64-64-64-dtype8-False",
                 ),
                 # SM90's shared memory holds the w/u program at head dims 256 / 256 only with
                 # its storage reused.
@@ -347,9 +319,21 @@ class DeltaNetChunkBwdFixture(FixtureBase):
                     torch.bfloat16,
                     False,
                     marks=(pytest.mark.full, pytest.mark.sm90),
+                    id="1-256-4-256-256-32-dtype9-False",
                 ),
                 # Backward from the state walk's saved S, w and u.
-                pytest.param(1, 256, 2, 64, 64, 64, torch.bfloat16, False, marks=pytest.mark.full),
+                pytest.param(
+                    1,
+                    256,
+                    2,
+                    64,
+                    64,
+                    64,
+                    torch.bfloat16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-256-2-64-64-64-dtype10-False",
+                ),
                 pytest.param(
                     2,
                     64,
@@ -404,22 +388,13 @@ def test_deltanet_bwd(
     )
 
 
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "chunk_size, dim_k, dim_v, dtype",
-    [(64, 64, 64, torch.float32), (64, 128, 128, torch.bfloat16)],
-)
-def test_deltanet_bwd_serves_in_sm89_shared_memory(
-    chunk_size: int, dim_k: int, dim_v: int, dtype: torch.dtype
-) -> None:
-    """Dispatch on SM89's device facts serves these calls: with the w/u program's storage
-    reused, its shared memory as written fits a block's."""
+def _sm90_chunk_call(chunk_size: int, dim_k: int, dim_v: int, dtype: torch.dtype):
+    """A chunk call on an SM90 device's facts."""
     (in_tree,) = Kernel.devices
-    call = DeltaNetChunkCall(
-        arch=89,
-        sm_count=142,
-        smem_budget=101376,
+    return DeltaNetChunkCall(
+        arch=90,
+        sm_count=132,
+        smem_budget=232448,
         batch=1,
         heads=4,
         seq_len=256,
@@ -429,7 +404,6 @@ def test_deltanet_bwd_serves_in_sm89_shared_memory(
         dtype=dtype,
         device=torch.device(in_tree),
     )
-    assert DeltaNetChunkBwdOp().key_for("deltanet_chunk_bwd", call) == "deltanet_chunk_bwd"
 
 
 @pytest.mark.smoke
@@ -448,20 +422,7 @@ def test_deltanet_bwd_refused_beyond_sm90_shared_memory(
     """Dispatch on SM90's device facts refuses these calls: where the gradient program of each
     chunk forms the partial du it still holds the chunk's attention tile, and what it holds
     there exceeds a block's shared memory."""
-    (in_tree,) = Kernel.devices
-    call = DeltaNetChunkCall(
-        arch=90,
-        sm_count=132,
-        smem_budget=232448,
-        batch=1,
-        heads=4,
-        seq_len=256,
-        chunk_size=chunk_size,
-        dim_k=dim_k,
-        dim_v=dim_v,
-        dtype=dtype,
-        device=torch.device(in_tree),
-    )
+    call = _sm90_chunk_call(chunk_size, dim_k, dim_v, dtype)
     with pytest.raises(OpNotAvailableError, match="needs at least"):
         DeltaNetChunkBwdOp().key_for("deltanet_chunk_bwd", call)
 
@@ -481,20 +442,7 @@ def test_deltanet_chunk_refuses_extents_no_matmul_tiles(
 ) -> None:
     """No launch builds a chunk_size or dim_k off the 16-row matmul tile, nor a backward that
     reduces a 16-bit dim_v off the 16-wide matmul step, so dispatch refuses them."""
-    (in_tree,) = Kernel.devices
-    call = DeltaNetChunkCall(
-        arch=90,
-        sm_count=132,
-        smem_budget=232448,
-        batch=1,
-        heads=2,
-        seq_len=128,
-        chunk_size=chunk_size,
-        dim_k=dim_k,
-        dim_v=dim_v,
-        dtype=torch.bfloat16,
-        device=torch.device(in_tree),
-    )
+    call = _sm90_chunk_call(chunk_size, dim_k, dim_v, torch.bfloat16)
     with pytest.raises(OpNotAvailableError, match="multiple of 16"):
         op_cls().key_for(name, call)
 
@@ -591,8 +539,10 @@ def test_deltanet_prefill_packs_ragged_sequences(_architecture: int) -> None:
 
 
 @pytest.mark.smoke
-@PREFILL_ARCHITECTURES
+@pytest.mark.parametrize("_architecture", [pytest.param(89, marks=pytest.mark.sm89)])
 def test_deltanet_prefill_runs_a_row_that_is_not_a_whole_chunk(_architecture: int) -> None:
+    """SM89 builds a dense program apart from the packed one; SM90 serves a dense call as a
+    packed one, which test_deltanet_prefill_packs_ragged_sequences covers."""
     torch.manual_seed(42)
     workload = DeltaNetFwdWorkload(2, 100, 4, 64, torch.bfloat16)
     check(workload, DeltaNetFwdOp(), *workload.gen_inputs())
@@ -707,7 +657,15 @@ def _check_decode_steps(op, batch: int, heads: int, dim_k: int, dim_v: int, dtyp
         compare_outputs(state_op, state_ref, decode_verification(dtype))
 
 
-@DeltaNetDecodeFixture
+# The carried state, once per decode kernel; each dtype's single step is test_deltanet_decode.
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "batch, heads, dim_k, dim_v, dtype",
+    [
+        pytest.param(1, 4, 64, 64, torch.float32, id="1-4-64-64-dtype0"),
+        pytest.param(1, 4, 64, 64, torch.bfloat16, id="1-4-64-64-dtype2"),
+    ],
+)
 def test_deltanet_decode_multi_step(
     batch: int, heads: int, dim_k: int, dim_v: int, dtype: torch.dtype
 ) -> None:
@@ -728,7 +686,7 @@ def test_deltanet_decode_warp_real_128x128_smoke(dtype: torch.dtype) -> None:
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("dtype", [pytest.param(torch.bfloat16, id="dtype1")])
 def test_deltanet_decode_warp_real_128x128_multi_step_smoke(dtype: torch.dtype) -> None:
     """The SM90 warp decode carries its state across decode steps."""
     _check_decode_steps(DeltaNetRecurrentFwdOp(target=BUILTIN), 2, 4, 128, 128, dtype)

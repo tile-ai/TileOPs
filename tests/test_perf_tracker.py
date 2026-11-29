@@ -1,6 +1,6 @@
 """Tests for scripts/perf_tracker.py, the wiki's daily Perf Tracker page, and scripts/perf_board.py."""
 
-import importlib.util
+import importlib
 import json
 import subprocess
 import sys
@@ -15,10 +15,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "perf_tracker.py"
 
 @pytest.fixture(scope="module")
 def tracker():
-    spec = importlib.util.spec_from_file_location("perf_tracker", SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return importlib.import_module("scripts.perf_tracker")
 
 
 def _xml(cases):
@@ -171,11 +168,7 @@ def test_sidebar_rewrites_only_its_own_block(tracker, tmp_path):
 
 @pytest.fixture(scope="module")
 def board():
-    path = SCRIPT.with_name("perf_board.py")
-    spec = importlib.util.spec_from_file_location("perf_board", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return importlib.import_module("scripts.perf_board")
 
 
 def _entry(op, worst, behind):

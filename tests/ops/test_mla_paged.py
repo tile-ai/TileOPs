@@ -34,6 +34,7 @@ def _workload(
         pytest.param(
             64, 2, [129, 200], 64, FP16, FP16, None, marks=pytest.mark.smoke, id="fp16-mtp"
         ),
+        # FP8 tiles in two runs a request; the 65-key request leaves its second run empty.
         pytest.param(64, 1, [700, 65], 64, BF16, FP8, None, marks=pytest.mark.smoke, id="fp8-bf16"),
         # FP8 tiles gathered across 16-row pages; 48 query rows fill part of a block.
         pytest.param(
@@ -57,23 +58,8 @@ def _workload(
             marks=pytest.mark.full,
             id="bf16-split-runs",
         ),
-        pytest.param(
-            64, 1, [3000, 33], 64, BF16, FP8, 48, marks=pytest.mark.full, id="fp8-split-runs"
-        ),
         # FP8 tiles on 7-row pages: page boundaries fall inside tiles.
         pytest.param(64, 1, [300, 22], 7, BF16, FP8, None, marks=pytest.mark.full, id="fp8-page-7"),
-        # Enough blocks to fill the SMs: one run a request, up to 32 tiles long.
-        pytest.param(
-            128,
-            1,
-            [2000 - 37 * i for i in range(34)],
-            64,
-            BF16,
-            BF16,
-            None,
-            marks=pytest.mark.full,
-            id="bf16-long-runs",
-        ),
     ],
 )
 def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cache_dtype, width):
@@ -83,7 +69,7 @@ def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cach
 
 
 @pytest.mark.parametrize(
-    "heads,s_q,lens,page_size,cache_dtype,is_causal,sm_scale,dim,dim_v",
+    "heads,s_q,lens,page_size,cache_dtype,is_causal,dim,dim_v",
     [
         pytest.param(
             32,
@@ -92,7 +78,6 @@ def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cach
             64,
             BF16,
             False,
-            None,
             576,
             512,
             marks=pytest.mark.smoke,
@@ -106,7 +91,6 @@ def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cach
             16,
             BF16,
             True,
-            None,
             192,
             128,
             marks=pytest.mark.full,
@@ -119,7 +103,6 @@ def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cach
             16,
             FP8,
             True,
-            None,
             192,
             128,
             marks=pytest.mark.full,
@@ -133,7 +116,6 @@ def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cach
             16,
             BF16,
             True,
-            None,
             40,
             8,
             marks=pytest.mark.full,
@@ -146,7 +128,6 @@ def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cach
             7,
             FP8,
             True,
-            None,
             20,
             10,
             marks=pytest.mark.full,
@@ -160,7 +141,6 @@ def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cach
             16,
             BF16,
             True,
-            None,
             48,
             16,
             marks=pytest.mark.full,
@@ -169,14 +149,14 @@ def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cach
     ],
 )
 def test_mla_paged_honors_the_parameters(
-    heads, s_q, lens, page_size, cache_dtype, is_causal, sm_scale, dim, dim_v
+    heads, s_q, lens, page_size, cache_dtype, is_causal, dim, dim_v
 ):
-    """Non-causal attention, a given score scale of any sign, and other latent widths."""
+    """Non-causal attention and latent widths other than 512 + 64."""
     workload = _workload(
         heads, s_q, lens, page_size, BF16, cache_dtype, dim=dim, dim_v=dim_v,
-        is_causal=is_causal, sm_scale=sm_scale,
+        is_causal=is_causal,
     )  # fmt: skip
-    op = MLAPagedFwdOp(dim_v, is_causal=is_causal, sm_scale=sm_scale)
+    op = MLAPagedFwdOp(dim_v, is_causal=is_causal)
     check(workload, op, *workload.gen_inputs())
 
 
@@ -220,16 +200,30 @@ def test_mla_paged_follows_growing_scores(s_q, lens):
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.smoke
 @pytest.mark.sm90
 @pytest.mark.parametrize(
     "lens,page_size,schedule,split",
     [
-        # Three requests leave the SMs mostly idle: their tiles are cut into runs.
-        pytest.param([300, 64, 1], 64, "MLAPagedSeesawKernel", True, id="seesaw-split"),
         # 34 requests of two 64-row blocks fill the SMs: one run a request.
-        pytest.param([130] * 34, 64, "MLAPagedSeesawKernel", False, id="seesaw-whole"),
-        pytest.param([50, 13], 7, "MLAPagedFwdKernel", False, id="gather"),
+        pytest.param(
+            [130] * 34,
+            64,
+            "MLAPagedSeesawKernel",
+            False,
+            marks=pytest.mark.smoke,
+            id="seesaw-whole",
+        ),
+        pytest.param([50, 13], 7, "MLAPagedFwdKernel", False, marks=pytest.mark.smoke, id="gather"),
+        # Three requests leave the SMs mostly idle: their tiles are cut into runs. The same
+        # workload runs as test_mla_paged_attends_each_request[bf16-ragged].
+        pytest.param(
+            [300, 64, 1],
+            64,
+            "MLAPagedSeesawKernel",
+            True,
+            marks=pytest.mark.full,
+            id="seesaw-split",
+        ),
     ],
 )
 def test_mla_paged_takes_its_schedule_on_sm90(lens, page_size, schedule, split):

@@ -97,30 +97,39 @@ def _check(name: str, x: torch.Tensor, dim, keepdim: bool = False) -> None:
 
 
 def _multidim_cases() -> list:
-    """Every arithmetic op on two leading axes is smoke; each family also takes keepdim, two
-    middle axes and the first and last; the logical ops take their read dtypes."""
+    """Two leading axes per kernel family, each family's keepdim where its kernel base shapes
+    the result, two middle axes and the first and last. The axes are normalized before any
+    kernel sees them, so the other ops of a family add no path."""
     shape3, shape4 = (4, 32, 256), (2, 4, 8, 256)
     smoke, full = pytest.mark.smoke, pytest.mark.full
+    f16, f32 = torch.float16, torch.float32
     cases = [
-        pytest.param(k, shape3, [0, 1], False, torch.float16, marks=smoke)
-        for k in _OPS
-        if k not in _LOGICAL
+        ("sum", shape3, [0, 1], False, f16, smoke, 0),
+        ("var", shape3, [0, 1], False, f16, smoke, 4),
+        ("any", shape3, [0, 1], False, f32, smoke, 14),
+        ("logsumexp", shape3, [0, 1], False, f16, full, 7),
+        ("sum", shape3, [0, 1], True, f16, full, 20),
+        ("logsumexp", shape3, [0, 1], True, f16, full, 26),
+        ("all", shape3, [0, 1], True, f32, full, 32),
     ]
-    cases += [
-        pytest.param(k, shape3, [0, 1], False, dtype, marks=smoke)
-        for k in _LOGICAL
-        for dtype in (torch.float32, torch.bool, torch.complex64)
-    ]
-    for k in _FAMILIES:
+    middle_and_edges = {"sum": (21, 22), "var": (24, 25), "logsumexp": (27, 28), "l2": (30, 31)}
+    for k, (middle, edges) in middle_and_edges.items():
         cases += [
-            pytest.param(k, shape3, [0, 1], True, torch.float16, marks=full),
-            pytest.param(k, shape4, [1, 2], False, torch.float16, marks=full),
-            pytest.param(k, shape4, [0, 3], False, torch.float16, marks=full),
+            (k, shape4, [1, 2], False, f16, full, middle),
+            (k, shape4, [0, 3], False, f16, full, edges),
         ]
-    cases += [
-        pytest.param(k, shape3, [0, 1], True, torch.float32, marks=full) for k in ("all", "any")
+    return [
+        pytest.param(
+            k,
+            shape,
+            dims,
+            keepdim,
+            dtype,
+            marks=tier,
+            id=f"{k}-shape{i}-dims{i}-{keepdim}-dtype{i}",
+        )
+        for k, shape, dims, keepdim, dtype, tier, i in cases
     ]
-    return cases
 
 
 @pytest.mark.parametrize("name, shape, dims, keepdim, dtype", _multidim_cases())
@@ -131,21 +140,29 @@ def test_a_list_of_axes_matches_torch(
 
 
 def _dim_none_cases() -> list:
-    """Every op at fp16 is smoke (fp32 for the variance ops, bool for all and any, whose other
-    dtypes are test_reduce.py's and test_logical_reduce.py's conformance cells); fp32, whose
-    4-byte element changes the flattened row's vector width, and keepdim per family."""
+    """One long row per op family and element width: the fold's held loop at fp16 and fp32,
+    the Welford row at fp32, both logical combines, and keepdim. amax and amin take the loop
+    in ``test_reduce.py``'s edge-fold NaN rows."""
     shape = (4, 8, 256)
     smoke, full = pytest.mark.smoke, pytest.mark.full
-    first = {"var": torch.float32, "std": torch.float32, "var_mean": torch.float32}
-    first.update(all=torch.bool, any=torch.bool)
+    f16, f32 = torch.float16, torch.float32
     cases = [
-        pytest.param(k, shape, False, first.get(k, torch.float16), marks=smoke)
-        for k in _OPS
-        if k not in ("logsumexp", "count_nonzero")
+        ("sum", False, f16, smoke, 0),
+        ("sum", False, f32, smoke, 12),
+        ("all", False, torch.bool, smoke, 10),
+        ("mean", False, f16, full, 1),
+        ("var", False, f32, full, 4),
+        ("std", False, f32, full, 5),
+        ("var_mean", False, f32, full, 6),
+        ("any", False, torch.bool, full, 11),
+        ("l2", False, f16, full, 8),
+        ("l2", False, f32, full, 13),
+        ("sum", True, f16, full, 14),
     ]
-    cases += [pytest.param(k, shape, False, torch.float32, marks=smoke) for k in ("sum", "l2")]
-    cases += [pytest.param(k, shape, True, torch.float16, marks=full) for k in ("sum", "l2")]
-    return cases
+    return [
+        pytest.param(k, shape, keepdim, dtype, marks=tier, id=f"{k}-shape{i}-{keepdim}-dtype{i}")
+        for k, keepdim, dtype, tier, i in cases
+    ]
 
 
 @pytest.mark.parametrize("name, shape, keepdim, dtype", _dim_none_cases())
@@ -276,10 +293,10 @@ def test_cluster_split_follows_the_sm_count() -> None:
         pytest.param(
             (1001, 4104), torch.float16, marks=pytest.mark.smoke, id="ragged-rows-and-line"
         ),
-        pytest.param((1024, 512), torch.float32, marks=pytest.mark.smoke, id="cluster-8"),
         pytest.param(
             (1001, 4104), torch.float32, marks=pytest.mark.smoke, id="cluster-1-partial-line"
         ),
+        pytest.param((1024, 512), torch.float32, marks=pytest.mark.full, id="cluster-8"),
         pytest.param(
             (3, 65536), torch.bfloat16, marks=pytest.mark.full, id="fewer-rows-than-groups"
         ),
@@ -438,17 +455,19 @@ def test_edge_axes_route_by_the_row_a_block_holds_in_flight(lead: int, folds: bo
         compare_outputs(out, ref, (verification or reduction_verification)(dtype))
 
 
-# Logical reduce ops: all, any, count_nonzero
-
-
-# Vector norm ops: l1, l2, inf
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize("name", [k for k in _OPS if k not in ("logsumexp", "l1", "l2", "inf")])
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("sum", marks=pytest.mark.smoke),
+        pytest.param("var", marks=pytest.mark.smoke),
+        pytest.param("all", marks=pytest.mark.smoke),
+        pytest.param("amax", marks=pytest.mark.full),
+        pytest.param("count_nonzero", marks=pytest.mark.full),
+    ],
+)
 def test_the_default_dim_reduces_every_axis(name: str) -> None:
     """The manifest declares ``default: null`` on ``dim``: the op built without one reduces
-    every axis."""
+    every axis. One op per constructor that declares the default."""
     x = _input(name, (2, 4, 8), torch.float16)
     got = _OPS[name][0]()(x)
     want = _build(name, dim=None)(x)
@@ -460,17 +479,14 @@ def test_the_default_dim_reduces_every_axis(name: str) -> None:
 @pytest.mark.parametrize(
     "name, empty_dim, keepdim",
     [
-        ("sum", [], False),
-        ("mean", (), True),
-        ("amin", [], False),
-        ("amax", [], False),
-        ("count_nonzero", [], False),
-        ("std", [], False),
-        ("var", [], False),
-        ("var_mean", [], False),
+        pytest.param("sum", [], False, id="sum-empty_dim0-False"),
+        pytest.param("mean", (), True, id="mean-empty_dim1-True"),
+        # The one logical op whose empty dim reduces every axis.
+        pytest.param("count_nonzero", [], False, id="count_nonzero-empty_dim4-False"),
     ],
 )
 def test_an_empty_dim_reduces_every_axis(name: str, empty_dim, keepdim: bool) -> None:
+    """The op maps an empty dim to every axis before any kernel is chosen."""
     x = torch.randn(2, 3, 4, dtype=torch.float16, device=run_device())
     got = _build(name, dim=empty_dim, keepdim=keepdim)(x)
     want = _build(name, dim=None, keepdim=keepdim)(x)
@@ -519,13 +535,20 @@ def test_empty_dim_noop_answers_without_a_target(op_cls: type) -> None:
     compare_outputs(out, x != 0, reduction_verification(torch.bool))
 
 
-@pytest.mark.smoke
-@pytest.mark.parametrize("name", ["sum", "mean", "amax", "amin"])
 @pytest.mark.parametrize(
-    "dim", [pytest.param((0, 2), id="dim=tuple"), pytest.param(None, id="dim=None")]
+    "name",
+    [
+        pytest.param("sum", marks=pytest.mark.smoke),
+        pytest.param("amax", marks=pytest.mark.smoke),
+        pytest.param("amin", marks=pytest.mark.smoke),
+        # Fills sum's identity; differs only in the divisor.
+        pytest.param("mean", marks=pytest.mark.full),
+    ],
 )
+@pytest.mark.parametrize("dim", [pytest.param((0, 2), id="dim=tuple")])
 def test_arithmetic_reduce_unaligned_innermost(name: str, dim) -> None:
-    """An innermost extent of 255, off every tile multiple, takes the masked-load boundary
-    whose fill is each op's identity; ``dim=-1`` there is test_reduce.py's ``(128, 300)``."""
+    """An innermost extent of 255 under a kept axis takes the edge kernel's masked-load
+    boundary, whose fill is each op's identity. ``dim=None`` flattens to whole vectors;
+    ``dim=-1`` there is test_reduce.py's ``(128, 300)``."""
     torch.manual_seed(0)
     _check(name, torch.randn(4, 8, 255, dtype=torch.float16, device=run_device()), dim)

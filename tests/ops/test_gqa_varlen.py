@@ -92,38 +92,13 @@ class GQAVarlenFwdFixture(FixtureBase):
                     8,
                     2,
                     64,
-                    True,
-                    128,
-                    -1,
-                    torch.float16,
-                    marks=pytest.mark.full,
-                ),  # causal + wl
-                pytest.param(
-                    2,
-                    [256, 512],
-                    [256, 512],
-                    8,
-                    2,
-                    64,
                     False,
                     -1,
                     -1,
                     torch.float16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q5-seqlens_k5-8-2-64-False--1--1-dtype5",
                 ),  # bidirectional
-                pytest.param(
-                    2,
-                    [256, 512],
-                    [256, 512],
-                    8,
-                    2,
-                    64,
-                    False,
-                    64,
-                    64,
-                    torch.float16,
-                    marks=pytest.mark.full,
-                ),  # window
                 # KV-cache: seqlen_k > seqlen_q (offset > 0)
                 pytest.param(
                     2,
@@ -137,6 +112,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     -1,
                     torch.float16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q7-seqlens_k7-8-2-64-True--1--1-dtype7",
                 ),  # causal kvcache
                 pytest.param(
                     2,
@@ -150,6 +126,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     -1,
                     torch.float16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q8-seqlens_k8-8-2-64-True-128--1-dtype8",
                 ),  # causal+wl kvcache
                 pytest.param(
                     2,
@@ -163,6 +140,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     64,
                     torch.float16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q9-seqlens_k9-8-2-64-False-64-64-dtype9",
                 ),  # window kvcache
                 # bfloat16
                 pytest.param(
@@ -177,6 +155,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     64,
                     torch.bfloat16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q10-seqlens_k10-8-2-64-False-64-64-dtype10",
                 ),  # window bf16
                 # GQA ratios
                 pytest.param(
@@ -191,6 +170,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     -1,
                     torch.float16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q11-seqlens_k11-8-8-64-True--1--1-dtype11",
                 ),  # MHA 1:1
                 pytest.param(
                     2,
@@ -204,6 +184,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     -1,
                     torch.float16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q12-seqlens_k12-16-1-64-True--1--1-dtype12",
                 ),  # ratio 16:1
                 # Right window only
                 pytest.param(
@@ -218,6 +199,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     64,
                     torch.float16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q13-seqlens_k13-8-2-64-False--1-64-dtype13",
                 ),  # right window
                 # wl=0 boundary
                 pytest.param(
@@ -232,6 +214,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     -1,
                     torch.float16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q14-seqlens_k14-8-2-64-True-0--1-dtype14",
                 ),  # wl=0
                 # Regression: a window at D=256 reached the sliding-window kernel, whose
                 # tiles need 394240 bytes of shared memory, and failed at launch; the
@@ -248,6 +231,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     -1,
                     torch.bfloat16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q15-seqlens_k15-8-2-256-True-64--1-dtype15",
                 ),  # D=256 causal+wl
                 # D=512 stages the score tile through shared memory: two warpgroups where
                 # shared memory allows it, a 32-row tile on one warpgroup where it does not
@@ -263,6 +247,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     -1,
                     torch.bfloat16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q16-seqlens_k16-8-2-512-True--1--1-dtype16",
                 ),  # D=512 causal, partial tiles
                 pytest.param(
                     2,
@@ -276,6 +261,7 @@ class GQAVarlenFwdFixture(FixtureBase):
                     -1,
                     torch.float16,
                     marks=pytest.mark.full,
+                    id="2-seqlens_q17-seqlens_k17-8-2-512-True--1--1-dtype17",
                 ),  # D=512 causal kvcache
             ],
         ),
@@ -380,67 +366,58 @@ def test_varlen_handles_empty_requests_and_per_request_kv(
     check(workload, op, *workload.gen_inputs())
 
 
+_RAGGED = ([129, 65, 6, 0, 300], [33, 131, 2, 0, 400])
+_EMPTY_KV = ([65, 129, 128], [129, 65, 0])
+_BATCH_64 = (([0, 1, 17, 130] * 16)[:64], ([0, 200, 17, 130] * 16)[:64])
+_BATCH_65 = (([0, 1, 17, 130] * 17)[:65], ([0, 200, 17, 130] * 17)[:65])
+_SOFTCAP = {"sm_scale": 0.125, "softcap": 5.0}
+
+
 @pytest.mark.sm90
-@pytest.mark.parametrize("dim", [64, 128])
 @pytest.mark.parametrize(
-    "q_lens, kv_lens, is_causal, options, key",
+    "q_lens, kv_lens, is_causal, options, key, dim",
     [
+        # Wide calls: three consumer warpgroups at head dim 64, two at 128.
         pytest.param(
-            [129, 65, 6, 0, 300],
-            [33, 131, 2, 0, 400],
-            True,
-            {},
-            "gqa_varlen_ws",
-            marks=pytest.mark.smoke,
-            id="causal-ragged",
+            *_RAGGED, True, {}, "gqa_varlen_ws", 64, marks=pytest.mark.smoke, id="causal-ragged-64"
         ),
         pytest.param(
-            [65, 129, 128],
-            [129, 65, 0],
-            False,
-            {"sm_scale": 0.125, "softcap": 5.0},
-            "gqa_varlen_ws",
-            marks=pytest.mark.full,
-            id="bidirectional-softcap-empty-kv",
+            *_RAGGED, True, {}, "gqa_varlen_ws", 128, marks=pytest.mark.smoke,
+            id="causal-ragged-128",
+        ),
+        pytest.param(
+            *_EMPTY_KV, False, _SOFTCAP, "gqa_varlen_ws", 64, marks=pytest.mark.full,
+            id="bidirectional-softcap-empty-kv-64",
+        ),
+        pytest.param(
+            *_EMPTY_KV, False, _SOFTCAP, "gqa_varlen_ws", 128, marks=pytest.mark.full,
+            id="bidirectional-softcap-empty-kv-128",
         ),
         # No KV at all: TMA needs an extent, so the general kernel serves.
         pytest.param(
-            [4, 128], [0, 0], True, {}, "gqa_varlen", marks=pytest.mark.full, id="all-kv-empty"
+            [4, 128], [0, 0], True, {}, "gqa_varlen", 128, marks=pytest.mark.full,
+            id="all-kv-empty-128",
         ),
         # More requests than the warp-specialized kernel's shared prefix holds.
         pytest.param(
-            [1] * 449, [1] * 449, True, {}, "gqa_varlen", marks=pytest.mark.full, id="batch-449"
+            [1] * 449, [1] * 449, True, {}, "gqa_varlen", 128, marks=pytest.mark.full,
+            id="batch-449-128",
+        ),
+        # Narrow calls of ranked (64) and unranked (65) requests, on the four-stage program
+        # at head dim 64 and the two-stage one at 128.
+        pytest.param(
+            *_BATCH_64, True, {}, "gqa_varlen_ws", 64, marks=pytest.mark.full, id="batch-64-64"
         ),
         pytest.param(
-            ([0, 1, 17, 130] * 16)[:64],
-            ([0, 200, 17, 130] * 16)[:64],
-            True,
-            {},
-            "gqa_varlen_ws",
-            marks=pytest.mark.full,
-            id="batch-64",
-        ),
-        pytest.param(
-            ([0, 1, 17, 130] * 17)[:65],
-            ([0, 200, 17, 130] * 17)[:65],
-            True,
-            {},
-            "gqa_varlen_ws",
-            marks=pytest.mark.full,
-            id="batch-65",
+            *_BATCH_65, True, {}, "gqa_varlen_ws", 128, marks=pytest.mark.full, id="batch-65-128"
         ),
         # A rotated width of 10 rotates an odd number of pairs per half.
         pytest.param(
-            [256, 130],
-            [300, 130],
-            True,
-            {"pos_encoding_mode": "rope", "rotary_dim": 10},
-            "gqa_varlen_ws",
-            marks=pytest.mark.full,
-            id="rope-odd-half",
+            [256, 130], [300, 130], True, {"pos_encoding_mode": "rope", "rotary_dim": 10},
+            "gqa_varlen_ws", 128, marks=pytest.mark.full, id="rope-odd-half-128",
         ),
     ],
-)
+)  # fmt: skip
 def test_varlen_ws_dims_serve_ragged_requests_on_sm90(
     q_lens: list[int], kv_lens: list[int], is_causal: bool, options: dict, key: str, dim: int
 ) -> None:
@@ -838,6 +815,7 @@ def test_varlen_refuses_head_dim_72_where_the_ws_kernel_cannot_before_building(
             marks=pytest.mark.smoke,
             id="odd-half-packed",
         ),
+        # Head dim 256 reaches the general kernel on SM90 too.
         pytest.param(
             [256, 130],
             [300, 130],
@@ -847,17 +825,6 @@ def test_varlen_refuses_head_dim_72_where_the_ws_kernel_cannot_before_building(
             -1,
             marks=pytest.mark.full,
             id="odd-half-general",
-        ),
-        # Head dim 256 reaches the general kernel on SM90 too.
-        pytest.param(
-            [256, 130],
-            [300, 130],
-            256,
-            10,
-            "neox",
-            -1,
-            marks=pytest.mark.full,
-            id="odd-half-general-split",
         ),
         pytest.param(
             [256, 128], [256, 128], 128, None, "neox", -1, marks=pytest.mark.full, id="neox-full"
@@ -950,19 +917,17 @@ def test_varlen_rope_rotates_at_per_request_positions(
     ("q_len", "kv_len", "is_causal", "left", "visible"),
     [
         # A square causal request sees the lower triangle.
-        (8, 8, True, -1, 36),
+        pytest.param(8, 8, True, -1, 36, marks=pytest.mark.smoke),
         # Without a causal mask every query sees every key.
-        (8, 8, False, -1, 64),
-        # Bottom-right aligned: query i of 2 against 6 keys sees keys 0..i+4.
-        (2, 6, True, -1, 11),
+        pytest.param(8, 8, False, -1, 64, marks=pytest.mark.smoke),
         # The first four of 6 queries against 2 keys see nothing, never a negative count.
-        (6, 2, True, -1, 3),
-        # A left window of 3 caps each row at 4 keys.
-        (2, 6, True, 3, 8),
-        (8, 8, True, 3, 26),
+        pytest.param(6, 2, True, -1, 3, marks=pytest.mark.smoke),
+        # Bottom-right aligned: query i of 2 against 6 keys sees keys 0..i+4.
+        pytest.param(2, 6, True, -1, 11, marks=pytest.mark.full),
+        # A left window of 3 caps the rows past the third at 4 keys.
+        pytest.param(8, 8, True, 3, 26, marks=pytest.mark.full),
     ],
 )
-@pytest.mark.smoke
 def test_visible_scores_follow_alignment_mask_and_window(
     q_len: int, kv_len: int, is_causal: bool, left: int, visible: int
 ) -> None:

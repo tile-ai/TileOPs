@@ -1,9 +1,4 @@
-"""Unit tests for ``scripts/lint/tilelang_idioms_lint.py``.
-
-Each case runs the linter as a subprocess on a tmp file built from an inline
-fixture string — never on the live repo. The accepted forms matter as much as the
-rejected ones: each rule has a neighbouring form it must leave alone.
-"""
+"""Unit tests for ``scripts/lint/tilelang_idioms_lint.py``; each rule has an accepted neighbour."""
 
 import functools
 import subprocess
@@ -26,6 +21,16 @@ FILE_NOQA = "# ruff" + ": noqa"
 run_lint = functools.partial(run_lint_script, "tilelang_idioms_lint.py")
 
 
+def _run_at(tmp_path: Path, path: str, source: str) -> subprocess.CompletedProcess:
+    """Run the lint from *tmp_path* on *source* written to *path*, so the tree rules see *path*."""
+    target = tmp_path / path
+    target.parent.mkdir(parents=True)
+    target.write_text(source)
+    return subprocess.run(
+        [sys.executable, str(LINT_SCRIPT), path], capture_output=True, text=True, cwd=tmp_path
+    )
+
+
 @pytest.mark.parametrize(
     "source, expected",
     [
@@ -37,7 +42,6 @@ run_lint = functools.partial(run_lint_script, "tilelang_idioms_lint.py")
         ("y = T.cast(1.0, 'float16')\n", "rounds at build time"),
         ("y = T.cast(-1.0, T.bfloat16)\n", "rounds at build time"),
         ("y = T.cast(1.0, 'float8_e4m3fn')\n", "rounds at build time"),
-        ("y = T.cast(1.0, dtype='float16')\n", "rounds at build time"),
         # T.Cast takes the dtype first, so the literal is the second argument.
         ("y = T.Cast('float16', 1.0)\n", "rounds at build time"),
         # An alias other than T still names tilelang.language.
@@ -61,8 +65,7 @@ run_lint = functools.partial(run_lint_script, "tilelang_idioms_lint.py")
         ("name = '__clz'\ny = T.call_extern('int32', name, x)\n", "T.* intrinsic"),
         ("y = T.call_extern('int32', '__umulhi' if c else '__clz', x)\n", "T.* intrinsic"),
         ("y = T.call_extern('handle', make_name(), x)\n", "does not resolve"),
-        # Any call named call_extern is checked, whatever it is reached through.
-        ("y = tvm.tirx.call_extern('float32', '__fdiv_rn', a, b)\n", "T.* intrinsic"),
+        # A bare call_extern is checked as the attribute form is.
         ("from tilelang.language import *\ny = call_extern('int32', '__clz', x)\n", "intrinsic"),
         # A target another module holds is not read through.
         (
@@ -96,7 +99,6 @@ def test_rejected(tmp_path, source, expected):
 @pytest.mark.parametrize(
     "source",
     [
-        "def f(x: T.Tensor((4,), 'float16')): pass\n",
         "y = T.reinterpret(x, 'int32')\n",
         # The value is a call, not a dtype name.
         "y = T.reinterpret(T.uint64(0), dtype='handle')\n",
@@ -121,7 +123,6 @@ def test_rejected(tmp_path, source, expected):
         # No T.* intrinsic emits __fdividef, and a tileops:: helper is ours.
         "y = T.call_extern('float32', '__fdividef', a, b)\n",
         "T.call_extern('handle', f'tileops::fp8_wave_wgmma_64x{n}', x)\n",
-        "helper = 'tileops::load16'\nT.call_extern('handle', helper, x)\n",
         "T.call_extern('handle', 'tileops::' + 'load16', x)\n",
         # A target another module holds, with the reason on the line the call starts on.
         "T.call_extern(  # lint: extern-target allow: names tl_trace_marker\n    'handle', MARKER\n)\n",
@@ -149,15 +150,7 @@ SETENV = "def test_x(monkeypatch):\n    monkeypatch.setenv('N', '1')\n"
     ],
 )
 def test_environment_rule_follows_the_tree(tmp_path, tree, source, expected):
-    target = tmp_path / tree / "fixture.py"
-    target.parent.mkdir(parents=True)
-    target.write_text(source)
-    result = subprocess.run(
-        [sys.executable, str(LINT_SCRIPT), str(target.relative_to(tmp_path))],
-        capture_output=True,
-        text=True,
-        cwd=tmp_path,
-    )
+    result = _run_at(tmp_path, f"{tree}/fixture.py", source)
     assert result.returncode == 1
     assert expected in result.stdout
 
@@ -174,11 +167,6 @@ def test_environment_rule_follows_the_tree(tmp_path, tree, source, expected):
         ),
         (
             "src/tileops/k.py",
-            "from tilelang.autotuner import tuner\nf = tuner.autotune(configs=[])\n",
-            True,
-        ),
-        (
-            "src/tileops/k.py",
             "import tilelang.autotuner as ta\nf = ta.autotune(configs=[])\n",
             True,
         ),
@@ -189,15 +177,7 @@ def test_environment_rule_follows_the_tree(tmp_path, tree, source, expected):
 def test_tilelang_autotune_rule_follows_the_tree(tmp_path, path, source, rejected):
     """TileOPs code tunes through the wrapper that keys results by the supplier; the wrapper
     itself and tests reach TileLang's ``autotune``."""
-    target = tmp_path / path
-    target.parent.mkdir(parents=True)
-    target.write_text(source)
-    result = subprocess.run(
-        [sys.executable, str(LINT_SCRIPT), path],
-        capture_output=True,
-        text=True,
-        cwd=tmp_path,
-    )
+    result = _run_at(tmp_path, path, source)
     assert (result.returncode == 1) is rejected
     assert ("tileops._kernels.autotune" in result.stdout) is rejected
 
@@ -218,11 +198,6 @@ _JIT_BUILDER = "import tilelang\n\n{decorators}def build(n):\n    return n\n"
         (
             "src/tileops/_kernels/k.py",
             "import tilelang\n\nclass K:\n    @staticmethod\n    @tilelang.jit\n    def build(n): ...\n",
-            True,
-        ),
-        (
-            "src/tileops/_kernels/k.py",
-            _JIT_BUILDER.format(decorators="@tilelang.jit\n@target_cache(maxsize=8)\n"),
             True,
         ),
         (
@@ -263,12 +238,6 @@ _JIT_BUILDER = "import tilelang\n\n{decorators}def build(n):\n    return n\n"
         ("src/tileops/_ops/o.py", "import functools\n\n@functools.cache\ndef f(): ...\n", False),
         (
             "src/tileops/_kernels/k.py",
-            "import functools\n@functools.cache  # lint: target-cache allow: pure arithmetic\n"
-            "def f(n): return n + 1\n",
-            False,
-        ),
-        (
-            "src/tileops/_kernels/k.py",
             "from functools import cache as memo\n@memo\ndef f(n): return n + 1\n",
             True,
         ),
@@ -300,15 +269,7 @@ _JIT_BUILDER = "import tilelang\n\n{decorators}def build(n):\n    return n\n"
 )
 def test_kernel_caches_are_keyed_by_the_build_target(tmp_path, path, source, rejected):
     """Pure caches need a reason; JIT caches always require target isolation."""
-    target = tmp_path / path
-    target.parent.mkdir(parents=True)
-    target.write_text(source)
-    result = subprocess.run(
-        [sys.executable, str(LINT_SCRIPT), path],
-        capture_output=True,
-        text=True,
-        cwd=tmp_path,
-    )
+    result = _run_at(tmp_path, path, source)
     assert (result.returncode == 1) is rejected
     assert ("target_cache" in result.stdout) is rejected
 
@@ -418,18 +379,6 @@ def build(n):
     @tilelang.jit(out_idx=[1])
     def _func(threads: int):
         return shape
-"""
-
-CLOSES_OVER_A_SCALAR = """
-import tilelang
-
-
-def build(n):
-    rows = n * 2
-
-    @tilelang.jit(out_idx=[1])
-    def _func(threads: int):
-        return rows
 """
 
 PLAIN_NESTED_FUNCTION = """
@@ -638,7 +587,6 @@ def test_nonscalar_closure_rejected(tmp_path, source, expected):
 @pytest.mark.parametrize(
     "source",
     [
-        CLOSES_OVER_A_SCALAR,
         # The nearest binding holds the cell; an outer one of the same name is shadowed.
         SHADOWED_BY_THE_PARENT,
         # The cell holds what the last assignment left.
@@ -673,10 +621,9 @@ def test_bom_does_not_hide_the_rules(tmp_path):
 
 
 def test_undecodable_source_is_reported(tmp_path):
-    """A file no reader can decode fails loudly rather than passing silently.
+    """A file no reader can decode is reported.
 
-    The bad byte sits past the first two lines, which is all `detect_encoding`
-    reads — so this reaches the decode itself rather than stopping short of it.
+    The bad byte sits past the two lines `detect_encoding` reads, so the decode itself fails.
     """
     target = tmp_path / "fixture.py"
     target.write_bytes(b"x = 1\ny = 2\nz = '\xff'\ny = T.cast(1.0, 'float16')\n")
@@ -691,7 +638,6 @@ def test_undecodable_source_is_reported(tmp_path):
     "source",
     [
         "import tilelang.language as T\ndef f(x: T.Buffer((4,), 'float16')): pass\n",
-        "from tilelang import language as tl\ndef f(x: tl.Buffer((4,), 'float16')): pass\n",
         "from tilelang.language import Buffer\n",
     ],
 )

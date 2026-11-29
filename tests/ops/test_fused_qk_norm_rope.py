@@ -46,18 +46,18 @@ def _case(positions, heads, kv_heads, dim, rot, dtype, cache, layout, mark, case
 
 # Each qkv dtype and each cache dtype once: the two conversions are independent casts.
 _DTYPES = tuple(
-    _case(_packed(5, 3), 4, 2, 128, 128, t, c, "neox", _SMOKE, f"{t}-{c}")
-    for t, c in (("bfloat16", "bfloat16"), ("float16", "float16"), ("bfloat16", "float32"))
+    _case(_packed(5, 3), 4, 2, 128, 128, t, c, "neox", mark, f"{t}-{c}")
+    for t, c, mark in (
+        ("bfloat16", "bfloat16", _SMOKE),
+        ("float16", "float16", _SMOKE),
+        ("bfloat16", "float32", _FULL),
+    )
 )
 
 # A head is D / (2 vec) lanes of two vec-wide accesses, padded to a power of two; a CTA is
 # 64 threads. One case per path through that mapping.
 _PATHS = (
-    _case(
-        _packed(4, 4), 4, 2, 128, 128, "bfloat16", "bfloat16", "interleaved", _SMOKE, "interleaved"
-    ),
     # Lanes past R / (2 vec) hold passed-through pairs.
-    _case(_packed(9), 6, 2, 128, 64, "bfloat16", "bfloat16", "neox", _SMOKE, "neox-partial"),
     _case(
         _packed(9),
         6,
@@ -70,11 +70,9 @@ _PATHS = (
         _SMOKE,
         "interleaved-partial",
     ),
+    _case(_packed(9), 6, 2, 128, 64, "bfloat16", "bfloat16", "neox", _FULL, "neox-partial"),
     # Six lanes a head padded to eight; the two padding lanes hold nothing.
-    _case(_packed(5), 3, 1, 96, 96, "bfloat16", "bfloat16", "neox", _SMOKE, "six-lanes"),
-    # Six q and k heads, the last CTA of each token holding two heads of eight.
-    _case(_packed(3, 2), 5, 1, 64, 64, "bfloat16", "bfloat16", "neox", _SMOKE, "head-tail"),
-    _case([3], 4, 2, 128, 128, "bfloat16", "bfloat16", "neox", _SMOKE, "one-token"),
+    _case(_packed(5), 3, 1, 96, 96, "bfloat16", "bfloat16", "neox", _FULL, "six-lanes"),
     # R / 2 = 20 is no multiple of 8: 4-value accesses.
     _case(_packed(4), 2, 1, 64, 40, "bfloat16", "bfloat16", "neox", _FULL, "vec-4"),
     # D = 12: 2-value accesses, three lanes a head padded to four.
@@ -82,7 +80,8 @@ _PATHS = (
     # R = 2: 1-value accesses, 32 lanes a head.
     _case(_packed(3), 2, 1, 64, 2, "bfloat16", "bfloat16", "neox", _FULL, "vec-1"),
     _case(_packed(4), 2, 2, 256, 256, "bfloat16", "bfloat16", "neox", _FULL, "dim-256"),
-    # One decode token a sequence, at positions far apart, the last the cache's last row.
+    # One decode token a sequence, at positions far apart, the last the cache's last row; ten
+    # q and k heads, the second CTA of each token holding two heads of eight.
     _case(
         [4095, 0, 1777, 3],
         8,
@@ -97,7 +96,8 @@ _PATHS = (
     ),
 )
 
-_CASES = _DTYPES + _PATHS
+# Smoke cases lead: both qkv dtypes, then the interleaved layout with passed-through pairs.
+_CASES = _DTYPES[:2] + _PATHS[:1] + _DTYPES[2:] + _PATHS[1:]
 
 
 @pytest.mark.parametrize(
@@ -230,11 +230,10 @@ def test_fused_qk_norm_rope_mrope(
     "positions_max",
     [
         pytest.param(4096, marks=_SMOKE, id="qwen3.8-27b"),
-        pytest.param(4128, marks=_FULL, id="qwen3.8-27b-4128"),
     ],
 )
 def test_fused_qk_norm_rope_graph_replay(positions_max) -> None:
-    """Qwen3.8-27B's decode call at max_seq_len 4096 or 4128, one text token with zero-centered
+    """Qwen3.8-27B's decode call at max_seq_len 4096, one text token with zero-centered
     norms and interleaved multimodal RoPE (MRoPE) on part of each head. Every draw repeats its
     values, so the replay flips them and moves the position by one."""
     mrope = {"zero_centered": True, "mrope_section": [11, 11, 10], "mrope_interleaved": True}

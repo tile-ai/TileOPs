@@ -611,7 +611,15 @@ class TestBytesOracle:
         from tileops._perf.formulas import dsa_decode_roofline
 
         op_name = "DSADenseFwdOp"
-        for row in _manifest_rows(op_name):
+        # The smallest causal row with a tail dimension and the smallest non-causal row with a
+        # sink; the other rows differ only in extents.
+        rows = [
+            r
+            for r in _manifest_rows(op_name)
+            if r["label"] in ("ds-v32-kv4k", "dsv4-flash-csa-mtp")
+        ]
+        assert len(rows) == 2
+        for row in rows:
             call = _manifest_call(op_name, row)
             indices = call.indices
             selected = [

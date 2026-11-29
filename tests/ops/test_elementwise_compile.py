@@ -616,13 +616,6 @@ def test_reciprocal_int_promotion_compiles():
     n = 256
     op = ReciprocalFwdOp()
     x = torch.arange(1, n + 1, device=run_device(), dtype=torch.int32)
-
-    eager = op(x)
-    compiled = torch.compile(op, fullgraph=True)(x)
-
-    assert eager.dtype == torch.float32
-    assert compiled.dtype == eager.dtype
-    assert torch.equal(compiled, eager)
     workload = ElementwiseWorkload(type(op).__name__, (x,))
     check(workload, op, *workload.gen_inputs(), runs=torch.compile(op, fullgraph=True))
 

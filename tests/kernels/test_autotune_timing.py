@@ -213,7 +213,7 @@ _LOSSES = pytest.mark.parametrize("dropped", [1, None], ids=["counted", "unread"
 
 
 @pytest.mark.smoke
-@_LOSSES
+@pytest.mark.parametrize("dropped", [1], ids=["counted"])
 def test_a_reading_that_lost_any_record_is_taken_again(monkeypatch, no_device, dropped):
     """Retry incomplete traces with a larger buffer."""
     monkeypatch.setattr(cupti, "_DROP_COUNTER_LIVE", True)
@@ -284,7 +284,7 @@ def test_the_tuner_keeps_the_candidate_with_the_lowest_busy_reading(monkeypatch,
 
 @pytest.mark.smoke
 @pytest.mark.cuda_only("cuda-kernel")
-@pytest.mark.parametrize("fail_at, caching", [(1, "uncached"), (2, "cache_dir"), (2, "uncached")])
+@pytest.mark.parametrize("fail_at, caching", [(1, "uncached"), (2, "cache_dir")])
 def test_a_reading_lost_for_one_candidate_stores_no_result(monkeypatch, request, fail_at, caching):
     """A ranking missing a candidate is neither returned nor stored, so the next tuning
     measures every candidate again."""

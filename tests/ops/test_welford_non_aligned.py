@@ -14,19 +14,16 @@ _OPS = {"var": VarFwdOp, "std": StdFwdOp, "var_mean": VarMeanFwdOp}
 
 
 def _row_cases() -> list:
-    """Every op one above the alignment at both 16-bit dtypes is smoke; the shared Welford
-    kernel's padding amounts follow on var: heavy (7, 33), moderate (100), one below the
-    alignment (255) and a partial second tile (513)."""
-    cases = [
-        pytest.param(k, 32, 257, dtype, marks=pytest.mark.smoke)
-        for k in _OPS
-        for dtype in (torch.float16, torch.bfloat16)
+    """One above the alignment at bf16 for each op and at fp16, and a row shorter than the
+    padding. ``test_reduce.py`` reduces every variance op over a 255-wide fp16 row."""
+    smoke, full = pytest.mark.smoke, pytest.mark.full
+    return [
+        pytest.param("var", 32, 257, torch.float16, marks=smoke, id="var-32-257-dtype0"),
+        pytest.param("var", 32, 257, torch.bfloat16, marks=smoke, id="var-32-257-dtype1"),
+        pytest.param("std", 32, 257, torch.bfloat16, marks=smoke, id="std-32-257-dtype3"),
+        pytest.param("var_mean", 32, 257, torch.bfloat16, marks=smoke, id="var_mean-32-257-dtype5"),
+        pytest.param("var", 32, 7, torch.float16, marks=full, id="var-32-7-dtype6"),
     ]
-    cases += [
-        pytest.param("var", 32, n, torch.float16, marks=pytest.mark.full)
-        for n in (7, 33, 100, 255, 513)
-    ]
-    return cases
 
 
 @pytest.mark.parametrize("op_kind, m, n, dtype", _row_cases())
@@ -36,18 +33,28 @@ def test_welford_non_aligned_rows(op_kind: str, m: int, n: int, dtype: torch.dty
 
 
 def _nd_cases() -> list:
-    """Leading axes folded into rows, and two reduced axes flattening to 255, 63 and 258."""
-    cases = [
-        pytest.param(k, (2, 5, 51), [1, 2], False, torch.float16, marks=pytest.mark.smoke)
-        for k in _OPS
+    """Two reduced axes flattening to 255 and 63."""
+    smoke = pytest.mark.smoke
+    return [
+        pytest.param(
+            "var",
+            (2, 5, 51),
+            [1, 2],
+            False,
+            torch.float16,
+            marks=smoke,
+            id="var-shape0-dim0-False-dtype0",
+        ),
+        pytest.param(
+            "var",
+            (4, 7, 9),
+            [1, 2],
+            False,
+            torch.bfloat16,
+            marks=smoke,
+            id="var-shape4-dim4-False-dtype4",
+        ),
     ]
-    cases += [
-        pytest.param("var", (2, 16, 255), -1, False, torch.float16, marks=pytest.mark.smoke),
-        pytest.param("var", (4, 7, 9), [1, 2], False, torch.bfloat16, marks=pytest.mark.smoke),
-        pytest.param("var", (3, 3, 86), [1, 2], False, torch.float16, marks=pytest.mark.full),
-        pytest.param("var_mean", (2, 5, 51), [1, 2], True, torch.float16, marks=pytest.mark.full),
-    ]
-    return cases
 
 
 @pytest.mark.parametrize("op_kind, shape, dim, keepdim, dtype", _nd_cases())

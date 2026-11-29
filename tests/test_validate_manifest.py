@@ -90,6 +90,45 @@ class TestSchema:
         errors = validator._key_format_errors("SoftmaxOp", {"SoftmaxOp", "SoftmaxFwdOp"})
         assert any("direction suffix" in e and "SoftmaxFwdOp" in e for e in errors), errors
 
+    def test_a_key_that_is_no_string_is_reported(self, validator):
+        entry = {"family": "probe"}
+        assert validator._schema_errors(1, entry, {1: entry}) == [
+            "[schema] 1: the key is not an op class name `<Name>FwdOp`"
+        ]
+
+
+class TestFamily:
+    """`family` names a tileops module that exports an implemented entry's class."""
+
+    def test_an_unknown_module_is_reported(self, validator):
+        errors = validator._family_errors("ProbeFwdOp", {"family": "missing"})
+        assert errors == ["[schema] ProbeFwdOp: family 'missing' is not a tileops module"]
+
+    def test_an_implemented_key_is_an_exported_class(self, validator, monkeypatch):
+        def DemoFwdOp():
+            pass
+
+        module = types.ModuleType("tileops.demo")
+        module.__spec__ = importlib.machinery.ModuleSpec("tileops.demo", None)
+        module.DemoFwdOp, module.__all__ = DemoFwdOp, ["DemoFwdOp"]
+        monkeypatch.setitem(sys.modules, "tileops.demo", module)
+        entry = {"family": "demo", "status": "implemented"}
+        assert any(
+            "does not export the class" in e for e in validator._family_errors("DemoFwdOp", entry)
+        )
+
+
+def test_the_schema_level_leaves_the_signature_unchecked(validator, tmp_path):
+    entry = _entry()
+    entry["signature"]["outputs"]["output"]["shape"] = "[M, Q]"
+    path = _write_manifest(tmp_path, {"ProbeFwdOp": entry})
+    errors, _ = validator.validate_manifest(manifest_path=path, repo_root=tmp_path)
+    assert any("'Q' is not declared" in e for e in errors), errors
+    errors, _ = validator.validate_manifest(
+        manifest_path=path, repo_root=tmp_path, levels=frozenset({"schema"})
+    )
+    assert errors == [], errors
+
 
 def test_schema_does_not_import_reference_packages(validator, monkeypatch, tmp_path):
     ref = "uninstalled_baseline.ops.forward"

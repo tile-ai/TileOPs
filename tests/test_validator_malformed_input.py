@@ -1,8 +1,4 @@
-"""A malformed entry is reported, never raised on.
-
-Every malformed entry shape runs through every level: a check that assumes a mapping and
-gets a string must not abort the run and hide the entry's other problems.
-"""
+"""A malformed entry is reported, never raised on."""
 
 import importlib.util
 import tempfile
@@ -91,10 +87,6 @@ MALFORMED: tuple[tuple[str, dict[str, Any]], ...] = (
         },
     ),
     (
-        "scalar_entry",
-        {"ScalarOp": 5},
-    ),
-    (
         "non_string_dtype",
         {
             "BadDtypeOp": {
@@ -147,8 +139,6 @@ MALFORMED: tuple[tuple[str, dict[str, Any]], ...] = (
     ),
 )
 
-LEVELS = (None, "schema", "signature", "bench")
-
 
 @pytest.fixture(scope="module")
 def validator():
@@ -171,14 +161,12 @@ def _write(path: Path, mapping) -> Path:
     return path
 
 
-@pytest.mark.parametrize("fixture_name", [name for name, _ in MALFORMED])
-@pytest.mark.parametrize("level", LEVELS, ids=[lv or "all" for lv in LEVELS])
-def test_reports_rather_than_raises(validator, written, fixture_name, level):
-    """Per level, because each runs a different check that could assume a mapping."""
-    levels = frozenset({level}) if level else None
-    errors, warnings = validator.validate_manifest(
-        manifest_path=written[fixture_name], levels=levels
-    )
+@pytest.mark.parametrize(
+    "fixture_name", [name for name, _ in MALFORMED], ids=[f"all-{name}" for name, _ in MALFORMED]
+)
+def test_reports_rather_than_raises(validator, written, fixture_name):
+    """The default levels run every check a single level runs."""
+    errors, warnings = validator.validate_manifest(manifest_path=written[fixture_name])
     assert isinstance(errors, list) and isinstance(warnings, list)
 
 

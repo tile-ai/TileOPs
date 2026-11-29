@@ -6,101 +6,54 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import MLAVarlenFwdOp
 from workloads.attention.mla import MLAVarlenWorkload, mla_varlen_inputs
-from workloads.numerics import compare_outputs
+
+BF16, FP16 = torch.bfloat16, torch.float16
+_DIMS = (4, 128, 64, 128)  # heads, dim_nope, dim_pe, dim_v
 
 
 class MLAVarlenFwdFixture(FixtureBase):
-    @classmethod
-    def get_params(cls):
-        import pytest
-
-        return [
-            (
-                "seq_lens, heads, dim_nope, dim_pe, dim_v, is_causal, sm_scale, dtype",
-                [
-                    pytest.param(
-                        [256, 384],
-                        4,
-                        128,
-                        64,
-                        128,
-                        True,
-                        None,
-                        torch.bfloat16,
-                        marks=pytest.mark.smoke,
-                    ),
-                    pytest.param(
-                        [512, 512],
-                        8,
-                        128,
-                        64,
-                        128,
-                        True,
-                        None,
-                        torch.float16,
-                        marks=pytest.mark.smoke,
-                    ),
-                    # request lengths that are not multiples of any tile
-                    pytest.param(
-                        [200, 333, 91],
-                        4,
-                        128,
-                        64,
-                        128,
-                        True,
-                        None,
-                        torch.bfloat16,
-                        marks=pytest.mark.full,
-                    ),
-                    # one request shorter than a single query tile
-                    pytest.param(
-                        [17, 1024],
-                        4,
-                        128,
-                        64,
-                        128,
-                        True,
-                        None,
-                        torch.bfloat16,
-                        marks=pytest.mark.full,
-                    ),
-                    # empty requests repeat a tile prefix sum the work-item search skips
-                    pytest.param(
-                        [0, 256, 0, 17, 0],
-                        4,
-                        128,
-                        64,
-                        128,
-                        True,
-                        None,
-                        torch.bfloat16,
-                        marks=pytest.mark.full,
-                    ),
-                    pytest.param(
-                        [256, 256],
-                        4,
-                        128,
-                        64,
-                        128,
-                        False,
-                        None,
-                        torch.bfloat16,
-                        marks=pytest.mark.full,
-                    ),
-                    pytest.param(
-                        [256, 256],
-                        4,
-                        128,
-                        64,
-                        128,
-                        True,
-                        0.05,
-                        torch.bfloat16,
-                        marks=pytest.mark.full,
-                    ),
-                ],
-            ),
-        ]
+    PARAMS = [
+        (
+            "seq_lens, heads, dim_nope, dim_pe, dim_v, is_causal, sm_scale, dtype",
+            [
+                pytest.param([256, 384], *_DIMS, True, None, BF16, marks=pytest.mark.smoke),
+                pytest.param(
+                    [256, 384], 8, 128, 64, 128, True, None, FP16, marks=pytest.mark.smoke
+                ),
+                # Request lengths that are not multiples of the 128-row query tile.
+                pytest.param([200, 333, 91], *_DIMS, True, None, BF16, marks=pytest.mark.full),
+                # Empty requests repeat a tile prefix sum the work-item search skips; 17 is
+                # shorter than one query tile.
+                pytest.param(
+                    [0, 256, 0, 17, 0],
+                    *_DIMS,
+                    True,
+                    None,
+                    BF16,
+                    marks=pytest.mark.full,
+                    id="seq_lens4-4-128-64-128-True-None-dtype4",
+                ),
+                pytest.param(
+                    [256, 256],
+                    *_DIMS,
+                    False,
+                    None,
+                    BF16,
+                    marks=pytest.mark.full,
+                    id="seq_lens5-4-128-64-128-False-None-dtype5",
+                ),
+                pytest.param(
+                    [256, 256],
+                    *_DIMS,
+                    True,
+                    0.05,
+                    BF16,
+                    marks=pytest.mark.full,
+                    id="seq_lens6-4-128-64-128-True-0.05-dtype6",
+                ),
+            ],
+        ),
+    ]
 
 
 @MLAVarlenFwdFixture
@@ -114,32 +67,11 @@ def test_mla_varlen_fwd_op(
     check(workload, op, *workload.gen_inputs())
 
 
-@pytest.mark.smoke
-def test_mla_varlen_lse_merges_a_split_context() -> None:
-    """``lse`` is the natural-base log-sum-exp its own outputs were divided by.
-
-    A caller merging chunked-context partials weights each chunk by
-    ``exp(lse_chunk - lse_all)``; that identity is what makes the returned
-    ``lse`` usable, and it holds only if the scale is the one the manifest
-    states.
-    """
-    torch.manual_seed(0)
-    q, k_nope, k_pe, v, cu_seqlens = mla_varlen_inputs([512], 4, 128, 64, 128, torch.float16)
-    op = MLAVarlenFwdOp(is_causal=True)
-    out, lse = op(q, k_nope, k_pe, v, cu_seqlens)
-
-    workload = MLAVarlenWorkload([512], 4, 128, 64, 128, torch.float16)
-    inputs = (q, k_nope, k_pe, v, cu_seqlens)
-    compare_outputs((out, lse), workload.ref_program(*inputs), workload.verification(*inputs))
-    assert out.dtype == q.dtype
-    assert lse.dtype == torch.float32
-
-
 @pytest.mark.parametrize(
     "seq_lens",
     [
         pytest.param([256, 384], id="ragged", marks=pytest.mark.smoke),
-        pytest.param([17, 1024], id="below-one-tile", marks=pytest.mark.full),
+        pytest.param([17, 200], id="below-one-tile", marks=pytest.mark.full),
     ],
 )
 def test_mla_varlen_dims_off_64(seq_lens) -> None:

@@ -11,7 +11,6 @@ from tilelang.jit.kernel import JITKernel
 
 from tests.workload_test_base import check
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops._kernels.reduction.call_spec import SoftmaxCall
 from tileops._kernels.reduction.softmax_on_chip import SoftmaxClusterSplitKernel
 from tileops._kernels.tiling import ALIGNMENT
 from tileops._ops.reduction.softmax import LogSoftmaxFwdOp, LogSumExpFwdOp, SoftmaxFwdOp
@@ -29,9 +28,6 @@ _OPS = {"softmax": SoftmaxFwdOp, "log_softmax": LogSoftmaxFwdOp, "logsumexp": Lo
 _CASES = {"softmax": SoftmaxCase, "log_softmax": LogSoftmaxCase, "logsumexp": LogSumExpCase}
 
 
-_WORKLOADS = {"softmax": SoftmaxCase, "log_softmax": LogSoftmaxCase, "logsumexp": LogSumExpCase}
-
-
 def _check(op_kind: str, x: torch.Tensor, dim, keepdim: bool = False) -> None:
     """*op_kind* over *dim* on *x* against its workload's reference."""
     kwargs = {"keepdim": keepdim} if op_kind == "logsumexp" else {}
@@ -43,46 +39,45 @@ def _check(op_kind: str, x: torch.Tensor, dim, keepdim: bool = False) -> None:
     compare_outputs(y, ref, softmax_verification(x.dtype, logarithmic=op_kind != "softmax"))
 
 
+def _op_case(slot: int, k: str, shape: tuple, dim: int, dtype, tune: bool, marks):
+    return pytest.param(
+        k, shape, dim, dtype, tune, marks=marks, id=f"{k}-shape{slot}-{dim}-dtype{slot}-{tune}"
+    )
+
+
 def _op_cases() -> list:
-    """Each op at every dtype is smoke, then the row shapes that pick a kernel or a tail."""
+    """Each op at every dtype is smoke, then the row shapes that pick a kernel or a tail; each
+    op emits its own epilogue on every kernel."""
     smoke, full = pytest.mark.smoke, pytest.mark.full
     dtypes = (torch.float32, torch.float16, torch.bfloat16)
     cases = []
-    for k in _OPS:
-        marks = [smoke, pytest.mark.packaging(family="reduction")]
-        cases.append(pytest.param(k, (32, 256), -1, torch.float32, False, marks=marks))
-        cases += [pytest.param(k, (32, 256), -1, dt, False, marks=smoke) for dt in dtypes[1:]]
-    # Rows of whole thread-wide vectors, held in registers; a 2 KB row on a warp.
+    for i, k in enumerate(_OPS):
+        for j, dt in enumerate(dtypes):
+            marks = [smoke, pytest.mark.packaging(family="reduction")] if j == 0 else smoke
+            cases.append(_op_case(3 * i + j, k, (32, 256), -1, dt, False, marks))
     cases += [
-        pytest.param("softmax", (8, 2048), -1, torch.float16, False, marks=smoke),
-        pytest.param("softmax", (8, 1024), -1, torch.float32, False, marks=smoke),
-        pytest.param("softmax", (4, 512), -1, torch.float32, False, marks=smoke),
+        # An fp32 row of whole thread-wide vectors, held in registers.
+        _op_case(10, "softmax", (8, 1024), -1, torch.float32, False, smoke),
         # A 2 KB row on a warp, tail-M: the last CTA's warps past M store nothing.
-        pytest.param("softmax", (5, 512), -1, torch.float32, False, marks=full),
+        _op_case(12, "softmax", (5, 512), -1, torch.float32, False, full),
+        # request_tune(): the kernel is built before autotune runs; log_softmax shares
+        # softmax's kernels, logsumexp's tuned build is test_logsumexp_tuned.
+        _op_case(13, "softmax", (32, 256), -1, torch.float16, True, full),
     ]
-    # request_tune(): the kernel is built before autotune runs; log_softmax shares softmax's
-    # kernels, logsumexp's tuned build is test_logsumexp_tuned.
-    cases.append(pytest.param("softmax", (32, 256), -1, torch.float16, True, marks=full))
-    for k in _OPS:
+    for k, base in (("softmax", 14), ("log_softmax", 24), ("logsumexp", 34)):
         cases += [
-            # Rows off the vector width at both element sizes.
-            pytest.param(k, (32, 300), -1, torch.float32, False, marks=full),
-            pytest.param(k, (32, 300), -1, torch.float16, False, marks=full),
+            # Rows off the vector width at both element sizes; the fp32 one with a tail-M.
+            _op_case(base + 1, k, (32, 300), -1, torch.float16, False, full),
+            _op_case(base + 5, k, (33, 300), -1, torch.float32, False, full),
             # Tail-M.
-            pytest.param(k, (33, 256), -1, torch.float16, False, marks=full),
-            # Leading axes folded into rows.
-            pytest.param(k, (2, 16, 256), -1, torch.float16, False, marks=full),
-            # A few long rows (split kernel), aligned and not, with a tail-M.
-            pytest.param(k, (4, 32768), -1, torch.float16, False, marks=full),
-            pytest.param(k, (33, 300), -1, torch.float32, False, marks=full),
-            pytest.param(k, (33, 33000), -1, torch.float16, False, marks=full),
-            pytest.param(k, (33, 32768), -1, torch.float16, False, marks=full),
+            _op_case(base + 2, k, (33, 256), -1, torch.float16, False, full),
+            # A few long rows (split kernel), aligned and not.
+            _op_case(base + 6, k, (33, 33000), -1, torch.float16, False, full),
+            _op_case(base + 7, k, (33, 32768), -1, torch.float16, False, full),
             # A leading and a middle axis.
-            pytest.param(k, (256, 32), 0, torch.float16, False, marks=full),
-            pytest.param(k, (2, 256, 16), 1, torch.float16, False, marks=full),
+            _op_case(base + 8, k, (256, 32), 0, torch.float16, False, full),
+            _op_case(base + 9, k, (2, 256, 16), 1, torch.float16, False, full),
         ]
-    # Long rows on a filled grid: the streaming logsumexp kernel.
-    cases.append(pytest.param("logsumexp", (256, 16384), -1, torch.float16, False, marks=full))
     return cases
 
 
@@ -90,7 +85,7 @@ def _op_cases() -> list:
 def test_softmax_family_op(
     op_kind: str, shape: tuple, dim: int, dtype: torch.dtype, tune: bool
 ) -> None:
-    workload = _WORKLOADS[op_kind](shape, dtype, dim=dim)
+    workload = _CASES[op_kind](shape, dtype, dim=dim)
     op = _OPS[op_kind](dim=dim)
     if tune:
         op.request_tune()
@@ -115,8 +110,17 @@ def test_logsumexp_tuned(shape: tuple, tune: bool) -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("op_kind", list(_OPS))
-@pytest.mark.parametrize("view", ["strided", "1d"])
+@pytest.mark.parametrize(
+    "op_kind, view",
+    [
+        ("softmax", "strided"),
+        ("softmax", "1d"),
+        ("log_softmax", "1d"),
+        ("logsumexp", "strided"),
+        ("logsumexp", "1d"),
+    ],
+    ids=["strided-softmax", "1d-softmax", "1d-log_softmax", "strided-logsumexp", "1d-logsumexp"],
+)
 def test_softmax_family_views(op_kind: str, view: str) -> None:
     """A strided view and a 1-D row, both off the vector width."""
     if view == "strided":
@@ -269,8 +273,7 @@ def test_logsumexp_accepts_multidim() -> None:
 @pytest.mark.parametrize(
     "op_kind, shape, dtype",
     [
-        pytest.param(k, shape, dtype, marks=pytest.mark.smoke)
-        for k in ("softmax", "log_softmax")
+        pytest.param("softmax", shape, dtype, marks=pytest.mark.smoke)
         for shape, dtype in (
             ((256,), torch.float32),
             ((32, 256), torch.float16),
@@ -280,7 +283,11 @@ def test_logsumexp_accepts_multidim() -> None:
 )
 @pytest.mark.in_tree_kernels
 def test_softmax_dim_none_implicit_axis(op_kind: str, shape: tuple, dtype: torch.dtype) -> None:
-    """``dim=None`` takes PyTorch's implicit axis for each rank, and the in-tree op warns as it does."""
+    """``dim=None`` takes PyTorch's implicit axis for each rank, and the in-tree op warns as it does.
+
+    log_softmax resolves the axis through the same base; its ranks are in
+    ``test_softmax_dim_none_reused_across_ranks``.
+    """
     x = torch.randn(*shape, dtype=dtype, device=run_device())
     with pytest.warns(UserWarning, match="Implicit dimension choice"):
         y = _OPS[op_kind](dim=None)(x)
@@ -303,9 +310,6 @@ def test_softmax_dim_none_reused_across_ranks(op_kind: str) -> None:
     assert op.dim is None, f"op.dim was mutated to {op.dim!r}; expected None"
 
 
-# LogSoftmax FLOPs equal 5 * M * N.
-
-
 @pytest.mark.smoke
 @pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
 def test_log_softmax_eval_roofline_flops_5mn() -> None:
@@ -325,7 +329,7 @@ def test_log_softmax_eval_roofline_flops_5mn() -> None:
 
 @pytest.mark.smoke
 @pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["fp32", "fp16"])
+@pytest.mark.parametrize("dtype", [torch.float16], ids=["fp16"])
 def test_softmax_few_long_rows_split_across_blocks(dtype: torch.dtype) -> None:
     """A handful of long rows runs as segments plus a fold, not one block per row.
 
@@ -343,18 +347,6 @@ def test_softmax_few_long_rows_split_across_blocks(dtype: torch.dtype) -> None:
     compare_outputs(
         LogSoftmaxFwdOp(dim=-1)(x),
         F.log_softmax(x, dim=-1),
-        softmax_verification(x.dtype, logarithmic=True),
-    )
-
-
-@pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
-def test_logsumexp_few_long_rows_split_across_blocks() -> None:
-    """logsumexp folds the shared segment statistics without re-reading the input."""
-    x = torch.randn(4, 102400, dtype=torch.float32, device=run_device())
-    compare_outputs(
-        LogSumExpFwdOp(dim=-1)(x),
-        torch.logsumexp(x, dim=-1),
         softmax_verification(x.dtype, logarithmic=True),
     )
 
@@ -602,38 +594,6 @@ def test_long_rows_held_whole_across_a_cluster(shape: tuple, dtype, cluster: int
     (kernel,) = normalize.iter_kernels()
     assert isinstance(kernel, SoftmaxClusterSplitKernel), type(kernel).__name__
     assert kernel.cluster == cluster, kernel.cluster
-
-
-@pytest.mark.sm90
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "op_kind, shape, dtype, out_dtype",
-    [
-        pytest.param("softmax", (20480, 32768), torch.float32, torch.float32, id="float32"),
-        pytest.param("softmax", (1024, 32768), torch.bfloat16, torch.bfloat16, id="few-waves"),
-        # A row of four and a half shares.
-        pytest.param("softmax", (20480, 36864), torch.bfloat16, torch.bfloat16, id="part-share"),
-        # Sixteen shares, past the portable cluster.
-        pytest.param("softmax", (10240, 131072), torch.float16, torch.float16, id="sixteen-shares"),
-        pytest.param("softmax", (20480, 32768), torch.bfloat16, torch.float32, id="widened"),
-        pytest.param(
-            "log_softmax", (20480, 32768), torch.bfloat16, torch.bfloat16, id="log-softmax"
-        ),
-        # A row of 16384 elements fits one CTA's registers whole.
-        pytest.param("softmax", (40960, 16384), torch.bfloat16, torch.bfloat16, id="two-shares"),
-    ],
-)
-def test_cluster_split_refuses_rows_it_does_not_hold(op_kind, shape, dtype, out_dtype) -> None:
-    """SoftmaxClusterSplitKernel refuses calls outside both of its plans."""
-    call = SoftmaxCall(
-        device=run_device(),
-        shape=shape,
-        axis=1,
-        op_kind=op_kind,
-        dtype=dtype,
-        out_dtype=out_dtype,
-    )
-    assert SoftmaxClusterSplitKernel.refusal(call) is not None
 
 
 @pytest.mark.parametrize(

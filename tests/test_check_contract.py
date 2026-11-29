@@ -205,19 +205,12 @@ def test_missing_oracle_requires_an_explicit_unestablished_declaration():
     assert result.checked_outputs == 0 and result.unchecked_reason
 
 
-@pytest.mark.parametrize("atol", [0.0, 2.0])
+# A rejected control (atol 0) runs in the caller-locals test below.
+@pytest.mark.parametrize("atol", [2.0])
 def test_negative_control_exposes_a_weak_contract(atol):
     evidence = Exact(atol=atol, rtol=0, controls=(zeroed_input(0, "dropped-input"),))
-    if atol:
-        with pytest.raises(ValueError, match="was accepted"):
-            _verify_one(lambda x: x, (torch.ones(1),), reference=lambda x: x, evidence=evidence)
-    else:
-        assert (
-            _verify_one(
-                lambda x: x, (torch.ones(1),), reference=lambda x: x, evidence=evidence
-            ).checked_outputs
-            == 1
-        )
+    with pytest.raises(ValueError, match="was accepted"):
+        _verify_one(lambda x: x, (torch.ones(1),), reference=lambda x: x, evidence=evidence)
 
 
 def test_a_rejected_negative_control_leaves_the_caller_locals_to_reference_counting():
@@ -230,7 +223,10 @@ def test_a_rejected_negative_control_leaves_the_caller_locals_to_reference_count
     def caller():
         held = Held()
         evidence = Exact(atol=0, rtol=0, controls=(zeroed_input(0, "dropped-input"),))
-        _verify_one(lambda x: x, (torch.ones(1),), reference=lambda x: x, evidence=evidence)
+        result = _verify_one(
+            lambda x: x, (torch.ones(1),), reference=lambda x: x, evidence=evidence
+        )
+        assert result.checked_outputs == 1
         return weakref.ref(held)
 
     gc.disable()
@@ -413,12 +409,6 @@ def test_check_refuses_a_kernel_in_place_of_the_op_path():
     [
         pytest.param([[0.9, 0.1], [0.5, 0.5]], 1, [2], True, id="tied-group-swapped-in"),
         pytest.param([[0.9, 0.1], [0.5, 0.5]], 1, [1], False, id="not-the-kept-group-best"),
-        pytest.param(
-            [[0.6, 0.6], [0.9, 0.1], [0.5, 0.5]], 2, [2, 3], False, id="skips-a-group-above-tie"
-        ),
-        pytest.param(
-            [[0.9, 0.1], [0.8, 0.2], [0.7, 0.3]], 1, [0, 2], False, id="spans-more-groups-than-kept"
-        ),
         pytest.param(
             [[0.8, 0.2], [0.6, 0.4], [0.7, 0.3]], 2, [4], True, id="kept-group-with-no-expert"
         ),

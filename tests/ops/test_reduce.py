@@ -123,8 +123,6 @@ _OPS = {
     "var": VarFwdOp,
     "var_mean": VarMeanFwdOp,
 }
-#: One op per kernel family (simple, product, Welford) carries the shape boundaries.
-_FAMILIES = ("sum", "prod", "var")
 
 
 def _row_workload(op_kind: str, m: int, n: int, dtype: torch.dtype) -> WorkloadBase:
@@ -136,8 +134,10 @@ def _row_workload(op_kind: str, m: int, n: int, dtype: torch.dtype) -> WorkloadB
 
 
 def _row_cases() -> list:
-    """Every op at every dtype is smoke; the families' row-shape boundaries follow."""
+    """Every op at every dtype is smoke: the dtype sets the fold's vector width and the op its
+    combine, so each pair is its own program. The families' row-shape boundaries follow."""
     smoke, full = pytest.mark.smoke, pytest.mark.full
+    f16, bf16 = torch.float16, torch.bfloat16
     cases = [
         pytest.param(
             k,
@@ -151,17 +151,23 @@ def _row_cases() -> list:
         for k in _OPS
         for dtype in (torch.float16, torch.float32, torch.bfloat16)
     ]
-    # N past one tile: the tiled path.
-    cases += [pytest.param(k, 64, 32768, torch.bfloat16, marks=smoke) for k in _FAMILIES]
-    for k in _FAMILIES:
-        cases += [
-            pytest.param(k, 256, 4096, torch.bfloat16, marks=full),
-            pytest.param(k, 128, 300, torch.float16, marks=full, id=f"{k}-unaligned-n"),
-            pytest.param(k, 129, 512, torch.float16, marks=full, id=f"{k}-tail-m"),
-            pytest.param(k, 64, 32769, torch.bfloat16, marks=full, id=f"{k}-tiled-tail"),
-        ]
-    # Mean divides a padded row by its unpadded N.
-    cases.append(pytest.param("mean", 128, 300, torch.float16, marks=full, id="mean-unaligned-n"))
+    cases += [
+        # A row of 4096 vectors: sum and prod fold at 512 threads, var takes the tiled kernel.
+        pytest.param("sum", 64, 32768, bf16, marks=full, id="sum-64-32768-dtype24"),
+        pytest.param("prod", 64, 32768, bf16, marks=full, id="prod-64-32768-dtype25"),
+        pytest.param("var", 64, 32768, bf16, marks=full, id="var-64-32768-dtype26"),
+        # Rows off the 16-byte vector: the shared-memory kernels, masked.
+        pytest.param("sum", 128, 300, f16, marks=full, id="sum-unaligned-n"),
+        pytest.param("prod", 128, 300, f16, marks=full, id="prod-unaligned-n"),
+        pytest.param("var", 128, 300, f16, marks=full, id="var-unaligned-n"),
+        # Mean divides a padded row by its unpadded N.
+        pytest.param("mean", 128, 300, f16, marks=full, id="mean-unaligned-n"),
+        # A last block of block_m rows short.
+        pytest.param("var", 129, 512, f16, marks=full, id="var-tail-m"),
+        pytest.param("sum", 64, 32769, bf16, marks=full, id="sum-tiled-tail"),
+        pytest.param("prod", 64, 32769, bf16, marks=full, id="prod-tiled-tail"),
+        pytest.param("var", 64, 32769, bf16, marks=full, id="var-tiled-tail"),
+    ]
     return cases
 
 
@@ -253,19 +259,28 @@ def _input(op_kind: str, shape: tuple, dtype: torch.dtype) -> torch.Tensor:
 
 
 def _dim_cases() -> list:
-    """Every op at both dtypes on a row is smoke; leading, middle and keepdim per family."""
+    """A rank-3 input reduced over its last, leading and middle axis, and with keepdim. The
+    ``(128, 512)`` row is ``test_reduce_rows``'s."""
+    smoke, full = pytest.mark.smoke, pytest.mark.full
+    shape, f16, bf16 = (4, 32, 512), torch.float16, torch.bfloat16
     cases = [
-        pytest.param(k, shape, -1, False, dtype, marks=pytest.mark.smoke)
-        for k in _OPS
-        for shape, dtype in (((128, 512), torch.float16), ((4, 32, 512), torch.bfloat16))
+        ("sum", -1, False, bf16, smoke, 1),
+        # The pair of results is reshaped apart from a single one.
+        ("var_mean", -1, False, bf16, smoke, 15),
+        ("sum", 0, False, f16, smoke, 16),
+        ("sum", 1, False, f16, full, 17),
+        ("sum", -1, True, bf16, full, 18),
+        ("prod", 0, False, f16, full, 19),
+        ("prod", 1, False, f16, full, 20),
+        ("var", 0, False, f16, full, 22),
+        ("var", 1, False, f16, full, 23),
     ]
-    for k in _FAMILIES:
-        cases += [
-            pytest.param(k, (4, 32, 512), 0, False, torch.float16, marks=pytest.mark.full),
-            pytest.param(k, (4, 32, 512), 1, False, torch.float16, marks=pytest.mark.full),
-            pytest.param(k, (4, 32, 512), -1, True, torch.bfloat16, marks=pytest.mark.full),
-        ]
-    return cases
+    return [
+        pytest.param(
+            k, shape, dim, keepdim, dtype, marks=tier, id=f"{k}-shape{i}-{dim}-{keepdim}-dtype{i}"
+        )
+        for k, dim, keepdim, dtype, tier, i in cases
+    ]
 
 
 @pytest.mark.parametrize("op_kind, shape, dim, keepdim, dtype", _dim_cases())
@@ -308,16 +323,17 @@ def test_reduce_view_off_vector_boundary() -> None:
         compare_outputs(op(x), ref, reduction_verification(torch.float16))
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "name, in_dtype, out_dtype",
     [
-        ("sum", torch.bfloat16, torch.float32),
-        ("prod", torch.bfloat16, torch.float32),
-        ("l2", torch.bfloat16, torch.float32),
-        ("sum", torch.float32, torch.float16),
+        pytest.param("sum", torch.bfloat16, torch.float32, marks=pytest.mark.smoke, id="sum-widen"),
+        pytest.param("l2", torch.bfloat16, torch.float32, marks=pytest.mark.smoke, id="l2-widen"),
+        pytest.param("sum", torch.float32, torch.float16, marks=pytest.mark.smoke, id="sum-narrow"),
+        # The fold kernel's widened store, as sum's, under the product's combine.
+        pytest.param(
+            "prod", torch.bfloat16, torch.float32, marks=pytest.mark.full, id="prod-widen"
+        ),
     ],
-    ids=["sum-widen", "prod-widen", "l2-widen", "sum-narrow"],
 )
 def test_dtype_casts_the_input_before_reducing(name, in_dtype, out_dtype) -> None:
     """``dtype`` casts the input first and is the output's, as in torch."""
@@ -336,9 +352,9 @@ def test_dtype_casts_the_input_before_reducing(name, in_dtype, out_dtype) -> Non
 
 
 _VARIANCE_DIMS = [
-    pytest.param(-1, id="dim=int"),
-    pytest.param((0, 2), id="dim=tuple"),
-    pytest.param(None, id="dim=None"),
+    pytest.param(-1, marks=pytest.mark.smoke, id="dim=int"),
+    pytest.param((0, 2), marks=pytest.mark.full, id="dim=tuple"),
+    pytest.param(None, marks=pytest.mark.full, id="dim=None"),
 ]
 _VARIANCE_OPS = ["var", "std", "var_mean"]
 
@@ -348,25 +364,35 @@ def _check_variance(op_kind: str, x: torch.Tensor, dim, keepdim: bool, correctio
     _check(op, x, dim=dim, keepdim=keepdim, correction=correction)
 
 
-@pytest.mark.parametrize("op_kind", _VARIANCE_OPS)
-@pytest.mark.parametrize("dim", _VARIANCE_DIMS)
 @pytest.mark.parametrize(
-    "keepdim",
+    "op_kind, dim",
     [
-        pytest.param(False, id="keepdim=False", marks=pytest.mark.smoke),
-        pytest.param(True, id="keepdim=True", marks=pytest.mark.full),
+        pytest.param("var", -1, marks=pytest.mark.smoke, id="keepdim=True-dim=int-var"),
+        pytest.param(
+            "var_mean", (0, 2), marks=pytest.mark.smoke, id="keepdim=True-dim=tuple-var_mean"
+        ),
+        pytest.param(
+            "var_mean", None, marks=pytest.mark.smoke, id="keepdim=True-dim=None-var_mean"
+        ),
+        pytest.param("var_mean", -1, marks=pytest.mark.full, id="keepdim=True-dim=int-var_mean"),
     ],
 )
-def test_the_variance_output_shape_matches_torch(op_kind, dim, keepdim) -> None:
-    """The two axes that pick branches, crossed: ``dim=None, keepdim=False`` is 0-D."""
+def test_the_variance_output_shape_matches_torch(op_kind, dim) -> None:
+    """keepdim on each kernel, for one result and a pair; without keepdim the shapes are
+    ``test_variance_over_an_unaligned_innermost_dim_matches_torch``'s."""
     torch.manual_seed(0)
     x = torch.randn(4, 8, 256, dtype=torch.float16, device=run_device())
-    _check_variance(op_kind, x, dim, keepdim, correction=1)
+    _check_variance(op_kind, x, dim, keepdim=True, correction=1)
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize("op_kind", _VARIANCE_OPS)
-@pytest.mark.parametrize("dim", [-1, (0, 2)], ids=["rows", "edge"])
+@pytest.mark.parametrize(
+    "dim",
+    [
+        pytest.param(-1, marks=pytest.mark.smoke, id="rows"),
+        pytest.param((0, 2), marks=pytest.mark.full, id="edge"),
+    ],
+)
 def test_a_zero_correction_matches_torch(op_kind, dim) -> None:
     """The one ``correction`` that differs in kind: the denominator is ``N``, not ``N - c``;
     the rows kernel and the edge-axis merge each bake it in."""
@@ -394,7 +420,6 @@ def test_variance_keeps_a_large_mean_fp16(op_kind, shape, dim) -> None:
     _check_variance(op_kind, x, dim, keepdim=False, correction=1)
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize("op_kind", _VARIANCE_OPS)
 @pytest.mark.parametrize("dim", _VARIANCE_DIMS)
 def test_variance_over_an_unaligned_innermost_dim_matches_torch(op_kind, dim) -> None:
@@ -406,11 +431,15 @@ def test_variance_over_an_unaligned_innermost_dim_matches_torch(op_kind, dim) ->
 
 @pytest.mark.smoke
 @pytest.mark.filterwarnings("ignore:.*degrees of freedom:UserWarning")
-@pytest.mark.parametrize("correction", [0.5, 2, 3])
-@pytest.mark.parametrize("op_cls", [VarFwdOp, StdFwdOp])
+@pytest.mark.parametrize(
+    "op_cls, correction",
+    [(VarFwdOp, 0.5), (VarFwdOp, 2), (StdFwdOp, 2)],
+    ids=["VarFwdOp-0.5", "VarFwdOp-2", "StdFwdOp-2"],
+)
 def test_a_fractional_or_excess_variance_correction_matches_torch(op_cls, correction) -> None:
     """torch divides by ``max(0, n - correction)``: a spread over no degrees of freedom is
-    ``inf``, including one too small for the storage dtype, and no spread is NaN."""
+    ``inf``, including one too small for the storage dtype, and no spread is NaN. Any
+    correction of at least ``n`` takes the same branch."""
     x = torch.tensor([[0.0, 1e-4], [1.0, 1.0]], dtype=torch.float16, device=run_device())
     _check(op_cls(dim=1, correction=correction), x, dim=1, correction=correction)
 

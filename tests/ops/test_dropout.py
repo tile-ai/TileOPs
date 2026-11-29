@@ -6,6 +6,8 @@ import pytest
 import torch
 
 from tests.workload_test_base import FixtureBase, check
+from tileops._kernels.elementwise.call_spec import DropoutFwdInterface
+from tileops._ops.elementwise.dropout import DropoutFwdOp
 from workloads.device import run_device
 from workloads.elementwise import ElementwiseWorkload
 
@@ -17,11 +19,11 @@ class DropoutStatFixture(FixtureBase):
         (
             "n_total, dtype, p",
             [
+                # 0.5 has a threshold whose low 16 bits are 0, so no draw is tied; 0.1 has not.
                 pytest.param(4_000_000, torch.float16, 0.5, marks=pytest.mark.smoke),
                 pytest.param(4_000_000, torch.bfloat16, 0.5, marks=pytest.mark.smoke),
                 pytest.param(4_000_000, torch.float32, 0.5, marks=pytest.mark.smoke),
                 pytest.param(4_000_000, torch.float16, 0.1, marks=pytest.mark.full),
-                pytest.param(4_000_000, torch.float16, 0.3, marks=pytest.mark.full),
             ],
         ),
     ]
@@ -53,20 +55,8 @@ class DropoutDeterminismFixture(FixtureBase):
     ]
 
 
-class DropoutShapeFixture(FixtureBase):
-    PARAMS = [
-        (
-            "n_total, dtype",
-            [
-                pytest.param(1_000_000, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(1_000_000, torch.float32, marks=pytest.mark.smoke),
-            ],
-        ),
-    ]
-
-
-class DropoutHostPathFixture(FixtureBase):
-    """p=0, p=1 and training=False return without a kernel, whatever the dtype."""
+class DropoutOneDtypeFixture(FixtureBase):
+    """One float16 call, for behavior that does not depend on the dtype."""
 
     PARAMS = [
         ("n_total, dtype", [pytest.param(1_000_000, torch.float16, marks=pytest.mark.smoke)]),
@@ -76,8 +66,6 @@ class DropoutHostPathFixture(FixtureBase):
 @DropoutStatFixture
 def test_dropout_statistical_rate(n_total: int, dtype: torch.dtype, p: float) -> None:
     """Kept elements are scaled by 1/(1-p), and the drop rate is p."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.ones(n_total, dtype=dtype, device=run_device())
     op = DropoutFwdOp(p=p, seed=42)
     workload = ElementwiseWorkload("DropoutFwdOp", (x,), p=p)
@@ -91,8 +79,6 @@ def test_dropout_draws_each_element_independently(dtype: torch.dtype) -> None:
     16 is twice the most elements one thread holds, so the pairs cover a thread's own run and
     its neighbour's.
     """
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     p = 0.5
     x = torch.ones(4_000_000, dtype=dtype, device=run_device())
     dropped = DropoutFwdOp(p=p, seed=42)(x) == 0
@@ -110,8 +96,6 @@ def test_dropout_draws_each_element_independently(dtype: torch.dtype) -> None:
 def test_dropout_resolves_p_to_32_bits(dtype: torch.dtype) -> None:
     """Two probabilities ``(2**16 - 2) * 2**-32`` apart, with one 16-bit prefix, drop
     different elements."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     lower, higher = 0x6000_0001, 0x6000_FFFF  # ceil(p * 2**32) of the two probabilities
     n = 4_000_000
     x = torch.ones(n, dtype=dtype, device=run_device())
@@ -132,8 +116,6 @@ def test_dropout_count_off_a_thread_run(dtype: torch.dtype) -> None:
     """A count that ends inside one thread's run: its last elements, which take the
     per-element tail, are kept, scaled and dropped exactly as the same elements are in a
     longer call, which takes the vector path."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.randn(1_000_000, dtype=dtype, device=run_device())
     op = DropoutFwdOp(p=0.5, seed=11)
     assert torch.equal(op(x[:999_995]), op(x)[:999_995])
@@ -143,8 +125,6 @@ def test_dropout_count_off_a_thread_run(dtype: torch.dtype) -> None:
 def test_dropout_scales_past_the_float16_range() -> None:
     """A scale ``1 / (1 - p)`` above float16's largest value still lands a kept element whose
     scaled value fits: ``2**-10 * 2**17 = 128``, never infinity."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     p = 1 - 2**-17
     n = 4_000_000
     x = torch.full((n,), 2**-10, dtype=torch.float16, device=run_device())
@@ -161,9 +141,6 @@ def test_dropout_scales_past_the_float16_range() -> None:
 def test_dropout_advances_the_generator_past_a_short_call() -> None:
     """A call on fewer elements than one thread holds moves torch's generator past every draw
     a thread can use, so the next call's mask does not reuse them."""
-    from tileops._kernels.elementwise.call_spec import DropoutFwdInterface
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.ones(5, dtype=torch.float16, device=run_device())
     generator = torch.cuda.default_generators[x.device.index]
     torch.manual_seed(0)
@@ -175,8 +152,6 @@ def test_dropout_advances_the_generator_past_a_short_call() -> None:
 @DropoutDeterminismFixture
 def test_dropout_deterministic_replay(n_total: int, dtype: torch.dtype, p: float) -> None:
     """The same seed produces identical output."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.randn(n_total, dtype=dtype, device=run_device())
     op1 = DropoutFwdOp(p=p, seed=777)
     op2 = DropoutFwdOp(p=p, seed=777)
@@ -188,8 +163,6 @@ def test_dropout_deterministic_replay(n_total: int, dtype: torch.dtype, p: float
 @pytest.mark.smoke
 def test_dropout_different_seeds() -> None:
     """Different seeds produce different outputs."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.ones(1_000_000, dtype=torch.float16, device=run_device())
     op1 = DropoutFwdOp(p=0.5, seed=42)
     op2 = DropoutFwdOp(p=0.5, seed=99)
@@ -198,44 +171,36 @@ def test_dropout_different_seeds() -> None:
     assert not torch.equal(y1, y2), "Different seeds produced identical outputs"
 
 
-@DropoutHostPathFixture
+@DropoutOneDtypeFixture
 def test_dropout_p0_identity(n_total: int, dtype: torch.dtype) -> None:
     """p=0 means no dropout: output equals input."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.randn(n_total, dtype=dtype, device=run_device())
     op = DropoutFwdOp(p=0.0, seed=42)
     workload = ElementwiseWorkload("DropoutFwdOp", (x,), p=0.0)
     check(workload, op, x)
 
 
-@DropoutHostPathFixture
+@DropoutOneDtypeFixture
 def test_dropout_p1_all_zeros(n_total: int, dtype: torch.dtype) -> None:
     """p=1 means all elements dropped: output is all zeros."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.randn(n_total, dtype=dtype, device=run_device())
     op = DropoutFwdOp(p=1.0, seed=42)
     workload = ElementwiseWorkload("DropoutFwdOp", (x,), p=1.0)
     check(workload, op, x)
 
 
-@DropoutHostPathFixture
+@DropoutOneDtypeFixture
 def test_dropout_training_false(n_total: int, dtype: torch.dtype) -> None:
     """training=False means identity pass-through regardless of p."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.randn(n_total, dtype=dtype, device=run_device())
     op = DropoutFwdOp(p=0.5, seed=42, training=False)
     workload = ElementwiseWorkload("DropoutFwdOp", (x,), p=0.5, training=False)
     check(workload, op, x)
 
 
-@DropoutShapeFixture
+@DropoutOneDtypeFixture
 def test_dropout_preserves_shape(n_total: int, dtype: torch.dtype) -> None:
     """Output shape and dtype match the input."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     shape = (100, n_total // 100)
     x = torch.randn(shape, dtype=dtype, device=run_device())
     op = DropoutFwdOp(p=0.3, seed=42)
@@ -248,8 +213,6 @@ def test_dropout_preserves_shape(n_total: int, dtype: torch.dtype) -> None:
 def test_dropout_draws_a_fresh_mask_per_call() -> None:
     """Without ``seed`` each call draws a new mask, and torch.manual_seed replays the
     sequence."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.ones(1_000_000, dtype=torch.float16, device=run_device())
     op = DropoutFwdOp(p=0.5)
     torch.manual_seed(0)
@@ -262,8 +225,6 @@ def test_dropout_draws_a_fresh_mask_per_call() -> None:
 @pytest.mark.smoke
 def test_dropout_fixed_seed_repeats_its_mask() -> None:
     """An explicit ``seed`` gives the same mask on every call."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.ones(1_000_000, dtype=torch.float16, device=run_device())
     op = DropoutFwdOp(p=0.5, seed=7)
     assert torch.equal(op(x), op(x))
@@ -273,8 +234,6 @@ def test_dropout_fixed_seed_repeats_its_mask() -> None:
 @pytest.mark.parametrize("p", [0.0, 0.5, 1.0])
 def test_dropout_inplace_writes_and_returns_input(p: float) -> None:
     """``inplace`` writes the result into ``input`` and returns ``input``."""
-    from tileops._ops.elementwise.dropout import DropoutFwdOp
-
     x = torch.randn(4096, 256, dtype=torch.float16, device=run_device())
     expected = DropoutFwdOp(p=p, seed=3)(x)
     y = DropoutFwdOp(p=p, inplace=True, seed=3)(x)

@@ -1,9 +1,4 @@
-"""Public semantics of the manifold hyper-connection ops. Pre: each token count's path,
-leading shapes, a broadcast residual, one kernel serving every token count, capture and
-replay, and the calls no kernel serves. Post: each launch program, ragged columns, vector
-widths, stream counts, the mix dtypes, and capture and replay. Head: each program, reached
-from the device's SM count, ragged columns, vector widths, stream counts, and capture and
-replay."""
+"""Public semantics of the manifold hyper-connection pre, post and head ops."""
 
 import pytest
 import torch
@@ -13,6 +8,7 @@ from tests.workload_test_base import check, smoke_first
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sequence_modeling import HyperConnectionPreCall as PreCallSpec
 from tileops._kernels.sequence_modeling import HyperConnectionPreKernel
+from tileops.backend import OpNotAvailableError
 from tileops.backend._dispatch import device_facts_of
 from tileops.sequence_modeling import (
     HyperConnectionHeadFwdOp,
@@ -135,8 +131,6 @@ def test_hyper_connection_pre_graph_replay() -> None:
     ids=["three-streams", "4000-channels", "no-sinkhorn-iteration"],
 )
 def test_hyper_connection_pre_refuses_what_no_kernel_serves(n, c, params, reason) -> None:
-    from tileops.backend import OpNotAvailableError
-
     call = _call([2], params, c, n)
     op = HyperConnectionPreFwdOp(**call.arguments())
     with pytest.raises(OpNotAvailableError, match=reason):
@@ -150,8 +144,6 @@ def test_hyper_connection_pre_fits_its_projection_ring_to_shared_memory() -> Non
     """A block that takes less shared memory than six 128-token projection slots need is
     still served, with the five it holds, and one that cannot hold two is refused before a
     build."""
-    from tileops.backend import OpNotAvailableError
-
     (in_tree,) = Kernel.devices
 
     def call(smem_budget):
@@ -255,8 +247,6 @@ def test_hyper_connection_post_graph_replay() -> None:
 @pytest.mark.in_tree_kernels
 def test_hyper_connection_post_refuses_streams_past_the_register_budget() -> None:
     """Nine streams give a thread 81 comb_res_mix entries to hold."""
-    from tileops.backend import OpNotAvailableError
-
     workload = HyperConnectionPostWorkload((2,), 9, 64)
     with pytest.raises(OpNotAvailableError, match="register budget"):
         HyperConnectionPostFwdOp()(*workload.gen_inputs())
@@ -371,8 +361,6 @@ def test_hyper_connection_head_graph_replay() -> None:
 @pytest.mark.in_tree_kernels
 def test_hyper_connection_head_refuses_streams_past_the_register_budget() -> None:
     """Nine streams give a thread hc_fn vectors of nine streams to hold."""
-    from tileops.backend import OpNotAvailableError
-
     workload = HyperConnectionHeadWorkload((2,), 9, 64)
     with pytest.raises(OpNotAvailableError, match="register budget"):
         HyperConnectionHeadFwdOp(1e-6, 1e-6)(*workload.gen_inputs())

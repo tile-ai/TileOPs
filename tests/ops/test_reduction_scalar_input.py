@@ -1,7 +1,7 @@
 """Reductions of a 0-D input: the op answers with a closed form, as PyTorch does.
 
 The 0-D path returns before ``dim`` is read, so the value tests pass ``dim=None``; the roofline
-test runs every op under every ``dim`` form its signature admits.
+test runs every op under each form of ``dim`` its signature admits.
 """
 
 from __future__ import annotations
@@ -24,11 +24,6 @@ pytestmark = pytest.mark.skipif(
 _MANIFEST = load_manifest()
 _ADTS = load_adts()
 
-_FLOAT_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-_DTYPE_IDS = ["fp16", "bf16", "fp32"]
-
-# ``prod`` takes no ``None`` dim, so it is asked about an int one.
-_ARITHMETIC = ["SumFwdOp", "MeanFwdOp", "AmaxFwdOp", "AminFwdOp"]
 _WELFORD = ["VarFwdOp", "StdFwdOp", "VarMeanFwdOp"]
 _LOGICAL = [
     pytest.param("AllFwdOp", torch.bool, id="all"),
@@ -52,7 +47,8 @@ def _welford_ref(name: str, x, dim):
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("op_name", _ARITHMETIC)
+# One op taking ``dtype`` and one not; ``prod`` takes no ``None`` dim and is asked below.
+@pytest.mark.parametrize("op_name", ["SumFwdOp", "AmaxFwdOp"])
 def test_an_arithmetic_reduction_of_one_element_is_that_element(op_name) -> None:
     x = torch.tensor(1.5, dtype=torch.float16, device=run_device())
 
@@ -64,8 +60,11 @@ def test_an_arithmetic_reduction_of_one_element_is_that_element(op_name) -> None
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("dtype", _FLOAT_DTYPES, ids=_DTYPE_IDS)
-@pytest.mark.parametrize("keepdim", [False, True], ids=["keepdim=False", "keepdim=True"])
+@pytest.mark.parametrize(
+    "keepdim, dtype",
+    [(False, torch.float16), (True, torch.bfloat16), (False, torch.float32)],
+    ids=["keepdim=False-fp16", "keepdim=True-bf16", "keepdim=False-fp32"],
+)
 def test_the_scalar_path_honours_dtype_and_keepdim(dtype, keepdim) -> None:
     """Swept rather than crossed: neither reaches a branch ``dim`` does not."""
     x = torch.tensor(1.5, dtype=dtype, device=run_device())
@@ -103,7 +102,8 @@ def _warns_dof(fn) -> tuple[object, bool]:
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("op_name", _WELFORD)
+# std shares var's scalar path; var_mean overrides it.
+@pytest.mark.parametrize("op_name", ["VarFwdOp", "VarMeanFwdOp"])
 def test_a_welford_reduction_of_one_element_matches_torch(op_name) -> None:
     """``correction=1`` over one element is undefined: PyTorch warns and calls it ``nan``."""
     x = torch.tensor(1.5, dtype=torch.float16, device=run_device())
@@ -117,13 +117,14 @@ def test_a_welford_reduction_of_one_element_matches_torch(op_name) -> None:
         compare_outputs(g, w, reduction_verification(w.dtype, scalar=True))
 
 
-@pytest.mark.smoke
 @pytest.mark.filterwarnings("ignore:.*degrees of freedom:UserWarning")
 @pytest.mark.parametrize("op_name", _WELFORD)
 @pytest.mark.parametrize(
     ("shape", "dim"),
-    [((1,), None), ((1,), 0), ((2, 1), -1)],
-    ids=["1d-full", "1d-axis", "2d-inner-axis"],
+    [
+        pytest.param((1,), None, marks=pytest.mark.smoke, id="1d-full"),
+        pytest.param((2, 1), -1, marks=pytest.mark.full, id="2d-inner-axis"),
+    ],
 )
 def test_a_reduction_with_no_degrees_of_freedom_matches_torch(op_name, shape, dim) -> None:
     """A length-1 axis with ``correction=1``: the kernel cannot be built for it."""
@@ -135,9 +136,14 @@ def test_a_reduction_with_no_degrees_of_freedom_matches_torch(op_name, shape, di
         compare_outputs(g, w, reduction_verification(w.dtype, scalar=True))
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize("op_name, out_dtype", _LOGICAL)
-@pytest.mark.parametrize("value", [0.0, 1.5], ids=["zero", "nonzero"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(0.0, marks=pytest.mark.smoke, id="zero"),
+        pytest.param(1.5, marks=pytest.mark.full, id="nonzero"),
+    ],
+)
 def test_a_logical_reduction_of_one_element_matches_torch(op_name, out_dtype, value) -> None:
     """Both truth values, because the predicate is what these ops compute."""
     x = torch.tensor(value, dtype=torch.float16, device=run_device())
@@ -153,8 +159,8 @@ def test_a_logical_reduction_of_one_element_matches_torch(op_name, out_dtype, va
 @pytest.mark.smoke
 @pytest.mark.parametrize(
     "dim",
-    [[0, 0], [0, -1], [-1, -1], [-1, 0], (0, -1)],
-    ids=["dim=[0,0]", "dim=[0,-1]", "dim=[-1,-1]", "dim=[-1,0]", "dim=(0,-1)"],
+    [[0, 0], [0, -1], [-1, -1]],
+    ids=["dim=[0,0]", "dim=[0,-1]", "dim=[-1,-1]"],
 )
 def test_an_aliasing_dim_on_a_scalar_is_refused_as_torch_refuses_it(dim) -> None:
     x = torch.tensor(1.5, dtype=torch.float32, device=run_device())
@@ -177,15 +183,16 @@ def test_a_welford_scalar_keeps_autograd_history(op_name) -> None:
     assert all(g.requires_grad and g.grad_fn is not None for g in got), op_name
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "name, params",
     [
-        ("SoftmaxFwdOp", {}),
-        ("LogSoftmaxFwdOp", {}),
-        ("LogSumExpFwdOp", {}),
-        ("ArgmaxFwdOp", {}),
-        ("VectorNormFwdOp", {"ord": 2}),
+        pytest.param("SoftmaxFwdOp", {}, marks=pytest.mark.smoke, id="SoftmaxFwdOp-params0"),
+        pytest.param("LogSumExpFwdOp", {}, marks=pytest.mark.smoke, id="LogSumExpFwdOp-params2"),
+        pytest.param("ArgmaxFwdOp", {}, marks=pytest.mark.smoke, id="ArgmaxFwdOp-params3"),
+        pytest.param("LogSoftmaxFwdOp", {}, marks=pytest.mark.full, id="LogSoftmaxFwdOp-params1"),
+        pytest.param(
+            "VectorNormFwdOp", {"ord": 2}, marks=pytest.mark.full, id="VectorNormFwdOp-params4"
+        ),
     ],
 )
 def test_a_scalar_input_to_an_axis_op_matches_torch(name: str, params) -> None:
@@ -213,13 +220,11 @@ _SCALAR_WRITE_BYTES = {
     "CountNonzeroFwdOp": lambda e: 8,
 }
 
-#: Every dim form a scalar reduction can be given, the singleton sequences included: each
-#: one reaches ``dim % x.ndim`` in the manifest formula by a different branch.
-_SCALAR_ROOFLINE_DIMS = [None, 0, -1, (), [], [0], [-1], (0,), (-1,)]
-_SCALAR_ROOFLINE_DIM_IDS = [
-    "dim=None", "dim=0", "dim=-1", "dim=()", "dim=[]",
-    "dim=[0]", "dim=[-1]", "dim=(0,)", "dim=(-1,)",
-]  # fmt: skip
+#: One dim of each form ``reduced`` branches on: ``None``, an int, an empty sequence and a
+#: singleton one. At rank 0 a negative axis normalizes as its non-negative twin, and a tuple
+#: is read as a list.
+_SCALAR_ROOFLINE_DIMS = [None, 0, [], [0]]
+_SCALAR_ROOFLINE_DIM_IDS = ["dim=None", "dim=0", "dim=[]", "dim=[0]"]
 
 
 def _dim_legal(op_name: str, dim) -> bool:

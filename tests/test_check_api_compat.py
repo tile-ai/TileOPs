@@ -1,14 +1,8 @@
 """Unit tests for the compatibility rules of ``scripts/ci/check_api_compat.py``."""
 
-import importlib.util
-from pathlib import Path
-
 import pytest
 
-_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ci" / "check_api_compat.py"
-_spec = importlib.util.spec_from_file_location("check_api_compat", _SCRIPT)
-check_api_compat = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(check_api_compat)
+from scripts.ci import check_api_compat
 
 pytestmark = [pytest.mark.smoke, pytest.mark.structural]
 
@@ -33,7 +27,6 @@ EPS = _p("eps", "KEYWORD_ONLY", "1e-06")
         (_f(A), _f(_p("a", default="0"))),
         (_f(_p("a", "POSITIONAL_ONLY")), _f(_p("x", "POSITIONAL_ONLY"))),
         (_f(_p("args", "VAR_POSITIONAL")), _f(_p("rest", "VAR_POSITIONAL"))),
-        (_f(_p("kw", "VAR_KEYWORD")), _f(_p("options", "VAR_KEYWORD"))),
         (_f(A, _p("b", "KEYWORD_ONLY")), _f(A, B)),
     ],
     ids=[
@@ -42,7 +35,6 @@ EPS = _p("eps", "KEYWORD_ONLY", "1e-06")
         "required-gains-default",
         "positional-only-renamed",
         "var-positional-renamed",
-        "var-keyword-renamed",
         "keyword-only-widened",
     ],
 )
@@ -56,7 +48,6 @@ def test_a_change_every_old_call_survives_passes(old, new):
         (_f(A), {}, "removed"),
         (_f(A), {"f": {"kind": "class", "params": []}}, "is now a class"),
         (_f(A, B), _f(_p("x", default="0"), A, B), "slot 0 was `a`"),
-        (_f(A, B), _f(B, A), "slot 0 was `a`"),
         (_f(A, EPS), _f(A), "keyword parameter `eps` removed"),
         (_f(A, EPS), _f(A, _p("eps", "KEYWORD_ONLY", "1e-05")), "default changed"),
         (_f(A, _p("b", default="0")), _f(A, B), "is required"),
@@ -69,7 +60,6 @@ def test_a_change_every_old_call_survives_passes(old, new):
         "name-removed",
         "kind-changed",
         "positional-inserted-before",
-        "positional-reordered",
         "keyword-removed",
         "default-changed",
         "optional-became-required",

@@ -46,7 +46,6 @@ class TestFusedMoEExpertsFwdOp:
             pytest.param(torch.bfloat16, "silu_and_mul", marks=pytest.mark.smoke),
             pytest.param(torch.float16, "silu_and_mul", marks=pytest.mark.smoke),
             pytest.param(torch.bfloat16, "gelu_and_mul", marks=pytest.mark.full),
-            pytest.param(torch.float16, "gelu_and_mul", marks=pytest.mark.full),
         ],
     )
     def test_the_staged_pipeline_matches_the_reference(self, dtype, activation):

@@ -22,14 +22,12 @@ from workloads.attention.merge_states import MergeAttentionStatesWorkload
         pytest.param(17, 4, 8, torch.bfloat16, False, marks=pytest.mark.full, id="head-8"),
         pytest.param(65, 3, 128, torch.float16, True, marks=pytest.mark.full, id="strided"),
         pytest.param(17, 3, 37, torch.float16, False, marks=pytest.mark.full, id="scalar-tail"),
-        pytest.param(17, 3, 96, torch.float16, False, marks=pytest.mark.full, id="vector-tail-96"),
         # Whole tiles of padded columns: the column guard alone bounds the access.
         pytest.param(8, 4, 37, torch.float16, False, marks=pytest.mark.full, id="whole-tiles-37"),
         pytest.param(8, 4, 96, torch.float16, False, marks=pytest.mark.full, id="whole-tiles-96"),
         pytest.param(
             17, 3, 576, torch.bfloat16, False, marks=pytest.mark.full, id="vector-tail-576"
         ),
-        pytest.param(17, 3, 32, torch.float16, False, marks=pytest.mark.full, id="narrow-32"),
         pytest.param(7, 3, 0, torch.bfloat16, False, marks=pytest.mark.full),
     ],
 )

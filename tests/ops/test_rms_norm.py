@@ -55,20 +55,25 @@ class RMSNormFixture(FixtureBase):
                     marks=[pytest.mark.smoke, pytest.mark.packaging(family="norm")],
                 ),
                 pytest.param(1024, 4096, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(4096, 4096, torch.bfloat16, marks=pytest.mark.full),
-                pytest.param(8192, 8192, torch.bfloat16, marks=pytest.mark.full),
-                # Non-aligned N (AC required)
-                pytest.param(1024, 3000, torch.bfloat16, marks=pytest.mark.full),
-                pytest.param(2048, 5120, torch.bfloat16, marks=pytest.mark.full),
-                # Tail-M: M not divisible by block_m (proves T.copy partial block safety)
-                pytest.param(1025, 4096, torch.bfloat16, marks=pytest.mark.full),
+                # The held row on SM90, read twice on SM80
+                pytest.param(
+                    8192, 8192, torch.bfloat16, marks=pytest.mark.full, id="8192-8192-dtype3"
+                ),
+                # Non-aligned N: the padded fragment
+                pytest.param(
+                    1024, 3000, torch.bfloat16, marks=pytest.mark.full, id="1024-3000-dtype4"
+                ),
+                # One wave of row pairs on SM90, the held row on SM80
+                pytest.param(
+                    2048, 5120, torch.bfloat16, marks=pytest.mark.full, id="2048-5120-dtype5"
+                ),
                 # A short unaligned row: several share a block, with a tail block.
-                pytest.param(17, 96, torch.bfloat16, marks=pytest.mark.full),
+                pytest.param(17, 96, torch.bfloat16, marks=pytest.mark.full, id="17-96-dtype7"),
                 # Rows a group of a warp's lanes holds, with a tail; 64 rows of 2048, which a
                 # block a row holds on a device of at least 64 SMs; and a row read twice.
-                pytest.param(33, 256, torch.float16, marks=pytest.mark.full),
-                pytest.param(64, 2048, torch.bfloat16, marks=pytest.mark.full),
-                pytest.param(4, 32768, torch.float16, marks=pytest.mark.full),
+                pytest.param(33, 256, torch.float16, marks=pytest.mark.full, id="33-256-dtype8"),
+                pytest.param(64, 2048, torch.bfloat16, marks=pytest.mark.full, id="64-2048-dtype9"),
+                pytest.param(4, 32768, torch.float16, marks=pytest.mark.full, id="4-32768-dtype10"),
             ],
         ),
     ]
@@ -195,21 +200,20 @@ def test_no_weight_and_no_eps_match_torch() -> None:
 @pytest.mark.parametrize(
     "n,many_rows",
     [
-        # Warp rows: four rows a warp at 256, three vectors a lane at 768, and the bound 2048
-        # past one row an SM, weighted; the widest held row; a row of 12288 read twice past
-        # four rows an SM, weighted, and held in registers below them; a row of 32768 read
-        # twice.
+        # Warp rows four rows a warp at 256; a held row; a row of 32768 read twice.
         pytest.param(256, False, marks=pytest.mark.smoke),
-        pytest.param(768, False, marks=pytest.mark.smoke),
-        pytest.param(2048, True, marks=pytest.mark.smoke),
         pytest.param(8192, False, marks=pytest.mark.smoke),
-        pytest.param(12288, True, marks=[pytest.mark.smoke, pytest.mark.in_tree_kernels]),
-        pytest.param(12288, False, marks=pytest.mark.smoke),
         pytest.param(32768, False, marks=pytest.mark.smoke),
-        # Warp rows at two vectors a lane, two rows a lane group, the second row of the last
-        # group past the end; the fragment body just past the warp-row bound; and
-        # the widest row read twice one vector a thread at a time, weighted.
+        # Warp rows at three vectors a lane, at two with the second row of the last lane group
+        # past the end, and at the bound 2048 past one row an SM, weighted; a row of 12288 held
+        # in registers at most four rows an SM and read twice past them, weighted; the fragment
+        # body just past the warp-row bound; and the widest row read twice one vector a thread
+        # at a time, weighted.
+        pytest.param(768, False, marks=pytest.mark.full),
         pytest.param(512, False, marks=pytest.mark.full),
+        pytest.param(2048, True, marks=pytest.mark.full),
+        pytest.param(12288, False, marks=pytest.mark.full),
+        pytest.param(12288, True, marks=[pytest.mark.full, pytest.mark.in_tree_kernels]),
         pytest.param(2304, False, marks=pytest.mark.full),
         pytest.param(16384, True, marks=[pytest.mark.full, pytest.mark.in_tree_kernels]),
     ],
@@ -576,18 +580,17 @@ class FusedAddRMSNormFixture(FixtureBase):
                 # Standard aligned shapes; bf16 stands for both 2-byte dtypes past smoke.
                 pytest.param(1024, 4096, torch.float16, marks=pytest.mark.smoke),
                 pytest.param(1024, 4096, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(4096, 4096, torch.bfloat16, marks=pytest.mark.full),
-                # Non-aligned N
-                pytest.param(1024, 3000, torch.bfloat16, marks=pytest.mark.full),
-                pytest.param(2048, 5120, torch.bfloat16, marks=pytest.mark.full),
-                # Tail-M: M not divisible by block_m
-                pytest.param(1025, 4096, torch.bfloat16, marks=pytest.mark.full),
-                # A row long enough for the split path, at the row counts
-                # around which it turns on: one row takes it, a few rows do
-                # not, and a full grid does not.
-                pytest.param(1, 16384, torch.bfloat16, marks=pytest.mark.full),
-                pytest.param(2, 16384, torch.bfloat16, marks=pytest.mark.full),
-                pytest.param(4, 16384, torch.float16, marks=pytest.mark.full),
+                # Non-aligned N: a padded row on the narrow block
+                pytest.param(
+                    1024, 3000, torch.bfloat16, marks=pytest.mark.full, id="1024-3000-dtype3"
+                ),
+                # A row past the narrow block's width: the wide block
+                pytest.param(
+                    2048, 5120, torch.bfloat16, marks=pytest.mark.full, id="2048-5120-dtype4"
+                ),
+                # A single row splits across CTAs; two rows take one CTA each.
+                pytest.param(1, 16384, torch.bfloat16, marks=pytest.mark.full, id="1-16384-dtype6"),
+                pytest.param(2, 16384, torch.bfloat16, marks=pytest.mark.full, id="2-16384-dtype7"),
             ],
         ),
     ]

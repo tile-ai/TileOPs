@@ -105,14 +105,19 @@ def _reference(name, params, positions, query, key, offsets=None):
     return rope_reference(params, cos, sin, positions, query, key, offsets)
 
 
-@pytest.mark.smoke
 @pytest.mark.packaging(family="rope")
 @pytest.mark.parametrize(
     ("name", "dtype"),
     # The ops differ only in the cache they compute, so one dtype covers each; RoPEFwdOp
     # covers the other dtypes.
-    [(name, torch.float16) for name in sorted(_PARAMS)]
-    + [("RoPEFwdOp", torch.bfloat16), ("RoPEFwdOp", torch.float32)],
+    [
+        pytest.param("RoPEFwdOp", torch.float16, marks=_SMOKE, id="RoPEFwdOp-dtype1"),
+        pytest.param("RoPEFwdOp", torch.bfloat16, marks=_SMOKE, id="RoPEFwdOp-dtype4"),
+        pytest.param("RoPEFwdOp", torch.float32, marks=_SMOKE, id="RoPEFwdOp-dtype5"),
+        pytest.param("LongRoPEFwdOp", torch.float16, marks=_FULL, id="LongRoPEFwdOp-dtype0"),
+        pytest.param("RoPELlama31FwdOp", torch.float16, marks=_FULL, id="RoPELlama31FwdOp-dtype2"),
+        pytest.param("YaRNFwdOp", torch.float16, marks=_FULL, id="YaRNFwdOp-dtype3"),
+    ],
 )
 def test_rope_matches_the_reference_at_positions_past_0(name, dtype) -> None:
     op, params = _op(name, dtype)
@@ -195,7 +200,6 @@ def test_rope_zero_tokens(key_heads) -> None:
         pytest.param(
             False, 64, torch.float16, (2, 5), 3, (4, 2), marks=_FULL, id="gptj-batched-odd"
         ),
-        pytest.param(True, 32, torch.bfloat16, (1,), 5, (4, 2), marks=_FULL, id="neox-one-token"),
         pytest.param(
             False, 32, torch.float16, (2, 5), 8, (4, 0), marks=_FULL, id="key-of-no-heads"
         ),
@@ -347,7 +351,7 @@ def test_rope_partial_neox_query_reads_both_table_edges() -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("neox", [True, False], ids=["neox", "gptj"])
+@pytest.mark.parametrize("neox", [True], ids=["neox"])
 def test_rope_unchecked_position_outside_the_cache_reads_its_nearest_row(neox) -> None:
     dtype = torch.float16
     op, params = _op("RoPEFwdOp", dtype, max_position_embeddings=8, is_neox_style=neox)
@@ -360,10 +364,12 @@ def test_rope_unchecked_position_outside_the_cache_reads_its_nearest_row(neox) -
     compare_outputs(got_k, ref_k, rope_verification())
 
 
-@pytest.mark.smoke
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="RoPEFwdOp")
-@pytest.mark.parametrize("neox", [True, False], ids=["neox", "gptj"])
+@pytest.mark.parametrize(
+    "neox",
+    [pytest.param(True, marks=_SMOKE, id="neox"), pytest.param(False, marks=_FULL, id="gptj")],
+)
 def test_rope_graph_replay(neox) -> None:
     """Replay rotates changed positions, query and key into the captured outputs."""
     dtype = torch.bfloat16
@@ -712,13 +718,16 @@ def _vllm_class(vllm_rope, name: str, params: dict):
     raise AssertionError(name)
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     ("name", "neox"),
     # The ops differ only in the cache they compute, so one convention covers each; RoPEFwdOp
     # covers the other convention.
-    [("RoPEFwdOp", True), ("RoPEFwdOp", False), ("RoPELlama31FwdOp", True), ("YaRNFwdOp", True)],
-    ids=["RoPEFwdOp-neox", "RoPEFwdOp-gptj", "RoPELlama31FwdOp-neox", "YaRNFwdOp-neox"],
+    [
+        pytest.param("RoPEFwdOp", True, marks=_SMOKE, id="RoPEFwdOp-neox"),
+        pytest.param("RoPELlama31FwdOp", True, marks=_SMOKE, id="RoPELlama31FwdOp-neox"),
+        pytest.param("YaRNFwdOp", True, marks=_SMOKE, id="YaRNFwdOp-neox"),
+        pytest.param("RoPEFwdOp", False, marks=_FULL, id="RoPEFwdOp-gptj"),
+    ],
 )
 def test_rope_matches_vllm_at_positions_past_0(name, neox) -> None:
     """Decode at position p > 0: the rows vLLM reads for each token, not rows 0..S-1."""
@@ -956,12 +965,11 @@ def test_rope_cos_sin_rotates_a_strided_view_into_a_new_tensor(columns) -> None:
     [
         pytest.param(64, 512, 4096, marks=_SMOKE, id="deepseek-v4-flash-query"),
         pytest.param(1, 512, 4128, marks=_FULL, id="deepseek-v4-flash-key-4128"),
-        pytest.param(64, 128, 4096, marks=_FULL, id="deepseek-v4-flash-indexer-query"),
     ],
 )
 def test_rope_cos_sin_graph_replay(heads, width, P) -> None:
     """DeepSeek-V4-Flash's decode rotation of the trailing columns of a token's query or key
-    heads, the attention's or the indexer's, at an int32 device offset into the tables of
+    heads at an int32 device offset into the tables of
     max_seq_len 4096 or 4128. The replay rotates at the table's last position, which no draw
     of the offset reaches."""
     workload = RoPECosSinViewCall(

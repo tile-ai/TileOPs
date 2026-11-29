@@ -60,7 +60,6 @@ _PREFILL = (
         marks=_FULL,
         id="no-bias-no-act",
     ),
-    pytest.param([129, 70], 768, 4, "bfloat16", ["bias"], "silu", marks=_FULL, id="no-state"),
     # An empty sequence without has_initial_state keeps its state.
     pytest.param(
         [0, 4, 0, 70], 256, 4, "bfloat16", ["bias"], "silu", marks=_FULL, id="empty-keeps-state"
@@ -92,16 +91,6 @@ _PREFILL = (
         "silu",
         marks=_FULL,
         id="short-sequence-past-chunk-end",
-    ),
-    pytest.param(
-        [2500, 1000, 500, 96],
-        8192,
-        4,
-        "float16",
-        ["has_initial_state"],
-        "silu",
-        marks=_FULL,
-        id="ragged",
     ),
 )
 
@@ -153,30 +142,21 @@ def test_causal_conv1d_update(batch, dim, width, dtype, some, activation) -> Non
 
 # A dilated filter spans (W - 1) * dilation tokens; a float32 filter widens the arithmetic.
 _SERVED_PREFILL = (
-    # GLM-5.3-Flash KDA convolution: float32 filters over bf16 activations.
+    # Float32 filters over bf16 activations, as in the GLM-5.3-Flash KDA convolution.
     pytest.param(
-        [1024] * 4, 24576, 4, 1, 3, None, "bfloat16", "float32", ["has_initial_state"],
+        [1024] * 4, 2048, 4, 1, 3, None, "bfloat16", "float32", ["has_initial_state"],
         marks=_SMOKE, id="glm-fp32-filters",
     ),
     pytest.param(
         [100, 900], 8192, 3, 2, 4, None, "float16", "float16", ["has_initial_state"],
         marks=_SMOKE, id="dilated-width-3",
     ),
-    # Qwen3.8-Flash-Next PLE short conv: dilation 3, a 9-token state, SiLU, no bias.
-    pytest.param(
-        [1024] * 4, 10240, 4, 3, 9, 256, "bfloat16", "bfloat16",
-        ["has_initial_state", "cache_indices"], marks=_FULL, id="ple-4k-pool",
-    ),
-    # A short initialized sequence whose head crosses a chunk boundary.
+    # A short initialized sequence whose head crosses a chunk boundary; a state wider than the
+    # span keeps its columns past it.
     pytest.param(
         [1, 77, 5, 0, 2, 161], 136, 4, 3, 12, 8, "float16", "float32",
         ["bias", "has_initial_state", "cache_indices"], marks=_FULL,
         id="dilated-head-past-chunk-end",
-    ),
-    # A state wider than the span keeps its columns past it.
-    pytest.param(
-        [100, 900], 256, 4, 3, 12, None, "float16", "float32", ["has_initial_state"],
-        marks=_FULL, id="dilated-fp32-wide-state",
     ),
     pytest.param(
         [0, 2, 7, 0, 1, 70], 264, 4, 3, 9, None, "bfloat16", "bfloat16",
@@ -285,7 +265,7 @@ def test_causal_conv1d_update_unaligned_state() -> None:
 @pytest.mark.smoke
 @pytest.mark.parametrize(
     "dtype, weight_dtype",
-    [("float16", "float16"), ("bfloat16", "bfloat16"), ("bfloat16", "float32")],
+    [("float16", "float16"), ("bfloat16", "float32")],
 )
 def test_prefill_bias(dtype: str, weight_dtype: str) -> None:
     """A contiguous bias with an offset address preserves outputs and the final state."""

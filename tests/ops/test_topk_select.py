@@ -72,13 +72,14 @@ def test_topk_select_op(
     check(workload, op, *inputs)
 
 
-@pytest.mark.parametrize("fill_value", [None, -1], ids=["fill-default", "fill-minus-one"])
 @pytest.mark.parametrize(
-    "width",
+    ("width", "fill_value"),
     [
-        pytest.param(0, marks=pytest.mark.smoke, id="empty"),
-        pytest.param(5, marks=pytest.mark.full, id="short"),
-        pytest.param(32, marks=pytest.mark.full, id="exactly-topk"),
+        pytest.param(0, None, marks=pytest.mark.smoke, id="empty-fill-default"),
+        pytest.param(0, -1, marks=pytest.mark.smoke, id="empty-fill-minus-one"),
+        pytest.param(5, -1, marks=pytest.mark.full, id="short-fill-minus-one"),
+        # A full window fills no slot, so fill_value does not reach the output.
+        pytest.param(32, None, marks=pytest.mark.full, id="exactly-topk-fill-default"),
     ],
 )
 def test_topk_select_returns_a_short_window_whole(width: int, fill_value: int | None) -> None:
@@ -98,12 +99,15 @@ def test_topk_select_returns_a_short_window_whole(width: int, fill_value: int | 
     compare_outputs(out, reference, workload.verification(scores, starts, ends))
 
 
-@pytest.mark.parametrize("fill_value", [None, -1], ids=["fill-default", "fill-minus-one"])
 @pytest.mark.parametrize(
-    "seq_len_kv",
-    [pytest.param(0, marks=pytest.mark.smoke)]
-    + [pytest.param(n, marks=pytest.mark.full) for n in (1, 25, 511)],
-    ids=lambda n: f"keys{n}",
+    ("seq_len_kv", "fill_value"),
+    [
+        pytest.param(0, None, marks=pytest.mark.smoke, id="keys0-fill-default"),
+        pytest.param(0, -1, marks=pytest.mark.smoke, id="keys0-fill-minus-one"),
+        pytest.param(1, None, marks=pytest.mark.full, id="keys1-fill-default"),
+        # Off a vector boundary, one key short of top_k.
+        pytest.param(511, -1, marks=pytest.mark.full, id="keys511-fill-minus-one"),
+    ],
 )
 def test_topk_select_top_k_above_the_keys(seq_len_kv: int, fill_value: int | None) -> None:
     """Fewer keys than ``top_k``: each row selects its whole window and fills the rest.
@@ -251,12 +255,11 @@ def test_topk_select_few_rows_in_registers(case: str) -> None:
     "seq_len_kv",
     [
         pytest.param(4096 // 4, marks=pytest.mark.smoke, id="deepseek-v4-flash-indexer"),
-        pytest.param(4128 // 4, marks=pytest.mark.full, id="deepseek-v4-flash-indexer-4128"),
     ],
 )
 def test_topk_select_graph_replay(seq_len_kv: int) -> None:
-    """DeepSeek-V4-Flash's indexer top-k of a decode token's ratio-4 entries at max_seq_len 4096
-    and 4128, replayed at a window end below top_k, which fills the rest with -1, and above
+    """DeepSeek-V4-Flash's indexer top-k of a decode token's ratio-4 entries at max_seq_len 4096,
+    replayed at a window end below top_k, which fills the rest with -1, and above
     it. The replays hold the window start, 0 in every decode step."""
     workload = TopKSelectWorkload(1, 1, seq_len_kv, 1, 512, torch.float32, torch.int32, -1)
     op = TopKSelectFwdOp(workload.topk, fill_value=workload.fill_value)

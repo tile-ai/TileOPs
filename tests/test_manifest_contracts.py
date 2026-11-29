@@ -83,7 +83,8 @@ _SOFTMAX_SCALED = [
 ]
 
 
-@pytest.mark.parametrize("sm_scale", [0.0, -0.125])
+# 0 is the boundary of the generated `0 < sm_scale` rule; a negative scale fails the same clause.
+@pytest.mark.parametrize("sm_scale", [0.0])
 @pytest.mark.parametrize("name", _SOFTMAX_SCALED)
 def test_a_softmax_scale_is_none_or_positive(name, sm_scale):
     call = next(_calls(name))
@@ -121,15 +122,19 @@ def _corrupted(kind: str, offsets: torch.Tensor) -> torch.Tensor:
     return bad
 
 
+_OFFSETS_OPS = [n for n in _IMPLEMENTED if _offsets_inputs(n)]
+
+
+def _offsets_kinds(name: str) -> tuple[str, ...]:
+    """Per op, a wrong end reaches its generated `_check_offsets` call and its `total`, and a
+    differing mirror its `_check_equal` call; the start and order rules are the shared
+    runtime's, checked on one op."""
+    shared = ("nonzero-start", "decreasing") if name == _OFFSETS_OPS[0] else ()
+    return (*shared, "wrong-end", *(("mirror-differs",) if _cpu_mirrors(name) else ()))
+
+
 @pytest.mark.parametrize(
-    "name, kind",
-    [
-        (n, kind)
-        for n in _IMPLEMENTED
-        if _offsets_inputs(n)
-        for kind in ("nonzero-start", "decreasing", "wrong-end", "mirror-differs")
-        if kind != "mirror-differs" or _cpu_mirrors(n)
-    ],
+    "name, kind", [(n, kind) for n in _OFFSETS_OPS for kind in _offsets_kinds(n)]
 )
 def test_validate_inputs_rejects_offsets_that_do_not_span_the_tokens(name, kind):
     offsets = _offsets_inputs(name)

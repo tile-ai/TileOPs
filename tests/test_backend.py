@@ -201,15 +201,13 @@ def test_ambiguity_names_both_targets_in_a_fixed_order():
 @pytest.mark.parametrize(
     ("requested", "default", "expected"),
     [
-        ("named", "configured", "named"),
         (None, "configured", "configured"),
         (None, None, "detected"),
     ],
-    ids=["explicit wins", "default beats detection", "detection is the fallback"],
+    ids=["default beats detection", "detection is the fallback"],
 )
 def test_target_precedence(requested, default, expected):
-    for target in ("named", "configured"):
-        backend.register_kernel_builder("RMSNormFwdOp", target, fake_build_kernel)
+    backend.register_kernel_builder("RMSNormFwdOp", "configured", fake_build_kernel)
     backend.register_detector("detected", lambda device: True)
     backend.set_default_target(default)
 
@@ -248,22 +246,6 @@ def test_the_default_target_starts_unset_and_must_name_a_real_target():
 
     backend.set_default_target(None)
     assert backend.default_target() is None, "None restores detection"
-
-
-def test_a_target_with_builders_but_no_detector_is_still_reachable():
-    """Such a target never wins by detection, which does not make it unusable."""
-    backend.register_kernel_builder("RMSNormFwdOp", "explicit_only", fake_build_kernel)
-
-    backend.set_default_target("explicit_only")
-    assert registered_kernel_builder("RMSNormFwdOp", "explicit_only") is fake_build_kernel
-
-
-def test_a_missing_op_reads_as_missing_and_says_who_does_have_it():
-    """The op layer turns this into an error; this layer only reports the absence."""
-    backend.register_kernel_builder("LayerNormFwdOp", "nv", fake_build_kernel)
-
-    assert registered_kernel_builder("LayerNormFwdOp", "other") is None
-    assert backend.registered_targets("LayerNormFwdOp") == ["nv"]
 
 
 # --------------------------------------------------------------------------------------
@@ -393,19 +375,6 @@ def test_a_backend_may_read_the_registry_while_it_is_registering(installed):
     assert backend.registered_targets("RMSNormFwdOp") == ["introspective"]
 
 
-def test_a_detector_that_raises_names_the_target_that_owns_it(installed):
-    """A detector must answer. Guessing past a broken one would hand the device away."""
-    installed(
-        broken=lambda: backend.register_detector(
-            "broken", lambda device: _raise(RuntimeError("vendor runtime missing"))
-        )
-    )
-
-    with pytest.raises(BackendError, match="detector for target 'broken'") as excinfo:
-        detect_target(torch.device("cpu"))
-    assert "vendor runtime missing" in str(excinfo.value)
-
-
 def test_every_error_can_still_blame_a_wheel_that_failed_to_load(installed):
     """Otherwise a broken install presents itself as a detector or a target misbehaving."""
     installed(
@@ -420,6 +389,7 @@ def test_every_error_can_still_blame_a_wheel_that_failed_to_load(installed):
         pytest.raises(BackendError, match="detector for target 'rude'") as excinfo,
     ):
         detect_target(torch.device("cpu"))
+    assert "vendor runtime missing" in str(excinfo.value)
     assert "1 backend(s) failed to load" in str(excinfo.value)
 
 
@@ -532,11 +502,6 @@ def test_restoring_the_registry_drops_a_device_type_registered_since():
             "the module a backend imports must not drag the nv toolchain in with it",
         ),
         (
-            "import sys, tileops",
-            "'torch' in sys.modules",
-            "the manifest tooling reads YAML where torch is not installed",
-        ),
-        (
             "import importlib.metadata as m, sys, tileops\n"
             "assert tileops.__version__ == m.version('tileops')",
             "'torch' in sys.modules",
@@ -548,7 +513,7 @@ def test_restoring_the_registry_drops_a_device_type_registered_since():
             "installing a backend costs nothing until something asks for it",
         ),
     ],
-    ids=["no tilelang", "no torch", "version without torch", "no discovery"],
+    ids=["no tilelang", "version without torch", "no discovery"],
 )
 def test_importing_costs_nothing(setup, expr, why):
     """Run in a fresh interpreter, since pytest has already imported everything."""

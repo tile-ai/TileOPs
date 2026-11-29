@@ -1,21 +1,15 @@
 """Tests for scripts/gpu_smoke_report.py."""
 
-import importlib.util
-from pathlib import Path
+import importlib
 
 import pytest
 
 pytestmark = pytest.mark.smoke
 
-_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "gpu_smoke_report.py"
-
 
 @pytest.fixture(scope="module")
 def smoke_report():
-    spec = importlib.util.spec_from_file_location("gpu_smoke_report", _SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return importlib.import_module("scripts.gpu_smoke_report")
 
 
 def test_a_teardown_error_after_a_skip_is_a_failure(smoke_report, tmp_path):

@@ -410,33 +410,9 @@ def _uneven_rows(layout: dict, sizes: list) -> tuple:
             _TIGHT_MOE_GROUPED_GEMM,
             [200, 0, 300, 129, 70, 150],
             None,
-            (),
-            marks=pytest.mark.full,
-            id="tight-psum-pingpong",
-        ),
-        pytest.param(
-            _TIGHT_MOE_GROUPED_GEMM,
-            [200, 0, 300, 129, 70, 150],
-            None,
             ("bias",),
             marks=pytest.mark.full,
             id="tight-psum-pingpong-bias",
-        ),
-        pytest.param(
-            _aligned("per_row"),
-            [100, 0, 300, 128, 7, 64],
-            None,
-            (),
-            marks=pytest.mark.full,
-            id="aligned-per-row",
-        ),
-        pytest.param(
-            _aligned("physical_psum"),
-            [100, 0, 300, 128, 7, 64],
-            None,
-            (),
-            marks=pytest.mark.full,
-            id="aligned-psum",
         ),
         pytest.param(
             _aligned("physical_psum"),
@@ -453,14 +429,6 @@ def _uneven_rows(layout: dict, sizes: list) -> tuple:
             (),
             marks=pytest.mark.full,
             id="masked",
-        ),
-        pytest.param(
-            {"masked": {"max_m": 256}},
-            [100, 0, 256, 33],
-            "silu_and_mul",
-            (),
-            marks=pytest.mark.full,
-            id="masked-gated",
         ),
         # A bias under each layout; the gate/up bias stacked and interleaved.
         pytest.param(

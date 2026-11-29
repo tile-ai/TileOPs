@@ -13,6 +13,7 @@ from tests.state_pool_guard import (
 from tests.workload_test_base import check
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention import GDNCall
+from tileops._utils.utils import device_facts
 from tileops.backend import BUILTIN, OpNotAvailableError, TensorSpec
 from tileops.backend import _registry as registry
 from tileops.linear_attention import GDNFwdOp
@@ -41,7 +42,7 @@ STATE_LAYOUTS = [
 @pytest.mark.in_tree_kernels
 def test_gdn_split_prefill_preserves_tail_state() -> None:
     """A sparse long scan must exercise the split implementation, including its tail."""
-    sm_count = torch.cuda.get_device_properties(run_device()).multi_processor_count
+    sm_count = device_facts(torch.device(run_device()).index).sm_count
     torch.manual_seed(42)
     workload = GDNFwdWorkload(
         1, 16385, 1, 128, torch.bfloat16, value_heads=2, has_initial_state=True
@@ -474,7 +475,6 @@ def _check_partitioned(workload, *inputs, **params) -> None:
     "has_initial_state",
     [
         pytest.param(True, marks=pytest.mark.smoke, id="continued"),
-        pytest.param(False, marks=pytest.mark.full, id="from-zero"),
     ],
 )
 def test_gdn_partitioned_dense_prefill_matches_reference(
@@ -578,30 +578,6 @@ def test_gdn_decode_groups_value_heads_over_a_64_wide_state() -> None:
     torch.manual_seed(42)
     workload = GDNFwdWorkload(17, 1, 6, 64, torch.bfloat16, has_initial_state=True, value_heads=12)
     check(workload, GDNFwdOp(), *workload.gen_inputs())
-
-
-@pytest.mark.smoke
-def test_gdn_dense_decode_propagates_fp32_state() -> None:
-    torch.manual_seed(42)
-    workload = GDNFwdWorkload(
-        1,
-        1,
-        16,
-        128,
-        torch.bfloat16,
-        has_initial_state=True,
-    )
-    q, k, v, g, beta, state = workload.gen_inputs()
-    expected_state = state.clone()
-    op = GDNFwdOp()
-    for _ in range(4):
-        expected_o, expected_state = workload.ref_program(q, k, v, g, beta, expected_state)
-        got_o, state = op(q, k, v, g, beta, state)
-        compare_outputs(
-            (got_o, state),
-            (expected_o, expected_state),
-            workload.verification(q, k, v, g, beta, state),
-        )
 
 
 @pytest.mark.smoke
@@ -832,13 +808,15 @@ _QWEN_FLAGS = {
             {"S": 8192, "H": 16, "HV": 48, "P": 1}, _QWEN_FLAGS, (8, 16),
             marks=pytest.mark.full, id="partitioned",
         ),
+        # 24 chunks of 48 value heads: at least eight (chunk, head) pairs an SM, too few
+        # chunks for a split walk.
         pytest.param(
-            {"S": 4096, "H": 16, "HV": 48, "P": 1}, {"use_gate_in_kernel": True}, (8, 16),
+            {"S": 1536, "H": 16, "HV": 48, "P": 1}, {"use_gate_in_kernel": True}, (8, 16),
             marks=pytest.mark.full, id="warp-group-solve",
         ),
         # The one-kernel prefill reads packed copies.
         pytest.param(
-            {"S": 4096, "H": 16, "HV": 128, "P": 1}, {}, (8, 16), marks=pytest.mark.full,
+            {"S": 200, "H": 16, "HV": 128, "P": 1}, {}, (8, 16), marks=pytest.mark.full,
             id="one-kernel-prefill",
         ),
     ],

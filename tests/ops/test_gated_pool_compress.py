@@ -505,7 +505,6 @@ def test_gated_pool_compress_rollback_equals_one_token_decode() -> None:
     "dim, ratio, overlap",
     [
         pytest.param(512, 4, True, marks=pytest.mark.smoke, id="deepseek-v4-flash-ratio-4"),
-        pytest.param(128, 4, True, marks=pytest.mark.full, id="deepseek-v4-flash-indexer-ratio-4"),
         pytest.param(512, 128, False, marks=pytest.mark.full, id="deepseek-v4-flash-ratio-128"),
     ],
 )

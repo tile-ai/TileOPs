@@ -137,19 +137,19 @@ def test_topk_tie_tolerance_keeps_its_absolute_floor(gap, admissible):
     assert _accepts(workload, inputs, runner_up) == admissible
 
 
-@pytest.mark.parametrize("op", ["FusedTopKFwdOp", "FusedMoEFwdOp"])
 @pytest.mark.timeout(60, method="thread")
 @pytest.mark.parametrize(
-    "routing_case",
+    "op, routing_case",
     [
-        pytest.param((64, 6, 1, 1), id="ungrouped"),
-        pytest.param((12, 2, 12, 6), id="grouped-union"),
+        pytest.param("FusedTopKFwdOp", (64, 6, 1, 1), id="ungrouped-FusedTopKFwdOp"),
+        pytest.param("FusedMoEFwdOp", (12, 2, 12, 6), id="grouped-union-FusedMoEFwdOp"),
     ],
 )
 def test_a_token_admitting_too_many_routings_is_refused(op, routing_case, monkeypatch):
     """Refuse excessive local choices or their union across otherwise admissible group sets.
 
-    The grouped case has only 15 pairs inside each kept set, but 66 across all sets.
+    The grouped case has only 15 pairs inside each kept set, but 66 across all sets. Both ops
+    refuse through the shared `_Router`, so each refusal runs under one op.
     """
     experts, top_k, groups, kept_groups = routing_case
     g = torch.Generator().manual_seed(0)
