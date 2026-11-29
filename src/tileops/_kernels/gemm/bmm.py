@@ -814,6 +814,7 @@ class BMMPersistentKernel(TemplateKernel, BMMFwdInterface):
         n: int,
         k: int,
         dtype: torch.dtype,
+        *,
         device_index: int | None = None,
     ) -> None:
         super().__init__(device_index=device_index)

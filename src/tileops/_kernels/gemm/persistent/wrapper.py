@@ -1,15 +1,12 @@
 """What a kernel launching ``GEMMTemplate`` shares: a config of the template's parameters, the
 template built from it inside ``program``, and tuning over the template's legal configs."""
 
-import math
-import warnings
 from abc import abstractmethod
-from collections.abc import Callable
 from typing import Any
 
 import torch
 
-from tileops._kernels.autotune import TUNING_FATAL, candidate_busy_ms
+from tileops._kernels.autotune import candidate_busy_ms, tune_launch
 from tileops._kernels.gemm.persistent.heuristics import (
     CONFIG_KEYS,
     complete_config,
@@ -18,36 +15,7 @@ from tileops._kernels.gemm.persistent.heuristics import (
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
 from tileops._kernels.kernel_base import Kernel
 
-__all__ = ["TemplateKernel", "tune_launch"]
-
-
-def tune_launch(kernel: Kernel, launch: Callable[[], Any], warmup: int, rep: int) -> None:
-    """Time *launch* under each of *kernel*'s tuning candidates and publish the fastest.
-
-    A candidate that fails to build or launch is skipped with a warning; when every one
-    fails, the published config stays.
-    """
-    best_config, best_ms = None, math.inf
-    for config in kernel.tuning_candidates(kernel.autotune_configs or []):
-        try:
-            with kernel._trying(config):
-                launch()
-                ms = candidate_busy_ms(launch, warmup, rep)
-        except TUNING_FATAL:
-            raise
-        except Exception as exc:
-            warnings.warn(f"Autotune config {config} failed: {exc}", RuntimeWarning, stacklevel=3)
-            continue
-        if ms < best_ms:
-            best_config, best_ms = config, ms
-    if best_config is None:
-        warnings.warn(
-            f"Autotune of {type(kernel).__name__} ran no candidate; the published config stays",
-            RuntimeWarning,
-            stacklevel=3,
-        )
-        return
-    kernel._publish_tuned(best_config)
+__all__ = ["TemplateKernel"]
 
 
 class TemplateKernel(Kernel):
@@ -110,4 +78,11 @@ class TemplateKernel(Kernel):
     def autotune(self, warmup: int = 25, rep: int = 50) -> None:
         """Time the legal configs on :meth:`_tuning_call`'s inputs and publish the fastest."""
         args, kwargs = self._tuning_call(self._build_device)
-        tune_launch(self, lambda: self.forward(*args, **kwargs), warmup, rep)
+        tune_launch(
+            self,
+            lambda: self.forward(*args, **kwargs),
+            warmup,
+            rep,
+            candidate_busy_ms,
+            self._publish_tuned,
+        )

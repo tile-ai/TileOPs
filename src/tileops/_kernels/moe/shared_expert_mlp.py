@@ -7,6 +7,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
+from tileops._kernels.autotune import candidate_busy_ms, tune_launch
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.gemm.call_spec import GEMMCall
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel
@@ -18,7 +19,6 @@ from tileops._kernels.gemm.persistent.heuristics import (
     spec_from_config,
 )
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
-from tileops._kernels.gemm.persistent.wrapper import tune_launch
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import SharedExpertMLPCall, SharedExpertMLPFwdInterface
 
@@ -363,7 +363,14 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         hidden = torch.randn(self.num_tokens, self.hidden_size, dtype=dtype, device=device)
         w_gate_up = torch.randn(2 * self.ffn_size, self.hidden_size, dtype=dtype, device=device)
         w_down = torch.randn(self.hidden_size, self.ffn_size, dtype=dtype, device=device)
-        tune_launch(self, lambda: self.forward(hidden, w_gate_up, w_down), warmup, rep)
+        tune_launch(
+            self,
+            lambda: self.forward(hidden, w_gate_up, w_down),
+            warmup,
+            rep,
+            candidate_busy_ms,
+            self._publish_tuned,
+        )
 
     def forward(
         self, hidden: torch.Tensor, w_gate_up: torch.Tensor, w_down: torch.Tensor

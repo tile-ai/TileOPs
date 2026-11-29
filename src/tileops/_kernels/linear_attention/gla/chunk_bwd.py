@@ -20,7 +20,7 @@ import tilelang
 import torch
 from tilelang import language as T
 
-from tileops._kernels.autotune import candidate_busy_ms
+from tileops._kernels.autotune import candidate_busy_ms, tune_launch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, BLOCK_SHARED_BYTES_OPT_IN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
@@ -34,7 +34,6 @@ from tileops._kernels.linear_attention.gla.chunk_fwd import (
     chunk_gate_cumsum,
     gla_state_walk_kernel,
     state_walk_plan,
-    tune_launch,
 )
 
 __all__ = ["GLAChunkBwdKernel"]
@@ -722,7 +721,12 @@ class GLAChunkBwdKernel(Kernel, GLAChunkBwdInterface):
         dht = torch.zeros(B, H, K, V, dtype=torch.float32, device=self._build_device)
 
         tune_launch(
-            self, lambda: self.forward(q, k, v, g, h, do, dht), warmup, rep, candidate_busy_ms
+            self,
+            lambda: self.forward(q, k, v, g, h, do, dht),
+            warmup,
+            rep,
+            candidate_busy_ms,
+            lambda config: self._publish(config, self._programs),
         )
 
     def forward(

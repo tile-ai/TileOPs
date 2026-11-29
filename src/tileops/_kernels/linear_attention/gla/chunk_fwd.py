@@ -1,11 +1,10 @@
-import warnings
 from collections.abc import Callable
 
 import tilelang
 import torch
 from tilelang import language as T
 
-from tileops._kernels.autotune import TUNING_FATAL, candidate_busy_ms
+from tileops._kernels.autotune import candidate_busy_ms, tune_launch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
@@ -552,36 +551,6 @@ def _gla_fwd_output_kernel(
     return _output_func
 
 
-def tune_launch(kernel, launch, warmup: int, rep: int, read) -> None:
-    """Time *launch* by *read* under each of *kernel*'s tuning candidates and publish the
-    fastest; a candidate that fails is skipped with a warning, and when all fail the
-    published config stays.
-
-    Why *read*: each caller passes its own module's ``candidate_busy_ms``, the name a test
-    replaces to stub that module's readings.
-    """
-    best_lat = float("inf")
-    best_cfg = None
-    for cfg in kernel.tuning_candidates(kernel.autotune_configs):
-        try:
-            with kernel._trying(cfg):
-                launch()
-                torch.cuda.synchronize()
-                lat = read(launch, warmup, rep)
-        except TUNING_FATAL:
-            raise
-        except Exception as e:
-            warnings.warn(f"Autotune config {cfg} failed: {e}", RuntimeWarning, stacklevel=3)
-            continue
-        if lat < best_lat:
-            best_lat = lat
-            best_cfg = cfg
-    if best_cfg is None:
-        warnings.warn("Autotuning failed; the published config stays", RuntimeWarning, stacklevel=3)
-        return
-    kernel._publish(best_cfg, kernel._programs)
-
-
 class GLAChunkedFwdKernel(Kernel):
     """Gated Linear Attention (GLA) chunked forward: what its programs share.
 
@@ -722,7 +691,12 @@ class GLAChunkedFwdKernel(Kernel):
         initial_state = torch.zeros(B, H, K, V, device=q.device, dtype=torch.float32)
 
         tune_launch(
-            self, lambda: self.forward(q, k, v, g, initial_state), warmup, rep, candidate_busy_ms
+            self,
+            lambda: self.forward(q, k, v, g, initial_state),
+            warmup,
+            rep,
+            candidate_busy_ms,
+            lambda config: self._publish(config, self._programs),
         )
 
 

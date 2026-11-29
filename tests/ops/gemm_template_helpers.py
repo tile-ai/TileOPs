@@ -34,6 +34,7 @@ def record_specs(monkeypatch) -> list:
 def count_tuning_readings(monkeypatch) -> list:
     """The timing readings tuning a template kernel takes, one entry each."""
     import tileops._kernels.gemm.persistent.wrapper as wrapper
+    import tileops._kernels.moe.shared_expert_mlp as shared_expert_mlp
 
     readings = []
     read = wrapper.candidate_busy_ms
@@ -42,7 +43,8 @@ def count_tuning_readings(monkeypatch) -> list:
         readings.append(fn)
         return read(fn, warmup, rep)
 
-    monkeypatch.setattr(wrapper, "candidate_busy_ms", counting)
+    for module in (wrapper, shared_expert_mlp):
+        monkeypatch.setattr(module, "candidate_busy_ms", counting)
     return readings
 
 

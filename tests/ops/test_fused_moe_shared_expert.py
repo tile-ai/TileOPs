@@ -78,20 +78,24 @@ def test_the_shared_expert_runs_the_dense_template_past_its_threshold(tokens, hi
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "tune",
+    "tokens, tune",
     [
-        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
-        pytest.param(True, marks=pytest.mark.full, id="tuned"),
+        pytest.param(1024, False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(1024, True, marks=pytest.mark.full, id="tuned"),
+        # Gate/up runs unfused, so every candidate also launches SiLU-and-multiply on its tile.
+        pytest.param(4096, True, marks=pytest.mark.nightly, id="separate-tuned"),
     ],
 )
 @FAIL_ON_SKIPPED_CANDIDATE
-def test_the_shared_expert_runs_the_dense_template_past_its_threshold_tuned(monkeypatch, tune):
+def test_the_shared_expert_runs_the_dense_template_past_its_threshold_tuned(
+    monkeypatch, tokens, tune
+):
     """Untuned, a shared expert whose GEMMs both run on the dense template times no candidate;
     in tuned mode it times every tile both take and publishes one, whose output still meets the
     reference."""
     readings = count_tuning_readings(monkeypatch)
     workload = SharedExpertMLPWorkload(
-        manifest_call("SharedExpertMLPFwdOp", {"D": "bfloat16"}, T=1024, H=256, S=512)
+        manifest_call("SharedExpertMLPFwdOp", {"D": "bfloat16"}, T=tokens, H=256, S=512)
     )
     op = SharedExpertMLPFwdOp()
     if tune:

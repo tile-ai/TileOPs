@@ -8,6 +8,7 @@ import inspect
 import sys
 import threading
 import types
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,13 @@ from tileops._utils.cupti import (
     reset_persisting_l2_cache,
 )
 
-__all__ = ["TUNING_FATAL", "autotune", "candidate_busy_ms", "supply_fingerprint"]
+__all__ = [
+    "TUNING_FATAL",
+    "autotune",
+    "candidate_busy_ms",
+    "supply_fingerprint",
+    "tune_launch",
+]
 
 # What a tuning loop re-raises instead of skipping the candidate: exhausted device memory, which
 # every later candidate meets too, an error in the code driving the candidate, and a reading
@@ -369,6 +376,46 @@ def candidate_busy_ms(fn: Callable[[], Any], n_warmup: int, n_repeat: int) -> fl
         # Every record, as a call that lost one of its kernels to a full buffer reads short and wins.
         samples = collect_attributed(lambda _iteration: fn(), n_repeat, prepare, every_record=True)
         return median_busy_ms(samples)
+
+
+def tune_launch(
+    kernel: Any,
+    launch: Callable[[], Any],
+    warmup: int,
+    rep: int,
+    read: Callable[[Callable[[], Any], int, int], float],
+    publish: Callable[[dict], None],
+) -> None:
+    """Time *launch* by *read* under each of *kernel*'s tuning candidates and *publish* the
+    fastest.
+
+    A candidate that fails to build or launch is skipped with a warning; when every one
+    fails, the published config stays.
+
+    Why *read*: each caller passes its own module's ``candidate_busy_ms``, the name a test
+    replaces to stub that module's readings.
+    """
+    best_config, best_ms = None, float("inf")
+    for config in kernel.tuning_candidates(kernel.autotune_configs or []):
+        try:
+            with kernel._trying(config):
+                launch()
+                ms = read(launch, warmup, rep)
+        except TUNING_FATAL:
+            raise
+        except Exception as exc:
+            warnings.warn(f"Autotune config {config} failed: {exc}", RuntimeWarning, stacklevel=3)
+            continue
+        if ms < best_ms:
+            best_config, best_ms = config, ms
+    if best_config is None:
+        warnings.warn(
+            f"Autotune of {type(kernel).__name__} ran no candidate; the published config stays",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return
+    publish(best_config)
 
 
 class _BusyTimedKernel:

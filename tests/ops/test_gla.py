@@ -778,8 +778,8 @@ def test_gla_long_prefill_uses_partitioned_kernel(
 
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-# tune_launch warns "Autotune config ... failed" per candidate and "Autotuning failed" when none
-# builds, then keeps the default; either warning fails the test.
+# tune_launch warns "Autotune config ... failed" per candidate and "Autotune of ... ran no
+# candidate" when none builds, then keeps the default; either warning fails the test.
 @pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
 def test_partitioned_gla_offers_no_search_space_it_cannot_build() -> None:
     """Tuned mode serves a long prefill with the partitioned kernel's own schedule: it offers no
