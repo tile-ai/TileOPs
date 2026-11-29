@@ -222,6 +222,10 @@ def test_k_grouped_gemm_on_each_tile(monkeypatch, sizes, m, n, expected):
         pytest.param(True, False, True, marks=pytest.mark.full, id="tn-tuned"),
         # The groups split the rows of a.
         pytest.param(False, True, True, marks=pytest.mark.nightly, id="nt-tuned"),
+        # A per-group operand stored untransposed (NN), and the groups splitting K of an
+        # untransposed b (TT).
+        pytest.param(False, False, True, marks=pytest.mark.nightly, id="nn-tuned"),
+        pytest.param(True, True, True, marks=pytest.mark.nightly, id="tt-tuned"),
     ],
 )
 @FAIL_ON_SKIPPED_CANDIDATE

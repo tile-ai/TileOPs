@@ -93,6 +93,9 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
     _TILE_KEYS = ("block_m", "block_n", "block_k", "num_stages")
     # The tile of the untuned decomposition's SM90 dense templates and its activation pass.
     _DEFAULT_TILE = {"block_m": 128, "block_n": 256, "block_k": 64, "num_stages": 3}
+    # What a pinned tile's dense templates state beside it: two math warp-groups and the L2
+    # swizzle group.
+    _PINNED_TEMPLATE = {"num_math_wgs": 2, "swizzle_group_m": 16}
 
     @staticmethod
     def _dense_gemm(call: GEMMCall, config: "dict | None", device_index: "int | None") -> Kernel:
@@ -209,7 +212,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         ):
             fuse_gate_up = fusable and 512 <= num_tokens <= 2048
             template_config = dict(tile)
-            template_config.update(num_math_wgs=2, swizzle_group_m=16)
+            template_config.update(self._PINNED_TEMPLATE)
             gate_up_config = down_config = template_config
             if not pinned:
                 gate_up_config = {
@@ -341,13 +344,14 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         configs = []
         for tile in legal_configs(descs[0]):
             pin = {key: tile[key] for key in ("block_m", "block_n", "block_k")}
-            pin.update(num_math_wgs=2, swizzle_group_m=16)
+            pin.update(self._PINNED_TEMPLATE)
             if not all(legal_configs(desc, [pin]) for desc in descs):
                 continue
             stages = min(spec_from_config(desc, pin).num_stages for desc in descs)
             configs.append({**self.default_config, **pin, "num_stages": stages})
         for config in configs:
-            del config["num_math_wgs"], config["swizzle_group_m"]
+            for key in self._PINNED_TEMPLATE:
+                del config[key]
         return configs
 
     def autotune(self, warmup: int = 25, rep: int = 50) -> None:
