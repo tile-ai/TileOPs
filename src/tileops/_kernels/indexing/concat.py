@@ -263,16 +263,18 @@ def _concat_flat_kernel(vec, dtype, n, per_thread, resident):
 
 
 @target_cache(maxsize=64)
-def _concat_widen_kernel(f16):
+def _concat_widen_kernel(f16, evict_last):
     """One launch of ``len(f16)`` 16-bit inputs widened into a float32 output, over the flat output.
 
     The output, viewed as groups of ``_GROUP`` elements, is cut into runs of ``_THREADS *
     _WIDEN_PER_THREAD`` groups, one a CTA. A thread reads ``_WIDEN_PER_THREAD`` groups, one CTA
-    width apart, each one 16-byte read-only load from the input its column picks; widens them to
-    float32 into shared memory; and after one barrier the CTA stores its run as 16-byte vectors
-    at thread stride, so a warp's stores fill lines. Inputs are flat int16 views; ``f16[k]``
-    says input ``k`` is float16, else bfloat16. A group's row is its position times ``mul``,
-    high word, shifted by ``shr`` (the position itself where ``mul`` is 0).
+    width apart, each one 16-byte load from the input its column picks; widens them to float32
+    into shared memory; and after one barrier the CTA stores its run as 16-byte vectors at
+    thread stride, so a warp's stores fill lines. Inputs are flat int16 views; ``f16[k]`` says
+    input ``k`` is float16, else bfloat16. A group's row is its position times ``mul``, high
+    word, shifted by ``shr`` (the position itself where ``mul`` is 0).
+
+    With *evict_last*, each read is evict-last in L2; without it, a read-only load.
     """
     n = len(f16)
     lens = [T.dynamic(f"len{k}", "int32") for k in range(n)]
@@ -332,7 +334,7 @@ def _concat_widen_kernel(f16):
                 if at[p, 0] < rows:
                     T.call_extern(
                         "handle",
-                        "tileops::load16_nc",
+                        "tileops::load16_evict_last" if evict_last else "tileops::load16_nc",
                         T.address_of(raw[p, 0]),
                         pick(at[p, 1], [T.address_of(xs[j][at[p, 2]]) for j in range(n)]),
                     )
@@ -446,9 +448,13 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         """The program of a launch whose inputs have *dtypes* and *per_thread* vectors."""
         return _concat_kernel(self.vec, dtypes, self.dtype_str, per_thread)
 
-    def _compile_widen(self, cfg: dict, f16: tuple[bool, ...]):
-        """The program of one launch of 16-bit inputs, float16 where *f16* says, into float32."""
-        return _concat_widen_kernel(f16)
+    def _compile_widen(self, cfg: dict, f16: tuple[bool, ...], evict_last: bool):
+        """The program of one launch of 16-bit inputs widened into float32.
+
+        Input ``k`` is float16 where ``f16[k]`` is true, else bfloat16; with *evict_last*, each
+        read is evict-last in L2.
+        """
+        return _concat_widen_kernel(f16, evict_last)
 
     def _compile_flat(self, cfg: dict, inputs: int, per_thread: int, resident: int | None):
         """The program of one launch of *inputs* inputs over the flat output."""
@@ -478,15 +484,14 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         run = _THREADS * _WIDEN_PER_THREAD
         # Per-row tiles of one vector a thread fill more CTAs than one resident wave holds.
         past_wave = rows * sum(-(-widths[j] // _THREADS) for j in present) > wave
+        # The call's inputs and output do not fit in L2 together.
+        past_l2 = sum(t.nbytes for t in (*tensors, out)) > self.l2_bytes
         if (
             self.dtype == torch.float32
             and all(d.itemsize == 2 for d in self.dtypes)
             and len(groups) == 1
             and past_wave
-            and (
-                sum(t.nbytes for t in (*tensors, out)) > self.l2_bytes
-                or all(widths[j] < _THREADS for j in present)
-            )
+            and (past_l2 or all(widths[j] < _THREADS for j in present))
             and all(e % _GROUP == 0 for e in elems)
             # The output vectors, two a group, rounded up to a whole CTA run, stay below 2**31.
             and 2 * (rows * groups_total + run) <= 2**31
@@ -494,7 +499,9 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         ):
             cols = [elems[j] // _GROUP for j in present]
             f16 = tuple(self.dtypes[j] == torch.float16 for j in present)
-            self.program(self._compile_widen, f16)(
+            # Past L2, evict-last reads ask L2 to evict the output's lines before the inputs';
+            # a call that fits in L2 keeps the read-only load.
+            self.program(self._compile_widen, f16, past_l2)(
                 out.view(-1, _LANES),
                 rows,
                 *cols,
