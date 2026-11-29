@@ -21,8 +21,8 @@ def _check(workload, op) -> None:
 
 
 class MLADenseBwdFixture(FixtureBase):
-    # A fixed-length call runs the packed kernel with the same mask code; the mask variants
-    # (unequal lengths, non-causal) run in MLAVarlenBwdFixture.
+    # The kernel runs a fixed-length call as the packed one; the mask variants run in
+    # MLAVarlenBwdFixture, and these cases cover the fixed-length layout.
     PARAMS = [
         (
             "batch, seqlen_q, seqlen_kv, is_causal, sm_scale, dtype",
@@ -31,6 +31,8 @@ class MLADenseBwdFixture(FixtureBase):
                 pytest.param(2, 256, 256, True, None, torch.float16, marks=pytest.mark.smoke),
                 # A length that no power-of-two tile divides.
                 pytest.param(1, 200, 200, True, None, torch.bfloat16, marks=pytest.mark.full),
+                # Fewer queries than keys: the causal mask aligns to the bottom right.
+                pytest.param(1, 128, 320, True, None, torch.bfloat16, marks=pytest.mark.full),
                 # The op forwards a caller's score scale in place of D_qk ** -0.5.
                 pytest.param(
                     1,

@@ -36,6 +36,7 @@ _CASES = (
     pytest.param((3,), 16384, torch.float16, 1, marks=_FULL, id="exchange-scalar-store"),
     pytest.param((2,), 32768, torch.bfloat16, 1, marks=_FULL, id="exchange-upper"),
     pytest.param((7,), 12 * 32, torch.bfloat16, 12, marks=_FULL, id="base-exchange-12"),
+    pytest.param((3,), 28 * 128, torch.float16, 28, marks=_FULL, id="base-exchange-28"),
     pytest.param((5,), 40 * 64, torch.bfloat16, 40, marks=_FULL, id="base-exchange-widest"),
     pytest.param((7,), 8, torch.float16, 1, marks=_FULL, id="shared-no-mma"),
     pytest.param((3,), 56, torch.float16, 28, marks=_FULL, id="shared-base28-m2"),

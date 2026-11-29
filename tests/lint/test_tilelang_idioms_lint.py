@@ -202,6 +202,11 @@ _JIT_BUILDER = "import tilelang\n\n{decorators}def build(n):\n    return n\n"
         ),
         (
             "src/tileops/_kernels/k.py",
+            _JIT_BUILDER.format(decorators="@tilelang.jit\n@target_cache(maxsize=8)\n"),
+            True,
+        ),
+        (
+            "src/tileops/_kernels/k.py",
             _JIT_BUILDER.format(decorators="@target_cache(maxsize=8)\n@wrap\n@tilelang.jit\n"),
             True,
         ),

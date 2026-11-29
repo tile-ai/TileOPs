@@ -34,7 +34,7 @@ def _workload(
         pytest.param(
             64, 2, [129, 200], 64, FP16, FP16, None, marks=pytest.mark.smoke, id="fp16-mtp"
         ),
-        # FP8 tiles in two runs a request; the 65-key request leaves its second run empty.
+        # FP8 tiles in four runs a request; the 65-key request leaves its last two empty.
         pytest.param(64, 1, [700, 65], 64, BF16, FP8, None, marks=pytest.mark.smoke, id="fp8-bf16"),
         # FP8 tiles gathered across 16-row pages; 48 query rows fill part of a block.
         pytest.param(

@@ -56,8 +56,6 @@ _OPS = {
     "count_nonzero": (CountNonzeroFwdOp, {}),
 }
 _LOGICAL = ("all", "any", "count_nonzero")
-#: One op per kernel family carries the shape and keepdim boundaries.
-_FAMILIES = ("sum", "var", "logsumexp", "l2")
 
 
 def _build(name: str, **kwargs):

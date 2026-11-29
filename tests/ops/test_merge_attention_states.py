@@ -28,7 +28,9 @@ from workloads.attention.merge_states import MergeAttentionStatesWorkload
         pytest.param(
             17, 3, 576, torch.bfloat16, False, marks=pytest.mark.full, id="vector-tail-576"
         ),
-        pytest.param(7, 3, 0, torch.bfloat16, False, marks=pytest.mark.full),
+        pytest.param(
+            7, 3, 0, torch.bfloat16, False, marks=pytest.mark.full, id="7-3-0-dtype12-False"
+        ),
     ],
 )
 def test_merge_attention_states(tokens, heads, dim, dtype, strided):

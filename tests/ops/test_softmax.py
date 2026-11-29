@@ -11,6 +11,7 @@ from tilelang.jit.kernel import JITKernel
 
 from tests.workload_test_base import check
 from tileops._kernels.kernel_base import CompiledProgram
+from tileops._kernels.reduction.call_spec import SoftmaxCall
 from tileops._kernels.reduction.softmax_on_chip import SoftmaxClusterSplitKernel
 from tileops._kernels.tiling import ALIGNMENT
 from tileops._ops.reduction.softmax import LogSoftmaxFwdOp, LogSumExpFwdOp, SoftmaxFwdOp
@@ -594,6 +595,30 @@ def test_long_rows_held_whole_across_a_cluster(shape: tuple, dtype, cluster: int
     (kernel,) = normalize.iter_kernels()
     assert isinstance(kernel, SoftmaxClusterSplitKernel), type(kernel).__name__
     assert kernel.cluster == cluster, kernel.cluster
+
+
+@pytest.mark.sm90
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "op_kind, shape, dtype, out_dtype",
+    [
+        # A row of four and a half shares.
+        pytest.param("softmax", (20480, 36864), torch.bfloat16, torch.bfloat16, id="part-share"),
+        # Sixteen shares, past the portable cluster.
+        pytest.param("softmax", (10240, 131072), torch.float16, torch.float16, id="sixteen-shares"),
+    ],
+)
+def test_cluster_split_refuses_rows_it_does_not_hold(op_kind, shape, dtype, out_dtype) -> None:
+    """SoftmaxClusterSplitKernel refuses calls outside both of its plans."""
+    call = SoftmaxCall(
+        device=run_device(),
+        shape=shape,
+        axis=1,
+        op_kind=op_kind,
+        dtype=dtype,
+        out_dtype=out_dtype,
+    )
+    assert SoftmaxClusterSplitKernel.refusal(call) is not None
 
 
 @pytest.mark.parametrize(

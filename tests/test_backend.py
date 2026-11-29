@@ -201,13 +201,15 @@ def test_ambiguity_names_both_targets_in_a_fixed_order():
 @pytest.mark.parametrize(
     ("requested", "default", "expected"),
     [
+        ("named", "configured", "named"),
         (None, "configured", "configured"),
         (None, None, "detected"),
     ],
-    ids=["default beats detection", "detection is the fallback"],
+    ids=["explicit wins", "default beats detection", "detection is the fallback"],
 )
 def test_target_precedence(requested, default, expected):
-    backend.register_kernel_builder("RMSNormFwdOp", "configured", fake_build_kernel)
+    for target in ("named", "configured"):
+        backend.register_kernel_builder("RMSNormFwdOp", target, fake_build_kernel)
     backend.register_detector("detected", lambda device: True)
     backend.set_default_target(default)
 

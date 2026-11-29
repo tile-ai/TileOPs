@@ -27,6 +27,7 @@ EPS = _p("eps", "KEYWORD_ONLY", "1e-06")
         (_f(A), _f(_p("a", default="0"))),
         (_f(_p("a", "POSITIONAL_ONLY")), _f(_p("x", "POSITIONAL_ONLY"))),
         (_f(_p("args", "VAR_POSITIONAL")), _f(_p("rest", "VAR_POSITIONAL"))),
+        (_f(_p("kw", "VAR_KEYWORD")), _f(_p("options", "VAR_KEYWORD"))),
         (_f(A, _p("b", "KEYWORD_ONLY")), _f(A, B)),
     ],
     ids=[
@@ -35,6 +36,7 @@ EPS = _p("eps", "KEYWORD_ONLY", "1e-06")
         "required-gains-default",
         "positional-only-renamed",
         "var-positional-renamed",
+        "var-keyword-renamed",
         "keyword-only-widened",
     ],
 )

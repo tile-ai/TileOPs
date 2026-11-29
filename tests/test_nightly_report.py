@@ -90,8 +90,7 @@ def test_history_reading_of_another_dtype_at_equal_flops_is_not_a_baseline(repor
 @pytest.mark.parametrize("history_flush, compares", [("zero-2x-l2", False), ("read-2x-l2", True)])
 def test_history_reading_after_another_l2_flush_is_not_a_baseline(report, history_flush, compares):
     """Another cache preparation is another starting state, not a slower op."""
-    flush = {} if history_flush is None else {"l2_flush": history_flush}
-    runs = [_history_run(0.1, **flush)]
+    runs = [_history_run(0.1, l2_flush=history_flush)]
     found = report.detect_regressions(_bench_ops(0.4, l2_flush="read-2x-l2"), runs)
     assert len(found) == compares
 

@@ -826,6 +826,17 @@ def test_varlen_refuses_head_dim_72_where_the_ws_kernel_cannot_before_building(
             marks=pytest.mark.full,
             id="odd-half-general",
         ),
+        # Head dim 256 reaches the general kernel on SM90 too.
+        pytest.param(
+            [256, 130],
+            [300, 130],
+            256,
+            10,
+            "neox",
+            -1,
+            marks=pytest.mark.full,
+            id="odd-half-general-split",
+        ),
         pytest.param(
             [256, 128], [256, 128], 128, None, "neox", -1, marks=pytest.mark.full, id="neox-full"
         ),
