@@ -904,23 +904,25 @@ def _rope_cos_sin_kernel(
         # neighbouring heads.
         groups = -(-heads // per_thread)
         token_items = groups * head_units
-        # A warp searches its token's sequence together where its 32 units are one token's, each
+        # A warp searches its token's sequence together where its units are one token's, each
         # needs the table row (no copied unit waits on the search), and the call has a tensor of
         # offsets, whose dependent load the search takes off every thread's chain.
         warp_search = (
             seqlens_dtype is not None
             and offset_dtype is not None
-            and threads % 32 == 0
-            and token_items % 32 == 0
+            and threads % WARP_LANES == 0
+            and token_items % WARP_LANES == 0
             and head_units == rot_units
         )
+        # The binary search's steps one level of WARP_LANES probes does.
+        level_steps = WARP_LANES.bit_length() - 1
 
         @T.macro
         def search_level(cu_seqlens, offsets, found, sought, lane, token):
-            """Narrow the token's candidate sequences [found[0], found[0] + found[1]) 32-fold:
-            each lane probes one of 32 evenly spaced starts and loads its offset, and the lanes
-            at or before the token count the sequences to skip."""
-            step = (found[1] + 31) // 32
+            """Narrow the token's candidate sequences [found[0], found[0] + found[1])
+            WARP_LANES-fold: each lane probes one of WARP_LANES evenly spaced starts and loads
+            its offset, and the lanes at or before the token count the sequences to skip."""
+            step = (found[1] + WARP_LANES - 1) // WARP_LANES
             probe = T.min(found[0] + lane * step, cu_seqlens.shape[0] - 2)
             probe_start = T.Cast("int64", cu_seqlens[probe])
             probe_offset = T.Cast("int64", offsets[probe])
@@ -989,14 +991,13 @@ def _rope_cos_sin_kernel(
                             # past the token, or the last sequence; it counts only where the
                             # last sequence is the answer, which its probe then holds for every
                             # later level.
-                            lane = T.get_thread_binding() % 32
+                            lane = T.get_thread_binding() % WARP_LANES
                             found[0] = 0
                             found[1] = cu_seqlens.shape[0] - 1
-                            # A level of 32 = 2^5 probes does five steps of the binary search.
                             # The first level stands outside the loop, so a search of one level
-                            # (at most 32 sequences) runs no loop.
+                            # (at most WARP_LANES sequences) runs no loop.
                             search_level(cu_seqlens, offsets, found, sought, lane, token)
-                            for _ in T.serial((T.Cast("int32", extent) - 1) // 5):
+                            for _ in T.serial((T.Cast("int32", extent) - 1) // level_steps):
                                 search_level(cu_seqlens, offsets, found, sought, lane, token)
                             s = token - sought[0]
                         elif seqlens_dtype is not None:
