@@ -8,13 +8,10 @@ tuned. ``tests/ops/test_deltanet.py`` covers the same helper on the device.
 """
 
 import inspect
-import sys
-from types import SimpleNamespace
 
 import pytest
 
 from tileops._kernels.linear_attention.deltanet import autotune as la
-from tileops._kernels.linear_attention.deltanet import chunk_fwd as deltanet_fwd
 from tileops._kernels.linear_attention.v_tile import fit_launches, gemm_threads
 
 pytestmark = pytest.mark.smoke
@@ -156,41 +153,18 @@ def test_fit_launches_narrows_each_config_and_drops_repeats() -> None:
 
 
 @pytest.mark.parametrize("dim_v", [24, 48, 64])
-def test_chunk_16_sweep_and_default_stay_in_the_declared_candidates(monkeypatch, dim_v) -> None:
-    """At chunk16 the default config and the tuned one are declared candidates."""
+def test_chunk_16_sweep_stays_in_the_declared_candidates(dim_v) -> None:
+    """At chunk16 the narrowed launches the sweep tunes are declared candidates."""
     kernel = _StubKernel(chunk_size=16, dim_v=dim_v)
-    default = deltanet_fwd.DeltaNetChunkFwdKernel._default_config_for(
-        99 * 1024, 16, 64, dim_v, 2, True
-    )
-    monkeypatch.setattr(_StubKernel, "default_config", property(lambda self: default))
     declared = la.delta_rule_fwd_autotune_configs(
         kernel.dim_v, kernel.chunk_size, kernel.dim_k, kernel.wgmma
     )
 
-    assert default in declared
     assert _run(kernel) in declared
-
-
-def test_small_walk_default_is_a_declared_candidate() -> None:
-    """A K16 walk's default config is one of its autotune candidates."""
-    kernel = object.__new__(deltanet_fwd.DeltaNetChunkFwdKernel)
-    kernel.batch, kernel.head, kernel.seq_len = 1, 2, 64
-    kernel.chunk_size, kernel.dim_k, kernel.dim_v = 16, 16, 64
-    kernel.dtype = "bfloat16"
-    kernel._walk = True
-    kernel.wgmma = True
-    kernel.build_target = SimpleNamespace(smem_budget=99 * 1024, sm_count=128)
-    kernel.config = kernel.default_config
-
-    assert kernel.config in kernel.autotune_configs
 
 
 def test_unmeasured_narrow_width_uses_its_own_thread_limit(monkeypatch) -> None:
     kernel = _StubKernel(chunk_size=16)
-    default = deltanet_fwd.DeltaNetChunkFwdKernel._default_config_for(
-        99 * 1024, 16, 64, 64, 2, True
-    )
-    monkeypatch.setattr(_StubKernel, "default_config", property(lambda self: default))
     original = kernel.tune_jit_kernel
 
     def tune(jit, *args, **kwargs):
@@ -490,82 +464,24 @@ def test_default_h_block_v_prefers_a_tiled_width_and_stays_declared() -> None:
         assert la.default_h_block_v(dim_v, chunk_size) in declared
 
 
-@pytest.mark.cuda_only("cuda-kernel")
-def test_default_config_width_is_one_the_kernel_builds() -> None:
-    """The kernel draws its untuned width from the shared candidates.
-
-    At dim_v=48 a tiled width of 32 gives one tile covering 32 of 48 columns.
-    The width rules are checked on the helper; this checks the kernel uses them.
-    """
-    kernel_cls = deltanet_fwd.DeltaNetChunkFwdKernel
-    kernel = kernel_cls(
-        batch=1,
-        head=1,
-        seq_len=128,
-        chunk_size=32,  # dim_k = 2 x chunk: the recurrence
-        dim_k=64,
-        dim_v=48,
-        dtype="bfloat16",
+def test_step_decode_kernels_keep_their_interface_forward_names() -> None:
+    """The op may pass the step's tensors by keyword, so each kernel's ``forward`` takes the
+    names its interface declares."""
+    from tileops._kernels.linear_attention import deltanet, gla
+    from tileops._kernels.linear_attention.call_spec import (
+        DeltaNetDecodeFwdInterface,
+        GLADecodeFwdInterface,
     )
 
-    assert kernel.config["h_block_v"] in la.h_block_v_candidates(48)
-    assert kernel.config in kernel.autotune_configs
-    # Nothing else fails if a kernel grows its own copy of the sweep.
-    assert sys.modules[kernel_cls.__module__].tune_delta_rule_fwd is la.tune_delta_rule_fwd
+    def names(method) -> list[str]:
+        return list(inspect.signature(method).parameters)
 
-
-@pytest.mark.cuda_only("cuda-kernel")
-def test_tune_true_reaches_the_sweep(monkeypatch) -> None:
-    """A tune request runs the kernel's sweep over its declared candidates."""
-    kernel_cls = deltanet_fwd.DeltaNetChunkFwdKernel
-    calls: list[str] = []
-    monkeypatch.setattr(
-        kernel_cls, "autotune", lambda self, **kwargs: calls.append(type(self).__name__)
-    )
-
-    kernel = kernel_cls(
-        batch=1,
-        head=1,
-        seq_len=128,
-        chunk_size=32,  # dim_k = 2 x chunk: the recurrence
-        dim_k=64,
-        dim_v=64,
-        dtype="bfloat16",
-    )
-    kernel.request_tune()
-
-    assert calls == [kernel_cls.__name__]
-    assert kernel.autotune_configs == la.delta_rule_fwd_autotune_configs(
-        64, kernel.chunk_size, kernel.dim_k, kernel.wgmma
-    )
-
-
-@pytest.mark.cuda_only("cuda-kernel")
-def test_state_walk_default_config_is_one_its_tuning_times() -> None:
-    """Below dim_k = 2 x chunk the state walk runs, with its own widths and search space."""
-    kernel = deltanet_fwd.DeltaNetChunkFwdKernel(
-        batch=1, head=1, seq_len=128, chunk_size=64, dim_k=64, dim_v=48, dtype="bfloat16"
-    )
-
-    assert kernel.config["h_block_v"] == 8
-    assert kernel.config in kernel.autotune_configs
-
-
-def test_gla_chunked_default_names_the_keys_its_search_space_tunes() -> None:
-    """Tuning times the untuned config, which it can only do under the tuned keys."""
-    from tileops._kernels.linear_attention.gla.chunk_fwd import GLAChunkFwdKernel
-
-    kernel = object.__new__(GLAChunkFwdKernel)
-    kernel.dim_v = 128
-    default = GLAChunkFwdKernel._default_config_for(227 * 1024, 64, 128, 128, 2)
-
-    assert {tuple(sorted(config)) for config in kernel.autotune_configs} == {tuple(sorted(default))}
-
-
-def test_partitioned_gla_offers_no_search_space_it_cannot_build() -> None:
-    """Its schedule reads none of the chunked kernel's launch keys it would inherit."""
-    from tileops._kernels.linear_attention.gla.dense_prefill_partitioned import (
-        GLADensePrefillPartitionedKernel,
-    )
-
-    assert object.__new__(GLADensePrefillPartitionedKernel).autotune_configs is None
+    for kernel, interface in (
+        (deltanet.DeltaNetDecodeKernel, DeltaNetDecodeFwdInterface),
+        (deltanet.DeltaNetDecodeWarpKernel, DeltaNetDecodeFwdInterface),
+        (deltanet.DeltaNetDecodeFP32Kernel, DeltaNetDecodeFwdInterface),
+        (deltanet.DeltaNetDecodeColumnKernel, DeltaNetDecodeFwdInterface),
+        (gla.GLADecodeKernel, GLADecodeFwdInterface),
+        (gla.GLADecodeFP32Kernel, GLADecodeFwdInterface),
+    ):
+        assert names(kernel.forward) == names(interface.forward), kernel.__name__

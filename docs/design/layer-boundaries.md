@@ -38,23 +38,23 @@ cache reuse and rejection. Numerical op-vs-reference checks consume the workload
 not define a second tolerance or comparator. Tests do not import from
 [`benchmarks/`](../../benchmarks/).
 
-Input construction does not, and neither does the reference computation of an
-op that has a workload named for it: both belong in
-[`workloads/`](../../workloads/). Anything left inside `tests/` is unreachable
-from a benchmark — see [§Benchmark](#benchmark) — so it gets copied, and the
-two copies drift.
+Input construction and the reference computation of an op that has a workload
+named for it belong in [`workloads/`](../../workloads/), not in tests. A
+benchmark cannot import from `tests/` ([§Benchmark](#benchmark)), so anything
+left there gets copied and drifts.
 
 → Rules: [testing.md §Tests](testing.md#tests)
 
 ## Implementation
 
 PyTorch is the spec oracle, not a runtime path. The Op layer produces results
-through TileLang kernels or tensor primitives; delegating to a higher-level
-PyTorch operator (`torch.sum`, `F.softmax`, …) at forward time is forbidden —
-it would make the library measure and ship PyTorch. The one exception is an
-operation TileLang cannot express at the required shape and no composition of
-tensor primitives replaces; its call site names the blocking limitation. A
-helper such as `x.float().mean(...)` is a tensor primitive, not a fallback.
+through TileLang kernels or tensor primitives. Delegating to a higher-level
+PyTorch operator (`torch.sum`, `F.softmax`, …) at forward time is forbidden,
+because the library would then measure and ship PyTorch. The one exception is
+an operation that TileLang cannot express at the required shape and no
+composition of tensor primitives replaces; its call site names the blocking
+limitation. A helper such as `x.float().mean(...)` is a tensor primitive, not a
+fallback.
 
 → Rules: [ops-design.md](ops-design.md), [code-style.md](../code-style.md)
 
@@ -78,12 +78,11 @@ and own timing, competitor selection and reporting. They do not import from
 
 Each comparable implementation is verified against that reference before timing.
 A torch baseline times the workload's `torch_program`, not its reference, and is
-verified like any other implementation.
-A competitor with different semantics must be explicitly marked incomparable;
-its timing cannot produce a correctness-backed performance ratio.
+verified like any other implementation. A competitor with different semantics
+must be explicitly marked incomparable; its timing produces no performance ratio.
 
 Reports identify the operator that actually ran. Coverage is checked against
-those runtime identities, rather than inferred from source-code patterns.
+those runtime identities, not inferred from source code.
 
 → Rules: [testing.md §Benchmarks](testing.md#benchmarks)
 
@@ -94,14 +93,13 @@ numerical verification. A concrete workload combines these through
 `gen_inputs`, `ref_program` and `verification`; related operators may share a
 parameterized workload.
 
-`ref_program` is the correctness reference: it computes a float result at float32 or
-wider precision, never below the output's, and rounds once, at its output. An
-intermediate rounds earlier only where the op's contract stores or documents that
-rounding. The reference does not depend on how a device's torch rounds a 16-bit step.
-An optional `torch_program` is the op as torch runs it at the input dtype. It is a
-performance baseline, never a reference. Manifest rows supply shapes, dtypes and other declared
-parameters. Numerical policy belongs at the narrowest shared workload boundary,
-so changing it changes validation for both tests and benchmarks.
+`ref_program` is the correctness reference; its precision rules are in
+[testing.md §Shared correctness contract](testing.md#shared-correctness-contract).
+An optional `torch_program` is the op as torch runs it at the input dtype. It is
+a performance baseline, never a reference. Manifest rows supply shapes, dtypes
+and other declared parameters. Numerical policy belongs at the narrowest shared
+workload boundary, so changing it changes validation for both tests and
+benchmarks.
 
 Declared state updates are part of the observable result, alongside returned
 tensors. Workloads expose the same result structure for the implementation and
@@ -109,19 +107,8 @@ reference. Partial or unavailable verification must be explicit; a timing or an
 error metric alone does not establish correctness.
 
 [`numerics.py`](../../workloads/numerics.py) owns execution and comparison.
-`verify` handles input isolation, restoration and declared controls or repeated
-sampling; `compare_outputs` checks already-produced results against the same
-contract. Both consumers use this shared machinery:
-
-```text
-Workload: inputs + reference + verification
-                    |
-       check / bench.Runner.compare
-                    |
-                  verify
-                    |
-              compare_outputs
-```
+Tests (`check`) and benchmarks (`bench.Runner.compare`) both verify through it;
+neither has its own comparator.
 
 Workloads do not own pytest outcomes, timing, roofline calculations or benchmark
 competitor selection. Those remain at the consumer boundary.

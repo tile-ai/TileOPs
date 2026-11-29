@@ -1,15 +1,12 @@
 # Op Slot Rules
 
 The authoritative rule for each slot of a T2 (L1-direct) op file: S1-S7 and S12-S20. Slots S8-S11
-belong to T1 thin-wrapper subclasses and are not covered here. Each entry gives the rule, an
-example, and the mistakes that rule prevents. [`ops-design.md § Scaffolding an Op from a Manifest Entry`](./ops-design.md#scaffolding-an-op-from-a-manifest-entry) walks the same slots in the order
-you write them.
+are not covered here. Each entry gives the rule, an example, and the mistakes the rule prevents.
+[`ops-design.md § Scaffolding an Op from a Manifest Entry`](./ops-design.md#scaffolding-an-op-from-a-manifest-entry)
+walks the same slots in writing order.
 
-Examples use the fictional `ExampleCumsumFwdOp`; none mirrors a shipped file.
-
-Contracts these rules emit against — base-class attributes, protocol variables, naming, parameter
-design, calling conventions — live in
-[`ops-design-reference.md`](./ops-design-reference.md).
+Examples use the fictional `ExampleCumsumFwdOp`; none mirrors a shipped file. The contracts these
+rules emit against live in [`ops-design-reference.md`](./ops-design-reference.md).
 
 ### Slot S1: <a id="slot-s1"></a> Module docstring
 
@@ -69,8 +66,8 @@ design, calling conventions — live in
       Output has the same shape and dtype as input.
       """
   ```
-- **Common mistakes.** An `Args:` block here, which `scripts/lint/op_docstrings_lint.py` rejects;
-  listing tensor inputs (they belong to `forward`); documenting a `dtype` kwarg — there is none,
+- **Common mistakes.** An `Args:` block here, which the op docstring lint rejects; listing tensor
+  inputs, which belong to `forward`; documenting a `dtype` kwarg, which does not exist because the
   dtype comes from the input at `forward`.
 
 ### Slot S12: <a id="slot-s12"></a> `__init__` signature
@@ -97,9 +94,8 @@ design, calling conventions — live in
 
 - **Rule.** Sequence: (a) `self.<name> = <name>` per manifest parameter; (b)
   `super().__init__(target=target)`, which stores the target, checks the manifest parameters and
-  installs the implementations, resolving each kernel *class* without a tensor; (c) any derived
-  attribute or sub-op, after the check. **Construct no kernel and declare no cache here**: the kernel is specialized by what the call
-  carries, and L1 owns get-or-build
+  installs the implementations; (c) any derived attribute or sub-op. **Construct no kernel and
+  declare no cache here**: the call specializes the kernel, and L1 owns get-or-build
   ([Kernel caching](./ops-design.md#kernel-caching-and-enumeration)).
 
 - **Example (arbitrary-rank).**
@@ -117,11 +113,11 @@ design, calling conventions — live in
 ### Slot S14: <a id="slot-s14"></a> `kernel_types`
 
 - **Rule.** A class attribute declaring the op's dispatch keys: `snake_case` keys, Kernel-class
-  values. It is the one declaration of the in-tree keys, and every instance installs all of it; a
-  construction parameter that decides which implementation serves a call travels in the call spec,
-  where the implementations' `refusal` reads it. The code owns it; the manifest does not list
-  kernels. Beside it, `interfaces` maps each place the op calls a kernel to its
-  kernel interface, and every key's class inherits one of them.
+  values. It is the one declaration of the in-tree keys, and every instance installs all of them.
+  A construction parameter that decides which implementation serves a call travels in the call
+  spec, where the implementations' `refusal` reads it. The code owns `kernel_types`; the manifest
+  lists no kernels. Beside it, `interfaces` maps each place the op calls a kernel to its kernel
+  interface, and every key's class inherits one of them.
 - **Example.**
   ```python
   kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
@@ -137,41 +133,38 @@ design, calling conventions — live in
 
 ### Slot S15: <a id="slot-s15"></a> `forward` signature
 
-- **Rule.** The parameter list starts with the signature's call-time inputs not declaring
-  `kw_only`, in `signature.inputs` order, each with its declared `default` or none, followed by
-  `out` when an output declares `buffer: out` ([manifest.md § Effects](./manifest.md#effects)),
-  then, after `*`, each input declaring `kw_only: true`, with its declared `default` or none
+- **Rule.** The parameter list starts with the call-time inputs not declaring `kw_only`, in
+  `signature.inputs` order, each with its declared `default` or none. After `*` come `out`, when an
+  output declares `buffer: out` ([manifest.md § Effects](./manifest.md#effects)), and then each
+  input declaring `kw_only: true`, with its declared `default` or none
   ([manifest.md § Argument Types](./manifest.md#argument-types)). Code-defined execution
-  parameters may follow.
-  The return matches `signature.outputs`: one tensor, a tuple in declared order, `None` in a
-  nullable position whose expression is false, and `None` when `outputs` is empty.
+  parameters may follow. The return matches `signature.outputs`: one tensor, a tuple in declared
+  order, `None` in a nullable position whose expression is false, and `None` when `outputs` is
+  empty.
 - **Common mistakes.** A keyword-only tensor parameter the manifest does not declare `kw_only`, or
   a `kw_only` input left positional; non-tensor contract parameters, which belong to `__init__`.
 
 ### Slot S16: <a id="slot-s16"></a> `forward` body
 
-- **Rule.** The checks generated from the signature have run before the body. Sequence: (a)
-  normalize parameter-dependent axes with the manifest's axis rule
-  (`dim = normalize_axis(self.dim, x.ndim)`, which maps `0` and `-1` to the scalar axis at rank 0); (b) make contiguous
-  each input the kernel needs contiguous, never a `mutated` input, which is written in place; (c)
-  `self.kernel_for(<interface>, <spec function>)`; (d) call what it returned with the parameters the
-  interface's abstract `forward` declares, in that order — output buffers included, `None` for an
-  absent optional one.
-  `forward` is the body for every op; the [executor](./ops-design.md#call-protocol) runs it
-  directly for a plain eager call and inside the generated operator otherwise, see
-  [Compile Dispatch Boundary](./ops-design.md#compile-dispatch-boundary).
-- **Derivation.** The first argument is a key of `interfaces`; the second is a function of no
-  argument that builds the interface's call spec from what the specialization fixes — layouts,
-  params, execution arguments, call device — so the Op plan holds the spec and a repeated
-  specialization builds none. A `forward` that reads the spec itself takes it from
-  `self.call_spec(<interface>, <spec function>)`. The interface's abstract `forward` states what
-  the kernel is handed, so the op passes those parameters and neither restates nor reorders them.
-  A specialization that implies more than a dtype — a compute dtype differing from the semantic
-  one, an output dtype no input supplies — makes the entry one frozen record rather than a bare kernel, and those fields never live in
-  `self.*` ([Forward keying](./ops-design-reference.md#base-class-protocol)).
-- **What the op does not do.** It states no device requirement — the kernel it fetched does that —
-  and it does not reshape for the kernel: rank reduction, padding and their inverses belong to the
-  kernel's own call wrapper, so a backend is handed the shapes the manifest declares.
+- **Rule.** The checks generated from the signature run before the body. Sequence: (a) normalize
+  parameter-dependent axes with the manifest's axis rule (`dim = normalize_axis(self.dim, x.ndim)`);
+  (b) make contiguous each input the kernel needs contiguous, never a `mutated` input, which is
+  written in place; (c) `self.kernel_for(<interface>, <spec function>)`; (d) call what it returned
+  with the parameters the interface's abstract `forward` declares, in that order, output buffers
+  included and `None` for an absent optional one. The
+  [executor](./ops-design.md#call-protocol) runs `forward` directly for a plain eager call and
+  inside the generated operator otherwise
+  ([Compile Dispatch Boundary](./ops-design.md#compile-dispatch-boundary)).
+- **Derivation.** The first argument is a key of `interfaces`. The second is a no-argument function
+  that builds the interface's call spec from what the specialization fixes: layouts, params,
+  execution arguments and call device. The Op plan holds that spec, so a repeated specialization
+  builds none. A `forward` that reads the spec itself takes it from
+  `self.call_spec(<interface>, <spec function>)`. A specialization that implies more than a dtype,
+  such as a compute dtype differing from the semantic one, makes the entry one frozen record rather
+  than a bare kernel; those fields never live in `self.*`.
+- **What the op does not do.** It states no device requirement; the fetched kernel does that. It
+  does not reshape for the kernel: rank reduction, padding and their inverses belong to the
+  kernel's call wrapper, so a backend receives the shapes the manifest declares.
 - **Example (arbitrary-rank).**
   ```python
   def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -185,14 +178,16 @@ design, calling conventions — live in
       )
       return kernel(x)
   ```
-- **Common mistakes.** Building a kernel in a traced `forward`; holding the returned entry on
-  `self` instead of asking `kernel_for` on every call; building the call spec outside the spec
-  function, or reading tensor contents in it; keying on shape alone, so a second dtype reuses the first dtype's kernel; calling the returned kernel with arguments the interface's
-  `forward` does not declare, or out of its order; a `.is_cuda` check in the op; repeating a check
-  the signature states; reshaping before the fetch; passing an already-built kernel where
-  a factory is expected, which rebuilds on every call; fetching a kernel under two interfaces in one
-  op where one entry holding both would do; an op-level `entry_for`, where the implementation
-  states its own.
+- **Common mistakes.**
+  - Building a kernel in a traced `forward`.
+  - Holding the returned entry on `self` instead of asking `kernel_for` on every call.
+  - Building the call spec outside the spec function, or reading tensor contents in it.
+  - Keying on shape alone, so a second dtype reuses the first dtype's kernel.
+  - Calling the returned kernel with arguments the interface's `forward` does not declare, or out
+    of its order.
+  - A `.is_cuda` check, a repeat of a check the signature states, or a reshape before the fetch.
+  - Fetching a kernel under two interfaces where one entry holding both would do.
+  - An op-level `entry_for`; the implementation states its own.
 
 ### Slot S17: <a id="slot-s17"></a> `_infer_output_shapes`
 
@@ -209,9 +204,9 @@ design, calling conventions — live in
 
 ### Slot S19: <a id="slot-s19"></a> `eval_roofline`
 
-- **Rule.** Generated from the `roofline` field over the `indices` of the op's last call; see
-  [`roofline.md` §4.4](./roofline.md#44-op-codegen). It is defined only after at least one
-  `forward()`.
+- **Rule.** Generated from the `roofline` field over the `indices` of the op's last completed
+  call; see [`roofline.md` §4.4](./roofline.md#44-op-codegen). It raises `RuntimeError` until a
+  call completes.
 - **Common mistakes.** Class-level roofline expression strings parsed at runtime, any `ast.parse`
   or shared string evaluator — prohibited by
   [`roofline.md` §4.4.5](./roofline.md#445-evaluator-surface-boundary); returning `float` or
@@ -220,18 +215,16 @@ design, calling conventions — live in
 ### Slot S20: <a id="slot-s20"></a> Package `__init__.py` registration
 
 - **Rule.** Two imports, each with a matching `__all__` entry: one
-  `from tileops._ops.{family}.<module> import <ClassName>` in `src/tileops/_ops/{family}/__init__.py`, under the
-  family's grouping comment, and one `from tileops._ops.{family} import <ClassName>` in
-  `src/tileops/{family}.py`, which is the public path.
+  `from tileops._ops.{family}.<module> import <ClassName>` in
+  `src/tileops/_ops/{family}/__init__.py`, and one `from tileops._ops.{family} import <ClassName>`
+  in `src/tileops/{family}.py`, which is the public path.
 - **Example.**
   ```python
   # src/tileops/_ops/reduction/__init__.py
-  # --- ExampleCumsumKernel ops ---
   from tileops._ops.reduction.example_cumsum import ExampleCumsumFwdOp
 
   # src/tileops/reduction.py
   from tileops._ops.reduction import ExampleCumsumFwdOp
   ```
-- **Common mistakes.** Import placed outside its grouping comment; missing `__all__` entry, which
-  silently breaks `import *`; registering only the implementation package, which leaves the op
+- **Common mistakes.** A missing `__all__` entry, which silently breaks `import *`; registering only the implementation package, which leaves the op
   unreachable from `tileops.{family}`.

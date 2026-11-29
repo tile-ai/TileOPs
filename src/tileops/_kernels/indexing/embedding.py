@@ -1,50 +1,26 @@
 """Row gather of an embedding table: ``out[i, :] = weight[input[i], :]``."""
 
-import dataclasses
 import math
-from abc import abstractmethod
 
 import tilelang
 import tilelang.language as T
-import torch
 from tvm import DataType
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import SM_RESIDENT_BLOCKS, VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.indexing.call_spec import EmbeddingCall, EmbeddingFwdInterface
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.tiling import align_up
 from tileops._utils import WARP_LANES
 
-__all__ = ["EmbeddingCall", "EmbeddingFwdInterface", "EmbeddingKernel"]
+__all__ = ["EmbeddingKernel"]
 
 
-@dataclasses.dataclass(frozen=True)
-class EmbeddingCall(CallSpec):
-    """The row width and dtypes of one lookup; the index count and table rows are dynamic."""
-
-    dim: int = 0
-    dtype: torch.dtype | None = None
-    index_dtype: torch.dtype | None = None
-    renorm: bool = False
-
-
-class EmbeddingFwdInterface(KernelInterface):
-    """Gather the table rows the indices name."""
-
-    request = EmbeddingCall
-
-    @abstractmethod
-    def forward(self, input: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-        """Copy row ``input[...]`` of *weight* for every index.
-
-        Args:
-            input: Indices in ``[0, V)``, any shape, in ``call.index_dtype``, contiguous.
-            weight: The table ``[V, call.dim]`` in ``call.dtype``, contiguous.
-
-        Returns:
-            A new tensor ``[*input.shape, call.dim]`` in ``call.dtype`` on ``call.device``.
-        """
+def _residency_timed(arch: int) -> bool:
+    """Whether the launch shapes its CTAs by SM residency on *arch*: only on the
+    architectures that rule was timed on."""
+    return arch in SM_RESIDENT_BLOCKS and arch < 100
 
 
 @target_cache(maxsize=32)
@@ -219,7 +195,7 @@ class EmbeddingKernel(Kernel, EmbeddingFwdInterface):
         # a pass keeps about 6 live (row, column, table row), which bounds the passes.
         target = self.build_target
         wave_threads = threads
-        if block_rows == 1 and target.arch in SM_RESIDENT_BLOCKS:
+        if block_rows == 1 and _residency_timed(target.arch):
             resident_threads = target.threads_per_sm // SM_RESIDENT_BLOCKS[target.arch]
             register_unit = 8
             budget = target.regs_per_sm // target.threads_per_sm // register_unit * register_unit
@@ -265,11 +241,11 @@ class EmbeddingKernel(Kernel, EmbeddingFwdInterface):
         target = self.build_target
         warps = -(-threads // WARP_LANES)
         per_sm = target.threads_per_sm // WARP_LANES // warps
-        if target.arch in SM_RESIDENT_BLOCKS:
+        if _residency_timed(target.arch):
             slots = cfg["block_rows"] * cfg["block_vectors"]
             stage = 0
             if staged:
-                stage = -(-slots // threads) * threads * cfg["vec"] * self.dtype.itemsize
+                stage = align_up(slots, threads) * cfg["vec"] * self.dtype.itemsize
             # Each resident CTA also reserves the gap to the per-block opt-in limit.
             reserved = target.smem_per_sm - target.smem_budget
             per_sm = min(

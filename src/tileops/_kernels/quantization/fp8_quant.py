@@ -1,14 +1,11 @@
-import dataclasses
-from abc import abstractmethod
-
 import tilelang
 import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import FP8_E4M3_MAX
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.quantization.call_spec import FP8QuantCall, FP8QuantFwdInterface
 from tileops._kernels.quantization.group_quant import (
     LAUNCH_CONFIG,
     exponent_scale,
@@ -21,64 +18,7 @@ from tileops._kernels.quantization.group_quant import (
     write_in_place,
 )
 
-__all__ = ["FP8QuantCall", "FP8QuantFwdInterface", "FP8QuantKernel"]
-
-
-@dataclasses.dataclass(frozen=True)
-class FP8QuantCall(CallSpec):
-    """One per-group FP8 quantization of a ``[*S, k]`` tensor, groups of ``group_size`` columns.
-
-    The leading axes ``*S`` are not part of the call: one kernel serves any token count.
-    """
-
-    k: int = 0
-    group_size: int = 0
-    eps: float = 1e-10
-    dtype: torch.dtype = torch.bfloat16
-    column_major_scales: bool = False
-    tma_aligned_scales: bool = False
-    use_ue8m0: bool | None = None
-    scale_dtype: torch.dtype = torch.float32
-    inplace: bool = False
-
-
-class FP8QuantFwdInterface(KernelInterface):
-    """Group-wise quantization to ``float8_e4m3fn``."""
-
-    request = FP8QuantCall
-
-    @abstractmethod
-    def forward(
-        self, input_tensor: torch.Tensor, out_q: torch.Tensor | None
-    ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
-        """Scale each group by its own maximum, writing the codes into *out_q* when given.
-
-        A group is ``call.group_size`` adjacent columns of the last axis; ``m`` is its absolute
-        maximum floored at ``call.eps``, and ``r`` the float32 nearest ``1 / 448``. Its scale
-        is ``m * r``; each element is multiplied by an approximation of ``448 / m`` within a
-        few float32 ulps of that scale's reciprocal, and clamped to the ``float8_e4m3fn``
-        range. With
-        ``call.use_ue8m0`` the scale is ``2 ** ceil(log2(m * r))``, and each code is
-        ``x / scale`` clamped and rounded to nearest even, exactly. A group holding an
-        infinity or a NaN, or one whose floored maximum is below ``448 / 3.4e38`` so that the
-        reciprocal overflows float32, has no defined result: whether the maximum and the
-        clamp carry the non-finite value is left to the implementation. Nothing but *out_q*,
-        or with ``call.inplace`` *input_tensor*, is written in place, and no output aliases
-        the input.
-
-        Args:
-            input_tensor: ``[*S, call.k]`` in ``call.dtype`` on ``call.device``, contiguous;
-                with ``call.inplace``, of any layout.
-            out_q: ``[*S, call.k]`` ``float8_e4m3fn`` on ``call.device``, contiguous, the
-                codes are stored into; or None.
-
-        Returns:
-            ``(q, scale)`` on ``call.device``: the codes, *out_q* where given and otherwise a
-            new contiguous ``float8_e4m3fn`` tensor shaped as the input, and new contiguous
-            ``call.scale_dtype`` ``[*S, call.k // call.group_size]`` scales. With
-            ``call.inplace``, *input_tensor* is overwritten with each element's code times its
-            scale and ``(None, None)`` returns.
-        """
+__all__ = ["FP8QuantKernel"]
 
 
 def _load_groups(block_m: int, group_size: int, predicated: bool):

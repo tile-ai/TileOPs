@@ -4,9 +4,8 @@ The contracts an op is built against: base-class attributes, family protocol var
 
 ## Slot Rules
 
-The per-slot codegen rules live with their consumer:
-[`op-slot-rules.md`](op-slot-rules.md).
-This document holds the contracts those rules emit against.
+The per-slot rules live in [`op-slot-rules.md`](op-slot-rules.md). This document holds the
+contracts those rules emit against.
 
 ## Family-Base Protocol (Appendix) <a id="base-class-protocol"></a>
 
@@ -16,17 +15,21 @@ Per-family protocol variables, declared by L2 bases and overridden by L3 ops.
 | ---------- | --------- | ---------------------------------------------------------------------------------------------------------------- |
 | `_op_kind` | reduction | Kernel-dispatch op-kind string (`"sum"` / `"prod"` for `CumulativeOp`; `"sum"`, `"mean"`, … for `_ReduceOpBase`) |
 
-**The scaffolding playbook does NOT emit these variables** — kernel-dispatch-convention-dependent (e.g., `VectorNormKernel` uses `{"l1", "l2", "inf"}`, `ReduceKernel` uses `{"sum", "mean", ...}`); Adding a new protocol variable requires updating the L2 base and all concrete ops.
+**The scaffolding playbook does NOT emit these variables.** Their values follow each kernel's dispatch convention. Adding a new protocol variable requires updating the L2 base and all concrete ops.
 
 ### `Op` base class interface ([`src/tileops/_ops/op_base.py`](../../src/tileops/_ops/op_base.py))
 
-Abstract interface: `forward()`, the op's computation and the one method every op writes. Construction: `Op.__init__(*, target=None)`, which a subclass calls once its manifest parameters are assigned; it stores the target, checks the parameters and installs the implementations. Methods generated from the manifest entry: the construction and call checks, `_infer_output_shapes`, `eval_roofline`, and, for an entry with a call-time tensor input and no composition, the compile boundary `_call_boundary` with the operators `compile_op_names` names. `__call__` enters `_call_boundary` where the op has one, and runs the executor around `forward` otherwise ([Call protocol](ops-design.md#call-protocol)).
+Abstract interface: `forward()`, the op's computation and the one method every op writes.
+
+Construction: `Op.__init__(*, target=None)`, which a subclass calls once its manifest parameters are assigned. It stores the target, checks the parameters and installs the implementations.
+
+Methods generated from the manifest entry: the construction and call checks, `_infer_output_shapes`, `eval_roofline`, and the compile boundary for an entry with a call-time tensor input and no composition. `__call__` enters the compile boundary where the op has one, and runs the executor around `forward` otherwise ([Call protocol](ops-design.md#call-protocol)).
 
 The executor's steps, in order: observe the dispatcher state and the specialization; take the Op plan, resolving it through the generated checks on a miss; reject a written tensor that overlaps a call tensor its entry does not list in `overlaps`; bind the target on the first call; run `forward` or the target's kernel; check the result; commit the record.
 
-- `kernel_types` (class attribute) is the one declaration of an op's in-tree dispatch keys. Every instance installs all of them, together with the implementations a test added through the internal `register_kernel_type(op, key, kernel_type)` under keys the op does not already have. `interfaces` (class attribute) maps each place the op calls a kernel to its kernel interface.
+- `kernel_types` (class attribute) is the one declaration of an op's in-tree dispatch keys. Every instance installs all of them, together with any implementation a test registered under a new key. `interfaces` (class attribute) maps each place the op calls a kernel to its kernel interface.
 - `delegate_types` (class attribute) is the one declaration of the sub-ops an op may hold: stage name to op class, in stage order. Default empty.
-- `last_call` (property) is the `SignatureCall` of the op's last successfully completed call: its `indices`, tensors, effects, metadata tensors, and the checked calls its sub-ops completed during it, by stage. It is built from the call's record when first read. It raises `RuntimeError` before one completes. `eval_roofline` prices it.
+- `last_call` (property) is the `SignatureCall` of the op's last completed call: its `indices`, tensors, effects, metadata tensors, and its sub-ops' checked calls by stage. It raises `RuntimeError` before a call completes. `eval_roofline` prices it.
 
 #### Kernel caching and enumeration methods
 
@@ -47,7 +50,7 @@ Rationale and the interface / entry vocabulary: [ops-design.md § Kernel caching
 
 ### `Kernel` base class attributes ([`src/tileops/_kernels/kernel_base.py`](../../src/tileops/_kernels/kernel_base.py))
 
-Unlike `Op`, a `Kernel` **is** constructed for one element type — it compiles a dtype-specialized program, so `dtype` is a ctor argument here. The op supplies it from the tensors at `forward()`.
+Unlike `Op`, a `Kernel` **is** constructed for one element type: it compiles a dtype-specialized program, so `dtype` is a constructor argument. The op supplies it from the tensors at `forward()`.
 
 | Attribute                            | Type                  | Purpose                                                             |
 | ------------------------------------ | --------------------- | ------------------------------------------------------------------- |
@@ -61,16 +64,29 @@ Unlike `Op`, a `Kernel` **is** constructed for one element type — it compiles 
 | `general`                            | `bool`                | Below every other implementation of its interface; at most one      |
 | `preferred_over`                     | `frozenset[str]`      | Keys of the implementations it wins over, transitively              |
 
-Abstract interface: `forward()`. Key methods: `init_config(config)`, `request_tune()`, `autotune(warmup, rep)`, and `tuning_candidates(configs, untuned)`, which every tuning loop times, so tuning never keeps a config it measured slower than the one the kernel runs untuned.
+Abstract interface: `forward()`. Key methods: `init_config(config)`, `request_tune()`, `autotune(warmup, rep)`, and `tuning_candidates(configs, untuned)`. Every tuning loop times `tuning_candidates`, so tuning never keeps a config it measured slower than the untuned one.
 
-A kernel publishes its configuration in generations: assigning `config` publishes one, and a tuning publishes its result only once it succeeds. `program(build, *facts)` returns the published generation's program for the launch facts beyond the configuration, building it on first use; `forward` launches only programs it got there, and one launch reads one generation throughout. Selection classmethods, each with a default ([ops-design.md § Kernel selection](ops-design.md#kernel-selection)): `refusal(call)` returns `None` for a call the implementation serves and the limit it hits otherwise, `unavailable(call)` reads `devices` and `supported_archs`, and `entry_for(call)` returns the build identity and the factory.
+A kernel publishes its configuration in generations. Assigning `config` publishes one; a tuning publishes its result only once it succeeds. `program(build, *facts)` returns the published generation's program for the given launch facts, building it on first use. `forward` launches only programs from `program`, and one launch reads one generation throughout.
+
+Selection classmethods, each with a default ([ops-design.md § Kernel selection](ops-design.md#kernel-selection)):
+
+- `refusal(call)` returns `None` for a call the implementation serves, and the limit it hits otherwise.
+
+- `unavailable(call)` reads `devices` and `supported_archs`.
+
+- `entry_for(call)` returns the build identity and the factory.
 
 - A config field left `None` is resolved per launch by the program builder; a stated value overrides it. Why: some best values depend on a launch fact, such as the row count.
+
 - A tuning publishes one configuration for the whole kernel. Why: tuning per launch fact costs more than it gains.
+
 - A requested tuning that raises leaves tuned mode, and a build that raises puts back the kernel handle it found. Why: a failure must not decide a later request or launch.
+
 - CUDA autotuning and benchmarks use the same ranking metric, median device-busy time, and flush L2 the same way before each timed call. Why: tuning should select the configuration that performs best under the reported metric and cache state.
-- A candidate config key names a parameter of the builder being tuned; a parameter spelled `<key>_arg` has `<key>` in `_AUTOTUNE_PARAM_ALIASES`. Why: TileLang binds candidates by parameter name and raises on a key that names none.
-- A kernel whose integer tensor inputs decide how much work it runs supplies them through `autotune_supply_prog`; one whose integer inputs are data or masks sets `autotune_accepts_random_int_inputs = True`. `tune_jit_kernel` refuses a kernel that does neither. Why: TileLang fills an unsupplied integer tensor from `randint(-2, 3)`, so every candidate times a collapsed kernel.
+
+- A candidate config key names a parameter of the builder being tuned. Why: TileLang binds candidates by parameter name.
+
+- A kernel whose integer tensor inputs decide how much work it runs supplies them through `autotune_supply_prog`; one whose integer inputs are data or masks sets `autotune_accepts_random_int_inputs = True`. Tuning refuses a kernel that does neither. Why: TileLang fills an unsupplied integer tensor with small random values, so every candidate would time a collapsed kernel.
 
 ## Optional Hooks (Appendix)
 
@@ -93,7 +109,7 @@ A restriction on the accepted domain is a refinement of the signature, never a h
 - **Kernel class:** `{PascalCaseName}Kernel`, naming the algorithm and its variant, e.g. `BatchNormBwdSplitKernel`. No direction suffix is required: the interface it inherits carries the direction.
 - **Kernel interface:** `{PascalCaseName}{Direction}Interface`, beside the call spec it names: in the family's `call_spec.py`, or in the kernel module of a family with one kernel file. Same direction-suffix rule as the op class: variant words precede the direction, e.g. `BatchNormTrainFwdInterface`. Its `request` names the frozen `CallSpec` subclass; its abstract `forward` states the tensors handed and the value returned.
 - **`kernel_types` keys:** `snake_case`, decoupled from Kernel class names. Values must match the Kernel `cls.__name__`. The table does not describe dispatch strategy. Slot [S14](op-slot-rules.md#slot-s14).
-- **Builder functions:** `snake_case`, e.g. `def rms_norm_fwd(M, N, dtype, ...): ...`.
+- **Builder functions:** `snake_case`, e.g. `def _rms_norm_kernel(M, N, ...): ...`.
 - **Filenames:** all-lowercase with underscores. Multi-word abbreviations stay fully lowercase (`rms_norm.py`, `ssd_decode.py`; never `RMSNorm.py` or `Ssd_decode.py`). Norm-related names never contract (`rms_norm`, not `rmsnorm`).
 
 ## Codegen Details (Appendix) <a id="codegen"></a>
@@ -102,11 +118,15 @@ The manifest ([`src/tileops/manifest/`](../../src/tileops/manifest/)) is the sol
 
 ### Parameter design <a id="parameter-design"></a>
 
-Two time points: `__init__` takes `signature.params`. At each call, parameters and the member each call-time argument holds seed inference, the call-time tensors are unified, and `let` derives the rest; generators determine indices only when a workload row is instantiated. An input dtype belongs to the call, never to construction: the tensors carry it, so restating it at construction only creates a second source that can disagree with the first. An output dtype the inputs do not determine is a dtype parameter ([manifest.md § Dtypes](manifest.md#dtypes)). Kernels are built at the first `forward` for a specialization, keyed opaquely by every input that changes what is built.
+- `__init__` takes `signature.params`.
+- At each call, the parameters and call-time arguments seed inference, the call-time tensors are unified, and `let` derives the rest. Generators determine indices only when a workload row is instantiated.
+- An input dtype belongs to the call, never to construction. Why: the tensors carry it, and a second source can disagree.
+- An output dtype the inputs do not determine is a dtype parameter ([manifest.md § Dtypes](manifest.md#dtypes)).
+- Kernels are built at the first `forward` of a specialization, keyed opaquely by every input that changes what is built.
 
 ### Calling conventions
 
-- **Kernel construction:** in `forward`, through `kernel_for` — never on a traced path; `forward` runs directly for a plain eager call and inside the registered operator otherwise ([Call protocol](ops-design.md#call-protocol)). See [Slot S16](op-slot-rules.md#slot-s16).
+- **Kernel construction:** in `forward`, through `kernel_for`, never on a traced path ([Call protocol](ops-design.md#call-protocol), [Slot S16](op-slot-rules.md#slot-s16)).
 - **Signature check:** generated, holds every call, and is the only place an op rejects a dtype. A call whose specialization an Op plan holds, nested or top-level, reuses that plan's checked facts ([Call protocol](ops-design.md#call-protocol)).
 - **Non-runtime consumers** (validator, graph compiler): call `_infer_output_shapes` with concrete shape tuples, and the input dtypes (keyword `dtypes`) where an output shape reads a dtype index, without constructing tensors. Roofline consumers use interfaces in [`roofline.md`](roofline.md).
 

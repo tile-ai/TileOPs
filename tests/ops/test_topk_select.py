@@ -3,7 +3,6 @@ import torch
 
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check
-from tileops._utils import STR_TO_DTYPE
 from tileops.attention import TopKSelectFwdOp
 from workloads.attention.topk_select import TopKSelectWorkload
 from workloads.device import run_device
@@ -62,8 +61,8 @@ def test_topk_select_op(
     out_dtype_str: str,
     tune: bool,
 ) -> None:
-    in_dtype = STR_TO_DTYPE[in_dtype_str]
-    out_dtype = STR_TO_DTYPE[out_dtype_str]
+    in_dtype = getattr(torch, in_dtype_str)
+    out_dtype = getattr(torch, out_dtype_str)
     workload = TopKSelectWorkload(batch, seq_len, seq_len_kv, kv_group, topk, in_dtype, out_dtype)
     op = TopKSelectFwdOp(top_k=topk)
     if tune:

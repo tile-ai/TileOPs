@@ -276,7 +276,7 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
         index_dim: Index head dimension.
         seq_len_kv: Key/value sequence length.
         kv_group: Number of key/value groups.
-        clean_logits: Whether to zero the logits outside each query's
+        clean_logits: Whether to set the logits to ``-inf`` outside each query's
             ``[cu_seqlen_ks, cu_seqlen_ke)`` window.
         dtype: Torch dtype of the quantized index tensors. The tensor-core
             path this kernel emits accepts ``torch.float8_e4m3fn`` only; the

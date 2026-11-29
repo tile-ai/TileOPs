@@ -34,9 +34,9 @@ What each layer depends on, and the boundaries between layers, are in [layer-bou
 
 A field enters the manifest only when all three hold:
 
-1. It is part of a public op's external contract, or a fact a YAML-only reader needs (the validator checking a `spec-only` entry, the docs site built without torch), such as `workloads` and `roofline`.
+1. It is part of a public op's external contract, or a fact a YAML-only reader needs, such as `workloads` and `roofline`. YAML-only readers include the validator on a `spec-only` entry and the docs site built without torch.
 1. At least one reader depends on it.
-1. It describes the op's external behaviour. Implementation facts — source paths, kernel selection — are owned by the code and exported from it when needed.
+1. It describes the op's external behaviour. Implementation facts, such as source paths and kernel selection, are owned by the code.
 
 ## Entry Duties
 
@@ -126,9 +126,10 @@ Each `shape_rules` item is a refinement: a predicate on index values, checked af
 - A constraint on a metadata tensor's contents is that tensor's `requires` ([Generators](#generators)), not a refinement ([table 11](#t-constraints)).
 - A guard narrows kinds in the arm it selects: `present(v)` narrows `Maybe[X]` to `X`; `member(x) == '<m>'` narrows `x` to that member and `!=` excludes it; `x == lit` and `x in (...)` intersect `x`'s kind with the literals, `x != lit` and `x not in (...)` subtract them. Narrowing composes through `not`, `and`, `or` and conditionals.
 - A string inhabits `DType[S]` only when it names a registered member of `S`; a comparison with literals that no member of an enum or dtype set takes is rejected.
-- A refinement that reads only discriminants — every name and ADT field it reads is fixed by the discriminant values, judged over the whole expression regardless of operand order — is a **domain restriction**. It is checked before a type-family branch is chosen, and values it rejects need no type-family case.
+- A refinement that reads only discriminants is a **domain restriction**: every name and ADT field it reads, over the whole expression, is fixed by the discriminant values.
+- A domain restriction is checked before a type-family branch is chosen. Values it rejects need no type-family case.
 - Lists among construction parameters are available at run time and may appear anywhere. `forall` value lists appear only as generator arguments.
-- A scalar parameter whose admitted values depend on a dtype index states that dependence as a refinement with the primitives `category` and `representable`. The generated call check then holds in-tree and target-served calls to the same rule.
+- A scalar parameter whose admitted values depend on a dtype index states that dependence as a refinement with the primitives `category` and `representable`, so in-tree and target-served calls follow one rule.
 - A refinement states what the operator's algorithm requires: a call outside it is undefined for every implementation. Which shapes an implementation serves is not a refinement; that implementation decides it ([ops-design.md § Kernel selection](ops-design.md#kernel-selection)).
 - Satisfiability of a refinement is the author's responsibility.
 - The validator rejects rules that declare a shape, define a name, or test presence or type with `x is None` or `isinstance`; a rule reads the member an argument holds through `present(...)` or `member(...)` ([table 12](#t-rejected)).
@@ -156,7 +157,7 @@ A call-time input declares its argument `type` and `default` as a parameter does
 - A value takes a member by its Python type: `None` takes `None`; a list or tuple takes `list[Tensor]`; a tensor takes `Tensor`; a `bool` takes only `bool`; an `int` takes `int`, else `Number`, else `float`; a `float` takes `float`, else `Number`. A value no member takes is rejected.
 - Among positional inputs, one without `default` never follows one with `default`. A `kw_only` input follows every positional one, and may be required.
 - `member(x)` is the name of the member `x` holds; each argument with several members is one finite discriminant. `present(x)` means `member(x) != 'None'`, whether the caller passed `x` or its `default` applied.
-- `member(x) == '<m>'` narrows `x` to that member, `!=` excludes it, and `present(x)` excludes `None`, composed through `not`, `and`, `or` and conditionals.
+- Guards on `member` and `present` narrow `x` as [Refinements](#refinements) states.
 - Tensor-only declarations — `shape`, `dtype`, `contiguous`, `device`, `values`, `requires` and effects — apply on the branches where the argument holds a tensor member. An index only they read is irrelevant elsewhere.
 - An output that may be `None` is `nullable: "<p>"`, an expression of finite discriminants: `Bool` and enum parameters, ADT tags and finite fields, `present(...)` and `member(...)`.
 
@@ -190,7 +191,7 @@ shape_rules:
 - Shapes, dtypes, type families, presence and effect conditions, `values`, `requires` and roofline formulas never read a call-time scalar value; the validator rejects it. A value therefore decides no output shape and no branch. Construction parameters are not restricted.
 - The refinements and `let`s that read a call-time scalar run on every call. A plan is keyed on the member each argument holds and a scalar's type, never its value.
 
-**Operator schema.** Each input lowers to operator slots ([table 21](#t-slots)). An argument with one member takes one slot under its name. An argument with several members takes a nullable slot per member other than `None`: a tensor member under its own name, a scalar member under `<name>__int`, `<name>__float`, `<name>__number` or `<name>__bool`. A call passes at most one slot of an argument, and passes none only when `None` is a member; the operator and its fake both check it. A slot name equal to another argument's name or an execution parameter's is rejected.
+**Operator schema.** Each input lowers to operator slots ([table 21](#t-slots)); an argument with several members takes a nullable slot per member other than `None`. A call passes at most one slot of an argument, and passes none only when `None` is a member; the operator and its fake both check it. A slot name equal to another argument's name or an execution parameter's is rejected.
 
 ### Tensor Sequences
 
@@ -212,10 +213,12 @@ shape_rules:
 - Outside the declaration such an index is the whole list, readable in outputs, refinements, `let` and roofline. A `let` is not expanded into the element.
 - `Seq[Dim]` holds one axis per element and differs from `Shape`, one tuple of axes shared by all.
 - The sequence length is the common length of its element-wise indices; a `list[Tensor]` declaration reads at least one.
-- Element-wise indices are solved on every element and readable once every element is. A shared index is solved from the other tensors first; only when inference stalls is it solved from element 0 of the first sequence in declaration order, then checked on every element. Where that sequence is empty, element 0 of the next nonempty sequence of the same element form, its element-wise names aside, stands in. Two sequences reading one element-wise index: the first solved publishes it, the other checks it per element.
+- Element-wise indices are solved on every element and readable once every element is.
+- A shared index is solved from the other tensors first. Only when inference stalls is it solved from element 0 of the first sequence in declaration order, or, if that sequence is empty, of the next nonempty sequence of the same element form, element-wise index names aside. It is then checked on every element.
+- When two sequences read one element-wise index, the first solved sets it and the other checks it per element.
 - An empty sequence gives its element-wise indices empty lists; a shared index only it could solve is not solved, and the call raises naming the declaration.
 - A tensor sequence is passed on every call and only read. It declares no `values`, `requires` or `device`.
-- Device selection, the 16-byte alignment copy and the alias and overlap checks visit each element. Derived bytes count each element once; `bytes(t)` is the sum over its elements.
+- Device selection and every per-call tensor check visit each element. Derived bytes count each element once; `bytes(t)` is the sum over its elements.
 
 These combinations are rejected until an op needs them: a `list[Tensor]` output, `None` elements in a sequence, and `list[Tensor]` as a union member.
 
@@ -277,7 +280,9 @@ An op without effect declarations reads its inputs and allocates its outputs. Ef
 - An op with several outputs returns a tuple with one fixed slot per declared output, in declaration order; an absent `nullable` output is `None` in its slot.
 - An op whose only effect is writing its inputs declares no outputs and returns `None`.
 - An effect is declared only on an input without a scalar member, and never on a tensor sequence.
-- A tensor a call writes, `out` or a written input, shares no byte with another tensor of the call unless it lists that input in `overlaps`, and no two of its elements share an address; a call breaking this raises before anything runs, except a written tensor whose shape and strides leave its self-overlap undecided, which is the caller's obligation. An entry lists an input only when every implementation finishes reading it before writing the tensor, such as a composite whose earlier stage alone reads it.
+- A tensor a call writes, `out` or a written input, shares no byte with another tensor of the call unless it lists that input in `overlaps`. No two of its elements share an address.
+- A call breaking either rule raises before anything runs. Self-overlap that the shape and strides leave undecided is the caller's obligation.
+- An entry lists an input in `overlaps` only when every implementation finishes reading it before writing the tensor, such as a composite whose earlier stage alone reads it.
 
 ## Workloads
 
@@ -295,7 +300,7 @@ A workload row determines one call. Its keys are construction parameter names, c
 - **case id** is `label` followed by the row's `dtype_cases` values in `forall` order, then its dtype parameters' values in `signature.params` order, joined by `-`. An entry's case ids are distinct.
 - The case id keys nightly history, so changing a `label` is breaking.
 - `label` is non-empty `[A-Za-z0-9._-]` of at most 24 characters.
-- **label** names the scenario the row models — the model and its role, or the synthetic purpose — plus only the qualifier that tells the row from a sibling. The op name, the row and the case id already state everything else, so repeating it adds length and no information. Rows that share a label differ only in dtype.
+- **label** names the scenario the row models, such as the model and its role or the synthetic purpose, plus only the qualifier that tells the row from a sibling. It repeats nothing the op name, the row or the case id already states. Rows that share a label differ only in dtype.
 - **Arguments.** `some` lists the arguments with several members that pass their tensor member. Any other argument takes the row's scalar value or `null`, else its `default`; a required argument that may be `None` writes `null`.
 - **Coverage.** Every member of every argument with several members that a domain restriction accepts is taken by at least one row of an implemented entry.
 - A `Seq[DType]` index is written in `dtype_cases` as a list of dtypes, and its value in the case id joins them with `.`.
@@ -315,7 +320,10 @@ A metadata tensor's type is in the signature; its values come from the generator
 - `requires` is a list of predicate calls on a metadata tensor's contents ([table 18](#t-predicates)). The constrained tensor's contents are the implicit first argument. Each predicate reads its tensor at a fixed rank, or at any rank for an elementwise bound.
 - A written argument may name another metadata tensor, so one predicate relates two tensors; that tensor is present wherever the constrained one is.
 - A row is checked against its predicates at instantiation. At run time they are the caller's obligation, so the validator also holds them well-formed wherever their tensor is present.
-- An op may check the caller's obligations on tensor contents at run time through a `validate_inputs: bool` parameter in `signature.params`, default `false`. When true, the op reads those contents on the CPU before the implementation runs, which synchronizes the device and cannot run inside CUDA Graph capture. The generated check covers each passed input's `prefix_offsets`, `max_segment` and `in_range` predicates; any other predicate stays the caller's obligation unless the op checks it in its own code. The op's class docstring states what a violated obligation causes when the check is off.
+- An op may check the caller's obligations on tensor contents at run time through a `validate_inputs: bool` parameter in `signature.params`, default `false`.
+- When `validate_inputs` is true, the op reads those contents on the CPU before the implementation runs. The check synchronizes the device and cannot run inside CUDA Graph capture.
+- The generated check covers each passed input's `prefix_offsets`, `max_segment` and `in_range` predicates. Any other predicate stays the caller's obligation unless the op checks it in its own code.
+- The op's class docstring states what a violated obligation causes when the check is off.
 - A tensor with `requires` has `values`.
 - A `max_segment` predicate sits beside a `prefix_offsets` predicate on the same tensor.
 
@@ -325,7 +333,7 @@ A composite op records the sub-op classes its built-in path may hold and where i
 
 - A stage is `{name, op | kernel, optional}`: it names a manifest entry (`op`) or one of the op's `kernel_types` keys (`kernel`). A sub-op not held for every call is an `optional: true` stage; the condition stays in code.
 - Whether a parent's roofline equals its stages' is not specified by this design.
-- For an implemented parametric entry, the validator holds `op` stages to the class's `delegate_types` and `kernel` stages to its `kernel_types`, each in order.
+- For an implemented entry, the validator holds `op` stages to the class's `delegate_types` and `kernel` stages to its `kernel_types`, each in order.
 - `stages` is a non-empty list; stage names are unique; `optional` is a boolean.
 
 ## Call Semantics
@@ -335,8 +343,9 @@ A call has two phases.
 - **Construction** checks parameter values against their `type` — dtype parameters within range — and ADT invariants. `Bool`, enum and ADT parameters and `Maybe` presence are fixed here.
 - Available at construction: parameters, ADT fields and the `let`s these make evaluable. Available per call: call-time arguments, the member each holds, and what unifies from their tensors.
 - An obligation — an axis or spliced element non-negative, a refinement or invariant holding — is checked at construction when both what activates it (its tensor, type-family branch or guard) and its value are available there, otherwise in the call check.
-- **Call.** The checks generated from the signature wrap `forward`, in order: the member of each call-time argument, domain restrictions, type-family branches, inference and the remaining refinements, output-buffer preconditions, the implementation, and the output checks. Any failure raises and names the declaration. The checks before the implementation read only the call's specialization and are resolved once per specialization, except the refinements and `let`s reading a call-time scalar; those and the output checks run on every call ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
-- A call in which every tensor it writes, each output and each written input, holds no elements runs no implementation, in-tree or target. Its new outputs take the checked shape and dtype on the call device; an `out` buffer or a written input is returned as passed. An empty input whose output holds elements runs as any other call.
+- **Call.** The checks generated from the signature wrap `forward`, in order: the member of each call-time argument, domain restrictions, type-family branches, inference and the remaining refinements, output-buffer preconditions, the implementation, and the output checks. Any failure raises and names the declaration.
+- The checks before the implementation are resolved once per specialization. The refinements and `let`s reading a call-time scalar, and the output checks, run on every call ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
+- A call in which every tensor it writes holds no elements runs no implementation, in-tree or target. Its new outputs take the checked shape and dtype on the call device; an `out` buffer or a written input is returned as passed. An empty input whose output holds elements runs as any other call.
 
 **Inference.** Indices are solved from the inputs by unification ([table 19](#t-unify)).
 

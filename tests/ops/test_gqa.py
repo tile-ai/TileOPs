@@ -852,6 +852,41 @@ def test_gqa_dense_decode_ws_matches_reference(
     check(workload, op, *inputs)
 
 
+def _p(shape, plan, id, tier=pytest.mark.full, **options):
+    return pytest.param(shape, options, plan, id=id, marks=tier)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    "shape, options, plan",
+    [
+        _p((16, 8, 4096, 64, 8, 128), (1, True), "alone", pytest.mark.smoke),
+        _p((16, 8, 4160, 64, 8, 128), (2, False), "past-64-tiles", pytest.mark.smoke),
+        _p((8, 8, 8192, 64, 8, 128), (2, True), "alone-two-splits"),
+        _p((8, 9, 4096, 64, 8, 128), (2, False), "two-row-blocks"),
+        _p((17, 8, 4096, 64, 8, 128), (1, False), "more-units-than-sms"),
+        _p((2, 4, 1025, 32, 8, 128), (4, True), "tile-capped-grid"),
+        _p((5, 1, 8192, 32, 8, 128), (4, False), "under-two-thirds-of-sms"),
+        # Three key tiles: one split holds every tile, so the overlapped program serves.
+        _p((16, 8, 129, 64, 8, 128), (1, True), "short-context"),
+        _p((16, 8, 4096, 64, 8, 256), (1, False), "d256"),
+        _p((16, 8, 4096, 64, 8, 128), (2, False), "softcap", softcap=2.0),
+    ],
+)
+def test_gqa_dense_decode_ws_plan(shape: tuple, options: dict, plan: tuple) -> None:
+    """The split count and the softmax overlap the warp-specialized decode picks at each
+    boundary of its plan on a 132-SM device."""
+    workload = GQADensePrefillWorkload(*shape, torch.float16, **options)
+    op = GQADenseFwdOp(is_causal=True, softcap=options.get("softcap"))
+    padded = (*workload.gen_inputs()[:3], *([None] * 6))
+    kernel = op.kernel_for("gqa_dense", lambda: op._dense_call(padded))
+    assert isinstance(kernel, GQADecodeWSKernel)
+    if kernel._sm_count != 132:
+        pytest.skip("the plan is checked on a 132-SM device")
+    assert kernel.plan(shape[2]) == plan
+
+
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
@@ -1402,6 +1437,10 @@ class GQABwdFixture(FixtureBase):
                 pytest.param(
                     1, 1024, 8, 4, 64, False, torch.bfloat16, False, marks=pytest.mark.smoke
                 ),
+                # Head dim 128: the warp-specialized backward.
+                pytest.param(
+                    1, 256, 8, 2, 128, True, torch.bfloat16, False, marks=pytest.mark.smoke
+                ),
                 pytest.param(
                     1, 1024, 8, 8, 64, False, torch.float16, False, marks=pytest.mark.full
                 ),
@@ -1409,9 +1448,6 @@ class GQABwdFixture(FixtureBase):
                     1, 1024, 8, 8, 64, False, torch.bfloat16, False, marks=pytest.mark.full
                 ),
                 pytest.param(1, 256, 4, 4, 128, True, torch.float16, False, marks=pytest.mark.full),
-                pytest.param(
-                    1, 256, 8, 2, 128, True, torch.bfloat16, False, marks=pytest.mark.full
-                ),
                 pytest.param(
                     2, 1024, 32, 8, 128, True, torch.float16, False, marks=pytest.mark.full
                 ),
