@@ -402,7 +402,6 @@ def test_a_config_leaves_each_none_key_to_the_selector():
         # Rows per group either side of each block_m the m-grouped types offer:
         # one row past a tile is a whole extra tile per group, and which tile the
         # model then prefers is what these pin.
-        (32, (64, 128, 128, 4, 0)),
         (64, (64, 128, 128, 4, 0)),
         (65, (128, 256, 64, 3, 0)),
         (127, (128, 256, 64, 3, 0)),

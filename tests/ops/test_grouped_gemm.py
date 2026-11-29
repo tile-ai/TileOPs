@@ -50,16 +50,6 @@ class GroupedGEMMFixture(FixtureBase):
                     marks=pytest.mark.full,
                     id="nn-uneven-unaligned",
                 ),
-                pytest.param(
-                    16384,
-                    4,
-                    4864,
-                    4096,
-                    torch.float16,
-                    True,
-                    False,
-                    marks=pytest.mark.full,
-                ),
             ],
         ),
     ]

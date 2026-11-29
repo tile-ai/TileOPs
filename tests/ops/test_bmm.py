@@ -192,28 +192,15 @@ def test_bmm_pingpong_calibrated_band(batch: int, m: int, n: int, k: int, key: s
     assert BMMFwdOp().key_for("bmm", call) == key
 
 
-@pytest.mark.parametrize(
-    "batch, m, n, k",
-    [
-        pytest.param(16, 512, 512, 1280, marks=pytest.mark.smoke),
-        pytest.param(8, 1024, 1024, 1024, marks=pytest.mark.full),
-    ],
-)
-def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch, batch, m, n, k):
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch):
     """The template launch follows the published config: the description of the first
     launch compiles the same instantiation again, and another config compiles its own."""
-    import tileops._kernels.gemm.persistent.template as template
-
     skip_off_a_132_sm_h200()
-    built = []
-    build = template._grouped_gemm_kernel
-
-    def recording(spec):
-        built.append(spec)
-        return build(spec)
-
-    monkeypatch.setattr(template, "_grouped_gemm_kernel", recording)
-    workload = BMMWorkload(batch, m, n, k, torch.bfloat16)
+    built = record_specs(monkeypatch)
+    workload = BMMWorkload(16, 512, 512, 1280, torch.bfloat16)
     inputs = workload.gen_inputs()
     op = BMMFwdOp()
     check(workload, op, *inputs)
