@@ -6,6 +6,7 @@ bfloat16.
 """
 
 import dataclasses
+import functools
 import math
 from collections.abc import Callable, Mapping
 from typing import ClassVar
@@ -54,6 +55,15 @@ _B_SCALE_BLOCK = 32
 _SUB_BLOCKS = QUANT_SCALE_BLOCK // _B_SCALE_BLOCK
 # Columns of one output staging box: 128 bytes of bfloat16, the TMA store's 128B swizzle.
 _STORE_BOX_COLS = 64
+# Registers a math thread holds for a split step's accumulator sets and the task accumulators
+# of its warp-group's further 64-row blocks. The blocks share one step, whose sets take this
+# budget divided by the blocks (sets * blocks * a block's fragment registers within it); what
+# that leaves holds the further blocks' accumulators in ``final``. The prefill plan runs two
+# blocks a warp-group only where one set and the second block's accumulators fit. 64 is what a
+# one-block split step holds (four 16-register sets on 32-row tiles, two 32-register sets on
+# 64-row ones), which leaves the math threads' 232 registers room for the fragments and the
+# decode beside the WGMMAs without ptxas serializing them.
+_ACCUMULATOR_REGS = 64
 
 
 def _math_warps(block_n: int) -> int:
@@ -132,6 +142,12 @@ def _prefill_widths(block_m: int) -> tuple[int, ...]:
     K loop; more than four overflow the registers the WGMMAs keep in flight."""
     step = max(16, block_m // 4)
     return tuple(range(step, block_m + 1, step))
+
+
+def _prefill_blocks(block_n: int) -> int:
+    """64-row weight blocks each of the prefill program's two math warp-groups runs one after
+    another on a ``block_n``-row weight tile."""
+    return block_n // (2 * WGMMA_ROWS)
 
 
 def _e8m0_value(code):
@@ -317,19 +333,35 @@ def _moe_grouped_gemm_mxfp4_kernel(
         )
         m, rows_shape = tasks.m, tasks.rows_shape
         walk, tile_of = tasks.walk, tasks.tile_of
-        # One math warp-group per 64 weight rows, each over every row (token) of the tile.
-        math_threads = block_n // WGMMA_ROWS * WARPGROUP_THREADS
-        math_warps = _math_warps(block_n)
+        # One math warp-group per 64 weight rows, each over every row (token) of the tile; the
+        # prefill program's two warp-groups each take block_n / 2 rows, 64-row blocks one after
+        # another (_prefill_blocks).
+        wg_blocks = _prefill_blocks(block_n) if prefill else 1
+        math_threads = block_n // WGMMA_ROWS // wg_blocks * WARPGROUP_THREADS
+        math_warps = _math_warps(block_n) // wg_blocks
         fragment_regs = WGMMA_ROWS * block_m // WARPGROUP_THREADS
+
+        def block_part(buffer, block, size):
+            """64-row block ``block``'s part of ``buffer``, ``size`` elements a block; block 0's
+            as the buffer's data, the form a one-block program passes."""
+            return T.address_of(buffer[block * size]) if block else buffer.data
+
+        def block_row0(wg_row0, block):
+            """The first weight row of the warp-group's 64-row block ``block``."""
+            return wg_row0 + block * WGMMA_ROWS if block else wg_row0
+
         # Named barriers of the math threads: shared_c free to restage, the vote on a task's
         # scale check, and shared_c staged.
         reuse_barrier, check_barrier, staged_barrier = 12, 13, 14
         # A step contracted sub-block by sub-block (float32 scales, or e8m0 ones that do not
-        # fold) holds up to four sub-blocks at once in independent accumulator sets of at
-        # most 64 registers in all; a folded step takes the first set alone.
-        acc_sets = max(1, min(_SUB_BLOCKS, 64 // fragment_regs))
+        # fold) holds up to four sub-blocks at once in independent accumulator sets, as many
+        # as _ACCUMULATOR_REGS gives each of the warp-group's blocks; a folded step takes the
+        # first set alone.
+        acc_sets = max(1, min(_SUB_BLOCKS, _ACCUMULATOR_REGS // (fragment_regs * wg_blocks)))
         # First sub-blocks of a split step's passes after its first, acc_sets sub-blocks each.
         later_passes = tuple(range(acc_sets, _SUB_BLOCKS, acc_sets))
+        # A Python tuple: TileLang turns a loop over a range into a run-time loop.
+        blocks = tuple(range(wg_blocks))
         # The producer keeps 40 registers a thread (its walk and copies fit them) and the
         # math threads share what it frees:
         # setmaxnreg.inc waits for registers another warp-group released, so the math count
@@ -427,14 +459,15 @@ def _moe_grouped_gemm_mxfp4_kernel(
             )
 
         @T.macro
-        def promote(step, final, scales, tokens, first, sets, fold, safe):
+        def promote(step, final, scales, tokens, first, sets, fold, safe, block=0):
             """final += step * row scale * token scale over the warp-group's 64 x block_m
             accumulator. The thread's rows are g and g + 8 (scales ``[0]`` and ``[1]`` when
             ``fold``, else ``[sub]`` and ``[4 + sub]`` for sub-block ``first + set``); its
             tokens 8 i + 2 (lane % 4) and the next, ``tokens(i, e)`` the scale of the token of
             fragment ``i * 4 + e``. With every row scale in [2 ** -63, 2 ** 63], (step * row) *
             token cannot overflow before the result and loses only results under 2 ** -38 to a
-            flushed subnormal token scale; ``safe`` steps go through the exact split."""
+            flushed subnormal token scale; ``safe`` steps go through the exact split. ``final``
+            holds the task accumulators of 64-row block ``block`` from ``block * fragment_regs``."""
             for i in T.unroll(block_m // 8):
                 for e in T.unroll(4):
                     token = tokens(i, e)
@@ -445,14 +478,15 @@ def _moe_grouped_gemm_mxfp4_kernel(
                         else:
                             row = scales[e // 2 * _SUB_BLOCKS + first + s]
                         value = step[s * fragment_regs + i * 4 + e]
+                        f = block * fragment_regs + i * 4 + e
                         if safe:
                             # Splits each scale into mantissa and exponent by bit operations
                             # that --use_fast_math does not flush (an e8m0 code 0 is 2 ** -127).
-                            final[i * 4 + e] = final[i * 4 + e] + T.call_extern(
+                            final[f] = final[f] + T.call_extern(
                                 "float", "tileops::mxfp4_scaled_exact", value, row, token
                             )
                         else:
-                            final[i * 4 + e] = final[i * 4 + e] + value * row * token
+                            final[f] = final[f] + value * row * token
 
         @T.macro
         def copy_check(
@@ -524,8 +558,10 @@ def _moe_grouped_gemm_mxfp4_kernel(
             m_start,
             tx,
             refs,
+            block=0,
         ):
-            """K step ``kk``'s weight fragments from ring ``slot`` and scales from
+            """K step ``kk``'s weight fragments of 64-row block ``block`` of the warp-group's rows
+            from ring ``slot`` and scales from
             ``scale_at(slot, kk)``, and its token scales (``token_scales``, loaded a step ahead)
             into the warp's slice ``kk % 2``; loads step ``kk + 1``'s. Under ``prefill`` a
             folded step's weights carry their scales relative to the rows' references ``refs``,
@@ -534,6 +570,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
             # WGMMA register-fragment layout, which no TileLang primitive expresses.
             # The code table's reader takes its layout and the step; a ring stage's does not.
             mode = ("Fold" if fold else "SplitE8M0") if e8m0 else "SplitF32"
+            row0 = block_row0(wg_row0, block)
             layout_args = f", {scale_k}, {table_box}, {block_n}" if tables else ""
             if prefill and fold:
                 T.call_extern(
@@ -541,8 +578,8 @@ def _moe_grouped_gemm_mxfp4_kernel(
                     f"tileops::mxfp4_weight_step_ref<{scale_k}, {table_box}, {block_n}>",
                     T.address_of(b_packed[slot, 0, 0]),
                     scale_at(slot, kk),
-                    wg_row0,
-                    refs.data,
+                    row0,
+                    block_part(refs, block, 2),
                     frags.data,
                     kk,
                 )
@@ -552,7 +589,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
                     f"tileops::mxfp4_weight_step<tileops::kMxfp4{mode}{layout_args}>",
                     T.address_of(b_packed[slot, 0, 0]),
                     scale_at(slot, kk),
-                    wg_row0,
+                    row0,
                     frags.data,
                     scales.data,
                     *((kk,) if tables else ()),
@@ -594,11 +631,13 @@ def _moe_grouped_gemm_mxfp4_kernel(
             tx,
             refs,
             width,
+            block=0,
         ):
-            """K step ``kk``: its WGMMAs on the first ``width`` tokens of its ring slot while the
-            next step's weights decode, then its promotion; under ``prefill`` the token scales
-            come from the task's token table, ``A_scale(kk, slot)`` the scale of slot ``slot`` of
-            step ``kk``'s row."""
+            """K step ``kk`` of 64-row block ``block``: its WGMMAs on the first ``width`` tokens
+            of its ring slot while the next block's weights of the step decode, or after the
+            last block the next step's first; then its promotion. Under ``prefill`` the token
+            scales come from the task's token table, ``A_scale(kk, slot)`` the scale of slot
+            ``slot`` of step ``kk``'s row."""
             slot, _ = ring_position(kk, ring_index)
             if prefill:
                 tokens = T.meta_var(lambda i, e: A_scale(kk, tx % 4 * token_run + 2 * i + e % 2))
@@ -612,47 +651,39 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 wgmma_slices(step, frags, a_desc, slot, 0, _SUB_BLOCKS, 1, width)
             else:
                 wgmma_slices(step, frags, a_desc, slot, 0, acc_sets, acc_sets, width)
-            next_slot, next_phase = ring_position(kk + 1, ring_index)
-            if kk + 1 < scale_k:
-                T.barrier_wait(full[next_slot], next_phase)
-                decode_step(
-                    A_scale,
-                    b_packed,
-                    scale_at,
-                    fold,
-                    token_slices,
-                    token_scales,
-                    frags_next,
-                    scales_next,
-                    next_slot,
-                    kk + 1,
-                    wg_row0,
-                    g,
-                    m_start,
-                    tx,
-                    refs,
-                )
+            head = (A_scale, b_packed, scale_at, fold, token_slices, token_scales, frags_next,
+                    scales_next)  # fmt: skip
+            tail = (wg_row0, g, m_start, tx, refs)
+            if block + 1 < wg_blocks:
+                decode_step(*head, slot, kk, *tail, block + 1)
+            else:
+                next_slot, next_phase = ring_position(kk + 1, ring_index)
+                if kk + 1 < scale_k:
+                    T.barrier_wait(full[next_slot], next_phase)
+                    decode_step(*head, next_slot, kk + 1, *tail)
             T.wait_wgmma(0)
             if prefill and fold:
                 T.call_extern(
                     "handle",
                     f"tileops::mxfp4_promote_tokens<{width}, {token_run}>",
                     step.data,
-                    final.data,
+                    block_part(final, block, fragment_regs),
                     T.address_of(A_scale(kk, 0)),
                 )
             elif fold:
-                promote(step, final, scales, tokens, 0, 1, True, safe)
+                promote(step, final, scales, tokens, 0, 1, True, safe, block)
             else:
-                promote(step, final, scales, tokens, 0, acc_sets, False, safe)
+                promote(step, final, scales, tokens, 0, acc_sets, False, safe, block)
                 # A Python loop: each pass's first sub-block is a template argument.
                 for first in later_passes:
                     wgmma_slices(step, frags, a_desc, slot, first, acc_sets, acc_sets, width)
                     T.wait_wgmma(0)
-                    promote(step, final, scales, tokens, first, acc_sets, False, safe)
-            # Every math warp has read this step's tokens.
-            if tx % 32 == 0:
-                T.barrier_arrive(empty[slot])
+                    promote(step, final, scales, tokens, first, acc_sets, False, safe, block)
+            # A build-time test of the block, then a run-time one of the lane.
+            if block + 1 == wg_blocks:  # noqa: SIM102
+                # Every math warp has read this step's tokens.
+                if tx % 32 == 0:
+                    T.barrier_arrive(empty[slot])
 
         @T.macro
         def task_steps(
@@ -683,7 +714,8 @@ def _moe_grouped_gemm_mxfp4_kernel(
             """A task's K steps from its first ring slot over its first ``width`` tokens, each
             folded into one product when ``fold_steps``, else contracted sub-block by sub-block,
             promoted exactly when ``safe_steps``; under ``prefill`` a folded step relative to the
-            rows' references ``refs``."""
+            rows' references ``refs``. A step runs its 64-row blocks one after another, each
+            block's WGMMAs while the next block's weights decode."""
             first_slot, first_phase = ring_position(0, ring_index)
             T.barrier_wait(full[first_slot], first_phase)
             decode_step(
@@ -707,11 +739,14 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 head = (A_scale, b_packed, scale_at, fold_steps, safe_steps, token_slices,
                         token_scales, final, step)  # fmt: skip
                 tail = (full, empty, kk, ring_index, a_desc, wg_row0, g, m_start, tx, refs, width)
-                # Even steps read frags0 and decode into frags1; odd steps the other way.
-                if kk % 2 == 0:
-                    run_step(*head, frags0, scales0, frags1, scales1, *tail)
-                else:
-                    run_step(*head, frags1, scales1, frags0, scales0, *tail)
+                # Even units read frags0 and decode into frags1; odd units the other way. A unit
+                # is a step of one block, else a block of two (a Python loop).
+                for block in blocks:
+                    unit = kk if wg_blocks == 1 else block
+                    if unit % 2 == 0:
+                        run_step(*head, frags0, scales0, frags1, scales1, *tail, block)
+                    else:
+                        run_step(*head, frags1, scales1, frags0, scales0, *tail, block)
 
         @T.prim_func
         def _moe_grouped_gemm_mxfp4_main(
@@ -734,7 +769,8 @@ def _moe_grouped_gemm_mxfp4_kernel(
                     scope="shared",
                 )
                 shared_c = T.alloc_shared((block_m * block_n,), cd_dtype)
-                final = T.alloc_local((fragment_regs,), accum_dtype)
+                # Each 64-row block's task accumulators.
+                final = T.alloc_local((wg_blocks * fragment_regs,), accum_dtype)
                 step = T.alloc_local((acc_sets * fragment_regs,), accum_dtype)
                 # Two steps' weight fragments and row scales: one a WGMMA reads while the next
                 # step's decode.
@@ -749,7 +785,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 if prefill:
                     token_flags = T.alloc_shared((2,), "int32", scope="shared")
                     tables_ready = T.alloc_barrier([converter_warps] * 2)
-                    refs = T.alloc_local((2,), "int32")
+                    refs = T.alloc_local((2 * wg_blocks,), "int32")
                 else:
                     refs = None
                 T.annotate_layout({a_shared: tilelang.layout.make_swizzled_layout(a_shared)})
@@ -932,8 +968,8 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 else:
                     T.inc_max_nreg(math_regs)
                     math_wg_idx = warp_uniform(tx // WARPGROUP_THREADS)
-                    # The warp-group's 64 weight rows of the tile.
-                    wg_row0 = math_wg_idx * WGMMA_ROWS
+                    # The warp-group's weight rows of the tile: 64 a block.
+                    wg_row0 = math_wg_idx * (WGMMA_ROWS * wg_blocks)
                     # The rows' ring as a 128B-swizzled K-major WGMMA operand; a slot or K32
                     # slice is an offset in 16-byte units of the descriptor's low word, kept
                     # warp-uniform (the low word the C++ WGMMA issue above takes).
@@ -989,14 +1025,25 @@ def _moe_grouped_gemm_mxfp4_kernel(
                                     "int32",
                                     "tileops::mxfp4_all_threads",
                                     T.And(
-                                        T.call_extern(
-                                            "bool",
-                                            f"tileops::mxfp4_rows_ref_shared<{scale_k}, "
-                                            f"{table_box}, {block_n}>",
-                                            T.address_of(check_codes[check_index % 2, 0]),
-                                            wg_row0,
-                                            n - 1 - n_start,
-                                            refs.data,
+                                        # Each block's scan shuffles over the whole warp: a warp
+                                        # vote on the scans before it makes && run the next
+                                        # block's on every lane of a warp or on none.
+                                        functools.reduce(
+                                            lambda scanned, scan: T.And(
+                                                T.all_sync(scanned) != 0, scan
+                                            ),
+                                            [
+                                                T.call_extern(
+                                                    "bool",
+                                                    f"tileops::mxfp4_rows_ref_shared<{scale_k}, "
+                                                    f"{table_box}, {block_n}>",
+                                                    T.address_of(check_codes[check_index % 2, 0]),
+                                                    block_row0(wg_row0, block),
+                                                    n - 1 - n_start,
+                                                    block_part(refs, block, 2),
+                                                )
+                                                for block in blocks
+                                            ],
                                         ),
                                         token_flags[check_index % 2] != 0,
                                     ),
@@ -1048,12 +1095,13 @@ def _moe_grouped_gemm_mxfp4_kernel(
                                     for width in widths:
                                         if task_width == width:
                                             task_steps(*steps_args, True, False, refs, width)
-                                    T.call_extern(
-                                        "handle",
-                                        f"tileops::mxfp4_scale_rows<{block_m}>",
-                                        final.data,
-                                        refs.data,
-                                    )
+                                    for block in blocks:
+                                        T.call_extern(
+                                            "handle",
+                                            f"tileops::mxfp4_scale_rows<{block_m}>",
+                                            block_part(final, block, fragment_regs),
+                                            block_part(refs, block, 2),
+                                        )
                                 else:
                                     task_steps(*steps_args, e8m0, False, refs, block_m)
                             else:
@@ -1073,13 +1121,14 @@ def _moe_grouped_gemm_mxfp4_kernel(
                                 check_index = check_index + 1
                             # C++: transposed bf16 stores into the swizzled staging tile; a
                             # TileLang shared store gets the storage-sync pass's bar.sync.
-                            T.call_extern(
-                                "handle",
-                                f"tileops::mxfp4_stage_transposed<{block_m}>",
-                                final.data,
-                                T.address_of(shared_c[0]),
-                                wg_row0,
-                            )
+                            for block in blocks:
+                                T.call_extern(
+                                    "handle",
+                                    f"tileops::mxfp4_stage_transposed<{block_m}>",
+                                    block_part(final, block, fragment_regs),
+                                    T.address_of(shared_c[0]),
+                                    block_row0(wg_row0, block),
+                                )
                             T.fence_proxy_async()
                             T.sync_threads(barrier_id=staged_barrier, arrive_count=math_threads)
                             tasks.store_tile(
@@ -1715,7 +1764,7 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
     added under its token scales alone, and each row is scaled by its reference after the last
     step; its WGMMAs cover its rows rounded up to a quarter of the row tile, or to 16 tokens
     on 32-row tiles. Another task contracts sub-block by sub-block, its products split into
-    mantissa and exponent.
+    mantissa and exponent. Its weight tile is ``prefill_tile``'s.
     """
 
     supported_archs: list[int] = [90]
@@ -1736,7 +1785,9 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
     _CONTIGUOUS_TILE: ClassVar[tuple[int, int]] = (64, 128)
     _PREFILL_ROWS: ClassVar[int] = 4
     _PREFILL_BLOCK_M: ClassVar[tuple[int, ...]] = (32, 64, 128)
-    _PREFILL_BLOCK_N: ClassVar[int] = 128
+    # Weight tiles of the prefill program: its two math warp-groups each run one or two 64-row
+    # blocks.
+    _PREFILL_BLOCK_N: ClassVar[tuple[int, ...]] = (128, 256)
 
     @classmethod
     def config_refusal(
@@ -1773,6 +1824,8 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
         block_m, block_n, stages, _ = (config[key] for key in cls._CONFIG_KEYS)
         if prefill and block_m not in cls._PREFILL_BLOCK_M:
             return f"the prefill program takes block_m in {cls._PREFILL_BLOCK_M}, got {block_m}"
+        if prefill and block_n not in cls._PREFILL_BLOCK_N:
+            return f"the prefill program takes block_n in {cls._PREFILL_BLOCK_N}, got {block_n}"
         smem = (
             _prefill_smem_bytes(block_m, block_n, stages, scale_k)
             if prefill
@@ -1928,6 +1981,18 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
           longer unroll grows the code the instruction cache must hold and the registers ptxas
           must find beside the WGMMAs' accumulators.
 
+        Its weight tile is the wide one of ``_PREFILL_BLOCK_N``, each math warp-group running
+        two 64-row blocks one after another, when all of these hold, else the narrow one:
+
+        - A step's accumulator set and the second block's task accumulators fit
+          ``_ACCUMULATOR_REGS``.
+        - The wide tiles pad N no further than the narrow ones.
+        - The experts' wide weight tiles still give every SM a task.
+        - The wide tile's deepest ring holds as many weight bytes as the narrow tile's.
+
+        A wide task's walk, scale scan, vote and output store cover twice the weights, and each
+        ring stage carries twice the weight bytes.
+
         ``_prefill_tiles`` keeps each row tile's.
 
         The plan follows each launch's rows, which the entry's key drops, so tuning, which sets
@@ -1946,16 +2011,36 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
             (bm for bm in self._PREFILL_BLOCK_M if bm >= rows), self._PREFILL_BLOCK_M[-1]
         )
         if block_m not in self._prefill_tiles:
-            block_n = self._PREFILL_BLOCK_N
             unrolled = 16 // len(_prefill_widths(block_m))
-            stages = [
-                s
-                for s in self._NUM_STAGES
-                if self.scale_k % s == 0
-                and s <= min(self.scale_k // 4, unrolled)
-                and _prefill_smem_bytes(block_m, block_n, s, self.scale_k) <= self.smem_limit
-            ]
-            self._prefill_tiles[block_m] = (block_m, block_n, max(stages)) if stages else None
+            # Each weight tile's deepest ring that fits, 0 for none.
+            depth = {
+                block_n: max(
+                    (
+                        s
+                        for s in self._NUM_STAGES
+                        if self.scale_k % s == 0
+                        and s <= min(self.scale_k // 4, unrolled)
+                        and _prefill_smem_bytes(block_m, block_n, s, self.scale_k)
+                        <= self.smem_limit
+                    ),
+                    default=0,
+                )
+                for block_n in self._PREFILL_BLOCK_N
+            }
+            narrow, wide = self._PREFILL_BLOCK_N
+            fragment_regs = WGMMA_ROWS * block_m // WARPGROUP_THREADS
+            tiles = lambda width: -(-call.n // width)  # noqa: E731
+            block_n = (
+                wide
+                if _prefill_blocks(wide) * fragment_regs <= _ACCUMULATOR_REGS
+                and tiles(wide) * wide == tiles(narrow) * narrow
+                and call.num_groups * tiles(wide) >= self.sm_count
+                and depth[wide] * wide >= depth[narrow] * narrow
+                else narrow
+            )
+            self._prefill_tiles[block_m] = (
+                (block_m, block_n, depth[block_n]) if depth[block_n] else None
+            )
         return self._prefill_tiles[block_m]
 
     def forward(
