@@ -27,7 +27,12 @@ _BLOCK = 256
 _CEILING_NS = 10_000_000
 
 
-def _accumulating_builder(target: str = "auto"):
+# A CUDA compile target with its arch pinned: TileLang 0.1.16 detects no arch without a GPU,
+# and these programs are compiled off CUDA too.
+_CUDA_TARGET = {"kind": "cuda", "arch": "sm_90"}  # lint: device-literal allow: a compile target
+
+
+def _accumulating_builder(target: "str | dict" = "auto"):
     """A program whose kernel takes longer the more ``loops`` it runs."""
     extent, block = _EXTENT, _BLOCK
 
@@ -306,7 +311,7 @@ def test_a_reading_lost_for_one_candidate_stores_no_result(monkeypatch, request,
 
     assert len(calls) == 2
     if caching == "cache_dir":
-        assert not any(stored.rglob(_stored_key("cuda")))  # lint: device-literal allow: target
+        assert not any(stored.rglob(_stored_key(_CUDA_TARGET)))
         assert not AutoTuner._memory_cache
 
 
@@ -322,7 +327,10 @@ def _stored_key(target: str) -> str:
 @pytest.mark.parametrize(
     ("target", "policy"),
     # A compile target the key reads, not a device anything is placed on.
-    [("cuda", "_DEVICE_BUSY"), ("hip", "_TILELANG_EVENTS")],  # lint: device-literal allow: target
+    [
+        (_CUDA_TARGET, "_DEVICE_BUSY"),
+        ("hip", "_TILELANG_EVENTS"),
+    ],  # lint: device-literal allow: target
 )
 def test_a_result_ranked_by_another_reading_is_not_reused(monkeypatch, target, policy):
     """The policy that read a target's candidates is in the key of the stored result."""
@@ -423,7 +431,7 @@ def test_concurrent_benchmark_workers_take_their_readings_in_turn(monkeypatch):
 
     monkeypatch.setattr(AutoTuner, "_benchmark_target", benchmark_target)
     tuner = tileops_autotune.autotune(configs=_AccumulatingKernel.autotune_configs)(
-        _accumulating_builder("cuda")  # lint: device-literal allow: a compile target
+        _accumulating_builder(_CUDA_TARGET)
     ).get_tunner()
 
     _from_threads(lambda: tuner._benchmark_target(jit_kernel=None, warmup=1, rep=1))
@@ -449,7 +457,7 @@ def test_concurrent_readings_are_taken_in_turn(monkeypatch, no_device):
 
 def _tuned_impl():
     return tileops_autotune.autotune(configs=_AccumulatingKernel.autotune_configs)(
-        _accumulating_builder("cuda")  # lint: device-literal allow: a compile target
+        _accumulating_builder(_CUDA_TARGET)
     )
 
 
