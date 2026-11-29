@@ -616,61 +616,37 @@ def test_grouped_gemm_masks_each_experts_last_tight_tile(sizes, n, k, expected):
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "layout, sizes, some, n, k, tune",
+    "tune",
     [
-        pytest.param(
-            _TIGHT_MOE_GROUPED_GEMM,
-            _RAGGED,
-            (),
-            2048,
-            1024,
-            False,
-            marks=pytest.mark.smoke,
-            id="tight-untuned",
-        ),
-        pytest.param(
-            _TIGHT_MOE_GROUPED_GEMM,
-            _RAGGED,
-            (),
-            2048,
-            1024,
-            True,
-            marks=pytest.mark.full,
-            id="tight-tuned",
-        ),
-        pytest.param(
-            _TIGHT_MOE_GROUPED_GEMM,
-            _RAGGED,
-            ("bias",),
-            2048,
-            1024,
-            True,
-            marks=pytest.mark.nightly,
-            id="tight-bias-tuned",
-        ),
-        pytest.param(
-            {"masked": {"max_m": 256}},
-            [100, 0, 256, 33],
-            (),
-            1024,
-            512,
-            True,
-            marks=pytest.mark.nightly,
-            id="masked-tuned",
-        ),
+        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(True, marks=pytest.mark.full, id="tuned"),
     ],
 )
 @FAIL_ON_SKIPPED_CANDIDATE
-def test_grouped_gemm_masks_each_experts_last_tight_tile_tuned(
-    monkeypatch, layout, sizes, some, n, k, tune
-):
-    """Untuned, the grouped GEMM times no candidate; in tuned mode it times every legal tile of
-    a tight call, with and without a bias, and of a masked call, publishes one, and still writes
-    every defined row."""
+def test_masked_grouped_gemm_tuned(monkeypatch, tune):
+    """Untuned, the masked grouped GEMM times no candidate; in tuned mode it times every legal
+    tile of the call, publishes one, and still writes every defined row."""
     readings = count_tuning_readings(monkeypatch)
-    op, _ = _check_every_defined_row_written(layout, sizes, None, some, n=n, k=k, tune=tune)
+    op, _ = _check_every_defined_row_written(
+        {"masked": {"max_m": 256}}, [100, 0, 256, 33], None, (), n=1024, k=512, tune=tune
+    )
     (kernel,) = op.iter_kernels()
     assert_swept(kernel, readings, tune)
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_a_tuned_contiguous_grouped_gemm_keeps_the_per_launch_selector(monkeypatch):
+    """A contiguous layout's entry serves every row count, so tuned mode times nothing there
+    and each launch keeps the selector's tile."""
+    readings = count_tuning_readings(monkeypatch)
+    op, _ = _check_every_defined_row_written(
+        _TIGHT_MOE_GROUPED_GEMM, _RAGGED, None, (), n=2048, k=1024, tune=True
+    )
+    (kernel,) = op.iter_kernels()
+    assert readings == []
+    assert all(value is None for value in kernel.config.values())
 
 
 # 384 rows an expert unfused, past the H200 band where the ping-pong tile's slots hold more

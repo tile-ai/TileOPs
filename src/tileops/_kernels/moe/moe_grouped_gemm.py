@@ -260,8 +260,9 @@ def _moe_grouped_gemm_mma_kernel(
 class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
     """Adapt staged MoE grouped-GEMM calls to the shared GEMM template.
 
-    A contiguous layout's row count is a fact of the call, not of the entry: the selector
-    picks per launch, and a tuned config holds for every row count.
+    A contiguous layout's row count is a fact of the call, not of the entry, so the selector
+    picks its tile per launch and tuned mode times nothing there. A masked layout's rows are
+    fixed by the entry, and tuning publishes one config for them.
     """
 
     supported_archs: list[int] = [90]
@@ -326,6 +327,18 @@ class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
         bias: torch.Tensor | None = None,
     ) -> tuple[tuple, dict]:
         return (a, b), {"grouped_layout": layout_metadata, "out": out, "bias": bias}
+
+    @property
+    def autotune_configs(self) -> list[dict] | None:
+        """The legal configs of a masked call; none for a contiguous one, whose later calls
+        bring other row counts."""
+        if self.call.kind != "masked":
+            return None
+        return super().autotune_configs
+
+    def autotune(self, warmup: int = 25, rep: int = 50) -> None:
+        if self.autotune_configs is not None:
+            super().autotune(warmup, rep)
 
     def _tuning_call(self, device: "torch.device | str | None") -> tuple[tuple, dict]:
         """The call's rows split over the experts by ``moe_layout_metadata``."""
