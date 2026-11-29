@@ -18,12 +18,37 @@ class DSADecodeFixture(FixtureBase):
             "q_start_index_s, sm_scale, dtype, tune",
             [
                 pytest.param(
-                    1, 64, 7, 256, 512, 64, 128, 1, 1, 256, None, torch.float16, False,
-                    marks=pytest.mark.smoke, id="fp16-tail",
+                    1,
+                    128,
+                    1024,
+                    2048,
+                    512,
+                    64,
+                    2048,
+                    1,
+                    1,
+                    1024,
+                    None,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.smoke,
                 ),
                 pytest.param(
-                    1, 64, 7, 256, 512, 64, 128, 1, 1, 256, None, torch.float16, True,
-                    marks=pytest.mark.full, id="full-fp16-tuned",
+                    1,
+                    128,
+                    1024,
+                    2048,
+                    512,
+                    64,
+                    2048,
+                    1,
+                    1,
+                    1024,
+                    None,
+                    torch.float16,
+                    True,
+                    marks=pytest.mark.full,
+                    id="full-fp16-tuned",
                 ),
                 # Every causal query sees topk keys, so no row is scanned for dead slots. More
                 # rows than SMs: each CTA runs one row after another.
@@ -64,7 +89,7 @@ class DSADecodeFixture(FixtureBase):
                 ),
             ],
         ),
-    ]  # fmt: skip
+    ]
 
 
 @DSADecodeFixture
