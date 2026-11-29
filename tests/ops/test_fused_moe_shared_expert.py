@@ -3,6 +3,11 @@
 import pytest
 import torch
 
+from tests.ops.gemm_template_helpers import (
+    FAIL_ON_SKIPPED_CANDIDATE,
+    assert_swept,
+    count_tuning_readings,
+)
 from tests.workload_test_base import check
 from tileops._kernels.gemm.call_spec import GEMMCall
 from tileops._kernels.gemm.dense import GEMMTMAKernel
@@ -68,6 +73,36 @@ def test_the_shared_expert_runs_the_dense_template_past_its_threshold(tokens, hi
     )
     op = SharedExpertMLPFwdOp()
     check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "tokens, tune",
+    [
+        pytest.param(1024, False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(1024, True, marks=pytest.mark.full, id="tuned"),
+        # Gate/up runs unfused, so every candidate also launches SiLU-and-multiply on its tile.
+        pytest.param(4096, True, marks=pytest.mark.nightly, id="separate-tuned"),
+    ],
+)
+@FAIL_ON_SKIPPED_CANDIDATE
+def test_the_shared_expert_runs_the_dense_template_past_its_threshold_tuned(
+    monkeypatch, tokens, tune
+):
+    """Untuned, a shared expert whose GEMMs both run on the dense template times no candidate;
+    in tuned mode it times every tile both take and publishes one, whose output still meets the
+    reference."""
+    readings = count_tuning_readings(monkeypatch)
+    workload = SharedExpertMLPWorkload(
+        manifest_call("SharedExpertMLPFwdOp", {"D": "bfloat16"}, T=tokens, H=256, S=512)
+    )
+    op = SharedExpertMLPFwdOp()
+    if tune:
+        op.request_tune()
+    check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert_swept(kernel, readings, tune)
 
 
 @pytest.mark.sm90

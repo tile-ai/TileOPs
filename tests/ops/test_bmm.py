@@ -3,9 +3,17 @@ import torch
 
 from tests.cuda_graph_contract import CapturedGraph, check_replay
 from tests.misaligned import misaligned
+from tests.ops.gemm_template_helpers import (
+    FAIL_ON_SKIPPED_CANDIDATE,
+    assert_swept,
+    count_tuning_readings,
+    record_specs,
+    skip_off_a_132_sm_h200,
+)
 from tests.workload_test_base import FixtureBase, check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm import BMMCall, BMMW8A16Call
+from tileops._kernels.gemm.bmm import BMMPingPongKernel
 from tileops._kernels.gemm.w8a16 import _ring_config, _tile_config
 from tileops.backend import OpNotAvailableError
 from tileops.gemm import BMMFP8FwdOp, BMMFwdOp, BMMW8A16FwdOp
@@ -23,11 +31,6 @@ from workloads.numerics import compare_outputs
 # Covering the [B,K,N] path is the point of these tests, so the perf hint
 # BMMFP8FwdOp emits for it is expected output, not a signal.
 pytestmark = pytest.mark.filterwarnings("ignore:BMMFP8FwdOp")
-
-
-def _skip_off_a_132_sm_h200(call: BMMCall) -> None:
-    if call.calibration != "h200" or call.sm_count != 132:
-        pytest.skip("the persistent and ping-pong paths are calibrated on a 132-SM H200")
 
 
 class BMMFixture(FixtureBase):
@@ -132,6 +135,30 @@ def test_bmm_wave_filling_shapes_match_the_reference(
     check(workload, op, *workload.gen_inputs())
 
 
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "tune",
+    [
+        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(True, marks=pytest.mark.full, id="tuned"),
+    ],
+)
+@FAIL_ON_SKIPPED_CANDIDATE
+def test_bmm_wave_filling_shapes_match_the_reference_tuned(monkeypatch, tune: bool) -> None:
+    """Untuned, the persistent BMM times no candidate; in tuned mode it times every legal tile
+    of the call and publishes one, whose product still meets the reference."""
+    skip_off_a_132_sm_h200()
+    readings = count_tuning_readings(monkeypatch)
+    workload = BMMWorkload(16, 512, 512, 1280, torch.bfloat16)
+    op = BMMFwdOp()
+    if tune:
+        op.request_tune()
+    check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert_swept(kernel, readings, tune)
+
+
 @pytest.mark.smoke
 @pytest.mark.parametrize(
     "batch, m, n, k, key",
@@ -177,8 +204,7 @@ def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch, batch, m
     launch compiles the same instantiation again, and another config compiles its own."""
     import tileops._kernels.gemm.persistent.template as template
 
-    call = BMMCall(batch=batch, m=m, n=n, k=k, dtype=torch.bfloat16, device=run_device())
-    _skip_off_a_132_sm_h200(call)
+    skip_off_a_132_sm_h200()
     built = []
     build = template._grouped_gemm_kernel
 
@@ -200,6 +226,8 @@ def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch, batch, m
     assert built[-1].num_stages == first.num_stages - 1
 
 
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "batch, m, n, k, dtype",
     [
@@ -219,15 +247,86 @@ def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch, batch, m
     ],
 )
 def test_bmm_pingpong_matches_the_reference(
-    batch: int, m: int, n: int, k: int, dtype: torch.dtype
+    monkeypatch, batch: int, m: int, n: int, k: int, dtype: torch.dtype
 ) -> None:
     """Calls in the ping-pong band, each group of a CTA running whole 128x128 tiles in turn."""
     op = BMMFwdOp()
     call = BMMCall(batch=batch, m=m, n=n, k=k, dtype=dtype, device=run_device())
-    _skip_off_a_132_sm_h200(call)
+    skip_off_a_132_sm_h200()
     assert op.key_for("bmm", call) == "bmm_pingpong"
     workload = BMMWorkload(batch, m, n, k, dtype)
+    specs = record_specs(monkeypatch)
     check(workload, op, *workload.gen_inputs())
+    # Whole 128x128 tiles in turn, each stored in chunks through two staging buffers.
+    (spec,) = specs
+    assert (spec.block_m, spec.block_n, spec.pingpong, spec.epilogue_buffers) == (128, 128, True, 2)
+
+
+def _rank_one_buffer_stagings_first(monkeypatch) -> None:
+    """Make tuning read each one-buffer ping-pong staging as faster than every other."""
+    import tileops._kernels.gemm.persistent.wrapper as wrapper
+
+    trying = []
+    try_config = BMMPingPongKernel._trying
+
+    def recording(self, config):
+        trying.append(config)
+        return try_config(self, config)
+
+    monkeypatch.setattr(BMMPingPongKernel, "_trying", recording)
+    monkeypatch.setattr(
+        wrapper,
+        "candidate_busy_ms",
+        lambda fn, warmup, rep: 1.0 if trying[-1]["epilogue_buffers"] == 1 else 2.0,
+    )
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "tune",
+    [
+        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(True, marks=pytest.mark.full, id="tuned"),
+    ],
+)
+@FAIL_ON_SKIPPED_CANDIDATE
+def test_bmm_pingpong_matches_the_reference_tuned(monkeypatch, tune: bool) -> None:
+    """Untuned, the ping-pong BMM times no candidate; in tuned mode it times each staging of its
+    128x128 tile and publishes one, whose product still meets the reference."""
+    skip_off_a_132_sm_h200()
+    readings = count_tuning_readings(monkeypatch)
+    workload = BMMWorkload(8, 1024, 1024, 1024, torch.bfloat16)
+    op = BMMFwdOp()
+    if tune:
+        op.request_tune()
+    check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert_swept(kernel, readings, tune)
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "tune",
+    [
+        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(True, marks=pytest.mark.full, id="tuned"),
+    ],
+)
+@FAIL_ON_SKIPPED_CANDIDATE
+def test_bmm_pingpong_tunes_to_one_staging_buffer(monkeypatch, tune: bool) -> None:
+    """A tuning whose fastest ping-pong candidate stages the output through one buffer, rather
+    than two in turn, publishes it, and the product of that staging meets the reference."""
+    skip_off_a_132_sm_h200()
+    _rank_one_buffer_stagings_first(monkeypatch)
+    workload = BMMWorkload(8, 1024, 1024, 1024, torch.bfloat16)
+    op = BMMFwdOp()
+    if tune:
+        op.request_tune()
+    check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert not tune or kernel.config["epilogue_buffers"] == 1
 
 
 @pytest.mark.parametrize(
@@ -258,7 +357,7 @@ def test_bmm_reads_and_writes_batch_strided_views(
     op = BMMFwdOp()
     call = BMMCall(batch=batch, m=m, n=n, k=k, dtype=torch.bfloat16, device=run_device())
     if key != "bmm":
-        _skip_off_a_132_sm_h200(call)
+        skip_off_a_132_sm_h200()
     assert op.key_for("bmm", call) == key
     if tune:
         op.request_tune()

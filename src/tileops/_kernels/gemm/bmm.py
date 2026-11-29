@@ -20,8 +20,9 @@ from tileops._kernels.gemm.call_spec import (
     BMMFP8TransposeFwdInterface,
     BMMFwdInterface,
 )
-from tileops._kernels.gemm.persistent.heuristics import GEMMType
+from tileops._kernels.gemm.persistent.heuristics import GEMMType, legal_configs
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
+from tileops._kernels.gemm.persistent.wrapper import TemplateKernel
 from tileops._kernels.kernel_base import Entry, Kernel
 
 __all__ = [
@@ -761,7 +762,7 @@ class _PersistentBand(NamedTuple):
     min_wave_denom: int
 
 
-class BMMPersistentKernel(Kernel, BMMFwdInterface):
+class BMMPersistentKernel(TemplateKernel, BMMFwdInterface):
     """Persistent BMM adapter over :class:`GEMMTemplate`, on a calibrated board.
 
     The template reads the zero-copy ``[batch, n, k]`` view of public
@@ -772,8 +773,6 @@ class BMMPersistentKernel(Kernel, BMMFwdInterface):
     supported_archs: list[int] = [90]
     # By calibration key; a board without an entry keeps BMMKernel.
     _PERSISTENT_BANDS = {"h200": _PersistentBand(tile_m=128, tile_n=256, min_wave_denom=2)}
-    # None takes the template selector's configuration.
-    _TEMPLATE_CONFIG: dict | None = None
 
     @staticmethod
     def _tiles(band: _PersistentBand, batch: int, m: int, n: int) -> int:
@@ -805,10 +804,7 @@ class BMMPersistentKernel(Kernel, BMMFwdInterface):
         index = call.device_index
         identity = (call.batch, call.m, call.n, call.k, call.dtype, index)
         return identity, lambda: cls(
-            call.batch,
-            call.m,
-            call.n,
-            device_index=index,
+            call.batch, call.m, call.n, call.k, call.dtype, device_index=index
         )
 
     def __init__(
@@ -816,29 +812,25 @@ class BMMPersistentKernel(Kernel, BMMFwdInterface):
         batch: int,
         m: int,
         n: int,
+        k: int,
+        dtype: torch.dtype,
+        *,
         device_index: int | None = None,
-        template_config: dict | None = None,
     ) -> None:
         super().__init__(device_index=device_index)
-        self.batch, self.m, self.n = batch, m, n
-        # Used until a launch publishes its configuration; None takes the selector's.
-        self._class_config = template_config or self._TEMPLATE_CONFIG
+        self.batch, self.m, self.n, self.k, self.dtype = batch, m, n, k, dtype
+        self.init_config()
         self.program(self._template)
 
-    def _template(self, cfg: dict | None) -> GEMMTemplate:
-        """The template *cfg* pins, a description :meth:`forward` published; the class's
-        tile, or the selector's, before one is."""
-        pinned = dict(cfg or {})
-        sms = pinned.pop("persistent_sms", None)
-        if sms is None:
-            sms = self._grid(self.batch, self.m, self.n)
+    def _template(self, cfg: dict) -> GEMMTemplate:
+        """The batched template of config *cfg* on this call's persistent grid."""
         return GEMMTemplate(
             GEMMType.BATCHED,
             num_groups=self.batch,
             static_dims="mnk",
-            sm_count=sms,
+            sm_count=self._grid(self.batch, self.m, self.n),
             device_index=self.device_index,
-            config=pinned or self._class_config,
+            config=cfg,
         )
 
     def _grid(self, batch: int, m: int, n: int) -> int:
@@ -849,30 +841,20 @@ class BMMPersistentKernel(Kernel, BMMFwdInterface):
             return physical_sms
         return self._full_wave_grid(self._tiles(band, batch, m, n), physical_sms)
 
+    def _template_call(
+        self, a: torch.Tensor, b: torch.Tensor, out: torch.Tensor | None = None
+    ) -> tuple[tuple, dict]:
+        return (a, b.transpose(-2, -1)), {"out": out}
+
+    def _tuning_call(self, device: "torch.device | str | None") -> tuple[tuple, dict]:
+        a = torch.randn(self.batch, self.m, self.k, dtype=self.dtype, device=device)
+        b = torch.randn(self.batch, self.k, self.n, dtype=self.dtype, device=device)
+        return (a, b), {}
+
     def forward(
         self, a: torch.Tensor, b: torch.Tensor, out: torch.Tensor | None = None
     ) -> torch.Tensor:
-        b_nk = b.transpose(-2, -1)
-        template = self.program(self._template)
-        out = template(a, b_nk, out=out)
-        if not self.config:
-            # Publish the instantiation the launch ran, whole, so the next generation's
-            # template compiles the same one.
-            spec = template.spec_for(a, b_nk)
-            self.config = {
-                "block_m": spec.block_m,
-                "block_n": spec.block_n,
-                "block_k": spec.block_k,
-                "num_stages": spec.num_stages,
-                "num_math_wgs": spec.num_math_warpgroups,
-                "pingpong": spec.pingpong,
-                "epilogue_stage_n": spec.epilogue_stage_n,
-                "epilogue_buffers": spec.epilogue_buffers,
-                "swizzle_group_m": spec.swizzle_group_m,
-                "a_box_rows": spec.a_box_rows,
-                "persistent_sms": spec.num_sms,
-            }
-        return out
+        return self._launch(a, b, out)
 
 
 class _PingPongBand(NamedTuple):
@@ -902,26 +884,28 @@ class BMMPingPongKernel(BMMPersistentKernel):
     # Two staging chunks used in turn keep six ring stages; staging the whole tile leaves five.
     _TEMPLATE_CONFIG = {"block_m": 128, "block_n": 128, "pingpong": True, "epilogue_buffers": 2}
 
-    @classmethod
-    def entry_for(cls, call: BMMCall) -> Entry:
-        """Build the ping-pong specialization for the call's K."""
-        index = call.device_index
-        identity = (call.batch, call.m, call.n, call.k, call.dtype, index)
-        return identity, lambda: cls(call.batch, call.m, call.n, call.k, device_index=index)
-
-    def __init__(self, batch: int, m: int, n: int, k: int, device_index: int | None = None) -> None:
-        super().__init__(
-            batch, m, n, device_index=device_index, template_config=self._template_config(k)
-        )
-
-    @classmethod
-    def _template_config(cls, k: int) -> dict:
+    def _template_pins(self) -> dict:
         """16-column staging chunks where K spans 16 or more 64-wide steps, else 32.
 
         Narrower chunks pay barriers per chunk that a shorter mainloop no longer hides.
         """
-        width = 16 if -(-k // 64) >= 16 else 32
-        return {**cls._TEMPLATE_CONFIG, "epilogue_stage_n": width}
+        width = 16 if -(-self.k // 64) >= 16 else 32
+        return {**self._TEMPLATE_CONFIG, "epilogue_stage_n": width}
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        """The ping-pong tile's staging widths, through one buffer or two in turn, that fit."""
+        args, _ = self._tuning_call("meta")
+        (a, b), _ = self._template_call(*args)
+        widths = (16, 32, 64, 128)
+        return legal_configs(
+            self.program(self._template).describe(a, b),
+            [
+                {**self._TEMPLATE_CONFIG, "epilogue_stage_n": width, "epilogue_buffers": buffers}
+                for width in widths
+                for buffers in (1, 2)
+            ],
+        )
 
     @classmethod
     def refusal(cls, call: BMMCall) -> str | None:

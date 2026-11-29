@@ -17,6 +17,7 @@ from tileops._kernels.elementwise._erf import erf
 from tileops._kernels.gemm.dense import wgmma_acc_layout
 from tileops._kernels.gemm.persistent.heuristics import (
     ACTIVATIONS,
+    CONFIG_KEYS,
     INTERLEAVED_ACTIVATIONS,
     PER_GROUP_TYPES,
     PER_ROW_TYPES,
@@ -27,6 +28,7 @@ from tileops._kernels.gemm.persistent.heuristics import (
     GEMMType,
     GroupedGEMMSpec,
     Major,
+    config_from_spec,
     get_best_config,
     spec_from_config,
 )
@@ -944,6 +946,7 @@ def _make_prim_func(
                             T.barrier_wait(empty[slot], phase ^ 1)
                             load_a(A, A_s0, full, slot, t_group[0], t_row0[0], k0, t_rows[0])
                             if split_rows:
+                                # Split tiles load A whole: only boxed loads read the rows.
                                 load_a(
                                     A,
                                     A_s1,
@@ -952,7 +955,7 @@ def _make_prim_func(
                                     t_group[0],
                                     t_row0[0] + T.int32(wg_rows),
                                     k0,
-                                    t_rows[0] - T.int32(wg_rows),
+                                    t_rows[0],
                                 )
                             load_b(B, B_s, full, slot, t_group[0], t_col0[0], k0)
                             T.barrier_arrive(full[slot])
@@ -1151,7 +1154,10 @@ class GEMMTemplate(Kernel):
     to the fp32 accumulator before the activation and the cast. Only the M-grouped GEMMs
     take one.
 
-    A selector chooses a legal tile layout per call; ``config`` may pin one.
+    Each ``config`` key is a template parameter. A tile dimension left ``None`` is the
+    selector's for the call. Where the tile is the selector's, every other key left ``None``
+    takes the value of the selector's spec and a stated key replaces it; on another tile the
+    other keys default as ``spec_from_config`` defaults them. ``complete_config`` states every key of a pinned spec.
     Dimensions absent from ``static_dims`` remain dynamic.
 
     Example:
@@ -1164,6 +1170,8 @@ class GEMMTemplate(Kernel):
     """
 
     supported_archs: list[int] = [90]
+    # The config keys that make the tile; the selector's ring and staging fit only its own tile.
+    _TILE_KEYS = ("block_m", "block_n", "block_k")
 
     @staticmethod
     def _major_of(t: torch.Tensor, k_dim: int) -> Major:
@@ -1205,8 +1213,8 @@ class GEMMTemplate(Kernel):
                 psum layouts; the slab height, or the mean over groups, when 0. A caller
                 whose routing is skewed passes the large experts' row count here.
             sm_count: Persistent grid size; the device's SM count when ``None``.
-            config: Pins ``block_m``, ``block_n`` and optionally the other keys
-                ``spec_from_config`` takes, instead of running the selector.
+            config: Template parameters, by ``CONFIG_KEYS`` name; a key left out or ``None``
+                takes the selector's value for each call.
             group_starts: Whether a tight psum ``grouped_layout`` holds group starts rather
                 than ends; the last group then ends at ``M``.
             device_index: Device the kernel is built for; the current one when ``None``.
@@ -1236,12 +1244,19 @@ class GEMMTemplate(Kernel):
 
     @property
     def default_config(self) -> dict:
-        # The selector picks per call; nothing to author here.
-        return {}
+        # Every key is resolved per call by the selector.
+        return dict.fromkeys(CONFIG_KEYS)
 
     def init_config(self, config: dict | None = None) -> None:
-        """Pin every key *config* states; an empty config leaves the choice to the selector."""
-        self.config = dict(config or {})
+        """Publish *config*'s value for each key it states, ``None`` for the rest.
+
+        Raises:
+            ValueError: *config* names a key that is no template parameter.
+        """
+        unknown = set(config or {}) - set(CONFIG_KEYS)
+        if unknown:
+            raise ValueError(f"config names no such template parameter: {sorted(unknown)}")
+        super().init_config(config)
 
     @property
     def _a_has_group(self) -> bool:
@@ -1294,13 +1309,24 @@ class GEMMTemplate(Kernel):
             group_starts=self.group_starts,
         )
 
-    def spec_for(self, a: torch.Tensor, b: torch.Tensor) -> GroupedGEMMSpec:
-        """The template instantiation this call runs."""
-        return self._spec_of(self.config, self.describe(a, b))
-
     @staticmethod
     def _spec_of(cfg: dict, desc: GEMMDesc) -> GroupedGEMMSpec:
-        return spec_from_config(desc, cfg) if cfg else get_best_config(desc)
+        """The instantiation *cfg* resolves to for *desc*.
+
+        A tile dimension *cfg* leaves ``None`` is the selector's. Where the tile is the
+        selector's, every other key left ``None`` is the selector's too; on another tile it
+        defaults as ``spec_from_config`` defaults it.
+
+        Why: the selector's ring depth and epilogue staging are fitted to its own tile.
+        """
+        selected = get_best_config(desc)
+        stated = {key: value for key, value in cfg.items() if value is not None}
+        if not stated:
+            return selected
+        tile = {key: stated.get(key, getattr(selected, key)) for key in GEMMTemplate._TILE_KEYS}
+        if all(tile[key] == getattr(selected, key) for key in GEMMTemplate._TILE_KEYS):
+            return spec_from_config(desc, {**config_from_spec(selected), **stated})
+        return spec_from_config(desc, {**stated, **tile})
 
     def output_dtype(self, a: torch.Tensor) -> torch.dtype:
         """The dtype ``C`` is written in: ``cd_dtype`` when set, else the operand dtype."""
@@ -1453,8 +1479,8 @@ class GEMMTemplate(Kernel):
         return None
 
     def _compile(self, cfg: dict, desc: GEMMDesc, a_strides: tuple, c_strides: tuple) -> Callable:
-        """The program of the template instantiation *cfg* pins for *desc*, or the selector
-        picks when *cfg* is empty, over A and C storage of *a_strides* and *c_strides*."""
+        """The program of the template instantiation *cfg* resolves to for *desc*, over A and C
+        storage of *a_strides* and *c_strides*."""
         spec = self._spec_of(cfg, desc)
         if a_strides or c_strides:
             spec = dataclasses.replace(spec, a_strides=a_strides, c_strides=c_strides)
