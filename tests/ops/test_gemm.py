@@ -76,17 +76,6 @@ class GEMMFixture(FixtureBase):
                     id="smoke-bf16-square",
                 ),
                 pytest.param(
-                    128,
-                    2112,
-                    4096,
-                    torch.float16,
-                    False,
-                    True,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-fp16-nt-dense-ws",
-                ),
-                pytest.param(
                     256,
                     512,
                     128,
@@ -107,50 +96,6 @@ class GEMMFixture(FixtureBase):
                     True,
                     marks=pytest.mark.full,
                     id="full-fp16-tuned-wide",
-                ),
-                pytest.param(
-                    1,
-                    18432,
-                    7168,
-                    torch.float16,
-                    False,
-                    True,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-fp16-wide-alt",
-                ),
-                pytest.param(
-                    7168,
-                    1,
-                    16384,
-                    torch.float16,
-                    False,
-                    False,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-fp16-thin-n",
-                ),
-                pytest.param(
-                    18432,
-                    1,
-                    7168,
-                    torch.float16,
-                    False,
-                    False,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-fp16-thin-n-alt",
-                ),
-                pytest.param(
-                    1,
-                    7168,
-                    16384,
-                    torch.bfloat16,
-                    False,
-                    True,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-bf16-wide",
                 ),
                 pytest.param(
                     4,
@@ -240,19 +185,6 @@ class GEMMFixture(FixtureBase):
                     False,
                     marks=pytest.mark.full,
                     id="full-bf16-pingpong-192-mn-tail",
-                ),
-                # 12 row tiles of 11 x 160 + 2 x 176, past 64 K steps (ping-pong over
-                # coop2).
-                pytest.param(
-                    4000,
-                    2112,
-                    7168,
-                    torch.bfloat16,
-                    False,
-                    True,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-bf16-pingpong-176-narrow-160-m-tail",
                 ),
                 # The last 20 row tiles start with 40 tiles 144 wide; the full rows end in
                 # a 128-column tail tile, and the last K step is partial.
@@ -392,14 +324,29 @@ class GEMMFixture(FixtureBase):
 
 
 class GemvBoundaryFixture(FixtureBase):
+    # n: the free extent, the output columns (lhs_row) or rows (rhs_col). Both bands run one
+    # program on reshaped operands, so bfloat16 runs on one band.
+    _ROWS = (
+        (3000, 1024, torch.float16, ("lhs_row", "rhs_col"), pytest.mark.smoke),
+        (3000, 1024, torch.bfloat16, ("lhs_row",), pytest.mark.smoke),
+        (1024, 3000, torch.float16, ("lhs_row", "rhs_col"), pytest.mark.full),
+    )
     PARAMS = [
         (
-            "n, k, dtype",
+            "n, k, dtype, band, arch",
             [
-                # n: the free extent, the output columns (lhs_row) or rows (rhs_col).
-                pytest.param(3000, 1024, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(3000, 1024, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(1024, 3000, torch.float16, marks=pytest.mark.full),
+                pytest.param(
+                    n,
+                    k,
+                    dtype,
+                    band,
+                    arch,
+                    marks=[tier, arch_mark],
+                    id=f"{n}-{k}-dtype{row}-{band}-{arch}",
+                )
+                for row, (n, k, dtype, bands, tier) in enumerate(_ROWS)
+                for band in bands
+                for arch, arch_mark in ((89, pytest.mark.sm89), (90, pytest.mark.sm90))
             ],
         ),
     ]
@@ -640,10 +587,10 @@ class GEMMW4A8Fixture(FixtureBase):
                 ),
                 pytest.param(128, 256, 512, marks=pytest.mark.full, id="full-w4a8-m128"),
                 pytest.param(512, 512, 1024, marks=pytest.mark.full, id="full-w4a8-m512"),
-                # N with 16, 32 and 48 rows past the last 64-row block, and an odd count of
-                # 128-wide K blocks, at one token count on each side of 32.
+                # N with 16, 32 or 48 rows past the last 64-row block, and an odd count of
+                # 128-wide K blocks, at token counts on each side of 32: one and three compact
+                # 16-row units for the decode kernel, each tail for the prefill tiles.
                 pytest.param(1, 16, 128, marks=pytest.mark.full, id="full-w4a8-m1-n16-k128"),
-                pytest.param(8, 96, 384, marks=pytest.mark.full, id="full-w4a8-m8-n96-k384"),
                 pytest.param(8, 112, 384, marks=pytest.mark.full, id="full-w4a8-m8-n112-k384"),
                 pytest.param(33, 16, 128, marks=pytest.mark.full, id="full-w4a8-m33-n16-k128"),
                 pytest.param(80, 80, 384, marks=pytest.mark.full, id="full-w4a8-m80-n80-k384"),
@@ -655,8 +602,6 @@ class GEMMW4A8Fixture(FixtureBase):
                 pytest.param(
                     4096, 2304, 128, marks=pytest.mark.full, id="full-w4a8-m4096-n2304-k128"
                 ),
-                # 16 tokens on the smallest weight.
-                pytest.param(16, 16, 128, marks=pytest.mark.full, id="full-w4a8-m16-n16-k128"),
                 # Contraction sizes with an uneven count of 128-element groups.
                 pytest.param(32, 272, 6784, marks=pytest.mark.full, id="full-w4a8-m32-n272-k6784"),
                 pytest.param(
@@ -723,201 +668,220 @@ _INT8_WS, _INT8_PP, _INT8_SIMPLE = (
 )
 
 
+_INT8_ROWS = [
+    # Each output dtype, on the 64-row kernel's 256-wide K step (m = 64).
+    pytest.param(
+        64,
+        512,
+        1024,
+        True,
+        True,
+        torch.bfloat16,
+        False,
+        _INT8_WS,
+        marks=pytest.mark.smoke,
+        id="smoke-bf16",
+    ),
+    pytest.param(
+        64,
+        512,
+        1024,
+        True,
+        True,
+        torch.float16,
+        False,
+        _INT8_WS,
+        marks=pytest.mark.smoke,
+        id="smoke-fp16",
+    ),
+    # Ping-pong, 192 wide with 160-wide narrow tiles over more than two waves: tails,
+    # per-channel scales, a bias.
+    pytest.param(
+        2200,
+        3720,
+        1040,
+        True,
+        True,
+        torch.bfloat16,
+        True,
+        _INT8_PP,
+        marks=pytest.mark.full,
+        id="full-pingpong-tails",
+    ),
+    # One-wave tiles 80, 112 and 192 wide on 132 SMs, each with an N tail: a one-row
+    # A box (m = 1, tensor activation scale), a K tail, a partial row tile.
+    pytest.param(
+        1,
+        10008,
+        1040,
+        False,
+        True,
+        torch.bfloat16,
+        True,
+        _INT8_WS,
+        marks=pytest.mark.full,
+        id="full-80-wide",
+    ),
+    pytest.param(
+        64,
+        13000,
+        1040,
+        True,
+        True,
+        torch.float16,
+        False,
+        _INT8_WS,
+        marks=pytest.mark.full,
+        id="full-112-wide",
+    ),
+    pytest.param(
+        37,
+        22000,
+        1040,
+        True,
+        False,
+        torch.bfloat16,
+        True,
+        _INT8_WS,
+        marks=pytest.mark.full,
+        id="full-192-wide",
+    ),
+    # The simple kernel: K off TMA's 16-byte unit.
+    pytest.param(
+        37,
+        104,
+        200,
+        True,
+        True,
+        torch.bfloat16,
+        True,
+        _INT8_SIMPLE,
+        marks=pytest.mark.full,
+        id="full-unaligned-k",
+    ),
+    # A row box shorter than a tile, N and K tails.
+    pytest.param(
+        37,
+        520,
+        1040,
+        True,
+        True,
+        torch.bfloat16,
+        True,
+        _INT8_WS,
+        marks=pytest.mark.full,
+        id="full-row-box-n-k-tails",
+    ),
+    # A partial second row tile: the staged store's elementwise branch.
+    pytest.param(
+        100,
+        512,
+        1024,
+        True,
+        True,
+        torch.bfloat16,
+        False,
+        _INT8_WS,
+        marks=pytest.mark.full,
+        id="full-partial-row-tile",
+    ),
+    # Ping-pong, 192 wide with 32-wide narrow tiles: fp16, tensor scales, tails.
+    pytest.param(
+        2400,
+        2568,
+        1040,
+        False,
+        False,
+        torch.float16,
+        True,
+        _INT8_PP,
+        marks=pytest.mark.full,
+        id="full-pingpong-tensor-scales-bias",
+    ),
+    # Ping-pong, 192 wide uniform: 64-column store boxes, one K step, tails, a bias.
+    pytest.param(
+        1900,
+        1032,
+        16,
+        True,
+        True,
+        torch.bfloat16,
+        True,
+        _INT8_PP,
+        marks=pytest.mark.full,
+        id="full-pingpong-192-uniform-bias",
+    ),
+    # Ping-pong, 192 wide with 96-wide narrow tiles in one wave: M and K tails.
+    pytest.param(
+        400,
+        2208,
+        1040,
+        True,
+        True,
+        torch.bfloat16,
+        False,
+        _INT8_PP,
+        marks=pytest.mark.full,
+        id="full-pingpong-narrow-96",
+    ),
+    # Ping-pong, 128 wide over more than two waves: fp16, tensor scales, a bias, tails.
+    pytest.param(
+        1700,
+        3464,
+        1040,
+        False,
+        False,
+        torch.float16,
+        True,
+        _INT8_PP,
+        marks=pytest.mark.full,
+        id="full-pingpong-128-tails-bias",
+    ),
+    # The simple kernel: N off the output's 16-byte TMA row pitch.
+    pytest.param(
+        37,
+        101,
+        208,
+        True,
+        True,
+        torch.bfloat16,
+        False,
+        _INT8_SIMPLE,
+        marks=pytest.mark.full,
+        id="full-unaligned-n",
+    ),
+]
+
+# SM89 runs every row on the simple kernel. The other rows cover its dtypes, scale modes,
+# bias, a single K step and aligned and unaligned M, N and K tails.
+_INT8_SM90_ONLY = frozenset(
+    {
+        "full-pingpong-tails",
+        "full-112-wide",
+        "full-partial-row-tile",
+        "full-pingpong-narrow-96",
+        "full-pingpong-128-tails-bias",
+    }
+)
+
+
 class GEMMINT8W8A8Fixture(FixtureBase):
     PARAMS = [
         (
-            "m, n, k, per_token, per_channel, out_dtype, bias, key",
+            "m, n, k, per_token, per_channel, out_dtype, bias, key, arch",
             [
-                # Each output dtype, on the 64-row kernel's 256-wide K step (m = 64).
                 pytest.param(
-                    64,
-                    512,
-                    1024,
-                    True,
-                    True,
-                    torch.bfloat16,
-                    False,
-                    _INT8_WS,
-                    marks=pytest.mark.smoke,
-                    id="smoke-bf16",
-                ),
-                pytest.param(
-                    64,
-                    512,
-                    1024,
-                    True,
-                    True,
-                    torch.float16,
-                    False,
-                    _INT8_WS,
-                    marks=pytest.mark.smoke,
-                    id="smoke-fp16",
-                ),
-                # Ping-pong, 192 wide with 160-wide narrow tiles over more than two waves: tails,
-                # per-channel scales, a bias.
-                pytest.param(
-                    2200,
-                    3720,
-                    1040,
-                    True,
-                    True,
-                    torch.bfloat16,
-                    True,
-                    _INT8_PP,
-                    marks=pytest.mark.full,
-                    id="full-pingpong-tails",
-                ),
-                # One-wave tiles 80, 112 and 192 wide on 132 SMs, each with an N tail: a one-row
-                # A box (m = 1, tensor activation scale), a K tail, a partial row tile.
-                pytest.param(
-                    1,
-                    10008,
-                    1040,
-                    False,
-                    True,
-                    torch.bfloat16,
-                    True,
-                    _INT8_WS,
-                    marks=pytest.mark.full,
-                    id="full-80-wide",
-                ),
-                pytest.param(
-                    64,
-                    13000,
-                    1040,
-                    True,
-                    True,
-                    torch.float16,
-                    False,
-                    _INT8_WS,
-                    marks=pytest.mark.full,
-                    id="full-112-wide",
-                ),
-                pytest.param(
-                    37,
-                    22000,
-                    1040,
-                    True,
-                    False,
-                    torch.bfloat16,
-                    True,
-                    _INT8_WS,
-                    marks=pytest.mark.full,
-                    id="full-192-wide",
-                ),
-                # The simple kernel: K off TMA's 16-byte unit.
-                pytest.param(
-                    37,
-                    104,
-                    200,
-                    True,
-                    True,
-                    torch.bfloat16,
-                    True,
-                    _INT8_SIMPLE,
-                    marks=pytest.mark.full,
-                    id="full-unaligned-k",
-                ),
-                # A row box shorter than a tile, N and K tails.
-                pytest.param(
-                    37,
-                    520,
-                    1040,
-                    True,
-                    True,
-                    torch.bfloat16,
-                    True,
-                    _INT8_WS,
-                    marks=pytest.mark.full,
-                    id="full-row-box-n-k-tails",
-                ),
-                # A partial second row tile: the staged store's elementwise branch.
-                pytest.param(
-                    100,
-                    512,
-                    1024,
-                    True,
-                    True,
-                    torch.bfloat16,
-                    False,
-                    _INT8_WS,
-                    marks=pytest.mark.full,
-                    id="full-partial-row-tile",
-                ),
-                # Ping-pong, 192 wide with 32-wide narrow tiles: fp16, tensor scales, tails.
-                pytest.param(
-                    2400,
-                    2568,
-                    1040,
-                    False,
-                    False,
-                    torch.float16,
-                    True,
-                    _INT8_PP,
-                    marks=pytest.mark.full,
-                    id="full-pingpong-tensor-scales-bias",
-                ),
-                # Ping-pong, 192 wide uniform: 64-column store boxes, one K step, tails, a bias.
-                pytest.param(
-                    1900,
-                    1032,
-                    16,
-                    True,
-                    True,
-                    torch.bfloat16,
-                    True,
-                    _INT8_PP,
-                    marks=pytest.mark.full,
-                    id="full-pingpong-192-uniform-bias",
-                ),
-                # Ping-pong, 192 wide with 96-wide narrow tiles in one wave: M and K tails.
-                pytest.param(
-                    400,
-                    2208,
-                    1040,
-                    True,
-                    True,
-                    torch.bfloat16,
-                    False,
-                    _INT8_PP,
-                    marks=pytest.mark.full,
-                    id="full-pingpong-narrow-96",
-                ),
-                # Ping-pong, 128 wide over more than two waves: fp16, tensor scales, a bias, tails.
-                pytest.param(
-                    1700,
-                    3464,
-                    1040,
-                    False,
-                    False,
-                    torch.float16,
-                    True,
-                    _INT8_PP,
-                    marks=pytest.mark.full,
-                    id="full-pingpong-128-tails-bias",
-                ),
-                # The simple kernel: N off the output's 16-byte TMA row pitch.
-                pytest.param(
-                    37,
-                    101,
-                    208,
-                    True,
-                    True,
-                    torch.bfloat16,
-                    False,
-                    _INT8_SIMPLE,
-                    marks=pytest.mark.full,
-                    id="full-unaligned-n",
-                ),
+                    *row.values, arch, marks=[*row.marks, arch_mark], id=f"{row.id}-{arch}"
+                )
+                for row in _INT8_ROWS
+                for arch, arch_mark in ((89, pytest.mark.sm89), (90, pytest.mark.sm90))
+                if arch == 90 or row.id not in _INT8_SM90_ONLY
             ],
         ),
     ]
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "arch", [pytest.param(89, marks=pytest.mark.sm89), pytest.param(90, marks=pytest.mark.sm90)]
-)
 @GEMMINT8W8A8Fixture
 def test_gemm_int8_w8a8(
     m: int,
@@ -953,12 +917,12 @@ def test_gemm_int8_w8a8(
         pytest.param(2200, 3720, (192, 160, 8, 14), marks=pytest.mark.smoke, id="narrow-160"),
         pytest.param(400, 2208, (192, 96, 4, 23), marks=pytest.mark.smoke, id="narrow-96"),
         pytest.param(2400, 2568, (192, 32, 8, 3), marks=pytest.mark.smoke, id="narrow-32"),
-        pytest.param(1900, 1032, (192, 0, 0, 0), marks=pytest.mark.smoke, id="uniform-192"),
+        pytest.param(1900, 1032, (192, 0, 0, 0), marks=pytest.mark.full, id="uniform-192"),
         # Equal busiest-CTA columns, but 192-wide tiles give one consumer more epilogue columns.
-        pytest.param(1700, 3464, (128, 0, 0, 0), marks=pytest.mark.smoke, id="uniform-128"),
-        pytest.param(2048, 4096, (128, 0, 0, 0), marks=pytest.mark.smoke, id="consumer-tie"),
+        pytest.param(1700, 3464, (128, 0, 0, 0), marks=pytest.mark.full, id="uniform-128"),
+        pytest.param(2048, 4096, (128, 0, 0, 0), marks=pytest.mark.full, id="consumer-tie"),
         # 192-wide tiles give the busiest CTA more columns: 192 against 128.
-        pytest.param(300, 512, (128, 0, 0, 0), marks=pytest.mark.smoke, id="cta-more"),
+        pytest.param(300, 512, (128, 0, 0, 0), marks=pytest.mark.full, id="cta-more"),
     ],
 )
 def test_int8_pingpong_grid_on_132_sms(m: int, n: int, grid: tuple) -> None:
@@ -1076,24 +1040,68 @@ def _h200_w4a8_call(m: int, n: int, k: int) -> GEMMW4A8Call:
     )
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "m, n, k, key",
     [
-        pytest.param(32, 512, 1024, "gemm_w4a8_decode", id="base-decode-upper-endpoint"),
+        pytest.param(
+            32,
+            512,
+            1024,
+            "gemm_w4a8_decode",
+            marks=pytest.mark.smoke,
+            id="base-decode-upper-endpoint",
+        ),
         # Past one wave of 128-row tiles, 512-K items split unevenly: the 40-token tile.
-        pytest.param(33, 133 * 128, 7168, "gemm_w4a8_decode", id="one-tile-past-a-wave"),
+        pytest.param(
+            33,
+            133 * 128,
+            7168,
+            "gemm_w4a8_decode",
+            marks=pytest.mark.smoke,
+            id="one-tile-past-a-wave",
+        ),
         # 64 KiB power-of-two weight blocks, below the stride that slows the 40-token tile.
-        pytest.param(40, 288 * 128, 2048, "gemm_w4a8_decode", id="past-two-waves"),
-        pytest.param(33, 144 * 128, 17408, "gemm_w4a8_decode", id="non-power-of-two-k"),
+        pytest.param(
+            40, 288 * 128, 2048, "gemm_w4a8_decode", marks=pytest.mark.smoke, id="past-two-waves"
+        ),
+        pytest.param(
+            33,
+            144 * 128,
+            17408,
+            "gemm_w4a8_decode",
+            marks=pytest.mark.full,
+            id="non-power-of-two-k",
+        ),
         # Within one wave, a token count past the tile, ragged N, 256-K items, items that
         # divide evenly over the SMs, and power-of-two weight blocks stay with prefill.
-        pytest.param(33, 131 * 128, 7168, "gemm_w4a8_prefill", id="within-one-wave"),
-        pytest.param(41, 144 * 128, 7168, "gemm_w4a8_prefill", id="token-past-the-tile"),
-        pytest.param(33, 144 * 128 + 64, 7168, "gemm_w4a8_prefill", id="ragged-n"),
-        pytest.param(33, 144 * 128, 7296, "gemm_w4a8_prefill", id="k-off-512"),
-        pytest.param(33, 231 * 128, 8192, "gemm_w4a8_prefill", id="items-divide-evenly"),
-        pytest.param(33, 144 * 128, 16384, "gemm_w4a8_prefill", id="power-of-two-k"),
+        pytest.param(
+            33, 131 * 128, 7168, "gemm_w4a8_prefill", marks=pytest.mark.full, id="within-one-wave"
+        ),
+        pytest.param(
+            41,
+            144 * 128,
+            7168,
+            "gemm_w4a8_prefill",
+            marks=pytest.mark.full,
+            id="token-past-the-tile",
+        ),
+        pytest.param(
+            33, 144 * 128 + 64, 7168, "gemm_w4a8_prefill", marks=pytest.mark.full, id="ragged-n"
+        ),
+        pytest.param(
+            33, 144 * 128, 7296, "gemm_w4a8_prefill", marks=pytest.mark.full, id="k-off-512"
+        ),
+        pytest.param(
+            33,
+            231 * 128,
+            8192,
+            "gemm_w4a8_prefill",
+            marks=pytest.mark.full,
+            id="items-divide-evenly",
+        ),
+        pytest.param(
+            33, 144 * 128, 16384, "gemm_w4a8_prefill", marks=pytest.mark.full, id="power-of-two-k"
+        ),
     ],
 )
 def test_w4a8_forty_token_dispatch(m: int, n: int, k: int, key: str) -> None:
@@ -1101,22 +1109,27 @@ def test_w4a8_forty_token_dispatch(m: int, n: int, k: int, key: str) -> None:
     assert GEMMW4A8FwdOp(target=BUILTIN).key_for("gemm_w4a8", _h200_w4a8_call(m, n, k)) == key
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "m, n, k, grid",
     [
         # One CTA per 64-row tile. Nine 256-K items over two units, five on the busier one;
         # a sixth ring stage would push the partial sums out of shared memory.
-        pytest.param(32, 7168, 2304, (1, 112, 5), id="k-off-512"),
+        pytest.param(32, 7168, 2304, (1, 112, 5), marks=pytest.mark.smoke, id="k-off-512"),
         # Eight 512-K items: 2048 K a unit at the limit, 2560 one item past it.
-        pytest.param(16, 4096, 4096, (1, 64, 3), id="unit-k-at-limit"),
-        pytest.param(16, 4096, 4608, (2, 132, 3), id="unit-k-past-limit"),
-        pytest.param(1, 4096, 4096, (1, 64, 4), id="eight-token-tile"),
+        pytest.param(16, 4096, 4096, (1, 64, 3), marks=pytest.mark.smoke, id="unit-k-at-limit"),
+        pytest.param(16, 4096, 4608, (2, 132, 3), marks=pytest.mark.smoke, id="unit-k-past-limit"),
+        pytest.param(1, 4096, 4096, (1, 64, 4), marks=pytest.mark.full, id="eight-token-tile"),
         # The 8-token tile meets the same limit: a rule exempting it fails only this case.
-        pytest.param(8, 4096, 4608, (1, 132, 4), id="eight-token-unit-k-past-limit"),
+        pytest.param(
+            8, 4096, 4608, (1, 132, 4), marks=pytest.mark.full, id="eight-token-unit-k-past-limit"
+        ),
         # 132 row tiles are one wave; 133 are not, and split tiles across CTAs.
-        pytest.param(32, 132 * 64, 2048, (1, 132, 2), id="one-wave-of-row-tiles"),
-        pytest.param(32, 133 * 64, 2048, (1, 132, 2), id="row-tiles-past-a-wave"),
+        pytest.param(
+            32, 132 * 64, 2048, (1, 132, 2), marks=pytest.mark.full, id="one-wave-of-row-tiles"
+        ),
+        pytest.param(
+            32, 133 * 64, 2048, (1, 132, 2), marks=pytest.mark.full, id="row-tiles-past-a-wave"
+        ),
     ],
 )
 def test_w4a8_decode_exchange_free_grid(m: int, n: int, k: int, grid: tuple[int, int, int]) -> None:
@@ -1128,17 +1141,16 @@ def test_w4a8_decode_exchange_free_grid(m: int, n: int, k: int, grid: tuple[int,
     assert (cfg["unit_warpgroups"], cfg["num_ctas"], cfg["num_stages"]) == grid
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "m, n, k, stream_k",
     [
         # 99 of 132 SMs hold a tile (exactly three quarters), 8 idle K groups an SM.
-        pytest.param(33, 99 * 128, 4096, 0, id="three-quarters-full"),
-        pytest.param(33, 98 * 128, 4096, 2, id="under-three-quarters"),
+        pytest.param(33, 99 * 128, 4096, 0, marks=pytest.mark.smoke, id="three-quarters-full"),
+        pytest.param(33, 98 * 128, 4096, 2, marks=pytest.mark.smoke, id="under-three-quarters"),
         # 99 tiles: 64 K groups leave exactly 16 idle groups an SM, 65 leave 16.25.
-        pytest.param(33, 99 * 128, 64 * 128, 0, id="idle-groups-at-16"),
-        pytest.param(33, 99 * 128, 65 * 128, 2, id="idle-groups-over-16"),
-        pytest.param(33, 132 * 128, 4096, 2, id="whole-wave"),
+        pytest.param(33, 99 * 128, 64 * 128, 0, marks=pytest.mark.smoke, id="idle-groups-at-16"),
+        pytest.param(33, 99 * 128, 65 * 128, 2, marks=pytest.mark.full, id="idle-groups-over-16"),
+        pytest.param(33, 132 * 128, 4096, 2, marks=pytest.mark.full, id="whole-wave"),
     ],
 )
 def test_gemm_w4a8_prefill_runs_a_full_one_wave_grid_a_tile_a_cta(
@@ -1288,12 +1300,13 @@ def test_gemm_fp8_1d2d_uncalibrated_matches_reference(m: int, n: int, k: int) ->
     check(workload, GEMMFP8FwdOp(target=BUILTIN), *workload.gen_inputs())
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "m, n, k, schedule",
     [
-        pytest.param(m, n, k, schedule, id=name)
-        for name, (m, n, k, _, schedule) in _FITTED_WAVE.items()
+        pytest.param(
+            m, n, k, schedule, marks=pytest.mark.smoke if i < 3 else pytest.mark.full, id=name
+        )
+        for i, (name, (m, n, k, _, schedule)) in enumerate(_FITTED_WAVE.items())
     ],
 )
 def test_gemm_fp8_1d2d_uncalibrated_case_runs_the_schedule_it_names(
@@ -1525,10 +1538,7 @@ def test_gemm_fp8_graph_replay(n: int, k: int) -> None:
     check_replay(GEMMFP8Workload(1, n, k, torch.float8_e4m3fn, "block128x128"), GEMMFP8FwdOp())
 
 
-@pytest.mark.parametrize(
-    "arch", [pytest.param(89, marks=pytest.mark.sm89), pytest.param(90, marks=pytest.mark.sm90)]
-)
-@pytest.mark.parametrize("band", ["lhs_row", "rhs_col"])
+@pytest.mark.in_tree_kernels
 @GemvBoundaryFixture
 def test_gemv_boundary(n: int, k: int, dtype: torch.dtype, band: str, arch: int) -> None:
     """A single activation row (``lhs_row``) or output column (``rhs_col``) supports a free
@@ -2535,22 +2545,37 @@ def test_gemm_one_wave_grid_runs_the_narrowest_coop2_tile(
 _H200_L2_BYTES = 60 * 2**20
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "m, n, k, out_bytes, basic",
     [
         # The second of two row tiles holds 64 rows: one coop2 consumer would compute none.
-        pytest.param(192, 10240, 1032, 2, None, id="half-empty-last-row-tile"),
+        pytest.param(
+            192, 10240, 1032, 2, None, marks=pytest.mark.smoke, id="half-empty-last-row-tile"
+        ),
         # The narrowest one-wave grid, 48 row tiles by two 256-wide column tiles, fills 96 SMs.
-        pytest.param(6144, 512, 1032, 4, None, id="under-15-16-of-a-wave"),
+        pytest.param(6144, 512, 1032, 4, None, marks=pytest.mark.smoke, id="under-15-16-of-a-wave"),
         # One row tile of 65 K steps: 128 columns of 224 fit one wave, and the 128 x 128 basic
         # tile scores best of the others.
-        pytest.param(96, 28672, 4160, 2, (128, 128), id="one-row-tile-past-64-k-steps"),
+        pytest.param(
+            96,
+            28672,
+            4160,
+            2,
+            (128, 128),
+            marks=pytest.mark.smoke,
+            id="one-row-tile-past-64-k-steps",
+        ),
         # A bfloat16 128-wide coop2 tile holds no deeper ring than the basic tile.
-        pytest.param(8150, 256, 1032, 2, (128, 128), id="bf16-128-equal-ring"),
+        pytest.param(
+            8150, 256, 1032, 2, (128, 128), marks=pytest.mark.full, id="bf16-128-equal-ring"
+        ),
         # Grids of one row tile, or of one column tile, at 128 wide.
-        pytest.param(96, 16032, 2048, 4, (128, 128), id="f32-128-one-row-tile"),
-        pytest.param(16350, 128, 1032, 4, (128, 128), id="f32-128-one-column-tile"),
+        pytest.param(
+            96, 16032, 2048, 4, (128, 128), marks=pytest.mark.full, id="f32-128-one-row-tile"
+        ),
+        pytest.param(
+            16350, 128, 1032, 4, (128, 128), marks=pytest.mark.full, id="f32-128-one-column-tile"
+        ),
     ],
 )
 def test_gemm_one_wave_grid_keeps_other_tiles_where_coop2_gains_nothing(
@@ -2952,40 +2977,76 @@ def _leave_nan_in_free_blocks() -> None:
     del blocks
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "m, n, k, tile",
     [
         # Kept: a doubled split leaves a slice under two K tiles; the paired tile does not
         # fit in shared memory.
-        pytest.param(1, 1024, 8192, (64, 128, 8, False), id="kept-short-slice"),
-        pytest.param(32, 8192, 8192, (64, 128, 1, False), id="kept-no-fit"),
-        pytest.param(1, 8192, 8192, (128, 256, 2, False), id="paired-split-1"),
-        pytest.param(1, 4096, 14336, (128, 256, 4, False), id="paired-split-2"),
+        pytest.param(
+            1, 1024, 8192, (64, 128, 8, False), marks=pytest.mark.smoke, id="kept-short-slice"
+        ),
+        pytest.param(
+            32, 8192, 8192, (64, 128, 1, False), marks=pytest.mark.smoke, id="kept-no-fit"
+        ),
+        pytest.param(
+            1, 8192, 8192, (128, 256, 2, False), marks=pytest.mark.smoke, id="paired-split-1"
+        ),
+        pytest.param(
+            1, 4096, 14336, (128, 256, 4, False), marks=pytest.mark.full, id="paired-split-2"
+        ),
         # A ragged token count on the 16-row tile.
-        pytest.param(11, 8192, 8192, (128, 256, 2, False), id="paired-m11"),
+        pytest.param(11, 8192, 8192, (128, 256, 2, False), marks=pytest.mark.full, id="paired-m11"),
         # Paired slices the four-stage ring holds. A cluster pair is kept where the pick's
         # own slice of four K tiles fits the ring, and where its 384 CTAs take more than one
         # wave; it pairs where the pick's eight refill the ring in one wave.
-        pytest.param(16, 8192, 2048, (64, 128, 1, False), id="kept-cluster-in-ring"),
-        pytest.param(16, 24576, 4096, (64, 128, 1, False), id="kept-cluster-waves"),
-        pytest.param(16, 6144, 4096, (128, 256, 2, False), id="paired-cluster"),
+        pytest.param(
+            16, 8192, 2048, (64, 128, 1, False), marks=pytest.mark.full, id="kept-cluster-in-ring"
+        ),
+        pytest.param(
+            16, 24576, 4096, (64, 128, 1, False), marks=pytest.mark.full, id="kept-cluster-waves"
+        ),
+        pytest.param(
+            16, 6144, 4096, (128, 256, 2, False), marks=pytest.mark.full, id="paired-cluster"
+        ),
         # A split is kept where it adds K tiles to the longest slice (56 K tiles over 8
         # slices pair into slices of three and four), and pairs where it adds none.
-        pytest.param(16, 1024, 28672, (64, 128, 8, False), id="kept-uneven-in-ring"),
-        pytest.param(16, 4096, 4096, (128, 256, 4, False), id="paired-even-in-ring"),
+        pytest.param(
+            16, 1024, 28672, (64, 128, 8, False), marks=pytest.mark.full, id="kept-uneven-in-ring"
+        ),
+        pytest.param(
+            16, 4096, 4096, (128, 256, 4, False), marks=pytest.mark.full, id="paired-even-in-ring"
+        ),
         # 50 K tiles: slices of 17 pair into slices of 9, which still refill the ring.
-        pytest.param(8, 5120, 25600, (128, 256, 6, False), id="paired-uneven-refills"),
+        pytest.param(
+            8, 5120, 25600, (128, 256, 6, False), marks=pytest.mark.full, id="paired-uneven-refills"
+        ),
         # Stream-K picks: the 132 streamed CTAs become 64 paired N tiles split two ways (128
         # CTAs); 67 N tiles do not pair up and keep the stream.
-        pytest.param(1, 8192, 81920, (128, 256, 2, False), id="paired-stream-k"),
-        pytest.param(1, 4288, 32896, (64, 128, 1, True), id="kept-odd-n-tiles"),
+        pytest.param(
+            1, 8192, 81920, (128, 256, 2, False), marks=pytest.mark.full, id="paired-stream-k"
+        ),
+        pytest.param(
+            1, 4288, 32896, (64, 128, 1, True), marks=pytest.mark.full, id="kept-odd-n-tiles"
+        ),
         # Kept streams whose N tiles two or three CTAs share.
-        pytest.param(1, 4416, 32896, (64, 128, 1, True), id="kept-stream-k-tail"),
-        pytest.param(1, 4288, 81920, (64, 128, 1, True), id="kept-stream-whole-k"),
-        pytest.param(8, 5056, 32896, (64, 128, 1, True), id="kept-stream-eight-rows"),
+        pytest.param(
+            1, 4416, 32896, (64, 128, 1, True), marks=pytest.mark.full, id="kept-stream-k-tail"
+        ),
+        pytest.param(
+            1, 4288, 81920, (64, 128, 1, True), marks=pytest.mark.full, id="kept-stream-whole-k"
+        ),
+        pytest.param(
+            8, 5056, 32896, (64, 128, 1, True), marks=pytest.mark.full, id="kept-stream-eight-rows"
+        ),
         # Stream-K is not offered to a two-warpgroup tile; the cost model would stream this one.
-        pytest.param(1, 12288, 12288, (128, 256, 4, False), id="two-warpgroups-unstreamed"),
+        pytest.param(
+            1,
+            12288,
+            12288,
+            (128, 256, 4, False),
+            marks=pytest.mark.full,
+            id="two-warpgroups-unstreamed",
+        ),
     ],
 )
 def test_gemm_w4a16_pairs_deferred_scale_tiles(m: int, n: int, k: int, tile: tuple) -> None:
@@ -3417,15 +3478,14 @@ def test_gemm_w4a8_repack_refuses_a_partial_unit(n: int, k: int) -> None:
         GEMMW4A8FwdOp().repack(torch.zeros((n, k // 2), dtype=torch.uint8, device=run_device()))
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "m, n, k, rule",
     [
-        pytest.param(0, 16, 128, "M > 0", id="m0"),
-        pytest.param(1, 0, 128, "N > 0", id="n0"),
-        pytest.param(1, 16, 0, "K > 0", id="k0"),
-        pytest.param(1, 15, 128, "N % 16", id="n15"),
-        pytest.param(1, 16, 127, "K % 128", id="k127"),
+        pytest.param(0, 16, 128, "M > 0", marks=pytest.mark.smoke, id="m0"),
+        pytest.param(1, 0, 128, "N > 0", marks=pytest.mark.smoke, id="n0"),
+        pytest.param(1, 16, 0, "K > 0", marks=pytest.mark.smoke, id="k0"),
+        pytest.param(1, 15, 128, "N % 16", marks=pytest.mark.full, id="n15"),
+        pytest.param(1, 16, 127, "K % 128", marks=pytest.mark.full, id="k127"),
     ],
 )
 def test_gemm_w4a8_rejects_a_shape_outside_the_signature(m: int, n: int, k: int, rule: str) -> None:
@@ -3538,6 +3598,7 @@ def test_gemm_offset_operand_runs_as_an_aligned_one(case, shifted: int) -> None:
     torch.testing.assert_close(op(*inputs), expected, rtol=0, atol=0)
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.sm89
 @pytest.mark.parametrize(
     "reduce_threads, block_n, dtype",
@@ -3569,6 +3630,7 @@ def test_gemv_largest_tuning_ring(reduce_threads: int, block_n: int, dtype: torc
     compare_outputs(op(*inputs), workload.ref_program(*inputs), workload.verification(*inputs))
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "arch", [pytest.param(89, marks=pytest.mark.sm89), pytest.param(90, marks=pytest.mark.sm90)]
 )

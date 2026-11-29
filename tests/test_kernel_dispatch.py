@@ -26,7 +26,7 @@ from tileops.backend._registry import register_kernel_type
 from tileops.norm import LayerNormFwdOp
 from workloads.device import run_device
 
-pytestmark = pytest.mark.smoke
+pytestmark = [pytest.mark.smoke, pytest.mark.usefixtures("isolated_registry")]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -107,14 +107,6 @@ def _selected(op: Op, *ns: int) -> dict:
         except (OpNotAvailableError, RuntimeError) as exc:
             selected[n] = str(exc).split(":")[0]
     return selected
-
-
-@pytest.fixture(autouse=True)
-def restored_registry():
-    """Registrations made by a test do not outlive it."""
-    state = registry.snapshot()
-    yield
-    registry.restore(state)
 
 
 def test_selection_takes_the_implementation_no_other_is_preferred_over() -> None:

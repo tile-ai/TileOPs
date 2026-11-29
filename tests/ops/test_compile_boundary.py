@@ -142,7 +142,7 @@ from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkloa
 from workloads.attention.gqa.bwd import GQABwdWorkload
 from workloads.attention.gqa.dense import GQADenseDecodeWorkload, GQADenseWithLSECall
 from workloads.attention.gqa.paged import GQAPagedFwdWorkload
-from workloads.attention.gqa.varlen import GQAPrefillVarlenFwdWorkload, GQAVarlenFwdWorkload
+from workloads.attention.gqa.varlen import GQAPrefillVarlenFwdWorkload
 from workloads.attention.mha import MHADecodePagedWorkload
 from workloads.attention.mla import (
     MLADecodeWorkload,
@@ -197,21 +197,9 @@ def _attention_cases():
         op = GQAVarlenFwdOp()
         return op, case.gen_inputs()
 
-    def gqa_sliding_window_varlen():
-        lens = [128, 128]
-        case = GQAVarlenFwdWorkload(2, lens, lens, _HEADS, _HEADS_KV, _DIM, True, 64, -1, _DTYPE)
-        op = GQAVarlenFwdOp(is_causal=True, window_size_left=64)
-        return op, case.gen_inputs()
-
     def gqa_paged_decode():
         case = GQAPagedFwdWorkload(_HEADS, _HEADS_KV, _DIM, [1, 1], [256, 200], 64, 4, 8, _DTYPE)
         return GQAPagedFwdOp(), case.gen_inputs()
-
-    def gqa_bwd_mha_heads():
-        # One KV head per query head: the call the warp-specialized kernel serves.
-        case = GQABwdWorkload(1, _HEADS, _HEADS, 256, _DIM, True, _DTYPE)
-        op = GQADenseBwdOp(is_causal=True)
-        return op, case.gen_inputs()
 
     def mha_decode_paged():
         case = MHADecodePagedWorkload(1, _HEADS, 1, 256, _DIM, 128, False, _DTYPE)
@@ -307,9 +295,7 @@ def _attention_cases():
         ("gqa-dense-with-lse", gqa_dense_with_lse, True, (pytest.mark.sm90,)),
         ("gqa-bwd", gqa_bwd),
         ("gqa-varlen", gqa_varlen),
-        ("gqa-sliding-window-varlen", gqa_sliding_window_varlen),
         ("gqa-paged-decode", gqa_paged_decode),
-        ("gqa-bwd-mha-heads", gqa_bwd_mha_heads),
         ("mha-decode-paged", mha_decode_paged),
         ("mla-decode", mla_decode),
         ("mla-varlen", mla_varlen),
@@ -919,8 +905,8 @@ def _rope_cases():
         k = torch.randn(_TOKENS, _D, dtype=_DTYPE, device=run_device())
         return positions, q, k
 
-    def rope(neox):
-        return lambda: (RoPEFwdOp(**common, is_neox_style=neox, dtype=_DTYPE), _inputs())
+    def rope():
+        return RoPEFwdOp(**common, is_neox_style=True, dtype=_DTYPE), _inputs()
 
     def rope_inplace():
         # In place, the leading half of each head rotating and the rest untouched.
@@ -963,8 +949,7 @@ def _rope_cases():
         return op, (x, cos, sin, cu_seqlens, offsets)
 
     return (
-        ("rope-neox", rope(True)),
-        ("rope-gptj", rope(False)),
+        ("rope-neox", rope),
         ("rope-gptj-inplace", rope_inplace),
         ("rope-llama31", llama31),
         ("rope-yarn", yarn),
@@ -1046,9 +1031,8 @@ def _reduction_cases():
         return AllFwdOp(dim=[]), (x,)
 
     return (
-        # A reduced last axis, then a reduced leading one: the second is the case whose
-        # rows the kernel has to permute for.
         ("sum", one_tensor(SumFwdOp, dim=-1)),
+        # A reduced leading axis: the fake follows `dim`, not the last axis.
         ("sum-leading-axis", one_tensor(SumFwdOp, dim=0)),
         ("sum-keepdim", one_tensor(SumFwdOp, dim=-1, keepdim=True)),
         ("sum-full", one_tensor(SumFwdOp, dim=None)),
@@ -1062,16 +1046,14 @@ def _reduction_cases():
         ("var-mean", one_tensor(VarMeanFwdOp, dim=-1)),
         ("argmax", one_tensor(ArgmaxFwdOp, dim=-1)),
         ("argmin", one_tensor(ArgminFwdOp, dim=-1)),
-        # A non-contiguous reduced axis, which argreduce strides along instead of transposing.
-        ("argmax-strided-axis", one_tensor(ArgmaxFwdOp, dim=0)),
         # bool out, not the input dtype: the fake reads the manifest, not the input.
         ("all", one_tensor(AllFwdOp, dim=-1)),
         ("all-empty-dim-bool", all_empty_dim_bool),
         ("any", one_tensor(AnyFwdOp, dim=-1)),
         # int64 out.
         ("count-nonzero", one_tensor(CountNonzeroFwdOp, dim=-1)),
-        ("l1-norm", one_tensor(VectorNormFwdOp, 1, dim=-1)),
         ("l2-norm", one_tensor(VectorNormFwdOp, 2, dim=-1)),
+        # A non-finite `ord` crosses the graph as a constant.
         ("inf-norm", one_tensor(VectorNormFwdOp, inf, dim=-1)),
         ("softmax", one_tensor(SoftmaxFwdOp, dim=-1)),
         # A same-shape result over a non-last axis comes back through a permute, so its

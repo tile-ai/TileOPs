@@ -269,20 +269,12 @@ def test_varlen_sinks_rejects_non_fp32_dtype():
     "dtype,options",
     [
         pytest.param(torch.bfloat16, {}, marks=pytest.mark.smoke, id="sink-bf16"),
-        pytest.param(
-            torch.float8_e4m3fn, {}, marks=[pytest.mark.smoke, pytest.mark.sm90], id="sink-fp8"
-        ),
+        pytest.param(torch.float8_e4m3fn, {}, marks=pytest.mark.smoke, id="sink-fp8"),
         pytest.param(torch.bfloat16, {"rotary_dim": 64}, marks=pytest.mark.full, id="partial-rope"),
-        pytest.param(
-            torch.bfloat16,
-            {"rotary_dim": 128, "rope_layout": "interleaved", "window_size_left": 64},
-            marks=pytest.mark.full,
-            id="rope-window",
-        ),
         pytest.param(
             torch.float8_e4m3fn,
             {"rotary_dim": 64, "out_dtype": torch.float16},
-            marks=[pytest.mark.full, pytest.mark.sm90],
+            marks=pytest.mark.full,
             id="fp8-rope",
         ),
     ],

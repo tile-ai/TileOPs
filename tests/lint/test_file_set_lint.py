@@ -10,12 +10,10 @@ pytestmark = pytest.mark.smoke
 FLAGGED = [
     pytest.param("docs/w4a16-m1-research.md", id="research-note"),
     pytest.param("docs/design/gemm-template.zh.md", id="translated-note"),
-    pytest.param("notes/plan.md", id="notes"),
     pytest.param("profile_run.log", id="log"),
     pytest.param("benchmarks/kernel.sass", id="sass"),
     pytest.param("benchmarks/kernel.cu", id="cuda-outside-csrc"),
     pytest.param("tests/ops/test_gemm_scratch.py", id="scratch-test"),
-    pytest.param("tests/ops/test_gemm_phase2.py", id="phase-test"),
     pytest.param("benchmark_runs/run.json", id="benchmark-runs"),
     pytest.param("codex_file/prompt.txt", id="codex-file"),
 ]

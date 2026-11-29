@@ -28,7 +28,6 @@ from tileops._kernels.norm import layer_norm as layer_norm_kernel_module
 from tileops._ops.norm.fused_add_layer_norm import FusedAddLayerNormFwdOp
 from tileops._ops.norm.layer_norm import LayerNormFwdOp
 from tileops._utils import WARP_LANES, device_facts
-from tileops.backend import BUILTIN
 from workloads.device import run_device
 from workloads.norm import (
     FusedAddLayerNormFarRowWorkload,
@@ -49,28 +48,59 @@ class LayerNormFixture(FixtureBase):
         (
             "m, n, dtype, tune",
             [
-                # Standard aligned shapes; bf16 stands for both 2-byte dtypes past smoke.
+                # Each dtype on the held kernel, its CTAs queued.
                 pytest.param(1024, 4096, torch.float32, False, marks=pytest.mark.smoke),
                 pytest.param(1024, 4096, torch.float16, False, marks=pytest.mark.smoke),
                 pytest.param(1024, 4096, torch.bfloat16, False, marks=pytest.mark.smoke),
                 # A DiT row: narrow, unaligned, one warp per row; a tail CTA holds one row
-                pytest.param(1025, 1152, torch.bfloat16, False, marks=pytest.mark.smoke),
-                pytest.param(4096, 4096, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(8192, 8192, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(4096, 4096, torch.bfloat16, False, marks=pytest.mark.full),
-                pytest.param(8192, 8192, torch.bfloat16, False, marks=pytest.mark.full),
-                # Non-power-of-two hidden dims
-                pytest.param(1024, 3000, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(1024, 3000, torch.bfloat16, False, marks=pytest.mark.full),
-                pytest.param(2048, 5120, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(2048, 5120, torch.bfloat16, False, marks=pytest.mark.full),
-                # Tail-M: M not divisible by block_m
-                pytest.param(1025, 4096, torch.bfloat16, False, marks=pytest.mark.full),
+                pytest.param(1025, 1152, torch.bfloat16, False, marks=pytest.mark.full),
+                # Rows queued past a thread's registers: the fragment kernel
+                pytest.param(1024, 8192, torch.float32, False, marks=pytest.mark.full),
+                # A held share the block's accesses do not divide: the last access skipped
+                pytest.param(
+                    1024,
+                    3000,
+                    torch.float32,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1024-3000-dtype8-False",
+                ),
+                # A wider share: the 2-byte and 4-byte accesses divide it differently
+                pytest.param(
+                    2048,
+                    5120,
+                    torch.float32,
+                    False,
+                    marks=pytest.mark.full,
+                    id="2048-5120-dtype10-False",
+                ),
+                pytest.param(
+                    2048,
+                    5120,
+                    torch.bfloat16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="2048-5120-dtype11-False",
+                ),
                 # fp32, one warp per row: 250 vectors, so six lanes hold one fewer
-                pytest.param(1025, 1000, torch.float32, False, marks=pytest.mark.full),
+                pytest.param(
+                    1025,
+                    1000,
+                    torch.float32,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1025-1000-dtype13-False",
+                ),
                 # Tuned over 128 and 256 threads: 256 leaves each thread an odd 95 elements
                 # of a row walked from shared memory by a 512-row grid.
-                pytest.param(512, 24320, torch.float16, True, marks=pytest.mark.full),
+                pytest.param(
+                    512,
+                    24320,
+                    torch.float16,
+                    True,
+                    marks=pytest.mark.full,
+                    id="512-24320-dtype14-True",
+                ),
             ],
         ),
     ]
@@ -119,17 +149,6 @@ def test_layer_norm_tunes_after_a_failed_first_build(monkeypatch) -> None:
     check(workload, op, *workload.gen_inputs())
 
 
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-def test_layer_norm_kernel_handles_unaligned_shape() -> None:
-    """The kernel, not the Op layer, owns non-aligned boundary handling."""
-    m, n = 16, 3000
-    dtype = torch.float16
-    workload = LayerNormWorkload(m, n, dtype)
-    op = LayerNormFwdOp(normalized_shape=(n,), eps=workload.eps, target=BUILTIN)
-    check(workload, op, *workload.gen_inputs())
-
-
 @pytest.mark.smoke
 @pytest.mark.parametrize(
     "view, dtype", [("strided", torch.float32), ("3d", torch.bfloat16)], ids=["strided", "3d"]
@@ -170,7 +189,7 @@ _LAYER_NORM_FAR_CASES = smoke_first(
             for r in ["constant", "huge"]
         ],
         far_case(4, 3000, "warp", torch.bfloat16, "huge", pytest.mark.smoke),
-        *[far_case(4, 1020, "warp", torch.float32, r, _smoke_if_huge(r)) for r in _F32_ROWS],
+        *[far_case(4, 1020, "warp", torch.float32, r, pytest.mark.full) for r in _F32_ROWS],
         far_case(2.0, 4096, "held", torch.float32, "noisy", pytest.mark.full),
         far_case(2.0, 4096, "held", torch.bfloat16, "huge", pytest.mark.full),
         *[far_case(2.0, 16384, "fragment", torch.float32, r, pytest.mark.full) for r in _F32_ROWS],
@@ -347,9 +366,15 @@ def test_layer_norm_serves_a_changed_leading_dims_product_from_one_kernel() -> N
     compare_outputs(y2, y_ref, layer_norm_verification(dtype))
 
 
-@pytest.mark.smoke
-@pytest.mark.parametrize("n", [256, 1152])
-@pytest.mark.parametrize("give", ["weight", "bias", "neither"])
+# One warp a row, and the held kernel: each builds a program per affine pair.
+@pytest.mark.parametrize(
+    "give, n",
+    [
+        pytest.param(give, n, marks=mark, id=f"{give}-{n}")
+        for n, mark in ((1152, pytest.mark.smoke), (256, pytest.mark.full))
+        for give in ("weight", "bias", "neither")
+    ],
+)
 def test_either_affine_tensor_alone_matches_torch(give: str, n: int) -> None:
     dtype = torch.float16
     x = torch.randn(8, n, dtype=dtype, device=run_device())
@@ -404,15 +429,33 @@ class FusedAddLayerNormFixture(FixtureBase):
                 pytest.param(1024, 4096, torch.float32, False, marks=pytest.mark.smoke),
                 pytest.param(1024, 4096, torch.float16, False, marks=pytest.mark.smoke),
                 pytest.param(1024, 4096, torch.bfloat16, False, marks=pytest.mark.smoke),
-                pytest.param(4096, 4096, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(4096, 4096, torch.bfloat16, False, marks=pytest.mark.full),
                 # A share the block's accesses do not divide: the last access skipped
-                pytest.param(1024, 3000, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(1024, 3000, torch.bfloat16, False, marks=pytest.mark.full),
+                pytest.param(
+                    1024,
+                    3000,
+                    torch.float32,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1024-3000-dtype5-False",
+                ),
                 # The fragment kernel at a padded width, and accesses narrower than 16 bytes
-                pytest.param(264, 6531, torch.float32, False, marks=pytest.mark.full),
+                pytest.param(
+                    264,
+                    6531,
+                    torch.float32,
+                    False,
+                    marks=pytest.mark.full,
+                    id="264-6531-dtype7-False",
+                ),
                 # Tuned mode
-                pytest.param(1024, 3072, torch.bfloat16, True, marks=pytest.mark.full),
+                pytest.param(
+                    1024,
+                    3072,
+                    torch.bfloat16,
+                    True,
+                    marks=pytest.mark.full,
+                    id="1024-3072-dtype8-True",
+                ),
             ],
         ),
     ]

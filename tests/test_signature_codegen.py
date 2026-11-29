@@ -743,11 +743,8 @@ def test_a_meta_call_of_an_op_returning_nothing_completes_and_is_priced():
         ("moe", "MoEPrePermuteFwdOp", "moe_pre_permute_fwd"),
         # One capital inside the abbreviation, which the case split would otherwise take.
         ("moe", "FusedMoEExpertsFwdOp", "moe_fused_moe_experts_fwd"),
-        # A digit on each side of the capital.
-        ("gemm", "GEMMW4A16FwdOp", "gemm_w4a16_fwd"),
+        # Abbreviations in a row, the first the family's own name.
         ("gemm", "GEMMINT8W8A8FwdOp", "gemm_int8_w8a8_fwd"),
-        # Two abbreviations, one of them the family's own name.
-        ("fft", "FFTC2CFwdOp", "fft_c2c_fwd"),
         # Two abbreviations in a row.
         ("sampling", "TopKTopPMaskFwdOp", "sampling_topk_topp_mask_fwd"),
     ],

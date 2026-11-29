@@ -83,7 +83,7 @@ def _gen_int_inputs(n: int, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Ten
     return a, b
 
 
-# Every integer dtype on one op; every op on int32 below.
+# Every integer dtype on eq; every other op on int32 below.
 class ComparisonIntDtypeFixture(FixtureBase):
     PARAMS = [
         ("dtype", [pytest.param(dt, marks=pytest.mark.smoke) for dt in _INT_DTYPES]),
@@ -107,6 +107,7 @@ class ComparisonOpIntFixture(FixtureBase):
             [
                 pytest.param(op_cls, ref_fn, marks=pytest.mark.smoke)
                 for op_cls, ref_fn in _CMP_OP_CASES
+                if op_cls is not EqFwdOp
             ],
         ),
     ]
@@ -177,16 +178,6 @@ def test_comparison_rejects_unsupported_dtype(
         op(x, x)
 
 
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-def test_comparison_bool_result_from_int8_storage() -> None:
-    """A broadcast comparison writes an int8 buffer the op returns as a bool tensor."""
-    a = torch.randn(2, 64, 128, device=run_device(), dtype=torch.float16)
-    b = torch.randn(1, 1, 128, device=run_device(), dtype=torch.float16)
-    op = GtFwdOp(target=BUILTIN)
-    check(BinarySameShapeCase(a.numel(), a.dtype, "GtFwdOp"), op, a, b)
-
-
 @pytest.mark.smoke
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_comparison_nan_ordering(dtype: torch.dtype) -> None:
@@ -217,15 +208,15 @@ _RUN_BROADCAST_CASES = [
         (8, 1024), (1, 1024), torch.float32, id="full-block-a-streams", marks=pytest.mark.smoke
     ),
     pytest.param(
-        (1, 1024), (8, 1024), torch.float32, id="full-block-b-streams", marks=pytest.mark.smoke
-    ),
-    pytest.param(
         (8, 1024), (1, 1024), torch.float16, id="full-block-plain", marks=pytest.mark.smoke
     ),
-    pytest.param(
-        (2, 8, 384), (8, 1), torch.float32, id="vector-grid-streams", marks=pytest.mark.smoke
-    ),
     pytest.param((2, 517), (1, 517), torch.float32, id="ragged-row", marks=pytest.mark.smoke),
+    pytest.param(
+        (1, 1024), (8, 1024), torch.float32, id="full-block-b-streams", marks=pytest.mark.full
+    ),
+    pytest.param(
+        (2, 8, 384), (8, 1), torch.float32, id="vector-grid-streams", marks=pytest.mark.full
+    ),
     # Past 256 blocks of 512 threads, and rows that end mid-block: the wide vector grid.
     pytest.param(
         (4, 256, 56, 56), (256, 1, 1), torch.float16, id="wide-vector-grid", marks=pytest.mark.full

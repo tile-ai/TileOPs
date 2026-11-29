@@ -4,7 +4,9 @@ broadcasting, and Tensor-bound and one-sided forms."""
 import pytest
 import torch
 
+import tileops._ops.elementwise as elementwise_mod
 from tests.workload_test_base import check
+from tileops._ops.elementwise import ClampFwdOp, MaskedFillFwdOp, WhereFwdOp
 from workloads.device import run_device
 from workloads.elementwise import ElementwiseWorkload, Every16BitCase, FullRangeCase
 
@@ -22,8 +24,6 @@ from workloads.elementwise import ElementwiseWorkload, Every16BitCase, FullRange
     ],
 )
 def test_where_broadcast_parity(cond_shape, inp_shape, other_shape, dtype):
-    from tileops._ops.elementwise import WhereFwdOp
-
     cond = (
         torch.randint(0, 2, cond_shape, device=run_device()).bool()
         if cond_shape
@@ -44,8 +44,6 @@ def test_where_broadcast_parity(cond_shape, inp_shape, other_shape, dtype):
     [torch.float32, torch.int32],
 )
 def test_where_rejects_non_bool_condition(bad_dtype):
-    from tileops._ops.elementwise import WhereFwdOp
-
     shape = (4, 8)
     cond = torch.zeros(shape, device=run_device(), dtype=bad_dtype)
     inp = torch.randn(shape, device=run_device(), dtype=torch.float16)
@@ -61,15 +59,17 @@ def test_where_rejects_non_bool_condition(bad_dtype):
 @pytest.mark.smoke
 @pytest.mark.parametrize(
     "input_shape, min_shape, max_shape, dtype",
+    # Same-shape bounds run in test_clamp_tensor_bounds_every_16bit_value.
     [
-        ((4, 8), (4, 8), (4, 8), torch.float16),
-        ((4, 8), (1, 8), (4, 1), torch.float32),
-        ((4, 8), (), (), torch.bfloat16),  # 0-dim Tensor bounds
+        pytest.param(
+            (4, 8), (1, 8), (4, 1), torch.float32, id="input_shape1-min_shape1-max_shape1-dtype1"
+        ),
+        pytest.param(  # 0-dim Tensor bounds
+            (4, 8), (), (), torch.bfloat16, id="input_shape2-min_shape2-max_shape2-dtype2"
+        ),
     ],
 )
 def test_clamp_tensor_bounds_parity(input_shape, min_shape, max_shape, dtype):
-    from tileops._ops.elementwise import ClampFwdOp
-
     inp = torch.randn(input_shape, device=run_device(), dtype=dtype)
     mn = torch.randn(min_shape, device=run_device(), dtype=dtype) - 0.5
     mx = torch.randn(max_shape, device=run_device(), dtype=dtype) + 0.5
@@ -83,8 +83,6 @@ def test_clamp_tensor_bounds_parity(input_shape, min_shape, max_shape, dtype):
 @pytest.mark.smoke
 def test_clamp_both_none_rejected():
     """ClampFwdOp rejects a call with neither bound."""
-    from tileops._ops.elementwise import ClampFwdOp
-
     inp = torch.randn(4, device=run_device(), dtype=torch.float32)
     with pytest.raises(ValueError, match=r"present\(min\) or present\(max\)"):
         ClampFwdOp()(inp)
@@ -94,8 +92,6 @@ def test_clamp_both_none_rejected():
 @pytest.mark.parametrize("number_first", [True, False])
 def test_clamp_rejects_a_number_bound_paired_with_a_tensor_bound(number_first):
     """torch.clamp has a Number overload and a Tensor overload; neither mixes the two."""
-    from tileops._ops.elementwise import ClampFwdOp
-
     inp = torch.randn(4, device=run_device(), dtype=torch.float32)
     bounds = (0.0, torch.ones_like(inp)) if number_first else (torch.zeros_like(inp), 1.0)
     with pytest.raises(ValueError, match="member"):
@@ -106,8 +102,6 @@ def test_clamp_rejects_a_number_bound_paired_with_a_tensor_bound(number_first):
 @pytest.mark.smoke
 def test_one_clamp_instance_serves_clamp_and_both_one_sided_forms():
     """One instance serves both bounds and either one, each with its own kernel."""
-    from tileops._ops.elementwise import ClampFwdOp
-
     inp = torch.randn(4, device=run_device(), dtype=torch.float32)
     mn = torch.zeros(4, device=run_device(), dtype=torch.float32)
     mx = torch.ones(4, device=run_device(), dtype=torch.float32)
@@ -123,15 +117,13 @@ def test_one_clamp_instance_serves_clamp_and_both_one_sided_forms():
 
 @pytest.mark.parametrize(
     "input_shape, min_shape",
+    # Same-shape min runs in test_clamp_min_only_nan_propagation.
     [
-        pytest.param((4, 8), (4, 8), marks=pytest.mark.smoke),
-        pytest.param((4, 8), (1, 8), marks=pytest.mark.full),
-        pytest.param((4, 8), (), marks=pytest.mark.full),
+        pytest.param((4, 8), (1, 8), id="input_shape1-min_shape1", marks=pytest.mark.smoke),
+        pytest.param((4, 8), (), id="input_shape2-min_shape2", marks=pytest.mark.full),
     ],
 )
 def test_clamp_min_only_tensor(input_shape, min_shape):
-    from tileops._ops.elementwise import ClampFwdOp
-
     inp = torch.randn(input_shape, device=run_device(), dtype=torch.float32)
     mn = torch.randn(min_shape, device=run_device(), dtype=torch.float32)
 
@@ -143,15 +135,13 @@ def test_clamp_min_only_tensor(input_shape, min_shape):
 
 @pytest.mark.parametrize(
     "input_shape, max_shape",
+    # Same-shape max runs in test_clamp_max_only_nan_propagation.
     [
-        pytest.param((4, 8), (4, 8), marks=pytest.mark.smoke),
-        pytest.param((4, 8), (4, 1), marks=pytest.mark.full),
-        pytest.param((4, 8), (), marks=pytest.mark.full),
+        pytest.param((4, 8), (4, 1), id="input_shape1-max_shape1", marks=pytest.mark.smoke),
+        pytest.param((4, 8), (), id="input_shape2-max_shape2", marks=pytest.mark.full),
     ],
 )
 def test_clamp_max_only_tensor(input_shape, max_shape):
-    from tileops._ops.elementwise import ClampFwdOp
-
     inp = torch.randn(input_shape, device=run_device(), dtype=torch.float32)
     mx = torch.randn(max_shape, device=run_device(), dtype=torch.float32)
 
@@ -167,8 +157,6 @@ def test_clamp_max_only_tensor(input_shape, max_shape):
 def test_clamp_number_bounds_every_16bit_value(dtype, min_val, max_val):
     """Number-bound ClampFwdOp equals torch.clamp at every 16-bit pattern, NaN and inf too;
     no bound is exact in either dtype, so one rounded the wrong way moves some element."""
-    from tileops._ops.elementwise import ClampFwdOp
-
     op = ClampFwdOp()
 
     workload = Every16BitCase(dtype, type(op).__name__, min_val, max_val)
@@ -190,8 +178,6 @@ def test_clamp_tensor_bounds_every_16bit_value(dtype, has_min, has_max, broadcas
     Same-shape bounds (every pattern, shifted) run the flat program; bounds of one element
     per row run the program that reads them in place.
     """
-    from tileops._ops.elementwise import ClampFwdOp
-
     x = Every16BitCase(dtype, "ClampFwdOp").gen_inputs()[0]
     if broadcast:
         x = x.view(256, 256)
@@ -217,8 +203,6 @@ def test_clamp_tensor_bounds_every_16bit_value(dtype, has_min, has_max, broadcas
 def test_clamp_tensor_nan_propagation():
     """Tensor min and max."""
     dtype = torch.float32
-    from tileops._ops.elementwise import ClampFwdOp
-
     x = torch.tensor([float("nan"), -2.0, 0.0, 2.0], device=run_device(), dtype=dtype)
     mn = torch.tensor([-1.0, -1.0, float("nan"), -1.0], device=run_device(), dtype=dtype)
     mx = torch.tensor([1.0, 1.0, 1.0, float("nan")], device=run_device(), dtype=dtype)
@@ -232,8 +216,6 @@ def test_clamp_tensor_nan_propagation():
 @pytest.mark.smoke
 def test_clamp_tensor_nan_propagation_broadcast_bounds():
     """NaN in an input or in a bound read at stride 0 propagates as torch.clamp does."""
-    from tileops._ops.elementwise import ClampFwdOp
-
     x = torch.tensor([float("nan"), -2.0, 0.0, 2.0], device=run_device()).repeat(4, 1)
     mn = torch.tensor([[-1.0], [float("nan")], [-1.0], [-1.0]], device=run_device())
     mx = torch.tensor([[1.0, 1.0, 1.0, float("nan")]], device=run_device())
@@ -248,8 +230,6 @@ def test_clamp_tensor_nan_propagation_broadcast_bounds():
 def test_clamp_min_only_nan_propagation():
     """Tensor min only, as torch.clamp_min."""
     dtype = torch.float32
-    from tileops._ops.elementwise import ClampFwdOp
-
     x = torch.tensor([float("nan"), -2.0, 0.0, 2.0], device=run_device(), dtype=dtype)
     mn = torch.tensor([-1.0, -1.0, float("nan"), -1.0], device=run_device(), dtype=dtype)
 
@@ -263,8 +243,6 @@ def test_clamp_min_only_nan_propagation():
 def test_clamp_max_only_nan_propagation():
     """Tensor max only, as torch.clamp_max."""
     dtype = torch.float32
-    from tileops._ops.elementwise import ClampFwdOp
-
     x = torch.tensor([float("nan"), -2.0, 0.0, 2.0], device=run_device(), dtype=dtype)
     mx = torch.tensor([1.0, 1.0, 1.0, float("nan")], device=run_device(), dtype=dtype)
 
@@ -331,8 +309,6 @@ def _masked_fill_tensor_value_inputs(input_shape, mask_shape, dtype):
     ],
 )
 def test_masked_fill_tensor_value(input_shape, mask_shape, dtype):
-    from tileops._ops.elementwise import MaskedFillFwdOp
-
     inp, mask, value = _masked_fill_tensor_value_inputs(input_shape, mask_shape, dtype)
 
     op = MaskedFillFwdOp()
@@ -352,8 +328,6 @@ def test_masked_fill_tensor_value(input_shape, mask_shape, dtype):
 )
 def test_masked_fill_scalar_broadcast_mask(input_shape, mask_shape, dtype, value):
     """A mask read at stride 0 fills with the scalar converted to the input dtype."""
-    from tileops._ops.elementwise import MaskedFillFwdOp
-
     if dtype == torch.bool:
         inp = torch.randint(0, 2, input_shape, device=run_device()).bool()
     elif dtype == torch.int32:
@@ -371,8 +345,6 @@ def test_masked_fill_scalar_broadcast_mask(input_shape, mask_shape, dtype, value
 @pytest.mark.smoke
 def test_masked_fill_scalar_long_int64():
     """int64 input long enough to fill the device several times over."""
-    from tileops._ops.elementwise import MaskedFillFwdOp
-
     n = 16_777_216
     workload = FullRangeCase((((n,), torch.int64), ((n,), torch.bool)), "MaskedFillFwdOp", 7)
     check(workload, MaskedFillFwdOp(), *workload.gen_inputs())
@@ -388,8 +360,6 @@ def test_masked_fill_scalar_long_int64():
 )
 def test_uint8_selector_tuned(op_name):
     """Tuned mode tunes a kernel that takes its bool selector as uint8."""
-    import tileops._ops.elementwise as ops
-
     shape, dtype = (1000, 24), torch.float16
     x, y = (torch.randn(shape, device=run_device(), dtype=dtype) for _ in range(2))
     mask = torch.randint(0, 2, shape, device=run_device()).bool()
@@ -401,7 +371,7 @@ def test_uint8_selector_tuned(op_name):
         ),
         "number-value": ("MaskedFillFwdOp", (x, mask, -1.5)),
     }[op_name]
-    op = getattr(ops, name)()
+    op = getattr(elementwise_mod, name)()
     op.request_tune()
     workload = ElementwiseWorkload(name, inputs)
     check(workload, op, *workload.gen_inputs())

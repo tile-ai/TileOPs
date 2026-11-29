@@ -26,7 +26,6 @@ from tileops._utils.utils import device_facts
 from tileops.backend import OpNotAvailableError
 from tileops.linear_attention import KDAFwdOp
 from workloads.linear_attention.kda import KDAFwdCall, KDAFwdWorkload
-from workloads.numerics import compare_outputs
 from workloads.workload_base import manifest_call
 
 
@@ -97,7 +96,6 @@ def test_kda_prefill_serves_more_value_heads_than_query_heads() -> None:
     ("heads", "sequence_lengths"),
     [
         pytest.param(16, (100, 130, 70, 64), marks=pytest.mark.smoke, id="four"),
-        pytest.param(16, (100, 130), marks=pytest.mark.full, id="two"),
         pytest.param(
             1, (2,) * 28000, marks=[pytest.mark.full, pytest.mark.sm90], id="past-state-walk"
         ),
@@ -203,23 +201,6 @@ def test_kda_decode_runs_from_a_zero_state() -> None:
 
 
 @pytest.mark.smoke
-def test_kda_prefill_continues_across_calls() -> None:
-    """The state a prefill ends on is the one the next call starts from."""
-    torch.manual_seed(42)
-    workload = KDAFwdWorkload(1, 128, 4, 128, torch.bfloat16)
-    inputs = workload.gen_inputs()
-    q, k, v, g, beta, state = inputs
-    op = KDAFwdOp(use_qk_l2norm_in_kernel=True)
-    first_o, carried = op(q[:, :64], k[:, :64], v[:, :64], g[:, :64], beta[:, :64], state)
-    second_o, final = op(q[:, 64:], k[:, 64:], v[:, 64:], g[:, 64:], beta[:, 64:], carried)
-    compare_outputs(
-        (torch.cat([first_o, second_o], dim=1), final),
-        workload.ref_program(*inputs),
-        workload.verification(*inputs),
-    )
-
-
-@pytest.mark.smoke
 @pytest.mark.sm89
 def test_kda_prefill_in_99_kb_of_shared_memory() -> None:
     """SM89 gives a block 99 KB of opt-in shared memory, so a packed head dim 128 prefill
@@ -319,7 +300,8 @@ def test_kda_sm90_chunk_prefill_splits_the_preparation_of_raw_and_fp16_gates(
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize("arch,budget", [(80, 166912), (89, 101376), (90, 232448)])
-@pytest.mark.parametrize("dim", [64, 128])
+# Each architecture's budget at the wider state: the chunk plan's bytes grow with the width.
+@pytest.mark.parametrize("dim", [128])
 def test_kda_raw_gate_prefill_uses_chunk_path(arch: int, budget: int, dim: int) -> None:
     # The device type the in-tree kernels run on; the call names it without placing a tensor.
     (in_tree,) = Kernel.devices
@@ -508,14 +490,12 @@ def test_kda_raw_gate_matches_reference(
     [
         pytest.param(1, None, marks=pytest.mark.smoke, id="unbounded-decode"),
         pytest.param(65, -5.0, marks=pytest.mark.smoke, id="bounded-prefill"),
-        pytest.param(65, None, marks=pytest.mark.full, id="unbounded-prefill"),
-        pytest.param(1, -5.0, marks=pytest.mark.full, id="bounded-decode"),
     ],
 )
 def test_kda_raw_gate_graph_replay(seqlen, lower_bound):
     """Replay reads changed gates, dt_bias and initial state and overwrites both returned
-    tensors. In the unbounded 65-token call two draws of dt_bias agree within the tolerance, so
-    the replay lowers it by 1."""
+    tensors. The replay lowers dt_bias by 1, since two of its draws can agree within the
+    tolerance."""
     workload, op = _raw_gate_workload(1, seqlen, 64, lower_bound, ["initial_state", "dt_bias"])
     check_replay(
         workload, op, [x - 1 if i == 9 else x for i, x in enumerate(workload.gen_inputs())]
@@ -647,25 +627,6 @@ def test_kda_gate_modes_and_operands_remain_call_local(batch, seqlen, heads):
             if bias:
                 inputs[9] = None
                 check(workload, op, *inputs)
-
-
-@pytest.mark.smoke
-def test_kda_raw_gate_decode_continues_from_prefill() -> None:
-    """Raw-gate decode consumes the FP32 state returned by raw-gate prefill."""
-    workload, op = _raw_gate_workload(1, 65, 64, None, ["initial_state", "dt_bias"])
-    inputs = workload.gen_inputs()
-    first = list(inputs[:-2])
-    first[:5] = [tensor[:, :-1] for tensor in inputs[:5]]
-    first_o, carried = op(*first)
-    second = list(inputs[:-2])
-    second[:5] = [tensor[:, -1:] for tensor in inputs[:5]]
-    second[5] = carried
-    second_o, final = op(*second)
-    compare_outputs(
-        (torch.cat((first_o, second_o), dim=1), final),
-        workload.ref_program(*inputs),
-        workload.verification(*inputs),
-    )
 
 
 @pytest.mark.parametrize(

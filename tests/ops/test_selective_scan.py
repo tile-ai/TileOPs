@@ -201,7 +201,7 @@ def test_selective_scan_dispatch_range(seqlen, key) -> None:
 @pytest.mark.smoke
 def test_selective_scan_offset_input_runs_as_an_aligned_one() -> None:
     """A ``u`` whose storage starts off a 16-byte boundary gives the aligned result."""
-    sizes = {"Bsz": 2, "S": 1024, "Di": 64, "N": 16, "G": 1, "delta_softplus": True}
+    sizes = {"Bsz": 1, "S": 256, "Di": 64, "N": 16, "G": 1, "delta_softplus": True}
     call = manifest_call("SelectiveScanFwdOp", {"T": "bfloat16"}, **sizes, some=["D", "z"])
     op = SelectiveScanFwdOp(**call.arguments())
     inputs = list(SelectiveScanFwdCall(call).gen_inputs())

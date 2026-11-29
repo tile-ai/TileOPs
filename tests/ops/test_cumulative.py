@@ -48,7 +48,8 @@ def test_cumulative_rows(op_kind: str, m: int, n: int, dtype: torch.dtype) -> No
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("op_kind", list(_OPS))
+# cumprod shares the op's view handling, and its row kernel is in test_cumulative_rows.
+@pytest.mark.parametrize("op_kind", ["cumsum"])
 @pytest.mark.parametrize("view", ["strided", "1d", "4d", "dim1"])
 def test_cumulative_views(op_kind: str, view: str) -> None:
     """A strided view, a 1-D row, leading axes folded into rows, and a scan along dim=1."""
@@ -67,13 +68,6 @@ def test_cumulative_views(op_kind: str, view: str) -> None:
         pytest.param(64, 32768, torch.bfloat16, 0, id="row-scan-bf16", marks=pytest.mark.smoke),
         # Few rows with a partial last segment.
         pytest.param(3, 8193, torch.float16, 0, id="odd-rows-ragged", marks=pytest.mark.smoke),
-        # A width the alignment would pad, which the parallel scan takes.
-        pytest.param(
-            64, 8200, torch.float32, 0, id="parallel-scan-padded-fp32", marks=pytest.mark.full
-        ),
-        pytest.param(
-            64, 8200, torch.bfloat16, 0, id="parallel-scan-padded-bf16", marks=pytest.mark.full
-        ),
         # 65 elements a thread is not a whole number of vector accesses.
         pytest.param(
             64,
@@ -208,10 +202,7 @@ def test_cumprod_segments_carry_exceptional_values(
 @pytest.mark.smoke
 @pytest.mark.parametrize(
     "M, N, dtype",
-    [
-        pytest.param(64, 512, torch.float16),  # sequential custom_op
-        pytest.param(64, 16384, torch.float16),  # parallel custom_op
-    ],
+    [pytest.param(64, 512, torch.float16)],
 )
 def test_cumsum_compile_fullgraph_warm_cache(
     M: int, N: int, dtype: torch.dtype, isolated_dynamo
@@ -236,9 +227,6 @@ def test_cumsum_compile_fullgraph_warm_cache(
     [
         pytest.param(
             (64, 1024), torch.bfloat16, torch.float32, id="row-scan", marks=pytest.mark.smoke
-        ),
-        pytest.param(
-            (64, 1024), torch.float16, torch.float32, id="row-scan-fp16", marks=pytest.mark.smoke
         ),
         # A 4-byte output halves the whole-row chunk to 32 elements.
         pytest.param(

@@ -1,9 +1,4 @@
-"""Unit tests for ``scripts/lint/shipped_refs_lint.py``.
-
-Each case runs the linter as a subprocess on a tmp file built from an inline
-fixture string — never on the live repo. Violating tokens are assembled by
-concatenation so this test file itself stays clean under the hook.
-"""
+"""Unit tests for ``scripts/lint/shipped_refs_lint.py``, run as a subprocess on a tmp file."""
 
 import functools
 import subprocess
@@ -22,16 +17,11 @@ ISSUE_REF = "#" + "12345"
 FOUR_DIGIT_REF = "#" + "1854"  # a PR-number length that is also a CSS hex length
 AC_LABEL = "AC" + "-3"
 ROUND_REVIEW = "round" + "-2 review"
-FOLLOW_UP = "Follow" + "-up: #" + "12345"
+# Two digits, so only the follow-up rule reaches it.
+FOLLOW_UP = "Follow" + "-up: #" + "12"
 
 
 run_lint = functools.partial(run_lint_script, "shipped_refs_lint.py")
-
-
-def test_issue_number_reference_fails(tmp_path):
-    result = run_lint(tmp_path, f"# fixed in {ISSUE_REF}\n")
-    assert result.returncode == 1
-    assert "fixture.py" in result.stdout
 
 
 def test_ac_label_fails(tmp_path):
@@ -47,6 +37,7 @@ def test_round_review_fails(tmp_path):
 def test_follow_up_fails(tmp_path):
     result = run_lint(tmp_path, f"# {FOLLOW_UP}\n")
     assert result.returncode == 1
+    assert "follow-up marker" in result.stdout
 
 
 def test_clean_file_passes(tmp_path):

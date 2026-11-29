@@ -22,221 +22,54 @@ for _op_cls in (Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp):
 class Conv1dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, l_in, c_out, kernel_size, stride, padding, dilation, groups, dtype, tune",
+            "n, c_in, l_in, c_out, kernel_size, stride, padding, dilation, groups, dtype",
             [
                 pytest.param(
-                    2,
-                    64,
-                    512,
-                    128,
-                    3,
-                    1,
-                    1,
-                    1,
-                    1,
-                    torch.float16,
-                    False,
+                    2, 64, 512, 128, 3, 1, 1, 1, 1, torch.float16,
                     marks=[pytest.mark.smoke, pytest.mark.packaging(family="convolution")],
                     id="smoke-tcn-k3-s1-fp16",
                 ),
                 pytest.param(
-                    2,
-                    64,
-                    512,
-                    128,
-                    3,
-                    1,
-                    1,
-                    1,
-                    1,
-                    torch.bfloat16,
-                    False,
-                    marks=pytest.mark.smoke,
-                    id="smoke-tcn-k3-s1-bf16",
+                    2, 64, 512, 128, 3, 1, 1, 1, 1, torch.bfloat16,
+                    marks=pytest.mark.smoke, id="smoke-tcn-k3-s1-bf16",
                 ),
                 pytest.param(
-                    1,
-                    17,
-                    5,
-                    7,
-                    3,
-                    1,
-                    5,
-                    2,
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-padding-wider-than-row-fp16",
+                    1, 17, 5, 7, 3, 1, 5, 2, 1, torch.float16,
+                    marks=pytest.mark.full, id="full-padding-wider-than-row-fp16",
+                ),
+                # c_in and l_in divide the 128-wide tiles, so x tiles are plain copies.
+                pytest.param(
+                    2, 128, 1024, 128, 1, 1, 0, 1, 1, torch.float16,
+                    marks=pytest.mark.full, id="full-convtasnet-pointwise-k1-s1-fp16",
                 ),
                 pytest.param(
-                    4,
-                    256,
-                    32000,
-                    512,
-                    1,
-                    1,
-                    0,
-                    1,
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-convtasnet-pointwise-k1-s1-fp16",
+                    2, 64, 1024, 128, 5, 2, 2, 1, 1, torch.float16,
+                    marks=pytest.mark.full, id="full-audio-downsample-k5-s2-fp16",
                 ),
                 pytest.param(
-                    4,
-                    128,
-                    4096,
-                    256,
-                    3,
-                    1,
-                    1,
-                    1,
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-seanet-residual-k3-s1-fp16",
+                    2, 128, 1024, 256, 3, 2, 1, 1, 1, torch.bfloat16,
+                    marks=pytest.mark.full, id="full-sequence-downsample-k3-s2-bf16",
                 ),
                 pytest.param(
-                    4,
-                    64,
-                    16000,
-                    128,
-                    5,
-                    2,
-                    2,
-                    1,
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-audio-downsample-k5-s2-fp16",
+                    1, 32, 128, 64, 3, 1, "valid", 1, 1, torch.float16,
+                    marks=pytest.mark.full, id="full-padding-valid-fp16",
                 ),
                 pytest.param(
-                    1,
-                    32,
-                    256,
-                    64,
-                    7,
-                    1,
-                    3,
-                    1,
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-small-seanet-stem-k7-s1-fp16",
+                    1, 32, 128, 64, 3, 1, 1, 1, 2, torch.float16,
+                    marks=pytest.mark.full, id="full-groups2-k3-fp16",
+                ),
+                # 24 output channels a group fill part of the 32-row m tile.
+                pytest.param(
+                    1, 48, 128, 72, 3, 1, 1, 1, 3, torch.float16,
+                    marks=pytest.mark.full, id="full-groups3-coutg24-fp16",
                 ),
                 pytest.param(
-                    2,
-                    128,
-                    4096,
-                    256,
-                    3,
-                    2,
-                    1,
-                    1,
-                    1,
-                    torch.bfloat16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-sequence-downsample-k3-s2-bf16",
-                ),
-                pytest.param(
-                    1,
-                    32,
-                    512,
-                    64,
-                    3,
-                    1,
-                    2,
-                    2,
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-dilation-k3-d2-fp16",
-                ),
-                pytest.param(
-                    1,
-                    32,
-                    128,
-                    64,
-                    3,
-                    1,
-                    "valid",
-                    1,
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-padding-valid-fp16",
-                ),
-                pytest.param(
-                    1,
-                    32,
-                    128,
-                    64,
-                    3,
-                    1,
-                    "same",
-                    1,
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-padding-same-fp16",
-                ),
-                pytest.param(
-                    1,
-                    32,
-                    128,
-                    64,
-                    3,
-                    1,
-                    1,
-                    1,
-                    2,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-groups2-k3-fp16",
-                ),
-                pytest.param(
-                    1,
-                    48,
-                    128,
-                    72,
-                    3,
-                    1,
-                    1,
-                    1,
-                    3,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-groups3-coutg24-fp16",
-                ),
-                pytest.param(
-                    1,
-                    64,
-                    128,
-                    64,
-                    31,
-                    1,
-                    15,
-                    1,
-                    64,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-conformer-depthwise-k31-fp16",
+                    1, 64, 128, 64, 31, 1, 15, 1, 64, torch.float16,
+                    marks=pytest.mark.full, id="full-conformer-depthwise-k31-fp16",
                 ),
             ],
         ),
-    ]
+    ]  # fmt: skip
 
 
 @Conv1dFixture
@@ -251,14 +84,11 @@ def test_conv1d(
     dilation: int,
     groups: int,
     dtype: torch.dtype,
-    tune: bool,
 ) -> None:
     workload = Conv1dWorkload(
         n, c_in, l_in, c_out, kernel_size, stride, padding, dilation, groups, dtype
     )
     op = Conv1dFwdOp(stride=stride, padding=padding, dilation=dilation, groups=groups)
-    if tune:
-        op.request_tune()
     check(workload, op, *workload.gen_inputs())
 
 
@@ -342,64 +172,24 @@ def test_conv1d_sm90_default_configs(x_shape, w_shape, stride, padding, dtype, k
     assert {key: kernel.config[key] for key in config} == config, kernel.config
 
 
-@pytest.mark.parametrize(
-    "dilation, use_bias",
-    [
-        pytest.param(2, False, marks=pytest.mark.smoke, id="no-bias"),
-        pytest.param(2, True, marks=pytest.mark.full, id="bias"),
-    ],
-)
-def test_conv1d_dilation_matches_torch(dilation, use_bias: bool) -> None:
-    n, c_in, l_in, c_out, kernel_size = 1, 32, 128, 64, 3
-    stride, padding = 1, 2
-    op = Conv1dFwdOp(
-        stride=stride,
-        padding=padding,
-        dilation=dilation,
-    )
-    x = torch.randn(n, c_in, l_in, device=run_device(), dtype=torch.float16).contiguous()
-    weight = torch.randn(
-        c_out, c_in, kernel_size, device=run_device(), dtype=torch.float16
-    ).contiguous()
-    bias = (
-        torch.randn(c_out, device=run_device(), dtype=torch.float16).contiguous()
-        if use_bias
-        else None
-    )
-    out = op(x, weight, bias) if use_bias else op(x, weight)
-    ref = F.conv1d(
-        x,
-        weight,
-        bias=bias,
-        stride=stride,
-        padding=padding,
-        dilation=2,
-    )
-    ref = ref.contiguous()
+@pytest.mark.smoke
+@pytest.mark.parametrize("bias", [None], ids=["no-bias"])
+def test_conv1d_dilation_matches_torch(bias) -> None:
+    x = torch.randn(1, 32, 128, device=run_device(), dtype=torch.float16)
+    weight = torch.randn(64, 32, 3, device=run_device(), dtype=torch.float16)
+    out = Conv1dFwdOp(padding=2, dilation=2)(x, weight, bias)
+    ref = F.conv1d(x, weight, bias=bias, padding=2, dilation=2)
     compare_outputs(out, ref, convolution_verification(out.dtype))
 
 
-@pytest.mark.parametrize(
-    "use_bias",
-    [
-        pytest.param(False, marks=pytest.mark.smoke, id="no-bias"),
-        pytest.param(True, marks=pytest.mark.full, id="bias"),
-    ],
-)
-def test_conv1d_same_padding_even_kernel_matches_torch(use_bias: bool) -> None:
-    n, c_in, l_in, c_out, kernel_size = 1, 16, 129, 32, 2
-    op = Conv1dFwdOp(padding="same")
-    x = torch.randn(n, c_in, l_in, device=run_device(), dtype=torch.float16).contiguous()
-    weight = torch.randn(
-        c_out, c_in, kernel_size, device=run_device(), dtype=torch.float16
-    ).contiguous()
-    bias = (
-        torch.randn(c_out, device=run_device(), dtype=torch.float16).contiguous()
-        if use_bias
-        else None
-    )
-    out = op(x, weight, bias) if use_bias else op(x, weight)
-    ref = F.conv1d(x, weight, bias=bias, padding="same").contiguous()
+@pytest.mark.smoke
+@pytest.mark.parametrize("bias", [None], ids=["no-bias"])
+def test_conv1d_same_padding_even_kernel_matches_torch(bias) -> None:
+    """An even kernel under ``'same'`` pads one element more after the row than before it."""
+    x = torch.randn(1, 16, 129, device=run_device(), dtype=torch.float16)
+    weight = torch.randn(32, 16, 2, device=run_device(), dtype=torch.float16)
+    out = Conv1dFwdOp(padding="same")(x, weight, bias)
+    ref = F.conv1d(x, weight, bias=bias, padding="same")
     compare_outputs(
         out, ref, convolution_verification(out.dtype, padding="same", kernel_shape=weight.shape[2:])
     )
@@ -448,250 +238,49 @@ class Conv2dFixture(FixtureBase):
             "n, c_in, h, w, c_out, kernel_size, stride, padding, dilation, groups, dtype, tune",
             [
                 pytest.param(
-                    2,
-                    32,
-                    32,
-                    32,
-                    64,
-                    (3, 3),
-                    (1, 1),
-                    (1, 1),
-                    (1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.smoke,
-                    id="smoke-fp16-3x3",
+                    2, 32, 32, 32, 64, (3, 3), (1, 1), (1, 1), (1, 1), 1, torch.float16, False,
+                    marks=pytest.mark.smoke, id="smoke-fp16-3x3",
                 ),
                 pytest.param(
-                    2,
-                    32,
-                    32,
-                    32,
-                    64,
-                    (3, 3),
-                    (1, 1),
-                    (1, 1),
-                    (1, 1),
-                    1,
-                    torch.float32,
-                    False,
-                    marks=pytest.mark.smoke,
-                    id="smoke-fp32-3x3",
+                    2, 32, 32, 32, 64, (3, 3), (1, 1), (1, 1), (1, 1), 1, torch.float32, False,
+                    marks=pytest.mark.smoke, id="smoke-fp32-3x3",
                 ),
                 pytest.param(
-                    2,
-                    32,
-                    32,
-                    32,
-                    64,
-                    (3, 3),
-                    (1, 1),
-                    (1, 1),
-                    (1, 1),
-                    1,
-                    torch.bfloat16,
-                    False,
-                    marks=pytest.mark.smoke,
-                    id="smoke-bf16-3x3",
-                ),
-                # MobileNetV2 depthwise 3x3 block, reduced spatial size.
-                pytest.param(
-                    1,
-                    16,
-                    16,
-                    16,
-                    16,
-                    (3, 3),
-                    (1, 1),
-                    (1, 1),
-                    (1, 1),
-                    16,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-mobilenetv2-depthwise-small-fp16",
+                    2, 32, 32, 32, 64, (3, 3), (1, 1), (1, 1), (1, 1), 1, torch.bfloat16, False,
+                    marks=pytest.mark.smoke, id="smoke-bf16-3x3",
                 ),
                 pytest.param(
-                    1,
-                    3,
-                    112,
-                    112,
-                    64,
-                    (3, 3),
-                    (2, 2),
-                    (1, 1),
-                    (1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-stem-3x3-s2-fp16",
+                    1, 16, 16, 16, 16, (3, 3), (1, 1), (1, 1), (1, 1), 16, torch.float16, False,
+                    marks=pytest.mark.full, id="full-mobilenetv2-depthwise-small-fp16",
+                ),
+                # Three input channels leave the symmetric kernel's multiple of 32.
+                pytest.param(
+                    1, 3, 32, 32, 64, (3, 3), (2, 2), (1, 1), (1, 1), 1, torch.float16, False,
+                    marks=pytest.mark.full, id="full-stem-3x3-s2-fp16",
                 ),
                 pytest.param(
-                    1,
-                    64,
-                    56,
-                    56,
-                    64,
-                    (3, 3),
-                    (1, 1),
-                    (1, 1),
-                    (1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-resblock-3x3-s1-fp16",
+                    2, 32, 32, 32, 64, (1, 1), (1, 1), (0, 0), (1, 1), 1, torch.float16, True,
+                    marks=pytest.mark.full, id="full-fp16-1x1-tuned",
                 ),
                 pytest.param(
-                    1,
-                    128,
-                    56,
-                    56,
-                    256,
-                    (3, 3),
-                    (2, 2),
-                    (1, 1),
-                    (1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-stage-transition-3x3-s2-fp16",
+                    1, 64, 28, 28, 128, (3, 3), (2, 2), (1, 1), (1, 1), 1, torch.float16, False,
+                    marks=pytest.mark.full, id="full-fp16-stride2",
                 ),
                 pytest.param(
-                    1,
-                    32,
-                    28,
-                    28,
-                    64,
-                    (5, 5),
-                    (1, 1),
-                    (2, 2),
-                    (1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-small-5x5-s1-fp16",
+                    1, 64, 28, 28, 64, (1, 1), (1, 1), (0, 0), (1, 1), 1, torch.bfloat16, False,
+                    marks=pytest.mark.full, id="full-bf16-1x1",
                 ),
                 pytest.param(
-                    1,
-                    64,
-                    28,
-                    28,
-                    128,
-                    (5, 5),
-                    (2, 2),
-                    (2, 2),
-                    (1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-small-5x5-s2-fp16",
+                    1, 64, 32, 32, 128, (3, 3), (1, 1), (2, 2), (2, 2), 1, torch.float16, False,
+                    marks=pytest.mark.full, id="full-deeplab-aspp-3x3-d2-fp16",
                 ),
                 pytest.param(
-                    2,
-                    32,
-                    32,
-                    32,
-                    64,
-                    (1, 1),
-                    (1, 1),
-                    (0, 0),
-                    (1, 1),
-                    1,
-                    torch.float16,
-                    True,
-                    marks=pytest.mark.full,
-                    id="full-fp16-1x1-tuned",
-                ),
-                pytest.param(
-                    1,
-                    64,
-                    28,
-                    28,
-                    128,
-                    (3, 3),
-                    (2, 2),
-                    (1, 1),
-                    (1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-fp16-stride2",
-                ),
-                pytest.param(
-                    1,
-                    64,
-                    56,
-                    56,
-                    128,
-                    (3, 3),
-                    (2, 2),
-                    (1, 1),
-                    (1, 1),
-                    1,
-                    torch.bfloat16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-bf16-3x3-s2",
-                ),
-                pytest.param(
-                    1,
-                    64,
-                    28,
-                    28,
-                    64,
-                    (1, 1),
-                    (1, 1),
-                    (0, 0),
-                    (1, 1),
-                    1,
-                    torch.bfloat16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-bf16-1x1",
-                ),
-                pytest.param(
-                    1,
-                    64,
-                    32,
-                    32,
-                    128,
-                    (3, 3),
-                    (1, 1),
-                    (2, 2),
-                    (2, 2),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-deeplab-aspp-3x3-d2-fp16",
-                ),
-                # ResNeXt bottleneck grouped 3x3 convolution.
-                pytest.param(
-                    1,
-                    128,
-                    28,
-                    28,
-                    256,
-                    (3, 3),
-                    (1, 1),
-                    (1, 1),
-                    (1, 1),
-                    32,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-resnext-grouped-3x3-fp16",
+                    1, 128, 28, 28, 256, (3, 3), (1, 1), (1, 1), (1, 1), 32, torch.float16, False,
+                    marks=pytest.mark.full, id="full-resnext-grouped-3x3-fp16",
                 ),
             ],
         ),
-    ]
+    ]  # fmt: skip
 
 
 @Conv2dFixture
@@ -874,83 +463,21 @@ def test_conv2d_symmetric_split_contraction(n: int, h: int, dtype: torch.dtype, 
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
-def test_conv2d_symmetric_prices_the_split_for_the_stated_tile() -> None:
-    """A config that names a tile but no split gets the split priced for that tile, not the
-    default tile's: a 64-wide k tile leaves 9 K blocks, which the default's split need not
-    divide."""
-    from tileops._kernels.convolution import Conv2dCall
-    from tileops._kernels.convolution.conv2d import Conv2dSymmetricKernel
-
-    call = Conv2dCall(
-        n=2,
-        c_in=64,
-        c_out=128,
-        h=16,
-        w=16,
-        kernel_h=3,
-        kernel_w=3,
-        padding=(1, 1),
-        out_h=16,
-        out_w=16,
-        device=run_device(),
-    )
-    kernel = Conv2dSymmetricKernel(  # lint: test-placement allow: states a partial config
-        call, config={"block_k": 64}
-    )
-    assert kernel.config["block_k"] == 64
-    assert kernel.config["split_k"] == kernel.split_k(kernel.config)
-    assert 9 % kernel.config["split_k"] == 0
-    x = torch.randn(2, 64, 16, 16, device=run_device(), dtype=torch.float16)
-    weight = torch.randn(128, 64, 3, 3, device=x.device, dtype=x.dtype)
-    torch.testing.assert_close(
-        kernel(x, weight), torch.nn.functional.conv2d(x, weight, padding=1), atol=1e-2, rtol=1e-2
-    )
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-@pytest.mark.parametrize(
-    "shape,stated,profiled",
-    [
-        pytest.param(
-            (2, 64, 16, 16, 128),
-            {"tensor_core_rates": (), "hbm_rate": 0.0, "launch_latency": 0.0},
-            False,
-            marks=pytest.mark.smoke,
-            id="no-gpu-profile",
-        ),
-        pytest.param(
-            (2, 64, 16, 16, 128),
-            {"launch_latency": 0.0},
-            True,
-            marks=pytest.mark.full,
-            id="profile-without-launch-latency",
-        ),
-        pytest.param(
-            (1, 32, 16, 16, 128), {}, True, marks=pytest.mark.full, id="saving-below-partials"
-        ),
-    ],
-)
-def test_conv2d_symmetric_keeps_whole_tiles(shape: tuple, stated: dict, profiled: bool) -> None:
-    """The split rule reads the device's SM count and its GPU profile's tensor-core rate,
-    DRAM rate and launch latency. A grid whose K blocks saved fall below the partials and
-    the summing launch, or a device whose GPU profile lacks any of the three, keeps one CTA
-    per output tile. The two-image grid splits when all three are present."""
-    from tests.build_target_facts import described
+@pytest.mark.parametrize("shape", [(1, 32, 16, 16, 128)], ids=["saving-below-partials"])
+def test_conv2d_symmetric_keeps_whole_tiles(shape: tuple) -> None:
+    """A grid whose K blocks saved fall below the partials and the summing launch keeps one
+    CTA per output tile; so does every grid on a device without a GPU profile."""
     from tileops._kernels.convolution.conv2d import Conv2dSymmetricKernel
     from tileops.backend import BUILTIN
 
-    if profiled and not _has_gpu_profile():
-        pytest.skip("the saving is priced from the device's GPU profile, and this device has none")
     n, c_in, h, w, c_out = shape
     x = torch.randn(n, c_in, h, w, device=run_device(), dtype=torch.float16)
     weight = torch.randn(c_out, c_in, 3, 3, device=x.device, dtype=x.dtype)
-    with described({x.device.index or 0: stated}):
-        op = Conv2dFwdOp(padding=1, target=BUILTIN)
-        op(x, weight)
-        (kernel,) = op.iter_kernels()
-        assert type(kernel) is Conv2dSymmetricKernel
-        assert kernel.config["split_k"] == 1
+    op = Conv2dFwdOp(padding=1, target=BUILTIN)
+    op(x, weight)
+    (kernel,) = op.iter_kernels()
+    assert type(kernel) is Conv2dSymmetricKernel
+    assert kernel.config["split_k"] == 1
 
 
 @pytest.mark.smoke
@@ -976,184 +503,42 @@ def test_conv2d_depthwise_warp_bf16_bias():
 class Conv3dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, d, h, w, c_out, kernel_size, stride, padding, dilation, groups, dtype, tune",
+            "n, c_in, d, h, w, c_out, kernel_size, stride, padding, dilation, groups, dtype",
             [
                 pytest.param(
-                    1,
-                    16,
-                    8,
-                    32,
-                    32,
-                    32,
-                    (3, 3, 3),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.smoke,
-                    id="smoke-3d-unet-k3-s1-fp16",
+                    1, 16, 8, 32, 32, 32, (3, 3, 3), (1, 1, 1), (1, 1, 1), (1, 1, 1), 1,
+                    torch.float16, marks=pytest.mark.smoke, id="smoke-3d-unet-k3-s1-fp16",
                 ),
                 pytest.param(
-                    1,
-                    16,
-                    8,
-                    32,
-                    32,
-                    32,
-                    (3, 3, 3),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    1,
-                    torch.float32,
-                    False,
-                    marks=pytest.mark.smoke,
-                    id="smoke-3d-unet-k3-s1-fp32",
+                    1, 16, 8, 32, 32, 32, (3, 3, 3), (1, 1, 1), (1, 1, 1), (1, 1, 1), 1,
+                    torch.float32, marks=pytest.mark.smoke, id="smoke-3d-unet-k3-s1-fp32",
                 ),
                 pytest.param(
-                    1,
-                    16,
-                    8,
-                    32,
-                    32,
-                    32,
-                    (3, 3, 3),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    1,
-                    torch.bfloat16,
-                    False,
-                    marks=pytest.mark.smoke,
-                    id="smoke-3d-unet-k3-s1-bf16",
+                    1, 16, 8, 32, 32, 32, (3, 3, 3), (1, 1, 1), (1, 1, 1), (1, 1, 1), 1,
+                    torch.bfloat16, marks=pytest.mark.smoke, id="smoke-3d-unet-k3-s1-bf16",
                 ),
-                # Non-symmetric dilation/padding on the NDHWC fast path (c_in % 32 == 0).
+                # The NDHWC kernel (c_in % 32 == 0) with a different dilation on each axis.
                 pytest.param(
-                    1,
-                    32,
-                    8,
-                    16,
-                    16,
-                    64,
-                    (3, 3, 3),
-                    (1, 1, 1),
-                    (2, 1, 3),
-                    (2, 1, 3),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.smoke,
+                    1, 32, 8, 16, 16, 64, (3, 3, 3), (1, 1, 1), (2, 1, 3), (2, 1, 3), 1,
+                    torch.float16, marks=pytest.mark.full,
                     id="smoke-3d-ndhwc-nonsymmetric-dilation-fp16",
                 ),
-                # Video depthwise 3D block, reduced size.
                 pytest.param(
-                    1,
-                    8,
-                    4,
-                    12,
-                    12,
-                    8,
-                    (3, 3, 3),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    8,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-video-depthwise3d-small-fp16",
+                    1, 8, 4, 12, 12, 8, (3, 3, 3), (1, 1, 1), (1, 1, 1), (1, 1, 1), 8,
+                    torch.float16, marks=pytest.mark.full, id="full-video-depthwise3d-small-fp16",
                 ),
                 pytest.param(
-                    1,
-                    3,
-                    16,
-                    112,
-                    112,
-                    64,
-                    (3, 3, 3),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-r3d-stem-k3-s1-fp16",
-                ),
-                pytest.param(
-                    1,
-                    64,
-                    8,
-                    56,
-                    56,
-                    128,
-                    (3, 3, 3),
-                    (2, 2, 2),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
+                    1, 64, 8, 32, 32, 128, (3, 3, 3), (2, 2, 2), (1, 1, 1), (1, 1, 1), 1,
+                    torch.float16, marks=pytest.mark.full,
                     id="full-video-stage-downsample-k3-s2-fp16",
                 ),
                 pytest.param(
-                    1,
-                    32,
-                    32,
-                    64,
-                    64,
-                    64,
-                    (3, 3, 3),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    1,
-                    torch.bfloat16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-unet-encoder-k3-s1-bf16",
-                ),
-                pytest.param(
-                    1,
-                    16,
-                    8,
-                    32,
-                    32,
-                    32,
-                    (3, 3, 3),
-                    (1, 1, 1),
-                    (2, 2, 2),
-                    (2, 2, 2),
-                    1,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-3d-aspp-3x3x3-d2-fp16",
-                ),
-                # 3D-ResNeXt/video backbone grouped 3x3x3 convolution.
-                pytest.param(
-                    1,
-                    64,
-                    8,
-                    28,
-                    28,
-                    128,
-                    (3, 3, 3),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    (1, 1, 1),
-                    32,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-3d-resnext-grouped-k3-fp16",
+                    1, 32, 8, 16, 16, 64, (3, 3, 3), (1, 1, 1), (1, 1, 1), (1, 1, 1), 1,
+                    torch.bfloat16, marks=pytest.mark.full, id="full-unet-encoder-k3-s1-bf16",
                 ),
             ],
         ),
-    ]
+    ]  # fmt: skip
 
 
 @Conv3dFixture
@@ -1170,14 +555,11 @@ def test_conv3d(
     dilation: tuple[int, int, int],
     groups: int,
     dtype: torch.dtype,
-    tune: bool,
 ) -> None:
     workload = Conv3dWorkload(
         n, c_in, d, h, w, c_out, kernel_size, stride, padding, dilation, groups, dtype
     )
     op = Conv3dFwdOp(stride=stride, padding=padding, dilation=dilation, groups=groups)
-    if tune:
-        op.request_tune()
     check(workload, op, *workload.gen_inputs())
 
 

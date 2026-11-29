@@ -4,7 +4,7 @@ Covers the verdict rules a wrong comparison can mislead: workload identity,
 baseline choice, the noise gate, rename recovery, and the previous-run lens.
 """
 
-import importlib.util
+import importlib
 import json
 import subprocess
 import sys
@@ -28,11 +28,7 @@ _RUN = {"date": "2026-09-16", "commit": "abc1234", "gpu": "NVIDIA H200", "run_id
 
 @pytest.fixture(scope="module")
 def report():
-    """Import nightly_report as a module."""
-    spec = importlib.util.spec_from_file_location("nightly_report", REPORT_SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return importlib.import_module("scripts.nightly_report")
 
 
 def _history_run(busy_ms, name=_KEY, p10=None, p90=None, **counts):
@@ -91,13 +87,10 @@ def test_history_reading_of_another_dtype_at_equal_flops_is_not_a_baseline(repor
     assert report.detect_regressions(_bench_ops(0.4, flops=5e9, bytes=5e5), runs) == []
 
 
-@pytest.mark.parametrize(
-    "history_flush, compares", [(None, False), ("zero-2x-l2", False), ("read-2x-l2", True)]
-)
+@pytest.mark.parametrize("history_flush, compares", [("zero-2x-l2", False), ("read-2x-l2", True)])
 def test_history_reading_after_another_l2_flush_is_not_a_baseline(report, history_flush, compares):
     """Another cache preparation is another starting state, not a slower op."""
-    flush = {} if history_flush is None else {"l2_flush": history_flush}
-    runs = [_history_run(0.1, **flush)]
+    runs = [_history_run(0.1, l2_flush=history_flush)]
     found = report.detect_regressions(_bench_ops(0.4, l2_flush="read-2x-l2"), runs)
     assert len(found) == compares
 
@@ -765,10 +758,12 @@ def _bench_xml(tmp_path, name, cases, extra=None):
 @pytest.mark.parametrize(
     "tileops_ms, comparators, expected",
     [
-        (1.0, {"torch": 2.0, "vllm": 0.9}, (0, 1)),  # a no_ratio comparator still counts
-        (1.0, {"torch": 0.98}, (0, 1)),  # a large row is behind on its first night
-        (1.0, {}, (0, 0)),  # no comparator: judged nowhere
-        (0, {"torch": 1.0}, (0, 0)),  # no TileOPs time: judged nowhere
+        # A no_ratio comparator still counts, and a large row is behind on its first night.
+        pytest.param(1.0, {"torch": 2.0, "vllm": 0.9}, (0, 1), id="1.0-comparators0-expected0"),
+        # No comparator: judged nowhere.
+        pytest.param(1.0, {}, (0, 0), id="1.0-comparators2-expected2"),
+        # No TileOPs time: judged nowhere.
+        pytest.param(0, {"torch": 1.0}, (0, 0), id="0-comparators3-expected3"),
     ],
 )
 def test_badge_judges_a_row_against_every_timed_comparator(

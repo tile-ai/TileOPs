@@ -1,15 +1,17 @@
 import pytest
 import torch
+from torch.nn import functional as F
 
 from tests.workload_test_base import FixtureBase, check
+from tileops._kernels.sequence_modeling.engram.decode import EngramDecodeSplitKernel
 from tileops._ops.sequence_modeling.engram import EngramGateConvBwdOp, EngramGateConvFwdOp
 from tileops._ops.sequence_modeling.engram_decode import EngramDecodeFwdOp
-from workloads.device import run_device
+from tileops.backend import BUILTIN
+from workloads.numerics import compare_outputs
 from workloads.sequence_modeling.engram import (
     EngramDecodeWorkload,
     EngramGateConvBwdWorkload,
     EngramGateConvFwdWorkload,
-    engram_decode_step_torch,
 )
 
 
@@ -26,8 +28,10 @@ class EngramGateConvFwdFixture(FixtureBase):
                     marks=[pytest.mark.smoke, pytest.mark.packaging(family="sequence_modeling")],
                 ),
                 pytest.param(1, 32, 256, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(2, 64, 512, torch.float16, marks=pytest.mark.full),
-                pytest.param(2, 16, 256, torch.bfloat16, marks=pytest.mark.full),
+                # Two sequences: the batch offset.
+                pytest.param(
+                    2, 16, 256, torch.bfloat16, marks=pytest.mark.full, id="2-16-256-dtype3"
+                ),
             ],
         ),
     ]
@@ -46,16 +50,19 @@ class EngramGateConvBwdFixture(FixtureBase):
             [
                 pytest.param(1, 32, 256, torch.float16, marks=pytest.mark.smoke),
                 pytest.param(1, 32, 256, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(2, 64, 512, torch.float16, marks=pytest.mark.full),
-                pytest.param(2, 16, 256, torch.bfloat16, marks=pytest.mark.full),
-                pytest.param(2, 512, 256, torch.float16, marks=pytest.mark.full),
+                # Two sequences: the batch offset.
+                pytest.param(
+                    2, 16, 256, torch.bfloat16, marks=pytest.mark.full, id="2-16-256-dtype3"
+                ),
                 # 1203 tokens: the capped run count lengthens dconv_w runs to 10 tokens,
                 # the last run is short, and some runs cross a batch boundary.
-                pytest.param(3, 401, 256, torch.bfloat16, marks=pytest.mark.full),
+                pytest.param(
+                    3, 401, 256, torch.bfloat16, marks=pytest.mark.full, id="3-401-256-dtype5"
+                ),
                 # 8 tokens: one dconv_w run, stored without the atomic add.
-                pytest.param(1, 8, 256, torch.float16, marks=pytest.mark.full),
+                pytest.param(1, 8, 256, torch.float16, marks=pytest.mark.full, id="1-8-256-dtype6"),
                 # One-token sequences: every dconv_w source row but one is conv padding.
-                pytest.param(2, 1, 256, torch.float16, marks=pytest.mark.full),
+                pytest.param(2, 1, 256, torch.float16, marks=pytest.mark.full, id="2-1-256-dtype7"),
             ],
         ),
     ]
@@ -106,7 +113,6 @@ class EngramDecodeFixture(FixtureBase):
                 pytest.param(17, 519, 256, 12, 4, 3, torch.float16, False, marks=pytest.mark.full),
                 pytest.param(1, 512, 256, 1, 1, 1, torch.float16, False, marks=pytest.mark.full),
                 pytest.param(4, 1024, 512, 20, 4, 5, torch.float16, True, marks=pytest.mark.full),
-                pytest.param(8, 512, 256, 18, 4, 3, torch.bfloat16, False, marks=pytest.mark.full),
             ],
         ),
     ]
@@ -128,68 +134,33 @@ def test_engram_decode(batch, d_mem, d, max_conv_len, conv_kernel_size, dilation
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 def test_engram_split_decode_left_pads_short_history():
-    from torch.nn import functional as F
-
-    from tileops._kernels.sequence_modeling.engram.decode import EngramDecodeSplitKernel
-    from tileops.backend import BUILTIN
-    from workloads.numerics import compare_outputs
-
     workload = EngramDecodeWorkload(1, 512, 256, 12, 4, 3, torch.float16, conv_len=5)
     e_t, h_t, state, *weights = workload.gen_inputs()
     op = EngramDecodeFwdOp(12, 4, 3, target=BUILTIN)
     inputs = (e_t, h_t, state, *weights)
-    expected_state = F.pad(state, (0, 0, 12 - state.shape[1], 0))
-    expected = workload.ref_program(e_t, h_t, expected_state, *weights)
+    expected = workload.ref_program(
+        e_t, h_t, F.pad(state, (0, 0, 12 - state.shape[1], 0)), *weights
+    )
     compare_outputs(op(*inputs), expected, workload.verification(*inputs))
     assert [type(k) for k in op.iter_kernels()] == [EngramDecodeSplitKernel]
 
 
 @pytest.mark.smoke
 def test_engram_decode_multi_step():
-    """Multi-step decode with a growing conv_state and a dilated conv."""
-    B, d_mem, d = 2, 256, 256
-    conv_kernel_size = 4
-    dilation = 3
-    max_conv_len = dilation * (conv_kernel_size - 1)  # = 9, minimum required
-    dtype = torch.float16
-    eps = 1e-2  # large enough to move the norms of the small K and V projections
-
-    torch.manual_seed(123)
-    W_K = torch.randn(d_mem, d, dtype=dtype, device=run_device()) * 0.02
-    W_V = torch.randn(d_mem, d, dtype=dtype, device=run_device()) * 0.02
-    rms_w_h = torch.ones(d, dtype=dtype, device=run_device())
-    rms_w_v = torch.ones(d, dtype=dtype, device=run_device())
-    conv_w = torch.randn(conv_kernel_size, d, dtype=dtype, device=run_device()) * 0.02
-
+    """Each step reads the state the previous step returned, from an empty history until every
+    slot holds a returned value, through a dilated convolution."""
+    max_conv_len, conv_kernel_size, dilation = 9, 4, 3
+    # Large enough to move the norms of the small K and V projections.
+    eps = 1e-2
+    workload = EngramDecodeWorkload(
+        2, 256, 256, max_conv_len, conv_kernel_size, dilation, torch.float16, eps, conv_len=0
+    )
+    _, _, state, *weights = workload.gen_inputs()
     op = EngramDecodeFwdOp(max_conv_len, conv_kernel_size, dilation, eps)
-
-    conv_state = torch.zeros(B, 0, d, dtype=dtype, device=run_device())
-    conv_state_ref = conv_state.clone()
-
-    num_steps = max_conv_len + 8  # past the growing phase
-    for step in range(num_steps):
-        e_t = torch.randn(B, d_mem, dtype=dtype, device=run_device()) * 0.1
-        h_t = torch.randn(B, d, dtype=dtype, device=run_device())
-
-        y_op, conv_state = op(e_t, h_t, conv_state, W_K, W_V, rms_w_h, rms_w_v, conv_w)
-        y_ref, conv_state_ref = engram_decode_step_torch(
-            e_t,
-            h_t,
-            conv_state_ref,
-            W_K,
-            W_V,
-            rms_w_h,
-            rms_w_v,
-            conv_w,
-            max_conv_len,
-            dilation,
-            eps,
-        )
-
-        y_err = (y_op.float() - y_ref.float()).abs().max().item()
-        ref_len = conv_state_ref.shape[1]
-        op_state_valid = conv_state[:, -ref_len:, :]
-        s_err = (op_state_valid.float() - conv_state_ref.float()).abs().max().item()
-
-        assert y_err < 0.1, f"Step {step}: y max_err={y_err:.6f}"
-        assert s_err < 0.05, f"Step {step}: state max_err={s_err:.6f}"
+    for _ in range(max_conv_len + 1):
+        e_t, h_t, *_ = workload.gen_inputs()
+        inputs = (e_t, h_t, state, *weights)
+        history = F.pad(state, (0, 0, max_conv_len - state.shape[1], 0))
+        expected = workload.ref_program(e_t, h_t, history, *weights)
+        y, state = op(*inputs)
+        compare_outputs((y, state), expected, workload.verification(*inputs))

@@ -1,11 +1,14 @@
 """The naming lints: manifest entry names, kernel interface names and benchmark case ids."""
 
+import functools
 from pathlib import Path
 
 import interface_names_lint
 import op_naming_lint
 import pytest
 import workload_names_lint
+
+from tests.lint.lint_probe import probe_findings
 
 pytestmark = pytest.mark.smoke
 
@@ -49,10 +52,7 @@ def test_every_manifest_entry_has_a_location() -> None:
     assert set(op_naming_lint.load_manifest()) <= set(op_naming_lint.entry_locations())
 
 
-def _findings(tmp_path: Path, source: str) -> list[str]:
-    path = tmp_path / "probe.py"
-    path.write_text(source, encoding="utf-8")
-    return interface_names_lint.findings(path)
+_findings = functools.partial(probe_findings, interface_names_lint)
 
 
 @pytest.mark.parametrize("name", ["BatchNormFwdTrainInterface", "GEMMInterface"])

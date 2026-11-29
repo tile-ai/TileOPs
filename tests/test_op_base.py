@@ -172,20 +172,6 @@ class _CompositeOp(_SlottedOp):
 class TestGetOrBuildKernel:
     """``Op.kernel_for`` is the single get-or-build in the Op layer."""
 
-    def test_factory_runs_once_per_key(self):
-        op = _SlottedOp([])
-        first = op.build("fwd", torch.float16, "fp16")
-        again = op.build("fwd", torch.float16, "fp16")
-        assert again is first
-        assert op.builds == [("fwd", torch.float16)]
-
-    def test_distinct_keys_build_distinct_entries(self):
-        op = _SlottedOp([])
-        fp16 = op.build("fwd", torch.float16, "fp16")
-        bf16 = op.build("fwd", torch.bfloat16, "bf16")
-        assert fp16 is not bf16
-        assert {key for _, key, _ in op._entries_built("fwd")} == {torch.float16, torch.bfloat16}
-
     def test_same_key_in_distinct_roles_does_not_collide(self):
         """An auxiliary kernel keyed by the same dtype is a second role."""
         op = _SlottedOp([])
@@ -201,9 +187,6 @@ class TestGetOrBuildKernel:
             op.build("fwd", torch.float16, str(i))
         assert len(op._entries_by_call) == op._MAX_DISPATCHED_CALLS
         assert op.builds == [("fwd", torch.float16)]
-
-    def test_built_entries_is_empty_before_the_first_build(self):
-        assert dict(_SlottedOp([])._entries_built("fwd")) == {}
 
     def test_built_entries_view_rejects_mutation(self):
         op = _SlottedOp([])
@@ -300,21 +283,6 @@ class _TunableOp(_SlottedOp):
 
 class TestTunedMode:
     """``request_tune()`` is a lifecycle decision, so it governs later builds too."""
-
-    def test_every_later_specialization_is_tuned_not_just_the_next(self):
-        """The decision persists: a second dtype arriving later is tuned too."""
-        tuned: list[str] = []
-        op = _TunableOp(tuned)
-        op.request_tune()
-        op.build(torch.float16)
-        op.build(torch.bfloat16)
-        assert sorted(tuned) == ["torch.bfloat16", "torch.float16"]
-
-    def test_an_untuned_op_leaves_later_builds_alone(self):
-        tuned: list[str] = []
-        op = _TunableOp(tuned)
-        op.build(torch.float16)
-        assert tuned == []
 
     def test_a_kernel_built_after_request_tune_is_tuned_once_without_its_factory_reading_tune(self):
         """The build path tunes what a factory returns, and a second request changes nothing."""

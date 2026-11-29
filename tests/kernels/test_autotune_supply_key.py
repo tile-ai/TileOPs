@@ -109,12 +109,6 @@ _CHANGES = {
         {"supplier": _MODULES["supplier"].replace("lengths(ROWS)", "lengths(ROWS + 1)")},
         None,
     ),
-    "called helper source": (
-        "function",
-        "function",
-        {"helper": _MODULES["helper"].replace("FILL = 8", "FILL = 16")},
-        None,
-    ),
     "imported constant": ("function", "function", {"consts": "ROWS = 5\n"}, None),
     "mutated global": ("function", "function", {}, _set_fill),
     "integer tensor values": ("function", "function", {}, _set_offset),

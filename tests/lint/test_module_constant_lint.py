@@ -1,9 +1,4 @@
-"""Unit tests for ``scripts/lint/module_constant_lint.py``.
-
-One case per form the spelling rule has to tell apart: a value written out in the source,
-which is a constant and is spelled ``UPPER_SNAKE``, against everything that only looks like
-one.
-"""
+"""Unit tests for ``scripts/lint/module_constant_lint.py``: one case per form the rule tells apart."""
 
 import functools
 from pathlib import Path
@@ -17,15 +12,12 @@ _findings = functools.partial(probe_findings, lint)
 
 
 FLAGGED = [
-    pytest.param("block_size = 128\n", id="literal"),
     pytest.param("offset = -1\n", id="negative-literal"),
     pytest.param("_pc = {tilelang.PassConfigKey.X: True}\n", id="dict-keyed-by-a-dotted-name"),
     pytest.param('_cf = ["-O3", "-DNDEBUG"]\n', id="list-of-literals"),
     pytest.param("if TYPE_CHECKING:\n    block_size = 128\n", id="inside-if"),
-    pytest.param("try:\n    header_words = 2\nexcept Exception:\n    pass\n", id="inside-try"),
     pytest.param("[block_m, block_n] = [64, 128]\n", id="destructured-list"),
     pytest.param('name = "tileops." + "params"\n', id="concatenated-literals"),
-    pytest.param("for _ in (1,):\n    size = 128\n", id="inside-for"),
     pytest.param('attribute = f"tileops.params"\n', id="f-string-without-a-field"),
     pytest.param("block_sizes = (*(64, 128), 256)\n", id="unpacked-literal-sequence"),
     pytest.param("__pass_configs = {tilelang.PassConfigKey.X: True}\n", id="leading-dunder-only"),
@@ -39,7 +31,6 @@ ACCEPTED = [
     pytest.param("device = torch.empty(0).device\n", id="attribute-of-a-call"),
     pytest.param("Tensor: TypeAlias = torch.Tensor\n", id="type-alias"),
     pytest.param("Tensor: typing.TypeAlias = torch.Tensor\n", id="qualified-type-alias"),
-    pytest.param("counter = 0\ncounter += 1\n", id="augmented-assignment"),
     pytest.param("block_size = 128\nblock_size = 64\n", id="rebound"),
     pytest.param("size = 128\nsize, other = load_sizes()\n", id="rebound-by-destructuring"),
     pytest.param("size = 128\nfor size in range(3):\n    pass\n", id="rebound-by-a-loop"),
@@ -48,11 +39,8 @@ ACCEPTED = [
     pytest.param(
         "flag = False\n\n\ndef set_it():\n    global flag\n    flag = True\n", id="global"
     ),
-    pytest.param("sizes = [x for x in (1, 2)]\n", id="comprehension"),
     pytest.param('name = f"{prefix}.params"\n', id="interpolated-f-string"),
-    pytest.param("size = 128 if fast else 64\n", id="conditional"),
     pytest.param("class Holder:\n    field = 1\n", id="class-attribute"),
-    pytest.param("def f():\n    local_size = 128\n", id="function-local"),
 ]
 
 

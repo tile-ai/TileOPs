@@ -108,56 +108,47 @@ def test_binary_arith_broadcast(op_cls, gen, a_shape, b_shape) -> None:
     check(ElementwiseWorkload(op_cls.__name__, (a, b)), op_cls(), a, b)
 
 
-class BinaryArithOpFixture(FixtureBase):
-    PARAMS = [
-        (
-            "op_cls, make_workload",
-            [
-                pytest.param(
-                    AddFwdOp, lambda n, d: BinarySameShapeCase(n, d, "AddFwdOp"), id="add"
-                ),
-                pytest.param(
-                    SubFwdOp, lambda n, d: BinarySameShapeCase(n, d, "SubFwdOp"), id="sub"
-                ),
-                pytest.param(
-                    MulFwdOp, lambda n, d: BinarySameShapeCase(n, d, "MulFwdOp"), id="mul"
-                ),
-                pytest.param(DivFwdOp, lambda n, d: BinaryPositiveCase(n, d, "DivFwdOp"), id="div"),
-                pytest.param(
-                    RemainderFwdOp,
-                    lambda n, d: BinaryPositiveCase(n, d, "RemainderFwdOp"),
-                    id="remainder",
-                ),
-                pytest.param(PowFwdOp, PowPositiveWorkload, id="pow"),
-                pytest.param(
-                    FloorDivideFwdOp,
-                    lambda n, d: BinaryPositiveCase(n, d, "FloorDivideFwdOp"),
-                    id="floor_divide",
-                ),
-                pytest.param(
-                    MaximumFwdOp,
-                    lambda n, d: BinarySameShapeCase(n, d, "MaximumFwdOp"),
-                    id="maximum",
-                ),
-                pytest.param(
-                    MinimumFwdOp,
-                    lambda n, d: BinarySameShapeCase(n, d, "MinimumFwdOp"),
-                    id="minimum",
-                ),
-            ],
-        ),
-        (
-            "n_total, dtype",
-            [
-                pytest.param(4_096, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(4_096, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(4_096, torch.float32, marks=pytest.mark.smoke),
-            ],
-        ),
-    ]
+_ARITH_OPS = [
+    ("add", AddFwdOp, lambda n, d: BinarySameShapeCase(n, d, "AddFwdOp")),
+    ("sub", SubFwdOp, lambda n, d: BinarySameShapeCase(n, d, "SubFwdOp")),
+    ("mul", MulFwdOp, lambda n, d: BinarySameShapeCase(n, d, "MulFwdOp")),
+    ("div", DivFwdOp, lambda n, d: BinaryPositiveCase(n, d, "DivFwdOp")),
+    ("remainder", RemainderFwdOp, lambda n, d: BinaryPositiveCase(n, d, "RemainderFwdOp")),
+    ("pow", PowFwdOp, PowPositiveWorkload),
+    ("floor_divide", FloorDivideFwdOp, lambda n, d: BinaryPositiveCase(n, d, "FloorDivideFwdOp")),
+    ("maximum", MaximumFwdOp, lambda n, d: BinarySameShapeCase(n, d, "MaximumFwdOp")),
+    ("minimum", MinimumFwdOp, lambda n, d: BinarySameShapeCase(n, d, "MinimumFwdOp")),
+]
+_ARITH_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+# test_div_matches_torch_bit_for_bit[same-*] runs the bfloat16 and float32 division.
+_COVERED = {("div", torch.bfloat16), ("div", torch.float32)}
+# The same-shape smoke cases of test_floor_ops_match_torch_on_special_values run these
+# kernels on a wider launch.
+_FULL_OPS = ("remainder", "floor_divide")
+_ARITH_CASES = [
+    (f"4096-dtype{i}-{name}", op_cls, make_workload, dtype, name in _FULL_OPS)
+    for i, dtype in enumerate(_ARITH_DTYPES)
+    for name, op_cls, make_workload in _ARITH_OPS
+    if (name, dtype) not in _COVERED
+]
 
 
-@BinaryArithOpFixture
+@pytest.mark.parametrize(
+    "op_cls, make_workload, n_total, dtype",
+    [
+        pytest.param(
+            op_cls,
+            make_workload,
+            4_096,
+            dtype,
+            id=case_id,
+            marks=pytest.mark.full if full else pytest.mark.smoke,
+        )
+        for case_id, op_cls, make_workload, dtype, full in sorted(
+            _ARITH_CASES, key=lambda case: case[-1]
+        )
+    ],
+)
 def test_binary_arith_op(op_cls, make_workload, n_total: int, dtype: torch.dtype) -> None:
     workload = make_workload(n_total, dtype)
     op = op_cls()
@@ -232,7 +223,6 @@ def test_floor_ops_match_torch_on_special_values(a_shape, b_shape, dtype) -> Non
 @pytest.mark.parametrize(
     "dtype, make_op, ref_fn",
     [
-        pytest.param(torch.bfloat16, DivFwdOp, torch.div, id="bfloat16-div"),
         pytest.param(
             torch.bfloat16,
             functools.partial(DivFwdOp, rounding_mode="trunc"),
@@ -260,7 +250,7 @@ def test_floor_ops_match_torch_on_special_values(a_shape, b_shape, dtype) -> Non
     ],
 )
 def test_16bit_div_matches_torch_bit_for_bit(a_shape, b_shape, dtype, make_op, ref_fn) -> None:
-    """The fast 16-bit divide gives torch's result bit for bit.
+    """The 16-bit truncating and floored divides give torch's result bit for bit.
 
     Random bit patterns put divisors past ``2**126`` and below ``2**-126`` among
     ordinary ones. Those are the divisors the floored ops' cheap tier declines,
@@ -421,10 +411,7 @@ def test_lerp_op(n_total: int, dtype: torch.dtype) -> None:
 
 @pytest.mark.parametrize(
     ("a_shape", "b_shape"),
-    [
-        pytest.param((2, 64, 128), (2, 64, 128), marks=pytest.mark.smoke),
-        pytest.param((3, 1), (1, 4), marks=pytest.mark.full),
-    ],
+    [pytest.param((3, 1), (1, 4), id="a_shape1-b_shape1", marks=pytest.mark.smoke)],
 )
 def test_lerp_number_weight_broadcast(a_shape, b_shape) -> None:
     a = torch.randn(a_shape, dtype=torch.float16, device=run_device())
@@ -656,16 +643,15 @@ def test_lerp_tensor_dtype_mismatch_rejected() -> None:
 # DivFwdOp rounding modes
 
 
-_DIV_ROUNDING_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-_DIV_ROUNDING_MODES = ["trunc", "floor"]
-
-
+# The other dtype and mode pairs run in the 16-bit bit-exact test and test_binary_arith_op's
+# floor_divide cases, which reach the same kernels.
 @pytest.mark.smoke
 @pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
-@pytest.mark.parametrize("rounding_mode", _DIV_ROUNDING_MODES)
-@pytest.mark.parametrize("dtype", _DIV_ROUNDING_DTYPES)
+@pytest.mark.parametrize(
+    "rounding_mode, dtype", [pytest.param("trunc", torch.float32, id="dtype2-trunc")]
+)
 def test_div_rounding_mode_eager(rounding_mode: str, dtype: torch.dtype) -> None:
-    """DivFwdOp(rounding_mode=...) matches torch.div for trunc and floor."""
+    """DivFwdOp(rounding_mode=...) matches torch.div."""
     shape = (64, 256)
     # Quotients of both signs, with b kept away from zero.
     a = torch.randn(*shape, dtype=dtype, device=run_device()) * 5.0
@@ -707,7 +693,7 @@ def _gen_int_pair(n: int, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tenso
     return a, b
 
 
-# Every integer dtype on one op; every op on int32 below.
+# Every integer dtype on add; every other op on int32 below.
 class BinaryArithIntDtypeFixture(FixtureBase):
     PARAMS = [
         ("dtype", [pytest.param(dt, marks=pytest.mark.smoke) for dt in _BINARY_INT_DTYPES]),
@@ -728,7 +714,7 @@ class BinaryArithOpIntFixture(FixtureBase):
             "op_cls",
             [
                 pytest.param(op_cls, marks=pytest.mark.smoke)
-                for op_cls in [*_FULL_UNION_OPS, SubFwdOp]
+                for op_cls in [MulFwdOp, MaximumFwdOp, MinimumFwdOp, SubFwdOp]
             ],
         ),
     ]

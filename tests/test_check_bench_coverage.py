@@ -4,22 +4,16 @@ Which op a benchmark measured is read out of a run's JUnit report, so the cases 
 reports: one per state an op's manifest calls can be in.
 """
 
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
+from scripts import check_bench_coverage as coverage
+
 pytestmark = [pytest.mark.smoke, pytest.mark.structural]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location(
-    "check_bench_coverage", REPO_ROOT / "scripts" / "check_bench_coverage.py"
-)
-coverage = importlib.util.module_from_spec(_spec)
-sys.modules["check_bench_coverage"] = coverage
-_spec.loader.exec_module(coverage)
 
 _ENTRY = yaml.safe_load((REPO_ROOT / "tests" / "manifest_cases.yaml").read_text())["entries"][
     "SiLUAndMulFwdOp"
@@ -117,7 +111,8 @@ class TestVerdicts:
 class TestExitCodes:
     """An audit that reached no conclusion must not read as a passed one."""
 
-    @pytest.mark.parametrize("outcome", ["failure", "error"])
+    # "error" takes the same unsuccessful-tag branch as "failure".
+    @pytest.mark.parametrize("outcome", ["failure"])
     def test_unsuccessful_cases_fail_even_with_complete_coverage(
         self, tmp_path, monkeypatch, outcome
     ):

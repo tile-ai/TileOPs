@@ -51,16 +51,60 @@ class GLAChunkFwdFixture(FixtureBase):
                 pytest.param(2, 64, 2, 64, 64, 64, torch.float32, False, marks=pytest.mark.smoke),
                 pytest.param(2, 64, 2, 64, 64, 64, torch.float16, False, marks=pytest.mark.smoke),
                 pytest.param(2, 64, 2, 64, 64, 64, torch.bfloat16, False, marks=pytest.mark.smoke),
+                # Several chunks per dtype: float32 here, float16 next, bfloat16 in
+                # test_gla_fwd_carries_the_initial_state.
                 pytest.param(1, 128, 4, 64, 64, 64, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(1, 128, 4, 64, 64, 64, torch.float16, False, marks=pytest.mark.full),
-                pytest.param(1, 128, 4, 64, 64, 64, torch.bfloat16, False, marks=pytest.mark.full),
-                pytest.param(2, 256, 4, 64, 64, 64, torch.float16, False, marks=pytest.mark.full),
+                pytest.param(
+                    2,
+                    256,
+                    4,
+                    64,
+                    64,
+                    64,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="2-256-4-64-64-64-dtype6-False",
+                ),
                 # A 16-token chunk runs the chunk-parallel launches on one warp.
-                pytest.param(1, 128, 2, 64, 64, 16, torch.bfloat16, False, marks=pytest.mark.full),
+                pytest.param(
+                    1,
+                    128,
+                    2,
+                    64,
+                    64,
+                    16,
+                    torch.bfloat16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-128-2-64-64-16-dtype7-False",
+                ),
                 # 80 heads fit one wave only as whole 64-row states.
-                pytest.param(1, 64, 80, 64, 64, 64, torch.bfloat16, False, marks=pytest.mark.full),
+                pytest.param(
+                    1,
+                    64,
+                    80,
+                    64,
+                    64,
+                    64,
+                    torch.bfloat16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-64-80-64-64-64-dtype8-False",
+                ),
                 # 128 key channels form the attention factors in two 64-channel tiles.
-                pytest.param(1, 128, 2, 128, 128, 32, torch.float16, False, marks=pytest.mark.full),
+                pytest.param(
+                    1,
+                    128,
+                    2,
+                    128,
+                    128,
+                    32,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-128-2-128-128-32-dtype9-False",
+                ),
                 # Tuned mode: a candidate that fails to build fails the case.
                 pytest.param(
                     1,
@@ -75,6 +119,7 @@ class GLAChunkFwdFixture(FixtureBase):
                         pytest.mark.full,
                         pytest.mark.filterwarnings("error:Autotune:RuntimeWarning"),
                     ],
+                    id="1-128-4-64-64-64-dtype10-True",
                 ),
             ],
         ),
@@ -202,20 +247,70 @@ class GLAChunkBwdFixture(FixtureBase):
                 pytest.param(2, 64, 2, 64, 64, 64, torch.float32, False, marks=pytest.mark.smoke),
                 pytest.param(2, 64, 2, 64, 64, 64, torch.float16, False, marks=pytest.mark.smoke),
                 pytest.param(2, 64, 2, 64, 64, 64, torch.bfloat16, False, marks=pytest.mark.smoke),
-                pytest.param(1, 128, 4, 64, 64, 64, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(1, 128, 4, 64, 64, 64, torch.float16, False, marks=pytest.mark.full),
-                pytest.param(1, 128, 4, 64, 64, 64, torch.bfloat16, False, marks=pytest.mark.full),
-                pytest.param(1, 256, 4, 64, 192, 32, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(1, 256, 4, 128, 128, 32, torch.float16, False, marks=pytest.mark.full),
+                # The dh walk over several chunks at 64 / 64 runs per dtype in
+                # test_gla_chunk_fwd_feeds_bwd and the split-factor regression.
                 pytest.param(
-                    1, 256, 4, 128, 128, 32, torch.bfloat16, False, marks=pytest.mark.full
+                    1,
+                    256,
+                    4,
+                    64,
+                    192,
+                    32,
+                    torch.float32,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-256-4-64-192-32-dtype6-False",
+                ),
+                pytest.param(
+                    1,
+                    256,
+                    4,
+                    128,
+                    128,
+                    32,
+                    torch.bfloat16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-256-4-128-128-32-dtype8-False",
                 ),
                 # Mixed head dimensions.
-                pytest.param(1, 256, 4, 128, 64, 32, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(1, 256, 4, 64, 128, 64, torch.float16, False, marks=pytest.mark.full),
-                pytest.param(1, 256, 4, 64, 128, 64, torch.bfloat16, False, marks=pytest.mark.full),
+                pytest.param(
+                    1,
+                    256,
+                    4,
+                    128,
+                    64,
+                    32,
+                    torch.float32,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-256-4-128-64-32-dtype9-False",
+                ),
+                pytest.param(
+                    1,
+                    256,
+                    4,
+                    64,
+                    128,
+                    64,
+                    torch.bfloat16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-256-4-64-128-64-dtype11-False",
+                ),
                 # Tuned mode.
-                pytest.param(1, 256, 4, 128, 128, 32, torch.float16, True, marks=pytest.mark.full),
+                pytest.param(
+                    1,
+                    256,
+                    4,
+                    128,
+                    128,
+                    32,
+                    torch.float16,
+                    True,
+                    marks=pytest.mark.full,
+                    id="1-256-4-128-128-32-dtype12-True",
+                ),
                 # At chunk 128, head dims 64 / 64, the backward fits only SM90's shared memory.
                 pytest.param(
                     1,
@@ -227,6 +322,7 @@ class GLAChunkBwdFixture(FixtureBase):
                     torch.bfloat16,
                     False,
                     marks=(pytest.mark.full, pytest.mark.sm90),
+                    id="1-256-2-64-64-128-dtype13-False",
                 ),
             ],
         ),
@@ -535,9 +631,7 @@ def test_gla_fwd_roofline_counts_packed_states(seeded: bool) -> None:
     [
         pytest.param(torch.float16, 128, 64, marks=pytest.mark.smoke, id="fp16-128-64"),
         pytest.param(torch.bfloat16, 128, 64, marks=pytest.mark.smoke, id="bf16-128-64"),
-        pytest.param(torch.float16, 128, 128, marks=pytest.mark.full, id="fp16-128-128"),
         pytest.param(torch.bfloat16, 128, 128, marks=pytest.mark.full, id="bf16-128-128"),
-        pytest.param(torch.float16, 1024, 64, marks=pytest.mark.full, id="fp16-1024-64"),
         pytest.param(torch.bfloat16, 1024, 64, marks=pytest.mark.full, id="bf16-1024-64"),
     ],
 )
@@ -750,13 +844,37 @@ class GLADecodeFixture(FixtureBase):
                 pytest.param(1, 4, 64, 64, torch.float32, False, marks=pytest.mark.smoke),
                 pytest.param(1, 4, 64, 64, torch.float16, False, marks=pytest.mark.smoke),
                 pytest.param(1, 4, 64, 64, torch.bfloat16, False, marks=pytest.mark.smoke),
-                pytest.param(2, 8, 64, 64, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(2, 4, 128, 128, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(2, 8, 64, 64, torch.float16, False, marks=pytest.mark.full),
-                pytest.param(2, 8, 64, 64, torch.bfloat16, False, marks=pytest.mark.full),
+                pytest.param(
+                    2,
+                    4,
+                    128,
+                    128,
+                    torch.float32,
+                    False,
+                    marks=pytest.mark.full,
+                    id="2-4-128-128-dtype4-False",
+                ),
                 # A key dim the default key tile covers in one tile: one state copy a step.
-                pytest.param(1, 4, 16, 64, torch.float32, False, marks=pytest.mark.full),
-                pytest.param(1, 4, 16, 64, torch.float16, False, marks=pytest.mark.full),
+                pytest.param(
+                    1,
+                    4,
+                    16,
+                    64,
+                    torch.float32,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-4-16-64-dtype7-False",
+                ),
+                pytest.param(
+                    1,
+                    4,
+                    16,
+                    64,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="1-4-16-64-dtype8-False",
+                ),
             ],
         ),
     ]
@@ -776,6 +894,20 @@ class GLADecodeSliceFixture(FixtureBase):
             ],
         ),
     ]
+
+
+# One case per decode kernel; test_gla_decode checks each dtype and extent.
+_DECODE_PER_KERNEL = pytest.mark.parametrize(
+    "batch, heads, dim_k, dim_v, dtype",
+    [
+        pytest.param(
+            1, 4, 64, 64, torch.float32, marks=pytest.mark.smoke, id="1-4-64-64-dtype0-False"
+        ),
+        pytest.param(
+            1, 4, 64, 64, torch.bfloat16, marks=pytest.mark.smoke, id="1-4-64-64-dtype2-False"
+        ),
+    ],
+)
 
 
 @GLADecodeFixture
@@ -810,14 +942,9 @@ def test_gla_decode_value_slice(
     check(workload, GLARecurrentFwdOp(), *workload.gen_inputs())
 
 
-@GLADecodeFixture
+@_DECODE_PER_KERNEL
 def test_gla_decode_multi_step(
-    batch: int,
-    heads: int,
-    dim_k: int,
-    dim_v: int,
-    dtype: torch.dtype,
-    tune: bool,
+    batch: int, heads: int, dim_k: int, dim_v: int, dtype: torch.dtype
 ) -> None:
     """Sequential decode steps propagate the state."""
     torch.manual_seed(42)
@@ -825,8 +952,6 @@ def test_gla_decode_multi_step(
     B, H, DK, DV = batch, heads, dim_k, dim_v
 
     op = GLARecurrentFwdOp()
-    if tune:
-        op.request_tune()
 
     state_op = torch.zeros(B, H, DK, DV, device=run_device(), dtype=dtype)
     state_ref = torch.zeros(B, H, DK, DV, device=run_device(), dtype=dtype)
@@ -849,14 +974,9 @@ def test_gla_decode_multi_step(
 
 
 @pytest.mark.cuda_only("cuda-reference")
-@GLADecodeFixture
+@_DECODE_PER_KERNEL
 def test_gla_decode_vs_fla(
-    batch: int,
-    heads: int,
-    dim_k: int,
-    dim_v: int,
-    dtype: torch.dtype,
-    tune: bool,
+    batch: int, heads: int, dim_k: int, dim_v: int, dtype: torch.dtype
 ) -> None:
     """Compare TileOPs GLA decode against FLA fused_recurrent_gla with T=1."""
     torch.manual_seed(42)
@@ -887,8 +1007,6 @@ def test_gla_decode_vs_fla(
     o_fla = o_fla.squeeze(1).to(dtype)
 
     op = GLARecurrentFwdOp(scale=scale)
-    if tune:
-        op.request_tune()
     with torch.no_grad():
         o_tile, s_tile = op(q, k, v, gk, state)
 

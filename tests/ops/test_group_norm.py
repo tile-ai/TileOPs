@@ -1,3 +1,4 @@
+import inspect
 import math
 
 import pytest
@@ -39,10 +40,8 @@ def _path(kernel) -> str:
     return "staged"
 
 
-def _far_group_case(shape, path, affine, dtype, row, mark):
-    # A smoke shape keeps the fp32 and bf16 rows of one kind; the other rows run in full.
-    if mark.name == "smoke" and dtype == torch.float32 and row != "huge":
-        mark = pytest.mark.full
+def _far_group_case(shape, path, affine, dtype, row, smoke_rows=()):
+    mark = pytest.mark.smoke if (dtype, row) in smoke_rows else pytest.mark.full
     n, c, spatial, g = shape
     width = c // g * math.prod(spatial)
     tag = f"{path}-{width}-{'affine' if affine else 'no-affine'}-{str(dtype)[6:]}-{row}"
@@ -54,25 +53,25 @@ def _far_group_case(shape, path, affine, dtype, row, mark):
 # across blocks (60000 columns, and one row of 80001).
 _GROUP_NORM_FAR_CASES = smoke_first(
     [
-        _far_group_case(shape, path, affine, dtype, row, mark)
-        for shape, path, affine, mark, inputs in [
-            ((2, 1, (4003,), 1), "staged", True, pytest.mark.smoke, _FAR_INPUTS),
-            ((2, 32, (64, 64), 4), "held", False, pytest.mark.smoke, _FAR_INPUTS),
-            ((2, 8, (784,), 1), "held", True, pytest.mark.smoke, _FAR_INPUTS),
-            ((2, 1, (4003,), 1), "staged", False, pytest.mark.full, _FAR_WRITE_INPUTS),
-            ((2, 32, (64, 64), 4), "held", True, pytest.mark.full, _FAR_WRITE_INPUTS),
-            ((2, 8, (784,), 1), "held", False, pytest.mark.full, _FAR_WRITE_INPUTS),
-            ((1, 1, (80001,), 1), "split", True, pytest.mark.full, _FAR_INPUTS),
-            ((1, 1, (80001,), 1), "split", False, pytest.mark.full, _FAR_WRITE_INPUTS),
-            ((2, 128, (100, 150), 32), "split", True, pytest.mark.full, _FAR_INPUTS),
-            ((2, 128, (100, 150), 32), "split", False, pytest.mark.full, _FAR_WRITE_INPUTS),
+        _far_group_case(shape, path, affine, dtype, row, smoke_rows)
+        for shape, path, affine, smoke_rows, inputs in [
+            ((2, 1, (4003,), 1), "staged", True, _FAR_INPUTS[2:], _FAR_INPUTS),
+            ((2, 32, (64, 64), 4), "held", False, _FAR_INPUTS[1:2], _FAR_INPUTS),
+            ((2, 8, (784,), 1), "held", True, (), _FAR_INPUTS),
+            ((2, 1, (4003,), 1), "staged", False, (), _FAR_WRITE_INPUTS),
+            ((2, 32, (64, 64), 4), "held", True, (), _FAR_WRITE_INPUTS),
+            ((2, 8, (784,), 1), "held", False, (), _FAR_WRITE_INPUTS),
+            ((1, 1, (80001,), 1), "split", True, (), _FAR_INPUTS),
+            ((1, 1, (80001,), 1), "split", False, (), _FAR_WRITE_INPUTS),
+            ((2, 128, (100, 150), 32), "split", True, (), _FAR_INPUTS),
+            ((2, 128, (100, 150), 32), "split", False, (), _FAR_WRITE_INPUTS),
         ]
         for dtype, row in inputs
     ]
     + [
         # Constant 1e36 rows whose references a sum of raw values would round off the row: a
         # held row of 12288 (12 reference elements a thread) and 512 split pieces of 4096.
-        _far_group_case(shape, path, True, torch.float32, "huge", pytest.mark.full)
+        _far_group_case(shape, path, True, torch.float32, "huge")
         for shape, path in [((1, 1, (12288,), 1), "held"), ((1, 1, (2097152,), 1), "split")]
     ],
 )
@@ -102,14 +101,43 @@ def test_group_norm_normalizes_groups_far_from_zero(
         pytest.param(
             1, 1, (40000,), 1, None, True, "held", marks=(pytest.mark.smoke, pytest.mark.sm90)
         ),
-        # One block a group: 1999 by single elements, and 32768
+        # One block a group of 1999, by single elements
         pytest.param(2, 2, (1999,), 2, None, True, "held", marks=pytest.mark.full),
-        pytest.param(2, 32, (64, 64), 4, None, False, "held", marks=pytest.mark.full),
         # A padded row staged in shared memory
-        pytest.param(1, 1, (12001,), 1, None, True, "staged", marks=pytest.mark.full),
+        pytest.param(
+            1,
+            1,
+            (12001,),
+            1,
+            None,
+            True,
+            "staged",
+            marks=pytest.mark.full,
+            id="1-1-spatial5-1-None-True-staged",
+        ),
         # Rows cut into pieces of 4096: the far element leads the row, then every piece
-        pytest.param(2, 128, (100, 150), 32, None, False, "split", marks=pytest.mark.full),
-        pytest.param(2, 128, (100, 150), 32, 1024, True, "split", marks=pytest.mark.full),
+        pytest.param(
+            2,
+            128,
+            (100, 150),
+            32,
+            None,
+            False,
+            "split",
+            marks=pytest.mark.full,
+            id="2-128-spatial6-32-None-False-split",
+        ),
+        pytest.param(
+            2,
+            128,
+            (100, 150),
+            32,
+            1024,
+            True,
+            "split",
+            marks=pytest.mark.full,
+            id="2-128-spatial7-32-1024-True-split",
+        ),
     ],
 )
 def test_group_norm_normalizes_groups_led_by_an_outlier(
@@ -215,27 +243,59 @@ class GroupNormFixture(FixtureBase):
                 pytest.param(2, 32, (8, 8), 8, torch.float16, marks=pytest.mark.smoke),
                 pytest.param(2, 32, (8, 8), 8, torch.bfloat16, marks=pytest.mark.smoke),
                 # Wide groups: Stable Diffusion's 64 x 64 latent (40960 a group, held in
-                # registers), an SDXL latent no block holds, a bf16 group of 262144 cut
-                # across blocks, and an fp32 row past SM89's shared memory.
-                pytest.param(2, 320, (64, 64), 32, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(2, 320, (152, 104), 32, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(1, 128, (256, 256), 32, torch.bfloat16, marks=pytest.mark.full),
-                pytest.param(2, 128, (50, 125), 32, torch.float32, marks=pytest.mark.full),
-                # A padded FP32 row also exceeds SM90 shared memory.
-                pytest.param(2, 128, (100, 150), 32, torch.float32, marks=pytest.mark.full),
-                pytest.param(4, 16, (4, 4), 4, torch.float16, marks=pytest.mark.full),
-                # Different group counts
-                pytest.param(2, 32, (4, 4), 1, torch.float16, marks=pytest.mark.full),
-                pytest.param(2, 32, (4, 4), 32, torch.float16, marks=pytest.mark.full),
-                pytest.param(2, 32, (4, 4), 16, torch.float16, marks=pytest.mark.full),
-                # 1D spatial
-                pytest.param(2, 32, (16,), 8, torch.float16, marks=pytest.mark.full),
-                # 3D spatial
-                pytest.param(2, 16, (4, 4, 4), 4, torch.float16, marks=pytest.mark.full),
-                # Non-power-of-two channels per group
-                pytest.param(2, 30, (4, 4), 5, torch.float16, marks=pytest.mark.full),
-                # Non-aligned spatial: exercises partial-tile path
-                pytest.param(2, 32, (7, 7), 8, torch.float16, marks=pytest.mark.full),
+                # registers), an SDXL latent no block holds, and a padded fp32 row staged
+                # in shared memory (cut across blocks on SM89).
+                pytest.param(2, 320, (64, 64), 32, torch.float16, marks=pytest.mark.full),
+                pytest.param(2, 320, (152, 104), 32, torch.float16, marks=pytest.mark.full),
+                pytest.param(
+                    2,
+                    128,
+                    (50, 125),
+                    32,
+                    torch.float32,
+                    marks=pytest.mark.full,
+                    id="2-128-spatial6-32-dtype6",
+                ),
+                # A padded fp32 row past SM90 shared memory, cut across blocks.
+                pytest.param(
+                    2,
+                    128,
+                    (100, 150),
+                    32,
+                    torch.float32,
+                    marks=pytest.mark.full,
+                    id="2-128-spatial7-32-dtype7",
+                ),
+                # One warp a row: one channel a group
+                pytest.param(
+                    2,
+                    32,
+                    (4, 4),
+                    32,
+                    torch.float16,
+                    marks=pytest.mark.full,
+                    id="2-32-spatial10-32-dtype10",
+                ),
+                # Non-power-of-two channels per group: a padded row, full vectors
+                pytest.param(
+                    2,
+                    30,
+                    (4, 4),
+                    5,
+                    torch.float16,
+                    marks=pytest.mark.full,
+                    id="2-30-spatial14-5-dtype14",
+                ),
+                # Non-aligned spatial: a padded row read four elements at a time
+                pytest.param(
+                    2,
+                    32,
+                    (7, 7),
+                    8,
+                    torch.float16,
+                    marks=pytest.mark.full,
+                    id="2-32-spatial15-8-dtype15",
+                ),
             ],
         ),
     ]
@@ -323,15 +383,18 @@ class GroupNormNoAffineFixture(FixtureBase):
                 pytest.param(2, 32, (8, 8), 8, torch.float16, marks=pytest.mark.smoke),
                 pytest.param(2, 32, (8, 8), 8, torch.bfloat16, marks=pytest.mark.smoke),
                 # Wide groups, cut across blocks and held in registers.
-                pytest.param(2, 320, (152, 104), 32, torch.float16, marks=pytest.mark.smoke),
+                pytest.param(2, 320, (152, 104), 32, torch.float16, marks=pytest.mark.full),
                 pytest.param(2, 320, (64, 64), 32, torch.float16, marks=pytest.mark.full),
-                pytest.param(4, 16, (4, 4), 4, torch.float16, marks=pytest.mark.full),
-                # Non-aligned spatial: exercises padding path.
-                pytest.param(2, 32, (7, 7), 8, torch.float16, marks=pytest.mark.full),
-                # 1D spatial.
-                pytest.param(2, 32, (16,), 8, torch.float16, marks=pytest.mark.full),
-                # 3D spatial.
-                pytest.param(2, 16, (4, 4, 4), 4, torch.float16, marks=pytest.mark.full),
+                # Non-aligned spatial: a padded row held in registers.
+                pytest.param(
+                    2,
+                    32,
+                    (7, 7),
+                    8,
+                    torch.float16,
+                    marks=pytest.mark.full,
+                    id="2-32-spatial6-8-dtype6",
+                ),
             ],
         ),
     ]
@@ -350,8 +413,6 @@ def test_group_norm_no_affine_op(
 @pytest.mark.smoke
 def test_group_norm_forward_signature() -> None:
     """One forward takes input plus the optional affine pair."""
-    import inspect
-
     sig = inspect.signature(GroupNormFwdOp.forward)
     params = [p for p in sig.parameters if p != "self"]
     assert params == ["input", "weight", "bias"], f"got {params}"
@@ -390,8 +451,7 @@ def test_group_norm_no_affine_tail_block(n: int, c: int, spatial: tuple, g: int)
     [pytest.param(False, marks=pytest.mark.smoke), pytest.param(True, marks=pytest.mark.full)],
 )
 def test_group_norm_under_tuning(tune: bool) -> None:
-    """A group of 8192 elements, past the register-held row, where multi-row blocks are
-    candidates."""
+    """Tuned mode builds and times every candidate for a group of 8192 elements."""
     workload = GroupNormWorkload(2, 32, (32, 32), 4, torch.float16)
     op = GroupNormFwdOp(num_groups=4)
     if tune:

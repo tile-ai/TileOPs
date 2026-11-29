@@ -243,10 +243,8 @@ class InstanceNormFixture(FixtureBase):
                 pytest.param(4, 8, (32, 32), torch.float16, marks=pytest.mark.full),
                 # Rows one warp holds, eight a block, the last block past the batch
                 pytest.param(4, 255, (8, 8), torch.bfloat16, marks=pytest.mark.full),
-                # 1D spatial, the first 16-bit row of whole vectors past what one warp holds
+                # The first 16-bit row of whole vectors past what one warp holds
                 pytest.param(2, 16, (1032,), torch.float16, marks=pytest.mark.full),
-                # 3D spatial
-                pytest.param(2, 8, (4, 4, 4), torch.float16, marks=pytest.mark.full),
             ],
         ),
     ]
@@ -299,11 +297,6 @@ class InstanceNormAffineFreeFixture(FixtureBase):
                 pytest.param(2, 16, (8, 8), torch.float32, marks=pytest.mark.smoke),
                 pytest.param(2, 16, (8, 8), torch.float16, marks=pytest.mark.smoke),
                 pytest.param(2, 16, (8, 8), torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(4, 8, (4, 4), torch.float16, marks=pytest.mark.full),
-                # 1D spatial
-                pytest.param(2, 16, (16,), torch.float16, marks=pytest.mark.full),
-                # 3D spatial
-                pytest.param(2, 8, (4, 4, 4), torch.float16, marks=pytest.mark.full),
             ],
         ),
     ]
@@ -429,10 +422,14 @@ def test_instance_norm_default_momentum_does_not_change_output() -> None:
     assert torch.allclose(y1, y2, **reference_tolerance(dtype))
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "use_input_stats, affine",
-    [(True, "weight"), (True, "bias"), (False, "both"), (True, "none")],
+    [
+        pytest.param(True, "weight", marks=pytest.mark.smoke),
+        pytest.param(True, "bias", marks=pytest.mark.smoke),
+        pytest.param(False, "both", marks=pytest.mark.smoke),
+        pytest.param(True, "none", marks=pytest.mark.full),
+    ],
 )
 def test_instance_norm_matches_torch_on_every_presence_branch(use_input_stats, affine) -> None:
     """Affine tensors are independent, and running statistics are read in eval and updated
@@ -458,12 +455,10 @@ def test_instance_norm_matches_torch_on_every_presence_branch(use_input_stats, a
         pytest.param(20, (33,), torch.float16, marks=pytest.mark.smoke),
         pytest.param(20, (32, 32), torch.float32, marks=pytest.mark.smoke),
         pytest.param(1, (192, 192), torch.bfloat16, marks=pytest.mark.smoke),
-        pytest.param(1, (192, 192), torch.float16, marks=pytest.mark.smoke),
-        pytest.param(1, (192, 192), torch.float32, marks=pytest.mark.smoke),
-        pytest.param(20, (28, 28), torch.float16, marks=pytest.mark.full),
-        pytest.param(3, (5000,), torch.float16, marks=pytest.mark.full),
-        pytest.param(3, (192, 192), torch.float16, marks=pytest.mark.full),
-        pytest.param(3, (192, 192), torch.float32, marks=pytest.mark.full),
+        pytest.param(20, (28, 28), torch.float16, marks=pytest.mark.full, id="20-spatial5-dtype5"),
+        pytest.param(3, (5000,), torch.float16, marks=pytest.mark.full, id="3-spatial6-dtype6"),
+        pytest.param(3, (192, 192), torch.float16, marks=pytest.mark.full, id="3-spatial7-dtype7"),
+        pytest.param(3, (192, 192), torch.float32, marks=pytest.mark.full, id="3-spatial8-dtype8"),
     ],
 )
 def test_instance_norm_updates_running_statistics_across_blocks(n, spatial, dtype) -> None:

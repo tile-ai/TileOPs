@@ -44,7 +44,8 @@ def test_argreduce_rows(op_kind: str, m: int, n: int, dtype: torch.dtype) -> Non
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("op_kind", list(_OPS))
+# argmin shares the op's view handling, and its row kernel is in test_argreduce_rows.
+@pytest.mark.parametrize("op_kind", ["argmax"])
 @pytest.mark.parametrize("view", ["strided", "1d", "4d"])
 def test_argreduce_views(op_kind: str, view: str) -> None:
     """A strided view, a 1-D row, and leading axes folded into rows."""
@@ -53,22 +54,32 @@ def test_argreduce_views(op_kind: str, view: str) -> None:
     _check(op_kind, x[:, :512] if view == "strided" else x, -1)
 
 
+def _dim_case(slot: int, k: str, shape: tuple, dim: int, keepdim: bool, dtype, marks):
+    return pytest.param(
+        k,
+        shape,
+        dim,
+        keepdim,
+        dtype,
+        marks=marks,
+        id=f"{k}-shape{slot}-{dim}-{keepdim}-dtype{slot}",
+    )
+
+
 def _dim_cases() -> list:
-    """The strided kernel at each dtype, then a long and a middle axis and keepdim."""
+    """The strided kernel at each dtype and with keepdim, then a long and a middle axis."""
+    smoke, full = pytest.mark.smoke, pytest.mark.full
+    dtypes = (torch.float16, torch.bfloat16, torch.float32)
     cases = [
-        pytest.param(k, (4, 8, 256), 0, False, dtype, marks=pytest.mark.smoke)
-        for k in _OPS
-        for dtype in (torch.float16, torch.bfloat16, torch.float32)
+        _dim_case(3 * i + j, k, (4, 8, 256), 0, False, dt, smoke)
+        for i, k in enumerate(_OPS)
+        for j, dt in enumerate(dtypes)
     ]
-    cases += [
-        pytest.param(k, (2, 4, 8, 256), 0, True, torch.float16, marks=pytest.mark.smoke)
-        for k in _OPS
-    ]
-    for k in _OPS:
+    cases.append(_dim_case(6, "argmax", (2, 4, 8, 256), 0, True, torch.float16, smoke))
+    for k, base in (("argmax", 8), ("argmin", 11)):
         cases += [
-            pytest.param(k, (512, 4, 32), 0, False, torch.float16, marks=pytest.mark.full),
-            pytest.param(k, (4, 32, 512), 1, False, torch.float16, marks=pytest.mark.full),
-            pytest.param(k, (4, 32, 512), -1, True, torch.bfloat16, marks=pytest.mark.full),
+            _dim_case(base, k, (512, 4, 32), 0, False, torch.float16, full),
+            _dim_case(base + 1, k, (4, 32, 512), 1, False, torch.float16, full),
         ]
     return cases
 
@@ -117,9 +128,7 @@ def test_argreduce_rejects_multidim(op_kind: str, dim) -> None:
             for k in _OPS
             for dtype in (torch.float16, torch.bfloat16, torch.float32)
         ],
-        *[pytest.param(k, (4, 8, 32), torch.float16, marks=pytest.mark.smoke) for k in _OPS],
-        # A flat size off the vector width.
-        *[pytest.param(k, (10, 30), torch.float16, marks=pytest.mark.full) for k in _OPS],
+        pytest.param("argmax", (4, 8, 32), torch.float16, marks=pytest.mark.smoke),
     ],
 )
 def test_argreduce_dim_none(op_kind: str, shape: tuple, dtype: torch.dtype) -> None:
@@ -135,11 +144,11 @@ def test_argreduce_dim_none(op_kind: str, shape: tuple, dtype: torch.dtype) -> N
 
 @pytest.mark.smoke
 @pytest.mark.parametrize(
-    ("op_kind", "dtype"),
-    [("argmax", torch.float16), ("argmin", torch.bfloat16)],
+    ("op_kind", "dtype"), [pytest.param("argmin", torch.bfloat16, id="argmin-dtype1")]
 )
 def test_argreduce_large_n(op_kind: str, dtype: torch.dtype) -> None:
-    """The multi-CTA path supports the LM-head workload without tiling skips."""
+    """The multi-CTA path supports the LM-head workload without tiling skips; argmax's is in
+    test_argmax_wide_rows_under_tuning."""
     _check(op_kind, torch.randn(4, 102400, dtype=dtype, device=run_device()), -1)
 
 

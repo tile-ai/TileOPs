@@ -26,6 +26,10 @@ def _check(op_kind: str, x: torch.Tensor, dim=-1, keepdim: bool = False) -> None
 
 
 def _row_cases() -> list:
+    """Every ord at every dtype is smoke: the dtype sets the fold's vector width and the ord
+    its preparation and combine. Then per ord: a row long enough for the fold's held loop,
+    fp32 rows of 75 whole vectors that leave a warp partly active, and fp16 rows off the
+    16-byte vector, which the shared-memory kernel takes."""
     cases = [
         pytest.param(k, 128, 512, dtype, marks=pytest.mark.smoke)
         for k in _ORD_MAP
@@ -47,10 +51,14 @@ def test_vector_norm_rows(op_kind: str, m: int, n: int, dtype: torch.dtype) -> N
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("op_kind", list(_ORD_MAP))
-@pytest.mark.parametrize("view", ["strided", "1d", "4d"])
+@pytest.mark.parametrize(
+    "view, op_kind",
+    [("strided", "l1"), ("1d", "l2"), ("4d", "inf")],
+    ids=["strided-l1", "1d-l2", "4d-inf"],
+)
 def test_vector_norm_views(op_kind: str, view: str) -> None:
-    """A strided view, a 1-D row, and leading axes folded into rows."""
+    """A strided view, a 1-D row, and leading axes folded into rows; the op reshapes each
+    the same way for every ord."""
     shape = {"strided": (128, 1024), "1d": (512,), "4d": (2, 4, 8, 512)}[view]
     x = torch.randn(*shape, dtype=torch.float16, device=run_device())
     _check(op_kind, x[:, :512] if view == "strided" else x)
@@ -89,16 +97,11 @@ def test_inf_nan_propagation(m: int, n: int, dtype: torch.dtype) -> None:
     "op_kind, dtype, shape, dim, keepdim",
     [
         pytest.param(k, dtype, shape, dim, keepdim, marks=mark, id=f"{k}-{form}")
-        for k, dtype, mark in (
-            ("l1", torch.float16, pytest.mark.smoke),
-            ("l2", torch.float32, pytest.mark.smoke),
-            ("inf", torch.float16, pytest.mark.full),
-        )
-        for form, shape, dim, keepdim in (
-            ("dim0", (64, 512), 0, False),
-            ("dim1-3d", (4, 64, 512), 1, False),
-            ("keepdim", (32, 512), -1, True),
-            ("dim0-keepdim", (64, 512), 0, True),
+        for k, dtype, mark, form, shape, dim, keepdim in (
+            ("l1", torch.float16, pytest.mark.smoke, "dim0", (64, 512), 0, False),
+            ("l2", torch.float32, pytest.mark.smoke, "dim1-3d", (4, 64, 512), 1, False),
+            ("l2", torch.float32, pytest.mark.smoke, "keepdim", (32, 512), -1, True),
+            ("inf", torch.float16, pytest.mark.full, "dim0-keepdim", (64, 512), 0, True),
         )
     ],
 )

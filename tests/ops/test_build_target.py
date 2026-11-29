@@ -6,7 +6,6 @@ import torch
 from tests.build_target_facts import arch, compiles, described, other_arch, sm
 from tests.workload_test_base import check
 from tileops.norm import RMSNormFwdOp
-from workloads.device import run_device
 from workloads.norm import RMSNormWorkload
 
 pytestmark = [pytest.mark.in_tree_kernels, pytest.mark.smoke]
@@ -34,14 +33,12 @@ def test_an_op_on_another_target_builds_its_own_program():
     assert len(built) == len(real) + len(other)
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs a second CUDA device")
-def test_one_op_on_two_targets_builds_for_each():
+def test_one_op_on_two_targets_builds_for_each(two_devices):
     """A first launch on a non-current device must compile for that device and reuse its program."""
     # Another shape than the other test, so no build of the described target precedes this one.
     workload = RMSNormWorkload(32, 2048, torch.float16)
-    kind = torch.device(run_device()).type
-    first = [t.to(torch.device(kind, 0)) for t in workload.gen_inputs()]
-    second = [t.to(torch.device(kind, 1)) for t in first]
+    first = [t.to(two_devices[0]) for t in workload.gen_inputs()]
+    second = [t.to(two_devices[1]) for t in first]
     op = RMSNormFwdOp((2048,), eps=workload.eps)
     with (
         described({1: {"arch": other_arch(1)}}),

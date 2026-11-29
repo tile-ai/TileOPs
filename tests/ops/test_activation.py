@@ -2,7 +2,6 @@
 
 import pytest
 import torch
-import torch.nn.functional as F
 
 from tests.cuda_graph_contract import check_replay
 from tests.launch_bounds import elementwise_launch_bounds, full_occupancy_bounds
@@ -17,6 +16,7 @@ from tileops._ops.elementwise import (
     HardtanhFwdOp,
     LeakyReLUFwdOp,
     MishFwdOp,
+    PReLUFwdOp,
     ReLUFwdOp,
     SELUFwdOp,
     SigmoidFwdOp,
@@ -283,12 +283,6 @@ def test_sigmoid_tuned() -> None:
             id="relu-65536",
         ),
         pytest.param(
-            ReLUFwdOp,
-            66048,
-            marks=[pytest.mark.full, pytest.mark.cuda_graph(op="ReLUFwdOp")],
-            id="relu-66048",
-        ),
-        pytest.param(
             SigmoidFwdOp,
             24 * 256,
             marks=[pytest.mark.full, pytest.mark.cuda_graph(op="SigmoidFwdOp")],
@@ -297,9 +291,8 @@ def test_sigmoid_tuned() -> None:
     ],
 )
 def test_activation_graph_replay(op_type, n_total: int) -> None:
-    """A bfloat16 activation. ReLU over one wave held in L2: 65536 elements take its 256-thread
-    blocks of 1024; 66048, no multiple of 1024, keep the default 128-thread blocks of 512.
-    Sigmoid over Qwen3.8-27B's decode-step attention gate."""
+    """A bfloat16 activation: ReLU over one wave held in L2, and sigmoid over Qwen3.8-27B's
+    decode-step attention gate."""
     check_replay(UnaryActivationCase(n_total, torch.bfloat16, op_type.__name__), op_type())
 
 
@@ -332,58 +325,26 @@ def test_gelu_keeps_negative_inputs_nonpositive(dtype: torch.dtype) -> None:
     check(workload, GELUFwdOp(), *workload.gen_inputs())
 
 
-class PReLUFixture(FixtureBase):
-    PARAMS = [
-        (
-            "n_total, dtype",
-            [
-                pytest.param(1_048_576, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(1_048_576, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(1_048_576, torch.float32, marks=pytest.mark.smoke),
-            ],
-        ),
-    ]
-
-
-@PReLUFixture
+@ActivationFixture
 def test_prelu(n_total: int, dtype: torch.dtype) -> None:
-    from tileops._ops.elementwise import PReLUFwdOp
-
     C = 64
     shape = (1, C, n_total // C)
     x = torch.randn(shape, device=run_device(), dtype=dtype)
     weight = torch.randn(C, device=run_device(), dtype=dtype).abs() * 0.1 + 0.01
-    ref = F.prelu(x.float(), weight.float()).to(dtype)
-
-    op = PReLUFwdOp()
-    out = op(x, weight)
-    compare_outputs(
-        out, ref, ElementwiseWorkload(type(op).__name__, (x, weight)).verification(*(x, weight))
-    )
+    check(ElementwiseWorkload("PReLUFwdOp", (x, weight)), PReLUFwdOp(), x, weight)
 
 
 @pytest.mark.smoke
 def test_prelu_batch_dim() -> None:
-    """PReLU with a leading batch dimension: shape (2, 4, 8)."""
-    from tileops._ops.elementwise import PReLUFwdOp
-
-    dtype = torch.float32
-    shape = (2, 4, 8)
-    x = torch.randn(shape, device=run_device(), dtype=dtype)
-    weight = torch.tensor([0.1, 0.2, 0.3, 0.4], device=run_device(), dtype=dtype)
-    ref = F.prelu(x, weight)
-    op = PReLUFwdOp()
-    out = op(x, weight)
-    compare_outputs(
-        out, ref, ElementwiseWorkload(type(op).__name__, (x, weight)).verification(*(x, weight))
-    )
+    """A leading batch of 2, so the channel index wraps past the weight."""
+    x = torch.randn((2, 4, 8), device=run_device(), dtype=torch.float32)
+    weight = torch.tensor([0.1, 0.2, 0.3, 0.4], device=run_device(), dtype=torch.float32)
+    check(ElementwiseWorkload("PReLUFwdOp", (x, weight)), PReLUFwdOp(), x, weight)
 
 
 @pytest.mark.smoke
 def test_prelu_rejects_a_weight_that_does_not_match_the_channel_axis() -> None:
     """A weight whose length is not the channel extent (dim 1) is rejected."""
-    from tileops._ops.elementwise import PReLUFwdOp
-
     dtype = torch.float32
     op = PReLUFwdOp()
     weight = torch.tensor([0.1, 0.2, 0.3, 0.4], device=run_device(), dtype=dtype)

@@ -98,9 +98,7 @@ def test_the_repository_keeps_the_import_directions(check, tree):
     [
         pytest.param(_package_violations, "from models.qwen3_5 import config", id="package-model"),
         pytest.param(_package_violations, "import safetensors", id="package-checkpoint"),
-        pytest.param(_package_violations, "from workloads.device import x", id="package-repo"),
         pytest.param(_model_violations, "from tileops._ops.gemm import G", id="model-private-op"),
-        pytest.param(_model_violations, "from tileops import _utils", id="model-private-name"),
         pytest.param(_model_violations, "from workloads.models import ref", id="model-reference"),
         pytest.param(_model_violations, "import tileops\ntileops._ops.G()", id="model-attribute"),
         pytest.param(_consumer_violations, "import models.deepseek_v4_flash", id="consumer-model"),

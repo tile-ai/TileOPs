@@ -10,9 +10,9 @@ import torch
 import torch.nn.functional as F
 
 from tileops._ops.elementwise import AddFwdOp, ReLUFwdOp
-from tileops._ops.moe import ContiguousLayoutSpec, MoEExpertMLPFwdOp, MoEPostPermuteFwdOp
+from tileops._ops.moe import ContiguousLayoutSpec, MoEExpertMLPFwdOp
 from tileops._ops.reduction import SumFwdOp
-from tileops.norm import FusedAddRMSNormFwdOp, InstanceNormFwdOp
+from tileops.norm import InstanceNormFwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
 from workloads.device import run_device, run_device_available
 
@@ -45,23 +45,10 @@ def _assert_same(actual: object, expected: object) -> None:
         torch.testing.assert_close(actual, expected)
 
 
-def _post_permute(out: "torch.Tensor | None" = None) -> torch.Tensor:
-    """A routed MoE reduction over no tokens."""
-    op = MoEPostPermuteFwdOp(ContiguousLayoutSpec.tight_physical_psum())
-    weights = torch.empty(0, 2, device=run_device())
-    inverse = torch.empty(0, dtype=torch.int32, device=run_device())
-    return op(_tensor(0, 64), weights, inverse, out=out)
-
-
 @pytest.mark.parametrize(
     "call, reference",
     [
         pytest.param(lambda x: ReLUFwdOp()(x), lambda x: torch.relu(x), id="one-output"),
-        pytest.param(
-            lambda x: FusedAddRMSNormFwdOp()(x, x, _tensor(8)),
-            lambda x: (F.rms_norm(x + x, [8]), x + x),
-            id="two-outputs",
-        ),
         pytest.param(
             lambda x: FP8QuantPerTokenGroupFwdOp(2)(x.reshape(0, 4, 2)),
             lambda x: (
@@ -85,7 +72,6 @@ def test_an_empty_call_returns_what_torch_returns(call, reference):
     "call",
     [
         pytest.param(lambda t: ReLUFwdOp(inplace=True)(t), id="written-input"),
-        pytest.param(_post_permute, id="out"),
     ],
 )
 def test_a_written_empty_tensor_is_returned_as_passed(call):

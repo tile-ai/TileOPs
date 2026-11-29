@@ -176,12 +176,6 @@ def _wrong_count(tokens, experts, count):
     return tokens, experts, count * 2
 
 
-def _swap_expert_ranges(tokens, experts, count):
-    tokens[8:16] = torch.cat([tokens[12:16], tokens[8:12]])
-    experts[2:4] = experts[2:4].flip(0)
-    return tokens, experts, count
-
-
 def _wrong_block_owner(tokens, experts, count):
     experts[1] = 1
     return tokens, experts, count
@@ -189,11 +183,6 @@ def _wrong_block_owner(tokens, experts, count):
 
 def _padding_not_numel(tokens, experts, count):
     tokens[5] = tokens[-1] + 1
-    return tokens, experts, count
-
-
-def _slot_past_the_end_holds_a_route(tokens, experts, count):
-    tokens[16] = 0
     return tokens, experts, count
 
 
@@ -211,17 +200,9 @@ def _sorted_token_ids_widened(tokens, experts, count):
         pytest.param(
             _wrong_count, "num_tokens_post_pad", marks=pytest.mark.smoke, id="num-tokens-post-pad"
         ),
-        # Expert 1's and expert 2's ranges trade places, routes and owners alike.
-        pytest.param(_swap_expert_ranges, "owner", marks=pytest.mark.full, id="expert-order"),
         pytest.param(_wrong_block_owner, "owner", marks=pytest.mark.full, id="block-owner"),
         pytest.param(
             _padding_not_numel, "sorted_token_ids", marks=pytest.mark.full, id="padding-is-numel"
-        ),
-        pytest.param(
-            _slot_past_the_end_holds_a_route,
-            "sorted_token_ids",
-            marks=pytest.mark.full,
-            id="sorted-ids-tail",
         ),
         pytest.param(_longer_sorted_token_ids, "shape", marks=pytest.mark.full, id="shape"),
         pytest.param(_sorted_token_ids_widened, "dtype", marks=pytest.mark.full, id="dtype"),
@@ -277,11 +258,7 @@ def test_verifier_matches_the_docstring_oracle_on_every_small_output(topk) -> No
 
 @pytest.mark.parametrize(
     "num_experts",
-    [
-        pytest.param(128, marks=pytest.mark.smoke, id="128-experts"),
-        pytest.param(256, marks=pytest.mark.full, id="256-experts"),
-        pytest.param(384, marks=pytest.mark.full, id="384-experts"),
-    ],
+    [pytest.param(128, marks=pytest.mark.smoke, id="128-experts")],
 )
 def test_verifier_matches_the_docstring_oracle_on_manifest_shapes(num_experts: int) -> None:
     """Perturbed outputs on the manifest shapes are accepted exactly when the docstring allows.

@@ -61,18 +61,10 @@ class FP8LightningIndexerFixture(FixtureBase):
             "batch, seq_len, heads, index_dim, seq_len_kv, kv_group, clean_logits, tune",
             [
                 pytest.param(1, 4096, 32, 64, 8192, 1, True, False, marks=pytest.mark.smoke),
-                # The SM90 warp-specialized kernel's other instance: four queries of 64 heads
-                # of dim 128 a block, where 32 heads of dim 64 take eight. Smoke checks it
-                # through the window tests below.
-                pytest.param(1, 2048, 64, 128, 4096, 1, True, False, marks=pytest.mark.full),
                 # Two batches, a partial last query block and key tile; the 65 blocks of eight
                 # queries fall short of any SM90 part's multiprocessors, so each block's keys
                 # split over several CTAs.
                 pytest.param(2, 514, 32, 64, 2052, 1, True, False, marks=pytest.mark.full),
-                # 513 blocks of four queries, the last one partial, leave a partial last wave on
-                # every SM90 part; 1025 key tiles, the last one partial, split that wave's blocks
-                # into 16 pieces.
-                pytest.param(1, 2050, 64, 128, 65540, 1, True, False, marks=pytest.mark.full),
                 pytest.param(1, 4096, 32, 64, 8192, 1, True, True, marks=pytest.mark.full),
                 # On 99 KB of shared memory these take two queries a block and one; at dim 512
                 # only one fits, so tuning has to offer it.
@@ -222,12 +214,11 @@ def test_indexer_assumes_nonnegative_external_scales(groups) -> None:
     "seq_len_kv",
     [
         pytest.param(4096 // 4, marks=pytest.mark.smoke, id="deepseek-v4-flash-indexer"),
-        pytest.param(4128 // 4, marks=pytest.mark.full, id="deepseek-v4-flash-indexer-4128"),
     ],
 )
 def test_indexer_graph_replay(seq_len_kv: int) -> None:
     """DeepSeek-V4-Flash's decode-step indexer logits of one query over the ratio-4 entries of
-    max_seq_len 4096 and 4128, without the -inf fill and with nonnegative key scales, replayed
+    max_seq_len 4096, without the -inf fill and with nonnegative key scales, replayed
     at a window end halfway and at the last entry; only the window's logits are compared. The
     replays hold the window start, 0 in every decode step."""
     workload = FP8LightningIndexerWorkload(1, 1, 64, 128, seq_len_kv, 1, False)

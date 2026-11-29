@@ -65,7 +65,9 @@ def _permute_align_case():
     return make, (topk_ids,), (2,)
 
 
-def _pre_permute_case(dtype: torch.dtype = torch.bfloat16):
+def _pre_permute_case(
+    dtype: torch.dtype = torch.bfloat16, layout: ContiguousLayoutSpec | None = None
+):
     num_experts = 4
     top_k = 2
     num_tokens = 4
@@ -73,7 +75,7 @@ def _pre_permute_case(dtype: torch.dtype = torch.bfloat16):
 
     def make():
         return MoEPrePermuteFwdOp(
-            ContiguousLayoutSpec.tight_physical_psum(),
+            layout or ContiguousLayoutSpec.tight_physical_psum(),
             num_local_experts=num_experts,
         )
 
@@ -81,27 +83,8 @@ def _pre_permute_case(dtype: torch.dtype = torch.bfloat16):
     local_expert_ids = torch.randint(
         0, num_experts, (num_tokens, top_k), dtype=torch.int32, device=run_device()
     )
-    # Atomic slot assignment makes expert_input and inverse_indices non-deterministic.
-    return make, (hidden_states, local_expert_ids), (1,)
-
-
-def _aligned_pre_permute_case():
-    num_experts = 4
-    top_k = 2
-    num_tokens = 4
-    hidden_size = 64
-
-    def make():
-        return MoEPrePermuteFwdOp(
-            ContiguousLayoutSpec.aligned_per_row(8),
-            num_local_experts=num_experts,
-        )
-
-    hidden_states = torch.randn(num_tokens, hidden_size, dtype=torch.bfloat16, device=run_device())
-    local_expert_ids = torch.randint(
-        0, num_experts, (num_tokens, top_k), dtype=torch.int32, device=run_device()
-    )
-    # Per-row metadata is reproducible; atomic slot assignment is not.
+    # Atomic slot assignment makes expert_input and inverse_indices non-deterministic; the
+    # per-row metadata is reproducible.
     return make, (hidden_states, local_expert_ids), (1,)
 
 
@@ -196,7 +179,9 @@ _LEAF_CASES = {
     "permute_align": _permute_align_case,
     "pre_permute": _pre_permute_case,
     "pre_permute_fp16": lambda: _pre_permute_case(torch.float16),
-    "pre_permute_aligned": _aligned_pre_permute_case,
+    "pre_permute_aligned": lambda: _pre_permute_case(
+        layout=ContiguousLayoutSpec.aligned_per_row(8)
+    ),
     "shared_expert_mlp": _shared_expert_case,
     "shared_expert_mlp_empty": lambda: _shared_expert_case(tokens=0),
 }
