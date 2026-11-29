@@ -881,7 +881,9 @@ def _rope_cos_sin_kernel(
     A unit is ``vec`` columns of the rotary low half and the ``vec`` facing them in the high half
     (NeoX, or the adjacent pairs inside each vector, interleaved), or one ``vec``-column vector
     past the rotary columns, copied. A thread takes one unit position of ``per_thread`` heads of
-    one token; packed tokens find their table row by a binary search over ``cu_seqlens``.
+    one token; packed tokens find their table row by a search over ``cu_seqlens``, one warp's
+    together where its units are one token's, all rotate and the offsets are a tensor, else one
+    thread's alone.
     """
     rotary = 2 * rotary_half
     rot_units = rotary_half // vec
@@ -902,6 +904,34 @@ def _rope_cos_sin_kernel(
         # neighbouring heads.
         groups = -(-heads // per_thread)
         token_items = groups * head_units
+        # A warp searches its token's sequence together where its units are one token's, each
+        # needs the table row (no copied unit waits on the search), and the call has a tensor of
+        # offsets, whose dependent load the search takes off every thread's chain.
+        warp_search = (
+            seqlens_dtype is not None
+            and offset_dtype is not None
+            and threads % WARP_LANES == 0
+            and token_items % WARP_LANES == 0
+            and head_units == rot_units
+        )
+        # The binary search's steps one level of WARP_LANES probes does.
+        level_steps = WARP_LANES.bit_length() - 1
+
+        @T.macro
+        def search_level(cu_seqlens, offsets, found, sought, lane, token):
+            """Narrow the token's candidate sequences [found[0], found[0] + found[1])
+            WARP_LANES-fold: each lane probes one of WARP_LANES evenly spaced starts and loads
+            its offset, and the lanes at or before the token count the sequences to skip."""
+            step = (found[1] + WARP_LANES - 1) // WARP_LANES
+            probe = T.min(found[0] + lane * step, cu_seqlens.shape[0] - 2)
+            probe_start = T.Cast("int64", cu_seqlens[probe])
+            probe_offset = T.Cast("int64", offsets[probe])
+            before = T.ballot_sync(probe_start <= token)
+            skip = T.max(T.Cast("int32", T.popcount(before)), 1) - 1
+            sought[0] = T.shfl_sync(probe_start, skip)
+            sought[1] = T.shfl_sync(probe_offset, skip)
+            found[0] = found[0] + skip * step
+            found[1] = T.min(step, found[1] - skip * step)
 
         @T.macro
         def rotate(x, y, cos_table, sin_table, cu_seqlens, offsets, offset, tokens, extent, q):
@@ -922,6 +952,9 @@ def _rope_cos_sin_kernel(
                     qc = 1
                     pc = 1
                 found = T.alloc_local([2], "int64")
+                if warp_search:
+                    # The token's sequence start and offset, from the lane that probed them.
+                    sought = T.alloc_local([2], "int64")
                 v = T.alloc_local([2 * vec * per_thread], dtype)
                 cs = T.alloc_local([vec], cos_dtype)
                 sn = T.alloc_local([vec], sin_dtype)
@@ -952,7 +985,22 @@ def _rope_cos_sin_kernel(
                                     v[2 * k * vec + j] = x[x_at + (low + j) * qc]
                                 for j in T.vectorized(vec):
                                     v[(2 * k + 1) * vec + j] = x[x_at + (high + j) * qc]
-                        if seqlens_dtype is not None:
+                        if warp_search:
+                            # The last sequence starting at or before the token wins, as below.
+                            # A lane past the candidates probes a later sequence, which starts
+                            # past the token, or the last sequence; it counts only where the
+                            # last sequence is the answer, which its probe then holds for every
+                            # later level.
+                            lane = T.get_thread_binding() % WARP_LANES
+                            found[0] = 0
+                            found[1] = cu_seqlens.shape[0] - 1
+                            # The first level stands outside the loop, so a search of one level
+                            # (at most WARP_LANES sequences) runs no loop.
+                            search_level(cu_seqlens, offsets, found, sought, lane, token)
+                            for _ in T.serial((T.Cast("int32", extent) - 1) // level_steps):
+                                search_level(cu_seqlens, offsets, found, sought, lane, token)
+                            s = token - sought[0]
+                        elif seqlens_dtype is not None:
                             # The last sequence starting at or before the token: an empty
                             # sequence's start equals the next one's, which wins.
                             found[0] = 0
@@ -972,9 +1020,11 @@ def _rope_cos_sin_kernel(
                         if offset_dtype == "int64":
                             # An offset past the table first drops to its last row, so the sum
                             # cannot wrap.
-                            seen = s + T.min(offsets[b], T.Cast("int64", rows) - 1)
+                            seen = s + T.min(
+                                sought[1] if warp_search else offsets[b], T.Cast("int64", rows) - 1
+                            )
                         elif offset_dtype is not None:
-                            seen = s + T.Cast("int64", offsets[b])
+                            seen = s + T.Cast("int64", sought[1] if warp_search else offsets[b])
                         else:
                             seen = s + offset
                         row = T.max(0, T.min(seen, T.Cast("int64", rows) - 1))
