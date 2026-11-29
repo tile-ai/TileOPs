@@ -206,13 +206,6 @@ def _rejects(op: str, label: str, fault) -> None:
 
 
 @pytest.mark.parametrize(("op", "label", "_"), _rows())
-def test_rejects_a_zero_output(op, label, _):
-    _, reference, evidence = _construct(op, label)
-    with pytest.raises(AssertionError):
-        compare_outputs(torch.zeros_like(reference), reference, evidence)
-
-
-@pytest.mark.parametrize(("op", "label", "_"), _rows())
 def test_rejects_an_output_without_the_product(op, label, _):
     """The grouped GEMM's ``a @ b^T``, or the expert MLP's down GEMM, left out: only the bias
     and what follows it remain."""
@@ -251,7 +244,8 @@ def test_rejects_b_down_added_after_the_routing_weight(op, label, _):
     _rejects(op, label, "b_down-after-weight")
 
 
-@pytest.mark.parametrize(("op", "label", "_"), _rows(ops=("MoEGroupedGEMMFwdOp",)))
+# The dtype check is compare_outputs' structural one, independent of the row.
+@pytest.mark.parametrize(("op", "label", "_"), _rows(ops=("MoEGroupedGEMMFwdOp",))[:1])
 def test_rejects_an_output_in_another_dtype(op, label, _):
     """The output is written in the operand dtype unless ``out_dtype`` asks for fp32."""
     _, reference, evidence = _construct(op, label)

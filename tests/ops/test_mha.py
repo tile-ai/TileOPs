@@ -42,18 +42,6 @@ class MHADecodePagedFixture(FixtureBase):
                     marks=pytest.mark.smoke,
                 ),
                 pytest.param(
-                    2,
-                    8,
-                    1,
-                    1024,
-                    64,
-                    256,
-                    False,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                ),
-                pytest.param(
                     4,
                     8,
                     1,
@@ -64,6 +52,7 @@ class MHADecodePagedFixture(FixtureBase):
                     torch.float16,
                     True,
                     marks=pytest.mark.full,
+                    id="4-8-1-2048-64-128-False-dtype3-True",
                 ),
                 # Enough outputs that the default config runs two splits, then one.
                 pytest.param(
@@ -77,6 +66,7 @@ class MHADecodePagedFixture(FixtureBase):
                     torch.float16,
                     False,
                     marks=pytest.mark.full,
+                    id="5-32-1-1024-64-128-False-dtype4-False",
                 ),
                 pytest.param(
                     9,
@@ -89,6 +79,7 @@ class MHADecodePagedFixture(FixtureBase):
                     torch.float16,
                     False,
                     marks=pytest.mark.full,
+                    id="9-32-1-1024-64-128-False-dtype5-False",
                 ),
             ],
         ),

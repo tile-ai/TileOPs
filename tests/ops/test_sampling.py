@@ -200,6 +200,7 @@ def test_top_p_mask(dtype):
     compare_outputs(out, ref, workload.verification(logits, p))
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "vocab",
     [
@@ -212,7 +213,8 @@ def test_top_p_mask_rows_at_the_contract_endpoints(vocab: int):
     """``p = 0`` masks a row whole, ``p = 1`` passes it through whole (tokens 20 and 200 below
     the maximum included), and a row with no finite maximum passes through. ``V`` picks the
     plan: split across blocks, one block, element by element. The endpoints are held to the
-    contract, since the reference rounds its cumulative sum past 1 at ``p = 1``.
+    contract, since the reference rounds its cumulative sum past 1 at ``p = 1``; a target that
+    runs the reference need not hold them.
     """
     device = run_device()
     p = torch.tensor([0.0, 1.0, 0.5], device=device)

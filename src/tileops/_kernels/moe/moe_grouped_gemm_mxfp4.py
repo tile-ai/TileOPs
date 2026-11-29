@@ -267,10 +267,14 @@ def _moe_grouped_gemm_mxfp4_kernel(
     # slabs (max_m % block_m == 0) first_row's clamped tile. B scales and their bulk copy: clamped
     # indices. The walk's layout and ends loads: their loop's or branch's condition, or the search
     # interval. A tight short tile's output: the C++ helper's row and column checks.
+    # The kernel orders its shared memory itself, through its mbarriers and named barriers.
+    # Why: TileLang 0.1.16's thread-sync pass adds named barriers inside branches only some of
+    # their threads take, and the kernel deadlocks on them.
     @tilelang.jit(
         pass_configs={
             PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
             PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+            PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[
             *CUDA_COMPILE_FLAGS,
@@ -1141,8 +1145,14 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
     scale_k = k // block_k
     table_box = _table_box(scale_k)
 
+    # The kernel orders its shared memory itself, through its mbarriers and named barriers.
+    # Why: TileLang 0.1.16's thread-sync pass refuses to compile, wanting a sync inside a
+    # branch whose threads are not warp-uniform.
     @tilelang.jit(
-        pass_configs={PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
+        pass_configs={
+            PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+            PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        },
         compile_flags=[
             *CUDA_COMPILE_FLAGS,
             "--use_fast_math",

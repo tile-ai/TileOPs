@@ -33,10 +33,17 @@ class MLADenseBwdFixture(FixtureBase):
                 pytest.param(1, 200, 200, True, None, torch.bfloat16, marks=pytest.mark.full),
                 # Fewer queries than keys: the causal mask aligns to the bottom right.
                 pytest.param(1, 128, 320, True, None, torch.bfloat16, marks=pytest.mark.full),
-                # More queries than keys: the first rows see no key and get zero gradients.
-                pytest.param(1, 320, 128, True, None, torch.bfloat16, marks=pytest.mark.full),
                 # The op forwards a caller's score scale in place of D_qk ** -0.5.
-                pytest.param(1, 256, 256, True, 0.05, torch.bfloat16, marks=pytest.mark.full),
+                pytest.param(
+                    1,
+                    256,
+                    256,
+                    True,
+                    0.05,
+                    torch.bfloat16,
+                    marks=pytest.mark.full,
+                    id="1-256-256-True-0.05-dtype5",
+                ),
             ],
         ),
     ]

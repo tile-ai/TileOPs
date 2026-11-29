@@ -22,6 +22,7 @@ def _check(workload, op):
 @pytest.mark.parametrize(
     "tokens,latent_dim,rope_dim,page_size,num_pages,dtype,cache_dtype,slots",
     [
+        # Five tokens leave the last two-token block with one.
         pytest.param(
             5,
             64,
@@ -124,19 +125,6 @@ def _check(workload, op):
             [70, -1, 0, 127, 64],
             marks=pytest.mark.full,
             id="bf16-no-rope-columns",
-        ),
-        # An odd token count leaves the last block with one token.
-        pytest.param(
-            4095,
-            512,
-            64,
-            64,
-            128,
-            BF16,
-            BF16,
-            None,
-            marks=pytest.mark.full,
-            id="bf16-prefill-odd-tail",
         ),
     ],
 )
@@ -263,7 +251,7 @@ def test_mla_kv_cache_write_copies_the_named_rows(
             id="interleaved-unaligned-spans",
         ),
         # 512 rotated columns need more rope threads than a block holds, so each takes
-        # several rounds.
+        # several rounds; the round loop is the same for both layouts.
         pytest.param(
             3,
             64,
@@ -276,19 +264,6 @@ def test_mla_kv_cache_write_copies_the_named_rows(
             False,
             marks=pytest.mark.full,
             id="interleaved-several-rounds",
-        ),
-        pytest.param(
-            3,
-            64,
-            1024,
-            "neox",
-            FP16,
-            FP16,
-            FP32,
-            [2, 0, 17],
-            False,
-            marks=pytest.mark.full,
-            id="neox-several-rounds",
         ),
         pytest.param(
             6,

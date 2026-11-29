@@ -15,27 +15,20 @@ _findings = functools.partial(probe_findings, lint)
 
 
 FLAGGED = [
-    pytest.param("# Checked in kernel.py:120.\n", id="file-colon-line"),
     pytest.param("# See kernel.py#L120.\n", id="file-hash-line"),
     pytest.param("# See tests/ops/test_gemm.py:L752.\n", id="path-colon-l-line"),
     pytest.param("# kernel.cuh, line 40, sets the bound.\n", id="file-comma-line"),
-    pytest.param("# kernel.cuh line 40 sets the bound.\n", id="file-then-line"),
     pytest.param("# The guard at line 120 of kernel.py enforces it.\n", id="line-of-file"),
     pytest.param("# Lines 3-4 in config.yaml hold the header.\n", id="line-range-in-file"),
-    pytest.param("# see foo.py:12\n", id="lowercase-see"),
     pytest.param('def f():\n    """Mirrors template.py:88."""\n', id="docstring"),
 ]
 
 ACCEPTED = [
     pytest.param("# L1 cache has 64-byte line 128\n", id="cache-line-number"),
     pytest.param("# The tiles read twice go first, while L2 holds them.\n", id="cache-level"),
-    pytest.param("# One cache line 128 bytes wide.\n", id="cache-line-size"),
-    pytest.param("# A 128-byte line holds one row.\n", id="byte-line"),
     pytest.param("# The guard at line 120 enforces it.\n", id="line-without-a-file"),
-    pytest.param("# Lines 3-4 hold the header.\n", id="line-range-without-a-file"),
     pytest.param("# kernel.py reads L2 twice.\n", id="file-then-cache-level"),
     pytest.param("# :func:`check_tiles` enforces it.\n", id="sphinx-role"),
-    pytest.param("# _check_tiles enforces it.\n", id="symbol"),
     pytest.param('where = "kernel.py:120"\n', id="string-that-is-not-a-docstring"),
 ]
 

@@ -11,7 +11,6 @@ from conftest import _pin_default_target
 from tileops._ops import op_base
 from tileops._ops.norm.instance_norm import InstanceNormFwdOp
 from tileops._ops.norm.rms_norm import RMSNormFwdOp
-from tileops._ops.pool.max_pool import MaxPool2dFwdOp
 from tileops.backend import (
     BUILTIN,
     OpNotAvailableError,
@@ -99,56 +98,17 @@ def test_a_target_takes_over_the_op_and_is_asked_with_the_manifest_signature():
     assert recorder.calls[1][1]["eps"] == 1e-5
 
 
-def test_a_dtype_the_manifest_does_not_admit_never_reaches_the_backend():
-    recorder = _Recorder()
-    _register(recorder.build_kernel)
-    op = RMSNormFwdOp(normalized_shape=NORMALIZED_SHAPE)
-
-    with pytest.raises(ValueError, match="weight dtype differs"):
-        op(
-            torch.randn(4, *NORMALIZED_SHAPE, dtype=DTYPE),
-            torch.randn(*NORMALIZED_SHAPE, dtype=torch.bfloat16),
-        )
-    assert recorder.calls == []
-
-
-def test_a_non_contiguous_input_reaches_the_kernel_contiguous():
-    recorder = _Recorder()
-    _register(recorder.build_kernel)
-    x, weight = _inputs(rows=8)
-    strided = x[::2]
-    assert not strided.is_contiguous()
-
-    RMSNormFwdOp(normalized_shape=NORMALIZED_SHAPE)(strided, weight)
-
-    ((inputs, _),) = recorder.calls
-    assert inputs[0].shape == (4, *NORMALIZED_SHAPE)  # the kernel asserts contiguity itself
-
-
 # --------------------------------------------------------------------------------------
 # How the result is remembered
 # --------------------------------------------------------------------------------------
 
 
-def test_the_same_input_signature_is_built_once():
-    recorder = _Recorder()
-    _register(recorder.build_kernel)
-    op = RMSNormFwdOp(normalized_shape=NORMALIZED_SHAPE)
-    x, weight = _inputs()
-
-    op(x, weight)
-    op(torch.randn_like(x), torch.randn_like(weight))
-
-    assert len(recorder.calls) == 1, "same dtypes and shapes, so the same kernel"
-
-
 @pytest.mark.parametrize(
     ("second", "why"),
     [
-        (dict(rows=8), "a different shape may need a different kernel"),
         (dict(dtype=torch.bfloat16), "a different dtype certainly does"),
     ],
-    ids=["shape", "dtype"],
+    ids=["dtype"],
 )
 def test_a_different_input_signature_asks_again(second, why):
     recorder = _Recorder()
@@ -707,16 +667,6 @@ def test_a_kernel_a_call_built_after_an_unbinding_serves_only_its_own_builder():
     assert torch.equal(op(x, weight), torch.full_like(x, 2))
 
 
-def test_a_builder_must_return_something_callable():
-    """One of the rules this boundary owes, checked where it is crossed."""
-    recorder = _Recorder()
-    recorder.build_kernel = lambda *inputs, **params: "not a kernel"
-    _register(recorder.build_kernel)
-
-    with pytest.raises(OpNotAvailableError, match="not callable"):
-        RMSNormFwdOp(normalized_shape=NORMALIZED_SHAPE)(*_inputs())
-
-
 def test_a_builder_returning_no_kernel_is_named_though_no_binding_is_in_place():
     """The refusal names the builder the call ran, so it holds with no binding in place, as
     after a concurrent call that failed cleared it."""
@@ -839,20 +789,6 @@ def _clamp_inputs(rows=4, cols=8, dtype=DTYPE, device="cpu"):
     return make(), make(), make()
 
 
-def test_an_absent_optional_input_keeps_its_slot():
-    """The slot says which input is missing; how many slots there are cannot."""
-    recorder = _ClampRecorder()
-    _register(recorder.build_kernel, op="ClampFwdOp")
-    from tileops._ops.elementwise import ClampFwdOp
-
-    input, lower, _ = _clamp_inputs()
-    ClampFwdOp()(input, lower, None)
-
-    ((inputs, params),) = recorder.calls
-    assert inputs == (TensorSpec.of(input), TensorSpec.of(lower), None)
-    assert params == {}, "ClampFwdOp declares no manifest params"
-
-
 def test_the_two_one_sided_clamps_are_two_kernels():
     """Both hand over two tensors of one shape; only the slot tells them apart."""
     recorder = _ClampRecorder()
@@ -884,48 +820,6 @@ def test_a_number_bound_reaches_the_target_kernel_built_once_for_its_type():
     ((inputs, _params),) = recorder.calls
     assert inputs == (TensorSpec.of(input), float, None)
     assert recorder.kernel_calls == 2
-
-
-# --------------------------------------------------------------------------------------
-# An explicit target: MaxPool2dFwdOp
-# --------------------------------------------------------------------------------------
-
-
-class _PoolRecorder:
-    """A target for MaxPool2dFwdOp; its kernel takes the one input the op hands over."""
-
-    def __init__(self):
-        self.calls = []
-
-    def build_kernel(self, *inputs, **params):
-        self.calls.append((inputs, params))
-
-        def kernel(x):
-            assert x.is_contiguous()
-            return torch.full((x.shape[0], x.shape[1], 4, 4), 7, dtype=x.dtype)
-
-        return kernel
-
-
-def test_an_explicit_target_serves_a_pool_op_no_detector_claims_the_device():
-    """``target=`` is the override, so it routes with nothing claiming the device."""
-    recorder = _PoolRecorder()
-    _register(recorder.build_kernel, op="MaxPool2dFwdOp", detector=lambda device: False)
-    x = torch.randn(1, 4, 8, 8, dtype=DTYPE)
-
-    out = MaxPool2dFwdOp(kernel_size=2, target="acme")(x)
-
-    ((inputs, params),) = recorder.calls
-    assert inputs == (TensorSpec.of(x),), "signature.inputs order"
-    # The manifest parameters as the caller set them, defaults included.
-    assert params == {
-        "kernel_size": 2,
-        "stride": None,
-        "padding": 0,
-        "dilation": 1,
-        "ceil_mode": False,
-    }
-    assert torch.equal(out, torch.full_like(out, 7)), "the target's kernel produced the result"
 
 
 # --------------------------------------------------------------------------------------

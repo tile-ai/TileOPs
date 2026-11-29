@@ -107,7 +107,7 @@ class SiLUAndMulClampedFixture(FixtureBase):
                 # A limit bfloat16 does not hold.
                 pytest.param(64, 1024, torch.bfloat16, 7.3, True, marks=pytest.mark.full),
                 # DeepSeek-V4-Flash's routed rows of 4096 tokens.
-                pytest.param(24576, 2048, torch.bfloat16, 10.0, True, marks=pytest.mark.full),
+                pytest.param(24576, 2048, torch.bfloat16, 10.0, True, marks=pytest.mark.nightly),
             ],
         ),
     ]

@@ -8,28 +8,20 @@ import torch
 from tests.workload_test_base import check
 from tileops._ops.elementwise import AlibiFwdOp, SinusoidalFwdOp
 from tileops._ops.elementwise._base import ELEMENTWISE
-from tileops._utils import device_facts, forget_device_properties
-from tileops.backend import BUILTIN, OpNotAvailableError
-from tileops.backend import _registry as registry
+from tileops._utils import forget_device_properties
+from tileops.backend import BUILTIN
 from tileops.backend._registry import register_kernel_type
 from workloads.device import run_device, run_device_available
 from workloads.elementwise import ElementwiseWorkload
 
 pytestmark = [
     pytest.mark.in_tree_kernels,
+    pytest.mark.usefixtures("isolated_registry"),
     pytest.mark.skipif(
         not run_device_available(),
         reason="implementation install tests build kernels on the current device",
     ),
 ]
-
-
-@pytest.fixture(autouse=True)
-def restored_registry():
-    """Implementations a test registers do not outlive it."""
-    state = registry.snapshot()
-    yield
-    registry.restore(state)
 
 
 @pytest.mark.smoke
@@ -54,54 +46,6 @@ def test_construction_succeeds_where_the_device_cannot_be_queried() -> None:
     finally:
         # After the patches are undone, so no answer read under them stays cached.
         forget_device_properties()
-
-
-@pytest.mark.smoke
-def test_auto_discovered_incompatible_kernel_is_refused_at_first_call() -> None:
-    """An op whose every implementation excludes the device constructs, and its first kernel
-    selection is refused."""
-    from tileops._kernels.gemm import GEMMCall
-    from tileops.gemm import GEMMFwdOp
-
-    incompatible_archs = [a for a in (70, 75, 80, 86, 89, 90, 100) if a != device_facts().arch]
-
-    class AutoDiscoveredIncompatibleOp(GEMMFwdOp):
-        # Inside tileops: a class defined elsewhere cannot subclass an op of tileops.
-        __module__ = "tileops._test_stub"
-        kernel_types = {
-            key: type(
-                f"Incompatible{cls.__name__}", (cls,), {"supported_archs": incompatible_archs}
-            )
-            for key, cls in GEMMFwdOp.kernel_types.items()
-        }
-
-    op = AutoDiscoveredIncompatibleOp()
-
-    with pytest.raises(OpNotAvailableError, match="no implementation serves this call"):
-        op.kernel_for(
-            "gemm", lambda: GEMMCall(m=128, n=128, k=128, dtype=torch.float16, trans_b=True)
-        )
-
-
-@pytest.mark.smoke
-def test_a_kernel_declaring_no_supported_archs_runs_anywhere() -> None:
-    """``supported_archs=None`` means no restriction: a forward runs through such a kernel."""
-    import tileops._ops.elementwise as mod
-
-    cls = mod.ReLUFwdOp
-    ((key, default_kernel_cls),) = cls.kernel_types.items()
-
-    class UnrestrictedKernel(default_kernel_cls):  # type: ignore[misc, valid-type]
-        supported_archs = None
-        preferred_over = frozenset({key})
-
-    register_kernel_type("ReLUFwdOp", "relu_unrestricted", UnrestrictedKernel)
-    op = cls(target=BUILTIN)
-    x = torch.randn(8, device=run_device(), dtype=torch.float16)
-
-    check(ElementwiseWorkload("ReLUFwdOp", (x,)), op, x)
-    ((built,),) = [tuple(op._entries_built(ELEMENTWISE).values())]
-    assert isinstance(built, UnrestrictedKernel), "the added implementation is what got built"
 
 
 # Which implementation serves an element type is the key's own applicability, and the

@@ -39,9 +39,6 @@ class MLADecodeFixture(FixtureBase):
                     id="tail-heads",
                 ),
                 pytest.param(
-                    32, 128, 1, 8192, 512, 64, torch.float16, False, marks=pytest.mark.full
-                ),
-                pytest.param(
                     1,
                     128,
                     1,

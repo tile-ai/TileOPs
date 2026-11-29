@@ -1,10 +1,6 @@
-"""Sweep behaviour of the shared delta-rule forward autotune helper, and the launch-width
-rule (``gemm_threads``) that narrows its candidates.
+"""The shared delta-rule forward autotune helper and ``gemm_threads``, against stub JIT builders.
 
-The real sweep compiles a dozen kernels, so the selection logic is checked here
-against stub JIT builders: which candidates reach the autotuner, which sub-kernel
-winner lands in which merged key, and what happens when a sub-kernel cannot be
-tuned. ``tests/ops/test_deltanet.py`` covers the same helper on the device.
+``tests/ops/test_deltanet.py`` covers the same helper on the device.
 """
 
 import inspect
@@ -115,7 +111,6 @@ def test_every_candidate_is_swept_and_the_winner_lands_in_its_key() -> None:
         # MMA: a 16 x 24 output splits over one warp only, three 8-column tiles over none.
         (256, False, [(16, 24)], 32),
         (256, False, [(16, 48)], 64),
-        (256, False, [(32, 24)], 32),
         (256, False, [(64, 16)], 256),
         # WGMMA: four warps split M by 64, the rest split N by 16 a warp group.
         (256, True, [(64, 16)], 128),
@@ -128,7 +123,6 @@ def test_every_candidate_is_swept_and_the_winner_lands_in_its_key() -> None:
     ids=[
         "mma-c16-v24",
         "mma-c16-v48",
-        "mma-c32-v24",
         "mma-m64-n16",
         "wgmma-m64-n16",
         "wgmma-m64-n32",

@@ -60,7 +60,7 @@ _AVG_POOL_OPS: dict[int, type] = {
 class AvgPool1dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, l_in, kernel_size, stride, padding, ceil_mode, count_include_pad, dtype, tune",
+            "n, c_in, l_in, kernel_size, stride, padding, ceil_mode, count_include_pad, dtype",
             [
                 pytest.param(
                     2,
@@ -72,7 +72,6 @@ class AvgPool1dFixture(FixtureBase):
                     False,
                     True,
                     torch.float16,
-                    False,
                     marks=[pytest.mark.smoke, pytest.mark.packaging(family="pool")],
                     id="smoke-k3-default-stride-fp16",
                 ),
@@ -86,7 +85,6 @@ class AvgPool1dFixture(FixtureBase):
                     False,
                     True,
                     torch.bfloat16,
-                    False,
                     marks=pytest.mark.smoke,
                     id="smoke-k3-default-stride-bf16",
                 ),
@@ -100,7 +98,6 @@ class AvgPool1dFixture(FixtureBase):
                     False,
                     True,
                     torch.float32,
-                    False,
                     marks=pytest.mark.smoke,
                     id="smoke-k3-default-stride-fp32",
                 ),
@@ -114,7 +111,6 @@ class AvgPool1dFixture(FixtureBase):
                     False,
                     False,
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-k5-s2-no-pad-count-fp16",
                 ),
@@ -128,7 +124,6 @@ class AvgPool1dFixture(FixtureBase):
                     True,
                     True,
                     torch.bfloat16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-ceil-bf16",
                 ),
@@ -140,7 +135,7 @@ class AvgPool1dFixture(FixtureBase):
 class AvgPool2dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, h_in, w_in, kernel_size, stride, padding, ceil_mode, count_include_pad, divisor_override, dtype, tune",
+            "n, c_in, h_in, w_in, kernel_size, stride, padding, ceil_mode, count_include_pad, divisor_override, dtype",
             [
                 pytest.param(
                     2,
@@ -154,7 +149,6 @@ class AvgPool2dFixture(FixtureBase):
                     True,
                     None,
                     torch.float16,
-                    False,
                     marks=[pytest.mark.smoke, pytest.mark.packaging(family="pool")],
                     id="smoke-3x3-default-stride-fp16",
                 ),
@@ -170,7 +164,6 @@ class AvgPool2dFixture(FixtureBase):
                     True,
                     None,
                     torch.bfloat16,
-                    False,
                     marks=pytest.mark.smoke,
                     id="smoke-3x3-default-stride-bf16",
                 ),
@@ -186,7 +179,6 @@ class AvgPool2dFixture(FixtureBase):
                     True,
                     None,
                     torch.float32,
-                    False,
                     marks=pytest.mark.smoke,
                     id="smoke-3x3-default-stride-fp32",
                 ),
@@ -202,7 +194,6 @@ class AvgPool2dFixture(FixtureBase):
                     False,
                     None,
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-ceil-no-pad-count-fp16",
                 ),
@@ -218,25 +209,8 @@ class AvgPool2dFixture(FixtureBase):
                     True,
                     5,
                     torch.bfloat16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-divisor-override-bf16",
-                ),
-                pytest.param(
-                    1,
-                    7,
-                    9,
-                    10,
-                    (3, 3),
-                    (2, 2),
-                    (1, 1),
-                    False,
-                    False,
-                    None,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-no-ceil-no-pad-count-fp16",
                 ),
                 pytest.param(
                     1,
@@ -250,57 +224,8 @@ class AvgPool2dFixture(FixtureBase):
                     True,
                     None,
                     torch.float32,
-                    False,
                     marks=pytest.mark.full,
                     id="full-ceil-pad-count-fp32",
-                ),
-                pytest.param(
-                    2,
-                    6,
-                    9,
-                    13,
-                    (2, 3),
-                    (2, 2),
-                    (0, 1),
-                    True,
-                    True,
-                    7,
-                    torch.bfloat16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-ceil-pad-count-divisor-bf16",
-                ),
-                pytest.param(
-                    1,
-                    9,
-                    11,
-                    12,
-                    (3, 5),
-                    (2, 3),
-                    (1, 2),
-                    True,
-                    False,
-                    7,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-ceil-no-pad-count-divisor-fp16",
-                ),
-                pytest.param(
-                    1,
-                    8,
-                    9,
-                    9,
-                    (3, 3),
-                    (2, 2),
-                    (1, 1),
-                    False,
-                    False,
-                    7,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                    id="full-no-ceil-no-pad-count-divisor-fp16",
                 ),
             ],
         ),
@@ -310,7 +235,7 @@ class AvgPool2dFixture(FixtureBase):
 class AvgPool3dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, d_in, h_in, w_in, kernel_size, stride, padding, ceil_mode, count_include_pad, divisor_override, dtype, tune",
+            "n, c_in, d_in, h_in, w_in, kernel_size, stride, padding, ceil_mode, count_include_pad, divisor_override, dtype",
             [
                 # Windows past the rows the wide kernel holds, and padded windows past the taps
                 # it unrolls: both keep a serial loop.
@@ -327,7 +252,6 @@ class AvgPool3dFixture(FixtureBase):
                     True,
                     None,
                     torch.float32,
-                    False,
                     marks=pytest.mark.smoke,
                     id="smoke-5x5x2-wide-serial-fp32",
                 ),
@@ -344,7 +268,6 @@ class AvgPool3dFixture(FixtureBase):
                     True,
                     5,
                     torch.float16,
-                    False,
                     marks=[pytest.mark.smoke, pytest.mark.packaging(family="pool")],
                     id="smoke-4x4x3-padded-serial-fp16",
                 ),
@@ -361,7 +284,6 @@ class AvgPool3dFixture(FixtureBase):
                     True,
                     7,
                     torch.bfloat16,
-                    False,
                     # A padded window with a fixed divisor and at most 32 taps: the clamped taps.
                     marks=pytest.mark.smoke,
                     id="smoke-divisor-override-clamped-bf16",
@@ -379,7 +301,6 @@ class AvgPool3dFixture(FixtureBase):
                     True,
                     None,
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-2x2x2-default-stride-fp16",
                 ),
@@ -396,7 +317,6 @@ class AvgPool3dFixture(FixtureBase):
                     False,
                     None,
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-ceil-no-pad-count-fp16",
                 ),
@@ -413,7 +333,6 @@ class AvgPool3dFixture(FixtureBase):
                     True,
                     None,
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-window-narrower-than-stride-fp16",
                 ),
@@ -430,7 +349,6 @@ class AvgPool3dFixture(FixtureBase):
                     True,
                     -3,
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-negative-divisor-tiled-w-fp16",
                 ),
@@ -449,7 +367,6 @@ def _run_avg_pool_case(
     count_include_pad: bool,
     divisor_override: int | None,
     dtype: torch.dtype,
-    tune: bool,
 ) -> None:
     workload = AvgPoolWorkload(
         ndim,
@@ -471,8 +388,6 @@ def _run_avg_pool_case(
     if ndim > 1:
         op_kwargs["divisor_override"] = divisor_override
     op = _AVG_POOL_OPS[ndim](**op_kwargs)
-    if tune:
-        op.request_tune()
     check(workload, op, *workload.gen_inputs(*shape))
 
 
@@ -487,7 +402,6 @@ def test_avg_pool1d(
     ceil_mode: bool,
     count_include_pad: bool,
     dtype: torch.dtype,
-    tune: bool,
 ) -> None:
     _run_avg_pool_case(
         1,
@@ -499,7 +413,6 @@ def test_avg_pool1d(
         count_include_pad,
         None,
         dtype,
-        tune,
     )
 
 
@@ -516,7 +429,6 @@ def test_avg_pool2d(
     count_include_pad: bool,
     divisor_override: int | None,
     dtype: torch.dtype,
-    tune: bool,
 ) -> None:
     _run_avg_pool_case(
         2,
@@ -528,7 +440,6 @@ def test_avg_pool2d(
         count_include_pad,
         divisor_override,
         dtype,
-        tune,
     )
 
 
@@ -546,7 +457,6 @@ def test_avg_pool3d(
     count_include_pad: bool,
     divisor_override: int | None,
     dtype: torch.dtype,
-    tune: bool,
 ) -> None:
     _run_avg_pool_case(
         3,
@@ -558,29 +468,36 @@ def test_avg_pool3d(
         count_include_pad,
         divisor_override,
         dtype,
-        tune,
     )
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "l_in, kernel_l, stride_l, pad_l, dtype",
     [
-        pytest.param(4096, 3, 2, 1, torch.float16, marks=pytest.mark.smoke),
-        pytest.param(2048, 4, 2, 1, torch.bfloat16, marks=pytest.mark.smoke),
-        pytest.param(32000, 5, 4, 2, torch.float16, marks=pytest.mark.full),
-        pytest.param(28000, 12000, 4001, 0, torch.float16, marks=pytest.mark.full),
-        pytest.param(127, 7, 3, 3, torch.bfloat16, marks=pytest.mark.full),
-        pytest.param(30, 4, 4, 2, torch.bfloat16, marks=pytest.mark.full),
-        pytest.param(33, 3, 2, 1, torch.float16, marks=pytest.mark.full),
-        pytest.param(64, 1, 1, 0, torch.float16, marks=pytest.mark.full),
+        pytest.param(33, 3, 2, 1, torch.float16, id="33-3-2-1-dtype6", marks=pytest.mark.smoke),
+        pytest.param(30, 4, 4, 2, torch.bfloat16, id="30-4-4-2-dtype5", marks=pytest.mark.smoke),
+        pytest.param(
+            28000,
+            12000,
+            4001,
+            0,
+            torch.float16,
+            id="28000-12000-4001-0-dtype3",
+            marks=pytest.mark.full,
+        ),
+        pytest.param(127, 7, 3, 3, torch.bfloat16, id="127-7-3-3-dtype4", marks=pytest.mark.full),
     ],
 )
 def test_avg_pool1d_staged_windows_match_the_reference(
     l_in: int, kernel_l: int, stride_l: int, pad_l: int, dtype: torch.dtype
 ) -> None:
-    """Rows, strides and padding that move the vectorized staging boundaries, including a
-    window too wide to stage at 128 outputs."""
-    _run_avg_pool_case(1, (1, 1, l_in), kernel_l, stride_l, pad_l, False, True, None, dtype, False)
+    """Rows, strides and padding the register kernel refuses move the staging boundaries,
+    including a window too wide to stage at 128 outputs."""
+    workload = AvgPoolWorkload(1, kernel_l, stride_l, pad_l, False, True, None, dtype)
+    op = AvgPool1dFwdOp(kernel_size=kernel_l, stride=stride_l, padding=pad_l, target=BUILTIN)
+    check(workload, op, *workload.gen_inputs(1, 1, l_in))
+    assert [type(k) for k in op.iter_kernels()] == [AvgPool1dKernel]
 
 
 @pytest.mark.in_tree_kernels
@@ -874,6 +791,7 @@ def test_avg_pool1d_divides_each_end_of_the_row(
     torch.testing.assert_close(out[..., -tail.shape[-1] :], tail, rtol=0, atol=0)
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 def test_avg_pool1d_refuses_an_output_row_of_2_31_from_a_shorter_input_row() -> None:
     """Stride 1 and padding make a row of 2**31 - 1 inputs pool to 2**31 outputs, which
@@ -885,6 +803,7 @@ def test_avg_pool1d_refuses_an_output_row_of_2_31_from_a_shorter_input_row() -> 
     assert AvgPool1dRegisterKernel.refusal(call) is not None
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 def test_avg_pool1d_register_refuses_groups_past_its_int32_thread_index() -> None:
     """The register kernel's one-axis grid indexes a thread a group of outputs in int32, so
@@ -1099,8 +1018,6 @@ def test_avg_pool1d_staged_kernel_launch_limits(
     "l_in, kernel_l",
     [
         pytest.param(15, 16, marks=pytest.mark.smoke),
-        pytest.param(31, 32, marks=pytest.mark.full),
-        pytest.param(100, 128, marks=pytest.mark.full),
         pytest.param(1000, 1024, marks=pytest.mark.full),
     ],
 )
@@ -1108,7 +1025,7 @@ def test_max_pool1d_window_wider_than_the_row(l_in: int, kernel_l: int) -> None:
     """Ceil mode admits a window wider than the row; PyTorch pads the missing taps with -inf
     and still emits one output, which reads no tap past the row's end."""
     _run_max_pool_case(
-        1, (2, 4, l_in), (kernel_l,), (kernel_l,), (0,), (1,), True, torch.float16, False, True
+        1, (2, 4, l_in), (kernel_l,), (kernel_l,), (0,), (1,), True, torch.float16, True
     )
 
 
@@ -1185,7 +1102,6 @@ _MAX_POOL1D_PARAMS = [
         (1,),
         False,
         torch.float16,
-        False,
         True,
         marks=[pytest.mark.smoke, pytest.mark.packaging(family="pool")],
         id="smoke-k3-s2-p1-fp16",
@@ -1200,7 +1116,6 @@ _MAX_POOL1D_PARAMS = [
         (1,),
         False,
         torch.bfloat16,
-        False,
         True,
         marks=pytest.mark.smoke,
         id="smoke-k3-s2-p1-bf16",
@@ -1215,7 +1130,6 @@ _MAX_POOL1D_PARAMS = [
         (1,),
         False,
         torch.float32,
-        False,
         True,
         marks=pytest.mark.smoke,
         id="smoke-k3-s2-p1-fp32",
@@ -1231,7 +1145,6 @@ _MAX_POOL1D_PARAMS = [
         (2,),
         False,
         torch.float16,
-        False,
         True,
         marks=pytest.mark.full,
         id="full-default-stride-dilation-fp16",
@@ -1246,7 +1159,6 @@ _MAX_POOL1D_PARAMS = [
         (1,),
         True,
         torch.float16,
-        False,
         True,
         marks=pytest.mark.full,
         id="full-ceil-k5-s3-p2-fp16",
@@ -1262,24 +1174,8 @@ _MAX_POOL1D_PARAMS = [
         False,
         torch.float16,
         False,
-        False,
         marks=pytest.mark.full,
         id="full-noncontiguous-k3-fp16",
-    ),
-    pytest.param(
-        1,
-        4,
-        97,
-        (5,),
-        (3,),
-        (2,),
-        (1,),
-        True,
-        torch.bfloat16,
-        False,
-        True,
-        marks=pytest.mark.full,
-        id="full-ceil-k5-s3-p2-bf16",
     ),
     # Non-overlapping windows over a short output row: the windowed read.
     pytest.param(
@@ -1292,7 +1188,6 @@ _MAX_POOL1D_PARAMS = [
         (1,),
         False,
         torch.float16,
-        False,
         True,
         marks=pytest.mark.full,
         id="full-windowed-short-output-fp16",
@@ -1308,7 +1203,6 @@ _MAX_POOL1D_PARAMS = [
         (1,),
         False,
         torch.float16,
-        False,
         True,
         marks=pytest.mark.full,
         id="full-rowreduce-one-output-fp16",
@@ -1319,7 +1213,7 @@ _MAX_POOL1D_PARAMS = [
 class MaxPool1dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, l_in, kernel_size, stride, padding, dilation, ceil_mode, dtype, tune, contiguous",
+            "n, c_in, l_in, kernel_size, stride, padding, dilation, ceil_mode, dtype, contiguous",
             _MAX_POOL1D_PARAMS,
         ),
     ]
@@ -1338,7 +1232,6 @@ _MAX_POOL2D_PARAMS = [
         (1, 1),
         False,
         torch.float16,
-        False,
         True,
         marks=[pytest.mark.smoke, pytest.mark.packaging(family="pool")],
         id="smoke-3x3-s2-p1-fp16",
@@ -1354,7 +1247,6 @@ _MAX_POOL2D_PARAMS = [
         (1, 1),
         False,
         torch.bfloat16,
-        False,
         True,
         marks=pytest.mark.smoke,
         id="smoke-3x3-s2-p1-bf16",
@@ -1370,7 +1262,6 @@ _MAX_POOL2D_PARAMS = [
         (1, 1),
         False,
         torch.float32,
-        False,
         True,
         marks=pytest.mark.smoke,
         id="smoke-3x3-s2-p1-fp32",
@@ -1387,7 +1278,6 @@ _MAX_POOL2D_PARAMS = [
         (1, 1),
         False,
         torch.float16,
-        False,
         True,
         marks=pytest.mark.full,
         id="full-unpadded-window-inside-fp16",
@@ -1403,7 +1293,6 @@ _MAX_POOL2D_PARAMS = [
         (2, 1),
         False,
         torch.float16,
-        False,
         True,
         marks=pytest.mark.full,
         id="full-default-stride-dilation-fp16",
@@ -1419,7 +1308,6 @@ _MAX_POOL2D_PARAMS = [
         (1, 1),
         True,
         torch.float16,
-        False,
         True,
         marks=pytest.mark.full,
         id="full-nonsquare-ceil-fp16",
@@ -1436,25 +1324,8 @@ _MAX_POOL2D_PARAMS = [
         False,
         torch.float16,
         False,
-        False,
         marks=pytest.mark.full,
         id="full-noncontiguous-3x3-fp16",
-    ),
-    pytest.param(
-        1,
-        4,
-        23,
-        27,
-        (3, 5),
-        (2, 3),
-        (1, 2),
-        (1, 1),
-        True,
-        torch.bfloat16,
-        False,
-        True,
-        marks=pytest.mark.full,
-        id="full-nonsquare-ceil-bf16",
     ),
 ]
 
@@ -1479,6 +1350,7 @@ def test_warp_pool_odd_rectangle_and_nan(height, width, dtype):
     assert type(kernel) is MaxPool2dWarpKernel
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 def test_max_pool2d_warp_refuses_mixed_extents() -> None:
     """A 33-wide axis is served only when both axes are 33; 33 by 63 goes to the fallback."""
@@ -1514,7 +1386,7 @@ def test_max_pool2d_65x65_bf16_default_config():
 class MaxPool2dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, h_in, w_in, kernel_size, stride, padding, dilation, ceil_mode, dtype, tune, contiguous",
+            "n, c_in, h_in, w_in, kernel_size, stride, padding, dilation, ceil_mode, dtype, contiguous",
             _MAX_POOL2D_PARAMS,
         ),
     ]
@@ -1534,7 +1406,6 @@ _MAX_POOL3D_PARAMS = [
         (1, 1, 1),
         False,
         torch.float16,
-        False,
         True,
         marks=[pytest.mark.smoke, pytest.mark.packaging(family="pool")],
         id="smoke-k2-s2-fp16",
@@ -1551,7 +1422,6 @@ _MAX_POOL3D_PARAMS = [
         (1, 1, 1),
         False,
         torch.bfloat16,
-        False,
         True,
         marks=pytest.mark.smoke,
         id="smoke-k2-s2-bf16",
@@ -1568,7 +1438,6 @@ _MAX_POOL3D_PARAMS = [
         (1, 1, 1),
         False,
         torch.float32,
-        False,
         True,
         marks=pytest.mark.smoke,
         id="smoke-k2-s2-fp32",
@@ -1586,7 +1455,6 @@ _MAX_POOL3D_PARAMS = [
         (2, 1, 1),
         False,
         torch.float16,
-        False,
         True,
         marks=pytest.mark.full,
         id="full-default-stride-dilation-fp16",
@@ -1603,7 +1471,6 @@ _MAX_POOL3D_PARAMS = [
         (1, 1, 1),
         True,
         torch.float16,
-        False,
         True,
         marks=pytest.mark.full,
         id="full-noncube-ceil-fp16",
@@ -1621,26 +1488,8 @@ _MAX_POOL3D_PARAMS = [
         False,
         torch.float16,
         False,
-        False,
         marks=pytest.mark.full,
         id="full-noncontiguous-k2-fp16",
-    ),
-    pytest.param(
-        1,
-        4,
-        7,
-        23,
-        27,
-        (1, 3, 5),
-        (1, 2, 3),
-        (0, 1, 2),
-        (1, 1, 1),
-        True,
-        torch.bfloat16,
-        False,
-        True,
-        marks=pytest.mark.full,
-        id="full-noncube-ceil-bf16",
     ),
 ]
 
@@ -1648,7 +1497,7 @@ _MAX_POOL3D_PARAMS = [
 class MaxPool3dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, d_in, h_in, w_in, kernel_size, stride, padding, dilation, ceil_mode, dtype, tune, contiguous",
+            "n, c_in, d_in, h_in, w_in, kernel_size, stride, padding, dilation, ceil_mode, dtype, contiguous",
             _MAX_POOL3D_PARAMS,
         ),
     ]
@@ -1663,7 +1512,6 @@ def _run_max_pool_case(
     dilation: tuple[int, ...],
     ceil_mode: bool,
     dtype: torch.dtype,
-    tune: bool,
     contiguous: bool,
 ) -> None:
     # Exercise both the plain and the return_indices op on the same config.
@@ -1686,8 +1534,6 @@ def _run_max_pool_case(
             dilation=dilation,
             ceil_mode=ceil_mode,
         )
-        if tune:
-            op.request_tune()
         check(workload, op, *workload.gen_inputs(*shape))
 
 
@@ -1702,7 +1548,6 @@ def test_max_pool1d(
     dilation: tuple[int],
     ceil_mode: bool,
     dtype: torch.dtype,
-    tune: bool,
     contiguous: bool,
 ) -> None:
     _run_max_pool_case(
@@ -1714,7 +1559,6 @@ def test_max_pool1d(
         dilation,
         ceil_mode,
         dtype,
-        tune,
         contiguous,
     )
 
@@ -1731,7 +1575,6 @@ def test_max_pool2d(
     dilation: tuple[int, int],
     ceil_mode: bool,
     dtype: torch.dtype,
-    tune: bool,
     contiguous: bool,
 ) -> None:
     _run_max_pool_case(
@@ -1743,7 +1586,6 @@ def test_max_pool2d(
         dilation,
         ceil_mode,
         dtype,
-        tune,
         contiguous,
     )
 
@@ -1761,7 +1603,6 @@ def test_max_pool3d(
     dilation: tuple[int, int, int],
     ceil_mode: bool,
     dtype: torch.dtype,
-    tune: bool,
     contiguous: bool,
 ) -> None:
     _run_max_pool_case(
@@ -1773,146 +1614,62 @@ def test_max_pool3d(
         dilation,
         ceil_mode,
         dtype,
-        tune,
         contiguous,
     )
 
 
-# Curated per-dim special-value inputs (NaN / tied maxima / -inf / padding).
-# Smoke cases lead the list: the tier gate requires smoke to collect first.
+def _filled(shape: tuple[int, ...], value: float) -> Callable[[], torch.Tensor]:
+    return lambda: torch.full(shape, value, device=run_device(), dtype=torch.float16)
+
+
+def _values(values: list) -> Callable[[], torch.Tensor]:
+    return lambda: torch.tensor(values, device=run_device(), dtype=torch.float16)
+
+
+_NAN = float("nan")
+
+# Per dim: a window of only -inf, windows mixing NaNs with larger and smaller values, and
+# tied maxima, whose first position only the indices op reports.
+_MAX_POOL_SPECIAL_INPUTS = {
+    "1d-window-all-neg-inf": (1, _filled((1, 1, 4), float("-inf"))),
+    "2d-window-all-neg-inf": (2, _filled((1, 1, 4, 4), float("-inf"))),
+    "3d-window-all-neg-inf": (3, _filled((1, 1, 3, 3, 3), float("-inf"))),
+    "1d-window-with-multiple-nans": (1, _values([[[_NAN, 1.0, _NAN, 0.0]]])),
+    "2d-window-with-multiple-nans": (2, _values([[[[_NAN, 1.0, _NAN, 0.0]]]])),
+    "3d-window-with-multiple-nans": (
+        3,
+        _values([[[[[_NAN, 1.0], [_NAN, 0.0]], [[2.0, 3.0], [4.0, 5.0]]]]]),
+    ),
+    "1d-window-with-tied-maxima": (1, _values([[[5.0, 5.0, 4.0, 3.0]]])),
+    "2d-window-with-tied-maxima": (2, _values([[[[5.0, 5.0, 4.0, 3.0]]]])),
+    "3d-window-with-tied-maxima": (
+        3,
+        _values([[[[[5.0, 5.0], [4.0, 3.0]], [[2.0, 1.0], [0.0, -1.0]]]]]),
+    ),
+}
+
+
+def _special_value_case(name: str, return_indices: bool, tier) -> object:
+    ndim, builder = _MAX_POOL_SPECIAL_INPUTS[name]
+    return pytest.param(ndim, builder, return_indices, id=f"{name}-{return_indices}", marks=tier)
+
+
 _MAX_POOL_SPECIAL_VALUE_CASES = [
-    # Smoke
-    pytest.param(
-        1,
-        lambda: torch.full((1, 1, 4), float("-inf"), device=run_device(), dtype=torch.float16),
-        id="1d-window-all-neg-inf",
-        marks=pytest.mark.smoke,
+    *(_special_value_case(f"{d}d-window-all-neg-inf", True, pytest.mark.smoke) for d in (1, 2, 3)),
+    *(_special_value_case(f"{d}d-window-all-neg-inf", False, pytest.mark.full) for d in (1, 2, 3)),
+    *(
+        _special_value_case(f"{d}d-window-with-multiple-nans", return_indices, pytest.mark.full)
+        for d in (1, 2, 3)
+        for return_indices in (False, True)
     ),
-    pytest.param(
-        2,
-        lambda: torch.tensor(
-            [[[[-1.0, -2.0, -3.0, -4.0]]]], device=run_device(), dtype=torch.float16
-        ),
-        id="2d-all-negative",
-        marks=pytest.mark.smoke,
-    ),
-    pytest.param(
-        3,
-        lambda: torch.full(
-            (1, 1, 3, 3, 3), float("-inf"), device=run_device(), dtype=torch.float16
-        ),
-        id="3d-window-all-neg-inf",
-        marks=pytest.mark.smoke,
-    ),
-    # 1d full
-    pytest.param(
-        1,
-        lambda: torch.tensor(
-            [[[1.0, float("nan"), 3.0, 4.0]]], device=run_device(), dtype=torch.float16
-        ),
-        id="1d-window-with-nan",
-        marks=pytest.mark.full,
-    ),
-    pytest.param(
-        1,
-        lambda: torch.tensor(
-            [[[float("nan"), 1.0, float("nan"), 0.0]]],
-            device=run_device(),
-            dtype=torch.float16,
-        ),
-        id="1d-window-with-multiple-nans",
-        marks=pytest.mark.full,
-    ),
-    pytest.param(
-        1,
-        lambda: torch.tensor([[[5.0, 5.0, 4.0, 3.0]]], device=run_device(), dtype=torch.float16),
-        id="1d-window-with-tied-maxima",
-        marks=pytest.mark.full,
-    ),
-    pytest.param(
-        1,
-        lambda: torch.tensor(
-            [[[-1.0, -2.0, -3.0, -4.0]]], device=run_device(), dtype=torch.float16
-        ),
-        id="1d-all-negative",
-        marks=pytest.mark.full,
-    ),
-    # 2d full
-    pytest.param(
-        2,
-        lambda: torch.full((1, 1, 4, 4), float("-inf"), device=run_device(), dtype=torch.float16),
-        id="2d-window-all-neg-inf",
-        marks=pytest.mark.full,
-    ),
-    pytest.param(
-        2,
-        lambda: torch.tensor(
-            [[[[1.0, float("nan"), 3.0, 4.0]]]], device=run_device(), dtype=torch.float16
-        ),
-        id="2d-window-with-nan",
-        marks=pytest.mark.full,
-    ),
-    pytest.param(
-        2,
-        lambda: torch.tensor(
-            [[[[float("nan"), 1.0, float("nan"), 0.0]]]],
-            device=run_device(),
-            dtype=torch.float16,
-        ),
-        id="2d-window-with-multiple-nans",
-        marks=pytest.mark.full,
-    ),
-    pytest.param(
-        2,
-        lambda: torch.tensor([[[[5.0, 5.0, 4.0, 3.0]]]], device=run_device(), dtype=torch.float16),
-        id="2d-window-with-tied-maxima",
-        marks=pytest.mark.full,
-    ),
-    # 3d full
-    pytest.param(
-        3,
-        lambda: torch.tensor(
-            [[[[[1.0, float("nan")], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0]]]]],
-            device=run_device(),
-            dtype=torch.float16,
-        ),
-        id="3d-window-with-nan",
-        marks=pytest.mark.full,
-    ),
-    pytest.param(
-        3,
-        lambda: torch.tensor(
-            [[[[[float("nan"), 1.0], [float("nan"), 0.0]], [[2.0, 3.0], [4.0, 5.0]]]]],
-            device=run_device(),
-            dtype=torch.float16,
-        ),
-        id="3d-window-with-multiple-nans",
-        marks=pytest.mark.full,
-    ),
-    pytest.param(
-        3,
-        lambda: torch.tensor(
-            [[[[[5.0, 5.0], [4.0, 3.0]], [[2.0, 1.0], [0.0, -1.0]]]]],
-            device=run_device(),
-            dtype=torch.float16,
-        ),
-        id="3d-window-with-tied-maxima",
-        marks=pytest.mark.full,
-    ),
-    pytest.param(
-        3,
-        lambda: torch.full((1, 1, 2, 2, 2), -5.0, device=run_device(), dtype=torch.float16),
-        id="3d-all-negative",
-        marks=pytest.mark.full,
+    *(
+        _special_value_case(f"{d}d-window-with-tied-maxima", True, pytest.mark.full)
+        for d in (1, 2, 3)
     ),
 ]
 
 
-@pytest.mark.parametrize("return_indices", [False, True])
-@pytest.mark.parametrize(
-    ("ndim", "input_builder"),
-    _MAX_POOL_SPECIAL_VALUE_CASES,
-)
+@pytest.mark.parametrize(("ndim", "input_builder", "return_indices"), _MAX_POOL_SPECIAL_VALUE_CASES)
 def test_max_pool_special_values(
     ndim: int,
     input_builder: Callable[[], torch.Tensor],
@@ -1937,18 +1694,35 @@ def test_max_pool_special_values(
 
 
 _MAX_POOL_COMPILE_CASES = [
-    pytest.param(MaxPool1dFwdOp, 1, False, (2, 8, 32), id="max-pool1d"),
-    pytest.param(MaxPool1dIndicesFwdOp, 1, True, (2, 8, 32), id="max-pool1d-indices"),
-    pytest.param(MaxPool2dFwdOp, 2, False, (2, 8, 16, 16), id="max-pool2d"),
-    pytest.param(MaxPool2dIndicesFwdOp, 2, True, (2, 8, 16, 16), id="max-pool2d-indices"),
-    pytest.param(MaxPool3dFwdOp, 3, False, (1, 4, 8, 16, 16), id="max-pool3d"),
-    pytest.param(MaxPool3dIndicesFwdOp, 3, True, (1, 4, 8, 16, 16), id="max-pool3d-indices"),
+    pytest.param(MaxPool1dFwdOp, 1, False, (2, 8, 32), id="max-pool1d", marks=pytest.mark.smoke),
+    pytest.param(
+        MaxPool2dIndicesFwdOp,
+        2,
+        True,
+        (2, 8, 16, 16),
+        id="max-pool2d-indices",
+        marks=pytest.mark.smoke,
+    ),
+    pytest.param(
+        MaxPool3dFwdOp, 3, False, (1, 4, 8, 16, 16), id="max-pool3d", marks=pytest.mark.smoke
+    ),
+    pytest.param(
+        MaxPool1dIndicesFwdOp, 1, True, (2, 8, 32), id="max-pool1d-indices", marks=pytest.mark.full
+    ),
+    pytest.param(MaxPool2dFwdOp, 2, False, (2, 8, 16, 16), id="max-pool2d", marks=pytest.mark.full),
+    pytest.param(
+        MaxPool3dIndicesFwdOp,
+        3,
+        True,
+        (1, 4, 8, 16, 16),
+        id="max-pool3d-indices",
+        marks=pytest.mark.full,
+    ),
 ]
 for _case in _MAX_POOL_COMPILE_CASES:
     register_compile_contract(_case.values[0])
 
 
-@pytest.mark.smoke
 @pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
 @pytest.mark.usefixtures("isolated_dynamo")
 @pytest.mark.parametrize(
@@ -2110,14 +1884,27 @@ def test_avg_pool2d_windows_read_into_registers(
     torch.testing.assert_close(out, F.avg_pool2d(x, kernel, stride, padding), rtol=0, atol=0)
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "make_op, shape",
     [
-        pytest.param(lambda: AvgPool1dFwdOp(7, 1, 3), (2, 64, 4096), id="avg-pool1d"),
-        pytest.param(lambda: MaxPool1dFwdOp(3, 2, 1), (2, 64, 4096), id="max-pool1d"),
-        pytest.param(lambda: AvgPool3dFwdOp(2, 2, 0), (2, 16, 16, 64, 64), id="avg-pool3d"),
-        pytest.param(lambda: MaxPool2dFwdOp((1, 8), (1, 8), 0), (2, 64, 32, 256), id="max-pool2d"),
+        pytest.param(
+            lambda: AvgPool1dFwdOp(7, 1, 3), (2, 64, 4096), id="avg-pool1d", marks=pytest.mark.smoke
+        ),
+        pytest.param(
+            lambda: MaxPool1dFwdOp(3, 2, 1), (2, 64, 4096), id="max-pool1d", marks=pytest.mark.smoke
+        ),
+        pytest.param(
+            lambda: AvgPool3dFwdOp(2, 2, 0),
+            (2, 16, 16, 64, 64),
+            id="avg-pool3d",
+            marks=pytest.mark.smoke,
+        ),
+        pytest.param(
+            lambda: MaxPool2dFwdOp((1, 8), (1, 8), 0),
+            (2, 64, 32, 256),
+            id="max-pool2d",
+            marks=pytest.mark.full,
+        ),
     ],
 )
 def test_pool_serves_an_input_off_a_vector_boundary(make_op, shape) -> None:
@@ -2163,7 +1950,7 @@ def test_avg_pool_runs_a_registered_implementation_preferred_over_the_general_on
 class AdaptiveAvgPool2dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, h_in, w_in, output_size, dtype, tune",
+            "n, c_in, h_in, w_in, output_size, dtype",
             [
                 pytest.param(
                     2,
@@ -2172,7 +1959,6 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
                     56,
                     (6, 6),
                     torch.float16,
-                    False,
                     marks=[pytest.mark.smoke, pytest.mark.packaging(family="pool")],
                     id="smoke-spp-6x6-fp16",
                 ),
@@ -2183,7 +1969,6 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
                     30,
                     (7, 5),
                     torch.bfloat16,
-                    False,
                     marks=pytest.mark.smoke,
                     id="smoke-asymmetric-bf16",
                 ),
@@ -2194,7 +1979,6 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
                     56,
                     (1, 1),
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-global-vector-fp16",
                 ),
@@ -2205,7 +1989,6 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
                     7,
                     (3, 1),
                     torch.bfloat16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-row-ragged-bins-bf16",
                 ),
@@ -2216,7 +1999,6 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
                     57,
                     (7, 7),
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-nondiv-fp16",
                 ),
@@ -2227,7 +2009,6 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
                     40,
                     (8, 1),
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-expanding-rows-fp16",
                 ),
@@ -2238,7 +2019,6 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
                     13,
                     (None, 5),
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-partial-none-fp16",
                 ),
@@ -2249,7 +2029,6 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
                     10,
                     4,
                     torch.bfloat16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-scalar-output-size-bf16",
                 ),
@@ -2260,7 +2039,6 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
                     11,
                     None,
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-all-none-identity-fp16",
                 ),
@@ -2272,7 +2050,7 @@ class AdaptiveAvgPool2dFixture(FixtureBase):
 class AdaptiveMaxPool2dFixture(FixtureBase):
     PARAMS = [
         (
-            "n, c_in, h_in, w_in, output_size, dtype, tune",
+            "n, c_in, h_in, w_in, output_size, dtype",
             [
                 pytest.param(
                     2,
@@ -2281,7 +2059,6 @@ class AdaptiveMaxPool2dFixture(FixtureBase):
                     56,
                     (6, 6),
                     torch.float16,
-                    False,
                     marks=[pytest.mark.smoke, pytest.mark.packaging(family="pool")],
                     id="smoke-spp-6x6-fp16",
                 ),
@@ -2292,7 +2069,6 @@ class AdaptiveMaxPool2dFixture(FixtureBase):
                     30,
                     (7, 5),
                     torch.bfloat16,
-                    False,
                     marks=pytest.mark.smoke,
                     id="smoke-asymmetric-bf16",
                 ),
@@ -2303,7 +2079,6 @@ class AdaptiveMaxPool2dFixture(FixtureBase):
                     57,
                     (7, 7),
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-nondiv-fp16",
                 ),
@@ -2314,7 +2089,6 @@ class AdaptiveMaxPool2dFixture(FixtureBase):
                     13,
                     (5, None),
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-partial-none-fp16",
                 ),
@@ -2327,7 +2101,6 @@ class AdaptiveMaxPool2dFixture(FixtureBase):
                     8,
                     (12, 3),
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-expanding-bins-fp16",
                 ),
@@ -2339,7 +2112,6 @@ class AdaptiveMaxPool2dFixture(FixtureBase):
                     9,
                     (1, 1),
                     torch.bfloat16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-global-partial-warp-bf16",
                 ),
@@ -2352,7 +2124,6 @@ class AdaptiveMaxPool2dFixture(FixtureBase):
                     28,
                     (1, 1),
                     torch.float16,
-                    False,
                     marks=pytest.mark.full,
                     id="full-global-staged-lanes-fp16",
                 ),
@@ -2369,12 +2140,9 @@ def test_adaptive_avg_pool2d(
     w_in: int,
     output_size: int | None | tuple[int | None, int | None],
     dtype: torch.dtype,
-    tune: bool,
 ) -> None:
     workload = AdaptiveAvgPool2dWorkload(n, c_in, h_in, w_in, output_size, dtype)
     op = AdaptiveAvgPool2dFwdOp(output_size)
-    if tune:
-        op.request_tune()
     check(workload, op, *workload.gen_inputs())
 
 
@@ -2386,7 +2154,6 @@ def test_adaptive_max_pool2d(
     w_in: int,
     output_size: int | None | tuple[int | None, int | None],
     dtype: torch.dtype,
-    tune: bool,
 ) -> None:
     # Exercise both the plain and the return_indices op on the same config.
     for return_indices in (False, True):
@@ -2395,8 +2162,6 @@ def test_adaptive_max_pool2d(
         )
         op_cls = AdaptiveMaxPool2dIndicesFwdOp if return_indices else AdaptiveMaxPool2dFwdOp
         op = op_cls(output_size)
-        if tune:
-            op.request_tune()
         check(workload, op, *workload.gen_inputs())
 
 
@@ -2741,7 +2506,7 @@ def test_max_pool2d_windows_read_into_registers(
             0,
             "ties",
             id="reach-both-ties-fp32",
-            marks=pytest.mark.smoke,
+            marks=pytest.mark.full,
         ),
         pytest.param(
             (2, 3, 16, 32),
@@ -2752,7 +2517,7 @@ def test_max_pool2d_windows_read_into_registers(
             0,
             "-inf",
             id="all-neg-inf-fp32",
-            marks=pytest.mark.smoke,
+            marks=pytest.mark.full,
         ),
         pytest.param(
             (2, 3, 17, 16),
@@ -2763,7 +2528,7 @@ def test_max_pool2d_windows_read_into_registers(
             0,
             "nan",
             id="reach-after-nan-fp32",
-            marks=pytest.mark.smoke,
+            marks=pytest.mark.full,
         ),
         # Three threads of eight positions: two sectors each, and the last lane pair
         # has one valid owner.

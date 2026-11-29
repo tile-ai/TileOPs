@@ -30,12 +30,16 @@ class LogicalReduceBasicFixture(FixtureBase):
                 pytest.param(128, 512, torch.int64, marks=pytest.mark.smoke),
                 pytest.param(128, 512, torch.complex64, marks=pytest.mark.smoke),
                 pytest.param(128, 512, torch.complex128, marks=pytest.mark.smoke),
-                pytest.param(256, 4096, torch.float16, marks=pytest.mark.full),
-                # Non-pow2 last dim
-                pytest.param(128, 300, torch.float32, marks=pytest.mark.full),
-                pytest.param(128, 300, torch.float16, marks=pytest.mark.full),
-                pytest.param(128, 300, torch.bool, marks=pytest.mark.full),
-                pytest.param(128, 300, torch.complex64, marks=pytest.mark.full),
+                # A row long enough for several fold steps.
+                pytest.param(
+                    256, 4096, torch.float16, marks=pytest.mark.full, id="256-4096-dtype8"
+                ),
+                # Non-pow2 last dim; float16's is test_logical_reduce_unaligned_innermost.
+                pytest.param(128, 300, torch.float32, marks=pytest.mark.full, id="128-300-dtype9"),
+                pytest.param(128, 300, torch.bool, marks=pytest.mark.full, id="128-300-dtype11"),
+                pytest.param(
+                    128, 300, torch.complex64, marks=pytest.mark.full, id="128-300-dtype12"
+                ),
             ],
         ),
     ]
@@ -74,7 +78,8 @@ def test_logical_reduce_rows(op_kind: str, m: int, n: int, dtype: torch.dtype) -
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("op_kind", list(_OPS))
+# all shares any's op and layout handling; its kernel variant is in test_logical_reduce_rows.
+@pytest.mark.parametrize("op_kind", ["any", "count_nonzero"])
 @pytest.mark.parametrize(
     "layout",
     [

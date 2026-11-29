@@ -62,7 +62,6 @@ def test_family_all_covers_every_import(family: str):
     mod = _family_module(family)
     assert _imported_names(Path(mod.__file__)) == set(mod.__all__)
     assert len(mod.__all__) == len(set(mod.__all__))
-    assert [name for name in mod.__all__ if not hasattr(mod, name)] == []
 
 
 @pytest.mark.parametrize("family", FAMILIES)

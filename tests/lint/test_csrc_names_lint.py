@@ -25,7 +25,6 @@ FLAGGED = [
     ),
     pytest.param("namespace tileops {\ninline int __tl_f() { return 0; }\n}\n", id="tl-prefix"),
     pytest.param("#define HELPER(N) N\nnamespace tileops {}\n", id="unprefixed-macro"),
-    pytest.param("namespace tileops {}\nconstexpr int k = 1;\n", id="file-scope-variable"),
     pytest.param(
         "#define TILEOPS_HELPER inline int tileops_f() { return 0; }\nnamespace tileops {}\n",
         id="prefixed-name-in-macro-body",

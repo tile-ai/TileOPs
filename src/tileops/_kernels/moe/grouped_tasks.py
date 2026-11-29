@@ -249,7 +249,8 @@ def task_walk(
 
     @T.macro
     def recover_ends(layout, ends, tx, threads):
-        """Each expert's end: the first row whose id is past it, ids not decreasing."""
+        """Each expert's end: the first row whose id is past it, ids not decreasing; the block
+        syncs after writing ``ends``."""
         for group_step in T.serial(T.ceildiv(num_groups, threads)):
             group = group_step * threads + tx
             if group < num_groups:
@@ -263,6 +264,7 @@ def task_walk(
                         else:
                             hi = mid
                 ends[group] = lo
+        T.sync_threads()
 
     def row_tiles_descriptor(
         dtype, tensor, row, row_bytes, box_row, swizzle, promotion, *, box_rows=block_m
@@ -447,7 +449,8 @@ def table_task_walk(
 
     @T.macro
     def tile_prefix(rows, tile_ends, tx, threads):
-        """Fill ``tile_ends[g]`` with the row tiles of experts ``0 .. g``."""
+        """Fill ``tile_ends[g]`` with the row tiles of experts ``0 .. g``; the block syncs after
+        writing them."""
         warps = threads // 32
         lane = tx % 32
         tiles = T.alloc_var("int32")
@@ -492,6 +495,7 @@ def table_task_walk(
             T.sync_threads()
             if tx < num_groups:
                 tile_ends[tx] = held[0]
+        T.sync_threads()
 
     def prepare(layout, tx, threads):
         """Fill the shared memory the walk reads and sync the block's ``threads``, every one of
@@ -502,12 +506,10 @@ def table_task_walk(
         if recover:
             rows = T.alloc_shared((num_groups,), "int32", scope="shared")
             tasks.recover_ends(layout, rows, tx, threads)
-            T.sync_threads()
         tile_ends = None
         if not rows_walk:
             tile_ends = T.alloc_shared((num_groups,), "int32", scope="shared")
             tile_prefix(rows, tile_ends, tx, threads)
-        T.sync_threads()
         return SimpleNamespace(rows=rows, tile_ends=tile_ends)
 
     def task_count(source):

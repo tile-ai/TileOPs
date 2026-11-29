@@ -14,6 +14,37 @@ from workloads.attention.paged_cache_write import paged_cache_write_result
 from workloads.attention.paged_kv_cache import make_fragmented_block_table
 from workloads.device import run_device
 
+FP8 = torch.float8_e4m3fn
+
+
+def _paged(
+    q_lens: list[int],
+    cache_lens: list[int],
+    page_size: int,
+    dtype: torch.dtype,
+    *,
+    heads: int = 32,
+    heads_kv: int = 8,
+    dim: int = 128,
+    pool_pages: int | None = None,
+    **semantics,
+) -> GQAPagedFwdWorkload:
+    """A packed call over tables as wide as the longest cache, by default one table's pages a
+    request."""
+    width = -(-max(cache_lens) // page_size)
+    return GQAPagedFwdWorkload(
+        heads,
+        heads_kv,
+        dim,
+        q_lens,
+        cache_lens,
+        page_size,
+        width,
+        pool_pages or len(q_lens) * width,
+        dtype,
+        **semantics,
+    )
+
 
 def _decode(
     batch: int,
@@ -29,23 +60,45 @@ def _decode(
     **semantics,
 ) -> GQAPagedFwdWorkload:
     """A decode call: ``q_len`` query tokens per request, tables as wide as the longest cache."""
-    width = -(-max(cache_lens) // page_size)
-    return GQAPagedFwdWorkload(
-        heads,
-        heads_kv,
-        dim,
-        [q_len] * batch,
-        cache_lens,
-        page_size,
-        width,
-        pool_pages or batch * width,
-        dtype,
-        **semantics,
-    )
+    return _paged(
+        [q_len] * batch, cache_lens, page_size, dtype, heads=heads, heads_kv=heads_kv, dim=dim,
+        pool_pages=pool_pages, **semantics,
+    )  # fmt: skip
 
 
-def _check(op, workload, inputs) -> None:
-    check(workload, op, *inputs)
+def _poisoned_inputs(workload: GQAPagedFwdWorkload) -> tuple:
+    """The workload's inputs with NaN in every page row past each request's cache."""
+    inputs = workload.gen_inputs()
+    k_cache, v_cache, block_table = inputs[1], inputs[2], inputs[3]
+    page_size = workload.page_size
+    for request, length in enumerate(workload.cache_lens):
+        slots = torch.arange(length, block_table.shape[1] * page_size, device=v_cache.device)
+        stale = (block_table[request, slots // page_size], slots % page_size)
+        k_cache[stale] = float("nan")
+        v_cache[stale] = float("nan")
+    return inputs
+
+
+def _causal_canary(workload: GQAPagedFwdWorkload, inputs: tuple) -> tuple:
+    """*inputs* with the largest e4m3 value in the values of every key past each request's
+    first query position, so a row that sees a later key stands out past the FP8 tolerance."""
+    v_cache, block_table, page_size = inputs[2], inputs[3], workload.page_size
+    for request, (q_len, kv_len) in enumerate(
+        zip(workload.q_lens, workload.cache_lens, strict=True)
+    ):
+        if q_len < 2:
+            continue
+        keys = torch.arange(kv_len - q_len + 1, kv_len, device=v_cache.device)
+        v_cache[block_table[request, keys // page_size], keys % page_size] = 448.0
+    return inputs
+
+
+# A chunk count a case does not bound.
+ANY = (1, None)
+
+
+def _fp8_op(workload: GQAPagedFwdWorkload, **semantics) -> GQAPagedFwdOp:
+    return GQAPagedFwdOp(out_dtype=workload.out_dtype, **{"is_causal": True, **semantics})
 
 
 def _kernel(op: GQAPagedFwdOp, inputs: tuple) -> object:
@@ -58,11 +111,12 @@ def _kernel(op: GQAPagedFwdOp, inputs: tuple) -> object:
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    ("q_lens", "cache_lens", "pool_pages", "split"),
-    [([3] + [1] * 23, [257] + [33] * 23, 120, False), ([3, 1], [257, 33], 10, True)],
-    ids=["unsplit", "split"],
+    ("q_lens", "cache_lens", "pool_pages", "split", "pos_encoding_mode"),
+    [
+        pytest.param([3] + [1] * 23, [257] + [33] * 23, 120, False, "none", id="none-unsplit"),
+        pytest.param([3, 1], [257, 33], 10, True, "rope", id="rope-split"),
+    ],
 )
-@pytest.mark.parametrize("pos_encoding_mode", ["none", "rope"])
 def test_gqa_paged_split(
     q_lens: list[int], cache_lens: list[int], pool_pages: int, split: bool, pos_encoding_mode: str
 ) -> None:
@@ -83,7 +137,7 @@ def test_gqa_paged_split(
     config = kernel.config
     tiles = kernel._tile_estimate(inputs[0].shape[0], config["block_M"])
     assert (kernel._splits_for(tiles, config) > 1) == split
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.in_tree_kernels
@@ -112,7 +166,7 @@ def test_gqa_paged_split_combine_row_blocks(
     config = kernel.config
     tiles = kernel._tile_estimate(inputs[0].shape[0], config["block_M"])
     assert kernel._splits_for(tiles, config) >= 16
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.smoke
@@ -140,17 +194,16 @@ def test_gqa_paged_window_reaching_the_last_key_is_no_window(
     op = GQAPagedFwdOp(**semantics)
     inputs = workload.gen_inputs()
     assert type(_kernel(op, inputs)).__name__ == kernel_name
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     ("left", "right", "windows"),
     [
-        pytest.param(254, 254, (254, 254), id="inside-table"),
-        pytest.param(255, -1, (-1, -1), id="left-at-last-key"),
-        pytest.param(-1, 255, (-1, -1), id="right-at-last-key"),
-        pytest.param(-1, 2**31 - 1, (-1, -1), id="right-int32-max"),
+        pytest.param(254, 254, (254, 254), marks=pytest.mark.smoke, id="inside-table"),
+        pytest.param(255, -1, (-1, -1), marks=pytest.mark.smoke, id="left-at-last-key"),
+        pytest.param(-1, 255, (-1, -1), marks=pytest.mark.smoke, id="right-at-last-key"),
+        pytest.param(-1, 2**31 - 1, (-1, -1), marks=pytest.mark.full, id="right-int32-max"),
     ],
 )
 def test_gqa_paged_call_names_no_window_that_hides_no_key(
@@ -181,42 +234,27 @@ def test_gqa_paged_decode_keeps_the_narrow_query_tile() -> None:
     kernel = _kernel(op, inputs)
     assert isinstance(kernel, GQAPagedFwdKernel)
     assert (kernel.config["block_M"], kernel.config["block_N"]) == (64, 48)
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
-@pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     ("batch", "page_size", "pages", "semantics", "expected"),
     [
-        (2, 64, 256, {}, 8),
-        (2, 16, 8192, {"dim": 64}, 41),
-        (2, 16, 4096, {"dim": 64}, 32),
-        (2, 64, 256, {"fuse_rope": True}, 16),
-        (8, 16, 160, {"dim": 64}, 5),
-        (2, 16, 128, {"dim": 64}, 9),
-        (8, 16, 64, {}, 4),
-        (1, 16, 1024, {}, 17),
-        (1, 16, 1024, {"fuse_rope": True}, 33),
-        (2, 16, 1024, {"dim": 64, "window_size_left": 1024}, 9),
-        (2, 64, 256, {"window_size_left": 64}, 2),
-        (40, 16, 1024, {}, 1),
+        pytest.param(2, 64, 256, {}, 8, marks=pytest.mark.smoke, id="copied"),
+        pytest.param(2, 16, 8192, {"dim": 64}, 41, marks=pytest.mark.smoke, id="gathered"),
+        pytest.param(40, 16, 1024, {}, 1, marks=pytest.mark.smoke, id="unsplit"),
+        pytest.param(2, 16, 4096, {"dim": 64}, 32, marks=pytest.mark.full, id="combine-bound"),
+        pytest.param(2, 64, 256, {"fuse_rope": True}, 16, marks=pytest.mark.full, id="rotated"),
+        pytest.param(8, 16, 160, {"dim": 64}, 5, marks=pytest.mark.full, id="chunk-limit"),
+        pytest.param(2, 16, 128, {"dim": 64}, 9, marks=pytest.mark.full, id="short-range"),
+        pytest.param(8, 16, 64, {}, 4, marks=pytest.mark.full, id="stacked-start"),
+        pytest.param(1, 16, 1024, {}, 17, marks=pytest.mark.full, id="stacked-combine-bound"),
+        pytest.param(1, 16, 1024, {"fuse_rope": True}, 33, marks=pytest.mark.full, id="stacked-rotated"),
+        pytest.param(2, 16, 1024, {"dim": 64, "window_size_left": 1024}, 9, marks=pytest.mark.full, id="left-window"),
+        pytest.param(2, 64, 256, {"window_size_left": 64}, 2, marks=pytest.mark.full, id="window-key-tiles"),
     ],
-    ids=[
-        "copied",
-        "gathered",
-        "combine-bound",
-        "rotated",
-        "chunk-limit",
-        "short-range",
-        "stacked-start",
-        "stacked-combine-bound",
-        "stacked-rotated",
-        "left-window",
-        "window-key-tiles",
-        "unsplit",
-    ],
-)
+)  # fmt: skip
 def test_gqa_paged_split_count(
     batch: int, page_size: int, pages: int, semantics: dict, expected: int
 ) -> None:
@@ -240,7 +278,7 @@ def test_gqa_paged_split_count(
 def test_gqa_paged_single_token_cut_key_tile() -> None:
     """A single-token call keeps the keys past a cache end that cuts a key tile out."""
     workload = _decode(1, 16, 4, [1025], 128, 128)
-    _check(GQAPagedFwdOp(is_causal=True), workload, workload.gen_inputs())
+    check(workload, GQAPagedFwdOp(is_causal=True), *workload.gen_inputs())
 
 
 @pytest.mark.parametrize(
@@ -268,7 +306,7 @@ def test_gqa_paged_one_request_over_the_whole_pool(
         num_pages=pool_pages,
         dtype=torch.bfloat16,
     )
-    _check(GQAPagedFwdOp(is_causal=True), workload, workload.gen_inputs())
+    check(workload, GQAPagedFwdOp(is_causal=True), *workload.gen_inputs())
 
 
 @pytest.mark.in_tree_kernels
@@ -361,26 +399,16 @@ def test_gqa_paged_rope_reads_logical_positions(
     Poisoned cache tails must not enter either the rotary table lookup or the value sum.
     """
     semantics = {"pos_encoding_mode": "rope", **semantics}
-    width = -(-max(cache_lens) // page_size)
-    workload = GQAPagedFwdWorkload(
-        16,
-        4,
-        dim,
-        q_lens,
-        cache_lens,
-        page_size,
-        width,
-        len(q_lens) * width,
-        dtype,
-        **semantics,
+    workload = _paged(
+        q_lens, cache_lens, page_size, dtype, heads=16, heads_kv=4, dim=dim, **semantics
     )
     inputs = workload.gen_inputs()
     for request, length in enumerate(cache_lens):
-        slots = torch.arange(length, width * page_size, device=inputs[0].device)
+        slots = torch.arange(length, inputs[3].shape[1] * page_size, device=inputs[0].device)
         stale = (inputs[3][request, slots // page_size], slots % page_size)
         inputs[1][stale] = float("nan")
         inputs[2][stale] = float("inf")
-    _check(GQAPagedFwdOp(**{"is_causal": True, **semantics}), workload, inputs)
+    check(workload, GQAPagedFwdOp(**{"is_causal": True, **semantics}), *inputs)
 
 
 @pytest.mark.sm90
@@ -404,7 +432,7 @@ def test_gqa_paged_rope_window_prepares_from_the_first_window(cache_dtype: torch
     op = GQAPagedFwdOp(is_causal=True, **semantics)
     inputs = workload.gen_inputs()
     assert isinstance(_kernel(op, inputs), GQAPagedFwdWSKernel)
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.sm90
@@ -445,7 +473,7 @@ def test_gqa_paged_rope_prepares_whole_vectors(
     op = GQAPagedFwdOp(is_causal=True, **semantics)
     inputs = workload.gen_inputs()
     assert isinstance(_kernel(op, inputs), GQAPagedFwdWSKernel)
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.smoke
@@ -584,7 +612,7 @@ def test_gqa_paged_decode_op(
     dtype: torch.dtype,
 ) -> None:
     workload = _decode(batch, heads, heads_kv, cache_lens, dim, page_size, dtype)
-    _check(GQAPagedFwdOp(is_causal=True), workload, workload.gen_inputs())
+    check(workload, GQAPagedFwdOp(is_causal=True), *workload.gen_inputs())
 
 
 @pytest.mark.parametrize(
@@ -613,7 +641,7 @@ def test_gqa_paged_decode_score_controls(
         softcap=softcap,
     )
     op = GQAPagedFwdOp(is_causal=True, sm_scale=sm_scale, softcap=softcap)
-    _check(op, workload, workload.gen_inputs())
+    check(workload, op, *workload.gen_inputs())
 
 
 @pytest.mark.smoke
@@ -621,7 +649,7 @@ def test_gqa_paged_decode_score_controls(
 def test_gqa_paged_decode_pool_is_independent_of_table_width(batch: int) -> None:
     """A pool holding more pages than the tables name reads only the named ones."""
     workload = _decode(batch, 32, 4, [2048] * batch, 128, 256, pool_pages=4 * batch * 8)
-    _check(GQAPagedFwdOp(is_causal=True), workload, workload.gen_inputs())
+    check(workload, GQAPagedFwdOp(is_causal=True), *workload.gen_inputs())
 
 
 @pytest.mark.smoke
@@ -632,7 +660,7 @@ def test_gqa_paged_reversed_page_table(page_size: int) -> None:
     workload = _decode(1, 16, 4, [page_size * 16], 128, page_size)
     inputs = list(workload.gen_inputs())
     inputs[3] = inputs[3].flip(-1).contiguous()
-    _check(GQAPagedFwdOp(is_causal=True), workload, inputs)
+    check(workload, GQAPagedFwdOp(is_causal=True), *inputs)
 
 
 @pytest.mark.smoke
@@ -643,7 +671,7 @@ def test_gqa_paged_reversed_page_table(page_size: int) -> None:
 def test_gqa_paged_multi_token_causal(cache_lens: list[int]) -> None:
     """Several query tokens per request, with a head group's rows spanning two row blocks."""
     workload = _decode(2, 32, 2, cache_lens, 64, 64, q_len=5)
-    _check(GQAPagedFwdOp(is_causal=True), workload, workload.gen_inputs())
+    check(workload, GQAPagedFwdOp(is_causal=True), *workload.gen_inputs())
 
 
 @pytest.mark.parametrize(
@@ -665,14 +693,8 @@ def test_gqa_paged_drops_stale_rows_past_the_cache(
     """A page keeps stale rows past a request's cache; a NaN among them must not reach the
     output through the key tile the cache end cuts."""
     workload = _decode(2, 32, 8, cache_lens, 128, page_size, q_len=q_len)
-    inputs = workload.gen_inputs()
-    k_cache, v_cache, block_table = inputs[1], inputs[2], inputs[3]
-    for request, length in enumerate(cache_lens):
-        slots = torch.arange(length, block_table.shape[1] * page_size, device=v_cache.device)
-        stale = (block_table[request, slots // page_size], slots % page_size)
-        k_cache[stale] = float("nan")
-        v_cache[stale] = float("nan")
-    _check(GQAPagedFwdOp(is_causal=True), workload, inputs)
+    inputs = _poisoned_inputs(workload)
+    check(workload, GQAPagedFwdOp(is_causal=True), *inputs)
 
 
 @pytest.mark.sm90
@@ -892,21 +914,11 @@ def test_gqa_paged_warp_specialized_query_tiles(
     key tiles builds the split of a small request's tiles between the warpgroups."""
     from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
-    width = -(-max(cache_lens) // page_size)
-    workload = GQAPagedFwdWorkload(
-        heads,
-        heads_kv,
-        dim,
-        q_lens,
-        cache_lens,
-        page_size,
-        width,
-        len(q_lens) * width,
-        dtype,
-        **op_kwargs,
+    workload = _paged(
+        q_lens, cache_lens, page_size, dtype, heads=heads, heads_kv=heads_kv, dim=dim, **op_kwargs
     )
     op, inputs = GQAPagedFwdOp(**{"is_causal": True, **op_kwargs}), _poisoned_inputs(workload)
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
     kernel = _kernel(op, inputs)
     assert isinstance(kernel, GQAPagedFwdWSKernel), type(kernel).__name__
     assert kernel.split_small == split_small
@@ -1093,22 +1105,22 @@ def test_gqa_paged_reads_projection_columns(
     check(workload, op, q, *rest, runs=run)
 
 
-@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     ("heads", "heads_kv", "dim", "batch", "q_len", "rope", "served"),
     [
-        pytest.param(24, 4, 128, 9, 22, False, True, id="one-wave-a-third-full"),
-        pytest.param(28, 4, 128, 4, 40, False, False, id="under-a-third-full"),
-        pytest.param(24, 4, 128, 8, 22, False, False, id="partly-idle-wave"),
-        pytest.param(24, 4, 128, 22, 22, False, False, id="thin-tiles-two-waves"),
-        pytest.param(24, 4, 128, 22, 44, False, True, id="fuller-tiles-two-waves"),
-        pytest.param(24, 4, 256, 8, 22, False, True, id="dim-256-one-wave"),
-        pytest.param(24, 4, 256, 7, 24, False, False, id="dim-256-partial-wave"),
-        pytest.param(24, 4, 128, 6, 22, True, True, id="rope-half-a-wave"),
-        pytest.param(24, 4, 128, 5, 22, True, False, id="rope-under-half-a-wave"),
-        pytest.param(24, 4, 64, 11, 22, False, False, id="dimension-64"),
+        pytest.param(24, 4, 128, 9, 22, False, True, marks=pytest.mark.smoke, id="one-wave-a-third-full"),
+        pytest.param(28, 4, 128, 4, 40, False, False, marks=pytest.mark.smoke, id="under-a-third-full"),
+        pytest.param(24, 4, 64, 11, 22, False, False, marks=pytest.mark.smoke, id="dimension-64"),
+        pytest.param(24, 4, 128, 8, 22, False, False, marks=pytest.mark.full, id="partly-idle-wave"),
+        pytest.param(24, 4, 128, 22, 22, False, False, marks=pytest.mark.full, id="thin-tiles-two-waves"),
+        pytest.param(24, 4, 128, 22, 44, False, True, marks=pytest.mark.full, id="fuller-tiles-two-waves"),
+        pytest.param(24, 4, 256, 8, 22, False, True, marks=pytest.mark.full, id="dim-256-one-wave"),
+        pytest.param(24, 4, 256, 7, 24, False, False, marks=pytest.mark.full, id="dim-256-partial-wave"),
+        pytest.param(24, 4, 128, 6, 22, True, True, marks=pytest.mark.full, id="rope-half-a-wave"),
+        pytest.param(24, 4, 128, 5, 22, True, False, marks=pytest.mark.full, id="rope-under-half-a-wave"),
     ],
-)
+)  # fmt: skip
 def test_gqa_paged_split_group_dispatch(
     heads: int, heads_kv: int, dim: int, batch: int, q_len: int, rope: bool, served: bool
 ) -> None:
@@ -1151,7 +1163,7 @@ def test_gqa_paged_warp_specialized_split_handover_beside_tile_prefix(batch: int
     op, inputs = GQAPagedFwdOp(is_causal=True), _poisoned_inputs(workload)
     kernel = _kernel(op, inputs)
     assert isinstance(kernel, GQAPagedFwdWSKernel) and kernel.split_small
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.sm90
@@ -1181,7 +1193,7 @@ def test_gqa_paged_warp_specialized_value_anchor_beside_tile_prefix(batch: int) 
     op, inputs = GQAPagedFwdOp(is_causal=True), workload.gen_inputs()
     kernel = _kernel(op, inputs)
     assert isinstance(kernel, GQAPagedFwdWSKernel) and not kernel.split_small
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.smoke
@@ -1195,7 +1207,7 @@ def test_gqa_paged_repeated_calls_claim_every_query_tile() -> None:
     for length in (700, 513):
         inputs[4][0] = length
         workload.cache_lens[0] = length
-        _check(op, workload, inputs)
+        check(workload, op, *inputs)
 
 
 @pytest.mark.smoke
@@ -1207,7 +1219,7 @@ def test_gqa_paged_calls_overlapping_on_two_streams_each_claim_every_tile() -> N
     workload = _decode(16, 32, 8, [8192] * 16, 128, 64, q_len=256)
     inputs = workload.gen_inputs()
     op = GQAPagedFwdOp(is_causal=True)
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
     expected = op(*inputs)
     streams = (torch.cuda.Stream(), torch.cuda.Stream())
     for stream in streams:
@@ -1241,7 +1253,7 @@ def test_gqa_paged_decode_bs1_tiers(cache_len: int, reverse_pages: bool) -> None
     if reverse_pages:
         inputs[3] = inputs[3].flip(-1).contiguous()
     op = GQAPagedFwdOp(is_causal=True)
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.sm90
@@ -1309,7 +1321,7 @@ def test_gqa_paged_decode_bs1_wider_region(
     q, k_cache, _, block_table, _, _, _, k_scale, _, rope_cos, _, sinks = inputs
     call = op._paged_call(q, k_cache, block_table, k_scale, rope_cos, sinks)
     assert op.key_for("gqa_paged", call) == "gqa_decode_paged_bs1_kernel"
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.parametrize(
@@ -1442,11 +1454,8 @@ def test_gqa_paged_packed_query_lengths(
 ) -> None:
     """Calls the decode region does not serve: ragged lengths, windows, and odd pages, among
     them a batch-1 head-dimension-256 decode on pages that hold no whole 64-row key tile."""
-    width = -(-max(cache_lens) // page_size)
-    workload = GQAPagedFwdWorkload(
-        32, 8, dim, q_lens, cache_lens, page_size, width, len(q_lens) * width, dtype, **op_kwargs
-    )
-    _check(GQAPagedFwdOp(**{"is_causal": True, **op_kwargs}), workload, workload.gen_inputs())
+    workload = _paged(q_lens, cache_lens, page_size, dtype, dim=dim, **op_kwargs)
+    check(workload, GQAPagedFwdOp(**{"is_causal": True, **op_kwargs}), *workload.gen_inputs())
 
 
 @pytest.mark.sm90
@@ -1576,71 +1585,6 @@ def test_gqa_paged_autotune_supplies_packed_inputs(monkeypatch) -> None:
         entry for interface in op.interfaces for entry in op._entries_built(interface).values()
     ]
     assert entries and all(isinstance(entry, GQAPagedFwdKernel) for entry in entries)
-
-
-FP8 = torch.float8_e4m3fn
-
-
-def _paged(
-    q_lens: list[int],
-    cache_lens: list[int],
-    page_size: int,
-    dtype: torch.dtype,
-    *,
-    heads: int = 32,
-    heads_kv: int = 8,
-    dim: int = 128,
-    **semantics,
-) -> GQAPagedFwdWorkload:
-    """A packed call over tables as wide as the longest cache, one table's pages a request."""
-    width = -(-max(cache_lens) // page_size)
-    return GQAPagedFwdWorkload(
-        heads,
-        heads_kv,
-        dim,
-        q_lens,
-        cache_lens,
-        page_size,
-        width,
-        len(q_lens) * width,
-        dtype,
-        **semantics,
-    )
-
-
-def _poisoned_inputs(workload: GQAPagedFwdWorkload) -> tuple:
-    """The workload's inputs with NaN in every page row past each request's cache."""
-    inputs = workload.gen_inputs()
-    k_cache, v_cache, block_table = inputs[1], inputs[2], inputs[3]
-    page_size = workload.page_size
-    for request, length in enumerate(workload.cache_lens):
-        slots = torch.arange(length, block_table.shape[1] * page_size, device=v_cache.device)
-        stale = (block_table[request, slots // page_size], slots % page_size)
-        k_cache[stale] = float("nan")
-        v_cache[stale] = float("nan")
-    return inputs
-
-
-def _causal_canary(workload: GQAPagedFwdWorkload, inputs: tuple) -> tuple:
-    """*inputs* with the largest e4m3 value in the values of every key past each request's
-    first query position, so a row that sees a later key stands out past the FP8 tolerance."""
-    v_cache, block_table, page_size = inputs[2], inputs[3], workload.page_size
-    for request, (q_len, kv_len) in enumerate(
-        zip(workload.q_lens, workload.cache_lens, strict=True)
-    ):
-        if q_len < 2:
-            continue
-        keys = torch.arange(kv_len - q_len + 1, kv_len, device=v_cache.device)
-        v_cache[block_table[request, keys // page_size], keys % page_size] = 448.0
-    return inputs
-
-
-# A chunk count a case does not bound.
-ANY = (1, None)
-
-
-def _fp8_op(workload: GQAPagedFwdWorkload, **semantics) -> GQAPagedFwdOp:
-    return GQAPagedFwdOp(out_dtype=workload.out_dtype, **{"is_causal": True, **semantics})
 
 
 @pytest.mark.sm90
@@ -1891,7 +1835,7 @@ def test_gqa_paged_fp8_decode(
     inputs = _causal_canary(workload, _poisoned_inputs(workload))
     if semantics.get("zero_key_scale"):
         inputs[7][0, 0] = 0.0
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
     kernel = _kernel(op, inputs)
     assert isinstance(kernel, GQAPagedFP8DecodeKernel)
     assert kernel.block_m == tile_rows
@@ -1905,6 +1849,7 @@ _H200_BLOCK_SHARED = 232448
 
 
 @pytest.mark.smoke
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(("batch", "served"), [(44287, True), (44288, False)])
 def test_gqa_paged_fp8_decode_refuses_a_tile_prefix_past_shared_memory(
     batch: int, served: bool
@@ -1925,6 +1870,7 @@ def test_gqa_paged_fp8_decode_refuses_a_tile_prefix_past_shared_memory(
     assert (refusal is None) == served, refusal
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     ("page_size", "served"),
     [
@@ -1980,19 +1926,6 @@ def test_gqa_paged_fp8_decode_refuses_pages_under_128_bytes(page_size: int, serv
             marks=pytest.mark.smoke,
             id="fp8-split-small-requests",
         ),
-        # Seven one-token requests split ahead of a 300-token one over 43 key tiles each:
-        # the split handover must not share shared memory with the stored value ring.
-        pytest.param(
-            [1, 1, 1, 1, 1, 1, 1, 300, 0],
-            [4099] * 9,
-            48,
-            FP8,
-            torch.bfloat16,
-            {},
-            True,
-            marks=pytest.mark.smoke,
-            id="fp8-split-before-prefill-pages-48",
-        ),
         # 360 requests at 64-row key tiles and three stages: the largest shared-memory
         # footprint the tiling picks, at the opt-in limit.
         pytest.param(
@@ -2015,7 +1948,7 @@ def test_gqa_paged_fp8_decode_refuses_pages_under_128_bytes(page_size: int, serv
             torch.float16,
             {"per_request_scales": True, "is_causal": False},
             False,
-            marks=pytest.mark.smoke,
+            marks=pytest.mark.full,
             id="fp8-out-f16-bidirectional",
         ),
         # Two 48-row pages a 96-row key tile, scales per request.
@@ -2064,7 +1997,7 @@ def test_gqa_paged_fp8_warp_specialized(
     op_semantics = {k: v for k, v in semantics.items() if k != "per_request_scales"}
     op = _fp8_op(workload, **op_semantics)
     inputs = _causal_canary(workload, _poisoned_inputs(workload))
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
     kernel = _kernel(op, inputs)
     assert isinstance(kernel, GQAPagedFP8WSKernel), type(kernel).__name__
     assert kernel.split_small == split_small
@@ -2083,7 +2016,8 @@ def test_gqa_paged_fp8_warp_specialized(
 def test_gqa_paged_fp8_split_runs(
     mode: str, semantics: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One-token requests over 43 key tiles split them into runs that the last one combines.
+    """One-token requests over 43 key tiles split them into runs that the last one combines,
+    ahead of a 300-token request whose stored value ring the split handover must not share.
 
     With the partials' workspace capped below one run each request keeps a single run. The
     softcap applies inside each run before the combine. Under graph replay, the arrival
@@ -2104,7 +2038,7 @@ def test_gqa_paged_fp8_split_runs(
     assert kernel.split_chunks == (1 if mode == "capped" else 2)
     assert kernel.row_sums
     if mode != "graph":
-        _check(op, workload, inputs)
+        check(workload, op, *inputs)
         return
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -2203,7 +2137,7 @@ def test_gqa_paged_fp8_tile_scan(
         k: v for k, v in semantics.items() if k not in ("per_request_scales", "has_sinks")
     }
     op, inputs = _fp8_op(workload, **op_semantics), _poisoned_inputs(workload)
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
     kernel = _kernel(op, inputs)
     assert isinstance(kernel, GQAPagedFwdKernel)
     assert (kernel.config["threads"] == 256) == (workload.dim > 128), kernel.config
@@ -2234,7 +2168,7 @@ def test_gqa_paged_fp8_rope_prefill(dtype: torch.dtype, per_request_scales: bool
         **semantics,
     )
     op, inputs = _fp8_op(workload, **semantics), _poisoned_inputs(workload)
-    _check(op, workload, inputs)
+    check(workload, op, *inputs)
     assert isinstance(_kernel(op, inputs), GQAPagedFwdWSKernel)
 
 
@@ -2260,7 +2194,7 @@ def test_gqa_paged_write_then_read(cache_dtype: torch.dtype) -> None:
         runs=lambda *args: paged_cache_write_result(write_op, *args),
     )
     write_op(*write_inputs)
-    _check(GQAPagedFwdOp(is_causal=True), case, inputs)
+    check(case, GQAPagedFwdOp(is_causal=True), *inputs)
 
 
 @pytest.mark.smoke

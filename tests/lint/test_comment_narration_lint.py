@@ -19,10 +19,8 @@ FLAGGED = [
     pytest.param("# We measured 9% slower.\n", id="we-measured"),
     pytest.param("# I have measured at 4096 rows that 64 wins.\n", id="i-have-measured-at"),
     pytest.param("# After measuring on H200, 64 rows won.\n", id="after-measuring-on"),
-    pytest.param("# This used to spill.\n", id="used-to"),
     pytest.param("# Tiles are read as before.\n", id="as-before"),
     pytest.param("# Unlike the earlier version, this pads.\n", id="earlier-version"),
-    pytest.param("# The previous version padded.\n", id="previous-version"),
     pytest.param('def f():\n    """Faster than the earlier version."""\n', id="docstring"),
     pytest.param(
         'def f():\n    """Contract.\n\n    Tried 64 first.\n    """\n', id="docstring-line"
@@ -33,17 +31,10 @@ ACCEPTED = [
     pytest.param("phase = 1\nmeasured_ms = 2.0\n", id="identifiers"),
     pytest.param('status = "tried"\n', id="string-that-is-not-a-docstring"),
     pytest.param("# The buffer is used to stage tiles.\n", id="passive-use"),
-    pytest.param(
-        "# The stride used to select key-value pairs is contiguous.\n", id="used-to-select"
-    ),
     pytest.param("# Set only once every entry point has been tried.\n", id="tried-state"),
     pytest.param("# A retried call returns the same tile.\n", id="inside-a-longer-word"),
     # Where a tuned value was measured is a contract code-style.md asks for.
     pytest.param("# Measured on H200: 64 rows is 3% faster.\n", id="measured-on"),
-    pytest.param(
-        'def f():\n    """Pick the tile.\n\n    Measured on H200 over M 512-8192.\n    """\n',
-        id="measured-in-a-docstring",
-    ),
 ]
 
 

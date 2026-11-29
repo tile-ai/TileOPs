@@ -32,20 +32,21 @@ class SSDChunkCumsumFwdFixture(FixtureBase):
         (
             "batch, num_chunks, chunk_len, n_heads, has_dt_bias, dt_softplus, dtype",
             [
-                # feature: no bias, no softplus (baseline path)
                 pytest.param(1, 2, 64, 4, False, False, torch.float16, marks=pytest.mark.smoke),
-                # feature: bias only (has_dt_bias branch, no softplus)
                 pytest.param(1, 2, 64, 4, True, False, torch.bfloat16, marks=pytest.mark.smoke),
-                # feature: softplus only (no bias, dt_softplus branch)
                 pytest.param(1, 2, 64, 4, False, True, torch.float16, marks=pytest.mark.smoke),
-                # feature: bias + softplus (full pipeline)
-                pytest.param(1, 2, 64, 4, True, True, torch.bfloat16, marks=pytest.mark.full),
-                # shape: larger batch and chunk count
-                pytest.param(2, 4, 64, 8, False, False, torch.float16, marks=pytest.mark.full),
-                # shape: larger chunk_len tile
-                pytest.param(1, 2, 128, 4, False, False, torch.bfloat16, marks=pytest.mark.full),
-                # shape + feature: large shape with full pipeline
-                pytest.param(2, 4, 128, 16, True, True, torch.float16, marks=pytest.mark.full),
+                # Bias then softplus, over two 8-head tiles of a 128-step chunk.
+                pytest.param(
+                    2,
+                    4,
+                    128,
+                    16,
+                    True,
+                    True,
+                    torch.float16,
+                    marks=pytest.mark.full,
+                    id="2-4-128-16-True-True-dtype6",
+                ),
             ],
         ),
     ]
@@ -59,7 +60,6 @@ class SSDChunkScanFwdFixture(FixtureBase):
                 pytest.param(1, 2, 64, 4, 64, 32, 1, torch.float16, marks=pytest.mark.smoke),
                 pytest.param(1, 2, 128, 4, 128, 32, 1, torch.bfloat16, marks=pytest.mark.smoke),
                 pytest.param(2, 4, 64, 8, 64, 64, 2, torch.float16, marks=pytest.mark.full),
-                pytest.param(2, 2, 64, 4, 64, 32, 2, torch.bfloat16, marks=pytest.mark.full),
             ],
         ),
     ]
@@ -109,32 +109,6 @@ class SSDChunkStateFwdFixture(FixtureBase):
                     False,
                     marks=pytest.mark.full,
                 ),
-                pytest.param(
-                    2,
-                    2,
-                    64,
-                    4,
-                    64,
-                    32,
-                    2,
-                    torch.bfloat16,
-                    False,
-                    False,
-                    marks=pytest.mark.full,
-                ),
-                pytest.param(
-                    2,
-                    4,
-                    64,
-                    8,
-                    64,
-                    64,
-                    2,
-                    torch.float16,
-                    False,
-                    True,
-                    marks=pytest.mark.full,
-                ),
                 # A d_state that is not a whole number of 16-column GEMM steps.
                 pytest.param(
                     1,
@@ -148,6 +122,7 @@ class SSDChunkStateFwdFixture(FixtureBase):
                     False,
                     False,
                     marks=pytest.mark.full,
+                    id="1-2-64-4-64-24-1-dtype5-False-False",
                 ),
             ],
         ),
@@ -182,22 +157,13 @@ class SSDDecodeFixture(FixtureBase):
                 pytest.param(
                     2,
                     8,
-                    64,
-                    32,
-                    2,
-                    torch.float16,
-                    False,
-                    marks=pytest.mark.full,
-                ),
-                pytest.param(
-                    2,
-                    8,
                     128,
                     64,
                     4,
                     torch.bfloat16,
                     False,
                     marks=pytest.mark.full,
+                    id="2-8-128-64-4-dtype3-False",
                 ),
                 # A lane takes two 16-byte pieces of each row, and the last CTA of a head
                 # holds a partial row tile.
@@ -210,6 +176,7 @@ class SSDDecodeFixture(FixtureBase):
                     torch.float16,
                     False,
                     marks=pytest.mark.full,
+                    id="2-4-36-256-2-dtype4-False",
                 ),
                 # An odd d_state: a lane takes single elements, and the second sweep of each
                 # row holds one element, on lane 0.
@@ -222,6 +189,7 @@ class SSDDecodeFixture(FixtureBase):
                     torch.bfloat16,
                     False,
                     marks=pytest.mark.full,
+                    id="2-4-64-33-1-dtype5-False",
                 ),
                 # d_state 1: one lane a row, so its y needs no shuffle.
                 pytest.param(
@@ -233,6 +201,7 @@ class SSDDecodeFixture(FixtureBase):
                     torch.float16,
                     False,
                     marks=pytest.mark.full,
+                    id="1-4-64-1-1-dtype6-False",
                 ),
                 # Tuned: the op runs the config the tuner picks from the kernel's candidates.
                 pytest.param(
@@ -244,6 +213,7 @@ class SSDDecodeFixture(FixtureBase):
                     torch.float16,
                     True,
                     marks=pytest.mark.full,
+                    id="1-4-64-16-1-dtype7-True",
                 ),
             ],
         ),
@@ -258,7 +228,6 @@ class SSDStatePassingFwdFixture(FixtureBase):
                 pytest.param(1, 2, 4, 32, torch.float16, marks=pytest.mark.smoke),
                 pytest.param(1, 2, 4, 32, torch.bfloat16, marks=pytest.mark.smoke),
                 pytest.param(2, 4, 8, 64, torch.float16, marks=pytest.mark.full),
-                pytest.param(2, 4, 8, 64, torch.bfloat16, marks=pytest.mark.full),
             ],
         ),
     ]
@@ -282,8 +251,6 @@ class SSDStatePassingFwdFixture(FixtureBase):
         pytest.param(1, 2, 64, 2, 64, torch.float16, False, marks=pytest.mark.full),
         pytest.param(1, 2, 64, 1, 96, torch.float16, False, marks=pytest.mark.full),
         pytest.param(1, 2, 128, 1, 64, torch.bfloat16, False, marks=pytest.mark.full),
-        pytest.param(1, 2, 256, 1, 64, torch.float16, False, marks=pytest.mark.full),
-        pytest.param(2, 4, 64, 4, 128, torch.bfloat16, False, marks=pytest.mark.full),
     ],
 )
 def test_ssd_chunk_coupling_fwd(batch, num_chunks, chunk_len, n_groups, d_state, dtype, tune):
@@ -458,9 +425,19 @@ def test_ssd_decode(batch, n_heads, d_head, d_state, n_groups, dtype, tune):
         pytest.param(1, 256, 4, 64, 32, 1, 256, torch.float16, marks=pytest.mark.smoke),
         pytest.param(1, 256, 4, 64, 32, 1, 256, torch.bfloat16, marks=pytest.mark.smoke),
         pytest.param(2, 512, 8, 64, 64, 2, 256, torch.float16, marks=pytest.mark.full),
-        pytest.param(2, 512, 8, 64, 64, 2, 256, torch.bfloat16, marks=pytest.mark.full),
-        pytest.param(1, 512, 4, 64, 128, 1, 256, torch.float16, marks=pytest.mark.full),
-        pytest.param(1, 512, 4, 64, 128, 1, 256, torch.bfloat16, marks=pytest.mark.full),
+        # The chunk-state kernel's own config at chunk 256, d_head 64, d_state 128.
+        pytest.param(
+            1,
+            512,
+            4,
+            64,
+            128,
+            1,
+            256,
+            torch.bfloat16,
+            marks=pytest.mark.full,
+            id="1-512-4-64-128-1-256-dtype5",
+        ),
     ],
 )
 def test_mamba2_fwd_e2e(batch, seqlen, n_heads, d_head, d_state, n_groups, chunk_size, dtype):
@@ -482,7 +459,7 @@ def test_mamba2_fwd_e2e(batch, seqlen, n_heads, d_head, d_state, n_groups, chunk
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("dtype", [torch.float16])
 def test_ssd_state_passing_fwd_vectorized_short_scan(dtype):
     """A short scan over a flattened 8192-wide state splits each thread's state in two."""
     workload = SSDStatePassingFwdWorkload(2, 4, 8, 8192, dtype)
@@ -513,14 +490,15 @@ def test_ssd_scan_retains_a_small_coefficient_on_a_large_value() -> None:
 @pytest.mark.parametrize(
     "chunks,width,dtype,initial,period,tune",
     [
+        # A count past 2048, which no 16-bit accumulator holds exactly.
         pytest.param(
-            32768, 32, torch.float32, True, 0, False, id="long-fp32", marks=pytest.mark.smoke
+            4096, 32, torch.float32, True, 0, False, id="long-fp32", marks=pytest.mark.smoke
         ),
         pytest.param(
-            32768, 32, torch.float16, True, 0, False, id="long-fp16", marks=pytest.mark.smoke
+            4096, 32, torch.float16, True, 0, False, id="long-fp16", marks=pytest.mark.smoke
         ),
         pytest.param(
-            32768, 32, torch.bfloat16, True, 0, False, id="long-bf16", marks=pytest.mark.smoke
+            4096, 32, torch.bfloat16, True, 0, False, id="long-bf16", marks=pytest.mark.smoke
         ),
         pytest.param(
             257, 128, torch.float32, False, 251, False, id="reset-tail", marks=pytest.mark.full

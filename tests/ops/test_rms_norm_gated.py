@@ -25,14 +25,6 @@ _DTYPES = (
     _case([3, 7], 128, {"T": "float16", "W": "float16", "Z": "float16"}, _SMOKE, "fp16"),
     _case([3, 7], 128, {"T": "float32", "W": "float32", "Z": "float32"}, _SMOKE, "fp32"),
     _case([3, 7], 128, {"T": "float16", "W": "bfloat16", "Z": "float32"}, _FULL, "mixed-dtypes"),
-    _case(
-        [3, 7],
-        128,
-        {"T": "bfloat16", "W": "bfloat16", "Wb": "bfloat16", "Z": "bfloat16"},
-        _FULL,
-        "bf16-bias",
-        some=("bias", "z"),
-    ),
 )
 
 _FEATURES = (

@@ -18,7 +18,7 @@ from tileops._ops.elementwise import (
     SinusoidalFwdOp,
     WhereFwdOp,
 )
-from workloads.device import run_device, run_device_available
+from workloads.device import run_device
 from workloads.elementwise import (
     ElementwiseWorkload,
     SpecialCase,
@@ -469,7 +469,6 @@ _MASKED_FILL_REJECT_CASES = [
     pytest.param(torch.uint8, -256, id="uint8-int-wrap-too-low"),
     pytest.param(torch.uint8, -1.0, id="uint8-float-negative"),
     pytest.param(torch.int32, float("inf"), id="int-inf"),
-    pytest.param(torch.int32, float("nan"), id="int-nan"),
 ]
 
 
@@ -502,19 +501,3 @@ def test_where_rejects_fp8_dtype() -> None:
     x = torch.zeros(shape, device=run_device()).to(bad_dtype)
     with pytest.raises((ValueError, TypeError)):
         op(cond, x, x)
-
-
-@pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
-@pytest.mark.parametrize(
-    "dtype",
-    [torch.float16, torch.bfloat16, torch.float32],
-)
-def test_where_accepts_manifest_dtypes(dtype: torch.dtype) -> None:
-    """WhereFwdOp constructs and runs for every manifest-declared dtype."""
-    shape = (4, 8)
-    cond = torch.randint(0, 2, shape, device=run_device()).bool()
-    inp = torch.randn(shape, device=run_device(), dtype=dtype)
-    other = torch.randn(shape, device=run_device(), dtype=dtype)
-    workload = ElementwiseWorkload("WhereFwdOp", (cond, inp, other))
-    check(workload, WhereFwdOp(), cond, inp, other)

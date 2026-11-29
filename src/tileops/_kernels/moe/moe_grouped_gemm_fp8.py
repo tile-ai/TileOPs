@@ -290,7 +290,6 @@ def _moe_grouped_gemm_fp8_kernel(
                     # Each expert's end: the first row whose id is past it, ids not decreasing.
                     ends = T.alloc_shared((num_groups,), "int32", scope="shared")
                     tasks.recover_ends(layout, ends, tx, math_threads + WARPGROUP_THREADS)
-                    T.sync_threads()
                 # [m, N] or [E, max_m, N], so the store of a run's or slab's last rows is
                 # clipped at its end.
                 output_desc = row_tiles_descriptor(

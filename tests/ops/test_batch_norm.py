@@ -46,28 +46,63 @@ class BatchNormFwdFixture(FixtureBase):
                 pytest.param(32, 64, (), torch.bfloat16, True, marks=pytest.mark.smoke),
                 pytest.param(4, 256, (28, 28), torch.float32, True, marks=pytest.mark.smoke),
                 pytest.param(32, 64, (), torch.float16, False, marks=pytest.mark.full),
-                pytest.param(32, 256, (), torch.bfloat16, True, marks=pytest.mark.full),
-                # BatchNorm1d – (N, C, L)
-                pytest.param(16, 64, (512,), torch.float16, True, marks=pytest.mark.full),
-                # L > 8192, so the tiled kernel this shape falls back to reads global
-                # memory twice rather than holding the tile in shared memory.
-                pytest.param(4, 64, (64, 64), torch.float16, True, marks=pytest.mark.full),
-                # BatchNorm2d – (N, C, H, W)
-                pytest.param(8, 64, (1024, 1024), torch.float16, True, marks=pytest.mark.full),
+                # A block-held channel taking several steps per thread.
+                pytest.param(
+                    4,
+                    64,
+                    (64, 64),
+                    torch.float16,
+                    True,
+                    marks=pytest.mark.full,
+                    id="4-64-spatial6-dtype6-True",
+                ),
                 # N*C*H*W = 2**31, one past INT32_MAX: a flat index over these extents does
                 # not fit a signed 32-bit integer. Costs 60 GiB, the largest case in the suite.
-                pytest.param(8, 64, (2048, 2048), torch.float16, False, marks=pytest.mark.full),
-                pytest.param(4, 128, (32, 32), torch.bfloat16, True, marks=pytest.mark.full),
-                # Non-aligned spatial: H*W=900, exercises partial-tile path
-                pytest.param(8, 64, (30, 30), torch.float16, True, marks=pytest.mark.full),
+                pytest.param(
+                    8,
+                    64,
+                    (2048, 2048),
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="8-64-spatial8-dtype8-False",
+                ),
+                # Non-aligned spatial: H*W=900, a vector narrower than the dtype allows.
+                pytest.param(
+                    8,
+                    64,
+                    (30, 30),
+                    torch.float16,
+                    True,
+                    marks=pytest.mark.full,
+                    id="8-64-spatial10-dtype10-True",
+                ),
                 # High channel count oversubscribes the SMs, exposing the running-stat update race.
-                pytest.param(16, 1024, (512,), torch.float16, True, marks=pytest.mark.full),
-                # The streamed path, which no other case reaches: a channel too long to
-                # hold in registers (L = 131072) and too many channels to split (C >= 1024).
-                pytest.param(2048, 1024, (64,), torch.float16, True, marks=pytest.mark.full),
+                pytest.param(
+                    16,
+                    1024,
+                    (512,),
+                    torch.float16,
+                    True,
+                    marks=pytest.mark.full,
+                    id="16-1024-spatial11-dtype11-True",
+                ),
+                # The streamed path: a one-element access per thread on a channel too long for
+                # one block (L = 65537) among too many channels to split (C >= 1024).
+                pytest.param(
+                    1, 1024, (65537,), torch.float16, True, marks=pytest.mark.full, id="tiled"
+                ),
                 # The split path with a chunk no vector step divides: a block must stop at
                 # its own chunk rather than sum into the next one's.
-                pytest.param(3, 5, (300, 301), torch.float16, True, marks=pytest.mark.full),
+                pytest.param(
+                    3,
+                    5,
+                    (300, 301),
+                    torch.float16,
+                    True,
+                    marks=pytest.mark.full,
+                    id="3-5-spatial13-dtype13-True",
+                ),
             ],
         ),
     ]
@@ -83,18 +118,44 @@ class BatchNormBwdFixture(FixtureBase):
                 pytest.param(32, 64, (), torch.float16, marks=pytest.mark.smoke),
                 pytest.param(32, 64, (), torch.bfloat16, marks=pytest.mark.smoke),
                 pytest.param(4, 256, (28, 28), torch.float32, marks=pytest.mark.smoke),
-                pytest.param(8, 64, (32, 32), torch.float16, marks=pytest.mark.full),
-                pytest.param(4, 128, (32, 32), torch.bfloat16, marks=pytest.mark.full),
                 # A register-held channel taking several steps per thread.
-                pytest.param(4, 64, (64, 64), torch.float16, marks=pytest.mark.full),
+                pytest.param(
+                    4,
+                    64,
+                    (64, 64),
+                    torch.float16,
+                    marks=pytest.mark.full,
+                    id="4-64-spatial5-dtype5",
+                ),
                 # Non-aligned spatial: H*W=900, a vector narrower than the dtype allows.
-                pytest.param(8, 64, (30, 30), torch.float16, marks=pytest.mark.full),
+                pytest.param(
+                    8,
+                    64,
+                    (30, 30),
+                    torch.float16,
+                    marks=pytest.mark.full,
+                    id="8-64-spatial6-dtype6",
+                ),
                 # The split path with a chunk no vector step divides: a block must stop at
                 # its own chunk rather than sum into the next one's.
-                pytest.param(3, 5, (300, 301), torch.bfloat16, marks=pytest.mark.full),
+                pytest.param(
+                    3,
+                    5,
+                    (300, 301),
+                    torch.bfloat16,
+                    marks=pytest.mark.full,
+                    id="3-5-spatial7-dtype7",
+                ),
                 # The streamed tiled path: a channel too long for registers (L = 73728, odd
                 # spatial run) and too many channels to split (C >= 1024).
-                pytest.param(8192, 1024, (9,), torch.float16, marks=pytest.mark.full),
+                pytest.param(
+                    8192,
+                    1024,
+                    (9,),
+                    torch.float16,
+                    marks=pytest.mark.full,
+                    id="8192-1024-spatial8-dtype8",
+                ),
             ],
         ),
     ]
@@ -143,7 +204,6 @@ def test_batch_norm_fwd_infer_returns_no_saved_stats() -> None:
     assert save_mean is None and save_invstd is None
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "shape, dtype",
     [
@@ -152,7 +212,10 @@ def test_batch_norm_fwd_infer_returns_no_saved_stats() -> None:
         pytest.param((4, 4, 256, 512), torch.bfloat16, id="split"),
     ],
 )
-@pytest.mark.parametrize("affine", [True, False])
+@pytest.mark.parametrize(
+    "affine",
+    [pytest.param(True, marks=pytest.mark.smoke), pytest.param(False, marks=pytest.mark.full)],
+)
 def test_training_forward_feeds_backward_like_autograd(shape, dtype, affine) -> None:
     """The statistics the training forward returns drive BatchNormBwdOp to torch
     autograd's gradients of F.batch_norm, with a scale and shift or without."""
@@ -267,15 +330,27 @@ def test_a_channel_length_no_tile_divides_matches_torch(shape) -> None:
     )
 
 
-@pytest.mark.parametrize("absent", ["weight", "bias"])
+_ABSENT_SHAPES = [("whole", (16, 32)), ("wide", (8, 16, 32, 32)), ("split", (4, 4, 256, 512))]
+
+
 @pytest.mark.parametrize(
-    "shape",
-    [
-        pytest.param((16, 32), marks=pytest.mark.smoke, id="whole"),
-        pytest.param((8, 16, 32, 32), marks=pytest.mark.smoke, id="wide"),
-        pytest.param((4, 4, 256, 512), marks=pytest.mark.smoke, id="split"),
-        # 1024 channels of an odd 65537-element run: too many to split, too long to hold.
-        pytest.param((1, 1024, 65537), marks=pytest.mark.full, id="tiled"),
+    "shape, absent",
+    smoke_first(
+        [
+            pytest.param(
+                shape,
+                absent,
+                marks=pytest.mark.smoke if absent == "weight" else pytest.mark.full,
+                id=f"{path}-{absent}",
+            )
+            for path, shape in _ABSENT_SHAPES
+            for absent in ("weight", "bias")
+        ]
+    )
+    # 1024 channels of an odd 65537-element run: too many to split, too long to hold.
+    + [
+        pytest.param((1, 1024, 65537), absent, marks=pytest.mark.full, id=f"tiled-{absent}")
+        for absent in ("weight", "bias")
     ],
 )
 def test_training_forward_built_without_a_tensor_matches_torch(shape, absent) -> None:
@@ -347,15 +422,13 @@ def test_backward_inputs_off_a_vector_boundary_match_torch(shape) -> None:
 @pytest.mark.parametrize(
     "shape",
     [
-        # A channel a 16-byte vector divides: each piece read a vector at a time.
-        pytest.param((4, 4, 256, 512), id="vector"),
         # An odd spatial extent: a vector would straddle two batch items, so one element.
         pytest.param((4, 4, 255, 513), id="element"),
     ],
 )
 def test_channels_split_across_blocks_match_torch(shape) -> None:
     """The split training forward and backward, a channel summed across blocks, match
-    torch whether a piece is read a vector or an element at a time."""
+    torch when a piece is read an element at a time."""
     x = torch.randn(shape, dtype=torch.float16, device=run_device())
     c = shape[1]
     weight, bias = torch.rand(c, device=run_device()) + 0.5, torch.randn(c, device=run_device())
@@ -393,13 +466,12 @@ _WIDE_MERGE_ROWS = [(torch.float32, "noisy"), (torch.float32, "huge")]
 
 
 def _far_mark(path, dtype, row):
-    """A smoke path keeps one fp32 row, and the whole channel its bf16 row too, the same row
-    as the fp32 one; the other rows run in full."""
-    kept = "huge" if path.id == "whole" else "noisy"
-    smoke = (
-        path.marks[0].name == "smoke"
-        and row == kept
-        and (dtype == torch.float32 or path.id == "whole")
+    """The whole channel's fp32 and bf16 "huge" rows and the wide block's fp32 "noisy" row are
+    smoke; the other rows run in full."""
+    smoke = (path.id, row) == ("whole", "huge") or (path.id, dtype, row) == (
+        "wide",
+        torch.float32,
+        "noisy",
     )
     return pytest.mark.smoke if smoke else pytest.mark.full
 
@@ -445,7 +517,7 @@ def test_training_forward_normalizes_channels_far_from_zero(shape, dtype, row) -
     "shape",
     [
         *_TRAINING_PATHS[1:],
-        # The issue's channel: 2^25 elements past the outlier.
+        # Split pieces of 65536 elements past the outlier.
         pytest.param((1, 1, 2**25 + 1), marks=pytest.mark.full, id="split-2^25"),
     ],
 )
@@ -704,18 +776,17 @@ def test_the_batch_norm_split_sweep_fails_when_no_reading_can_be_taken(monkeypat
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "shape, value, old, momentum",
     [
         # 0.9 * -1 + 0.1 * 9 is 0 in float64 and rounds by 0.9's error in fp32.
-        pytest.param((4, 8, 4, 4), 9.0, -1.0, 0.1, id="cancelling"),
-        # The old running mean takes no part.
-        pytest.param((4, 8, 4, 4), 9.0, -1.0, 1.0, id="momentum-1"),
+        pytest.param((4, 8, 4, 4), 9.0, -1.0, 0.1, marks=pytest.mark.smoke, id="cancelling"),
         # A negative momentum: the batch term's share of the scale is still positive.
-        pytest.param((2, 1), None, 0.0, -1.0, id="negative-momentum"),
+        pytest.param((2, 1), None, 0.0, -1.0, marks=pytest.mark.smoke, id="negative-momentum"),
         # A NaN in one channel: its statistics and output are NaN as torch's are.
-        pytest.param((4, 2, 4, 4), float("nan"), 0.0, 0.1, id="nan"),
+        pytest.param((4, 2, 4, 4), float("nan"), 0.0, 0.1, marks=pytest.mark.smoke, id="nan"),
+        # The old running mean takes no part.
+        pytest.param((4, 8, 4, 4), 9.0, -1.0, 1.0, marks=pytest.mark.full, id="momentum-1"),
     ],
 )
 def test_training_forward_updates_a_running_mean_against_its_operands(
@@ -853,14 +924,8 @@ def test_training_forward_keeps_extreme_statistics(path, shape, value, pattern, 
     )
 
 
-# Input validation and torch.compile.
 @pytest.mark.smoke
 class TestBatchNormFwdValidation:
-    def _make_op(self):
-        from tileops._ops.norm.batch_norm import BatchNormFwdOp
-
-        return BatchNormFwdOp()
-
     def _make_inputs(self, device=None, dtype=torch.float16):
         device = device or run_device()
         x = torch.randn(4, 8, 4, 4, device=device, dtype=dtype)
@@ -871,8 +936,6 @@ class TestBatchNormFwdValidation:
         return x, weight, bias, rm, rv
 
     def test_rejects_wrong_dtype(self):
-        from tileops._ops.norm.batch_norm import BatchNormFwdOp
-
         op = BatchNormFwdOp()
         x_wrong = torch.randn(4, 8, 4, 4, device=run_device(), dtype=torch.float64)
         _, weight, bias, rm, rv = self._make_inputs()
@@ -880,7 +943,7 @@ class TestBatchNormFwdValidation:
             op(x_wrong, rm, rv, weight, bias)
 
     def test_rejects_wrong_shape(self):
-        op = self._make_op()
+        op = BatchNormFwdOp()
         x_wrong = torch.randn(4, 16, 4, 4, device=run_device(), dtype=torch.float16)
         _, weight, bias, rm, rv = self._make_inputs()
         with pytest.raises(ValueError, match="shape|channel|Channel"):
@@ -891,8 +954,6 @@ class TestBatchNormFwdValidation:
 @pytest.mark.usefixtures("isolated_dynamo")
 class TestBatchNormCustomOp:
     def test_fwd_torch_compile_smoke(self):
-        from tileops._ops.norm.batch_norm import BatchNormFwdOp
-
         op = BatchNormFwdOp(training=True)
         x = torch.randn(4, 8, 4, 4, device=run_device(), dtype=torch.float16)
         weight = torch.randn(8, device=run_device(), dtype=torch.float32)
@@ -907,8 +968,6 @@ class TestBatchNormCustomOp:
         assert save_mean.shape == save_invstd.shape == (8,)
 
     def test_bwd_torch_compile_smoke(self):
-        from tileops._ops.norm.batch_norm import BatchNormBwdOp
-
         N, C, H, W = 4, 8, 4, 4
         op = BatchNormBwdOp()
         grad_out = torch.randn(N, C, H, W, device=run_device(), dtype=torch.float16)

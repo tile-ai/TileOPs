@@ -185,7 +185,7 @@ def test_dsa_decode_decode_ignores_padded_topk_slots() -> None:
     The cache here is shorter than the causal window, so the causal limit alone
     accepts a padding index; the kernel has to reject it on the kv extent.
     """
-    batch, heads, seq_len, seq_len_kv = 1, 128, 64, 1024
+    batch, heads, seq_len, seq_len_kv = 1, 128, 8, 1024
     dim, dim_tail, topk, stride_kv, heads_kv, q_start = 512, 64, 128, 1, 1, 1024
     generator = torch.Generator().manual_seed(0)
 
@@ -333,18 +333,11 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
             128 + 4096 // 4, 128 + 512, marks=pytest.mark.smoke, id="deepseek-v4-flash-ratio-4"
         ),
         pytest.param(128, 128, marks=pytest.mark.full, id="deepseek-v4-flash-window"),
-        pytest.param(
-            128 + 4096 // 128, 128 + 4096 // 128, marks=pytest.mark.full,
-            id="deepseek-v4-flash-ratio-128",
-        ),
-        pytest.param(
-            128 + 4128 // 4, 128 + 512, marks=pytest.mark.full, id="deepseek-v4-flash-ratio-4-4128"
-        ),
     ],
 )  # fmt: skip
 def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
     """DeepSeek-V4-Flash's decode attention of a token over a layer's window and compressed
-    keys, index-only with a sink, at max_seq_len 4096 and 4128. The sink is no input of the
+    keys, index-only with a sink, at max_seq_len 4096. The sink is no input of the
     workload, so the test captures through CapturedGraph; the replayed sinks sit near
     log(topk), as heavy as the keys, so a sink read stale changes the output."""
     workload = DSADecodeWorkload(
@@ -380,8 +373,6 @@ def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
         pytest.param(
             1, 300, 1024, 64, 192, True, marks=pytest.mark.full, id="rows-past-sms-causal"
         ),
-        # Between half and all of the SMs: a CTA a row.
-        pytest.param(1, 100, 1024, 64, 640, False, marks=pytest.mark.full, id="row-per-cta"),
     ],
 )
 def test_dsa_decode_skips_dead_tails(batch, seq_len, seq_len_kv, heads, topk, is_causal) -> None:

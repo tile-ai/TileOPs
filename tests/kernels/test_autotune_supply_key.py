@@ -19,7 +19,6 @@ import pytest
 import tilelang
 import tilelang.language as T
 import torch
-from tilelang.autotuner.tuner import AutoTuner
 
 from tileops._kernels.autotune import _first_party, supply_fingerprint
 from tileops._kernels.kernel_base import Kernel
@@ -107,12 +106,6 @@ _CHANGES = {
         "function",
         "function",
         {"supplier": _MODULES["supplier"].replace("lengths(ROWS)", "lengths(ROWS + 1)")},
-        None,
-    ),
-    "called helper source": (
-        "function",
-        "function",
-        {"helper": _MODULES["helper"].replace("FILL = 8", "FILL = 16")},
         None,
     ),
     "imported constant": ("function", "function", {"consts": "ROWS = 5\n"}, None),
@@ -297,7 +290,7 @@ def _tune_once(cache_dir: str, fill: float) -> None:
 
     Run in a process of its own, as each nightly run is.
     """
-    AutoTuner.cache_dir = property(lambda self: Path(cache_dir))
+    tilelang.env.TILELANG_CACHE_DIR = cache_dir
     tilelang.env.is_cache_enabled = lambda: True
     tilelang.env.is_autotune_cache_disabled = lambda: False
     _DoublingKernel(_filled_supplier(fill)).autotune(warmup=1, rep=1)

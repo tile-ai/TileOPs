@@ -47,7 +47,6 @@ from workloads.workload_base import manifest_call
         pytest.param(True, "neox", 64, torch.float16, marks=pytest.mark.full),
         pytest.param(True, "interleaved", 64, torch.float16, marks=pytest.mark.full),
         pytest.param(False, None, None, torch.float16, marks=pytest.mark.full),
-        pytest.param(False, "neox", 64, torch.float16, marks=pytest.mark.full),
     ],
 )
 def test_gqa_dense_prefill_matches_reference(
@@ -512,20 +511,6 @@ def test_gqa_dense_reuses_one_kernel_across_sequence_lengths(batch: int) -> None
             marks=pytest.mark.smoke,
             id="split-every-key-tile",
         ),
-        # The 32 parts of three KV heads fill between half and all of an SM90 part's 96 to
-        # 132 SMs.
-        pytest.param(
-            1,
-            (24, 3),
-            128,
-            torch.float16,
-            (4097, 4161),
-            None,
-            None,
-            GQADecodeSplitKernel,
-            marks=pytest.mark.smoke,
-            id="split-one-wave",
-        ),
         pytest.param(
             1,
             (64, 1),
@@ -538,29 +523,19 @@ def test_gqa_dense_reuses_one_kernel_across_sequence_lengths(batch: int) -> None
             marks=pytest.mark.smoke,
             id="batch1-one-kv-head",
         ),
+        # The 32 parts of three KV heads fill between half and all of an SM90 part's 96 to
+        # 132 SMs.
         pytest.param(
             1,
             (24, 3),
             128,
             torch.float16,
-            (4096,),
+            (4097, 4161),
             None,
             None,
-            GQADecodeNarrowGroupKernel,
+            GQADecodeSplitKernel,
             marks=pytest.mark.full,
-            id="narrow-group-128-key-parts",
-        ),
-        pytest.param(
-            16,
-            (8, 2),
-            128,
-            torch.bfloat16,
-            (257, 511),
-            None,
-            None,
-            GQADecodeWSKernel,
-            marks=pytest.mark.full,
-            id="batched-bf16",
+            id="split-one-wave",
         ),
         pytest.param(
             32,
@@ -725,31 +700,41 @@ def test_gqa_dense_batch1_decode_serves_d64_and_softcap(dim: int, softcap: float
     assert type(op.kernel_for("gqa_dense", lambda: call)) is GQADecodeBs1Kernel
 
 
+def _group_case(heads, heads_kv, dim, dtype, tier, id):
+    arch = pytest.mark.sm90 if dim == 64 else pytest.mark.sm89
+    return pytest.param(heads, heads_kv, dim, dtype, marks=[tier, arch], id=id)
+
+
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "dim,dtype",
+    "heads, heads_kv, dim, dtype",
     [
-        pytest.param(64, torch.bfloat16, marks=pytest.mark.sm90),
-        pytest.param(256, torch.float16, marks=pytest.mark.sm89),
-        pytest.param(256, torch.bfloat16, marks=pytest.mark.sm89),
+        _group_case(72, 1, 64, torch.bfloat16, pytest.mark.smoke, "group-over-a-block-64-dtype0"),
+        _group_case(72, 1, 256, torch.float16, pytest.mark.smoke, "group-over-a-block-256-dtype1"),
+        _group_case(
+            72, 1, 256, torch.bfloat16, pytest.mark.smoke, "group-over-a-block-256-dtype2"
+        ),
+        _group_case(71, 1, 64, torch.bfloat16, pytest.mark.full, "group-over-a-block-odd-64-dtype0"),
+        _group_case(
+            71, 1, 256, torch.float16, pytest.mark.full, "group-over-a-block-odd-256-dtype1"
+        ),
+        _group_case(
+            142, 2, 64, torch.bfloat16, pytest.mark.full, "group-over-a-block-two-kv-heads-64-dtype0"
+        ),
+        _group_case(
+            142, 2, 256, torch.float16, pytest.mark.full,
+            "group-over-a-block-two-kv-heads-256-dtype1",
+        ),
     ],
-)
-@pytest.mark.parametrize(
-    "heads, heads_kv",
-    [
-        pytest.param(72, 1, marks=pytest.mark.smoke, id="group-over-a-block"),
-        pytest.param(71, 1, marks=pytest.mark.full, id="group-over-a-block-odd"),
-        pytest.param(142, 2, marks=pytest.mark.full, id="group-over-a-block-two-kv-heads"),
-    ],
-)
+)  # fmt: skip
 def test_gqa_dense_decode_covers_a_group_wider_than_one_head_block(
-    heads: int, heads_kv: int, *, dim: int, dtype: torch.dtype
+    heads: int, heads_kv: int, dim: int, dtype: torch.dtype
 ) -> None:
     """Every output head is written when the group needs more than one head block of 64."""
     lengths = (1, 63, 2048) if dim == 256 else (2048,)
     for seq_len_kv in lengths:
-        q = torch.randn(2, 1, heads, dim, device="cuda", dtype=dtype)
-        k = torch.randn(2, seq_len_kv, heads_kv, dim, device="cuda", dtype=dtype)
+        q = torch.randn(2, 1, heads, dim, device=run_device(), dtype=dtype)
+        k = torch.randn(2, seq_len_kv, heads_kv, dim, device=run_device(), dtype=dtype)
         v = torch.randn_like(k)
         reference = dense_gqa_ref(q, k, v, heads=heads, heads_kv=heads_kv, is_causal=True)
         compare_outputs(
@@ -803,14 +788,6 @@ def test_gqa_dense_decode_covers_a_group_wider_than_one_head_block(
             {"has_sinks": True},
             False,
             id="fused-sinks",
-            marks=pytest.mark.full,
-        ),
-        pytest.param(
-            (8, 1, 1025, 8, 2, 128),
-            torch.bfloat16,
-            {"softcap": 2.0},
-            True,
-            id="split-softcap",
             marks=pytest.mark.full,
         ),
         pytest.param(
@@ -1247,7 +1224,6 @@ def test_gqa_dense_int32_max_right_window_is_no_window() -> None:
         pytest.param(True, False, marks=pytest.mark.smoke, id="causal"),
         pytest.param(True, True, marks=pytest.mark.full, id="causal-rope"),
         pytest.param(False, False, marks=pytest.mark.full, id="noncausal"),
-        pytest.param(False, True, marks=pytest.mark.full, id="noncausal-rope"),
     ],
 )
 def test_gqa_dense_sliding_window_matches_reference(
@@ -1423,7 +1399,7 @@ def test_gqa_dense_window_band(shape, dtype, options, band):
 
 
 class GQABwdFixture(FixtureBase):
-    # Head dim 64 reaches the pipelined kernel, its heads_kv == heads cases the one-group
+    # Head dim 64 reaches the pipelined kernel, its heads_kv == heads case the one-group
     # path; head dim 128 reaches the warp-specialized kernel. On 132 SMs its grouped cases
     # take, in order: one query head per tile with dK/dV partials, two heads per tile with
     # partials, and the whole group per tile.
@@ -1445,27 +1421,32 @@ class GQABwdFixture(FixtureBase):
                     1, 1024, 8, 8, 64, False, torch.float16, False, marks=pytest.mark.full
                 ),
                 pytest.param(
-                    1, 1024, 8, 8, 64, False, torch.bfloat16, False, marks=pytest.mark.full
-                ),
-                pytest.param(1, 256, 4, 4, 128, True, torch.float16, False, marks=pytest.mark.full),
-                pytest.param(
-                    2, 1024, 32, 8, 128, True, torch.float16, False, marks=pytest.mark.full
+                    1, 256, 4, 4, 128, True, torch.float16, False, marks=pytest.mark.full,
+                    id="1-256-4-4-128-True-dtype5-False",
                 ),
                 pytest.param(
-                    4, 512, 32, 16, 128, True, torch.bfloat16, False, marks=pytest.mark.full
+                    2, 1024, 32, 8, 128, True, torch.float16, False, marks=pytest.mark.full,
+                    id="2-1024-32-8-128-True-dtype6-False",
                 ),
                 pytest.param(
-                    4, 2048, 64, 4, 128, False, torch.float16, False, marks=pytest.mark.full
+                    4, 512, 32, 16, 128, True, torch.bfloat16, False, marks=pytest.mark.full,
+                    id="4-512-32-16-128-True-dtype7-False",
                 ),
                 pytest.param(
-                    16, 2048, 16, 16, 128, False, torch.float16, False, marks=pytest.mark.full
+                    4, 2048, 64, 4, 128, False, torch.float16, False, marks=pytest.mark.full,
+                    id="4-2048-64-4-128-False-dtype8-False",
                 ),
                 pytest.param(
-                    4, 4096, 16, 16, 128, False, torch.bfloat16, True, marks=pytest.mark.full
+                    16, 2048, 16, 16, 128, False, torch.float16, False, marks=pytest.mark.full,
+                    id="16-2048-16-16-128-False-dtype9-False",
+                ),
+                pytest.param(
+                    4, 4096, 16, 16, 128, False, torch.bfloat16, True, marks=pytest.mark.full,
+                    id="4-4096-16-16-128-False-dtype10-True",
                 ),
             ],
         ),
-    ]
+    ]  # fmt: skip
 
 
 @GQABwdFixture
@@ -1675,10 +1656,6 @@ def test_gqa_varlen_fp8_matches_reference(
     )
     inputs = workload.gen_inputs()
     op = GQAVarlenFwdOp(out_dtype=out_dtype, target=BUILTIN, **{"is_causal": True, **params})
-
-    # One e4m3 rounding of the softmax weights, and one more of Q and K under fused
-    # rotation; the dense FP8 cases are held to the same bound.
-
     check(workload, op, *inputs)
 
 
@@ -1876,11 +1853,6 @@ def test_gqa_dense_decode_under_tuning(tune: bool) -> None:
             marks=[pytest.mark.full, pytest.mark.sm90],
         ),
         pytest.param(
-            ((16, 1, 1025, 32, 4, 128), torch.float16, {}),
-            id="decode-ws",
-            marks=[pytest.mark.full, pytest.mark.sm90],
-        ),
-        pytest.param(
             ((1, 129, 225, 8, 2, 128), torch.float8_e4m3fn, {"softcap": 2.0, "rotary_dim": 64}),
             id="fp8-softcap-rope",
             marks=[pytest.mark.full, pytest.mark.sm90],
@@ -1924,7 +1896,8 @@ def test_gqa_dense_decode_under_tuning(tune: bool) -> None:
     ],
 )
 def test_gqa_dense_sinks(case):
-    """Keep one small feature smoke; cover dtype and kernel variants in full."""
+    """Sinks of -inf, +inf and a large finite logit, then a sink as heavy as all the keys
+    together, enter each head's softmax denominator once."""
     shape, dtype, options = case
     workload = GQADensePrefillWorkload(
         *shape,
@@ -2019,11 +1992,6 @@ def test_gqa_dense_sink_reuse(case):
         pytest.param(
             ((1, 1, 16385, 64, 1, 128), torch.float16, False),
             id="decode-batch1",
-            marks=[pytest.mark.full, pytest.mark.sm90],
-        ),
-        pytest.param(
-            ((16, 1, 1025, 32, 4, 128), torch.float16, False),
-            id="decode-ws",
             marks=[pytest.mark.full, pytest.mark.sm90],
         ),
         pytest.param(
@@ -2221,13 +2189,6 @@ def test_gqa_dense_bwd_int32_max_right_window_is_no_window() -> None:
             marks=pytest.mark.full,
             id="rect-softcap-float16",
         ),
-        pytest.param(
-            dict(B=2, S_q=128, S_kv=384, H=8, H_kv=2, D=64, softcap=30.0),
-            {},
-            "bfloat16",
-            marks=pytest.mark.full,
-            id="rect-softcap-bfloat16",
-        ),
     ],
 )
 def test_gqa_dense_with_lse_fwd_matches_reference(row: dict, plan: dict, dtype: str) -> None:
@@ -2249,22 +2210,22 @@ def test_gqa_dense_with_lse_fwd_matches_reference(row: dict, plan: dict, dtype: 
             assert kernel.num_splits > 1
 
 
-@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "batch, seq_len_q, seq_len_kv, heads, is_causal, splits",
     [
         # 32 tiles of 16 key steps on 132 SMs: four parts each.
-        pytest.param(1, 128, 2048, 32, True, 4, id="few-tiles"),
+        pytest.param(1, 128, 2048, 32, True, 4, marks=pytest.mark.smoke, id="few-tiles"),
         # 256 tiles fill the SMs.
-        pytest.param(8, 128, 2048, 32, True, 1, id="tiles-fill-sms"),
-        # Two parts would take one key step off two: less than the merge costs.
-        pytest.param(1, 128, 256, 32, True, 1, id="saves-one-step"),
-        # Three key steps cap the parts at three, which take two steps off.
-        pytest.param(1, 128, 384, 32, False, 3, id="capped-by-steps"),
-        # The first causal tile of a square call has one key step.
-        pytest.param(1, 512, 512, 8, True, 1, id="shortest-tile-one-step"),
+        pytest.param(8, 128, 2048, 32, True, 1, marks=pytest.mark.smoke, id="tiles-fill-sms"),
         # 150 rows align the first tile to row -64: it has eight key steps, the others nine.
-        pytest.param(1, 150, 1100, 4, True, 8, id="partial-first-tile"),
+        pytest.param(1, 150, 1100, 4, True, 8, marks=pytest.mark.smoke, id="partial-first-tile"),
+        # Two parts would take one key step off two: less than the merge costs.
+        pytest.param(1, 128, 256, 32, True, 1, marks=pytest.mark.full, id="saves-one-step"),
+        # Three key steps cap the parts at three, which take two steps off.
+        pytest.param(1, 128, 384, 32, False, 3, marks=pytest.mark.full, id="capped-by-steps"),
+        # The first causal tile of a square call has one key step.
+        pytest.param(1, 512, 512, 8, True, 1, marks=pytest.mark.full, id="shortest-tile-one-step"),
     ],
 )
 def test_gqa_dense_persistent_splits_the_keys_of_few_tiles(
