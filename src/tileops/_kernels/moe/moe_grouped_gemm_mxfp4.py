@@ -780,8 +780,6 @@ def _moe_grouped_gemm_mxfp4_kernel(
                     ahead[i] = 0
                 tx = T.get_thread_binding()
                 source = tasks.prepare(layout, tx, math_threads + WARPGROUP_THREADS)
-                # The prefix prepare writes to shared memory, before every thread reads it.
-                T.sync_threads()
                 waves = tasks.waves(source, pid, num_sms)
                 # Rows of 64 packed bytes, 64B-swizzled so a warp's reads of eight rows
                 # spread over the banks.
