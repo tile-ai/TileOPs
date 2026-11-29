@@ -904,6 +904,13 @@ _COS_SIN_CASES = (
         marks=_FULL,
         id="packed-warp-search-three-levels",
     ),
+    # One sequence: the search's single level runs before an empty level loop.
+    pytest.param(
+        _packed([37], 32, 128, 64, P=64, some=["seqlen_offsets"]),
+        {"T": "bfloat16", "C": "bfloat16", "Cs": "bfloat16", "I": "int32", "O": "int32"},
+        marks=_FULL,
+        id="packed-warp-search-one-sequence",
+    ),
     # One level of probes, int64 starts and offsets, in place.
     pytest.param(
         _packed([5, 0, 9, 1], 32, 128, 64, P=24, inplace=True, some=["seqlen_offsets"]),
