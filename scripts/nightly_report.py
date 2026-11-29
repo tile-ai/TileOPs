@@ -689,14 +689,17 @@ def fastest_comparator(props: dict) -> tuple[str, float] | None:
     """``(tag, ms)`` of the fastest comparator among a row's properties, or ``None``.
 
     Every ``<tag>_device_busy_ms`` property except ``tileops`` and ``baseline`` is a
-    comparator, including tags marked ``no_ratio``.
+    comparator, including tags marked ``no_ratio``, unless the benchmark declares the tag
+    noncomparable.
     """
-    timed = [
-        (name[: -len("_device_busy_ms")], float(value))
-        for name, value in props.items()
-        if name.endswith("_device_busy_ms")
-        and name not in ("tileops_device_busy_ms", "baseline_device_busy_ms")
-    ]
+    timed = []
+    for name, value in props.items():
+        tag = name.removesuffix("_device_busy_ms")
+        if tag == name or tag in ("tileops", "baseline"):
+            continue
+        if str(props.get(f"{tag}_unverified", "")).startswith("noncomparable:"):
+            continue
+        timed.append((tag, float(value)))
     return min(timed, key=lambda item: item[1]) if timed else None
 
 

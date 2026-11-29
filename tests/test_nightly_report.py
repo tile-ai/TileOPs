@@ -746,12 +746,13 @@ def test_badge_share_and_color(report, ahead, behind, message, color):
     assert (badge["message"], badge["color"]) == (message, color)
 
 
-def _bench_xml(tmp_path, name, cases):
+def _bench_xml(tmp_path, name, cases, extra=None):
     """Write a benchmark JUnit XML; each case is ``(test, tileops_ms, {tag: ms})``."""
     body = ""
     for test, tileops_ms, comparators in cases:
         props = {"op": "XOp", "tileops_device_busy_ms": tileops_ms}
         props.update({f"{tag}_device_busy_ms": ms for tag, ms in comparators.items()})
+        props.update(extra or {})
         rendered = "".join(f'<property name="{k}" value="{v}"/>' for k, v in props.items())
         body += (
             f'<testcase classname="b" name="{test}"><properties>{rendered}</properties></testcase>'
@@ -775,6 +776,21 @@ def test_badge_judges_a_row_against_every_timed_comparator(
 ):
     rows = report.badge_rows(_bench_xml(tmp_path, "now.xml", [("t[a]", tileops_ms, comparators)]))
     assert report.badge_standing(rows, None) == expected
+
+
+@pytest.mark.parametrize(
+    "unverified, expected",
+    [
+        pytest.param("noncomparable: FP8 weights", (1, 0), id="declared-noncomparable"),
+        pytest.param("no reference", (0, 1), id="unestablished"),
+    ],
+)
+def test_badge_skips_only_a_comparator_the_benchmark_declares_noncomparable(
+    report, tmp_path, unverified, expected
+):
+    extra = {"fp8_unverified": unverified, "fp8_no_ratio": "True"}
+    xml = _bench_xml(tmp_path, "now.xml", [("t[a]", 1.0, {"torch": 2.0, "fp8": 0.5})], extra)
+    assert report.badge_standing(report.badge_rows(xml), None) == expected
 
 
 def test_badge_counts_a_small_row_behind_only_when_it_was_behind_before(report, tmp_path):
