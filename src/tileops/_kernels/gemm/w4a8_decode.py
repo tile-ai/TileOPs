@@ -213,9 +213,8 @@ def _gemm_w4a8_decode_kernel(
     # WGMMA descriptors address shared memory in 16-byte units.
     desc_unit = 16
     act_stage16 = groups_per_chunk * nt * GROUP_SIZE // desc_unit
-    # Named barriers: the producer warps sync on 3, the consumer warpgroups on 4, and each
-    # consumer warpgroup takes 8 + its index, below the hardware's 16.
-    producer_bar, producer_threads = 3, WARP_LANES * nu
+    # Named barriers: the consumer warpgroups sync on 4, and each consumer warpgroup takes
+    # 8 + its index, below the hardware's 16.
     consumer_bar, consumer_threads = 4, WARPGROUP_THREADS * nw
     bar_base = 8
     unit_rows = W4A8_LAYOUT.unit_rows
@@ -590,7 +589,6 @@ def _gemm_w4a8_decode_kernel(
                         )
                     if ib < ie:
                         load_item_scales(nx, gs, item_of(0, gb, ge, he, ts) if rotated else ib)
-                    T.sync_threads(producer_bar, producer_threads)
                     for kk in T.serial(count // nu + 1):
                         i = item_of(kk, gb, ge, he, ts) if rotated else ib + kk
                         if (kk < count) if rotated else (i < ie):
@@ -645,10 +643,6 @@ def _gemm_w4a8_decode_kernel(
                             T.sync_warp()
                             if lane == 0:
                                 T.barrier_arrive(full[pu * st + s])
-                    if not rotated:
-                        # The consumers' two CTA barriers: partial sums parked, then read.
-                        T.sync_threads(producer_bar, producer_threads)
-                        T.sync_threads(producer_bar, producer_threads)
                 else:
                     # Consumer warpgroup wg computes rows [sub * 64, sub * 64 + 64) of each tile
                     # of unit ul.

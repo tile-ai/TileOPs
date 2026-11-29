@@ -126,17 +126,13 @@ def hc_split_sinkhorn(mixes, hc_scale, hc_base, hc_mult, sinkhorn_iters, eps):
     return pre, 2 * post, comb
 
 
-# Where the runner image's Dockerfile places model tests' file references.
-REFERENCE_DIR = Path("/opt/tileops/references")
-
-
-def _load_official(reference_dir: Path = REFERENCE_DIR) -> types.ModuleType:
+def _load_official() -> types.ModuleType:
     """Import the official ``model.py`` against a ``kernel`` module of this file's torch
     functions. ``rotate_activation`` is replaced too, so ``fast_hadamard_transform`` is not
     needed."""
     # DeepSeek-V4-Flash's inference/model.py, unmodified at the Hugging Face revision the
     # runner image's Dockerfile pins, under the MIT license beside it.
-    path = reference_dir / "deepseek_v4_flash" / "model.py"
+    path = Path("/opt/tileops/references/deepseek_v4_flash/model.py")
     if not path.is_file():
         raise FileNotFoundError(
             f"{path} is missing: the runner image provides DeepSeek-V4-Flash's inference/model.py"
