@@ -3,6 +3,11 @@
 import pytest
 import torch
 
+from tests.ops.gemm_template_helpers import (
+    FAIL_ON_SKIPPED_CANDIDATE,
+    assert_swept,
+    count_tuning_readings,
+)
 from tests.workload_test_base import check
 from tileops._kernels.gemm.call_spec import GEMMCall
 from tileops._kernels.gemm.dense import GEMMTMAKernel
@@ -40,34 +45,58 @@ def test_the_shared_expert_matches_its_reference(dtype):
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "tokens, hidden, ffn, dtype",
+    "tokens, hidden, ffn, dtype, tune",
     [
         # Fused gate/up on 192-wide tiles; the down GEMM on 224-wide tiles staged in halves.
-        pytest.param(1024, 256, 512, "bfloat16", marks=pytest.mark.smoke, id="fused-gate-up"),
+        pytest.param(
+            1024, 256, 512, "bfloat16", False, marks=pytest.mark.smoke, id="fused-gate-up"
+        ),
         # Fused gate/up on 192-wide tiles over three waves, the last row and column tiles
         # ragged.
-        pytest.param(600, 256, 7384, "float16", marks=pytest.mark.smoke, id="fused-waves-ragged"),
+        pytest.param(
+            600, 256, 7384, "float16", False, marks=pytest.mark.smoke, id="fused-waves-ragged"
+        ),
         # Separate gate/up on 256-wide tiles.
-        pytest.param(4096, 256, 512, "bfloat16", marks=pytest.mark.full, id="separate"),
+        pytest.param(4096, 256, 512, "bfloat16", False, marks=pytest.mark.full, id="separate"),
         # Separate gate/up over more than one wave.
-        pytest.param(4096, 256, 2048, "bfloat16", marks=pytest.mark.full, id="separate-two-waves"),
+        pytest.param(
+            4096, 256, 2048, "bfloat16", False, marks=pytest.mark.full, id="separate-two-waves"
+        ),
         # An expert narrower than the model: only the gate/up GEMM, fused on 224-wide tiles,
         # on the template.
-        pytest.param(512, 512, 256, "float16", marks=pytest.mark.full, id="narrow-expert"),
+        pytest.param(512, 512, 256, "float16", False, marks=pytest.mark.full, id="narrow-expert"),
         # An expert width the fused epilogue cannot store keeps the separate activation.
         pytest.param(
-            512, 1024, 1020, "bfloat16", marks=pytest.mark.full, id="narrow-expert-unfusable"
+            512, 1024, 1020, "bfloat16", False, marks=pytest.mark.full, id="narrow-expert-unfusable"
+        ),
+        # Tuned mode times each template tile both GEMMs take and runs the fastest.
+        pytest.param(
+            1024,
+            256,
+            512,
+            "bfloat16",
+            True,
+            marks=[pytest.mark.full, FAIL_ON_SKIPPED_CANDIDATE],
+            id="fused-gate-up-tuned",
         ),
     ],
 )
-def test_the_shared_expert_runs_the_dense_template_past_its_threshold(tokens, hidden, ffn, dtype):
+def test_the_shared_expert_runs_the_dense_template_past_its_threshold(
+    monkeypatch, tokens, hidden, ffn, dtype, tune
+):
     """A shared expert past ``template_min_m`` runs its gate/up GEMM, and its down GEMM when
     the expert is at least as wide as the model, on the SM90 dense template."""
+    readings = count_tuning_readings(monkeypatch)
     workload = SharedExpertMLPWorkload(
         manifest_call("SharedExpertMLPFwdOp", {"D": dtype}, T=tokens, H=hidden, S=ffn)
     )
     op = SharedExpertMLPFwdOp()
+    if tune:
+        op.request_tune()
     check(workload, op, *workload.gen_inputs())
+    if tune:
+        (kernel,) = op.iter_kernels()
+        assert_swept(kernel, readings)
 
 
 @pytest.mark.sm90

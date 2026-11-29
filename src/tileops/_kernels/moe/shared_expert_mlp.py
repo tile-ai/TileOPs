@@ -1,5 +1,6 @@
 """The shared expert MLP kernel: two dense GEMMs and the SiLU-and-multiply between them."""
 
+import functools
 import math
 
 import tilelang
@@ -10,8 +11,14 @@ from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.gemm.call_spec import GEMMCall
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel
 from tileops._kernels.gemm.heuristics import small_m_splitk_config
-from tileops._kernels.gemm.persistent.heuristics import GEMMType
+from tileops._kernels.gemm.persistent.heuristics import (
+    GEMMType,
+    complete_config,
+    legal_configs,
+    spec_from_config,
+)
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
+from tileops._kernels.gemm.persistent.wrapper import tune_launch
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import SharedExpertMLPCall, SharedExpertMLPFwdInterface
 
@@ -136,6 +143,23 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         self.init_config()
         self.program(self._decompose)
 
+    def _dense_template(self, n: int, k: int, activation: str, pins: dict) -> GEMMTemplate:
+        """The dense template of this expert's ``num_tokens`` x *n* x *k* GEMM at the spec
+        *pins* states, its other keys defaulting as ``spec_from_config`` defaults them."""
+
+        def operand(*shape: int) -> torch.Tensor:
+            return torch.empty(shape, dtype=self.dtype, device="meta")
+
+        build = functools.partial(
+            GEMMTemplate,
+            GEMMType.DENSE,
+            activation=activation,
+            static_dims="mnk",
+            device_index=self.device_index,
+        )
+        desc = build().describe(operand(self.num_tokens, k), operand(n, k))
+        return build(config=complete_config(desc, pins))
+
     def _decompose(self, cfg: dict) -> tuple:
         """The child GEMMs *cfg* decomposes the expert into: gate/up, down, the gate/up GEMM
         with the activation fused when that replaces the pair, and whether gate/up's output
@@ -196,20 +220,14 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
                         "num_math_wgs": 2,
                         "epilogue_stage_n": down_n // 2,
                     }
-            gate_up = GEMMTemplate(
-                GEMMType.DENSE,
-                activation="silu_and_mul" if fuse_gate_up else "none",
-                static_dims="mnk",
-                config=gate_up_config,
-                device_index=device_index,
+            gate_up = self._dense_template(
+                ffn_size * 2,
+                hidden_size,
+                "silu_and_mul" if fuse_gate_up else "none",
+                gate_up_config,
             )
             activated = fuse_gate_up
-            down = GEMMTemplate(
-                GEMMType.DENSE,
-                static_dims="mnk",
-                config=down_config,
-                device_index=device_index,
-            )
+            down = self._dense_template(hidden_size, ffn_size, "none", down_config)
         elif sm_version == 90:
             # An expert narrower than the model past ``template_min_m`` runs its gate/up GEMM
             # fused on the template, which saves the separate activation pass; its down GEMM
@@ -220,16 +238,15 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
                 and num_tokens >= cfg["template_min_m"]
                 and GEMMTMAKernel.refusal(gate_up_call) is None
             ):
-                gate_up = GEMMTemplate(
-                    GEMMType.DENSE,
-                    activation="silu_and_mul",
-                    static_dims="mnk",
-                    config={
+                gate_up = self._dense_template(
+                    ffn_size * 2,
+                    hidden_size,
+                    "silu_and_mul",
+                    {
                         "block_m": 128,
                         "block_n": _template_block_n(num_tokens, ffn_size, True, sm_count),
                         "num_math_wgs": 2,
                     },
-                    device_index=device_index,
                 )
                 activated = True
             else:
@@ -304,6 +321,46 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
             "threads": 256,
             "template_min_m": 512,
         }
+
+    @property
+    def autotune_configs(self) -> "list[dict] | None":
+        """Where the published decomposition runs both GEMMs on the SM90 dense template, the
+        template tiles of two math warp-groups both GEMMs take, each at the deeper ring both
+        fit; ``None`` elsewhere."""
+        gate_up, down, _, _ = self.program(self._decompose)
+        if not (isinstance(gate_up, GEMMTemplate) and isinstance(down, GEMMTemplate)):
+            return None
+        tokens, hidden, ffn, dtype = self.num_tokens, self.hidden_size, self.ffn_size, self.dtype
+
+        def operand(*shape: int) -> torch.Tensor:
+            return torch.empty(shape, dtype=dtype, device="meta")
+
+        descs = (
+            gate_up.describe(operand(tokens, hidden), operand(2 * ffn, hidden)),
+            down.describe(operand(tokens, ffn), operand(hidden, ffn)),
+        )
+        configs = []
+        for tile in legal_configs(descs[0]):
+            pin = {key: tile[key] for key in ("block_m", "block_n", "block_k")}
+            pin.update(num_math_wgs=2, swizzle_group_m=16)
+            if not all(legal_configs(desc, [pin]) for desc in descs):
+                continue
+            stages = min(spec_from_config(desc, pin).num_stages for desc in descs)
+            configs.append({**self.default_config, **pin, "num_stages": stages})
+        for config in configs:
+            del config["num_math_wgs"], config["swizzle_group_m"]
+        return configs
+
+    def autotune(self, warmup: int = 25, rep: int = 50) -> None:
+        """Time :attr:`autotune_configs` on random operands of this kernel's shape and publish
+        the fastest; nothing where there are none."""
+        if self.autotune_configs is None:
+            return
+        device, dtype = self._build_device, self.dtype
+        hidden = torch.randn(self.num_tokens, self.hidden_size, dtype=dtype, device=device)
+        w_gate_up = torch.randn(2 * self.ffn_size, self.hidden_size, dtype=dtype, device=device)
+        w_down = torch.randn(self.hidden_size, self.ffn_size, dtype=dtype, device=device)
+        tune_launch(self, lambda: self.forward(hidden, w_gate_up, w_down), warmup, rep)
 
     def forward(
         self, hidden: torch.Tensor, w_gate_up: torch.Tensor, w_down: torch.Tensor

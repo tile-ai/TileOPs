@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from tileops._kernels.call_spec import CallSpec
+from tileops._kernels.gemm.persistent.heuristics import Major
 from tileops._kernels.kernel_base import KernelInterface
 
 if TYPE_CHECKING:
@@ -150,6 +151,8 @@ class MGroupedGEMMCall(_MGroupedLayoutCall):
     m: int = dataclasses.field(default=0, compare=False)
     n: int = 0
     k: int = 0
+    # Which of b's last two dims is contiguous, as b's strides show.
+    major_b: Major = Major.K
 
 
 @dataclasses.dataclass(frozen=True)

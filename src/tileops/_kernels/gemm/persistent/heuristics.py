@@ -17,6 +17,7 @@ from tileops._kernels.constants import (
 
 __all__ = [
     "ACTIVATIONS",
+    "CONFIG_KEYS",
     "INTERLEAVED_ACTIVATIONS",
     "PER_GROUP_TYPES",
     "PER_ROW_TYPES",
@@ -26,8 +27,11 @@ __all__ = [
     "GEMMType",
     "GroupedGEMMSpec",
     "Major",
+    "complete_config",
+    "config_from_spec",
     "get_best_config",
     "layout_candidates",
+    "legal_configs",
     "spec_from_config",
 ]
 
@@ -44,6 +48,19 @@ SWIGLUOAI_LIMIT = 7.0
 # 16-bit outputs one row-masked vector store moves, one 16-byte copy. The spec cuts a tight
 # ping-pong tile's output into chunks of whole vectors, and the template stores them.
 ROW_STORE_VECTOR = 8
+# The template parameters a config names; ``spec_from_config`` takes any of them.
+CONFIG_KEYS = (
+    "block_m",
+    "block_n",
+    "block_k",
+    "num_stages",
+    "epilogue_stage_n",
+    "epilogue_buffers",
+    "swizzle_group_m",
+    "a_box_rows",
+    "num_math_wgs",
+    "pingpong",
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -864,23 +881,11 @@ def get_best_config(desc: GEMMDesc) -> GroupedGEMMSpec:
 def spec_from_config(desc: GEMMDesc, config: dict) -> GroupedGEMMSpec:
     """A spec from an explicit ``config`` instead of the selector.
 
-    ``config`` names ``block_m``, ``block_n`` and optionally ``block_k``, ``num_stages``,
-    ``epilogue_stage_n``, ``epilogue_buffers``, ``swizzle_group_m``, ``a_box_rows``,
-    ``num_math_wgs`` and ``pingpong``. A missing ``num_stages`` takes the shared-memory
-    budget's maximum for that tile; one past the budget is refused.
+    ``config`` names ``block_m``, ``block_n`` and optionally the other ``CONFIG_KEYS``. A
+    missing ``num_stages`` takes the shared-memory budget's maximum for that tile; one past
+    the budget is refused.
     """
-    unknown = set(config) - {
-        "block_m",
-        "block_n",
-        "block_k",
-        "num_stages",
-        "epilogue_stage_n",
-        "epilogue_buffers",
-        "swizzle_group_m",
-        "a_box_rows",
-        "num_math_wgs",
-        "pingpong",
-    }
+    unknown = set(config) - set(CONFIG_KEYS)
     if unknown:
         raise ValueError(f"config names no such template parameter: {sorted(unknown)}")
     layout = _Layout(
@@ -920,3 +925,53 @@ def spec_from_config(desc: GEMMDesc, config: dict) -> GroupedGEMMSpec:
         pingpong=pingpong,
         a_box_rows=config.get("a_box_rows", 0),
     )
+
+
+def config_from_spec(spec: GroupedGEMMSpec) -> dict:
+    """The config naming every ``CONFIG_KEYS`` value of *spec*; ``spec_from_config`` on the
+    description *spec* was selected for returns *spec* again."""
+    return {
+        "block_m": spec.block_m,
+        "block_n": spec.block_n,
+        "block_k": spec.block_k,
+        "num_stages": spec.num_stages,
+        "epilogue_stage_n": spec.epilogue_stage_n,
+        "epilogue_buffers": spec.epilogue_buffers,
+        "swizzle_group_m": spec.swizzle_group_m,
+        "a_box_rows": spec.a_box_rows,
+        "num_math_wgs": spec.num_math_warpgroups,
+        "pingpong": spec.pingpong,
+    }
+
+
+def complete_config(desc: GEMMDesc, config: dict) -> dict:
+    """The config naming every ``CONFIG_KEYS`` value of the spec ``spec_from_config`` builds
+    from the keys *config* states for *desc*; its spec is that spec whatever the selector
+    picks."""
+    stated = {key: value for key, value in config.items() if value is not None}
+    return config_from_spec(spec_from_config(desc, stated))
+
+
+def legal_configs(desc: GEMMDesc, configs: "list[dict] | None" = None) -> list[dict]:
+    """The configs of *configs* that ``spec_from_config`` accepts for *desc*, each completed by
+    ``complete_config``.
+
+    Without *configs*, every tile of ``layout_candidates`` at its deepest ring.
+    """
+    if configs is None:
+        configs = [
+            {
+                "block_m": layout.block_m,
+                "block_n": layout.block_n,
+                "block_k": layout.block_k,
+                "num_stages": _num_stages(desc, layout),
+            }
+            for layout in layout_candidates(desc)
+        ]
+    legal = []
+    for config in configs:
+        try:
+            legal.append(complete_config(desc, config))
+        except ValueError:
+            continue
+    return legal

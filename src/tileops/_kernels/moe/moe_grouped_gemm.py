@@ -16,8 +16,10 @@ from tileops._kernels.gemm.persistent.heuristics import (
     SWIGLUOAI_ALPHA,
     SWIGLUOAI_LIMIT,
     GEMMType,
+    Major,
 )
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
+from tileops._kernels.gemm.persistent.wrapper import TemplateKernel
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.moe.call_spec import MGroupedGEMMCall, MGroupedGEMMFwdInterface
 from tileops._kernels.moe.layout import aligned_group
@@ -256,8 +258,12 @@ def _moe_grouped_gemm_mma_kernel(
     return _moe_grouped_gemm_mma_func
 
 
-class MoEGroupedGEMMKernel(Kernel, MGroupedGEMMFwdInterface):
-    """Adapt staged MoE grouped-GEMM calls to the shared GEMM template."""
+class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
+    """Adapt staged MoE grouped-GEMM calls to the shared GEMM template.
+
+    A contiguous layout's row count is a fact of the call, not of the entry: the selector
+    picks per launch, and a tuned config holds for every row count.
+    """
 
     supported_archs: list[int] = [90]
     # Where both run, a caller's replacement of this key wins over the MMA kernel.
@@ -290,20 +296,57 @@ class MoEGroupedGEMMKernel(Kernel, MGroupedGEMMFwdInterface):
         n_step = 8 if _activation(call) == "none" else 16
         if call.n % n_step:
             return f"needs N a multiple of {n_step} here, got N = {call.n}"
+        if _activation(call) != "none" and call.major_b is not Major.K:
+            return "half-loads a gated B tile, which takes a K-major B"
         return None
 
     def __init__(self, call: MGroupedGEMMCall) -> None:
-        device_index = call.device_index
-        super().__init__(device_index=device_index)
+        super().__init__(device_index=call.device_index)
         self.call = call
-        self.inner = GEMMTemplate(
+        self.init_config()
+        self.program(self._template)
+
+    def _template(self, cfg: dict) -> GEMMTemplate:
+        """The template of config *cfg* for the call's layout."""
+        call = self.call
+        return GEMMTemplate(
             self._TYPES[(call.kind, call.packing, call.metadata_kind)],
             num_groups=call.num_groups,
             m_alignment=call.alignment if call.packing == "aligned" else 128,
             cd_dtype=None if call.cd_dtype is call.ab_dtype else call.cd_dtype,
             activation=_activation(call),
-            device_index=device_index,
+            major_b=call.major_b,
+            device_index=call.device_index,
+            config=cfg,
         )
+
+    def _template_call(
+        self,
+        a: torch.Tensor,
+        b: torch.Tensor,
+        layout_metadata: torch.Tensor,
+        out: torch.Tensor | None = None,
+        *,
+        bias: torch.Tensor | None = None,
+    ) -> tuple[tuple, dict]:
+        return (a, b), {"grouped_layout": layout_metadata, "out": out, "bias": bias}
+
+    def _tuning_call(self, device: "torch.device | str | None") -> tuple[tuple, dict]:
+        """The call's rows split over the experts by ``moe_layout_metadata``."""
+        call = self.call
+        masked = call.kind == "masked"
+        rows = call.num_groups * call.max_m if masked else call.m
+        lead = (call.num_groups, call.max_m) if masked else (rows,)
+        a = torch.randn(*lead, call.k, dtype=call.ab_dtype, device=device)
+        b = torch.randn(call.num_groups, call.n, call.k, dtype=call.ab_dtype, device=device)
+        if call.major_b is Major.MN:
+            b = b.transpose(1, 2).contiguous().transpose(1, 2)
+        metadata = moe_layout_metadata(call, rows, call.num_groups)
+        layout = torch.tensor(metadata, dtype=torch.int32, device=device)
+        bias = None
+        if call.has_bias:
+            bias = torch.randn(call.num_groups, call.n, dtype=call.ab_dtype, device=device)
+        return (a, b, layout), {"bias": bias}
 
     def forward(
         self,
@@ -315,7 +358,7 @@ class MoEGroupedGEMMKernel(Kernel, MGroupedGEMMFwdInterface):
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Run each expert's grouped product, with its bias and fused activation when requested."""
-        return self.inner(a, b, grouped_layout=layout_metadata, out=out, bias=bias)
+        return self._launch(a, b, layout_metadata, out, bias=bias)
 
 
 class MoEGroupedGEMMMMAKernel(MoEGroupedGEMMKernel):
@@ -323,6 +366,8 @@ class MoEGroupedGEMMMMAKernel(MoEGroupedGEMMKernel):
 
     supported_archs: list[int] = [80, 86, 89]
     preferred_over = frozenset()
+    # Its program is a TileLang builder of its tile parameters, which TileLang's tuner sweeps.
+    autotune = Kernel.autotune
 
     def __init__(self, call: MGroupedGEMMCall) -> None:
         device_index = call.device_index

@@ -1,6 +1,12 @@
 import pytest
 import torch
 
+from tests.ops.gemm_template_helpers import (
+    FAIL_ON_SKIPPED_CANDIDATE,
+    assert_swept,
+    count_tuning_readings,
+    skip_off_a_132_sm_h200,
+)
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.gemm.grouped_gemm import GroupedGEMMFwdOp
 from workloads.gemm import GroupedGEMMWorkload
@@ -144,3 +150,71 @@ def test_m_grouped_gemm_skewed_pingpong_tails(n: int, dtype: torch.dtype) -> Non
     workload = GroupedGEMMWorkload(sum(_SKEWED), len(_SKEWED), n, 768, dtype, False, True, _SKEWED)
     op = GroupedGEMMFwdOp(trans_a=False, trans_b=True)
     check(workload, op, *workload.gen_inputs())
+
+
+_K_GROUPS = [100, 0, 300, 64, 7, 1]
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "sizes, m, n, expected, tune",
+    [
+        pytest.param(
+            _K_GROUPS,
+            200,
+            136,
+            {"block_m": 64, "num_math_warpgroups": 1},
+            False,
+            marks=pytest.mark.smoke,
+            id="one-wg",
+        ),
+        pytest.param(
+            [1000, 0, 2000, 640, 70, 386],
+            512,
+            136,
+            {"block_m": 128, "num_math_warpgroups": 2, "epilogue_stage_n": 0},
+            False,
+            marks=pytest.mark.smoke,
+            id="two-wgs",
+        ),
+        pytest.param(
+            _K_GROUPS,
+            200,
+            1024,
+            {"block_m": 128, "epilogue_stage_n": 64, "epilogue_buffers": 2},
+            False,
+            marks=pytest.mark.smoke,
+            id="two-buffer-epilogue",
+        ),
+        # Tuned mode times each legal tile and runs the fastest.
+        pytest.param(
+            _K_GROUPS,
+            200,
+            1024,
+            None,
+            True,
+            marks=[pytest.mark.full, FAIL_ON_SKIPPED_CANDIDATE],
+            id="tuned",
+        ),
+    ],
+)
+def test_k_grouped_gemm_on_each_tile(monkeypatch, sizes, m, n, expected, tune):
+    """Groups along K of MN-major operands (TN), on each tile the H200 selector routes these
+    inputs to: each group's K tail is masked in shared memory, a group with no tokens stores
+    zeros, and ragged M and N edges are clipped by the TMA store."""
+    skip_off_a_132_sm_h200()
+    readings = count_tuning_readings(monkeypatch)
+    workload = GroupedGEMMWorkload(sum(sizes), len(sizes), m, n, torch.bfloat16, True, False, sizes)
+    op = GroupedGEMMFwdOp(trans_a=True, trans_b=False)
+    if tune:
+        op.request_tune()
+    inputs = workload.gen_inputs()
+    check(workload, op, *inputs)
+    (kernel,) = op.iter_kernels()
+    if tune:
+        assert_swept(kernel, readings)
+        return
+    spec = kernel.spec_for(*inputs)
+    for field, value in expected.items():
+        assert getattr(spec, field) == value, (field, spec)

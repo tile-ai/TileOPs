@@ -17,6 +17,7 @@ from tileops._kernels.elementwise._erf import erf
 from tileops._kernels.gemm.dense import wgmma_acc_layout
 from tileops._kernels.gemm.persistent.heuristics import (
     ACTIVATIONS,
+    CONFIG_KEYS,
     INTERLEAVED_ACTIVATIONS,
     PER_GROUP_TYPES,
     PER_ROW_TYPES,
@@ -27,6 +28,7 @@ from tileops._kernels.gemm.persistent.heuristics import (
     GEMMType,
     GroupedGEMMSpec,
     Major,
+    config_from_spec,
     get_best_config,
     spec_from_config,
 )
@@ -1151,8 +1153,9 @@ class GEMMTemplate(Kernel):
     to the fp32 accumulator before the activation and the cast. Only the M-grouped GEMMs
     take one.
 
-    A selector chooses a legal tile layout per call; ``config`` may pin one.
-    Dimensions absent from ``static_dims`` remain dynamic.
+    Each ``config`` key is a template parameter. A key left ``None`` takes the value of the
+    selector's spec for the call, and a stated key replaces it; ``complete_config`` states
+    every key of a pinned spec. Dimensions absent from ``static_dims`` remain dynamic.
 
     Example:
         ```python linenums="1"
@@ -1188,6 +1191,7 @@ class GEMMTemplate(Kernel):
         sm_count: int | None = None,
         config: dict | None = None,
         group_starts: bool = False,
+        major_b: Major | None = None,
         device_index: int | None = None,
     ) -> None:
         """Fix the template's operand-side parameters; the schedule is chosen per call.
@@ -1205,10 +1209,12 @@ class GEMMTemplate(Kernel):
                 psum layouts; the slab height, or the mean over groups, when 0. A caller
                 whose routing is skewed passes the large experts' row count here.
             sm_count: Persistent grid size; the device's SM count when ``None``.
-            config: Pins ``block_m``, ``block_n`` and optionally the other keys
-                ``spec_from_config`` takes, instead of running the selector.
+            config: Template parameters, by ``CONFIG_KEYS`` name; a key left out or ``None``
+                takes the selector's value for each call.
             group_starts: Whether a tight psum ``grouped_layout`` holds group starts rather
                 than ends; the last group then ends at ``M``.
+            major_b: ``b``'s majorness, as the caller's call record states it; read from
+                ``b``'s strides at each call when ``None``.
             device_index: Device the kernel is built for; the current one when ``None``.
         """
         super().__init__(device_index=device_index)
@@ -1231,17 +1237,25 @@ class GEMMTemplate(Kernel):
         self.m_alignment = m_alignment
         self.expected_m = expected_m
         self.sm_count = self.build_target.sm_count if sm_count is None else sm_count
+        self.major_b = major_b
         self._empty_layout = None
         self.init_config(config)
 
     @property
     def default_config(self) -> dict:
-        # The selector picks per call; nothing to author here.
-        return {}
+        # Every key is resolved per call by the selector.
+        return dict.fromkeys(CONFIG_KEYS)
 
     def init_config(self, config: dict | None = None) -> None:
-        """Pin every key *config* states; an empty config leaves the choice to the selector."""
-        self.config = dict(config or {})
+        """Publish *config*'s value for each key it states, ``None`` for the rest.
+
+        Raises:
+            ValueError: *config* names a key that is no template parameter.
+        """
+        unknown = set(config or {}) - set(CONFIG_KEYS)
+        if unknown:
+            raise ValueError(f"config names no such template parameter: {sorted(unknown)}")
+        super().init_config(config)
 
     @property
     def _a_has_group(self) -> bool:
@@ -1281,7 +1295,7 @@ class GEMMTemplate(Kernel):
             k=k,
             num_groups=self.num_groups,
             major_a=GEMMTemplate._major_of(a, a.ndim - 1),
-            major_b=GEMMTemplate._major_of(b, b.ndim - 1),
+            major_b=self._b_major(b),
             ab_dtype=self.dtype_to_str(a.dtype),
             cd_dtype=self.dtype_to_str(self.output_dtype(a)),
             num_sms=self.sm_count,
@@ -1294,13 +1308,23 @@ class GEMMTemplate(Kernel):
             group_starts=self.group_starts,
         )
 
-    def spec_for(self, a: torch.Tensor, b: torch.Tensor) -> GroupedGEMMSpec:
-        """The template instantiation this call runs."""
-        return self._spec_of(self.config, self.describe(a, b))
+    def spec_for(self, a: torch.Tensor, b: torch.Tensor, has_bias: bool = False) -> GroupedGEMMSpec:
+        """The template instantiation a call on these operands runs under the published config."""
+        return self._spec_of(self.config, self.describe(a, b, has_bias))
+
+    def _b_major(self, b: torch.Tensor) -> Major:
+        """``b``'s majorness: the stated one, else the one its strides show."""
+        return GEMMTemplate._major_of(b, b.ndim - 1) if self.major_b is None else self.major_b
 
     @staticmethod
     def _spec_of(cfg: dict, desc: GEMMDesc) -> GroupedGEMMSpec:
-        return spec_from_config(desc, cfg) if cfg else get_best_config(desc)
+        """The instantiation *cfg* resolves to for *desc*: the selector's spec with each key
+        *cfg* states replaced."""
+        selected = get_best_config(desc)
+        stated = {key: value for key, value in cfg.items() if value is not None}
+        if not stated:
+            return selected
+        return spec_from_config(desc, {**config_from_spec(selected), **stated})
 
     def output_dtype(self, a: torch.Tensor) -> torch.dtype:
         """The dtype ``C`` is written in: ``cd_dtype`` when set, else the operand dtype."""
@@ -1348,7 +1372,7 @@ class GEMMTemplate(Kernel):
             )
 
     def _check_bias(self, b: torch.Tensor, bias: torch.Tensor) -> None:
-        n = b.shape[-2] if GEMMTemplate._major_of(b, b.ndim - 1) is Major.K else b.shape[-1]
+        n = b.shape[-2] if self._b_major(b) is Major.K else b.shape[-1]
         shape = (self.num_groups, n)
         if tuple(bias.shape) != shape or bias.dtype != b.dtype or not bias.is_contiguous():
             raise ValueError(f"bias must be a contiguous {list(shape)} {b.dtype}")
@@ -1453,8 +1477,8 @@ class GEMMTemplate(Kernel):
         return None
 
     def _compile(self, cfg: dict, desc: GEMMDesc, a_strides: tuple, c_strides: tuple) -> Callable:
-        """The program of the template instantiation *cfg* pins for *desc*, or the selector
-        picks when *cfg* is empty, over A and C storage of *a_strides* and *c_strides*."""
+        """The program of the template instantiation *cfg* resolves to for *desc*, over A and C
+        storage of *a_strides* and *c_strides*."""
         spec = self._spec_of(cfg, desc)
         if a_strides or c_strides:
             spec = dataclasses.replace(spec, a_strides=a_strides, c_strides=c_strides)

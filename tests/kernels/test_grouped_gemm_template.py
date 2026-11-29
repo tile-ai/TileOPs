@@ -1,106 +1,26 @@
-"""The persistent GEMM template's own config mechanism: its selector, and its specs.
+"""The persistent GEMM template's selector and the configs it resolves, checked host-side.
 
-Every condition an op reaches runs through dispatch in ``tests/ops``. What stays here is
-what no op can request yet: the selector's choices, and results at a spec pinned by an
-explicit config.
+Every numerical condition an op reaches runs through dispatch in ``tests/ops``.
 """
 
-# FIXME(staged-rollout): spec-pinned results bypass dispatch
-#
-# Broken invariant: a numerical test reaches its kernel through an op's dispatch.
-# Why: the template picks its config per call outside ``Kernel.default_config``, so an op
-#   cannot pin a spec; the tests below construct ``GEMMTemplate`` with one.
-# Cleanup: when config selection moves into the standard Kernel mechanism, register each
-#   spec through ``register_kernel_type`` and move these tests to ``tests/ops``.
-
 import dataclasses
-import math
 
 import pytest
-import torch
 
 from tileops._kernels.gemm.persistent.heuristics import (
+    CONFIG_KEYS,
     GEMMDesc,
     GEMMType,
     GroupedGEMMSpec,
     Major,
+    config_from_spec,
     get_best_config,
     layout_candidates,
+    legal_configs,
     spec_from_config,
 )
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
 from tileops._utils import calibration_key
-from workloads.device import run_device
-from workloads.gemm import BMMWorkload
-from workloads.moe import MoEGroupedGEMMWorkload
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
-
-pytestmark = pytest.mark.sm90
-
-
-def _assert_gemm(out, ref):
-    torch.testing.assert_close(out.float(), ref.float(), rtol=2e-2, atol=1e-1)
-
-
-def _grouped_operands(sizes, n, k, layout, *, dtype=torch.bfloat16):
-    """Per-group rows of ``a`` and their metadata for one grouped layout.
-
-    ``per_row``: each group's segment padded to 128 rows, a sentinel tail of one
-    tile, metadata is the expert id per row. ``tight``: rows packed, metadata is the
-    physical end per group. ``aligned``: each group starts at the previous end rounded
-    up to 128 rows, metadata is the physical end per group. Returns
-    ``(a, b, metadata, ref, valid)``; ``ref`` is fp32 and defined on ``valid`` rows.
-    """
-    torch.manual_seed(0)
-    alignment = 128
-    groups = len(sizes)
-    starts, ends, row = [], [], 0
-    for size in sizes:
-        start = row if layout == "tight" else math.ceil(row / alignment) * alignment
-        starts.append(start)
-        ends.append(start + size)
-        row = start + (math.ceil(size / alignment) * alignment if layout == "per_row" else size)
-    total = row + alignment if layout == "per_row" else row
-    if layout == "aligned":
-        total = math.ceil(total / alignment) * alignment
-    a = torch.randn(total, k, device=run_device(), dtype=dtype)
-    b = torch.randn(groups, n, k, device=run_device(), dtype=dtype)
-    ref = torch.zeros(total, n, dtype=torch.float32, device=run_device())
-    valid = torch.zeros(total, dtype=torch.bool, device=run_device())
-    for g in range(groups):
-        ref[starts[g] : ends[g]] = a[starts[g] : ends[g]].float() @ b[g].float().T
-        valid[starts[g] : ends[g]] = True
-    if layout == "per_row":
-        metadata = torch.full((total,), groups, dtype=torch.int32)
-        for g in range(groups):
-            metadata[starts[g] : starts[g] + math.ceil(sizes[g] / alignment) * alignment] = g
-    else:
-        metadata = torch.tensor(ends, dtype=torch.int32)
-    return a, b, metadata.to(run_device()), ref, valid
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "sizes,n,k,config",
-    [
-        pytest.param(
-            [100, 0, 300, 128, 7],
-            512,
-            512,
-            dict(block_m=128, block_n=128),
-            id="empty-and-partial-groups",
-        ),
-    ],
-)
-def test_m_grouped_aligned_per_row(sizes, n, k, config):
-    """Rows follow their group's B; padding rows and the sentinel tail are never read back."""
-    a, b, ids, ref, valid = _grouped_operands(sizes, n, k, "per_row")
-    kernel = GEMMTemplate(
-        GEMMType.M_GROUPED_ALIGNED_PER_ROW, num_groups=len(sizes), m_alignment=128, config=config
-    )
-    out = kernel(a, b, grouped_layout=ids)
-    _assert_gemm(out[valid], ref[valid])
 
 
 def _desc(m, n, k, **kw):
@@ -434,9 +354,33 @@ _GOLDEN_SPECS = {
 @pytest.mark.full
 @pytest.mark.parametrize("fields,expected", _GOLDEN_SPECS.values(), ids=_GOLDEN_SPECS)
 def test_selector_golden_specs(fields, expected):
-    spec = get_best_config(_desc(**{"calibration": "h200", **fields}))
+    desc = _desc(**{"calibration": "h200", **fields})
+    spec = get_best_config(desc)
     got = (spec.block_m, spec.block_n, spec.block_k, spec.num_stages, spec.epilogue_stage_n)
     assert got == expected
+    # A tuned or published config holding the selected spec's values resolves to it again.
+    assert spec_from_config(desc, config_from_spec(spec)) == spec
+
+
+@pytest.mark.smoke
+def test_a_config_leaves_each_none_key_to_the_selector():
+    """A config stating nothing runs the selector's spec, and each key it states replaces that
+    value of the selector's spec alone: stating the selected tile keeps the selected ring and
+    staged epilogue. A legal config states every template parameter and runs its own spec."""
+    desc = _desc(1024, 1024, 1024, num_groups=8, calibration="h200")
+    selected = get_best_config(desc)
+    assert (selected.num_stages, selected.epilogue_stage_n) == (4, 128)
+    assert GEMMTemplate._spec_of(dict.fromkeys(CONFIG_KEYS), desc) == selected
+    tile = {"block_m": selected.block_m, "block_n": selected.block_n}
+    assert GEMMTemplate._spec_of(tile, desc) == selected
+    shallower = GEMMTemplate._spec_of({"num_stages": selected.num_stages - 1}, desc)
+    assert shallower == dataclasses.replace(selected, num_stages=selected.num_stages - 1)
+    configs = legal_configs(desc)
+    assert len(configs) > 1
+    for config in configs:
+        assert tuple(config) == CONFIG_KEYS
+        assert GEMMTemplate._spec_of(config, desc) == spec_from_config(desc, config)
+    assert legal_configs(desc, [{"block_m": 256, "block_n": 256}]) == []
 
 
 @pytest.mark.full
@@ -577,292 +521,3 @@ def test_spec_rejects_inconsistent_template_parameters():
     assert spec_from_config(_desc(4096, 2880, 2880, **tight), ping).num_math_warpgroups == 2
     with pytest.raises(ValueError, match="num_math_wgs=1"):
         spec_from_config(_desc(4096, 2880, 2880, **tight), {**ping, "num_math_wgs": 1})
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "sizes,config",
-    [
-        pytest.param([100, 0, 300, 128, 7, 64], dict(block_m=128, block_n=128), id="two-wgs"),
-        pytest.param([100, 0, 300, 128, 7, 64], dict(block_m=64, block_n=128), id="one-wg"),
-        pytest.param(
-            [100, 0, 300, 128, 7, 64],
-            dict(block_m=128, block_n=256, epilogue_stage_n=64, num_stages=4),
-            id="chunked-epilogue",
-        ),
-        pytest.param(
-            [100, 0, 300, 128, 7, 64] * 3,
-            dict(block_m=128, block_n=256, epilogue_stage_n=64, epilogue_buffers=2),
-            id="two-buffer-epilogue",
-        ),
-    ],
-)
-def test_m_grouped_tight_psum_masks_each_groups_last_tile(sizes, config):
-    """Tight rows: a group's ragged last tile is stored under a row mask, not over its neighbour."""
-    a, b, ends, ref, _ = _grouped_operands(sizes, 2048, 1024, "tight")
-    kernel = GEMMTemplate(GEMMType.M_GROUPED_TIGHT_PSUM, num_groups=len(sizes), config=config)
-    out = torch.full_like(ref, 1e4, dtype=torch.bfloat16)  # poison: every row must be written
-    kernel(a, b, grouped_layout=ends, out=out)
-    _assert_gemm(out, ref)
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "activation,k,dtype",
-    [
-        pytest.param("none", 1024, torch.bfloat16, id="none-long-k"),
-        pytest.param("silu_and_mul", 1024, torch.bfloat16, id="silu-long-k"),
-        pytest.param("silu_and_mul", 1024, torch.float16, id="silu-long-k-fp16"),
-        pytest.param("none", 64, torch.bfloat16, id="none-one-k-block"),
-        pytest.param("silu_and_mul", 64, torch.bfloat16, id="silu-one-k-block"),
-    ],
-)
-def test_m_grouped_tight_psum_pingpong(activation, k, dtype):
-    """Ping-pong: the two math warp-groups take a CTA's tiles in turn, each skipping the
-    other's ring stages and sharing one staging buffer. Three persistent CTAs run 14 or 15
-    tiles each through empty groups and ragged last tiles: over more K blocks than the
-    ring holds, and over one K block, where the two groups' epilogues follow at once."""
-    sizes = [100, 0, 300, 128, 7, 64]
-    a, b, ends, ref, _ = _grouped_operands(sizes, 1024, k, "tight", dtype=dtype)
-    kernel = GEMMTemplate(
-        GEMMType.M_GROUPED_TIGHT_PSUM,
-        num_groups=len(sizes),
-        activation=activation,
-        sm_count=3,
-        config=dict(block_m=64, block_n=256, pingpong=True),
-    )
-    expected = ref
-    if activation == "silu_and_mul":
-        gate, up = ref.chunk(2, dim=-1)
-        expected = torch.nn.functional.silu(gate) * up
-    out = torch.full_like(expected, 1e4, dtype=dtype)  # poison: every row must be written
-    kernel(a, b, grouped_layout=ends, out=out)
-    _assert_gemm(out, expected)
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "m, config",
-    [
-        # Ragged rows leave through the synchronous copy, the whole tile staged at once.
-        pytest.param(200, dict(block_m=128, block_n=128, pingpong=True), id="sync-store"),
-        # Whole tiles over several waves leave as asynchronous stores of 64-column chunks.
-        pytest.param(
-            256,
-            dict(block_m=128, block_n=128, pingpong=True, epilogue_stage_n=64),
-            id="async-chunked-store",
-        ),
-    ],
-)
-def test_batched_pingpong(m, config):
-    """Batched ping-pong: the two math warp-groups take a CTA's 128x128 tiles in turn and
-    share one staging buffer. Three persistent CTAs run eight tiles each, with a K of
-    two blocks, so each group's epilogue follows the other's at once."""
-    batch, n, k = 3, 512, 128
-    workload = BMMWorkload(batch, m, n, k, torch.bfloat16)
-    a, b = workload.gen_inputs()
-    kernel = GEMMTemplate(
-        GEMMType.BATCHED, num_groups=batch, static_dims="mnk", sm_count=3, config=config
-    )
-    out = torch.full((batch, m, n), 1e4, dtype=torch.bfloat16, device=a.device)  # poison
-    kernel(a, b.transpose(-2, -1), out=out)
-    compare_outputs(out, workload.ref_program(a, b), workload.verification(a, b))
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize("activation", ["none", "silu_and_mul"])
-def test_m_grouped_tight_psum_a_boxes(activation):
-    """A tight-psum tile loads A in 16-row boxes and skips those past its live rows. Groups end inside
-    the first box, on a box edge, one row past it and past three boxes, so tiles issue one
-    to four boxes; the skipped boxes' stale rows must reach no stored row."""
-    sizes = [2, 0, 7, 16, 17, 33, 64, 70, 1]
-    a, b, ends, ref, _ = _grouped_operands(sizes, 512, 1024, "tight")
-    kernel = GEMMTemplate(
-        GEMMType.M_GROUPED_TIGHT_PSUM,
-        num_groups=len(sizes),
-        activation=activation,
-        sm_count=3,
-        config=dict(block_m=64, block_n=128, a_box_rows=16),
-    )
-    expected = ref
-    if activation == "silu_and_mul":
-        gate, up = ref.chunk(2, dim=-1)
-        expected = torch.nn.functional.silu(gate) * up
-    out = torch.full_like(expected, 1e4, dtype=a.dtype)  # poison: every row must be written
-    kernel(a, b, grouped_layout=ends, out=out)
-    _assert_gemm(out, expected)
-
-
-@pytest.mark.full
-@pytest.mark.parametrize(
-    "sizes,config",
-    [
-        pytest.param([100, 0, 300, 128, 7, 64], dict(block_m=128, block_n=128), id="padded-groups"),
-    ],
-)
-def test_m_grouped_aligned_psum(sizes, config):
-    """Aligned psum rows: each group starts at the previous end rounded up to block_m."""
-    a, b, ends, ref, valid = _grouped_operands(sizes, 2048, 1024, "aligned")
-    kernel = GEMMTemplate(
-        GEMMType.M_GROUPED_ALIGNED_PSUM, num_groups=len(sizes), m_alignment=128, config=config
-    )
-    out = kernel(a, b, grouped_layout=ends)
-    _assert_gemm(out[valid], ref[valid])
-
-
-@pytest.mark.full
-@pytest.mark.parametrize(
-    "masked,max_m,config",
-    [
-        pytest.param([100, 0, 256, 33], 256, dict(block_m=64, block_n=128), id="one-wg"),
-        pytest.param([100, 200, 300, 400], 512, dict(block_m=128, block_n=128), id="two-wgs"),
-    ],
-)
-def test_m_grouped_masked(masked, max_m, config):
-    """Masked slabs: only the first ``masked_m[g]`` rows of each group are meaningful."""
-    torch.manual_seed(0)
-    groups = len(masked)
-    a = torch.randn(groups, max_m, 512, device="cuda", dtype=torch.bfloat16)
-    b = torch.randn(groups, 1024, 512, device="cuda", dtype=torch.bfloat16)
-    kernel = GEMMTemplate(GEMMType.M_GROUPED_MASKED, num_groups=groups, config=config)
-    out = kernel(a, b, grouped_layout=torch.tensor(masked, dtype=torch.int32).cuda())
-    assert out.shape == (groups, max_m, 1024)
-    for g, mm in enumerate(masked):
-        if mm:
-            _assert_gemm(out[g, :mm], a[g, :mm].float() @ b[g].float().T)
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize("activation", ["silu_and_mul", "gelu_and_mul"])
-@pytest.mark.parametrize(
-    "config",
-    [
-        pytest.param(dict(block_m=128, block_n=128), id="two-wgs"),
-        pytest.param(dict(block_m=64, block_n=256), id="one-wg"),
-    ],
-)
-def test_fused_gated_activation_tight(activation, config):
-    """The fused epilogue half-loads gate and up into one B tile and stores N / 2 columns.
-
-    Tight ragged groups take the row-masked store path with the halved tile width.
-    """
-    sizes = [100, 0, 300, 128, 7, 64]
-    a, b, ends, ref, _ = _grouped_operands(sizes, 1024, 512, "tight")
-    kernel = GEMMTemplate(
-        GEMMType.M_GROUPED_TIGHT_PSUM, num_groups=len(sizes), activation=activation, config=config
-    )
-    out = kernel(a, b, grouped_layout=ends)
-    assert out.shape == (a.shape[0], 512)
-    # The reference's columns stack gate then up.
-    gate, up = ref.chunk(2, dim=-1)
-    act = torch.nn.functional.silu if activation == "silu_and_mul" else torch.nn.functional.gelu
-    _assert_gemm(out, act(gate) * up)
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "activation,block_n,n,k,config",
-    [
-        # The narrowest fused tile; N and K exactly one tile.
-        pytest.param("swigluoai", 16, 16, 64, dict(block_m=128), id="swigluoai-block-n-16"),
-        # The widest fused tile, with an 8-column output tail and a K tail.
-        pytest.param("swigluoai", 256, 272, 72, dict(block_m=64), id="swigluoai-block-n-256"),
-        # The tallest tile, two math warp-groups, and an output tail.
-        pytest.param("swigluoai", 128, 272, 64, dict(block_m=256), id="swigluoai-block-m-256"),
-        pytest.param(
-            "swigluoai", 256, 272, 72, dict(block_m=64, pingpong=True), id="swigluoai-pingpong"
-        ),
-        # A boxes: the interleaved B and the bias over tiles that load one to four boxes,
-        # and two math warp-groups each skipping the boxes past their own live rows.
-        pytest.param(
-            "swigluoai", 128, 272, 128, dict(block_m=64, a_box_rows=16), id="swigluoai-a-boxes"
-        ),
-        pytest.param(
-            "none", 128, 144, 64, dict(block_m=128, a_box_rows=16), id="none-split-a-boxes"
-        ),
-        # A stacked gate/up B with an output tail.
-        pytest.param("silu_and_mul", 128, 144, 128, dict(block_k=128), id="silu-tail"),
-        # The narrowest unfused tile; N exactly one tile.
-        pytest.param("none", 8, 8, 72, dict(block_m=128), id="none-block-n-8"),
-        # An odd multiple of 8 with an 8-column output tail.
-        pytest.param("none", 24, 32, 64, dict(block_m=64), id="none-block-n-24"),
-        # The two-buffer staged epilogue over full and ragged tiles, with an output tail.
-        pytest.param(
-            "none",
-            256,
-            272,
-            64,
-            dict(block_m=128, epilogue_stage_n=64, epilogue_buffers=2),
-            id="none-two-buffer-epilogue",
-        ),
-    ],
-)
-def test_bias_at_the_tile_bounds(activation, block_n, n, k, config):
-    """At the extremes of block_n and block_m, with and without an output tail, every row of
-    uneven groups, one of them empty, meets the grouped GEMM's contract with a bias."""
-    sizes = [100, 0, 300, 7]
-    fused = activation != "none"
-    row = dict(
-        P=sum(sizes),
-        K=k,
-        E=len(sizes),
-        N=n // 2 if fused else n,
-        layout={
-            "contiguous": {"packing": "tight", "metadata_kind": "physical_psum", "alignment": 1}
-        },
-        some=["bias"],
-        **({"activation": activation} if fused else {}),
-    )
-    workload = MoEGroupedGEMMWorkload(
-        manifest_call("MoEGroupedGEMMFwdOp", {"D": "bfloat16"}, **row)
-    )
-    a, b, _, bias = workload.gen_inputs()
-    ends = torch.tensor(sizes, device=a.device).cumsum(0).int()
-    kernel = GEMMTemplate(
-        GEMMType.M_GROUPED_TIGHT_PSUM,
-        num_groups=len(sizes),
-        activation=activation,
-        config={"block_n": block_n, "block_m": 128, **config},
-    )
-    out = torch.full((a.shape[0], row["N"]), 1e4, dtype=torch.bfloat16, device=a.device)
-    kernel(a, b, grouped_layout=ends, out=out, bias=bias)
-    inputs = (a, b, ends, bias)
-    compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
-
-
-def _k_grouped_operands(sizes, m, n):
-    """Groups packed along K: logical ``a[M, sum_k]``, ``b[N, sum_k]``, fp32 ``ref[G, M, N]``,
-    stored MN-major as ``[sum_k, M]`` / ``[sum_k, N]`` (``GroupedGEMMFwdOp``'s TN)."""
-    torch.manual_seed(0)
-    sum_k = sum(sizes)
-    a = torch.randn(sum_k, m, device=run_device(), dtype=torch.bfloat16).T
-    b = torch.randn(sum_k, n, device=run_device(), dtype=torch.bfloat16).T
-    ref = torch.zeros(len(sizes), m, n, device=run_device())
-    start = 0
-    for g, size in enumerate(sizes):
-        ref[g] = a[:, start : start + size].float() @ b[:, start : start + size].float().T
-        start += size
-    return a, b, torch.tensor(sizes, dtype=torch.int32, device=run_device()), ref
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "config",
-    [
-        pytest.param(dict(block_m=64, block_n=128), id="tn-one-wg"),
-        pytest.param(dict(block_m=128, block_n=128), id="tn-two-wgs"),
-        pytest.param(
-            dict(block_m=128, block_n=128, epilogue_stage_n=32, epilogue_buffers=2),
-            id="tn-two-buffer-epilogue",
-        ),
-    ],
-)
-def test_k_grouped_contiguous(config):
-    """Groups along K of MN-major operands: each group's K tail is masked in shared memory, a
-    group with no tokens stores zeros, and ragged M / N edges are clipped by the TMA store."""
-    sizes = [100, 0, 300, 64, 7, 1]
-    a, b, ks, ref = _k_grouped_operands(sizes, 200, 136)
-    kernel = GEMMTemplate(GEMMType.K_GROUPED_CONTIGUOUS, num_groups=len(sizes), config=config)
-    out = torch.full_like(ref, 1e4, dtype=torch.bfloat16)  # poison: every tile must be written
-    kernel(a, b, grouped_layout=ks, out=out)
-    _assert_gemm(out, ref)

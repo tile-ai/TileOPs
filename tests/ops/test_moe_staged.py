@@ -7,6 +7,13 @@ import torch
 
 from tests.cuda_graph_contract import check_replay
 from tests.misaligned import misaligned
+from tests.ops.gemm_template_helpers import (
+    FAIL_ON_SKIPPED_CANDIDATE,
+    assert_swept,
+    count_tuning_readings,
+    skip_off_a_132_sm_h200,
+)
+from tileops._kernels.gemm.persistent.heuristics import GEMMType
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.moe import (
     MGroupedGEMMCall,
@@ -503,23 +510,43 @@ def test_grouped_gemm_writes_every_defined_row_of_uneven_experts(layout, sizes, 
     _check_every_defined_row_written(layout, sizes, activation, some, n=256)
 
 
-def _check_every_defined_row_written(layout, sizes, activation, some, n, k=512):
+def _check_every_defined_row_written(
+    layout, sizes, activation, some, n, k=512, dtype=torch.bfloat16, tune=False
+):
+    """Run *sizes* rows an expert into a poisoned ``out`` and check every defined row.
+
+    Returns the op and the operands it ran, ``(a, b, metadata, bias)``.
+    """
     rows, metadata = _uneven_rows(layout, sizes)
     extra = {} if activation is None else {"activation": activation}
     extra |= {"some": list(some)} if some else {}
     rows_arg = {} if "masked" in layout else {"P": rows}
-    call = _gemm_call(torch.bfloat16, layout, K=k, E=len(sizes), N=n, **rows_arg, **extra)
+    call = _gemm_call(dtype, layout, K=k, E=len(sizes), N=n, **rows_arg, **extra)
     workload = MoEGroupedGEMMWorkload(call)
     a, b, _, bias = workload.gen_inputs()
     metadata = torch.tensor(metadata, dtype=torch.int32, device=a.device)
-    out = torch.full((*a.shape[:-1], n), 1e4, dtype=torch.bfloat16, device=a.device)
+    out = torch.full((*a.shape[:-1], n), 1e4, dtype=dtype, device=a.device)
     op = MoEGroupedGEMMFwdOp(**call.arguments())
+    if tune:
+        op.request_tune()
     assert op(a, b, metadata, out=out, bias=bias) is out
     compare_outputs(
         out,
         workload.ref_program(a, b, metadata, bias),
         workload.verification(a, b, metadata, bias),
     )
+    return op, (a, b, metadata, bias)
+
+
+def _spec_reached(op, a, b, metadata, bias):
+    """The template instantiation the op's grouped GEMM kernel ran these operands at."""
+    (kernel,) = op.iter_kernels()
+    return kernel.spec_for(a, b, metadata, bias=bias)
+
+
+def _assert_spec(spec, expected: dict) -> None:
+    for field, value in expected.items():
+        assert getattr(spec, field) == value, (field, spec)
 
 
 @pytest.mark.smoke
@@ -548,6 +575,345 @@ def test_grouped_gemm_writes_every_defined_row_of_short_experts_on_boxed_pingpon
     _check_every_defined_row_written(
         _TIGHT_MOE_GROUPED_GEMM, sizes, "silu_and_mul", (), n=1024, k=2048
     )
+
+
+_RAGGED = [100, 0, 300, 128, 7, 64]
+_RAGGED_WIDE = [700, 0, 1300, 128, 7, 937]
+_TWO_WGS = {"block_m": 128, "num_math_warpgroups": 2, "pingpong": False}
+_ONE_WG = {"block_m": 64, "num_math_warpgroups": 1, "pingpong": False}
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_grouped_gemm_aligned_per_row_reads_no_padding_row():
+    """Aligned per-row ids: rows follow their expert's B, and the padding rows and the tail of
+    unassigned rows are never read back. The tile is as tall as the alignment on every board."""
+    op, operands = _check_every_defined_row_written(
+        _aligned("per_row"), [100, 0, 300, 128, 7], None, (), n=512, k=512
+    )
+    _assert_spec(
+        _spec_reached(op, *operands),
+        {"gemm_type": GEMMType.M_GROUPED_ALIGNED_PER_ROW, "block_m": 128},
+    )
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "sizes, n, k, expected, tune",
+    [
+        # Two math warp-groups split each 128-row tile.
+        pytest.param(
+            _RAGGED,
+            2048,
+            1024,
+            {**_TWO_WGS, "epilogue_stage_n": 0},
+            False,
+            marks=pytest.mark.smoke,
+            id="two-wgs",
+        ),
+        # 512 rows an expert at one K block: the selector's 64-row tile, past the ping-pong
+        # band, keeps one math warp-group.
+        pytest.param(
+            _RAGGED_WIDE,
+            1024,
+            64,
+            {**_ONE_WG, "a_box_rows": 0},
+            False,
+            marks=pytest.mark.smoke,
+            id="one-wg",
+        ),
+        # A mean of 512 rows an expert: the 128x256 tile stages its output in 64-column
+        # chunks through two buffers in turn.
+        pytest.param(
+            _RAGGED_WIDE,
+            4096,
+            1024,
+            {**_TWO_WGS, "block_n": 256, "epilogue_stage_n": 64, "epilogue_buffers": 2},
+            False,
+            marks=pytest.mark.smoke,
+            id="two-buffer-epilogue",
+        ),
+        # Tuned mode times each legal tile and runs the fastest.
+        pytest.param(
+            _RAGGED,
+            2048,
+            1024,
+            None,
+            True,
+            marks=[pytest.mark.full, FAIL_ON_SKIPPED_CANDIDATE],
+            id="tuned",
+        ),
+    ],
+)
+def test_grouped_gemm_masks_each_experts_last_tight_tile(monkeypatch, sizes, n, k, expected, tune):
+    """Tight rows: an expert's ragged last tile is stored under a row mask, not over the next
+    expert's rows, on each tile the H200 selector routes these inputs to."""
+    skip_off_a_132_sm_h200()
+    readings = count_tuning_readings(monkeypatch)
+    op, operands = _check_every_defined_row_written(
+        _TIGHT_MOE_GROUPED_GEMM, sizes, None, (), n=n, k=k, tune=tune
+    )
+    if tune:
+        (kernel,) = op.iter_kernels()
+        assert_swept(kernel, readings)
+        return
+    _assert_spec(_spec_reached(op, *operands), expected)
+
+
+# 384 rows an expert unfused, past the H200 band where the ping-pong tile's slots hold more
+# rows, and 128 rows an expert fused, inside its band.
+_PINGPONG_UNFUSED = [500, 0, 700, 384, 7, 713]
+_PINGPONG_FUSED = [200, 0, 300, 64, 7, 1, 150, 90, 200, 129, 170, 111, 160, 140, 128, 198]
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "sizes, activation, n, k, dtype",
+    [
+        pytest.param(
+            _PINGPONG_UNFUSED,
+            None,
+            4096,
+            1024,
+            torch.bfloat16,
+            marks=pytest.mark.smoke,
+            id="none-long-k",
+        ),
+        pytest.param(
+            _PINGPONG_FUSED,
+            "silu_and_mul",
+            2048,
+            1024,
+            torch.bfloat16,
+            marks=pytest.mark.smoke,
+            id="silu-long-k",
+        ),
+        pytest.param(
+            _PINGPONG_FUSED,
+            "silu_and_mul",
+            2048,
+            1024,
+            torch.float16,
+            marks=pytest.mark.smoke,
+            id="silu-long-k-fp16",
+        ),
+        pytest.param(
+            _PINGPONG_UNFUSED,
+            None,
+            4096,
+            64,
+            torch.bfloat16,
+            marks=pytest.mark.full,
+            id="none-one-k-block",
+        ),
+        pytest.param(
+            _PINGPONG_FUSED,
+            "silu_and_mul",
+            2048,
+            64,
+            torch.bfloat16,
+            marks=pytest.mark.full,
+            id="silu-one-k-block",
+        ),
+    ],
+)
+def test_grouped_gemm_runs_tight_pingpong_tiles_in_turn(sizes, activation, n, k, dtype):
+    """Ping-pong: the two math warp-groups take a CTA's 64-row tiles in turn, each skipping the
+    other's ring stages and sharing one staging buffer. Each CTA runs several tiles through
+    empty experts and ragged last tiles: over more K blocks than the ring holds, and over one
+    K block, where the two groups' epilogues follow at once."""
+    skip_off_a_132_sm_h200()
+    op, operands = _check_every_defined_row_written(
+        _TIGHT_MOE_GROUPED_GEMM, sizes, activation, (), n=n, k=k, dtype=dtype
+    )
+    spec = _spec_reached(op, *operands)
+    _assert_spec(spec, {"block_m": 64, "pingpong": True, "a_box_rows": 0})
+    k_blocks = -(-k // spec.block_k)
+    if k == 64:
+        assert k_blocks == 1
+    else:
+        assert k_blocks > spec.num_stages
+    # More tiles than two a CTA: each warp-group runs several.
+    tile_n = spec.block_n // 2 if activation else spec.block_n
+    row_tiles = sum(-(-size // spec.block_m) for size in sizes)
+    assert row_tiles * -(-n // tile_n) > 2 * spec.num_sms
+
+
+# Experts ending inside the first 16-row box, on a box edge, one row past it and past three
+# boxes, so tiles issue one to four boxes; one expert spans two 64-row tiles.
+_BOXED = [2, 0, 7, 16, 17, 33, 64, 70, 1] * 4
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "activation, n",
+    [
+        pytest.param(None, 4096, marks=pytest.mark.smoke, id="none"),
+        pytest.param("silu_and_mul", 2048, marks=pytest.mark.smoke, id="silu"),
+    ],
+)
+def test_grouped_gemm_loads_a_in_boxes_of_the_live_rows(activation, n):
+    """Short tight experts on H200: a tile loads A in 16-row boxes and skips those past its
+    live rows, the stale rows of skipped boxes reaching no stored row while each CTA runs
+    several tiles of different experts."""
+    skip_off_a_132_sm_h200()
+    op, operands = _check_every_defined_row_written(
+        _TIGHT_MOE_GROUPED_GEMM, _BOXED, activation, (), n=n, k=1024
+    )
+    _assert_spec(_spec_reached(op, *operands), {"a_box_rows": 16, "block_m": 64})
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_grouped_gemm_aligned_psum_starts_each_expert_on_the_alignment():
+    """Aligned psum rows: each expert starts at the previous end rounded up to the alignment,
+    which the tile height follows on every board."""
+    op, operands = _check_every_defined_row_written(
+        _aligned("physical_psum"), _RAGGED, None, (), n=2048, k=1024
+    )
+    _assert_spec(
+        _spec_reached(op, *operands),
+        {"gemm_type": GEMMType.M_GROUPED_ALIGNED_PSUM, "block_m": 128},
+    )
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "counts, max_m, expected",
+    [
+        pytest.param([100, 0, 256, 33], 256, _ONE_WG, marks=pytest.mark.smoke, id="one-wg"),
+        pytest.param([100, 200, 300, 400], 512, _TWO_WGS, marks=pytest.mark.smoke, id="two-wgs"),
+    ],
+)
+def test_grouped_gemm_masked_slabs_on_each_tile_height(counts, max_m, expected):
+    """Masked slabs: only the first ``counts[e]`` rows of each slab are written and checked,
+    on one math warp-group's 64-row tiles and on two groups' 128-row tiles."""
+    skip_off_a_132_sm_h200()
+    op, operands = _check_every_defined_row_written(
+        {"masked": {"max_m": max_m}}, counts, None, (), n=1024, k=512
+    )
+    _assert_spec(_spec_reached(op, *operands), expected)
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "sizes, activation, n, expected",
+    [
+        pytest.param(
+            [400, 0, 600, 128, 7, 401],
+            "silu_and_mul",
+            512,
+            _TWO_WGS,
+            marks=pytest.mark.smoke,
+            id="silu-two-wgs",
+        ),
+        pytest.param(
+            _RAGGED, "gelu_and_mul", 1024, _TWO_WGS, marks=pytest.mark.smoke, id="gelu-two-wgs"
+        ),
+        # gelu_and_mul has no H200 ping-pong band, so a 64-row tile keeps one math warp-group.
+        pytest.param(
+            [40, 0, 60, 64, 7, 21],
+            "gelu_and_mul",
+            256,
+            _ONE_WG,
+            marks=pytest.mark.smoke,
+            id="gelu-one-wg",
+        ),
+    ],
+)
+def test_grouped_gemm_fuses_the_gated_activation_on_each_tile_height(
+    sizes, activation, n, expected
+):
+    """The fused epilogue half-loads gate and up into one B tile and stores N / 2 columns;
+    ragged tight experts take the row-masked store at the halved tile width."""
+    skip_off_a_132_sm_h200()
+    op, operands = _check_every_defined_row_written(
+        _TIGHT_MOE_GROUPED_GEMM, sizes, activation, (), n=n, k=512
+    )
+    _assert_spec(_spec_reached(op, *operands), expected)
+
+
+_BIAS_SKEWED = [100, 0, 300, 7]
+_BIAS_SHORT = [30, 0, 60, 7]
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "layout, sizes, activation, n, k, expected",
+    [
+        # The interleaved B and its bias on the ping-pong 64x256 tile, an output tail of 8
+        # columns and a K tail.
+        pytest.param(
+            _TIGHT_MOE_GROUPED_GEMM,
+            _BIAS_SKEWED,
+            "swigluoai",
+            136,
+            72,
+            {"block_m": 64, "block_n": 256, "pingpong": True},
+            marks=pytest.mark.smoke,
+            id="swigluoai-pingpong",
+        ),
+        # Short experts: A in 16-row boxes over tiles that load one to four boxes.
+        pytest.param(
+            _TIGHT_MOE_GROUPED_GEMM,
+            _BIAS_SHORT,
+            "swigluoai",
+            136,
+            1024,
+            {"a_box_rows": 16, "block_k": 128},
+            marks=pytest.mark.smoke,
+            id="swigluoai-a-boxes",
+        ),
+        # The tallest tile, two math warp-groups, under a 256-row alignment.
+        pytest.param(
+            {"contiguous": {"packing": "aligned", "metadata_kind": "per_row", "alignment": 256}},
+            _BIAS_SKEWED,
+            "swigluoai",
+            136,
+            64,
+            {"block_m": 256, "num_math_warpgroups": 2},
+            marks=pytest.mark.smoke,
+            id="swigluoai-block-m-256",
+        ),
+        # A stacked gate/up B over 128-wide K steps with an output tail.
+        pytest.param(
+            _TIGHT_MOE_GROUPED_GEMM,
+            _BIAS_SHORT,
+            "silu_and_mul",
+            72,
+            1024,
+            {"block_k": 128},
+            marks=pytest.mark.full,
+            id="silu-tail",
+        ),
+        # The two-buffer staged epilogue over full and ragged tiles, with an output tail.
+        pytest.param(
+            _TIGHT_MOE_GROUPED_GEMM,
+            _RAGGED_WIDE,
+            None,
+            1040,
+            64,
+            {"block_m": 128, "epilogue_stage_n": 64, "epilogue_buffers": 2},
+            marks=pytest.mark.full,
+            id="none-two-buffer-epilogue",
+        ),
+    ],
+)
+def test_grouped_gemm_adds_the_bias_at_the_tile_bounds(layout, sizes, activation, n, k, expected):
+    """At the tile shapes the H200 selector routes these inputs to, with an output tail, every
+    defined row of uneven experts, one of them empty, meets the grouped GEMM's contract with a
+    bias."""
+    skip_off_a_132_sm_h200()
+    op, operands = _check_every_defined_row_written(layout, sizes, activation, ("bias",), n=n, k=k)
+    _assert_spec(_spec_reached(op, *operands), expected)
 
 
 # WGMMA exists on SM90 and not on SM80, SM86 or SM89, so the grouped GEMM takes a different
@@ -687,8 +1053,8 @@ def test_grouped_gemm_fp32_output_and_preallocated_out():
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 def test_a_published_config_pins_the_spec_of_the_next_launch(monkeypatch):
-    """Assigning ``config`` on the grouped GEMM template compiles the next launch at the spec
-    it pins; a later change to the assigned dict publishes nothing."""
+    """Assigning ``config`` on the grouped GEMM kernel compiles the next launch at the spec it
+    pins; a later change to the assigned dict publishes nothing."""
     import tileops._kernels.gemm.persistent.template as template
 
     compiled = []
@@ -707,9 +1073,16 @@ def test_a_published_config_pins_the_spec_of_the_next_launch(monkeypatch):
     op(*args, **keywords)
     (selected,) = compiled
     pinned = (128, 64) if selected != (128, 64) else (128, 128)
-    config = {"block_m": pinned[0], "block_n": pinned[1]}
+    # The tile at a two-stage ring and a whole-tile epilogue, which every such tile fits.
+    config = {
+        "block_m": pinned[0],
+        "block_n": pinned[1],
+        "num_stages": 2,
+        "epilogue_stage_n": 0,
+        "epilogue_buffers": 1,
+    }
     (kernel,) = op.iter_kernels()
-    kernel.inner.config = config
+    kernel.config = config
     config["block_n"] = 256
     out = op(*args, **keywords)
     assert compiled == [selected, pinned]
