@@ -1437,6 +1437,10 @@ class GQABwdFixture(FixtureBase):
                 pytest.param(
                     1, 1024, 8, 4, 64, False, torch.bfloat16, False, marks=pytest.mark.smoke
                 ),
+                # Head dim 128: the warp-specialized backward.
+                pytest.param(
+                    1, 256, 8, 2, 128, True, torch.bfloat16, False, marks=pytest.mark.smoke
+                ),
                 pytest.param(
                     1, 1024, 8, 8, 64, False, torch.float16, False, marks=pytest.mark.full
                 ),
@@ -1444,10 +1448,6 @@ class GQABwdFixture(FixtureBase):
                     1, 1024, 8, 8, 64, False, torch.bfloat16, False, marks=pytest.mark.full
                 ),
                 pytest.param(1, 256, 4, 4, 128, True, torch.float16, False, marks=pytest.mark.full),
-                # Head dim 128: the warp-specialized backward.
-                pytest.param(
-                    1, 256, 8, 2, 128, True, torch.bfloat16, False, marks=pytest.mark.smoke
-                ),
                 pytest.param(
                     2, 1024, 32, 8, 128, True, torch.float16, False, marks=pytest.mark.full
                 ),
