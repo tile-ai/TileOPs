@@ -3,9 +3,17 @@
 import pytest
 import torch
 
+from tests.tuning_stubs import lowest_in_the_middle, stub_sweep, unavailable
 from tests.workload_test_base import FixtureBase, check
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention import DeltaNetChunkCall
+from tileops._kernels.linear_attention.deltanet import (
+    DeltaNetDecodeFP32Kernel,
+    DeltaNetDecodeKernel,
+    DeltaNetDecodeWarpKernel,
+)
+from tileops._kernels.linear_attention.deltanet import chunk_fwd as deltanet_chunk_fwd
+from tileops._utils import cupti
 from tileops.backend import BUILTIN, OpNotAvailableError, TensorSpec
 from tileops.backend import _registry as registry
 from tileops.linear_attention import (
@@ -89,6 +97,10 @@ class DeltaNetChunkFwdFixture(FixtureBase):
                         ("chunk32-v24", 64, 64, 24, 32, torch.bfloat16),
                         # One 16-row tile in the walk operands' products.
                         ("chunk64-k16", 128, 16, 64, 64, torch.float16),
+                        # dim_v 48 admits no 32-wide V tile: the recurrence runs untiled.
+                        ("chunk32-v48", 128, 64, 48, 32, torch.bfloat16),
+                        # dim_k below 2 x chunk: the state walk over 48 columns.
+                        ("chunk64-walk-v48", 128, 64, 48, 64, torch.bfloat16),
                     )
                 ],
                 pytest.param(2, 16384, 4, 64, 64, 64, torch.float16, False, marks=pytest.mark.full),
@@ -120,6 +132,21 @@ class DeltaNetChunkFwdFixture(FixtureBase):
                     marks=pytest.mark.full,
                     id="full-bf16-tuned",
                 ),
+                *[
+                    pytest.param(
+                        1,
+                        128,
+                        2,
+                        64,
+                        48,
+                        chunk,
+                        torch.bfloat16,
+                        True,
+                        marks=pytest.mark.nightly,
+                        id=name,
+                    )
+                    for name, chunk in (("chunk32-v48-tuned", 32), ("chunk64-walk-v48-tuned", 64))
+                ],
                 *[
                     pytest.param(
                         1, 64, 2, dim_k, dim_v, 16, dtype, True, marks=pytest.mark.nightly, id=name
@@ -203,6 +230,27 @@ def test_deltanet_fwd_serves_chunk_128_in_sm89_shared_memory() -> None:
     )
     op = DeltaNetChunkFwdOp(chunk_size=128)
     assert op.key_for("deltanet_chunk_fwd", call) == "deltanet_chunk_fwd"
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_tune_true_reaches_the_sweep(monkeypatch) -> None:
+    """A tune request on the op runs the shared delta-rule sweep for the recurrence it serves."""
+    swept = []
+
+    def sweep(kernel, **builders):
+        swept.append(kernel)
+        return dict(kernel.default_config)
+
+    monkeypatch.setattr(deltanet_chunk_fwd, "tune_delta_rule_fwd", sweep)
+    torch.manual_seed(42)
+    # dim_k = 2 x chunk: the recurrence, not the state walk.
+    workload = DeltaNetChunkwiseWorkload(1, 1, 128, 64, 64, 32, torch.bfloat16)
+    op = DeltaNetChunkFwdOp(chunk_size=32)
+    op.request_tune()
+    check(workload, op, *workload.gen_inputs())
+
+    assert swept == list(op.iter_kernels())
 
 
 class DeltaNetChunkBwdFixture(FixtureBase):
@@ -684,3 +732,75 @@ def test_deltanet_decode_warp_real_128x128_smoke(dtype: torch.dtype) -> None:
 def test_deltanet_decode_warp_real_128x128_multi_step_smoke(dtype: torch.dtype) -> None:
     """The SM90 warp decode carries its state across decode steps."""
     _check_decode_steps(DeltaNetRecurrentFwdOp(target=BUILTIN), 2, 4, 128, 128, dtype)
+
+
+# Decode calls whose kernel runs its own tuning loop: the kernel the op serves the call with,
+# and the call's workload.
+_DECODE_SWEEPS = [
+    pytest.param(
+        DeltaNetDecodeKernel,
+        DeltaNetDecodeWorkload(1, 2, 64, 64, torch.bfloat16),
+        id="deltanet-decode",
+    ),
+    # The low-precision warp decode serves SM90; a second batch row keeps the column decode out.
+    pytest.param(
+        DeltaNetDecodeWarpKernel,
+        DeltaNetDecodeWorkload(2, 2, 128, 128, torch.bfloat16),
+        marks=pytest.mark.sm90,
+        id="deltanet-decode-warp",
+    ),
+    pytest.param(
+        DeltaNetDecodeFP32Kernel,
+        DeltaNetDecodeWorkload(1, 2, 64, 64, torch.float32),
+        id="deltanet-decode-fp32",
+    ),
+]
+
+
+def _decode_kernel(kernel_type: type, workload: DeltaNetDecodeWorkload) -> tuple:
+    """The op serving *workload* after one call, and the kernel it serves it with."""
+    op = DeltaNetRecurrentFwdOp()
+    op(*workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert type(kernel) is kernel_type
+    return op, kernel
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(("kernel_type", "workload"), _DECODE_SWEEPS)
+def test_a_linear_attention_sweep_keeps_the_lowest_busy_reading(
+    monkeypatch, kernel_type, workload
+) -> None:
+    """Every candidate is read by the tuner's reading, and the lowest reading is published."""
+    op, kernel = _decode_kernel(kernel_type, workload)
+    swept, readings = [], []
+    candidates = kernel.tuning_candidates
+
+    def recorded(*args, **kwargs):
+        swept.extend(candidates(*args, **kwargs))
+        return list(swept)
+
+    monkeypatch.setattr(kernel, "tuning_candidates", recorded)
+    published = stub_sweep(monkeypatch, kernel, lowest_in_the_middle(readings, swept))
+
+    op.request_tune()
+
+    assert len(swept) > 1
+    assert len(readings) == len(swept)
+    assert published == [swept[readings.index(min(readings))]]
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(("kernel_type", "workload"), _DECODE_SWEEPS)
+def test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken(
+    monkeypatch, kernel_type, workload
+) -> None:
+    """A loop skips a candidate that fails, but not a reading the collector failed to take."""
+    op, kernel = _decode_kernel(kernel_type, workload)
+    published = stub_sweep(monkeypatch, kernel, unavailable)
+
+    with pytest.raises(cupti.CUPTIError, match="unavailable"):
+        op.request_tune()
+    assert not published

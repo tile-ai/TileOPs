@@ -8,7 +8,9 @@ import re
 import pytest
 import torch
 
+from tests.tuning_stubs import Stub, lowest_in_the_middle, unavailable
 from tests.workload_test_base import FixtureBase, check, smoke_first
+from tileops._kernels.norm import batch_norm as batch_norm_kernels
 from tileops._kernels.norm.batch_norm import (
     BatchNormFwdTrainKernel,
     BatchNormFwdTrainSplitKernel,
@@ -16,6 +18,7 @@ from tileops._kernels.norm.batch_norm import (
     BatchNormFwdTrainWideKernel,
 )
 from tileops._ops.norm.batch_norm import BatchNormBwdOp, BatchNormFwdOp
+from tileops._utils import cupti
 from workloads.device import run_device, run_device_available
 from workloads.norm import (
     BatchNormBwdWorkload,
@@ -654,6 +657,50 @@ def test_training_forward_matches_torch_on_channels_led_by_outliers(
         (want_y.float(), want_mean.float(), want_invstd.float()),
         batch_norm_forward_verification(x.dtype),
     )
+
+
+def _split_kernel(monkeypatch) -> tuple:
+    """The training forward op after one call its split kernel serves, that kernel with its
+    launches stubbed, and the list each config it publishes is appended to."""
+    op = BatchNormFwdOp(training=True)
+    op(*BatchNormFwdWorkload(4, 4, (256, 512), torch.float16, True).gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert type(kernel) is BatchNormFwdTrainSplitKernel
+    monkeypatch.setattr(kernel, "_launch_of", lambda splits, threads: Stub())
+    published = []
+    monkeypatch.setattr(kernel, "_publish_tuned", published.append)
+    return op, kernel, published
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_the_batch_norm_split_sweep_keeps_the_lowest_busy_reading(monkeypatch) -> None:
+    """Every ``(splits, threads)`` pair is read by the tuner's reading, and the lowest is
+    published."""
+    op, kernel, published = _split_kernel(monkeypatch)
+    swept = kernel.tuning_candidates(kernel.autotune_configs)
+    readings = []
+    reading = lowest_in_the_middle(readings, swept)
+    monkeypatch.setattr(batch_norm_kernels, "candidate_busy_ms", reading)
+
+    op.request_tune()
+
+    lowest = swept[readings.index(min(readings))]
+    assert len(readings) == len(swept) > 1
+    assert published == [{"splits": lowest["splits"], "threads": lowest["threads"]}]
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_the_batch_norm_split_sweep_fails_when_no_reading_can_be_taken(monkeypatch) -> None:
+    """The sweep skips a pair the layout refuses, but not a reading the collector failed to
+    take."""
+    op, _, published = _split_kernel(monkeypatch)
+    monkeypatch.setattr(batch_norm_kernels, "candidate_busy_ms", unavailable)
+
+    with pytest.raises(cupti.CUPTIError, match="unavailable"):
+        op.request_tune()
+    assert not published
 
 
 @pytest.mark.in_tree_kernels

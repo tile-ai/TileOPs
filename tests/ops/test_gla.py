@@ -6,7 +6,15 @@ import pytest
 import torch
 from fla.ops.gla import chunk_gla, fused_recurrent_gla
 
+from tests.tuning_stubs import lowest_in_the_middle, stub_sweep, unavailable
 from tests.workload_test_base import FixtureBase, check
+from tileops._kernels.linear_attention.gla import (
+    GLAChunkBwdKernel,
+    GLAChunkFwdKernel,
+    GLADecodeFP32Kernel,
+    GLADecodeKernel,
+)
+from tileops._kernels.linear_attention.gla import recurrent as gla_recurrent
 from tileops._kernels.linear_attention.gla.call_spec import GLACall
 from tileops._kernels.linear_attention.gla.dense_decode import GLADenseDecodeFwdKernel
 from tileops._kernels.linear_attention.gla.dense_prefill_partitioned import (
@@ -15,6 +23,7 @@ from tileops._kernels.linear_attention.gla.dense_prefill_partitioned import (
 from tileops._kernels.linear_attention.gla.dense_prefill_subchunk import (
     GLADensePrefillSubchunkKernel,
 )
+from tileops._utils import cupti
 from tileops.backend import BUILTIN, TensorSpec
 from tileops.backend import _registry as registry
 from tileops.linear_attention import GLAChunkBwdOp, GLAChunkFwdOp, GLAFwdOp, GLARecurrentFwdOp
@@ -52,6 +61,21 @@ class GLAChunkFwdFixture(FixtureBase):
                 pytest.param(1, 64, 80, 64, 64, 64, torch.bfloat16, False, marks=pytest.mark.full),
                 # 128 key channels form the attention factors in two 64-channel tiles.
                 pytest.param(1, 128, 2, 128, 128, 32, torch.float16, False, marks=pytest.mark.full),
+                # Tuned mode: a candidate that fails to build fails the case.
+                pytest.param(
+                    1,
+                    128,
+                    4,
+                    64,
+                    64,
+                    64,
+                    torch.float16,
+                    True,
+                    marks=[
+                        pytest.mark.full,
+                        pytest.mark.filterwarnings("error:Autotune:RuntimeWarning"),
+                    ],
+                ),
             ],
         ),
     ]
@@ -658,6 +682,23 @@ def test_gla_long_prefill_uses_partitioned_kernel(
     assert [type(kernel) for kernel in op.iter_kernels()] == [GLADensePrefillPartitionedKernel]
 
 
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+# tune_launch warns "Autotune config ... failed" per candidate and "Autotuning failed" when none
+# builds, then keeps the default; either warning fails the test.
+@pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
+def test_partitioned_gla_offers_no_search_space_it_cannot_build() -> None:
+    """Tuned mode serves a long prefill with the partitioned kernel's own schedule: it offers no
+    launch keys of the chunked kernel it would inherit."""
+    torch.manual_seed(2160)
+    workload = GLAFwdWorkload(2, 16384, 4, 64, 64, torch.bfloat16, has_initial_state=True)
+    _skip_unless_kernel_serves(GLADensePrefillPartitionedKernel, workload)
+    op = GLAFwdOp()
+    op.request_tune()
+    check(workload, op, *workload.gen_inputs())
+    assert [type(kernel) for kernel in op.iter_kernels()] == [GLADensePrefillPartitionedKernel]
+
+
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "dtype,dim,has_initial_state,scale",
@@ -852,3 +893,119 @@ def test_gla_decode_vs_fla(
         o_tile, s_tile = op(q, k, v, gk, state)
 
     compare_outputs((o_tile, s_tile), (o_fla, s_fla.to(dtype)), decode_verification(dtype))
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_a_decode_sweep_where_no_candidate_compiles_publishes_nothing(monkeypatch) -> None:
+    """A tuning sweep that times no candidate leaves the untuned decode serving."""
+    torch.manual_seed(42)
+    workload = GLADecodeWorkload(1, 2, 64, 64, torch.float32)
+    op = GLARecurrentFwdOp()
+    op(*workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert type(kernel) is GLADecodeFP32Kernel
+    untuned = op.kernel_config
+
+    def raising(*args, **kwargs):
+        raise RuntimeError("the build failed")
+
+    monkeypatch.setattr(gla_recurrent, "_gla_decode_fp32_tl", raising)
+    with pytest.warns(RuntimeWarning, match="no successful autotune candidate"):
+        op.request_tune()
+
+    assert op.kernel_config == untuned
+    check(workload, op, *workload.gen_inputs())
+
+
+def _served_decode(dtype: torch.dtype) -> GLARecurrentFwdOp:
+    """The decode op after one call at a small shape."""
+    op = GLARecurrentFwdOp()
+    op(*GLADecodeWorkload(1, 2, 64, 64, dtype).gen_inputs())
+    return op
+
+
+def _chunk_inputs() -> tuple:
+    """``(q, k, v, g, do)`` of one fp16 row of two 64-token chunks over two heads."""
+    B, T, H, K, V = 1, 128, 2, 64, 64
+    device = run_device()
+    q, k = (torch.randn(B, T, H, K, device=device, dtype=torch.float16) * 0.1 for _ in range(2))
+    v, do = (torch.randn(B, T, H, V, device=device, dtype=torch.float16) * 0.1 for _ in range(2))
+    g = -torch.rand(B, T, H, K, device=device, dtype=torch.float16)
+    return q, k, v, g, do
+
+
+def _served_chunk_fwd() -> GLAChunkFwdOp:
+    """The chunked forward op after one call."""
+    q, k, v, g, _ = _chunk_inputs()
+    op = GLAChunkFwdOp(chunk_size=64, scale=0.125)
+    op(q, k, v, g)
+    return op
+
+
+def _served_chunk_bwd() -> GLAChunkBwdOp:
+    """The chunked backward op after one call, on the reference forward's chunk states."""
+    q, k, v, g, do = _chunk_inputs()
+    _, h = gla_fwd_chunked_torch(q, k, v, g, 64, scale=0.125, with_chunk_states=True)
+    dht = torch.zeros(1, 2, 64, 64, device=q.device, dtype=torch.float32)
+    op = GLAChunkBwdOp(chunk_size=64, scale=0.125)
+    op(do, dht, q, k, v, g, h)
+    return op
+
+
+# Calls whose kernel runs its own tuning loop: the kernel the op serves the call with, and the
+# op after serving it once.
+_TUNING_LOOPS = [
+    pytest.param(GLADecodeKernel, lambda: _served_decode(torch.bfloat16), id="gla-decode"),
+    pytest.param(GLADecodeFP32Kernel, lambda: _served_decode(torch.float32), id="gla-decode-fp32"),
+    pytest.param(GLAChunkFwdKernel, _served_chunk_fwd, id="gla-chunk-fwd"),
+    pytest.param(GLAChunkBwdKernel, _served_chunk_bwd, id="gla-chunk-bwd"),
+]
+
+
+def _served_kernel(kernel_type: type, serve) -> tuple:
+    """The op *serve* returns, and the kernel it served its call with."""
+    op = serve()
+    (kernel,) = op.iter_kernels()
+    assert type(kernel) is kernel_type
+    return op, kernel
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(("kernel_type", "serve"), _TUNING_LOOPS)
+def test_a_linear_attention_sweep_keeps_the_lowest_busy_reading(
+    monkeypatch, kernel_type, serve
+) -> None:
+    """Every candidate is read by the tuner's reading, and the lowest reading is published."""
+    op, kernel = _served_kernel(kernel_type, serve)
+    swept, readings = [], []
+    candidates = kernel.tuning_candidates
+
+    def recorded(*args, **kwargs):
+        swept.extend(candidates(*args, **kwargs))
+        return list(swept)
+
+    monkeypatch.setattr(kernel, "tuning_candidates", recorded)
+    published = stub_sweep(monkeypatch, kernel, lowest_in_the_middle(readings, swept))
+
+    op.request_tune()
+
+    assert len(swept) > 1
+    assert len(readings) == len(swept)
+    assert published == [swept[readings.index(min(readings))]]
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(("kernel_type", "serve"), _TUNING_LOOPS)
+def test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken(
+    monkeypatch, kernel_type, serve
+) -> None:
+    """A loop skips a candidate that fails, but not a reading the collector failed to take."""
+    op, kernel = _served_kernel(kernel_type, serve)
+    published = stub_sweep(monkeypatch, kernel, unavailable)
+
+    with pytest.raises(cupti.CUPTIError, match="unavailable"):
+        op.request_tune()
+    assert not published
