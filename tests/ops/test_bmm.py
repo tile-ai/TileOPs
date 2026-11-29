@@ -13,6 +13,7 @@ from tests.ops.gemm_template_helpers import (
 from tests.workload_test_base import FixtureBase, check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm import BMMCall, BMMW8A16Call
+from tileops._kernels.gemm.bmm import BMMPingPongKernel
 from tileops._kernels.gemm.w8a16 import _ring_config, _tile_config
 from tileops.backend import OpNotAvailableError
 from tileops.gemm import BMMFP8FwdOp, BMMFwdOp, BMMW8A16FwdOp
@@ -144,7 +145,7 @@ def test_bmm_wave_filling_shapes_match_the_reference(
     ],
 )
 @FAIL_ON_SKIPPED_CANDIDATE
-def test_bmm_wave_filling_shapes_match_the_reference_tuned(monkeypatch, tune) -> None:
+def test_bmm_wave_filling_shapes_match_the_reference_tuned(monkeypatch, tune: bool) -> None:
     """Untuned, the persistent BMM times no candidate; in tuned mode it times every legal tile
     of the call and publishes one, whose product still meets the reference."""
     skip_off_a_132_sm_h200()
@@ -261,6 +262,25 @@ def test_bmm_pingpong_matches_the_reference(
     assert (spec.block_m, spec.block_n, spec.pingpong, spec.epilogue_buffers) == (128, 128, True, 2)
 
 
+def _rank_one_buffer_stagings_first(monkeypatch) -> None:
+    """Make tuning read each one-buffer ping-pong staging as faster than every other."""
+    import tileops._kernels.gemm.persistent.wrapper as wrapper
+
+    trying = []
+    try_config = BMMPingPongKernel._trying
+
+    def recording(self, config):
+        trying.append(config)
+        return try_config(self, config)
+
+    monkeypatch.setattr(BMMPingPongKernel, "_trying", recording)
+    monkeypatch.setattr(
+        wrapper,
+        "candidate_busy_ms",
+        lambda fn, warmup, rep: 1.0 if trying[-1]["epilogue_buffers"] == 1 else 2.0,
+    )
+
+
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
@@ -271,7 +291,7 @@ def test_bmm_pingpong_matches_the_reference(
     ],
 )
 @FAIL_ON_SKIPPED_CANDIDATE
-def test_bmm_pingpong_matches_the_reference_tuned(monkeypatch, tune) -> None:
+def test_bmm_pingpong_matches_the_reference_tuned(monkeypatch, tune: bool) -> None:
     """Untuned, the ping-pong BMM times no candidate; in tuned mode it times each staging of its
     128x128 tile and publishes one, whose product still meets the reference."""
     skip_off_a_132_sm_h200()
@@ -283,6 +303,30 @@ def test_bmm_pingpong_matches_the_reference_tuned(monkeypatch, tune) -> None:
     check(workload, op, *workload.gen_inputs())
     (kernel,) = op.iter_kernels()
     assert_swept(kernel, readings, tune)
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "tune",
+    [
+        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(True, marks=pytest.mark.full, id="tuned"),
+    ],
+)
+@FAIL_ON_SKIPPED_CANDIDATE
+def test_bmm_pingpong_tunes_to_one_staging_buffer(monkeypatch, tune: bool) -> None:
+    """A tuning whose fastest ping-pong candidate stages the output through one buffer, rather
+    than two in turn, publishes it, and the product of that staging meets the reference."""
+    skip_off_a_132_sm_h200()
+    _rank_one_buffer_stagings_first(monkeypatch)
+    workload = BMMWorkload(8, 1024, 1024, 1024, torch.bfloat16)
+    op = BMMFwdOp()
+    if tune:
+        op.request_tune()
+    check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert not tune or kernel.config["epilogue_buffers"] == 1
 
 
 @pytest.mark.parametrize(

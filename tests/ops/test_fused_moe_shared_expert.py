@@ -87,8 +87,8 @@ def test_the_shared_expert_runs_the_dense_template_past_its_threshold(tokens, hi
 @FAIL_ON_SKIPPED_CANDIDATE
 def test_the_shared_expert_runs_the_dense_template_past_its_threshold_tuned(monkeypatch, tune):
     """Untuned, a shared expert whose GEMMs both run on the dense template times no candidate;
-    in tuned mode it times every tile both take and publishes one, whose output still meets
-    the reference."""
+    in tuned mode it times every tile both take and publishes one, whose output still meets the
+    reference."""
     readings = count_tuning_readings(monkeypatch)
     workload = SharedExpertMLPWorkload(
         manifest_call("SharedExpertMLPFwdOp", {"D": "bfloat16"}, T=1024, H=256, S=512)

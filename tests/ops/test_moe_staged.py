@@ -648,20 +648,59 @@ def test_grouped_gemm_masks_each_experts_last_tight_tile(sizes, n, k, expected):
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "tune",
+    "layout, sizes, some, n, k, tune",
     [
-        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
-        pytest.param(True, marks=pytest.mark.full, id="tuned"),
+        pytest.param(
+            _TIGHT_MOE_GROUPED_GEMM,
+            _RAGGED,
+            (),
+            2048,
+            1024,
+            False,
+            marks=pytest.mark.smoke,
+            id="tight-untuned",
+        ),
+        pytest.param(
+            _TIGHT_MOE_GROUPED_GEMM,
+            _RAGGED,
+            (),
+            2048,
+            1024,
+            True,
+            marks=pytest.mark.full,
+            id="tight-tuned",
+        ),
+        pytest.param(
+            _TIGHT_MOE_GROUPED_GEMM,
+            _RAGGED,
+            ("bias",),
+            2048,
+            1024,
+            True,
+            marks=pytest.mark.nightly,
+            id="tight-bias-tuned",
+        ),
+        pytest.param(
+            {"masked": {"max_m": 256}},
+            [100, 0, 256, 33],
+            (),
+            1024,
+            512,
+            True,
+            marks=pytest.mark.nightly,
+            id="masked-tuned",
+        ),
     ],
 )
 @FAIL_ON_SKIPPED_CANDIDATE
-def test_grouped_gemm_masks_each_experts_last_tight_tile_tuned(monkeypatch, tune):
+def test_grouped_gemm_masks_each_experts_last_tight_tile_tuned(
+    monkeypatch, layout, sizes, some, n, k, tune
+):
     """Untuned, the grouped GEMM times no candidate; in tuned mode it times every legal tile of
-    the call, publishes one, and still stores each expert's ragged last tile under a row mask."""
+    a tight call, with and without a bias, and of a masked call, publishes one, and still writes
+    every defined row."""
     readings = count_tuning_readings(monkeypatch)
-    op, _ = _check_every_defined_row_written(
-        _TIGHT_MOE_GROUPED_GEMM, _RAGGED, None, (), n=2048, k=1024, tune=tune
-    )
+    op, _ = _check_every_defined_row_written(layout, sizes, None, some, n=n, k=k, tune=tune)
     (kernel,) = op.iter_kernels()
     assert_swept(kernel, readings, tune)
 

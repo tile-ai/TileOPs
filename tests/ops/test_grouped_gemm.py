@@ -156,10 +156,12 @@ def test_m_grouped_gemm_skewed_pingpong_tails(n: int, dtype: torch.dtype) -> Non
 _K_GROUPS = [100, 0, 300, 64, 7, 1]
 
 
-def _k_grouped(sizes, m, n, tune=False):
-    """Run TN groups along K of *sizes* tokens; returns the kernel reached."""
-    workload = GroupedGEMMWorkload(sum(sizes), len(sizes), m, n, torch.bfloat16, True, False, sizes)
-    op = GroupedGEMMFwdOp(trans_a=True, trans_b=False)
+def _k_grouped(sizes, m, n, tune=False, trans_a=True, trans_b=False):
+    """Run *sizes* groups, TN by default; returns the kernel reached."""
+    workload = GroupedGEMMWorkload(
+        sum(sizes), len(sizes), m, n, torch.bfloat16, trans_a, trans_b, sizes
+    )
+    op = GroupedGEMMFwdOp(trans_a=trans_a, trans_b=trans_b)
     if tune:
         op.request_tune()
     check(workload, op, *workload.gen_inputs())
@@ -213,16 +215,20 @@ def test_k_grouped_gemm_on_each_tile(monkeypatch, sizes, m, n, expected):
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "tune",
+    "trans_a, trans_b, tune",
     [
-        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
-        pytest.param(True, marks=pytest.mark.full, id="tuned"),
+        pytest.param(True, False, False, marks=pytest.mark.smoke, id="tn-untuned"),
+        # The groups split K.
+        pytest.param(True, False, True, marks=pytest.mark.full, id="tn-tuned"),
+        # The groups split the rows of a.
+        pytest.param(False, True, True, marks=pytest.mark.nightly, id="nt-tuned"),
     ],
 )
 @FAIL_ON_SKIPPED_CANDIDATE
-def test_k_grouped_gemm_on_each_tile_tuned(monkeypatch, tune):
-    """Untuned, the K-grouped GEMM times no candidate; in tuned mode it times every legal tile
-    of the call and publishes one, whose output still meets the reference."""
+def test_grouped_gemm_tuned(monkeypatch, trans_a, trans_b, tune):
+    """Untuned, the persistent grouped GEMM times no candidate; in tuned mode it times every
+    legal tile of a K-grouped or an M-grouped call and publishes one, whose output still meets
+    the reference."""
     readings = count_tuning_readings(monkeypatch)
-    kernel = _k_grouped(_K_GROUPS, 200, 1024, tune=tune)
+    kernel = _k_grouped(_K_GROUPS, 200, 1024, tune=tune, trans_a=trans_a, trans_b=trans_b)
     assert_swept(kernel, readings, tune)
