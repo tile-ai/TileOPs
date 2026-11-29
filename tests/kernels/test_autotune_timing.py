@@ -82,10 +82,11 @@ def uncached(monkeypatch):
 
 @pytest.fixture
 def cache_dir(monkeypatch):
-    """A cache of stored results that starts empty, on the file system of TileLang's cache."""
+    """An empty TileLang cache, the only one tuning reads and writes, on the file system of
+    TileLang's cache."""
     Path(tilelang.env.TILELANG_CACHE_DIR).mkdir(parents=True, exist_ok=True)
     path = Path(tempfile.mkdtemp(dir=tilelang.env.TILELANG_CACHE_DIR))
-    monkeypatch.setattr(AutoTuner, "cache_dir", property(lambda self: path))
+    monkeypatch.setattr(tilelang.env, "TILELANG_CACHE_DIR", str(path))
     monkeypatch.setattr(AutoTuner, "_memory_cache", {})
     monkeypatch.setattr(tilelang.env, "is_cache_enabled", lambda: True)
     monkeypatch.setattr(tilelang.env, "is_autotune_cache_disabled", lambda: False)
@@ -305,7 +306,7 @@ def test_a_reading_lost_for_one_candidate_stores_no_result(monkeypatch, request,
 
     assert len(calls) == 2
     if caching == "cache_dir":
-        assert not any(stored.iterdir())
+        assert not any(stored.rglob(_stored_key("cuda")))  # lint: device-literal allow: target
         assert not AutoTuner._memory_cache
 
 

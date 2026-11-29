@@ -167,14 +167,7 @@ def fold_chains(partial, first: int = 0, chains: int = 4):
 def read_first(dst, index, element):
     """``dst[index] = element(0)``: a row's, channel's or piece's first element, where
     ``element(j)`` is the expression reading column *j*."""
-    # FIXME(staged-rollout): a lone first-element read sits in a two-column loop
-    #
-    # Broken invariant: a scalar read compiles at any row stride.
-    # Why: TileLang fails to compile a lone read at row strides from 32768 to 65535.
-    # Cleanup: assign element(0) directly once tile-ai/tilelang#3453 is fixed.
-    for j in T.unroll(2):
-        if j == 0:
-            dst[index] = element(j)
+    dst[index] = element(0)
 
 
 def make_read_leads(block_m, rows, n):

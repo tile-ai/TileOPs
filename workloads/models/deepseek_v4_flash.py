@@ -1,8 +1,8 @@
 """DeepSeek-V4-Flash's official ``inference/`` code, with torch in place of its TileLang kernels.
 
-``official_model`` imports the checkpoint repository's ``inference/model.py``, kept in
-``third_party/deepseek_v4_flash/``, with a torch module standing in for its ``kernel.py``, so
-the reference shares no kernel with TileOPs.
+``official_model`` imports the checkpoint repository's ``inference/model.py``, which the
+runner image installs as the package ``deepseek_v4_flash_reference``, with a torch module
+standing in for its ``kernel.py``, so the reference shares no kernel with TileOPs.
 ``DEEPSEEK_V4_FLASH_CONFIG`` is DeepSeek-V4-Flash's published ``config.json``.
 """
 
@@ -14,7 +14,6 @@ import importlib.util
 import math
 import sys
 import types
-from pathlib import Path
 
 import torch
 
@@ -126,13 +125,27 @@ def hc_split_sinkhorn(mixes, hc_scale, hc_base, hc_mult, sinkhorn_iters, eps):
     return pre, 2 * post, comb
 
 
+# The package the runner image installs DeepSeek-V4-Flash's inference/model.py as.
+REFERENCE_MODULE = "deepseek_v4_flash_reference.model"
+
+
 def _load_official() -> types.ModuleType:
     """Import the official ``model.py`` against a ``kernel`` module of this file's torch
     functions. ``rotate_activation`` is replaced too, so ``fast_hadamard_transform`` is not
     needed."""
-    # DeepSeek-V4-Flash's inference/model.py, unmodified at Hugging Face revision
-    # 60d8d70770c6776ff598c94bb586a859a38244f1, under the MIT license beside it.
-    path = Path(__file__).resolve().parents[2] / "third_party" / "deepseek_v4_flash" / "model.py"
+    # DeepSeek-V4-Flash's inference/model.py, unmodified at the Hugging Face revision the
+    # runner image's Dockerfile pins, under the MIT license beside it. Located, not imported:
+    # its own import of ``kernel`` must meet the stand-in below.
+    try:
+        found = importlib.util.find_spec(REFERENCE_MODULE)
+    except ModuleNotFoundError:
+        found = None
+    if found is None or found.origin is None:
+        raise ModuleNotFoundError(
+            f"{REFERENCE_MODULE} is missing: the runner image installs DeepSeek-V4-Flash's "
+            "inference/model.py as that package"
+        )
+    path = found.origin
     kernel = types.ModuleType("kernel")
     for fn in (act_quant, fp4_act_quant, fp8_gemm, fp4_gemm, sparse_attn, hc_split_sinkhorn):
         setattr(kernel, fn.__name__, fn)
