@@ -291,7 +291,9 @@ def _tune_once(cache_dir: str, fill: float) -> None:
 
     Run in a process of its own, as each nightly run is.
     """
-    AutoTuner.cache_dir = property(lambda self: Path(cache_dir))
+    # Every cache the tuner reads or writes resolves through _get_cache_dir: no argument in
+    # TileLang 0.1.15, the cache root in 0.1.16.
+    AutoTuner._get_cache_dir = staticmethod(lambda *root: Path(cache_dir))
     tilelang.env.is_cache_enabled = lambda: True
     tilelang.env.is_autotune_cache_disabled = lambda: False
     _DoublingKernel(_filled_supplier(fill)).autotune(warmup=1, rep=1)
