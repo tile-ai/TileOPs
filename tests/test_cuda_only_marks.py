@@ -2,6 +2,7 @@
 
 import csv
 import subprocess
+from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,7 +16,9 @@ from tests.conftest import (
     _cuda_only_errors,
     pytest_collection_finish,
     pytest_collection_modifyitems,
+    pytest_runtest_logreport,
     pytest_runtest_makereport,
+    pytest_sessionfinish,
 )
 from tileops.backend import OpNotAvailableError, OpNotServedError, default_target
 
@@ -289,3 +292,40 @@ def test_only_the_test_target_s_refusal_is_unvalidated(error):
 def test_an_unvalidated_cuda_only_test_is_not_a_failed_claim(checking_claims_off_cuda):
     report = _report_of(_item(pytest.mark.cuda_only("cuda-reference")), UnservedError("x"))
     assert report.outcome == "skipped" and report.unvalidated
+
+
+@pytest.fixture
+def run_on_sm90(monkeypatch):
+    """A run on a compute capability 9.0 device, with no architecture-marked skip recorded."""
+    monkeypatch.setattr(conftest, "_run_capability", lambda: (9, 0))
+    monkeypatch.setattr(conftest, "_arch_skipped", defaultdict(list))
+
+
+def _finish(*reports: pytest.TestReport) -> None:
+    """Log *reports*, then finish the session."""
+    for report in reports:
+        pytest_runtest_logreport(report)
+    pytest_sessionfinish(SimpleNamespace(exitstatus=pytest.ExitCode.OK), pytest.ExitCode.OK)
+
+
+def _skipped_report_of(item: SimpleNamespace) -> pytest.TestReport:
+    """The report of *item*, skipped at setup."""
+    longrepr = (str(item.path), 0, "Skipped: needs a fixture")
+    report = pytest.TestReport(item.nodeid, item.location, {}, "skipped", longrepr, "setup")
+    wrapper = pytest_runtest_makereport(item, None)
+    next(wrapper)
+    with pytest.raises(StopIteration):
+        wrapper.send(SimpleNamespace(get_result=lambda: report))
+    return report
+
+
+def test_a_skipped_sm90_test_on_sm90_fails_the_run(run_on_sm90):
+    report = _skipped_report_of(_item(pytest.mark.sm90))
+    with pytest.raises(pytest.UsageError, match="sm90-marked tests were skipped"):
+        _finish(report)
+
+
+def test_an_unvalidated_sm90_test_on_sm90_does_not_fail_the_run(run_on_sm90, run_target_backend):
+    report = _report_of(_item(pytest.mark.sm90), _not_served("backend"))
+    assert report.outcome == "skipped" and report.unvalidated
+    _finish(report)
