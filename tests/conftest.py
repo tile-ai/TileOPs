@@ -334,7 +334,11 @@ def pytest_terminal_summary(terminalreporter) -> None:
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     """Record an architecture-marked test that was skipped, so a run on that architecture can refuse it."""
-    if report.skipped and not hasattr(report, "wasxfail"):
+    if (
+        report.skipped
+        and not hasattr(report, "wasxfail")
+        and not getattr(report, "unvalidated", False)
+    ):
         for marker in getattr(report, "arch_markers", ()):
             _arch_skipped[marker].append(report.nodeid)
 
@@ -345,9 +349,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     The mark exists because the path is selected on that architecture. On the hardware it
     needs, skipping it would leave the only evidence for that path unexercised while the
     run still reported green. A skip at collection, in a fixture or in the test body all
-    count. Deselecting the mark outright (``-m "not sm90"``) is not covered, and is not
-    meant to be — that is the operator saying which tests to run, not a run losing its
-    evidence.
+    count; an unvalidated test does not. Deselecting the mark outright (``-m "not sm90"``)
+    is not covered, and is not meant to be — that is the operator saying which tests to run,
+    not a run losing its evidence.
     """
     capability = _run_capability()
     for marker, skipped in _arch_skipped.items():
