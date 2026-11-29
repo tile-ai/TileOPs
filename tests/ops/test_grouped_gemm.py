@@ -50,6 +50,17 @@ class GroupedGEMMFixture(FixtureBase):
                     marks=pytest.mark.full,
                     id="nn-uneven-unaligned",
                 ),
+                # K-grouped with more output tiles than SMs: each CTA runs a second wave.
+                pytest.param(
+                    16384,
+                    4,
+                    4864,
+                    4096,
+                    torch.float16,
+                    True,
+                    False,
+                    marks=pytest.mark.full,
+                ),
             ],
         ),
     ]
