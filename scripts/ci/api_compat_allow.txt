@@ -46,6 +46,7 @@ tileops.elementwise.MaskedFillTensorFwdOp.kernel_types: removed
 tileops.mamba.CausalConv1dFwdOp.forward: parameter `bias` default changed from None to no default
 tileops.mamba.CausalConv1dFwdOp.forward: parameter `bias` (slot 4) is required, and calls may omit it
 tileops.manifest.Call.arguments: positional parameter `tensors` (slot 0) removed
+tileops.moe.RoutingEpilogueSpec.accumulation_dtype: removed
 tileops.norm.BatchNormFwdOp.forward: parameter `running_mean` default changed from None to no default
 tileops.norm.BatchNormFwdOp.forward: parameter `running_var` default changed from None to no default
 tileops.norm.BatchNormFwdOp.forward: parameter `running_mean` (slot 1) is required, and calls may omit it

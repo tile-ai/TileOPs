@@ -100,7 +100,6 @@ def test_default_public_surface_hides_kernel_author_and_metadata_types() -> None
 @pytest.mark.smoke
 def test_epilogue_spec_is_minimal_and_frozen() -> None:
     epilogue = RoutingEpilogueSpec()
-    assert epilogue.accumulation_dtype is torch.float32
     # The output dtype is the op's ``out_dtype``, not the epilogue's.
     assert not hasattr(epilogue, "output_dtype")
     with pytest.raises(ValueError, match="finite and positive"):
