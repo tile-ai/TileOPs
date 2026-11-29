@@ -44,7 +44,7 @@ dev = [
     # nothing under src/ does.
     "einops",
     # Linear-attention correctness references shared with benchmarks.
-    "flash-linear-attention==0.5.2",
+    "flash-linear-attention==0.6.0",
     # Model checkpoints and references: models/ loads safetensors shards, and
     # workloads/models/ runs the authors' transformers code.
     "safetensors==0.8.0",
@@ -60,7 +60,7 @@ dev = [
 # Benchmark baselines. FA3 is not on PyPI and no FA2 release builds against this torch; the dev
 # image builds both. Install with .github/runner/overrides.txt: vllm pins an older tilelang.
 bench = [
-    "flash-linear-attention==0.5.2",
+    "flash-linear-attention==0.6.0",
     "deepspeed==0.19.7",
     "flashinfer-python>=0.6.6",
     "vllm==0.34.0",
