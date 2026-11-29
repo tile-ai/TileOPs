@@ -7,7 +7,6 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.gemm.persistent.heuristics import Major
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.moe import (
     MGroupedGEMMCall,
@@ -234,7 +233,6 @@ class MoEGroupedGEMMFwdOp(MoELayoutRowsRoofline, Op):
                 m=a.numel() // k,
                 n=n,
                 k=k,
-                major_b=Major.K if b.stride(-1) == 1 else Major.MN,
             ),
         )
         return kernel(a, b, layout_metadata, out=out, bias=bias)

@@ -37,6 +37,9 @@ from tileops._utils import WARP_LANES
 
 __all__ = ["GEMMTemplate"]
 
+# The config keys that make the tile; the selector's ring and staging fit only its own tile.
+_TILE_KEYS = ("block_m", "block_n", "block_k")
+
 
 def _make_prim_func(
     gemm_type: str,
@@ -1153,9 +1156,11 @@ class GEMMTemplate(Kernel):
     to the fp32 accumulator before the activation and the cast. Only the M-grouped GEMMs
     take one.
 
-    Each ``config`` key is a template parameter. A key left ``None`` takes the value of the
-    selector's spec for the call, and a stated key replaces it; ``complete_config`` states
-    every key of a pinned spec. Dimensions absent from ``static_dims`` remain dynamic.
+    Each ``config`` key is a template parameter. A tile dimension left ``None`` is the
+    selector's for the call. Where the tile is the selector's, every other key left ``None``
+    takes the value of the selector's spec and a stated key replaces it; on another tile the
+    other keys default as ``spec_from_config`` defaults them. ``complete_config`` states every key of a pinned spec.
+    Dimensions absent from ``static_dims`` remain dynamic.
 
     Example:
         ```python linenums="1"
@@ -1191,7 +1196,6 @@ class GEMMTemplate(Kernel):
         sm_count: int | None = None,
         config: dict | None = None,
         group_starts: bool = False,
-        major_b: Major | None = None,
         device_index: int | None = None,
     ) -> None:
         """Fix the template's operand-side parameters; the schedule is chosen per call.
@@ -1213,8 +1217,6 @@ class GEMMTemplate(Kernel):
                 takes the selector's value for each call.
             group_starts: Whether a tight psum ``grouped_layout`` holds group starts rather
                 than ends; the last group then ends at ``M``.
-            major_b: ``b``'s majorness, as the caller's call record states it; read from
-                ``b``'s strides at each call when ``None``.
             device_index: Device the kernel is built for; the current one when ``None``.
         """
         super().__init__(device_index=device_index)
@@ -1237,7 +1239,6 @@ class GEMMTemplate(Kernel):
         self.m_alignment = m_alignment
         self.expected_m = expected_m
         self.sm_count = self.build_target.sm_count if sm_count is None else sm_count
-        self.major_b = major_b
         self._empty_layout = None
         self.init_config(config)
 
@@ -1295,7 +1296,7 @@ class GEMMTemplate(Kernel):
             k=k,
             num_groups=self.num_groups,
             major_a=GEMMTemplate._major_of(a, a.ndim - 1),
-            major_b=self._b_major(b),
+            major_b=GEMMTemplate._major_of(b, b.ndim - 1),
             ab_dtype=self.dtype_to_str(a.dtype),
             cd_dtype=self.dtype_to_str(self.output_dtype(a)),
             num_sms=self.sm_count,
@@ -1312,19 +1313,24 @@ class GEMMTemplate(Kernel):
         """The template instantiation a call on these operands runs under the published config."""
         return self._spec_of(self.config, self.describe(a, b, has_bias))
 
-    def _b_major(self, b: torch.Tensor) -> Major:
-        """``b``'s majorness: the stated one, else the one its strides show."""
-        return GEMMTemplate._major_of(b, b.ndim - 1) if self.major_b is None else self.major_b
-
     @staticmethod
     def _spec_of(cfg: dict, desc: GEMMDesc) -> GroupedGEMMSpec:
-        """The instantiation *cfg* resolves to for *desc*: the selector's spec with each key
-        *cfg* states replaced."""
+        """The instantiation *cfg* resolves to for *desc*.
+
+        A tile dimension *cfg* leaves ``None`` is the selector's. Where the tile is the
+        selector's, every other key left ``None`` is the selector's too; on another tile it
+        defaults as ``spec_from_config`` defaults it.
+
+        Why: the selector's ring depth and epilogue staging are fitted to its own tile.
+        """
         selected = get_best_config(desc)
         stated = {key: value for key, value in cfg.items() if value is not None}
         if not stated:
             return selected
-        return spec_from_config(desc, {**config_from_spec(selected), **stated})
+        tile = {key: stated.get(key, getattr(selected, key)) for key in _TILE_KEYS}
+        if all(tile[key] == getattr(selected, key) for key in _TILE_KEYS):
+            return spec_from_config(desc, {**config_from_spec(selected), **stated})
+        return spec_from_config(desc, {**stated, **tile})
 
     def output_dtype(self, a: torch.Tensor) -> torch.dtype:
         """The dtype ``C`` is written in: ``cd_dtype`` when set, else the operand dtype."""
@@ -1372,7 +1378,7 @@ class GEMMTemplate(Kernel):
             )
 
     def _check_bias(self, b: torch.Tensor, bias: torch.Tensor) -> None:
-        n = b.shape[-2] if self._b_major(b) is Major.K else b.shape[-1]
+        n = b.shape[-2] if GEMMTemplate._major_of(b, b.ndim - 1) is Major.K else b.shape[-1]
         shape = (self.num_groups, n)
         if tuple(bias.shape) != shape or bias.dtype != b.dtype or not bias.is_contiguous():
             raise ValueError(f"bias must be a contiguous {list(shape)} {b.dtype}")

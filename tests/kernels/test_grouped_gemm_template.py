@@ -364,9 +364,10 @@ def test_selector_golden_specs(fields, expected):
 
 @pytest.mark.smoke
 def test_a_config_leaves_each_none_key_to_the_selector():
-    """A config stating nothing runs the selector's spec, and each key it states replaces that
-    value of the selector's spec alone: stating the selected tile keeps the selected ring and
-    staged epilogue. A legal config states every template parameter and runs its own spec."""
+    """A config stating nothing runs the selector's spec. One keeping the selected tile
+    replaces only the values it states, so stating that tile keeps the selected ring and staged
+    epilogue; one stating another tile takes ``spec_from_config``'s defaults. A legal config
+    states every template parameter and runs its own spec."""
     desc = _desc(1024, 1024, 1024, num_groups=8, calibration="h200")
     selected = get_best_config(desc)
     assert (selected.num_stages, selected.epilogue_stage_n) == (4, 128)
@@ -375,6 +376,17 @@ def test_a_config_leaves_each_none_key_to_the_selector():
     assert GEMMTemplate._spec_of(tile, desc) == selected
     shallower = GEMMTemplate._spec_of({"num_stages": selected.num_stages - 1}, desc)
     assert shallower == dataclasses.replace(selected, num_stages=selected.num_stages - 1)
+    # Another tile takes none of the selected tile's ring or staging.
+    other = {"block_m": 128, "block_n": 64}
+    assert GEMMTemplate._spec_of(other, desc) == spec_from_config(desc, other)
+    # One stated dimension keeps the selector's others.
+    narrower = GEMMTemplate._spec_of({"block_n": 128}, desc)
+    assert narrower == spec_from_config(desc, {"block_m": selected.block_m, "block_n": 128})
+    tight = _desc(3072, 4096, 1024, gemm_type=GEMMType.M_GROUPED_TIGHT_PSUM, num_groups=6)
+    tight = dataclasses.replace(tight, calibration="h200")
+    staged = get_best_config(tight)
+    assert (staged.block_n, staged.epilogue_stage_n, staged.epilogue_buffers) == (256, 64, 2)
+    assert GEMMTemplate._spec_of(other, tight) == spec_from_config(tight, other)
     configs = legal_configs(desc)
     assert len(configs) > 1
     for config in configs:

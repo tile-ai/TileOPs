@@ -16,7 +16,6 @@ from tileops._kernels.gemm.persistent.heuristics import (
     SWIGLUOAI_ALPHA,
     SWIGLUOAI_LIMIT,
     GEMMType,
-    Major,
 )
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
 from tileops._kernels.gemm.persistent.wrapper import TemplateKernel
@@ -296,8 +295,6 @@ class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
         n_step = 8 if _activation(call) == "none" else 16
         if call.n % n_step:
             return f"needs N a multiple of {n_step} here, got N = {call.n}"
-        if _activation(call) != "none" and call.major_b is not Major.K:
-            return "half-loads a gated B tile, which takes a K-major B"
         return None
 
     def __init__(self, call: MGroupedGEMMCall) -> None:
@@ -315,7 +312,6 @@ class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
             m_alignment=call.alignment if call.packing == "aligned" else 128,
             cd_dtype=None if call.cd_dtype is call.ab_dtype else call.cd_dtype,
             activation=_activation(call),
-            major_b=call.major_b,
             device_index=call.device_index,
             config=cfg,
         )
@@ -339,8 +335,6 @@ class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
         lead = (call.num_groups, call.max_m) if masked else (rows,)
         a = torch.randn(*lead, call.k, dtype=call.ab_dtype, device=device)
         b = torch.randn(call.num_groups, call.n, call.k, dtype=call.ab_dtype, device=device)
-        if call.major_b is Major.MN:
-            b = b.transpose(1, 2).contiguous().transpose(1, 2)
         metadata = moe_layout_metadata(call, rows, call.num_groups)
         layout = torch.tensor(metadata, dtype=torch.int32, device=device)
         bias = None

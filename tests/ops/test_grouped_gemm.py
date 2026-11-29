@@ -155,17 +155,28 @@ def test_m_grouped_gemm_skewed_pingpong_tails(n: int, dtype: torch.dtype) -> Non
 _K_GROUPS = [100, 0, 300, 64, 7, 1]
 
 
+def _k_grouped(sizes, m, n, tune=False):
+    """Run TN groups along K of *sizes* tokens; returns the kernel reached and the inputs."""
+    workload = GroupedGEMMWorkload(sum(sizes), len(sizes), m, n, torch.bfloat16, True, False, sizes)
+    op = GroupedGEMMFwdOp(trans_a=True, trans_b=False)
+    if tune:
+        op.request_tune()
+    inputs = workload.gen_inputs()
+    check(workload, op, *inputs)
+    (kernel,) = op.iter_kernels()
+    return kernel, inputs
+
+
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "sizes, m, n, expected, tune",
+    "sizes, m, n, expected",
     [
         pytest.param(
             _K_GROUPS,
             200,
             136,
             {"block_m": 64, "num_math_warpgroups": 1},
-            False,
             marks=pytest.mark.smoke,
             id="one-wg",
         ),
@@ -174,8 +185,7 @@ _K_GROUPS = [100, 0, 300, 64, 7, 1]
             512,
             136,
             {"block_m": 128, "num_math_warpgroups": 2, "epilogue_stage_n": 0},
-            False,
-            marks=pytest.mark.smoke,
+            marks=pytest.mark.full,
             id="two-wgs",
         ),
         pytest.param(
@@ -183,38 +193,35 @@ _K_GROUPS = [100, 0, 300, 64, 7, 1]
             200,
             1024,
             {"block_m": 128, "epilogue_stage_n": 64, "epilogue_buffers": 2},
-            False,
-            marks=pytest.mark.smoke,
+            marks=pytest.mark.full,
             id="two-buffer-epilogue",
-        ),
-        # Tuned mode times each legal tile and runs the fastest.
-        pytest.param(
-            _K_GROUPS,
-            200,
-            1024,
-            None,
-            True,
-            marks=[pytest.mark.full, FAIL_ON_SKIPPED_CANDIDATE],
-            id="tuned",
         ),
     ],
 )
-def test_k_grouped_gemm_on_each_tile(monkeypatch, sizes, m, n, expected, tune):
+def test_k_grouped_gemm_on_each_tile(sizes, m, n, expected):
     """Groups along K of MN-major operands (TN), on each tile the H200 selector routes these
     inputs to: each group's K tail is masked in shared memory, a group with no tokens stores
     zeros, and ragged M and N edges are clipped by the TMA store."""
     skip_off_a_132_sm_h200()
-    readings = count_tuning_readings(monkeypatch)
-    workload = GroupedGEMMWorkload(sum(sizes), len(sizes), m, n, torch.bfloat16, True, False, sizes)
-    op = GroupedGEMMFwdOp(trans_a=True, trans_b=False)
-    if tune:
-        op.request_tune()
-    inputs = workload.gen_inputs()
-    check(workload, op, *inputs)
-    (kernel,) = op.iter_kernels()
-    if tune:
-        assert_swept(kernel, readings)
-        return
+    kernel, inputs = _k_grouped(sizes, m, n)
     spec = kernel.spec_for(*inputs)
     for field, value in expected.items():
         assert getattr(spec, field) == value, (field, spec)
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "tune",
+    [
+        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(True, marks=pytest.mark.full, id="tuned"),
+    ],
+)
+@FAIL_ON_SKIPPED_CANDIDATE
+def test_k_grouped_gemm_on_each_tile_tuned(monkeypatch, tune):
+    """Untuned, the K-grouped GEMM times no candidate; in tuned mode it times every legal tile
+    of the call and publishes one, whose output still meets the reference."""
+    readings = count_tuning_readings(monkeypatch)
+    kernel, _ = _k_grouped(_K_GROUPS, 200, 1024, tune=tune)
+    assert_swept(kernel, readings, tune)

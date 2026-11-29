@@ -109,70 +109,57 @@ def test_bmm_k_not_multiple_of_16_raises() -> None:
 
 
 @pytest.mark.parametrize(
-    "batch, m, n, k, dtype, tune",
+    "batch, m, n, k, dtype",
     [
         # K past the ping-pong band keeps these on the persistent 128x256 tile.
+        pytest.param(16, 512, 512, 1280, torch.bfloat16, marks=pytest.mark.smoke, id="one-wave"),
         pytest.param(
-            16, 512, 512, 1280, torch.bfloat16, False, marks=pytest.mark.smoke, id="one-wave"
+            16, 512, 512, 1280, torch.float16, marks=pytest.mark.smoke, id="one-wave-fp16"
         ),
-        pytest.param(
-            16, 512, 512, 1280, torch.float16, False, marks=pytest.mark.smoke, id="one-wave-fp16"
-        ),
-        pytest.param(
-            32, 512, 512, 1280, torch.bfloat16, False, marks=pytest.mark.full, id="two-waves"
-        ),
+        pytest.param(32, 512, 512, 1280, torch.bfloat16, marks=pytest.mark.full, id="two-waves"),
         # CTAs run unequal tile counts: the last held tile stores after the wave loop.
-        pytest.param(
-            36, 512, 512, 256, torch.bfloat16, False, marks=pytest.mark.full, id="uneven-waves"
-        ),
+        pytest.param(36, 512, 512, 256, torch.bfloat16, marks=pytest.mark.full, id="uneven-waves"),
         # K shorter than the ring: each tile stores as it finishes.
         pytest.param(
-            32,
-            128,
-            2048,
-            128,
-            torch.bfloat16,
-            False,
-            marks=pytest.mark.full,
-            id="short-k-two-waves",
+            32, 128, 2048, 128, torch.bfloat16, marks=pytest.mark.full, id="short-k-two-waves"
         ),
         # Neither output extent is a whole number of tiles.
         pytest.param(
-            3, 1000, 1000, 1024, torch.bfloat16, False, marks=pytest.mark.full, id="ragged-tiles"
-        ),
-        # Tuned mode times each legal tile of the persistent template and runs the fastest.
-        pytest.param(
-            16,
-            512,
-            512,
-            1280,
-            torch.bfloat16,
-            True,
-            marks=[
-                pytest.mark.full,
-                pytest.mark.sm90,
-                pytest.mark.in_tree_kernels,
-                FAIL_ON_SKIPPED_CANDIDATE,
-            ],
-            id="one-wave-tuned",
+            3, 1000, 1000, 1024, torch.bfloat16, marks=pytest.mark.full, id="ragged-tiles"
         ),
     ],
 )
 def test_bmm_wave_filling_shapes_match_the_reference(
-    monkeypatch, batch: int, m: int, n: int, k: int, dtype: torch.dtype, tune: bool
+    batch: int, m: int, n: int, k: int, dtype: torch.dtype
 ) -> None:
     """Shapes whose whole tiles fill a persistent wave on the calibrated board."""
-    if tune:
-        skip_off_a_132_sm_h200()
-    readings = count_tuning_readings(monkeypatch)
     workload = BMMWorkload(batch, m, n, k, dtype)
+    op = BMMFwdOp()
+    check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "tune",
+    [
+        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(True, marks=pytest.mark.full, id="tuned"),
+    ],
+)
+@FAIL_ON_SKIPPED_CANDIDATE
+def test_bmm_wave_filling_shapes_match_the_reference_tuned(monkeypatch, tune) -> None:
+    """Untuned, the persistent BMM times no candidate; in tuned mode it times every legal tile
+    of the call and publishes one, whose product still meets the reference."""
+    skip_off_a_132_sm_h200()
+    readings = count_tuning_readings(monkeypatch)
+    workload = BMMWorkload(16, 512, 512, 1280, torch.bfloat16)
     op = BMMFwdOp()
     if tune:
         op.request_tune()
     check(workload, op, *workload.gen_inputs())
-    if tune:
-        (kernel,) = op.iter_kernels()
-        assert_swept(kernel, readings)
+    (kernel,) = op.iter_kernels()
+    assert_swept(kernel, readings, tune)
 
 
 @pytest.mark.smoke
@@ -243,6 +230,8 @@ def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch, batch, m
     assert built[-1].num_stages == first.num_stages - 1
 
 
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "batch, m, n, k, dtype",
     [
@@ -270,50 +259,37 @@ def test_bmm_pingpong_matches_the_reference(
     _skip_off_a_132_sm_h200(call)
     assert op.key_for("bmm", call) == "bmm_pingpong"
     workload = BMMWorkload(batch, m, n, k, dtype)
-    check(workload, op, *workload.gen_inputs())
+    inputs = workload.gen_inputs()
+    check(workload, op, *inputs)
+    # Whole 128x128 tiles in turn, each stored in chunks through two staging buffers.
+    (kernel,) = op.iter_kernels()
+    spec = kernel.spec_for(*inputs)
+    assert (spec.block_m, spec.block_n, spec.pingpong, spec.epilogue_buffers) == (128, 128, True, 2)
 
 
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "batch, m, n, k, tune",
+    "tune",
     [
-        # 512 tiles over 128 CTAs: each runs four.
-        pytest.param(8, 1024, 1024, 1024, False, marks=pytest.mark.smoke, id="two-waves"),
-        # Tuned mode times each staging of the ping-pong tile and runs the fastest.
-        pytest.param(
-            8,
-            1024,
-            1024,
-            1024,
-            True,
-            marks=[pytest.mark.full, FAIL_ON_SKIPPED_CANDIDATE],
-            id="two-waves-tuned",
-        ),
+        pytest.param(False, marks=pytest.mark.smoke, id="untuned"),
+        pytest.param(True, marks=pytest.mark.full, id="tuned"),
     ],
 )
-def test_bmm_pingpong_groups_take_whole_tiles_in_turn(
-    monkeypatch, batch: int, m: int, n: int, k: int, tune: bool
-) -> None:
-    """Batched ping-pong on H200: the two math warp-groups take a CTA's whole 128x128 tiles in
-    turn and store each in chunks through two staging buffers used in turn, asynchronously."""
-    call = BMMCall(batch=batch, m=m, n=n, k=k, dtype=torch.bfloat16, device=run_device())
+@FAIL_ON_SKIPPED_CANDIDATE
+def test_bmm_pingpong_matches_the_reference_tuned(monkeypatch, tune) -> None:
+    """Untuned, the ping-pong BMM times no candidate; in tuned mode it times each staging of its
+    128x128 tile and publishes one, whose product still meets the reference."""
+    call = BMMCall(batch=8, m=1024, n=1024, k=1024, dtype=torch.bfloat16, device=run_device())
     _skip_off_a_132_sm_h200(call)
     readings = count_tuning_readings(monkeypatch)
-    workload = BMMWorkload(batch, m, n, k, torch.bfloat16)
+    workload = BMMWorkload(8, 1024, 1024, 1024, torch.bfloat16)
     op = BMMFwdOp()
     if tune:
         op.request_tune()
-    inputs = workload.gen_inputs()
-    check(workload, op, *inputs)
+    check(workload, op, *workload.gen_inputs())
     (kernel,) = op.iter_kernels()
-    if tune:
-        assert_swept(kernel, readings)
-        return
-    spec = kernel.spec_for(*inputs)
-    assert (spec.block_m, spec.block_n, spec.pingpong) == (128, 128, True)
-    assert spec.epilogue_stage_n and spec.epilogue_buffers == 2
-    assert batch * (m // 128) * (n // 128) > 2 * spec.num_sms
+    assert_swept(kernel, readings, tune)
 
 
 @pytest.mark.parametrize(

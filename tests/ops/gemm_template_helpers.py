@@ -31,8 +31,9 @@ def count_tuning_readings(monkeypatch) -> list:
     return readings
 
 
-def assert_swept(kernel, readings: list) -> None:
-    """*kernel* timed every tuning candidate, more than one, and published one of them."""
+def assert_swept(kernel, readings: list, tune: bool) -> None:
+    """In tuned mode *kernel* timed every tuning candidate, more than one, and published one of
+    them; untuned it timed none."""
     candidates = kernel.tuning_candidates(kernel.autotune_configs)
-    assert len(readings) == len(candidates) > 1
-    assert dict(kernel.config) in candidates
+    assert len(readings) == (len(candidates) if tune else 0)
+    assert not tune or (len(candidates) > 1 and dict(kernel.config) in candidates)
