@@ -11,6 +11,7 @@ from tests.ops.gemm_template_helpers import (
     FAIL_ON_SKIPPED_CANDIDATE,
     assert_swept,
     count_tuning_readings,
+    record_specs,
     skip_off_a_132_sm_h200,
 )
 from tileops._kernels.gemm.persistent.heuristics import GEMMType
@@ -515,7 +516,7 @@ def _check_every_defined_row_written(
 ):
     """Run *sizes* rows an expert into a poisoned ``out`` and check every defined row.
 
-    Returns the op and the operands it ran, ``(a, b, metadata, bias)``.
+    Returns the op and the template specs its launch compiled.
     """
     rows, metadata = _uneven_rows(layout, sizes)
     extra = {} if activation is None else {"activation": activation}
@@ -529,19 +530,21 @@ def _check_every_defined_row_written(
     op = MoEGroupedGEMMFwdOp(**call.arguments())
     if tune:
         op.request_tune()
-    assert op(a, b, metadata, out=out, bias=bias) is out
+    with pytest.MonkeyPatch.context() as patch:
+        specs = record_specs(patch)
+        assert op(a, b, metadata, out=out, bias=bias) is out
     compare_outputs(
         out,
         workload.ref_program(a, b, metadata, bias),
         workload.verification(a, b, metadata, bias),
     )
-    return op, (a, b, metadata, bias)
+    return op, specs
 
 
-def _spec_reached(op, a, b, metadata, bias):
-    """The template instantiation the op's grouped GEMM kernel ran these operands at."""
-    (kernel,) = op.iter_kernels()
-    return kernel.spec_for(a, b, metadata, bias=bias)
+def _spec_reached(specs: list):
+    """The one template spec a launch compiled."""
+    (spec,) = specs
+    return spec
 
 
 def _assert_spec(spec, expected: dict) -> None:
@@ -589,11 +592,11 @@ _ONE_WG = {"block_m": 64, "num_math_warpgroups": 1, "pingpong": False}
 def test_grouped_gemm_aligned_per_row_reads_no_padding_row():
     """Aligned per-row ids: rows follow their expert's B, and the padding rows and the tail of
     unassigned rows are never read back. The tile is as tall as the alignment on every board."""
-    op, operands = _check_every_defined_row_written(
+    _, specs = _check_every_defined_row_written(
         _aligned("per_row"), [100, 0, 300, 128, 7], None, (), n=512, k=512
     )
     _assert_spec(
-        _spec_reached(op, *operands),
+        _spec_reached(specs),
         {"gemm_type": GEMMType.M_GROUPED_ALIGNED_PER_ROW, "block_m": 128},
     )
 
@@ -638,10 +641,8 @@ def test_grouped_gemm_masks_each_experts_last_tight_tile(sizes, n, k, expected):
     """Tight rows: an expert's ragged last tile is stored under a row mask, not over the next
     expert's rows, on each tile the H200 selector routes these inputs to."""
     skip_off_a_132_sm_h200()
-    op, operands = _check_every_defined_row_written(
-        _TIGHT_MOE_GROUPED_GEMM, sizes, None, (), n=n, k=k
-    )
-    _assert_spec(_spec_reached(op, *operands), expected)
+    _, specs = _check_every_defined_row_written(_TIGHT_MOE_GROUPED_GEMM, sizes, None, (), n=n, k=k)
+    _assert_spec(_spec_reached(specs), expected)
 
 
 @pytest.mark.sm90
@@ -674,10 +675,10 @@ _PINGPONG_FUSED = [200, 0, 300, 64, 7, 1, 150, 90, 200, 129, 170, 111, 160, 140,
 def _check_pingpong_tiles(sizes, activation, n, k, dtype=torch.bfloat16):
     """Run *sizes* rows an expert on H200's ping-pong tiles; returns the spec reached."""
     skip_off_a_132_sm_h200()
-    op, operands = _check_every_defined_row_written(
+    _, specs = _check_every_defined_row_written(
         _TIGHT_MOE_GROUPED_GEMM, sizes, activation, (), n=n, k=k, dtype=dtype
     )
-    spec = _spec_reached(op, *operands)
+    spec = _spec_reached(specs)
     _assert_spec(spec, {"block_m": 64, "pingpong": True, "a_box_rows": 0})
     # More tiles than two a CTA: each warp-group runs several.
     tile_n = spec.block_n // 2 if activation else spec.block_n
@@ -747,10 +748,10 @@ def test_grouped_gemm_loads_a_in_boxes_of_the_live_rows(activation, n):
     live rows, the stale rows of skipped boxes reaching no stored row while each CTA runs
     several tiles of different experts."""
     skip_off_a_132_sm_h200()
-    op, operands = _check_every_defined_row_written(
+    _, specs = _check_every_defined_row_written(
         _TIGHT_MOE_GROUPED_GEMM, _BOXED, activation, (), n=n, k=1024
     )
-    _assert_spec(_spec_reached(op, *operands), {"a_box_rows": 16, "block_m": 64})
+    _assert_spec(_spec_reached(specs), {"a_box_rows": 16, "block_m": 64})
 
 
 @pytest.mark.sm90
@@ -759,11 +760,11 @@ def test_grouped_gemm_loads_a_in_boxes_of_the_live_rows(activation, n):
 def test_grouped_gemm_aligned_psum_starts_each_expert_on_the_alignment():
     """Aligned psum rows: each expert starts at the previous end rounded up to the alignment,
     which the tile height follows on every board."""
-    op, operands = _check_every_defined_row_written(
+    _, specs = _check_every_defined_row_written(
         _aligned("physical_psum"), _RAGGED, None, (), n=2048, k=1024
     )
     _assert_spec(
-        _spec_reached(op, *operands),
+        _spec_reached(specs),
         {"gemm_type": GEMMType.M_GROUPED_ALIGNED_PSUM, "block_m": 128},
     )
 
@@ -781,10 +782,10 @@ def test_grouped_gemm_masked_slabs_on_each_tile_height(counts, max_m, expected):
     """Masked slabs: only the first ``counts[e]`` rows of each slab are written and checked,
     on one math warp-group's 64-row tiles and on two groups' 128-row tiles."""
     skip_off_a_132_sm_h200()
-    op, operands = _check_every_defined_row_written(
+    _, specs = _check_every_defined_row_written(
         {"masked": {"max_m": max_m}}, counts, None, (), n=1024, k=512
     )
-    _assert_spec(_spec_reached(op, *operands), expected)
+    _assert_spec(_spec_reached(specs), expected)
 
 
 @pytest.mark.sm90
@@ -820,10 +821,10 @@ def test_grouped_gemm_fuses_the_gated_activation_on_each_tile_height(
     """The fused epilogue half-loads gate and up into one B tile and stores N / 2 columns;
     ragged tight experts take the row-masked store at the halved tile width."""
     skip_off_a_132_sm_h200()
-    op, operands = _check_every_defined_row_written(
+    _, specs = _check_every_defined_row_written(
         _TIGHT_MOE_GROUPED_GEMM, sizes, activation, (), n=n, k=512
     )
-    _assert_spec(_spec_reached(op, *operands), expected)
+    _assert_spec(_spec_reached(specs), expected)
 
 
 _BIAS_SKEWED = [100, 0, 300, 7]
@@ -898,8 +899,8 @@ def test_grouped_gemm_adds_the_bias_at_the_tile_bounds(layout, sizes, activation
     defined row of uneven experts, one of them empty, meets the grouped GEMM's contract with a
     bias."""
     skip_off_a_132_sm_h200()
-    op, operands = _check_every_defined_row_written(layout, sizes, activation, ("bias",), n=n, k=k)
-    _assert_spec(_spec_reached(op, *operands), expected)
+    _, specs = _check_every_defined_row_written(layout, sizes, activation, ("bias",), n=n, k=k)
+    _assert_spec(_spec_reached(specs), expected)
 
 
 # WGMMA exists on SM90 and not on SM80, SM86 or SM89, so the grouped GEMM takes a different

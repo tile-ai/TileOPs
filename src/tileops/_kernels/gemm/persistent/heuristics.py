@@ -366,19 +366,20 @@ class GroupedGEMMSpec:
             raise ValueError("block_m=256 is only offered for a 16-bit output")
         if self.a_box_rows < 0:
             raise ValueError(f"a_box_rows must be non-negative, got {self.a_box_rows}")
-        if self.a_box_rows:
-            # A ping-pong warp-group loads its whole tile's rows; split rows load their share.
-            wg_rows = self.block_m if self.pingpong else self.block_m // self.num_math_warpgroups
-            if (
-                self.gemm_type is not GEMMType.M_GROUPED_TIGHT_PSUM
-                or self.major_a is not Major.K
-                or self.a_box_rows % 8
-                or wg_rows % self.a_box_rows
-            ):
-                raise ValueError(
-                    "a_box_rows splits a warp-group's K-major tight-psum A tile into boxes of a "
-                    f"multiple of 8 rows dividing its {wg_rows} rows, got {self.a_box_rows}"
-                )
+        # Only the short-group tile loads A in boxes: a ping-pong warp-group's, or the one
+        # warp-group's, whose rows are the whole tile's.
+        if self.a_box_rows and (
+            self.gemm_type is not GEMMType.M_GROUPED_TIGHT_PSUM
+            or self.major_a is not Major.K
+            or (self.num_math_warpgroups != 1 and not self.pingpong)
+            or self.a_box_rows % 8
+            or self.block_m % self.a_box_rows
+        ):
+            raise ValueError(
+                "a_box_rows splits the K-major tight-psum A tile of a warp-group that owns its "
+                f"tile's rows into boxes of a multiple of 8 rows dividing its {self.block_m} "
+                f"rows, got {self.a_box_rows}"
+            )
 
     @property
     def num_math_warpgroups(self) -> int:

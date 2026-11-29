@@ -5,6 +5,7 @@ from tests.ops.gemm_template_helpers import (
     FAIL_ON_SKIPPED_CANDIDATE,
     assert_swept,
     count_tuning_readings,
+    record_specs,
     skip_off_a_132_sm_h200,
 )
 from tests.workload_test_base import FixtureBase, check
@@ -156,15 +157,14 @@ _K_GROUPS = [100, 0, 300, 64, 7, 1]
 
 
 def _k_grouped(sizes, m, n, tune=False):
-    """Run TN groups along K of *sizes* tokens; returns the kernel reached and the inputs."""
+    """Run TN groups along K of *sizes* tokens; returns the kernel reached."""
     workload = GroupedGEMMWorkload(sum(sizes), len(sizes), m, n, torch.bfloat16, True, False, sizes)
     op = GroupedGEMMFwdOp(trans_a=True, trans_b=False)
     if tune:
         op.request_tune()
-    inputs = workload.gen_inputs()
-    check(workload, op, *inputs)
+    check(workload, op, *workload.gen_inputs())
     (kernel,) = op.iter_kernels()
-    return kernel, inputs
+    return kernel
 
 
 @pytest.mark.sm90
@@ -198,13 +198,14 @@ def _k_grouped(sizes, m, n, tune=False):
         ),
     ],
 )
-def test_k_grouped_gemm_on_each_tile(sizes, m, n, expected):
+def test_k_grouped_gemm_on_each_tile(monkeypatch, sizes, m, n, expected):
     """Groups along K of MN-major operands (TN), on each tile the H200 selector routes these
     inputs to: each group's K tail is masked in shared memory, a group with no tokens stores
     zeros, and ragged M and N edges are clipped by the TMA store."""
     skip_off_a_132_sm_h200()
-    kernel, inputs = _k_grouped(sizes, m, n)
-    spec = kernel.spec_for(*inputs)
+    specs = record_specs(monkeypatch)
+    _k_grouped(sizes, m, n)
+    (spec,) = specs
     for field, value in expected.items():
         assert getattr(spec, field) == value, (field, spec)
 
@@ -223,5 +224,5 @@ def test_k_grouped_gemm_on_each_tile_tuned(monkeypatch, tune):
     """Untuned, the K-grouped GEMM times no candidate; in tuned mode it times every legal tile
     of the call and publishes one, whose output still meets the reference."""
     readings = count_tuning_readings(monkeypatch)
-    kernel, _ = _k_grouped(_K_GROUPS, 200, 1024, tune=tune)
+    kernel = _k_grouped(_K_GROUPS, 200, 1024, tune=tune)
     assert_swept(kernel, readings, tune)

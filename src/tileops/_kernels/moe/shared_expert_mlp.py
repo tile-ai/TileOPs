@@ -85,7 +85,14 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
 
     Inputs are ``hidden[T, H]``, concatenated ``w_gate_up[2F, H]``, and
     ``w_down[H, F]``.
+
+    A config stating a tile pins every child GEMM to it; one leaving the tile ``None`` lets
+    each child take its own.
     """
+
+    _TILE_KEYS = ("block_m", "block_n", "block_k", "num_stages")
+    # The tile of the untuned decomposition's SM90 dense templates and its activation pass.
+    _DEFAULT_TILE = {"block_m": 128, "block_n": 256, "block_k": 64, "num_stages": 3}
 
     @staticmethod
     def _dense_gemm(call: GEMMCall, config: "dict | None", device_index: "int | None") -> Kernel:
@@ -166,8 +173,10 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         is already activated."""
         num_tokens, hidden_size, ffn_size = self.num_tokens, self.hidden_size, self.ffn_size
         dtype, device_index = self.dtype, self.device_index
-        # A tuned config pins every child GEMM's tiles; the default leaves each child its own.
-        pinned = dict(cfg) != self.default_config
+        # A config stating a tile pins every child GEMM's tiles; the default leaves each child
+        # its own.
+        pinned = any(cfg[key] is not None for key in self._TILE_KEYS)
+        tile = {key: cfg[key] for key in self._TILE_KEYS} if pinned else self._DEFAULT_TILE
         target = self.build_target
         sm_version, sm_count = target.arch, target.sm_count
         device = torch.device("cuda", device_index) if device_index is not None else None
@@ -186,8 +195,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
             )
             for n, k in ((ffn_size * 2, hidden_size), (hidden_size, ffn_size))
         )
-        # The default config holds the SM90 template's tiles: a dense kernel picks its own
-        # unless the caller set one.
+        # A dense kernel picks its own tile unless the config pins one.
         gemm_config = dict(cfg) if pinned else None
         # The template's fused epilogue stores S columns a row, which TMA takes in whole
         # 16-byte units.
@@ -200,9 +208,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
             and GEMMTMAKernel.refusal(down_call) is None
         ):
             fuse_gate_up = fusable and 512 <= num_tokens <= 2048
-            template_config = {
-                key: cfg[key] for key in ("block_m", "block_n", "block_k", "num_stages")
-            }
+            template_config = dict(tile)
             template_config.update(num_math_wgs=2, swizzle_group_m=16)
             gate_up_config = down_config = template_config
             if not pinned:
@@ -313,14 +319,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
 
     @property
     def default_config(self) -> dict:
-        return {
-            "block_m": 128,
-            "block_n": 256,
-            "block_k": 64,
-            "num_stages": 3,
-            "threads": 256,
-            "template_min_m": 512,
-        }
+        return {**dict.fromkeys(self._TILE_KEYS), "threads": 256, "template_min_m": 512}
 
     @property
     def autotune_configs(self) -> "list[dict] | None":
@@ -376,7 +375,10 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         return gemm_down(gate_up, w_down)
 
     def _silu_mul(self, cfg: dict):
-        """The program applying SiLU-and-multiply to the gate/up output, of config *cfg*."""
+        """The program applying SiLU-and-multiply to the gate/up output, of config *cfg*: its
+        tile, or the default one where it states none."""
+        block_m = self._DEFAULT_TILE["block_m"] if cfg["block_m"] is None else cfg["block_m"]
+        block_n = self._DEFAULT_TILE["block_n"] if cfg["block_n"] is None else cfg["block_n"]
         return _silu_mul_fused_kernel(self.num_tokens, self.ffn_size, self.dtype_str)(
-            cfg["block_m"], cfg["block_n"], cfg["threads"]
+            block_m, block_n, cfg["threads"]
         )

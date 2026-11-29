@@ -12,7 +12,6 @@ import torch
 from tileops._kernels.autotune import TUNING_FATAL, candidate_busy_ms
 from tileops._kernels.gemm.persistent.heuristics import (
     CONFIG_KEYS,
-    GroupedGEMMSpec,
     complete_config,
     legal_configs,
 )
@@ -100,12 +99,6 @@ class TemplateKernel(Kernel):
         """Run the published config's template on these ``forward`` arguments."""
         t_args, t_kwargs = self._template_call(*args, **kwargs)
         return self.program(self._template)(*t_args, **t_kwargs)
-
-    def spec_for(self, *args: Any, **kwargs: Any) -> GroupedGEMMSpec:
-        """The template instantiation these ``forward`` arguments run under the published
-        config."""
-        (a, b, *_), t_kwargs = self._template_call(*args, **kwargs)
-        return self.program(self._template).spec_for(a, b, t_kwargs.get("bias") is not None)
 
     @property
     def autotune_configs(self) -> list[dict]:

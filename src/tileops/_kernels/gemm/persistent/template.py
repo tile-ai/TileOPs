@@ -37,9 +37,6 @@ from tileops._utils import WARP_LANES
 
 __all__ = ["GEMMTemplate"]
 
-# The config keys that make the tile; the selector's ring and staging fit only its own tile.
-_TILE_KEYS = ("block_m", "block_n", "block_k")
-
 
 def _make_prim_func(
     gemm_type: str,
@@ -949,6 +946,7 @@ def _make_prim_func(
                             T.barrier_wait(empty[slot], phase ^ 1)
                             load_a(A, A_s0, full, slot, t_group[0], t_row0[0], k0, t_rows[0])
                             if split_rows:
+                                # Split tiles load A whole: only boxed loads read the rows.
                                 load_a(
                                     A,
                                     A_s1,
@@ -957,7 +955,7 @@ def _make_prim_func(
                                     t_group[0],
                                     t_row0[0] + T.int32(wg_rows),
                                     k0,
-                                    t_rows[0] - T.int32(wg_rows),
+                                    t_rows[0],
                                 )
                             load_b(B, B_s, full, slot, t_group[0], t_col0[0], k0)
                             T.barrier_arrive(full[slot])
@@ -1172,6 +1170,8 @@ class GEMMTemplate(Kernel):
     """
 
     supported_archs: list[int] = [90]
+    # The config keys that make the tile; the selector's ring and staging fit only its own tile.
+    _TILE_KEYS = ("block_m", "block_n", "block_k")
 
     @staticmethod
     def _major_of(t: torch.Tensor, k_dim: int) -> Major:
@@ -1309,10 +1309,6 @@ class GEMMTemplate(Kernel):
             group_starts=self.group_starts,
         )
 
-    def spec_for(self, a: torch.Tensor, b: torch.Tensor, has_bias: bool = False) -> GroupedGEMMSpec:
-        """The template instantiation a call on these operands runs under the published config."""
-        return self._spec_of(self.config, self.describe(a, b, has_bias))
-
     @staticmethod
     def _spec_of(cfg: dict, desc: GEMMDesc) -> GroupedGEMMSpec:
         """The instantiation *cfg* resolves to for *desc*.
@@ -1327,8 +1323,8 @@ class GEMMTemplate(Kernel):
         stated = {key: value for key, value in cfg.items() if value is not None}
         if not stated:
             return selected
-        tile = {key: stated.get(key, getattr(selected, key)) for key in _TILE_KEYS}
-        if all(tile[key] == getattr(selected, key) for key in _TILE_KEYS):
+        tile = {key: stated.get(key, getattr(selected, key)) for key in GEMMTemplate._TILE_KEYS}
+        if all(tile[key] == getattr(selected, key) for key in GEMMTemplate._TILE_KEYS):
             return spec_from_config(desc, {**config_from_spec(selected), **stated})
         return spec_from_config(desc, {**stated, **tile})
 

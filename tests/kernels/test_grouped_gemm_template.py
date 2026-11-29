@@ -480,12 +480,14 @@ def test_spec_rejects_inconsistent_template_parameters():
             }
         )
     m_grouped = {**fields, "gemm_type": GEMMType.M_GROUPED_TIGHT_PSUM, "num_groups": 4}
-    # A boxes split a tight warp-group's 64 rows into positive multiples of 8 dividing them; a
-    # ping-pong warp-group owns its tile's 64 rows whole.
+    # A boxes split the 64 rows a short-group tile's one warp-group, or each ping-pong one,
+    # owns into positive multiples of 8 dividing them; two warp-groups splitting a tile's rows
+    # take none.
     pingpong = {**m_grouped, "pingpong": True, "block_m": 64}
-    GroupedGEMMSpec(**{**m_grouped, "a_box_rows": 16})
+    one_wg = {**m_grouped, "block_m": 64, "num_math_threads": 128}
+    GroupedGEMMSpec(**{**one_wg, "a_box_rows": 16})
     GroupedGEMMSpec(**{**pingpong, "a_box_rows": 64})
-    for mode, box in ((m_grouped, -16), (m_grouped, 24), (pingpong, 24)):
+    for mode, box in ((one_wg, -16), (one_wg, 24), (pingpong, 24), (m_grouped, 16)):
         with pytest.raises(ValueError, match="a_box_rows"):
             GroupedGEMMSpec(**{**mode, "a_box_rows": box})
     for mode in (fields, {**m_grouped, "gemm_type": GEMMType.M_GROUPED_TIGHT_PER_ROW}):

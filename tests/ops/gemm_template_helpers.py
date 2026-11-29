@@ -16,6 +16,21 @@ def skip_off_a_132_sm_h200() -> None:
         pytest.skip("the inputs route to this template tile on a 132-SM H200")
 
 
+def record_specs(monkeypatch) -> list:
+    """The template specs the launches compile, in compile order."""
+    import tileops._kernels.gemm.persistent.template as template
+
+    specs = []
+    build = template._grouped_gemm_kernel
+
+    def recording(spec):
+        specs.append(spec)
+        return build(spec)
+
+    monkeypatch.setattr(template, "_grouped_gemm_kernel", recording)
+    return specs
+
+
 def count_tuning_readings(monkeypatch) -> list:
     """The timing readings tuning a template kernel takes, one entry each."""
     import tileops._kernels.gemm.persistent.wrapper as wrapper

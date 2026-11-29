@@ -7,6 +7,7 @@ from tests.ops.gemm_template_helpers import (
     FAIL_ON_SKIPPED_CANDIDATE,
     assert_swept,
     count_tuning_readings,
+    record_specs,
     skip_off_a_132_sm_h200,
 )
 from tests.workload_test_base import FixtureBase, check
@@ -29,11 +30,6 @@ from workloads.numerics import compare_outputs
 # Covering the [B,K,N] path is the point of these tests, so the perf hint
 # BMMFP8FwdOp emits for it is expected output, not a signal.
 pytestmark = pytest.mark.filterwarnings("ignore:BMMFP8FwdOp")
-
-
-def _skip_off_a_132_sm_h200(call: BMMCall) -> None:
-    if call.calibration != "h200" or call.sm_count != 132:
-        pytest.skip("the persistent and ping-pong paths are calibrated on a 132-SM H200")
 
 
 class BMMFixture(FixtureBase):
@@ -207,8 +203,7 @@ def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch, batch, m
     launch compiles the same instantiation again, and another config compiles its own."""
     import tileops._kernels.gemm.persistent.template as template
 
-    call = BMMCall(batch=batch, m=m, n=n, k=k, dtype=torch.bfloat16, device=run_device())
-    _skip_off_a_132_sm_h200(call)
+    skip_off_a_132_sm_h200()
     built = []
     build = template._grouped_gemm_kernel
 
@@ -251,19 +246,18 @@ def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch, batch, m
     ],
 )
 def test_bmm_pingpong_matches_the_reference(
-    batch: int, m: int, n: int, k: int, dtype: torch.dtype
+    monkeypatch, batch: int, m: int, n: int, k: int, dtype: torch.dtype
 ) -> None:
     """Calls in the ping-pong band, each group of a CTA running whole 128x128 tiles in turn."""
     op = BMMFwdOp()
     call = BMMCall(batch=batch, m=m, n=n, k=k, dtype=dtype, device=run_device())
-    _skip_off_a_132_sm_h200(call)
+    skip_off_a_132_sm_h200()
     assert op.key_for("bmm", call) == "bmm_pingpong"
     workload = BMMWorkload(batch, m, n, k, dtype)
-    inputs = workload.gen_inputs()
-    check(workload, op, *inputs)
+    specs = record_specs(monkeypatch)
+    check(workload, op, *workload.gen_inputs())
     # Whole 128x128 tiles in turn, each stored in chunks through two staging buffers.
-    (kernel,) = op.iter_kernels()
-    spec = kernel.spec_for(*inputs)
+    (spec,) = specs
     assert (spec.block_m, spec.block_n, spec.pingpong, spec.epilogue_buffers) == (128, 128, True, 2)
 
 
@@ -280,8 +274,7 @@ def test_bmm_pingpong_matches_the_reference(
 def test_bmm_pingpong_matches_the_reference_tuned(monkeypatch, tune) -> None:
     """Untuned, the ping-pong BMM times no candidate; in tuned mode it times each staging of its
     128x128 tile and publishes one, whose product still meets the reference."""
-    call = BMMCall(batch=8, m=1024, n=1024, k=1024, dtype=torch.bfloat16, device=run_device())
-    _skip_off_a_132_sm_h200(call)
+    skip_off_a_132_sm_h200()
     readings = count_tuning_readings(monkeypatch)
     workload = BMMWorkload(8, 1024, 1024, 1024, torch.bfloat16)
     op = BMMFwdOp()
@@ -320,7 +313,7 @@ def test_bmm_reads_and_writes_batch_strided_views(
     op = BMMFwdOp()
     call = BMMCall(batch=batch, m=m, n=n, k=k, dtype=torch.bfloat16, device=run_device())
     if key != "bmm":
-        _skip_off_a_132_sm_h200(call)
+        skip_off_a_132_sm_h200()
     assert op.key_for("bmm", call) == key
     if tune:
         op.request_tune()
