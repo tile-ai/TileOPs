@@ -25,7 +25,7 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 - A benchmark imports workloads, never tests.
 - The reference lives on the narrowest class that names one operator, even when its base describes only an input shape.
 - Every call a benchmark publishes comes from a manifest workload row and its `dtype_cases`. Fixture parameters only set controls that change no call.
-- [`tests/test_workload_placement.py`](../../tests/test_workload_placement.py) checks the split: references and verification declarations live in workloads, and a workload holds no pytest check or roofline calculation.
+- [`tests/test_workload_placement.py`](../../tests/test_workload_placement.py) checks the split: references and verification declarations live in workloads; pytest checks and roofline calculations do not.
 
 ## Tests
 
@@ -33,7 +33,7 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 
 **Framework:** pytest. A test function decorated by its fixture calls `check(workload, op, *workload.gen_inputs())`.
 
-**Contract:** the ops are the external interface. A test guards what an op call promises for the inputs and parameters a caller can pass, tuned mode (`request_tune()`) included. A direct kernel call or a config handed to an in-tree kernel is promised nothing, and no test exercises it. The exception is a call-protocol test: it may publish a configuration on a kernel the op reached, because publication is what it tests ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
+**Contract:** the ops are the external interface. A test guards what an op call promises for the inputs and parameters a caller can pass, tuned mode (`request_tune()`) included. A direct kernel call or a config handed to an in-tree kernel is promised nothing, and no test exercises it. Exception: a call-protocol test may publish a configuration on a kernel the op reached, because publication is what it tests ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
 
 **Location:**
 
@@ -42,7 +42,9 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 
 **Reachability:**
 
-- A test reaches a path with an input that dispatch sends there. A path no input reaches on any device is a dispatch defect: dispatch is fixed, or the code is removed. A stand-in implementation a test adds through `register_kernel_type` tests registration only.
+- A test reaches a path with an input that dispatch sends there.
+- A path no input reaches on any device is a dispatch defect: dispatch is fixed, or the code is removed.
+- A stand-in implementation a test adds through `register_kernel_type` tests registration only.
 - A path another device selects is tested on that device; a test does not emulate a device.
 - Cache-isolation tests may substitute device facts; this does not establish correctness on the substituted hardware.
 - A test of such a path carries that architecture's marker and is skipped elsewhere. Its docstring names the hardware fact the path depends on, never a byte count or threshold of the current kernel.
@@ -55,10 +57,10 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 - A run defaults to `BUILTIN`, so an installed backend does not serve it. `--tileops-target=detect` restores device detection; `--tileops-target=<name>` selects a target.
 - A test of target dispatch names its target or isolates the registry.
 - An op contract test asserts nothing about the in-tree implementation — the kernel class, strategy or config chosen, or how a cache key folds a shape.
-- A test that depends on the in-tree implementations — a coverage gap, a registered stand-in implementation, a kernel path it pins `target=BUILTIN` to reach, a warning the op's body emits — carries `in_tree_kernels`, which deselects it off the builtin target.
+- A test that depends on the in-tree implementations carries `in_tree_kernels`, which deselects it off the builtin target. Examples: a coverage gap, a registered stand-in, a kernel path reached by pinning `target=BUILTIN`, a warning the op's body emits.
 - The full `tests/ops` suite on a device other than CUDA runs under a `--tileops-target` naming a backend that serves the device; `cpu` with the builtin target is not a configuration of that suite.
-- A run of `tests/ops` on the `tileops_test` device uses the `tileops_test` target. Its kernel for every op is that op's reference: the `ref_program` of the op's call workload (`workloads.calls`), on the manifest call the kernel's tensors and params state. A call the reference does not compute, or whose inputs it does not read in their call form, is not served.
-- A call the `tileops_test` target refuses raises `tests.conftest.UnservedError`, and the test is reported unvalidated: neither a failure nor evidence.
+- A run of `tests/ops` on the `tileops_test` device uses the `tileops_test` target. It serves every op with the `ref_program` of the op's call workload. A call the reference does not compute, or whose inputs it does not read in their call form, is not served.
+- A call the `tileops_test` target refuses raises `UnservedError`, and the test is reported unvalidated: neither a failure nor evidence.
 - A test of an op the run's target does not serve is reported unvalidated, so a backend can run the suite before it serves every op. Any other error, an op-layer refusal included, fails the test.
 
 **Device:**
@@ -110,7 +112,7 @@ Each parameterized case serves exactly one purpose:
 1. **Dtype correctness**: a supported dtype.
 1. **Shape coverage**: a distinct code path (boundary, tile edge, alignment).
 1. **Feature coverage**: a flag or mode (`causal=True`, tuned mode through `request_tune()`).
-1. **Regression**: a fixed bug. The docstring states the fault it guards; an issue or PR number does not belong in shipped source (`scripts/lint/shipped_refs_lint.py`).
+1. **Regression**: a fixed bug. The docstring states the fault it guards; an issue or PR number does not belong in shipped source (a lint enforces this).
 
 No performance exploration, autotune sweep or duplicate code path.
 
@@ -143,7 +145,7 @@ No performance exploration, autotune sweep or duplicate code path.
 
 ### Infrastructure rules
 
-- A change to shared test infrastructure (`tests/workload_test_base.py`, common fixtures, the shared verifier) keeps default semantics unless every affected test migrates with it.
+- A change to shared test infrastructure (`check()`, common fixtures, the shared verifier) keeps default semantics unless every affected test migrates with it.
 
 ### Model tests
 
@@ -161,17 +163,17 @@ No performance exploration, autotune sweep or duplicate code path.
 
 - The repository-root `conftest.py` owns `--tileops-target` and `--tileops-device` for tests and benchmarks alike. A benchmark run defaults to `BUILTIN`; a backend measuring itself names its target.
 - A benchmark runs on CUDA or on the process's accelerator, and times every implementation in a row on that device.
-- Every measurement starts from a consistent cache state. Cache preparation is excluded from the timed work and recorded with the result; historical comparisons require matching preparation methods.
-- A row records how it was timed: CUPTI on CUDA, CUDA events where CUPTI fails and the run allows the fallback, device events on another accelerator. Events cannot separate execution from gaps, so an event-timed row's `device_busy_ms` equals its `latency_ms`.
+- Every measurement starts from a consistent cache state. Cache preparation is excluded from the timed work and recorded with the result. Historical comparisons require matching preparation.
+- A row records how it was timed: CUPTI on CUDA; CUDA events where CUPTI fails and the run allows the fallback; device events on another accelerator. An event-timed row's `device_busy_ms` equals its `latency_ms`, because events cannot separate execution from gaps.
 - A baseline library unavailable on the run device skips a row that selects it and drops the tag of one that prefers it. On CUDA, a missing selected library fails the row. Why: the runner image installs every selected baseline.
-- `torch-compile` is part of torch, not a selected library. Off CUDA, on a device Inductor cannot compile for (no Inductor backend, or no Triton), `Runner.compare` leaves the tag out with a pytest warning and records the rest of the row. On CUDA, a torch-compile failure fails the row.
+- `torch-compile` is part of torch, not a selected library. Off CUDA, on a device Inductor cannot compile for, the tag is left out with a pytest warning and the rest of the row is recorded. On CUDA, a torch-compile failure fails the row.
 
 ### File checklist
 
-1. **Cases**: parametrize over `bench.cases(Op)`. Register the workload of the op's manifest call in [`workloads/calls/`](../../workloads/calls/), and in [`benchmarks/_cases.py`](../../benchmarks/_cases.py) only a call that needs more than the default binder. Benchmark files use the resulting `Case` and do not construct inputs or read the manifest `Call`.
+1. **Cases**: parametrize over `bench.cases(Op)`. Register the workload of the op's manifest call in [`workloads/calls/`](../../workloads/calls/); a call that needs a custom binder also registers in [`benchmarks/_cases.py`](../../benchmarks/_cases.py). Benchmark files use the resulting `Case` and do not construct inputs or read the manifest `Call`.
 1. **Comparison**: construct the op from `case.arguments`, then call `bench.Runner(op, case).compare(...)`. Include an independent implementation; the runner adds `tileops`, verifies the comparison and records the report.
-1. **Baselines**: name each implementation in lowercase, hyphen-separated. A torch baseline is `case.torch`, the workload's `torch_program` at the input dtype; a workload without one falls back to its reference. A semantic difference belongs to `Implementation.noncomparable_reason` and has no ratio. Resolve library implementations through [`benchmarks/baselines.py`](../../benchmarks/baselines.py): a selected library through a `*_op` resolver or `baseline_module`, a preferred one through `optional_baseline`, whose `None` drops the tag. A library that cannot express the case has no tag, and the file states why. Never import from `tests/`.
-1. **State**: each implementation preserves shared case inputs. Put overwritten arguments in private storage and restore them in `reset` on the current stream; each round runs `reset`, the L2 flush, then the timed call.
+1. **Baselines**: name each implementation in lowercase, hyphen-separated. A torch baseline is `case.torch`, the workload's `torch_program` at the input dtype, or its reference when it has none. A semantic difference is declared as noncomparable and has no ratio. Resolve library implementations through [`benchmarks/baselines.py`](../../benchmarks/baselines.py); a preferred library that is missing drops its tag. A library that cannot express the case has no tag, and the file states why. Never import from `tests/`.
+1. **State**: each implementation preserves shared case inputs. Overwritten arguments live in private storage and are restored in `reset` on the current stream; each round runs `reset`, the L2 flush, then the timed call.
 1. **Copies**: `count_copies` belongs to the case's registry entry and applies to every implementation in the comparison.
 1. **Launch**: a timed callable launches its own work. Gradients are driven through `backward_of`: `Tensor.backward` launches kernels on another thread, outside the timer's attribution.
 

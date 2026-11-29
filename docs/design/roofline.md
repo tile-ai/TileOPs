@@ -30,7 +30,7 @@ The metric is **algorithmic** SOL efficiency. Five statements delimit what a rea
 
 1. `bytes_moved` is the algorithm's minimum traffic, not measured DRAM traffic: each distinct input storage the algorithm reads counts one read, each public output one write, a `mutated` input on a branch where it is written both, a `write_only` input one write, and a declared alias one storage. An intermediate never counts, whatever stage produces it, and any other input the algorithm does not read produces no traffic.
 1. An input the algorithm reads in part counts the distinct elements it reads. A formula may charge the whole storage instead where the two differ by under 1% on every workload row.
-1. The metric is defined on a call that binds one storage per declared input, which is what every `workloads` row binds. An aliasing call — `add(x, x)` — is priced at two operands, above what it moves: the metric does not describe that call, and the formula is not wrong. Pricing it would require every multi-operand op to expose storage identity to its formula, which the oracle's meta tensors cannot carry.
+1. The metric is defined on a call that binds one storage per declared input, as every `workloads` row does. An aliasing call such as `add(x, x)` is priced at two operands; the metric does not describe it.
 1. `total_flops` follows the §1.3 counting convention, not per-instruction hardware cost; the metric does not certify an SFU-bound kernel as at its limit.
 1. The compute roof is the unit an optimal implementation would use (§1.4), not the unit the current kernel runs on.
 
@@ -45,7 +45,7 @@ Rows the model cannot price honestly are handled three ways:
 Per-element FLOP rule for elementwise ops:
 
 - One basic arithmetic op (add, sub, mul, div, neg, abs, recip) counts as 1 FLOP.
-- One transcendental call (`exp`, `log`, `log1p`, `erf`, `tanh`, `sin`, `cos`, `sqrt`, `rsqrt`, etc.) counts as 1 FLOP at the convention level. Hardware-specific cost models do not feed back into the manifest.
+- One transcendental call (`exp`, `log`, `erf`, `tanh`, `sin`, `sqrt`, `rsqrt`, …) counts as 1 FLOP, whatever it costs on the hardware.
 - One compare-and-select (`max`, `min`, `maximum`, `minimum`, single- or two-bound clamp, `relu`-style branch, `where`) counts as 1 FLOP per output element.
 - Predicate-only outputs (`eq`, `gt`, etc.) count as 1 FLOP per element.
 
@@ -64,10 +64,10 @@ Beyond the elementwise rule, `total_flops` is the least arithmetic of the algori
 
 `Op.roof_key()` returns the GPU-profile key (§5.1) of the unit that prices the op's FLOPs — `"cuda_core.fp32"`, `"tensor_core.bf16"`, `"tensor_core.fp8"`, ….
 
-- The key states the unit an **optimal** implementation would use, declared by the op author in code. It is never inferred from the running kernel — that would price a kernel on the wrong unit against the wrong ceiling and hide exactly the gap the metric exists to expose. Nor from the input dtype alone — an fp8-backend attention takes fp16/bf16 tensors.
-- The base default covers every op whose arithmetic runs on CUDA cores in fp32 (elementwise, reductions, norms, scans). An op whose FLOPs are matmul contractions declares a tensor-core unit of its contraction dtype; when that unit depends on instance state (a backend switch, a quantized path), the declaration follows that state.
-- The declaration is valid whenever `eval_roofline()` is — after the op's dtype is bound.
-- A wrong or missing override prices the op against the wrong ceiling. The physics check (§4.3) reports it once the implied rate breaches that ceiling, which a kernel far from its own roof does not reach.
+- The key states the unit an **optimal** implementation would use, declared by the op author in code. It is never inferred from the running kernel, which would hide the gap the metric exists to expose, nor from the input dtype alone: an fp8-backend attention takes fp16/bf16 tensors.
+- The base default, fp32 CUDA cores, covers elementwise ops, reductions, norms and scans. An op whose FLOPs are matmul contractions declares a tensor-core unit of its contraction dtype, following instance state (a backend switch, a quantized path) where that decides the dtype.
+- The declaration is valid whenever `eval_roofline()` is, after the op's dtype is bound.
+- A wrong declaration prices the op against the wrong ceiling; the physics check (§4.3) catches it once the implied rate breaches that ceiling.
 
 ## 2. Field Specification
 
@@ -84,11 +84,11 @@ An entry uses one of two modes:
 | Inline | `flops`, optional `bytes` | The formula is an expression.   |
 | Func   | `func: "module.path"`     | The formula needs Python logic. |
 
-**Inline.** `flops` and `bytes` are expressions in the manifest expression language ([manifest.md](manifest.md#t-lang)) over `indices` — the signature's indices, construction parameters and `let`, with `present(t)` and `member(t)` for the member an argument holds; `forall` value lists and call-time scalar values are not in `indices` — plus `bytes(t)`, the byte size of tensor `t` (a tensor sequence's summed over its elements), and the built-in primitives. A cost that varies with presence reads `present(...)`.
+**Inline.** `flops` and `bytes` are expressions in the manifest expression language ([manifest.md](manifest.md#t-lang)) over the signature's indices, construction parameters and `let`s, plus `present(t)`, `member(t)`, `bytes(t)` and the built-in primitives.
 
-**Derived `bytes`.** An entry omitting `bytes` is charged each tensor read or written once: every tensor argument is its own storage, and a declared alias (`buffer`, `alias`) is one; an input not written counts a read, an output a write, a `mutated` input both, a `write_only` input a write, and an input whose contents a determining predicate in its `requires` fixes from other inputs no read; a tensor's size is `prod(shape) * bits(dtype) / 8`, packed dtypes by carrier. An entry whose traffic differs writes `bytes` and a test for it.
+**Derived `bytes`.** An entry omitting `bytes` is charged the minimum traffic of §1.2, each tensor at `prod(shape) * bits(dtype) / 8`. An input whose contents its `requires` fixes from other inputs is charged no read; its writes still count. An entry whose traffic differs writes `bytes` and a test for it.
 
-**Func.** `tileops._perf.formulas.<name>`, a module-level function `f(call) -> tuple[int, int]` over the checked call and nothing else: every signature parameter and `call.indices` — the same `indices` an inline formula reads, with the indices, dtype indices and `let`s the call's branch resolves — `call.present(t)` and `call.member(t)`, each tensor's shape, dtype and `bytes(t)` (only where `t` holds a tensor member), the metadata tensors whose values decide traffic (§4.7), and, for a composite, `stages`: the checked calls its sub-ops completed during the call, by stage. A formula introduces no signature dependency and never reads the op; a fact it needs that the call lacks means the call model is incomplete.
+**Func.** A module-level function `f(call) -> tuple[int, int]` in `tileops._perf.formulas`. It reads the checked call and nothing else: the facts an inline formula reads, each tensor's shape and dtype, the metadata tensors whose values decide traffic (§4.7) and, for a composite, the checked calls of its stages. It never reads the op; a fact the call lacks means the call model is incomplete.
 
 ```yaml
 roofline:
@@ -104,7 +104,7 @@ roofline:
 
 - **Roofline analysis** — reads an entry once and answers two questions: every defect it carries, and whether it can be emitted. Owns the name and form rules. Spec: §4.4.
 - **Schema validator / CI** — structural checks (schema, mode exclusivity, `func` importability), and it renders the analysis's defects. Does **not** execute formulas or hold a helper whitelist. Spec: §4.1.
-- **Benchmark layer** — instantiates an Op per workload and reads `(flops, bytes)` from `op.eval_roofline()`. Hardcoded formulas in benchmark files are a CI failure. Spec: §4.2.
+- **Benchmark layer** — instantiates an Op per workload and reads `(flops, bytes)` from `op.eval_roofline()`. Spec: §4.2.
 - **Roofline tool** — reads per-workload `(flops, bytes)`, the roof key, and timing from benchmark output, prices them against the GPU profile (§5.1), and emits SOL efficiency and verdicts. Spec: §4.3.
 - **Op codegen** — emits the `eval_roofline()` method of every entry (§4.4.1) from what the analysis decided. Judges nothing. Spec: §4.4.
 
@@ -116,31 +116,12 @@ Tests and workloads are not consumers: they may supply shapes and dtypes but mus
 
 ### 4.1 Schema Validator / CI
 
-Scope is structural.
-
-Every roofline entry MUST satisfy:
-
-- Required fields per mode: inline has `flops`; func has `func`.
-- Mode exclusivity: `flops`/`bytes` and `func` do not coexist.
-- Field types: `flops`/`bytes`/`func` are non-empty strings.
-- Every entry's formula analyses cleanly. The validator does not judge the formula: it renders what the analysis found. Whether a `func` path resolves is checked for implemented entries.
-
-Rules the validator does not own:
-
-- Name whitelist — a formula's names are checked by the analysis (§4.4), which reads the primitive set ([manifest.md § Derived Indices and Primitives](manifest.md#derived-indices-and-primitives)). Validator does not mirror it; it renders what the analysis says.
-- Form checks — the analysis refuses invalid forms. Validator does not mirror them either; it renders what the analysis found.
-- Numeric checks (finite / non-negative / numeric) — outside the validator entirely; tests exercise generated `eval_roofline()` on each workload.
-
-The validator keeps no copy of the primitives: it calls their one shared implementation, so adding a primitive changes no validator code.
+The validator checks structure: each mode has its required field (`flops` or `func`), the two modes do not mix, the fields are non-empty strings, and an implemented entry's `func` path resolves. Names and forms belong to the analysis (§4.4), whose defects the validator renders without keeping its own copy of the rules or the primitives. Numeric values are left to tests, which run the generated `eval_roofline()` on each workload.
 
 ### 4.2 Benchmark Layer
 
-Contract:
-
-- Instantiate the Op for each workload and call `op.eval_roofline()` to obtain `(flops, bytes)`; there is nowhere else to get them (§4.4.5).
-- Each workload row is instantiated as [manifest.md § Workloads](manifest.md#workloads) defines: its `signature.params` values construct the Op, its indices, `some` and `dtype_cases` build the call's tensors, and `label` names the case.
-- A benchmark file that computes FLOPs or bytes locally is a CI failure.
-- Benchmark output must record the `(flops, bytes)` from `op.eval_roofline()` and the roof key from `op.roof_key()` (§1.4), so the roofline tool reads the numbers without re-instantiating ops.
+- Each workload row is instantiated as [manifest.md § Workloads](manifest.md#workloads) defines, and `op.eval_roofline()` gives its `(flops, bytes)`; a benchmark never computes them itself (§4.4.5).
+- Benchmark output records `(flops, bytes)` and the roof key from `op.roof_key()` (§1.4), so the roofline tool reads them without instantiating ops.
 
 ### 4.3 Roofline Tool
 
@@ -153,14 +134,8 @@ Per-workload outputs: SOL efficiency, bound type, latency-bound labels, anomaly 
 
 The roofline tool reads pre-computed numbers and never instantiates an Op (§4.4.5).
 
-Verdict lines are rendering thresholds, not CI gates:
-
-| Verdict    | Condition | Meaning                                                                                                                                        |
-| ---------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| At ceiling | ≥ 80%     | Done. The HBM ceiling is an envelope over access mixes and a kernel's own mix caps below it; the line sits below every mix's personal ceiling. |
-| Anomaly    | > 105%    | Above the achievable ceiling: the formula or the calibration is wrong. Excluded from "at ceiling".                                             |
-
-Physics check: every row's implied rates (`bytes / time`, `flops / time`) are compared against the *theoretical* ceilings of its roofs. A breach is physically impossible, so it is reported as a formula error that fails the run's health — a formula edit that inflates work is caught on the next nightly. This check is the standing guard on formula overestimation; equality-level validation belongs to the structural oracle (§4.6), read-side hardware-counter validation to the bytes audit (§4.5).
+- **Anomaly.** Efficiency above the calibrated ceiling by more than 5% means the formula or the calibration is wrong. The row is reported, not counted as fast.
+- **Physics check.** A row whose implied rate (`bytes / time` or `flops / time`) exceeds the *theoretical* ceiling of its roof is physically impossible. It is reported as a formula error and fails the run's health; this is the standing guard on overestimated formulas. Exact values are checked by the structural oracle (§4.6), reads against hardware counters by the bytes audit (§4.5).
 
 ### 4.4 Op Codegen
 
@@ -182,39 +157,32 @@ Every manifest entry is served by a generated `eval_roofline()` returning `(flop
 
 #### 4.4.2 Manifest Inputs
 
-Codegen reads the formula mode of §2.2: an inline body folded at each point, with `bytes` derived from the signature when omitted, or a call to `func` with the checked call.
+Codegen reads the formula mode of §2.2: an inline body folded at each point, or a call to `func` with the checked call.
 
 #### 4.4.3 Namespace
 
-The primitive set ([manifest.md § Derived Indices and Primitives](manifest.md#derived-indices-and-primitives)) is the only list of names an inline formula may call (§2.2); a primitive is added to that set and nowhere else. A refusal states the allowed names. A name resolves from one place only.
+An inline formula calls only the primitive set ([manifest.md § Derived Indices and Primitives](manifest.md#derived-indices-and-primitives)); a primitive is added there and nowhere else.
 
 #### 4.4.4 Evaluation Timing
 
-`eval_roofline()` is valid once a call has completed; it prices `Op.last_call`, part of the `Op` base class interface in [ops-design-reference.md](ops-design-reference.md). The dtype is always call-bound, so no op can be priced before its first `forward()`; an arbitrary-rank op's dynamic dims are bound there too. The method recomputes on each call and holds no cache: a cached `(flops, bytes)` would outlive the shapes it was computed for. A call on meta tensors holds no values; a formula that reads metadata values raises `OpNotAvailableError` on it.
-
-`last_call` is built from the completed call's record when first read: the facts its checks decided, the metadata tensors it passed and its sub-op records, never the op's current params or a sub-op's later `last_call`. A record never changes, and a failed call keeps the previous one. Metadata contents are read when a formula reads them, so a caller pricing a call as it ran leaves those contents unchanged until then.
-
-A consumer that is not the op itself instantiates the Op or reads pre-computed `(flops, bytes)` from benchmark output.
+`eval_roofline()` prices `Op.last_call`, the last completed call, so no op can be priced before its first `forward()`. It recomputes each time and holds no cache, which would outlive the shapes it was computed for. A call's record never changes, and a failed call keeps the previous one. Metadata contents are read when the formula runs, so a caller pricing a call as it ran leaves them unchanged until then; a call on meta tensors holds no values, and a formula that reads them raises `OpNotAvailableError`.
 
 #### 4.4.5 Evaluator Surface Boundary
 
-Roofline expressions live in exactly one place at runtime: the plain Python body of each op's `eval_roofline()`. Two surfaces are rejected and must not be built — an op-local AST evaluator, and a manifest-level roofline evaluator that any consumer could call for `(flops, bytes)`.
-
-Neither the generated body nor anything else parses, AST-analyzes or evaluates a formula string at run time. The name and form check happens once, before emission, which copies the checked expressions into plain Python.
+Roofline expressions live in one place at run time: the plain Python body of each op's `eval_roofline()`, emitted once from checked expressions. Nothing parses or evaluates a formula string at run time, and no other evaluator, op-local or manifest-level, is built.
 
 ### 4.5 Bytes Audit (NCU)
 
 The bytes audit compares an op's `bytes` formula against DRAM counters. Its verdict covers the read side only: writes still resident in L2 when the kernel ends fall outside the profiled range, so the write side is measured and reported but never judged.
 
-The read-side bound is conditional, not a theorem. It holds while each kernel is replayed from cold caches, which inflates a multi-kernel op's reads rather than deflating them; a verdict states that premise alongside it.
+The read-side verdict rests on two premises:
 
-It carries a second premise: that every conforming implementation must fetch what the formula charges. Some calls break it. Where an input's value decides nothing at some positions, a kernel may predicate those loads away and read less than the call binds, while the formula still charges the whole input — the positions are chosen at run time, and charging a fraction of them would be an expected value, not this call's traffic (§4.7).
+- Each kernel is replayed from cold caches, which can only inflate a multi-kernel op's reads.
+- Every conforming implementation fetches what the formula charges. A call where some input positions decide nothing breaks it: a kernel may skip those loads, while the formula charges the whole input (§4.7).
 
-Such calls are configured in the audit script, not the manifest: a `when` over the call, and the `reason` the premise fails there. The audit evaluates `when` against the row it measured, and a shortfall inside the condition is EXEMPT — measured, reported, not a verdict on the formula. Rows outside it are judged as before, which is why the exception carries a condition rather than covering the op.
+A call that breaks the second premise is configured in the audit script, not the manifest, as a `when` over the call and the `reason`. A shortfall inside the condition is EXEMPT; rows outside it are judged as usual. Review reads the `reason`, which must come from a measurement of the behaviour it names.
 
-The condition's form is checked, its aptness is not: no check tells a property of the call from a value that matches today's rows. Review reads the `reason`, and an entry earns the exception from a measurement of the behaviour it names.
-
-`(flops, bytes)` does not carry the read/write split, so an op sent here states its read half in `Op.eval_roofline_read_bytes()`. There is no fallback. Summing the call's input tensors is not the read half: an op that reads a subset of an input — a routed MoE reading the experts its routing selects — would be charged the whole of it, and a correct formula would fail. An op that declares nothing gets NO-VERDICT, which is not a pass.
+`(flops, bytes)` carries no read/write split, so an audited op states its read half in `Op.eval_roofline_read_bytes()`. Summing the input tensors is no substitute: a routed MoE reads only the experts its routing selects. An op that declares nothing gets NO-VERDICT, which is not a pass.
 
 | Verdict    | Meaning                                                              |
 | ---------- | -------------------------------------------------------------------- |
@@ -229,9 +197,7 @@ Workloads come from the manifest's own rows and cover the formula's branch signa
 
 ### 4.6 Structural Oracle (tests)
 
-A CI test recomputes each audited `bytes` value from an independent path — the sizes of the tensors the workload actually binds, counted by the effect rules of §2.2 without reading the `roofline` block — and requires equality with `eval_roofline()`. The formula and the oracle share only the minimum-traffic definition, so a coefficient slip, a missed output, a wrong `elem_bytes`, or a broadcast counted at the wrong shape breaks the equality.
-
-Traffic that depends on tensor *content* is recounted the same way: the case constructs the selecting tensor itself, exactly as it constructs shapes, so content dependence is no reason to exempt an op. Coverage is golden workloads per op, not randomized sweeps.
+A CI test recomputes each `bytes` value from the tensors the workload binds, by the rules of §2.2 and without reading the `roofline` block, and requires equality with `eval_roofline()`. The two share only the minimum-traffic definition, so a coefficient slip, a missed output or a broadcast counted at the wrong shape breaks the equality. Content-dependent traffic is recounted the same way: the case builds the selecting tensor itself. Coverage is golden workloads per op, not randomized sweeps.
 
 Coverage is two levels and an implemented op sits at exactly one:
 
@@ -244,7 +210,7 @@ A completeness test keeps the two total: an op added to the manifest is recounte
 
 ### 4.7 Value-Determined Traffic
 
-A few ops move an amount their inputs' values decide: a routed MoE reads the experts `topk_ids` names, a sparse attention the blocks its selection kept. Such a formula prices this call, not an average over calls of that shape, which imposes three rules.
+A few ops move an amount their inputs' values decide: a routed MoE reads the experts `topk_ids` names, a sparse attention the blocks its selection kept. Such a formula prices this call, not an average over calls of that shape:
 
 - It reads the checked call's metadata tensors — the routing, the offsets, the block table — and never a quantity the op computed for itself, which would make a recount an identity.
 - A deciding value may reach the formula through a sub-op's checked call, in `stages`.
@@ -260,16 +226,12 @@ Where the row states the deciding values — a packed batch's lengths — the re
 
 Hardware parameters are theoretical values with calibration factors from one-time microbenchmark measurements: `effective = theoretical × calibration`. A profile stores the two inputs, never the derived value, and is selected by matching the device name.
 
-Every calibration is the **envelope** over the conditions its microbenchmark measures: the maximum, never a typical value. A ceiling some legitimate kernel can exceed is not a ceiling, and readings above 100% must stay reserved for formula errors; a legitimate kernel above the ceiling means the measured conditions must widen. Each condition's own fraction is kept as data, so a future per-condition ceiling reads it rather than re-measuring. The conditions each calibration sweeps are the microbenchmark's choice, documented with it.
+Every calibration is the **envelope** over the conditions its microbenchmark measures: the maximum, never a typical value, so readings above 100% stay reserved for formula errors. A legitimate kernel above the ceiling means the measured conditions must widen. Each condition's own fraction is kept beside the envelope.
 
-A profile may also hold a measured hardware latency, a quantity with no datasheet value: `launch.latency` is the device-busy time one more dependent kernel launch adds to a program. It is stored as the measured value, in seconds, with its method beside it, and `benchmarks/hardware/launch/launch_latency.py` measures it. A latency is the median, not an envelope: kernel selection charges it as a typical cost, and an envelope would bias every comparison it enters.
+A profile may also hold a measured latency with no datasheet value, such as the busy time one more dependent kernel launch adds. A latency is stored as the median, not an envelope: kernel selection charges it as a typical cost.
 
 Kernel selection reads profile values only through the device facts. A device whose profile lacks a value a kernel prices a choice with keeps that kernel's unpriced default.
 
 ### 5.2 Benchmark–Roofline Decoupling
 
-The benchmark produces per-workload records containing raw time and the `(flops, bytes)` from `op.eval_roofline()`. The roofline tool is a separate step that reads those records and the GPU profile to compute efficiency. This separation enables:
-
-- Re-analyzing historical data when GPU profiles are updated
-- Multiple consumers of raw benchmark data (roofline, regression detection, dashboards)
-- Benchmark module has no third-party dependencies beyond the project itself
+The benchmark records raw time and `(flops, bytes)` per workload; the roofline tool is a separate step that prices those records against the GPU profile. Historical data can then be re-priced when a profile changes, and the same records feed regression detection and dashboards.

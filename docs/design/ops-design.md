@@ -75,7 +75,7 @@ Choosing the interface sits above selection, dtype specialization beside it. See
 
 **A target replaces the whole op.** A target that registers a builder for an op serves every call of it, and its kernel is called with the tensors its builder was described with. The op's own body is the in-tree implementation and does not run for a target.
 
-**A test adds an implementation under a new key.** `tileops.backend._registry.register_kernel_type(op, key, kernel_type)`, which is internal and not part of the backend protocol, adds it beside the in-tree `kernel_types`, under a key the op does not already have; every instance constructed afterwards installs it under each kernel interface it inherits, and selects it by the same `refusal`, `general` and `preferred_over`. A call it does not serve stays with the in-tree implementations. Why: each key has one implementation, so what selects a key is declared in one place.
+**A test adds an implementation under a new key.** An internal registration, outside the backend protocol, adds it beside the in-tree `kernel_types` under a key the op does not already have. Instances constructed afterwards install it under each kernel interface it inherits and select it by the same `refusal`, `general` and `preferred_over`; a call it does not serve stays with the in-tree implementations. Why: each key has one implementation, so what selects a key is declared in one place.
 
 **The call device is decided once.** The generated check places the call. Selection reads that device's facts; the build and tuning run with it current, for an in-tree entry and a target alike. Why: a build may compile or allocate for the current device, and the kernel is keyed by the device it was built for.
 
@@ -95,7 +95,7 @@ The identity is opaque to L1 and must carry every input that can change what get
 
 The entry, not the kernel, is the unit built once. A specialization that must build several kernels together returns them as one immutable entry from one factory; kernels keyed independently of each other are separate interfaces.
 
-`iter_kernels()` enumerates entries and delegates explicitly, never by reflecting over attributes. Reflection could only guess: a kernel nested deeper than the traversal went, or held in an attribute of an unrecognised type, was silently invisible. Declaring turns that silent omission into a missing declaration.
+`iter_kernels()` enumerates entries and delegates explicitly, never by reflecting over attributes, so a kernel the op holds cannot be silently missed.
 
 **Sub-ops follow the rule for kernels.** A sub-op's constructor arguments may come from the call, so an instance built at construction cannot show what a composite holds.
 
@@ -104,11 +104,11 @@ The entry, not the kernel, is the unit built once. A specialization that must bu
 - One sub-op instance is held under one `(stage, identity)`; holding it under a second is an error.
 - A sub-op held under identity `None` belongs to the composite's specialization. Changed params build a new sub-op and a return to earlier params reuses it. A composite that wants finer reuse passes an identity.
 - A completed call of a sub-op not held through `delegate_for` fails the composite's call, because its stages would lose that call.
-- `_held_delegates()` is derived from what `delegate_for` holds, so enumeration is complete by construction and a composite never overrides `request_tune()`.
+- Enumeration reads what `delegate_for` holds, so it is complete by construction and a composite never overrides `request_tune()`.
 
 `delegate_for` is eager, like `kernel_for`: a traced `forward` reaches no miss.
 
-`_entries_built(interface)` is the backend-neutral view: one entry per identity, whoever built it. `iter_kernels()` yields the TileOPs `Kernel` instances the entries hold. `request_tune()` and `kernel_config()` act on those and on the kernels a target built.
+The entries are the backend-neutral view, one per identity, whoever built it; `iter_kernels()` yields the TileOPs `Kernel` instances they hold. `request_tune()` and `kernel_config()` act on those and on the kernels a target built.
 
 `request_tune()` is the one way into tuned mode, called on a constructed op; no op or kernel constructor takes a tuning flag. It tunes the kernels already built and the sub-ops already held, and every entry and sub-op built while the op is in tuned mode is tuned as it is built. Tuning reaches a target through the kernel it built, never its builder: a kernel defining `request_tune()` receives it once per device on every request, and one that does not makes the request warn.
 
@@ -137,7 +137,7 @@ The specialization is everything the checks read: each tensor slot's layout, dty
 
 **Effects follow the registered schema on either route.** The direct route runs the body below the in-place bookkeeping and bumps each written argument's version, also when the body raises; the dispatched route leaves that to the dispatcher.
 
-**A call commits a record; reading it builds the call.** The record holds the plan's facts, the call's metadata tensors and its sub-op records in stage and completion order. A failed call keeps the previous record. `last_call` builds the `SignatureCall` when read ([roofline.md § Evaluation Timing](roofline.md#444-evaluation-timing)).
+**A call commits a record; reading it builds the call.** The record holds the plan's facts, the call's metadata tensors and its sub-op records in stage and completion order. A failed call keeps the previous record. `last_call` is built from the record when read ([roofline.md § Evaluation Timing](roofline.md#444-evaluation-timing)).
 
 ## Scaffolding an Op from a Manifest Entry
 
@@ -278,7 +278,6 @@ def __init__(
 Implementation package, `src/tileops/_ops/reduction/__init__.py`:
 
 ```python
-# --- ExampleCumsumKernel ops ---
 from tileops._ops.reduction.example_cumsum import ExampleCumsumFwdOp
 ```
 
@@ -288,7 +287,7 @@ Public path, `src/tileops/reduction.py` — this is the one callers import from:
 from tileops._ops.reduction import ExampleCumsumFwdOp
 ```
 
-**Validation.** The implementation import sits under its family's grouping comment block, and both files carry a matching `__all__` entry — miss the second and the op is unreachable from `tileops.reduction`.
+**Validation.** Both files carry a matching `__all__` entry; without the second the op is unreachable from `tileops.reduction`.
 
 **Reference.** [Slot S20](op-slot-rules.md#slot-s20).
 
@@ -310,8 +309,7 @@ This playbook emits exactly the 16 slots above. The following are **not** produc
 - **Family-specific protocol variables and hooks.** `_op_kind`, and the hooks of [Optional Hooks (Appendix)](ops-design-reference.md#optional-hooks-appendix) (reduction). Kernel-dispatch-convention-dependent; cannot be mechanically derived from the manifest. See [Family-Base Protocol (Appendix)](ops-design-reference.md#base-class-protocol).
 - **Family-base (T1) subclassing.** See [Family-Base Refactoring](#family-base-refactoring).
 - **Kernel implementations themselves.** The playbook's scope is the Op (host) layer. See [Implementing a Kernel](#implementing-a-kernel) for the kernel-side interface surface.
-- **`fullgraph` compile registration.** An op whose entry has a call-time tensor input and no composition has a compile boundary and must pass a cold `fullgraph=True` compile; its cold compile test, registered in `tests/compile_contract.py`, is the evidence, and the registered set equals the implemented entries that have a boundary.
-- **Compile dispatch boundary.** See [Compile Dispatch Boundary](#compile-dispatch-boundary).
+- **Compile dispatch boundary and its cold `fullgraph=True` compile test.** See [Compile Dispatch Boundary](#compile-dispatch-boundary).
 
 ## Implementing a Kernel
 
