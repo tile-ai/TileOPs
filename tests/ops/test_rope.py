@@ -729,7 +729,6 @@ def _vllm_class(vllm_rope, name: str, params: dict):
         pytest.param("RoPEFwdOp", False, marks=_FULL, id="RoPEFwdOp-gptj"),
     ],
 )
-@pytest.mark.cuda_only("cuda-reference")
 def test_rope_matches_vllm_at_positions_past_0(name, neox) -> None:
     """Decode at position p > 0: the rows vLLM reads for each token, not rows 0..S-1."""
     dtype = torch.bfloat16
