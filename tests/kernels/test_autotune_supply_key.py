@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from functools import wraps
 from pathlib import Path
 
 import pytest
@@ -169,6 +170,25 @@ def test_fingerprint_changes_with_what_the_supplier_feeds(supplier_modules, chan
     if mutate is not None:
         mutate(module)
     assert supply_fingerprint(_supplier(module, after_spec)) != before
+
+
+@pytest.mark.smoke
+def test_fingerprint_tracks_wrapped_function_without_a_module():
+    """A wrapper can inherit a missing module name and still capture input data."""
+
+    def make(fill):
+        lengths = torch.full((2,), fill, dtype=torch.int32)
+
+        @wraps(object.__new__)
+        def supply(params):
+            return [lengths]
+
+        return supply
+
+    supplier = make(4)
+    assert supplier.__module__ is None
+    assert supply_fingerprint(supplier) == supply_fingerprint(make(4))
+    assert supply_fingerprint(supplier) != supply_fingerprint(make(5))
 
 
 @pytest.mark.smoke
