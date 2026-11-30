@@ -22,7 +22,11 @@ __all__ = ["cluster_plan", "key_select", "row_refusal"]
 
 @T.macro
 def merge_counts(hist, total, sum32, q, tx, cluster: int, slabs: int, threads: int):
-    """Sum slab ``q`` of every CTA of the cluster into ``total``."""
+    """Sum slab ``q`` of every CTA of the cluster into ``total``.
+
+    Each remote access reads one uint32 from the peer CTA. Its read-only pointer range
+    prevents the opaque load from being treated as a shared-memory write.
+    """
     if cluster == 1:
         T.sync_threads()
         for i in T.serial(-(-slabs // threads)):
@@ -37,7 +41,7 @@ def merge_counts(hist, total, sum32, q, tx, cluster: int, slabs: int, threads: i
                     sum32[0] = sum32[0] + T.call_extern(
                         "uint32",
                         "tileops::cluster_load_u32",
-                        T.address_of(hist[q * slabs + i * threads + tx]),
+                        T.access_ptr(hist[q * slabs + i * threads + tx], "r", 1),
                         c,
                     )
                 total[i * threads + tx] = sum32[0]
