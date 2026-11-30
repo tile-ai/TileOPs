@@ -137,10 +137,16 @@ _KERNEL_ROWS = [
 ]
 
 
-def _offset_windows(batch: int, seq_len: int, seq_len_kv: int):
-    """Scores and windows from empty to the whole row, the same in every batch row."""
+def _offset_windows(batch: int, seq_len: int, seq_len_kv: int, topk: int):
+    """Scores and windows from empty to the whole row, the same in every batch row: the first
+    window is empty, the second holds half of ``topk`` keys, which it selects whole and pads,
+    and the rest grow to the whole row. Odd rows round their scores to integers, so keys tie
+    across the ``topk``-th score and the radix kernel's last pass, which settles ties, stores
+    some of the positions."""
     scores = torch.randn(batch, seq_len, seq_len_kv, 1, device=run_device())
+    scores[:, 1::2] = scores[:, 1::2].round()
     ends = torch.linspace(0, seq_len_kv, seq_len, device=run_device()).to(torch.int32)
+    ends[1] = topk // 2
     ends = ends.expand(batch, seq_len).contiguous()
     return scores, torch.zeros_like(ends), ends
 
@@ -150,7 +156,7 @@ def test_topk_select_offsets_the_selected_positions(seq_len: int) -> None:
     """Each selected position comes back plus the call's ``offset``, as DeepSeek-V4-Flash places
     its compressed entries after the sliding window; a filled slot keeps ``fill_value``."""
     batch, seq_len_kv, topk, offset = 1, 1024, 64, 128
-    scores, starts, ends = _offset_windows(batch, seq_len, seq_len_kv)
+    scores, starts, ends = _offset_windows(batch, seq_len, seq_len_kv, topk)
     out = TopKSelectFwdOp(top_k=topk, fill_value=-1)(scores, starts, ends, offset=offset)
     workload = TopKSelectWorkload(
         batch, seq_len, seq_len_kv, 1, topk, torch.float32, torch.int32, -1
@@ -163,7 +169,7 @@ def test_topk_select_offsets_the_selected_positions(seq_len: int) -> None:
 def test_topk_select_offsets_each_batch_row_by_its_own(seq_len: int) -> None:
     """An ``int32`` offset tensor shifts each batch row's selections by that row's offset."""
     batch, seq_len_kv, topk = 2, 1024, 64
-    scores, starts, ends = _offset_windows(batch, seq_len, seq_len_kv)
+    scores, starts, ends = _offset_windows(batch, seq_len, seq_len_kv, topk)
     offsets = torch.tensor([128, 4096], dtype=torch.int32, device=run_device())
     out = TopKSelectFwdOp(top_k=topk, fill_value=-1)(scores, starts, ends, offset=offsets)
     workload = TopKSelectWorkload(
