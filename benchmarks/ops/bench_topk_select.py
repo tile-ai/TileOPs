@@ -7,7 +7,8 @@ the last dimension only, and this op selects over ``seq_len_kv``, dim 2 of 4.
 Both libraries read one score row per query, which is ``seq_len_kv`` only while
 ``kv_group`` is 1, and fill a short window's slots with -1: a row filling with another
 index has neither tag, and a window not starting at 0 has no vLLM tag. Their row metadata
-is built once outside the timed call.
+is built once outside the timed call. Neither adds an offset to the positions it selects, so
+a row with one times each library's call followed by the torch add that offsets them.
 """
 
 import pytest
@@ -122,6 +123,20 @@ def _vllm_topk(workload: TopKSelectCall, starts: torch.Tensor, ends: torch.Tenso
     return fn
 
 
+def _offset(fn, offset: int | torch.Tensor):
+    """``fn`` with ``offset``, an ``int`` or one per batch row, added to the positions it
+    selects, its -1 fills left."""
+    if fn is None or (isinstance(offset, int) and offset == 0):
+        return fn
+    shift = offset.view(-1, 1, 1, 1) if isinstance(offset, torch.Tensor) else offset
+
+    def offset_fn(*args):
+        indices = fn(*args)
+        return torch.where(indices >= 0, indices + shift, indices)
+
+    return offset_fn
+
+
 @pytest.mark.parametrize("case", bench.cases(TopKSelectFwdOp))
 def test_topk_select_bench(case) -> None:
     inputs = case.inputs
@@ -134,7 +149,7 @@ def test_topk_select_bench(case) -> None:
         TORCH_COMPILE_TAG: compiled_reference(case.reference),
     }
     for tag, adapter in ((FLASHINFER_TAG, _flashinfer_topk), (VLLM_TAG, _vllm_topk)):
-        fn = adapter(case.workload, inputs[1], inputs[2])
+        fn = _offset(adapter(case.workload, inputs[1], inputs[2]), inputs[3])
         if fn is not None:
             implementations[tag] = fn
 

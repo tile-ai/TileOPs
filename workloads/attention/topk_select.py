@@ -7,6 +7,12 @@ from workloads.numerics import Custom
 from workloads.workload_base import CallWorkload, WorkloadBase
 
 
+def _per_row(offset: int | torch.Tensor) -> int | torch.Tensor:
+    """``offset`` broadcast over ``[B, S, S_kv or top_k, G]``: an ``int`` as it is, a
+    per-batch tensor along the batch axis."""
+    return offset.view(-1, 1, 1, 1) if isinstance(offset, torch.Tensor) else offset
+
+
 @dataclass(eq=False)
 class TopKSelectWorkload(WorkloadBase):
     batch: int
@@ -36,7 +42,11 @@ class TopKSelectWorkload(WorkloadBase):
         return logits, starts, ends
 
     def ref_program(
-        self, logits: torch.Tensor, starts: torch.Tensor, ends: torch.Tensor
+        self,
+        logits: torch.Tensor,
+        starts: torch.Tensor,
+        ends: torch.Tensor,
+        offset: int | torch.Tensor = 0,
     ) -> torch.Tensor:
         positions = torch.arange(logits.shape[2], device=logits.device)[None, None, :, None]
         valid = (positions >= starts[:, :, None, None]) & (positions < ends[:, :, None, None])
@@ -45,16 +55,19 @@ class TopKSelectWorkload(WorkloadBase):
         fill = self.fill(logits.shape[2])
         indexes = torch.topk(masked, selected, dim=2).indices
         in_window = valid.expand_as(logits).gather(2, indexes)
-        indexes = torch.where(in_window, indexes, fill)
+        indexes = torch.where(in_window, indexes + _per_row(offset), fill)
         indexes = torch.nn.functional.pad(indexes, (0, 0, 0, self.topk - selected), value=fill)
         return indexes.permute(0, 1, 3, 2).to(self.out_dtype)
 
     def verification(self, *inputs):
         def validate(got, expected):
             assert got.shape == expected.shape and got.dtype == expected.dtype
-            scores, starts, ends = inputs
+            scores, starts, ends, *offset = inputs
             seq_len_kv = scores.shape[2]
             fill = self.fill(seq_len_kv)
+            shift = _per_row(offset[0] if offset else 0)
+            got = torch.where(got == fill, got, got - shift)
+            expected = torch.where(expected == fill, expected, expected - shift)
             padding = got == fill
             assert (
                 padding | ((got >= starts[:, :, None, None]) & (got < ends[:, :, None, None]))

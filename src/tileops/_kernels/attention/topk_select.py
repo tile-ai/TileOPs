@@ -53,6 +53,7 @@ class TopKSelectCall(CallSpec):
     kv_group: int = 0
     topk: int = 0
     fill_value: int | None = None
+    offset_tensor: bool = False
     dtype: torch.dtype | None = None
     out_dtype: torch.dtype | None = None
 
@@ -64,15 +65,20 @@ class TopKSelectFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(
-        self, index_score: torch.Tensor, starts: torch.Tensor, ends: torch.Tensor
+        self,
+        index_score: torch.Tensor,
+        starts: torch.Tensor,
+        ends: torch.Tensor,
+        offset: int | torch.Tensor = 0,
     ) -> torch.Tensor:
         """Select each row's top ``call.topk`` keys; nothing is written in place.
 
         Row ``(b, s, g)`` selects from ``index_score[b, s, starts[b, s]:ends[b, s], g]``. The
         positions come back in no particular order along the ``topk`` axis, and a window
         holding fewer than ``call.topk`` positions fills the rest with ``call.fill_value``,
-        ``call.seq_len_kv`` when that is ``None``. ``call.topk`` may exceed
-        ``call.seq_len_kv``. Nothing is written in place, and the output aliases no input.
+        ``call.seq_len_kv`` when that is ``None``. Each selected position comes back plus
+        ``offset``, a filled slot does not. ``call.topk`` may exceed ``call.seq_len_kv``.
+        Nothing is written in place, and the output aliases no input.
 
         Args:
             index_score: The scores,
@@ -82,11 +88,20 @@ class TopKSelectFwdInterface(KernelInterface):
                 ``(call.batch, call.seq_len)`` on ``call.device``, contiguous.
             ends: One past the last key of each window, in the same shape, dtype, device
                 and layout.
+            offset: Added to each selected position: an ``int``, or, when
+                ``call.offset_tensor``, an ``int32`` ``(call.batch,)`` tensor on
+                ``call.device`` holding each batch row's.
 
         Returns:
             A new contiguous ``(call.batch, call.seq_len, call.kv_group, call.topk)`` tensor
             in ``call.out_dtype`` on ``call.device``.
         """
+
+
+def shifted(position, offset, offsets, batch_row):
+    """``position`` plus the offset of ``batch_row``: ``offsets[batch_row]`` when the call
+    passes a per-batch tensor, else the scalar ``offset``."""
+    return position + (offset if offsets is None else offsets[batch_row])
 
 
 @target_cache(maxsize=32)
@@ -97,6 +112,7 @@ def _topk_select_kernel(
     kv_group,
     topk,
     fill_value,
+    offset_tensor,
     in_dtype,
     out_dtype,
     bin_cache,
@@ -144,13 +160,8 @@ def _topk_select_kernel(
         # of the scores, and reads the scores of any key past them again.
         BIN_CACHE = bin_cache
 
-        @T.prim_func
-        def _topk_select_kernel_main(
-            index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-            index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
-            starts: T.Tensor[(batch, seq_len), out_dtype],
-            ends: T.Tensor[(batch, seq_len), out_dtype],
-        ):
+        @T.macro
+        def select(index_score, index, starts, ends, offset, offsets):
             # Parallelize over seq rows by assigning one block per (batch, seq_row, kv_group).
             with T.Kernel(batch, seq_len, kv_group, threads=BLOCK_SIZE) as (bx, by, g):
                 # A full SM of threads, which holds only at 32 registers a thread.
@@ -227,7 +238,9 @@ def _topk_select_kernel(
                         slot = j * BLOCK_SIZE + tx
                         if slot < topk:
                             index[bx, seq_row, g, slot] = T.if_then_else(
-                                slot < l_end_idx - l_start_idx, l_start_idx + slot, FILL
+                                slot < l_end_idx - l_start_idx,
+                                shifted(l_start_idx + slot, offset, offsets, bx),
+                                FILL,
                             )
                 else:
                     # Stage 1: count each key's 8-bit bin.
@@ -346,7 +359,9 @@ def _topk_select_kernel(
                                         if l_bin_id32 > l_threshold_bin_id:
                                             l_pos = shared_add(s_hist[0, l_bin_id32 + 1], 1)
                                             if l_pos < topk:
-                                                index[bx, seq_row, g, l_pos] = input_idx
+                                                index[bx, seq_row, g, l_pos] = shifted(
+                                                    input_idx, offset, offsets, bx
+                                                )
                                         elif l_new_topk > 0:
                                             l_pos = shared_add(s_num_input[0], 1)
                                             if l_pos < SMEM_INPUT_SIZE:
@@ -549,7 +564,9 @@ def _topk_select_kernel(
                                 ),
                             )
                             if l_p != 0:
-                                index[bx, seq_row, g, l_start_pos + l_base + l_rank] = l_cand
+                                index[bx, seq_row, g, l_start_pos + l_base + l_rank] = shifted(
+                                    l_cand, offset, offsets, bx
+                                )
                             if last:
                                 l_p = T.Cast(
                                     T.int32, l_bin_id32 == l_threshold_bin_id and l_new_topk > 0
@@ -573,7 +590,9 @@ def _topk_select_kernel(
                                     ),
                                 )
                                 if l_p != 0 and l_out_pos + l_base + l_rank < topk:
-                                    index[bx, seq_row, g, l_out_pos + l_base + l_rank] = l_cand
+                                    index[bx, seq_row, g, l_out_pos + l_base + l_rank] = shifted(
+                                        l_cand, offset, offsets, bx
+                                    )
                             else:
                                 l_p = T.Cast(
                                     T.int32, l_bin_id32 == l_threshold_bin_id and l_new_topk > 0
@@ -617,6 +636,30 @@ def _topk_select_kernel(
                         if last:
                             l_new_topk = 0
 
+        if offset_tensor:
+
+            @T.prim_func
+            def _topk_select_offsets_main(
+                index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
+                index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
+                starts: T.Tensor[(batch, seq_len), out_dtype],
+                ends: T.Tensor[(batch, seq_len), out_dtype],
+                offsets: T.Tensor[(batch,), out_dtype],
+            ):
+                select(index_score, index, starts, ends, 0, offsets)
+
+            return _topk_select_offsets_main
+
+        @T.prim_func
+        def _topk_select_kernel_main(
+            index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
+            index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
+            starts: T.Tensor[(batch, seq_len), out_dtype],
+            ends: T.Tensor[(batch, seq_len), out_dtype],
+            offset: T.int32,
+        ):
+            select(index_score, index, starts, ends, offset, None)
+
         return _topk_select_kernel_main
 
     return topk_select_fwd_func
@@ -624,7 +667,7 @@ def _topk_select_kernel(
 
 @target_cache(maxsize=32)
 def _topk_select_regs_kernel(
-    batch, seq_len, seq_len_kv, kv_group, topk, fill_value, in_dtype, out_dtype
+    batch, seq_len, seq_len_kv, kv_group, topk, fill_value, offset_tensor, in_dtype, out_dtype
 ):
     """The top-k of a row whose keys fit the block's registers, read from global memory once.
 
@@ -673,13 +716,8 @@ def _topk_select_regs_kernel(
         # Slots a thread copies out at once.
         OVEC = 4 if topk % 4 == 0 else 1
 
-        @T.prim_func
-        def _topk_select_regs_main(
-            index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-            index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
-            starts: T.Tensor[(batch, seq_len), out_dtype],
-            ends: T.Tensor[(batch, seq_len), out_dtype],
-        ):
+        @T.macro
+        def select(index_score, index, starts, ends, offset, offsets):
             with T.Kernel(batch, seq_len, kv_group, threads=BLOCK_SIZE) as (bx, by, g):
                 tx = T.get_thread_binding()
                 lane = tx % 32
@@ -739,7 +777,7 @@ def _topk_select_regs_kernel(
                         slot = j * BLOCK_SIZE + tx
                         if slot < topk:
                             index[bx, by, g, slot] = T.if_then_else(
-                                slot < l_n, l_start + slot, FILL
+                                slot < l_n, shifted(l_start + slot, offset, offsets, bx), FILL
                             )
                 else:
                     for i in T.unroll(BINS):
@@ -917,9 +955,33 @@ def _topk_select_regs_kernel(
                     for j in T.serial(T.ceildiv(topk, BLOCK_SIZE * OVEC)):
                         if (j * BLOCK_SIZE + tx) * OVEC < topk:
                             for e in T.vectorized(OVEC):
-                                index[bx, by, g, (j * BLOCK_SIZE + tx) * OVEC + e] = s_out[
-                                    (j * BLOCK_SIZE + tx) * OVEC + e
-                                ]
+                                index[bx, by, g, (j * BLOCK_SIZE + tx) * OVEC + e] = shifted(
+                                    s_out[(j * BLOCK_SIZE + tx) * OVEC + e], offset, offsets, bx
+                                )
+
+        if offset_tensor:
+
+            @T.prim_func
+            def _topk_select_regs_offsets_main(
+                index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
+                index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
+                starts: T.Tensor[(batch, seq_len), out_dtype],
+                ends: T.Tensor[(batch, seq_len), out_dtype],
+                offsets: T.Tensor[(batch,), out_dtype],
+            ):
+                select(index_score, index, starts, ends, 0, offsets)
+
+            return _topk_select_regs_offsets_main
+
+        @T.prim_func
+        def _topk_select_regs_main(
+            index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
+            index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
+            starts: T.Tensor[(batch, seq_len), out_dtype],
+            ends: T.Tensor[(batch, seq_len), out_dtype],
+            offset: T.int32,
+        ):
+            select(index_score, index, starts, ends, offset, None)
 
         return _topk_select_regs_main
 
@@ -937,6 +999,8 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         topk: Number of indices selected per row.
         fill_value: Index written to the slots a short window leaves unselected;
             ``None`` writes ``seq_len_kv``.
+        offset_tensor: Whether each call passes its offsets as a per-batch tensor rather
+            than one ``int``.
         dtype: Torch dtype of the input scores.
         out_dtype: Torch dtype of the emitted indices.
         config: Optional dict with "BLOCK_SIZE".
@@ -955,6 +1019,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
             call.kv_group,
             call.topk,
             call.fill_value,
+            call.offset_tensor,
             call.dtype,
             call.out_dtype,
         )
@@ -967,6 +1032,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         kv_group: int,
         topk: int,
         fill_value: int | None,
+        offset_tensor: bool,
         dtype: torch.dtype,
         out_dtype: torch.dtype,
         config: dict | None = None,
@@ -978,6 +1044,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         self.kv_group = kv_group
         self.topk = topk
         self.fill_value = fill_value
+        self.offset_tensor = offset_tensor
         self.dtype = dtype
         self.out_dtype = out_dtype
         self.out_dtype_str = self.dtype_to_str(self.out_dtype)
@@ -994,6 +1061,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                 self.kv_group,
                 self.topk,
                 self.fill_value,
+                self.offset_tensor,
                 self.dtype_str,
                 self.out_dtype_str,
             )
@@ -1011,6 +1079,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                 self.kv_group,
                 self.topk,
                 self.fill_value,
+                self.offset_tensor,
                 self.dtype_str,
                 self.out_dtype_str,
                 min(32768 if self.build_target.arch == 80 else 65536, width),
@@ -1042,6 +1111,9 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
             device = get_current_device()
             inputs = []
             for param in params:
+                if param.is_scalar():
+                    inputs.append(0)
+                    continue
                 shape = [extent(dim) for dim in param.shape]
                 dtype = param.torch_dtype()
                 if dtype.is_floating_point:
@@ -1050,8 +1122,9 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                     inputs.append(torch.randn(shape, dtype=dtype, device=device))
                 else:
                     inputs.append(torch.zeros(shape, dtype=dtype, device=device))
-            # The last parameter is ``ends``: every row reads its whole window.
-            inputs[-1].fill_(seq_len_kv)
+            # ``ends`` is the last two-dimensional parameter: every row reads its whole window.
+            ends = [i for i, p in enumerate(params) if len(p.shape) == 2][-1]
+            inputs[ends].fill_(seq_len_kv)
             return inputs
 
         return supply_prog
@@ -1081,9 +1154,13 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         return [{"BLOCK_SIZE": block} for block in blocks]
 
     def forward(
-        self, index_score: torch.Tensor, starts: torch.Tensor, ends: torch.Tensor
+        self,
+        index_score: torch.Tensor,
+        starts: torch.Tensor,
+        ends: torch.Tensor,
+        offset: int | torch.Tensor = 0,
     ) -> torch.Tensor:
-        return self.program(self._compile)(index_score, starts, ends)
+        return self.program(self._compile)(index_score, starts, ends, offset)
 
     def _compile(self, cfg: dict):
         """The program ``forward`` launches, compiled from *cfg*."""

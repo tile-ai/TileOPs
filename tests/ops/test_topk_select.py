@@ -1,12 +1,13 @@
 import pytest
 import torch
 
-from tests.cuda_graph_contract import CapturedGraph
+from tests.cuda_graph_contract import CapturedGraph, check_replay
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import TopKSelectFwdOp
-from workloads.attention.topk_select import TopKSelectWorkload
+from workloads.attention.topk_select import TopKSelectCall, TopKSelectWorkload
 from workloads.device import run_device
 from workloads.numerics import compare_outputs
+from workloads.workload_base import manifest_call
 
 
 class TopKSelectFixture(FixtureBase):
@@ -128,6 +129,48 @@ def test_topk_select_top_k_above_the_keys(seq_len_kv: int, fill_value: int | Non
     compare_outputs(
         out, workload.ref_program(scores, starts, ends), workload.verification(scores, starts, ends)
     )
+
+
+_KERNEL_ROWS = [
+    pytest.param(8, marks=pytest.mark.smoke, id="few-rows-register-kernel"),
+    pytest.param(640, marks=pytest.mark.full, id="rows-filling-every-sm-twice-radix-kernel"),
+]
+
+
+def _offset_windows(batch: int, seq_len: int, seq_len_kv: int):
+    """Scores and windows from empty to the whole row, the same in every batch row."""
+    scores = torch.randn(batch, seq_len, seq_len_kv, 1, device=run_device())
+    ends = torch.linspace(0, seq_len_kv, seq_len, device=run_device()).to(torch.int32)
+    ends = ends.expand(batch, seq_len).contiguous()
+    return scores, torch.zeros_like(ends), ends
+
+
+@pytest.mark.parametrize("seq_len", _KERNEL_ROWS)
+def test_topk_select_offsets_the_selected_positions(seq_len: int) -> None:
+    """Each selected position comes back plus the call's ``offset``, as DeepSeek-V4-Flash places
+    its compressed entries after the sliding window; a filled slot keeps ``fill_value``."""
+    batch, seq_len_kv, topk, offset = 1, 1024, 64, 128
+    scores, starts, ends = _offset_windows(batch, seq_len, seq_len_kv)
+    out = TopKSelectFwdOp(top_k=topk, fill_value=-1)(scores, starts, ends, offset=offset)
+    workload = TopKSelectWorkload(
+        batch, seq_len, seq_len_kv, 1, topk, torch.float32, torch.int32, -1
+    )
+    inputs = (scores, starts, ends, offset)
+    compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
+
+
+@pytest.mark.parametrize("seq_len", _KERNEL_ROWS)
+def test_topk_select_offsets_each_batch_row_by_its_own(seq_len: int) -> None:
+    """An ``int32`` offset tensor shifts each batch row's selections by that row's offset."""
+    batch, seq_len_kv, topk = 2, 1024, 64
+    scores, starts, ends = _offset_windows(batch, seq_len, seq_len_kv)
+    offsets = torch.tensor([128, 4096], dtype=torch.int32, device=run_device())
+    out = TopKSelectFwdOp(top_k=topk, fill_value=-1)(scores, starts, ends, offset=offsets)
+    workload = TopKSelectWorkload(
+        batch, seq_len, seq_len_kv, 1, topk, torch.float32, torch.int32, -1
+    )
+    inputs = (scores, starts, ends, offsets)
+    compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
 
 
 @pytest.mark.smoke
@@ -271,3 +314,19 @@ def test_topk_select_graph_replay(seq_len_kv: int) -> None:
         graph.renew(fresh)
         graph.replay(held=[inputs[1]])
         check(workload, op, *fresh, runs=lambda *args, **kwargs: graph.outputs[0])
+
+
+@pytest.mark.sm90
+@pytest.mark.cuda_graph(op="TopKSelectFwdOp")
+@pytest.mark.smoke
+def test_topk_select_graph_replay_reads_the_offsets() -> None:
+    """A batch of decode rows replayed with new scores and new per-row offsets, an ``int32``
+    device tensor: each replay adds each row's offset of that replay. The replays hold the
+    windows, which a decode step's rows keep."""
+    call = manifest_call(
+        "TopKSelectFwdOp", None, B=4, S=1, S_kv=1024, G=1, top_k=64, fill_value=-1, some=["offset"]
+    )
+    workload = TopKSelectCall(call)
+    fresh = list(workload.gen_inputs())
+    fresh[3] = fresh[3] + 1000
+    check_replay(workload, TopKSelectFwdOp(**call.arguments()), fresh, held=(1, 2))

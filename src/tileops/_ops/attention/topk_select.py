@@ -31,6 +31,10 @@ class TopKSelectFwdOp(Op):
     - A window holding fewer than ``top_k`` positions, ``top_k`` above ``seq_len_kv``
       included, selects all of them and fills the rest with ``fill_value``; by default
       ``seq_len_kv``, one past the last key, which selects nothing.
+
+    A call's ``offset`` is added to every selected position and to no filled slot, for a
+    caller whose keys follow ``offset`` others: one ``int``, or an ``int32`` tensor of one
+    offset per batch row, which a CUDA graph replay reads anew.
     """
 
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"topk_select_kernel": TopKSelectKernel}
@@ -67,7 +71,12 @@ class TopKSelectFwdOp(Op):
         super().__init__(target=target)
 
     def forward(
-        self, logits: torch.Tensor, starts: torch.Tensor, ends: torch.Tensor
+        self,
+        logits: torch.Tensor,
+        starts: torch.Tensor,
+        ends: torch.Tensor,
+        *,
+        offset: int | torch.Tensor = 0,
     ) -> torch.Tensor:
         """Select each query row's ``top_k`` highest-scoring keys inside its window.
 
@@ -75,9 +84,12 @@ class TopKSelectFwdOp(Op):
             logits: Scores [batch, seq_len, seq_len_kv, kv_group], ``float32``.
             starts: First key of each row's window [batch, seq_len], ``int32``.
             ends: One past the last key of each row's window [batch, seq_len], ``int32``.
+            offset: Added to each selected position: an ``int``, or an ``int32`` tensor
+                [batch] of each batch row's.
 
         Returns:
-            Selected key positions [batch, seq_len, kv_group, top_k], ``int32``.
+            Selected key positions plus ``offset`` [batch, seq_len, kv_group, top_k],
+            ``int32``.
         """
         batch, seq_len, seq_len_kv, kv_group = logits.shape
         logits = logits.contiguous()
@@ -91,9 +103,10 @@ class TopKSelectFwdOp(Op):
                 kv_group=kv_group,
                 topk=self.top_k,
                 fill_value=self.fill_value,
+                offset_tensor=isinstance(offset, torch.Tensor),
                 dtype=logits.dtype,
                 out_dtype=self.out_dtype,
                 device=logits.device,
             ),
         )
-        return kernel(logits, starts, ends)
+        return kernel(logits, starts, ends, offset)
