@@ -53,6 +53,8 @@ GEMMFwdOp:
   # ViT-L/16's ImageNet-21k classifier over a 256-image batch: 21843 classes, an N that is not a
   # multiple of 8.
   - {M: 256, N: 21843, K: 1024, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: vit-l16-in21k-head}
+  # Qwen3.8-27B's stacked MLP gate and up projection over a 512-token prefill: four 128-row tiles.
+  - {M: 512, N: 34816, K: 5120, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-gate-up-pf512}
   # DeepSeek-V3 weight gradients over a 4096-token batch, dW = dY^T X: both operands are stored
   # token-major, so A is read transposed and B as stored (TN). One TT square covers the last layout.
   - {M: 2112, N: 7168, K: 4096, trans_a: true, trans_b: false, dtype_cases: [{T: bfloat16}], label: ds-v3-wgrad-qkv-a}
