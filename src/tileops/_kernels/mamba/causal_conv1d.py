@@ -27,7 +27,7 @@ import torch
 from tvm import DataType
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E
+from tileops._kernels.constants import LOG2E, MAX_GRID_YZ_BLOCKS
 from tileops._kernels.elementwise._division import approx_fdiv
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.mamba.call_spec import (
@@ -129,7 +129,6 @@ def _causal_conv1d_kernel(
         batch = T.dynamic("batch")
         pool = T.dynamic("pool")
         block_d = WARP_LANES * vec
-        grid_yz = 65535
         # Keep each filter/bias load within 16 bytes even when it is wider than x.
         weight_vec = min(vec, 128 // DataType(weight_dtype).bits)
         chunk = seg * steps
@@ -207,7 +206,7 @@ def _causal_conv1d_kernel(
             # Only the warp whose chunk holds a sequence's first token reads or writes that
             # sequence's state: it computes the sequence's first span outputs, even past its
             # chunk's end, and writes the final state last.
-            ys = T.min(T.ceildiv(T.ceildiv(total, chunk), warps), grid_yz)
+            ys = T.min(T.ceildiv(T.ceildiv(total, chunk), warps), MAX_GRID_YZ_BLOCKS)
             with T.Kernel(
                 T.ceildiv(dim, block_d),
                 ys,

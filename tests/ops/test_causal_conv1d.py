@@ -10,7 +10,6 @@ from tests.state_pool_guard import check_padded_slots_skipped
 from tests.workload_test_base import check
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba import CausalConv1dCall, CausalConv1dUpdateCall
-from tileops._kernels.mamba.causal_conv1d import _resident
 from tileops.backend import OpNotAvailableError
 from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
 from workloads.device import run_device
@@ -642,6 +641,8 @@ def test_causal_conv1d_prefill_keeps_a_thread_to_its_register_share(dim, dilatio
     """A build asks ptxas (``__launch_bounds__``) for the one-warp blocks an SM its config's
     register share and token rings allow, and a dilated build for none. One program serves
     every token count, and every call's output and state stay right."""
+    props = torch.cuda.get_device_properties(run_device())
+    regs, smem = props.regs_per_multiprocessor, props.shared_memory_per_multiprocessor
     op = None
     for seq_lens in runs:
         call = manifest_call(
@@ -660,8 +661,10 @@ def test_causal_conv1d_prefill_keeps_a_thread_to_its_register_share(dim, dilatio
     (kernel,) = op._entries_built("causal_conv1d").values()
     sources = [program.get_kernel_source() for program in kernel._generation.programs.values()]
     bounds = [b for s in sources for b in re.findall(r"__launch_bounds__\(([\d, ]+)\)", s)]
-    held = _resident(kernel.config, dilation, 2, kernel.build_target)
-    assert bounds == [f"32, {max(held, 1)}"]
+    cfg = kernel.config
+    ring = cfg["stages"] * cfg["seg"] * 32 * cfg["vec"] * 2
+    held = 1 if dilation > 1 else min(regs // (32 * 128), smem // ring)
+    assert bounds == [f"32, {held}"]
 
 
 @pytest.mark.smoke
