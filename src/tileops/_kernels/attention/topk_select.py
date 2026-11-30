@@ -999,11 +999,11 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         topk: Number of indices selected per row.
         fill_value: Index written to the slots a short window leaves unselected;
             ``None`` writes ``seq_len_kv``.
-        offset_tensor: Whether each call passes its offsets as a per-batch tensor rather
-            than one ``int``.
         dtype: Torch dtype of the input scores.
         out_dtype: Torch dtype of the emitted indices.
         config: Optional dict with "BLOCK_SIZE".
+        offset_tensor: Whether each call passes its offsets as a per-batch tensor rather
+            than one ``int``.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -1019,9 +1019,9 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
             call.kv_group,
             call.topk,
             call.fill_value,
-            call.offset_tensor,
             call.dtype,
             call.out_dtype,
+            offset_tensor=call.offset_tensor,
         )
 
     def __init__(
@@ -1032,10 +1032,11 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         kv_group: int,
         topk: int,
         fill_value: int | None,
-        offset_tensor: bool,
         dtype: torch.dtype,
         out_dtype: torch.dtype,
         config: dict | None = None,
+        *,
+        offset_tensor: bool = False,
     ):
         super().__init__()
         self.batch = batch

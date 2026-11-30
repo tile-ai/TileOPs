@@ -7,8 +7,9 @@ the last dimension only, and this op selects over ``seq_len_kv``, dim 2 of 4.
 Both libraries read one score row per query, which is ``seq_len_kv`` only while
 ``kv_group`` is 1, and fill a short window's slots with -1: a row filling with another
 index has neither tag, and a window not starting at 0 has no vLLM tag. Their row metadata
-is built once outside the timed call. Neither adds an offset to the positions it selects, so
-a row with one times each library's call followed by the torch add that offsets them.
+is built once outside the timed call. FlashInfer adds a per-row offset to the positions it
+selects, so a row with an offset passes it there; vLLM adds none, so its tag of such a row
+times the call followed by the torch add that offsets the selections.
 """
 
 import pytest
@@ -35,13 +36,19 @@ def _fills_with_minus_one(
     return workload.fill_value == -1 or bool((ends - starts >= workload.topk).all())
 
 
-def _flashinfer_topk(workload: TopKSelectCall, starts: torch.Tensor, ends: torch.Tensor):
+def _flashinfer_topk(
+    workload: TopKSelectCall,
+    starts: torch.Tensor,
+    ends: torch.Tensor,
+    offset: int | torch.Tensor,
+):
     """FlashInfer's indexer top-k, ``top_k_ragged_transform``, or None for a row it cannot
     serve.
 
     It selects ``[row_starts, row_starts + lengths)`` of each row and returns int32
-    positions plus ``offsets``. Windows from 0 pass no ``row_starts``, which its cluster
-    path, the fastest, requires.
+    positions plus ``offsets``, here each window's start plus the call's ``offset``, one per
+    batch row repeated over its queries when a tensor. Windows from 0 pass no ``row_starts``,
+    which its cluster path, the fastest, requires.
     """
     if workload.kv_group != 1 or not _fills_with_minus_one(workload, starts, ends):
         return None
@@ -49,10 +56,13 @@ def _flashinfer_topk(workload: TopKSelectCall, starts: torch.Tensor, ends: torch
     transform = flashinfer_op("top_k_ragged_transform")
     rows, topk = workload.batch * workload.seq_len, workload.topk
     starts, ends = starts.reshape(rows), ends.reshape(rows)
+    if isinstance(offset, torch.Tensor):
+        offset = offset.repeat_interleave(workload.seq_len)
+    offsets = starts + offset
     if bool((starts == 0).all()):
-        offsets, lengths, windows = torch.zeros_like(starts), ends, {}
+        lengths, windows = ends, {}
     else:
-        offsets, lengths, windows = starts, ends - starts, {"row_starts": starts}
+        lengths, windows = ends - starts, {"row_starts": starts}
 
     def fn(logits, *_):
         scores = logits.reshape(rows, workload.seq_len_kv)
@@ -124,8 +134,8 @@ def _vllm_topk(workload: TopKSelectCall, starts: torch.Tensor, ends: torch.Tenso
 
 
 def _offset(fn, offset: int | torch.Tensor):
-    """``fn`` with ``offset``, an ``int`` or one per batch row, added to the positions it
-    selects, its -1 fills left."""
+    """``fn``, a library top-k that adds no offset, with ``offset``, an ``int`` or one per
+    batch row, added to the positions it selects, its -1 fills left."""
     if fn is None or (isinstance(offset, int) and offset == 0):
         return fn
     shift = offset.view(-1, 1, 1, 1) if isinstance(offset, torch.Tensor) else offset
@@ -148,8 +158,11 @@ def test_topk_select_bench(case) -> None:
         "torch": case.reference,
         TORCH_COMPILE_TAG: compiled_reference(case.reference),
     }
-    for tag, adapter in ((FLASHINFER_TAG, _flashinfer_topk), (VLLM_TAG, _vllm_topk)):
-        fn = _offset(adapter(case.workload, inputs[1], inputs[2]), inputs[3])
+    adapters = (
+        (FLASHINFER_TAG, _flashinfer_topk(case.workload, *inputs[1:4])),
+        (VLLM_TAG, _offset(_vllm_topk(case.workload, inputs[1], inputs[2]), inputs[3])),
+    )
+    for tag, fn in adapters:
         if fn is not None:
             implementations[tag] = fn
 

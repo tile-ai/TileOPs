@@ -66,9 +66,9 @@ class TopKSelectWorkload(WorkloadBase):
             seq_len_kv = scores.shape[2]
             fill = self.fill(seq_len_kv)
             shift = _per_row(offset[0] if offset else 0)
-            got = torch.where(got == fill, got, got - shift)
-            expected = torch.where(expected == fill, expected, expected - shift)
             padding = got == fill
+            got = torch.where(padding, got, got - shift)
+            expected = torch.where(expected == fill, expected, expected - shift)
             assert (
                 padding | ((got >= starts[:, :, None, None]) & (got < ends[:, :, None, None]))
             ).all()

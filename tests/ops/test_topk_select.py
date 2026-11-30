@@ -174,6 +174,27 @@ def test_topk_select_offsets_each_batch_row_by_its_own(seq_len: int) -> None:
 
 
 @pytest.mark.smoke
+def test_topk_select_check_rejects_an_offset_fill() -> None:
+    """The workload's check fails a result whose filled slots hold ``fill_value + offset``,
+    -1 + 128, as a kernel adding the offset to every slot would write, and passes the
+    reference itself."""
+    batch, seq_len, seq_len_kv, topk, offset = 1, 4, 64, 32, 128
+    scores = torch.randn(batch, seq_len, seq_len_kv, 1)
+    ends = torch.tensor([[0, 5, 32, 64]], dtype=torch.int32)
+    starts = torch.zeros_like(ends)
+    workload = TopKSelectWorkload(
+        batch, seq_len, seq_len_kv, 1, topk, torch.float32, torch.int32, -1
+    )
+    inputs = (scores, starts, ends, offset)
+    expected = workload.ref_program(*inputs)
+    evidence = workload.verification(*inputs)
+    compare_outputs(expected, expected, evidence)
+    shifted_fill = torch.where(expected == -1, -1 + offset, expected)
+    with pytest.raises(AssertionError):
+        compare_outputs(shifted_fill, expected, evidence)
+
+
+@pytest.mark.smoke
 def test_topk_select_threshold_bucket_past_staging() -> None:
     """More keys share the topk-th score's bucket than the kernel stages; none is dropped.
 

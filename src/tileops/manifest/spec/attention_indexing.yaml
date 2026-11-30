@@ -156,11 +156,11 @@ TopKSelectFwdOp:
   # Qwen3.8-Flash-Next blocks): S_kv is the context over 4.
   # DeepSeek-V4-Flash places the entries after the prompt in a prefill and after the 128-slot
   # sliding window in a decode step.
-  - {B: 1, S: 4096, S_kv: 1024, G: 1, top_k: 512, fill_value: -1, offset: 4096, label: dsv4-flash-prefill-4k}
-  - {B: 1, S: 32768, S_kv: 8192, G: 1, top_k: 512, fill_value: -1, offset: 32768, label: dsv4-flash-prefill-32k}
-  - {B: 64, S: 1, S_kv: 8192, G: 1, top_k: 512, fill_value: -1, offset: 128, label: dsv4-flash-decode-b64}
+  - {B: 1, S: 4096, S_kv: 1024, G: 1, top_k: 512, fill_value: -1, offset: 4096, label: dsv4-flash-off-pf4k}
+  - {B: 1, S: 32768, S_kv: 8192, G: 1, top_k: 512, fill_value: -1, offset: 32768, label: dsv4-flash-off-pf32k}
+  - {B: 64, S: 1, S_kv: 8192, G: 1, top_k: 512, fill_value: -1, offset: 128, label: dsv4-flash-off-dec-b64}
   # Fewer compressed keys than top_k: a 100-token context.
-  - {B: 1, S: 1, S_kv: 25, G: 1, top_k: 512, fill_value: -1, offset: 128, label: dsv4-flash-short-ctx}
+  - {B: 1, S: 1, S_kv: 25, G: 1, top_k: 512, fill_value: -1, offset: 128, label: dsv4-flash-off-short-ctx}
   # A batch of decode requests whose offsets a CUDA graph replay reads from the device.
   - {B: 64, S: 1, S_kv: 8192, G: 1, top_k: 512, fill_value: -1, some: [offset], label: dsv4-flash-dec-b64-offs}
   - {B: 64, S: 2, S_kv: 8192, G: 1, top_k: 512, label: glm-5.3-flash-mtp-b64}
