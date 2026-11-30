@@ -69,7 +69,6 @@ class DSADecodeFixture(FixtureBase):
                     marks=pytest.mark.full,
                     id="rows-past-sms-see-topk",
                 ),
-                # Rows that fill fewer than half the SMs: a CTA pair shares each row's keys.
                 pytest.param(
                     2,
                     128,
@@ -86,6 +85,40 @@ class DSADecodeFixture(FixtureBase):
                     False,
                     marks=pytest.mark.full,
                     id="few-rows-see-topk",
+                ),
+                pytest.param(
+                    1,
+                    64,
+                    2,
+                    1024,
+                    512,
+                    64,
+                    512,
+                    1,
+                    1,
+                    1024,
+                    None,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="few-rows-key-tail",
+                ),
+                pytest.param(
+                    1,
+                    64,
+                    50,
+                    1024,
+                    512,
+                    0,
+                    640,
+                    1,
+                    1,
+                    1024,
+                    None,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
+                    id="pair-rows-see-topk",
                 ),
             ],
         ),
@@ -297,9 +330,11 @@ def test_dsa_decode_row_normalization(kernel, row) -> None:
     [
         # The bf16-no-tail shape, index-only with a sink over whole pairs.
         pytest.param(1, 7, 256, 128, True, marks=pytest.mark.smoke, id="sink-whole-pairs"),
+        pytest.param(1, 1, 1160, 640, True, marks=pytest.mark.full, id="one-row-split"),
         pytest.param(1, 9, 1000, 160, True, marks=pytest.mark.full, id="odd-block-past-topk"),
         pytest.param(1, 9, 1000, 200, True, marks=pytest.mark.full, id="both-blocks-ragged"),
         pytest.param(4, 2, 1000, 640, False, marks=pytest.mark.full, id="mtp-rows"),
+        pytest.param(4, 2, 1000, 552, True, marks=pytest.mark.full, id="split-odd-blocks"),
     ],
 )
 def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> None:
@@ -364,9 +399,9 @@ def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
         pytest.param(1, 7, 256, 64, 128, False, marks=pytest.mark.smoke, id="bf16-no-tail-shape"),
         # More rows than SMs: each CTA runs one row after another.
         pytest.param(1, 300, 1024, 64, 200, False, marks=pytest.mark.full, id="rows-past-sms"),
-        # Rows that fill fewer than half the SMs: a CTA pair shares each row's keys.
         pytest.param(4, 2, 1024, 64, 640, False, marks=pytest.mark.full, id="few-rows"),
         pytest.param(2, 3, 1024, 128, 512, True, marks=pytest.mark.full, id="few-rows-causal"),
+        pytest.param(1, 50, 1024, 64, 640, False, marks=pytest.mark.full, id="pair-rows"),
         # More rows than SMs with an odd block count: a row of one block leaves consumer 1
         # no odd block to score. A topk that is not a multiple of 4 scans one slot a thread.
         pytest.param(1, 300, 1024, 64, 190, False, marks=pytest.mark.full, id="rows-past-sms-odd"),

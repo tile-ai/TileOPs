@@ -512,6 +512,9 @@ DSADenseFwdOp:
   - {B: 1, S: 32768, S_kv: 33024, H: 64, H_kv: 1, D: 512, K: 384, dim_tail: 0, stride_kv: 1, q_start_index_s: 33024, is_causal: false, some: [attn_sink], dtype_cases: [{T: bfloat16}], label: dsv4-flash-hca-32k}
   # MTP verification over a 32k context: kv is the 128-row window and 8192 entries.
   - {B: 16, S: 2, S_kv: 8320, H: 64, H_kv: 1, D: 512, K: 640, dim_tail: 0, stride_kv: 1, q_start_index_s: 8320, is_causal: false, some: [attn_sink], dtype_cases: [{T: bfloat16}], label: dsv4-flash-csa-mtp}
+  # Decode of one token over a 4096-token context: kv is the 128-row window and the 1032 entries
+  # a 4128-position cache holds.
+  - {B: 1, S: 1, S_kv: 1160, H: 64, H_kv: 1, D: 512, K: 640, dim_tail: 0, stride_kv: 1, q_start_index_s: 1160, is_causal: false, some: [attn_sink], dtype_cases: [{T: bfloat16}], label: dsv4-flash-csa-decode}
   roofline:
     func: tileops._perf.formulas.dsa_decode_roofline
 
