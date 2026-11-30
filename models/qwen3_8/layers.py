@@ -61,10 +61,33 @@ class GatedDeltaNet:
     ``in_proj`` stacks the rows of HF's ``in_proj_qkv``, ``in_proj_z``, ``in_proj_b`` and
     ``in_proj_a``. ``A_log`` and ``dt_bias`` are float32. ``norm`` is HF's per-head output
     norm weight repeated over the value heads: the norm runs head by head over a token's
-    whole row, reading the gate ``z`` where it lies in the projection.
+    whole row, reading the gate ``z`` where it lies in the projection. ``conv_state`` and
+    ``state`` are this layer's entries of :meth:`states`.
     """
 
-    def __init__(self, cfg: Qwen3_8Config, device: torch.device) -> None:
+    @staticmethod
+    def states(cfg: Qwen3_8Config, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        """The zeroed causal-conv and recurrent states of every Gated DeltaNet layer, each kind
+        one tensor indexed by the layer's rank among them, so one fill clears each kind."""
+        layers = cfg.layer_types.count(LINEAR_ATTENTION)
+        key_dim = cfg.linear_num_key_heads * cfg.linear_key_head_dim
+        conv_dim = 2 * key_dim + cfg.linear_num_value_heads * cfg.linear_value_head_dim
+        dim = cfg.linear_key_head_dim
+        conv_state = torch.zeros(
+            layers, 1, conv_dim, cfg.linear_conv_kernel_dim - 1, dtype=torch.bfloat16, device=device
+        )
+        state = torch.zeros(
+            layers, 1, cfg.linear_num_value_heads, dim, dim, dtype=torch.float32, device=device
+        )
+        return conv_state, state
+
+    def __init__(
+        self,
+        cfg: Qwen3_8Config,
+        device: torch.device,
+        conv_state: torch.Tensor,
+        state: torch.Tensor,
+    ) -> None:
         self.key_dim = cfg.linear_num_key_heads * cfg.linear_key_head_dim
         self.value_dim = cfg.linear_num_value_heads * cfg.linear_value_head_dim
         self.conv_dim = 2 * self.key_dim + self.value_dim
@@ -77,19 +100,10 @@ class GatedDeltaNet:
         self.dt_bias: torch.Tensor
         self.norm: torch.Tensor
         self.out_proj: torch.Tensor
-        width = cfg.linear_conv_kernel_dim
-        self.conv_state = torch.zeros(
-            1, self.conv_dim, width - 1, dtype=torch.bfloat16, device=device
-        )
-        self.state = torch.zeros(
-            1, self.value_heads, self.head_dim, self.head_dim, dtype=torch.float32, device=device
-        )
+        self.conv_state = conv_state
+        self.state = state
         self.has_state = torch.ones(1, dtype=torch.bool, device=device)
         self.slot = torch.zeros(1, dtype=torch.int32, device=device)
-
-    def reset(self) -> None:
-        self.conv_state.zero_()
-        self.state.zero_()
 
     def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
         tokens = x.shape[0]
@@ -145,9 +159,6 @@ class GatedAttention:
         self.v_cache = torch.zeros(shape, dtype=torch.bfloat16, device=device)
         self.block_table = torch.arange(pages, dtype=torch.int32, device=device).view(1, pages)
 
-    def reset(self) -> None:
-        """Nothing to clear: attention reads only the cache rows below ``cache_seqlens``."""
-
     def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
         tokens = x.shape[0]
         h, hkv, d = self.heads, self.kv_heads, self.head_dim
@@ -186,24 +197,31 @@ class DecoderLayer:
 
     A call takes the previous layer's ``(out, residual)`` and returns its own; the layer's
     hidden state, HF's decoder-layer output, is ``out + residual``. The first layer takes
-    ``residual=None`` and ``x`` the embeddings.
+    ``residual=None`` and ``x`` the embeddings. A Gated DeltaNet layer takes its entries of
+    ``gdn_states``, the tensors :meth:`GatedDeltaNet.states` returns.
     """
 
     def __init__(
-        self, cfg: Qwen3_8Config, layer_id: int, max_seq_len: int, device: torch.device
+        self,
+        cfg: Qwen3_8Config,
+        layer_id: int,
+        max_seq_len: int,
+        device: torch.device,
+        gdn_states: tuple[torch.Tensor, torch.Tensor],
     ) -> None:
         self.layer_id = layer_id
         self.input_norm: torch.Tensor
         self.post_norm: torch.Tensor
         if cfg.layer_types[layer_id] == LINEAR_ATTENTION:
-            self.mixer: GatedDeltaNet | GatedAttention = GatedDeltaNet(cfg, device)
+            rank = cfg.layer_types[:layer_id].count(LINEAR_ATTENTION)
+            conv_state, state = gdn_states
+            self.mixer: GatedDeltaNet | GatedAttention = GatedDeltaNet(
+                cfg, device, conv_state[rank], state[rank]
+            )
         else:
             self.mixer = GatedAttention(cfg, max_seq_len, device)
         self.gate_up_proj: torch.Tensor
         self.down_proj: torch.Tensor
-
-    def reset(self) -> None:
-        self.mixer.reset()
 
     def __call__(
         self, ops: ModelOps, x: torch.Tensor, residual: torch.Tensor | None, step: Step
