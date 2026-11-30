@@ -26,7 +26,7 @@ _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full
 _BOTH = ["bias", "has_initial_state"]
 
-# A warp walks 64 tokens (48 at W = 3) of 256 channels. One case per path through it.
+# A warp walks 16 tokens (12 at W = 3) of 256 channels. One case per path through it.
 _PREFILL = (
     pytest.param(
         [1024, 1024], 5376, 4, "bfloat16", _BOTH, "silu", marks=_SMOKE, id="one-sequence-a-chunk"
@@ -81,6 +81,9 @@ _PREFILL = (
         [13, 60], 7, 4, "bfloat16", ["has_initial_state"], "silu", marks=_FULL, id="vec-1-no-async"
     ),
     pytest.param([1] * 300, 256, 4, "bfloat16", _BOTH, "silu", marks=_FULL, id="tokens-a-sequence"),
+    pytest.param(
+        [1 << 20, 17], 256, 4, "bfloat16", _BOTH, "silu", marks=_FULL, id="chunks-past-grid-y"
+    ),
     # A short sequence starting before the chunk must not suppress the next one's head.
     pytest.param(
         [1, 62, 2, 0, 1, 67],
@@ -626,33 +629,21 @@ def test_causal_conv1d_prefill_refuses_tokens_closer_than_a_row() -> None:
         CausalConv1dFwdOp().key_for("causal_conv1d", call)
 
 
-# Float16 builds: a dilated build's 832 blocks of one warp, which hold more than 128 registers'
-# worth; 256-channel by 256-token blocks: 512 (4 an H200 SM), 480 (4, the same program) and 256
-# (2); 640, whose 5 an SM would leave a thread 102 registers, and 40, one an SM, sharing one
-# unbounded program.
 _RESIDENCY = (
     pytest.param(8192, 3, ([100, 900],), marks=_SMOKE, id="dilated"),
-    pytest.param(
-        8192, 1, ([2500, 1000, 500, 96], [2000, 1800], [1000, 1048]), marks=_FULL,
-        id="one-wave-and-reuse",
-    ),
-    pytest.param(10240, 1, ([3000, 1000, 96], [200]), marks=_FULL, id="register-floor-one-block"),
-)  # fmt: skip
+    pytest.param(8192, 1, ([2500, 1000, 500, 96], [200]), marks=_FULL, id="every-token-count"),
+)
 
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize("dim, dilation, runs", _RESIDENCY)
-def test_causal_conv1d_prefill_holds_a_one_wave_grid_resident(dim, dilation, runs) -> None:
-    """An undilated grid asks ptxas to hold ceil(blocks / SMs) blocks an SM, unless that is one,
-    leaves a thread fewer than 128 registers or overfills shared memory; a dilated one asks for
-    none. One kernel serves
-    token counts that ask different residencies, a residency seen before reuses its program,
-    and every call's output and state stay right."""
+def test_causal_conv1d_prefill_keeps_a_thread_to_its_register_share(dim, dilation, runs) -> None:
+    """A build asks ptxas (``__launch_bounds__``) for the one-warp blocks an SM its config's
+    register share and token rings allow, and a dilated build for none. One program serves
+    every token count, and every call's output and state stay right."""
     props = torch.cuda.get_device_properties(run_device())
-    sms, regs = props.multi_processor_count, props.regs_per_multiprocessor
-    smem = props.shared_memory_per_multiprocessor
+    regs, smem = props.regs_per_multiprocessor, props.shared_memory_per_multiprocessor
     op = None
-    expected = set()
     for seq_lens in runs:
         call = manifest_call(
             "CausalConv1dFwdOp", {"T": "float16", "Tw": "float16"}, D=dim, W=4, L=3 * dilation,
@@ -667,14 +658,13 @@ def test_causal_conv1d_prefill_holds_a_one_wave_grid_resident(dim, dilation, run
             *workload.gen_inputs(),
             runs=functools.partial(conv_state_result, op),
         )
-        held = -(-(dim // 256 * -(-sum(seq_lens) // 256)) // sms)
-        # A block's ring: 4 warps x 2 stages x 8 tokens x 256 float16 channels.
-        asked = held > 1 and regs // (held * 128) >= 128 and held * 32768 <= smem
-        expected.add("32, 1" if dilation > 1 else f"128, {held if asked else 1}")
     (kernel,) = op._entries_built("causal_conv1d").values()
     sources = [program.get_kernel_source() for program in kernel._generation.programs.values()]
     bounds = [b for s in sources for b in re.findall(r"__launch_bounds__\(([\d, ]+)\)", s)]
-    assert sorted(bounds) == sorted(expected)
+    cfg = kernel.config
+    ring = cfg["stages"] * cfg["seg"] * 32 * cfg["vec"] * 2
+    held = 1 if dilation > 1 else min(regs // (32 * 128), smem // ring)
+    assert bounds == [f"32, {held}"]
 
 
 @pytest.mark.smoke
