@@ -120,7 +120,9 @@ TopKSelectFwdOp:
   # place them in different slots. A window holding fewer than top_k positions selects all
   # of them and fills the rest with fill_value. flashinfer.top_k takes no such window;
   # DeepSeek-V4-Flash inference/model.py Indexer.forward selects topk(min(k, n)) and fills
-  # with -1, the index its sparse attention skips, and adds offset to the positions it selects.
+  # with -1, the index its sparse attention skips. offset is added to the positions selected:
+  # one int, as Indexer.forward adds its int offset, or a tensor of one per batch row, as
+  # flashinfer.top_k_ragged_transform adds its offsets argument, one int32 per score row.
   family: attention
   status: implemented
   ref_api: flashinfer.top_k
@@ -136,7 +138,7 @@ TopKSelectFwdOp:
       starts: {dtype: int32, shape: "[B, S]", values: "full((B, S), 0)", requires: ["in_range(0, S_kv + 1)"]}
       ends: {dtype: int32, shape: "[B, S]", values: "full((B, S), S_kv)", requires: ["in_range(0, S_kv + 1)"]}
       # Added to each selected position, not to fill_value: the keys follow offset others. A
-      # tensor holds one offset per batch row.
+      # tensor holds one offset per batch row, which all of that row's S queries share.
       offset: {type: "int | Tensor", dtype: int32, shape: "[B]", default: 0, kw_only: true, contiguous: true, values: "random_ints((B,), 0, 2 * S_kv)", requires: ["in_range(0, 2147483647 - S_kv)"]}
     outputs:
       indices: {dtype: int32, shape: "[B, S, G, top_k]"}
@@ -161,7 +163,8 @@ TopKSelectFwdOp:
   - {B: 64, S: 1, S_kv: 8192, G: 1, top_k: 512, fill_value: -1, offset: 128, label: dsv4-flash-off-dec-b64}
   # Fewer compressed keys than top_k: a 100-token context.
   - {B: 1, S: 1, S_kv: 25, G: 1, top_k: 512, fill_value: -1, offset: 128, label: dsv4-flash-off-short-ctx}
-  # A batch of decode requests whose offsets a CUDA graph replay reads from the device.
+  # A batch of decode requests whose offsets a CUDA graph replay reads from the device: one
+  # query a batch row, so one offset per score row, as top_k_ragged_transform's offsets.
   - {B: 64, S: 1, S_kv: 8192, G: 1, top_k: 512, fill_value: -1, some: [offset], label: dsv4-flash-dec-b64-offs}
   - {B: 64, S: 2, S_kv: 8192, G: 1, top_k: 512, label: glm-5.3-flash-mtp-b64}
   - {B: 1, S: 4096, S_kv: 1024, G: 1, top_k: 512, label: qwen3.8-flash-prefill}
