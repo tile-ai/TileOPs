@@ -36,10 +36,6 @@ from tileops._kernels.tiling import align_up, grouped_tile_id
 
 __all__ = ["GEMMFP8Block128WaveFwdKernel", "GEMMFP81D2DFwdKernel"]
 
-# The 1D2D program's A-scale staging, which its shared-memory model must count the same way.
-# K-steps one staging covers, the most that divides ``ceil(K/128)``: eight fp32 of a
-# row-major ``scale_a`` row fill one 32-byte sector, four are TMA's 16-byte unit.
-_SCALE_A_GROUPS = (16, 8, 4)
 # Buffers of the A-scale ring, so one group is written while the other is read.
 _SCALE_A_BUFFERS = 2
 # One M wave of the wave program, the rows its two consumer warpgroups cover with one 64-row
@@ -51,6 +47,20 @@ _WAVE_M = 128
 # the alignment a TMA shared-memory destination needs.
 _WAVE_SCALE_BUFFERS = 2
 _WAVE_SCALE_B_SPAN = 32
+
+
+def _scale_a_group(scale_k: int) -> int:
+    """The K steps one ``scale_a`` staging of the 1D2D program covers, which its shared-memory
+    model must count the same way, for ``scale_k`` K steps.
+
+    The most of eight and four that divides ``scale_k``: eight fp32 of a row-major ``scale_a``
+    row fill one 32-byte sector, four are TMA's 16-byte unit. Sixteen K steps staged at once
+    only where they are all of K: a loop over 16-step groups issues more instructions per K
+    step than one over 8-step groups.
+    """
+    if scale_k == 16:
+        return 16
+    return next(g for g in (8, 4) if scale_k % g == 0)
 
 
 def _wave_scale_group(n: int, k: int, scale_b_per_row: bool) -> "int | str":
@@ -137,7 +147,7 @@ def _gemm_fp8_1d2d_kernel(
     block_k = 128
     dtype, out_dtype, accum_dtype = "float8_e4m3fn", "bfloat16", "float"
     scale_k = (k + block_k - 1) // block_k
-    scale_a_group = next(g for g in _SCALE_A_GROUPS if scale_k % g == 0)
+    scale_a_group = _scale_a_group(scale_k)
 
     @tilelang.jit(
         out_idx=[-1],
@@ -1492,7 +1502,7 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         block_k = 128
         align = SHARED_BUFFER_ALIGN_BYTES
         scale_k = -(-self.k // block_k)
-        scale_a_group = next(g for g in _SCALE_A_GROUPS if scale_k % g == 0)
+        scale_a_group = _scale_a_group(scale_k)
         per_stage = (block_m + block_n) * block_k
         # The mbarriers' unit, the two ``scale_a`` buffers and the ``scale_b`` row, each
         # rounded up to whole units.
