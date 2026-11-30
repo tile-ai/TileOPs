@@ -13,7 +13,13 @@ host work of moving the step and copying the token in and the logits out, and th
 derived tensors: DeepSeek-V4-Flash's key indices, which its prefill seconds leave out as well,
 and GLM-5.3-Flash's pool counts and tail indices.
 
-Usage: ``python scripts/model_throughput.py --output model_throughput.json``
+Flash-Next's rows time individual components eagerly, with published channel widths and
+a reduced PLE vocabulary. They are not full-model throughput. Reset, prefix preparation,
+weight loading and Step construction are outside timing; decode advances fresh state
+after each measured context. Model correctness tests gate the nightly report's numbers.
+
+Usage: ``python scripts/model_throughput.py --output model_throughput.json``.
+Select a row with ``--models qwen3_8_flash_next/qsa``; omit it to run every nightly row.
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ import statistics
 import time
 import traceback
 from collections.abc import Callable, Sequence
+from dataclasses import asdict
 from pathlib import Path
 
 import torch
@@ -37,9 +44,15 @@ from models.glm5_next import Glm5NextConfig, Glm5NextForCausalLM
 from models.glm5_next import loader as glm_loader
 from models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from models.qwen3_8 import loader as qwen_loader
+from models.qwen3_8_flash_next import loader as flash_next_loader
+from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
+from models.qwen3_8_flash_next.layers import PLE, QSA, GatedResidual, QSAIndexer
+from models.qwen3_8_flash_next.layers import Step as FlashNextStep
+from models.qwen3_8_flash_next.ops import ModelOps as FlashNextOps
 from workloads.models import deepseek_v4_flash as deepseek_reference
 from workloads.models import glm5_next as glm_reference
 from workloads.models import qwen3_8 as qwen_reference
+from workloads.models import qwen3_8_flash_next as flash_next_reference
 
 PREFILL_LENGTHS = (512, 2048, 4096)
 DECODE_STEPS = 32
@@ -380,10 +393,97 @@ def _qwen3_8(device: torch.device) -> dict:
     }
 
 
+def _flash_next(kind: str, device: torch.device) -> dict:
+    """One Flash-Next component, with cache preparation outside each timed sample.
+
+    Stateful calls advance once per token range; each reading starts from a reset cache.
+    The GR branch row includes both mixing and injection of a supplied branch tensor.
+    Indexer selection is timed separately as well as inside the complete QSA branch.
+    """
+    cfg, total = Qwen3_8FlashNextConfig(), max(PREFILL_LENGTHS)
+    case = flash_next_reference.make_case(
+        "qsa" if kind == "indexer" else kind, asdict(cfg), total + DECODE_STEPS, device
+    )
+    ops = FlashNextOps(cfg)
+    weights = case.rounded.state_dict()
+    if kind in ("residual", "final"):
+        component = GatedResidual(cfg, use_combine=kind != "final")
+        flash_next_loader.load_gated_residual(component, weights)
+    elif kind == "ple":
+        component = PLE(cfg, device)
+        flash_next_loader.load_ple(component, weights)
+    elif kind == "indexer":
+        component = QSAIndexer(cfg, total + DECODE_STEPS, device)
+        flash_next_loader.load_indexer(component, case.rounded.indexer.state_dict())
+    else:
+        component = QSA(cfg, total + DECODE_STEPS, device)
+        flash_next_loader.load_qsa(component, weights)
+    branch = case.x[:, : cfg.hidden_size].contiguous() if kind == "residual" else None
+
+    def call(step: FlashNextStep) -> torch.Tensor:
+        x = case.x[step.start_pos : step.end_pos]
+        if kind in ("residual", "final"):
+            mixed, injection = component.mix(ops, x)
+            if injection is None:
+                return mixed
+            return component.combine(ops, x, branch[step.start_pos : step.end_pos], injection)
+        if kind == "ple":
+            return component(ops, x, case.tokens[step.start_pos : step.end_pos], step)
+        out = component(ops, x, step)
+        return out[0] if kind == "qsa" else out
+
+    def reset() -> None:
+        if kind not in ("residual", "final"):
+            component.reset()
+
+    def measure(prepare: Callable[[], None], run: Callable[[], list[torch.Tensor]]) -> float:
+        prepare()
+        _check_finite(run())  # Warm the exact call shapes before measuring.
+
+        def reading() -> float:
+            prepare()
+            outputs, seconds = _timed(run)
+            _check_finite(outputs)
+            return seconds
+
+        return _median_of_three(reading)
+
+    prefill_steps = {n: FlashNextStep.build(0, n, case.cos, case.sin) for n in PREFILL_LENGTHS}
+    prefill = {
+        str(n): n / measure(reset, lambda step=step: [call(step)])
+        for n, step in prefill_steps.items()
+    }
+    decode = {}
+    for context in sorted({min(PREFILL_LENGTHS), total}):
+        steps = [
+            FlashNextStep.build(context + i, 1, case.cos, case.sin) for i in range(DECODE_STEPS)
+        ]
+
+        def prepare(context=context) -> None:
+            reset()
+            call(prefill_steps[context])
+
+        seconds = measure(prepare, lambda steps=steps: [call(step) for step in steps])
+        decode[str(context)] = DECODE_STEPS / seconds
+    return {
+        "run": "component (eager; PLE vocab base 67)" if kind == "ple" else "component (eager)",
+        "test_suite": "qwen3_8_flash_next_components",
+        "prefill_tokens_per_s": prefill,
+        "decode_tokens_per_s": decode,
+        "config": asdict(cfg),
+        "decode_steps": DECODE_STEPS,
+        "timing": "median of 3 synchronized wall readings after warmup; reset, prefix and Step excluded",
+    }
+
+
 _MODELS = {
     "deepseek_v4_flash": _deepseek_v4_flash,
     "qwen3_8": _qwen3_8,
     "glm5_next": _glm5_next,
+    **{
+        f"qwen3_8_flash_next/{kind}": functools.partial(_flash_next, kind)
+        for kind in ("residual", "final", "ple", "indexer", "qsa")
+    },
 }
 
 
@@ -393,11 +493,17 @@ def main() -> int:
     midway still lists it. Exit 1 if a model failed, its result then ``{"error": ...}``."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", required=True, help="Path of the JSON to write")
-    output = Path(parser.parse_args().output)
+    parser.add_argument(
+        "--models", nargs="+", choices=list(_MODELS), help="Rows to run (default: all)"
+    )
+    args = parser.parse_args()
+    output = Path(args.output)
+    selected = args.models if args.models is not None else list(_MODELS)
     device = indexed_device("cuda")
-    results = {name: {"error": "the run did not finish"} for name in _MODELS}
+    results = {name: {"error": "the run did not finish"} for name in selected}
     output.write_text(json.dumps(results, indent=2) + "\n")
-    for name, run in _MODELS.items():
+    for name in selected:
+        run = _MODELS[name]
         try:
             with torch.inference_mode():
                 results[name] = run(device)

@@ -949,6 +949,32 @@ def test_a_run_without_throughput_has_no_throughput_section(report):
     assert "## Model Throughput" not in _report(report)
 
 
+def _component_throughput_section(report, models):
+    result = {
+        **_THROUGHPUT["qwen3_8"],
+        "run": "component (eager)",
+        "test_suite": "qwen3_8_flash_next_components",
+    }
+    md = _report(report, models=models, throughput={"qwen3_8_flash_next/qsa": result})
+    return md[md.index("## Model Throughput") :]
+
+
+def test_component_timings_are_shown_when_the_shared_suite_passes(report):
+    section = _component_throughput_section(report, {"qwen3_8_flash_next_components": _PASSED})
+    assert "Component rows measure only the named component" in section
+    assert "**qwen3_8_flash_next/qsa** | component (eager) | 10,331" in section
+
+
+@pytest.mark.parametrize("status", ["failed", "missing"])
+def test_component_timings_are_withheld_without_a_passing_suite(report, status):
+    models = (
+        {} if status == "missing" else {"qwen3_8_flash_next_components": {**_PASSED, "failed": 1}}
+    )
+    section = _component_throughput_section(report, models)
+    assert "**qwen3_8_flash_next/qsa** | withheld: its model tests did not pass" in section
+    assert "10,331" not in section
+
+
 def test_a_missing_throughput_file_reports_no_results(tmp_path):
     """A timing run killed before it writes its JSON reports that, not an empty table."""
     out = tmp_path / "report.md"
