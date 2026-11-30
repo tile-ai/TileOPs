@@ -2615,6 +2615,36 @@ def test_gemm_coop2_several_tiles_a_cta_stage_the_widest_chunk_of_the_deepest_ri
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
+    ("m", "n", "k", "tile"),
+    [
+        pytest.param(400, 9480, 512, ("pingpong", 176), marks=pytest.mark.smoke, id="fills-better"),
+        pytest.param(400, 5808, 512, ("coop2", 176), marks=pytest.mark.full, id="fills-alike"),
+        pytest.param(400, 9480, 520, ("coop2", 192), marks=pytest.mark.full, id="k-tail"),
+        pytest.param(
+            384, 12000, 1024, ("coop2", 192), marks=pytest.mark.full, id="three-row-tiles"
+        ),
+    ],
+)
+def test_gemm_four_row_tiles_run_ping_pong_tiles_where_they_fill_the_waves_better(
+    m: int, n: int, k: int, tile: tuple
+) -> None:
+    """On a 132-SM H200 a grid of four row tiles, the last one 16 rows, runs 176-wide ping-pong
+    tiles where they fill the waves better than the coop2 tile and K is whole 64-wide steps;
+    where they fill them alike, or K ends in a partial step, it keeps the coop2 tile. A grid
+    of three row tiles keeps the coop2 tile though 176-wide ping-pong tiles would fill its
+    waves better. Every stored output matches the reference."""
+    call = GEMMCall(m=m, n=n, k=k, dtype=torch.bfloat16, trans_b=True, device=run_device())
+    workload = GEMMWorkload(m, n, k, torch.bfloat16, False, True)
+    op = GEMMFwdOp(target=BUILTIN)
+    config = op.kernel_for("gemm", lambda: call).config
+    if call.calibration == "h200" and call.sm_count == 132:
+        assert (config.get(tile[0]), config["block_n"]) == (True, tile[1])
+    check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
     ("m", "n", "k", "trans_b", "tile"),
     [
         # Split-K over 128-wide K steps: 100 rows load as 104, two swizzle atoms a step.

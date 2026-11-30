@@ -443,17 +443,23 @@ def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) 
     """The ping-pong config to run in place of a coop2 tile, or None to keep coop2.
 
     The ping-pong tile is 176 or 192 wide, taken where it fills the waves at least as well
-    as the coop2 width, by a fill margin past 64 K steps when the widths differ.
-    Under 8 K steps or 8 row tiles coop2 stays.
+    as the coop2 width, by a fill margin past 64 K steps when the widths differ. Under 8 row
+    tiles it must fill them better, over whole 64-wide K steps: there it ran no faster than
+    coop2 at an equal fill, and slower with a partial last K step. Under 4 row tiles coop2
+    stays, as ping-pong ran faster on some shapes and slower on others; under 8 K steps
+    coop2 stays.
     """
     k_steps = math.ceil(k / 64)
+    rows = math.ceil(m / 128)
     # The ping-pong epilogue stores through TMA, which needs 16-byte output rows.
-    if k_steps < 8 or math.ceil(m / 128) < 8 or n % 8:
+    if k_steps < 8 or rows < 4 or n % 8 or (rows < 8 and k % 64):
         return None
     width = max((176, 192), key=lambda bn: (_tile_fill(m, n, bn, sm_count), bn))
     wider_margin = {176: 0.01, 192: 0.05}[width]
     margin = 0.0 if k_steps <= 64 or width == coop2_block_n else wider_margin
-    if _tile_fill(m, n, width, sm_count) < _tile_fill(m, n, coop2_block_n, sm_count) + margin:
+    fill = _tile_fill(m, n, width, sm_count)
+    coop2_fill = _tile_fill(m, n, coop2_block_n, sm_count)
+    if fill < coop2_fill + margin or (rows < 8 and fill <= coop2_fill):
         return None
     # Widest chunk dividing the tile in 16-byte TMA rows that keeps 192 unspilled.
     stage_n = 16 if width == 176 else 32
