@@ -488,18 +488,45 @@ def _prefill_op(workload: MoEGroupedGEMMMXFP4Workload, inputs: tuple):
     return op
 
 
+# Tight runs of mean 14 rows over 136 experts: the prefill program's 32-row tiles, 16- and
+# 32-token tasks, runs over two tiles and empty experts; a 256-column weight tile of each expert
+# gives every SM a task, so the program runs 256-row weight tiles of two 64-row blocks a
+# warp-group.
+WIDE_SIZES = [5, 0, 13, 1, 30, 9, 40, 16] * 17
+
+
+def _wide_prefill_op(workload: MoEGroupedGEMMMXFP4Workload, inputs: tuple):
+    """``_prefill_op``, whose plan takes 256-row weight tiles."""
+    op = _prefill_op(workload, inputs)
+    assert next(op.iter_kernels()).prefill_tile(inputs[0].shape[0])[1] == 256
+    return op
+
+
 def _row_reference_case(path: str, n: int, k: int):
     """``SIZES``' rows, one expert id a row, that fold each weight row to one reference: in
     aligned 128-row runs, which decode into shared memory, or in tight runs, which take the
-    prefill program; the workload and the builder of the op that serves them."""
+    prefill program; ``WIDE_SIZES``' and ``wide-64``'s tight runs take it on 256-row weight
+    tiles, on 32- and 64-row tiles. The workload and the builder of the op that serves them."""
     if path == "shared-decode":
         return _aligned_workload(n, k), _shared_decode_op
-    return _contiguous_workload(contiguous_layout("tight", "per_row"), SIZES, N=n, K=k), _prefill_op
+    layout = contiguous_layout("tight", "per_row")
+    if path == "prefill-wide":
+        return _contiguous_workload(layout, WIDE_SIZES, N=n, K=k), _wide_prefill_op
+    if path == "prefill-wide-64":
+        sizes = PREFILL_SIZES["wide-64"]
+        return _contiguous_workload(layout, sizes, N=n, K=k), _wide_prefill_op
+    return _contiguous_workload(layout, SIZES, N=n, K=k), _prefill_op
 
 
 _ROW_REFERENCE_PATHS = [
     pytest.param("shared-decode", marks=pytest.mark.smoke, id="shared-decode"),
     pytest.param("prefill", marks=pytest.mark.full, id="prefill"),
+]
+# The paths and the prefill program on 256-row weight tiles: each block's references and the
+# sub-block contraction of a block's task accumulators.
+_BLOCK_REFERENCE_PATHS = [
+    *_ROW_REFERENCE_PATHS,
+    pytest.param("prefill-wide", marks=pytest.mark.full, id="prefill-wide"),
 ]
 
 
@@ -541,6 +568,8 @@ PREFILL_SIZES = {
     "tile-128": [16 * w - 3 for w in range(1, 9)] + [0, 300],
     "tile-32": [5, 13, 30, 0, 9, 40, 16, 7],
     "tile-64": [20, 50, 40, 3, 0, 70, 24],
+    "wide-32": WIDE_SIZES,
+    "wide-64": [20, 50, 40, 3, 70, 0, 24] * 21,
 }
 
 
@@ -550,27 +579,66 @@ PREFILL_SIZES = {
     ("sizes", "metadata_kind", "n", "k", "tile"),
     [
         pytest.param(
-            "sizes", "physical_psum", 256, 2048, 128, marks=pytest.mark.smoke, id="sizes-psum-k2048"
+            "sizes",
+            "physical_psum",
+            256,
+            2048,
+            (128, 128),
+            marks=pytest.mark.smoke,
+            id="sizes-psum-k2048",
+        ),
+        pytest.param(
+            "wide-32",
+            "physical_psum",
+            256,
+            2048,
+            (32, 256),
+            marks=pytest.mark.full,
+            id="wide-32-k2048",
+        ),
+        pytest.param(
+            "wide-32",
+            "physical_psum",
+            200,
+            2048,
+            (32, 256),
+            marks=pytest.mark.full,
+            id="wide-32-n200",
         ),
         pytest.param(
             "tile-128",
             "physical_psum",
             256,
             2048,
-            128,
+            (128, 128),
             marks=pytest.mark.full,
             id="tile-128-psum-k2048",
         ),
         pytest.param(
-            "tile-32", "per_row", 256, 4096, 32, marks=pytest.mark.full, id="tile-32-per-row-k4096"
+            "tile-32",
+            "per_row",
+            256,
+            4096,
+            (32, 128),
+            marks=pytest.mark.full,
+            id="tile-32-per-row-k4096",
         ),
         pytest.param(
-            "tile-64", "physical_psum", 328, 2048, 64, marks=pytest.mark.full, id="tile-64-n328"
+            "tile-64",
+            "physical_psum",
+            328,
+            2048,
+            (64, 128),
+            marks=pytest.mark.full,
+            id="tile-64-n328",
+        ),
+        pytest.param(
+            "wide-64", "per_row", 256, 4096, (64, 256), marks=pytest.mark.full, id="wide-64-k4096"
         ),
     ],
 )
 def test_mxfp4_grouped_gemm_prefill_runs_tasks_of_every_width(
-    sizes: str, metadata_kind: str, n: int, k: int, tile: int
+    sizes: str, metadata_kind: str, n: int, k: int, tile: tuple[int, int]
 ) -> None:
     """Tight runs of more than four rows an expert under e8m0 scales, K a multiple of 2048,
     take the prefill program on row tiles holding twice the mean run: each task contracts its
@@ -583,18 +651,26 @@ def test_mxfp4_grouped_gemm_prefill_runs_tasks_of_every_width(
     300 rows over three tiles (mean 85); ``tile-32``: 16- and 32-token tasks and 40 rows over
     two tiles (mean 15); ``tile-64``: 16-, 32-, 48- and 64-token tasks of 64-row tiles (40 rows
     take the 48-token width and three 16-row boxes), a run over two tiles (mean 30) and a last
-    weight tile holding 72 of N's columns."""
+    weight tile holding 72 of N's columns; ``wide-32``: 16- and 32-token tasks, a run over two
+    tiles and empty experts over 136 experts (mean 14), and at N = 200 a last 64-row block
+    holding 8 of N's columns; ``wide-64``: ``tile-64``'s runs, reordered, over 147 experts; their
+    256-row weight tiles, two 64-row blocks a warp-group, give every SM a task."""
     layout = contiguous_layout("tight", metadata_kind)
     workload = _contiguous_workload(layout, PREFILL_SIZES[sizes], N=n, K=k)
     inputs = workload.gen_inputs()
     op = _prefill_op(workload, inputs)
-    assert next(op.iter_kernels()).prefill_tile(inputs[0].shape[0])[0] == tile
+    assert next(op.iter_kernels()).prefill_tile(inputs[0].shape[0])[:2] == tile
     run_into_guarded_out(op, workload, *inputs)
 
 
-def _tight_kernel(scale_dtype: torch.dtype = torch.float8_e8m0fnu, k: int = 4096):
+def _tight_kernel(
+    scale_dtype: torch.dtype = torch.float8_e8m0fnu,
+    k: int = 4096,
+    num_groups: int = 256,
+    n: int = 4096,
+):
     """The register-fragment kernel the op selects for a 4096-token prefill of
-    DeepSeek-V4-Flash's 256 experts in tight runs, N = 4096."""
+    DeepSeek-V4-Flash's 256 experts in tight runs, N = 4096, unless given."""
     call = MGroupedGEMMMXFP4Call(
         device=torch.device(run_device()),
         kind="contiguous",
@@ -602,9 +678,9 @@ def _tight_kernel(scale_dtype: torch.dtype = torch.float8_e8m0fnu, k: int = 4096
         metadata_kind="physical_psum",
         alignment=1,
         scale_dtype=scale_dtype,
-        num_groups=256,
+        num_groups=num_groups,
         m=4096 * 6,
-        n=4096,
+        n=n,
         k=k,
     )
     layout = ContiguousLayoutSpec.tight_physical_psum()
@@ -620,19 +696,35 @@ def test_mxfp4_grouped_gemm_takes_the_prefill_program_past_four_rows_an_expert()
     past that, the prefill program on the shortest of 32-, 64- and 128-row tiles holding twice
     the mean run, on the deepest ring that fits, divides the K steps, keeps a quarter of them
     and unrolls at most 16 steps over the tile's widths: the tile's bounds at 16 and 32 rows
-    an expert, and the down projection's 16 steps on a shallower ring. Float32 scales, and K
+    an expert, and the down projection's 16 steps. Its weight tile is 256 rows where a step's
+    accumulator set and the second block's task accumulators fit 64 registers (32- and 64-row
+    tiles), 256-row tiles pad N no further than 128-row ones and give every SM a task, and
+    their ring holds as many weight bytes as a 128-row tile's; else 128. Float32 scales, and K
     off a multiple of 2048, keep the config's program. The kernel keys its entry on the call
     without its rows, so one tuned entry serves the launches of every row count it takes, and
     its config does not reach the prefill plan."""
     kernel, down = _tight_kernel(), _tight_kernel(k=2048)
     assert kernel.prefill_tile(4 * 256) is None
-    assert kernel.prefill_tile(4 * 256 + 1) == (32, 128, 8)
-    assert kernel.prefill_tile(16 * 256) == (32, 128, 8)
-    assert down.prefill_tile(16 * 256) == (32, 128, 4)
-    assert kernel.prefill_tile(16 * 256 + 1) == (64, 128, 4)
-    assert kernel.prefill_tile(32 * 256) == (64, 128, 4)
+    assert kernel.prefill_tile(4 * 256 + 1) == (32, 256, 4)
+    assert kernel.prefill_tile(16 * 256) == (32, 256, 4)
+    assert down.prefill_tile(16 * 256) == (32, 256, 4)
+    assert kernel.prefill_tile(16 * 256 + 1) == (64, 256, 4)
+    assert kernel.prefill_tile(32 * 256) == (64, 256, 4)
     assert kernel.prefill_tile(32 * 256 + 1) == (128, 128, 4)
     assert down.prefill_tile(4096 * 6) == (128, 128, 4)
+    # 128-row weight tiles: one expert fewer than the 256-row tiles (16 an expert) need to give
+    # every SM a task leaves SMs idle; 384 and 640 columns pad a 256-row tile further than
+    # 128-row ones.
+    enough = -(-kernel.sm_count // 16)
+    assert _tight_kernel(num_groups=enough - 1).prefill_tile((enough - 1) * 12) == (32, 128, 8)
+    assert _tight_kernel(num_groups=enough).prefill_tile(enough * 12) == (32, 256, 4)
+    for n in (384, 640):
+        assert _tight_kernel(n=n).prefill_tile(16 * 256) == (32, 128, 8)
+    # At K = 8192 a 256-row tile's deepest ring holds half the weight bytes of a 128-row one's
+    # (32-row tiles), or none fits (64-row tiles).
+    long_k = _tight_kernel(k=8192)
+    assert long_k.prefill_tile(16 * 256) == (32, 128, 8)
+    assert long_k.prefill_tile(24 * 256) == (64, 128, 4)
     assert _tight_kernel(torch.float32).prefill_tile(4096 * 6) is None
     assert _tight_kernel(k=1408).prefill_tile(4096 * 6) is None
     identity, _ = type(kernel).entry_for(kernel.call)
@@ -643,16 +735,19 @@ def test_mxfp4_grouped_gemm_takes_the_prefill_program_past_four_rows_an_expert()
 @pytest.mark.smoke
 def test_mxfp4_grouped_gemm_prefill_refuses_row_tiles_off_its_widths() -> None:
     """The prefill program takes 32-, 64- and 128-row tiles, whose task widths are whole 16-row
-    TMA boxes and whole 16-token promotions; a 16-row tile, which the config's program takes,
-    is refused for it before anything is built."""
+    TMA boxes and whole 16-token promotions, and 128- or 256-row weight tiles, one or two
+    64-row blocks a warp-group; a 16-row tile, which the config's program takes, and a 64-row
+    weight tile are refused for it before anything is built."""
     limits = {"sm_count": 132, "smem_limit": 220 * 1024, "scale_bytes": 1, "scale_k": 32}
 
-    def refusal(block_m: int) -> str | None:
-        config = {"block_m": block_m, "block_n": 128, "num_stages": 4, "num_sms": 132}
+    def refusal(block_m: int, block_n: int = 128) -> str | None:
+        config = {"block_m": block_m, "block_n": block_n, "num_stages": 4, "num_sms": 132}
         return MoEGroupedGEMMMXFP4Kernel.config_refusal(config, **limits, prefill=True)
 
     assert [refusal(block_m) for block_m in (32, 64, 128)] == [None, None, None]
+    assert refusal(32, 256) is None
     assert "block_m" in refusal(16)
+    assert "block_n" in refusal(32, 64)
     assert (
         MoEGroupedGEMMMXFP4Kernel.config_refusal(
             {"block_m": 16, "block_n": 128, "num_stages": 4, "num_sms": 132}, **limits
@@ -684,25 +779,40 @@ def test_mxfp4_grouped_gemm_prefill_smem_model_matches_the_build(k: int, block_m
 
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("path", _ROW_REFERENCE_PATHS)
-def test_mxfp4_grouped_gemm_row_reference_unfolded_tasks(path: str) -> None:
-    """Persistent CTAs running two or three tasks each reuse code tables, flags and column
-    scales: one weight row spanning twelve binades contracts sub-block by sub-block and keeps
-    its sub-block's full value, the others fold."""
+@pytest.mark.parametrize(
+    ("path", "row"),
+    [
+        pytest.param("shared-decode", 700, marks=pytest.mark.smoke, id="shared-decode"),
+        pytest.param("prefill", 700, marks=pytest.mark.full, id="prefill"),
+        pytest.param("prefill-wide", 700, marks=pytest.mark.full, id="prefill-wide"),
+        pytest.param("prefill-wide", 760, marks=pytest.mark.full, id="prefill-wide-second-block"),
+        pytest.param("prefill-wide-64", 700, marks=pytest.mark.full, id="prefill-wide-64"),
+    ],
+)
+def test_mxfp4_grouped_gemm_row_reference_unfolded_tasks(path: str, row: int) -> None:
+    """Persistent CTAs running several tasks each reuse code tables, flags and column scales:
+    weight row ``row`` spanning twelve binades contracts sub-block by sub-block and keeps its
+    sub-block's full value, the others fold. On 256-row weight tiles row 700 lies in a
+    warp-group's first 64-row block and row 760 in its second, whose scan alone then fails the
+    fold. Tokens fill the four sub-blocks of K step 2, which a split step contracts in one, two
+    or four passes (one, two or four accumulator sets); the row's weights are zero there outside
+    sub-block 9, so its output holds sub-block 9 alone."""
     workload, make_op = _row_reference_case(path, 4096, 2048)
     a, a_scale, b, b_scale, ids = workload.gen_inputs()
     a = torch.zeros_like(a.float())
-    a[:, 288:320] = 1.0
+    a[:, 256:384] = 1.0
     a = a.to(torch.float8_e4m3fn)
     b = torch.full_like(b, 0x11)
+    b[4, row, 128:144] = 0
+    b[4, row, 160:192] = 0
     a_codes = torch.full_like(a_scale.view(torch.uint8), 127)
     steps = torch.arange(b.shape[1], device=b.device).div(128, rounding_mode="floor").remainder(7)
     steps = steps.to(torch.uint8)
     b_codes = torch.randint_like(b_scale.view(torch.uint8), 0, 4) + 115 + steps[:, None]
-    b_codes[4, 700, 9] = b_codes[4, 700].max() - 12
+    b_codes[4, row, 9] = b_codes[4, row].max() - 12
     inputs = (a, a_codes.view(a_scale.dtype), b, b_codes.view(b_scale.dtype), ids)
     out = run_into_guarded_out(make_op(workload, inputs), workload, *inputs)
-    assert bool((out[ids == 4, 700] == 2.0 ** (int(b_codes[4, 700, 9]) - 123)).all())
+    assert bool((out[ids == 4, row] == 2.0 ** (int(b_codes[4, row, 9]) - 123)).all())
 
 
 @pytest.mark.sm90
@@ -735,7 +845,7 @@ def test_mxfp4_grouped_gemm_row_reference_folds_a_row_spanning_eleven_binades(pa
 
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("path", _ROW_REFERENCE_PATHS)
+@pytest.mark.parametrize("path", _BLOCK_REFERENCE_PATHS)
 def test_mxfp4_grouped_gemm_row_reference_rows_of_distinct_references(path: str) -> None:
     """Weight row r's codes are all 120 + r % 5, so neighbouring rows fold to different
     references and a sub-block decoded under another row's reference lands binades off. Every
@@ -750,7 +860,7 @@ def test_mxfp4_grouped_gemm_row_reference_rows_of_distinct_references(path: str)
     codes = (120 + rows % 5).to(torch.uint8)
     b_codes = codes[None, :, None].expand_as(b_scale.view(torch.uint8)).contiguous()
     inputs = (a, a_codes.view(a_scale.dtype), b, b_codes.view(b_scale.dtype), ids)
-    out = make_op(workload, inputs)(*inputs)[ids < len(SIZES)]
+    out = make_op(workload, inputs)(*inputs)[ids < b.shape[0]]
     expected = torch.exp2(codes.float() - 117).to(out.dtype)
     assert bool((out == expected[None, :]).all())
 
