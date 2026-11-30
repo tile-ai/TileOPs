@@ -867,9 +867,16 @@ def gemv_registers(n: int, k: int, sm_count: int, dtype: str) -> bool:
     # blocks an SM.
     if dtype != "bfloat16" or k % stage or _ring_config(k - stage)["block_n"] == 1:
         return True
-    # An SM holds 12 split-row blocks and 9 two-row ring blocks: between, the ring needs one
-    # wave fewer.
-    return not 12 * sm_count < n <= 9 * _ring_config(k)["block_n"] * sm_count
+    # An SM holds the split-row blocks _split_row_blocks names and 9 two-row ring blocks:
+    # between, the ring needs one wave fewer.
+    return not _split_row_blocks() * sm_count < n <= 9 * _ring_config(k)["block_n"] * sm_count
+
+
+def _split_row_blocks() -> int:
+    """Blocks an SM holds of the unbounded bfloat16 ``_gemv_row_kernel`` build that splits one
+    row a block over the two warps of 64 reducing lanes at bursts of 32 slices: 12, which
+    ``gemv_registers`` and ``_one_warp_rows`` rank grids by."""
+    return 12
 
 
 def gemv_row_bound(reduce_threads: int, warps: int, rows: int, depth: int, split: int) -> int:
@@ -884,15 +891,15 @@ def _one_warp_rows(n: int, k: int, sm_count: int, dtype: str) -> bool:
     """Whether ``n`` rows of ``k`` values over 64 reducing lanes run faster a warp a row than
     split over two warps.
 
-    An SM holds 12 unbounded bfloat16 split-row blocks, as ``gemv_registers`` counts them
-    (bounding them changes their code and slowed them), and the one-warp blocks
-    ``gemv_row_bound`` asks for. Within two waves of one-warp blocks the grid whose last wave
-    leaves fewer row slots idle wins; past them splitting runs as fast or faster. A one-warp
-    row loads both warps' slices, so it serves only rows its bursts still unroll. Float16
-    rows stay split: their split-row build takes more registers, so an SM holds fewer of its
-    blocks than this counts.
+    An SM holds the unbounded split-row blocks ``_split_row_blocks`` names (bounding them
+    changes their code and slowed them) and the one-warp blocks ``gemv_row_bound`` asks for.
+    Within two waves of one-warp blocks the grid whose last wave leaves fewer row slots idle
+    wins; past them splitting runs as fast or faster. A one-warp row loads both warps'
+    slices, so it serves only rows its bursts still unroll. Float16 rows stay split: their
+    split-row build takes more registers, so an SM holds fewer of its blocks than this
+    counts.
     """
-    split, one = 12, gemv_row_bound(64, 1, 1, 32, 1)
+    split, one = _split_row_blocks(), gemv_row_bound(64, 1, 1, 32, 1)
     slots = {per_sm: -(-n // (per_sm * sm_count)) * per_sm for per_sm in (split, one)}
     return (
         dtype == "bfloat16"

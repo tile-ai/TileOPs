@@ -3922,48 +3922,33 @@ def test_gemv_tuned_register_body_splits_two_rows_a_block(
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    ("per_sm", "extra", "k"),
+    ("per_sm", "extra", "k", "one_warp"),
     [
-        pytest.param(2, 1, 8191, marks=pytest.mark.smoke, id="split-row-of-eight-warps"),
-        pytest.param(12, -1, 8191, marks=pytest.mark.full, id="two-rows-a-warp"),
-        pytest.param(12, 1, 24576, marks=pytest.mark.full, id="split-row-of-two-warps"),
+        pytest.param(2, 1, 8191, False, marks=pytest.mark.smoke, id="split-row-of-eight-warps"),
+        pytest.param(12, -1, 8191, False, marks=pytest.mark.full, id="two-rows-a-warp"),
+        pytest.param(12, 1, 24576, False, marks=pytest.mark.full, id="split-row-of-two-warps"),
+        pytest.param(12, 1, 12288, True, marks=pytest.mark.full, id="one-warp-row"),
     ],
 )
-def test_gemv_register_body_keeps_the_ring_bits(per_sm: int, extra: int, k: int) -> None:
+def test_gemv_register_body_keeps_the_ring_bits(
+    per_sm: int, extra: int, k: int, one_warp: bool
+) -> None:
     """On SM90 the register body gives each row the staged ring's bits: the same bf16 rows,
     read into registers at ``per_sm`` rows an SM and through the ring with ``extra`` rows more (one
     fewer at -1), agree exactly on the rows both calls hold, for a row split over eight
-    warps, two rows a warp and a row split over two warps. The output is float32, so a sum
-    taken in another order shows."""
+    warps, two rows a warp and a row split over two warps. With *one_warp*, the rows more are
+    read into registers a warp a row and agree with the row split over two warps. The output
+    is float32, so a sum taken in another order shows."""
     n = per_sm * device_facts(torch.device(run_device()).index).sm_count
     rows = (n, n + extra)
     a, b = GEMMWorkload(1, max(rows), k, torch.bfloat16, trans_b=True).gen_inputs()
     outputs = []
-    for count, staged in zip(rows, (False, True), strict=True):
+    for count, staged in zip(rows, (False, not one_warp), strict=True):
         op = GEMMFwdOp(out_dtype=torch.float32)
         outputs.append(op(a, b[:count]))
         (kernel,) = op._entries_built("gemm").values()
         assert isinstance(kernel, GemvKernel) and kernel.staged is staged
+        if one_warp:
+            assert kernel.config["warps"] == (1 if count > n else 2)
     shared = min(rows)
     assert torch.equal(outputs[0][:, :shared], outputs[1][:, :shared])
-
-
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-def test_gemv_one_warp_row_keeps_the_split_row_bits() -> None:
-    """On SM90 a row of 64 reducing lanes read a warp a row gets the bits it gets split over
-    two warps: the same bf16 rows at 12 rows an SM, split, and one row more, a warp a row,
-    agree exactly on the rows both calls hold. The output is float32, so a sum taken in
-    another order shows."""
-    k = 12288
-    n = 12 * device_facts(torch.device(run_device()).index).sm_count
-    a, b = GEMMWorkload(1, n + 1, k, torch.bfloat16, trans_b=True).gen_inputs()
-    outputs = []
-    for count, warps in ((n, 2), (n + 1, 1)):
-        op = GEMMFwdOp(out_dtype=torch.float32)
-        outputs.append(op(a, b[:count]))
-        (kernel,) = op._entries_built("gemm").values()
-        assert isinstance(kernel, GemvKernel) and not kernel.staged
-        assert kernel.config["warps"] == warps
-    assert torch.equal(outputs[0], outputs[1][:, :n])
