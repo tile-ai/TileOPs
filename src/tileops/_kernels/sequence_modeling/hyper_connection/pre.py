@@ -54,6 +54,7 @@ def _prenorm_gemm_kernel(
     splits: int,
     block_m: int,
     num_stages: int,
+    trigger: bool,
 ):
     """Per split of the ``n * c`` reduction: ``partial = x @ fn^T`` and ``sqr = sum(x^2)``.
 
@@ -64,7 +65,9 @@ def _prenorm_gemm_kernel(
     of ``fn`` into a ring of ``num_stages`` slots. The warpgroup before it splits the slice
     into its three bfloat16 terms in the slot. Each warpgroup before that takes 64 of the
     tokens into registers, sums their squares and multiplies them by the terms, one 64 x 72
-    WGMMA per 16 channels, the step's products added into float32.
+    WGMMA per 16 channels, the step's products added into float32. With ``trigger`` each
+    block releases the dependent mix launch as it starts, so the mix's blocks may start while
+    the projection runs.
     """
     k_total = n * c
     q = n * n + 2 * n
@@ -114,6 +117,8 @@ def _prenorm_gemm_kernel(
                 total = T.alloc_local((regs,), "float32")
                 squares = T.alloc_local((2,), "float32")
                 tx = T.get_thread_binding()
+                if trigger:
+                    T.pdl_trigger()
                 m0 = bm * block_m
                 first = bs * steps // splits
                 count = (bs + 1) * steps // splits - first
@@ -209,8 +214,9 @@ def _pre_mix_kernel(
     """One block a token. Every thread sums a share of the splits; then the first warp
     computes the post and comb mixes and runs Sinkhorn while the other two write the stream
     sum, staged through shared memory up to 512 channels at a time. The launch may start
-    while the projection drains: only the shares wait for it, and the two stream warps issue
-    their first loads before summing theirs."""
+    before the projection ends: once every projection block has started when the projection
+    triggers it, else as the projection drains. Only the shares wait for the projection, and
+    the two stream warps issue their first loads before summing theirs."""
     q = n * n + 2 * n
     threads = 3 * WARP_LANES
     # ``share`` gives each (part, mix) pair a thread of the block.
@@ -415,9 +421,10 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
         self.sm_count = sm_count
         self.smem_budget = smem_budget
 
-    def _launch(self, tokens: int) -> tuple[int, int, int]:
-        """The ``block_m``, ``num_stages`` and ``splits`` a call of *tokens* tokens launches
-        with; *tokens* is positive."""
+    def _launch(self, tokens: int) -> tuple[int, int, int, bool]:
+        """The ``block_m``, ``num_stages``, ``splits`` and ``trigger`` a call of *tokens*
+        tokens launches with; *tokens* is positive. A call within one WGMMA's rows triggers:
+        it is short enough that the mix launch's start shows."""
         # A call within one WGMMA's rows would leave a second warpgroup idle; its splits run a
         # few steps, which four slots cover, and six cover a 128-token tile's load latency.
         small = tokens <= WGMMA_ROWS
@@ -432,7 +439,7 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
         # launch the fewest partial sums.
         steps = self.n * self.c // _STEP
         fill = max(1, min(steps, self.sm_count // -(-tokens // block_m)))
-        return block_m, num_stages, -(-steps // -(-steps // fill))
+        return block_m, num_stages, -(-steps // -(-steps // fill)), small
 
     def forward(
         self,
@@ -456,11 +463,11 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
         )
 
     def _compile(
-        self, cfg: dict, block_m: int, num_stages: int, splits: int
+        self, cfg: dict, block_m: int, num_stages: int, splits: int, trigger: bool
     ) -> tuple[CompiledProgram, CompiledProgram]:
         """The projection and mix programs a launch of these facts runs."""
         streams = 1 if self.broadcast else self.n
-        gemm = _prenorm_gemm_kernel(self.n, self.c, streams, splits, block_m, num_stages)
+        gemm = _prenorm_gemm_kernel(self.n, self.c, streams, splits, block_m, num_stages, trigger)
         mix = _pre_mix_kernel(
             self.n,
             self.c,
