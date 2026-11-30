@@ -113,7 +113,7 @@ def _index_query_kernel(
         rows_per_warp = 8 * rows_per_thread
         rope_start = d - 2 * rotary_half
         fp8_floor = 1e-4
-        rows = T.dynamic("rows")
+        rows = T.dynamic("rows", "int64")
         table = T.dynamic("table")
 
         @T.macro
@@ -131,7 +131,10 @@ def _index_query_kernel(
             evaluates it: one product rounded, the other fused into its add."""
             for s in T.unroll(slots):
                 row = block * rows_per_warp + s // slots_per_row * 8 + g
-                at = T.max(0, T.min(row // heads + offset, table - 1))
+                at = T.max(
+                    T.int64(0),
+                    T.min(row // heads + T.Cast("int64", offset), T.Cast("int64", table) - 1),
+                )
                 for p in T.unroll(4):
                     col = s % slots_per_row * 32 + quad * 8 + 2 * p
                     if col >= rope_start:
@@ -200,7 +203,7 @@ def _index_query_kernel(
         @T.macro
         def body(q, weights, cos, sin, offsets, index_q, index_weights):
             blocks = T.ceildiv(rows, rows_per_warp)
-            with T.Kernel(T.min(blocks, ctas), threads=32) as bx:
+            with T.Kernel(T.Cast("int32", T.min(blocks, T.int64(ctas))), threads=32) as bx:
                 offset = offsets[0] if offset_tensor else offsets
                 lane = T.get_thread_binding()
                 g = lane // 4
@@ -212,11 +215,12 @@ def _index_query_kernel(
                 amax = T.alloc_local((1,), "float32")
                 amax16 = T.alloc_local((1,), "bfloat16")
                 codes = T.alloc_local((8,), "float8_e4m3fn")
-                grid = T.min(blocks, ctas)
-                load(q, xa, bx, g, quad)
+                first = T.Cast("int64", bx)
+                grid = T.min(blocks, T.int64(ctas))
+                load(q, xa, first, g, quad)
                 sylvester_fragment(hb, lane, pow2_scale(log_d))
-                for it in T.serial(T.ceildiv(blocks - bx, grid)):
-                    b = bx + it * grid
+                for it in T.serial(T.ceildiv(blocks - first, grid)):
+                    b = first + it * grid
                     rotate(cos, sin, xa, offset, b, g, quad)
                     first_bits(xa, hb, acc, slots, mma_operand_dtype("bfloat16"))
                     load(q, xa, b + grid, g, quad)
@@ -356,8 +360,6 @@ class FP8LightningIndexQueryKernel(Kernel, FP8LightningIndexQueryFwdInterface):
         index_q = torch.empty(q.shape, dtype=torch.float8_e4m3fn, device=q.device)
         index_weights = torch.empty(weights.shape, dtype=torch.float32, device=q.device)
         rows = weights.numel()
-        if rows == 0:
-            return index_q, index_weights
         tensors = [q.view(rows, self.head_dim), weights.view(rows), cos, sin]
         if self.offset_tensor:
             tensors.append(seqlen_offsets)

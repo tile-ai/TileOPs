@@ -28,6 +28,7 @@ __all__ = [
     "dsa_selected_keys",
     "embedding_roofline",
     "fft_c2c_roofline",
+    "fp8_lightning_index_query_roofline",
     "fp8_lightning_indexer_roofline",
     "fused_moe_active_experts",
     "fused_moe_fwd_roofline",

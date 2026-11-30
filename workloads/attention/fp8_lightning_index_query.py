@@ -87,7 +87,8 @@ def index_query_verification(
     value may round to its bfloat16 neighbour: that moves its FP4 code where the value sits
     one step from an e2m1 tie, and a block's or a row's scale where its maximum sits one step
     from a scale edge. A product the indexer reads, the weight times the fake-quantized value, is
-    what is compared, so a row scale moved by the same step and its codes are accepted.
+    what is compared, so a row scale moved by the same step and its codes are accepted. A
+    call without a query row has no output a zeroed query could change, and no control.
     """
     transformed = _transform(q, cos, sin, seqlen_offsets)
     candidates = [
@@ -118,7 +119,7 @@ def index_query_verification(
     return Custom(
         validate,
         "products as the reference's from its transformed rows or their bfloat16 neighbours",
-        controls=(zeroed_input(0, "q-zeroed"),),
+        controls=(zeroed_input(0, "q-zeroed"),) if q.numel() else (),
     )
 
 
