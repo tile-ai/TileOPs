@@ -1278,6 +1278,7 @@ class Conv2d1x1Kernel(Kernel, Conv2dFwdInterface):
             block_m=[64, 128],
             block_n=[32, 64, 128, 256],
             threads=[128],
+            k_extent=self.c_in,
         )
 
     def forward(
