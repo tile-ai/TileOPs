@@ -443,8 +443,10 @@ def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) 
     """The ping-pong config to run in place of a coop2 tile, or None to keep coop2.
 
     The ping-pong tile is 176 or 192 wide, taken where it fills the waves at least as well
-    as the coop2 width, by a fill margin past 64 K steps when the widths differ; under 8 row
-    tiles it must fill them better, over whole 64-wide K steps. Under 8 K steps or 4 row tiles
+    as the coop2 width, by a fill margin past 64 K steps when the widths differ. Under 8 row
+    tiles it must fill them better, over whole 64-wide K steps: there it ran no faster than
+    coop2 at an equal fill, and slower with a partial last K step. Under 4 row tiles coop2
+    stays, as ping-pong ran faster on some shapes and slower on others; under 8 K steps
     coop2 stays.
     """
     k_steps = math.ceil(k / 64)
