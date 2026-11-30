@@ -176,6 +176,46 @@ class MoEPrePermuteWorkload(CallWorkload):
         return Custom(validate, "route permutation and expert segment ownership")
 
 
+class MoEPrePermuteWithScalesWorkload(MoEPrePermuteWorkload):
+    """One ``MoEPrePermuteWithScalesFwdOp`` call: the pre-permute's inputs, with the scales and
+    routing weights the call passes."""
+
+    def ref_program(
+        self,
+        hidden_states: torch.Tensor,
+        local_expert_ids: torch.Tensor,
+        hidden_scales: torch.Tensor | None = None,
+        topk_weights: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """The pre-permute's reference, with each row's token scales and route weight."""
+        expert_input, ends, inverse = super().ref_program(hidden_states, local_expert_ids)
+        order = inverse.long().argsort()
+        top_k = local_expert_ids.shape[1]
+        scales = None if hidden_scales is None else hidden_scales[order // top_k]
+        weights = None if topk_weights is None else topk_weights.flatten()[order]
+        return expert_input, ends, inverse, scales, weights
+
+    def verification(self, *inputs):
+        rows = super().verification(*inputs[:2])
+
+        def same_routes(got, inverse, expected, ref_inverse):
+            """Each route's row of ``got`` holds the bytes its row of ``expected`` does."""
+            assert got.shape == expected.shape and got.dtype == expected.dtype
+            assert torch.equal(
+                got[inverse.long()].view(torch.uint8),
+                expected[ref_inverse.long()].view(torch.uint8),
+            )
+
+        def validate(got, expected):
+            rows.validator(got[:3], expected[:3])
+            for out, ref in zip(got[3:], expected[3:], strict=True):
+                assert (out is None) == (ref is None)
+                if ref is not None:
+                    same_routes(out, got[2], ref, expected[2])
+
+        return Custom(validate, "the pre-permute's checks, and each route's scales and weight")
+
+
 def _aligned_segments(ends: list[int], alignment: int) -> Iterator[tuple[int, int, int]]:
     """``(expert, start, end)`` of each expert's rows in a contiguous psum layout: expert ``g``
     starts at the first multiple of *alignment* at or past ``ends[g - 1]``."""

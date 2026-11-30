@@ -17,6 +17,7 @@ from tileops.moe import (
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
 )
 from workloads.moe import gated_activation
 
@@ -36,6 +37,14 @@ def test_moe_pre_permute_bench(case) -> None:
     else:
         print(f"  [skip] {VLLM_TAG}: moe_permute writes tight rows and their expert offsets")
     bench.Runner(op, case).compare(implementations)
+
+
+@pytest.mark.parametrize("case", bench.cases(MoEPrePermuteWithScalesFwdOp))
+def test_moe_pre_permute_with_scales_bench(case) -> None:
+    """Timed against the torch reference only: vLLM's ``moe_permute`` returns no row-ordered
+    routing weights."""
+    op = MoEPrePermuteWithScalesFwdOp(**case.arguments)
+    bench.Runner(op, case).compare({"torch-ref": case.reference})
 
 
 @pytest.mark.parametrize("case", bench.cases(MoEPostPermuteFwdOp))

@@ -24,7 +24,7 @@ from tileops.moe import (
     FusedTopKFwdOp,
     MoEGroupedGEMMMXFP4FwdOp,
     MoEPostPermuteFwdOp,
-    MoEPrePermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
 )
 from tileops.norm import RMSNormFwdOp
 from tileops.quantization import FP4QuantPerGroupFwdOp, FP8QuantPerTokenGroupFwdOp
@@ -153,7 +153,7 @@ class ModelOps:
             routed_scaling_factor=cfg.route_scale,
         )
         self.swiglu = SiLUAndMulFwdOp(swiglu_limit=cfg.swiglu_limit)
-        self.permute = MoEPrePermuteFwdOp(layout, cfg.n_routed_experts)
+        self.permute = MoEPrePermuteWithScalesFwdOp(layout, cfg.n_routed_experts)
         self.expert_gemm = MoEGroupedGEMMMXFP4FwdOp(layout)
         self.unpermute = MoEPostPermuteFwdOp(layout)
         side_ops = [ModelOps(cfg, device, side_streams=0) for _ in range(side_streams)]

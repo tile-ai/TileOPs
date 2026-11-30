@@ -14,6 +14,7 @@ from tests.ops.gemm_template_helpers import (
     record_specs,
     skip_off_a_132_sm_h200,
 )
+from tests.workload_test_base import check
 from tileops._kernels.gemm.persistent.heuristics import GEMMType
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.moe import (
@@ -31,6 +32,7 @@ from tileops._ops.moe import (
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
     RoutingEpilogueSpec,
 )
 from tileops.backend import BUILTIN
@@ -42,6 +44,7 @@ from workloads.moe import (
     MoEExpertMLPWorkload,
     MoEGroupedGEMMWorkload,
     MoEPostPermuteWorkload,
+    MoEPrePermuteWithScalesWorkload,
     MoEPrePermuteWorkload,
     post_permute_verification,
 )
@@ -284,6 +287,117 @@ def test_staged_tight_optimized_shapes_round_trip(
     output = MoEPostPermuteFwdOp(layout)(expert_input, weights, inverse)
     expected = x.float() * weights.sum(dim=1, keepdim=True)
     compare_outputs(output.float(), expected, post_permute_verification())
+
+
+@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+@pytest.mark.parametrize(
+    "tokens,some",
+    [
+        pytest.param(
+            5, ["hidden_scales", "topk_weights"], marks=pytest.mark.smoke, id="one-scan-program"
+        ),
+        pytest.param(
+            700, ["hidden_scales", "topk_weights"], marks=pytest.mark.full, id="three-scan-programs"
+        ),
+        pytest.param(5, ["hidden_scales"], marks=pytest.mark.full, id="scales-alone"),
+        pytest.param(5, ["topk_weights"], marks=pytest.mark.full, id="weights-alone"),
+    ],
+)
+def test_tight_pre_permute_carries_scales_and_weights(tokens: int, some: list[str]) -> None:
+    """Each row holds its token's FP8 codes and e8m0 scales and its route's weight."""
+    scales = {"G": 2} if "hidden_scales" in some else {}
+    call = manifest_call(
+        "MoEPrePermuteWithScalesFwdOp",
+        {"D": "float8_e4m3fn", **({"S": "float8_e8m0fnu"} if scales else {})},
+        T=tokens,
+        H=256,
+        K=6,
+        num_local_experts=64,
+        some=some,
+        layout=_TIGHT_MOE_GROUPED_GEMM,
+        **scales,
+    )
+    workload = MoEPrePermuteWithScalesWorkload(call)
+    check(workload, MoEPrePermuteWithScalesFwdOp(**call.arguments()), *workload.gen_inputs())
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("output", [3, 4], ids=["expert-scales", "expert-weights"])
+def test_pre_permute_with_scales_check_rejects_one_wrong_route(output: int) -> None:
+    """The workload's check fails a result whose one route holds a wrong scale or weight, and
+    passes the reference itself."""
+    call = manifest_call(
+        "MoEPrePermuteWithScalesFwdOp",
+        {"D": "float8_e4m3fn", "S": "float8_e8m0fnu"},
+        T=5,
+        H=256,
+        K=6,
+        G=2,
+        num_local_experts=64,
+        some=["hidden_scales", "topk_weights"],
+        layout=_TIGHT_MOE_GROUPED_GEMM,
+    )
+    workload = MoEPrePermuteWithScalesWorkload(call, device="cpu")
+    inputs = workload.gen_inputs()
+    expected = workload.ref_program(*inputs)
+    evidence = workload.verification(*inputs)
+    compare_outputs(expected, expected, evidence)
+    wrong = list(expected)
+    wrong[output] = expected[output].clone()
+    row = int(expected[2][0])
+    wrong[output][row : row + 1].view(torch.uint8)[..., 0] ^= 1
+    with pytest.raises(AssertionError):
+        compare_outputs(tuple(wrong), expected, evidence)
+
+
+@pytest.mark.smoke
+@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+def test_aligned_pre_permute_carries_scales_and_weights_and_zeroes_padding() -> None:
+    """An aligned layout's rows hold their token's scales and route's weight; its padding rows
+    hold zero scales and weights."""
+    tokens, top_k, experts, hidden, alignment = 4, 2, 4, 64, 4
+    device = run_device()
+    x = torch.randn(tokens, hidden, device=device).to(torch.float8_e4m3fn)
+    scales = torch.rand(tokens, 2, device=device) + 0.5
+    local_ids = torch.tensor([[0, 0], [0, 2], [2, 2], [2, 0]], dtype=torch.int32, device=device)
+    weights = torch.rand(tokens, top_k, device=device) + 0.5
+    pre = MoEPrePermuteWithScalesFwdOp(ContiguousLayoutSpec.aligned_per_row(alignment), experts)
+
+    rows, _, inverse, row_scales, row_weights = pre(x, local_ids, scales, weights)
+
+    token_rows = torch.arange(tokens * top_k, device=device) // top_k
+    routed = inverse.long()
+    assert torch.equal(rows[routed].view(torch.uint8), x[token_rows].view(torch.uint8))
+    assert torch.equal(row_scales[routed], scales[token_rows])
+    assert torch.equal(row_weights[routed], weights.flatten())
+    padding = torch.ones(rows.shape[0], dtype=torch.bool, device=device)
+    padding[routed] = False
+    assert torch.count_nonzero(row_scales[padding]) == 0
+    assert torch.count_nonzero(row_weights[padding]) == 0
+
+
+@pytest.mark.sm90
+@pytest.mark.cuda_graph(op="MoEPrePermuteWithScalesFwdOp")
+@pytest.mark.smoke
+def test_moe_pre_permute_with_scales_graph_replay() -> None:
+    """DeepSeek-V4-Flash's decode call of FP8 rows with their e8m0 scales and the routing
+    weights, replayed on a token whose routes regroup, several to one expert."""
+    regrouped = [[200, 7, 200, 31, 7, 200]]
+    call = manifest_call(
+        "MoEPrePermuteWithScalesFwdOp",
+        {"D": "float8_e4m3fn", "S": "float8_e8m0fnu"},
+        T=len(regrouped),
+        H=4096,
+        K=len(regrouped[0]),
+        G=32,
+        num_local_experts=256,
+        some=["hidden_scales", "topk_weights"],
+        layout=_TIGHT_MOE_GROUPED_GEMM,
+    )
+    workload = MoEPrePermuteWithScalesWorkload(call)
+    inputs = workload.gen_inputs()
+    inputs[1].copy_(torch.tensor(regrouped))
+    check_replay(workload, MoEPrePermuteWithScalesFwdOp(**call.arguments()), inputs)
 
 
 @pytest.mark.sm90

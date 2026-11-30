@@ -12,6 +12,7 @@ from workloads.moe import (
     MoEGroupedGEMMWorkload,
     MoEPermuteAlignWorkload,
     MoEPostPermuteWorkload,
+    MoEPrePermuteWithScalesWorkload,
     MoEPrePermuteWorkload,
     SharedExpertMLPWorkload,
 )
@@ -20,6 +21,7 @@ WORKLOADS = {
     "FusedTopKFwdOp": FusedTopKWorkload,
     "MoEPermuteAlignFwdOp": MoEPermuteAlignWorkload,
     "MoEPrePermuteFwdOp": MoEPrePermuteWorkload,
+    "MoEPrePermuteWithScalesFwdOp": MoEPrePermuteWithScalesWorkload,
     "MoEPostPermuteFwdOp": MoEPostPermuteWorkload,
     "MoEGroupedGEMMFwdOp": MoEGroupedGEMMWorkload,
     "MoEGroupedGEMMFP8FwdOp": MoEGroupedGEMMFP8Workload,

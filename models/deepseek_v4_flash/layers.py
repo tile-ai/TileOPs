@@ -480,9 +480,11 @@ class MoE:
 
     The first ``n_hash_layers`` route by a token-id table; the rest by ``score_func`` scores
     and a selection bias. The routing weights, times ``route_scale``, multiply the SwiGLU
-    output before the down projection, and the shared expert joins the float32 combine. A
-    one-token call captured in a CUDA graph runs the shared expert on a side stream, its down
-    projection after the routed gate-up GEMM, which it would otherwise slow.
+    output before the down projection, and the shared expert joins the float32 combine. The
+    input is quantized once, with UE8M0 scales that hold ``act_quant``'s powers of two exactly:
+    the shared expert reads its codes, and the routed experts its rows gathered with their
+    scales. A one-token call captured in a CUDA graph runs the shared expert on a side stream,
+    its down projection after the routed gate-up GEMM, which it would otherwise slow.
     """
 
     def __init__(self, cfg: DeepseekV4FlashConfig, layer_id: int) -> None:
@@ -503,23 +505,23 @@ class MoE:
         """Return the MoE output for ``x`` (``[T, dim]`` bfloat16) and its ``[T]`` token ids
         in the call of ``step``."""
         one = x.shape[0] == 1
+        codes, scales, _ = ops.act_quant_e8m0(x)
         ops.side.fork(one)
         with ops.side.on(0) as ops0:
-            shared = ops0.swiglu(self.shared_w13(ops0, x))
+            shared = ops0.swiglu(self.shared_w13(ops0, (codes, scales.float())))
         logits = ops.gemm_f32(x, self.gate)
         if self.hash:
             expert_ids = ops.embedding(input_ids, self.tid2eid)
             weights, ids = ops.route(logits, expert_ids=expert_ids)
         else:
             weights, ids = ops.route(logits, self.bias)
-        routed, metadata, inverse = ops.permute(x, ids)
-        a, a_scale, _ = ops.act_quant_e8m0(routed)
+        a, metadata, inverse, a_scale, row_weights = ops.permute(
+            codes, ids, hidden_scales=scales, topk_weights=weights
+        )
         gate_up = ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata)
         ops.side.fork(one)
         with ops.side.on(0) as ops0:
             shared = self.shared_w2(ops0, shared)
-        row_weights = torch.empty(routed.shape[0], dtype=torch.float32, device=x.device)
-        row_weights[inverse.long()] = weights.view(-1)
         hidden = ops.swiglu(gate_up, scale=row_weights)
         a, a_scale, _ = ops.act_quant_e8m0(hidden)
         expert_out = ops.expert_gemm(a, a_scale, self.w2, self.w2_scale, metadata)

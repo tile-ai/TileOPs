@@ -14,8 +14,23 @@ from tileops._kernels.moe.layout import count_routes, permute_refusal, row_threa
 
 __all__ = ["MoEPrePermuteContiguousKernel"]
 
-# Elements of a 16-bit row one vector access copies; both gathers copy rows this wide.
-_ROW_VECTOR = VECTOR_ACCESS_BYTES // 2
+_BYTE_CODES = (torch.float8_e4m3fn, torch.float8_e8m0fnu)
+
+
+def _copy_dtype(dtype: torch.dtype) -> str:
+    """The TileLang dtype rows of ``dtype`` are copied as: an FP8 or e8m0 value as its byte,
+    the code the gathers move unchanged."""
+    return "uint8" if dtype in _BYTE_CODES else str(dtype).split(".")[-1]
+
+
+def _as_copied(t: torch.Tensor | None) -> torch.Tensor | None:
+    """``t`` viewed as the dtype its rows are copied as."""
+    return t.view(torch.uint8) if t is not None and t.dtype in _BYTE_CODES else t
+
+
+def _row_vector(dtype: torch.dtype) -> int:
+    """Elements of a ``dtype`` row one vector access copies."""
+    return VECTOR_ACCESS_BYTES // dtype.itemsize
 
 
 @T.macro
@@ -26,6 +41,13 @@ def _exclusive_prefix(offsets, counts, num_experts, tx):
         offsets[0] = T.int32(0)
         for expert in T.serial(num_experts):
             offsets[expert + 1] = offsets[expert] + counts[expert]
+
+
+@T.macro
+def _store_by_thread_0(buffer, index, value, tx):
+    """``buffer[index] = value``, stored by thread 0 of the block alone."""
+    if tx == 0:
+        buffer[index] = value
 
 
 def _make_tight_scan(numel: int, num_experts: int):
@@ -187,18 +209,20 @@ def _make_aligned_per_row_scan(
     top_k: int,
     alignment: int,
     capacity: int,
+    weights: bool,
 ):
-    """Produce aligned slots, per-row expert IDs, and inverse indices."""
+    """Produce aligned slots, per-row expert IDs, and inverse indices.
+
+    With *weights* the program also takes each route's weight, ``[numel]`` float32, and writes
+    it at the route's row of a ``[capacity]`` float32 table whose other rows it zeroes.
+    """
     owner_search_steps = max(1, num_experts.bit_length())
 
     @tilelang.jit(out_idx=[], compile_flags=[*CUDA_COMPILE_FLAGS])
     def _scan(threads: int):
-        @T.prim_func
-        def _scan_main(
-            flat_ids: T.Tensor([numel], "int32"),
-            row_expert_ids: T.Tensor([capacity], "int32"),
-            permuted_idx: T.Tensor([capacity], "int32"),
-            inverse_indices: T.Tensor([numel], "int32"),
+        @T.macro
+        def scan(
+            flat_ids, row_expert_ids, permuted_idx, inverse_indices, flat_weights, row_weights
         ):
             with T.Kernel(1, threads=threads) as (_,):
                 tx = T.get_thread_binding()
@@ -216,6 +240,8 @@ def _make_aligned_per_row_scan(
                     if row < capacity:
                         row_expert_ids[row] = T.int32(num_experts)
                         permuted_idx[row] = T.int32(num_tokens)
+                        if row_weights is not None:
+                            row_weights[row] = T.float32(0)
                 T.sync_threads()
 
                 count_routes(counts, flat_ids, numel, threads, tx)
@@ -259,6 +285,39 @@ def _make_aligned_per_row_scan(
                         slot = slot_buf[0]
                         permuted_idx[slot] = idx // T.int32(top_k)
                         inverse_indices[idx] = slot
+                        if row_weights is not None:
+                            row_weights[slot] = flat_weights[idx]
+
+        if weights:
+
+            @T.prim_func
+            def _scan_weights_main(
+                flat_ids: T.Tensor([numel], "int32"),
+                row_expert_ids: T.Tensor([capacity], "int32"),
+                permuted_idx: T.Tensor([capacity], "int32"),
+                inverse_indices: T.Tensor([numel], "int32"),
+                flat_weights: T.Tensor([numel], "float32"),
+                row_weights: T.Tensor([capacity], "float32"),
+            ):
+                scan(
+                    flat_ids,
+                    row_expert_ids,
+                    permuted_idx,
+                    inverse_indices,
+                    flat_weights,
+                    row_weights,
+                )
+
+            return _scan_weights_main
+
+        @T.prim_func
+        def _scan_main(
+            flat_ids: T.Tensor([numel], "int32"),
+            row_expert_ids: T.Tensor([capacity], "int32"),
+            permuted_idx: T.Tensor([capacity], "int32"),
+            inverse_indices: T.Tensor([numel], "int32"),
+        ):
+            scan(flat_ids, row_expert_ids, permuted_idx, inverse_indices, None, None)
 
         return _scan_main
 
@@ -270,21 +329,25 @@ def _make_aligned_gather(
     physical_rows: int,
     hidden_size: int,
     dtype: str,
+    vector: int,
+    scale_groups: int,
+    scale_dtype: str,
     *,
     rows_per_block: int,
 ):
-    """Gather real rows and zero-fill padding and capacity rows."""
-    threads = row_threads(hidden_size, _ROW_VECTOR)
+    """Gather real rows and zero-fill padding and capacity rows, copying ``vector`` elements
+    at a time.
+
+    With *scale_groups* the program also takes each token's ``scale_groups`` scales, in
+    *scale_dtype*, and gathers them with its row into a table whose other rows it zeroes.
+    """
+    threads = row_threads(hidden_size, vector)
     grid = (physical_rows + rows_per_block - 1) // rows_per_block
 
     @tilelang.jit(out_idx=[], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
     def _gather():
-        @T.prim_func
-        def _gather_main(
-            hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
-            permuted_idx: T.Tensor([physical_rows], "int32"),
-            expert_input: T.Tensor([physical_rows, hidden_size], dtype),
-        ):
+        @T.macro
+        def gather(hidden_states, permuted_idx, expert_input, hidden_scales, expert_scales):
             with T.Kernel(grid, threads=threads) as (bid,):
                 tx = T.get_thread_binding()
                 for local_row in T.serial(rows_per_block):
@@ -301,36 +364,171 @@ def _make_aligned_gather(
                                 column = i * threads + tx
                                 if column < hidden_size:
                                     expert_input[row, column] = T.Cast(dtype, 0)
+                        if hidden_scales is not None:
+                            for i in T.serial(T.ceildiv(scale_groups, threads)):
+                                group = i * threads + tx
+                                if group < scale_groups:
+                                    expert_scales[row, group] = T.if_then_else(
+                                        source < num_tokens,
+                                        hidden_scales[source, group],
+                                        T.Cast(scale_dtype, 0),
+                                    )
+
+        if scale_groups:
+
+            @T.prim_func
+            def _gather_scales_main(
+                hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+                permuted_idx: T.Tensor([physical_rows], "int32"),
+                expert_input: T.Tensor([physical_rows, hidden_size], dtype),
+                hidden_scales: T.Tensor([num_tokens, scale_groups], scale_dtype),
+                expert_scales: T.Tensor([physical_rows, scale_groups], scale_dtype),
+            ):
+                gather(hidden_states, permuted_idx, expert_input, hidden_scales, expert_scales)
+
+            return _gather_scales_main
+
+        @T.prim_func
+        def _gather_main(
+            hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+            permuted_idx: T.Tensor([physical_rows], "int32"),
+            expert_input: T.Tensor([physical_rows, hidden_size], dtype),
+        ):
+            gather(hidden_states, permuted_idx, expert_input, None, None)
 
         return _gather_main
 
     return _gather
 
 
-def _make_token_gather(num_tokens: int, top_k: int, hidden_size: int, dtype: str, splits: int):
-    """Copy each token to its routed rows, loading it once per block.
+def _make_token_gather(
+    num_tokens: int,
+    top_k: int,
+    hidden_size: int,
+    dtype: str,
+    vector: int,
+    splits: int,
+    scale_groups: int,
+    scale_dtype: str,
+    weights: bool,
+):
+    """Copy each token to its routed rows, loading it once per block and copying ``vector``
+    elements at a time.
 
     Block ``split`` handles routes ``split + i * splits``. Reusing the row avoids
-    repeated DRAM reads when the hidden states exceed L2.
+    repeated DRAM reads when the hidden states exceed L2. With *scale_groups* the program also
+    takes each token's ``scale_groups`` scales, in *scale_dtype*, and copies them to the
+    token's rows of a scale table; with *weights* it takes each route's float32 weight,
+    ``[num_tokens, top_k]``, and writes it at the route's row.
     """
-    threads = row_threads(hidden_size, _ROW_VECTOR)
+    threads = row_threads(hidden_size, vector)
     per_block = (top_k + splits - 1) // splits
+    rows = num_tokens * top_k
 
     @tilelang.jit(out_idx=[], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
     def _gather():
-        @T.prim_func
-        def _token_gather_main(
-            hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
-            inverse_indices: T.Tensor([num_tokens * top_k], "int32"),
-            expert_input: T.Tensor([num_tokens * top_k, hidden_size], dtype),
+        @T.macro
+        def gather(
+            hidden_states,
+            inverse_indices,
+            expert_input,
+            hidden_scales,
+            expert_scales,
+            topk_weights,
+            expert_weights,
         ):
             with T.Kernel(num_tokens, splits, threads=threads) as (token, split):
+                tx = T.get_thread_binding()
                 row = T.alloc_fragment((hidden_size,), dtype)
                 T.copy(hidden_states[token, 0:hidden_size], row)
                 for i in T.serial(per_block):
                     k = split + i * splits
                     if k < top_k:
-                        T.copy(row, expert_input[inverse_indices[token * top_k + k], 0:hidden_size])
+                        target = inverse_indices[token * top_k + k]
+                        T.copy(row, expert_input[target, 0:hidden_size])
+                        if hidden_scales is not None:
+                            for j in T.serial(T.ceildiv(scale_groups, threads)):
+                                group = j * threads + tx
+                                if group < scale_groups:
+                                    expert_scales[target, group] = hidden_scales[token, group]
+                        if topk_weights is not None:
+                            _store_by_thread_0(expert_weights, target, topk_weights[token, k], tx)
+
+        if scale_groups and weights:
+
+            @T.prim_func
+            def _token_gather_scales_weights_main(
+                hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+                inverse_indices: T.Tensor([rows], "int32"),
+                expert_input: T.Tensor([rows, hidden_size], dtype),
+                hidden_scales: T.Tensor([num_tokens, scale_groups], scale_dtype),
+                expert_scales: T.Tensor([rows, scale_groups], scale_dtype),
+                topk_weights: T.Tensor([num_tokens, top_k], "float32"),
+                expert_weights: T.Tensor([rows], "float32"),
+            ):
+                gather(
+                    hidden_states,
+                    inverse_indices,
+                    expert_input,
+                    hidden_scales,
+                    expert_scales,
+                    topk_weights,
+                    expert_weights,
+                )
+
+            return _token_gather_scales_weights_main
+
+        if scale_groups:
+
+            @T.prim_func
+            def _token_gather_scales_main(
+                hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+                inverse_indices: T.Tensor([rows], "int32"),
+                expert_input: T.Tensor([rows, hidden_size], dtype),
+                hidden_scales: T.Tensor([num_tokens, scale_groups], scale_dtype),
+                expert_scales: T.Tensor([rows, scale_groups], scale_dtype),
+            ):
+                gather(
+                    hidden_states,
+                    inverse_indices,
+                    expert_input,
+                    hidden_scales,
+                    expert_scales,
+                    None,
+                    None,
+                )
+
+            return _token_gather_scales_main
+
+        if weights:
+
+            @T.prim_func
+            def _token_gather_weights_main(
+                hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+                inverse_indices: T.Tensor([rows], "int32"),
+                expert_input: T.Tensor([rows, hidden_size], dtype),
+                topk_weights: T.Tensor([num_tokens, top_k], "float32"),
+                expert_weights: T.Tensor([rows], "float32"),
+            ):
+                gather(
+                    hidden_states,
+                    inverse_indices,
+                    expert_input,
+                    None,
+                    None,
+                    topk_weights,
+                    expert_weights,
+                )
+
+            return _token_gather_weights_main
+
+        @T.prim_func
+        def _token_gather_main(
+            hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+            inverse_indices: T.Tensor([rows], "int32"),
+            expert_input: T.Tensor([rows, hidden_size], dtype),
+        ):
+            gather(hidden_states, inverse_indices, expert_input, None, None, None, None)
 
         return _token_gather_main
 
@@ -344,7 +542,11 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
 
     @classmethod
     def refusal(cls, call: PrePermuteCall) -> "str | None":
-        return permute_refusal(call.layout.selection_key, call.input_dtype) or super().refusal(call)
+        return permute_refusal(
+            call.layout.selection_key,
+            call.input_dtype,
+            (torch.bfloat16, torch.float16, torch.float8_e4m3fn),
+        ) or super().refusal(call)
 
     def __init__(self, call: PrePermuteCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -354,6 +556,9 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
         self.num_experts = call.num_experts
         self.hidden_size = call.hidden_size
         self.dtype = call.input_dtype
+        self.scale_dtype = call.scale_dtype
+        self.scale_groups = call.scale_groups
+        self.has_weights = call.has_weights
         self.numel = call.num_tokens * call.top_k
         self.alignment = call.layout.alignment
         self.capacity = (
@@ -382,11 +587,21 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
         self,
         hidden_states: torch.Tensor,
         local_expert_ids: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return expert input, layout metadata, and inverse indices."""
+        hidden_scales: torch.Tensor | None = None,
+        topk_weights: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """Return expert input, layout metadata, inverse indices, expert scales and expert
+        weights."""
         assert local_expert_ids.dtype == torch.int32
-        self._require_devices(hidden_states=hidden_states, local_expert_ids=local_expert_ids)
+        self._require_devices(
+            hidden_states=hidden_states,
+            local_expert_ids=local_expert_ids,
+            hidden_scales=hidden_scales,
+            topk_weights=topk_weights,
+        )
         assert local_expert_ids.numel() == self.numel
+        assert (hidden_scales is not None) == bool(self.scale_groups)
+        assert (topk_weights is not None) == self.has_weights
 
         device = hidden_states.device
         flat_ids = local_expert_ids.flatten().contiguous()
@@ -399,6 +614,18 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
         expert_input = torch.empty(
             (self.capacity, self.hidden_size), dtype=self.dtype, device=device
         )
+        expert_scales = expert_weights = None
+        scales = weights = ()
+        if hidden_scales is not None:
+            expert_scales = torch.empty(
+                (self.capacity, self.scale_groups), dtype=self.scale_dtype, device=device
+            )
+            scales = (_as_copied(hidden_scales), _as_copied(expert_scales))
+        if topk_weights is not None:
+            expert_weights = torch.empty(self.capacity, dtype=torch.float32, device=device)
+            weights = (topk_weights, expert_weights)
+        rows = (_as_copied(hidden_states),)
+        routed = (_as_copied(expert_input), *scales)
         scan, gather, scan_blocks = self.program(self._compile)
         if scan_blocks is not None:
             block_offsets = torch.empty(
@@ -408,15 +635,16 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
             count(flat_ids, block_offsets)
             prefix(block_offsets, layout_metadata)
             scatter(flat_ids, block_offsets, inverse_indices)
-            gather(hidden_states, inverse_indices, expert_input)
+            gather(*rows, inverse_indices, *routed, *weights)
         elif self.layout_key == "tight_physical_psum":
             scan(flat_ids, layout_metadata, inverse_indices)
-            gather(hidden_states, inverse_indices, expert_input)
+            gather(*rows, inverse_indices, *routed, *weights)
         else:
             permuted_idx = torch.empty(self.capacity, dtype=torch.int32, device=device)
-            scan(flat_ids, layout_metadata, permuted_idx, inverse_indices)
-            gather(hidden_states, permuted_idx, expert_input)
-        return expert_input, layout_metadata, inverse_indices
+            flat_weights = () if topk_weights is None else (topk_weights.flatten(), expert_weights)
+            scan(flat_ids, layout_metadata, permuted_idx, inverse_indices, *flat_weights)
+            gather(*rows, permuted_idx, *routed)
+        return expert_input, layout_metadata, inverse_indices, expert_scales, expert_weights
 
     def _compile(self, cfg: dict) -> tuple:
         """The programs of config *cfg*: ``(scan, gather, scan_blocks)``.
@@ -425,6 +653,8 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
         across ``scan_blocks`` blocks, ``scan`` being the tuple ``(count, prefix, scatter)``;
         any other table by one program, with ``scan_blocks`` ``None``.
         """
+        dtype, vector = _copy_dtype(self.dtype), _row_vector(self.dtype)
+        scale_dtype = _copy_dtype(self.scale_dtype) if self.scale_groups else ""
         if self.layout_key != "tight_physical_psum":
             scan = _make_aligned_per_row_scan(
                 self.num_tokens,
@@ -433,12 +663,16 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
                 self.top_k,
                 self.alignment,
                 self.capacity,
+                self.has_weights,
             )(cfg["threads"])
             gather = _make_aligned_gather(
                 self.num_tokens,
                 self.capacity,
                 self.hidden_size,
-                self.dtype_str,
+                dtype,
+                vector,
+                self.scale_groups,
+                scale_dtype,
                 rows_per_block=cfg["gather_rows_per_block"],
             )
             return CompiledProgram(scan), CompiledProgram(gather()), None
@@ -446,7 +680,15 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
         splits = min(self.top_k, -(-self.build_target.sm_count // self.num_tokens))
         gather = CompiledProgram(
             _make_token_gather(
-                self.num_tokens, self.top_k, self.hidden_size, self.dtype_str, splits
+                self.num_tokens,
+                self.top_k,
+                self.hidden_size,
+                dtype,
+                vector,
+                splits,
+                self.scale_groups,
+                scale_dtype,
+                self.has_weights,
             )()
         )
         routes_per_block = cfg["scan_routes_per_block"]
