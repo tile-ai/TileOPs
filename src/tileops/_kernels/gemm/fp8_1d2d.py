@@ -473,6 +473,10 @@ def _gemm_fp8_block128_wave_kernel(
     entry. With ``k_split`` = 2 a tile runs on a two-CTA cluster, each CTA over half of the
     K blocks, and the halves are summed over distributed shared memory.
 
+    The program is built without TileLang's thread storage sync: its mbarriers and the
+    epilogue's explicit barriers order every shared-memory access, so a new shared buffer that
+    threads write needs its own barrier.
+
     Args:
         m: Rows of ``a`` and of the output.
         n: Rows of ``b``, columns of the output.
@@ -519,7 +523,10 @@ def _gemm_fp8_block128_wave_kernel(
 
     @tilelang.jit(
         out_idx=[-1],
-        pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
+        pass_configs={
+            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+            tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        },
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("fp8_1d2d_helper.h")],
     )
     def _gemm_fp8_block128_wave_func(
@@ -1186,18 +1193,11 @@ def _gemm_fp8_block128_wave_kernel(
                             # The previous tile's TMA stores may still read the staging
                             # tiles; waiting here lets them overlap this tile's mainloop.
                             # The thread that issued them waits; the others meet it at the
-                            # 256-thread barrier TileLang places before the first staging
-                            # write, which orders the writes to both staging tiles after the
-                            # wait. A one-wave tile also meets
-                            # at the epilogue barrier first; with two waves TileLang adds a
-                            # barrier per wave.
+                            # epilogue barrier before the first staging write.
                             if k_split == 2:
                                 pair_epilogue(final0, landing, received, consumer_wg, rank, tx)
                             T.tma_store_wait(0)
-                            if waves == 1:
-                                T.sync_threads(
-                                    barrier_id=epilogue_bar, arrive_count=consumer_threads
-                                )
+                            T.sync_threads(barrier_id=epilogue_bar, arrive_count=consumer_threads)
                             T.copy(final0, c_cast)
                             T.copy(c_cast, c_smem0)
                             if waves == 2:
