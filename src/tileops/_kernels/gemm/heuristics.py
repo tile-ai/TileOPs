@@ -21,6 +21,7 @@ __all__ = [
     "gemv_config",
     "gemv_registers",
     "gemv_ring_copies",
+    "gemv_row_bound",
     "gemv_unrolled",
     "int8_pingpong_grid",
     "int8_w8a8_config",
@@ -871,12 +872,43 @@ def gemv_registers(n: int, k: int, sm_count: int, dtype: str) -> bool:
     return not 12 * sm_count < n <= 9 * _ring_config(k)["block_n"] * sm_count
 
 
-def gemv_config(n: int, k: int, sm_count: int, registers: bool) -> dict:
+def gemv_row_bound(reduce_threads: int, warps: int, rows: int, depth: int, split: int) -> int:
+    """Blocks an SM a ``_gemv_row_kernel`` build asks ptxas for (``__launch_bounds__``), or 0
+    for none: 20 for one row a block over 64 reducing lanes read by one warp at bursts of 32
+    slices, the blocks ``_one_warp_rows`` ranks it by. Unbounded, its float16 build takes
+    more registers and an SM holds fewer."""
+    return 20 if (reduce_threads, warps, rows, depth, split) == (64, 1, 1, 32, 1) else 0
+
+
+def _one_warp_rows(n: int, k: int, sm_count: int, dtype: str) -> bool:
+    """Whether ``n`` rows of ``k`` values over 64 reducing lanes run faster a warp a row than
+    split over two warps.
+
+    An SM holds 12 unbounded bfloat16 split-row blocks, as ``gemv_registers`` counts them
+    (bounding them changes their code and slowed them), and the one-warp blocks
+    ``gemv_row_bound`` asks for. Within two waves of one-warp blocks the grid whose last wave
+    leaves fewer row slots idle wins; past them splitting runs as fast or faster. A one-warp
+    row loads both warps' slices, so it serves only rows its bursts still unroll. Float16
+    rows stay split: their split-row build takes more registers, so an SM holds fewer of its
+    blocks than this counts.
+    """
+    split, one = 12, gemv_row_bound(64, 1, 1, 32, 1)
+    slots = {per_sm: -(-n // (per_sm * sm_count)) * per_sm for per_sm in (split, one)}
+    return (
+        dtype == "bfloat16"
+        and n <= 2 * one * sm_count
+        and slots[one] < slots[split]
+        and gemv_unrolled(k % 8 == 0, 2 * -(-k // (64 * 8)))
+    )
+
+
+def gemv_config(n: int, k: int, sm_count: int, registers: bool, dtype: str) -> dict:
     """SM90 ``GemvKernel`` config for its one-row bands (single-row / single-column GEMV).
 
     ``_reduce_threads`` fixes a row's bits. In registers a row is one block of a warp for
-    each of the ring's warps, 32 slices a burst. Odd rows, whose loads are scalar, go two to
-    a warp at bursts of 8 from ``_two_rows_a_warp_from`` rows an SM.
+    each of the ring's warps, 32 slices a burst, or of one warp where ``_one_warp_rows``
+    says so. Odd rows, whose loads are scalar, go two to a warp at bursts of 8 from
+    ``_two_rows_a_warp_from`` rows an SM.
     """
     if not registers:
         return _ring_config(k)
@@ -884,6 +916,8 @@ def gemv_config(n: int, k: int, sm_count: int, registers: bool) -> dict:
     if k % 2 and n >= _two_rows_a_warp_from(k) * sm_count:
         return {"reduce_threads": reduce_threads, "warps": 1, "rows": 2, "depth": 8, "split": 1}
     warps = reduce_threads // 32
+    if reduce_threads == 64 and _one_warp_rows(n, k, sm_count, dtype):
+        warps = 1
     return {
         "reduce_threads": reduce_threads,
         "warps": warps,

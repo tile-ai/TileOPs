@@ -3833,8 +3833,32 @@ def test_gemv_register_dispatch() -> None:
     for per_sm, extra, k, dtype, rows in cases:
         n = per_sm * sm_count + extra
         registers = gemv_registers(n, k, sm_count, dtype)
-        got = gemv_config(n, k, sm_count, registers)["rows"] if registers else None
+        got = gemv_config(n, k, sm_count, registers, dtype)["rows"] if registers else None
         assert got == rows, (n, k, dtype)
+
+
+@pytest.mark.smoke
+def test_gemv_rows_of_64_lanes_take_one_warp_where_its_blocks_leave_fewer_slots_idle() -> None:
+    """Which one-row calls an SM90 device of 132 SMs reads into registers a warp a row rather
+    than split over the two warps of their 64 reducing lanes: bfloat16 rows within two waves
+    of one-warp blocks, where their last wave leaves fewer row slots idle, whose bursts
+    unroll."""
+    sm_count = 132
+    # (rows an SM, extra rows, k, dtype, warps a row)
+    cases = [
+        (12, 0, 12288, "bfloat16", 2),  # one-wave-of-split-rows
+        (12, 1, 12288, "bfloat16", 1),  # past-one-wave-of-split-rows
+        (20, 1, 12288, "bfloat16", 2),  # past-one-wave-of-one-warp-rows
+        (36, 1, 17408, "bfloat16", 1),  # past-three-waves-of-split-rows
+        (40, 1, 17408, "bfloat16", 2),  # past-two-waves-of-one-warp-rows
+        (36, 1, 28672, "bfloat16", 2),  # rolled-one-warp-row
+        (36, 1, 24580, "bfloat16", 2),  # unaligned-one-warp-row
+        (36, 1, 17408, "float16", 2),  # float16-row
+    ]
+    for per_sm, extra, k, dtype, warps in cases:
+        n = per_sm * sm_count + extra
+        assert gemv_registers(n, k, sm_count, dtype), (n, k, dtype)
+        assert gemv_config(n, k, sm_count, True, dtype)["warps"] == warps, (n, k, dtype)
 
 
 @pytest.mark.in_tree_kernels
@@ -3922,3 +3946,24 @@ def test_gemv_register_body_keeps_the_ring_bits(per_sm: int, extra: int, k: int)
         assert isinstance(kernel, GemvKernel) and kernel.staged is staged
     shared = min(rows)
     assert torch.equal(outputs[0][:, :shared], outputs[1][:, :shared])
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_gemv_one_warp_row_keeps_the_split_row_bits() -> None:
+    """On SM90 a row of 64 reducing lanes read a warp a row gets the bits it gets split over
+    two warps: the same bf16 rows at 12 rows an SM, split, and one row more, a warp a row,
+    agree exactly on the rows both calls hold. The output is float32, so a sum taken in
+    another order shows."""
+    k = 12288
+    n = 12 * device_facts(torch.device(run_device()).index).sm_count
+    a, b = GEMMWorkload(1, n + 1, k, torch.bfloat16, trans_b=True).gen_inputs()
+    outputs = []
+    for count, warps in ((n, 2), (n + 1, 1)):
+        op = GEMMFwdOp(out_dtype=torch.float32)
+        outputs.append(op(a, b[:count]))
+        (kernel,) = op._entries_built("gemm").values()
+        assert isinstance(kernel, GemvKernel) and not kernel.staged
+        assert kernel.config["warps"] == warps
+    assert torch.equal(outputs[0], outputs[1][:, :n])

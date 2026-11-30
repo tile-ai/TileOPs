@@ -47,6 +47,8 @@ GEMMFwdOp:
   # M = 1 and M = 2 reach the two bandwidth kernel modes; a wider N sends M = 2 to the swapped kernel.
   - {M: 1, N: 2112, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m1-qkv-a}
   - {M: 2, N: 2112, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m2-qkv-a}
+  # Qwen3.8-27B's MLP down projection at one decode token: 5120 rows of 17408 values.
+  - {M: 1, N: 5120, K: 17408, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-down-decode}
   - {M: 1, N: 24576, K: 4096, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3-8b-gate-up-decode}
   - {M: 32, N: 24576, K: 4096, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3-8b-gate-up-b32}
   - {M: 128, N: 4096, K: 12288, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3-8b-down-prefill}

@@ -32,6 +32,7 @@ from tileops._kernels.gemm.heuristics import (
     gemv_config,
     gemv_registers,
     gemv_ring_copies,
+    gemv_row_bound,
     gemv_unrolled,
     small_batch_config,
     stream_width,
@@ -4234,7 +4235,8 @@ def _gemv_row_kernel(
     its lanes load their 16-byte slices straight into registers, ``depth / split`` slices a
     burst, and a split row's warps hand their sums to its first warp through shared memory.
     An unsplit warp holds ``rows`` rows. A warp unrolls its bursts where
-    :func:`gemv_unrolled` says it fits. Buffer extents predicate the K-tail loads, which read
+    :func:`gemv_unrolled` says it fits. A build asks ptxas for the blocks an SM
+    :func:`gemv_row_bound` gives it. Buffer extents predicate the K-tail loads, which read
     zero. A nonzero *bias_len* adds ``bias[col]``, or ``bias[0]`` at 1, after the reduction;
     C is *out_dtype*, or *dtype* when it is ``None``.
 
@@ -4272,6 +4274,7 @@ def _gemv_row_kernel(
         unrolled = gemv_unrolled(k % vec == 0, rows * slices)
         tile_rows = warps // split * rows
         folds = tuple(groups >> (i + 1) for i in range(groups.bit_length() - 1))
+        blocks = gemv_row_bound(reduce_threads, warps, rows, depth, split)
 
         def slice_col(s, part, lane):
             return (s // own) * block_k + ((part * own + s % own) * WARP_LANES + lane) * vec
@@ -4305,6 +4308,8 @@ def _gemv_row_kernel(
         @T.macro
         def _gemv_row_body(a, b, bias, c):
             with T.Kernel(T.ceildiv(n, tile_rows), threads=warps * WARP_LANES) as bx:
+                if blocks:
+                    T.annotate_min_blocks_per_sm(blocks)
                 tx = T.get_thread_binding(0)
                 lane = tx % WARP_LANES
                 part = tx // WARP_LANES % split
@@ -4509,7 +4514,11 @@ class GemvKernel(Kernel, GEMMFwdInterface):
         if self.band == "lhs_rows":
             return small_batch_config(self.n, self.k, self.build_target.sm_count)
         return gemv_config(
-            self.out_len, self.k, self.build_target.sm_count, registers=not self.staged
+            self.out_len,
+            self.k,
+            self.build_target.sm_count,
+            registers=not self.staged,
+            dtype=self.dtype_str,
         )
 
     @property
