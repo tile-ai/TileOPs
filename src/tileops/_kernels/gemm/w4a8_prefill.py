@@ -357,15 +357,18 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
             acc, a_s, w_s, tab_s, full, empty, wg, tx, hs = ops
             slot = ci % num_stages
             T.barrier_wait(full[slot], (ci // num_stages) & 1)
+            # The helper writes registers, but only reads shared weights, tables
+            # and activations. The activation pointer spans the ring because its
+            # stage offset is passed separately.
             T.call_extern(
                 "handle",
                 mma,
                 acc.data,
                 a_cur.data,
-                T.address_of(w_s[slot, wg, 0, 0]),
-                T.address_of(tab_s[slot, 0, 0]),
+                T.access_ptr(w_s[slot, wg, 0, 0], "r", rows_per_tma * LAYOUT.tma_row_bytes),
+                T.access_ptr(tab_s[slot, 0, 0], "r", block_n * LAYOUT.table_bytes),
                 wg,
-                T.address_of(a_s[0, 0, 0]),
+                T.access_ptr(a_s[0, 0, 0], "r", num_stages * block_m * step_k),
                 slot * (block_m * step_k),
                 T.if_then_else(kk == kfirst, 1, 0),
                 hs[0] if ragged else W4A8_LAYOUT.tile_bytes // 2,
@@ -599,7 +602,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                                 T.address_of(tab_s[slot, 0, 0]),
                                                 row0,
                                                 ring.data,
-                                                T.address_of(rom_s[0]),
+                                                T.access_ptr(rom_s[0], "r", LAYOUT.rom_bytes),
                                                 d,
                                             )
                                             T.barrier_arrive(full[slot])
@@ -626,7 +629,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                         T.address_of(tab_s[slot, 0, 0]),
                                         row0,
                                         ring.data,
-                                        T.address_of(rom_s[0]),
+                                        T.access_ptr(rom_s[0], "r", LAYOUT.rom_bytes),
                                         0,
                                     )
                                     T.barrier_arrive(full[slot])
