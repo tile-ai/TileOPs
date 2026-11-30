@@ -134,10 +134,13 @@ class FP8Linear:
         self.weight = weight
         self.scale = scale
 
-    def __call__(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
+    def __call__(
+        self, ops: ModelOps, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+    ) -> torch.Tensor:
         """Return ``x @ weight^T`` in bfloat16 for 2-D bfloat16 ``x``, which is quantized per
-        1x128 to FP8 with power-of-two scales."""
-        q, s, _ = ops.act_quant(x)
+        1x128 to FP8 with power-of-two scales, or for the codes and float32 scales of that
+        quantization, which layers reading one input share."""
+        q, s = ops.act_quant(x)[:2] if isinstance(x, torch.Tensor) else x
         return ops.gemm_fp8(q, self.weight, s, self.scale)
 
     def rows(self, start: int, stop: int) -> FP8Linear:
@@ -335,8 +338,8 @@ class Attention:
     kernel runs as one tile with K split over warpgroups. ``wq_a_kv`` stacks the rows of ``wq_a``
     and ``wkv``, which read the same input, and ``wq_b_index`` those of ``wq_b`` and
     ``indexer_wq_b``, the indexer's query projection; each layer of a pair is a row view of its
-    stack. A one-token call quantizes the input once and runs one GEMM for each pair, whose output
-    columns lie in place; a longer call's would be strided, so it runs the two views.
+    stack. A one-token call runs one GEMM for each pair, whose output columns lie in place; a
+    longer call's would be strided, so it runs the two views on one quantization of the input.
 
     A one-token call captured in a CUDA graph, whose kernels leave much of the device idle, runs
     work beside its chain of projections and index selection on ``ops.side``: the compressor, the
@@ -399,7 +402,8 @@ class Attention:
             q_kv = self.wq_a_kv(ops, x)
             q_low, kv_proj = q_kv[:, : self.q_rank], q_kv[:, self.q_rank :]
         else:
-            q_low, kv_proj = self.wq_a(ops, x), self.wkv(ops, x)
+            xq = ops.act_quant(x)[:2]
+            q_low, kv_proj = self.wq_a(ops, xq), self.wkv(ops, xq)
         side.fork(one)
         with side.on(2) as ops2:
             kv = ops2.norm(kv_proj, self.kv_norm)
@@ -418,8 +422,9 @@ class Attention:
             q_both = self.wq_b_index(ops, qr)
             q_proj, index_q = q_both[:, : self.q_width], q_both[:, self.q_width :]
         else:
-            q_proj = self.wq_b(ops, qr)
-            index_q = self.indexer_wq_b(ops, qr) if self.indexer_wq_b is not None else None
+            qrq = ops.act_quant(qr)[:2]
+            q_proj = self.wq_b(ops, qrq)
+            index_q = self.indexer_wq_b(ops, qrq) if self.indexer_wq_b is not None else None
         side.fork(one)
         with side.on(0) as ops0:
             q = ops0.norm(q_proj.view(1, seqlen, self.n_heads, self.head_dim), None)
