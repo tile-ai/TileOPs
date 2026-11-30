@@ -14,6 +14,7 @@ from tileops._ops.moe.staged import (
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
 )
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "MoEPermuteAlignFwdOp",
     "MoEPostPermuteFwdOp",
     "MoEPrePermuteFwdOp",
+    "MoEPrePermuteWithScalesFwdOp",
     "RoutingEpilogueSpec",
     "SharedExpertMLPFwdOp",
 ]

@@ -318,6 +318,57 @@ MoEPrePermuteFwdOp:
     # A gather: no arithmetic.
     flops: "0"
 
+MoEPrePermuteWithScalesFwdOp:
+  # MoEPrePermuteFwdOp whose rows also carry the scales applied to them later:
+  # hidden_scales, the per-group scales of quantized hidden states, are copied with their
+  # token's rows; topk_weights come back in row order, as DeepSeek-V4-Flash Expert.forward
+  # scales the SwiGLU output of each row by its route's weight. An aligned layout's padding
+  # rows are zero in both.
+  family: moe
+  status: implemented
+  ref_api: vllm.model_executor.layers.fused_moe.moe_permute_unpermute.moe_permute
+  signature:
+    types:
+      LayoutMetadata:
+        params: {layout: MGroupedLayout, E: Dim, P: Dim}
+        match: layout
+        cases:
+        - {when: {contiguous: {metadata_kind: physical_psum}}, is: "[E]"}
+        - {when: {contiguous: {metadata_kind: per_row}}, is: "[P]"}
+    forall: {T: Dim, H: Dim, K: Dim, G: Dim, D: "DType[float16 | bfloat16 | float8_e4m3fn]", S: "DType[float32 | float8_e8m0fnu]"}
+    params:
+      layout: {type: MGroupedLayout}
+      num_local_experts: {type: int}
+    inputs:
+      hidden_states: {dtype: D, shape: "[T, H]", contiguous: true}
+      local_expert_ids: {dtype: int32, shape: "[T, K]", contiguous: true, values: "topk_ids(T, K, num_local_experts)", requires: ["in_range(0, num_local_experts)"]}
+      hidden_scales: {dtype: S, shape: "[T, G]", type: "Tensor | None", default: null, contiguous: true}
+      topk_weights: {dtype: float32, shape: "[T, K]", type: "Tensor | None", default: null, contiguous: true}
+    let:
+      P: "moe.capacity(layout, T * K, num_local_experts)"
+    outputs:
+      expert_input: {dtype: D, shape: "[P, H]", contiguous: true}
+      layout_metadata: {dtype: int32, shape: "LayoutMetadata[layout, num_local_experts, P]", contiguous: true}
+      inverse_indices: {dtype: int32, shape: "[T * K]", contiguous: true}
+      expert_scales: {dtype: S, shape: "[P, G]", contiguous: true, nullable: "present(hidden_scales)"}
+      expert_weights: {dtype: float32, shape: "[P]", contiguous: true, nullable: "present(topk_weights)"}
+    shape_rules:
+    # A masked slab holds at most max_m routes per expert, which the ids do not promise.
+    - "layout.kind == 'contiguous'"
+    - "num_local_experts > 0"
+    - "T > 0"
+    - "K > 0"
+  workloads:
+  - {T: 32, H: 128, K: 2, num_local_experts: 4, some: [topk_weights], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float16}, {D: bfloat16}], label: "decode-t32"}
+  - {T: 512, H: 128, K: 2, G: 1, num_local_experts: 4, some: [hidden_scales], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float8_e4m3fn, S: float32}], label: "prefill-t512"}
+  # DeepSeek-V4-Flash: FP8 rows of hidden 4096 under 1x128 e8m0 scales, top 6 of 256 experts,
+  # and the routing weights the routed SwiGLU applies, at a decode token and a 4096-token prefill.
+  - {T: 1, H: 4096, K: 6, G: 32, num_local_experts: 256, some: [hidden_scales, topk_weights], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float8_e4m3fn, S: float8_e8m0fnu}], label: dsv4-flash-t1}
+  - {T: 4096, H: 4096, K: 6, G: 32, num_local_experts: 256, some: [hidden_scales, topk_weights], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float8_e4m3fn, S: float8_e8m0fnu}], label: dsv4-flash-t4096}
+  roofline:
+    # A gather: no arithmetic.
+    flops: "0"
+
 MoEGroupedGEMMFwdOp:
   family: moe
   status: implemented

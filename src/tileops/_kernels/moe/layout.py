@@ -9,14 +9,18 @@ from tileops._kernels.constants import MAX_BLOCK_THREADS
 __all__ = ["aligned_group", "count_routes", "permute_refusal", "row_threads", "zero_counts"]
 
 
-def permute_refusal(layout_key: str, dtype: torch.dtype) -> str | None:
+def permute_refusal(
+    layout_key: str,
+    dtype: torch.dtype,
+    dtypes: tuple[torch.dtype, ...] = (torch.bfloat16, torch.float16),
+) -> str | None:
     """Why a permute kernel cannot serve rows of ``dtype`` in layout ``layout_key``, or
-    ``None``: it serves float16 or bfloat16 rows, tight physical-psum or aligned per-row."""
+    ``None``: it serves rows of ``dtypes``, tight physical-psum or aligned per-row."""
     layouts = ("aligned_per_row", "tight_physical_psum")
     if layout_key not in layouts:
         return f"serves layouts {list(layouts)}, not {layout_key}"
-    if dtype not in (torch.bfloat16, torch.float16):
-        return f"requires float16 or bfloat16, got {dtype}"
+    if dtype not in dtypes:
+        return f"requires one of {[str(d) for d in dtypes]}, got {dtype}"
     return None
 
 

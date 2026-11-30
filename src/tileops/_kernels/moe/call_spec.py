@@ -109,7 +109,11 @@ class IndexedExpertCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class PrePermuteCall(CallSpec):
-    """Complete selection facts for one pre-permute invocation."""
+    """Complete selection facts for one pre-permute invocation.
+
+    ``scale_groups`` scales of ``scale_dtype`` per token travel with its rows, none when it is
+    0; with ``has_weights`` each route's weight is written at its row.
+    """
 
     layout: "MGroupedLayoutSpec | None" = None
     input_dtype: torch.dtype | None = None
@@ -117,6 +121,9 @@ class PrePermuteCall(CallSpec):
     num_tokens: int = 0
     hidden_size: int = 0
     top_k: int = 0
+    scale_dtype: torch.dtype | None = None
+    scale_groups: int = 0
+    has_weights: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -303,25 +310,36 @@ class PrePermuteFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(
-        self, hidden_states: torch.Tensor, local_expert_ids: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        self,
+        hidden_states: torch.Tensor,
+        local_expert_ids: torch.Tensor,
+        hidden_scales: torch.Tensor | None = None,
+        topk_weights: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         """Gather each route's token row into its expert's segment; nothing is written in place.
 
         The row count ``P`` is ``call.num_tokens * call.top_k`` for tight packing, and that
         count padded so every expert's segment starts on a multiple of the layout's alignment
-        otherwise. Rows an aligned layout pads with are zero.
+        otherwise. Rows an aligned layout pads with are zero, in the scales and weights too.
 
         Args:
             hidden_states: Contiguous ``(call.num_tokens, call.hidden_size)`` in
                 ``call.input_dtype`` on ``call.device``.
             local_expert_ids: Contiguous ``int32`` ``(call.num_tokens, call.top_k)``, each in
                 ``[0, call.num_experts)``.
+            hidden_scales: Contiguous ``(call.num_tokens, call.scale_groups)`` in
+                ``call.scale_dtype``, passed exactly when ``call.scale_groups`` is nonzero.
+            topk_weights: Contiguous ``float32`` ``(call.num_tokens, call.top_k)``, passed
+                exactly when ``call.has_weights``.
 
         Returns:
-            New ``(expert_input, layout_metadata, inverse_indices)``: ``(P, call.hidden_size)``
-            in ``call.input_dtype``, ``int32`` metadata the layout fixes — ``(call.num_experts,)``
-            segment end rows for ``physical_psum``, one expert id per row for ``per_row`` — and
-            ``int32`` ``(call.num_tokens * call.top_k,)`` mapping each route to its row.
+            New ``(expert_input, layout_metadata, inverse_indices, expert_scales,
+            expert_weights)``: ``(P, call.hidden_size)`` in ``call.input_dtype``, ``int32``
+            metadata the layout fixes — ``(call.num_experts,)`` segment end rows for
+            ``physical_psum``, one expert id per row for ``per_row`` — ``int32``
+            ``(call.num_tokens * call.top_k,)`` mapping each route to its row, each row's
+            token scales ``(P, call.scale_groups)`` or ``None``, and each row's route weight,
+            ``float32`` ``(P,)``, or ``None``.
         """
 
 

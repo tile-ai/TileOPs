@@ -16,6 +16,7 @@ from tileops._ops.moe import (
     MoEPermuteAlignFwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
     RoutingEpilogueSpec,
     SharedExpertMLPFwdOp,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "MoEPermuteAlignFwdOp",
     "MoEPostPermuteFwdOp",
     "MoEPrePermuteFwdOp",
+    "MoEPrePermuteWithScalesFwdOp",
     "RoutingEpilogueSpec",
     "SharedExpertMLPFwdOp",
 ]

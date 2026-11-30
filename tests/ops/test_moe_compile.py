@@ -20,6 +20,7 @@ from tileops._ops.moe import (
     MoEPermuteAlignFwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
     SharedExpertMLPFwdOp,
 )
 from tileops._ops.moe.fused_moe_shared_expert import FusedMoESharedExpertFwdOp
@@ -86,6 +87,25 @@ def _pre_permute_case(
     # Atomic slot assignment makes expert_input and inverse_indices non-deterministic; the
     # per-row metadata is reproducible.
     return make, (hidden_states, local_expert_ids), (1,)
+
+
+def _pre_permute_with_scales_case():
+    num_experts, top_k, num_tokens, hidden_size = 4, 2, 4, 256
+
+    def make():
+        return MoEPrePermuteWithScalesFwdOp(
+            ContiguousLayoutSpec.tight_physical_psum(), num_local_experts=num_experts
+        )
+
+    hidden_states = torch.randn(num_tokens, hidden_size, device=run_device()).to(
+        torch.float8_e4m3fn
+    )
+    local_expert_ids = torch.randint(
+        0, num_experts, (num_tokens, top_k), dtype=torch.int32, device=run_device()
+    )
+    scales = torch.rand(num_tokens, hidden_size // 128, device=run_device())
+    weights = torch.rand(num_tokens, top_k, device=run_device())
+    return make, (hidden_states, local_expert_ids, scales, weights), (1,)
 
 
 def _staged_grouped_gemm_case(dtype: torch.dtype = torch.bfloat16, activation: str | None = None):
@@ -182,6 +202,7 @@ _LEAF_CASES = {
     "pre_permute_aligned": lambda: _pre_permute_case(
         layout=ContiguousLayoutSpec.aligned_per_row(8)
     ),
+    "pre_permute_with_scales": _pre_permute_with_scales_case,
     "shared_expert_mlp": _shared_expert_case,
     "shared_expert_mlp_empty": lambda: _shared_expert_case(tokens=0),
 }
@@ -338,6 +359,7 @@ for _op_cls in (
     IndexedExpertMLPFwdOp,
     MoEPermuteAlignFwdOp,
     MoEPrePermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
     MoEPostPermuteFwdOp,
     MoEGroupedGEMMFwdOp,
     MoEGroupedGEMMFP8FwdOp,

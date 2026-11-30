@@ -41,6 +41,7 @@ QUALIFIED_OPS = frozenset(
         "MoEGroupedGEMMMXFP4FwdOp",
         "MoEPostPermuteFwdOp",
         "MoEPrePermuteFwdOp",
+        "MoEPrePermuteWithScalesFwdOp",
         "MulFwdOp",
         "NGramHashFwdOp",
         "PagedKVCacheGatherFwdOp",
