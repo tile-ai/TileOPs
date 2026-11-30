@@ -23,6 +23,7 @@ from tileops._kernels.linear_attention.gdn.prefill_forward import (
 )
 from tileops._kernels.linear_attention.gdn.prefill_fused import (
     FUSED_PREFILL_DIM,
+    chunk_products_program,
     fused_gdr_prefill,
     fused_gdr_prefill_program,
 )
@@ -66,10 +67,10 @@ def _token_stride(tensor: torch.Tensor) -> int | None:
 
 
 class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
-    """SM90 BTHD inference prefill: the one-kernel prefill, or the block solve and the
-    partitioned walk. ``q``, ``k``, ``v``, ``g`` and ``beta`` are read in place when each
-    token's row is packed and their tokens lie a whole number of 16-byte vectors apart and
-    at least a row; the one-kernel prefill reads packed copies."""
+    """SM90 BTHD inference prefill: the one-kernel prefill, the chunk-products pass and the
+    walk over half heads it feeds, or the block solve and the partitioned walk. ``q``,
+    ``k``, ``v``, ``g`` and ``beta`` are read in place when each token's row is packed and
+    their tokens lie a whole number of 16-byte vectors apart and at least a row."""
 
     supported_archs = [90]
 
@@ -266,31 +267,49 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             return False
         return not (4 * long_walks > sm_count and longest <= short_walk_chunks)
 
-    def _fused_serves(
+    def _fused_split(
         self,
         num_tokens: int,
         num_heads: int,
         sequence_lengths: tuple[int, ...] | None,
-    ) -> bool:
-        """Whether the one-kernel prefill outruns the solve pass and the partitioned walk.
+    ) -> int:
+        """How many CTAs walk each (sequence, value head) in one kernel, or 0 when the solve
+        pass and the partitioned walk outrun it.
 
         The one-kernel prefill forms each chunk's inverse on the SM that walks the chunk, so
-        it needs walks for most SMs. It serves the call when the walks of more than half the
-        longest length hold more than half the SMs and the sequences stay whole, or when all
-        walks together hold more than three quarters of the SMs.
+        it needs walks for most SMs: it serves the call when all walks together hold more
+        than three quarters of the SMs, or when the walks of more than half the longest
+        length hold more than half the SMs and the sequences stay whole. Walks that fit in
+        half the SMs instead split each head's value rows over two CTAs, fed by a pass that
+        forms every chunk's products first. They serve the call when the CTAs of the long
+        walks hold more than half the SMs and either the longest sequence runs at most 256
+        chunks or all the CTAs hold more than three quarters of the SMs; with the queries and
+        keys normalized in kernel, which slows the partitioned walk, 384 chunks or three
+        fifths of the SMs. Past that length, fewer CTAs leave a partitioned walk enough idle
+        SMs to win.
         """
         if not sequence_lengths or any(length <= 0 for length in sequence_lengths):
-            return False
+            return 0
         sm_count = self.build_target.sm_count
         longest = max(sequence_lengths)
         long_walks = num_heads * sum(1 for length in sequence_lengths if 2 * length > longest)
         walks = num_heads * len(sequence_lengths)
         if 4 * walks > 3 * sm_count:
-            return True
-        return (
-            2 * long_walks > sm_count
-            and self._width(num_tokens, num_heads, sequence_lengths) is None
-        )
+            return 1
+        if 2 * walks <= sm_count:
+            short = tilelang.cdiv(longest, CHUNK_SIZE) <= (384 if self.l2norm else 256)
+            busy = (10 if self.l2norm else 8) * walks > 3 * sm_count
+            return 2 if 4 * long_walks > sm_count and (short or busy) else 0
+        whole = self._width(num_tokens, num_heads, sequence_lengths) is None
+        return 1 if 2 * long_walks > sm_count and whole else 0
+
+    def _products_grouped(self, num_tokens: int) -> bool:
+        """Whether a chunk-products CTA serves every value head of its key head over
+        *num_tokens* packed tokens, reading the chunk's queries and keys once: when those CTAs
+        hold the SMs more than twice over; fewer would leave SMs idle, so each then serves one
+        value head."""
+        tiles = num_tokens // CHUNK_SIZE + self.num_sequences
+        return tiles * self.heads > 2 * self.build_target.sm_count
 
     def _width(
         self,
@@ -395,15 +414,15 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
     ) -> tuple:
         """The programs one launch runs, ``None`` for a pass it skips: the gate cumsum, the
         one-kernel prefill or the block solve, the warmup, partition and correction passes,
-        and the forward.
+        and the forward, whose place the chunk-products pass takes under ``"products"``.
 
-        *solve* is ``"fused"`` for the one-kernel prefill, else ``"warpgroup"`` or
+        *solve* is ``"fused"`` for the one-kernel prefill, ``"products"`` for the
+        chunk-products pass and the walk over half heads it feeds, else ``"warpgroup"`` or
         ``"blocksolve"`` for the solve pass over rows of length *uniform* (0 when they
         differ); *partitions* is how many partitions the sequences are split into, 0 when
         they are walked whole; *state_dtype* is the initial state's dtype, ``None`` without
         one; *strides* holds the elements between two tokens of ``q``, ``k``, ``v``, ``g``
-        and ``beta``, each ``None`` where that tensor is packed or, under the one-kernel
-        prefill, read as a packed copy.
+        and ``beta``, each ``None`` where that tensor is packed.
         """
         q_stride, k_stride, v_stride, g_stride, beta_stride = strides
         total = self.batch * self.seq_len
@@ -411,6 +430,39 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         dtype_name, offsets_name = self.dtype_to_str(dtype), self.dtype_to_str(offsets_dtype)
         # The cumsum writes the gate in float32, which every later pass reads.
         gate_dtype = torch.float32
+        if solve == "products":
+            walk = fused_gdr_prefill_program(
+                value_heads,
+                heads,
+                self.scale,
+                dtype,
+                None,
+                None,
+                offsets_dtype,
+                state_dtype is not None,
+                False,
+                state_v_first=self.state_v_first,
+                pooled=self.pooled,
+                strides=(q_stride, k_stride, v_stride, None),
+                products=True,
+            )
+            products = chunk_products_program(
+                value_heads,
+                heads,
+                self.num_sequences,
+                self.scale,
+                dtype,
+                dtype,
+                beta_dtype,
+                offsets_dtype,
+                gate_in_kernel=self.gate_in_kernel,
+                beta_sigmoid=self.beta_sigmoid,
+                allow_neg_eigval=self.allow_neg_eigval,
+                l2norm=self.l2norm,
+                heads_per_cta=value_heads // heads if self._products_grouped(total) else 1,
+                strides=(q_stride, k_stride, g_stride, beta_stride),
+            )
+            return None, CompiledProgram(walk), None, None, None, CompiledProgram(products)
         cumsum = prefill_chunk_local_cumsum_bthd_tl(
             total,
             self.num_sequences,
@@ -436,6 +488,8 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 beta_sigmoid=self.beta_sigmoid,
                 allow_neg_eigval=self.allow_neg_eigval,
                 pooled=self.pooled,
+                l2norm=self.l2norm,
+                strides=(q_stride, k_stride, v_stride, beta_stride),
             )
             return CompiledProgram(cumsum), CompiledProgram(prefill), None, None, None, None
         if solve == "warpgroup":
@@ -575,14 +629,13 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         else:
             lengths = None
         device_index = q.device.index
-        if (
-            dim_v == FUSED_PREFILL_DIM
-            and not self.l2norm
-            and self._fused_serves(batch * seq_len, value_heads, lengths)
-        ):
-            # Whole sequences of 128-wide heads that keep most SMs busy: one kernel forms
-            # each chunk's inverse beside the walk instead of a separate solve pass.
-            solve, uniform, split = "fused", 0, None
+        value_split = (
+            self._fused_split(batch * seq_len, value_heads, lengths)
+            if dim_v == FUSED_PREFILL_DIM
+            else 0
+        )
+        if value_split:
+            solve, uniform, split = "products" if value_split == 2 else "fused", 0, None
         else:
             uniform = self._uniform_length(lengths)
             # An SM holds about seven warp-group solves at once; below about one such wave
@@ -608,11 +661,24 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             solve,
             uniform,
             0 if split is None else split[1].shape[0] - 1,
-            (None, None, None, _token_stride(g), None)
-            if solve == "fused"
-            else tuple(_token_stride(tensor) for tensor in (q, k, v, g, beta)),
+            tuple(_token_stride(tensor) for tensor in (q, k, v, g, beta)),
         )
         cumsum, solve_program = programs[:2]
+        if solve == "products":
+            o, final_state = fused_gdr_prefill(
+                solve_program,
+                q,
+                k,
+                v,
+                g,
+                beta,
+                cu_seqlens,
+                initial_state=initial_state,
+                state_indices=state_indices,
+                products=programs[-1],
+                gate_parameters=(A_log, dt_bias) if self.gate_in_kernel else (),
+            )
+            return o.reshape(batch, seq_len, value_heads, dim_v), final_state
         g = cumsum(g, cu_seqlens, A_log, dt_bias) if self.gate_in_kernel else cumsum(g, cu_seqlens)
         if solve == "fused":
             o, final_state = fused_gdr_prefill(

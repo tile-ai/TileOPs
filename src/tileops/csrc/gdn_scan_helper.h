@@ -32,14 +32,6 @@ __device__ __forceinline__ int gdn_tile_offset(int token, int value) {
   return (value >> 6) * kGdnAtomBytes + gdn_swizzle(token, value & 63);
 }
 
-__device__ __forceinline__ float2 gdn_unpack(uint32_t x, bfloat16_t*) {
-  return __bfloat1622float2(*reinterpret_cast<__nv_bfloat162*>(&x));
-}
-
-__device__ __forceinline__ float2 gdn_unpack(uint32_t x, half_t*) {
-  return gdn_unpack_half(x);
-}
-
 // X^T = V^T - SK^T diag(e^gc) as the A operand of the product X^T T^T, for
 // value rows row0 to row0 + 63: V^T's 8 x 8 tiles read transposed by ldmatrix
 // straight into the operand's registers. sk is S^T K^T's accumulator; eg the
@@ -147,6 +139,38 @@ __device__ __forceinline__ void gdn_copy_rows(const OutT* tile, int half,
                                 c * (16 / sizeof(OutT))) = x;
     }
   }
+}
+
+// S^T's 64 x 128 accumulator, value rows by key columns, into a two-atom tile:
+// the A operand of the output group's S^T Q^T.
+template <typename OutT>
+__device__ __forceinline__ void gdn_store_state(const float* s, OutT* tile,
+                                                int tx) {
+  gdn_store64(s, tile, tx);
+  gdn_store64(
+      s + 32,
+      reinterpret_cast<OutT*>(reinterpret_cast<char*>(tile) + kGdnAtomBytes),
+      tx);
+}
+
+__device__ __forceinline__ void gdn_store_state_bf16(float* s, bfloat16_t* tile,
+                                                     int tx) {
+  gdn_store_state(s, tile, tx);
+}
+
+__device__ __forceinline__ void gdn_store_state_fp16(float* s, half_t* tile,
+                                                     int tx) {
+  gdn_store_state(s, tile, tx);
+}
+
+__device__ __forceinline__ void gdn_store64_bf16(float* acc, bfloat16_t* tile,
+                                                 int tx) {
+  gdn_store64(acc, tile, tx);
+}
+
+__device__ __forceinline__ void gdn_store64_fp16(float* acc, half_t* tile,
+                                                 int tx) {
+  gdn_store64(acc, tile, tx);
 }
 
 __device__ __forceinline__ void gdn_form_x_bf16(bfloat16_t* x, float* sk,

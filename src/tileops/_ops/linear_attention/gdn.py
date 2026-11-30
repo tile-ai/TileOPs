@@ -137,9 +137,8 @@ class GDNFwdOp(Op):
 
         ``q``, ``k``, ``v``, ``g`` and ``beta`` may be token-strided, as the columns of a fused
         projection are. SM90 prefill reads them in place when each token's row is contiguous
-        and the tokens lie a whole number of 16-byte vectors apart, at least a row, but for
-        q, k, v and beta under its one-kernel prefill; every other call and layout reads
-        packed copies.
+        and the tokens lie a whole number of 16-byte vectors apart, at least a row; every other
+        call and layout reads packed copies.
 
         Args:
             q: Queries, $[B \\times S \\times H \\times K]$, ``float16`` or ``bfloat16``.
