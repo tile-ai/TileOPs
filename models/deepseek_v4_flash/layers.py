@@ -134,10 +134,13 @@ class FP8Linear:
         self.weight = weight
         self.scale = scale
 
-    def __call__(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
+    def __call__(
+        self, ops: ModelOps, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+    ) -> torch.Tensor:
         """Return ``x @ weight^T`` in bfloat16 for 2-D bfloat16 ``x``, which is quantized per
-        1x128 to FP8 with power-of-two scales."""
-        q, s, _ = ops.act_quant(x)
+        1x128 to FP8 with power-of-two scales, or for the codes and float32 scales of that
+        quantization, which layers reading one input share."""
+        q, s = ops.act_quant(x)[:2] if isinstance(x, torch.Tensor) else x
         return ops.gemm_fp8(q, self.weight, s, self.scale)
 
     def rows(self, start: int, stop: int) -> FP8Linear:
@@ -467,9 +470,11 @@ class MoE:
 
     The first ``n_hash_layers`` route by a token-id table; the rest by ``score_func`` scores
     and a selection bias. The routing weights, times ``route_scale``, multiply the SwiGLU
-    output before the down projection, and the shared expert joins the float32 combine. A
-    one-token call captured in a CUDA graph runs the shared expert on a side stream, its down
-    projection after the routed gate-up GEMM, which it would otherwise slow.
+    output before the down projection, and the shared expert joins the float32 combine. The
+    input is quantized once, with UE8M0 scales that hold ``act_quant``'s powers of two exactly:
+    the shared expert reads its codes, and the routed experts its rows gathered with their
+    scales. A one-token call captured in a CUDA graph runs the shared expert on a side stream,
+    its down projection after the routed gate-up GEMM, which it would otherwise slow.
     """
 
     def __init__(self, cfg: DeepseekV4FlashConfig, layer_id: int) -> None:
@@ -487,17 +492,19 @@ class MoE:
     def __call__(self, ops: ModelOps, x: torch.Tensor, input_ids: torch.Tensor) -> torch.Tensor:
         """Return the MoE output for ``x`` (``[T, dim]`` bfloat16) and its ``[T]`` token ids."""
         one = x.shape[0] == 1
+        codes, scales, _ = ops.act_quant_e8m0(x)
         ops.side.fork(one)
         with ops.side.on(0) as ops0:
-            shared = ops0.swiglu(self.shared_w13(ops0, x))
+            shared = ops0.swiglu(self.shared_w13(ops0, (codes, scales.float())))
         logits = ops.gemm_f32(x, self.gate)
         if self.hash:
             expert_ids = ops.embedding(input_ids, self.tid2eid)
             weights, ids = ops.route(logits, expert_ids=expert_ids)
         else:
             weights, ids = ops.route(logits, self.bias)
-        routed, metadata, inverse, _, row_weights = ops.permute(x, ids, topk_weights=weights)
-        a, a_scale, _ = ops.act_quant_e8m0(routed)
+        a, metadata, inverse, a_scale, row_weights = ops.permute(
+            codes, ids, hidden_scales=scales, topk_weights=weights
+        )
         gate_up = ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata)
         ops.side.fork(one)
         with ops.side.on(0) as ops0:
