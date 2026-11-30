@@ -372,7 +372,7 @@ def _run(workload) -> torch.Tensor:
     ],
 )
 def test_grouped_gemm_runs_each_layout_through_the_op(layout, rows, dtype):
-    """A layout's generated call, in each dtype, matches the reference."""
+    """An aligned per-row call through the op matches the reference on every board."""
     num_experts = 6
     out = _run(
         MoEGroupedGEMMWorkload(_gemm_call(dtype, layout, K=512, E=num_experts, N=256, **rows))
