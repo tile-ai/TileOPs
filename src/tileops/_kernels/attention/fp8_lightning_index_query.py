@@ -32,6 +32,7 @@ from tileops._kernels.transform.hadamard_register import (
     sylvester_fragment,
     warp_rows_strides,
 )
+from tileops._kernels.warp_reduce import warp_reduce
 
 __all__ = [
     "FP8LightningIndexQueryCall",
@@ -151,12 +152,6 @@ def _index_query_kernel(
                         )
 
         @T.macro
-        def quad_max(amax):
-            """``amax[0]``, a lane's maximum, the maximum over its row's lane quad."""
-            amax[0] = T.max(amax[0], T.shfl_xor(amax[0], 1))
-            amax[0] = T.max(amax[0], T.shfl_xor(amax[0], 2))
-
-        @T.macro
         def fp4_fake_quant(acc, fq, amax):
             """*fq* the transform *acc*, rounded to bfloat16, fake-quantized to e2m1 a slot at a
             time as ``FP4QuantKernel`` quantizes a block."""
@@ -167,7 +162,7 @@ def _index_query_kernel(
                         scaled_output(acc[s * 8 + v], log_d, "bfloat16"), "float32"
                     )
                     amax[0] = T.max(amax[0], T.abs(acc[s * 8 + v]))
-                quad_max(amax)
+                warp_reduce(amax, T.max, lanes=4)
                 exponent = e2m1_scale_exponent(amax[0])
                 recip = exponent_scale(T.uint32(254) - exponent)
                 for v in T.unroll(8):
@@ -185,7 +180,7 @@ def _index_query_kernel(
                     for v in T.unroll(8):
                         amax16[0] = T.max(amax16[0], T.abs(fq[(r * slots_per_row + s) * 8 + v]))
                 amax[0] = T.cast(amax16[0], "float32")
-                quad_max(amax)
+                warp_reduce(amax, T.max, lanes=4)
                 biased = ue8m0_scale_exponent(T.max(amax[0], fp8_floor))
                 recip = T.cast(exponent_scale(T.uint32(254) - biased), "bfloat16")
                 row = block * rows_per_warp + r * 8 + g

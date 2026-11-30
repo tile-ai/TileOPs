@@ -47,8 +47,8 @@ class FP8LightningIndexQueryFixture(FixtureBase):
                     marks=_FULL, id="one-slot-row",
                 ),
                 pytest.param(
-                    9, 3, 64, 16, 16, 0, False, torch.bfloat16,
-                    marks=_FULL, id="even-log-row",
+                    9, 3, 128, 32, 16, 12, True, torch.bfloat16,
+                    marks=_FULL, id="offset-past-table",
                 ),
                 pytest.param(
                     5, 3, 512, 64, 8, 1, False, torch.bfloat16,
@@ -81,7 +81,8 @@ def test_fp8_lightning_index_query(
     """``rows-past-one-grid-pass`` takes 32 tokens of 64 heads for each SM of the device, its
     tables as long: rows enough that a grid sized by the SM count loops over them more than
     once. ``empty-call`` takes no token: its two outputs are empty, shaped and typed as the
-    reference's."""
+    reference's. ``offset-past-table`` starts nine tokens at row 12 of 16, so its last five read
+    the last row."""
     if callable(seqlen):
         seqlen = seqlen()
     table = seqlen if table is None else table
