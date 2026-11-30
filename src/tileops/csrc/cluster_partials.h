@@ -61,6 +61,16 @@ __device__ __forceinline__ void expect_partials(void* bar, unsigned bytes) {
       : "memory");
 }
 
+// Arrives once on ``bar`` expecting a peer warpgroup's send_partials<R>.
+// ``landing`` is taken only so that its shared-memory lifetime starts here: the
+// peer may store into it while this CTA still runs its own mainloop.
+template <int R>
+__device__ __forceinline__ void expect_peer_partials(void* bar,
+                                                     float* landing) {
+  (void)landing;
+  expect_partials(bar, 128 * R * 4);
+}
+
 // Stores R floats per thread of a 128-thread warpgroup into peer CTA
 // ``peer``'s ``landing`` as float4s and completes their bytes on its ``bar``.
 // Thread t's i-th float4 lands at float4 index i * 128 + t, so one float4 read
