@@ -887,8 +887,10 @@ def _one_warp_row_config() -> dict:
 
 def gemv_row_bound(reduce_threads: int, warps: int, rows: int, depth: int, split: int) -> int:
     """Blocks an SM a ``_gemv_row_kernel`` build asks ptxas for (``__launch_bounds__``), or 0
-    for none: 20 for the ``_one_warp_row_config`` build, the blocks ``_one_warp_rows`` ranks
-    it by. Unbounded, its float16 build takes more registers and an SM holds fewer."""
+    for none: 20 for the ``_one_warp_row_config`` build, the blocks an SM holds of its
+    unbounded bfloat16 build, which ``_one_warp_rows`` ranks it by. The bound keeps that
+    residency should the build's registers grow; unbounded, its float16 build takes more
+    registers and an SM holds fewer."""
     cfg = {"reduce_threads": reduce_threads, "warps": warps, "rows": rows, "depth": depth}
     return 20 if cfg | {"split": split} == _one_warp_row_config() else 0
 
