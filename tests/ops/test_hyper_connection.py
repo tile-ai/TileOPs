@@ -106,8 +106,9 @@ def test_hyper_connection_pre_serves_new_token_counts_from_one_kernel(
 @pytest.mark.smoke
 def test_hyper_connection_pre_graph_replay() -> None:
     """Two decode calls captured back to back consume changed inputs at their captured
-    addresses: each mix launch, which may start while its projection drains, reads that
-    replay's splits, and the second projection does not overwrite the first's early."""
+    addresses: each mix launch, which may start once every block of its projection has
+    started, reads that replay's splits, and the second projection does not overwrite the
+    first's early."""
     call = _call([1], _DSV4)
     workload = HyperConnectionPreCall(call)
     op = HyperConnectionPreFwdOp(**call.arguments())
@@ -155,7 +156,7 @@ def test_hyper_connection_pre_fits_its_projection_ring_to_shared_memory() -> Non
     op = HyperConnectionPreFwdOp(**_DSV4)
     op.key_for("hyper_connection_pre", call(160 * 1024))
     _, build = HyperConnectionPreKernel.entry_for(call(160 * 1024))
-    block_m, num_stages, _ = build()._launch(4096)
+    block_m, num_stages, *_ = build()._launch(4096)
     assert (block_m, num_stages) == (128, 5)
     with pytest.raises(OpNotAvailableError, match="past the 49152"):
         op.key_for("hyper_connection_pre", call(48 * 1024))
