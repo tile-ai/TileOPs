@@ -15,7 +15,7 @@ from tileops._kernels.gemm import (
 )
 from tileops._kernels.gemm.call_spec import GEMMCall, GEMMW4A16Call
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
-from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel
+from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
 from tileops._kernels.gemm.heuristics import (
     best_config,
     gemv_config,
@@ -1276,10 +1276,7 @@ _FITTED_WAVE = {
     "two-wave-row-tail-prefetch": (1000, 8192, 1024, pytest.mark.full, (2, 128, 1)),
     "two-wave-row-tail": (640, 4096, 2048, pytest.mark.full, (2, 128, 0)),
 }
-_ONE_ROUND_OF_NARROW_TILES = {
-    "one-round-of-narrow-tiles": (200, 512, 4096),
-    "one-round-of-narrow-tiles-one-scale-group": (200, 512, 2048),
-}
+_ONE_ROUND_OF_NARROW_TILES = (200, 512, 4096)
 
 
 @pytest.mark.in_tree_kernels
@@ -1291,10 +1288,10 @@ _ONE_ROUND_OF_NARROW_TILES = {
             pytest.param(m, n, k, marks=tier, id=name)
             for name, (m, n, k, tier, _) in _FITTED_WAVE.items()
         ),
-        *(
-            pytest.param(m, n, k, marks=pytest.mark.full, id=name)
-            for name, (m, n, k) in _ONE_ROUND_OF_NARROW_TILES.items()
+        pytest.param(
+            *_ONE_ROUND_OF_NARROW_TILES, marks=pytest.mark.full, id="one-round-of-narrow-tiles"
         ),
+        pytest.param(200, 512, 2048, marks=pytest.mark.full, id="one-scale-a-group"),
     ],
 )
 def test_gemm_fp8_1d2d_uncalibrated_matches_reference(m: int, n: int, k: int) -> None:
@@ -1323,20 +1320,32 @@ def test_gemm_fp8_1d2d_uncalibrated_case_runs_the_schedule_it_names(
     assert (kernel["waves"], kernel["block_n"], kernel["prefetch_b"]) == schedule
 
 
-@pytest.mark.parametrize(
-    "m, n, k",
-    [
-        pytest.param(m, n, k, marks=pytest.mark.smoke, id=name)
-        for name, (m, n, k) in _ONE_ROUND_OF_NARROW_TILES.items()
-    ],
-)
-def test_gemm_fp8_1d2d_one_round_of_narrow_tiles_stays_on_the_1d2d_kernel(
-    m: int, n: int, k: int
-) -> None:
+@pytest.mark.smoke
+def test_gemm_fp8_1d2d_one_round_of_narrow_tiles_stays_on_the_1d2d_kernel() -> None:
     """On 132 SMs a call that one round of wave tiles holds, where one round of the 1D2D
     kernel's tiles, which load fewer rows per K step, holds it too, gets no fitted schedule."""
-    fitted = GEMMFP8Block128WaveFwdKernel._fitted_schedule(m, n, k, 132)
+    fitted = GEMMFP8Block128WaveFwdKernel._fitted_schedule(*_ONE_ROUND_OF_NARROW_TILES, 132)
     assert isinstance(fitted, str)
+
+
+@pytest.mark.parametrize(
+    "m, n, tile",
+    [
+        pytest.param(200, 512, (64, 32), marks=pytest.mark.smoke, id="64-row-in-as-many-rounds"),
+        pytest.param(
+            450, 522, (128, 16), marks=pytest.mark.smoke, id="128-row-where-64-take-more-rounds"
+        ),
+        pytest.param(512, 2048, (128, 64), marks=pytest.mark.full, id="64-wide"),
+        pytest.param(128, 512, (64, 16), marks=pytest.mark.full, id="one-128-row-tile"),
+    ],
+)
+def test_gemm_fp8_1d2d_uncalibrated_case_runs_the_tile_it_names(
+    m: int, n: int, tile: tuple[int, int]
+) -> None:
+    """On 132 SMs the 1D2D kernel tiles each uncalibrated case in the ``(block_m, block_n)``
+    given: past one 128-row tile, a 128-row tile narrower than 64 columns gives way to 64 rows
+    and twice the columns only where those take no more rounds."""
+    assert GEMMFP81D2DFwdKernel._analytic_tile(m, n, 132) == tile
 
 
 @pytest.mark.in_tree_kernels

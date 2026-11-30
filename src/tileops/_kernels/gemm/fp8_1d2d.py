@@ -54,9 +54,10 @@ def _scale_a_group(scale_k: int) -> int:
     model must count the same way, for ``scale_k`` K steps.
 
     The most of eight and four that divides ``scale_k``: eight fp32 of a row-major ``scale_a``
-    row fill one 32-byte sector, four are TMA's 16-byte unit. Sixteen K steps staged at once
-    only where they are all of K: a loop over 16-step groups issues more instructions per K
-    step than one over 8-step groups.
+    row fill one 32-byte sector, four are TMA's 16-byte unit. A loop over 16-step groups
+    issues more instructions per K step than one over 8-step groups, so sixteen are staged at
+    once only where they are all of K: one staging then serves the whole contraction and its
+    body runs once, with no loop around it, so splitting it would only add a second staging.
     """
     if scale_k == 16:
         return 16
@@ -1472,8 +1473,9 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         holds ``m``, which splits it over twice the CTAs, each reading half the ``A`` rows;
         the narrowest of 16, 32 and 64 columns whose tiles number at most 1.5 per SM, else
         128. Past one 128-row tile, a tile narrower than 64 columns gives way to one of 64
-        rows and twice the columns, which loads fewer rows of ``A`` and ``B`` per K step,
-        where its tiles take no more rounds of ``sm_count``."""
+        rows and twice the columns, which loads fewer rows of ``A`` and ``B`` per K step (at
+        64 columns both load as many), where its tiles take no more rounds of ``sm_count``: a
+        second round costs more than the rows saved."""
         block_m = 64 if m <= 128 else 128
         target_n = n * -(-m // block_m) / sm_count
         if target_n <= 24:
