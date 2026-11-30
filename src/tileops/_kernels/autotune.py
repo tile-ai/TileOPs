@@ -60,12 +60,15 @@ if getattr(_tilelang_tuner, "_logger_handlers_initialized", True) is False:
 
 
 @functools.cache  # lint: target-cache allow: source classification is device-independent
-def _first_party(module_name: str) -> bool:
-    """Whether the module named *module_name* is TileOPs' or the caller's own code.
+def _first_party(module_name: str | None) -> bool:
+    """Whether to include the implementation of code with this module name.
 
     TileOPs is first-party wherever it is installed. Any other module is first-party unless it
     is built in or lives under the standard library or an installed-packages directory.
+    A missing module name still requires fingerprinting the code and state we can inspect.
     """
+    if module_name is None:
+        return True
     if module_name == "__main__" or module_name.partition(".")[0] == "tileops":
         return True
     module = sys.modules.get(module_name)
@@ -206,9 +209,9 @@ class _Fingerprint:
         else:
             self.instance(value)
 
-    def module(self, name: str) -> None:
-        """Record the source of first-party module *name*, once."""
-        if name in self._modules:
+    def module(self, name: str | None) -> None:
+        """Record the source of a named first-party module once."""
+        if name is None or name in self._modules:
             return
         self._modules.add(name)
         try:
