@@ -252,14 +252,11 @@ __device__ __forceinline__ void fp8_wave_fold_split_112(
 // through send_partials and add_partials.
 //
 // Arrives once on ``bar``, expecting a peer warpgroup's half-K partial of
-// BlockN columns.
-// ``landing`` is named only to start its shared-memory lifetime here: the peer
-// writes it while this CTA still runs its own K loop.
+// BlockN columns into ``landing``.
 template <int BlockN>
 __device__ __forceinline__ void fp8_wave_expect_half(void* bar,
                                                      float* landing) {
-  (void)landing;
-  expect_partials(bar, 128 * (BlockN / 2) * 4);
+  expect_peer_partials<BlockN / 2>(bar, landing);
 }
 
 #define TILEOPS_DEFINE_FP8_WAVE_PAIR(N)                                \

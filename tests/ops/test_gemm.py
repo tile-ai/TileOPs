@@ -1421,8 +1421,8 @@ def test_gemm_fp8_bias_is_added_before_the_single_rounding(scale_mode: str) -> N
 @pytest.mark.parametrize(
     ("m", "n", "k", "scale_mode", "out_dtype", "tune"),
     [
-        # Blocks short of the SMs and a long K: K split into slices and reduced into an output
-        # whose rows TMA cannot store; 12 rows of a padded to 16.
+        # Blocks short of the SMs and a long K: K split in two, the slices summed over a
+        # cluster pair into an output whose rows TMA cannot store; 12 rows of a padded to 16.
         pytest.param(
             12,
             1003,
@@ -1461,8 +1461,18 @@ def test_gemm_fp8_bias_is_added_before_the_single_rounding(scale_mode: str) -> N
             marks=pytest.mark.full,
             id="masked",
         ),
-        # Per-tensor scales on every K slice of a split call, tuned over two ring depths: the
-        # deepest ring holds fewer K steps than a CTA streams.
+        pytest.param(
+            4,
+            1024,
+            3072,
+            "per_tensor",
+            torch.bfloat16,
+            False,
+            marks=pytest.mark.full,
+            id="pair-pt",
+        ),
+        # Per-tensor scales on every K slice of a split past a pair, reduced by a second kernel,
+        # tuned over two ring depths: the deepest ring holds fewer K steps than a CTA streams.
         pytest.param(
             5,
             1280,

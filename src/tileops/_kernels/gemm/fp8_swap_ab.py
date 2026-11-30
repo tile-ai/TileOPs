@@ -2,6 +2,8 @@
 
 ``c^T = b @ a^T`` puts 64 rows of ``b`` on WGMMA's 64-row axis and the rows of ``a``, padded
 to eight or sixteen, on its column axis, where a 64-row tile of ``a`` would be mostly padding.
+K split in two runs each block's two slices on a two-CTA cluster, which sums them over
+distributed shared memory; a deeper split writes float32 slices that a second kernel sums.
 """
 
 from collections.abc import Callable
@@ -10,6 +12,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
+from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, SHARED_BUFFER_ALIGN_BYTES
 from tileops._kernels.gemm.call_spec import GEMMFP8Call, GEMMFP8FwdInterface
@@ -42,6 +45,8 @@ def _stream_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) ->
     - ``ctas``: the fewest that run the units in as many rounds as ``sm_count`` CTAs.
     - ``num_stages``: the deepest ring the shared memory holds, at most the K steps a CTA
       streams.
+
+    Under a split, ``units`` is at most ``sm_count``, so each CTA streams one unit.
     """
     mpad = stream_width(m)[0]
     k_tiles = -(-k // _BLOCK_K)
@@ -58,9 +63,12 @@ def _stream_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) ->
     k_iters = k_tiles // split_k
     # A ring stage holds one K step of the block's rows and of a's padded rows.
     stage = (_ROWS + mpad) * _BLOCK_K
-    # Beside the ring: the static mbarriers' KiB, the output staging tile (float32 when
-    # split) and, under block scales, a's scales over all of K and b's for each unit.
-    fixed = _STATIC_SMEM_BYTES + _ROWS * mpad * (2 if split_k == 1 else 4)
+    # Beside the ring: the static mbarriers' KiB, the output staging tile (float32 where a
+    # second kernel sums the slices), a pair's landing of its peer's float32 partial and,
+    # under block scales, a's scales over all of K and b's for each unit.
+    fixed = _STATIC_SMEM_BYTES + _ROWS * mpad * (2 if split_k <= 2 else 4)
+    if split_k == 2:
+        fixed += _ROWS * mpad * 4
     if block_scaled:
         # Each rounded up: TileLang aligns every other buffer, so the gap after a scale
         # buffer is shared memory too.
@@ -81,13 +89,16 @@ def _gemm_fp8_stream_kernel(
     """Build the transposed FP8 weight stream; the returned factory takes the ring and grid.
 
     The work is ``ceil(n / 64) * split_k`` units, one 64-row block of ``b`` over one K
-    slice each; CTA ``p`` runs units ``p``, ``p + ctas``, ... through one ring.
+    slice each; CTA ``p`` runs units ``p``, ``p + ctas``, ... through one ring. With
+    ``split_k`` = 2 each CTA runs one unit, and CTAs ``2j`` and ``2j + 1``, one cluster, run
+    block ``j``'s two slices: the second stores its float32 partial into the first's shared
+    memory, which adds it to its own and writes the block's output.
 
     Args:
         m: Rows of ``a``, at most sixteen.
         n: Rows of ``b``, columns of the output.
         k: Contraction dim, a multiple of 16 (TMA's 16-byte unit in fp8).
-        out_dtype: ``"bfloat16"`` or ``"float16"``; with ``split_k > 1`` the program writes
+        out_dtype: ``"bfloat16"`` or ``"float16"``; with ``split_k > 2`` the program writes
             float32 partials ``[split_k, m, n]`` instead.
         block_scaled: ``scale_a`` per 1x128 block, ``[m, ceil(k / 128)]``, and ``scale_b``
             per 128x128 block, ``[ceil(n / 128), ceil(k / 128)]``; else both ``[1, 1]``.
@@ -102,9 +113,10 @@ def _gemm_fp8_stream_kernel(
     k_iters = k_steps // split_k
     nblk = -(-n // rows)
     units = nblk * split_k
-    c_dtype = out_dtype if split_k == 1 else "float32"
+    pair = split_k == 2
+    c_dtype = out_dtype if split_k <= 2 else "float32"
     # The output tile stores through TMA, which needs 16-byte output rows.
-    tma_epilogue = split_k == 1 and (n * 2) % 16 == 0
+    tma_epilogue = split_k <= 2 and (n * 2) % 16 == 0
     # A thread's registers of the 64 x mpad WGMMA accumulator.
     regs = mpad // 2
 
@@ -112,14 +124,54 @@ def _gemm_fp8_stream_kernel(
         out_idx=[-1],
         # The producer and consumer warpgroups are written by hand below.
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "-DENABLE_FP8"],
+        compile_flags=[
+            *CUDA_COMPILE_FLAGS,
+            "-DENABLE_BF16",
+            "-DENABLE_FP8",
+            *csrc_include("cluster_partials.h"),
+        ],
     )
     def _gemm_fp8_stream_func(num_stages: int, ctas: int) -> Callable:
         per_cta = -(-units // ctas)
+        if pair and ctas != units:
+            raise ValueError(f"a K-split pair runs one unit a CTA: needs ctas={units}, got {ctas}")
         # Built here, not closed over: a jit builder closes over scalars only.
         scale_a_shape = (m, k_steps) if block_scaled else (1, 1)
         scale_b_shape = (-(-n // 128), k_steps) if block_scaled else (1, 1)
-        c_shape = (m, n) if split_k == 1 else (split_k, m, n)
+        c_shape = (m, n) if split_k <= 2 else (split_k, m, n)
+
+        def unit_block(unit):
+            """The 64-row block of ``b`` that ``unit`` streams; a pair's two are adjacent."""
+            return unit // 2 if pair else unit % nblk
+
+        def unit_slice(unit):
+            """The K slice that ``unit`` streams."""
+            return unit % 2 if pair else unit // nblk
+
+        @T.macro
+        def pair_sum(acc, landing, received, rank, tx):
+            """Sum a K-split pair's slices into the first CTA's ``acc``: the second stores its
+            partial into the first's ``landing``, which adds it once it has landed."""
+            if rank == 1:
+                T.cluster_wait()
+                T.call_extern(
+                    "handle",
+                    f"tileops::send_partials<{regs}>",
+                    acc.data,
+                    T.address_of(landing[0, 0, 0]),
+                    T.address_of(received[0]),
+                    0,
+                    tx,
+                )
+            else:
+                T.mbarrier_wait_parity(received[0], 0)
+                T.call_extern(
+                    "handle",
+                    f"tileops::add_partials<{regs}>",
+                    acc.data,
+                    T.address_of(landing[0, 0, 0]),
+                    tx,
+                )
 
         @T.prim_func
         def _gemm_fp8_stream_main(
@@ -130,7 +182,11 @@ def _gemm_fp8_stream_kernel(
             c: T.Tensor(c_shape, c_dtype),  # type: ignore
         ) -> None:
             # One consumer warpgroup (threads 0..127) and one producer warpgroup.
-            with T.Kernel(ctas, threads=256) as bx:
+            with (
+                T.ClusterKernel(ctas, cluster_dims=2, threads=256)
+                if pair
+                else T.Kernel(ctas, threads=256)
+            ) as bx:
                 b_smem = T.alloc_shared((num_stages, rows, block_k), "float8_e4m3fn")
                 a_smem = T.alloc_shared((num_stages, mpad, block_k), "float8_e4m3fn")
                 c_smem = T.alloc_shared((mpad, rows), c_dtype)
@@ -151,10 +207,22 @@ def _gemm_fp8_stream_kernel(
                 tensor_scale = T.alloc_local((1,), "float")
                 ab_full = T.alloc_barrier([128] * num_stages)
                 ab_empty = T.alloc_barrier([128] * num_stages)
+                if pair:
+                    landing = T.alloc_shared((regs // 4, 128, 4), "float32")
+                    received = T.alloc_barrier([1])
                 # The ring step a unit starts at, held in a register: written as
                 # ``s * k_iters + ki``, the unit loop is scheduled slower.
                 unit_step = T.alloc_local((1,), "int32")
                 tx = T.get_thread_binding()
+                if pair:
+                    if tx == 0:
+                        T.call_extern(
+                            "handle",
+                            f"tileops::expect_peer_partials<{regs}>",
+                            T.address_of(received[0]),
+                            T.address_of(landing[0, 0, 0]),
+                        )
+                    T.cluster_arrive_relaxed()
 
                 # The consumer warpgroup holds threads 0..127: the WGMMA accumulator's register
                 # order names the lane and warp of an absolute thread.
@@ -183,17 +251,17 @@ def _gemm_fp8_stream_kernel(
                             unit = bx + idx // k_iters * ctas
                             if idx < per_cta * k_iters and unit < units:
                                 sb_smem[idx // k_iters, idx % k_iters] = scale_b[
-                                    unit % nblk * rows // 128,
-                                    unit // nblk * k_iters + idx % k_iters,
+                                    unit_block(unit) * rows // 128,
+                                    unit_slice(unit) * k_iters + idx % k_iters,
                                 ]
                         # A named barrier over the consumer warpgroup alone, clear of the ids
                         # TileLang reserves for whole-block and its own partial syncs.
                         T.sync_threads(barrier_id=4, arrive_count=128)
                     for s in T.serial(per_cta):
                         unit = bx + s * ctas
-                        n_start = unit % nblk * rows
+                        n_start = unit_block(unit) * rows
                         # A CTA past the last unit runs an empty one; its slice stays in range.
-                        k_base = T.min(unit // nblk, split_k - 1) * k_iters
+                        k_base = T.min(unit_slice(unit), split_k - 1) * k_iters
                         unit_step[0] = s * k_iters
                         for r in T.unroll(regs):
                             acc[r] = 0.0
@@ -243,37 +311,42 @@ def _gemm_fp8_stream_kernel(
                                     acc[r] += part[r] * step_scale[r]
                                 else:
                                     acc[r] += part[r]
-                        for r in T.unroll(regs):
-                            # Per-tensor scales multiply each finished sum, a slice's included.
-                            value = acc[r] if block_scaled else acc[r] * tensor_scale[0]
-                            c_smem[r // 4 * 8 + col0 + r % 2, row0 + r % 4 // 2 * 8] = T.cast(
-                                value, c_dtype
-                            )
-                        if tma_epilogue:
-                            T.fence_proxy_async()
+                        if not block_scaled:
+                            for r in T.unroll(regs):
+                                # Per-tensor scales multiply each finished sum, a slice's included.
+                                acc[r] = acc[r] * tensor_scale[0]
+                        if pair:
+                            pair_sum(acc, landing, received, bx % 2, tx)
+                        if not pair or bx % 2 == 0:
+                            for r in T.unroll(regs):
+                                c_smem[r // 4 * 8 + col0 + r % 2, row0 + r % 4 // 2 * 8] = T.cast(
+                                    acc[r], c_dtype
+                                )
+                            if tma_epilogue:
+                                T.fence_proxy_async()
+                                T.sync_threads(barrier_id=4, arrive_count=128)
+                                if unit < units:
+                                    T.copy(c_smem, c[0, n_start])
+                            else:
+                                T.sync_threads(barrier_id=4, arrive_count=128)
+                                for i in T.serial(T.ceildiv(mpad * rows, 128)):
+                                    idx = i * 128 + tx
+                                    mi = idx // rows
+                                    j = idx % rows
+                                    if unit < units and mi < m and n_start + j < n:
+                                        if split_k <= 2:
+                                            c[mi, n_start + j] = c_smem[mi, j]
+                                        else:
+                                            c[unit_slice(unit), mi, n_start + j] = c_smem[mi, j]
+                            # The next unit's tile reuses c_smem.
                             T.sync_threads(barrier_id=4, arrive_count=128)
-                            if unit < units:
-                                T.copy(c_smem, c[0, n_start])
-                        else:
-                            T.sync_threads(barrier_id=4, arrive_count=128)
-                            for i in T.serial(T.ceildiv(mpad * rows, 128)):
-                                idx = i * 128 + tx
-                                mi = idx // rows
-                                j = idx % rows
-                                if unit < units and mi < m and n_start + j < n:
-                                    if split_k == 1:
-                                        c[mi, n_start + j] = c_smem[mi, j]
-                                    else:
-                                        c[unit // nblk, mi, n_start + j] = c_smem[mi, j]
-                        # The next unit's tile reuses c_smem.
-                        T.sync_threads(barrier_id=4, arrive_count=128)
                 else:
                     # The fewest registers setmaxnreg allows: the producer holds counters only.
                     T.dec_max_nreg(24)
                     for s in T.serial(per_cta):
                         unit = bx + s * ctas
-                        n_start = unit % nblk * rows
-                        k_base = unit // nblk * k_iters
+                        n_start = unit_block(unit) * rows
+                        k_base = unit_slice(unit) * k_iters
                         unit_step[0] = s * k_iters
                         for ki in T.serial(k_iters):
                             step = unit_step[0] + ki
@@ -499,7 +572,7 @@ class GEMMFP8SwapABKernel(Kernel, GEMMFP8FwdInterface):
             super().autotune(warmup=warmup, rep=rep)
 
     def _compile(self, cfg: dict) -> Callable:
-        """The stream program, with its split-K reduce where ``cfg`` splits K."""
+        """The stream program, with its split-K reduce where ``cfg`` splits K past a pair."""
         if self._uses_short_panels():
             return _short_block_scaled_gemm(self.n, self.dtype_to_str(self.out_dtype))
         split_k = cfg["split_k"]
@@ -512,7 +585,7 @@ class GEMMFP8SwapABKernel(Kernel, GEMMFP8FwdInterface):
         self.kernel = kernel
         if self._tune_target is None:
             self._tune_target = (kernel, cfg)
-        if split_k == 1:
+        if split_k <= 2:
             return mainloop
         mainloop = CompiledProgram(mainloop)
         reduce = CompiledProgram(splitk_reduce_kernel(split_k, self.m, self.n, out_dtype)())
