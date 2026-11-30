@@ -1276,7 +1276,7 @@ _FITTED_WAVE = {
     "two-wave-row-tail-prefetch": (1000, 8192, 1024, pytest.mark.full, (2, 128, 1)),
     "two-wave-row-tail": (640, 4096, 2048, pytest.mark.full, (2, 128, 0)),
 }
-_ONE_ROUND_OF_NARROW_TILES = (256, 512, 7168)
+_ONE_ROUND_OF_NARROW_TILES = (200, 512, 7168)
 
 
 @pytest.mark.in_tree_kernels

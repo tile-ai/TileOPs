@@ -1461,16 +1461,26 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         """``(block_m, block_n)`` of a shape no board calibrated: 64 rows when one 128-row tile
         holds ``m``, which splits it over twice the CTAs, each reading half the ``A`` rows;
         the narrowest of 16, 32 and 64 columns whose tiles number at most 1.5 per SM, else
-        128."""
+        128. Past one 128-row tile, a tile narrower than 64 columns gives way to one of 64
+        rows and twice the columns, which loads fewer rows of ``A`` and ``B`` per K step,
+        where its tiles take no more rounds of ``sm_count``."""
         block_m = 64 if m <= 128 else 128
         target_n = n * -(-m // block_m) / sm_count
         if target_n <= 24:
-            return block_m, 16
-        if target_n <= 48:
-            return block_m, 32
-        if target_n <= 96:
-            return block_m, 64
-        return block_m, 128
+            block_n = 16
+        elif target_n <= 48:
+            block_n = 32
+        elif target_n <= 96:
+            block_n = 64
+        else:
+            block_n = 128
+
+        def rounds(rows: int, cols: int) -> int:
+            return -(-(-(-m // rows) * -(-n // cols)) // sm_count)
+
+        if block_m == 128 and block_n < 64 and rounds(64, 2 * block_n) <= rounds(128, block_n):
+            return 64, 2 * block_n
+        return block_m, block_n
 
     def _deepest_ring(self, block_m: int, block_n: int) -> int:
         """The most K-steps in flight the shared-memory budget holds, at most one tile's K-steps.
