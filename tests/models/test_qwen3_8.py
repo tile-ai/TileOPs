@@ -273,3 +273,23 @@ def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
             assert torch.equal(actual, expected), f"call at position {start}"
     decode_steps = sum(lengths.count(1) for lengths in requests)
     assert graph_calls == {"capture_end": 1, "replay": decode_steps - 1}
+
+
+@pytest.mark.sm90
+def test_a_request_starts_from_cleared_states(checkpoint):
+    """A request after another on the same model returns, call by call, the logits a fresh
+    model returns for it, bitwise: its start clears the Gated DeltaNet states the request
+    before it left."""
+    used, fresh = (
+        Qwen3_8ForCausalLM.from_pretrained(
+            checkpoint, device=run_device(), max_seq_len=64, cuda_graph=False
+        )
+        for _ in range(2)
+    )
+    g = torch.Generator().manual_seed(4)
+    ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (2, 9), generator=g)
+    first, second = ids.to(run_device()).split(1)
+    used(first[:, :8], 0)
+    used(first[:, 8:], 8)
+    for step, start in ((second[:, :8], 0), (second[:, 8:], 8)):
+        assert torch.equal(used(step, start), fresh(step, start)), f"call at position {start}"
