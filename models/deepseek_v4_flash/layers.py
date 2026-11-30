@@ -28,14 +28,18 @@ class Step:
     ``offset`` is where the compressed entries start among a layer's keys: after the prompt in
     a prefill, after the ring in a decode step. ``cu_seqlens`` and ``slots`` are the int32
     ``[0, S]`` and ``[0]`` the pooling ops read; ``starts``, int32 ``[start_pos]``, is the
-    position the pooling ops, the RoPE offsets, ``closed`` and the cache writes read. Past
-    telling a prefill from a decode step, a layer branches on ``start_pos`` only through
-    ``closes`` and ``has_entries`` and reads the position from the step's tensors, so a decode
-    step moved in place to a position where those two answer the same serves a CUDA graph
-    captured earlier.
+    position the pooling ops, the RoPE offsets, ``closed`` and the cache writes read.
+    ``ones``, float32 ``[S, n_activated_experts]``, are the weights the MoE's unpermute applies
+    to routed rows its SwiGLU has already weighted. Past telling a prefill from a decode step,
+    a layer branches on ``start_pos`` only through ``closes`` and ``has_entries`` and reads the
+    position from the step's tensors, so a decode step moved in place to a position where those
+    two answer the same serves a CUDA graph captured earlier.
 
     The index tensors many layers read are derived once per ``Step`` object, by the first layer
-    that reads them; ``moved_to`` returns a new object, whose first use derives them again.
+    that reads them; ``moved_to`` returns a new object, whose first use derives them again. A
+    value is derived on the stream of its first reader, so each is read on one stream only,
+    and a later layer's reads follow that stream's join: the indexer's entry rows on side
+    stream 1, the attention's on the current stream.
     """
 
     start_pos: int
@@ -45,6 +49,7 @@ class Step:
     cu_seqlens: torch.Tensor
     starts: torch.Tensor
     slots: torch.Tensor
+    ones: torch.Tensor
     _derived: dict[tuple, Any] = dataclasses.field(
         default_factory=dict, init=False, repr=False, compare=False
     )
@@ -69,6 +74,7 @@ class Step:
             cu_seqlens=torch.tensor([0, seqlen], dtype=torch.int32, device=device),
             starts=torch.tensor([start_pos], dtype=torch.int32, device=device),
             slots=torch.zeros(1, dtype=torch.int32, device=device),
+            ones=torch.ones(seqlen, cfg.n_activated_experts, dtype=torch.float32, device=device),
         )
 
     def closes(self, ratio: int) -> bool:
@@ -119,6 +125,11 @@ class Step:
         """``[1]`` int64: the window ring slot a decode step's token takes."""
         return self._once(("ring",), lambda: (self.starts % self.window.shape[-1]).long())
 
+    def entry_row(self, ratio: int, base: int = 0) -> torch.Tensor:
+        """``[1]`` int64: ``base`` plus the index of the compressed entry of ``ratio`` that
+        holds a decode step's token, the cache row of the entry a closing step writes."""
+        return self._once(("entry_row", ratio, base), lambda: (self.starts // ratio + base).long())
+
     def moved_to(self, start_pos: int) -> Step:
         """This decode step at ``start_pos``: its tensors rewritten in place."""
         slots = torch.arange(self.window.shape[-1], device=self.window.device)
@@ -134,10 +145,13 @@ class FP8Linear:
         self.weight = weight
         self.scale = scale
 
-    def __call__(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
+    def __call__(
+        self, ops: ModelOps, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+    ) -> torch.Tensor:
         """Return ``x @ weight^T`` in bfloat16 for 2-D bfloat16 ``x``, which is quantized per
-        1x128 to FP8 with power-of-two scales."""
-        q, s, _ = ops.act_quant(x)
+        1x128 to FP8 with power-of-two scales, or for the codes and float32 scales of that
+        quantization, which layers reading one input share."""
+        q, s = ops.act_quant(x)[:2] if isinstance(x, torch.Tensor) else x
         return ops.gemm_fp8(q, self.weight, s, self.scale)
 
     def rows(self, start: int, stop: int) -> FP8Linear:
@@ -276,7 +290,7 @@ class Indexer:
                     self.cache[:, :n] = codes.view(1, n, 1, self.head_dim)
                     self.cache_scale[:, :n] = scales.view(1, n, 1)
                 else:
-                    slot = (step.starts // self.ratio).long()
+                    slot = step.entry_row(self.ratio)
                     codes = codes.view(torch.uint8).view(1, 1, 1, self.head_dim)
                     self.cache.view(torch.uint8).index_copy_(1, slot, codes)
                     self.cache_scale.index_copy_(1, slot, scales.view(1, 1, 1))
@@ -335,8 +349,8 @@ class Attention:
     kernel runs as one tile with K split over warpgroups. ``wq_a_kv`` stacks the rows of ``wq_a``
     and ``wkv``, which read the same input, and ``wq_b_index`` those of ``wq_b`` and
     ``indexer_wq_b``, the indexer's query projection; each layer of a pair is a row view of its
-    stack. A one-token call quantizes the input once and runs one GEMM for each pair, whose output
-    columns lie in place; a longer call's would be strided, so it runs the two views.
+    stack. A one-token call runs one GEMM for each pair, whose output columns lie in place; a
+    longer call's would be strided, so it runs the two views on one quantization of the input.
 
     A one-token call captured in a CUDA graph, whose kernels leave much of the device idle, runs
     work beside its chain of projections and index selection on ``ops.side``: the compressor, the
@@ -399,7 +413,8 @@ class Attention:
             q_kv = self.wq_a_kv(ops, x)
             q_low, kv_proj = q_kv[:, : self.q_rank], q_kv[:, self.q_rank :]
         else:
-            q_low, kv_proj = self.wq_a(ops, x), self.wkv(ops, x)
+            xq = ops.act_quant(x)[:2]
+            q_low, kv_proj = self.wq_a(ops, xq), self.wkv(ops, xq)
         side.fork(one)
         with side.on(2) as ops2:
             kv = ops2.norm(kv_proj, self.kv_norm)
@@ -418,8 +433,9 @@ class Attention:
             q_both = self.wq_b_index(ops, qr)
             q_proj, index_q = q_both[:, : self.q_width], q_both[:, self.q_width :]
         else:
-            q_proj = self.wq_b(ops, qr)
-            index_q = self.indexer_wq_b(ops, qr) if self.indexer_wq_b is not None else None
+            qrq = ops.act_quant(qr)[:2]
+            q_proj = self.wq_b(ops, qrq)
+            index_q = self.indexer_wq_b(ops, qrq) if self.indexer_wq_b is not None else None
         side.fork(one)
         with side.on(0) as ops0:
             q = ops0.norm(q_proj.view(1, seqlen, self.n_heads, self.head_dim), None)
@@ -448,7 +464,7 @@ class Attention:
                 keys = torch.cat([kv, entries], dim=1)
         else:
             if entries is not None:
-                self.kv_cache.index_copy_(1, (win + step.starts // self.ratio).long(), entries)
+                self.kv_cache.index_copy_(1, step.entry_row(self.ratio, win), entries)
             keys = self.kv_cache
 
         o = ops.attention(q, keys.unsqueeze(2).contiguous(), idx, attn_sink=self.attn_sink)
@@ -484,8 +500,11 @@ class MoE:
         self.shared_w13: FP8Linear
         self.shared_w2: FP8Linear
 
-    def __call__(self, ops: ModelOps, x: torch.Tensor, input_ids: torch.Tensor) -> torch.Tensor:
-        """Return the MoE output for ``x`` (``[T, dim]`` bfloat16) and its ``[T]`` token ids."""
+    def __call__(
+        self, ops: ModelOps, x: torch.Tensor, input_ids: torch.Tensor, step: Step
+    ) -> torch.Tensor:
+        """Return the MoE output for ``x`` (``[T, dim]`` bfloat16) and its ``[T]`` token ids
+        in the call of ``step``."""
         one = x.shape[0] == 1
         ops.side.fork(one)
         with ops.side.on(0) as ops0:
@@ -508,7 +527,7 @@ class MoE:
         a, a_scale, _ = ops.act_quant_e8m0(hidden)
         expert_out = ops.expert_gemm(a, a_scale, self.w2, self.w2_scale, metadata)
         ops.side.join(0)
-        return ops.unpermute(expert_out, torch.ones_like(weights), inverse, residual=shared)
+        return ops.unpermute(expert_out, step.ones, inverse, residual=shared)
 
 
 class Block:
@@ -538,5 +557,5 @@ class Block:
         h = ops.hc_post(x.view(1, seqlen, dim), h, post, comb)
         post, comb, x = ops.hc_pre(h, *self.hc_ffn)
         x = ops.norm(x, self.ffn_norm).view(seqlen, dim)
-        x = self.ffn(ops, x, input_ids.view(-1))
+        x = self.ffn(ops, x, input_ids.view(-1), step)
         return ops.hc_post(x.view(1, seqlen, dim), h, post, comb)
