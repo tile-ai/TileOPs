@@ -603,17 +603,24 @@ def _dsa_paged_kernel(
 
 
 @target_cache(maxsize=32)
-def _dsa_paged_combine_kernel(batch, seq_len, heads, split, target="sm_90", sink=False):
+def _dsa_paged_combine_kernel(
+    batch, seq_len, heads, split, target="sm_90", sink=False, dtype="bfloat16", sums=False
+):
     """Cache the merge by its explicit compilation target as well as its shape."""
     builder = tilelang.jit(
         target={"kind": "cuda", "arch": target}, compile_flags=list(CUDA_COMPILE_FLAGS)
     )(_dsa_paged_combine)
-    return builder(batch, seq_len, heads, split, sink)
+    return builder(batch, seq_len, heads, split, sink, dtype, sums)
 
 
-def _dsa_paged_combine(batch, seq_len, heads, split, sink):
-    """Merge each row's `split` partial outputs by their log-sum-exps; with `sink`, ``Sink``
-    joins each head's denominator."""
+def _dsa_paged_combine(batch, seq_len, heads, split, sink, dtype, sums):
+    """Merge each row's `split` partial outputs by their log-sum-exps into `dtype`; a row with
+    no live key gets output 0. With `sink`, ``Sink`` joins each head's denominator.
+
+    With `sums`, ``PartLSE`` holds each partial's base-2 row max, then its row sum, apart, so
+    the weights keep the sums however large the maxes are, as one float32 log-sum-exp would
+    not.
+    """
     dim = 512  # value dims
     threads = 128
     cols = dim // threads
@@ -622,9 +629,9 @@ def _dsa_paged_combine(batch, seq_len, heads, split, sink):
     @T.prim_func
     def combine(
         Part: T.Tensor([split, tokens, heads, dim], "float"),
-        PartLSE: T.Tensor([split, batch, heads, seq_len], "float"),
+        PartLSE: T.Tensor([2] * sums + [split, batch, heads, seq_len], "float"),
         Sink: T.Tensor([heads], "float"),
-        O: T.Tensor([tokens, heads, dim], "bfloat16"),
+        O: T.Tensor([tokens, heads, dim], dtype),
         LSE: T.Tensor([batch, heads, seq_len], "float"),
     ):
         with T.Kernel(heads, tokens, threads=threads) as (h, t):
@@ -635,13 +642,16 @@ def _dsa_paged_combine(batch, seq_len, heads, split, sink):
             total = T.alloc_var("float", init=0.0)
             acc = T.alloc_local([cols], "float")
             for s in T.serial(split):
-                peak = T.max(peak, PartLSE[s, b, h, s_q])
+                peak = T.max(peak, PartLSE[0, s, b, h, s_q] if sums else PartLSE[s, b, h, s_q])
             for c in T.serial(cols):
                 acc[c] = 0.0
-            # No live key: peak -inf, output 0. Otherwise the peak split weighs 1.
             if peak > -T.infinity("float"):
                 for s in T.serial(split):
-                    w = T.exp2((PartLSE[s, b, h, s_q] - peak) * LOG2E)
+                    w = (
+                        PartLSE[1, s, b, h, s_q] * T.exp2(PartLSE[0, s, b, h, s_q] - peak)
+                        if sums
+                        else T.exp2((PartLSE[s, b, h, s_q] - peak) * LOG2E)
+                    )
                     total += w
                     for c in T.vectorized(cols):
                         acc[c] += w * Part[s, t, h, tx * cols + c]
@@ -650,12 +660,18 @@ def _dsa_paged_combine(batch, seq_len, heads, split, sink):
             denom = T.max(total, 1.0)
             if sink:
                 denom = denom + T.if_then_else(
-                    peak > -T.infinity("float"), T.exp2((Sink[h] - peak) * LOG2E), 0.0
+                    peak > -T.infinity("float"),
+                    T.exp2(Sink[h] * LOG2E - peak) if sums else T.exp2((Sink[h] - peak) * LOG2E),
+                    0.0,
                 )
             for c in T.vectorized(cols):
-                O[t, h, tx * cols + c] = T.Cast("bfloat16", acc[c] / denom)
+                O[t, h, tx * cols + c] = T.Cast(dtype, acc[c] / denom)
             if tx == 0:
-                LSE[b, h, s_q] = T.if_then_else(total > 0, peak + T.log(total), peak)
+                LSE[b, h, s_q] = T.if_then_else(
+                    total > 0,
+                    (peak + T.log2(total)) / LOG2E if sums else peak + T.log(total),
+                    peak,
+                )
 
     return combine
 
