@@ -72,21 +72,36 @@ def _prefill_config(dim: int, width: int, dtype: torch.dtype, dilation: int, x_s
     """Default launch geometry, shared by dispatch's memory check and the kernel build.
 
     A vector also divides *x_stride*, the elements between two tokens of ``x``, so each
-    row's vectors stay aligned to their width.
+    row's vectors stay aligned to their width. A block is one warp. An undilated warp walks
+    two ring slots of tokens: short chunks keep the grid wide at a few hundred tokens and
+    give each SM many warps at thousands. A dilated thread holds ``vec * (2 * sums - 1)``
+    running sums and tokens, so it keeps at most four channels, and walks eight slots.
     """
     sums = (width - 1) * dilation + 1
-    vec, warps = _vector(math.gcd(dim, x_stride), dtype), 4
+    vec = _vector(math.gcd(dim, x_stride), dtype)
+    seg = sums * max(1, 8 // sums)
     if dilation > 1:
-        # A thread holds vec * (2 * sums - 1) running sums and tokens, so a dilated filter
-        # keeps at most four channels a thread; its longer chunk leaves fewer chunks, so one
-        # warp a block keeps the grid wide.
-        vec, warps = min(vec, 4), 1
-    return {"vec": vec, "warps": warps, "seg": sums * max(1, 8 // sums), "steps": 8, "stages": 2}
+        return {"vec": min(vec, 4), "warps": 1, "seg": seg, "steps": 8, "stages": 2}
+    return {"vec": vec, "warps": 1, "seg": seg, "steps": 2, "stages": 2}
 
 
 def _ring_bytes(cfg: dict, itemsize: int) -> int:
     """Shared memory a block's token ring takes under *cfg*."""
     return cfg["warps"] * cfg["stages"] * cfg["seg"] * WARP_LANES * cfg["vec"] * itemsize
+
+
+def _resident(cfg: dict, dilation: int, itemsize: int, target) -> int:
+    """Blocks an SM a build of *cfg* asks ptxas to hold (``__launch_bounds__``), or 0 for none.
+
+    An undilated build asks for the blocks whose threads keep 128 registers each, as many as
+    their rings fit in an SM's shared memory: a thread of the widest undilated build (8
+    channels, 4 taps, float32 filters) fits in 128 registers without spilling, and an unbounded
+    one takes more and leaves an SM fewer warps. A dilated thread holds more, and asks for none.
+    """
+    if dilation > 1:
+        return 0
+    blocks = target.regs_per_sm // (WARP_LANES * cfg["warps"] * 128)
+    return min(blocks, target.smem_per_sm // _ring_bytes(cfg, itemsize))
 
 
 @target_cache(maxsize=64)
@@ -114,6 +129,7 @@ def _causal_conv1d_kernel(
         batch = T.dynamic("batch")
         pool = T.dynamic("pool")
         block_d = WARP_LANES * vec
+        grid_yz = 65535
         # Keep each filter/bias load within 16 bytes even when it is wider than x.
         weight_vec = min(vec, 128 // DataType(weight_dtype).bits)
         chunk = seg * steps
@@ -191,11 +207,13 @@ def _causal_conv1d_kernel(
             # Only the warp whose chunk holds a sequence's first token reads or writes that
             # sequence's state: it computes the sequence's first span outputs, even past its
             # chunk's end, and writes the final state last.
+            ys = T.min(T.ceildiv(T.ceildiv(total, chunk), warps), grid_yz)
             with T.Kernel(
                 T.ceildiv(dim, block_d),
-                T.ceildiv(T.ceildiv(total, chunk), warps),
+                ys,
+                T.ceildiv(T.ceildiv(T.ceildiv(total, chunk), warps), ys),
                 threads=WARP_LANES * warps,
-            ) as (bd, bc):
+            ) as (bd, by, bz):
                 if resident:
                     T.annotate_min_blocks_per_sm(resident)
                 ring = T.alloc_shared((warps, stages, seg, block_d), dtype)
@@ -203,7 +221,7 @@ def _causal_conv1d_kernel(
                 lane = tx % WARP_LANES
                 w = tx // WARP_LANES
                 c0 = bd * block_d + lane * vec
-                cs = (bc * warps + w) * chunk
+                cs = ((bz * ys + by) * warps + w) * chunk
                 ce = T.min(cs + chunk, total)
                 prev = T.alloc_local((vec,), dtype)
                 # part[(n % sums) * vec + v]: the running sum of the chunk's n-th output.
@@ -221,6 +239,7 @@ def _causal_conv1d_kernel(
                 end = T.alloc_var("int32")
                 skip = T.alloc_var("int32")
                 first = T.alloc_var("int32")
+                inner = T.alloc_var("bool")
                 if cs < total:
                     for q in T.unroll(stages - 1):
                         if q < steps:
@@ -268,6 +287,7 @@ def _causal_conv1d_kernel(
                     skip = T.if_then_else(T.And(start < cs, cs - start < span), start + span, cs)
                     # The first sequence starting in [cs, ce), if any.
                     first = T.if_then_else(start == cs, seq, seq + 1)
+                    inner = T.And(T.And(cs + chunk <= total, end >= cs + chunk), skip <= cs)
                     # Tokens before the sequence's start are its state if it starts on cs, and
                     # otherwise feed only outputs the chunk before computes.
                     if c0 < dim:
@@ -301,7 +321,14 @@ def _causal_conv1d_kernel(
                             T.ptx_commit_group()
                         if async_copy:
                             T.ptx_wait_group(stages - 1)
-                        if c0 < dim:
+                        if T.And(c0 < dim, inner):
+                            for i in T.unroll(seg):
+                                for v in T.vectorized(vec):
+                                    prev[v] = ring[w, buf, i, lane * vec + v]
+                                arrive(part, prev, wf, bf, out, i)
+                                for v in T.vectorized(vec):
+                                    y[t0 + i, c0 + v] = out[v]
+                        elif c0 < dim:
                             for i in T.unroll(seg):
                                 t = t0 + i
                                 if t < ce:
@@ -398,8 +425,11 @@ class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
     """Prefill over packed sequences, a warp a run of tokens of one channel strip.
 
     A warp walks ``seg * steps`` packed tokens of ``32 * vec`` channels through a
-    ``stages``-slot cp.async ring in shared memory. The sequence count and lengths are runtime
-    values: one build serves every batch whose grid asks ptxas for the same blocks an SM.
+    ``stages``-slot cp.async ring in shared memory. A chunk lying whole inside one sequence,
+    past the outputs the chunk before computes, walks its tokens without the per-token
+    sequence checks. A chunk's channel strips run along the grid's x extent and the chunks
+    along its y extent, wrapping onto z past the most blocks y holds. The sequence count and
+    lengths are runtime values: one build serves every batch.
     ``x`` is read where it lies, its tokens ``x_stride`` elements apart, so the columns of a
     wider projection need no copy.
 
@@ -481,8 +511,9 @@ class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
     def default_config(self) -> dict:
         return _prefill_config(self.dim, self.width, self.dtype, self.dilation, self.x_stride)
 
-    def _compile(self, cfg: dict, resident: int):
-        """The program ``forward`` launches, compiled from *cfg* for *resident* blocks an SM."""
+    def _compile(self, cfg: dict):
+        """The program ``forward`` launches, compiled from *cfg*."""
+        resident = _resident(cfg, self.dilation, self.dtype.itemsize, self.build_target)
         return self.kernel(**cfg, resident=resident)
 
     def forward(
@@ -503,27 +534,7 @@ class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
             flags = cu_seqlens.view(torch.uint8)[:batch]
         else:
             flags = has_initial_state.view(torch.uint8)
-        # ptxas may give a thread more registers than ceil(grid / SMs) blocks an SM leave it,
-        # and the blocks that then do not fit run as a second wave; so a grid of a few blocks
-        # an SM asks for that many (__launch_bounds__). A thread of the widest undilated build
-        # (8 channels, 4 taps, float32 filters) fits in 128 registers without spilling, so a
-        # smaller share asks for none; a dilated thread holds more, and asks for none. Nor does
-        # a grid whose blocks' rings do not fit an SM's shared memory that many at once.
-        cfg, target = self.config, self.build_target
-        threads = WARP_LANES * cfg["warps"]
-        ring_bytes = _ring_bytes(cfg, x.element_size())
-        chunks = (x.shape[0] + cfg["seg"] * cfg["steps"] - 1) // (cfg["seg"] * cfg["steps"])
-        strips = (self.dim + WARP_LANES * cfg["vec"] - 1) // (WARP_LANES * cfg["vec"])
-        grid = strips * ((chunks + cfg["warps"] - 1) // cfg["warps"])
-        resident = (grid + target.sm_count - 1) // target.sm_count
-        if (
-            self.dilation > 1
-            or resident < 2
-            or target.regs_per_sm // (resident * threads) < 128
-            or resident * ring_bytes > target.smem_per_sm
-        ):
-            resident = 0
-        self.program(self._compile, resident)(
+        self.program(self._compile)(
             x,
             weight.view(-1),
             bias if bias is not None else weight.view(-1)[: x.shape[1]],
