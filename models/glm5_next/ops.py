@@ -1,0 +1,99 @@
+"""The TileOPs ops one GLM-5.3-Flash model calls, built once and shared by its layers."""
+
+from __future__ import annotations
+
+import torch
+
+from models.glm5_next.config import Glm5NextConfig
+from tileops.attention import DSADenseFwdOp, GatedPoolCompressFwdOp, TopKSelectFwdOp
+from tileops.elementwise import MulFwdOp, ReLUFwdOp, SigmoidFwdOp, SiLUAndMulFwdOp
+from tileops.gemm import BMMFwdOp, GEMMFP8FwdOp, GEMMFwdOp
+from tileops.indexing import EmbeddingFwdOp
+from tileops.linear_attention import KDAFwdOp
+from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
+from tileops.moe import (
+    ContiguousLayoutSpec,
+    FusedTopKFwdOp,
+    MoEGroupedGEMMFP8FwdOp,
+    MoEPostPermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
+)
+from tileops.norm import LayerNormFwdOp, RMSNormFwdOp, RMSNormGatedFwdOp
+from tileops.quantization import FP8QuantPerTokenGroupFwdOp
+from tileops.reduction import ArgmaxFwdOp, MeanFwdOp, SumFwdOp
+from tileops.sequence_modeling import HyperConnectionPostFwdOp, HyperConnectionPreFwdOp
+
+__all__ = ["ModelOps"]
+
+
+class ModelOps:
+    """One instance of every op the model calls; ops take their shapes from each call.
+
+    ``act_quant`` quantizes activations as transformers' FP8 linear layers do on SM90 with
+    float32 block scales (DeepGEMM's ``per_token_cast_to_fp8``): per row and 128 columns, the
+    scale is the group's absolute maximum, floored at 1e-4, over 448. The mHC post mix is
+    doubled, and the attention scale is ``qk_head_dim ** -0.5`` of the expanded heads, whose
+    query-key products the absorbed latent ones equal.
+    """
+
+    def __init__(self, cfg: Glm5NextConfig) -> None:
+        eps = cfg.rms_norm_eps
+        self.embedding = EmbeddingFwdOp()
+        self.norms = {
+            d: RMSNormFwdOp((d,), eps) for d in {cfg.hidden_size, cfg.q_lora_rank, cfg.kv_lora_rank}
+        }
+        self.gemm = GEMMFwdOp()
+        self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
+        self.act_quant = FP8QuantPerTokenGroupFwdOp(128, eps=1e-4, use_ue8m0=False)
+        self.gemm_fp8 = GEMMFP8FwdOp()
+        self.bmm = BMMFwdOp()
+        self.conv = CausalConv1dFwdOp("silu")
+        self.conv_update = CausalConv1dUpdateFwdOp("silu")
+        self.kda = KDAFwdOp(
+            use_qk_l2norm_in_kernel=True,
+            use_gate_in_kernel=True,
+            lower_bound=cfg.linear_lower_bound,
+        )
+        self.gated_norm = RMSNormGatedFwdOp(
+            eps, cfg.linear_head_dim, norm_before_gate=True, activation="sigmoid"
+        )
+        self.sigmoid = SigmoidFwdOp()
+        # The indexer's key norm is transformers' nn.LayerNorm default of 1e-6.
+        self.key_norm = LayerNormFwdOp((cfg.index_head_dim,), 1e-6)
+        self.pool = GatedPoolCompressFwdOp(cfg.index_kpool)
+        self.relu = ReLUFwdOp(inplace=True)
+        self.mul = MulFwdOp()
+        self.head_sum = SumFwdOp(dim=1)
+        self.index_topk = TopKSelectFwdOp(cfg.index_topk // cfg.index_kpool, fill_value=-1)
+        self.attention = DSADenseFwdOp(
+            dim_tail=0,
+            stride_kv=1,
+            q_start_index_s=0,
+            sm_scale=cfg.qk_nope_head_dim**-0.5,
+            is_causal=False,
+        )
+        self.hc_pre = HyperConnectionPreFwdOp(
+            rms_eps=eps,
+            hc_pre_eps=cfg.hc_eps,
+            hc_sinkhorn_eps=cfg.hc_eps,
+            hc_post_mult_value=2.0,
+            sinkhorn_repeat=cfg.hc_sinkhorn_iters,
+        )
+        self.hc_post = HyperConnectionPostFwdOp()
+        self.stream_mean = MeanFwdOp(dim=-2)
+        self.route = FusedTopKFwdOp(
+            cfg.num_experts_per_tok,
+            scoring_func="sigmoid",
+            renormalize=True,
+            routed_scaling_factor=cfg.routed_scaling_factor,
+        )
+        layout = ContiguousLayoutSpec.tight_physical_psum()
+        self.permute = MoEPrePermuteWithScalesFwdOp(layout, cfg.n_routed_experts)
+        self.expert_gemm = MoEGroupedGEMMFP8FwdOp(layout)
+        self.unpermute = MoEPostPermuteFwdOp(layout)
+        self.swiglu = SiLUAndMulFwdOp(swiglu_limit=cfg.swiglu_limit)
+        self.argmax = ArgmaxFwdOp(dim=-1)
+
+    def norm(self, x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+        """RMS-normalize the last axis of ``x``, scaled by ``weight``."""
+        return self.norms[x.shape[-1]](x, weight)

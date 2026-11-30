@@ -1,0 +1,428 @@
+"""GLM-5.3-Flash decoder layers: KDA or DeepSeek sparse attention, then a SwiGLU MLP or routed
+experts, each block between the pre and post steps of a ``hc_mult``-stream mHC.
+
+Every layer works on one request's tokens, ``[T, hidden]``, and keeps that request's decoding
+state. Weights are filled by the loader in the layouts the ops read.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import torch
+
+from models.glm5_next.config import DENSE_MLP, LINEAR_ATTENTION, Glm5NextConfig
+from models.glm5_next.ops import ModelOps
+
+__all__ = [
+    "DecoderLayer",
+    "FP8Linear",
+    "Indexer",
+    "KimiDeltaAttention",
+    "MoE",
+    "SparseAttention",
+    "Step",
+    "SwiGLU",
+]
+
+
+@dataclasses.dataclass(frozen=True)
+class Step:
+    """The index metadata of one forward call, shared by its layers.
+
+    ``positions`` is ``[T]`` int64, each token's position; ``cu_seqlens`` is int32
+    ``[0, T]``; ``starts`` is int32 ``[start_pos]`` and ``slots`` int32 ``[0]``, as the
+    pooling op reads them. For each query, ``pools_seen`` (int32 ``[1, T]``) counts the
+    ``kpool``-token pools its position closes or follows, the window its indexer selects
+    from, which ``pool_starts`` (int32 zeros ``[1, T]``) opens, and ``tail`` (int32
+    ``[T, kpool - 1]``) holds the positions of its own unclosed pool, -1 past them. A
+    decode step branches on its position only through ``closes`` and ``has_pools`` and reads
+    it from these tensors, so a step moved in place to a position where both answer the same
+    serves a CUDA graph captured at another.
+    """
+
+    start_pos: int
+    seqlen: int
+    kpool: int
+    positions: torch.Tensor
+    cu_seqlens: torch.Tensor
+    starts: torch.Tensor
+    slots: torch.Tensor
+    pools_seen: torch.Tensor
+    pool_starts: torch.Tensor
+    tail: torch.Tensor
+
+    @classmethod
+    def build(cls, start_pos: int, seqlen: int, kpool: int, device: torch.device) -> Step:
+        positions = torch.arange(start_pos, start_pos + seqlen, device=device)
+        step = cls(
+            start_pos=start_pos,
+            seqlen=seqlen,
+            kpool=kpool,
+            positions=positions,
+            cu_seqlens=torch.tensor([0, seqlen], dtype=torch.int32, device=device),
+            starts=torch.tensor([start_pos], dtype=torch.int32, device=device),
+            slots=torch.zeros(1, dtype=torch.int32, device=device),
+            pools_seen=torch.empty(1, seqlen, dtype=torch.int32, device=device),
+            pool_starts=torch.zeros(1, seqlen, dtype=torch.int32, device=device),
+            tail=torch.empty(seqlen, kpool - 1, dtype=torch.int32, device=device),
+        )
+        step._derive()
+        return step
+
+    def _derive(self) -> None:
+        """Fill ``pools_seen`` and ``tail`` from ``positions``."""
+        seen = self.positions + 1
+        self.pools_seen.copy_((seen // self.kpool).view(1, -1))
+        first = (seen - seen % self.kpool).view(-1, 1)
+        tail = first + torch.arange(self.kpool - 1, device=seen.device)
+        self.tail.copy_(torch.where(tail < seen.view(-1, 1), tail, -1))
+
+    @property
+    def decode(self) -> bool:
+        """Whether this call is one token continuing a request, a decode step."""
+        return self.seqlen == 1 and self.start_pos > 0
+
+    def closes(self) -> bool:
+        """Whether this decode step's token closes a pool."""
+        return (self.start_pos + 1) % self.kpool == 0
+
+    def has_pools(self) -> bool:
+        """Whether a pool has closed by this call's last token."""
+        return self.start_pos + self.seqlen >= self.kpool
+
+    def moved_to(self, start_pos: int) -> Step:
+        """This one-token step at ``start_pos``: its tensors rewritten in place."""
+        self.positions.fill_(start_pos)
+        self.starts.fill_(start_pos)
+        step = dataclasses.replace(self, start_pos=start_pos)
+        step._derive()
+        return step
+
+
+class FP8Linear:
+    """A linear layer of FP8 e4m3 weight ``[N, K]`` and float32 128 x 128 block scales."""
+
+    def __init__(self, weight: torch.Tensor, scale: torch.Tensor) -> None:
+        self.weight = weight
+        self.scale = scale
+
+    def __call__(
+        self, ops: ModelOps, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+    ) -> torch.Tensor:
+        """``x @ weight^T`` in bfloat16, for 2-D bfloat16 ``x``, which is quantized as
+        ``ops.act_quant`` does, or for the codes and scales of that quantization, which the
+        layers reading one input share."""
+        q, s = ops.act_quant(x)[:2] if isinstance(x, torch.Tensor) else x
+        return ops.gemm_fp8(q, self.weight, s, self.scale)
+
+
+class KimiDeltaAttention:
+    """KDA token mixer with its causal-conv and float32 recurrent states, advanced in place.
+
+    ``in_proj`` stacks the rows of HF's ``q_proj``, ``k_proj``, ``v_proj``, ``f_a_proj``,
+    ``g_a_proj`` and ``b_proj``, which read the same input. ``conv_weight`` is the q, k and v
+    filters, float32. The forget gate's low-rank output is the raw gate the KDA op bounds by
+    ``lower_bound * sigmoid(exp(A_log) * (g + dt_bias))``. ``norm`` is HF's per-head output
+    norm weight repeated over the heads: the norm runs head by head over a token's row.
+    """
+
+    def __init__(self, cfg: Glm5NextConfig, device: torch.device) -> None:
+        self.heads = cfg.linear_num_heads
+        self.head_dim = cfg.linear_head_dim
+        self.dim = self.heads * self.head_dim
+        self.in_proj: torch.Tensor
+        self.conv_weight: torch.Tensor
+        self.f_b_proj: torch.Tensor
+        self.g_b_proj: torch.Tensor
+        self.A_log: torch.Tensor
+        self.dt_bias: torch.Tensor
+        self.norm: torch.Tensor
+        self.o_proj: torch.Tensor
+        self.conv_state = torch.zeros(
+            1, 3 * self.dim, cfg.linear_conv_kernel_dim - 1, dtype=torch.bfloat16, device=device
+        )
+        self.state = torch.zeros(
+            1, self.heads, self.head_dim, self.head_dim, dtype=torch.float32, device=device
+        )
+        self.has_state = torch.ones(1, dtype=torch.bool, device=device)
+        self.slot = torch.zeros(1, dtype=torch.int32, device=device)
+
+    def reset(self) -> None:
+        self.conv_state.zero_()
+        self.state.zero_()
+
+    def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
+        tokens = x.shape[0]
+        h, d, k = self.heads, self.dim, self.head_dim
+        proj = ops.gemm(x, self.in_proj)
+        mixed, f_a, g_a, b = proj.split([3 * d, k, k, h], dim=-1)
+        if step.decode:
+            mixed = ops.conv_update(mixed, self.conv_weight, self.conv_state)
+        else:
+            mixed = ops.conv(
+                mixed, self.conv_weight, self.conv_state, step.cu_seqlens, None, self.has_state
+            )
+        q, key, v = mixed.split([d, d, d], dim=-1)
+        g = ops.gemm(f_a.contiguous(), self.f_b_proj)
+        beta = ops.sigmoid(b.contiguous())
+        o, _ = ops.kda(
+            q.view(1, tokens, h, k),
+            key.view(1, tokens, h, k),
+            v.view(1, tokens, h, k),
+            g.view(1, tokens, h, k),
+            beta.view(1, tokens, h),
+            self.state,
+            A_log=self.A_log,
+            dt_bias=self.dt_bias,
+            state_indices=self.slot,
+        )
+        gate = ops.gemm(g_a.contiguous(), self.g_b_proj)
+        o = ops.gated_norm(o.view(tokens, d), self.norm, None, gate)
+        return ops.gemm(o, self.o_proj)
+
+
+class Indexer:
+    """Selects each query's keys of a sparse-attention layer from ``kpool``-token pools.
+
+    Each closed pool's key is the gated-softmax mix of its tokens' normalized ``wk`` keys,
+    held in ``keys``, ``[max_seq_len / kpool, index_head_dim]`` bfloat16. A query scores a
+    pool by ``sum_h w_h * relu(q_h . key)`` in float32, its ``w`` HF's ``weights_proj``
+    output, selects its ``index_topk / kpool`` best closed pools, and attends to their tokens
+    and to those of its own unclosed pool. HF also scales the scores by
+    ``(index_n_heads * index_head_dim) ** -0.5``, a positive factor of every pool's score,
+    which the ReLU commutes with and the ranking ignores.
+    ``proj`` stacks HF's ``wk``, ``index_kpool_compress_gate`` and ``weights_proj`` rows.
+    """
+
+    # The most float32 scores one call holds at once: a prefill scores and selects its queries
+    # in chunks that fit, so a long prompt's scores take no more memory than a layer's weights.
+    score_elements = 1 << 28
+
+    def __init__(self, cfg: Glm5NextConfig, max_seq_len: int, device: torch.device) -> None:
+        self.heads = cfg.index_n_heads
+        self.head_dim = cfg.index_head_dim
+        self.kpool = cfg.index_kpool
+        self.top_pools = cfg.index_topk // cfg.index_kpool
+        self.wq_b: torch.Tensor
+        self.proj: torch.Tensor
+        self.key_norm: torch.Tensor
+        self.key_bias: torch.Tensor
+        self.ape: torch.Tensor
+        self.keys = torch.zeros(
+            -(-max_seq_len // self.kpool), self.head_dim, dtype=torch.bfloat16, device=device
+        )
+        ring = (1, self.kpool, self.head_dim)
+        self.kv_state = torch.zeros(ring, dtype=torch.float32, device=device)
+        self.score_state = torch.zeros(ring, dtype=torch.float32, device=device)
+        self.pool_offsets = torch.arange(self.kpool, dtype=torch.int32, device=device)
+
+    def pool(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
+        """Pool the keys of ``x`` (``[T, hidden]``) into ``keys``; return the queries' head
+        weights, ``[T, index_n_heads, 1]`` float32."""
+        k, h, kp = self.head_dim, self.heads, self.kpool
+        proj = ops.gemm(x, self.proj)
+        key, score, w = proj.split([k, k, h], dim=-1)
+        key = ops.key_norm(key, self.key_norm, self.key_bias)
+        entries, _ = ops.pool(
+            key,
+            score,
+            self.ape,
+            self.kv_state,
+            self.score_state,
+            step.cu_seqlens,
+            step.starts,
+            step.slots,
+        )
+        if step.decode:
+            if step.closes():
+                self.keys.index_copy_(0, step.pools_seen.view(-1).long() - 1, entries)
+        else:
+            # The call's first token to close a pool, and the pool it closes.
+            first = (kp - 1 - step.start_pos % kp) % kp
+            closed = entries[first::kp]
+            row = (step.start_pos + first + 1) // kp - 1
+            self.keys[row : row + closed.shape[0]] = closed
+        return w.float().view(-1, h, 1)
+
+    def __call__(
+        self, ops: ModelOps, q_resid: torch.Tensor, weights: torch.Tensor, step: Step
+    ) -> torch.Tensor:
+        """Return ``[1, T, 1, index_topk + kpool - 1]`` int32 key positions, -1 padded, for
+        the queries whose low-rank attention queries are ``q_resid`` (``[T, q_lora_rank]``)
+        and whose head weights ``pool`` returned."""
+        tokens, kp = q_resid.shape[0], self.kpool
+        if step.has_pools():
+            # A decode step scores every row of ``keys``, the shape its CUDA graph captures;
+            # its window reads the closed ones only.
+            pools = self.keys if step.decode else self.keys[: (step.start_pos + tokens) // kp]
+            q = ops.gemm(q_resid, self.wq_b).view(tokens, self.heads, self.head_dim)
+            chunk = max(1, self.score_elements // (self.heads * pools.shape[0]))
+            selected = torch.cat(
+                [
+                    self._select(ops, q, weights, pools, step, slice(i, i + chunk))
+                    for i in range(0, tokens, chunk)
+                ]
+            ).view(tokens, self.top_pools, 1)
+            positions = torch.where(selected >= 0, selected * kp + self.pool_offsets, -1)
+        else:
+            positions = torch.full(
+                (tokens, self.top_pools * kp), -1, dtype=torch.int32, device=q_resid.device
+            )
+        return torch.cat([positions.view(tokens, -1), step.tail], dim=-1).view(1, tokens, 1, -1)
+
+    def _select(
+        self,
+        ops: ModelOps,
+        q: torch.Tensor,
+        weights: torch.Tensor,
+        pools: torch.Tensor,
+        step: Step,
+        rows: slice,
+    ) -> torch.Tensor:
+        """``[R, top_pools]`` int32: the pools the queries ``rows`` of ``q`` (``[T, heads,
+        head_dim]``), under their head ``weights``, select among the keys ``pools`` (``[P,
+        head_dim]``), -1 past the closed ones they see."""
+        q = q[rows]
+        tokens = q.shape[0]
+        scores = ops.relu(ops.gemm_f32(q.reshape(-1, self.head_dim), pools))
+        logits = ops.head_sum(ops.mul(scores.view(tokens, self.heads, -1), weights[rows]))
+        selected = ops.index_topk(
+            logits.view(1, tokens, -1, 1), step.pool_starts[:, rows], step.pools_seen[:, rows]
+        )
+        return selected.view(tokens, -1)
+
+
+class SparseAttention:
+    """DeepSeek sparse attention on absorbed MLA without RoPE, over a latent KV cache.
+
+    Queries and the shared KV latent come from low-rank FP8 projections; ``wq_a_kv`` stacks the
+    rows of HF's ``q_a_proj`` and ``kv_a_proj_with_mqa``, which read the same input. HF's
+    ``kv_b_proj`` splits per head into ``w_uk`` (``[heads, qk_nope_head_dim, kv_lora_rank]``),
+    which takes a query into the latent space, and ``w_uv`` (``[heads, kv_lora_rank,
+    v_head_dim]``), which takes an attended latent to the head's value; each query attends to
+    the latent rows its indexer selects. ``cache`` holds the normalized latent of every
+    position, ``[max_seq_len, kv_lora_rank]`` bfloat16.
+    """
+
+    def __init__(self, cfg: Glm5NextConfig, max_seq_len: int, device: torch.device) -> None:
+        self.heads = cfg.num_attention_heads
+        self.q_rank = cfg.q_lora_rank
+        self.kv_rank = cfg.kv_lora_rank
+        self.nope_dim = cfg.qk_nope_head_dim
+        self.v_dim = cfg.v_head_dim
+        self.wq_a_kv: FP8Linear
+        self.q_norm: torch.Tensor
+        self.kv_norm: torch.Tensor
+        self.wq_b: FP8Linear
+        self.w_uk: torch.Tensor
+        self.w_uv: torch.Tensor
+        self.o_proj: FP8Linear
+        self.indexer = Indexer(cfg, max_seq_len, device)
+        self.cache = torch.zeros(max_seq_len, self.kv_rank, dtype=torch.bfloat16, device=device)
+
+    def reset(self) -> None:
+        """Nothing to clear: a query reads only the cache rows its indexer selects, which its
+        request wrote, and a pooling call at position 0 starts afresh."""
+
+    def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
+        tokens, h = x.shape[0], self.heads
+        weights = self.indexer.pool(ops, x, step)
+        q_low, kv = self.wq_a_kv(ops, x).split([self.q_rank, self.kv_rank], dim=-1)
+        q_resid = ops.norm(q_low.contiguous(), self.q_norm)
+        self.cache.index_copy_(0, step.positions, ops.norm(kv.contiguous(), self.kv_norm))
+        indices = self.indexer(ops, q_resid, weights, step)
+        q = self.wq_b(ops, q_resid).view(tokens, h, self.nope_dim)
+        q_latent = torch.empty(tokens, h, self.kv_rank, dtype=x.dtype, device=x.device)
+        ops.bmm(q.transpose(0, 1), self.w_uk, out=q_latent.transpose(0, 1))
+        latent = ops.attention(
+            q_latent.view(1, tokens, h, self.kv_rank),
+            self.cache.view(1, -1, 1, self.kv_rank),
+            indices,
+        )
+        o = torch.empty(tokens, h, self.v_dim, dtype=x.dtype, device=x.device)
+        ops.bmm(
+            latent.view(tokens, h, self.kv_rank).transpose(0, 1), self.w_uv, out=o.transpose(0, 1)
+        )
+        return self.o_proj(ops, o.view(tokens, h * self.v_dim))
+
+
+class SwiGLU:
+    """A SwiGLU MLP of FP8 projections, its gate clamped above and its value on both sides at
+    ``swiglu_limit``; ``gate_up`` stacks HF's ``gate_proj`` rows, then ``up_proj``'s."""
+
+    def __init__(self) -> None:
+        self.gate_up: FP8Linear
+        self.down: FP8Linear
+
+    def __call__(
+        self, ops: ModelOps, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+    ) -> torch.Tensor:
+        return self.down(ops, ops.swiglu(self.gate_up(ops, x)))
+
+
+class MoE:
+    """Routed FP8 experts plus a shared SwiGLU expert.
+
+    The router scores each expert by the sigmoid of its float32 logit, selects the top
+    ``num_experts_per_tok`` by score plus ``bias``, and weights them by their scores,
+    renormalized and scaled by ``routed_scaling_factor``. ``w13`` stacks each expert's
+    ``gate_proj`` rows, then its ``up_proj``'s, ``[E, 2 * moe_intermediate_size, hidden]``;
+    the weights scale the experts' outputs in the float32 combine the shared expert joins.
+    The input is quantized once, for the shared expert and the routed rows alike.
+    """
+
+    def __init__(self) -> None:
+        self.gate: torch.Tensor
+        self.bias: torch.Tensor
+        self.w13: torch.Tensor
+        self.w13_scale: torch.Tensor
+        self.w2: torch.Tensor
+        self.w2_scale: torch.Tensor
+        self.shared = SwiGLU()
+
+    def __call__(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
+        codes, scales, _ = ops.act_quant(x)
+        shared = self.shared(ops, (codes, scales))
+        weights, ids = ops.route(ops.gemm_f32(x, self.gate), self.bias)
+        a, metadata, inverse, a_scale, _ = ops.permute(codes, ids, hidden_scales=scales)
+        hidden = ops.swiglu(ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata))
+        a, a_scale, _ = ops.act_quant(hidden)
+        out = ops.expert_gemm(a, a_scale, self.w2, self.w2_scale, metadata)
+        return ops.unpermute(out, weights, inverse, residual=shared)
+
+
+class DecoderLayer:
+    """A token mixer, then an MLP, each between the pre and post steps of the mHC.
+
+    ``hc_attn`` and ``hc_ffn`` hold each mHC's ``(fn, scale, base)``, float32. The pre step
+    collapses the streams into the block's input, which the block's RMSNorm normalizes; the
+    post step mixes the block's output back into the streams under the pre step's mixes,
+    rounded to bfloat16 first as HF rounds them.
+    """
+
+    def __init__(
+        self, cfg: Glm5NextConfig, layer_id: int, max_seq_len: int, device: torch.device
+    ) -> None:
+        self.layer_id = layer_id
+        self.input_norm: torch.Tensor
+        self.post_norm: torch.Tensor
+        self.hc_attn: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+        self.hc_ffn: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+        if cfg.layer_types[layer_id] == LINEAR_ATTENTION:
+            self.mixer: KimiDeltaAttention | SparseAttention = KimiDeltaAttention(cfg, device)
+        else:
+            self.mixer = SparseAttention(cfg, max_seq_len, device)
+        self.mlp: SwiGLU | MoE = SwiGLU() if cfg.mlp_layer_types[layer_id] == DENSE_MLP else MoE()
+
+    def reset(self) -> None:
+        self.mixer.reset()
+
+    def __call__(self, ops: ModelOps, h: torch.Tensor, step: Step) -> torch.Tensor:
+        """Advance the streams ``h`` (``[T, hc_mult, hidden]``) through this layer."""
+        post, comb, x = ops.hc_pre(h, *self.hc_attn)
+        x = self.mixer(ops, ops.norm(x, self.input_norm), step)
+        h = ops.hc_post(x, h, post.to(torch.bfloat16), comb.to(torch.bfloat16))
+        post, comb, x = ops.hc_pre(h, *self.hc_ffn)
+        x = self.mlp(ops, ops.norm(x, self.post_norm))
+        return ops.hc_post(x, h, post.to(torch.bfloat16), comb.to(torch.bfloat16))
