@@ -12,6 +12,7 @@ from models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from tileops.attention import (
     DSADenseFwdOp,
     FP8LightningIndexerFwdOp,
+    FP8LightningIndexQueryFwdOp,
     GatedPoolCompressFwdOp,
     TopKSelectFwdOp,
 )
@@ -131,6 +132,7 @@ class ModelOps:
             for r in set(cfg.compress_ratios)
             if r
         }
+        self.index_query = FP8LightningIndexQueryFwdOp()
         self.index_logits = FP8LightningIndexerFwdOp(
             clean_logits=False, assume_nonnegative_scale=True
         )

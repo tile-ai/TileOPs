@@ -1,0 +1,110 @@
+from collections.abc import Callable
+
+import pytest
+import torch
+
+from tests.cuda_graph_contract import check_replay
+from tests.workload_test_base import FixtureBase, check
+from tileops._kernels.attention import FP8LightningIndexQueryCall
+from tileops._utils import device_facts
+from tileops.attention import FP8LightningIndexQueryFwdOp
+from tileops.backend import OpNotAvailableError
+from workloads.attention.fp8_lightning_index_query import FP8LightningIndexQueryWorkload
+from workloads.device import run_device
+
+_SMOKE = pytest.mark.smoke
+_FULL = pytest.mark.full
+
+
+def _per_sm(tokens: int) -> Callable[[], int]:
+    """A token count of *tokens* for each SM of the device, read when the test runs."""
+    return lambda: tokens * device_facts().sm_count
+
+
+class FP8LightningIndexQueryFixture(FixtureBase):
+    PARAMS = [
+        (
+            "seqlen, heads, head_dim, rotary_half, table, offset, offset_tensor, weights_dtype",
+            [
+                pytest.param(
+                    1, 64, 128, 32, 4096, 4095, True, torch.bfloat16,
+                    marks=_SMOKE, id="deepseek-v4-flash-decode",
+                ),
+                pytest.param(
+                    7, 5, 128, 32, 64, 20, False, torch.float32,
+                    marks=_SMOKE, id="float32-weights-row-tail",
+                ),
+                pytest.param(
+                    300, 64, 128, 32, 512, 0, False, torch.bfloat16,
+                    marks=_FULL, id="deepseek-v4-flash-prefill",
+                ),
+                pytest.param(
+                    _per_sm(32), 64, 128, 32, None, 0, False, torch.bfloat16,
+                    marks=_FULL, id="rows-past-one-grid-pass",
+                ),
+                pytest.param(
+                    9, 3, 32, 8, 16, 2, True, torch.bfloat16,
+                    marks=_FULL, id="one-slot-row",
+                ),
+                pytest.param(
+                    9, 3, 64, 16, 16, 0, False, torch.bfloat16,
+                    marks=_FULL, id="even-log-row",
+                ),
+                pytest.param(
+                    5, 3, 512, 64, 8, 1, False, torch.bfloat16,
+                    marks=_FULL, id="widest-row",
+                ),
+                pytest.param(
+                    6, 4, 64, 3, 8, 0, False, torch.bfloat16,
+                    marks=_FULL, id="rotation-mid-vector",
+                ),
+                pytest.param(
+                    6, 4, 128, 64, 8, 0, False, torch.bfloat16,
+                    marks=_FULL, id="whole-row-rotated",
+                ),
+            ],
+        ),
+    ]  # fmt: skip
+
+
+@FP8LightningIndexQueryFixture
+def test_fp8_lightning_index_query(
+    seqlen: int | Callable[[], int],
+    heads: int,
+    head_dim: int,
+    rotary_half: int,
+    table: int | None,
+    offset: int,
+    offset_tensor: bool,
+    weights_dtype: torch.dtype,
+) -> None:
+    """``rows-past-one-grid-pass`` takes 32 tokens of 64 heads for each SM of the device, its
+    tables as long: rows enough that a grid sized by the SM count loops over them more than
+    once."""
+    if callable(seqlen):
+        seqlen = seqlen()
+    table = seqlen if table is None else table
+    workload = FP8LightningIndexQueryWorkload(
+        seqlen, heads, head_dim, rotary_half, table, offset, offset_tensor, weights_dtype
+    )
+    check(workload, FP8LightningIndexQueryFwdOp(), *workload.gen_inputs())
+
+
+@pytest.mark.sm90
+@pytest.mark.cuda_graph(op="FP8LightningIndexQueryFwdOp")
+@pytest.mark.smoke
+def test_fp8_lightning_index_query_graph_replay() -> None:
+    """DeepSeek-V4-Flash's decode-step indexer queries, the position read from the offset
+    tensor at replay."""
+    workload = FP8LightningIndexQueryWorkload(1, 64, 128, 32, 4096, 100, True)
+    fresh = FP8LightningIndexQueryWorkload(1, 64, 128, 32, 4096, 3000, True).gen_inputs()
+    check_replay(workload, FP8LightningIndexQueryFwdOp(), fresh)
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_fp8_lightning_index_query_refuses_rows_past_512() -> None:
+    """A head row past 512 columns is past what a lane quad's registers hold."""
+    call = FP8LightningIndexQueryCall(heads=1, head_dim=1024, rotary_half=32, device=run_device())
+    with pytest.raises(OpNotAvailableError, match="32 to 512"):
+        FP8LightningIndexQueryFwdOp().key_for("fp8_lightning_index_query", call)

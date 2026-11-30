@@ -21,6 +21,13 @@ from tileops._kernels.quantization.group_quant import (
 __all__ = ["FP8QuantKernel"]
 
 
+def ue8m0_scale_exponent(amax):
+    """The biased exponent of the power-of-two e4m3 scale of a group whose floored float32
+    absolute maximum is *amax*: ``amax`` times the float32 nearest ``1 / 448``, rounded up to a
+    power of two of at least ``2 ** -126``, as ``act_quant`` rounds it."""
+    return T.max(pow2_ceil_exponent(amax * float32_constant(1 / FP8_E4M3_MAX)), T.uint32(1))
+
+
 def _load_groups(block_m: int, group_size: int, predicated: bool):
     """A macro loading the groups at column ``col`` of rows ``first`` onward of ``rows`` into a
     ``[block_m, group_size]`` fragment.
@@ -70,7 +77,7 @@ def _group_scales(block_m: int, eps: float, ue8m0: bool, amax_dtype: str):
             if ue8m0:
                 # A product below 2 ** -126 takes 2 ** -126, as act_quant gives a subnormal
                 # one; the floor also covers a zero product, which eps=0 admits.
-                biased = T.max(pow2_ceil_exponent(amax * inv_fp8_max), T.uint32(1))
+                biased = ue8m0_scale_exponent(amax)
                 scale_local[i] = exponent_scale(biased)
                 recip_local[i] = exponent_scale(T.uint32(254) - biased)
             else:

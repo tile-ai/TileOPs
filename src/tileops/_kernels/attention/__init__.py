@@ -8,6 +8,11 @@ from tileops._kernels.attention.dsa.decode import DSADecodeBasicKernel, DSADecod
 from tileops._kernels.attention.dsa.decode_ws import DSADecodeWSKernel
 from tileops._kernels.attention.dsa.paged import DSAPagedClusterKernel, DSAPagedWSKernel
 from tileops._kernels.attention.dsa.paged_mma import DSAPagedMMAKernel
+from tileops._kernels.attention.fp8_lightning_index_query import (
+    FP8LightningIndexQueryCall,
+    FP8LightningIndexQueryFwdInterface,
+    FP8LightningIndexQueryKernel,
+)
 from tileops._kernels.attention.fp8_lightning_indexer import (
     FP8LightningIndexerCall,
     FP8LightningIndexerFwdInterface,
@@ -106,6 +111,9 @@ __all__ = [
     "DSAPagedClusterKernel",
     "DSAPagedMMAKernel",
     "DSAPagedWSKernel",
+    "FP8LightningIndexQueryCall",
+    "FP8LightningIndexQueryFwdInterface",
+    "FP8LightningIndexQueryKernel",
     "FP8LightningIndexerCall",
     "FP8LightningIndexerFwdInterface",
     "FP8LightningIndexerKernel",

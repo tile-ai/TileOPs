@@ -49,6 +49,45 @@ FP8LightningIndexerFwdOp:
   roofline:
     func: tileops._perf.formulas.fp8_lightning_indexer_roofline
 
+FP8LightningIndexQueryFwdOp:
+  # The FP8 queries and folded head weights FP8LightningIndexerFwdOp scores with, from
+  # projected queries, as DeepSeek-V4-Flash's indexer prepares them (inference/model.py
+  # Indexer.forward, then act_quant): each head row of D rotates its trailing 2 * Rh columns by
+  # adjacent pairs at table row s + seqlen_offsets, takes the Hadamard transform scaled by
+  # 1 / sqrt(D) and is fake-quantized to e2m1 per 32 columns (FP4QuantPerGroupFwdOp), each
+  # rounding to bfloat16; then it is quantized to e4m3 under its power-of-two scale, its
+  # maximum floored at 1e-4 (FP8QuantPerTokenGroupFwdOp, use_ue8m0), and index_weights is
+  # weights times that scale in float32.
+  family: attention
+  status: implemented
+  ref_api: workloads.attention.fp8_lightning_index_query.index_query
+  signature:
+    forall: {S: Dim, H: Dim, D: Dim, P: Dim, Rh: Dim, W: "DType[bfloat16 | float32]"}
+    inputs:
+      q: {dtype: bfloat16, shape: "[S, H, D]"}
+      weights: {dtype: W, shape: "[S, H]"}
+      cos: {dtype: float32, shape: "[P, Rh]"}
+      sin: {dtype: float32, shape: "[P, Rh]"}
+      seqlen_offsets: {type: "int | Tensor", dtype: int32, shape: "[1]", default: 0, values: "random_ints((1,), 0, P - S + 1)", requires: ["in_range(0, P - S + 1)"]}
+    outputs:
+      index_q: {dtype: float8_e4m3fn, shape: "[S, H, D]"}
+      index_weights: {dtype: float32, shape: "[S, H]"}
+    shape_rules:
+    - "Rh > 0 and 2 * Rh <= D"
+    # 268435456 is 2 ** 28: D is a power of two, as the Hadamard transform takes, that the
+    # 32-column FP4 blocks tile.
+    - "D >= 32 and 268435456 % D == 0"
+    - "S <= P"
+    - "member(seqlen_offsets) != 'int' or 0 <= seqlen_offsets <= P - S"
+  workloads:
+  # DeepSeek-V4-Flash: 64 heads of 128, RoPE on the trailing 64 columns.
+  - {S: 1, H: 64, D: 128, P: 32768, Rh: 32, some: [seqlen_offsets], dtype_cases: [{W: bfloat16}], label: dsv4-flash-decode}
+  - {S: 3000, H: 64, D: 128, P: 32768, Rh: 32, dtype_cases: [{W: bfloat16}], label: dsv4-flash-prefill-3000}
+  - {S: 4096, H: 64, D: 128, P: 32768, Rh: 32, dtype_cases: [{W: bfloat16}, {W: float32}], label: dsv4-flash-prefill-4k}
+  - {S: 32768, H: 64, D: 128, P: 32768, Rh: 32, dtype_cases: [{W: bfloat16}], label: dsv4-flash-prefill-32k}
+  roofline:
+    func: tileops._perf.formulas.fp8_lightning_index_query_roofline
+
 GatedPoolCompressFwdOp:
   # Pools every ratio tokens of a request into one entry: per channel, softmax over the
   # window's tokens of score + ape[j] (j the token's slot in the window) in float32, the

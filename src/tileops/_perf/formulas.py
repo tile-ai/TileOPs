@@ -1051,6 +1051,21 @@ def fp8_lightning_indexer_roofline(call: CallView) -> tuple[int, int]:
     return flops, moved + _rows_read(call, ("weights",), queries, indices["S"])
 
 
+def fp8_lightning_index_query_roofline(call: CallView) -> tuple[int, int]:
+    """Per head row: 3 per rotated value; the Hadamard transform's ``log2(D)`` adds or
+    subtracts and one scale per value; the FP4 fake quantization's 5 per value and 5 per
+    32-column block; the e4m3 quantization's 4 per value and 2 a row; and the weight's
+    multiply. cos and sin are read on the rows the tokens reach; every other tensor moves
+    once."""
+    indices = call.indices
+    d, rh = indices["D"], indices["Rh"]
+    rows = indices["S"] * indices["H"]
+    reached = indices["S"] if rows else 0
+    per_row = 6 * rh + d * d.bit_length() + 5 * d + 5 * (d // 32) + 4 * d + 3
+    unread = (indices["P"] - reached) * rh * (_elem_bytes(call, "cos") + _elem_bytes(call, "sin"))
+    return rows * per_row, _derived_bytes(call) - unread
+
+
 def _pool_windows(call: CallView) -> list[tuple[int, int, list[int]]]:
     """``(start, tokens, closing positions)`` of each request of a gated pooling call."""
     ratio, bounds = call.indices["ratio"], call.metadata_values("cu_seqlens")

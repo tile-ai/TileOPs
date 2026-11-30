@@ -48,7 +48,7 @@ def _e2m1_code(y):
     return (k + T.uint32(2) * (step - T.uint32(126))) | ((bits >> T.uint32(31)) << T.uint32(3))
 
 
-def _e2m1_value(y):
+def e2m1_value(y):
     """A float32 *y* in ``[-6, 6]`` rounded half to even to the nearest e2m1 value, its sign
     kept for a zero.
 
@@ -63,6 +63,14 @@ def _e2m1_value(y):
     return T.reinterpret(
         T.reinterpret(rounded, "uint32") | (bits & T.uint32(0x80000000)), "float32"
     )
+
+
+def e2m1_scale_exponent(amax):
+    """The biased exponent of the power-of-two scale of a block whose float32 absolute maximum
+    is *amax*: ``2 ** ceil(log2(max(amax, 6 * 2 ** -126) * r))``, ``r`` the float32 nearest
+    ``1 / 6``, as ``fp4_act_quant`` rounds it."""
+    e2m1_max = 6.0
+    return pow2_ceil_exponent(T.max(amax, e2m1_max * 2.0**-126) * float32_constant(1 / e2m1_max))
 
 
 def _load_blocks(block_m: int, block_size: int, vector: int):
@@ -96,9 +104,6 @@ def _block_scales(block_m: int, block_size: int, vector: int):
     reciprocal lies in ``[-6, 6]`` and needs no clamp.
     """
     runs = block_size // vector
-    e2m1_max = 6.0
-    amax_floor = e2m1_max * 2.0**-126
-    inv_e2m1_max = float32_constant(1.0 / e2m1_max)
 
     @T.macro
     def block_scales(input_local, exponent_local, recip_local):
@@ -110,7 +115,7 @@ def _block_scales(block_m: int, block_size: int, vector: int):
                 run_max[i, j] = T.max(run_max[i, j], T.abs(T.cast(input_local[i, j, v], "float32")))
         T.reduce_max(run_max, amax_local, dim=1)
         for i in T.Parallel(block_m):
-            exponent_local[i] = pow2_ceil_exponent(T.max(amax_local[i], amax_floor) * inv_e2m1_max)
+            exponent_local[i] = e2m1_scale_exponent(amax_local[i])
             recip_local[i] = exponent_scale(T.uint32(254) - exponent_local[i])
 
     return block_scales
@@ -195,7 +200,7 @@ def _fp4_fake_quant_kernel(
                 for i, j, v in T.Parallel(block_m, runs, vector):
                     y = T.cast(input_local[i, j, v], "float32") * recip_local[i]
                     output_local[i, j, v] = T.cast(
-                        _e2m1_value(y) * exponent_scale(exponent_local[i]), in_dtype
+                        e2m1_value(y) * exponent_scale(exponent_local[i]), in_dtype
                     )
 
                 if first + block_m <= rows:

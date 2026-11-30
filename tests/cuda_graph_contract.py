@@ -20,6 +20,7 @@ QUALIFIED_OPS = frozenset(
         "EmbeddingFwdOp",
         "FP4QuantPerGroupFwdOp",
         "FP8LightningIndexerFwdOp",
+        "FP8LightningIndexQueryFwdOp",
         "FP8QuantPerTokenGroupFwdOp",
         "FusedAddRMSNormFwdOp",
         "FusedMoEExpertsFwdOp",
