@@ -496,14 +496,12 @@ class MoE:
             weights, ids = ops.route(logits, expert_ids=expert_ids)
         else:
             weights, ids = ops.route(logits, self.bias)
-        routed, metadata, inverse = ops.permute(x, ids)
+        routed, metadata, inverse, _, row_weights = ops.permute(x, ids, topk_weights=weights)
         a, a_scale, _ = ops.act_quant_e8m0(routed)
         gate_up = ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata)
         ops.side.fork(one)
         with ops.side.on(0) as ops0:
             shared = self.shared_w2(ops0, shared)
-        row_weights = torch.empty(routed.shape[0], dtype=torch.float32, device=x.device)
-        row_weights[inverse.long()] = weights.view(-1)
         hidden = ops.swiglu(gate_up, scale=row_weights)
         a, a_scale, _ = ops.act_quant_e8m0(hidden)
         expert_out = ops.expert_gemm(a, a_scale, self.w2, self.w2_scale, metadata)
