@@ -254,7 +254,6 @@ class Indexer:
     ) -> None:
         self.n_heads = cfg.index_n_heads
         self.head_dim = cfg.index_head_dim
-        self.rope_dim = cfg.rope_head_dim
         self.ratio = ratio
         self.compressor = Compressor(cfg, ratio, self.head_dim, rotate=True, device=device)
         self.weights_proj: torch.Tensor
@@ -313,18 +312,16 @@ class Indexer:
         head_dim]``) that the attention's ``indexer_wq_b`` projects from its low-rank
         queries, under the head ``weights`` that ``pool`` returned for the call."""
         start_pos, seqlen = step.start_pos, step.seqlen
-        q = q.view(1, seqlen, self.n_heads, self.head_dim)
-        ops.rope(q[..., -self.rope_dim :], rope.cos, rope.sin, seqlen_offsets=step.starts)
-        q = ops.hadamard(q)
-        ops.fp4_fake_quant(q)
-        ops.side.join(1)
         ops.side.join(2)
         if weights is None:
+            ops.side.join(1)
             return torch.full(
                 (1, seqlen, ops.index_topk.top_k), -1, dtype=torch.int32, device=q.device
             )
-        q, q_scale, _ = ops.act_quant(q.view(seqlen * self.n_heads, self.head_dim))
-        weights = ops.mul(weights.float(), q_scale.view(seqlen, self.n_heads))
+        q, weights = ops.index_query(
+            q.view(seqlen, self.n_heads, self.head_dim), weights, rope.cos, rope.sin, step.starts
+        )
+        ops.side.join(1)
         width = self._keys(seqlen // self.ratio) if start_pos == 0 else self.cache.shape[1]
         logits = ops.index_logits(
             q.view(1, seqlen, self.n_heads, self.head_dim),

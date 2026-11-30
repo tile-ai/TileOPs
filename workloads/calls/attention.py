@@ -3,6 +3,7 @@
 from typing import Any
 
 from workloads.attention.dsa import DSADecodeCall, DSAPagedCall
+from workloads.attention.fp8_lightning_index_query import FP8LightningIndexQueryCall
 from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerCall
 from workloads.attention.gated_pool_compress import GatedPoolCompressFwdCall
 from workloads.attention.gqa.bwd import GQABwdCall
@@ -77,5 +78,6 @@ WORKLOADS = {
     "NSAVarlenFwdOp": NSAFwdCall,
     "TopKSelectFwdOp": TopKSelectCall,
     "FP8LightningIndexerFwdOp": FP8LightningIndexerCall,
+    "FP8LightningIndexQueryFwdOp": FP8LightningIndexQueryCall,
     "GatedPoolCompressFwdOp": GatedPoolCompressFwdCall,
 }

@@ -20,6 +20,7 @@ from tests.compile_contract import (
     register_compile_contract,
 )
 from tileops._ops.attention.dsa import DSADenseFwdOp, DSAPagedFwdOp
+from tileops._ops.attention.fp8_lightning_index_query import FP8LightningIndexQueryFwdOp
 from tileops._ops.attention.fp8_lightning_indexer import FP8LightningIndexerFwdOp
 from tileops._ops.attention.gated_pool_compress import GatedPoolCompressFwdOp
 from tileops._ops.attention.gqa.bwd import GQADenseBwdOp
@@ -138,6 +139,7 @@ from tileops._ops.sequence_modeling.hyper_connection import (
 )
 from tileops._ops.transform import HadamardTransformFwdOp
 from workloads.attention.dsa import DSADecodeWorkload, DSAPagedCall
+from workloads.attention.fp8_lightning_index_query import FP8LightningIndexQueryWorkload
 from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
 from workloads.attention.gqa.bwd import GQABwdWorkload
 from workloads.attention.gqa.dense import GQADenseDecodeWorkload, GQADenseWithLSECall
@@ -263,6 +265,10 @@ def _attention_cases():
         case = FP8LightningIndexerWorkload(1, 2048, 8, 64, 4096, 1)
         return FP8LightningIndexerFwdOp(), case.gen_inputs()
 
+    def fp8_lightning_index_query():
+        case = FP8LightningIndexQueryWorkload(4, 8, 128, 32, 16, 3, True)
+        return FP8LightningIndexQueryFwdOp(), case.gen_inputs()
+
     def topk_select():
         score = torch.randn(1, 256, 512, 1, dtype=torch.float32, device=run_device())
         starts = torch.zeros(1, 256, dtype=torch.int32, device=run_device())
@@ -309,6 +315,7 @@ def _attention_cases():
         ("dsa-decode", dsa_decode),
         ("dsa-paged", dsa_paged),
         ("fp8-lightning-indexer", fp8_lightning_indexer),
+        ("fp8-lightning-index-query", fp8_lightning_index_query),
         # Picks the same set every time, but the atomic increments that claim the slots
         # decide which index lands where.
         ("topk-selector", topk_select, False),
@@ -1125,6 +1132,7 @@ for _op_cls in (
     DSADenseFwdOp,
     DSAPagedFwdOp,
     FP8LightningIndexerFwdOp,
+    FP8LightningIndexQueryFwdOp,
     GatedPoolCompressFwdOp,
     TopKSelectFwdOp,
     GEMMFwdOp,

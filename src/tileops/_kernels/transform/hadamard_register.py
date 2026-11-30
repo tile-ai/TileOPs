@@ -19,6 +19,7 @@ from typing import Any
 import tilelang
 import tilelang.language as T
 import torch
+from tvm import DataType
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.kernel_base import Entry, Kernel
@@ -72,7 +73,9 @@ def sylvester_fragment(hb, lane, scale: float):
 
 @T.macro
 def first_bits(xa, hb, acc, slots: int, mma_dtype: str):
-    """acc slot s = xa slot s transformed over element bits {0, 2, 3, 4}."""
+    """acc slot s = xa slot s transformed over element bits {0, 2, 3, 4}; xa holds a slot's
+    16 bytes as 32-bit words or as its eight 16-bit elements."""
+    slot_size = 128 // DataType(xa.dtype).bits
     for i in T.unroll(slots * 8):
         acc[i] = 0.0
     for s in T.unroll(slots):
@@ -80,7 +83,7 @@ def first_bits(xa, hb, acc, slots: int, mma_dtype: str):
             T.evaluate(
                 T.ptx_mma(
                     "float32", "m16n8k16", "row", "col", mma_dtype, mma_dtype, "fp32",
-                    xa.data, s * 4, hb.data, half * 4, acc.data, s * 8 + half * 4, False,
+                    xa.data, s * slot_size, hb.data, half * 4, acc.data, s * 8 + half * 4, False,
                 )
             )  # fmt: skip
 
@@ -103,6 +106,26 @@ def mma_operand_dtype(dtype: str) -> str:
     return "bf16" if dtype == "bfloat16" else "fp16"
 
 
+def pow2_scale(log_n: int) -> float:
+    """The power-of-two part of ``1 / sqrt(2 ** log_n)``, which the Sylvester fragment carries;
+    :func:`scaled_output` applies the rest."""
+    return 2.0 ** -(log_n // 2)
+
+
+def scaled_output(value, log_n: int, dtype: str):
+    """A float32 transform output *value*, scaled by ``pow2_scale(log_n)``, times the rest of
+    ``1 / sqrt(2 ** log_n)`` and rounded to *dtype*."""
+    if log_n % 2 == 1:
+        return T.cast(value * math.sqrt(0.5), dtype)
+    return T.cast(value, dtype)
+
+
+def warp_rows_strides(log_n: int) -> tuple:
+    """The butterfly strides of a thread's slots of rows of ``2 ** log_n``, four lanes a row:
+    element bit 1 inside a slot, then the slot bits, element bits 5 up."""
+    return (2,) + tuple(8 << i for i in range(log_n - 5))
+
+
 @target_cache(maxsize=32)
 def _hadamard_warp_rows_kernel(log_n: int, dtype: str, slots: int, ctas: int):
     """Rows of 2**log_n, 32 to 512 elements, each owned by four lanes of one warp.
@@ -117,11 +140,7 @@ def _hadamard_warp_rows_kernel(log_n: int, dtype: str, slots: int, ctas: int):
         # A slot spans 32 elements of a row: 8 a lane, 4 lanes.
         slots_per_row = n // 32
         rows_per_warp = 8 * (slots // slots_per_row)
-        strides = (2,) + tuple(8 << i for i in range(log_n - 5))
-        # The Sylvester fragment carries the power-of-two part of 1 / sqrt(n), an odd log_n's
-        # store the rest.
-        pow2_scale = 2.0 ** -(log_n // 2)
-        odd_scale = math.sqrt(0.5)
+        strides = warp_rows_strides(log_n)
         rows = T.dynamic("rows")
 
         @T.prim_func
@@ -142,7 +161,7 @@ def _hadamard_warp_rows_kernel(log_n: int, dtype: str, slots: int, ctas: int):
                         for v in T.vectorized(4):
                             xa[s * 4 + v] = x[row, s % slots_per_row * 16 + q * 4 + v]
                 # Under the first loads' latency.
-                sylvester_fragment(hb, lane, pow2_scale)
+                sylvester_fragment(hb, lane, pow2_scale(log_n))
                 for it in T.serial(T.ceildiv(blocks - bx, grid)):
                     b = bx + it * grid
                     first_bits(xa, hb, acc, slots, mma_operand_dtype(dtype))
@@ -156,10 +175,7 @@ def _hadamard_warp_rows_kernel(log_n: int, dtype: str, slots: int, ctas: int):
                     for s in T.unroll(slots):
                         row = b * rows_per_warp + s // slots_per_row * 8 + g
                         for v in T.vectorized(8):
-                            if log_n % 2 == 1:
-                                out[v] = T.cast(acc[s * 8 + v] * odd_scale, dtype)
-                            else:
-                                out[v] = T.cast(acc[s * 8 + v], dtype)
+                            out[v] = scaled_output(acc[s * 8 + v], log_n, dtype)
                         if row < rows:
                             for v in T.vectorized(8):
                                 y[row, s % slots_per_row * 32 + q * 8 + v] = out[v]
@@ -254,10 +270,6 @@ def _hadamard_exchange_kernel(log_n: int, dtype: str, slots: int, ctas: int):
         words = sum(weights) + 1
         strides0 = (2,) + tuple(8 << i for i in range(len(p0_slot)))
         strides1 = tuple(1 << i for i, b in enumerate(p1_local) if b in [5, 6, 7] + p0_warp)
-        # The Sylvester fragment carries the power-of-two part of 1 / sqrt(n), an odd log_n's
-        # store the rest.
-        pow2_scale = 2.0 ** -(log_n // 2)
-        odd_scale = math.sqrt(0.5)
 
         def place(value, bits, weight):
             return sum(((value >> i) & 1) * weight(b) for i, b in enumerate(bits))
@@ -310,7 +322,7 @@ def _hadamard_exchange_kernel(log_n: int, dtype: str, slots: int, ctas: int):
                         for v in T.vectorized(4):
                             xa[s * 4 + v] = x[bx, p0_word(w, s, lane) + v]
                 # Under the first loads' latency.
-                sylvester_fragment(hb, lane, pow2_scale)
+                sylvester_fragment(hb, lane, pow2_scale(log_n))
                 for it in T.serial(T.ceildiv(rows - bx, grid)):
                     r = bx + it * grid
                     first_bits(xa, hb, acc, slots, mma_operand_dtype(dtype))
@@ -340,10 +352,7 @@ def _hadamard_exchange_kernel(log_n: int, dtype: str, slots: int, ctas: int):
                     butterflies(acc, strides1, 0, size)
                     for p in T.unroll(size // vector):
                         for v in T.vectorized(vector):
-                            if log_n % 2 == 1:
-                                out[v] = T.cast(acc[p * vector + v] * odd_scale, dtype)
-                            else:
-                                out[v] = T.cast(acc[p * vector + v], dtype)
+                            out[v] = scaled_output(acc[p * vector + v], log_n, dtype)
                         for v in T.vectorized(vector):
                             y[r, p1_vector(lane, w, p) * vector + v] = out[v]
 
