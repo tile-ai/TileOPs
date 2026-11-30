@@ -124,9 +124,9 @@ def index_query_verification(
 
 
 class FP8LightningIndexQueryWorkload(WorkloadBase):
-    """``seqlen`` tokens of ``heads`` rows of ``head_dim``, their trailing ``2 * rotary_half``
-    columns rotated by unit-norm tables of ``table`` rows, from table row ``offset``: an int,
-    or an int32 tensor where ``offset_tensor``."""
+    """``seqlen`` tokens of ``heads`` rows of ``head_dim``, normal draws times ``magnitude``,
+    their trailing ``2 * rotary_half`` columns rotated by unit-norm tables of ``table`` rows,
+    from table row ``offset``: an int, or an int32 tensor where ``offset_tensor``."""
 
     def __init__(
         self,
@@ -138,6 +138,7 @@ class FP8LightningIndexQueryWorkload(WorkloadBase):
         offset: int = 0,
         offset_tensor: bool = False,
         weights_dtype: torch.dtype = torch.bfloat16,
+        magnitude: float = 1.0,
     ) -> None:
         self.seqlen = seqlen
         self.heads = heads
@@ -147,10 +148,12 @@ class FP8LightningIndexQueryWorkload(WorkloadBase):
         self.offset = offset
         self.offset_tensor = offset_tensor
         self.weights_dtype = weights_dtype
+        self.magnitude = magnitude
 
     def gen_inputs(self) -> tuple:
         device = run_device()
-        q = torch.randn(self.seqlen, self.heads, self.head_dim, dtype=torch.bfloat16, device=device)
+        shape = (self.seqlen, self.heads, self.head_dim)
+        q = (torch.randn(shape, device=device) * self.magnitude).to(torch.bfloat16)
         weights = torch.randn(self.seqlen, self.heads, device=device).to(self.weights_dtype)
         angles = 2 * math.pi * torch.rand(self.table, self.rotary_half, device=device)
         offsets = (
