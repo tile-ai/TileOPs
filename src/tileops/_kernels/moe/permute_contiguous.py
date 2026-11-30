@@ -43,6 +43,13 @@ def _exclusive_prefix(offsets, counts, num_experts, tx):
             offsets[expert + 1] = offsets[expert] + counts[expert]
 
 
+@T.macro
+def _store_by_thread_0(buffer, index, value, tx):
+    """``buffer[index] = value``, stored by thread 0 of the block alone."""
+    if tx == 0:
+        buffer[index] = value
+
+
 def _make_tight_scan(numel: int, num_experts: int):
     """Count assignments and produce tight physical-PSUM metadata."""
 
@@ -445,7 +452,7 @@ def _make_token_gather(
                                 if group < scale_groups:
                                     expert_scales[target, group] = hidden_scales[token, group]
                         if topk_weights is not None:
-                            expert_weights[target] = topk_weights[token, k]
+                            _store_by_thread_0(expert_weights, target, topk_weights[token, k], tx)
 
         if scale_groups and weights:
 

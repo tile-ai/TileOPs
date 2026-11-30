@@ -322,6 +322,35 @@ def test_tight_pre_permute_carries_scales_and_weights(tokens: int, some: list[st
 
 
 @pytest.mark.smoke
+@pytest.mark.parametrize("output", [3, 4], ids=["expert-scales", "expert-weights"])
+def test_pre_permute_with_scales_check_rejects_one_wrong_route(output: int) -> None:
+    """The workload's check fails a result whose one route holds a wrong scale or weight, and
+    passes the reference itself."""
+    call = manifest_call(
+        "MoEPrePermuteWithScalesFwdOp",
+        {"D": "float8_e4m3fn", "S": "float8_e8m0fnu"},
+        T=5,
+        H=256,
+        K=6,
+        G=2,
+        num_local_experts=64,
+        some=["hidden_scales", "topk_weights"],
+        layout=_TIGHT_MOE_GROUPED_GEMM,
+    )
+    workload = MoEPrePermuteWithScalesWorkload(call, device="cpu")
+    inputs = workload.gen_inputs()
+    expected = workload.ref_program(*inputs)
+    evidence = workload.verification(*inputs)
+    compare_outputs(expected, expected, evidence)
+    wrong = list(expected)
+    wrong[output] = expected[output].clone()
+    row = int(expected[2][0])
+    wrong[output][row : row + 1].view(torch.uint8)[..., 0] ^= 1
+    with pytest.raises(AssertionError):
+        compare_outputs(tuple(wrong), expected, evidence)
+
+
+@pytest.mark.smoke
 @pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
 def test_aligned_pre_permute_carries_scales_and_weights_and_zeroes_padding() -> None:
     """An aligned layout's rows hold their token's scales and route's weight; its padding rows
