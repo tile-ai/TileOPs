@@ -320,8 +320,8 @@ class Indexer:
             step.closed(self.ratio).view(-1),
             self.cache_scale[:, :width],
         )
-        idx = ops.index_topk(logits, step.first_entries(), step.closed(self.ratio)).squeeze(2)
-        return torch.where(idx >= 0, idx + step.offset, idx)
+        first, closed = step.first_entries(), step.closed(self.ratio)
+        return ops.index_topk(logits, first, closed, offset=step.offset).squeeze(2)
 
 
 class Attention:
