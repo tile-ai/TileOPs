@@ -36,10 +36,6 @@ from tileops._kernels.tiling import align_up, grouped_tile_id
 
 __all__ = ["GEMMFP8Block128WaveFwdKernel", "GEMMFP81D2DFwdKernel"]
 
-# The 1D2D program's A-scale staging, which its shared-memory model must count the same way.
-# K-steps one staging covers, the most that divides ``ceil(K/128)``: eight fp32 of a
-# row-major ``scale_a`` row fill one 32-byte sector, four are TMA's 16-byte unit.
-_SCALE_A_GROUPS = (16, 8, 4)
 # Buffers of the A-scale ring, so one group is written while the other is read.
 _SCALE_A_BUFFERS = 2
 # One M wave of the wave program, the rows its two consumer warpgroups cover with one 64-row
@@ -51,6 +47,21 @@ _WAVE_M = 128
 # the alignment a TMA shared-memory destination needs.
 _WAVE_SCALE_BUFFERS = 2
 _WAVE_SCALE_B_SPAN = 32
+
+
+def _scale_a_group(scale_k: int) -> int:
+    """The K steps one ``scale_a`` staging of the 1D2D program covers, which its shared-memory
+    model must count the same way, for ``scale_k`` K steps.
+
+    The most of eight and four that divides ``scale_k``: eight fp32 of a row-major ``scale_a``
+    row fill one 32-byte sector, four are TMA's 16-byte unit. A loop over 16-step groups
+    issues more instructions per K step than one over 8-step groups, so sixteen are staged at
+    once only where they are all of K: one staging then serves the whole contraction and its
+    body runs once, with no loop around it, so splitting it would only add a second staging.
+    """
+    if scale_k == 16:
+        return 16
+    return next(g for g in (8, 4) if scale_k % g == 0)
 
 
 def _wave_scale_group(n: int, k: int, scale_b_per_row: bool) -> "int | str":
@@ -137,7 +148,7 @@ def _gemm_fp8_1d2d_kernel(
     block_k = 128
     dtype, out_dtype, accum_dtype = "float8_e4m3fn", "bfloat16", "float"
     scale_k = (k + block_k - 1) // block_k
-    scale_a_group = next(g for g in _SCALE_A_GROUPS if scale_k % g == 0)
+    scale_a_group = _scale_a_group(scale_k)
 
     @tilelang.jit(
         out_idx=[-1],
@@ -473,6 +484,10 @@ def _gemm_fp8_block128_wave_kernel(
     entry. With ``k_split`` = 2 a tile runs on a two-CTA cluster, each CTA over half of the
     K blocks, and the halves are summed over distributed shared memory.
 
+    The program is built without TileLang's thread storage sync: its mbarriers and the
+    epilogue's explicit barriers order every shared-memory access, so a new shared buffer that
+    threads write needs its own barrier.
+
     Args:
         m: Rows of ``a`` and of the output.
         n: Rows of ``b``, columns of the output.
@@ -519,7 +534,10 @@ def _gemm_fp8_block128_wave_kernel(
 
     @tilelang.jit(
         out_idx=[-1],
-        pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
+        pass_configs={
+            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+            tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        },
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("fp8_1d2d_helper.h")],
     )
     def _gemm_fp8_block128_wave_func(
@@ -1186,18 +1204,11 @@ def _gemm_fp8_block128_wave_kernel(
                             # The previous tile's TMA stores may still read the staging
                             # tiles; waiting here lets them overlap this tile's mainloop.
                             # The thread that issued them waits; the others meet it at the
-                            # 256-thread barrier TileLang places before the first staging
-                            # write, which orders the writes to both staging tiles after the
-                            # wait. A one-wave tile also meets
-                            # at the epilogue barrier first; with two waves TileLang adds a
-                            # barrier per wave.
+                            # epilogue barrier before the first staging write.
                             if k_split == 2:
                                 pair_epilogue(final0, landing, received, consumer_wg, rank, tx)
                             T.tma_store_wait(0)
-                            if waves == 1:
-                                T.sync_threads(
-                                    barrier_id=epilogue_bar, arrive_count=consumer_threads
-                                )
+                            T.sync_threads(barrier_id=epilogue_bar, arrive_count=consumer_threads)
                             T.copy(final0, c_cast)
                             T.copy(c_cast, c_smem0)
                             if waves == 2:
@@ -1461,16 +1472,27 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         """``(block_m, block_n)`` of a shape no board calibrated: 64 rows when one 128-row tile
         holds ``m``, which splits it over twice the CTAs, each reading half the ``A`` rows;
         the narrowest of 16, 32 and 64 columns whose tiles number at most 1.5 per SM, else
-        128."""
+        128. Past one 128-row tile, a tile narrower than 64 columns gives way to one of 64
+        rows and twice the columns, which loads fewer rows of ``A`` and ``B`` per K step (at
+        64 columns both load as many), where its tiles take no more rounds of ``sm_count``: a
+        second round costs more than the rows saved."""
         block_m = 64 if m <= 128 else 128
         target_n = n * -(-m // block_m) / sm_count
         if target_n <= 24:
-            return block_m, 16
-        if target_n <= 48:
-            return block_m, 32
-        if target_n <= 96:
-            return block_m, 64
-        return block_m, 128
+            block_n = 16
+        elif target_n <= 48:
+            block_n = 32
+        elif target_n <= 96:
+            block_n = 64
+        else:
+            block_n = 128
+
+        def rounds(rows: int, cols: int) -> int:
+            return -(-(-(-m // rows) * -(-n // cols)) // sm_count)
+
+        if block_m == 128 and block_n < 64 and rounds(64, 2 * block_n) <= rounds(128, block_n):
+            return 64, 2 * block_n
+        return block_m, block_n
 
     def _deepest_ring(self, block_m: int, block_n: int) -> int:
         """The most K-steps in flight the shared-memory budget holds, at most one tile's K-steps.
@@ -1482,7 +1504,7 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         block_k = 128
         align = SHARED_BUFFER_ALIGN_BYTES
         scale_k = -(-self.k // block_k)
-        scale_a_group = next(g for g in _SCALE_A_GROUPS if scale_k % g == 0)
+        scale_a_group = _scale_a_group(scale_k)
         per_stage = (block_m + block_n) * block_k
         # The mbarriers' unit, the two ``scale_a`` buffers and the ``scale_b`` row, each
         # rounded up to whole units.
