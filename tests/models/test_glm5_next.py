@@ -477,7 +477,11 @@ def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
 
 
 @pytest.mark.sm90
-def test_layer_by_layer_throughput_preserves_logits(checkpoint):
+def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
+    """The nightly's layer-by-layer timing (``scripts/model_throughput.py``) runs what
+    ``forward`` runs: with each layer filled, run over the prefills and decode steps, and dropped
+    before the next, its logits of each prefill length and of every decode step equal
+    ``forward``'s."""
     from safetensors.torch import load_file
 
     from models.glm5_next.loader import load_outside

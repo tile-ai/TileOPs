@@ -312,10 +312,6 @@ def _throughput_section(throughput: dict[str, dict], models: dict[str, dict] | N
     lines = ["## Model Throughput", "", "Batch 1 on one GPU with random weights, in tokens/s.", ""]
     if not throughput:
         return [*lines, f"{_FAIL} The timing run wrote no results.", ""]
-    if throughput.get("glm5_next", {}).get("decode_tokens_per_s"):
-        lines.extend(
-            ["GLM-5.3-Flash decode timing excludes computing pool counts and tail indices.", ""]
-        )
     columns = [
         (key, n)
         for key in ("prefill_tokens_per_s", "decode_tokens_per_s")
