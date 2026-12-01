@@ -1228,19 +1228,16 @@ def test_gemm_fp8_without_tma_or_wgmma(scale_mode: str) -> None:
 
 
 def _check_consumer_barriers(op: GEMMFP8FwdOp) -> None:
-    """In each block-scaled FP8 program ``op`` ran, each consumer warpgroup reaches no barrier
-    in its K loop, up to its last WGMMA of a tile; in the wave program, the consumers meet right
-    after waiting out the previous tile's TMA store.
+    """Each consumer warpgroup of the block-scaled FP8 programs ``op`` ran reaches no barrier in
+    its K loop; in the wave program, the consumers meet right after the TMA store wait.
 
-    A barrier in the K loop holds a warpgroup's WGMMA until the others' scale reads and folds
-    end. The one after the store wait keeps every consumer's staging writes behind it. The 1D2D
-    program's barrier 10, before the K loop, publishes ``scale_b`` staged for fewer than 16 K
-    blocks. Which program serves a call depends on the board's calibration, so the check follows
-    the call.
+    Barrier 10, before the 1D2D K loop, publishes ``scale_b`` staged for fewer than 16 K blocks.
     """
+    checked = 0
     for kernel in op.iter_kernels():
         if type(kernel) not in (GEMMFP81D2DFwdKernel, GEMMFP8Block128WaveFwdKernel):
             continue
+        checked += 1
         source = kernel._compile(kernel.config).get_kernel_source()
         for consumer in source.split("warpgroup_reg_alloc")[1:]:
             k_loop = consumer[: consumer.rindex("wgmma")]
@@ -1249,6 +1246,7 @@ def _check_consumer_barriers(op: GEMMFP8FwdOp) -> None:
             if type(kernel) is GEMMFP8Block128WaveFwdKernel:
                 epilogue = consumer.split("tl::tma_store_wait<0, true>();", 1)[1]
                 assert epilogue.lstrip().startswith("tl::__sync_thread_partial(")
+    assert checked, "no block-scaled FP8 program served the call"
 
 
 @pytest.mark.in_tree_kernels

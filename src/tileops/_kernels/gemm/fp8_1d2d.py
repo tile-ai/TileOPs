@@ -144,10 +144,9 @@ def _gemm_fp8_1d2d_kernel(
     each; ``group_unroll`` is how many groups one unrolled iteration covers.
     ``block_m`` is 64 or 128: one consumer warpgroup per 64 rows of the tile.
 
-    The program is built without TileLang's thread storage sync: its mbarriers and its named
-    barriers order every shared-memory access, so a new shared buffer that threads write needs
-    its own barrier. The pass would put a warpgroup barrier on each side of every K step's scale
-    read.
+    The program is built without TileLang's thread storage sync: its mbarriers and named barriers
+    order every shared-memory access, so a new shared buffer that threads write needs its own
+    barrier.
     """
     half_m = 64
     block_k = 128
