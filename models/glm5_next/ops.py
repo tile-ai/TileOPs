@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import torch
 
-from models.glm5_next.config import Glm5NextConfig
-from tileops.attention import DSADenseFwdOp, GatedPoolCompressFwdOp, TopKSelectFwdOp
-from tileops.elementwise import MulFwdOp, ReLUFwdOp, SigmoidFwdOp, SiLUAndMulFwdOp
+from models.glm5_next.config import Glm5NextConfig, Glm5NextVisionConfig
+from tileops.attention import (
+    DSADenseFwdOp,
+    GatedPoolCompressFwdOp,
+    GQAVarlenFwdOp,
+    TopKSelectFwdOp,
+)
+from tileops.elementwise import GELUFwdOp, MulFwdOp, ReLUFwdOp, SigmoidFwdOp, SiLUAndMulFwdOp
 from tileops.gemm import BMMFwdOp, GEMMFP8FwdOp, GEMMFwdOp
-from tileops.indexing import EmbeddingFwdOp
+from tileops.indexing import EmbeddingFwdOp, MaskedScatterFwdOp
 from tileops.linear_attention import KDAFwdOp
 from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
 from tileops.moe import (
@@ -18,12 +23,13 @@ from tileops.moe import (
     MoEPostPermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
 )
-from tileops.norm import LayerNormFwdOp, RMSNormFwdOp, RMSNormGatedFwdOp
+from tileops.norm import FusedAddRMSNormFwdOp, LayerNormFwdOp, RMSNormFwdOp, RMSNormGatedFwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
 from tileops.reduction import ArgmaxFwdOp, MeanFwdOp, SumFwdOp
+from tileops.rope import RoPECosSinFwdOp
 from tileops.sequence_modeling import HyperConnectionPostFwdOp, HyperConnectionPreFwdOp
 
-__all__ = ["ModelOps"]
+__all__ = ["ModelOps", "VisionOps"]
 
 
 class ModelOps:
@@ -97,3 +103,25 @@ class ModelOps:
     def norm(self, x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
         """RMS-normalize the last axis of ``x``, scaled by ``weight``."""
         return self.norms[x.shape[-1]](x, weight)
+
+
+class VisionOps:
+    """One instance of every op the vision encoder and the placement of its tokens call.
+
+    The attention of a frame's patches is bidirectional, scaled by ``head_dim ** -0.5``; RoPE
+    rotates each query and key head in NeoX halves by per-patch angle tables. The merger's
+    LayerNorm keeps ``torch.nn.LayerNorm``'s default epsilon of 1e-5 and its GELU is exact.
+    """
+
+    def __init__(self, cfg: Glm5NextVisionConfig) -> None:
+        eps = cfg.rms_norm_eps
+        self.gemm = GEMMFwdOp()
+        self.norm = RMSNormFwdOp((cfg.hidden_size,), eps)
+        self.head_norm = RMSNormFwdOp((cfg.head_dim,), eps)
+        self.add_norm = FusedAddRMSNormFwdOp(eps)
+        self.rope = RoPECosSinFwdOp(inplace=True)
+        self.attention = GQAVarlenFwdOp(sm_scale=cfg.head_dim**-0.5)
+        self.swiglu = SiLUAndMulFwdOp(swiglu_limit=cfg.swiglu_limit)
+        self.merger_norm = LayerNormFwdOp((cfg.out_hidden_size,), 1e-5)
+        self.gelu = GELUFwdOp()
+        self.scatter = MaskedScatterFwdOp()

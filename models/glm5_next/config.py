@@ -1,10 +1,10 @@
-"""GLM-5.3-Flash text decoder hyperparameters, read from a Hugging Face ``config.json``."""
+"""GLM-5.3-Flash hyperparameters, read from a Hugging Face ``config.json``."""
 
 from __future__ import annotations
 
 import dataclasses
 
-__all__ = ["Glm5NextConfig"]
+__all__ = ["Glm5NextConfig", "Glm5NextMultimodalConfig", "Glm5NextVisionConfig"]
 
 LINEAR_ATTENTION = "linear_attention"
 SPARSE_ATTENTION = "deepseek_sparse_attention"
@@ -205,4 +205,116 @@ class Glm5NextConfig:
             hc_sinkhorn_iters=config["hc_sinkhorn_iters"],
             rms_norm_eps=config["rms_norm_eps"],
             eos_token_id=(eos,) if isinstance(eos, int) else tuple(eos),
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class Glm5NextVisionConfig:
+    """The GLM-5.3-Flash vision encoder, read from a Hugging Face ``glm5_next_vision`` config.
+
+    Field names are the Hugging Face keys. A patch of ``temporal_patch_size`` frames of
+    ``patch_size`` x ``patch_size`` pixels in ``in_channels`` channels is projected to
+    ``hidden_size`` and run through ``depth`` pre-norm blocks of bidirectional attention, with
+    2D axial RoPE over its row and column, and a clamped SwiGLU MLP. Each
+    ``spatial_merge_size`` x ``spatial_merge_size`` block of patches is then merged into one
+    ``out_hidden_size`` token by a convolution and a projection, LayerNorm, GELU and a clamped
+    SwiGLU of width ``projection_intermediate_size``.
+    """
+
+    depth: int
+    hidden_size: int
+    num_heads: int
+    intermediate_size: int
+    out_hidden_size: int
+    projection_intermediate_size: int
+    patch_size: int
+    temporal_patch_size: int
+    in_channels: int
+    spatial_merge_size: int
+    rms_norm_eps: float
+    swiglu_limit: float
+    rope_theta: float
+
+    def __post_init__(self) -> None:
+        if self.hidden_size % self.num_heads:
+            raise ValueError("hidden_size is not a whole number of heads")
+        # Each head's RoPE angles are split between the row and the column, each into pairs.
+        if (self.hidden_size // self.num_heads) % 4:
+            raise ValueError("the head dimension is not a multiple of 4")
+
+    @property
+    def head_dim(self) -> int:
+        return self.hidden_size // self.num_heads
+
+    @property
+    def patch_dim(self) -> int:
+        """The values of one patch: ``in_channels * temporal_patch_size * patch_size ** 2``."""
+        return self.in_channels * self.temporal_patch_size * self.patch_size**2
+
+    @classmethod
+    def from_hf(cls, config: dict) -> Glm5NextVisionConfig:
+        """Read a ``glm5_next_vision`` config. Raises ``ValueError`` on another model type and
+        on any setting this encoder does not compute: an activation other than SiLU, no
+        attention and MLP biases, and RoPE other than axial."""
+        if config.get("model_type") != "glm5_next_vision":
+            raise ValueError(f"model_type {config.get('model_type')!r} is not glm5_next_vision")
+        rope = config.get("rope_parameters") or {}
+        refused = {
+            "hidden_act": config.get("hidden_act", "silu") != "silu",
+            "attention_bias": config.get("attention_bias", True) is not True,
+            "rope_parameters": rope.get("rope_type", "axial") != "axial",
+        }
+        if any(refused.values()):
+            raise ValueError(f"unsupported vision config: {[k for k, v in refused.items() if v]}")
+        return cls(
+            depth=config.get("depth", 24),
+            hidden_size=config.get("hidden_size", 1024),
+            num_heads=config.get("num_heads", 16),
+            intermediate_size=config.get("intermediate_size", 4096),
+            out_hidden_size=config.get("out_hidden_size", 1536),
+            projection_intermediate_size=config.get("projection_intermediate_size", 10240),
+            patch_size=config.get("patch_size", 14),
+            temporal_patch_size=config.get("temporal_patch_size", 2),
+            in_channels=config.get("in_channels", 3),
+            spatial_merge_size=config.get("spatial_merge_size", 2),
+            rms_norm_eps=config.get("rms_norm_eps", 1e-5),
+            swiglu_limit=config.get("swiglu_limit", 10.0),
+            rope_theta=rope.get("rope_theta", 10000.0),
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class Glm5NextMultimodalConfig:
+    """GLM-5.3-Flash with its vision encoder, read from a Hugging Face ``glm5_next`` config.
+
+    Images and videos are written into the prompt as runs of ``image_token_id`` placeholders,
+    one per merged token; a video's runs lie between ``video_start_token_id`` and
+    ``video_end_token_id``.
+    """
+
+    text: Glm5NextConfig
+    vision: Glm5NextVisionConfig
+    image_token_id: int
+    video_start_token_id: int
+    video_end_token_id: int
+
+    def __post_init__(self) -> None:
+        if self.vision.out_hidden_size != self.text.hidden_size:
+            raise ValueError(
+                f"the vision encoder's out_hidden_size {self.vision.out_hidden_size} is not the "
+                f"text decoder's hidden_size {self.text.hidden_size}"
+            )
+
+    @classmethod
+    def from_hf(cls, config: dict) -> Glm5NextMultimodalConfig:
+        """Read a ``glm5_next`` config with its ``text_config`` and ``vision_config``, refusing
+        what :meth:`Glm5NextConfig.from_hf` and :meth:`Glm5NextVisionConfig.from_hf` refuse."""
+        if config.get("model_type") != "glm5_next":
+            raise ValueError(f"model_type {config.get('model_type')!r} is not glm5_next")
+        return cls(
+            text=Glm5NextConfig.from_hf(config),
+            vision=Glm5NextVisionConfig.from_hf(config["vision_config"]),
+            image_token_id=config.get("image_token_id", 154854),
+            video_start_token_id=config.get("video_start_token_id", 154832),
+            video_end_token_id=config.get("video_end_token_id", 154833),
         )

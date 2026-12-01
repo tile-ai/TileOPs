@@ -1,7 +1,10 @@
-"""Load a GLM-5.3-Flash checkpoint's text decoder into the layouts its ops read."""
+"""Load a GLM-5.3-Flash checkpoint's text decoder and vision encoder into the layouts their ops
+read."""
 
 from __future__ import annotations
 
+import json
+from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,14 +18,22 @@ from models.glm5_next.layers import (
     SparseAttention,
     SwiGLU,
 )
+from models.glm5_next.vision import VisionEncoder
 from models.loader import read_checkpoint
 
 if TYPE_CHECKING:
-    from models.glm5_next.model import Glm5NextForCausalLM
+    from models.glm5_next.model import Glm5NextForCausalLM, Glm5NextForConditionalGeneration
 
-__all__ = ["load_layer", "load_outside", "load_weights"]
+__all__ = [
+    "load_layer",
+    "load_multimodal_weights",
+    "load_outside",
+    "load_vision",
+    "load_weights",
+]
 
 _PREFIX = "model.language_model."
+_VISION = "model.visual."
 
 
 def load_weights(model: Glm5NextForCausalLM, path: Path) -> None:
@@ -33,11 +44,85 @@ def load_weights(model: Glm5NextForCausalLM, path: Path) -> None:
         model,
         path,
         prefix=_PREFIX,
-        skipped=("model.visual.", f"{_PREFIX}layers.{model.config.num_hidden_layers}."),
+        skipped=(_VISION, f"{_PREFIX}layers.{model.config.num_hidden_layers}."),
         outside=(f"{_PREFIX}embed_tokens.weight", f"{_PREFIX}norm.weight", "lm_head.weight"),
         load_layer=lambda i, t: load_layer(model.layers[i], t),
     )
     load_outside(model, tensors)
+
+
+def load_multimodal_weights(model: Glm5NextForConditionalGeneration, path: Path) -> None:
+    """Read the text decoder's tensors as :func:`load_weights` does, then the vision
+    encoder's."""
+    load_weights(model, path)
+    load_vision(model.visual, _read_vision(path, model.device))
+
+
+def _read_vision(path: Path, device: torch.device) -> dict[str, torch.Tensor]:
+    """The vision encoder's tensors of the checkpoint at ``path``, named relative to
+    ``model.visual.``, on ``device``."""
+    from safetensors import safe_open
+
+    with open(path / "model.safetensors.index.json") as f:
+        weight_map: dict[str, str] = json.load(f)["weight_map"]
+    by_shard: dict[str, list[str]] = defaultdict(list)
+    for name, shard in weight_map.items():
+        if name.startswith(_VISION):
+            by_shard[shard].append(name)
+    tensors = {}
+    for shard, names in sorted(by_shard.items()):
+        with safe_open(str(path / shard), framework="pt", device=str(device)) as f:
+            for name in names:
+                tensors[name.removeprefix(_VISION)] = f.get_tensor(name)
+    return tensors
+
+
+def load_vision(encoder: VisionEncoder, t: dict[str, torch.Tensor]) -> None:
+    """Fill the vision encoder from its tensors, named relative to ``model.visual.``.
+
+    Raises ``ValueError`` on a tensor it does not read or one it does not find."""
+    t = dict(t)
+    try:
+        _fill_vision(encoder, t)
+    except KeyError as missing:
+        raise ValueError(f"vision encoder: missing tensor {missing}") from None
+    if t:
+        raise ValueError(f"vision encoder: unused tensors {sorted(t)[:8]}")
+
+
+def _fill_vision(encoder: VisionEncoder, t: dict[str, torch.Tensor]) -> None:
+    hidden = encoder.config.hidden_size
+    encoder.patch_embed = t.pop("patch_embed.proj.weight").reshape(hidden, -1).contiguous()
+    encoder.patch_bias = t.pop("patch_embed.proj.bias")
+    for i, block in enumerate(encoder.blocks):
+        p = f"blocks.{i}."
+        block.norm1 = t.pop(p + "norm1.weight")
+        block.norm2 = t.pop(p + "norm2.weight")
+        attn = block.attn
+        attn.qkv = t.pop(p + "attn.qkv.weight")
+        attn.qkv_bias = t.pop(p + "attn.qkv.bias")
+        attn.q_norm = t.pop(p + "attn.q_norm.weight")
+        attn.k_norm = t.pop(p + "attn.k_norm.weight")
+        attn.proj = t.pop(p + "attn.proj.weight")
+        attn.proj_bias = t.pop(p + "attn.proj.bias")
+        m = p + "mlp."
+        block.gate_up = torch.cat([t.pop(m + "gate_proj.weight"), t.pop(m + "up_proj.weight")])
+        block.gate_up_bias = torch.cat([t.pop(m + "gate_proj.bias"), t.pop(m + "up_proj.bias")])
+        block.down = t.pop(m + "down_proj.weight")
+        block.down_bias = t.pop(m + "down_proj.bias")
+    encoder.post_norm = t.pop("post_layernorm.weight")
+    # HF's Conv2d weight is [out, channel, block row, block column]; a merge block's input row
+    # is its patches in row-major order, each of ``hidden`` channels.
+    weight = t.pop("downsample.weight")
+    encoder.downsample = weight.permute(0, 2, 3, 1).reshape(weight.shape[0], -1).contiguous()
+    encoder.downsample_bias = t.pop("downsample.bias")
+    encoder.merger_proj = t.pop("merger.proj.weight")
+    encoder.merger_norm = t.pop("merger.post_projection_norm.weight")
+    encoder.merger_norm_bias = t.pop("merger.post_projection_norm.bias")
+    encoder.merger_gate_up = torch.cat(
+        [t.pop("merger.gate_proj.weight"), t.pop("merger.up_proj.weight")]
+    )
+    encoder.merger_down = t.pop("merger.down_proj.weight")
 
 
 def load_outside(model: Glm5NextForCausalLM, t: dict[str, torch.Tensor]) -> None:
