@@ -570,6 +570,7 @@ class TestBytesOracle:
             "logits": torch.empty(batch, seq, extent, 1),
             "starts": starts,
             "ends": ends,
+            "offset": 0,
         }
         scores = int((ends - starts).clamp(min=0).sum())
         oracle = _ledger(
@@ -577,6 +578,7 @@ class TestBytesOracle:
             logits=((scores,), torch.float32),
             starts=((batch, seq), torch.int32),
             ends=((batch, seq), torch.int32),
+            offset=None,
             indices=((batch, seq, 1, top_k), torch.int32),
         )
         assert self._priced(TopKSelectFwdOp(top_k), tensors) == (scores, oracle)
