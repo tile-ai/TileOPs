@@ -103,6 +103,8 @@ def test_config_reads_the_published_config():
         Glm5NextConfig.from_hf(_config(layer_types=hf_spelling, linear_attn_config=linear)) == cfg
     )
     assert Glm5NextConfig.from_hf(_config(indexer_types=None, index_topk_pattern="F" * 45)) == cfg
+    # With the default offset, frequency two shares top-k only on KDA layers.
+    assert Glm5NextConfig.from_hf(_config(indexer_types=None, index_topk_freq=2)) == cfg
     late = _config(indexer_types=None, index_topk_freq=2, index_skip_topk_offset=100)
     assert Glm5NextConfig.from_hf(late) == cfg
     lower = Glm5NextConfig.from_hf(_config(linear_attn_config=linear, linear_lower_bound=-3.0))
@@ -141,6 +143,11 @@ def test_config_reads_the_published_config():
             "indexer_types",
             id="shared-top-k",
         ),
+        pytest.param(
+            _config(indexer_types=["shared"]),
+            "indexer_types",
+            id="missing-sparse-indexer-types",
+        ),
         pytest.param(_config(index_kpool_compress=False), "index_kpool_compress", id="no-pool"),
         pytest.param(
             _config(index_kpool_always_select_tail=False),
@@ -164,10 +171,16 @@ def test_config_reads_the_published_config():
             id="unbounded-gate",
         ),
         pytest.param(
-            _config(indexer_types=None, index_topk_freq=2), "indexer_types", id="top-k-freq"
+            _config(indexer_types=None, index_topk_freq=2, index_skip_topk_offset=1),
+            "indexer_types",
+            id="top-k-freq",
         ),
         pytest.param(
-            _config(indexer_types=None, index_topk_pattern="FS" * 22 + "F"),
+            _config(
+                layer_types=["indexed_attention" if t == _DSA else t for t in _TEXT["layer_types"]],
+                indexer_types=None,
+                index_topk_pattern="FS" * 22 + "F",
+            ),
             "indexer_types",
             id="top-k-pattern",
         ),
@@ -285,12 +298,12 @@ def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
 
 # Per request: the lengths of the calls that prefill it, then the decode steps. The indexer
 # pools every 4 positions: the 130- and 67-token chunks end mid-pool, at 130 and 197, so the
-# pooling ring carries partial pools across calls, and the 64-token chunk ends at a pool's end.
+# pooling ring carries partial pools across calls, and the 63-token chunk ends at 260 on a pool boundary.
 # The 2100-token prefill closes 525 pools: from position 2051 on, a query sees more than the 512
 # pools it selects; its fourth decode step, at 2103, closes a pool.
 _REQUESTS = {
     "short": ([5], 6),
-    "chunked-prefill": ([130, 67, 64], 4),
+    "chunked-prefill": ([130, 67, 63], 4),
     "long": ([2100], 4),
 }
 

@@ -95,10 +95,10 @@ class Glm5NextConfig:
         compute: a quantization other than dynamic FP8 e4m3 over 128 x 128 blocks (read from
         the top-level config, which a bare text config lacks), attention biases, an activation
         other than SiLU, tied embeddings, a dtype other than bfloat16, no mHC, RoPE on the
-        attention, shared top-k layers, an indexer that does not pool keys or skips the tail, a
-        router other than float32 sigmoid scores over one group with a selection bias and
-        renormalized weights, grouped-query attention, and KDA without a forget-gate bound
-        (``safe_gate`` false and no ``gate_lower_bound``).
+        attention, shared top-k on a sparse attention layer, an indexer that does not pool keys
+        or skips the tail, a router other than float32 sigmoid scores over one group with a
+        selection bias and renormalized weights, grouped-query attention, and KDA without a
+        forget-gate bound (``safe_gate`` false and no ``gate_lower_bound``).
         """
         quant = config.get("quantization_config")
         model_type = config.get("model_type")
@@ -129,7 +129,16 @@ class Glm5NextConfig:
                 "full" if max(i - offset + 1, 0) % freq == 0 else "shared"
                 for i in range(config["num_hidden_layers"])
             ]
-        shared_top_k = "shared" in indexer_types
+        # transformers reads an ``indexed_attention`` or ``full_attention`` layer as the same
+        # DeepSeek sparse attention the published config names ``deepseek_sparse_attention``.
+        sparse = {"indexed_attention", "full_attention", SPARSE_ATTENTION}
+        layer_types = tuple(SPARSE_ATTENTION if t in sparse else t for t in config["layer_types"])
+        sparse_layers = [
+            i for i, layer_type in enumerate(layer_types) if layer_type == SPARSE_ATTENTION
+        ]
+        if sparse_layers and len(indexer_types) <= sparse_layers[-1]:
+            raise ValueError("indexer_types must name a mode for every sparse attention layer")
+        shared_top_k = any(indexer_types[i] == "shared" for i in sparse_layers)
         refused = {
             "quantization_config": quant is not None
             and (
@@ -162,9 +171,6 @@ class Glm5NextConfig:
         }
         if any(refused.values()):
             raise ValueError(f"unsupported config: {[k for k, v in refused.items() if v]}")
-        # transformers reads an ``indexed_attention`` or ``full_attention`` layer as the same
-        # DeepSeek sparse attention the published config names ``deepseek_sparse_attention``.
-        sparse = {"indexed_attention", "full_attention", SPARSE_ATTENTION}
         eos = config["eos_token_id"]
         return cls(
             vocab_size=config["vocab_size"],
@@ -172,9 +178,7 @@ class Glm5NextConfig:
             intermediate_size=config["intermediate_size"],
             moe_intermediate_size=config["moe_intermediate_size"],
             num_hidden_layers=config["num_hidden_layers"],
-            layer_types=tuple(
-                SPARSE_ATTENTION if t in sparse else t for t in config["layer_types"]
-            ),
+            layer_types=layer_types,
             mlp_layer_types=tuple(config["mlp_layer_types"]),
             linear_num_heads=linear["num_heads"],
             linear_head_dim=linear["head_dim"],
