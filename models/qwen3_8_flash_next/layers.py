@@ -1,4 +1,4 @@
-"""Batch-one QSA, gated residual and PLE components, with deferred weight loading.
+"""Batch-one QSA, gated residual, PLE and GDN components, with deferred weight loading.
 
 Weights use Transformers' state-dict names and layouts. Activations are token-major
 bfloat16, without padding. The caller owns request continuity and resets all
@@ -15,7 +15,7 @@ import torch
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.ops import ModelOps
 
-__all__ = ["PLE", "QSA", "GatedResidual", "QSAIndexer", "Step"]
+__all__ = ["PLE", "QSA", "GatedDeltaNet", "GatedResidual", "QSAIndexer", "Step"]
 
 
 @dataclass(frozen=True)
@@ -84,6 +84,77 @@ def _check_tokens(x: torch.Tensor, width: int) -> None:
         raise ValueError(f"expected nonempty token-major [T, {width}] input")
     if x.dtype != torch.bfloat16:
         raise ValueError("components take bfloat16 activations")
+
+
+class GatedDeltaNet:
+    """Flash-Next GDN with a sigmoid output gate and one request's in-place states.
+
+    The loader stacks qkv, z, b and a projection rows. Convolution reads its qkv
+    slice and retains the last kernel_size - 1 inputs. The recurrent state is
+    float32 [1, value_heads, key_dim, value_dim]; q/k heads are shared across
+    value heads. Output RMSNorm scales by w (not 1 + w), independently per head.
+    The caller resets before a new request and owns position continuity.
+    """
+
+    def __init__(self, cfg: Qwen3_8FlashNextConfig, device: torch.device) -> None:
+        self.cfg = cfg
+        self.key_dim = cfg.linear_num_key_heads * cfg.linear_key_head_dim
+        self.value_dim = cfg.linear_num_value_heads * cfg.linear_value_head_dim
+        self.conv_dim = 2 * self.key_dim + self.value_dim
+        self.in_proj: torch.Tensor
+        self.conv_weight: torch.Tensor
+        self.A_log: torch.Tensor
+        self.dt_bias: torch.Tensor
+        self.norm: torch.Tensor
+        self.out_proj: torch.Tensor
+        self.conv_state = torch.zeros(
+            1, self.conv_dim, cfg.linear_conv_kernel_dim - 1, dtype=torch.bfloat16, device=device
+        )
+        self.state = torch.zeros(
+            1,
+            cfg.linear_num_value_heads,
+            cfg.linear_key_head_dim,
+            cfg.linear_value_head_dim,
+            dtype=torch.float32,
+            device=device,
+        )
+        self.has_state = torch.ones(1, dtype=torch.bool, device=device)
+        self.slot = torch.zeros(1, dtype=torch.int32, device=device)
+
+    def reset(self) -> None:
+        self.conv_state.zero_()
+        self.state.zero_()
+
+    def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
+        cfg = self.cfg
+        _check_tokens(x, cfg.hidden_size)
+        step.check(x, cfg.rotary_dim)
+        if x.device != self.state.device:
+            raise ValueError("activations and GDN state must be on the same device")
+        tokens, hk, hv = x.shape[0], cfg.linear_num_key_heads, cfg.linear_num_value_heads
+        dk, dv = cfg.linear_key_head_dim, cfg.linear_value_head_dim
+        proj = ops.gemm(x, self.in_proj)
+        mixed, z, b, a = proj.split([self.conv_dim, self.value_dim, hv, hv], dim=-1)
+        if tokens == 1 and step.start_pos > 0:
+            mixed = ops.gdn_conv_update(mixed, self.conv_weight, self.conv_state)
+        else:
+            mixed = ops.gdn_conv(
+                mixed, self.conv_weight, self.conv_state, step.cu_seqlens, None, self.has_state
+            )
+        q, k, v = mixed.split([self.key_dim, self.key_dim, self.value_dim], dim=-1)
+        out, _ = ops.gdn(
+            q.view(1, tokens, hk, dk),
+            k.view(1, tokens, hk, dk),
+            v.view(1, tokens, hv, dv),
+            a.view(1, tokens, hv),
+            b.view(1, tokens, hv),
+            self.state,
+            A_log=self.A_log,
+            dt_bias=self.dt_bias,
+            state_indices=self.slot,
+        )
+        out = ops.gated_norm(out.view(tokens, self.value_dim), self.norm, None, z)
+        return ops.gemm(out, self.out_proj)
 
 
 class GatedResidual:
