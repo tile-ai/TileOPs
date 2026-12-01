@@ -122,7 +122,7 @@ class GEMMFwdOp(Op):
             out_dtype: ``torch.float32`` for an unrounded float32 ``d``; ``None`` rounds to
                 the operands' dtype.
             activation: ``"silu_and_mul"`` to apply SiLU-and-mul over ``b``'s gate and up
-                rows; ``None`` for the plain product.
+                rows; ``None`` for the plain product. The call raises on any other value.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """

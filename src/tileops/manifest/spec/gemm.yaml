@@ -19,8 +19,10 @@ GEMMFwdOp:
       # nvmath's MatmulOptions.result_type: float32 keeps the float32 sum of 16-bit operands, as
       # DeepSeek-V4-Flash Gate.forward computes router logits with F.linear(a.float(), b.float()).
       out_dtype: {type: "float32 | None", default: null, kw_only: true}
-      # SiLU-and-mul applied to the product: b holds the N gate rows, then the N up rows, and d
-      # equals the product without it followed by SiLUAndMulFwdOp.
+      # nvmath's Matmul has no gated SiLU-and-mul epilogue; activation follows SiLUAndMulFwdOp's
+      # entry (flashinfer.activation.silu_and_mul, vLLM SiluAndMul) over the product: b holds the
+      # N gate rows, then the N up rows, and d equals the product without it followed by
+      # SiLUAndMulFwdOp.
       activation: {type: "'silu_and_mul' | None", default: null, kw_only: true}
     inputs:
       a: {dtype: T, shape: "Mat[trans_a, M, K]"}

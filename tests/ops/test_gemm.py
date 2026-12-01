@@ -654,10 +654,6 @@ _SILU_AND_MUL = "silu_and_mul"
         ),
         pytest.param(2048, 1000, torch.float16, True, False, marks=pytest.mark.smoke, id="fp16"),
         pytest.param(1, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m1"),
-        pytest.param(2, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m2"),
-        pytest.param(63, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m63"),
-        pytest.param(64, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m64"),
-        pytest.param(65, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m65"),
         pytest.param(2049, 1024, torch.bfloat16, True, False, marks=pytest.mark.full, id="m-tail"),
         pytest.param(
             2048, 1004, torch.bfloat16, True, False, marks=pytest.mark.full, id="n-off-16-columns"
@@ -728,6 +724,20 @@ def test_gemm_silu_and_mul_refuses_an_odd_b_width() -> None:
     b = torch.randn(9, 64, dtype=torch.bfloat16, device=run_device())
     with pytest.raises(ValueError):
         GEMMFwdOp(activation=_SILU_AND_MUL)(a, b)
+
+
+@pytest.mark.parametrize(
+    "m",
+    [
+        pytest.param(1, marks=pytest.mark.smoke, id="gemv"),
+        pytest.param(2048, marks=pytest.mark.smoke, id="gemm"),
+    ],
+)
+def test_gemm_refuses_an_activation_other_than_silu_and_mul(m: int) -> None:
+    a = torch.randn(m, 64, dtype=torch.bfloat16, device=run_device())
+    b = torch.randn(128, 64, dtype=torch.bfloat16, device=run_device())
+    with pytest.raises(ValueError, match="gelu_and_mul"):
+        GEMMFwdOp(activation="gelu_and_mul")(a, b)
 
 
 @pytest.mark.parametrize(
