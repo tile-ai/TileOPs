@@ -51,11 +51,19 @@ class Glm5NextForCausalLM(CausalLM):
     def _phase(self, step: Step) -> tuple[bool, bool]:
         return step.closes(), step.has_pools()
 
-    def _run(self, ids: torch.Tensor, step: Step) -> torch.Tensor:
+    def streams(self, ids: torch.Tensor) -> torch.Tensor:
+        """Embed the token IDs and expand each embedding into the mHC streams."""
+        x = self.ops.embedding(ids[0], self.embed)
+        return x.unsqueeze(1).expand(-1, self.config.hc_mult, -1).contiguous()
+
+    def logits(self, streams: torch.Tensor) -> torch.Tensor:
+        """Collapse the last token's streams and project to vocabulary logits."""
         ops = self.ops
-        x = ops.embedding(ids[0], self.embed)
-        h = x.unsqueeze(1).expand(-1, self.config.hc_mult, -1).contiguous()
-        for layer in self.layers:
-            h = layer(ops, h, step)
-        x = ops.stream_mean(h[-1:])
+        x = ops.stream_mean(streams[-1:])
         return ops.gemm_f32(ops.norm(x, self.norm), self.lm_head)
+
+    def _run(self, ids: torch.Tensor, step: Step) -> torch.Tensor:
+        h = self.streams(ids)
+        for layer in self.layers:
+            h = layer(self.ops, h, step)
+        return self.logits(h)
