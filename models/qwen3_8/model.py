@@ -8,7 +8,7 @@ import torch
 
 from models.causal_lm import CausalLM
 from models.qwen3_8.config import Qwen3_8Config
-from models.qwen3_8.layers import DecoderLayer, Step
+from models.qwen3_8.layers import DecoderLayer, GatedDeltaNet, Step
 from models.qwen3_8.loader import load_weights
 from models.qwen3_8.ops import ModelOps, rope_cos_sin
 
@@ -28,8 +28,9 @@ class Qwen3_8ForCausalLM(CausalLM):
     def __init__(self, config: Qwen3_8Config, **options: Any) -> None:
         super().__init__(config, **options)
         self.ops = ModelOps(config)
+        self.gdn_states = GatedDeltaNet.states(config, self.device)
         self.layers = [
-            DecoderLayer(config, i, self.max_seq_len, self.device)
+            DecoderLayer(config, i, self.max_seq_len, self.device, self.gdn_states)
             for i in range(config.num_hidden_layers)
         ]
         self.cos_sin = rope_cos_sin(config, self.max_seq_len, self.device)
@@ -38,9 +39,10 @@ class Qwen3_8ForCausalLM(CausalLM):
         self.lm_head: torch.Tensor
 
     def reset(self) -> None:
-        """Clear every layer's decoding state; the next call must start at position 0."""
-        for layer in self.layers:
-            layer.reset()
+        """Clear every Gated DeltaNet layer's states; the next call must start at position 0.
+        Attention reads only the cache rows below ``cache_seqlens``, so the KV cache stays."""
+        for states in self.gdn_states:
+            states.zero_()
         super().reset()
 
     def _step(self, start_pos: int, seqlen: int) -> Step:
