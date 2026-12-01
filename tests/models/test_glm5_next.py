@@ -109,6 +109,8 @@ def test_config_reads_the_published_config():
     assert Glm5NextConfig.from_hf(late) == cfg
     lower = Glm5NextConfig.from_hf(_config(linear_attn_config=linear, linear_lower_bound=-3.0))
     assert lower.linear_lower_bound == -3.0
+    safe_gate = {**linear, "gate_lower_bound": None}
+    assert Glm5NextConfig.from_hf(_config(linear_attn_config=safe_gate)).linear_lower_bound == -5.0
 
 
 @pytest.mark.parametrize(
@@ -183,6 +185,13 @@ def test_config_reads_the_published_config():
             ),
             "indexer_types",
             id="top-k-pattern",
+        ),
+        pytest.param(
+            _config(
+                indexer_types=None, index_topk_pattern=["full"] * 3 + ["shared"] + ["full"] * 41
+            ),
+            "indexer_types",
+            id="top-k-pattern-list",
         ),
         pytest.param(_config(topk_method="greedy"), "topk_method", id="router-method"),
         pytest.param(

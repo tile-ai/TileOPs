@@ -152,8 +152,6 @@ No performance exploration, autotune sweep or duplicate code path.
 - Tests under [`tests/models/`](../../tests/models/) run nightly, all of them, not in a pull request's gate.
 - A model test runs on random weights; it reads no real checkpoint and needs no network.
 - A model test's reference is a package the runner image installs, or an unmodified, revision-pinned file the runner image installs as a package, such as `deepseek_v4_flash_reference`. A missing reference fails the test.
-- Normalize reference layer type names before validating per-layer configuration. Require settings for each layer that reads them. Test that an unsupported mode is accepted when the reference ignores it and rejected when a layer would use it.
-- Use cumulative positions to locate boundaries in stateful tests. When testing chunked prefill, include a cut that carries partial state into the next call and a cut that ends exactly on the boundary.
 
 ## Benchmarks
 
