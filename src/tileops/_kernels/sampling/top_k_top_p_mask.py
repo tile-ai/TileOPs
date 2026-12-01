@@ -65,7 +65,7 @@ def _top_k_top_p_mask_kernel(batch: int, vocab: int, dtype: str):
                                 T.call_extern(
                                     "uint32",
                                     "tileops::cluster_load_u32",
-                                    T.address_of(wbins[q * walk_bins + i * threads + tx]),
+                                    T.access_ptr(wbins[q * walk_bins + i * threads + tx], "r", 1),
                                     c,
                                 ),
                                 "float32",
@@ -209,7 +209,7 @@ def _top_k_top_p_mask_kernel(batch: int, vocab: int, dtype: str):
                                 T.call_extern(
                                     "uint32",
                                     "tileops::cluster_load_u32",
-                                    T.address_of(rowmax[tx]),
+                                    T.access_ptr(rowmax[tx], "r", 1),
                                     c,
                                 ),
                             )

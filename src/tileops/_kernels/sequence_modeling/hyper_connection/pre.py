@@ -68,6 +68,10 @@ def _prenorm_gemm_kernel(
     WGMMA per 16 channels, the step's products added into float32. With ``trigger`` each
     block releases the dependent mix launch as it starts, so the mix's blocks may start while
     the projection runs.
+
+    The helper pointers mark the shared inputs read-only, with extents covering all
+    participating threads. The splitter writes the separate terms tile; pipeline barriers
+    order reuse of each slot.
     """
     k_total = n * c
     q = n * n + 2 * n
@@ -143,7 +147,7 @@ def _prenorm_gemm_kernel(
                         T.call_extern(
                             "handle",
                             split_tile,
-                            T.address_of(fn_s[slot, 0, 0]),
+                            T.access_ptr(fn_s[slot, 0, 0], "r", q * _STEP),
                             T.address_of(w_s[slot, 0, 0]),
                             tx - workers,
                         )
@@ -162,12 +166,16 @@ def _prenorm_gemm_kernel(
                         T.call_extern(
                             "handle",
                             "tileops::dense_load_a_64x64",
-                            T.address_of(x_s[slot, wg * WGMMA_ROWS, 0]),
+                            T.access_ptr(x_s[slot, wg * WGMMA_ROWS, 0], "r", WGMMA_ROWS * _STEP),
                             a.data,
                         )
                         T.call_extern("handle", "tileops::hc_square_regs", a.data, squares.data)
                         T.call_extern(
-                            "handle", wgmma, tile.data, a.data, T.address_of(w_s[slot, 0, 0])
+                            "handle",
+                            wgmma,
+                            tile.data,
+                            a.data,
+                            T.access_ptr(w_s[slot, 0, 0], "r", rows * _STEP),
                         )
                         T.wait_wgmma(0)
                         T.warpgroup_fence_operand(tile, num_regs=regs)
