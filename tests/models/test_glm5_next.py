@@ -93,6 +93,13 @@ def test_config_reads_the_published_config():
     assert cfg.mlp_layer_types.count("dense") == 3
     assert (cfg.index_topk, cfg.index_kpool, cfg.linear_lower_bound) == (2048, 4, -5.0)
     assert cfg.eos_token_id == (154820, 154827, 154829)
+    all_kda = _config(
+        layer_types=[_KDA] * cfg.num_hidden_layers,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        v_head_dim=48,
+    )
+    assert Glm5NextConfig.from_hf(all_kda).v_head_dim == 48
     assert Glm5NextConfig.from_hf(_TEXT) == cfg
     # transformers' own spellings of the sparse layers, its default forget-gate bound and an
     # index_topk_pattern of full layers only.
@@ -226,6 +233,11 @@ def test_config_reads_the_published_config():
         ),
         pytest.param(_config(index_topk=2050), "pools", id="ragged-top-k"),
         pytest.param(_config(q_lora_rank=1500), "multiples", id="ragged-fp8"),
+        pytest.param(
+            _config(num_attention_heads=4, num_key_value_heads=4, v_head_dim=48),
+            "o_proj input width",
+            id="ragged-fp8-o-proj",
+        ),
     ],
 )
 def test_config_refuses_what_the_model_does_not_compute(config, match):

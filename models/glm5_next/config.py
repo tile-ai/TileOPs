@@ -83,6 +83,8 @@ class Glm5NextConfig:
             "q_lora_rank": self.q_lora_rank,
             "kv_lora_rank": self.kv_lora_rank,
         }
+        if SPARSE_ATTENTION in self.layer_types:
+            fp8_dims["o_proj input width"] = self.num_attention_heads * self.v_head_dim
         ragged = [name for name, dim in fp8_dims.items() if dim % 128]
         if ragged:
             raise ValueError(f"{ragged} are not multiples of the 128-wide FP8 scale blocks")
