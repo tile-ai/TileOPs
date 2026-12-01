@@ -2,14 +2,13 @@
 nightly report.
 
 The weights are random: like a model test, the run reads no checkpoint. Qwen3.8-27B (54 GB)
-runs whole. DeepSeek-V4-Flash (156 GB) does not fit one H200, so it runs one layer at a time
-(:func:`layer_by_layer`). A whole-model call is timed from an idle device to an idle device.
+runs whole. DeepSeek-V4-Flash and GLM-5.3-Flash run one layer at a time. A whole-model call
+is timed from an idle device to an idle device.
 The prefills cover ``PREFILL_LENGTHS``, a short, a medium and a long prompt. Decode follows a
 prefill; its steps take one token each with no host read between them, replay CUDA graphs, and
 are timed as one run of ``DECODE_STEPS`` steps, which spreads the run's start from an idle
-device over them. DeepSeek-V4-Flash's per-layer graphs leave out what a whole-model replay adds
-each step: the host work of moving the step and copying the token in and the logits out, and
-the derivation of the step's key indices, which its prefill seconds leave out as well.
+device over them. Per-layer graphs omit the host work of moving the step and copying tokens
+and logits. DeepSeek-V4-Flash also omits deriving the step's key indices in prefill and decode.
 
 Usage: ``python scripts/model_throughput.py --output model_throughput.json``
 """
@@ -30,11 +29,13 @@ import torch
 from models.causal_lm import indexed_device
 from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from models.deepseek_v4_flash import loader as deepseek_loader
-from models.deepseek_v4_flash.layers import Block, Step
-from models.deepseek_v4_flash.ops import ModelOps
+from models.deepseek_v4_flash.layers import Step
+from models.glm5_next import Glm5NextConfig, Glm5NextForCausalLM
+from models.glm5_next import loader as glm_loader
 from models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from models.qwen3_8 import loader as qwen_loader
 from workloads.models import deepseek_v4_flash as deepseek_reference
+from workloads.models import glm5_next as glm_reference
 from workloads.models import qwen3_8 as qwen_reference
 
 PREFILL_LENGTHS = (512, 2048, 4096)
@@ -99,28 +100,21 @@ def _first_of_each_kind(kinds: Sequence[object], sampled: int) -> dict[object, i
 
 
 def _decode_after_prefill(
-    layer: Block,
-    ops: ModelOps,
-    prefill: tuple[torch.Tensor, torch.Tensor, Step],
-    inputs: Sequence[torch.Tensor],
-    tokens: Sequence[torch.Tensor],
-    steps: Sequence[Step],
+    prefill: Callable[[], torch.Tensor], run: Callable[[], list[torch.Tensor]]
 ) -> tuple[torch.Tensor, list[torch.Tensor], float]:
-    """Run ``layer``'s decode steps on ``inputs`` once eagerly, so they compile, on the state its
-    last prefill of the whole prompt left, capture them in one CUDA graph and replay it once,
-    which uploads it to the device; prefill the layer on ``prefill`` (streams, ids, step), which
-    starts the request afresh, and time a second replay. Return the prefill's output, the steps'
-    outputs and the second replay's seconds."""
+    """Capture a layer's decode sequence and time a replay on freshly prefilled state.
 
-    def run() -> list[torch.Tensor]:
-        return [layer(ops, x, tok, s) for x, tok, s in zip(inputs, tokens, steps, strict=True)]
-
+    The eager run warms the decode kernels. Replay once to upload the graph, then prefill
+    again before timing. Return the prefill output, the decode outputs and the replay seconds.
+    """
+    prefill()
     run()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
         outputs = run()
+    prefill()
     graph.replay()
-    out = layer(ops, *prefill)
+    out = prefill()
     _, seconds = _timed(graph.replay)
     return out, outputs, seconds
 
@@ -180,7 +174,11 @@ def layer_by_layer(
                 )
             )
         h, hd, seconds = _decode_after_prefill(
-            layer, ops, (h, prompt, prefill_steps[total]), hd, tokens, decode_steps
+            functools.partial(layer, ops, h, prompt, prefill_steps[total]),
+            lambda layer=layer, hd=hd: [
+                layer(ops, x, tok, step)
+                for x, tok, step in zip(hd, tokens, decode_steps, strict=True)
+            ],
         )
         decode += seconds / len(tokens)
         model.layers[i] = None
@@ -212,6 +210,115 @@ def _deepseek_v4_flash(device: torch.device) -> dict:
         lambda i: _sample_layer(sample, first[kinds[i]], device),
         prompt,
         tokens,
+        PREFILL_LENGTHS,
+    )
+    _check_finite(logits)
+    return {
+        "run": "layer by layer",
+        "prefill_tokens_per_s": {str(n): n / s for n, s in prefill.items()},
+        "decode_tokens_per_s": {str(total): 1 / decode},
+    }
+
+
+def glm_layer_by_layer(
+    model: Glm5NextForCausalLM,
+    weights_of: Callable[[int], dict[str, torch.Tensor]],
+    prompt: torch.Tensor,
+    tokens: Sequence[torch.Tensor],
+    lengths: Sequence[int],
+) -> tuple[dict[int, float], float, list[torch.Tensor]]:
+    """Time GLM's prefill lengths and its CUDA Graph decode after the whole prompt.
+
+    Returns prefill seconds, seconds per decode step and the logits of the longest prefill
+    and every decode step. Resets each layer before every prefill to clear the KDA state.
+    """
+    ops = model.ops
+    total = prompt.shape[1]
+    if lengths[-1] != total:
+        raise ValueError(f"the last length must be the prompt's {total} tokens, got {lengths[-1]}")
+    if total + len(tokens) > model.max_seq_len:
+        raise ValueError(
+            f"{total} + {len(tokens)} positions exceed max_seq_len {model.max_seq_len}"
+        )
+    prefill_steps = {n: model._step(0, n) for n in lengths}
+    decode_steps = [model._step(total + i, 1) for i in range(len(tokens))]
+
+    def outside_prefill(n: int) -> torch.Tensor:
+        streams = model.streams(prompt[:, :n])
+        model._step(0, n)
+        return model.logits(streams)
+
+    def outside_decode() -> None:
+        for token in tokens:
+            ops.argmax(model.logits(model.streams(token)))
+
+    prefill = {n: _seconds(lambda n=n: outside_prefill(n)) for n in lengths}
+    outside_decode()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outside_decode()
+    decode = _seconds(graph.replay) / len(tokens)
+    h = model.streams(prompt)
+    hd = [model.streams(token) for token in tokens]
+    for i, layer in enumerate(model.layers):
+        glm_loader.load_layer(layer, weights_of(i))
+
+        def prefill_layer(n: int, layer=layer, h=h) -> torch.Tensor:
+            layer.reset()
+            return layer(ops, h[:n], prefill_steps[n])
+
+        for n in lengths:
+            prefill[n] += _layer_call_seconds(functools.partial(prefill_layer, n))
+        h, hd, seconds = _decode_after_prefill(
+            functools.partial(prefill_layer, total),
+            lambda layer=layer, hd=hd: [
+                layer(ops, x, step) for x, step in zip(hd, decode_steps, strict=True)
+            ],
+        )
+        decode += seconds / len(tokens)
+        model.layers[i] = None
+        del prefill_layer, layer
+
+    return prefill, decode, [model.logits(h), *(model.logits(x) for x in hd)]
+
+
+def _glm5_next(device: torch.device) -> dict:
+    """GLM-5.3-Flash one layer at a time, with one weight sample for each attention/MLP pair."""
+    published = glm_reference.GLM5_3_FLASH_CONFIG
+    cfg = Glm5NextConfig.from_hf(published)
+    total = max(PREFILL_LENGTHS)
+    model = Glm5NextForCausalLM(cfg, device=device, max_seq_len=total + DECODE_STEPS)
+    kinds = list(zip(cfg.layer_types, cfg.mlp_layer_types, strict=True))
+    sample_index = {kind: i for i, kind in enumerate(dict.fromkeys(kinds))}
+    attention, mlps = zip(*sample_index, strict=True)
+    sample = glm_reference.random_checkpoint(
+        {
+            **published,
+            "text_config": {
+                **published["text_config"],
+                "num_hidden_layers": len(sample_index),
+                "layer_types": attention,
+                "mlp_layer_types": mlps,
+            },
+        },
+        seed=0,
+    )
+    glm_loader.load_outside(
+        model,
+        {
+            name: t.to(device)
+            for name, t in sample.items()
+            if "layers." not in name and not name.startswith("model.visual.")
+        },
+    )
+
+    g = torch.Generator().manual_seed(0)
+    ids = torch.randint(cfg.vocab_size, (1, total + DECODE_STEPS), generator=g).to(device)
+    prefill, decode, logits = glm_layer_by_layer(
+        model,
+        lambda i: _sample_layer(sample, sample_index[kinds[i]], device),
+        ids[:, :total],
+        ids[:, total:].split(1, dim=1),
         PREFILL_LENGTHS,
     )
     _check_finite(logits)
@@ -273,7 +380,11 @@ def _qwen3_8(device: torch.device) -> dict:
     }
 
 
-_MODELS = {"deepseek_v4_flash": _deepseek_v4_flash, "qwen3_8": _qwen3_8}
+_MODELS = {
+    "deepseek_v4_flash": _deepseek_v4_flash,
+    "qwen3_8": _qwen3_8,
+    "glm5_next": _glm5_next,
+}
 
 
 def main() -> int:

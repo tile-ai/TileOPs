@@ -474,3 +474,39 @@ def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
             assert torch.equal(actual, expected), f"call at position {start}"
     decode_steps = sum(lengths.count(1) for lengths in requests) - 1
     assert graph_calls == {"capture_end": 3, "replay": decode_steps - 3}
+
+
+@pytest.mark.sm90
+def test_layer_by_layer_throughput_preserves_logits(checkpoint):
+    from safetensors.torch import load_file
+
+    from models.glm5_next.loader import load_outside
+    from scripts.model_throughput import _sample_layer, _sample_outside, glm_layer_by_layer
+
+    lengths, decode_steps = (5, 12), 6
+    max_seq_len = lengths[-1] + decode_steps
+    whole = Glm5NextForCausalLM.from_pretrained(
+        checkpoint, device=run_device(), max_seq_len=max_seq_len, cuda_graph=False
+    )
+    alone = Glm5NextForCausalLM(whole.config, device=whole.device, max_seq_len=max_seq_len)
+    tensors = {
+        name: value
+        for shard in checkpoint.glob("*.safetensors")
+        for name, value in load_file(shard).items()
+    }
+    load_outside(alone, _sample_outside(tensors, alone.device))
+    generator = torch.Generator().manual_seed(0)
+    ids = torch.randint(whole.config.vocab_size, (1, max_seq_len), generator=generator).to(
+        alone.device
+    )
+    prompt, tokens = ids[:, : lengths[-1]], ids[:, lengths[-1] :].split(1, dim=1)
+    with torch.accelerator.device_index(alone.device.index), torch.inference_mode():
+        prefill, decode, logits = glm_layer_by_layer(
+            alone, lambda i: _sample_layer(tensors, i, alone.device), prompt, tokens, lengths
+        )
+    expected = [whole(prompt, 0)]
+    expected.extend(whole(token, lengths[-1] + i) for i, token in enumerate(tokens))
+    for actual, reference in zip(logits, expected, strict=True):
+        torch.testing.assert_close(actual, reference, atol=0, rtol=0)
+    assert alone.layers == [None] * whole.config.num_hidden_layers
+    assert set(prefill) == set(lengths) and min(prefill.values()) > 0 and decode > 0
