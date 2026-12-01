@@ -309,7 +309,13 @@ def _throughput_section(throughput: dict[str, dict], models: dict[str, dict] | N
     """The ``## Model Throughput`` section: per model, the tokens/s ``scripts/model_throughput.py``
     wrote for each prefill length and decode context, or the error its run ended with. A model
     whose tests did not all pass, given ``models``, has its numbers withheld."""
-    lines = ["## Model Throughput", "", "Batch 1 on one GPU with random weights, in tokens/s.", ""]
+    lines = [
+        "## Model Throughput",
+        "",
+        "Batch 1 on one GPU with random weights, in tokens/s.",
+        "Component rows measure only the named component, not the complete model.",
+        "",
+    ]
     if not throughput:
         return [*lines, f"{_FAIL} The timing run wrote no results.", ""]
     columns = [
@@ -325,7 +331,7 @@ def _throughput_section(throughput: dict[str, dict], models: dict[str, dict] | N
     for model, d in sorted(throughput.items()):
         if "error" in d:
             cells = [f"{_FAIL} **{model}**", _table_cell(d["error"])] + ["—"] * len(columns)
-        elif models is not None and models.get(model, {"failed": 1})["failed"]:
+        elif models is not None and models.get(d.get("test_suite", model), {"failed": 1})["failed"]:
             cells = [f"{_FAIL} **{model}**", "withheld: its model tests did not pass"]
             cells += ["—"] * len(columns)
         else:
