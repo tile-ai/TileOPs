@@ -919,6 +919,26 @@ def test_model_throughput_is_a_table_of_tokens_per_second(report):
     )
 
 
+def test_image_tokens_per_second_follow_the_decode_columns(report):
+    """A vision encoder's row adds an image column per size after the decode columns, which the
+    note above the table explains; a row without them shows dashes there."""
+    vision = {
+        "run": "component (whole encoder)",
+        "test_suite": "glm5_next",
+        "image_tokens_per_s": {"256": 9000.2, "4096": 15000.7},
+    }
+    throughput = {"glm5_next/vision": vision, "qwen3_8": _THROUGHPUT["qwen3_8"]}
+    md = _report(report, throughput=throughput)
+    section = md[md.index("## Model Throughput") :]
+    assert "Image *n* is a vision encoder on one image of *n* tokens." in section
+    assert "| Decode ctx 512 | Decode ctx 4096 | Image 256 | Image 4096 |" in section
+    assert (
+        "| **glm5_next/vision** | component (whole encoder) | — | — | — | — | 9,000 | 15,001 |"
+        in section
+    )
+    assert "| **qwen3_8** | whole model | 10,331 | 11,679 | 25.51 | 25.46 | — | — |" in section
+
+
 def test_a_throughput_run_without_numbers_is_still_a_table(report):
     """A run killed during its first model leaves only errors and no length column; the header
     then has the delimiter row's two cells, so the errors still render as a table."""

@@ -11,7 +11,8 @@ are timed as one run of ``DECODE_STEPS`` steps, which spreads the run's start fr
 device over them. The per-layer graphs leave out what a whole-model replay adds each step: the
 host work of moving the step and copying the token in and the logits out, and the step's
 derived tensors: DeepSeek-V4-Flash's key indices, which its prefill seconds leave out as well,
-and GLM-5.3-Flash's pool counts and tail indices.
+and GLM-5.3-Flash's pool counts and tail indices. GLM-5.3-Flash's vision encoder is a row of its
+own, timed on one square image of each of ``IMAGE_TOKENS`` merged tokens.
 
 Flash-Next's rows time individual components eagerly, with published channel widths and
 a reduced PLE vocabulary. They are not full-model throughput. Reset, prefix preparation,
@@ -27,6 +28,7 @@ from __future__ import annotations
 import argparse
 import functools
 import json
+import math
 import statistics
 import time
 import traceback
@@ -40,8 +42,9 @@ from models.causal_lm import indexed_device
 from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from models.deepseek_v4_flash import loader as deepseek_loader
 from models.deepseek_v4_flash.layers import Step
-from models.glm5_next import Glm5NextConfig, Glm5NextForCausalLM
+from models.glm5_next import Glm5NextConfig, Glm5NextForCausalLM, Glm5NextVisionConfig
 from models.glm5_next import loader as glm_loader
+from models.glm5_next.vision import VisionEncoder
 from models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from models.qwen3_8 import loader as qwen_loader
 from models.qwen3_8_flash_next import loader as flash_next_loader
@@ -56,6 +59,9 @@ from workloads.models import qwen3_8_flash_next as flash_next_reference
 
 PREFILL_LENGTHS = (512, 2048, 4096)
 DECODE_STEPS = 32
+# A small, a medium and a large image, in merged tokens of four 14-pixel patches: 448, 896 and
+# 1792 pixels square, under the processor's 8000-token cap.
+IMAGE_TOKENS = (256, 1024, 4096)
 
 
 def _timed(fn: Callable[[], object]) -> tuple[object, float]:
@@ -342,6 +348,36 @@ def _glm5_next(device: torch.device) -> dict:
     }
 
 
+def _glm5_next_vision(device: torch.device) -> dict:
+    """GLM-5.3-Flash's vision encoder, a component row gated by GLM-5.3-Flash's model tests: its
+    merged tokens/s on one square image of each of ``IMAGE_TOKENS`` tokens, four patches each,
+    from the processor's float32 pixel values to the encoder's tokens."""
+    published = glm_reference.GLM5_3_FLASH_VISION_CONFIG
+    cfg = Glm5NextVisionConfig.from_hf(published)
+    encoder = VisionEncoder(cfg, device)
+    sample = glm_reference.random_vision_checkpoint(published, seed=0)
+    glm_loader.load_vision(
+        encoder, {n.removeprefix("model.visual."): t.to(device) for n, t in sample.items()}
+    )
+    g = torch.Generator().manual_seed(0)
+    rates = {}
+    for tokens in IMAGE_TOKENS:
+        side = cfg.spatial_merge_size * math.isqrt(tokens)
+        grid = [[1, side, side]]
+        pixels = torch.randn(side * side, cfg.patch_dim, generator=g).to(device)
+        out = encoder(pixels, encoder.patches(pixels, grid))
+        if out.shape[0] != tokens:
+            raise ValueError(f"a {side} x {side} image gave {out.shape[0]} tokens, not {tokens}")
+        _check_finite([out])
+        seconds = _seconds(lambda p=pixels, grid=grid: encoder(p, encoder.patches(p, grid)))
+        rates[str(tokens)] = tokens / seconds
+    return {
+        "run": "component (whole encoder)",
+        "test_suite": "glm5_next",
+        "image_tokens_per_s": rates,
+    }
+
+
 def _greedy_steps(model: Qwen3_8ForCausalLM, logits: torch.Tensor, pos: int) -> torch.Tensor:
     """``DECODE_STEPS`` decode steps from ``pos``, each taking the argmax of the logits before
     it; return the last step's logits."""
@@ -480,6 +516,7 @@ _MODELS = {
     "deepseek_v4_flash": _deepseek_v4_flash,
     "qwen3_8": _qwen3_8,
     "glm5_next": _glm5_next,
+    "glm5_next/vision": _glm5_next_vision,
     **{
         f"qwen3_8_flash_next/{kind}": functools.partial(_flash_next, kind)
         for kind in ("residual", "final", "ple", "indexer", "qsa")
