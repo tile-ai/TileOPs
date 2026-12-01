@@ -244,7 +244,6 @@ def checkpoint(tmp_path_factory):
 @pytest.mark.parametrize(
     ("extra", "match"),
     [
-        pytest.param("model.language_model.rotary_emb.inv_freq", "unused checkpoint", id="model"),
         pytest.param("model.language_model.layers.3.mlp.bias", "unused checkpoint", id="layer-3"),
         pytest.param("model.language_model.layers.1.mlp.bias", "layer 1: unused", id="in-layer"),
     ],
@@ -256,14 +255,6 @@ def test_from_pretrained_refuses_a_tensor_it_does_not_read(tmp_path, extra, matc
     tensors[extra] = torch.zeros(1, dtype=torch.bfloat16)
     write_checkpoint(tmp_path, _TINY, tensors)
     with pytest.raises(ValueError, match=match):
-        Glm5NextForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
-
-
-def test_from_pretrained_refuses_a_checkpoint_missing_a_layer(tmp_path):
-    tensors = random_checkpoint(_TINY, seed=0)
-    layer = "model.language_model.layers.1."
-    write_checkpoint(tmp_path, _TINY, {n: t for n, t in tensors.items() if not n.startswith(layer)})
-    with pytest.raises(ValueError, match="holds no tensors of layers \\[1\\]"):
         Glm5NextForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
 
 

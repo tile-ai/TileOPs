@@ -129,16 +129,6 @@ _BLOCK = 128
 _FP8_MAX = 448.0
 
 
-def _fp8_blocks(weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """``weight`` ``[N, K]`` as ``float8_e4m3fn`` codes and float32 ``[N / 128, K / 128]``
-    block scales, each block's absolute maximum mapped to 448."""
-    n, k = weight.shape
-    blocks = weight.float().view(n // _BLOCK, _BLOCK, k // _BLOCK, _BLOCK)
-    scale = blocks.abs().amax(dim=(1, 3)) / _FP8_MAX
-    codes = (blocks / scale[:, None, :, None]).to(torch.float8_e4m3fn).view(n, k)
-    return codes, scale
-
-
 def _dequantize(codes: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     """The float32 weight ``codes`` and its 128 x 128 block ``scale`` hold."""
     return (codes.float() * scale.repeat_interleave(_BLOCK, 0).repeat_interleave(_BLOCK, 1)).view(
@@ -156,6 +146,8 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
     weights are ``1 + N(0, 0.1)``. One ``model.visual.`` tensor and the MTP layer's
     ``layers.<num_hidden_layers>.`` tensor stand in for the parts the text decoder skips.
     """
+    from workloads.quantization.quantize import fp8_quant_per_block
+
     c = config["text_config"]
     lin = c["linear_attn_config"]
     g = torch.Generator().manual_seed(seed)
@@ -181,7 +173,7 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
     }
 
     def fp8(name: str, out_features: int, in_features: int) -> None:
-        codes, scale = _fp8_blocks(randn(out_features, in_features, std=in_features**-0.5))
+        codes, scale = fp8_quant_per_block(linear(out_features, in_features))
         t[name + ".weight"], t[name + ".weight_scale_inv"] = codes, scale
 
     for i, kind in enumerate(c["layer_types"]):
