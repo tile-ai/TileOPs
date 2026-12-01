@@ -1239,7 +1239,7 @@ def _check_consumer_barriers(op: GEMMFP8FwdOp) -> None:
         if type(kernel) not in (GEMMFP81D2DFwdKernel, GEMMFP8Block128WaveFwdKernel):
             continue
         checked += 1
-        source = kernel._compile(kernel.config).get_kernel_source()
+        source = kernel.program(kernel._compile).get_kernel_source()
         for consumer in source.split("warpgroup_reg_alloc")[1:]:
             k_loop = consumer[: consumer.rindex("wgmma")]
             k_loop = k_loop.rpartition("__sync_thread_partial(10, ")[2]

@@ -76,12 +76,12 @@ def _installed_files(root: Path) -> frozenset[Path]:
 
 @functools.cache  # lint: target-cache allow: source classification is device-independent
 def _first_party(module_name: str | None) -> bool:
-    """Whether to include the implementation of code with this module name.
+    """Whether the module named *module_name* is TileOPs' or the caller's own code.
 
     TileOPs is first-party wherever it is installed. Any other module is first-party unless it
-    is built in, lives under the standard library or an installed-packages directory,
-    or appears in an installed wheel's file list for an import directory.
-    A missing module name still requires fingerprinting the code and state we can inspect.
+    is built in, lives under the standard library or an installed-packages directory, or
+    appears in an installed wheel's file list for an import directory. Code without a module
+    name is first-party: nothing places it in a third-party package.
     """
     if module_name is None:
         return True
@@ -247,10 +247,16 @@ class _Fingerprint:
 
     def function(self, fn: types.FunctionType) -> None:
         """Record *fn*'s name; for first-party code, its module, defaults, closure and globals."""
-        self._add("function", fn.__module__, fn.__qualname__)
-        if not self._first_visit(fn) or not _first_party(fn.__module__):
+        # ``functools.wraps`` copies the wrapped callable's ``__module__``, so a wrapper is
+        # first-party when either the module it is defined in or that name is.
+        module = fn.__globals__.get("__name__")
+        self._add("function", module, fn.__qualname__)
+        modules = dict.fromkeys((module, fn.__module__))
+        first_party = [name for name in modules if _first_party(name)]
+        if not self._first_visit(fn) or not first_party:
             return
-        self.module(fn.__module__)
+        for name in first_party:
+            self.module(name)
         self.value(fn.__code__)
         self.value(fn.__defaults__)
         self.value(fn.__kwdefaults__)

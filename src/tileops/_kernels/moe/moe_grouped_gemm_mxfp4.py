@@ -56,13 +56,9 @@ _SUB_BLOCKS = QUANT_SCALE_BLOCK // _B_SCALE_BLOCK
 # Columns of one output staging box: 128 bytes of bfloat16, the TMA store's 128B swizzle.
 _STORE_BOX_COLS = 64
 # Registers a math thread holds for a split step's accumulator sets and the task accumulators
-# of its warp-group's further 64-row blocks. The blocks share one step, whose sets take this
-# budget divided by the blocks (sets * blocks * a block's fragment registers within it); what
-# that leaves holds the further blocks' accumulators in ``final``. The prefill plan runs two
-# blocks a warp-group only where one set and the second block's accumulators fit. 64 is what a
-# one-block split step holds (four 16-register sets on 32-row tiles, two 32-register sets on
-# 64-row ones), which leaves the math threads' 232 registers room for the fragments and the
-# decode beside the WGMMAs without ptxas serializing them.
+# of its warp-group's further 64-row blocks; the kernel builder sizes the sets by it and the
+# prefill plan runs two blocks a warp-group only where they fit. 64 leaves the math threads'
+# 232 registers room for the fragments and the decode beside the WGMMAs.
 _ACCUMULATOR_REGS = 64
 
 

@@ -101,9 +101,9 @@ def _index_query_kernel(
     ctas: int,
 ):
     """Head rows of 2**log_d, 32 to 512 elements, each owned by four lanes of one warp, as
-    ``_hadamard_warp_rows_kernel`` holds them: slot ``s`` of lane ``(g, quad)`` holds columns
-    ``s % (d / 32) * 32 + quad * 8`` on of row ``s // (d / 32) * 8 + g`` of the warp's block,
-    so a 32-column FP4 block is one slot of a lane quad.
+    ``_hadamard_warp_rows_kernel`` holds them: slot ``s`` of lane ``(g, quad)`` holds the eight
+    columns from ``s % (d / 32) * 32 + quad * 8`` of row ``s // (d / 32) * 8 + g`` of the
+    warp's block, so a 32-column FP4 block is one slot of a lane quad.
     """
 
     @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True})

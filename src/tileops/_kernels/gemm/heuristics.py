@@ -444,11 +444,9 @@ def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) 
     """The ping-pong config to run in place of a coop2 tile, or None to keep coop2.
 
     The ping-pong tile is 176 or 192 wide, taken where it fills the waves at least as well
-    as the coop2 width, by a fill margin past 64 K steps when the widths differ. Under 8 row
-    tiles it must fill them better, over whole 64-wide K steps: there it ran no faster than
-    coop2 at an equal fill, and slower with a partial last K step. Under 4 row tiles coop2
-    stays, as ping-pong ran faster on some shapes and slower on others; under 8 K steps
-    coop2 stays.
+    as the coop2 width, by a fill margin past 64 K steps when the widths differ. On 4 to 7 row
+    tiles it must fill them strictly better, over whole 64-wide K steps. Under 4 row tiles or 8
+    K steps coop2 stays.
     """
     k_steps = math.ceil(k / 64)
     rows = math.ceil(m / 128)
@@ -854,6 +852,11 @@ def gemv_ring_copies(k: int) -> bool:
     return not (k % 2 and _ring_config(k)["block_n"] == 2)
 
 
+# Blocks an SM holds of the unbounded bfloat16 ``_gemv_row_kernel`` build that splits a row of
+# 64 reducing lanes over two warps; gemv_registers and _one_warp_rows rank grids by it.
+_SPLIT_ROW_BLOCKS = 12
+
+
 def gemv_registers(n: int, k: int, sm_count: int, dtype: str) -> bool:
     """Whether ``GemvKernel``'s one-row bands read ``n`` rows of ``k`` values into registers
     (``_gemv_row_kernel``) rather than through the staged ring; calibrated on SM90 against the
@@ -873,16 +876,9 @@ def gemv_registers(n: int, k: int, sm_count: int, dtype: str) -> bool:
     # blocks an SM.
     if dtype != "bfloat16" or k % stage or _ring_config(k - stage)["block_n"] == 1:
         return True
-    # An SM holds the split-row blocks _split_row_blocks names and 9 two-row ring blocks:
-    # between, the ring needs one wave fewer.
-    return not _split_row_blocks() * sm_count < n <= 9 * _ring_config(k)["block_n"] * sm_count
-
-
-def _split_row_blocks() -> int:
-    """Blocks an SM holds of the unbounded bfloat16 ``_gemv_row_kernel`` build that splits one
-    row a block over the two warps of 64 reducing lanes at bursts of 32 slices: 12, which
-    ``gemv_registers`` and ``_one_warp_rows`` rank grids by."""
-    return 12
+    # An SM holds _SPLIT_ROW_BLOCKS split-row blocks and 9 two-row ring blocks: between, the
+    # ring needs one wave fewer.
+    return not _SPLIT_ROW_BLOCKS * sm_count < n <= 9 * _ring_config(k)["block_n"] * sm_count
 
 
 def _one_warp_row_config() -> dict:
@@ -892,21 +888,23 @@ def _one_warp_row_config() -> dict:
 
 
 def gemv_row_bound(reduce_threads: int, warps: int, rows: int, depth: int, split: int) -> int:
-    """Blocks an SM a ``_gemv_row_kernel`` build asks ptxas for (``__launch_bounds__``), or 0
-    for none: 20 for the ``_one_warp_row_config`` build, the blocks an SM holds of its
-    unbounded bfloat16 build, which ``_one_warp_rows`` ranks it by. The bound keeps that
-    residency should the build's registers grow; unbounded, its float16 build takes more
-    registers and an SM holds fewer."""
-    cfg = {"reduce_threads": reduce_threads, "warps": warps, "rows": rows, "depth": depth}
-    return 20 if cfg | {"split": split} == _one_warp_row_config() else 0
+    """Blocks an SM a ``_gemv_row_kernel`` build asks ptxas for (``__launch_bounds__``), or 0.
+
+    The ``_one_warp_row_config`` build asks for 20, the blocks an SM holds of its unbounded
+    bfloat16 build, which ``_one_warp_rows`` ranks it by. The bound keeps that residency should
+    the build's registers grow; unbounded, its float16 build takes more registers and an SM
+    holds fewer.
+    """
+    cfg = dict(reduce_threads=reduce_threads, warps=warps, rows=rows, depth=depth, split=split)
+    return 20 if cfg == _one_warp_row_config() else 0
 
 
 def _one_warp_rows(n: int, k: int, sm_count: int, dtype: str) -> bool:
     """Whether ``n`` rows of ``k`` values over 64 reducing lanes run faster a warp a row
     (``_one_warp_row_config``) than split over two warps.
 
-    An SM holds the unbounded split-row blocks ``_split_row_blocks`` names (bounding them
-    changes their code and slowed them) and the one-warp blocks ``gemv_row_bound`` asks for.
+    An SM holds ``_SPLIT_ROW_BLOCKS`` unbounded split-row blocks (a bound changes their code
+    and slows them) and the one-warp blocks ``gemv_row_bound`` asks for.
     Within two waves of one-warp blocks the grid whose last wave leaves fewer row slots idle
     wins; past them splitting runs as fast or faster. A one-warp row loads both warps'
     slices, so it serves only rows its bursts still unroll. Float16 rows stay split: their
@@ -914,7 +912,7 @@ def _one_warp_rows(n: int, k: int, sm_count: int, dtype: str) -> bool:
     counts.
     """
     cfg = _one_warp_row_config()
-    split, one = _split_row_blocks(), gemv_row_bound(**cfg)
+    split, one = _SPLIT_ROW_BLOCKS, gemv_row_bound(**cfg)
     slots = {per_sm: -(-n // (per_sm * sm_count)) * per_sm for per_sm in (split, one)}
     lanes = cfg["reduce_threads"]
     slices = -(-k // (lanes * 8)) * (lanes // 32)

@@ -57,12 +57,13 @@ def form_chunk_products(
     q, k, gate, beta, nb, xb, t_out, p_out, scale, tx, barrier_id, dtype,
     mode=None, rq=None, rk=None, eg=None, egq=None, grev=None,
 ):  # fmt: skip
-    """The call of ``gdn_chunk_tp`` that forms one chunk's T and P by one warp group over
-    *dtype* tiles, each tile or vector given by its first element; the kernel states it as a
-    statement of its own. With
-    *mode*, Q and K are normalized: 1 forms their reciprocal norms into *rq* and *rk*, 2 reads
-    them there, and *eg*, *egq* and *grev* are rescaled as ``gdn_chunk_tp`` states. A plain
-    function rather than a macro, which would bind each element to a variable of its own."""
+    """The ``gdn_chunk_tp`` call forming one chunk's T and P by one warp group.
+
+    Each tile or vector is given by its first element. With *mode*, Q and K are normalized:
+    1 forms their reciprocal norms into *rq* and *rk*, 2 reads them there, and *eg*, *egq*
+    and *grev* are rescaled as ``gdn_chunk_tp`` states. A plain function, since a macro would
+    bind each element to a variable of its own.
+    """
     tiles = (T.address_of(q), T.address_of(k), T.address_of(gate), T.address_of(beta))
     exchange = (T.address_of(nb), T.address_of(xb), T.address_of(t_out), T.address_of(p_out))
     if mode is None:
@@ -154,9 +155,7 @@ def _build_fused_prefill_kernel(
     chunk ahead, and a producer group copies tiles in and the output out. Under *products*,
     :func:`chunk_products_program` has formed T, P and the gate factors, which the producer
     copies in, and two CTAs walk a head: one state group holds the CTA's 64 value rows and
-    hands S^T and Vn^T to an output group, which forms O^T. Its copies are issued by one warp,
-    which alone waits on a stage's release, so no producer thread can lag a whole ring of
-    stages behind and wait on a release that never comes.
+    hands S^T and Vn^T to an output group, which forms O^T.
     """
     num_tokens = T.dynamic("num_tokens")
     batch_size = T.dynamic("batch_size")
@@ -197,14 +196,15 @@ def _build_fused_prefill_kernel(
     state_threads = groups * WARPGROUP_THREADS
     aux_threads = WARPGROUP_THREADS
     tp_stages = stages if products else 2
+    # Under products one warp issues every copy and alone waits on a stage's release, so no
+    # producer thread lags a whole ring behind and waits on a release that never comes.
     producer_lanes = 32 if products else chunk
 
     # Registers a thread of each group may hold. A state group keeps S^T (64 floats), its
     # bfloat16 copy and three 64 x 64 accumulators live at once; the auxiliary group's inverse
-    # fits in 104 without spilling, and with Q/K normalized in kernel spills a few registers a
-    # chunk at no measured cost; the producer only issues copies and scalar work. Under
-    # products the lone state group and the output group, which holds one accumulator, share
-    # what the second state group and the inverse leave.
+    # fits in 104, spilling a few registers with Q/K normalized in kernel; the producer only
+    # issues copies and scalar work. Under products the lone state group and the output group,
+    # which holds one accumulator, share what the second state group and the inverse leave.
     state_regs, aux_regs, producer_regs = 192, 104, 24
     if products:
         state_regs, aux_regs, producer_regs = 232, 160, 40
@@ -451,7 +451,6 @@ def _build_fused_prefill_kernel(
                 if groups == 2:
                     T.call_extern("handle", "tileops::gdn_bar_arrive", other_turn, state_threads)
                 T.wait_wgmma(0)
-            if not products:
                 T.barrier_wait(aux_ready[st], phase)
             T.call_extern(
                 "handle",
@@ -910,8 +909,7 @@ def _build_chunk_products_kernel(
     ``h``; ``f[c, h]`` holds e^gc, e^gc (both times the key's or the query's reciprocal norm
     under *l2norm*), e^(gl - gc) (times the key's reciprocal norm, zero past the sequence's end)
     and e^gl. The chunks are numbered sequence by sequence, each sequence's from its first
-    token. The inverse's exchange syncs the CTA's one warp group on named barrier 8, above the
-    ids TileLang's own synchronization takes.
+    token.
     """
     num_tokens = T.dynamic("num_tokens")
     num_tiles = T.dynamic("num_tiles")
@@ -922,6 +920,7 @@ def _build_chunk_products_kernel(
     group = heads // key_heads
     assert group % heads_per_cta == 0
     tiling = GroupTiling(num_sequences, chunk)
+    # The inverse's exchange barrier, above the ids TileLang's own synchronization takes.
     inverse_barrier = 8
     assert inverse_barrier < NAMED_BARRIERS
     q_type = token_tensor((1, num_tokens, key_heads, dim), q_stride, dtype)

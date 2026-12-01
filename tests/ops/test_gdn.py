@@ -908,6 +908,8 @@ def _whole_walk_row(sm_count: int) -> dict:
 @pytest.mark.parametrize(
     ("row", "flags", "pads"),
     [
+        # Qwen3.8-27B at batch 1: q, k, v the 10240 columns of the convolution output; beta
+        # and g columns 0 and 48 of the 16480-wide input projection; walked in value halves.
         pytest.param(
             {"S": 1000, "H": 16, "HV": 48, "P": 2}, _QWEN_FLAGS, (0, 16384),
             marks=pytest.mark.smoke, id="qwen3.8-27b",
@@ -930,6 +932,7 @@ def _whole_walk_row(sm_count: int) -> dict:
             marks=pytest.mark.full,
             id="packed-whole-walk-unnormalized",
         ),
+        # 128 walks: the one-kernel prefill.
         pytest.param(
             {"S": 200, "H": 16, "HV": 128, "P": 1}, {}, (8, 16), marks=pytest.mark.full,
             id="one-kernel-prefill",

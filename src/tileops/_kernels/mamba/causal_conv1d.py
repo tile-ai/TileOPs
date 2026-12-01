@@ -286,6 +286,7 @@ def _causal_conv1d_kernel(
                     skip = T.if_then_else(T.And(start < cs, cs - start < span), start + span, cs)
                     # The first sequence starting in [cs, ce), if any.
                     first = T.if_then_else(start == cs, seq, seq + 1)
+                    # The chunk lies inside one sequence and writes every output it walks.
                     inner = T.And(T.And(cs + chunk <= total, end >= cs + chunk), skip <= cs)
                     # Tokens before the sequence's start are its state if it starts on cs, and
                     # otherwise feed only outputs the chunk before computes.
