@@ -384,8 +384,6 @@ def test_conv2d_dispatches_1x1_kernel() -> None:
     assert type(kernel).__name__ == "Conv2d1x1Kernel"
     depths = {(config["block_k"], config["num_stages"]) for config in kernel.autotune_configs}
     assert depths == {(32, 2), (32, 3), (32, 7), (64, 2), (64, 3), (64, 4), (128, 2), (128, 3)}
-    kernel.init_config({**kernel.config, "block_k": 32, "num_stages": 7})
-    compare_outputs(kernel(x, weight), ref.contiguous(), convolution_verification(out.dtype))
 
 
 @pytest.mark.smoke

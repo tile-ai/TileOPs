@@ -14,6 +14,7 @@ from tileops._kernels.moe.layout import count_routes, permute_refusal, row_threa
 
 __all__ = ["MoEPrePermuteContiguousKernel"]
 
+# Dtypes the gathers copy as bytes; the kernel's dtype and its tensor views must agree.
 _BYTE_CODES = (torch.float8_e4m3fn, torch.float8_e8m0fnu)
 
 
@@ -28,11 +29,6 @@ def _as_copied(t: torch.Tensor | None) -> torch.Tensor | None:
     return t.view(torch.uint8) if t is not None and t.dtype in _BYTE_CODES else t
 
 
-def _row_vector(dtype: torch.dtype) -> int:
-    """Elements of a ``dtype`` row one vector access copies."""
-    return VECTOR_ACCESS_BYTES // dtype.itemsize
-
-
 @T.macro
 def _exclusive_prefix(offsets, counts, num_experts, tx):
     """``offsets[e]``, the sum of ``counts[0:e]``, by thread 0 for ``e`` in
@@ -41,13 +37,6 @@ def _exclusive_prefix(offsets, counts, num_experts, tx):
         offsets[0] = T.int32(0)
         for expert in T.serial(num_experts):
             offsets[expert + 1] = offsets[expert] + counts[expert]
-
-
-@T.macro
-def _store_by_thread_0(buffer, index, value, tx):
-    """``buffer[index] = value``, stored by thread 0 of the block alone."""
-    if tx == 0:
-        buffer[index] = value
 
 
 def _make_tight_scan(numel: int, num_experts: int):
@@ -451,8 +440,10 @@ def _make_token_gather(
                                 group = j * threads + tx
                                 if group < scale_groups:
                                     expert_scales[target, group] = hidden_scales[token, group]
-                        if topk_weights is not None:
-                            _store_by_thread_0(expert_weights, target, topk_weights[token, k], tx)
+                        # A build-time test of the weights, then a run-time one of the thread.
+                        if topk_weights is not None:  # noqa: SIM102
+                            if tx == 0:
+                                expert_weights[target] = topk_weights[token, k]
 
         if scale_groups and weights:
 
@@ -653,7 +644,7 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
         across ``scan_blocks`` blocks, ``scan`` being the tuple ``(count, prefix, scatter)``;
         any other table by one program, with ``scan_blocks`` ``None``.
         """
-        dtype, vector = _copy_dtype(self.dtype), _row_vector(self.dtype)
+        dtype, vector = _copy_dtype(self.dtype), VECTOR_ACCESS_BYTES // self.dtype.itemsize
         scale_dtype = _copy_dtype(self.scale_dtype) if self.scale_groups else ""
         if self.layout_key != "tight_physical_psum":
             scan = _make_aligned_per_row_scan(

@@ -53,11 +53,7 @@ def index_query(
     sin: torch.Tensor,
     seqlen_offsets: int | torch.Tensor = 0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """``FP8LightningIndexQueryFwdOp``'s reference: each head row's trailing ``2 * Rh``
-    columns rotated by adjacent pairs as the op's fused multiply-adds round them,
-    :func:`hadamard_transform`, :func:`fp4_quant_per_group` per 32 columns, then
-    :func:`fp8_quant_per_group` of each row under a power-of-two scale, its maximum floored at
-    ``1e-4``; the scale times ``weights`` in float32 is the second output."""
+    """``FP8LightningIndexQueryFwdOp``'s reference: :func:`_quantize` of :func:`_transform`."""
     return _quantize(_transform(q, cos, sin, seqlen_offsets), weights)
 
 
@@ -174,8 +170,5 @@ class FP8LightningIndexQueryCall(CallWorkload):
     """A manifest call of ``FP8LightningIndexQueryFwdOp`` checked against
     :func:`index_query`."""
 
-    def ref_program(self, q, weights, cos, sin, seqlen_offsets=0):
-        return index_query(q, weights, cos, sin, seqlen_offsets)
-
-    def verification(self, q, weights, cos, sin, seqlen_offsets=0):
-        return index_query_verification(q, weights, cos, sin, seqlen_offsets)
+    ref_program = FP8LightningIndexQueryWorkload.ref_program
+    verification = FP8LightningIndexQueryWorkload.verification

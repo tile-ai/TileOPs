@@ -53,11 +53,10 @@ def _scale_a_group(scale_k: int) -> int:
     """The K steps one ``scale_a`` staging of the 1D2D program covers, which its shared-memory
     model must count the same way, for ``scale_k`` K steps.
 
-    The most of eight and four that divides ``scale_k``: eight fp32 of a row-major ``scale_a``
-    row fill one 32-byte sector, four are TMA's 16-byte unit. A loop over 16-step groups
-    issues more instructions per K step than one over 8-step groups, so sixteen are staged at
-    once only where they are all of K: one staging then serves the whole contraction and its
-    body runs once, with no loop around it, so splitting it would only add a second staging.
+    Sixteen where they are all of K, so one staging serves the contraction with no loop around
+    it; a looped 16-step group issues more instructions per K step than an 8-step one. Else the
+    most of eight and four that divides ``scale_k``: eight fp32 of a row-major ``scale_a`` row
+    fill one 32-byte sector, four are TMA's 16-byte unit.
     """
     if scale_k == 16:
         return 16
@@ -491,9 +490,9 @@ def _gemm_fp8_block128_wave_kernel(
     entry. With ``k_split`` = 2 a tile runs on a two-CTA cluster, each CTA over half of the
     K blocks, and the halves are summed over distributed shared memory.
 
-    TileLang's thread storage sync is enabled alongside the explicit pipeline and epilogue
-    barriers. Shared operands only read by K-loop helpers must use read-only ``T.access_ptr``
-    ranges; ``T.address_of`` also implies writes and introduces redundant K-loop barriers.
+    K-loop helpers take the shared operands they only read as read-only ``T.access_ptr``
+    ranges: TileLang's thread storage sync treats ``T.address_of`` as a write and would put
+    barriers in the K loop.
 
     Args:
         m: Rows of ``a`` and of the output.
@@ -719,8 +718,6 @@ def _gemm_fp8_block128_wave_kernel(
         @T.macro
         def wave_wgmma(partial, a_wave, b_smem, slot, consumer_wg):
             """Issue one 128-row wave's WGMMA over a K block into ``partial``."""
-            # WGMMA only reads the shared operands; an opaque pointer would also
-            # imply writes and force consumer barriers inside the K loop.
             T.call_extern(
                 "handle",
                 f"tileops::fp8_wave_wgmma_64x{block_n}",

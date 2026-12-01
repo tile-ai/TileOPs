@@ -249,15 +249,7 @@ __device__ __forceinline__ void fp8_wave_fold_split_112(
 // The two CTAs of a K-split pair each hold a 128 x BlockN partial over half of
 // K; each keeps the 64 rows of the consumer warpgroup whose index is its rank
 // and receives the peer's partial of those rows, BlockN / 2 floats a thread,
-// through send_partials and add_partials.
-//
-// Arrives once on ``bar``, expecting a peer warpgroup's half-K partial of
-// BlockN columns into ``landing``.
-template <int BlockN>
-__device__ __forceinline__ void fp8_wave_expect_half(void* bar,
-                                                     float* landing) {
-  expect_peer_partials<BlockN / 2>(bar, landing);
-}
+// through expect_peer_partials, send_partials and add_partials.
 
 #define TILEOPS_DEFINE_FP8_WAVE_PAIR(N)                                \
   __device__ __forceinline__ void fp8_wave_send_half_##N(              \
@@ -270,7 +262,7 @@ __device__ __forceinline__ void fp8_wave_expect_half(void* bar,
   }                                                                    \
   __device__ __forceinline__ void fp8_wave_expect_half_##N(void* bar,  \
                                                            float* l) { \
-    fp8_wave_expect_half<N>(bar, l);                                   \
+    expect_peer_partials<N / 2>(bar, l);                               \
   }
 
 TILEOPS_DEFINE_FP8_WAVE_PAIR(112)

@@ -174,20 +174,23 @@ def test_fingerprint_changes_with_what_the_supplier_feeds(supplier_modules, chan
 
 
 @pytest.mark.smoke
-def test_fingerprint_tracks_wrapped_function_without_a_module():
-    """A wrapper can inherit a missing module name and still capture input data."""
+@pytest.mark.parametrize(
+    "wrapped", [object.__new__, torch.nn.functional.relu], ids=["no-module", "third-party"]
+)
+def test_fingerprint_tracks_a_wrapper_by_the_module_it_is_defined_in(wrapped):
+    """A wrapper inheriting a missing or third-party module name still captures its inputs."""
 
     def make(fill):
         lengths = torch.full((2,), fill, dtype=torch.int32)
 
-        @wraps(object.__new__)
+        @wraps(wrapped)
         def supply(params):
             return [lengths]
 
         return supply
 
     supplier = make(4)
-    assert supplier.__module__ is None
+    assert supplier.__module__ == wrapped.__module__
     assert supply_fingerprint(supplier) == supply_fingerprint(make(4))
     assert supply_fingerprint(supplier) != supply_fingerprint(make(5))
 

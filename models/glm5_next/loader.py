@@ -115,18 +115,13 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
     if isinstance(mlp, MoE):
         mlp.gate = t.pop("mlp.gate.weight")
         mlp.bias = t.pop("mlp.gate.e_score_correction_bias").float()
-        experts = sorted({int(n.split(".")[2]) for n in t if n.startswith("mlp.experts.")})
+        experts = range(mlp.gate.shape[0])
         w13 = [fp8(f"mlp.experts.{e}.gate_proj", f"mlp.experts.{e}.up_proj") for e in experts]
         w2 = [fp8(f"mlp.experts.{e}.down_proj") for e in experts]
         mlp.w13 = torch.stack([w.weight for w in w13])
         mlp.w13_scale = torch.stack([w.scale for w in w13])
         mlp.w2 = torch.stack([w.weight for w in w2])
         mlp.w2_scale = torch.stack([w.scale for w in w2])
-        if experts != list(range(mlp.gate.shape[0])):
-            raise ValueError(
-                f"layer {layer.layer_id}: experts {experts[:8]} do not match the router's "
-                f"{mlp.gate.shape[0]}"
-            )
         swiglu(mlp.shared, "mlp.shared_experts.")
     else:
         swiglu(mlp, "mlp.")

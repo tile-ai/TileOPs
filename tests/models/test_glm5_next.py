@@ -278,24 +278,16 @@ def test_from_pretrained_refuses_a_tensor_it_does_not_read(tmp_path, extra, matc
             "layer 1: missing tensor 'self_attn.indexer.k_norm.bias'",
             id="tensor",
         ),
-        pytest.param("mlp.experts.1.gate_proj.weight", "layer 1: missing tensor", id="expert"),
+        pytest.param("mlp.experts.1.", "layer 1: missing tensor 'mlp.experts.1.", id="expert"),
     ],
 )
 def test_from_pretrained_refuses_a_layer_missing_some_tensors(tmp_path, missing, match):
-    tensors = random_checkpoint(_TINY, seed=0)
-    del tensors[f"model.language_model.layers.1.{missing}"]
+    prefix = f"model.language_model.layers.1.{missing}"
+    tensors = {
+        n: t for n, t in random_checkpoint(_TINY, seed=0).items() if not n.startswith(prefix)
+    }
     write_checkpoint(tmp_path, _TINY, tensors)
     with pytest.raises(ValueError, match=match):
-        Glm5NextForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
-
-
-def test_from_pretrained_refuses_experts_the_router_does_not_name(tmp_path):
-    tensors = random_checkpoint(_TINY, seed=0)
-    expert = "model.language_model.layers.1.mlp.experts.1."
-    write_checkpoint(
-        tmp_path, _TINY, {n: t for n, t in tensors.items() if not n.startswith(expert)}
-    )
-    with pytest.raises(ValueError, match="do not match the router"):
         Glm5NextForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
 
 
@@ -310,7 +302,7 @@ def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
 
 # Per request: the lengths of the calls that prefill it, then the decode steps. The indexer
 # pools every 4 positions: the 130- and 67-token chunks end mid-pool, at 130 and 197, so the
-# pooling ring carries partial pools across calls, and the 63-token chunk ends at 260 on a pool boundary.
+# pooling ring carries partial pools across calls; the 63-token chunk ends on a pool boundary.
 # The 2100-token prefill closes 525 pools: from position 2051 on, a query sees more than the 512
 # pools it selects; its fourth decode step, at 2103, closes a pool.
 _REQUESTS = {
