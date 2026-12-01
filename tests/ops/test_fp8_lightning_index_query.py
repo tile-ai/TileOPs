@@ -92,8 +92,9 @@ def test_fp8_lightning_index_query(
     """``rows-past-one-grid-pass`` takes 9 tokens of 64 heads for each SM of the device, its
     tables as long: 72 eight-row blocks a SM, past the 64 CTAs a SM of the default grid, so
     the grid loops over them more than once. ``empty-call`` takes no token: its two outputs
-    are empty, shaped and typed as the reference's. ``offset-past-table`` starts nine tokens at row 12 of 16, so its last five read
-    the last row, and ``offset-before-table`` at row -3, so its first three read row 0.
+    are empty, shaped and typed as the reference's. ``offset-past-table`` starts nine tokens
+    at row 12 of 16, so its last five read the last row, and ``offset-before-table`` at row
+    -3, so its first three read row 0.
     ``rows-below-the-e4m3-floor`` scales the queries to about 1e-9: every row's maximum is below
     the scale floor of 1e-4, so its codes take the floor's scale and round in e4m3."""
     if callable(seqlen):
