@@ -1,3 +1,4 @@
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -3895,8 +3896,33 @@ def test_gemv_register_dispatch() -> None:
     for per_sm, extra, k, dtype, rows in cases:
         n = per_sm * sm_count + extra
         registers = gemv_registers(n, k, sm_count, dtype)
-        got = gemv_config(n, k, sm_count, registers)["rows"] if registers else None
+        got = gemv_config(n, k, sm_count, registers, dtype)["rows"] if registers else None
         assert got == rows, (n, k, dtype)
+
+
+@pytest.mark.smoke
+def test_gemv_rows_of_64_lanes_take_one_warp_where_its_blocks_leave_fewer_slots_idle() -> None:
+    """Which one-row calls an SM90 device of 132 SMs reads into registers a warp a row rather
+    than split over the two warps of their 64 reducing lanes: bfloat16 rows within two waves
+    of one-warp blocks, where their last wave leaves fewer row slots idle, whose bursts
+    unroll. Rows of more reducing lanes keep their split."""
+    sm_count = 132
+    # (rows an SM, extra rows, k, dtype, warps a row)
+    cases = [
+        (12, 0, 12288, "bfloat16", 2),  # one-wave-of-split-rows
+        (12, 1, 12288, "bfloat16", 1),  # past-one-wave-of-split-rows
+        (20, 1, 12288, "bfloat16", 2),  # past-one-wave-of-one-warp-rows
+        (36, 1, 17408, "bfloat16", 1),  # past-three-waves-of-split-rows
+        (72, 1, 17408, "bfloat16", 2),  # past-two-waves-of-one-warp-rows
+        (36, 1, 28672, "bfloat16", 2),  # rolled-one-warp-row
+        (36, 1, 17412, "bfloat16", 2),  # unaligned-one-warp-row
+        (36, 1, 17408, "float16", 2),  # float16-row
+        (36, 1, 8192, "bfloat16", 8),  # row-of-256-lanes
+    ]
+    for per_sm, extra, k, dtype, warps in cases:
+        n = per_sm * sm_count + extra
+        assert gemv_registers(n, k, sm_count, dtype), (n, k, dtype)
+        assert gemv_config(n, k, sm_count, True, dtype)["warps"] == warps, (n, k, dtype)
 
 
 @pytest.mark.in_tree_kernels
@@ -3960,27 +3986,41 @@ def test_gemv_tuned_register_body_splits_two_rows_a_block(
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    ("per_sm", "extra", "k"),
+    ("per_sm", "extra", "k", "bodies"),
     [
-        pytest.param(2, 1, 8191, marks=pytest.mark.smoke, id="split-row-of-eight-warps"),
-        pytest.param(12, -1, 8191, marks=pytest.mark.full, id="two-rows-a-warp"),
-        pytest.param(12, 1, 24576, marks=pytest.mark.full, id="split-row-of-two-warps"),
+        pytest.param(
+            2, 1, 8191, ((8, 1), None), marks=pytest.mark.smoke, id="split-row-of-eight-warps"
+        ),
+        pytest.param(12, -1, 8191, ((1, 1), None), marks=pytest.mark.full, id="two-rows-a-warp"),
+        pytest.param(
+            12, 1, 24576, ((2, 1), None), marks=pytest.mark.full, id="split-row-of-two-warps"
+        ),
+        pytest.param(12, 1, 12288, ((2, 1), (1, 20)), marks=pytest.mark.full, id="one-warp-row"),
     ],
 )
-def test_gemv_register_body_keeps_the_ring_bits(per_sm: int, extra: int, k: int) -> None:
+def test_gemv_register_body_keeps_the_ring_bits(
+    per_sm: int, extra: int, k: int, bodies: tuple
+) -> None:
     """On SM90 the register body gives each row the staged ring's bits: the same bf16 rows,
     read into registers at ``per_sm`` rows an SM and through the ring with ``extra`` rows more (one
     fewer at -1), agree exactly on the rows both calls hold, for a row split over eight
-    warps, two rows a warp and a row split over two warps. The output is float32, so a sum
-    taken in another order shows."""
+    warps, two rows a warp and a row split over two warps; a row read a warp a row agrees
+    with the row split over two warps. *bodies* gives each call's warps and the blocks an SM
+    its build asks for (``__launch_bounds__``), or ``None`` for the ring. The output is
+    float32, so a sum taken in another order shows."""
     n = per_sm * device_facts(torch.device(run_device()).index).sm_count
     rows = (n, n + extra)
     a, b = GEMMWorkload(1, max(rows), k, torch.bfloat16, trans_b=True).gen_inputs()
     outputs = []
-    for count, staged in zip(rows, (False, True), strict=True):
+    for count, body in zip(rows, bodies, strict=True):
         op = GEMMFwdOp(out_dtype=torch.float32)
         outputs.append(op(a, b[:count]))
         (kernel,) = op._entries_built("gemm").values()
-        assert isinstance(kernel, GemvKernel) and kernel.staged is staged
+        assert isinstance(kernel, GemvKernel) and kernel.staged is (body is None)
+        assert kernel.config.get("warps") == (body and body[0])
+        if body is not None:
+            sources = [p.get_kernel_source() for p in kernel._generation.programs.values()]
+            bounds = re.findall(r"__launch_bounds__\((\d+), (\d+)\)", "".join(sources))
+            assert bounds == [(str(32 * body[0]), str(body[1]))]
     shared = min(rows)
     assert torch.equal(outputs[0][:, :shared], outputs[1][:, :shared])

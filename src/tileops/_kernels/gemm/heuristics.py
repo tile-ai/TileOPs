@@ -21,6 +21,7 @@ __all__ = [
     "gemv_config",
     "gemv_registers",
     "gemv_ring_copies",
+    "gemv_row_bound",
     "gemv_unrolled",
     "int8_pingpong_grid",
     "int8_w8a8_config",
@@ -872,23 +873,75 @@ def gemv_registers(n: int, k: int, sm_count: int, dtype: str) -> bool:
     # blocks an SM.
     if dtype != "bfloat16" or k % stage or _ring_config(k - stage)["block_n"] == 1:
         return True
-    # An SM holds 12 split-row blocks and 9 two-row ring blocks: between, the ring needs one
-    # wave fewer.
-    return not 12 * sm_count < n <= 9 * _ring_config(k)["block_n"] * sm_count
+    # An SM holds the split-row blocks _split_row_blocks names and 9 two-row ring blocks:
+    # between, the ring needs one wave fewer.
+    return not _split_row_blocks() * sm_count < n <= 9 * _ring_config(k)["block_n"] * sm_count
 
 
-def gemv_config(n: int, k: int, sm_count: int, registers: bool) -> dict:
+def _split_row_blocks() -> int:
+    """Blocks an SM holds of the unbounded bfloat16 ``_gemv_row_kernel`` build that splits one
+    row a block over the two warps of 64 reducing lanes at bursts of 32 slices: 12, which
+    ``gemv_registers`` and ``_one_warp_rows`` rank grids by."""
+    return 12
+
+
+def _one_warp_row_config() -> dict:
+    """The one-row band's register-body config that reads one row a block over 64 reducing
+    lanes in one warp, at bursts of 32 slices; a fresh dict per call."""
+    return {"reduce_threads": 64, "warps": 1, "rows": 1, "depth": 32, "split": 1}
+
+
+def gemv_row_bound(reduce_threads: int, warps: int, rows: int, depth: int, split: int) -> int:
+    """Blocks an SM a ``_gemv_row_kernel`` build asks ptxas for (``__launch_bounds__``), or 0
+    for none: 20 for the ``_one_warp_row_config`` build, the blocks an SM holds of its
+    unbounded bfloat16 build, which ``_one_warp_rows`` ranks it by. The bound keeps that
+    residency should the build's registers grow; unbounded, its float16 build takes more
+    registers and an SM holds fewer."""
+    cfg = {"reduce_threads": reduce_threads, "warps": warps, "rows": rows, "depth": depth}
+    return 20 if cfg | {"split": split} == _one_warp_row_config() else 0
+
+
+def _one_warp_rows(n: int, k: int, sm_count: int, dtype: str) -> bool:
+    """Whether ``n`` rows of ``k`` values over 64 reducing lanes run faster a warp a row
+    (``_one_warp_row_config``) than split over two warps.
+
+    An SM holds the unbounded split-row blocks ``_split_row_blocks`` names (bounding them
+    changes their code and slowed them) and the one-warp blocks ``gemv_row_bound`` asks for.
+    Within two waves of one-warp blocks the grid whose last wave leaves fewer row slots idle
+    wins; past them splitting runs as fast or faster. A one-warp row loads both warps'
+    slices, so it serves only rows its bursts still unroll. Float16 rows stay split: their
+    split-row build takes more registers, so an SM holds fewer of its blocks than this
+    counts.
+    """
+    cfg = _one_warp_row_config()
+    split, one = _split_row_blocks(), gemv_row_bound(**cfg)
+    slots = {per_sm: -(-n // (per_sm * sm_count)) * per_sm for per_sm in (split, one)}
+    lanes = cfg["reduce_threads"]
+    slices = -(-k // (lanes * 8)) * (lanes // 32)
+    return (
+        dtype == "bfloat16"
+        and n <= 2 * one * sm_count
+        and slots[one] < slots[split]
+        and gemv_unrolled(k % 8 == 0, slices)
+    )
+
+
+def gemv_config(n: int, k: int, sm_count: int, registers: bool, dtype: str) -> dict:
     """SM90 ``GemvKernel`` config for its one-row bands (single-row / single-column GEMV).
 
     ``_reduce_threads`` fixes a row's bits. In registers a row is one block of a warp for
-    each of the ring's warps, 32 slices a burst. Odd rows, whose loads are scalar, go two to
-    a warp at bursts of 8 from ``_two_rows_a_warp_from`` rows an SM.
+    each of the ring's warps, 32 slices a burst, or ``_one_warp_row_config`` where
+    ``_one_warp_rows`` says so. Odd rows, whose loads are scalar, go two to a warp at bursts
+    of 8 from ``_two_rows_a_warp_from`` rows an SM.
     """
     if not registers:
         return _ring_config(k)
     reduce_threads = _reduce_threads(k)
     if k % 2 and n >= _two_rows_a_warp_from(k) * sm_count:
         return {"reduce_threads": reduce_threads, "warps": 1, "rows": 2, "depth": 8, "split": 1}
+    one_warp = _one_warp_row_config()
+    if reduce_threads == one_warp["reduce_threads"] and _one_warp_rows(n, k, sm_count, dtype):
+        return one_warp
     warps = reduce_threads // 32
     return {
         "reduce_threads": reduce_threads,
