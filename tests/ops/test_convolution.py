@@ -258,8 +258,10 @@ class Conv2dFixture(FixtureBase):
                     1, 3, 32, 32, 64, (3, 3), (2, 2), (1, 1), (1, 1), 1, torch.float16, False,
                     marks=pytest.mark.full, id="full-stem-3x3-s2-fp16",
                 ),
+                # 200 input channels end inside the last K block of every block_k tuning offers,
+                # and 192 output channels inside the last 128-row tile.
                 pytest.param(
-                    2, 32, 32, 32, 64, (1, 1), (1, 1), (0, 0), (1, 1), 1, torch.float16, True,
+                    2, 200, 28, 28, 192, (1, 1), (1, 1), (0, 0), (1, 1), 1, torch.float16, True,
                     marks=pytest.mark.full, id="full-fp16-1x1-tuned",
                 ),
                 pytest.param(
@@ -369,15 +371,21 @@ def test_conv2d_depthwise_dispatches_the_direct_kernel(use_bias: bool) -> None:
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 def test_conv2d_dispatches_1x1_kernel() -> None:
+    """200 input channels take 7 K blocks of 32 and 4 of 64, the extra depths tuning offers."""
     from tileops.backend import BUILTIN
 
     op = Conv2dFwdOp(target=BUILTIN)
-    x = torch.randn(1, 32, 32, 32, device=run_device(), dtype=torch.float16).contiguous()
-    weight = torch.randn(64, 32, 1, 1, device=run_device(), dtype=torch.float16).contiguous()
+    x = torch.randn(1, 200, 32, 32, device=run_device(), dtype=torch.float16).contiguous()
+    weight = torch.randn(64, 200, 1, 1, device=run_device(), dtype=torch.float16).contiguous()
     out = op(x, weight)
     ref = F.conv2d(x, weight, bias=None, padding=0)
     compare_outputs(out, ref.contiguous(), convolution_verification(out.dtype))
-    assert [type(k).__name__ for k in op.iter_kernels()] == ["Conv2d1x1Kernel"]
+    (kernel,) = op.iter_kernels()
+    assert type(kernel).__name__ == "Conv2d1x1Kernel"
+    depths = {(config["block_k"], config["num_stages"]) for config in kernel.autotune_configs}
+    assert depths == {(32, 2), (32, 3), (32, 7), (64, 2), (64, 3), (64, 4), (128, 2), (128, 3)}
+    kernel.init_config({**kernel.config, "block_k": 32, "num_stages": 7})
+    compare_outputs(kernel(x, weight), ref.contiguous(), convolution_verification(out.dtype))
 
 
 @pytest.mark.smoke

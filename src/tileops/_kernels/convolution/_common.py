@@ -75,15 +75,29 @@ def conv_autotune_configs(
     block_k=(32, 64, 128),
     threads=(128, 256),
     out_pad_cols: int = 0,
+    k_extent: int | None = None,
 ) -> list[dict]:
     """Search space filtered to combinations that fit in *smem_budget* bytes of shared memory.
 
     ``out_pad_cols`` is the number of columns a kernel pads its shared output tile with.
+
+    ``k_extent`` is the contraction length; when given, each tile is also offered at
+    ``ceil(k_extent / block_k)`` stages, so every K block's load is in flight at once.
     """
+    fixed_stages = (2, 3)
+    candidates = list(
+        itertools.product(block_m, block_n, block_k, fixed_stages, threads, (False, True))
+    )
+    if k_extent is not None:
+        for bm, bn, bk, th, rast in itertools.product(
+            block_m, block_n, block_k, threads, (False, True)
+        ):
+            whole_k = -(-k_extent // bk)
+            # A fixed-depth ring at least this deep already holds every K block.
+            if whole_k > max(fixed_stages):
+                candidates.append((bm, bn, bk, whole_k, th, rast))
     configs = []
-    for bm, bn, bk, ns, th, rast in itertools.product(
-        block_m, block_n, block_k, (2, 3), threads, (False, True)
-    ):
+    for bm, bn, bk, ns, th, rast in candidates:
         stage_bytes = (bm * bk + bk * bn) * dtype.itemsize
         out_bytes = bm * (bn + out_pad_cols) * dtype.itemsize
         if stage_bytes * ns + out_bytes > smem_budget:
