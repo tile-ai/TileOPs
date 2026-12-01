@@ -247,13 +247,16 @@ class _Fingerprint:
 
     def function(self, fn: types.FunctionType) -> None:
         """Record *fn*'s name; for first-party code, its module, defaults, closure and globals."""
-        # The module whose globals *fn* runs in: ``functools.wraps`` overwrites ``__module__``
-        # with the wrapped callable's, which may be third-party or None.
+        # ``functools.wraps`` copies the wrapped callable's ``__module__``, so a wrapper is
+        # first-party when either the module it is defined in or that name is.
         module = fn.__globals__.get("__name__")
         self._add("function", module, fn.__qualname__)
-        if not self._first_visit(fn) or not _first_party(module):
+        modules = dict.fromkeys((module, fn.__module__))
+        first_party = [name for name in modules if _first_party(name)]
+        if not self._first_visit(fn) or not first_party:
             return
-        self.module(module)
+        for name in first_party:
+            self.module(name)
         self.value(fn.__code__)
         self.value(fn.__defaults__)
         self.value(fn.__kwdefaults__)
