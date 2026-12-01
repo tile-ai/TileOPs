@@ -65,6 +65,7 @@ class GEMMWorkload(WorkloadBase):
     trans_b: bool = False
     bias: bool = False
     out_dtype: torch.dtype | None = None
+    activation: str | None = None
 
     @classmethod
     def from_call(cls, call: Any) -> "GEMMWorkload":
@@ -81,15 +82,21 @@ class GEMMWorkload(WorkloadBase):
             out_dtype=None
             if call.params["out_dtype"] is None
             else getattr(torch, call.params["out_dtype"]),
+            activation=call.params["activation"],
         )
+
+    @property
+    def b_width(self) -> int:
+        """Rows of ``b`` (columns under NN): the gate rows and the up rows under ``activation``."""
+        return 2 * self.n if self.activation else self.n
 
     def gen_inputs(self) -> tuple[torch.Tensor, ...]:
         shape_a = (self.k, self.m) if self.trans_a else (self.m, self.k)
         a = torch.randn(*shape_a, device=run_device(), dtype=self.dtype)
-        shape_b = (self.n, self.k) if self.trans_b else (self.k, self.n)
+        shape_b = (self.b_width, self.k) if self.trans_b else (self.k, self.b_width)
         b = torch.randn(*shape_b, device=run_device(), dtype=self.dtype)
         if self.bias:
-            return a, b, torch.randn(self.n, device=run_device(), dtype=self.dtype)
+            return a, b, torch.randn(self.b_width, device=run_device(), dtype=self.dtype)
         return a, b
 
     def ref_program(
@@ -102,7 +109,11 @@ class GEMMWorkload(WorkloadBase):
         out = torch.matmul(a.float(), b.float())
         if bias is not None:
             out = out + bias.float()
-        return out.to(self.out_dtype or a.dtype)
+        out = out.to(self.out_dtype or a.dtype)
+        if self.activation is None:
+            return out
+        gate, up = out.chunk(2, dim=-1)
+        return (torch.nn.functional.silu(gate.float()) * up.float()).to(out.dtype)
 
     def torch_program(
         self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None
@@ -111,8 +122,13 @@ class GEMMWorkload(WorkloadBase):
         if self.out_dtype is not None:
             # F.linear on float32-cast operands, as DeepSeek-V4-Flash computes router logits.
             out = torch.matmul(a.float(), b.float())
-            return out if bias is None else out + bias.float()
-        return matmul_fp32_reduction(a, b, bias)
+            out = out if bias is None else out + bias.float()
+        else:
+            out = matmul_fp32_reduction(a, b, bias)
+        if self.activation is None:
+            return out
+        gate, up = out.chunk(2, dim=-1)
+        return torch.nn.functional.silu(gate) * up
 
     def verification(self, *inputs):
         return _summation_order_verification(self.out_dtype or self.dtype, self.k)

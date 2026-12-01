@@ -42,6 +42,7 @@ from tileops._kernels.gemm.dense import (
 )
 from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
 from tileops._kernels.gemm.fp8_swap_ab import GEMMFP8SwapABKernel
+from tileops._kernels.gemm.gated import GEMMSiLUAndMulKernel
 from tileops._kernels.gemm.int8_w8a8 import (
     GEMMINT8W8A8Kernel,
     GEMMINT8W8A8PingPongKernel,
@@ -86,6 +87,7 @@ __all__ = [
     "GEMMINT8W8A8Kernel",
     "GEMMINT8W8A8PingPongKernel",
     "GEMMINT8W8A8SimpleKernel",
+    "GEMMSiLUAndMulKernel",
     "GEMMTMAKernel",
     "GEMMW4A8Call",
     "GEMMW4A8DecodeKernel",

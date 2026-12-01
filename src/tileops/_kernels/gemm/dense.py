@@ -10,7 +10,7 @@ from tilelang.cuda.intrinsics.macro.wgmma_macro_generator import (
 )
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, BuildTarget, target_cache
 from tileops._kernels.constants import (
     MAX_BLOCK_THREADS,
     QUANT_SCALE_BLOCK,
@@ -3943,21 +3943,38 @@ class GEMMTMAKernel(Kernel, GEMMFwdInterface):
             if split_k <= 1 or unsupported:
                 raise ValueError("a fused activation requires a split-K GEMM config")
 
+    @classmethod
+    def selected_config(
+        cls,
+        m: int,
+        n: int,
+        k: int,
+        trans_a: bool,
+        trans_b: bool,
+        out_dtype: torch.dtype,
+        facts: BuildTarget | GEMMCall,
+    ) -> dict:
+        """The config this kernel runs for these dims on the device *facts* describe: the
+        selector's, or the modal basic tile where the selector has none."""
+        scored = best_config(
+            m,
+            n,
+            k,
+            trans_a,
+            trans_b,
+            facts.sm_count,
+            facts.calibration,
+            # The raster group of a persistent tile depends on what L2 holds.
+            l2_bytes=facts.l2_bytes,
+            out_bytes=out_dtype.itemsize,
+        )
+        return scored if scored is not None else dict(cls._MODAL_CONFIG)
+
     @property
     def default_config(self) -> dict:
-        scored = best_config(
-            self.m,
-            self.n,
-            self.k,
-            self.trans_a,
-            self.trans_b,
-            self.sm_count,
-            self.build_target.calibration,
-            # The raster group of a persistent tile depends on what L2 holds.
-            l2_bytes=self.build_target.l2_bytes,
-            out_bytes=self.out_dtype.itemsize,
+        return self.selected_config(
+            self.m, self.n, self.k, self.trans_a, self.trans_b, self.out_dtype, self.build_target
         )
-        return scored if scored is not None else dict(self._MODAL_CONFIG)
 
     @property
     def out_dtype_str(self) -> str:

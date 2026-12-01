@@ -29,6 +29,7 @@ __all__ = [
     "Major",
     "complete_config",
     "config_from_spec",
+    "dense_block_n",
     "get_best_config",
     "layout_candidates",
     "legal_configs",
@@ -208,7 +209,8 @@ class GroupedGEMMSpec:
     differ in any field are two distinct compiled kernels. ``shape_m`` /
     ``shape_n`` / ``shape_k`` are ``0`` for a dimension left dynamic. ``a_strides`` and
     ``c_strides`` are the element strides of a batched GEMM's A and C storage, ending in 1;
-    empty for contiguous storage.
+    empty for contiguous storage. ``rounded_gate`` gives a dense ``silu_and_mul`` the epilogue
+    that rounds gate and up to ``cd_dtype`` before ``SiLUAndMulFwdKernel``'s SiLU.
     """
 
     gemm_type: GEMMType
@@ -243,12 +245,17 @@ class GroupedGEMMSpec:
     # A tight psum ``grouped_layout`` holds each group's start row rather than its end; the
     # last group ends at ``m``.
     group_starts: bool = False
+    rounded_gate: bool = False
     a_strides: tuple[int, ...] = ()
     c_strides: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if self.activation not in ACTIVATIONS:
             raise ValueError(f"activation must be one of {ACTIVATIONS}, got {self.activation!r}")
+        if self.rounded_gate and (
+            self.activation != "silu_and_mul" or self.gemm_type is not GEMMType.DENSE
+        ):
+            raise ValueError("a rounded gate serves only the dense silu_and_mul epilogue")
         if self.group_starts and self.gemm_type is not GEMMType.M_GROUPED_TIGHT_PSUM:
             raise ValueError(f"group starts describe tight psum rows, not {self.gemm_type.value}")
         if self.has_bias and self.gemm_type in _FLAT_LIKE_TYPES:
@@ -976,3 +983,16 @@ def legal_configs(desc: GEMMDesc, configs: "list[dict] | None" = None) -> list[d
         except ValueError:
             continue
     return legal
+
+
+def dense_block_n(rows: int, cols: int, fused: bool, sm_count: int) -> int:
+    """The dense template's tile width for a GEMM of ``rows`` x ``cols`` output: of 192, 224
+    and 256, the one whose 128-row tiles fill the largest share of the waves they take, a tie
+    to the wider. A fused gate/up tile is half output columns.
+    """
+
+    def fill(width: int) -> float:
+        tiles = -(-rows // 128) * -(-cols // (width // 2 if fused else width))
+        return tiles / (-(-tiles // sm_count) * sm_count)
+
+    return max((192, 224, 256), key=lambda width: (fill(width), width))

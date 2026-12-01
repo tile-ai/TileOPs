@@ -232,5 +232,5 @@ class DecoderLayer:
         else:
             h, residual = ops.add_norm(x, residual, self.input_norm)
         h, residual = ops.add_norm(self.mixer(ops, h, step), residual, self.post_norm)
-        mlp = ops.gemm(ops.silu_and_mul(ops.gemm(h, self.gate_up_proj)), self.down_proj)
+        mlp = ops.gemm(ops.gemm_silu_and_mul(h, self.gate_up_proj), self.down_proj)
         return mlp, residual

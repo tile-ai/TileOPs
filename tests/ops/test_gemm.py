@@ -33,6 +33,7 @@ from tileops._kernels.gemm.w4a16 import (
 )
 from tileops._utils import calibration_key, device_facts
 from tileops.backend import BUILTIN
+from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.gemm import GEMMFP8FwdOp, GEMMFwdOp, GEMMINT8W8A8FwdOp, GEMMW4A8FwdOp, GEMMW4A16FwdOp
 from workloads.device import run_device
 from workloads.gemm import (
@@ -640,6 +641,122 @@ def test_a_float32_gemm_output_rejects_one_rounded_to_bfloat16() -> None:
     compare_outputs(exact, exact, workload.verification(a, b))
     with pytest.raises(AssertionError):
         compare_outputs(exact.bfloat16().float(), exact, workload.verification(a, b))
+
+
+_SILU_AND_MUL = "silu_and_mul"
+
+
+@pytest.mark.parametrize(
+    "m, n, dtype, trans_b, bias",
+    [
+        pytest.param(
+            2048, 1000, torch.bfloat16, True, False, marks=pytest.mark.smoke, id="m2048-n-tail"
+        ),
+        pytest.param(2048, 1000, torch.float16, True, False, marks=pytest.mark.smoke, id="fp16"),
+        pytest.param(1, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m1"),
+        pytest.param(2, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m2"),
+        pytest.param(63, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m63"),
+        pytest.param(64, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m64"),
+        pytest.param(65, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m65"),
+        pytest.param(2049, 1024, torch.bfloat16, True, False, marks=pytest.mark.full, id="m-tail"),
+        pytest.param(
+            2048, 1004, torch.bfloat16, True, False, marks=pytest.mark.full, id="n-off-16-columns"
+        ),
+        pytest.param(65, 1000, torch.bfloat16, True, True, marks=pytest.mark.full, id="bias"),
+        pytest.param(
+            2048, 1000, torch.bfloat16, True, True, marks=pytest.mark.full, id="bias-m2048"
+        ),
+        pytest.param(2048, 1000, torch.bfloat16, False, False, marks=pytest.mark.full, id="nn"),
+    ],
+)
+def test_gemm_silu_and_mul_equals_the_gemm_then_silu_and_mul(
+    m: int, n: int, dtype: torch.dtype, trans_b: bool, bias: bool
+) -> None:
+    workload = GEMMWorkload(m, n, 256, dtype, trans_b=trans_b, bias=bias, activation=_SILU_AND_MUL)
+    inputs = workload.gen_inputs()
+    fused = GEMMFwdOp(trans_b=trans_b, activation=_SILU_AND_MUL)(*inputs)
+    chain = SiLUAndMulFwdOp()(GEMMFwdOp(trans_b=trans_b)(*inputs))
+    assert torch.equal(fused, chain)
+
+
+@pytest.mark.parametrize(
+    "n, k, out_dtype",
+    [
+        pytest.param(64, 8192, None, marks=pytest.mark.smoke, id="split-k-narrow-deep"),
+        pytest.param(1000, 256, torch.float32, marks=pytest.mark.full, id="float32-out"),
+    ],
+)
+def test_gemm_silu_and_mul_falls_back_to_the_gemm_then_silu_and_mul(
+    n: int, k: int, out_dtype: "torch.dtype | None"
+) -> None:
+    """At 2048 rows, a GEMM the plain op splits over K and a float32 output run unfused."""
+    workload = GEMMWorkload(
+        2048, n, k, torch.bfloat16, trans_b=True, out_dtype=out_dtype, activation=_SILU_AND_MUL
+    )
+    a, b = workload.gen_inputs()
+    op = GEMMFwdOp(out_dtype=out_dtype, activation=_SILU_AND_MUL)
+    call = GEMMCall(
+        m=2048,
+        n=2 * n,
+        k=k,
+        dtype=torch.bfloat16,
+        trans_b=True,
+        out_dtype=out_dtype,
+        activation=_SILU_AND_MUL,
+        device=a.device,
+    )
+    assert op.key_for("gemm", call) == "gemm_tma"
+    chain = SiLUAndMulFwdOp()(GEMMFwdOp(out_dtype=out_dtype)(a, b))
+    assert torch.equal(op(a, b), chain)
+
+
+@pytest.mark.parametrize(
+    "m",
+    [
+        pytest.param(1, marks=pytest.mark.smoke, id="gemv"),
+        pytest.param(2048, marks=pytest.mark.full, id="fused"),
+    ],
+)
+def test_gemm_silu_and_mul(m: int) -> None:
+    workload = GEMMWorkload(m, 1024, 512, torch.bfloat16, trans_b=True, activation=_SILU_AND_MUL)
+    check(workload, GEMMFwdOp(activation=_SILU_AND_MUL), *workload.gen_inputs())
+
+
+@pytest.mark.smoke
+def test_gemm_silu_and_mul_refuses_an_odd_b_width() -> None:
+    a = torch.randn(4, 64, dtype=torch.bfloat16, device=run_device())
+    b = torch.randn(9, 64, dtype=torch.bfloat16, device=run_device())
+    with pytest.raises(ValueError):
+        GEMMFwdOp(activation=_SILU_AND_MUL)(a, b)
+
+
+@pytest.mark.parametrize(
+    "m, activation, key",
+    [
+        pytest.param(2048, _SILU_AND_MUL, "gemm_silu_and_mul", marks=pytest.mark.smoke),
+        pytest.param(2048, None, "gemm_tma", marks=pytest.mark.full),
+        pytest.param(1, _SILU_AND_MUL, "gemv", marks=pytest.mark.full),
+        pytest.param(512, _SILU_AND_MUL, "gemm_tma", marks=pytest.mark.full),
+    ],
+)
+def test_gemm_silu_and_mul_dispatch_on_qwen3_8_gate_up(
+    m: int, activation: "str | None", key: str
+) -> None:
+    """Qwen3.8-27B's gate-up GEMM on a 132-SM H200: fused from 2048 rows, and never without
+    the activation."""
+    call = GEMMCall(
+        m=m,
+        n=34816,
+        k=5120,
+        dtype=torch.bfloat16,
+        trans_b=True,
+        activation=activation,
+        arch=90,
+        sm_count=132,
+        calibration="h200",
+        device=torch.device("cuda", 0),  # lint: device-literal allow: facts are stated
+    )
+    assert GEMMFwdOp(activation=activation, target=BUILTIN).key_for("gemm", call) == key
 
 
 @GEMMFP8Fixture
@@ -2802,7 +2919,7 @@ def test_gemm_cp_async_split_k_adds_the_bias_in_the_reduction(
 
     class Pinned(GEMMCpAsyncKernel):
         general = False
-        preferred_over = frozenset(GEMMFwdOp.kernel_types)
+        preferred_over = frozenset(GEMMFwdOp.kernel_types) - {"silu_and_mul"}
 
     op = op_preferring(
         GEMMFwdOp, "gemm_cp_async_pinned", Pinned, out_dtype=out_dtype, target=BUILTIN

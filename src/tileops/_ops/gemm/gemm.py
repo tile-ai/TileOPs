@@ -4,6 +4,8 @@ from typing import ClassVar
 
 import torch
 
+from tileops._kernels.elementwise import SiLUAndMulFwdKernel
+from tileops._kernels.elementwise.call_spec import SiLUAndMulCall, SiLUAndMulFwdInterface
 from tileops._kernels.gemm import (
     GEMMCall,
     GEMMCpAsyncKernel,
@@ -20,6 +22,7 @@ from tileops._kernels.gemm import (
     GEMMINT8W8A8Kernel,
     GEMMINT8W8A8PingPongKernel,
     GEMMINT8W8A8SimpleKernel,
+    GEMMSiLUAndMulKernel,
     GEMMTMAKernel,
     GEMMW4A8Call,
     GEMMW4A8DecodeKernel,
@@ -75,6 +78,14 @@ class GEMMFwdOp(Op):
     input dtype, as ``torch.nn.functional.linear`` rounds it. ``out_dtype=torch.float32``
     returns that sum unrounded, as ``F.linear(a.float(), b.float())`` computes it.
 
+    ``activation="silu_and_mul"`` takes ``b`` as the ``N`` gate rows, then the ``N`` up rows
+    (columns under NN), and returns ``silu(gate) * up``, $[M \\times N]$. The result equals
+    this op without ``activation`` followed by ``SiLUAndMulFwdOp``: gate and up are rounded
+    to the output dtype first, and the product is rounded once. On SM90 the GEMM's epilogue
+    applies it for $M \\geq 2048$ under NT without bias or ``out_dtype``, with $N$ a multiple
+    of 8, TMA-aligned operands and a plain GEMM that sums K in one pass; elsewhere the GEMM
+    runs, then ``SiLUAndMulFwdOp``'s kernel.
+
     Accuracy of a float32 output: each K step's products are added to the float32 sum with
     truncation, so the error grows as $K^{1.5}$ (below about 2e-3 at $K = 4096$ over
     standard normal operands).
@@ -86,8 +97,13 @@ class GEMMFwdOp(Op):
         "gemm_tma": GEMMTMAKernel,
         "gemm_cp_async": GEMMCpAsyncKernel,
         "gemv": GemvKernel,
+        "gemm_silu_and_mul": GEMMSiLUAndMulKernel,
+        "silu_and_mul": SiLUAndMulFwdKernel,
     }
-    interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"gemm": GEMMFwdInterface}
+    interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
+        "gemm": GEMMFwdInterface,
+        "silu_and_mul": SiLUAndMulFwdInterface,
+    }
 
     def __init__(
         self,
@@ -95,6 +111,7 @@ class GEMMFwdOp(Op):
         trans_b: bool = True,
         *,
         out_dtype: torch.dtype | None = None,
+        activation: str | None = None,
         target: Target = None,
     ) -> None:
         """Build the op. Shapes and dtypes are taken from the first call.
@@ -104,12 +121,15 @@ class GEMMFwdOp(Op):
             trans_b: Whether ``b`` is stored transposed ($[N \\times K]$). Default ``True`` (NT).
             out_dtype: ``torch.float32`` for an unrounded float32 ``d``; ``None`` rounds to
                 the operands' dtype.
+            activation: ``"silu_and_mul"`` to apply SiLU-and-mul over ``b``'s gate and up
+                rows; ``None`` for the plain product.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
         self.trans_a = trans_a
         self.trans_b = trans_b
         self.out_dtype = out_dtype
+        self.activation = activation
         super().__init__(target=target)
 
     def forward(
@@ -121,12 +141,14 @@ class GEMMFwdOp(Op):
         Args:
             a: Left operand, $[M \\times K]$, or $[K \\times M]$ when ``trans_a``.
             b: Right operand, $[N \\times K]$ under the default NT layout, or
-                $[K \\times N]$ when ``trans_b`` is false.
-            bias: Optional bias, $[N]$, in the dtype of the inputs.
+                $[K \\times N]$ when ``trans_b`` is false; $2N$ rows (columns) under
+                ``activation``.
+            bias: Optional bias, $[N]$, or $[2N]$ under ``activation``, in the dtype of the
+                inputs.
 
         Returns:
-            The product plus bias, $[M \\times N]$, in ``out_dtype``, or the dtype of the
-            inputs when it is ``None``.
+            The product plus bias, or its ``activation``, $[M \\times N]$, in ``out_dtype``,
+            or the dtype of the inputs when it is ``None``.
 
         Example:
             ```python linenums="1"
@@ -138,22 +160,31 @@ class GEMMFwdOp(Op):
         """
         a, b = a.contiguous(), b.contiguous()
         inputs = (a, b) if bias is None else (a, b, bias.contiguous())
+        n = b.shape[0] if self.trans_b else b.shape[1]
 
         def call() -> GEMMCall:
             m, k = (a.shape[1], a.shape[0]) if self.trans_a else a.shape
             return GEMMCall(
                 m=m,
-                n=b.shape[0] if self.trans_b else b.shape[1],
+                n=n,
                 k=k,
                 dtype=a.dtype,
                 trans_a=self.trans_a,
                 trans_b=self.trans_b,
                 has_bias=bias is not None,
                 out_dtype=self.out_dtype,
+                activation=self.activation,
                 device=a.device,
             )
 
-        return self.kernel_for("gemm", call)(*inputs)
+        d = self.kernel_for("gemm", call)(*inputs)
+        if self.activation is None or d.shape[1] != n:
+            return d
+        silu_and_mul = self.kernel_for(
+            "silu_and_mul",
+            lambda: SiLUAndMulCall(device=d.device, m=d.shape[0], n=n // 2, dtype=d.dtype),
+        )
+        return silu_and_mul(d)
 
 
 class GEMMFP8FwdOp(Op):
