@@ -731,7 +731,17 @@ def _best_config_cached(
     cal: _Calibration,
     out_bytes: int,
 ) -> dict:
-    """Cached selection body of :func:`best_config` — do not mutate results."""
+    """Cached selection body of :func:`best_config` — do not mutate results.
+
+    Where the best tile is a basic or split-K tile lying across the output's longer side, its
+    grid holds more than two thirds of the SMs' worth of tiles, and its last tile along the
+    output's shorter side is at most a quarter filled and one of at most three there, its
+    transpose replaces it if that computes fewer padded output elements and scores the same up
+    to rounding at the same K step, ring depth and split. TMA fills the rest of that last
+    tile's operand box with zeros, which slows those tiles once the grid is that loaded; with
+    more tiles along that side they are a smaller share of the call, while every tile pays the
+    transpose's slower mainloop.
+    """
     if m <= 8 and not trans_a and trans_b:
         return _tiny_m_config(n, k, sm_count, False, cal.tiny_m)
     cands = _enumerate(m, n, k, trans_a, trans_b, sm_count, out_bytes)
@@ -746,7 +756,34 @@ def _best_config_cached(
     def score(c: _Cand) -> tuple:
         return _score_us(c, m, n, k, sm_count, cal, out_bytes), -c.block_k, -c.num_stages
 
+    def padded(c: _Cand) -> int:
+        """Output elements the grid of *c* computes, rows and columns past ``m`` and ``n``
+        included."""
+        return math.ceil(m / c.block_m) * c.block_m * math.ceil(n / c.block_n) * c.block_n
+
     best = min(cands, key=score)
+    edge_tile = best.block_n if m > n else best.block_m
+    ctas = math.ceil(m / best.block_m) * math.ceil(n / best.block_n) * best.split_k
+    if (
+        best.structure in _UNFLAGGED
+        and (best.block_m < best.block_n) == (m > n)
+        and 3 * ctas > 2 * sm_count
+        and 4 * (min(m, n) % edge_tile) <= edge_tile
+        and min(m, n) <= 3 * edge_tile
+    ):
+        cost = score(best)[0]
+        transpose = (best.block_n, best.block_m, best.block_k, best.num_stages, best.split_k)
+        best = next(
+            (
+                c
+                for c in cands
+                if c.structure == best.structure
+                and (c.block_m, c.block_n, c.block_k, c.num_stages, c.split_k) == transpose
+                and padded(c) < padded(best)
+                and math.isclose(score(c)[0], cost, rel_tol=1e-12)
+            ),
+            best,
+        )
     # In one row tile past 64 K steps a 128 x 128 basic grid streams B at the DRAM rate
     # however full its last wave is, which the score does not model.
     if best.one_wave and m <= 128 and math.ceil(k / 64) > 64:
