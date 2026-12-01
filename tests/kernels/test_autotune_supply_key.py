@@ -5,6 +5,7 @@ tuned on one supplier's inputs survives a change to the supplier. ``tileops._ker
 adds the supplier's fingerprint to that key.
 """
 
+import csv
 import importlib
 import linecache
 import os
@@ -228,6 +229,30 @@ def test_fingerprinting_a_supplier_does_not_read_the_build_target(supplier_modul
     monkeypatch.setattr("tileops._kernels.build_target.current_target", unavailable)
     _first_party.cache_clear()
     assert supply_fingerprint(module.supply_prog) == expected
+
+
+@pytest.mark.smoke
+def test_fingerprint_distinguishes_installed_and_local_files(supplier_modules):
+    """An installed helper stays opaque even alongside local supplier source."""
+    metadata = supplier_modules / "helper-1.0.dist-info"
+    metadata.mkdir()
+    with (metadata / "RECORD").open("w", encoding="utf-8", newline="") as manifest:
+        csv.writer(manifest).writerows(
+            [("helper.py", "", ""), (str(supplier_modules / "consts.py"), "", "")]
+        )
+    _first_party.cache_clear()
+    try:
+        module = _reload()
+        assert not _first_party(module.helper.__name__)
+        assert not _first_party("consts")
+        assert _first_party(module.__name__)
+        before = supply_fingerprint(module.supply_prog)
+        module.helper.FILL = 16
+        assert supply_fingerprint(module.supply_prog) == before
+        _set_fill(module)
+        assert supply_fingerprint(module.supply_prog) != before
+    finally:
+        _first_party.cache_clear()
 
 
 @pytest.mark.smoke

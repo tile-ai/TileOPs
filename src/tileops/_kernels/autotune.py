@@ -1,5 +1,6 @@
 """Autotuning keyed by supplier state and timing policy; CUDA uses median device-busy time."""
 
+import csv
 import dataclasses
 import enum
 import functools
@@ -10,6 +11,7 @@ import threading
 import types
 import warnings
 from collections.abc import Callable
+from os.path import normpath
 from pathlib import Path
 from typing import Any
 
@@ -59,12 +61,26 @@ if getattr(_tilelang_tuner, "_logger_handlers_initialized", True) is False:
     _tilelang_tuner.logger.propagate = True
 
 
+@functools.cache  # lint: target-cache allow: installed files are device-independent
+def _installed_files(root: Path) -> frozenset[Path]:
+    """Files claimed by installed wheels in a Python import directory."""
+    files = set()
+    for record in root.glob("*.dist-info/RECORD"):
+        with record.open(encoding="utf-8", newline="") as manifest:
+            for row in csv.reader(manifest):
+                if row:
+                    path = Path(normpath(root / row[0]))
+                    files.add(path if path.is_relative_to(root) else path.resolve())
+    return frozenset(files)
+
+
 @functools.cache  # lint: target-cache allow: source classification is device-independent
 def _first_party(module_name: str | None) -> bool:
     """Whether to include the implementation of code with this module name.
 
     TileOPs is first-party wherever it is installed. Any other module is first-party unless it
-    is built in or lives under the standard library or an installed-packages directory.
+    is built in, lives under the standard library or an installed-packages directory,
+    or appears in an installed wheel's file list for an import directory.
     A missing module name still requires fingerprinting the code and state we can inspect.
     """
     if module_name is None:
@@ -79,7 +95,16 @@ def _first_party(module_name: str | None) -> bool:
     if {"site-packages", "dist-packages"} & set(resolved.parts):
         return False
     stdlib = Path(inspect.getfile(inspect)).resolve().parent
-    return not resolved.is_relative_to(stdlib)
+    if resolved.is_relative_to(stdlib):
+        return False
+    # An explicit installation target need not be named site-packages. Match individual
+    # files so a source module beside installed wheels still counts as first-party.
+    for entry in sys.path:
+        if isinstance(entry, str):
+            root = Path(entry).resolve()
+            if resolved.is_relative_to(root) and resolved in _installed_files(root):
+                return False
+    return True
 
 
 def _code_names(code: types.CodeType) -> set[str]:
