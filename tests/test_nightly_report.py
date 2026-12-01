@@ -908,10 +908,13 @@ _PASSED = {"passed": 1, "failed": 0, "skipped": 0, "failing_tests": []}
 def test_model_throughput_is_a_table_of_tokens_per_second(report):
     """Each length a model reports is a column and one it does not report a dash; a model's
     error, on one line with its pipes escaped, takes the place of its numbers."""
-    md = _report(report, throughput=_THROUGHPUT)
+    throughput = {**_THROUGHPUT, "glm5_next": _THROUGHPUT["deepseek_v4_flash"]}
+    md = _report(report, throughput=throughput)
     section = md[md.index("## Model Throughput") :]
     header = "| Model | Run | Prefill 512 | Prefill 4096 | Decode ctx 512 | Decode ctx 4096 |"
     assert header in section
+    assert "GLM-5.3-Flash decode timing excludes computing pool counts and tail indices." in section
+    assert "| **glm5_next** | layer by layer | 3,000 | 13,299 | — | 7.02 |" in section
     assert "| **deepseek_v4_flash** | layer by layer | 3,000 | 13,299 | — | 7.02 |" in section
     assert "| **qwen3_8** | whole model | 10,331 | 11,679 | 25.51 | 25.46 |" in section
     assert (

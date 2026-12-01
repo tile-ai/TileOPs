@@ -8,7 +8,8 @@ The prefills cover ``PREFILL_LENGTHS``, a short, a medium and a long prompt. Dec
 prefill; its steps take one token each with no host read between them, replay CUDA graphs, and
 are timed as one run of ``DECODE_STEPS`` steps, which spreads the run's start from an idle
 device over them. Per-layer graphs omit the host work of moving the step and copying tokens
-and logits. DeepSeek-V4-Flash also omits deriving the step's key indices in prefill and decode.
+and logits. GLM-5.3-Flash precomputes the decode step's pool counts and tail indices.
+DeepSeek-V4-Flash also omits deriving the step's key indices in prefill and decode.
 
 Usage: ``python scripts/model_throughput.py --output model_throughput.json``
 """
@@ -226,11 +227,11 @@ def glm_layer_by_layer(
     prompt: torch.Tensor,
     tokens: Sequence[torch.Tensor],
     lengths: Sequence[int],
-) -> tuple[dict[int, float], float, list[torch.Tensor]]:
+) -> tuple[dict[int, float], float, dict[int, torch.Tensor], list[torch.Tensor]]:
     """Time GLM's prefill lengths and its CUDA Graph decode after the whole prompt.
 
-    Returns prefill seconds, seconds per decode step and the logits of the longest prefill
-    and every decode step. Resets each layer before every prefill to clear the KDA state.
+    Returns prefill seconds by length, seconds per decode step, prefill logits by length and
+    decode logits. Resets each layer before every prefill to clear the KDA state.
     """
     ops = model.ops
     total = prompt.shape[1]
@@ -258,19 +259,23 @@ def glm_layer_by_layer(
     with torch.cuda.graph(graph):
         outside_decode()
     decode = _seconds(graph.replay) / len(tokens)
-    h = model.streams(prompt)
+    streams = {n: model.streams(prompt[:, :n]) for n in lengths}
     hd = [model.streams(token) for token in tokens]
     for i, layer in enumerate(model.layers):
         glm_loader.load_layer(layer, weights_of(i))
 
-        def prefill_layer(n: int, layer=layer, h=h) -> torch.Tensor:
+        def prefill_layer(n: int, h: torch.Tensor, layer=layer) -> torch.Tensor:
             layer.reset()
-            return layer(ops, h[:n], prefill_steps[n])
+            return layer(ops, h, prefill_steps[n])
 
         for n in lengths:
-            prefill[n] += _layer_call_seconds(functools.partial(prefill_layer, n))
-        h, hd, seconds = _decode_after_prefill(
-            functools.partial(prefill_layer, total),
+            call = functools.partial(prefill_layer, n, streams[n])
+            prefill[n] += _layer_call_seconds(call)
+            if n != total:
+                streams[n] = call()
+        del call
+        streams[total], hd, seconds = _decode_after_prefill(
+            functools.partial(prefill_layer, total, streams[total]),
             lambda layer=layer, hd=hd: [
                 layer(ops, x, step) for x, step in zip(hd, decode_steps, strict=True)
             ],
@@ -279,7 +284,8 @@ def glm_layer_by_layer(
         model.layers[i] = None
         del prefill_layer, layer
 
-    return prefill, decode, [model.logits(h), *(model.logits(x) for x in hd)]
+    prefill_logits = {n: model.logits(h) for n, h in streams.items()}
+    return prefill, decode, prefill_logits, [model.logits(x) for x in hd]
 
 
 def _glm5_next(device: torch.device) -> dict:
@@ -314,14 +320,14 @@ def _glm5_next(device: torch.device) -> dict:
 
     g = torch.Generator().manual_seed(0)
     ids = torch.randint(cfg.vocab_size, (1, total + DECODE_STEPS), generator=g).to(device)
-    prefill, decode, logits = glm_layer_by_layer(
+    prefill, decode, prefill_logits, decode_logits = glm_layer_by_layer(
         model,
         lambda i: _sample_layer(sample, sample_index[kinds[i]], device),
         ids[:, :total],
         ids[:, total:].split(1, dim=1),
         PREFILL_LENGTHS,
     )
-    _check_finite(logits)
+    _check_finite([*prefill_logits.values(), *decode_logits])
     return {
         "run": "layer by layer",
         "prefill_tokens_per_s": {str(n): n / s for n, s in prefill.items()},

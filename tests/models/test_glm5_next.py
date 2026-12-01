@@ -501,12 +501,14 @@ def test_layer_by_layer_throughput_preserves_logits(checkpoint):
     )
     prompt, tokens = ids[:, : lengths[-1]], ids[:, lengths[-1] :].split(1, dim=1)
     with torch.accelerator.device_index(alone.device.index), torch.inference_mode():
-        prefill, decode, logits = glm_layer_by_layer(
+        prefill, decode, prefill_logits, decode_logits = glm_layer_by_layer(
             alone, lambda i: _sample_layer(tensors, i, alone.device), prompt, tokens, lengths
         )
-    expected = [whole(prompt, 0)]
-    expected.extend(whole(token, lengths[-1] + i) for i, token in enumerate(tokens))
-    for actual, reference in zip(logits, expected, strict=True):
+    assert set(prefill_logits) == set(lengths)
+    for n in lengths:
+        torch.testing.assert_close(prefill_logits[n], whole(prompt[:, :n], 0), atol=0, rtol=0)
+    expected = [whole(token, lengths[-1] + i) for i, token in enumerate(tokens)]
+    for actual, reference in zip(decode_logits, expected, strict=True):
         torch.testing.assert_close(actual, reference, atol=0, rtol=0)
     assert alone.layers == [None] * whole.config.num_hidden_layers
     assert set(prefill) == set(lengths) and min(prefill.values()) > 0 and decode > 0
