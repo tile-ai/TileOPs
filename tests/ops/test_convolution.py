@@ -371,8 +371,7 @@ def test_conv2d_depthwise_dispatches_the_direct_kernel(use_bias: bool) -> None:
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 def test_conv2d_dispatches_1x1_kernel() -> None:
-    """200 input channels take 7 K blocks of 32 and 4 of 64, the extra depths tuning offers;
-    2 blocks of 128 is a depth it already offers."""
+    """200 input channels take 7 K blocks of 32 and 4 of 64, the extra depths tuning offers."""
     from tileops.backend import BUILTIN
 
     op = Conv2dFwdOp(target=BUILTIN)
@@ -385,6 +384,8 @@ def test_conv2d_dispatches_1x1_kernel() -> None:
     assert type(kernel).__name__ == "Conv2d1x1Kernel"
     depths = {(config["block_k"], config["num_stages"]) for config in kernel.autotune_configs}
     assert depths == {(32, 2), (32, 3), (32, 7), (64, 2), (64, 3), (64, 4), (128, 2), (128, 3)}
+    kernel.init_config({**kernel.config, "block_k": 32, "num_stages": 7})
+    compare_outputs(kernel(x, weight), ref.contiguous(), convolution_verification(out.dtype))
 
 
 @pytest.mark.smoke

@@ -81,10 +81,8 @@ def conv_autotune_configs(
 
     ``out_pad_cols`` is the number of columns a kernel pads its shared output tile with.
 
-    ``k_extent`` is the contraction length of a kernel that loads one ``block_k`` block per
-    stage. Each tile is then also offered at ``ceil(k_extent / block_k)`` stages, when that
-    count exceeds the fixed depths and the ring fits: every K block is in flight at once, so
-    no load waits a global-memory round trip for the consumer to free a stage.
+    ``k_extent`` is the contraction length; when given, each tile is also offered at
+    ``ceil(k_extent / block_k)`` stages, so every K block's load is in flight at once.
     """
     fixed_stages = (2, 3)
     candidates = list(
