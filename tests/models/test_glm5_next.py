@@ -20,7 +20,7 @@ from models.glm5_next import (
 from models.glm5_next.layers import Indexer, KimiDeltaAttention
 from tests.models.conftest import Recorded
 from workloads.device import run_device
-from workloads.models.checkpoint import write_checkpoint
+from workloads.models.checkpoint import read_tensors, write_checkpoint
 from workloads.models.glm5_next import (
     GLM5_3_FLASH_CONFIG,
     GLM5_3_FLASH_VISION_CONFIG,
@@ -485,8 +485,6 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
     ``forward`` runs: with each layer filled, run over the prefills and decode steps, and dropped
     before the next, its logits of each prefill length and of every decode step equal
     ``forward``'s."""
-    from safetensors.torch import load_file
-
     from models.glm5_next.loader import load_outside
     from scripts.model_throughput import _sample_layer, _sample_outside, glm_layer_by_layer
 
@@ -496,11 +494,7 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
         checkpoint, device=run_device(), max_seq_len=max_seq_len, cuda_graph=False
     )
     alone = Glm5NextForCausalLM(whole.config, device=whole.device, max_seq_len=max_seq_len)
-    tensors = {
-        name: value
-        for shard in checkpoint.glob("*.safetensors")
-        for name, value in load_file(shard).items()
-    }
+    tensors = read_tensors(checkpoint, "cpu", ())
     load_outside(alone, _sample_outside(tensors, alone.device))
     generator = torch.Generator().manual_seed(0)
     ids = torch.randint(whole.config.vocab_size, (1, max_seq_len), generator=generator).to(

@@ -3,8 +3,8 @@ nightly report.
 
 The weights are random: like a model test, the run reads no checkpoint. Qwen3.8-27B (54 GB)
 runs whole. DeepSeek-V4-Flash (156 GB) and GLM-5.3-Flash (337 GB) do not fit one H200, so they
-run one layer at a time (:func:`layer_by_layer`, :func:`glm_layer_by_layer`). A whole-model call
-is timed from an idle device to an idle device.
+run one layer at a time (:func:`deepseek_layer_by_layer`, :func:`glm_layer_by_layer`). A
+whole-model call is timed from an idle device to an idle device.
 The prefills cover ``PREFILL_LENGTHS``, a short, a medium and a long prompt. Decode follows a
 prefill; its steps take one token each with no host read between them, replay CUDA graphs, and
 are timed as one run of ``DECODE_STEPS`` steps, which spreads the run's start from an idle
@@ -182,7 +182,7 @@ def _outside_seconds(
     return prefill, _seconds(graph.replay) / len(tokens)
 
 
-def layer_by_layer(
+def deepseek_layer_by_layer(
     model: DeepseekV4FlashForCausalLM,
     weights_of: Callable[[int], dict[str, torch.Tensor]],
     prompt: torch.Tensor,
@@ -249,7 +249,7 @@ def _deepseek_v4_flash(device: torch.device) -> dict:
     tokens = [
         torch.randint(cfg.vocab_size, (1, 1), generator=g).to(device) for _ in range(DECODE_STEPS)
     ]
-    prefill, decode, logits = layer_by_layer(
+    prefill, decode, logits = deepseek_layer_by_layer(
         model,
         lambda i: _sample_layer(sample, first[kinds[i]], device),
         prompt,
@@ -274,7 +274,7 @@ def glm_layer_by_layer(
     """Run ``model`` one layer at a time on its current device, dropping each layer after use.
 
     Returns the prefill seconds by length and the seconds of one decode step, as
-    :func:`layer_by_layer` does; then the logits of the first ``n`` tokens of ``prompt`` for
+    :func:`deepseek_layer_by_layer` does; then the logits of the first ``n`` tokens of ``prompt`` for
     each ``n`` in ``lengths``, keyed by ``n``, and those of each decode step, which all equal
     ``model.forward``'s. Each prefill length runs through every layer on its own streams. A KDA
     layer's state carries from call to call, so every prefill resets the layer first.

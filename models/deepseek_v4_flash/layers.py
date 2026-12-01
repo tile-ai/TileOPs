@@ -13,10 +13,11 @@ from typing import Any
 
 import torch
 
+from models.causal_lm import FP8Linear
 from models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from models.deepseek_v4_flash.ops import ModelOps, RoPETable
 
-__all__ = ["Attention", "Block", "Compressor", "FP8Linear", "Indexer", "MoE", "Step"]
+__all__ = ["Attention", "Block", "Compressor", "Indexer", "MoE", "Step"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -136,29 +137,6 @@ class Step:
         self.window.copy_(torch.where(slots > start_pos, -1, slots))
         self.starts.fill_(start_pos)
         return dataclasses.replace(self, start_pos=start_pos)
-
-
-class FP8Linear:
-    """A dense linear layer: FP8 e4m3 weight ``[N, K]`` and float32 128x128 block scales."""
-
-    def __init__(self, weight: torch.Tensor, scale: torch.Tensor) -> None:
-        self.weight = weight
-        self.scale = scale
-
-    def __call__(
-        self, ops: ModelOps, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
-    ) -> torch.Tensor:
-        """Return ``x @ weight^T`` in bfloat16 for 2-D bfloat16 ``x``, which is quantized per
-        1x128 to FP8 with power-of-two scales, or for the codes and float32 scales of that
-        quantization, which layers reading one input share."""
-        q, s = ops.act_quant(x)[:2] if isinstance(x, torch.Tensor) else x
-        return ops.gemm_fp8(q, self.weight, s, self.scale)
-
-    def rows(self, start: int, stop: int) -> FP8Linear:
-        """The layer of output rows ``[start, stop)``, viewing this one's weight and scales;
-        ``start`` must open a 128-row scale block, as the loader's stacking ensures, so the
-        view's scales are its own."""
-        return FP8Linear(self.weight[start:stop], self.scale[start // 128 : -(-stop // 128)])
 
 
 class Compressor:

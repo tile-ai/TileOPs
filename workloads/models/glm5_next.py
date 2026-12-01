@@ -21,6 +21,7 @@ from pathlib import Path
 
 import torch
 
+from workloads.models.checkpoint import dequant_blocks, read_tensors
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
 __all__ = [
@@ -155,13 +156,6 @@ _PREFIX = "model.language_model."
 _VISION = "model.visual."
 _BLOCK = 128
 _FP8_MAX = 448.0
-
-
-def _dequantize(codes: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """The float32 weight ``codes`` and its 128 x 128 block ``scale`` hold."""
-    return (codes.float() * scale.repeat_interleave(_BLOCK, 0).repeat_interleave(_BLOCK, 1)).view(
-        codes.shape
-    )
 
 
 def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
@@ -346,20 +340,11 @@ def torch_paths() -> contextlib.AbstractContextManager[Counter]:
 def _read(path: Path, device: torch.device | str) -> dict[str, torch.Tensor]:
     """The text decoder's tensors of the checkpoint at ``path``, named relative to
     ``model.language_model.``; ``lm_head.weight`` keeps its name."""
-    from safetensors import safe_open
-
     config = json.loads((path / "config.json").read_text())["text_config"]
+    # The vision tower and the MTP layer, which the text model does not read.
     mtp = f"{_PREFIX}layers.{config['num_hidden_layers']}."
-    weight_map = json.loads((path / "model.safetensors.index.json").read_text())["weight_map"]
-    tensors = {}
-    for shard in sorted(set(weight_map.values())):
-        with safe_open(str(path / shard), framework="pt", device=str(device)) as f:
-            for name in f.keys():
-                # The vision tower and the MTP layer, which the text model does not read.
-                if name.startswith(("model.visual.", mtp)):
-                    continue
-                tensors[name.removeprefix(_PREFIX)] = f.get_tensor(name)
-    return tensors
+    tensors = read_tensors(path, device, ("model.visual.", mtp))
+    return {name.removeprefix(_PREFIX): t for name, t in tensors.items()}
 
 
 def _state(tensors: dict[str, torch.Tensor], config, dtype: torch.dtype) -> dict:
@@ -388,7 +373,7 @@ def _state(tensors: dict[str, torch.Tensor], config, dtype: torch.dtype) -> dict
         if name.endswith("weight_scale_inv"):
             continue
         base = name.removesuffix(".weight")
-        weights[name] = _dequantize(x, tensors[base + ".weight_scale_inv"]) if base in fp8 else x
+        weights[name] = dequant_blocks(x, tensors[base + ".weight_scale_inv"]) if base in fp8 else x
     state = {}
     for i in range(config.num_hidden_layers):
         p = f"layers.{i}."
