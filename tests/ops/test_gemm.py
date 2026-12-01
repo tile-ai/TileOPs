@@ -1228,13 +1228,37 @@ def test_gemm_fp8_without_tma_or_wgmma(scale_mode: str) -> None:
     check(workload, GEMMFP8FwdOp(), *workload.gen_inputs())
 
 
+def _check_consumer_barriers(op: GEMMFP8FwdOp) -> None:
+    """Each consumer warpgroup of the block-scaled FP8 programs ``op`` ran reaches no barrier in
+    its K loop; in the wave program, the consumers meet right after the TMA store wait.
+
+    Barrier 10, before the 1D2D K loop, publishes ``scale_b`` staged for fewer than 16 K blocks.
+    """
+    checked = 0
+    for kernel in op.iter_kernels():
+        if type(kernel) not in (GEMMFP81D2DFwdKernel, GEMMFP8Block128WaveFwdKernel):
+            continue
+        checked += 1
+        source = kernel._compile(kernel.config).get_kernel_source()
+        for consumer in source.split("warpgroup_reg_alloc")[1:]:
+            k_loop = consumer[: consumer.rindex("wgmma")]
+            k_loop = k_loop.rpartition("__sync_thread_partial(10, ")[2]
+            assert "__sync_thread" not in k_loop and "__syncthreads" not in k_loop
+            if type(kernel) is GEMMFP8Block128WaveFwdKernel:
+                epilogue = consumer.split("tl::tma_store_wait<0, true>();", 1)[1]
+                assert epilogue.lstrip().startswith("tl::__sync_thread_partial(")
+    assert checked, "no block-scaled FP8 program served the call"
+
+
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
 def test_gemm_fp8_1d2d_shared_epilogue_matches_reference() -> None:
     """Per-block scales preserve the complete output of a narrow projection."""
     workload = GEMMFP8Workload(128, 2112, 7168, torch.float8_e4m3fn, "block128x128")
-    check(workload, GEMMFP8FwdOp(target=BUILTIN), *workload.gen_inputs())
+    op = GEMMFP8FwdOp(target=BUILTIN)
+    check(workload, op, *workload.gen_inputs())
+    _check_consumer_barriers(op)
 
 
 @pytest.mark.in_tree_kernels
@@ -1249,7 +1273,9 @@ def test_gemm_fp8_1d2d_shared_epilogue_matches_reference() -> None:
 def test_gemm_fp8_1d1d_wave_matches_reference(m: int, n: int, k: int) -> None:
     """Per-row weight scales preserve every output on tall projections."""
     workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, "block128")
-    check(workload, GEMMFP8FwdOp(target=BUILTIN), *workload.gen_inputs())
+    op = GEMMFP8FwdOp(target=BUILTIN)
+    check(workload, op, *workload.gen_inputs())
+    _check_consumer_barriers(op)
 
 
 @pytest.mark.in_tree_kernels
@@ -1266,7 +1292,9 @@ def test_gemm_fp8_1d1d_wave_matches_reference(m: int, n: int, k: int) -> None:
 def test_gemm_fp8_1d2d_wave_matches_reference(m: int, n: int, k: int) -> None:
     """Per-block weight scales preserve every output on tall and wide projections."""
     workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, "block128x128")
-    check(workload, GEMMFP8FwdOp(target=BUILTIN), *workload.gen_inputs())
+    op = GEMMFP8FwdOp(target=BUILTIN)
+    check(workload, op, *workload.gen_inputs())
+    _check_consumer_barriers(op)
 
 
 _FITTED_WAVE = {
@@ -1293,14 +1321,18 @@ _ONE_ROUND_OF_NARROW_TILES = (200, 512, 4096)
             *_ONE_ROUND_OF_NARROW_TILES, marks=pytest.mark.full, id="one-round-of-narrow-tiles"
         ),
         pytest.param(200, 512, 2048, marks=pytest.mark.full, id="one-scale-a-group"),
+        pytest.param(128, 256, 512, marks=pytest.mark.full, id="scale-b-before-k-loop"),
     ],
 )
 def test_gemm_fp8_1d2d_uncalibrated_matches_reference(m: int, n: int, k: int) -> None:
     """Block-scaled calls on shapes no board calibrated keep every output across row and column
-    tails, a partial last K block, short and long contractions, and grids of one round whose
-    ``scale_a`` is staged in several groups or in one."""
+    tails, a partial last K block, short and long contractions, grids of one round whose
+    ``scale_a`` is staged in several groups or in one, and a contraction short enough that the
+    1D2D program stages ``scale_b`` before its K loop."""
     workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, "block128x128")
-    check(workload, GEMMFP8FwdOp(target=BUILTIN), *workload.gen_inputs())
+    op = GEMMFP8FwdOp(target=BUILTIN)
+    check(workload, op, *workload.gen_inputs())
+    _check_consumer_barriers(op)
 
 
 @pytest.mark.parametrize(

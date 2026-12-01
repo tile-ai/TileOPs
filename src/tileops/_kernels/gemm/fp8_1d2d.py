@@ -143,6 +143,10 @@ def _gemm_fp8_1d2d_kernel(
     The K loop runs in groups of ``scale_a_group`` K-steps, one ``scale_a`` staging
     each; ``group_unroll`` is how many groups one unrolled iteration covers.
     ``block_m`` is 64 or 128: one consumer warpgroup per 64 rows of the tile.
+
+    The program is built without TileLang's thread storage sync: its mbarriers and named barriers
+    order every shared-memory access, so a new shared buffer that threads write needs its own
+    barrier.
     """
     half_m = 64
     block_k = 128
@@ -152,7 +156,10 @@ def _gemm_fp8_1d2d_kernel(
 
     @tilelang.jit(
         out_idx=[-1],
-        pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
+        pass_configs={
+            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+            tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        },
         # Not CUDA_COMPILE_FLAGS: its -DNDEBUG changes ptxas's register allocation and
         # schedule for the 64x16 tile.
         compile_flags=[
