@@ -1,25 +1,36 @@
-"""Glm5NextForCausalLM against Hugging Face transformers' ``glm5_next`` text model run on torch only.
+"""Glm5NextForCausalLM and Glm5NextForConditionalGeneration against Hugging Face transformers'
+``glm5_next`` model run on torch only.
 
-A four-layer model at GLM-5.3-Flash's widths, on random weights, is loaded by both: KDA with a
-dense MLP, then sparse attention, KDA and sparse attention again, each with routed experts.
-HF runs in float32, the truth, and in bfloat16; ``check_within_rounding`` bounds this model's
-L2 distance from HF float32 over all calls by twice HF bfloat16's.
+A four-layer text model at GLM-5.3-Flash's widths, on random weights, is loaded by both: KDA with
+a dense MLP, then sparse attention, KDA and sparse attention again, each with routed experts; the
+multimodal model adds the published vision encoder, also on random weights. HF runs in float32,
+the truth, and in bfloat16; ``check_within_rounding`` bounds this model's L2 distance from HF
+float32 over all calls by twice HF bfloat16's.
 """
 
 import pytest
 import torch
 
-from models.glm5_next import Glm5NextConfig, Glm5NextForCausalLM
+from models.glm5_next import (
+    Glm5NextConfig,
+    Glm5NextForCausalLM,
+    Glm5NextForConditionalGeneration,
+    Glm5NextMultimodalConfig,
+)
 from models.glm5_next.layers import Indexer, KimiDeltaAttention
 from tests.models.conftest import Recorded
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
 from workloads.models.glm5_next import (
     GLM5_3_FLASH_CONFIG,
+    GLM5_3_FLASH_VISION_CONFIG,
     ReferenceRequest,
+    multimodal_reference_model,
     random_checkpoint,
+    random_vision_checkpoint,
     reference_model,
     torch_paths,
+    vision_reference_model,
 )
 from workloads.models.rounding import check_argmax_within_rounding, check_within_rounding
 
@@ -508,3 +519,316 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
         torch.testing.assert_close(actual, reference, atol=0, rtol=0)
     assert alone.layers == [None] * whole.config.num_hidden_layers
     assert set(prefill) == set(lengths) and min(prefill.values()) > 0 and decode > 0
+
+
+# The multimodal model: the small text model with the published vision encoder. Its placeholder
+# and span tokens are moved into the small vocabulary.
+_VISION = GLM5_3_FLASH_VISION_CONFIG
+_IMAGE, _VIDEO_START, _VIDEO_END, _IMAGE_START, _IMAGE_END = 1000, 1001, 1002, 1003, 1004
+_MULTIMODAL = {
+    **_SMALL,
+    "vision_config": _VISION,
+    "image_token_id": _IMAGE,
+    "video_token_id": 1005,
+    "image_start_token_id": _IMAGE_START,
+    "image_end_token_id": _IMAGE_END,
+    "video_start_token_id": _VIDEO_START,
+    "video_end_token_id": _VIDEO_END,
+}
+# Two images of other sizes and a two-frame video, as (t, h, w) patches.
+_IMAGES, _VIDEOS = [[1, 16, 20], [1, 8, 12]], [[2, 8, 8]]
+
+
+def _vision(**changes) -> dict:
+    return {**GLM5_3_FLASH_CONFIG, "vision_config": {**_VISION, **changes}}
+
+
+def test_multimodal_config_reads_the_published_config():
+    cfg = Glm5NextMultimodalConfig.from_hf(_vision())
+    assert cfg.text == Glm5NextConfig.from_hf(GLM5_3_FLASH_CONFIG)
+    v = cfg.vision
+    assert (v.depth, v.hidden_size, v.head_dim, v.intermediate_size) == (24, 1024, 64, 4096)
+    assert (v.out_hidden_size, v.projection_intermediate_size, v.patch_dim) == (4096, 10240, 1176)
+    assert (v.spatial_merge_size, v.swiglu_limit, v.rope_theta) == (2, 10.0, 10000.0)
+    assert (cfg.image_token_id, cfg.video_start_token_id, cfg.video_end_token_id) == (
+        154854,
+        154832,
+        154833,
+    )
+    axial = _vision(rope_parameters={"rope_type": "axial", "rope_theta": 500.0})
+    assert Glm5NextMultimodalConfig.from_hf(axial).vision.rope_theta == 500.0
+
+
+@pytest.mark.parametrize(
+    ("config", "match"),
+    [
+        pytest.param(GLM5_3_FLASH_CONFIG["text_config"], "model_type", id="text-only"),
+        pytest.param(_vision(model_type="glm4v"), "model_type", id="vision-model-type"),
+        pytest.param(_vision(hidden_act="gelu"), "hidden_act", id="activation"),
+        pytest.param(_vision(attention_bias=False), "attention_bias", id="no-bias"),
+        pytest.param(
+            _vision(rope_parameters={"rope_type": "default"}), "rope_parameters", id="rope"
+        ),
+        pytest.param(_vision(out_hidden_size=1536), "out_hidden_size", id="out-width"),
+        pytest.param(_vision(num_heads=512), "multiple of 4", id="head-dim"),
+        pytest.param(_vision(num_heads=3), "whole number of heads", id="ragged-heads"),
+    ],
+)
+def test_multimodal_config_refuses_what_the_model_does_not_compute(config, match):
+    with pytest.raises(ValueError, match=match):
+        Glm5NextMultimodalConfig.from_hf(config)
+
+
+# The tiny text model with a one-block vision encoder narrow enough to feed it; no kernel runs.
+_TINY_MULTIMODAL = {
+    **_TINY,
+    "vision_config": {
+        **_VISION,
+        "depth": 1,
+        "hidden_size": 64,
+        "num_heads": 4,
+        "intermediate_size": 64,
+        "out_hidden_size": 128,
+        "projection_intermediate_size": 128,
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        pytest.param("extra", "vision encoder: unused tensors", id="extra"),
+        pytest.param(
+            "missing", "vision encoder: missing tensor 'blocks.0.attn.qkv.bias'", id="missing"
+        ),
+    ],
+)
+def test_from_pretrained_refuses_a_vision_tensor_it_does_not_read_or_find(tmp_path, change, match):
+    tensors = {
+        **random_checkpoint(_TINY_MULTIMODAL, seed=0),
+        **random_vision_checkpoint(_TINY_MULTIMODAL["vision_config"], seed=1),
+    }
+    if change == "extra":
+        tensors["model.visual.merger.proj.bias"] = torch.zeros(128, dtype=torch.bfloat16)
+    else:
+        del tensors["model.visual.blocks.0.attn.qkv.bias"]
+    write_checkpoint(tmp_path, _TINY_MULTIMODAL, tensors)
+    with pytest.raises(ValueError, match=match):
+        Glm5NextForConditionalGeneration.from_pretrained(
+            tmp_path, device=run_device(), max_seq_len=64
+        )
+
+
+@pytest.fixture(scope="module")
+def multimodal_checkpoint(tmp_path_factory):
+    """The multimodal model's checkpoint directory."""
+    path = tmp_path_factory.mktemp("glm5_next-multimodal")
+    tensors = {
+        **random_checkpoint(_MULTIMODAL, seed=0),
+        **random_vision_checkpoint(_VISION, seed=1),
+    }
+    write_checkpoint(path, _MULTIMODAL, tensors)
+    return path
+
+
+def _pixels(grids: list[list[int]], seed: int) -> torch.Tensor:
+    """Normalized pixel values of the patches of ``grids``, float32 as the processor gives."""
+    patches = sum(t * h * w for t, h, w in grids)
+    g = torch.Generator().manual_seed(seed)
+    return torch.randn(patches, _VISION["in_channels"] * 2 * 14 * 14, generator=g)
+
+
+def _inputs() -> dict:
+    """The pixel values and grids of ``_IMAGES`` and ``_VIDEOS``, on the run device."""
+    device = run_device()
+    return {
+        "pixel_values": _pixels(_IMAGES, seed=4).to(device),
+        "image_grid_thw": torch.tensor(_IMAGES, device=device),
+        "pixel_values_videos": _pixels(_VIDEOS, seed=5).to(device),
+        "video_grid_thw": torch.tensor(_VIDEOS, device=device),
+    }
+
+
+def _prompt(seed: int) -> list[int]:
+    """Text, the first image, text, the video, text, the second image and text, written as the
+    processor writes them: each image or frame a run of one placeholder per merged token
+    between its start and end tokens, the video's frames, each followed by its timestamp's
+    text, between the video's start and end tokens."""
+    g = torch.Generator().manual_seed(seed)
+
+    def text(n: int) -> list[int]:
+        return torch.randint(0, _IMAGE, (n,), generator=g).tolist()
+
+    def image(h: int, w: int) -> list[int]:
+        return [_IMAGE_START] + [_IMAGE] * (h * w // 4) + [_IMAGE_END]
+
+    (_, h, w), (_, h2, w2) = _IMAGES
+    frames, vh, vw = _VIDEOS[0]
+    video = [_VIDEO_START]
+    for _ in range(frames):
+        video += image(vh, vw) + text(3)
+    video.append(_VIDEO_END)
+    return text(9) + image(h, w) + text(5) + video + text(4) + image(h2, w2) + text(6)
+
+
+@pytest.mark.sm90
+def test_vision_blocks_and_tokens_match_hf(multimodal_checkpoint):
+    """The two images and the video's two frames in one call, each frame attending to its own
+    patches: every block's output stream and the merged tokens."""
+    mine = Glm5NextForConditionalGeneration.from_pretrained(
+        multimodal_checkpoint, device=run_device(), max_seq_len=64
+    )
+    encoder = mine.visual
+    streams = []
+    encoder.blocks = [
+        Recorded(block, lambda out, *_: streams.append(out[0].float() + out[1].float()))
+        for block in encoder.blocks
+    ]
+    grids = _IMAGES + _VIDEOS
+    pixels = _pixels(grids, seed=6).to(run_device())
+    with torch.inference_mode(), torch.accelerator.device_index(mine.device.index):
+        tokens = encoder(pixels, encoder.patches(pixels, grids))
+    assert tokens.shape == (sum(t * h * w for t, h, w in grids) // 4, 4096)
+    refs = []
+    for dtype in (torch.float32, torch.bfloat16):
+        ref = vision_reference_model(multimodal_checkpoint, dtype, run_device())
+        blocks = []
+        for block in ref.blocks:
+            block.register_forward_hook(lambda _m, _a, out, r=blocks: r.append(out.float()))
+        with torch.inference_mode():
+            out = ref(pixels.to(dtype), grid_thw=torch.tensor(grids, device=run_device()))
+        refs.append((blocks, out.pooler_output.float()))
+        del ref
+    (exact_blocks, exact), (rounded_blocks, rounded) = refs
+    for i, block_out in enumerate(streams):
+        check_within_rounding(
+            [block_out], [exact_blocks[i]], [rounded_blocks[i]], f"vision block {i} outputs"
+        )
+    check_within_rounding([tokens], [exact], [rounded], "merged tokens")
+
+
+# The prompt's 176 tokens: the first image's placeholders are positions 10 to 89, the video's
+# frames' 98 to 113 and 119 to 134. The first chunk ends inside the first image, the second
+# between the video's frames: each kind of token is placed over two calls, and the video's span
+# stays open across a call.
+_MULTIMODAL_CHUNKS = [40, 76, 60]
+
+
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    "kinds", [("image", "video"), ("image",)], ids=["images-and-video", "images-only"]
+)
+def test_multimodal_layers_and_logits_match_hf(multimodal_checkpoint, kinds):
+    """A prompt of two images and a two-frame video, prefilled in three chunks, then decode
+    steps: every text layer's output streams over the prompt and the logits of the prompt's
+    last token and of every decode step, against HF's ``Glm5NextModel`` taking the prompt in
+    one call. Given the images only, the video's placeholders keep their token's embedding."""
+    prompt = _prompt(seed=7)
+    decode_steps = 4
+    assert sum(_MULTIMODAL_CHUNKS) == len(prompt)
+    g = torch.Generator().manual_seed(8)
+    tokens = torch.randint(0, _IMAGE, (1, decode_steps), generator=g).to(run_device())
+    ids = torch.tensor([prompt], device=run_device())
+    inputs = {
+        name: v
+        for name, v in _inputs().items()
+        if ("video" if "video" in name else "image") in kinds
+    }
+    mine = Glm5NextForConditionalGeneration.from_pretrained(
+        multimodal_checkpoint, device=run_device(), max_seq_len=256, cuda_graph=False
+    )
+    records = [[] for _ in mine.layers]
+    mine.layers = [
+        Recorded(layer, lambda out, *_, r=r: r.append(out.unsqueeze(0).float()))
+        for layer, r in zip(mine.layers, records, strict=True)
+    ]
+    start, logits = 0, []
+    for i, n in enumerate(_MULTIMODAL_CHUNKS):
+        out = mine(ids[:, start : start + n], start, **(inputs if i == 0 else {}))
+        start += n
+    logits.append(out)
+    for t in range(decode_steps):
+        logits.append(mine(tokens[:, t : t + 1], start + t))
+    layers = [
+        [torch.cat(r[: len(_MULTIMODAL_CHUNKS)], dim=1), *r[len(_MULTIMODAL_CHUNKS) :]]
+        for r in records
+    ]
+    refs = []
+    with torch_paths():
+        for dtype in (torch.float32, torch.bfloat16):
+            ref = ReferenceRequest(
+                multimodal_reference_model(multimodal_checkpoint, dtype, run_device())
+            )
+            ref_logits = [ref(ids, 0, **inputs)]
+            ref_layers = [[layer] for layer in ref.layers]
+            for t in range(decode_steps):
+                ref_logits.append(ref(tokens[:, t : t + 1], len(prompt) + t))
+                for record, layer in zip(ref_layers, ref.layers, strict=True):
+                    record.append(layer)
+            refs.append((ref_logits, ref_layers))
+            del ref
+    (exact_logits, exact_layers), (rounded_logits, rounded_layers) = refs
+    for i, outs in enumerate(layers):
+        check_within_rounding(outs, exact_layers[i], rounded_layers[i], f"layer {i} outputs")
+    check_within_rounding(logits, exact_logits, rounded_logits, "logits")
+
+
+@pytest.mark.sm90
+def test_multimodal_generate_takes_the_hf_argmax(multimodal_checkpoint):
+    """``generate`` from the prompt with its images and video: each token's HF float32 logit,
+    given the tokens before it, is the HF float32 maximum to within twice HF bfloat16's largest
+    logit error."""
+    prompt = _prompt(seed=9)
+    inputs = _inputs()
+    mine = Glm5NextForConditionalGeneration.from_pretrained(
+        multimodal_checkpoint, device=run_device(), max_seq_len=256
+    )
+    out = mine.generate(prompt, 6, eos_token_id=-1, **inputs)
+    with torch_paths():
+        exact, rounded = (
+            ReferenceRequest(multimodal_reference_model(multimodal_checkpoint, dtype, run_device()))
+            for dtype in (torch.float32, torch.bfloat16)
+        )
+        ids = torch.tensor([prompt + out[:-1]], device=run_device())
+        steps = [(ids[:, : len(prompt)], 0, inputs)]
+        steps += [(ids[:, pos : pos + 1], pos, {}) for pos in range(len(prompt), ids.shape[1])]
+        for token, (step, pos, given) in zip(out, steps, strict=True):
+            check_argmax_within_rounding(
+                token,
+                exact(step, pos, **given)[0],
+                rounded(step, pos, **given)[0],
+                f"position {pos}",
+            )
+
+
+@pytest.mark.sm90
+def test_forward_refuses_images_it_cannot_place(multimodal_checkpoint):
+    """Pixel values without their grid, a grid of no frames, other than the pixel values' or of
+    a ragged merge block, images after the first call, more placeholders than tokens in one call
+    or over two, and a decode step before every token is placed."""
+    mine = Glm5NextForConditionalGeneration.from_pretrained(
+        multimodal_checkpoint, device=run_device(), max_seq_len=64
+    )
+    one = _pixels([[1, 2, 2]], seed=10).to(run_device())
+    image = [_IMAGE_START, _IMAGE, _IMAGE_END]
+    ids = torch.tensor([[7, *image, 8]], device=run_device())
+    with pytest.raises(ValueError, match="come together"):
+        mine(ids, 0, pixel_values=one)
+    with pytest.raises(ValueError, match="names no frames"):
+        mine(ids, 0, pixel_values=one, image_grid_thw=[[0, 2, 2]])
+    with pytest.raises(ValueError, match="are not the 8 x 1176 patches"):
+        mine(ids, 0, pixel_values=one, image_grid_thw=[[2, 2, 2]])
+    with pytest.raises(ValueError, match="not whole 2 x 2 merge blocks"):
+        mine(ids, 0, pixel_values=_pixels([[1, 2, 3]], seed=10), image_grid_thw=[[1, 2, 3]])
+    mine(ids, 0)
+    with pytest.raises(ValueError, match="first call"):
+        mine(ids[:, :1], ids.shape[1], pixel_values=one, image_grid_thw=[[1, 2, 2]])
+    two = torch.tensor([[7, *image, *image]], device=run_device())
+    with pytest.raises(ValueError, match="more image placeholders than the 1 image tokens"):
+        mine(two, 0, pixel_values=one, image_grid_thw=[[1, 2, 2]])
+    mine(two[:, :3], 0, pixel_values=one, image_grid_thw=[[1, 2, 2]])
+    with pytest.raises(ValueError, match="more image placeholders than the 1 image tokens"):
+        mine(two[:, 3:], 3)
+    mine(two[:, :3], 0, pixel_values=_pixels([[1, 2, 4]], seed=10), image_grid_thw=[[1, 2, 4]])
+    with pytest.raises(ValueError, match="decode step before"):
+        mine(two[:, 3:4], 3)

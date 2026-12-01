@@ -143,16 +143,18 @@ class CausalLM:
         max_new_tokens: int,
         *,
         eos_token_id: int | Sequence[int] | None = None,
+        **inputs: Any,
     ) -> list[int]:
         """Greedily extend one prompt by up to ``max_new_tokens`` tokens; stops after an EOS
         token (``config.eos_token_id`` unless given) or once prompt and new tokens fill
-        ``max_seq_len``."""
+        ``max_seq_len``. ``inputs`` are the keywords of the prompt's call to ``forward``, such
+        as a multimodal model's images."""
         if max_new_tokens < 0:
             raise ValueError(f"max_new_tokens must be >= 0, got {max_new_tokens}")
         eos = self.config.eos_token_id if eos_token_id is None else eos_token_id
         eos_ids = {eos} if isinstance(eos, int) else set(eos)
         tokens = torch.tensor([list(prompt_ids)], dtype=torch.long, device=self.device)
-        logits = self.forward(tokens, 0)
+        logits = self.forward(tokens, 0, **inputs)
         pos = tokens.shape[1]
         budget = min(max_new_tokens, self.max_seq_len - pos)
         out: list[int] = []

@@ -1,9 +1,15 @@
-"""The GLM-5.3-Flash text decoder composed from TileOPs ops.
+"""GLM-5.3-Flash composed from TileOPs ops: the text decoder, alone or with its vision encoder.
 
 GLM-5.3-Flash ships as Hugging Face ``model_type`` ``glm5_next``.
 """
 
-from models.glm5_next.config import Glm5NextConfig
-from models.glm5_next.model import Glm5NextForCausalLM
+from models.glm5_next.config import Glm5NextConfig, Glm5NextMultimodalConfig, Glm5NextVisionConfig
+from models.glm5_next.model import Glm5NextForCausalLM, Glm5NextForConditionalGeneration
 
-__all__ = ["Glm5NextConfig", "Glm5NextForCausalLM"]
+__all__ = [
+    "Glm5NextConfig",
+    "Glm5NextForCausalLM",
+    "Glm5NextForConditionalGeneration",
+    "Glm5NextMultimodalConfig",
+    "Glm5NextVisionConfig",
+]

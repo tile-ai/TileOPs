@@ -1,4 +1,5 @@
-"""Hugging Face transformers' ``glm5_next`` text model, the reference for ``models/glm5_next``.
+"""Hugging Face transformers' ``glm5_next`` model, the reference for ``models/glm5_next``: its text
+model, its vision encoder, and the two together.
 
 The model runs on its pure-torch paths only: ``torch_paths`` swaps the KDA, causal-conv1d and
 attention functions of ``modeling_glm5_next``, which import fla and causal_conv1d kernels when
@@ -24,18 +25,22 @@ from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
 __all__ = [
     "GLM5_3_FLASH_CONFIG",
+    "GLM5_3_FLASH_VISION_CONFIG",
     "ReferenceRequest",
+    "multimodal_reference_model",
     "random_checkpoint",
+    "random_vision_checkpoint",
     "reference_model",
     "torch_paths",
+    "vision_reference_model",
 ]
 
 _LAYERS = 45
 _DSA_LAYERS = tuple(range(3, _LAYERS, 4))
 
-# GLM-5.3-Flash's published ``config.json``, its vision part and the quantization config's list
-# of unquantized modules left out: the checkpoint's ``weight_scale_inv`` tensors name the
-# quantized ones.
+# GLM-5.3-Flash's published ``config.json``, its vision part (``GLM5_3_FLASH_VISION_CONFIG``) and
+# the quantization config's list of unquantized modules left out: the checkpoint's
+# ``weight_scale_inv`` tensors name the quantized ones.
 GLM5_3_FLASH_CONFIG = {
     "architectures": ["Glm5NextForConditionalGeneration"],
     "model_type": "glm5_next",
@@ -124,7 +129,30 @@ GLM5_3_FLASH_CONFIG = {
     },
 }
 
+# The published config's ``vision_config``.
+GLM5_3_FLASH_VISION_CONFIG = {
+    "attention_bias": True,
+    "attention_dropout": 0.0,
+    "depth": 24,
+    "hidden_act": "silu",
+    "hidden_size": 1024,
+    "image_size": 448,
+    "in_channels": 3,
+    "initializer_range": 0.02,
+    "intermediate_size": 4096,
+    "model_type": "glm5_next_vision",
+    "num_heads": 16,
+    "out_hidden_size": 4096,
+    "patch_size": 14,
+    "projection_intermediate_size": 10240,
+    "rms_norm_eps": 1e-05,
+    "spatial_merge_size": 2,
+    "swiglu_limit": 10.0,
+    "temporal_patch_size": 2,
+}
+
 _PREFIX = "model.language_model."
+_VISION = "model.visual."
 _BLOCK = 128
 _FP8_MAX = 448.0
 
@@ -236,6 +264,56 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
             fp8(m + "shared_experts.gate_proj", shared, hidden)
             fp8(m + "shared_experts.up_proj", shared, hidden)
             fp8(m + "shared_experts.down_proj", hidden, shared)
+    return t
+
+
+def random_vision_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
+    """Random bfloat16 tensors under the names and shapes of a GLM-5.3-Flash checkpoint's vision
+    encoder, for the ``vision_config`` ``config``. Weights are scaled by ``fan_in ** -0.5``,
+    biases are ``N(0, 0.1)`` and norm weights ``1 + N(0, 0.1)``."""
+    g = torch.Generator().manual_seed(seed)
+    dim, inter = config["hidden_size"], config["intermediate_size"]
+    out, proj_inter = config["out_hidden_size"], config["projection_intermediate_size"]
+    merge = config["spatial_merge_size"]
+    patch = (config["in_channels"], config["temporal_patch_size"], *[config["patch_size"]] * 2)
+    head_dim = dim // config["num_heads"]
+
+    def randn(*shape: int, std: float = 1.0, mean: float = 0.0) -> torch.Tensor:
+        return (torch.randn(shape, generator=g) * std + mean).to(torch.bfloat16)
+
+    t = {}
+
+    def linear(name: str, out_features: int, *in_shape: int, bias: bool = True) -> None:
+        fan_in = 1
+        for d in in_shape:
+            fan_in *= d
+        t[f"{_VISION}{name}.weight"] = randn(out_features, *in_shape, std=fan_in**-0.5)
+        if bias:
+            t[f"{_VISION}{name}.bias"] = randn(out_features, std=0.1)
+
+    def norm(name: str, size: int) -> None:
+        t[f"{_VISION}{name}.weight"] = randn(size, std=0.1, mean=1.0)
+
+    linear("patch_embed.proj", dim, *patch)
+    for i in range(config["depth"]):
+        p = f"blocks.{i}."
+        norm(p + "norm1", dim)
+        norm(p + "norm2", dim)
+        linear(p + "attn.qkv", 3 * dim, dim)
+        norm(p + "attn.q_norm", head_dim)
+        norm(p + "attn.k_norm", head_dim)
+        linear(p + "attn.proj", dim, dim)
+        linear(p + "mlp.gate_proj", inter, dim)
+        linear(p + "mlp.up_proj", inter, dim)
+        linear(p + "mlp.down_proj", dim, inter)
+    norm("post_layernorm", dim)
+    linear("downsample", out, dim, merge, merge)
+    linear("merger.proj", out, out, bias=False)
+    norm("merger.post_projection_norm", out)
+    t[f"{_VISION}merger.post_projection_norm.bias"] = randn(out, std=0.1)
+    linear("merger.gate_proj", proj_inter, out, bias=False)
+    linear("merger.up_proj", proj_inter, out, bias=False)
+    linear("merger.down_proj", out, proj_inter, bias=False)
     return t
 
 
@@ -385,17 +463,58 @@ def reference_model(path: str | Path, dtype: torch.dtype, device: torch.device |
     return model.eval(), lm_head.eval()
 
 
+def vision_reference_model(path: str | Path, dtype: torch.dtype, device: torch.device | str):
+    """HF's ``Glm5NextVisionModel`` with eager attention, holding the vision encoder of the
+    GLM-5.3-Flash checkpoint at ``path`` in ``dtype`` on ``device``."""
+    from safetensors import safe_open
+    from transformers.models.glm5_next.configuration_glm5_next import Glm5NextVisionConfig
+    from transformers.models.glm5_next.modeling_glm5_next import Glm5NextVisionModel
+
+    path = Path(path)
+    config = Glm5NextVisionConfig(**json.loads((path / "config.json").read_text())["vision_config"])
+    config._attn_implementation = "eager"
+    weight_map = json.loads((path / "model.safetensors.index.json").read_text())["weight_map"]
+    state = {}
+    for shard in sorted(set(weight_map.values())):
+        with safe_open(str(path / shard), framework="pt", device=str(device)) as f:
+            for name in f.keys():
+                if name.startswith(_VISION):
+                    state[name.removeprefix(_VISION)] = f.get_tensor(name).to(dtype)
+    # Built on the device, not on meta: the rotary frequencies are a buffer no state dict holds.
+    with torch.device(device):
+        model = Glm5NextVisionModel(config).to(dtype)
+    model.load_state_dict(state, strict=True)
+    return model.eval()
+
+
+def multimodal_reference_model(path: str | Path, dtype: torch.dtype, device: torch.device | str):
+    """HF's ``Glm5NextModel``, its text model and vision encoder those of
+    :func:`reference_model` and :func:`vision_reference_model`, and the LM head. Returns
+    ``(model, lm_head)``."""
+    from transformers.models.glm5_next.configuration_glm5_next import Glm5NextConfig
+    from transformers.models.glm5_next.modeling_glm5_next import Glm5NextModel
+
+    config = Glm5NextConfig(**json.loads((Path(path) / "config.json").read_text()))
+    with torch.device("meta"):
+        model = Glm5NextModel(config)
+    model.language_model, lm_head = reference_model(path, dtype, device)
+    model.visual = vision_reference_model(path, dtype, device)
+    return model.eval(), lm_head
+
+
 class ReferenceRequest:
-    """One request through a ``reference_model``, call by call, as ``Glm5NextForCausalLM``
-    takes it; records each decoder layer's output streams ``[1, S, hc_mult, hidden]`` and each
-    indexer's selected token indices of the last call in ``layers`` and ``selections``."""
+    """One request through a ``reference_model`` or a ``multimodal_reference_model``, call by
+    call, as ``Glm5NextForCausalLM`` takes it; records each decoder layer's output streams
+    ``[1, S, hc_mult, hidden]`` and each indexer's selected token indices of the last call in
+    ``layers`` and ``selections``."""
 
     def __init__(self, reference) -> None:
         self.model, self.lm_head = reference
         self.cache = None
         self.layers: list[torch.Tensor] = []
         self.selections: dict[int, torch.Tensor] = {}
-        for i, layer in enumerate(self.model.layers):
+        text = getattr(self.model, "language_model", self.model)
+        for i, layer in enumerate(text.layers):
             layer.register_forward_hook(lambda _m, _args, out: self.layers.append(out[0]))
             indexer = getattr(layer.self_attn, "indexer", None)
             if indexer is not None:
@@ -404,14 +523,17 @@ class ReferenceRequest:
                 )
 
     @torch.inference_mode()
-    def __call__(self, input_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """Run ``input_ids`` ``[1, S]`` from ``start_pos``; return the float32 logits of its
-        last token, ``[1, vocab_size]``."""
+    def __call__(self, input_ids: torch.Tensor, start_pos: int, **inputs) -> torch.Tensor:
+        """Run ``input_ids`` ``[1, S]`` from ``start_pos``, with a multimodal model's
+        ``inputs`` (pixel values and grids); return the float32 logits of its last token,
+        ``[1, vocab_size]``."""
         if start_pos == 0:
             self.cache = None
         assert start_pos == (self.cache.get_seq_length() if self.cache is not None else 0)
         device = self.lm_head.weight.device
         self.layers, self.selections = [], {}
-        out = self.model(input_ids=input_ids.to(device), past_key_values=self.cache, use_cache=True)
+        out = self.model(
+            input_ids=input_ids.to(device), past_key_values=self.cache, use_cache=True, **inputs
+        )
         self.cache = out.past_key_values
         return self.lm_head(out.last_hidden_state[:, -1]).float()
