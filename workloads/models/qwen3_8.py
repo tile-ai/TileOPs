@@ -9,14 +9,13 @@ calls each takes. Needs ``transformers`` and ``safetensors``.
 from __future__ import annotations
 
 import contextlib
-import functools
-import inspect
 import json
 from collections import Counter
-from collections.abc import Iterator
 from pathlib import Path
 
 import torch
+
+from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
 __all__ = [
     "QWEN3_8_27B_CONFIG",
@@ -140,40 +139,21 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
     return t
 
 
-@contextlib.contextmanager
-def torch_paths() -> Iterator[Counter]:
+def torch_paths() -> contextlib.AbstractContextManager[Counter]:
     """Run ``modeling_qwen3_5``'s GDN, conv1d and attention functions as pure torch within the
     block; yield a counter of the calls each takes, by function name."""
     from transformers.models.qwen3_5 import modeling_qwen3_5 as m
 
-    names = (
-        "torch_chunk_gated_delta_rule",
-        "torch_recurrent_gated_delta_rule",
-        "causal_conv1d_fn",
-        "causal_conv1d_update",
-        "eager_attention_forward",
+    return shared_torch_paths(
+        m,
+        (
+            "torch_chunk_gated_delta_rule",
+            "torch_recurrent_gated_delta_rule",
+            "causal_conv1d_fn",
+            "causal_conv1d_update",
+            "eager_attention_forward",
+        ),
     )
-    calls: Counter = Counter()
-    saved = {name: getattr(m, name) for name in names}
-
-    def recorded(name: str) -> object:
-        fn = inspect.unwrap(saved[name])
-        assert fn.__module__ == m.__name__, f"{name} resolves to {fn.__module__}.{fn.__name__}"
-
-        @functools.wraps(fn)
-        def run(*args, **kwargs):
-            calls[name] += 1
-            return fn(*args, **kwargs)
-
-        return run
-
-    try:
-        for name in names:
-            setattr(m, name, recorded(name))
-        yield calls
-    finally:
-        for name, fn in saved.items():
-            setattr(m, name, fn)
 
 
 def reference_model(path: str | Path, dtype: torch.dtype, device: torch.device | str):
