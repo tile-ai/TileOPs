@@ -484,9 +484,9 @@ def _gemm_fp8_block128_wave_kernel(
     entry. With ``k_split`` = 2 a tile runs on a two-CTA cluster, each CTA over half of the
     K blocks, and the halves are summed over distributed shared memory.
 
-    The program is built without TileLang's thread storage sync: its mbarriers and the
-    epilogue's explicit barriers order every shared-memory access, so a new shared buffer that
-    threads write needs its own barrier.
+    TileLang's thread storage sync is enabled alongside the explicit pipeline and epilogue
+    barriers. Shared operands only read by K-loop helpers must use read-only ``T.access_ptr``
+    ranges; ``T.address_of`` also implies writes and introduces redundant K-loop barriers.
 
     Args:
         m: Rows of ``a`` and of the output.
@@ -536,7 +536,6 @@ def _gemm_fp8_block128_wave_kernel(
         out_idx=[-1],
         pass_configs={
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
-            tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("fp8_1d2d_helper.h")],
     )
@@ -713,12 +712,14 @@ def _gemm_fp8_block128_wave_kernel(
         @T.macro
         def wave_wgmma(partial, a_wave, b_smem, slot, consumer_wg):
             """Issue one 128-row wave's WGMMA over a K block into ``partial``."""
+            # WGMMA only reads the shared operands; an opaque pointer would also
+            # imply writes and force consumer barriers inside the K loop.
             T.call_extern(
                 "handle",
                 f"tileops::fp8_wave_wgmma_64x{block_n}",
                 partial.data,
-                T.address_of(a_wave[slot, 0, 0]),
-                T.address_of(b_smem[slot, 0, 0]),
+                T.access_ptr(a_wave[slot, 0, 0], "r", wave_m * block_k),
+                T.access_ptr(b_smem[slot, 0, 0], "r", block_n * block_k),
                 consumer_wg[0],
             )
 
@@ -815,7 +816,7 @@ def _gemm_fp8_block128_wave_kernel(
                     final.data,
                     partial.data,
                     row_scales[0].data,
-                    T.address_of(scale_b_ring[buf, 0, col]),
+                    T.access_ptr(scale_b_ring[buf, 0, col], "r", (block_n - 1) * scale_group + 1),
                 )
             else:
                 for i, j in T.Parallel(wave_m, block_n):
