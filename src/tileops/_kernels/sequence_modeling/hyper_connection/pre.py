@@ -39,6 +39,10 @@ __all__ = ["HyperConnectionPreKernel"]
 # shared-memory count agree on it.
 _STEP = 64
 
+# Channels one block of the one-launch program multiplies by ``fn``. The last block sums
+# every block's partial in order on the call's critical path, so a wider span means fewer
+# partials to sum; it stays narrow enough that ``n * C`` still spreads ``fn``'s read over
+# many blocks.
 _DECODE_SPAN = 256
 
 
@@ -577,6 +581,9 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
     # before is consumed. ``refusal`` refuses a device that cannot hold them; ``_launch``
     # lowers the ring to what the device holds.
     _MIN_STAGES = 2
+    # The one-launch program's writer threads keep every token's streams in registers and
+    # its last block runs one warp per token, so its cost grows with the tokens; it serves
+    # decode's one or two, and longer calls take the projection program.
     _DECODE_TOKENS = 2
 
     @classmethod
