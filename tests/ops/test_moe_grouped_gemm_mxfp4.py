@@ -1393,6 +1393,13 @@ def test_mxfp4_grouped_gemm_decode_stores_each_run_and_no_other_row() -> None:
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
+    ("row", "step"),
+    [
+        pytest.param(70, 2, id="row-g-box-0"),
+        pytest.param(78, 13, id="row-g8-box-3"),
+    ],
+)
+@pytest.mark.parametrize(
     ("sizes", "n", "k", "expert"),
     [
         pytest.param(
@@ -1404,20 +1411,23 @@ def test_mxfp4_grouped_gemm_decode_stores_each_run_and_no_other_row() -> None:
     ],
 )
 def test_mxfp4_grouped_gemm_decode_splits_a_tile_that_does_not_fold(
-    sizes: list, n: int, k: int, expert: int
+    sizes: list, n: int, k: int, expert: int, row: int, step: int
 ) -> None:
-    """One weight row whose codes at one K step span six binades, one past what a fold keeps in
-    e4m3's normal range, its other weights zero and its weights at the far sub-block 0.5: under
-    a fold those would encode as zero. Its 64-row tile is streamed again and contracted
-    sub-block by sub-block, while the tiles beside it fold, and every row matches the
-    reference."""
+    """One weight row whose codes at K step ``step`` span six binades, one past what a fold
+    keeps in e4m3's normal range, its other weights zero and its weights at the far sub-block
+    0.5: under a fold those would encode as zero. Row 70 is a thread's first row, its step in
+    code box 0; row 78 is the same thread's second row, its step in code box 3, which another
+    lane of the row quad folds. Its 64-row tile is streamed again and contracted sub-block by
+    sub-block, while the tiles beside it fold, and every row matches the reference."""
     workload = _contiguous_workload(_TIGHT_PSUM, sizes, N=n, K=k)
     a, a_scale, b, b_scale, ends = workload.gen_inputs()
     b = b.clone()
-    b[expert, 70] = 0
-    b[expert, 70, 144:160] = 0x11
+    b[expert, row] = 0
+    b[expert, row, 16 * (4 * step + 1) : 16 * (4 * step + 2)] = 0x11
     codes = b_scale.view(torch.uint8).clone()
-    codes[expert, 70, 8:12] = torch.tensor([134, 128, 134, 134], dtype=torch.uint8)
+    codes[expert, row, 4 * step : 4 * step + 4] = torch.tensor(
+        [134, 128, 134, 134], dtype=torch.uint8
+    )
     inputs = (a, a_scale, b, codes.view(torch.float8_e8m0fnu), ends)
     op = MoEGroupedGEMMMXFP4FwdOp(workload.call.arguments()["layout"], target=BUILTIN)
     run_into_guarded_out(op, workload, *inputs)

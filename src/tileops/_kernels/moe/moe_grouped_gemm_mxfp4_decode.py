@@ -45,14 +45,15 @@ __all__ = ["MoEGroupedGEMMMXFP4DecodeKernel"]
 
 def _decode_smem_bytes(num_stages: int, scale_k: int) -> int:
     """Bytes of a config: the ring of row-group and packed-weight stages, its code boxes (a box's
-    K steps' e8m0 codes of the weight tile's rows each), the group's token scales, the run
-    lookup, the vote and the barriers."""
+    K steps' e8m0 codes of the weight tile's rows each), the group's token scales, a box's fold
+    table and row scales, the run lookup, the vote and the barriers."""
     kernel = MoEGroupedGEMMMXFP4DecodeKernel
     rows = kernel._ROW_TILE * kernel._ROW_TILES
     ring = num_stages * (rows * QUANT_SCALE_BLOCK + WGMMA_ROWS * QUANT_SCALE_BLOCK // 2)
     codes = kernel._CODE_SLOTS * WGMMA_ROWS * kernel._CODE_STEPS * _SUB_BLOCKS
     tokens = rows * scale_k * 4
-    return ring + codes + tokens + 32 + (2 * num_stages + 1) * 8
+    folds = WGMMA_ROWS * kernel._CODE_STEPS * (_SUB_BLOCKS * 8 + 4)
+    return ring + codes + tokens + folds + 32 + (2 * num_stages + 1) * 8
 
 
 @target_cache(maxsize=32)
@@ -148,9 +149,11 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                 )
 
         @T.macro
-        def decode(fold, again, b_packed, codes, full, frags, scales, fits, kk):
+        def decode(fold, again, b_packed, codes, full, frags, scales, fits, kk, fold_table):
             """K step ``kk``'s weight fragments and row scales once its stage has landed: folded,
-            clearing ``fits`` unless the step may fold, or split by sub-block."""
+            or split by sub-block. Folded, only a code box's first step clears ``fits``, unless
+            box step ``lane & 3``'s codes of the thread's rows may fold; the warp-group's vote on
+            ``fits`` then covers every row and step of the box."""
             T.barrier_wait(full[kk % num_stages], (kk // num_stages + again * rounds) & 1)
             box = T.address_of(codes[(kk + again * scale_k) // code_steps % code_slots, 0])
             if fold:
@@ -163,6 +166,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                     frags.data,
                     scales.data,
                     fits.data,
+                    T.address_of(fold_table[0]),
                 )
             else:
                 T.call_extern(
@@ -225,13 +229,25 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
             fits,
             tiles,
             tx,
+            fold_table,
         ):
             """K step ``kk``: its first WGMMAs while the next step's weights decode, then the rest
             of its sub-blocks when split, the release of its stage and its promotion."""
             slot = kk % num_stages
             wgmma(built, 0, _SUB_BLOCKS if fold else 1, a_shared, slot, step, frags)
             if kk + 1 < scale_k:
-                decode(fold, again, b_packed, codes, full, frags_next, scales_next, fits, kk + 1)
+                decode(
+                    fold,
+                    again,
+                    b_packed,
+                    codes,
+                    full,
+                    frags_next,
+                    scales_next,
+                    fits,
+                    kk + 1,
+                    fold_table,
+                )
             if not fold:
                 T.wait_wgmma(0)
                 promote(fold, built, step, final, scales, tokens, tiles, kk, 0)
@@ -267,14 +283,28 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
             fits,
             tiles,
             tx,
+            fold_table,
         ):
             """The group's K steps on ``built`` row tiles in round ``again``, folded or split by
             sub-block. The one-tile fold, a decode step's path, unrolls a ring's worth of steps so
             each step's stage is a constant; the group fold and the split, which few calls take,
             unroll two, the fragment buffers' period, which keeps the program's code within what
             the instruction caches hold when other kernels run between its calls."""
-            decode(fold, again, b_packed, codes, full, frags0, scales0, fits, 0)
-            rest = (a_shared, b_packed, codes, tokens, full, empty, final, step, fits, tiles, tx)
+            decode(fold, again, b_packed, codes, full, frags0, scales0, fits, 0, fold_table)
+            rest = (
+                a_shared,
+                b_packed,
+                codes,
+                tokens,
+                full,
+                empty,
+                final,
+                step,
+                fits,
+                tiles,
+                tx,
+                fold_table,
+            )
             for kk in T.unroll(scale_k, unroll_factor=num_stages if fold and built == 1 else 2):
                 if kk % 2 == 0:
                     run_step(fold, built, again, frags0, scales0, frags1, scales1, kk, *rest)
@@ -297,6 +327,9 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                 b_packed = T.alloc_shared((num_stages, block_n, packed_k), "uint8")
                 codes = T.alloc_shared((code_slots, block_n * code_steps), "uint32")
                 tokens = T.alloc_shared((row_tile * row_tiles * scale_k,), "float32")
+                fold_table = T.alloc_shared(
+                    (block_n * code_steps * (_SUB_BLOCKS * 2 + 1),), "uint32"
+                )
                 run_shared = T.alloc_shared((4,), "int32", scope="shared")
                 vote = T.alloc_shared((1,), "int32", scope="shared")
                 T.annotate_layout({a_shared: tilelang.layout.make_swizzled_layout(a_shared)})
@@ -308,6 +341,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                 fits = T.alloc_local((1,), "int32")
                 final = T.alloc_local((row_tile // 2 * row_tiles,), "float32")
                 step = T.alloc_local((row_tile // 2 * row_tiles,), "float32")
+                split_step = T.alloc_local((row_tile // 2 * row_tiles,), "float32")
                 frags0 = T.alloc_local((16,), "uint32")
                 frags1 = T.alloc_local((16,), "uint32")
                 scales0 = T.alloc_local((8,), "float32")
@@ -401,15 +435,8 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                 rows = T.min(T.min(run[2], m) - row, row_tile * row_tiles)
                 tiles = (rows + row_tile - 1) // row_tile
                 n0 = tile * block_n
+                head = (a_shared, b_packed, codes, tokens, full, empty, final)
                 state = (
-                    a_shared,
-                    b_packed,
-                    codes,
-                    tokens,
-                    full,
-                    empty,
-                    final,
-                    step,
                     frags0,
                     scales0,
                     frags1,
@@ -417,6 +444,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                     fits,
                     tiles,
                     tx,
+                    fold_table,
                 )
                 if T.And(found, (row - run[1]) % (row_tile * row_tiles) == 0):
                     stream = (b_desc, s_desc, a_shared, b_packed, codes, full, empty, row, n0, g)
@@ -443,9 +471,9 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                         T.clear(final)
                         fits[0] = 1
                         if tiles == 1:
-                            steps(True, 1, 0, *state)
+                            steps(True, 1, 0, *head, step, *state)
                         else:
-                            steps(True, row_tiles, 0, *state)
+                            steps(True, row_tiles, 0, *head, step, *state)
                         folds = T.call_extern(
                             "int32",
                             "tileops::mxfp4_all_threads",
@@ -463,7 +491,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                             )
                         if folds == 0:
                             T.clear(final)
-                            steps(False, row_tiles, 1, *state)
+                            steps(False, row_tiles, 1, *head, split_step, *state)
                         if tiles == 1:
                             T.call_extern(
                                 "handle",
@@ -504,7 +532,7 @@ class MoEGroupedGEMMMXFP4DecodeKernel(Kernel, MGroupedGEMMMXFP4FwdInterface):
     weights once; a group is ``_ROW_TILES`` tiles because past 16 rows the general kernel's
     64-row tiles are faster. ``_BLOCKS_PER_SM`` caps registers at 128 so that three CTAs share a
     SM, which streams a decode step's weights faster than two; their shared memory holds three
-    to K = 32768. The ring of row and weight stages, ``num_stages``
+    to K = 31744. The ring of row and weight stages, ``num_stages``
     deep, holds the steps of its ``_CODE_SLOTS`` code boxes: a shallower ring lets round 0's
     last releases run the redo round's first code-box barrier two phases ahead, and that wait
     never returns. ``K`` is a whole number of rings, so the redo round starts on the
