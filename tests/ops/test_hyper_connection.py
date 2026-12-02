@@ -129,11 +129,12 @@ def test_hyper_connection_pre_serves_new_token_counts_from_one_kernel(
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="HyperConnectionPreFwdOp")
 @pytest.mark.smoke
-def test_hyper_connection_pre_graph_replay() -> None:
-    """Two decode calls captured back to back consume changed inputs at their captured
-    addresses: each launch sums only its own blocks' partials and leaves the partials and
-    its arrival count ready for the next."""
-    call = _call([1], _DSV4)
+@pytest.mark.parametrize("leading", [[1], [3]], ids=["one-launch", "projection-and-mix"])
+def test_hyper_connection_pre_graph_replay(leading) -> None:
+    """Two calls captured back to back consume changed inputs at their captured addresses:
+    each reads only its own partials, whether one launch sums its blocks' partials or a
+    projection writes the splits its mix reads."""
+    call = _call(leading, _DSV4)
     workload = HyperConnectionPreCall(call)
     op = HyperConnectionPreFwdOp(**call.arguments())
     first, second = workload.gen_inputs(), workload.gen_inputs()
