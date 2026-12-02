@@ -109,15 +109,15 @@ def test_hyper_connection_pre_returns_nan_for_all_bits_set(operand, index, bits)
 @pytest.mark.parametrize(
     "token_counts, program_sets",
     [
-        pytest.param((3, 9), 1, marks=_SMOKE, id="one-launch"),
-        pytest.param((3, 70), 2, marks=_FULL, id="two-launches"),
+        pytest.param((3, 9), 1, marks=_SMOKE, id="one-program-set"),
+        pytest.param((3, 70), 2, marks=_FULL, id="two-program-sets"),
     ],
 )
 def test_hyper_connection_pre_serves_new_token_counts_from_one_kernel(
     token_counts, program_sets
 ) -> None:
-    """Token counts of one launch share its programs, and one of 128-token tiles adds its own
-    to the same kernel."""
+    """Token counts that take the same tile share its programs, and one of 128-token tiles adds
+    its own to the same kernel."""
     op = HyperConnectionPreFwdOp(**_DSV4)
     for tokens in token_counts:
         workload = HyperConnectionPreCall(_call([tokens], _DSV4))
