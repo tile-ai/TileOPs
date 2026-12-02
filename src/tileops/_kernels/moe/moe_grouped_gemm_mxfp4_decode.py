@@ -308,6 +308,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                 fits = T.alloc_local((1,), "int32")
                 final = T.alloc_local((row_tile // 2 * row_tiles,), "float32")
                 step = T.alloc_local((row_tile // 2 * row_tiles,), "float32")
+                split_step = T.alloc_local((row_tile // 2 * row_tiles,), "float32")
                 frags0 = T.alloc_local((16,), "uint32")
                 frags1 = T.alloc_local((16,), "uint32")
                 scales0 = T.alloc_local((8,), "float32")
@@ -401,15 +402,8 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                 rows = T.min(T.min(run[2], m) - row, row_tile * row_tiles)
                 tiles = (rows + row_tile - 1) // row_tile
                 n0 = tile * block_n
+                head = (a_shared, b_packed, codes, tokens, full, empty, final)
                 state = (
-                    a_shared,
-                    b_packed,
-                    codes,
-                    tokens,
-                    full,
-                    empty,
-                    final,
-                    step,
                     frags0,
                     scales0,
                     frags1,
@@ -443,9 +437,9 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                         T.clear(final)
                         fits[0] = 1
                         if tiles == 1:
-                            steps(True, 1, 0, *state)
+                            steps(True, 1, 0, *head, step, *state)
                         else:
-                            steps(True, row_tiles, 0, *state)
+                            steps(True, row_tiles, 0, *head, step, *state)
                         folds = T.call_extern(
                             "int32",
                             "tileops::mxfp4_all_threads",
@@ -463,7 +457,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                             )
                         if folds == 0:
                             T.clear(final)
-                            steps(False, row_tiles, 1, *state)
+                            steps(False, row_tiles, 1, *head, split_step, *state)
                         if tiles == 1:
                             T.call_extern(
                                 "handle",
