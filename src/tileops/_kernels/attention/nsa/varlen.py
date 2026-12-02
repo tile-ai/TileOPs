@@ -379,6 +379,17 @@ def _nsa_fwd_varlen_gather_kernel(
         chunks = dim // 8  # 16-byte copies per key row
         split_slots = -(-selected_blocks // (blocks_per_step * splits)) * blocks_per_step
         rescale = make_rescale(rows, dim)
+        # Why: where the compile-time step bound is 2 to num_stages, the simplifier folds
+        # j % num_stages to j, and ptxas 13.2 then addresses p_shared from the advanced stage
+        # base on the second step, past the shared memory. Such a program carries the stage.
+        carry_stage = 1 < split_slots // blocks_per_step <= num_stages
+
+        def ring(j, st, ahead=0):
+            """The ring stage of step ``j + ahead``.
+
+            Taken modulo num_stages even when carried, so the offsets it scales stay 32-bit.
+            """
+            return ((st if carry_stage else j) + ahead) % num_stages
 
         def scaled_gap(score, peak, root):
             """``(score - peak) * scale`` in log2 units, for score <= peak. The halves are
@@ -529,6 +540,7 @@ def _nsa_fwd_varlen_gather_kernel(
                         p,
                     )
                 T.ptx_commit_group()
+            st = T.alloc_var(T.int32, init=0) if carry_stage else None
             for j in T.serial(n_steps):
                 if j + num_stages - 1 < n_steps:
                     issue(
@@ -545,17 +557,16 @@ def _nsa_fwd_varlen_gather_kernel(
                         limit,
                         bos_k,
                         j + num_stages - 1,
-                        (j + num_stages - 1) % num_stages,
+                        ring(j, st, num_stages - 1),
                     )
                 T.ptx_commit_group()
                 T.ptx_wait_group(num_stages - 1)
                 T.sync_threads()
-                st = j % num_stages
                 slot0 = first + j * blocks_per_step
                 T.clear(acc_s)
                 T.gemm(
                     q_local,
-                    k_shared[st, :, :],
+                    k_shared[ring(j, st), :, :],
                     acc_s,
                     transpose_B=True,
                     policy=T.GemmWarpPolicy.FullCol,
@@ -589,9 +600,16 @@ def _nsa_fwd_varlen_gather_kernel(
                     logsum[i] = logsum[i] * scores_scale[i] + scores_sum[i]
                 T.copy(acc_s, p_shared)
                 rescale(acc_o, scores_scale)
-                T.gemm(p_shared, v_shared[st, :, :], acc_o, policy=T.GemmWarpPolicy.FullCol)
+                T.gemm(
+                    p_shared,
+                    v_shared[ring(j, st), :, :],
+                    acc_o,
+                    policy=T.GemmWarpPolicy.FullCol,
+                )
                 # The next issue overwrites this stage.
                 T.sync_threads()
+                if carry_stage:
+                    st = (st + 1) % num_stages
 
         if splits == 1:
 

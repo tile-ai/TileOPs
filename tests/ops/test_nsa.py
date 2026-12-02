@@ -125,17 +125,6 @@ def test_nsa_varlen_op(
 _WIDE = {"heads": 24, "dim": 256, "scale": 0.0625, "block_size": 4, "groups": 12}
 
 
-# FIXME(staged-rollout): the multi-request split cases are skipped
-#
-# Broken invariant: every float32-range case runs the varlen gather-split kernel.
-# Why: on TileLang 0.1.16 that kernel reads shared memory out of bounds for these shapes and
-#      poisons the test process's CUDA context (tile-ai/TileOPs#3236).
-# Cleanup: drop _SPLIT_OOB once tile-ai/TileOPs#3236 is fixed.
-_SPLIT_OOB = pytest.mark.skip(
-    reason="tile-ai/TileOPs#3236: out-of-bounds shared read on TileLang 0.1.16"
-)
-
-
 def _wide_workload(
     seq_lens: "list[int]",
     kv_lens: "list[int] | None",
@@ -185,7 +174,7 @@ class NSAWideGroupFixture(FixtureBase):
                     513,
                     torch.bfloat16,
                     _WIDE,
-                    marks=[pytest.mark.full, _SPLIT_OOB],
+                    marks=pytest.mark.full,
                 ),
                 # Blocks wider than a 64-key step: each step gathers one whole block.
                 pytest.param(
@@ -307,7 +296,7 @@ def test_nsa_varlen_padding_only_selection(
             513,
             4096.0,
             4096.0,
-            marks=[pytest.mark.smoke, _SPLIT_OOB],
+            marks=pytest.mark.smoke,
             id="huge-scores",
         ),
         # Every key scores -3 * 2**126: finite, but past float32 once scaled by log2(e).
@@ -318,7 +307,7 @@ def test_nsa_varlen_padding_only_selection(
             513,
             2.0**59,
             -3 * 2.0**59,
-            marks=[pytest.mark.full, _SPLIT_OOB],
+            marks=pytest.mark.full,
             id="negative-scores",
         ),
         # Every score is nearly 0, and a key the selection does not reach still weighs
