@@ -65,39 +65,64 @@ __device__ __forceinline__ void mxfp4_decode_tokens(uint8_t const* a_scale,
 // makes them under kMxfp4Fold, its codes word ``step`` of each row of
 // ``codes`` (rows of CodeSteps words), each row scale 2 ** (top - 127) formed
 // by a shift: the fragments and scales of a step whose codes lie in
-// [kMxfp4CodeLow, kMxfp4CodeHigh]. ``fits`` is cleared unless both of the
-// thread's rows' four codes lie there and span at most kMxfp4FoldSpan.
+// [kMxfp4CodeLow, kMxfp4CodeHigh]. At a box's first step, lane q of each row
+// quad folds box step q of its rows into ``fold_table`` (shared: sub-blocks 0
+// and 1's magnitude rows, 2 and 3's, then the row scales, each 64 rows of
+// CodeSteps steps), clearing ``fits`` unless that step's four codes of both
+// rows lie there and span at most kMxfp4FoldSpan; every step reads them back.
 template <int CodeSteps>
 __device__ __forceinline__ void mxfp4_decode_fold_step(
     void const* packed_stage, void const* codes, int step, uint32_t* frags,
-    float* scales, int* fits) {
-  mxfp4_weight_fragments(
-      packed_stage, 0, frags, [&](int g, uint2(&folds)[2][4]) {
-        bool fold = true;
+    float* scales, int* fits, void* fold_table) {
+  uint4* const folds_shared = static_cast<uint4*>(fold_table);
+  float* const tops = reinterpret_cast<float*>(folds_shared + 128 * CodeSteps);
+  static_assert(CodeSteps == 4, "each lane of a row quad folds one step");
+  if (step == 0) {
+    int const lane = static_cast<int>(threadIdx.x) & 31;
+    int const g = ((static_cast<int>(threadIdx.x) >> 5) & 3) * 16 + lane / 4;
+    int const q = lane & 3;
+    bool fold = true;
+    __syncwarp();
 #pragma unroll
-        for (int r = 0; r < 2; ++r) {
-          uint32_t const word = static_cast<uint32_t const*>(
-              codes)[(g + 8 * r) * CodeSteps + step];
-          uint32_t c[4];
+    for (int r = 0; r < 2; ++r) {
+      int const at = (g + 8 * r) * CodeSteps + q;
+      uint32_t const word = static_cast<uint32_t const*>(codes)[at];
+      uint32_t c[4];
 #pragma unroll
-          for (int i = 0; i < 4; ++i) {
-            c[i] = __byte_perm(word, 0, 0x4440u + i);
-          }
-          uint32_t const top = max(max(c[0], c[1]), max(c[2], c[3]));
-          uint32_t const low = min(min(c[0], c[1]), min(c[2], c[3]));
-          fold = fold && top - low <= kMxfp4FoldSpan && mxfp4_code_fast(top) &&
-                 mxfp4_code_fast(low);
-          scales[r] = __uint_as_float(top << 23);
-          uint32_t const lo = kMxfp4MagnitudesLo - top * kMxfp4BinadeLo;
-          uint32_t const hi = kMxfp4MagnitudesHi - top * kMxfp4BinadeHi;
+      for (int i = 0; i < 4; ++i) {
+        c[i] = __byte_perm(word, 0, 0x4440u + i);
+      }
+      uint32_t const top = max(max(c[0], c[1]), max(c[2], c[3]));
+      uint32_t const low = min(min(c[0], c[1]), min(c[2], c[3]));
+      fold = fold && top - low <= kMxfp4FoldSpan && mxfp4_code_fast(top) &&
+             mxfp4_code_fast(low);
+      tops[at] = __uint_as_float(top << 23);
+      uint32_t const lo = kMxfp4MagnitudesLo - top * kMxfp4BinadeLo;
+      uint32_t const hi = kMxfp4MagnitudesHi - top * kMxfp4BinadeHi;
+      folds_shared[at] =
+          make_uint4(lo + c[0] * kMxfp4BinadeLo, hi + c[0] * kMxfp4BinadeHi,
+                     lo + c[1] * kMxfp4BinadeLo, hi + c[1] * kMxfp4BinadeHi);
+      folds_shared[64 * CodeSteps + at] =
+          make_uint4(lo + c[2] * kMxfp4BinadeLo, hi + c[2] * kMxfp4BinadeHi,
+                     lo + c[3] * kMxfp4BinadeLo, hi + c[3] * kMxfp4BinadeHi);
+    }
+    *fits = *fits & static_cast<int>(fold);
+    __syncwarp();
+  }
+  mxfp4_weight_fragments(packed_stage, 0, frags,
+                         [&](int g, uint2(&folds)[2][4]) {
 #pragma unroll
-          for (int i = 0; i < 4; ++i) {
-            folds[r][i] = make_uint2(lo + c[i] * kMxfp4BinadeLo,
-                                     hi + c[i] * kMxfp4BinadeHi);
-          }
-        }
-        *fits = *fits & static_cast<int>(fold);
-      });
+                           for (int r = 0; r < 2; ++r) {
+                             int const at = (g + 8 * r) * CodeSteps + step;
+                             uint4 const a = folds_shared[at];
+                             uint4 const b = folds_shared[64 * CodeSteps + at];
+                             folds[r][0] = make_uint2(a.x, a.y);
+                             folds[r][1] = make_uint2(a.z, a.w);
+                             folds[r][2] = make_uint2(b.x, b.y);
+                             folds[r][3] = make_uint2(b.z, b.w);
+                             scales[r] = tops[at];
+                           }
+                         });
 }
 
 // mxfp4_wgmma_rs<N, First, Count, 1> on the N token rows of the stage at
