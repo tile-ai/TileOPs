@@ -32,6 +32,8 @@ class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
     @classmethod
     def refusal(cls, call: KDACall) -> str | None:
         """Why this kernel does not serve *call*, or ``None`` when it does."""
+        if call.rollback:
+            return "keeps one state a sequence; num_accepted_tokens is not served"
         chunked = call.chunk_refusal
         if chunked is not None:
             return chunked
@@ -111,8 +113,10 @@ class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
         A_log: torch.Tensor | None = None,
         dt_bias: torch.Tensor | None = None,
         state_indices: torch.Tensor | None = None,
+        num_accepted_tokens: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the chunk-local half, then the scan; see the interface for the tensors."""
+        del num_accepted_tokens
         self._require_devices(q=q, k=k, v=v, g=g, beta=beta)
         batch, seq_len = q.shape[:2]
         H, K = q.shape[2], q.shape[3]

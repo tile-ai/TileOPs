@@ -51,9 +51,9 @@ class KDAFwdOp(Op):
     Raw gates use ``-exp(A_log) * softplus(g + dt_bias)`` without a lower bound,
     or ``lower_bound * sigmoid(exp(A_log) * (g + dt_bias))`` with one; an omitted
     ``dt_bias`` is zero. A value-major state and a state pool (``state_indices``)
-    are served by decode and prefill. Raw beta,
-    ``num_accepted_tokens``, other state widths and the other calls still require
-    an external target implementation.
+    are served by decode and prefill; ``num_accepted_tokens``, each sequence's drafts
+    verified in turn on the pool, by decode. Raw beta, other state widths and the other
+    calls still require an external target implementation.
     """
 
     contraction_dtype_from = "q"
@@ -182,6 +182,7 @@ class KDAFwdOp(Op):
                 A_log,
                 dt_bias,
                 state_indices,
+                num_accepted_tokens,
             )
         )
         batch, seq_len, heads, dim_k = q.shape
@@ -209,6 +210,7 @@ class KDAFwdOp(Op):
                 has_dt_bias=dt_bias is not None,
                 pooled=state_indices is not None,
                 rollback=num_accepted_tokens is not None,
+                drafts=0 if num_accepted_tokens is None else state_indices.shape[1],
                 device=q.device,
             ),
         )(*inputs)

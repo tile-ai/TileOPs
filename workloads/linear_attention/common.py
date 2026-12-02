@@ -138,3 +138,43 @@ def on_state_pool(
     pool = initial_state.clone()
     write_states(pool, slots, final_state)
     return o, pool
+
+
+def on_drafts(
+    step: Callable[..., tuple[torch.Tensor, torch.Tensor]],
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    g: torch.Tensor,
+    beta: torch.Tensor,
+    pool: torch.Tensor,
+    cu_seqlens: torch.Tensor | None,
+    cu_seqlens_cpu: torch.Tensor | None,
+    state_indices: torch.Tensor,
+    num_accepted_tokens: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(o, pool)`` of the verification of drafts on a state pool: sequence ``n`` starts from
+    slot ``state_indices[n, num_accepted_tokens[n] - 1]`` and the state after its token ``t``
+    goes to slot ``state_indices[n, t]``; every other slot keeps its state. A slot of -1 is
+    never written, and a sequence starting from one writes none of its slots.
+
+    ``step(q, k, v, g, beta, state)`` is one token of the recurrence, each tensor a row a
+    sequence; all sequences still running step together, so a sequence's tokens see the state
+    exactly as one-token decode calls leave it.
+    """
+    rows, starts, lengths = sequences(q, cu_seqlens, cu_seqlens_cpu)
+    slots = state_indices.long()
+    first = slots[torch.arange(len(lengths), device=q.device), num_accepted_tokens.long() - 1]
+    state = read_states(pool, first)
+    slots = slots.masked_fill((first < 0)[:, None], -1)
+    pool = pool.clone()
+    output = torch.empty_like(v)
+    for t in range(max(lengths, default=0)):
+        live = [n for n, length in enumerate(lengths) if length > t]
+        n = torch.tensor(live, dtype=torch.long, device=q.device)
+        r = torch.tensor([rows[i] for i in live], dtype=torch.long, device=q.device)
+        c = torch.tensor([starts[i] + t for i in live], dtype=torch.long, device=q.device)
+        out, state[n] = step(*(x[r, c][:, None] for x in (q, k, v, g, beta)), state[n])
+        output[r, c] = out[:, 0]
+        write_states(pool, slots[n, t], state[n])
+    return output, pool

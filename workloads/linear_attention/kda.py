@@ -8,6 +8,7 @@ from workloads.device import run_device
 from workloads.linear_attention.common import (
     in_call_order,
     longest_first,
+    on_drafts,
     on_state_pool,
     sequences,
     small,
@@ -124,8 +125,6 @@ class KDAFwdCall(CallWorkload):
         state_indices=None,
         num_accepted_tokens=None,
     ):
-        if num_accepted_tokens is not None:
-            raise ValueError("the reference keeps one slot a sequence, not one a token")
         p = self.call.indices
         flags = dict(
             scale=p["scale"],
@@ -136,6 +135,12 @@ class KDAFwdCall(CallWorkload):
             l2norm=p["use_qk_l2norm_in_kernel"],
             state_v_first=p["state_v_first"],
         )
+        if num_accepted_tokens is not None:
+            return on_drafts(
+                lambda *step: kda_ref(*step, None, None, a_log, dt_bias, **flags),
+                q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, state_indices,
+                num_accepted_tokens,
+            )  # fmt: skip
         return on_state_pool(
             lambda state: kda_ref(
                 q, k, v, g, beta, state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias, **flags

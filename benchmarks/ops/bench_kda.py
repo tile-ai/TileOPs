@@ -56,8 +56,27 @@ def test_kda_fwd_bench(case) -> None:
 
     slots, accepted = inputs[10:12]
     if accepted is not None:
-        # No baseline here keeps the state after every token of a sequence in a slot of its own.
-        bench.Runner(op, case).compare({})
+        # FLA's recurrent kernel verifies drafts on the pool itself, through
+        # `fused_recurrent_kda_fwd`: each sequence starts from the slot of its last accepted
+        # token and the state after each token goes to that token's slot. It runs on a private
+        # copy of the pool.
+        recurrent_fla = baseline_module(
+            "fla.ops.kda.fused_recurrent", "fla"
+        ).fused_recurrent_kda_fwd
+
+        def fla_drafts(q, k, v, g, beta, pool, cu, cu_cpu, a_log, dt_bias, slots, accepted):
+            o, _ = recurrent_fla(
+                q, k, v, g, beta, A_log=a_log, dt_bias=dt_bias, scale=scale, initial_state=pool,
+                use_qk_l2norm_in_kernel=params["use_qk_l2norm_in_kernel"],
+                use_gate_in_kernel=params["use_gate_in_kernel"],
+                use_beta_sigmoid_in_kernel=params["use_beta_sigmoid_in_kernel"],
+                allow_neg_eigval=params["allow_neg_eigval"], lower_bound=params["lower_bound"],
+                state_v_first=params["state_v_first"], cu_seqlens=cu, ssm_state_indices=slots,
+                num_accepted_tokens=accepted,
+            )  # fmt: skip
+            return o, pool
+
+        bench.Runner(op, case).compare({FLA_TAG: private_inputs(fla_drafts, inputs, 5)})
         return
     if slots is None:
         bench.Runner(op, case).compare({FLA_TAG: fla_fn})
