@@ -107,4 +107,61 @@ __device__ __forceinline__ float hc_sinkhorn4(float logit, int repeat,
   return v;
 }
 
+// The bits ``hc_take_sum`` reads as an empty slot: a NaN whose sign and
+// payload no arithmetic result has, a computed NaN having the canonical bits.
+constexpr unsigned kHcEmptySlot = 0xffffffffu;
+
+// Whether this block is the last of ``blocks`` to add 1 to ``counter``, the
+// same answer on every thread; the last block sets the counter back to zero.
+// The add is relaxed: what another block wrote before it may not be visible
+// yet, so a reader polls for it.
+__device__ __forceinline__ bool hc_arrive_last(int* counter, int blocks) {
+  int last = 0;
+  if (threadIdx.x == 0) {
+    last = atomicAdd(counter, 1) == blocks - 1;
+    if (last) {
+      *counter = 0;
+    }
+  }
+  return __syncthreads_or(last);
+}
+
+// Write ``value`` to a slot ``hc_take_sum`` polls.
+__device__ __forceinline__ void hc_put_slot(float* slot, float value) {
+  asm volatile("st.relaxed.gpu.global.b32 [%0], %1;"
+               :
+               : "l"(slot), "r"(__float_as_uint(value))
+               : "memory");
+}
+
+// The sum, from zero in index order, of the ``N`` floats ``stride`` apart from
+// ``slots``. Every slot is read until it no longer holds ``kHcEmptySlot`` and
+// then emptied again, so each read waits only on its own slot's write.
+template <int N>
+__device__ __forceinline__ float hc_take_sum(float* slots, int stride) {
+  unsigned bits[N];
+  bool ready;
+  do {
+    ready = true;
+#pragma unroll
+    for (int i = 0; i < N; ++i) {
+      asm volatile("ld.relaxed.gpu.global.b32 %0, [%1];"
+                   : "=r"(bits[i])
+                   : "l"(slots + i * stride)
+                   : "memory");
+      ready &= bits[i] != kHcEmptySlot;
+    }
+  } while (!ready);
+  float sum = 0.f;
+#pragma unroll
+  for (int i = 0; i < N; ++i) {
+    sum += __uint_as_float(bits[i]);
+    asm volatile("st.relaxed.gpu.global.b32 [%0], %1;"
+                 :
+                 : "l"(slots + i * stride), "r"(kHcEmptySlot)
+                 : "memory");
+  }
+  return sum;
+}
+
 }  // namespace tileops

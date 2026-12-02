@@ -43,8 +43,10 @@ def _call(leading, params, c=4096, n=4):
 
 
 _CASES = (
-    # One token: a 64-token tile, the reduction split 128 ways.
+    # One token: one launch.
     _case([1], _SMOKE, "decode"),
+    _case([2], _FULL, "two-token-decode"),
+    _case([1], _FULL, "decode-640-channels", c=640),
     # A leading shape of two axes over a partial 64-token tile.
     _case([2, 31], _FULL, "leading-dims"),
     # 128-token tiles, the last one partial.
@@ -80,11 +82,34 @@ def test_hyper_connection_pre_reads_a_broadcast_residual(leading) -> None:
     check(workload, HyperConnectionPreFwdOp(**call.arguments()), residual, fn, hc_scale, hc_base)
 
 
+@_SMOKE
+@pytest.mark.parametrize(
+    "operand, index, bits",
+    [
+        pytest.param(0, (0, 0, 0), torch.int16, id="residual-element"),
+        pytest.param(1, ..., torch.int32, id="all-of-fn"),
+    ],
+)
+def test_hyper_connection_pre_returns_nan_for_all_bits_set(operand, index, bits) -> None:
+    """One element of a token's streams, or every element of ``fn``, with every bit set, as an
+    empty partial slot has, makes all the token's outputs NaN; the next call is unaffected."""
+    call = _call([1], _DSV4)
+    workload = HyperConnectionPreCall(call)
+    op = HyperConnectionPreFwdOp(**call.arguments())
+    inputs = workload.gen_inputs()
+    poisoned = list(inputs)
+    poisoned[operand] = inputs[operand].clone()
+    poisoned[operand].view(bits)[index] = -1
+    for output in op(*poisoned):
+        assert output.isnan().all()
+    check(workload, op, *inputs)
+
+
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "token_counts, program_sets",
     [
-        pytest.param((1, 9), 1, marks=_SMOKE, id="one-launch"),
+        pytest.param((3, 9), 1, marks=_SMOKE, id="one-launch"),
         pytest.param((3, 70), 2, marks=_FULL, id="two-launches"),
     ],
 )
@@ -106,9 +131,8 @@ def test_hyper_connection_pre_serves_new_token_counts_from_one_kernel(
 @pytest.mark.smoke
 def test_hyper_connection_pre_graph_replay() -> None:
     """Two decode calls captured back to back consume changed inputs at their captured
-    addresses: each mix launch, which may start once every block of its projection has
-    started, reads that replay's splits, and the second projection does not overwrite the
-    first's early."""
+    addresses: each launch sums only its own blocks' partials and leaves the partials and
+    its arrival count ready for the next."""
     call = _call([1], _DSV4)
     workload = HyperConnectionPreCall(call)
     op = HyperConnectionPreFwdOp(**call.arguments())

@@ -6,7 +6,8 @@ device. ``fn`` takes part as three bfloat16 terms whose sum is its float32 value
 product is exact, and each 64-channel step's products are added to float32 accumulators. A
 warpgroup of the projection splits each step's slice of ``fn`` as it arrives. The mix launch
 reduces the splits and, one block per token, computes the mixes, runs Sinkhorn in one warp
-and writes the weighted stream sum.
+and writes the weighted stream sum. A call of a few tokens runs one launch instead: its
+blocks multiply by ``fn`` in float32 on CUDA cores, and the last to finish mixes.
 """
 
 import math
@@ -37,6 +38,8 @@ __all__ = ["HyperConnectionPreKernel"]
 # ``dense_wgmma_64xN_k64_rs``; the shared buffers, the projection and the launch's
 # shared-memory count agree on it.
 _STEP = 64
+
+_DECODE_SPAN = 256
 
 
 def _projection_smem(block_m: int, num_stages: int, q: int) -> int:
@@ -346,13 +349,217 @@ def _pre_mix_kernel(
     return _func()
 
 
+@target_cache(maxsize=32)
+def _pre_decode_kernel(
+    n: int,
+    c: int,
+    streams: int,
+    tokens: int,
+    rms_eps: float,
+    hc_pre_eps: float,
+    hc_sinkhorn_eps: float,
+    hc_post_mult_value: float,
+    sinkhorn_repeat: int,
+):
+    """The pre step of a few tokens in one launch.
+
+    Each block multiplies ``_DECODE_SPAN`` channels of the tokens by ``fn``, a span the host
+    sizes ``partial`` by too, and sums their squares on CUDA cores, a warp an eighth of
+    ``fn``'s rows, and writes its sums to ``partial``. The last block to count itself in
+    ``counter`` sums the partials in block order, each thread one of ``parts`` equal shares of
+    a sum, polling each slot until it is written. Its first warp a token computes the post
+    and comb mixes and runs Sinkhorn; its upper half loads the streams as it arrives and
+    writes the weighted sum, 16 bytes a store. ``partial`` must hold ``kHcEmptySlot`` and
+    ``counter`` zero, as each launch leaves them.
+    """
+    q = n * n + 2 * n
+    k_total = n * c
+    blocks = k_total // _DECODE_SPAN
+    warps = 8
+    threads = warps * WARP_LANES
+    rows = q // warps
+    lane_channels = _DECODE_SPAN // WARP_LANES
+    width = q + 1
+    sums = tokens * width
+    parts = 1
+    while 2 * parts * sums <= threads and blocks % (2 * parts) == 0:
+        parts *= 2
+    share = blocks // parts
+    vec = 8
+    writers = threads // 2
+    chunks = c // vec
+    vecs = -(-chunks // writers)
+    tail = chunks % writers != 0
+    if k_total % _DECODE_SPAN or q % warps or c % vec:
+        raise ValueError(
+            f"n * c = {k_total} must split into {_DECODE_SPAN}-channel blocks, the {q} rows "
+            f"over {warps} warps and c = {c} into {vec}-element vectors"
+        )
+    if tokens * WARP_LANES > writers or sums > threads:
+        raise ValueError(
+            f"tokens = {tokens} needs a warp a token below the {writers} writer threads and "
+            f"a thread for each of its {sums} sums"
+        )
+
+    @tilelang.jit(
+        out_idx=[6, 7, 8],
+        compile_flags=[*CUDA_COMPILE_FLAGS, *csrc_include("hyper_connection_helper.h")],
+    )
+    def _func():
+        @T.macro
+        def put_slot(partial, b, t, j, value):
+            T.call_extern("handle", "tileops::hc_put_slot", T.address_of(partial[b, t, j]), value)
+
+        @T.prim_func
+        def main(
+            x: T.Tensor((tokens, streams * c), "bfloat16"),
+            fn: T.Tensor((q, k_total), "float32"),
+            hc_scale: T.Tensor((3,), "float32"),
+            hc_base: T.Tensor((q,), "float32"),
+            partial: T.Tensor((blocks, tokens, width), "float32"),
+            counter: T.Tensor((1,), "int32"),
+            post_mix: T.Tensor((tokens, n), "float32"),
+            comb_mix: T.Tensor((tokens, n * n), "float32"),
+            layer_input: T.Tensor((tokens, c), "bfloat16"),
+        ):
+            with T.Kernel(blocks, threads=threads) as b:
+                tx = T.get_thread_binding()
+                w = tx // WARP_LANES
+                lane = tx % WARP_LANES
+                f = T.alloc_local((rows, lane_channels), "float32")
+                xb = T.alloc_local((tokens, lane_channels), "bfloat16")
+                xf = T.alloc_local((1,), "float32")
+                acc = T.alloc_local((tokens * rows,), "float32")
+                sq = T.alloc_local((tokens,), "float32")
+                consts = T.alloc_local((n + 1,), "float32")
+                mixes = T.alloc_local((n + 1,), "float32")
+                xs = T.alloc_local((tokens, vecs, streams, vec), "bfloat16")
+                out = T.alloc_local((vec,), "float32")
+                part_s = T.alloc_shared((parts, sums), "float32")
+                ch = b * _DECODE_SPAN + lane_channels * lane
+                for r in T.unroll(rows):
+                    for i in T.vectorized(lane_channels):
+                        f[r, i] = fn[w * rows + r, ch + i]
+                if w < tokens:
+                    consts[0] = hc_scale[1]
+                    consts[1] = hc_scale[2]
+                    consts[2] = hc_base[n + lane % n]
+                    consts[3] = hc_base[2 * n + lane % (n * n)]
+                else:
+                    consts[n] = hc_scale[0]
+                    for i in T.unroll(n):
+                        consts[i] = hc_base[i]
+                for t in T.unroll(tokens):
+                    for i in T.vectorized(lane_channels):
+                        xb[t, i] = x[t, ch % c + i] if streams == 1 else x[t, ch + i]
+                for t in T.unroll(tokens):
+                    sq[t] = 0.0
+                    for r in T.unroll(rows):
+                        acc[t * rows + r] = 0.0
+                    for i in T.unroll(lane_channels):
+                        xf[0] = T.cast(xb[t, i], "float32")
+                        sq[t] += xf[0] * xf[0]
+                        for r in T.unroll(rows):
+                            acc[t * rows + r] += xf[0] * f[r, i]
+                warp_reduce(acc, operator.add, count=tokens * rows)
+                warp_reduce(sq, operator.add, count=tokens)
+                if lane == 0:
+                    for t in T.unroll(tokens):
+                        for r in T.unroll(rows):
+                            put_slot(partial, b, t, w * rows + r, acc[t * rows + r])
+                        if w == 0:
+                            put_slot(partial, b, t, q, sq[t])
+                last = T.call_extern(
+                    "bool", "tileops::hc_arrive_last", T.address_of(counter[0]), blocks
+                )
+                if last:
+                    if tx >= writers:
+                        for t in T.unroll(tokens):
+                            for v in T.unroll(vecs):
+                                k = (tx - writers + v * writers) * vec
+                                if not tail or k < c:
+                                    for s in T.unroll(streams):
+                                        for e in T.vectorized(vec):
+                                            xs[t, v, s, e] = x[t, s * c + k + e]
+                    if tx < parts * sums:
+                        part_s[tx // sums, tx % sums] = T.call_extern(
+                            "float32",
+                            f"tileops::hc_take_sum<{share}>",
+                            T.address_of(
+                                partial[tx // sums * share, tx % sums // width, tx % width]
+                            ),
+                            sums,
+                        )
+                    T.sync_threads()
+                    if w < tokens:
+                        j = lane % (n * n)
+                        total = T.alloc_var("float32")
+                        squares = T.alloc_var("float32")
+                        total = 0.0
+                        squares = 0.0
+                        for p in T.unroll(parts):
+                            total += part_s[p, w * width + 2 * n + j]
+                            squares += part_s[p, w * width + q]
+                        norm = T.rsqrt(squares / k_total + rms_eps)
+                        if lane < n:
+                            post = T.alloc_var("float32")
+                            post = 0.0
+                            for p in T.unroll(parts):
+                                post += part_s[p, w * width + n + lane]
+                            post_mix[w, lane] = (
+                                T.sigmoid(post * norm * consts[0] + consts[2]) * hc_post_mult_value
+                            )
+                        comb = T.call_extern(
+                            "float32",
+                            "tileops::hc_sinkhorn4",
+                            total * norm * consts[1] + consts[3],
+                            sinkhorn_repeat,
+                            T.float32(hc_sinkhorn_eps),
+                        )
+                        if lane < n * n:
+                            comb_mix[w, j] = comb
+                    elif tx >= writers:
+                        for t in T.unroll(tokens):
+                            for i in T.unroll(n + 1):
+                                mixes[i] = 0.0
+                            for p in T.unroll(parts):
+                                for i in T.unroll(n):
+                                    mixes[i] += part_s[p, t * width + i]
+                                mixes[n] += part_s[p, t * width + q]
+                            for i in T.unroll(n):
+                                mixes[i] = (
+                                    T.sigmoid(
+                                        mixes[i] * T.rsqrt(mixes[n] / k_total + rms_eps) * consts[n]
+                                        + consts[i]
+                                    )
+                                    + hc_pre_eps
+                                )
+                            for v in T.unroll(vecs):
+                                k = (tx - writers + v * writers) * vec
+                                if not tail or k < c:
+                                    for e in T.unroll(vec):
+                                        out[e] = 0.0
+                                        for i in T.unroll(n):
+                                            out[e] += mixes[i] * T.cast(
+                                                xs[t, v, 0 if streams == 1 else i, e], "float32"
+                                            )
+                                    for e in T.vectorized(vec):
+                                        layer_input[t, k + e] = out[e]
+
+        return main
+
+    return _func()
+
+
 class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
     """The manifold hyper-connection pre step on SM90 tensor cores, for four streams.
 
     The projection's products are exact and each 64-channel step's add into float32, so the
-    mixes are as accurate as a float32 matrix product. The token count is a runtime extent:
+    mixes are as accurate as a float32 matrix product; a call of at most ``_DECODE_TOKENS``
+    tokens multiplies in float32 on CUDA cores. Past that the token count is a runtime extent:
     a launch picks the tile and the reduction splits from it, so a new token count builds
-    programs only where it picks a new pair.
+    programs only where it picks a new pair. Launches of one kernel run in stream order: the
+    short calls share its partials and counter.
 
     Args:
         n: Streams a token.
@@ -370,6 +577,7 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
     # before is consumed. ``refusal`` refuses a device that cannot hold them; ``_launch``
     # lowers the ring to what the device holds.
     _MIN_STAGES = 2
+    _DECODE_TOKENS = 2
 
     @classmethod
     def refusal(cls, call: HyperConnectionPreCall) -> str | None:
@@ -461,13 +669,55 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
         tokens = math.prod(lead)
         stored = residual[..., :1, :] if self.broadcast else residual
         x = stored.reshape(tokens, stored.shape[-2], self.c).contiguous()
-        gemm, mix = self.program(self._compile, *self._launch(tokens))
-        partial, sqr = gemm(x.view(tokens, -1), fn)
-        post_mix, comb_mix, layer_input = mix(x, partial, sqr, hc_scale, hc_base)
+        if tokens <= self._DECODE_TOKENS:
+            post_mix, comb_mix, layer_input = self._decode(tokens, x, fn, hc_scale, hc_base)
+        else:
+            gemm, mix = self.program(self._compile, *self._launch(tokens))
+            partial, sqr = gemm(x.view(tokens, -1), fn)
+            post_mix, comb_mix, layer_input = mix(x, partial, sqr, hc_scale, hc_base)
         return (
             post_mix.view(*lead, self.n, 1),
             comb_mix.view(*lead, self.n, self.n),
             layer_input.view(*lead, self.c),
+        )
+
+    def _decode(
+        self,
+        tokens: int,
+        x: torch.Tensor,
+        fn: torch.Tensor,
+        hc_scale: torch.Tensor,
+        hc_base: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run the one-launch program of *tokens* tokens, at most ``_DECODE_TOKENS``, whose
+        writer threads load every token's streams while the partials are summed. The
+        partials of *x*'s device start with every bit set, ``kHcEmptySlot``, and its counter
+        at zero; each launch leaves them so for the next."""
+        shape = (self.n * self.c // _DECODE_SPAN, tokens, self.n * self.n + 2 * self.n + 1)
+        partial = self._workspace(
+            ("partial", x.device, tokens),
+            lambda: torch.full(shape, -1, dtype=torch.int32, device=x.device).view(torch.float32),
+        )
+        counter = self._workspace(
+            ("counter", x.device), lambda: torch.zeros(1, dtype=torch.int32, device=x.device)
+        )
+        program = self.program(self._compile_decode, tokens)
+        return program(x.view(tokens, -1), fn, hc_scale, hc_base, partial, counter)
+
+    def _compile_decode(self, cfg: dict, tokens: int) -> CompiledProgram:
+        """The one-launch program of *tokens* tokens."""
+        return CompiledProgram(
+            _pre_decode_kernel(
+                self.n,
+                self.c,
+                1 if self.broadcast else self.n,
+                tokens,
+                self.rms_eps,
+                self.hc_pre_eps,
+                self.hc_sinkhorn_eps,
+                self.hc_post_mult_value,
+                self.sinkhorn_repeat,
+            )
         )
 
     def _compile(
