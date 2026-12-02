@@ -17,6 +17,7 @@ import types
 
 import torch
 
+from workloads.models.checkpoint import dequant_blocks
 from workloads.quantization.fp8_quant import fp8_quant_per_group
 from workloads.quantization.quantize import fp4_quant_per_group, unpack_e2m1
 from workloads.sequence_modeling.hyper_connection import hc_split_mixes
@@ -60,11 +61,6 @@ def _dequant_rows(codes: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     return (codes.float().unflatten(-1, (-1, block)) * scale.float().unsqueeze(-1)).flatten(-2)
 
 
-def _dequant_blocks(w: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """Float32 values of FP8 ``w`` (``[N, K]``) under 128x128 block ``scale``."""
-    return _dequant_rows(w, scale.float().repeat_interleave(128, 0)[: w.shape[0]])
-
-
 def _gemm(a: torch.Tensor, a_s: torch.Tensor, b32: torch.Tensor) -> torch.Tensor:
     """``a @ b32^T`` in float32, ``a`` FP8 under per-row-block scales ``a_s``, returned in the
     default dtype."""
@@ -77,7 +73,7 @@ def fp8_gemm(a, a_s, b, b_s, scale_dtype):
     """``kernel.fp8_gemm``: ``a @ b^T`` in float32 over dequantized FP8 operands, ``b`` under
     128x128 block scales, returned in the default dtype; the scales are read as float32
     whatever their ``scale_dtype``."""
-    return _gemm(a, a_s, _dequant_blocks(b, b_s))
+    return _gemm(a, a_s, dequant_blocks(b, b_s))
 
 
 def fp4_gemm(a, a_s, b, b_s, scale_dtype):
@@ -284,7 +280,7 @@ def _official_state_dict(tensors: dict[str, torch.Tensor]) -> dict[str, torch.Te
         if name.startswith("mtp.") or name.endswith("wo_a.scale"):
             continue
         if name.endswith("wo_a.weight"):
-            tensor = _dequant_blocks(tensor, tensors[name.replace("weight", "scale")]).bfloat16()
+            tensor = dequant_blocks(tensor, tensors[name.replace("weight", "scale")]).bfloat16()
         elif ".experts." in name and tensor.dtype == torch.int8:
             tensor = tensor.view(torch.float4_e2m1fn_x2)
         out[name] = tensor

@@ -449,7 +449,7 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
         torch.randint(_SMALL["vocab_size"], (1, 1), generator=g).to(device) for _ in range(steps)
     ]
     with torch.accelerator.device_index(device.index), torch.inference_mode():
-        prefill, decode, logits = throughput.layer_by_layer(
+        prefill, decode, logits = throughput.deepseek_layer_by_layer(
             alone, lambda i: throughput._sample_layer(tensors, i, device), prompt, tokens, lengths
         )
     expected = [whole(prompt, 0)]

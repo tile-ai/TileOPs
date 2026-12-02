@@ -81,10 +81,7 @@ class GEMMFwdOp(Op):
     ``activation="silu_and_mul"`` takes ``b`` as the ``N`` gate rows, then the ``N`` up rows
     (columns under NN), and returns ``silu(gate) * up``, $[M \\times N]$. The result equals
     this op without ``activation`` followed by ``SiLUAndMulFwdOp``: gate and up are rounded
-    to the output dtype first, and the product is rounded once. On SM90 the GEMM's epilogue
-    applies it for $M \\geq 2048$ under NT without bias or ``out_dtype``, with $N$ a multiple
-    of 8, TMA-aligned operands and a plain GEMM that sums K in one pass; elsewhere the GEMM
-    runs, then ``SiLUAndMulFwdOp``'s kernel.
+    to the output dtype first, and the product is rounded once.
 
     Accuracy of a float32 output: each K step's products are added to the float32 sum with
     truncation, so the error grows as $K^{1.5}$ (below about 2e-3 at $K = 4096$ over

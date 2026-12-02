@@ -15,12 +15,14 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import math
 import weakref
 from collections import Counter
 from pathlib import Path
 
 import torch
 
+from workloads.models.checkpoint import dequant_blocks, read_tensors
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
 __all__ = [
@@ -157,13 +159,6 @@ _BLOCK = 128
 _FP8_MAX = 448.0
 
 
-def _dequantize(codes: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """The float32 weight ``codes`` and its 128 x 128 block ``scale`` hold."""
-    return (codes.float() * scale.repeat_interleave(_BLOCK, 0).repeat_interleave(_BLOCK, 1)).view(
-        codes.shape
-    )
-
-
 def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
     """Random tensors under the names, shapes and dtypes of a GLM-5.3-Flash checkpoint.
 
@@ -284,10 +279,9 @@ def random_vision_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]
     t = {}
 
     def linear(name: str, out_features: int, *in_shape: int, bias: bool = True) -> None:
-        fan_in = 1
-        for d in in_shape:
-            fan_in *= d
-        t[f"{_VISION}{name}.weight"] = randn(out_features, *in_shape, std=fan_in**-0.5)
+        t[f"{_VISION}{name}.weight"] = randn(
+            out_features, *in_shape, std=math.prod(in_shape) ** -0.5
+        )
         if bias:
             t[f"{_VISION}{name}.bias"] = randn(out_features, std=0.1)
 
@@ -346,20 +340,11 @@ def torch_paths() -> contextlib.AbstractContextManager[Counter]:
 def _read(path: Path, device: torch.device | str) -> dict[str, torch.Tensor]:
     """The text decoder's tensors of the checkpoint at ``path``, named relative to
     ``model.language_model.``; ``lm_head.weight`` keeps its name."""
-    from safetensors import safe_open
-
     config = json.loads((path / "config.json").read_text())["text_config"]
+    # The vision tower and the MTP layer, which the text model does not read.
     mtp = f"{_PREFIX}layers.{config['num_hidden_layers']}."
-    weight_map = json.loads((path / "model.safetensors.index.json").read_text())["weight_map"]
-    tensors = {}
-    for shard in sorted(set(weight_map.values())):
-        with safe_open(str(path / shard), framework="pt", device=str(device)) as f:
-            for name in f.keys():
-                # The vision tower and the MTP layer, which the text model does not read.
-                if name.startswith(("model.visual.", mtp)):
-                    continue
-                tensors[name.removeprefix(_PREFIX)] = f.get_tensor(name)
-    return tensors
+    tensors = read_tensors(path, device, (_VISION, mtp))
+    return {name.removeprefix(_PREFIX): t for name, t in tensors.items()}
 
 
 def _state(tensors: dict[str, torch.Tensor], config, dtype: torch.dtype) -> dict:
@@ -388,7 +373,7 @@ def _state(tensors: dict[str, torch.Tensor], config, dtype: torch.dtype) -> dict
         if name.endswith("weight_scale_inv"):
             continue
         base = name.removesuffix(".weight")
-        weights[name] = _dequantize(x, tensors[base + ".weight_scale_inv"]) if base in fp8 else x
+        weights[name] = dequant_blocks(x, tensors[base + ".weight_scale_inv"]) if base in fp8 else x
     state = {}
     for i in range(config.num_hidden_layers):
         p = f"layers.{i}."
@@ -466,20 +451,13 @@ def reference_model(path: str | Path, dtype: torch.dtype, device: torch.device |
 def vision_reference_model(path: str | Path, dtype: torch.dtype, device: torch.device | str):
     """HF's ``Glm5NextVisionModel`` with eager attention, holding the vision encoder of the
     GLM-5.3-Flash checkpoint at ``path`` in ``dtype`` on ``device``."""
-    from safetensors import safe_open
     from transformers.models.glm5_next.configuration_glm5_next import Glm5NextVisionConfig
     from transformers.models.glm5_next.modeling_glm5_next import Glm5NextVisionModel
 
     path = Path(path)
     config = Glm5NextVisionConfig(**json.loads((path / "config.json").read_text())["vision_config"])
     config._attn_implementation = "eager"
-    weight_map = json.loads((path / "model.safetensors.index.json").read_text())["weight_map"]
-    state = {}
-    for shard in sorted(set(weight_map.values())):
-        with safe_open(str(path / shard), framework="pt", device=str(device)) as f:
-            for name in f.keys():
-                if name.startswith(_VISION):
-                    state[name.removeprefix(_VISION)] = f.get_tensor(name).to(dtype)
+    state = read_tensors(path, device, dtype=dtype, prefix=_VISION)
     # Built on the device, not on meta: the rotary frequencies are a buffer no state dict holds.
     with torch.device(device):
         model = Glm5NextVisionModel(config).to(dtype)

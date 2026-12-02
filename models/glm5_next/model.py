@@ -103,6 +103,8 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
         self._open_videos = 0
         # Whether this call places tokens: a prefill call of a request given images or videos.
         self._placing = False
+        # The images and videos of the call in progress, by kind.
+        self._given: dict[str, tuple[torch.Tensor, Any]] = {}
 
     @torch.inference_mode()
     def forward(
@@ -125,9 +127,17 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
         for kind, (pixels, grid) in inputs.items():
             if (pixels is None) != (grid is None):
                 raise ValueError(f"the {kind} pixel values and grid come together")
-        given = {kind: v for kind, v in inputs.items() if v[0] is not None}
-        decode = bool(start_pos) and input_ids.shape[1] == 1
-        self._placing = False
+        self._given = {kind: v for kind, v in inputs.items() if v[0] is not None}
+        return super().forward(input_ids, start_pos)
+
+    __call__ = forward
+
+    def _continue(self, input_ids: torch.Tensor, start_pos: int) -> int:
+        """Check the call as the text model does and the images and videos it gives, then
+        encode them."""
+        given, self._given = self._given, {}
+        seqlen = super()._continue(input_ids, start_pos)
+        decode = bool(start_pos) and seqlen == 1
         if start_pos:
             if given:
                 raise ValueError("images and videos come with a request's first call")
@@ -143,9 +153,7 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
                     grid = grid.tolist() if isinstance(grid, torch.Tensor) else grid
                     self._tokens[kind] = self.visual(pixels, self.visual.patches(pixels, grid)), 0
         self._placing = bool(self._tokens) and not decode
-        return super().forward(input_ids, start_pos)
-
-    __call__ = forward
+        return seqlen
 
     def embeddings(self, ids: torch.Tensor) -> torch.Tensor:
         """The token embeddings, the placeholders' replaced by the next merged tokens."""
@@ -161,19 +169,22 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
         placeholder = ids == cfg.image_token_id
         image, video = placeholder & ~in_video, placeholder & in_video
         images, videos, opened = torch.stack([image.sum(), video.sum(), opens[-1]]).tolist()
+        placed = {
+            kind: (mask, n)
+            for kind, mask, n in (("image", image, images), ("video", video, videos))
+            if n and kind in self._tokens
+        }
+        # Check every kind before placing any, so a refused call leaves the request unchanged.
+        for kind, (_, n) in placed.items():
+            tokens, used = self._tokens[kind]
+            if used + n > len(tokens):
+                raise ValueError(
+                    f"the prompt holds more {kind} placeholders than the {len(tokens)} {kind} "
+                    "tokens given"
+                )
         self._open_videos += opened
-        for kind, mask, n in (("image", image, images), ("video", video, videos)):
-            if n and kind in self._tokens:
-                x = self._place(x, kind, mask, n)
+        for kind, (mask, n) in placed.items():
+            tokens, used = self._tokens[kind]
+            self._tokens[kind] = tokens, used + n
+            x = self.visual.ops.scatter(x, mask.unsqueeze(-1), tokens[used : used + n])
         return x
-
-    def _place(self, x: torch.Tensor, kind: str, mask: torch.Tensor, n: int) -> torch.Tensor:
-        """``x`` with its ``n`` positions of ``mask`` taking the next ``n`` tokens of ``kind``."""
-        tokens, used = self._tokens[kind]
-        if used + n > len(tokens):
-            raise ValueError(
-                f"the prompt holds more {kind} placeholders than the {len(tokens)} {kind} tokens "
-                "given"
-            )
-        self._tokens[kind] = tokens, used + n
-        return self.visual.ops.scatter(x, mask.unsqueeze(-1), tokens[used : used + n])

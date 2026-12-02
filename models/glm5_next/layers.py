@@ -11,12 +11,12 @@ import dataclasses
 
 import torch
 
+from models.causal_lm import FP8Linear
 from models.glm5_next.config import DENSE_MLP, LINEAR_ATTENTION, Glm5NextConfig
 from models.glm5_next.ops import ModelOps
 
 __all__ = [
     "DecoderLayer",
-    "FP8Linear",
     "Indexer",
     "KimiDeltaAttention",
     "MoE",
@@ -98,23 +98,6 @@ class Step:
         step = dataclasses.replace(self, start_pos=start_pos)
         step._derive()
         return step
-
-
-class FP8Linear:
-    """A linear layer of FP8 e4m3 weight ``[N, K]`` and float32 128 x 128 block scales."""
-
-    def __init__(self, weight: torch.Tensor, scale: torch.Tensor) -> None:
-        self.weight = weight
-        self.scale = scale
-
-    def __call__(
-        self, ops: ModelOps, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
-    ) -> torch.Tensor:
-        """``x @ weight^T`` in bfloat16, for 2-D bfloat16 ``x``, which is quantized as
-        ``ops.act_quant`` does, or for the codes and scales of that quantization, which the
-        layers reading one input share."""
-        q, s = ops.act_quant(x)[:2] if isinstance(x, torch.Tensor) else x
-        return ops.gemm_fp8(q, self.weight, s, self.scale)
 
 
 class KimiDeltaAttention:

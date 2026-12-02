@@ -99,7 +99,7 @@ class GEMMWorkload(WorkloadBase):
             return a, b, torch.randn(self.b_width, device=run_device(), dtype=self.dtype)
         return a, b
 
-    def ref_program(
+    def _gemm(
         self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
         if self.trans_a:
@@ -109,7 +109,12 @@ class GEMMWorkload(WorkloadBase):
         out = torch.matmul(a.float(), b.float())
         if bias is not None:
             out = out + bias.float()
-        out = out.to(self.out_dtype or a.dtype)
+        return out.to(self.out_dtype or a.dtype)
+
+    def ref_program(
+        self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        out = self._gemm(a, b, bias)
         if self.activation is None:
             return out
         gate, up = out.chunk(2, dim=-1)
@@ -131,7 +136,60 @@ class GEMMWorkload(WorkloadBase):
         return torch.nn.functional.silu(gate) * up
 
     def verification(self, *inputs):
-        return _summation_order_verification(self.out_dtype or self.dtype, self.k)
+        gemm = _summation_order_verification(self.out_dtype or self.dtype, self.k)
+        if self.activation is None:
+            return gemm
+
+        def validate(got: torch.Tensor, expected: torch.Tensor) -> None:
+            # Gate and up may each differ from the reference's by the GEMM's tolerance. The
+            # bound is silu's largest change over the gate's interval (its ends, and its
+            # minimum when inside) times |up|, plus |silu(gate)| times up's error, plus the
+            # roundings of silu(gate) and the output; float64 keeps silu of a very negative gate
+            # from flushing to 0.
+            assert got.shape == expected.shape and got.dtype == expected.dtype
+            assert torch.equal(got.isfinite(), expected.isfinite()), "nonfinite mask mismatch"
+            silu, arg_min = torch.nn.functional.silu, -1.27846  # silu's minimum
+            # Below every relative term: the spacing of a subnormal output, and a float32 silu
+            # flushing to 0 once sigmoid(gate) falls under float32's smallest normal.
+            finfo = torch.finfo(expected.dtype)
+            subnormal = finfo.smallest_normal * finfo.eps
+            flush = torch.finfo(torch.float32).smallest_normal
+            out = self._gemm(*inputs).view(-1, 2 * self.n)
+            # Blocks of about 2**20 outputs keep the float64 temporaries near 8 MiB each.
+            rows = max(1, (1 << 20) // max(1, self.n))
+            got, expected = got.reshape(-1, self.n), expected.reshape(-1, self.n)
+            past = 0
+            for start in range(0, out.shape[0], rows):
+                gate, up = out[start : start + rows].double().chunk(2, dim=-1)
+                gate_error = gemm.atol + gemm.rtol * gate.abs()
+                low, high = gate - gate_error, gate + gate_error
+                centre = silu(gate)
+                swing = torch.maximum((silu(low) - centre).abs(), (silu(high) - centre).abs())
+                inside = (low < arg_min) & (high > arg_min)
+                swing = swing.where(
+                    ~inside, swing.maximum((silu(gate.new_tensor(arg_min)) - centre).abs())
+                )
+                target = expected[start : start + rows].double()
+                bound = (
+                    swing * up.abs()
+                    + (centre.abs() + swing) * (gemm.atol + gemm.rtol * up.abs())
+                    + gemm.rtol * target.abs()
+                    + (up.abs() + 1) * (subnormal + flush * gate.abs())
+                )
+                error = (got[start : start + rows].double() - target).abs()
+                past += int((error > bound)[target.isfinite()].sum())
+            assert not past, f"{past} elements past the bound"
+
+        def gate_up_swapped(reference, inputs):
+            a, b, *bias = inputs
+            gate, up = b.chunk(2, dim=0 if self.trans_b else 1)
+            return reference(a, torch.cat((up, gate), dim=0 if self.trans_b else 1), *bias)
+
+        return Custom(
+            validate,
+            "gate and up errors carried through silu(gate) * up",
+            controls=(NegativeControl("gate-up-swapped", gate_up_swapped),),
+        )
 
 
 @dataclass(eq=False)

@@ -67,16 +67,15 @@ class Step:
             torch.stack((torch.zeros_like(local), local), dim=-1),
         )
 
-    def check(self, x: torch.Tensor, rotary_dim: int) -> None:
-        """Reject a mismatched call before any component updates its cache."""
+    def check(self, x: torch.Tensor, rotary_dim: int | None = None) -> None:
+        """Reject a mismatched call before any component updates its cache; ``rotary_dim`` is
+        the width of a component that reads the RoPE tables."""
         if x.shape[0] != self.tokens:
             raise ValueError("Step token count must match the activations")
-        if (
-            x.device != self.cos.device
-            or x.dtype != self.cos.dtype
-            or self.cos.shape[1] * 2 != rotary_dim
-        ):
-            raise ValueError("Step RoPE width, dtype and device must match the component")
+        if x.device != self.cos.device or x.dtype != self.cos.dtype:
+            raise ValueError("Step dtype and device must match the activations")
+        if rotary_dim is not None and self.cos.shape[1] * 2 != rotary_dim:
+            raise ValueError("Step RoPE width must match the component")
 
 
 def _check_tokens(x: torch.Tensor, width: int) -> None:
@@ -128,7 +127,7 @@ class GatedDeltaNet:
     def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
         cfg = self.cfg
         _check_tokens(x, cfg.hidden_size)
-        step.check(x, cfg.rotary_dim)
+        step.check(x)
         if x.device != self.state.device:
             raise ValueError("activations and GDN state must be on the same device")
         tokens, hk, hv = x.shape[0], cfg.linear_num_key_heads, cfg.linear_num_value_heads
@@ -236,7 +235,7 @@ class PLE:
     ) -> torch.Tensor:
         cfg = self.cfg
         _check_tokens(x, cfg.hc_count * cfg.hidden_size)
-        step.check(x, cfg.rotary_dim)
+        step.check(x)
         if x.device != self.context.device:
             raise ValueError("activations and PLE cache must be on the same device")
         if (
@@ -345,9 +344,7 @@ class QwenAttenIndexer:
         topk = cfg.indexer_budget // ratio
         selected = torch.full((x.shape[0], topk + 1), -1, dtype=torch.int32, device=x.device)
         if count:
-            # Each float32 score tensor uses at most 4 * chunk * heads * count bytes.
-            # At 256 queries and four heads this is 4 KiB per complete block
-            # (128 MiB for 32768 blocks); chunking caps the query axis at 256.
+            # Bounds each float32 score tensor to 4 * score_chunk * heads bytes per block.
             score_chunk = 256
             for offset in range(0, x.shape[0], score_chunk):
                 stop = min(offset + score_chunk, x.shape[0])
@@ -393,19 +390,15 @@ class QwenAtten:
         x: torch.Tensor,
         step: Step,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        self.indexer.check(x, step)
         cfg = self.cfg
         start, end = step.start_pos, step.end_pos
         cos, sin = step.cos, step.sin
+        # The indexer checks the call before any cache is written.
         blocks = self.indexer(ops, x, step)
         q, gate = (
             ops.gemm(x, self.q_proj)
-            .view(
-                -1,
-                cfg.num_attention_heads,
-                2 * cfg.head_dim,
-            )
-            .chunk(2, dim=-1)
+            .view(-1, cfg.num_attention_heads, 2 * cfg.head_dim)
+            .chunk(2, -1)
         )
         q = ops.head_norm(q, self.q_norm)
         k = ops.head_norm(

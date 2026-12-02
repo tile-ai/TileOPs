@@ -15,6 +15,7 @@ from pathlib import Path
 
 import torch
 
+from workloads.models.checkpoint import read_tensors
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
 __all__ = [
@@ -159,7 +160,6 @@ def torch_paths() -> contextlib.AbstractContextManager[Counter]:
 def reference_model(path: str | Path, dtype: torch.dtype, device: torch.device | str):
     """HF's ``Qwen3_5ForCausalLM`` with eager attention, holding the text decoder of the
     ``qwen3_5`` checkpoint at ``path`` in ``dtype`` on ``device``."""
-    from safetensors import safe_open
     from transformers import Qwen3_5ForCausalLM, Qwen3_5TextConfig
     from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5TextRotaryEmbedding
 
@@ -168,14 +168,9 @@ def reference_model(path: str | Path, dtype: torch.dtype, device: torch.device |
     config._attn_implementation = "eager"
     with torch.device("meta"):
         model = Qwen3_5ForCausalLM(config)
-    weight_map = json.loads((path / "model.safetensors.index.json").read_text())["weight_map"]
-    state = {}
-    for shard in sorted(set(weight_map.values())):
-        with safe_open(str(path / shard), framework="pt", device=str(device)) as f:
-            for name in f.keys():
-                # The vision tower and the MTP layer, which the text model does not read.
-                if not name.startswith(("model.visual.", "mtp.")):
-                    state[name.replace(_PREFIX, "model.")] = f.get_tensor(name).to(dtype)
+    # The vision tower and the MTP layer, which the text model does not read.
+    tensors = read_tensors(path, device, ("model.visual.", "mtp."), dtype)
+    state = {name.replace(_PREFIX, "model."): t for name, t in tensors.items()}
     model.load_state_dict(state, strict=True, assign=True)
     # The rotary frequencies are a buffer no checkpoint holds; build them on the device.
     model.model.rotary_emb = Qwen3_5TextRotaryEmbedding(config).to(device)

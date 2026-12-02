@@ -279,7 +279,7 @@ def _deepgemm_bf16_nt(workload: GEMMWorkload) -> Callable[..., torch.Tensor] | N
         return None
 
     gemm = deepgemm_op("bf16_gemm_nt")
-    m, n, out_dtype = workload.m, workload.n, workload.out_dtype
+    m, n, out_dtype = workload.m, workload.b_width, workload.out_dtype
 
     def run(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         out = torch.empty((m, n), dtype=out_dtype or a.dtype, device=a.device)
@@ -308,8 +308,8 @@ def _quack_gemm_unsupported_reason(workload: GEMMWorkload) -> str | None:
         return None
     alignment = 16 // torch.empty((), dtype=workload.dtype).element_size()
     a_stride = workload.m if workload.trans_a else workload.k
-    b_stride = workload.k if workload.trans_b else workload.n
-    if any(stride % alignment for stride in (a_stride, b_stride, workload.n)):
+    b_stride = workload.k if workload.trans_b else workload.b_width
+    if any(stride % alignment for stride in (a_stride, b_stride, workload.b_width)):
         return f"Quack requires operand/output leading strides divisible by {alignment}"
     return None
 
@@ -516,6 +516,13 @@ def test_gemm_bench(case) -> None:
         implementations[QUACK_TAG] = quack_fn
     else:
         print(f"  [skip] {QUACK_TAG}: {quack_reason}")
+    if workload.activation is not None:
+        # The libraries compute the plain GEMM over the stacked gate and up rows; each is
+        # timed with FlashInfer's fused SiLU-and-mul, as serving stacks run it.
+        silu_and_mul = flashinfer_op("activation.silu_and_mul")
+        for tag, fn in list(implementations.items()):
+            if tag != "torch-cublas":
+                implementations[tag] = lambda *args, fn=fn: silu_and_mul(fn(*args))
     bench.Runner(op, case).compare(implementations)
 
 

@@ -10,14 +10,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from models.glm5_next.layers import (
-    DecoderLayer,
-    FP8Linear,
-    KimiDeltaAttention,
-    MoE,
-    SparseAttention,
-    SwiGLU,
-)
+from models.causal_lm import FP8Linear
+from models.glm5_next.layers import DecoderLayer, KimiDeltaAttention, MoE, SparseAttention, SwiGLU
 from models.glm5_next.vision import VisionEncoder
 from models.loader import read_checkpoint
 

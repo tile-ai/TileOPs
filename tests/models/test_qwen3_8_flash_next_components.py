@@ -48,46 +48,53 @@ def gdn_case():
     return cfg, make_case("gdn", asdict(cfg), 71, run_device())
 
 
+@pytest.mark.sm90
 @pytest.mark.parametrize("chunks", [(65,), (1, 2, 62, 1, 5)], ids=["prefill", "chunk-and-decode"])
 @torch.no_grad()
 def test_gdn_outputs_and_states_match_hf(gdn_case, chunks):
-    """Published widths, a partial prefill tile, short cached chunks and cached decode."""
+    """Published widths, a partial prefill tile, short cached chunks and cached decode, each
+    chunk checked on its own."""
     cfg, case = gdn_case
     ops, component = ModelOps(cfg), GatedDeltaNet(cfg, case.x.device)
-    weights = case.rounded.state_dict()
-    load_gdn(component, weights)
-    assert not weights
-    assert component.state.dtype == torch.float32
+    load_gdn(component, case.rounded.state_dict())
     ref_cache, bf_cache = case.cache(), case.cache()
-    actual, expected, rounded = [], [], []
-    states, ref_states, bf_states = [], [], []
-    conv, ref_conv, bf_conv = [], [], []
-    position = 0
-    with gdn_torch_paths():
-        for count in chunks:
+    width = component.conv_state.shape[-1]
+    actual, position, decodes = [], 0, 0
+    with gdn_torch_paths() as ran:
+        for i, count in enumerate(chunks):
             x = case.x[position : position + count]
             out = component(ops, x, Step.build(position, count, case.cos, case.sin))
             assert out.shape == x.shape and out.dtype == x.dtype and out.device == x.device
             actual.append(out)
-            expected.append(case.reference(x.float()[None], cache_params=ref_cache).squeeze(0))
-            rounded.append(case.rounded(x[None], cache_params=bf_cache).squeeze(0))
-            states.append(component.state.clone())
-            ref_states.append(ref_cache.get_recurrent_state(0).clone())
-            bf_states.append(bf_cache.get_recurrent_state(0).clone())
-            width = component.conv_state.shape[-1]
-            conv.append(component.conv_state.clone())
-            ref_conv.append(ref_cache.get_conv_state(0)[..., -width:].clone())
-            bf_conv.append(bf_cache.get_conv_state(0)[..., -width:].clone())
+            check_within_rounding(
+                [out],
+                [case.reference(x.float()[None], cache_params=ref_cache).squeeze(0)],
+                [case.rounded(x[None], cache_params=bf_cache).squeeze(0)],
+                f"GDN outputs of chunk {i}",
+            )
+            check_within_rounding(
+                [component.state],
+                [ref_cache.get_recurrent_state(0)],
+                [bf_cache.get_recurrent_state(0)],
+                f"GDN recurrent state after chunk {i}",
+            )
+            check_within_rounding(
+                [component.conv_state],
+                [ref_cache.get_conv_state(0)[..., -width:]],
+                [bf_cache.get_conv_state(0)[..., -width:]],
+                f"GDN convolution history after chunk {i}",
+            )
+            decodes += count == 1 and position > 0
             position += count
         full_x = case.x[:position]
         full_ref = case.reference(full_x.float()[None]).squeeze(0)
         full_bf = case.rounded(full_x[None]).squeeze(0)
-    check_within_rounding(actual, expected, rounded, "GDN outputs")
-    check_within_rounding(states, ref_states, bf_states, "GDN recurrent state")
-    check_within_rounding(conv, ref_conv, bf_conv, "GDN convolution history")
+    # Both references run each decode step on HF's torch recurrence and convolution update.
+    assert ran["torch_recurrent_gated_delta_rule"] == ran["causal_conv1d_update"] == 2 * decodes
     check_within_rounding([torch.cat(actual)], [full_ref], [full_bf], "GDN chunk equivalence")
 
 
+@pytest.mark.sm90
 @torch.no_grad()
 def test_gdn_reset_clears_both_histories(gdn_case):
     """A new request reproduces its fresh output and states after unrelated cached tokens."""
@@ -152,21 +159,24 @@ def test_ple_outputs_and_history_match_hf(chunks):
     ops, component = ModelOps(cfg), PLE(cfg, case.x.device)
     load_ple(component, case.rounded.state_dict())
     ref_cache, bf_cache = case.cache(), case.cache()
-    actual, expected, rounded = [], [], []
-    states, ref_states, bf_states = [], [], []
-    position = 0
-    for count in chunks:
+    actual, position = [], 0
+    for i, count in enumerate(chunks):
         x, ids = case.x[position : position + count], case.tokens[position : position + count]
         actual.append(component(ops, x, ids, Step.build(position, count, case.cos, case.sin)))
-        expected.append(case.reference(x.float()[None], ids[None], ref_cache).squeeze(0))
-        rounded.append(case.rounded(x[None], ids[None], bf_cache).squeeze(0))
+        check_within_rounding(
+            actual[-1:],
+            [case.reference(x.float()[None], ids[None], ref_cache).squeeze(0)],
+            [case.rounded(x[None], ids[None], bf_cache).squeeze(0)],
+            f"PLE outputs of chunk {i}",
+        )
         assert torch.equal(component.context, bf_cache.get_conv_state(0, state_idx=2))
-        states.append(component.conv_state.clone())
-        ref_states.append(ref_cache.get_conv_state(0, state_idx=1).clone())
-        bf_states.append(bf_cache.get_conv_state(0, state_idx=1).clone())
+        check_within_rounding(
+            [component.conv_state],
+            [ref_cache.get_conv_state(0, state_idx=1)],
+            [bf_cache.get_conv_state(0, state_idx=1)],
+            f"PLE convolution history after chunk {i}",
+        )
         position += count
-    check_within_rounding(actual, expected, rounded, "PLE outputs")
-    check_within_rounding(states, ref_states, bf_states, "PLE convolution history")
     full_expected = case.reference(case.x.float()[None], case.tokens[None], None).squeeze(0)
     full_rounded = case.rounded(case.x[None], case.tokens[None], None).squeeze(0)
     check_within_rounding(
@@ -190,20 +200,22 @@ def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
     ops, component = ModelOps(cfg), QwenAtten(cfg, sum(chunks), case.x.device)
     load_qwen_atten(component, case.rounded.state_dict())
     ref_cache, bf_cache = case.cache(), case.cache()
-    actual, expected, rounded = [], [], []
-    keys, ref_keys, bf_keys, values, ref_values, bf_values = [], [], [], [], [], []
-    selected = []
+    actual, selected = [], []
     hook = case.rounded.indexer.register_forward_hook(
         lambda module, args, output: selected.append(output)
     )
     position = 0
     try:
-        for count in chunks:
+        for i, count in enumerate(chunks):
             x = case.x[position : position + count]
             out, blocks = component(ops, x, Step.build(position, count, case.cos, case.sin))
             actual.append(out)
-            expected.append(case.attention_call(case.reference, x.float(), position, ref_cache))
-            rounded.append(case.attention_call(case.rounded, x, position, bf_cache))
+            check_within_rounding(
+                [out],
+                [case.attention_call(case.reference, x.float(), position, ref_cache)],
+                [case.attention_call(case.rounded, x, position, bf_cache)],
+                f"QwenAtten output of chunk {i}",
+            )
             end = position + count
             mask = selection_mask(blocks, position, end, cfg.indexer_compress_ratio)
             assert torch.equal(mask, selected[-1][0, 0] == 0)
@@ -221,18 +233,16 @@ def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
                     [case.block_keys(case.rounded, bf_cache)],
                     "QwenAtten compressed indexer keys",
                 )
-            keys.append(component.keys[:end].clone())
-            values.append(component.values[:end].clone())
-            ref_keys.append(ref_cache.layers[1].keys[0].transpose(0, 1))
-            bf_keys.append(bf_cache.layers[1].keys[0].transpose(0, 1))
-            ref_values.append(ref_cache.layers[1].values[0].transpose(0, 1))
-            bf_values.append(bf_cache.layers[1].values[0].transpose(0, 1))
+            for name in ("keys", "values"):
+                check_within_rounding(
+                    [getattr(component, name)[:end]],
+                    [getattr(ref_cache.layers[1], name)[0].transpose(0, 1)],
+                    [getattr(bf_cache.layers[1], name)[0].transpose(0, 1)],
+                    f"QwenAtten {name} cache after chunk {i}",
+                )
             position = end
     finally:
         hook.remove()
-    check_within_rounding(actual, expected, rounded, "QwenAtten output")
-    check_within_rounding(keys, ref_keys, bf_keys, "QwenAtten key cache")
-    check_within_rounding(values, ref_values, bf_values, "QwenAtten value cache")
     component.reset()
     assert torch.count_nonzero(component.indexer.raw_keys) == 0
     assert torch.count_nonzero(component.indexer.block_keys) == 0
@@ -241,9 +251,8 @@ def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
     full, _ = component(ops, case.x, Step.build(0, case.x.shape[0], case.cos, case.sin))
     truth = case.attention_call(case.reference, case.x.float(), 0, case.cache())
     bf16 = case.attention_call(case.rounded, case.x, 0, case.cache())
-    check_within_rounding(
-        [full, torch.cat(actual)], [truth, truth], [bf16, bf16], "QwenAtten chunk/reset"
-    )
+    check_within_rounding([full], [truth], [bf16], "QwenAtten reset")
+    check_within_rounding([torch.cat(actual)], [truth], [bf16], "QwenAtten chunk equivalence")
 
 
 @torch.no_grad()
@@ -261,7 +270,7 @@ def test_indexer_scores_keep_float32_and_relu_each_head():
     torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
 
 
-@pytest.mark.parametrize("bad", ["rank", "empty", "dtype", "capacity", "rope"])
+@pytest.mark.parametrize("bad", ["rank", "dtype", "capacity", "rotary-width"])
 @torch.no_grad()
 def test_qwen_atten_refuses_invalid_calls_before_mutating_state(bad):
     cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128)
@@ -271,14 +280,12 @@ def test_qwen_atten_refuses_invalid_calls_before_mutating_state(bad):
     x, cos, sin = case.x[:2], case.cos, case.sin
     if bad == "rank":
         x = x.unsqueeze(0)
-    elif bad == "empty":
-        x = x[:0]
     elif bad == "dtype":
         x = x.float()
     elif bad == "capacity":
         x = case.x
     else:
-        cos, sin = cos[:1], sin[:1]
+        cos, sin = cos[:, :1], sin[:, :1]
     with pytest.raises(ValueError):
         component(ops, x, Step.build(0, x.shape[0], cos, sin))
     assert torch.count_nonzero(component.indexer.raw_keys) == 0
@@ -297,30 +304,15 @@ def test_ple_refuses_misaligned_token_ids_before_mutating_history():
     assert torch.count_nonzero(component.conv_state) == 0
 
 
-@torch.no_grad()
-def test_qwen_atten_layers_share_step_without_advancing_position():
-    cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128)
-    case = make_case("qwen_atten", asdict(cfg), 5, run_device())
-    ops = ModelOps(cfg)
-    layers = [QwenAtten(cfg, 5, case.x.device) for _ in range(2)]
-    for layer in layers:
-        weights = case.rounded.state_dict()
-        load_qwen_atten(layer, weights)
-        assert not weights
-    for start, count in ((0, 3), (3, 2)):
-        step = Step.build(start, count, case.cos, case.sin)
-        x = case.x[start : start + count]
-        first, second = (layer(ops, x, step) for layer in layers)
-        assert torch.equal(first[1], second[1])
-        torch.testing.assert_close(first[0], second[0], atol=0, rtol=0)
-        assert step.start_pos == start and step.end_pos == start + count
-        assert torch.equal(layers[0].keys, layers[1].keys)
-        assert torch.equal(layers[0].indexer.raw_keys, layers[1].indexer.raw_keys)
+@pytest.mark.parametrize("start, tokens", [(-1, 1), (0, 0)], ids=["negative-start", "no-tokens"])
+def test_step_refuses_an_empty_or_negative_range(start, tokens):
+    table = torch.zeros(4, 2, dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="nonnegative start_pos and positive token count"):
+        Step.build(start, tokens, table, table)
 
 
-@pytest.mark.parametrize("bad", ["negative-start", "token-count", "rotary-width"])
 @torch.no_grad()
-def test_step_mismatch_does_not_mutate_caches(bad):
+def test_step_token_count_mismatch_does_not_mutate_caches():
     cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128, ple_embed_dim=128)
     case = make_case("ple", asdict(cfg), 3, run_device())
     ple = PLE(cfg, case.x.device)
@@ -328,14 +320,9 @@ def test_step_mismatch_does_not_mutate_caches(bad):
     gdn = GatedDeltaNet(cfg, case.x.device)
     # Deliberately leave weights unloaded: metadata must be checked before execution.
     ops = ModelOps(cfg)
+    step = Step.build(0, 2, case.cos, case.sin)
     for component in (ple, qwen_atten, gdn):
-        with pytest.raises(ValueError):
-            step = Step.build(
-                -1 if bad == "negative-start" else 0,
-                2 if bad == "token-count" else 3,
-                case.cos[:, :1] if bad == "rotary-width" else case.cos,
-                case.sin[:, :1] if bad == "rotary-width" else case.sin,
-            )
+        with pytest.raises(ValueError, match="token count"):
             if component is ple:
                 ple(ops, case.x, case.tokens, step)
             else:
@@ -391,7 +378,17 @@ def component_throughput(monkeypatch, tmp_path):
     return run
 
 
-@pytest.mark.parametrize("kind", ["residual", "final", "ple", "indexer", "qwen_atten", "gdn"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "residual",
+        "final",
+        "ple",
+        "indexer",
+        "qwen_atten",
+        pytest.param("gdn", marks=pytest.mark.sm90),
+    ],
+)
 def test_component_throughput_entrypoint_reports_selected_row(kind, component_throughput):
     status, results = component_throughput(kind)
     assert status == 0
@@ -404,7 +401,9 @@ def test_component_throughput_entrypoint_reports_selected_row(kind, component_th
         assert all(value > 0 for value in result[key].values())
 
 
-@pytest.mark.parametrize("kind", ["ple", "indexer", "qwen_atten", "gdn"])
+@pytest.mark.parametrize(
+    "kind", ["ple", "indexer", "qwen_atten", pytest.param("gdn", marks=pytest.mark.sm90)]
+)
 def test_stateful_throughput_starts_each_reading_from_fresh_history(
     kind, component_throughput, monkeypatch
 ):

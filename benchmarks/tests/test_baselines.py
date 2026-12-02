@@ -320,7 +320,7 @@ def test_quack_baseline_checks_storage_strides(m, n, k, trans_a, trans_b, suppor
     from benchmarks.ops import bench_gemm
 
     workload = SimpleNamespace(
-        m=m, n=n, k=k, trans_a=trans_a, trans_b=trans_b, dtype=torch.bfloat16
+        m=m, n=n, k=k, b_width=n, trans_a=trans_a, trans_b=trans_b, dtype=torch.bfloat16
     )
     assert (bench_gemm._quack_gemm_unsupported_reason(workload) is None) == supported
 

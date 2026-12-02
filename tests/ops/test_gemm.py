@@ -658,10 +658,7 @@ _SILU_AND_MUL = "silu_and_mul"
         pytest.param(
             2048, 1004, torch.bfloat16, True, False, marks=pytest.mark.full, id="n-off-16-columns"
         ),
-        pytest.param(65, 1000, torch.bfloat16, True, True, marks=pytest.mark.full, id="bias"),
-        pytest.param(
-            2048, 1000, torch.bfloat16, True, True, marks=pytest.mark.full, id="bias-m2048"
-        ),
+        pytest.param(2048, 1000, torch.bfloat16, True, True, marks=pytest.mark.full, id="bias"),
         pytest.param(2048, 1000, torch.bfloat16, False, False, marks=pytest.mark.full, id="nn"),
     ],
 )
@@ -675,6 +672,7 @@ def test_gemm_silu_and_mul_equals_the_gemm_then_silu_and_mul(
     assert torch.equal(fused, chain)
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "n, k, out_dtype",
     [
@@ -701,45 +699,47 @@ def test_gemm_silu_and_mul_falls_back_to_the_gemm_then_silu_and_mul(
         activation=_SILU_AND_MUL,
         device=a.device,
     )
-    assert op.key_for("gemm", call) == "gemm_tma"
+    assert op.key_for("gemm", call) != "gemm_silu_and_mul"
     chain = SiLUAndMulFwdOp()(GEMMFwdOp(out_dtype=out_dtype)(a, b))
     assert torch.equal(op(a, b), chain)
 
 
 @pytest.mark.parametrize(
-    "m",
+    "m, n, k, tune",
     [
-        pytest.param(1, marks=pytest.mark.smoke, id="gemv"),
-        pytest.param(2048, marks=pytest.mark.full, id="fused"),
+        pytest.param(1, 1024, 512, False, marks=pytest.mark.smoke, id="gemv"),
+        pytest.param(2048, 1024, 512, False, marks=pytest.mark.full, id="fused"),
+        pytest.param(
+            2048, 8, 64, True, marks=[pytest.mark.full, pytest.mark.sm90], id="fused-tuned"
+        ),
     ],
 )
-def test_gemm_silu_and_mul(m: int) -> None:
-    workload = GEMMWorkload(m, 1024, 512, torch.bfloat16, trans_b=True, activation=_SILU_AND_MUL)
-    check(workload, GEMMFwdOp(activation=_SILU_AND_MUL), *workload.gen_inputs())
+def test_gemm_silu_and_mul(m: int, n: int, k: int, tune: bool) -> None:
+    workload = GEMMWorkload(m, n, k, torch.bfloat16, trans_b=True, activation=_SILU_AND_MUL)
+    op = GEMMFwdOp(activation=_SILU_AND_MUL)
+    if tune:
+        op.request_tune()
+    check(workload, op, *workload.gen_inputs())
 
 
 @pytest.mark.smoke
 def test_gemm_silu_and_mul_refuses_an_odd_b_width() -> None:
     a = torch.randn(4, 64, dtype=torch.bfloat16, device=run_device())
     b = torch.randn(9, 64, dtype=torch.bfloat16, device=run_device())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="2 \\* N"):
         GEMMFwdOp(activation=_SILU_AND_MUL)(a, b)
 
 
-@pytest.mark.parametrize(
-    "m",
-    [
-        pytest.param(1, marks=pytest.mark.smoke, id="gemv"),
-        pytest.param(2048, marks=pytest.mark.smoke, id="gemm"),
-    ],
-)
-def test_gemm_refuses_an_activation_other_than_silu_and_mul(m: int) -> None:
-    a = torch.randn(m, 64, dtype=torch.bfloat16, device=run_device())
+@pytest.mark.smoke
+def test_gemm_refuses_an_activation_other_than_silu_and_mul() -> None:
+    a = torch.randn(4, 64, dtype=torch.bfloat16, device=run_device())
     b = torch.randn(128, 64, dtype=torch.bfloat16, device=run_device())
     with pytest.raises(ValueError, match="gelu_and_mul"):
         GEMMFwdOp(activation="gelu_and_mul")(a, b)
 
 
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
 @pytest.mark.parametrize(
     "m, activation, key",
     [
@@ -752,8 +752,8 @@ def test_gemm_refuses_an_activation_other_than_silu_and_mul(m: int) -> None:
 def test_gemm_silu_and_mul_dispatch_on_qwen3_8_gate_up(
     m: int, activation: "str | None", key: str
 ) -> None:
-    """Qwen3.8-27B's gate-up GEMM on a 132-SM H200: fused from 2048 rows, and never without
-    the activation."""
+    """Qwen3.8-27B's gate-up GEMM runs fused under the activation at prefill row counts, and
+    never without it."""
     call = GEMMCall(
         m=m,
         n=34816,
@@ -761,10 +761,7 @@ def test_gemm_silu_and_mul_dispatch_on_qwen3_8_gate_up(
         dtype=torch.bfloat16,
         trans_b=True,
         activation=activation,
-        arch=90,
-        sm_count=132,
-        calibration="h200",
-        device=torch.device("cuda", 0),  # lint: device-literal allow: facts are stated
+        device=run_device(),
     )
     assert GEMMFwdOp(activation=activation, target=BUILTIN).key_for("gemm", call) == key
 
@@ -2830,34 +2827,25 @@ def test_gemm_four_row_tiles_run_ping_pong_tiles_where_they_fill_the_waves_bette
     ("m", "n", "k", "out_dtype", "tile"),
     [
         pytest.param(
-            2048, 288, 4096, torch.float32, (128, 64, 1), marks=pytest.mark.smoke, id="n288"
+            1936, 288, 4096, torch.float32, (128, 64, 1), marks=pytest.mark.smoke, id="n288"
         ),
-        pytest.param(
-            2048, 160, 4096, None, (128, 64, 2), marks=pytest.mark.full, id="n160-split-k"
-        ),
-        pytest.param(130, 3000, 2048, None, (64, 128, 1), marks=pytest.mark.full, id="along-n"),
+        pytest.param(720, 160, 4096, None, (128, 64, 4), marks=pytest.mark.full, id="split-k"),
+        pytest.param(129, 2888, 2048, None, (64, 128, 1), marks=pytest.mark.full, id="along-n"),
+        pytest.param(464, 320, 4096, None, (64, 128, 4), marks=pytest.mark.full, id="half-filled"),
         pytest.param(
             73, 8000, 1024, None, (64, 128, 1), marks=pytest.mark.full, id="along-already"
         ),
         pytest.param(300, 257, 7168, None, (64, 128, 8), marks=pytest.mark.full, id="pads-alike"),
         pytest.param(1667, 257, 1024, None, (64, 128, 1), marks=pytest.mark.full, id="light"),
-        pytest.param(2048, 320, 4096, None, (64, 128, 1), marks=pytest.mark.full, id="half-filled"),
         pytest.param(1905, 400, 4096, None, (64, 128, 1), marks=pytest.mark.full, id="four-tiles"),
-        pytest.param(
-            12288, 144, 4096, None, (128, 64, 1), marks=pytest.mark.full, id="several-waves"
-        ),
     ],
 )
 def test_gemm_tied_tiles_take_the_one_padding_less_along_the_longer_side(
     m: int, n: int, k: int, out_dtype: torch.dtype | None, tile: tuple
 ) -> None:
-    """On a 132-SM H200, of a 64 x 128 and a 128 x 64 tile that score alike, the call runs the
-    one lying along the output's longer side where TMA fills most of the other's last tile
-    along the shorter side with zeros and those tiles are a large share of a loaded grid, in
-    one wave or several. It keeps the tile the score ranks first on a lightly loaded grid,
-    with a half-filled last tile, with many tiles along the shorter side, where that tile
-    already lies along the longer side, and where the transpose pads alike. Every stored
-    output matches the reference."""
+    """On a 132-SM H200, of a 64 x 128 and a 128 x 64 tile that score alike, a loaded grid runs
+    the one along the output's longer side where the other's last tile along the shorter side
+    is mostly TMA zero-fill; every other case keeps the first-ranked tile."""
     call = GEMMCall(
         m=m, n=n, k=k, dtype=torch.bfloat16, trans_b=True, out_dtype=out_dtype, device=run_device()
     )

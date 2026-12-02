@@ -1,4 +1,4 @@
-"""Flash-Next text component dimensions; full decoder configuration follows separately."""
+"""Qwen3.8-Flash-Next text component dimensions."""
 
 from dataclasses import dataclass
 
