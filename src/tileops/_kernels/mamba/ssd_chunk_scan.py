@@ -439,7 +439,8 @@ class SSDChunkScanFwdKernel(Kernel, SSDChunkScanFwdInterface):
             "block_n": min(64, -(-self.d_state // self._gemm_k_step) * self._gemm_k_step),
             "block_s": 64,
             "threads": 128,
-            "num_stages": 2 if self.arch == 89 else 3,
+            # Two stages reduce shared-memory buffering for Hopper's short scan loops.
+            "num_stages": 2 if self.arch in (89, 90) else 3,
         }
 
     @property
