@@ -832,3 +832,23 @@ def test_forward_refuses_images_it_cannot_place(multimodal_checkpoint):
     mine(two[:, :3], 0, pixel_values=_pixels([[1, 2, 4]], seed=10), image_grid_thw=[[1, 2, 4]])
     with pytest.raises(ValueError, match="decode step before"):
         mine(two[:, 3:4], 3)
+
+
+@pytest.mark.sm90
+def test_the_vision_timing_row_times_images_of_its_token_counts(monkeypatch):
+    """The nightly's vision row (``scripts/model_throughput.py``) times the encoder on one image
+    of each of its ``IMAGE_TOKENS`` merged tokens, and names the tests that gate its numbers; a
+    two-block encoder keeps the run short."""
+    from models.causal_lm import indexed_device
+    from scripts import model_throughput
+
+    monkeypatch.setattr(
+        model_throughput.glm_reference, "GLM5_3_FLASH_VISION_CONFIG", {**_VISION, "depth": 2}
+    )
+    device = indexed_device(run_device())
+    with torch.inference_mode(), torch.accelerator.device_index(device.index):
+        row = model_throughput._glm5_next_vision(device)
+    assert (row["run"], row["test_suite"]) == ("component (whole encoder)", "glm5_next")
+    rates = row["image_tokens_per_s"]
+    assert set(rates) == {str(n) for n in model_throughput.IMAGE_TOKENS}
+    assert min(rates.values()) > 0

@@ -307,25 +307,36 @@ def _table_cell(text: str) -> str:
 
 def _throughput_section(throughput: dict[str, dict], models: dict[str, dict] | None) -> list[str]:
     """The ``## Model Throughput`` section: per model, the tokens/s ``scripts/model_throughput.py``
-    wrote for each prefill length and decode context, or the error its run ended with. A model
-    whose tests did not all pass, given ``models``, has its numbers withheld."""
-    lines = [
-        "## Model Throughput",
-        "",
+    wrote for each prefill length, decode context and image size, or the error its run ended
+    with. A model whose tests did not all pass, given ``models``, has its numbers withheld."""
+    # The tokens/s the script writes per length, in column order, and each column's header.
+    column_heads = {
+        "prefill_tokens_per_s": "Prefill {n}",
+        "decode_tokens_per_s": "Decode ctx {n}",
+        "image_tokens_per_s": "Image {n}",
+    }
+    note = [
         "Batch 1 on one GPU with random weights, in tokens/s.",
         "Component rows measure only the named component, not the complete model.",
-        "",
     ]
     if not throughput:
-        return [*lines, f"{_FAIL} The timing run wrote no results.", ""]
+        return [
+            "## Model Throughput",
+            "",
+            *note,
+            "",
+            f"{_FAIL} The timing run wrote no results.",
+            "",
+        ]
     columns = [
         (key, n)
-        for key in ("prefill_tokens_per_s", "decode_tokens_per_s")
+        for key in column_heads
         for n in sorted({int(n) for d in throughput.values() for n in d.get(key, {})})
     ]
-    head = [
-        f"Prefill {n}" if key.startswith("prefill") else f"Decode ctx {n}" for key, n in columns
-    ]
+    if any(key == "image_tokens_per_s" for key, _ in columns):
+        note.append("Image *n* is a vision encoder on one image of *n* tokens.")
+    head = [column_heads[key].format(n=n) for key, n in columns]
+    lines = ["## Model Throughput", "", *note, ""]
     lines.append("| " + " | ".join(["Model", "Run", *head]) + " |")
     lines.append("|:------|:----|" + "------:|" * len(columns))
     for model, d in sorted(throughput.items()):
@@ -337,8 +348,8 @@ def _throughput_section(throughput: dict[str, dict], models: dict[str, dict] | N
         else:
             cells = [f"**{model}**", d["run"]]
             for key, n in columns:
-                value = d[key].get(str(n))
-                fmt = ",.0f" if key.startswith("prefill") else ".2f"
+                value = d.get(key, {}).get(str(n))
+                fmt = ".2f" if key.startswith("decode") else ",.0f"
                 cells.append("—" if value is None else format(value, fmt))
         lines.append("| " + " | ".join(cells) + " |")
     lines.append("")
