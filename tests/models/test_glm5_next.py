@@ -714,9 +714,9 @@ _MULTIMODAL_CHUNKS = [40, 76, 60]
 )
 def test_multimodal_layers_and_logits_match_hf(multimodal_checkpoint, kinds):
     """A prompt of two images and a two-frame video, prefilled in three chunks, then decode
-    steps: every text layer's output streams over the prompt and the logits of the prompt's
-    last token and of every decode step, against HF's ``Glm5NextModel`` taking the prompt in
-    one call. Given the images only, the video's placeholders keep their token's embedding."""
+    steps: every text layer's output streams and the logits of the prompt's last token and of
+    every decode step, each call checked on its own, against HF's ``Glm5NextModel`` taking the
+    prompt in one call. Given the images only, the video's placeholders keep their token's embedding."""
     prompt = _prompt(seed=7)
     decode_steps = 4
     assert sum(_MULTIMODAL_CHUNKS) == len(prompt)
@@ -743,10 +743,6 @@ def test_multimodal_layers_and_logits_match_hf(multimodal_checkpoint, kinds):
     logits.append(out)
     for t in range(decode_steps):
         logits.append(mine(tokens[:, t : t + 1], start + t))
-    layers = [
-        [torch.cat(r[: len(_MULTIMODAL_CHUNKS)], dim=1), *r[len(_MULTIMODAL_CHUNKS) :]]
-        for r in records
-    ]
     refs = []
     with torch_paths():
         for dtype in (torch.float32, torch.bfloat16):
@@ -754,7 +750,7 @@ def test_multimodal_layers_and_logits_match_hf(multimodal_checkpoint, kinds):
                 multimodal_reference_model(multimodal_checkpoint, dtype, run_device())
             )
             ref_logits = [ref(ids, 0, **inputs)]
-            ref_layers = [[layer] for layer in ref.layers]
+            ref_layers = [list(layer.split(_MULTIMODAL_CHUNKS, dim=1)) for layer in ref.layers]
             for t in range(decode_steps):
                 ref_logits.append(ref(tokens[:, t : t + 1], len(prompt) + t))
                 for record, layer in zip(ref_layers, ref.layers, strict=True):
@@ -762,9 +758,13 @@ def test_multimodal_layers_and_logits_match_hf(multimodal_checkpoint, kinds):
             refs.append((ref_logits, ref_layers))
             del ref
     (exact_logits, exact_layers), (rounded_logits, rounded_layers) = refs
-    for i, outs in enumerate(layers):
-        check_within_rounding(outs, exact_layers[i], rounded_layers[i], f"layer {i} outputs")
-    check_within_rounding(logits, exact_logits, rounded_logits, "logits")
+    for i, outs in enumerate(records):
+        for t, out in enumerate(outs):
+            check_within_rounding(
+                [out], [exact_layers[i][t]], [rounded_layers[i][t]], f"layer {i} call {t} outputs"
+            )
+    for t, out in enumerate(logits):
+        check_within_rounding([out], [exact_logits[t]], [rounded_logits[t]], f"logits {t}")
 
 
 @pytest.mark.sm90
@@ -799,7 +799,9 @@ def test_multimodal_generate_takes_the_hf_argmax(multimodal_checkpoint):
 def test_forward_refuses_images_it_cannot_place(multimodal_checkpoint):
     """Pixel values without their grid, a grid of no frames, other than the pixel values' or of
     a ragged merge block, images after the first call, more placeholders than tokens in one call
-    or over two, and a decode step before every token is placed."""
+    or over two, and a decode step before every token is placed. A refused call, a batch or an
+    image and video chunk with too many video placeholders, leaves the request's placement as it
+    was."""
     mine = Glm5NextForConditionalGeneration.from_pretrained(
         multimodal_checkpoint, device=run_device(), max_seq_len=64
     )
@@ -826,6 +828,17 @@ def test_forward_refuses_images_it_cannot_place(multimodal_checkpoint):
     mine(two[:, :3], 0, pixel_values=_pixels([[1, 2, 4]], seed=10), image_grid_thw=[[1, 2, 4]])
     with pytest.raises(ValueError, match="decode step before"):
         mine(two[:, 3:4], 3)
+    with pytest.raises(ValueError, match="one request"):
+        mine(two.expand(2, -1), 0)
+    with pytest.raises(ValueError, match="decode step before"):
+        mine(two[:, 3:4], 3)
+    both = {"pixel_values": one, "image_grid_thw": [[1, 2, 2]]}
+    both |= {"pixel_values_videos": one, "video_grid_thw": [[1, 2, 2]]}
+    mine(ids[:, :1], 0, **both)
+    video = [_VIDEO_START, _IMAGE_START, _IMAGE, _IMAGE, _IMAGE_END, _VIDEO_END]
+    with pytest.raises(ValueError, match="more video placeholders than the 1 video tokens"):
+        mine(torch.tensor([[*image, *video]], device=run_device()), 1)
+    mine(torch.tensor([[*image, _VIDEO_START, *image, _VIDEO_END]], device=run_device()), 1)
 
 
 @pytest.mark.sm90
