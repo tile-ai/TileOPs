@@ -2700,6 +2700,51 @@ def test_gemm_four_row_tiles_run_ping_pong_tiles_where_they_fill_the_waves_bette
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
+    ("m", "n", "k", "out_dtype", "tile"),
+    [
+        pytest.param(
+            2048, 288, 4096, torch.float32, (128, 64, 1), marks=pytest.mark.smoke, id="n288"
+        ),
+        pytest.param(
+            2048, 160, 4096, None, (128, 64, 2), marks=pytest.mark.full, id="n160-split-k"
+        ),
+        pytest.param(130, 3000, 2048, None, (64, 128, 1), marks=pytest.mark.full, id="along-n"),
+        pytest.param(
+            73, 8000, 1024, None, (64, 128, 1), marks=pytest.mark.full, id="along-already"
+        ),
+        pytest.param(300, 257, 7168, None, (64, 128, 8), marks=pytest.mark.full, id="pads-alike"),
+        pytest.param(1667, 257, 1024, None, (64, 128, 1), marks=pytest.mark.full, id="light"),
+        pytest.param(2048, 320, 4096, None, (64, 128, 1), marks=pytest.mark.full, id="half-filled"),
+        pytest.param(1905, 400, 4096, None, (64, 128, 1), marks=pytest.mark.full, id="four-tiles"),
+        pytest.param(
+            12288, 144, 4096, None, (128, 64, 1), marks=pytest.mark.full, id="several-waves"
+        ),
+    ],
+)
+def test_gemm_tied_tiles_take_the_one_padding_less_along_the_longer_side(
+    m: int, n: int, k: int, out_dtype: torch.dtype | None, tile: tuple
+) -> None:
+    """On a 132-SM H200, of a 64 x 128 and a 128 x 64 tile that score alike, the call runs the
+    one lying along the output's longer side where TMA fills most of the other's last tile
+    along the shorter side with zeros and those tiles are a large share of a loaded grid, in
+    one wave or several. It keeps the tile the score ranks first on a lightly loaded grid,
+    with a half-filled last tile, with many tiles along the shorter side, where that tile
+    already lies along the longer side, and where the transpose pads alike. Every stored
+    output matches the reference."""
+    call = GEMMCall(
+        m=m, n=n, k=k, dtype=torch.bfloat16, trans_b=True, out_dtype=out_dtype, device=run_device()
+    )
+    workload = GEMMWorkload(m, n, k, torch.bfloat16, False, True, out_dtype=out_dtype)
+    op = GEMMFwdOp(trans_b=True, out_dtype=out_dtype, target=BUILTIN)
+    config = op.kernel_for("gemm", lambda: call).config
+    if call.calibration == "h200" and call.sm_count == 132:
+        assert (config["block_m"], config["block_n"], config["split_k"]) == tile
+    check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
     ("m", "n", "k", "trans_b", "tile"),
     [
         # Split-K over 128-wide K steps: 100 rows load as 104, two swizzle atoms a step.
