@@ -25,3 +25,8 @@ class Qwen3_8FlashNextConfig:
     ple_conv_kernel_size: int = 4
     ngram_size: int = 3
     eos_token_id: int = 248044
+    linear_num_key_heads: int = 16
+    linear_num_value_heads: int = 48
+    linear_key_head_dim: int = 128
+    linear_value_head_dim: int = 128
+    linear_conv_kernel_dim: int = 4

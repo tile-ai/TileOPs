@@ -6,15 +6,30 @@ Checkpoint file reading and full decoder-layer dispatch belong to model assembly
 
 import torch
 
-from models.qwen3_8_flash_next.layers import PLE, QSA, GatedResidual, QSAIndexer
+from models.qwen3_8_flash_next.layers import PLE, QSA, GatedDeltaNet, GatedResidual, QSAIndexer
 
-__all__ = ["load_gated_residual", "load_indexer", "load_ple", "load_qsa"]
+__all__ = ["load_gated_residual", "load_gdn", "load_indexer", "load_ple", "load_qsa"]
 
 
 def _check_keys(t: dict[str, torch.Tensor], expected: set[str]) -> None:
     missing, unused = expected - t.keys(), t.keys() - expected
     if missing or unused:
         raise ValueError(f"component tensors: missing {sorted(missing)}, unused {sorted(unused)}")
+
+
+def load_gdn(component: GatedDeltaNet, t: dict[str, torch.Tensor]) -> None:
+    """Pack projections once; keep decay parameters float32 and repeat the per-head norm."""
+    projections = tuple(f"in_proj_{p}.weight" for p in ("qkv", "z", "b", "a"))
+    _check_keys(
+        t,
+        set(projections) | {"conv1d.weight", "A_log", "dt_bias", "norm.weight", "out_proj.weight"},
+    )
+    component.in_proj = torch.cat([t.pop(name) for name in projections])
+    component.conv_weight = t.pop("conv1d.weight").squeeze(1)
+    component.A_log = t.pop("A_log").float()
+    component.dt_bias = t.pop("dt_bias").float()
+    component.norm = t.pop("norm.weight").repeat(component.cfg.linear_num_value_heads)
+    component.out_proj = t.pop("out_proj.weight")
 
 
 def load_gated_residual(component: GatedResidual, t: dict[str, torch.Tensor]) -> None:

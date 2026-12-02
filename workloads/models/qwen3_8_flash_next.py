@@ -6,17 +6,43 @@ is reduced at the published widths, so PLE tests need no 102 GB embedding alloca
 
 from __future__ import annotations
 
+import contextlib
 import copy
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
 
+from workloads.models.torch_paths import torch_paths as shared_torch_paths
+
 if TYPE_CHECKING:
     from transformers.cache_utils import DynamicCache
     from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
 
-__all__ = ["ComponentCase", "indexer_scores", "inject_residual", "make_case", "selection_mask"]
+__all__ = [
+    "ComponentCase",
+    "gdn_torch_paths",
+    "indexer_scores",
+    "inject_residual",
+    "make_case",
+    "selection_mask",
+]
+
+
+def gdn_torch_paths() -> contextlib.AbstractContextManager[Counter]:
+    """Use HF's unmodified torch recurrence and convolution, even with FLA installed."""
+    from transformers.models.qwen4_exp import modeling_qwen4_exp as m
+
+    return shared_torch_paths(
+        m,
+        (
+            "torch_chunk_gated_delta_rule",
+            "torch_recurrent_gated_delta_rule",
+            "causal_conv1d_fn",
+            "causal_conv1d_update",
+        ),
+    )
 
 
 @dataclass
@@ -70,6 +96,7 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
     from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
     from transformers.models.qwen4_exp.modeling_qwen4_exp import (
         Qwen4ExpTextAttention,
+        Qwen4ExpTextGatedDeltaNet,
         Qwen4ExpTextGatedResidual,
         Qwen4ExpTextPLELayer,
         Qwen4ExpTextRotaryEmbedding,
@@ -87,6 +114,7 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
         heads_per_ngram=8,
         ngram_vocab_size_base=67,
         split_ngram_parts=1,
+        output_gate_type="sigmoid",
         rope_parameters={
             "rope_type": "default",
             "rope_theta": 1e7,
@@ -98,7 +126,10 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
     cfg._attn_implementation = "eager"
     # HF constructors initialize CPU parameters before we replace their values.
     with torch.random.fork_rng(devices=[]):
-        if kind == "qsa":
+        if kind == "gdn":
+            module = Qwen4ExpTextGatedDeltaNet(cfg, 0)
+            width = cfg.hidden_size
+        elif kind == "qsa":
             module = Qwen4ExpTextAttention(cfg, 1)
             width = cfg.hidden_size
         elif kind == "ple":
@@ -109,7 +140,19 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
             width = cfg.hidden_size * cfg.hc_count
     with torch.no_grad():
         for name, parameter in module.named_parameters():
-            parameter.normal_(0, 0.1 if "norm" in name else 0.02, generator=weights_rng)
+            if kind == "gdn":
+                # Unit-size projected activations, nonuniform per-head scales, and
+                # decay rates exp(A_log) spanning slow and fast recurrent memory.
+                if name == "A_log":
+                    parameter.uniform_(-4, 2, generator=weights_rng)
+                elif name == "dt_bias":
+                    parameter.normal_(0, 0.5, generator=weights_rng)
+                elif name == "norm.weight":
+                    parameter.normal_(1, 0.1, generator=weights_rng)
+                else:
+                    parameter.normal_(0, parameter.shape[-1] ** -0.5, generator=weights_rng)
+            else:
+                parameter.normal_(0, 0.1 if "norm" in name else 0.02, generator=weights_rng)
     rounded = module.to(device=device, dtype=torch.bfloat16).eval().requires_grad_(False)
     reference = copy.deepcopy(rounded).float()
     x = torch.randn(length, width, device=device, dtype=torch.bfloat16, generator=inputs_rng)

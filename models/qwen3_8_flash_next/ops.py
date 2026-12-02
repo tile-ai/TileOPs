@@ -19,8 +19,9 @@ from tileops.elementwise import (
 )
 from tileops.gemm import GEMMFwdOp
 from tileops.indexing import EmbeddingFwdOp
+from tileops.linear_attention import GDNFwdOp
 from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
-from tileops.norm import RMSNormFwdOp
+from tileops.norm import RMSNormFwdOp, RMSNormGatedFwdOp
 from tileops.reduction import MeanFwdOp, SumFwdOp
 from tileops.sequence_modeling import NGramHashFwdOp
 
@@ -28,7 +29,7 @@ __all__ = ["ModelOps"]
 
 
 class ModelOps:
-    """Public ops shared by the three components; no kernel is chosen by model code."""
+    """Public ops shared by the components; no kernel is chosen by model code."""
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig):
         self.gemm = GEMMFwdOp()
@@ -64,6 +65,19 @@ class ModelOps:
         # HF rounds the convolution before applying SiLU; keep these as separate ops.
         self.conv = CausalConv1dFwdOp(None, dilation=cfg.ngram_size)
         self.conv_update = CausalConv1dUpdateFwdOp(None, dilation=cfg.ngram_size)
+        self.gdn_conv = CausalConv1dFwdOp("silu")
+        self.gdn_conv_update = CausalConv1dUpdateFwdOp("silu")
+        self.gdn = GDNFwdOp(
+            use_qk_l2norm_in_kernel=True,
+            use_beta_sigmoid_in_kernel=True,
+            use_gate_in_kernel=True,
+        )
+        self.gated_norm = RMSNormGatedFwdOp(
+            cfg.rms_norm_eps,
+            cfg.linear_value_head_dim,
+            norm_before_gate=True,
+            activation="sigmoid",
+        )
 
     def divide(self, x: torch.Tensor, value: float) -> torch.Tensor:
         """Scalar division without first rounding the scalar to bfloat16."""

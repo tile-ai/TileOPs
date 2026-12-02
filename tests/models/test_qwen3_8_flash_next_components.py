@@ -16,12 +16,14 @@ from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.layers import (
     PLE,
     QSA,
+    GatedDeltaNet,
     GatedResidual,
     QSAIndexer,
     Step,
 )
 from models.qwen3_8_flash_next.loader import (
     load_gated_residual,
+    load_gdn,
     load_indexer,
     load_ple,
     load_qsa,
@@ -29,6 +31,7 @@ from models.qwen3_8_flash_next.loader import (
 from models.qwen3_8_flash_next.ops import ModelOps
 from workloads.device import run_device
 from workloads.models.qwen3_8_flash_next import (
+    gdn_torch_paths,
     indexer_scores,
     inject_residual,
     make_case,
@@ -37,6 +40,71 @@ from workloads.models.qwen3_8_flash_next import (
 from workloads.models.rounding import check_within_rounding
 
 pytestmark = pytest.mark.nightly
+
+
+@pytest.fixture(scope="module")
+def gdn_case():
+    cfg = Qwen3_8FlashNextConfig()
+    return cfg, make_case("gdn", asdict(cfg), 71, run_device())
+
+
+@pytest.mark.parametrize("chunks", [(65,), (1, 2, 62, 1, 5)], ids=["prefill", "chunk-and-decode"])
+@torch.no_grad()
+def test_gdn_outputs_and_states_match_hf(gdn_case, chunks):
+    """Published widths, a partial prefill tile, short cached chunks and cached decode."""
+    cfg, case = gdn_case
+    ops, component = ModelOps(cfg), GatedDeltaNet(cfg, case.x.device)
+    weights = case.rounded.state_dict()
+    load_gdn(component, weights)
+    assert not weights
+    assert component.state.dtype == torch.float32
+    ref_cache, bf_cache = case.cache(), case.cache()
+    actual, expected, rounded = [], [], []
+    states, ref_states, bf_states = [], [], []
+    conv, ref_conv, bf_conv = [], [], []
+    position = 0
+    with gdn_torch_paths():
+        for count in chunks:
+            x = case.x[position : position + count]
+            out = component(ops, x, Step.build(position, count, case.cos, case.sin))
+            assert out.shape == x.shape and out.dtype == x.dtype and out.device == x.device
+            actual.append(out)
+            expected.append(case.reference(x.float()[None], cache_params=ref_cache).squeeze(0))
+            rounded.append(case.rounded(x[None], cache_params=bf_cache).squeeze(0))
+            states.append(component.state.clone())
+            ref_states.append(ref_cache.get_recurrent_state(0).clone())
+            bf_states.append(bf_cache.get_recurrent_state(0).clone())
+            width = component.conv_state.shape[-1]
+            conv.append(component.conv_state.clone())
+            ref_conv.append(ref_cache.get_conv_state(0)[..., -width:].clone())
+            bf_conv.append(bf_cache.get_conv_state(0)[..., -width:].clone())
+            position += count
+        full_x = case.x[:position]
+        full_ref = case.reference(full_x.float()[None]).squeeze(0)
+        full_bf = case.rounded(full_x[None]).squeeze(0)
+    check_within_rounding(actual, expected, rounded, "GDN outputs")
+    check_within_rounding(states, ref_states, bf_states, "GDN recurrent state")
+    check_within_rounding(conv, ref_conv, bf_conv, "GDN convolution history")
+    check_within_rounding([torch.cat(actual)], [full_ref], [full_bf], "GDN chunk equivalence")
+
+
+@torch.no_grad()
+def test_gdn_reset_clears_both_histories(gdn_case):
+    """A new request reproduces its fresh output and states after unrelated cached tokens."""
+    cfg, case = gdn_case
+    ops, component = ModelOps(cfg), GatedDeltaNet(cfg, case.x.device)
+    load_gdn(component, case.rounded.state_dict())
+    step = Step.build(0, 3, case.cos, case.sin)
+    fresh = component(ops, case.x[:3], step)
+    state, conv = component.state.clone(), component.conv_state.clone()
+    component(ops, case.x[3:4], Step.build(3, 1, case.cos, case.sin))
+    component.reset()
+    assert torch.count_nonzero(component.state) == 0
+    assert torch.count_nonzero(component.conv_state) == 0
+    repeated = component(ops, case.x[:3], step)
+    torch.testing.assert_close(repeated, fresh, rtol=0, atol=0)
+    torch.testing.assert_close(component.state, state, rtol=0, atol=0)
+    torch.testing.assert_close(component.conv_state, conv, rtol=0, atol=0)
 
 
 def _gated_residual_case(kind):
@@ -257,9 +325,10 @@ def test_step_mismatch_does_not_mutate_caches(bad):
     case = make_case("ple", asdict(cfg), 3, run_device())
     ple = PLE(cfg, case.x.device)
     qsa = QSA(cfg, 3, case.x.device)
+    gdn = GatedDeltaNet(cfg, case.x.device)
     # Deliberately leave weights unloaded: metadata must be checked before execution.
     ops = ModelOps(cfg)
-    for component in (ple, qsa):
+    for component in (ple, qsa, gdn):
         with pytest.raises(ValueError):
             step = Step.build(
                 -1 if bad == "negative-start" else 0,
@@ -270,11 +339,13 @@ def test_step_mismatch_does_not_mutate_caches(bad):
             if component is ple:
                 ple(ops, case.x, case.tokens, step)
             else:
-                qsa(ops, case.x[:, : cfg.hidden_size].contiguous(), step)
+                component(ops, case.x[:, : cfg.hidden_size].contiguous(), step)
     assert torch.all(ple.context == cfg.eos_token_id)
     assert torch.count_nonzero(ple.conv_state) == 0
     assert torch.count_nonzero(qsa.indexer.raw_keys) == 0
     assert torch.count_nonzero(qsa.keys) == 0
+    assert torch.count_nonzero(gdn.state) == 0
+    assert torch.count_nonzero(gdn.conv_state) == 0
 
 
 @pytest.mark.parametrize("bad", ["missing", "unused"])
@@ -285,6 +356,7 @@ def test_loader_rejects_incomplete_or_unused_tensors(bad):
         ("residual", GatedResidual(cfg), load_gated_residual),
         ("ple", PLE(cfg, run_device()), load_ple),
         ("qsa", QSA(cfg, 3, run_device()), load_qsa),
+        ("gdn", GatedDeltaNet(cfg, run_device()), load_gdn),
     ):
         case = make_case(kind, asdict(cfg), 3, run_device())
         weights = case.rounded.state_dict()
@@ -319,7 +391,7 @@ def component_throughput(monkeypatch, tmp_path):
     return run
 
 
-@pytest.mark.parametrize("kind", ["residual", "final", "ple", "indexer", "qsa"])
+@pytest.mark.parametrize("kind", ["residual", "final", "ple", "indexer", "qsa", "gdn"])
 def test_component_throughput_entrypoint_reports_selected_row(kind, component_throughput):
     status, results = component_throughput(kind)
     assert status == 0
@@ -332,13 +404,13 @@ def test_component_throughput_entrypoint_reports_selected_row(kind, component_th
         assert all(value > 0 for value in result[key].values())
 
 
-@pytest.mark.parametrize("kind", ["ple", "indexer", "qsa"])
+@pytest.mark.parametrize("kind", ["ple", "indexer", "qsa", "gdn"])
 def test_stateful_throughput_starts_each_reading_from_fresh_history(
     kind, component_throughput, monkeypatch
 ):
     positions, starts, resets = {}, [], []
     # Check nested QSA indexer state too: a warmup must not leak its position into timing.
-    for cls in (PLE, QSAIndexer, QSA):
+    for cls in (PLE, QSAIndexer, QSA, GatedDeltaNet):
         original_reset, original_call = cls.reset, cls.__call__
 
         def reset(self, original=original_reset):
