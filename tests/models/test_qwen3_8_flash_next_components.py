@@ -1,6 +1,6 @@
 """Flash-Next components against the runner's unmodified Transformers qwen4_exp.
 
-Every component uses real channel widths; the long QSA boundary test narrows only the
+Every component uses real channel widths; the long QwenAtten boundary test narrows only the
 projection input width. Floating outputs and states use the reference's own rounding
 noise; integer histories and selected token sets are exact.
 """
@@ -15,10 +15,10 @@ import torch
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.layers import (
     PLE,
-    QSA,
     GatedDeltaNet,
     GatedResidual,
-    QSAIndexer,
+    QwenAtten,
+    QwenAttenIndexer,
     Step,
 )
 from models.qwen3_8_flash_next.loader import (
@@ -26,7 +26,7 @@ from models.qwen3_8_flash_next.loader import (
     load_gdn,
     load_indexer,
     load_ple,
-    load_qsa,
+    load_qwen_atten,
 )
 from models.qwen3_8_flash_next.ops import ModelOps
 from workloads.device import run_device
@@ -183,12 +183,12 @@ def test_ple_outputs_and_history_match_hf(chunks):
 
 @pytest.mark.parametrize("long", [False, True], ids=["published-width", "selection-boundary"])
 @torch.no_grad()
-def test_qsa_outputs_selection_and_cache_match_hf(long):
+def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
     cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128) if long else Qwen3_8FlashNextConfig()
     chunks = (2049, 1, 1, 1, 1, 3) if long else (1, 2, 1, 5, 1)
-    case = make_case("qsa", asdict(cfg), sum(chunks), run_device())
-    ops, component = ModelOps(cfg), QSA(cfg, sum(chunks), case.x.device)
-    load_qsa(component, case.rounded.state_dict())
+    case = make_case("qwen_atten", asdict(cfg), sum(chunks), run_device())
+    ops, component = ModelOps(cfg), QwenAtten(cfg, sum(chunks), case.x.device)
+    load_qwen_atten(component, case.rounded.state_dict())
     ref_cache, bf_cache = case.cache(), case.cache()
     actual, expected, rounded = [], [], []
     keys, ref_keys, bf_keys, values, ref_values, bf_values = [], [], [], [], [], []
@@ -211,7 +211,7 @@ def test_qsa_outputs_selection_and_cache_match_hf(long):
                 [component.indexer.raw_keys[:end]],
                 [ref_cache.layers[1].indexer_keys[0]],
                 [bf_cache.layers[1].indexer_keys[0]],
-                "QSA raw indexer keys",
+                "QwenAtten raw indexer keys",
             )
             complete = end // cfg.indexer_compress_ratio
             if complete:
@@ -219,7 +219,7 @@ def test_qsa_outputs_selection_and_cache_match_hf(long):
                     [component.indexer.block_keys[:complete]],
                     [case.block_keys(case.reference, ref_cache)],
                     [case.block_keys(case.rounded, bf_cache)],
-                    "QSA compressed indexer keys",
+                    "QwenAtten compressed indexer keys",
                 )
             keys.append(component.keys[:end].clone())
             values.append(component.values[:end].clone())
@@ -230,9 +230,9 @@ def test_qsa_outputs_selection_and_cache_match_hf(long):
             position = end
     finally:
         hook.remove()
-    check_within_rounding(actual, expected, rounded, "QSA output")
-    check_within_rounding(keys, ref_keys, bf_keys, "QSA key cache")
-    check_within_rounding(values, ref_values, bf_values, "QSA value cache")
+    check_within_rounding(actual, expected, rounded, "QwenAtten output")
+    check_within_rounding(keys, ref_keys, bf_keys, "QwenAtten key cache")
+    check_within_rounding(values, ref_values, bf_values, "QwenAtten value cache")
     component.reset()
     assert torch.count_nonzero(component.indexer.raw_keys) == 0
     assert torch.count_nonzero(component.indexer.block_keys) == 0
@@ -242,16 +242,16 @@ def test_qsa_outputs_selection_and_cache_match_hf(long):
     truth = case.attention_call(case.reference, case.x.float(), 0, case.cache())
     bf16 = case.attention_call(case.rounded, case.x, 0, case.cache())
     check_within_rounding(
-        [full, torch.cat(actual)], [truth, truth], [bf16, bf16], "QSA chunk/reset"
+        [full, torch.cat(actual)], [truth, truth], [bf16, bf16], "QwenAtten chunk/reset"
     )
 
 
 @torch.no_grad()
 def test_indexer_scores_keep_float32_and_relu_each_head():
     cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128)
-    case = make_case("qsa", asdict(cfg), 8, run_device())
+    case = make_case("qwen_atten", asdict(cfg), 8, run_device())
     weights = case.rounded.indexer.state_dict()
-    ops, indexer = ModelOps(cfg), QSAIndexer(cfg, 8, case.x.device)
+    ops, indexer = ModelOps(cfg), QwenAttenIndexer(cfg, 8, case.x.device)
     load_indexer(indexer, weights)
     q = case.x.view(2, 4, 128)
     keys = case.x
@@ -263,11 +263,11 @@ def test_indexer_scores_keep_float32_and_relu_each_head():
 
 @pytest.mark.parametrize("bad", ["rank", "empty", "dtype", "capacity", "rope"])
 @torch.no_grad()
-def test_qsa_refuses_invalid_calls_before_mutating_state(bad):
+def test_qwen_atten_refuses_invalid_calls_before_mutating_state(bad):
     cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128)
-    case = make_case("qsa", asdict(cfg), 4, run_device())
-    ops, component = ModelOps(cfg), QSA(cfg, 3, case.x.device)
-    load_qsa(component, case.rounded.state_dict())
+    case = make_case("qwen_atten", asdict(cfg), 4, run_device())
+    ops, component = ModelOps(cfg), QwenAtten(cfg, 3, case.x.device)
+    load_qwen_atten(component, case.rounded.state_dict())
     x, cos, sin = case.x[:2], case.cos, case.sin
     if bad == "rank":
         x = x.unsqueeze(0)
@@ -298,14 +298,14 @@ def test_ple_refuses_misaligned_token_ids_before_mutating_history():
 
 
 @torch.no_grad()
-def test_qsa_layers_share_step_without_advancing_position():
+def test_qwen_atten_layers_share_step_without_advancing_position():
     cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128)
-    case = make_case("qsa", asdict(cfg), 5, run_device())
+    case = make_case("qwen_atten", asdict(cfg), 5, run_device())
     ops = ModelOps(cfg)
-    layers = [QSA(cfg, 5, case.x.device) for _ in range(2)]
+    layers = [QwenAtten(cfg, 5, case.x.device) for _ in range(2)]
     for layer in layers:
         weights = case.rounded.state_dict()
-        load_qsa(layer, weights)
+        load_qwen_atten(layer, weights)
         assert not weights
     for start, count in ((0, 3), (3, 2)):
         step = Step.build(start, count, case.cos, case.sin)
@@ -324,11 +324,11 @@ def test_step_mismatch_does_not_mutate_caches(bad):
     cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128, ple_embed_dim=128)
     case = make_case("ple", asdict(cfg), 3, run_device())
     ple = PLE(cfg, case.x.device)
-    qsa = QSA(cfg, 3, case.x.device)
+    qwen_atten = QwenAtten(cfg, 3, case.x.device)
     gdn = GatedDeltaNet(cfg, case.x.device)
     # Deliberately leave weights unloaded: metadata must be checked before execution.
     ops = ModelOps(cfg)
-    for component in (ple, qsa, gdn):
+    for component in (ple, qwen_atten, gdn):
         with pytest.raises(ValueError):
             step = Step.build(
                 -1 if bad == "negative-start" else 0,
@@ -342,8 +342,8 @@ def test_step_mismatch_does_not_mutate_caches(bad):
                 component(ops, case.x[:, : cfg.hidden_size].contiguous(), step)
     assert torch.all(ple.context == cfg.eos_token_id)
     assert torch.count_nonzero(ple.conv_state) == 0
-    assert torch.count_nonzero(qsa.indexer.raw_keys) == 0
-    assert torch.count_nonzero(qsa.keys) == 0
+    assert torch.count_nonzero(qwen_atten.indexer.raw_keys) == 0
+    assert torch.count_nonzero(qwen_atten.keys) == 0
     assert torch.count_nonzero(gdn.state) == 0
     assert torch.count_nonzero(gdn.conv_state) == 0
 
@@ -355,7 +355,7 @@ def test_loader_rejects_incomplete_or_unused_tensors(bad):
     for kind, component, loader in (
         ("residual", GatedResidual(cfg), load_gated_residual),
         ("ple", PLE(cfg, run_device()), load_ple),
-        ("qsa", QSA(cfg, 3, run_device()), load_qsa),
+        ("qwen_atten", QwenAtten(cfg, 3, run_device()), load_qwen_atten),
         ("gdn", GatedDeltaNet(cfg, run_device()), load_gdn),
     ):
         case = make_case(kind, asdict(cfg), 3, run_device())
@@ -391,7 +391,7 @@ def component_throughput(monkeypatch, tmp_path):
     return run
 
 
-@pytest.mark.parametrize("kind", ["residual", "final", "ple", "indexer", "qsa", "gdn"])
+@pytest.mark.parametrize("kind", ["residual", "final", "ple", "indexer", "qwen_atten", "gdn"])
 def test_component_throughput_entrypoint_reports_selected_row(kind, component_throughput):
     status, results = component_throughput(kind)
     assert status == 0
@@ -404,13 +404,13 @@ def test_component_throughput_entrypoint_reports_selected_row(kind, component_th
         assert all(value > 0 for value in result[key].values())
 
 
-@pytest.mark.parametrize("kind", ["ple", "indexer", "qsa", "gdn"])
+@pytest.mark.parametrize("kind", ["ple", "indexer", "qwen_atten", "gdn"])
 def test_stateful_throughput_starts_each_reading_from_fresh_history(
     kind, component_throughput, monkeypatch
 ):
     positions, starts, resets = {}, [], []
-    # Check nested QSA indexer state too: a warmup must not leak its position into timing.
-    for cls in (PLE, QSAIndexer, QSA, GatedDeltaNet):
+    # Check nested QwenAtten indexer state too: a warmup must not leak its position into timing.
+    for cls in (PLE, QwenAttenIndexer, QwenAtten, GatedDeltaNet):
         original_reset, original_call = cls.reset, cls.__call__
 
         def reset(self, original=original_reset):

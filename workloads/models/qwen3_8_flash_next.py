@@ -129,7 +129,7 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
         if kind == "gdn":
             module = Qwen4ExpTextGatedDeltaNet(cfg, 0)
             width = cfg.hidden_size
-        elif kind == "qsa":
+        elif kind == "qwen_atten":
             module = Qwen4ExpTextAttention(cfg, 1)
             width = cfg.hidden_size
         elif kind == "ple":

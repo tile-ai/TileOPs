@@ -20,7 +20,7 @@ weight loading and Step construction are outside timing; decode advances fresh s
 after each measured context. Model correctness tests gate the nightly report's numbers.
 
 Usage: ``python scripts/model_throughput.py --output model_throughput.json``.
-Select a row with ``--models qwen3_8_flash_next/qsa``; omit it to run every nightly row.
+Select a row with ``--models qwen3_8_flash_next/qwen_atten``; omit it to run every nightly row.
 """
 
 from __future__ import annotations
@@ -49,7 +49,13 @@ from models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from models.qwen3_8 import loader as qwen_loader
 from models.qwen3_8_flash_next import loader as flash_next_loader
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from models.qwen3_8_flash_next.layers import PLE, QSA, GatedDeltaNet, GatedResidual, QSAIndexer
+from models.qwen3_8_flash_next.layers import (
+    PLE,
+    GatedDeltaNet,
+    GatedResidual,
+    QwenAtten,
+    QwenAttenIndexer,
+)
 from models.qwen3_8_flash_next.layers import Step as FlashNextStep
 from models.qwen3_8_flash_next.ops import ModelOps as FlashNextOps
 from workloads.models import deepseek_v4_flash as deepseek_reference
@@ -434,11 +440,11 @@ def _flash_next(kind: str, device: torch.device) -> dict:
 
     Stateful calls advance once per token range; each reading starts from a reset cache.
     The GR branch row includes both mixing and injection of a supplied branch tensor.
-    Indexer selection is timed separately as well as inside the complete QSA branch.
+    Indexer selection is timed separately as well as inside the complete QwenAtten branch.
     """
     cfg, total = Qwen3_8FlashNextConfig(), max(PREFILL_LENGTHS)
     case = flash_next_reference.make_case(
-        "qsa" if kind == "indexer" else kind, asdict(cfg), total + DECODE_STEPS, device
+        "qwen_atten" if kind == "indexer" else kind, asdict(cfg), total + DECODE_STEPS, device
     )
     ops = FlashNextOps(cfg)
     weights = case.rounded.state_dict()
@@ -452,11 +458,11 @@ def _flash_next(kind: str, device: torch.device) -> dict:
         component = GatedDeltaNet(cfg, device)
         flash_next_loader.load_gdn(component, weights)
     elif kind == "indexer":
-        component = QSAIndexer(cfg, total + DECODE_STEPS, device)
+        component = QwenAttenIndexer(cfg, total + DECODE_STEPS, device)
         flash_next_loader.load_indexer(component, case.rounded.indexer.state_dict())
     else:
-        component = QSA(cfg, total + DECODE_STEPS, device)
-        flash_next_loader.load_qsa(component, weights)
+        component = QwenAtten(cfg, total + DECODE_STEPS, device)
+        flash_next_loader.load_qwen_atten(component, weights)
     branch = case.x[:, : cfg.hidden_size].contiguous() if kind == "residual" else None
 
     def call(step: FlashNextStep) -> torch.Tensor:
@@ -469,7 +475,7 @@ def _flash_next(kind: str, device: torch.device) -> dict:
         if kind == "ple":
             return component(ops, x, case.tokens[step.start_pos : step.end_pos], step)
         out = component(ops, x, step)
-        return out[0] if kind == "qsa" else out
+        return out[0] if kind == "qwen_atten" else out
 
     def reset() -> None:
         if kind not in ("residual", "final"):
@@ -522,7 +528,7 @@ _MODELS = {
     "glm5_next/vision": _glm5_next_vision,
     **{
         f"qwen3_8_flash_next/{kind}": functools.partial(_flash_next, kind)
-        for kind in ("residual", "final", "ple", "indexer", "qsa", "gdn")
+        for kind in ("residual", "final", "ple", "indexer", "qwen_atten", "gdn")
     },
 }
 

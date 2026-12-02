@@ -6,9 +6,15 @@ Checkpoint file reading and full decoder-layer dispatch belong to model assembly
 
 import torch
 
-from models.qwen3_8_flash_next.layers import PLE, QSA, GatedDeltaNet, GatedResidual, QSAIndexer
+from models.qwen3_8_flash_next.layers import (
+    PLE,
+    GatedDeltaNet,
+    GatedResidual,
+    QwenAtten,
+    QwenAttenIndexer,
+)
 
-__all__ = ["load_gated_residual", "load_gdn", "load_indexer", "load_ple", "load_qsa"]
+__all__ = ["load_gated_residual", "load_gdn", "load_indexer", "load_ple", "load_qwen_atten"]
 
 
 def _check_keys(t: dict[str, torch.Tensor], expected: set[str]) -> None:
@@ -66,7 +72,7 @@ def load_ple(component: PLE, t: dict[str, torch.Tensor]) -> None:
 _INDEXER_KEYS = {"index_qk_proj.weight", "q_layernorm.weight", "k_layernorm.weight"}
 
 
-def load_indexer(component: QSAIndexer, t: dict[str, torch.Tensor]) -> None:
+def load_indexer(component: QwenAttenIndexer, t: dict[str, torch.Tensor]) -> None:
     """Load a standalone bf16 indexer."""
     _check_keys(t, _INDEXER_KEYS)
     component.qk_proj = t.pop("index_qk_proj.weight")
@@ -74,8 +80,8 @@ def load_indexer(component: QSAIndexer, t: dict[str, torch.Tensor]) -> None:
     component.k_norm = t.pop("k_layernorm.weight")
 
 
-def load_qsa(component: QSA, t: dict[str, torch.Tensor]) -> None:
-    """Load the QSA projections and its nested indexer."""
+def load_qwen_atten(component: QwenAtten, t: dict[str, torch.Tensor]) -> None:
+    """Load the QwenAtten projections and its nested indexer."""
     names = ("q_proj", "k_proj", "v_proj", "o_proj", "q_norm", "k_norm")
     _check_keys(t, {f"{n}.weight" for n in names} | {f"indexer.{k}" for k in _INDEXER_KEYS})
     load_indexer(component.indexer, {k: t.pop(f"indexer.{k}") for k in _INDEXER_KEYS})
