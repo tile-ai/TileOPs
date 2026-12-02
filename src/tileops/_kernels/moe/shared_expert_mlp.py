@@ -15,6 +15,7 @@ from tileops._kernels.gemm.heuristics import small_m_splitk_config
 from tileops._kernels.gemm.persistent.heuristics import (
     GEMMType,
     complete_config,
+    dense_block_n,
     legal_configs,
     spec_from_config,
 )
@@ -65,19 +66,6 @@ def _silu_mul_fused_kernel(M: int, N: int, dtype_str: str):
         return _main
 
     return _func
-
-
-def _template_block_n(rows: int, cols: int, fused: bool, sm_count: int) -> int:
-    """The dense template's tile width for a GEMM of ``rows`` x ``cols`` output: of 192, 224
-    and 256, the one whose 128-row tiles fill the largest share of the waves they take, a tie
-    to the wider. A fused gate/up tile is half output columns.
-    """
-
-    def fill(width: int) -> float:
-        tiles = -(-rows // 128) * -(-cols // (width // 2 if fused else width))
-        return tiles / (-(-tiles // sm_count) * sm_count)
-
-    return max((192, 224, 256), key=lambda width: (fill(width), width))
 
 
 class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
@@ -217,10 +205,10 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
             if not pinned:
                 gate_up_config = {
                     "block_m": 128,
-                    "block_n": _template_block_n(num_tokens, ffn_size, fuse_gate_up, sm_count),
+                    "block_n": dense_block_n(num_tokens, ffn_size, fuse_gate_up, sm_count),
                     "num_math_wgs": 2,
                 }
-                down_n = _template_block_n(num_tokens, hidden_size, False, sm_count)
+                down_n = dense_block_n(num_tokens, hidden_size, False, sm_count)
                 if down_n != template_config["block_n"]:
                     # Staging the output in two halves leaves room for a fourth stage.
                     down_config = {
@@ -253,7 +241,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
                     "silu_and_mul",
                     {
                         "block_m": 128,
-                        "block_n": _template_block_n(num_tokens, ffn_size, True, sm_count),
+                        "block_n": dense_block_n(num_tokens, ffn_size, True, sm_count),
                         "num_math_wgs": 2,
                     },
                 )

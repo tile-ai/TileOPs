@@ -13,7 +13,9 @@ import torch
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import WARPGROUP_THREADS
+from tileops._kernels.elementwise._division import quartered_fdiv
 from tileops._kernels.elementwise._erf import erf
+from tileops._kernels.elementwise.activations import _silu
 from tileops._kernels.gemm.dense import wgmma_acc_layout
 from tileops._kernels.gemm.persistent.heuristics import (
     ACTIVATIONS,
@@ -55,6 +57,7 @@ def _make_prim_func(
     num_math_wgs: int,
     num_sms: int,
     activation: str,
+    rounded_gate: bool,
     epilogue_stage_n: int,
     epilogue_buffers: int,
     swizzle_group_m: int,
@@ -491,7 +494,9 @@ def _make_prim_func(
             # inferred in this warp-group's thread range, which an annotated C_l lacks.
             u = C_up[i, j]
             g = C_l[i, j]
-            if activation == "silu_and_mul" and dense:
+            if rounded_gate:
+                C_s[i, j] = T.cast(_silu(g, quartered_fdiv) * u, cd_dtype)
+            elif activation == "silu_and_mul" and dense:
                 # The tanh form on one MUFU.TANH, where tanhf is a software sequence; TileLang
                 # has no tanh.approx primitive.
                 half = T.cast(0.5, accum_dtype)
@@ -780,7 +785,7 @@ def _make_prim_func(
                     pending = 1
                 elif epilogue_buffers > 1:
                     store_tile_buffered(C, C_l, C_s, t_group[0], row0, t_col0[0], rows, wg)
-                elif fused or not cast_output or batched:
+                elif (fused and not rounded_gate) or not cast_output or batched:
                     # The fused epilogue casts as it multiplies; fp32 out needs no cast.
                     # Batched GEMM casts each staged chunk directly into shared memory.
                     store_tile(C, C_l, C_up, C_s, t_group[0], row0, t_col0[0], rows, wg)
@@ -819,15 +824,20 @@ def _make_prim_func(
         if split_rows:
             A_s1 = T.alloc_shared((num_stages,) + a_tile, dtype)
         B_s = T.alloc_shared((num_stages,) + b_tile, dtype)
-        # The cast fragment serves a plain 16-bit output; the fused epilogue casts
-        # as it multiplies and takes the up half through its own fragment.
+        # The cast fragment serves a plain 16-bit output and the rounded SiLU-and-mul, which
+        # reads gate and up rounded as the unfused GEMM stores them; any other fused epilogue
+        # casts as it multiplies. A fused epilogue takes the up half through its own fragment.
         C_l0 = T.alloc_fragment((wg_rows, block_n), accum_dtype)
         # A staged epilogue over two buffers casts each chunk as it stages it.
         separate_cast = (
-            cast_output and not fused and epilogue_buffers == 1 and (deferred_store or not batched)
+            cast_output
+            and (rounded_gate or not fused)
+            and epilogue_buffers == 1
+            and (deferred_store or not batched)
         )
         C_cast0 = T.alloc_fragment((wg_rows, block_n), cd_dtype) if separate_cast else C_l0
-        C_up0 = T.alloc_fragment((wg_rows, half_n), accum_dtype) if fused else C_l0
+        up_dtype = cd_dtype if rounded_gate else accum_dtype
+        C_up0 = T.alloc_fragment((wg_rows, half_n), up_dtype) if fused else C_l0
         C_s0 = T.alloc_shared((wg_rows, staged_n), cd_dtype)
         if epilogue_buffers > 1:
             C_s0 = [C_s0, T.alloc_shared((wg_rows, staged_n), cd_dtype)]
@@ -835,7 +845,7 @@ def _make_prim_func(
         if num_math_wgs > 1:
             C_l1 = T.alloc_fragment((wg_rows, block_n), accum_dtype)
             C_cast1 = T.alloc_fragment((wg_rows, block_n), cd_dtype) if separate_cast else C_l1
-            C_up1 = T.alloc_fragment((wg_rows, half_n), accum_dtype) if fused else C_l1
+            C_up1 = T.alloc_fragment((wg_rows, half_n), up_dtype) if fused else C_l1
             # Ping-pong's two groups share the staging buffers.
             C_s1 = C_s0 if pingpong else T.alloc_shared((wg_rows, staged_n), cd_dtype)
             if epilogue_buffers > 1 and not pingpong:
@@ -1058,6 +1068,7 @@ def _grouped_gemm_kernel(spec: GroupedGEMMSpec):
     num_math_wgs = spec.num_math_warpgroups
     num_sms = spec.num_sms
     activation = spec.activation
+    rounded_gate = spec.rounded_gate
     epilogue_stage_n = spec.epilogue_stage_n
     epilogue_buffers = spec.epilogue_buffers
     swizzle_group_m = spec.swizzle_group_m
@@ -1105,6 +1116,7 @@ def _grouped_gemm_kernel(spec: GroupedGEMMSpec):
             num_math_wgs,
             num_sms,
             activation,
+            rounded_gate,
             epilogue_stage_n,
             epilogue_buffers,
             swizzle_group_m,
@@ -1190,6 +1202,7 @@ class GEMMTemplate(Kernel):
         num_groups: int = 1,
         cd_dtype: torch.dtype | None = None,
         activation: str = "none",
+        rounded_gate: bool = False,
         static_dims: str = "nk",
         m_alignment: int = 128,
         expected_m: int = 0,
@@ -1207,6 +1220,9 @@ class GEMMTemplate(Kernel):
             activation: ``"none"``, or a gated activation (``"silu_and_mul"``,
                 ``"gelu_and_mul"`` over a stacked gate||up ``b``, ``"swigluoai"`` over an
                 interleaved one) fused into the epilogue.
+            rounded_gate: Round a dense ``silu_and_mul``'s gate and up to the output dtype and
+                evaluate ``SiLUAndMulFwdKernel``'s SiLU, so the result equals the unfused GEMM
+                followed by that kernel; ``False`` keeps the ``tanh.approx`` form.
             static_dims: Dims compiled into the kernel, a subset of ``"mnk"``.
             m_alignment: Segment alignment of the aligned grouped layouts; it fixes ``block_m``.
             expected_m: Rows per group the cost model should plan for in the masked and
@@ -1233,6 +1249,7 @@ class GEMMTemplate(Kernel):
         self.gemm_type = GEMMType(gemm_type)
         self.group_starts = group_starts
         self.activation = activation
+        self.rounded_gate = rounded_gate
         self.num_groups = num_groups
         self.cd_dtype = cd_dtype
         self.static_dims = static_dims
@@ -1482,6 +1499,8 @@ class GEMMTemplate(Kernel):
         """The program of the template instantiation *cfg* resolves to for *desc*, over A and C
         storage of *a_strides* and *c_strides*."""
         spec = self._spec_of(cfg, desc)
-        if a_strides or c_strides:
-            spec = dataclasses.replace(spec, a_strides=a_strides, c_strides=c_strides)
+        if a_strides or c_strides or self.rounded_gate:
+            spec = dataclasses.replace(
+                spec, a_strides=a_strides, c_strides=c_strides, rounded_gate=self.rounded_gate
+            )
         return _grouped_gemm_kernel(spec)()

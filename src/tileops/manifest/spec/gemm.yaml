@@ -19,10 +19,15 @@ GEMMFwdOp:
       # nvmath's MatmulOptions.result_type: float32 keeps the float32 sum of 16-bit operands, as
       # DeepSeek-V4-Flash Gate.forward computes router logits with F.linear(a.float(), b.float()).
       out_dtype: {type: "float32 | None", default: null, kw_only: true}
+      # nvmath's Matmul has no gated SiLU-and-mul epilogue; activation follows SiLUAndMulFwdOp's
+      # entry (flashinfer.activation.silu_and_mul, vLLM SiluAndMul) over the product: b holds the
+      # N gate rows, then the N up rows, and d equals the product without it followed by
+      # SiLUAndMulFwdOp.
+      activation: {type: "'silu_and_mul' | None", default: null, kw_only: true}
     inputs:
       a: {dtype: T, shape: "Mat[trans_a, M, K]"}
-      b: {dtype: T, shape: "Mat[trans_b, K, N]"}
-      bias: {dtype: T, shape: "[N]", type: "Tensor | None", default: null}
+      b: {dtype: T, shape: "Mat[trans_b, K, 2 * N if present(activation) else N]"}
+      bias: {dtype: T, shape: "[2 * N if present(activation) else N]", type: "Tensor | None", default: null}
     outputs:
       d: {dtype: "coalesce_dtype(out_dtype, T)", shape: "[M, N]"}
 
@@ -57,6 +62,11 @@ GEMMFwdOp:
   - {M: 256, N: 21843, K: 1024, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: vit-l16-in21k-head}
   # Qwen3.8-27B's stacked MLP gate and up projection over a 512-token prefill: four 128-row tiles.
   - {M: 512, N: 34816, K: 5120, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-gate-up-pf512}
+  # The same projection with its SiLU-and-mul, as the model calls it: one decode token, and
+  # prefills of 512 and 4096 tokens.
+  - {M: 1, N: 17408, K: 5120, trans_a: false, trans_b: true, activation: silu_and_mul, dtype_cases: [{T: bfloat16}], label: qwen3.8-gu-silu-dec}
+  - {M: 512, N: 17408, K: 5120, trans_a: false, trans_b: true, activation: silu_and_mul, dtype_cases: [{T: bfloat16}], label: qwen3.8-gu-silu-pf512}
+  - {M: 4096, N: 17408, K: 5120, trans_a: false, trans_b: true, activation: silu_and_mul, dtype_cases: [{T: bfloat16}], label: qwen3.8-gu-silu-pf4096}
   # DeepSeek-V3 weight gradients over a 4096-token batch, dW = dY^T X: both operands are stored
   # token-major, so A is read transposed and B as stored (TN). One TT square covers the last layout.
   - {M: 2112, N: 7168, K: 4096, trans_a: true, trans_b: false, dtype_cases: [{T: bfloat16}], label: ds-v3-wgrad-qkv-a}
@@ -79,7 +89,7 @@ GEMMFwdOp:
   - {M: 2048, N: 288, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-router-2k}
 
   roofline:
-    flops: "2 * M * N * K + (M * N if present(bias) else 0)"
+    flops: "(2 if present(activation) else 1) * (2 * M * N * K + (M * N if present(bias) else 0)) + (6 * M * N if present(activation) else 0)"
 
 GEMMFP8FwdOp:
   ref_api: vllm.third_party.deep_gemm.fp8_gemm_nt

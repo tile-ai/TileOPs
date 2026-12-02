@@ -6,7 +6,7 @@ import torch
 
 from models.qwen3_8.config import Qwen3_8Config
 from tileops.attention import GQAPagedFwdOp, PagedKVCacheWriteFwdOp
-from tileops.elementwise import MulFwdOp, SigmoidFwdOp, SiLUAndMulFwdOp
+from tileops.elementwise import MulFwdOp, SigmoidFwdOp
 from tileops.gemm import GEMMFwdOp
 from tileops.indexing import EmbeddingFwdOp
 from tileops.linear_attention import GDNFwdOp
@@ -30,6 +30,7 @@ class ModelOps:
         self.norm = RMSNormFwdOp((cfg.hidden_size,), eps, zero_centered=True)
         self.add_norm = FusedAddRMSNormFwdOp(eps, zero_centered=True)
         self.gemm = GEMMFwdOp()
+        self.gemm_silu_and_mul = GEMMFwdOp(activation="silu_and_mul")
         self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
         self.conv = CausalConv1dFwdOp("silu")
         self.conv_update = CausalConv1dUpdateFwdOp("silu")
@@ -54,7 +55,6 @@ class ModelOps:
         self.attention = GQAPagedFwdOp(is_causal=True)
         self.sigmoid = SigmoidFwdOp()
         self.mul = MulFwdOp()
-        self.silu_and_mul = SiLUAndMulFwdOp()
         self.argmax = ArgmaxFwdOp(dim=-1)
 
 

@@ -10,7 +10,7 @@ from tilelang.cuda.intrinsics.macro.wgmma_macro_generator import (
 )
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, BuildTarget, target_cache
 from tileops._kernels.constants import (
     MAX_BLOCK_THREADS,
     QUANT_SCALE_BLOCK,
@@ -58,6 +58,13 @@ __all__ = [
 # on its own barrier (``arrive_count=128``) instead of a block-wide sync.
 _CONSUMER_BAR_WG0 = 8
 _CONSUMER_BAR_WG1 = 9
+
+
+def _activation_refusal(call: GEMMCall) -> str | None:
+    """Refuse a gated activation other than ``silu_and_mul``, the one the op applies itself."""
+    if call.activation not in (None, "silu_and_mul"):
+        return f"leaves only silu_and_mul to the op, not activation={call.activation!r}"
+    return None
 
 
 def _tma_misalignment(
@@ -3900,7 +3907,9 @@ class GEMMTMAKernel(Kernel, GEMMFwdInterface):
 
     @classmethod
     def refusal(cls, call: GEMMCall) -> str | None:
-        return _tma_misalignment(call.m, call.n, call.k, call.dtype, call.trans_a, call.trans_b)
+        return _activation_refusal(call) or _tma_misalignment(
+            call.m, call.n, call.k, call.dtype, call.trans_a, call.trans_b
+        )
 
     @classmethod
     def entry_for(cls, call: GEMMCall) -> Entry:
@@ -3943,21 +3952,38 @@ class GEMMTMAKernel(Kernel, GEMMFwdInterface):
             if split_k <= 1 or unsupported:
                 raise ValueError("a fused activation requires a split-K GEMM config")
 
+    @classmethod
+    def selected_config(
+        cls,
+        m: int,
+        n: int,
+        k: int,
+        trans_a: bool,
+        trans_b: bool,
+        out_dtype: torch.dtype,
+        facts: BuildTarget | GEMMCall,
+    ) -> dict:
+        """The config this kernel runs for these dims on the device *facts* describe: the
+        selector's, or the modal basic tile where the selector has none."""
+        scored = best_config(
+            m,
+            n,
+            k,
+            trans_a,
+            trans_b,
+            facts.sm_count,
+            facts.calibration,
+            # The raster group of a persistent tile depends on what L2 holds.
+            l2_bytes=facts.l2_bytes,
+            out_bytes=out_dtype.itemsize,
+        )
+        return scored if scored is not None else dict(cls._MODAL_CONFIG)
+
     @property
     def default_config(self) -> dict:
-        scored = best_config(
-            self.m,
-            self.n,
-            self.k,
-            self.trans_a,
-            self.trans_b,
-            self.sm_count,
-            self.build_target.calibration,
-            # The raster group of a persistent tile depends on what L2 holds.
-            l2_bytes=self.build_target.l2_bytes,
-            out_bytes=self.out_dtype.itemsize,
+        return self.selected_config(
+            self.m, self.n, self.k, self.trans_a, self.trans_b, self.out_dtype, self.build_target
         )
-        return scored if scored is not None else dict(self._MODAL_CONFIG)
 
     @property
     def out_dtype_str(self) -> str:
@@ -4429,6 +4455,8 @@ class GemvKernel(Kernel, GEMMFwdInterface):
 
     @classmethod
     def refusal(cls, call: GEMMCall) -> "str | None":
+        if reason := _activation_refusal(call):
+            return reason
         if cls.band_for(call) is None:
             return "no GEMV band serves this shape"
         return super().refusal(call)
@@ -4752,6 +4780,8 @@ class GEMMCpAsyncKernel(Kernel, GEMMFwdInterface):
 
     @classmethod
     def refusal(cls, call: GEMMCall) -> str | None:
+        if reason := _activation_refusal(call):
+            return reason
         # At k=0 the operands hold no element and the mainloop runs no K step, so no row is
         # loaded and the program writes the bias, or zeros.
         if call.k == 0:

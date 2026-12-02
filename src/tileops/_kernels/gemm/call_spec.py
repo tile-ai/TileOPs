@@ -40,7 +40,9 @@ __all__ = [
 @dataclasses.dataclass(frozen=True)
 class GEMMCall(CallSpec):
     """One dense matmul, as the op knows it after inferring ``(m, n, k)``, whether it adds a
-    bias, and its output dtype: ``None`` for the operands' dtype."""
+    bias, its output dtype (``None`` for the operands' dtype) and the gated activation the op
+    applies to the product: ``None``, or ``"silu_and_mul"`` over ``b``'s gate rows then up rows,
+    ``n`` of them together."""
 
     m: int = 0
     n: int = 0
@@ -50,6 +52,7 @@ class GEMMCall(CallSpec):
     trans_b: bool = False
     has_bias: bool = False
     out_dtype: torch.dtype | None = None
+    activation: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -193,7 +196,8 @@ class GEMMFwdInterface(KernelInterface):
 
         Returns:
             A new ``(call.m, call.n)`` tensor in ``call.out_dtype``, or ``call.dtype`` when
-            that is ``None``.
+            that is ``None``. A kernel that fuses ``call.activation`` returns its
+            ``(call.m, call.n / 2)`` result instead; any other leaves it to the op.
         """
 
 
