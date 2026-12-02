@@ -180,7 +180,16 @@ class GEMMWorkload(WorkloadBase):
                 past += int((error > bound)[target.isfinite()].sum())
             assert not past, f"{past} elements past the bound"
 
-        return Custom(validate, "gate and up errors carried through silu(gate) * up")
+        def gate_up_swapped(reference, inputs):
+            a, b, *bias = inputs
+            gate, up = b.chunk(2, dim=0 if self.trans_b else 1)
+            return reference(a, torch.cat((up, gate), dim=0 if self.trans_b else 1), *bias)
+
+        return Custom(
+            validate,
+            "gate and up errors carried through silu(gate) * up",
+            controls=(NegativeControl("gate-up-swapped", gate_up_swapped),),
+        )
 
 
 @dataclass(eq=False)

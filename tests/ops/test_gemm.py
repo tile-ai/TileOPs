@@ -2832,6 +2832,12 @@ def test_gemm_four_row_tiles_run_ping_pong_tiles_where_they_fill_the_waves_bette
         pytest.param(720, 160, 4096, None, (128, 64, 4), marks=pytest.mark.full, id="split-k"),
         pytest.param(129, 2888, 2048, None, (64, 128, 1), marks=pytest.mark.full, id="along-n"),
         pytest.param(464, 320, 4096, None, (64, 128, 4), marks=pytest.mark.full, id="half-filled"),
+        pytest.param(
+            73, 8000, 1024, None, (64, 128, 1), marks=pytest.mark.full, id="along-already"
+        ),
+        pytest.param(300, 257, 7168, None, (64, 128, 8), marks=pytest.mark.full, id="pads-alike"),
+        pytest.param(1667, 257, 1024, None, (64, 128, 1), marks=pytest.mark.full, id="light"),
+        pytest.param(1905, 400, 4096, None, (64, 128, 1), marks=pytest.mark.full, id="four-tiles"),
     ],
 )
 def test_gemm_tied_tiles_take_the_one_padding_less_along_the_longer_side(
