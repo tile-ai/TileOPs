@@ -1,4 +1,4 @@
-"""Batch-one QSA, gated residual, PLE and GDN components, with deferred weight loading.
+"""Batch-one QwenAtten, gated residual, PLE and GDN components, with deferred weight loading.
 
 Weights use Transformers' state-dict names and layouts. Activations are token-major
 bfloat16, without padding. The caller owns request continuity and resets all
@@ -15,7 +15,7 @@ import torch
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.ops import ModelOps
 
-__all__ = ["PLE", "QSA", "GatedDeltaNet", "GatedResidual", "QSAIndexer", "Step"]
+__all__ = ["PLE", "GatedDeltaNet", "GatedResidual", "QwenAtten", "QwenAttenIndexer", "Step"]
 
 
 @dataclass(frozen=True)
@@ -275,8 +275,8 @@ class PLE:
         return ops.add(gated, ops.silu(convolved))
 
 
-class QSAIndexer:
-    """Qwen Sparse Attention (QSA) block selector with bf16 keys and float32 scores.
+class QwenAttenIndexer:
+    """QwenAtten (Qwen sparse attention) block selector with bf16 keys and float32 scores.
 
     Cache stores raw keys and normalized, rotated complete-block keys. A selection has
     ``budget / ratio + 1`` slots: top complete blocks, then the incomplete tail block.
@@ -312,7 +312,7 @@ class QSAIndexer:
         if step.end_pos > self.max_seq_len:
             raise ValueError("call exceeds max_seq_len")
         if x.device != self.raw_keys.device:
-            raise ValueError("activations and QSA cache must be on the same device")
+            raise ValueError("activations and QwenAtten cache must be on the same device")
 
     def __call__(
         self,
@@ -359,8 +359,8 @@ class QSAIndexer:
         return selected
 
 
-class QSA:
-    """Complete text QSA branch over contiguous KV storage, for one unpadded request.
+class QwenAtten:
+    """Complete text QwenAtten branch over contiguous KV storage, for one unpadded request.
 
     Returns the branch output and selected block ids; the latter also exposes the
     discrete indexer's result independently of floating-point attention outputs.
@@ -368,7 +368,7 @@ class QSA:
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig, max_seq_len: int, device: torch.device):
         self.cfg = cfg
-        self.indexer = QSAIndexer(cfg, max_seq_len, device)
+        self.indexer = QwenAttenIndexer(cfg, max_seq_len, device)
         self.q_proj: torch.Tensor
         self.k_proj: torch.Tensor
         self.v_proj: torch.Tensor
