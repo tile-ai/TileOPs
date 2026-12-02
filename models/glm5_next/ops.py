@@ -48,6 +48,7 @@ class ModelOps:
         self.norms = {
             d: RMSNormFwdOp((d,), eps) for d in {cfg.hidden_size, cfg.q_lora_rank, cfg.kv_lora_rank}
         }
+        self.add_norm = FusedAddRMSNormFwdOp(eps)
         self.gemm = GEMMFwdOp()
         self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
         self.act_quant = FP8QuantPerTokenGroupFwdOp(128, eps=1e-4, use_ue8m0=False)

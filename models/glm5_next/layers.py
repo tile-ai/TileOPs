@@ -19,6 +19,7 @@ __all__ = [
     "DecoderLayer",
     "Indexer",
     "KimiDeltaAttention",
+    "MTPLayer",
     "MoE",
     "SparseAttention",
     "Step",
@@ -409,3 +410,41 @@ class DecoderLayer:
         post, comb, x = ops.hc_pre(h, *self.hc_ffn)
         x = self.mlp(ops, ops.norm(x, self.post_norm))
         return ops.hc_post(x, h, post.to(torch.bfloat16), comb.to(torch.bfloat16))
+
+
+class MTPLayer:
+    """The multi-token prediction (MTP) layer, ``layers.<num_hidden_layers>`` of the checkpoint:
+    from the decoder's normalized last hidden state of a position and the embedding of the
+    token after it, the hidden state whose logits draft the token after that.
+
+    ``eh_proj`` (bfloat16 ``[hidden, 2 * hidden]``) projects the ``enorm``-normalized
+    embedding and the ``hnorm``-normalized hidden state, concatenated, into one sparse-attention
+    and routed-experts block, which, unlike a decoder layer's, has no mHC: each part adds its
+    output to a single residual stream. ``head_norm`` (HF's ``shared_head.norm``) normalizes
+    the result for the decoder's LM head.
+    """
+
+    def __init__(self, cfg: Glm5NextConfig, max_seq_len: int, device: torch.device) -> None:
+        self.layer_id = cfg.num_hidden_layers
+        self.enorm: torch.Tensor
+        self.hnorm: torch.Tensor
+        self.eh_proj: torch.Tensor
+        self.input_norm: torch.Tensor
+        self.post_norm: torch.Tensor
+        self.head_norm: torch.Tensor
+        self.mixer = SparseAttention(cfg, max_seq_len, device)
+        self.mlp = MoE()
+
+    def reset(self) -> None:
+        self.mixer.reset()
+
+    def __call__(
+        self, ops: ModelOps, embeds: torch.Tensor, hidden: torch.Tensor, step: Step
+    ) -> torch.Tensor:
+        """The normalized hidden states ``[T, hidden]`` of the positions ``step`` covers, from
+        the embeddings of the tokens after them and the decoder's normalized hidden states at
+        them, both ``[T, hidden]``."""
+        both = torch.cat([ops.norm(embeds, self.enorm), ops.norm(hidden, self.hnorm)], dim=-1)
+        x = ops.gemm(both, self.eh_proj)
+        y, x = ops.add_norm(self.mixer(ops, ops.norm(x, self.input_norm), step), x, self.post_norm)
+        return ops.add_norm(self.mlp(ops, y), x, self.head_norm)[0]

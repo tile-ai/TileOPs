@@ -24,7 +24,9 @@ from workloads.models.checkpoint import read_tensors, write_checkpoint
 from workloads.models.glm5_next import (
     GLM5_3_FLASH_CONFIG,
     GLM5_3_FLASH_VISION_CONFIG,
+    ReferenceDraft,
     ReferenceRequest,
+    mtp_reference_model,
     multimodal_reference_model,
     random_checkpoint,
     random_vision_checkpoint,
@@ -104,6 +106,7 @@ def test_config_reads_the_published_config():
     assert cfg.mlp_layer_types.count("dense") == 3
     assert (cfg.index_topk, cfg.index_kpool, cfg.linear_lower_bound) == (2048, 4, -5.0)
     assert cfg.eos_token_id == (154820, 154827, 154829)
+    assert cfg.num_nextn_predict_layers == 1
     all_kda = _config(
         layer_types=[_KDA] * cfg.num_hidden_layers,
         num_attention_heads=4,
@@ -311,6 +314,41 @@ def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
     assert model.lm_head.shape == (64, 128)
 
 
+@pytest.mark.parametrize(
+    ("mtp_tensors", "extra", "match"),
+    [
+        pytest.param(False, None, "layer 2: missing tensor 'enorm.weight'", id="no-mtp-layer"),
+        pytest.param(True, "mlp.bias", "layer 2: unused", id="unused"),
+    ],
+)
+def test_from_pretrained_refuses_an_mtp_layer_it_cannot_fill(tmp_path, mtp_tensors, extra, match):
+    """With ``mtp``, the MTP layer's tensors are read as a layer's: the stand-in of a checkpoint
+    without them, and a tensor the layer has no place for, are refused."""
+    tensors = random_checkpoint(_TINY, seed=0, mtp=mtp_tensors)
+    if extra:
+        tensors[f"model.language_model.layers.2.{extra}"] = torch.zeros(1, dtype=torch.bfloat16)
+    write_checkpoint(tmp_path, _TINY, tensors)
+    with pytest.raises(ValueError, match=match):
+        Glm5NextForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64, mtp=True)
+
+
+def test_from_pretrained_reads_the_mtp_layer_on_request(tmp_path):
+    """The MTP layer is built and read with ``mtp`` only, and only for a config that has one."""
+    write_checkpoint(tmp_path, _TINY, random_checkpoint(_TINY, seed=0, mtp=True))
+    with_mtp = Glm5NextForCausalLM.from_pretrained(
+        tmp_path, device=run_device(), max_seq_len=64, mtp=True
+    )
+    assert with_mtp.mtp.eh_proj.shape == (128, 256)
+    assert with_mtp.mtp.mlp.w13.shape[0] == 2
+    without = Glm5NextForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
+    assert without.mtp is None
+    none = Glm5NextConfig.from_hf(
+        _layers([_KDA, _DSA], ["dense", "sparse"], num_nextn_predict_layers=0)
+    )
+    with pytest.raises(ValueError, match="one MTP layer, the config has 0"):
+        Glm5NextForCausalLM(none, device=run_device(), max_seq_len=64, mtp=True)
+
+
 # Per request: the lengths of the calls that prefill it, then the decode steps. The indexer
 # pools every 4 positions: the 130- and 67-token chunks end mid-pool, at 130 and 197, so the
 # pooling ring carries partial pools across calls; the 63-token chunk ends on a pool boundary.
@@ -451,15 +489,19 @@ def test_generate_takes_the_hf_argmax(checkpoint):
 
 
 @pytest.mark.sm90
-def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
+@pytest.mark.parametrize("mtp", [False, True], ids=["decoder", "mtp"])
+def test_decode_replays_the_eager_step_bitwise(request, mtp, graph_calls):
     """Decode steps replayed from CUDA graphs return the eager step's logits bitwise, each kept
     past the steps after it, over two requests: the first, from a one-token prompt, decodes
     before any pool closes, as a step that closes one and as one that does not; the second,
     after a chunked prefill, replays the graphs the first captured. Each of the three phases
-    is captured once, by its first decode step, and replayed by every later one."""
+    is captured once, by its first decode step, and replayed by every later one. With the MTP
+    layer, the replayed steps also keep the hidden states it reads: the draft after every call
+    equals the eager model's bitwise."""
+    checkpoint = request.getfixturevalue("mtp_checkpoint" if mtp else "checkpoint")
     eager, graph = (
         Glm5NextForCausalLM.from_pretrained(
-            checkpoint, device=run_device(), max_seq_len=256, cuda_graph=cuda_graph
+            checkpoint, device=run_device(), max_seq_len=256, cuda_graph=cuda_graph, mtp=mtp
         )
         for cuda_graph in (False, True)
     )
@@ -472,6 +514,10 @@ def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
         for n in lengths:
             step = ids[:, start : start + n]
             logits[start] = eager(step, start), graph(step, start)
+            if mtp:
+                after = ids[:, start + 1 : start + n + 1]
+                expected, actual = eager.draft(after, start), graph.draft(after, start)
+                assert torch.equal(actual, expected), f"draft after the call at {start}"
             start += n
         for start, (expected, actual) in logits.items():
             assert torch.equal(actual, expected), f"call at position {start}"
@@ -513,6 +559,99 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
         torch.testing.assert_close(actual, reference, atol=0, rtol=0)
     assert alone.layers == [None] * whole.config.num_hidden_layers
     assert set(prefill) == set(lengths) and min(prefill.values()) > 0 and decode > 0
+
+
+@pytest.fixture(scope="module")
+def mtp_checkpoint(tmp_path_factory):
+    """The small model's checkpoint directory, with its MTP layer."""
+    path = tmp_path_factory.mktemp("glm5_next-small-mtp")
+    write_checkpoint(path, _SMALL, random_checkpoint(_SMALL, seed=0, mtp=True))
+    return path
+
+
+@pytest.mark.sm90
+@pytest.mark.parametrize(("chunks", "decode_steps"), list(_REQUESTS.values()), ids=list(_REQUESTS))
+def test_mtp_drafts_and_state_match_hf(mtp_checkpoint, chunks, decode_steps, monkeypatch):
+    """After every call, the MTP layer drafts over the call's positions from the tokens after
+    them, a call of several tokens in two drafts: the decoder's logits, the MTP layer's normalized output and its draft logits over all
+    calls, then its cached latents, against HF's modules composed as the MTP layer, each fed its
+    own decoder's hidden states."""
+    monkeypatch.setattr(Indexer, "score_elements", 1 << 22)
+    mine = Glm5NextForCausalLM.from_pretrained(
+        mtp_checkpoint, device=run_device(), max_seq_len=2304, cuda_graph=False, mtp=True
+    )
+    outputs = []
+    mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out.unsqueeze(0).float()))
+    lengths = chunks + [1] * decode_steps
+    g = torch.Generator().manual_seed(4)
+    ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (1, sum(lengths) + 1), generator=g)
+    ids = ids.to(run_device())
+    with torch_paths() as ran:
+        exact, rounded = (
+            ReferenceRequest(reference_model(mtp_checkpoint, dtype, run_device()))
+            for dtype in (torch.float32, torch.bfloat16)
+        )
+        drafts = [
+            ReferenceDraft(mtp_reference_model(mtp_checkpoint, dtype, run_device()))
+            for dtype in (torch.float32, torch.bfloat16)
+        ]
+        decoded = ([], [], [])
+        logits = ([], [], [])
+        hidden = ([], [], [])
+        start = 0
+        for n in lengths:
+            step = ids[:, start : start + n]
+            decoded[0].append(mine(step, start).float())
+            for i, request in enumerate((exact, rounded), 1):
+                decoded[i].append(request(step, start))
+            at = start
+            for m in (n // 2, n - n // 2) if n > 1 else (n,):
+                after = ids[:, at + 1 : at + m + 1]
+                logits[0].append(mine.draft(after, at))
+                hidden[0].append(outputs.pop())
+                for i, (request, draft) in enumerate(zip((exact, rounded), drafts, strict=True), 1):
+                    rows = request.hidden[:, at - start : at - start + m]
+                    logits[i].append(draft(after, rows, at))
+                    hidden[i].append(draft.hidden.float())
+                at += m
+            start += n
+    assert ran["eager_attention_forward"] >= 2 * len(lengths)
+    check_within_rounding(*decoded, "decoder logits")
+    check_within_rounding(*hidden, "MTP outputs")
+    check_within_rounding(*logits, "draft logits")
+    check_within_rounding(
+        [mine.mtp.mixer.cache[:start]],
+        *([d.cache.layers[0].keys[0, 0, :start]] for d in drafts),
+        "MTP cached latents",
+    )
+
+
+@pytest.mark.sm90
+def test_draft_refuses_positions_it_cannot_run(mtp_checkpoint, checkpoint):
+    """``draft`` runs a request's positions in order, each once, within the last call, on a
+    model built with its MTP layer."""
+    mine = Glm5NextForCausalLM.from_pretrained(
+        mtp_checkpoint, device=run_device(), max_seq_len=64, mtp=True
+    )
+    ids = torch.arange(2, 12, device=run_device()).view(1, -1)
+    with pytest.raises(ValueError, match="follows a call"):
+        mine.draft(ids[:, :1], 0)
+    mine(ids[:, :5], 0)
+    with pytest.raises(ValueError, match="continues at position 0, got 1"):
+        mine.draft(ids[:, 2:6], 1)
+    with pytest.raises(ValueError, match="last call ran positions 0 to 4"):
+        mine.draft(ids[:, 1:7], 0)
+    with pytest.raises(ValueError, match="one request's tokens"):
+        mine.draft(ids[:, :0], 0)
+    mine.draft(ids[:, 1:4], 0)
+    mine(ids[:, 5:6], 5)
+    # Positions 3 and 4, which the prefill ran and the draft did not, are past.
+    with pytest.raises(ValueError, match="last call ran positions 5 to 5"):
+        mine.draft(ids[:, 4:6], 3)
+    without = Glm5NextForCausalLM.from_pretrained(checkpoint, device=run_device(), max_seq_len=64)
+    without(ids[:, :5], 0)
+    with pytest.raises(ValueError, match="without its MTP layer"):
+        without.draft(ids[:, 1:6], 0)
 
 
 # The multimodal model: the small text model with the published vision encoder. Its placeholder

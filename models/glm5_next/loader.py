@@ -11,7 +11,14 @@ from typing import TYPE_CHECKING
 import torch
 
 from models.causal_lm import FP8Linear
-from models.glm5_next.layers import DecoderLayer, KimiDeltaAttention, MoE, SparseAttention, SwiGLU
+from models.glm5_next.layers import (
+    DecoderLayer,
+    KimiDeltaAttention,
+    MoE,
+    MTPLayer,
+    SparseAttention,
+    SwiGLU,
+)
 from models.glm5_next.vision import VisionEncoder
 from models.loader import read_checkpoint
 
@@ -20,6 +27,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "load_layer",
+    "load_mtp",
     "load_multimodal_weights",
     "load_outside",
     "load_vision",
@@ -32,15 +40,27 @@ _VISION = "model.visual."
 
 def load_weights(model: Glm5NextForCausalLM, path: Path) -> None:
     """Read the text decoder's tensors of the checkpoint at ``path`` onto the model's device,
-    as :func:`read_checkpoint` does. The vision tower's and the MTP layer's tensors, the
-    latter numbered after the decoder's layers, are not read."""
+    as :func:`read_checkpoint` does, and the MTP layer's, numbered after the decoder's
+    layers, if the model builds it. The vision tower's tensors are not read, nor the MTP
+    layer's otherwise."""
+    layers = model.config.num_hidden_layers
+    mtp = model.mtp
+
+    def fill(i: int, t: dict[str, torch.Tensor]) -> None:
+        if i < layers:
+            load_layer(model.layers[i], t)
+        else:
+            assert mtp is not None
+            load_mtp(mtp, t)
+
     tensors = read_checkpoint(
         model,
         path,
         prefix=_PREFIX,
-        skipped=(_VISION, f"{_PREFIX}layers.{model.config.num_hidden_layers}."),
+        skipped=(_VISION,) if mtp is not None else (_VISION, f"{_PREFIX}layers.{layers}."),
         outside=(f"{_PREFIX}embed_tokens.weight", f"{_PREFIX}norm.weight", "lm_head.weight"),
-        load_layer=lambda i, t: load_layer(model.layers[i], t),
+        load_layer=fill,
+        layers=layers + (mtp is not None),
     )
     load_outside(model, tensors)
 
@@ -128,6 +148,24 @@ def load_outside(model: Glm5NextForCausalLM, t: dict[str, torch.Tensor]) -> None
 
 def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
     """Fill one layer from its tensors, named relative to ``layers.<i>.``."""
+    layer.hc_attn, layer.hc_ffn = (
+        tuple(t.pop(f"hc_{block}_{part}").float() for part in ("fn", "scale", "base"))
+        for block in ("attn", "ffn")
+    )
+    _fill_blocks(layer, t)
+
+
+def load_mtp(layer: MTPLayer, t: dict[str, torch.Tensor]) -> None:
+    """Fill the MTP layer from its tensors, named relative to ``layers.<num_hidden_layers>.``."""
+    layer.enorm = t.pop("enorm.weight")
+    layer.hnorm = t.pop("hnorm.weight")
+    layer.eh_proj = t.pop("eh_proj.weight")
+    layer.head_norm = t.pop("shared_head.norm.weight")
+    _fill_blocks(layer, t)
+
+
+def _fill_blocks(layer: DecoderLayer | MTPLayer, t: dict[str, torch.Tensor]) -> None:
+    """Fill a layer's token mixer, MLP and their norms, then refuse the tensors left."""
 
     def fp8(*names: str) -> FP8Linear:
         """The FP8 layer stacking the rows of the projections ``names``, each a whole number of
@@ -143,10 +181,6 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
 
     layer.input_norm = t.pop("input_layernorm.weight")
     layer.post_norm = t.pop("post_attention_layernorm.weight")
-    layer.hc_attn, layer.hc_ffn = (
-        tuple(t.pop(f"hc_{block}_{part}").float() for part in ("fn", "scale", "base"))
-        for block in ("attn", "ffn")
-    )
     mixer = layer.mixer
     a = "self_attn."
     if isinstance(mixer, KimiDeltaAttention):
