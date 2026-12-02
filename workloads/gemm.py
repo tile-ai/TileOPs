@@ -99,7 +99,7 @@ class GEMMWorkload(WorkloadBase):
             return a, b, torch.randn(self.b_width, device=run_device(), dtype=self.dtype)
         return a, b
 
-    def ref_program(
+    def _gemm(
         self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
         if self.trans_a:
@@ -109,7 +109,12 @@ class GEMMWorkload(WorkloadBase):
         out = torch.matmul(a.float(), b.float())
         if bias is not None:
             out = out + bias.float()
-        out = out.to(self.out_dtype or a.dtype)
+        return out.to(self.out_dtype or a.dtype)
+
+    def ref_program(
+        self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        out = self._gemm(a, b, bias)
         if self.activation is None:
             return out
         gate, up = out.chunk(2, dim=-1)
@@ -131,7 +136,38 @@ class GEMMWorkload(WorkloadBase):
         return torch.nn.functional.silu(gate) * up
 
     def verification(self, *inputs):
-        return _summation_order_verification(self.out_dtype or self.dtype, self.k)
+        gemm = _summation_order_verification(self.out_dtype or self.dtype, self.k)
+        if self.activation is None:
+            return gemm
+
+        def validate(got: torch.Tensor, expected: torch.Tensor) -> None:
+            # Gate and up may each differ from the reference's by the GEMM's tolerance. The
+            # bound is silu's largest change over the gate's interval (its ends, and its
+            # minimum when inside) times |up|, plus |silu(gate)| times up's error, plus the
+            # output's rounding; float64 keeps silu of a very negative gate from flushing to 0.
+            assert got.shape == expected.shape and got.dtype == expected.dtype
+            assert torch.equal(got.isfinite(), expected.isfinite()), "nonfinite mask mismatch"
+            gate, up = self._gemm(*inputs).double().chunk(2, dim=-1)
+            silu = torch.nn.functional.silu
+            gate_error = gemm.atol + gemm.rtol * gate.abs()
+            low, high = gate - gate_error, gate + gate_error
+            centre = silu(gate)
+            arg_min = -1.27846  # silu's minimum
+            inside = (low < arg_min) & (high > arg_min)
+            swing = torch.maximum((silu(low) - centre).abs(), (silu(high) - centre).abs())
+            swing = swing.where(
+                ~inside, swing.maximum((silu(gate.new_tensor(arg_min)) - centre).abs())
+            )
+            bound = (
+                swing * up.abs()
+                + (centre.abs() + swing) * (gemm.atol + gemm.rtol * up.abs())
+                + gemm.rtol * expected.double().abs()
+            )
+            finite = expected.isfinite()
+            excess = ((got.double() - expected.double()).abs() - bound)[finite]
+            assert not excess.gt(0).any(), f"{int(excess.gt(0).sum())} elements past the bound"
+
+        return Custom(validate, "gate and up errors carried through silu(gate) * up")
 
 
 @dataclass(eq=False)

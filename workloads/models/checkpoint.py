@@ -24,12 +24,14 @@ def write_checkpoint(path: Path, config: dict, tensors: dict[str, torch.Tensor])
 def read_tensors(
     path: Path,
     device: torch.device | str,
-    skipped: tuple[str, ...],
+    skipped: tuple[str, ...] = (),
     dtype: torch.dtype | None = None,
+    *,
+    prefix: str = "",
 ) -> dict[str, torch.Tensor]:
-    """Every tensor of the checkpoint at ``path`` on ``device`` but those whose names start
-    with one of ``skipped``, each converted to ``dtype`` as it is read if one is given. Needs
-    ``safetensors``."""
+    """Every tensor of the checkpoint at ``path`` on ``device`` whose name starts with
+    ``prefix`` and with none of ``skipped``, named without ``prefix`` and converted to ``dtype``
+    as it is read if one is given. Needs ``safetensors``."""
     from safetensors import safe_open
 
     weight_map = json.loads((path / "model.safetensors.index.json").read_text())["weight_map"]
@@ -37,9 +39,11 @@ def read_tensors(
     for shard in sorted(set(weight_map.values())):
         with safe_open(str(path / shard), framework="pt", device=str(device)) as f:
             for name in f.keys():
-                if not name.startswith(skipped):
+                if name.startswith(prefix) and not name.startswith(skipped):
                     tensor = f.get_tensor(name)
-                    tensors[name] = tensor if dtype is None else tensor.to(dtype)
+                    tensors[name.removeprefix(prefix)] = (
+                        tensor if dtype is None else tensor.to(dtype)
+                    )
     return tensors
 
 

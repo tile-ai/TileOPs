@@ -14,10 +14,9 @@ derived tensors: DeepSeek-V4-Flash's key indices, which its prefill seconds leav
 and GLM-5.3-Flash's pool counts and tail indices. GLM-5.3-Flash's vision encoder is a row of its
 own, timed on one square image of each of ``IMAGE_TOKENS`` merged tokens.
 
-Flash-Next's rows time individual components eagerly, with published channel widths and
-a reduced PLE vocabulary. They are not full-model throughput. Reset, prefix preparation,
-weight loading and Step construction are outside timing; decode advances fresh state
-after each measured context. Model correctness tests gate the nightly report's numbers.
+Qwen3.8-Flash-Next's rows each time one component eagerly, at the published widths with a
+reduced PLE vocabulary; resets, the prefill a decode run follows, weight loading and Step
+construction are outside the timing.
 
 Usage: ``python scripts/model_throughput.py --output model_throughput.json``.
 Select a row with ``--models qwen3_8_flash_next/qwen_atten``; omit it to run every nightly row.
@@ -436,12 +435,9 @@ def _qwen3_8(device: torch.device) -> dict:
 
 
 def _flash_next(kind: str, device: torch.device) -> dict:
-    """One Flash-Next component, with cache preparation outside each timed sample.
-
-    Stateful calls advance once per token range; each reading starts from a reset cache.
-    The GR branch row includes both mixing and injection of a supplied branch tensor.
-    Indexer selection is timed separately as well as inside the complete QwenAtten branch.
-    """
+    """One Flash-Next component, each timed reading starting from a reset cache. The
+    ``residual`` row times the mixing and the injection of a supplied branch; the ``indexer``
+    row times QwenAtten's indexer alone."""
     cfg, total = Qwen3_8FlashNextConfig(), max(PREFILL_LENGTHS)
     case = flash_next_reference.make_case(
         "qwen_atten" if kind == "indexer" else kind, asdict(cfg), total + DECODE_STEPS, device
@@ -483,7 +479,7 @@ def _flash_next(kind: str, device: torch.device) -> dict:
 
     def measure(prepare: Callable[[], None], run: Callable[[], list[torch.Tensor]]) -> float:
         prepare()
-        _check_finite(run())  # Warm the exact call shapes before measuring.
+        _check_finite(run())
 
         def reading() -> float:
             prepare()
@@ -515,9 +511,6 @@ def _flash_next(kind: str, device: torch.device) -> dict:
         "test_suite": "qwen3_8_flash_next_components",
         "prefill_tokens_per_s": prefill,
         "decode_tokens_per_s": decode,
-        "config": asdict(cfg),
-        "decode_steps": DECODE_STEPS,
-        "timing": "median of 3 synchronized wall readings after warmup; reset, prefix and Step excluded",
     }
 
 

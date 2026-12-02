@@ -731,17 +731,7 @@ def _best_config_cached(
     cal: _Calibration,
     out_bytes: int,
 ) -> dict:
-    """Cached selection body of :func:`best_config` — do not mutate results.
-
-    Where the best tile is a basic or split-K tile lying across the output's longer side, its
-    grid holds more than two thirds of the SMs' worth of tiles, and its last tile along the
-    output's shorter side is at most a quarter filled and one of at most three there, its
-    transpose replaces it if that computes fewer padded output elements and scores the same up
-    to rounding at the same K step, ring depth and split. TMA fills the rest of that last
-    tile's operand box with zeros, which slows those tiles once the grid is that loaded; with
-    more tiles along that side they are a smaller share of the call, while every tile pays the
-    transpose's slower mainloop.
-    """
+    """Cached selection body of :func:`best_config` — do not mutate results."""
     if m <= 8 and not trans_a and trans_b:
         return _tiny_m_config(n, k, sm_count, False, cal.tiny_m)
     cands = _enumerate(m, n, k, trans_a, trans_b, sm_count, out_bytes)
@@ -762,6 +752,9 @@ def _best_config_cached(
         return math.ceil(m / c.block_m) * c.block_m * math.ceil(n / c.block_n) * c.block_n
 
     best = min(cands, key=score)
+    # On a loaded grid, a last tile along the output's shorter side that TMA mostly fills with
+    # zeros slows the call while such tiles are a large share of it; the tied transpose, lying
+    # along the longer side, pads less.
     edge_tile = best.block_n if m > n else best.block_m
     ctas = math.ceil(m / best.block_m) * math.ceil(n / best.block_n) * best.split_k
     if (
