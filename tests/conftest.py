@@ -363,6 +363,28 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             )
 
 
+_PARAMETER_GROUPS = pytest.StashKey[dict[str, list[pytest.Item]]]()
+
+
+def _under_ops_tests(node: pytest.Item | pytest.Collector) -> bool:
+    path = str(node.path)
+    return "tests/ops/" in path and "benchmarks/tests/" not in path
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_pycollect_makeitem(collector: pytest.Collector, name: str):
+    collected = yield
+    if (
+        isinstance(collected, list)
+        and collected
+        and _under_ops_tests(collector)
+        and all(isinstance(item, pytest.Function) for item in collected)
+    ):
+        # An exact node selector can retain just one case from this list.
+        collector.stash.setdefault(_PARAMETER_GROUPS, {})[name] = collected
+    return collected
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Validate explicit test tier assignments, then drop the tests this run cannot serve."""
     marker_errors: list[str] = []
@@ -395,13 +417,14 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
     ops_groups: dict[tuple[str, str], list[pytest.Item]] = defaultdict(list)
     for item in items:
-        path = str(item.path)
-        if "tests/ops/" not in path or "benchmarks/tests/" in path:
+        if not _under_ops_tests(item):
             continue
         test_name = getattr(item, "originalname", item.name)
-        ops_groups[(path, test_name)].append(item)
+        ops_groups[(item.parent.nodeid, test_name)].append(item)
 
-    for (_path, _test_name), group in ops_groups.items():
+    for (_parent, test_name), selected in ops_groups.items():
+        generated = selected[0].parent.stash.get(_PARAMETER_GROUPS, {})
+        group = generated.get(test_name, selected)
         non_xfail_items = [item for item in group if item.get_closest_marker("xfail") is None]
         smoke_items = [item for item in group if item.get_closest_marker("smoke") is not None]
 
