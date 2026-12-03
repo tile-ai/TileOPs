@@ -337,8 +337,12 @@ def _row_broadcast_prim(
         for v in T.vectorized(num_per_thread):
             y[by * inner + col + v] = y_run[v]
 
-    # Layout inference finds no fragment layout for a backward fallback in a ragged row's
-    # block that holds an operand at stride 0; that fallback reads forward.
+    # FIXME(staged-rollout): a ragged block with a stride-0 operand reads its fallback forward.
+    #
+    # Broken invariant: every block's guarded fallback reads backward (see `_backwards`).
+    # Why: TileLang's layout inference finds no fragment layout for a backward fallback in a
+    #      ragged row's block that holds an operand at stride 0.
+    # Cleanup: set reverse_fallback unconditionally once TileLang infers that layout.
     reverse_fallback = exact or (a_inner and b_inner)
     # The fragment copy hands a thread one vector in each block-wide chunk; the staged
     # loops walk a thread's elements in that order.

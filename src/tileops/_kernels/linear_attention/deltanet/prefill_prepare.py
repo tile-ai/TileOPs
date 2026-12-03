@@ -13,6 +13,7 @@ __all__ = ["deltanet_partition_states", "deltanet_partition_states_program"]
 @tilelang.jit(
     pass_configs={
         tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+        # Buffers of different warp roles are live at once.
         tilelang.PassConfigKey.TL_DISABLE_SHARED_MEMORY_REUSE: True,
     },
     compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],

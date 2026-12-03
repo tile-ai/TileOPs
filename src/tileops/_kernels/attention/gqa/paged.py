@@ -466,8 +466,13 @@ def _gqa_paged_varlen_kernel(
                     tile_map[bx, 0] = -1
             if bx < tile_cum[batch]:
                 tiling.decode(bx, tile_cum, lo, hi, found, first_row)
-                # Bind the search results: warp specialization hands the TMA producer
-                # uninitialized copies of the local buffers, and it hangs.
+                # FIXME(staged-rollout): the search results are bound to plain values.
+                #
+                # Broken invariant: values found before specialization reach every warp role.
+                # Why: warp specialization hands the TMA producer uninitialized copies of
+                #      the local buffers, and it hangs.
+                # Cleanup: read found and first_row directly once TileLang's producer sees
+                #   the written local buffers.
                 request = found[0]
                 row0 = first_row[0]
                 q_start = cu_seqlens_q[request]

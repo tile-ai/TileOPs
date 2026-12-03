@@ -279,7 +279,12 @@ def _bwd_ws_kernel(
             order, kv_cum, tile_s, tile_full, tile_empty, kv_full, kv_empty, q_full, do_full,
             q_empty, do_empty, ds_ready, ds_free, dq_full, dq_empty, dk, dv,
         ):  # fmt: skip
-            # Plain registers: TileLang cannot invert a fragment layout offset to a later warpgroup.
+            # FIXME(staged-rollout): the WGMMA accumulators are plain registers.
+            #
+            # Broken invariant: a consumer warpgroup's accumulator is a TileLang fragment.
+            # Why: TileLang refuses to invert a fragment layout of over 64 rows offset to a
+            #      later warpgroup.
+            # Cleanup: return to fragments with the offset layout once TileLang inverts it.
             s = T.alloc_local([block_m * hn // 128], accum)
             dp = T.alloc_local([block_m * hn // 128], accum)
             dvt = T.alloc_local([dim_v * hn // 128], accum)

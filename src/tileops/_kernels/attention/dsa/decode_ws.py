@@ -23,6 +23,11 @@ __all__ = ["DSADecodeWSKernel"]
 ROLE_INDEX_CALL = "tileops::canonical_warp_group_idx"
 
 
+# FIXME(staged-rollout): the generated CUDA is rewritten by text matching.
+#
+# Broken invariant: a kernel's CUDA is what TileLang generates from its program.
+# Why: TileLang cannot express a role test on a warp-uniform warpgroup index.
+# Cleanup: drop the rewrite and mark_role_branches once TileLang can branch on that index.
 def _uniform_role_branches(code: str) -> str:
     """Make a warp-specialized kernel's role branches test the warpgroup index from lane 0.
 

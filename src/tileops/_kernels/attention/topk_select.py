@@ -327,8 +327,6 @@ def _topk_select_kernel(
                     # Collect every key above the threshold bin and stage the threshold bin's,
                     # a word of four bins at a time: a word with none at or above the threshold
                     # bin, most of a long row's, is passed over at once.
-                    # Avoid in-loop block barriers on dynamic serial loops: this can deadlock
-                    # on newer TileLang codegen.
                     for s in T.serial(T.ceildiv(seq_len_kv, 4 * BLOCK_SIZE)):
                         word_idx = s * BLOCK_SIZE + tx
                         if word_idx * 4 < l_end_idx and word_idx * 4 + 4 > l_start_idx:

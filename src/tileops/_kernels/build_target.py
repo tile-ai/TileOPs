@@ -134,12 +134,17 @@ def chain_cuda_postproc(rewrite: Callable[[str], str]) -> None:
     tilelang.register_cuda_postproc(postproc)
 
 
+# FIXME(staged-rollout): TileOPs patches TileLang's device codegen entry.
+#
+# Broken invariant: TileLang lowers every pipelined kernel without a TileOPs pass.
+# Why: TileLang's CUDA codegen rejects the variable ``ptx_wait_group`` count a pipelined
+#      epilogue leaves.
+# Cleanup: drop this hook and its calls in `building_on` and `target_cache` once
+#   tile-ai/tilelang#4424 is fixed.
 def unroll_pipelined_waits() -> None:
     """Unroll each constant-extent unrolled loop holding a cp.async wait on a loop variable.
 
-    TileLang's CUDA codegen rejects the variable ``ptx_wait_group`` count a pipelined
-    epilogue leaves; per-iteration copies let Simplify fold each count to a constant.
-    Cleanup: drop this hook once tile-ai/tilelang#4424 is fixed.
+    Per-iteration copies let Simplify fold each ``ptx_wait_group`` count to a constant.
     """
     import importlib
     import sys
