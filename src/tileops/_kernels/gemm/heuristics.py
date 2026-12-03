@@ -754,8 +754,8 @@ def _best_config_cached(
     best = min(cands, key=score)
     # On a loaded grid, a last tile along the output's shorter side that TMA mostly fills with
     # zeros slows the call while such tiles are a large share of it; the tied transpose, lying
-    # along the longer side, pads less. Measured on H200, the swap pays from a quarter-filled
-    # edge tile, but only from an eighth-filled one once four K splits shorten every tile.
+    # along the longer side, pads less. Once four K splits shorten every tile, the swap pays
+    # only from an eighth-filled edge tile instead of a quarter-filled one.
     edge_tile = best.block_n if m > n else best.block_m
     edge_fill = min(m, n) % edge_tile
     ctas = math.ceil(m / best.block_m) * math.ceil(n / best.block_n) * best.split_k
