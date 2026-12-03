@@ -1031,7 +1031,8 @@ def test_kda_decode_verifies_drafts_from_the_accepted_slot(
     slot, every other slot keeping its state: packed with full, partial, one-token and empty
     sequences of eight drafts over a value-major state; equal length over a key-major 64-wide
     state; GLM-5.3-Flash's form, a key-major state under the bounded raw gate, verifying one
-    draft; and a key-major grid of 64 sequences, which takes narrower value tiles."""
+    draft; and a key-major grid of 64 sequences, which takes the full 128-wide value tile with
+    256 threads where the other key-major cases take 16-wide tiles."""
     torch.manual_seed(42)
     row = dict(row)
     some = ("num_accepted_tokens", *row.pop("some", ()))
