@@ -80,24 +80,14 @@ class FP8LightningIndexerFwdInterface(KernelInterface):
 
 @target_cache(maxsize=32)
 def _fp8_lightning_indexer_kernel(
-    batch, seq_len, heads, index_dim, seq_len_kv, kv_group, min_pipelined_block_q, check_scale_sign
+    batch, seq_len, heads, index_dim, seq_len_kv, kv_group, check_scale_sign
 ):
     @tilelang.jit(
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
         },
     )
-    def _fp8_lightning_indexer_func(
-        block_N=256,
-        num_stages=3,
-        threads=512,
-        block_Q=None,
-    ):
-        if block_Q is None:
-            block_Q = max(1, 128 // heads)
-        # Guards every entry point, incl. the default block_Q == 1 for heads >= 65.
-        if block_Q < min_pipelined_block_q:
-            num_stages = 0
+    def _fp8_lightning_indexer_func(block_N, num_stages, threads, block_Q):
         dtype = T.float8_e4m3fn
         accum_dtype = T.float32
         index_dtype = T.int32
@@ -289,21 +279,20 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
     """
 
     supported_archs: list[int] = [89, 90]
-    # Queries a block takes by default, widest first.
-    _BLOCK_QS = (4, 2, 1)
+    # (block_Q, num_stages) a block takes by default, widest first. The last holds one key tile,
+    # the least shared memory among these tilings.
+    _TILINGS = ((4, 2), (2, 2), (1, 0))
     _BLOCK_N = 64
-    _NUM_STAGES = 2
     _THREADS = 128
-    # block_Q == 1 deadlocks the software pipeline (some warps never reach the
-    # pipeline barrier); such tiles must run unpipelined. block_Q >= 2 is safe.
-    _MIN_PIPELINED_BLOCK_Q = 2
 
     @classmethod
     def refusal(cls, call: FP8LightningIndexerCall) -> str | None:
         """Why the call cannot fit the device's shared memory at one query a block, or ``None``."""
         if not call.smem_budget:
             return super().refusal(call)
-        need = cls._shared_bytes(1, call.heads, call.index_dim, call.kv_group)
+        need = cls._default_shared_bytes(
+            *cls._TILINGS[-1], call.heads, call.index_dim, call.kv_group
+        )
         if need <= call.smem_budget:
             return super().refusal(call)
         return (
@@ -311,17 +300,32 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
             f"{call.index_dim} in {call.kv_group} groups; the device gives {call.smem_budget}"
         )
 
-    @classmethod
-    def _shared_bytes(cls, block_q: int, heads: int, index_dim: int, kv_group: int) -> int:
-        """Shared memory of the default program, a byte an element: the block's queries, a key
-        tile a pipeline stage (one tile at one query, which runs unpipelined), with several
-        groups one group's keys and queries, and a reduction workspace of 4 bytes a thread."""
-        stages = cls._NUM_STAGES if block_q >= cls._MIN_PIPELINED_BLOCK_Q else 1
-        n = cls._BLOCK_N
-        tiles = block_q * heads * index_dim + stages * n * kv_group * index_dim
+    @staticmethod
+    def _shared_bytes(
+        block_q: int,
+        block_n: int,
+        stages: int,
+        threads: int,
+        heads: int,
+        index_dim: int,
+        kv_group: int,
+    ) -> int:
+        """Shared memory of a program, a byte an element: the block's queries, a key tile a
+        pipeline stage (one tile unpipelined), with several groups one group's keys and
+        queries, and a reduction workspace of 4 bytes a thread."""
+        tiles = block_q * heads * index_dim + max(stages, 1) * block_n * kv_group * index_dim
         if kv_group > 1:
-            tiles += n * index_dim + block_q * (heads // kv_group) * index_dim
-        return tiles + 4 * cls._THREADS
+            tiles += block_n * index_dim + block_q * (heads // kv_group) * index_dim
+        return tiles + 4 * threads
+
+    @classmethod
+    def _default_shared_bytes(
+        cls, block_q: int, stages: int, heads: int, index_dim: int, kv_group: int
+    ) -> int:
+        """Shared memory of the default program at one of ``_TILINGS``."""
+        return cls._shared_bytes(
+            block_q, cls._BLOCK_N, stages, cls._THREADS, heads, index_dim, kv_group
+        )
 
     @classmethod
     def entry_for(cls, call: FP8LightningIndexerCall) -> Entry:
@@ -372,7 +376,6 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
             self.index_dim,
             self.seq_len_kv,
             self.kv_group,
-            self._MIN_PIPELINED_BLOCK_Q,
             check_scale_sign,
         )
 
@@ -390,28 +393,28 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
     @classmethod
     def _default_config_for(cls, budget: int, heads: int, index_dim: int, kv_group: int) -> dict:
         """The config this kernel builds at *budget* bytes of shared memory per block."""
-        block_q = next(
+        block_q, stages = next(
             (
-                q
-                for q in cls._BLOCK_QS
-                if cls._shared_bytes(q, heads, index_dim, kv_group) <= budget
+                tiling
+                for tiling in cls._TILINGS
+                if cls._default_shared_bytes(*tiling, heads, index_dim, kv_group) <= budget
             ),
-            cls._BLOCK_QS[-1],
+            cls._TILINGS[-1],
         )
         return {
             "block_N": cls._BLOCK_N,
-            "num_stages": cls._NUM_STAGES,
+            "num_stages": stages,
             "threads": cls._THREADS,
             "block_Q": block_q,
         }
 
     @property
     def autotune_configs(self) -> list[dict]:
-        # block_Q == 1 runs unpipelined (above), so it is tried at num_stages 0 alone.
+        budget = self.build_target.smem_budget
         return [
             {"block_N": n, "num_stages": st, "threads": t, "block_Q": q}
             for n, st, t, q in itertools.product((32, 64, 128), (0, 1, 2), (128, 256), (1, 2, 4))
-            if q >= self._MIN_PIPELINED_BLOCK_Q or st == 0
+            if self._shared_bytes(q, n, st, t, self.heads, self.index_dim, self.kv_group) <= budget
         ]
 
     def forward(
