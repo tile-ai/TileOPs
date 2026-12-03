@@ -221,6 +221,8 @@ def _mla_decode_ws_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dty
             bar_k_1_free = T.alloc_barrier(arrive_count=256)
             bar_sScale_and_sS_ready = T.alloc_barrier(arrive_count=256)
             bar_sScale_and_sS_free = T.alloc_barrier(arrive_count=256)
+            # Consumer 0's warpgroup publishes the row sums consumer 1 divides by.
+            bar_sum_exp_ready = T.alloc_barrier(arrive_count=128)
 
             cur_kv_head = hid * VALID_BLOCK_H // kv_group_num
             if num_split > 1:
@@ -301,6 +303,7 @@ def _mla_decode_ws_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dty
 
                 for h_i in T.Parallel(block_H):
                     sum_exp_shared[h_i] = sumexp[h_i]
+                T.barrier_arrive(bar_sum_exp_ready)
                 if may_leave_a_split_empty:
                     # An empty split has no key to divide by; its zero weight in the combine
                     # needs a finite partial. A single split is never empty.
@@ -349,6 +352,7 @@ def _mla_decode_ws_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dty
                     if i_i != T.ceildiv(NI, 2) - 1:
                         T.barrier_arrive(bar_sScale_and_sS_free)
 
+                T.barrier_wait(bar_sum_exp_ready, 0)
                 if may_leave_a_split_empty:
                     # An empty split has no key to divide by; its zero weight in the combine
                     # needs a finite partial.
