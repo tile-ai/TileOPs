@@ -65,7 +65,19 @@ class FP8LightningIndexerFixture(FixtureBase):
                 # queries fall short of any SM90 part's multiprocessors, so each block's keys
                 # split over several CTAs.
                 pytest.param(2, 514, 32, 64, 2052, 1, True, False, marks=pytest.mark.full),
-                pytest.param(1, 4096, 32, 64, 8192, 1, True, True, marks=pytest.mark.full),
+                # Tuning at 128 heads of dim 256 times one-query pipelined tiles on every
+                # architecture; a tile that deadlocks fails on the timeout, not the job's.
+                pytest.param(
+                    1,
+                    1024,
+                    128,
+                    256,
+                    2048,
+                    1,
+                    True,
+                    True,
+                    marks=[pytest.mark.full, pytest.mark.timeout(600, method="thread")],
+                ),
                 # On 99 KB of shared memory these take two queries a block and one; at dim 512
                 # only one fits, so tuning has to offer it.
                 pytest.param(1, 1024, 128, 256, 2048, 1, True, False, marks=pytest.mark.full),
