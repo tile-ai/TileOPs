@@ -75,6 +75,12 @@ def _split_combine(batch, heads, num_split, dim, dtype, lse_dtype):
 _UNIFORM_BASES_CALL = "tileops::uniform_wgmma_bases"
 
 
+# FIXME(staged-rollout): the generated CUDA is rewritten by text matching.
+#
+# Broken invariant: a kernel's CUDA is what TileLang generates from its program.
+# Why: TileLang cannot express a lane-0 broadcast of a WGMMA descriptor's shared-memory base.
+# Cleanup: drop the rewrite and its marker call once TileLang can build the descriptor from a
+#   warp-uniform base.
 def _uniform_wgmma_bases(code: str) -> str:
     """Build the warp-specialized kernel's WGMMA descriptors from lane-0 shared-memory bases.
 

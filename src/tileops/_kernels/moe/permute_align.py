@@ -180,8 +180,13 @@ def _make_scatter_kernel(numel: int, num_experts: int, block_size: int):
             with T.Kernel(scatter_blocks, threads=threads) as (bid,):
                 tx = T.get_thread_binding()
                 idx = bid * threads + tx
-                # The reserved starts get their own buffer: updating s_count in place makes
-                # TileLang put a sync inside the expert guard, which deadlocks past one round.
+                # FIXME(staged-rollout): the reserved starts take a second shared buffer.
+                #
+                # Broken invariant: the scatter holds one shared word per expert.
+                # Why: updating s_count in place makes TileLang put a sync inside the expert
+                #      guard, which deadlocks past one round.
+                # Cleanup: write the starts into s_count once TileLang keeps that sync out of
+                #   the guard.
                 s_count = T.alloc_shared([num_experts], "int32")
                 s_base = T.alloc_shared([num_experts], "int32")
                 eid = T.alloc_var("int32")

@@ -40,6 +40,12 @@ _PASS_CONFIGS = {
 _COMPILE_FLAGS = ["--use_fast_math", *CUDA_COMPILE_FLAGS]
 
 
+# FIXME(staged-rollout): the generated CUDA is rewritten by text matching.
+#
+# Broken invariant: a kernel's CUDA is what TileLang generates from its program.
+# Why: TileLang names the score fragment's registers only in the generated CUDA, so a
+#      program cannot store them ahead of the value-product wait.
+# Cleanup: drop the rewrite and its slot calls once TileLang can anchor that wait.
 def _anchor_value_waits(code: str) -> str:
     """Replace each ``value_wait_anchor_slot`` with a store of a few probabilities.
 

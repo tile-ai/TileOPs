@@ -165,8 +165,13 @@ def _gqa_sw_fwd_varlen_wgmma_pipelined_kernel(
                 q_tiling.cumsum_offsets(cu_seqlens_q, tile_cum)
                 if q_tile < tile_cum[batch]:
                     q_tiling.decode(q_tile, tile_cum, lo, hi, request, row)
-                    # Bind the search results: warp specialization hands the TMA
-                    # producer uninitialized copies of the local buffers, and it hangs.
+                    # FIXME(staged-rollout): the search results are bound to plain values.
+                    #
+                    # Broken invariant: values found before specialization reach every warp role.
+                    # Why: warp specialization hands the TMA producer uninitialized copies
+                    #      of the local buffers, and it hangs.
+                    # Cleanup: read request and row directly once TileLang's producer sees
+                    #   the written local buffers.
                     req = request[0]
                     q_row = row[0]
 

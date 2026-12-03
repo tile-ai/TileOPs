@@ -1041,8 +1041,13 @@ def _gemm_fp8_ws_kernel(
                     elif rows == T.int32(half_m) and cols == T.int32(block_n):
                         T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
                         if native_n:
-                            # stmatrix offsets the branch's first thread; this layout is
-                            # absolute, so loop.
+                            # FIXME(staged-rollout): the native-width store skips stmatrix.
+                            #
+                            # Broken invariant: T.copy of a fragment to shared memory lowers
+                            #   correctly inside a warp-role branch.
+                            # Why: TileLang's stmatrix lowering subtracts the branch's first
+                            #      thread from a layout already absolute in threads.
+                            # Cleanup: return to T.copy once TileLang offsets the thread once.
                             for i, j in T.Parallel(half_m, block_n):
                                 c_smem[i, j] = out[i, j]
                         else:

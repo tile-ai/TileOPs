@@ -905,9 +905,12 @@ def get_warmup_chunks(
 
 
 @target_cache(maxsize=32)
-# TileLang's warp specialization has every producer thread wait on the empty
-# mbarrier while one thread issues the TMA; a producer warp that falls two
-# phases behind waits on an aliased parity forever.
+# FIXME(staged-rollout): correct_h0 runs without automatic warp specialization.
+#
+# Broken invariant: TileLang's warp specialization serves every pipelined TMA kernel.
+# Why: its producer has every thread wait on the empty mbarrier while one thread issues
+#      the TMA; a producer warp that falls two phases behind waits on an aliased parity forever.
+# Cleanup: drop the pass config once TileLang's producer waits stay within one phase.
 @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
 def _build_correct_h0_kernel(
     H,
