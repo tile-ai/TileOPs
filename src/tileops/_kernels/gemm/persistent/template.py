@@ -1324,6 +1324,7 @@ class GEMMTemplate(Kernel):
             calibration=self.build_target.calibration,
             has_bias=has_bias,
             group_starts=self.group_starts,
+            rounded_gate=self.rounded_gate,
         )
 
     @staticmethod
@@ -1499,8 +1500,6 @@ class GEMMTemplate(Kernel):
         """The program of the template instantiation *cfg* resolves to for *desc*, over A and C
         storage of *a_strides* and *c_strides*."""
         spec = self._spec_of(cfg, desc)
-        if a_strides or c_strides or self.rounded_gate:
-            spec = dataclasses.replace(
-                spec, a_strides=a_strides, c_strides=c_strides, rounded_gate=self.rounded_gate
-            )
+        if a_strides or c_strides:
+            spec = dataclasses.replace(spec, a_strides=a_strides, c_strides=c_strides)
         return _grouped_gemm_kernel(spec)()

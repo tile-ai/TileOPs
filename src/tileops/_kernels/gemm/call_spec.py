@@ -3,7 +3,7 @@ interfaces the implementations serving it inherit."""
 
 import dataclasses
 from abc import abstractmethod
-from typing import Literal
+from typing import ClassVar, Literal
 
 import torch
 
@@ -177,6 +177,8 @@ class GEMMFwdInterface(KernelInterface):
     """Dense matmul under the ``(trans_a, trans_b)`` layout the call states, plus a bias."""
 
     request = GEMMCall
+    # The implementation applies ``call.activation`` itself; otherwise the op applies it.
+    fuses_activation: ClassVar[bool] = False
 
     @abstractmethod
     def forward(
@@ -196,8 +198,8 @@ class GEMMFwdInterface(KernelInterface):
 
         Returns:
             A new ``(call.m, call.n)`` tensor in ``call.out_dtype``, or ``call.dtype`` when
-            that is ``None``. A kernel that fuses ``call.activation`` returns its
-            ``(call.m, call.n / 2)`` result instead; any other leaves it to the op.
+            that is ``None``. Under ``fuses_activation``, the ``(call.m, call.n / 2)``
+            ``call.activation`` of it instead.
         """
 
 

@@ -174,8 +174,9 @@ class GEMMFwdOp(Op):
                 device=a.device,
             )
 
-        d = self.kernel_for("gemm", call)(*inputs)
-        if self.activation is None or d.shape[1] != n:
+        gemm = self.kernel_for("gemm", call)
+        d = gemm(*inputs)
+        if self.activation is None or gemm.fuses_activation:
             return d
         silu_and_mul = self.kernel_for(
             "silu_and_mul",

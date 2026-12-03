@@ -453,6 +453,8 @@ class GEMMDesc:
     has_bias: bool = False
     # ``GroupedGEMMSpec.group_starts``: what the call's tight psum metadata holds.
     group_starts: bool = False
+    # ``GroupedGEMMSpec.rounded_gate``: the epilogue the call's activation rounds through.
+    rounded_gate: bool = False
 
     # Unannotated, so neither is a dataclass field.
     # One instance for the process: nothing varies it per call.
@@ -631,6 +633,7 @@ def _spec(
         pingpong=pingpong,
         a_box_rows=a_box_rows,
         group_starts=desc.group_starts,
+        rounded_gate=desc.rounded_gate,
     )
 
 
