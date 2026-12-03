@@ -692,10 +692,12 @@ class MLADecodeWSKernel(Kernel, MLADecodeFwdInterface):
         budget = self.build_target.smem_budget
         itemsize = self.dtype.itemsize
         row_bytes = (self.dim + self.pe_dim) * itemsize
+        # The query copies fill a block_H-row tile with at most one KV group's heads.
+        group = self.heads // self.kv_head_num
         return [
             {"block_H": h, "block_N": n, "num_split": s}
             for h, n, s in itertools.product((64, 128), (64, 128), (1, 2, 4))
-            if (h + 2 * n) * row_bytes + h * n * itemsize + h * 4 <= budget
+            if h <= group and (h + 2 * n) * row_bytes + h * n * itemsize + h * 4 <= budget
         ]
 
     def forward(self, q: torch.Tensor, q_pe: torch.Tensor, k: torch.Tensor, k_pe: torch.Tensor):
