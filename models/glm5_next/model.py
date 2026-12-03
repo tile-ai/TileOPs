@@ -299,6 +299,11 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
         # The images and videos of the call in progress, by kind.
         self._given: dict[str, tuple[torch.Tensor, Any]] = {}
 
+    def reset(self) -> None:
+        """End the request and free its merged tokens."""
+        self._tokens, self._open_videos, self._placement = {}, 0, None
+        super().reset()
+
     @torch.inference_mode()
     def forward(
         self,

@@ -270,18 +270,19 @@ class Glm5NextVisionConfig:
         if any(refused.values()):
             raise ValueError(f"unsupported vision config: {[k for k, v in refused.items() if v]}")
         return cls(
-            depth=config.get("depth", 24),
-            hidden_size=config.get("hidden_size", 1024),
-            num_heads=config.get("num_heads", 16),
-            intermediate_size=config.get("intermediate_size", 4096),
-            out_hidden_size=config.get("out_hidden_size", 1536),
-            projection_intermediate_size=config.get("projection_intermediate_size", 10240),
-            patch_size=config.get("patch_size", 14),
-            temporal_patch_size=config.get("temporal_patch_size", 2),
-            in_channels=config.get("in_channels", 3),
-            spatial_merge_size=config.get("spatial_merge_size", 2),
-            rms_norm_eps=config.get("rms_norm_eps", 1e-5),
-            swiglu_limit=config.get("swiglu_limit", 10.0),
+            depth=config["depth"],
+            hidden_size=config["hidden_size"],
+            num_heads=config["num_heads"],
+            intermediate_size=config["intermediate_size"],
+            out_hidden_size=config["out_hidden_size"],
+            projection_intermediate_size=config["projection_intermediate_size"],
+            patch_size=config["patch_size"],
+            temporal_patch_size=config["temporal_patch_size"],
+            in_channels=config["in_channels"],
+            spatial_merge_size=config["spatial_merge_size"],
+            rms_norm_eps=config["rms_norm_eps"],
+            swiglu_limit=config["swiglu_limit"],
+            # The published config gives no rope_parameters; HF then rotates at theta 10000.
             rope_theta=rope.get("rope_theta", 10000.0),
         )
 
@@ -317,7 +318,7 @@ class Glm5NextMultimodalConfig:
         return cls(
             text=Glm5NextConfig.from_hf(config),
             vision=Glm5NextVisionConfig.from_hf(config["vision_config"]),
-            image_token_id=config.get("image_token_id", 154854),
-            video_start_token_id=config.get("video_start_token_id", 154832),
-            video_end_token_id=config.get("video_end_token_id", 154833),
+            image_token_id=config["image_token_id"],
+            video_start_token_id=config["video_start_token_id"],
+            video_end_token_id=config["video_end_token_id"],
         )

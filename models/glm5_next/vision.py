@@ -43,37 +43,37 @@ class Patches:
     ) -> Patches:
         """The metadata of the images or videos of ``grid_thw``, each ``(t, h, w)`` patches."""
         m = cfg.spatial_merge_size
-        grids = tuple((int(h), int(w)) for t, h, w in grid_thw for _ in range(int(t)))
+        entries = [(int(t), int(h), int(w)) for t, h, w in grid_thw]
+        grids = tuple((h, w) for t, h, w in entries for _ in range(t))
         if not grids:
             raise ValueError("grid_thw names no frames")
         ragged = [g for g in grids if g[0] % m or g[1] % m]
         if ragged:
             raise ValueError(f"frames of {ragged[0]} patches are not whole {m} x {m} merge blocks")
         positions = []
-        for h, w in grids:
+        for t, h, w in entries:
             rows, cols = torch.meshgrid(
                 torch.arange(h, device=device), torch.arange(w, device=device), indexing="ij"
             )
             blocks = (h // m, m, w // m, m)
-            positions.append(
-                torch.stack(
-                    [p.reshape(blocks).transpose(1, 2).flatten() for p in (rows, cols)], dim=-1
-                )
+            frame = torch.stack(
+                [p.reshape(blocks).transpose(1, 2).flatten() for p in (rows, cols)], dim=-1
             )
+            positions.append(frame.repeat(t, 1))
         spatial = cfg.head_dim // 2
         inv_freq = 1.0 / (
             cfg.rope_theta
             ** (torch.arange(0, spatial, 2, dtype=torch.float32, device=device) / spatial)
         )
-        # [N, 2, head_dim / 4]: each patch's row angles, then its column angles.
-        angles = torch.cat(positions)[..., None].float() * inv_freq
+        # [N, head_dim / 2]: each patch's row angles, then its column angles.
+        angles = (torch.cat(positions)[..., None].float() * inv_freq).flatten(1)
         sizes = torch.tensor([h * w for h, w in grids], device=device)
         cu_seqlens = torch.nn.functional.pad(sizes.cumsum(0), (1, 0)).to(torch.int32)
         return cls(
             grids=grids,
             cu_seqlens=cu_seqlens,
-            cos=angles.cos().flatten(1),
-            sin=angles.sin().flatten(1),
+            cos=angles.cos(),
+            sin=angles.sin(),
         )
 
     @property
