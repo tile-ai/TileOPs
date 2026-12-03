@@ -496,8 +496,10 @@ def test_decode_replays_the_eager_step_bitwise(request, mtp, graph_calls):
     before any pool closes, as a step that closes one and as one that does not; the second,
     after a chunked prefill, replays the graphs the first captured. Each of the three phases
     is captured once, by its first decode step, and replayed by every later one. With the MTP
-    layer, the replayed steps also keep the hidden states it reads: the draft after every call
-    equals the eager model's bitwise."""
+    layer, the decode steps are incremental, whose two phases are before and after the first
+    pool closes, and the replayed steps also keep the hidden states it reads: the draft after
+    every call equals the eager model's bitwise, a draft after a decode step replaying a graph
+    of its own phase."""
     checkpoint = request.getfixturevalue("mtp_checkpoint" if mtp else "checkpoint")
     eager, graph = (
         Glm5NextForCausalLM.from_pretrained(
@@ -522,7 +524,9 @@ def test_decode_replays_the_eager_step_bitwise(request, mtp, graph_calls):
         for start, (expected, actual) in logits.items():
             assert torch.equal(actual, expected), f"call at position {start}"
     decode_steps = sum(lengths.count(1) for lengths in requests) - 1
-    assert graph_calls == {"capture_end": 3, "replay": decode_steps - 3}
+    runs = 2 if mtp else 1
+    phases = 4 if mtp else 3
+    assert graph_calls == {"capture_end": phases, "replay": runs * decode_steps - phases}
 
 
 @pytest.mark.sm90
@@ -662,6 +666,193 @@ def test_draft_refuses_positions_it_cannot_run(mtp_checkpoint, checkpoint, monke
     without(ids[:, :5], 0)
     with pytest.raises(ValueError, match="without its MTP layer"):
         without.draft(ids[:, 1:6], 0)
+
+
+# A request from a one-token prompt continued call by call: "a" verifies a token and a draft
+# that is accepted, "r" one that is rejected, "d" is a decode step and a number a prefill chunk
+# of that many tokens. Pools close at every fourth position, so drafts on both sides of the
+# first pool, drafts that close a pool and drafts that do not are accepted and rejected, and the
+# chunk and a decode step follow an accepted draft.
+_VERIFIED = ["a", "r", "a", "d", "r", "r", "a", "a", 7, "a", "r", "a", "a", "r", "a", "d", "r"]
+
+
+def _verified_calls(ids: torch.Tensor):
+    """Yield each call of ``_VERIFIED`` over the tokens ``ids`` (``[1, S]``): its tokens, its
+    start and how many of its tokens the next call starts after. A rejected draft is the next
+    token plus one."""
+    pos, vocab = 1, _SMALL["text_config"]["vocab_size"]
+    for call in _VERIFIED:
+        if call in ("a", "r"):
+            draft = ids[:, pos + 1 : pos + 2]
+            draft = draft if call == "a" else (draft + 1) % vocab
+            yield torch.cat([ids[:, pos : pos + 1], draft], 1), pos, 2 if call == "a" else 1
+        else:
+            n = 1 if call == "d" else call
+            yield ids[:, pos : pos + n], pos, n
+        pos += 2 if call == "a" else 1 if call in ("r", "d") else call
+
+
+def _verified(model: Glm5NextForCausalLM, tokens: torch.Tensor, start: int) -> torch.Tensor:
+    """The logits of a call of ``_verified_calls``: every token's from ``verify`` for a token
+    and its draft, the last token's from ``forward`` otherwise."""
+    return model.verify(tokens, start) if tokens.shape[1] == 2 else model(tokens, start)
+
+
+@pytest.mark.sm90
+def test_verify_gives_hf_logits_at_the_accepted_tokens(mtp_checkpoint, monkeypatch):
+    """Over the calls of ``_VERIFIED``, the logits of every token the next call starts after
+    match HF's, which runs those tokens alone, as if no rejected draft was ever passed."""
+    monkeypatch.setattr(Indexer, "score_elements", 1 << 22)
+    mine = Glm5NextForCausalLM.from_pretrained(
+        mtp_checkpoint, device=run_device(), max_seq_len=64, cuda_graph=False, mtp=True
+    )
+    g = torch.Generator().manual_seed(5)
+    ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (1, 64), generator=g)
+    ids = ids.to(run_device())
+    with torch_paths():
+        references = [
+            ReferenceRequest(reference_model(mtp_checkpoint, dtype, run_device()))
+            for dtype in (torch.float32, torch.bfloat16)
+        ]
+        logits = ([], [], [])
+        mine(ids[:, :1], 0)
+        for reference in references:
+            reference(ids[:, :1], 0)
+        for tokens, start, kept in _verified_calls(ids):
+            rows = _verified(mine, tokens, start)
+            logits[0].append(rows[:kept] if tokens.shape[1] == 2 else rows)
+            for i, reference in enumerate(references, 1):
+                reference(tokens[:, :kept], start)
+                with torch.inference_mode():
+                    rows = reference.lm_head(reference.hidden[0]).float()
+                logits[i].append(rows if tokens.shape[1] == 2 else rows[-1:])
+    check_within_rounding(*logits, "logits of the accepted tokens")
+
+
+@pytest.mark.sm90
+def test_verify_replays_the_eager_call_bitwise(mtp_checkpoint, graph_calls):
+    """Verified calls and decode steps of a model with its MTP layer, replayed from CUDA
+    graphs, return the eager calls' logits bitwise over the calls of ``_VERIFIED``, and so do
+    the drafts after them. Each call and draft length is captured once before the first pool
+    closes and once after, and replayed by every later call or draft of its length and
+    phase."""
+    eager, graph = (
+        Glm5NextForCausalLM.from_pretrained(
+            mtp_checkpoint, device=run_device(), max_seq_len=64, cuda_graph=cuda_graph, mtp=True
+        )
+        for cuda_graph in (False, True)
+    )
+    g = torch.Generator().manual_seed(6)
+    ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (1, 64), generator=g)
+    ids = ids.to(run_device())
+    for model in (eager, graph):
+        model(ids[:, :1], 0)
+        model.draft(ids[:, 1:2], 0)
+    phases = []
+    for tokens, start, kept in _verified_calls(ids):
+        expected, actual = (_verified(model, tokens, start) for model in (eager, graph))
+        assert torch.equal(actual, expected), f"call at position {start}"
+        after = ids[:, start + 1 : start + kept + 1]
+        expected, actual = (model.draft(after, start) for model in (eager, graph))
+        assert torch.equal(actual, expected), f"draft after the call at {start}"
+        if tokens.shape[1] <= 2:
+            kpool = eager.config.index_kpool
+            phases.append(("call", tokens.shape[1], start + tokens.shape[1] >= kpool))
+            phases.append(("draft", kept, start + kept >= kpool))
+    assert graph_calls == {
+        "capture_end": len(set(phases)),
+        "replay": len(phases) - len(set(phases)),
+    }
+
+
+@pytest.mark.sm90
+@pytest.mark.parametrize("cuda_graph", [False, True], ids=["eager", "graph"])
+def test_speculate_takes_the_hf_argmax(mtp_checkpoint, cuda_graph):
+    """``speculate`` from prompts before and after the first pool closes, every other draft
+    replaced by the token ``generate`` takes there, so drafts are both accepted and rejected:
+    each token's HF float32 logit, given the tokens before it, is the HF float32 maximum to
+    within twice HF bfloat16's largest logit error; it stops at an EOS token and at
+    ``max_seq_len``."""
+    mine = Glm5NextForCausalLM.from_pretrained(
+        mtp_checkpoint, device=run_device(), max_seq_len=96, cuda_graph=cuda_graph, mtp=True
+    )
+    vocab = _SMALL["text_config"]["vocab_size"]
+    g = torch.Generator().manual_seed(7)
+    drafted = mine.draft
+    with torch_paths():
+        exact, rounded = (
+            ReferenceRequest(reference_model(mtp_checkpoint, dtype, run_device()))
+            for dtype in (torch.float32, torch.bfloat16)
+        )
+        for n in (1, 6, 40):
+            prompt = torch.randint(0, vocab, (n,), generator=g).tolist()
+            greedy = mine.generate(prompt, 64, eos_token_id=-1)
+            calls = []
+
+            def draft(next_ids, start_pos, greedy=greedy, n=n, calls=calls):
+                logits = drafted(next_ids, start_pos)
+                calls.append(start_pos)
+                at = start_pos + next_ids.shape[1] + 1 - n
+                if len(calls) % 2 and at < len(greedy):
+                    logits = torch.nn.functional.one_hot(
+                        torch.tensor([greedy[at]], device=logits.device), vocab
+                    ).float()
+                return logits
+
+            mine.draft = draft
+            out, accepted = mine.speculate(prompt, 64, eos_token_id=-1)
+            assert len(out) == min(64, 96 - n) and 0 < accepted < len(out), f"prompt of {n} tokens"
+            ids = torch.tensor([prompt + out[:-1]], device=run_device())
+            steps = [(ids[:, :n], 0)] + [(ids[:, p : p + 1], p) for p in range(n, ids.shape[1])]
+            for token, (step, pos) in zip(out, steps, strict=True):
+                check_argmax_within_rounding(
+                    token, exact(step, pos)[0], rounded(step, pos)[0], f"position {pos}"
+                )
+            calls.clear()
+            eos = out[len(out) // 2]
+            stop = out.index(eos) + 1
+            assert mine.speculate(prompt, 64, eos_token_id=eos)[0] == out[:stop]
+    assert mine.speculate(prompt, 0)[0] == []
+
+
+@pytest.mark.sm90
+def test_verify_refuses_calls_it_cannot_run(mtp_checkpoint, checkpoint):
+    """``verify`` continues a request with up to two tokens on a model built with its MTP
+    layer; the call after it starts after one of its tokens. A refused call that would roll
+    tokens back leaves them, and a rollback also rolls back the MTP layer's drafts of them."""
+    mine = Glm5NextForCausalLM.from_pretrained(
+        mtp_checkpoint, device=run_device(), max_seq_len=64, mtp=True
+    )
+    ids = torch.arange(2, 14, device=run_device()).view(1, -1)
+    with pytest.raises(ValueError, match="up to 2 tokens, got 2 at position 0"):
+        mine.verify(ids[:, :2], 0)
+    mine(ids[:, :5], 0)
+    with pytest.raises(ValueError, match="up to 2 tokens, got 3 at position 5"):
+        mine.verify(ids[:, 5:8], 5)
+    mine.verify(ids[:, 5:7], 5)
+    with pytest.raises(ValueError, match="continues at position 7, got 5"):
+        mine.verify(ids[:, 5:7], 5)
+    with pytest.raises(ValueError, match="continues at position 7, got 8"):
+        mine.verify(ids[:, 8:10], 8)
+    mine.verify(ids[:, 6:8], 6)
+    mine(ids[:, :5], 0)
+    mine.draft(ids[:, 1:6], 0)
+    mine.verify(ids[:, 5:7], 5)
+    mine.draft(ids[:, 6:8], 5)
+    with pytest.raises(ValueError, match="one request"):
+        mine(ids[:, 6:7].expand(2, -1), 6)
+    mine.verify(ids[:, 7:9], 7)
+    mine.draft(ids[:, 8:10], 7)
+    mine.verify(ids[:, 8:10], 8)
+    with pytest.raises(ValueError, match="continues at position 8, got 9"):
+        mine.draft(ids[:, 10:11], 9)
+    mine.draft(ids[:, 9:10], 8)
+    without = Glm5NextForCausalLM.from_pretrained(checkpoint, device=run_device(), max_seq_len=64)
+    without(ids[:, :5], 0)
+    with pytest.raises(ValueError, match="without its MTP layer"):
+        without.verify(ids[:, 5:7], 5)
+    with pytest.raises(ValueError, match="without its MTP layer"):
+        without.speculate([2, 3], 4)
 
 
 # The multimodal model: the small text model with the published vision encoder. Its placeholder
@@ -942,6 +1133,41 @@ def test_multimodal_generate_takes_the_hf_argmax(multimodal_checkpoint):
                 rounded(step, pos, **given)[0],
                 f"position {pos}",
             )
+
+
+@pytest.mark.sm90
+def test_a_refused_call_after_verify_leaves_the_request(tmp_path):
+    """With the MTP layer, calls that would roll a verified call back and are refused, one
+    giving images and a chunk of more placeholders than the image's tokens, leave the request
+    as it was: the call after them, accepting the whole verified call, gives, bitwise, the
+    logits it gives without the refused calls. A call of two tokens before every image token
+    is placed is incremental, refused as a decode step is."""
+    tensors = {
+        **random_checkpoint(_MULTIMODAL, seed=0, mtp=True),
+        **random_vision_checkpoint(_VISION, seed=1),
+    }
+    write_checkpoint(tmp_path, _MULTIMODAL, tensors)
+    refused, clean = (
+        Glm5NextForConditionalGeneration.from_pretrained(
+            tmp_path, device=run_device(), max_seq_len=64, cuda_graph=False, mtp=True
+        )
+        for _ in range(2)
+    )
+    one = {"pixel_values": _pixels([[1, 2, 2]], seed=10).to(run_device())}
+    one["image_grid_thw"] = [[1, 2, 2]]
+    image = [_IMAGE_START, _IMAGE, _IMAGE_END]
+    ids = torch.tensor([[7, *image, 8, 9, 10, 11, 12, *image, 13]], device=run_device())
+    for model in (refused, clean):
+        model(ids[:, :6], 0, **one)
+        model.verify(ids[:, 6:8], 6)
+    with pytest.raises(ValueError, match="first call"):
+        refused(ids[:, 7:8], 7, **one)
+    with pytest.raises(ValueError, match="more image placeholders than the 1 image tokens"):
+        refused(ids[:, 7:11], 7)
+    assert torch.equal(refused(ids[:, 8:9], 8), clean(ids[:, 8:9], 8))
+    refused(ids[:, :2], 0, **one)
+    with pytest.raises(ValueError, match="decode step before"):
+        refused(ids[:, 2:4], 2)
 
 
 @pytest.mark.sm90

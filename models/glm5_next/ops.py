@@ -56,6 +56,8 @@ class ModelOps:
         self.bmm = BMMFwdOp()
         self.conv = CausalConv1dFwdOp("silu")
         self.conv_update = CausalConv1dUpdateFwdOp("silu")
+        # A verified call's token and its draft.
+        self.conv_verify = CausalConv1dUpdateFwdOp("silu", max_query_len=2)
         self.kda = KDAFwdOp(
             use_qk_l2norm_in_kernel=True,
             use_gate_in_kernel=True,
