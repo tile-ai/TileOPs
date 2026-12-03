@@ -14,9 +14,10 @@ derived tensors: DeepSeek-V4-Flash's key indices, which its prefill seconds leav
 and GLM-5.3-Flash's pool counts and tail indices. GLM-5.3-Flash's vision encoder is a row of its
 own, timed on one square image of each of ``IMAGE_TOKENS`` merged tokens.
 
-Qwen3.8-Flash-Next's rows each time one component eagerly, at the published widths with a
-reduced PLE vocabulary; resets, the prefill a decode run follows, weight loading and Step
-construction are outside the timing.
+Qwen3.8-Flash-Next's rows each time one component at the published widths with a reduced PLE
+vocabulary: each prefill and each run of ``DECODE_STEPS`` decode steps replays a CUDA graph,
+timed on the device by CUDA events, after an untimed reset and, for decode, the prefill of its
+context.
 
 Usage: ``python scripts/model_throughput.py --output model_throughput.json``.
 Select a row with ``--models qwen3_8_flash_next/qwen_atten``; omit it to run every nightly row.
@@ -46,17 +47,10 @@ from models.glm5_next import loader as glm_loader
 from models.glm5_next.vision import VisionEncoder
 from models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from models.qwen3_8 import loader as qwen_loader
+from models.qwen3_8.layers import Step as QwenStep
 from models.qwen3_8_flash_next import loader as flash_next_loader
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from models.qwen3_8_flash_next.layers import (
-    PLE,
-    GatedDeltaNet,
-    GatedResidual,
-    MoE,
-    QwenAtten,
-    QwenAttenIndexer,
-)
-from models.qwen3_8_flash_next.layers import Step as FlashNextStep
+from models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, MoE, QwenAtten
 from models.qwen3_8_flash_next.ops import ModelOps as FlashNextOps
 from workloads.models import deepseek_v4_flash as deepseek_reference
 from workloads.models import glm5_next as glm_reference
@@ -435,16 +429,44 @@ def _qwen3_8(device: torch.device) -> dict:
     }
 
 
-def _flash_next(kind: str, device: torch.device) -> dict:
-    """One Flash-Next component, each timed reading starting from a reset cache. The
-    ``residual`` row times the mixing and the injection of a supplied branch; the ``indexer``
-    row times QwenAtten's indexer alone."""
-    cfg, total = Qwen3_8FlashNextConfig(), max(PREFILL_LENGTHS)
-    case = flash_next_reference.make_case(
-        "qwen_atten" if kind == "indexer" else kind, asdict(cfg), total + DECODE_STEPS, device
-    )
-    ops = FlashNextOps(cfg)
-    weights = case.rounded.state_dict()
+def _captured(run: Callable[[], list[torch.Tensor]]) -> tuple[torch.cuda.CUDAGraph, list]:
+    """``run`` captured in a CUDA graph after one eager call, which compiles it, and the
+    outputs a replay of the graph writes."""
+    run()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = run()
+    return graph, outputs
+
+
+def _replay_seconds(graph: torch.cuda.CUDAGraph, prepare: Callable[[], object]) -> float:
+    """The median of three device seconds of a replay of ``graph``, measured by CUDA events
+    around it, each after an untimed ``prepare()``; a first replay uploads the graph."""
+    prepare()
+    graph.replay()
+
+    def reading() -> float:
+        prepare()
+        start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        start.record()
+        graph.replay()
+        end.record()
+        end.synchronize()
+        return start.elapsed_time(end) / 1e3
+
+    return _median_of_three(reading)
+
+
+def flash_next_component(
+    kind: str,
+    cfg: Qwen3_8FlashNextConfig,
+    case: flash_next_reference.ComponentCase,
+    max_seq_len: int,
+) -> tuple[object, Callable[[QwenStep], torch.Tensor], Callable[[], None]]:
+    """The Flash-Next component of ``kind`` on ``case``'s weights; its call on the tokens of
+    ``case`` a step covers, which returns the branch output; and its reset. The ``residual``
+    kind mixes, then injects a supplied branch."""
+    device, weights = case.x.device, case.rounded.state_dict()
     if kind in ("residual", "final"):
         component = GatedResidual(cfg, use_combine=kind != "final")
         flash_next_loader.load_gated_residual(component, weights)
@@ -457,63 +479,62 @@ def _flash_next(kind: str, device: torch.device) -> dict:
     elif kind == "gdn":
         component = GatedDeltaNet(cfg, device)
         flash_next_loader.load_gdn(component, weights)
-    elif kind == "indexer":
-        component = QwenAttenIndexer(cfg, total + DECODE_STEPS, device)
-        flash_next_loader.load_indexer(component, case.rounded.indexer.state_dict())
     else:
-        component = QwenAtten(cfg, total + DECODE_STEPS, device)
+        component = QwenAtten(cfg, max_seq_len, device)
         flash_next_loader.load_qwen_atten(component, weights)
-    branch = case.x[:, : cfg.hidden_size].contiguous() if kind == "residual" else None
+    ops = FlashNextOps(cfg)
+    branch = case.x[:, : cfg.hidden_size].contiguous()
 
-    def call(step: FlashNextStep) -> torch.Tensor:
-        x = case.x[step.start_pos : step.end_pos]
+    def call(step: QwenStep) -> torch.Tensor:
+        start = step.start_pos
+        end = start + step.positions.shape[-1]
+        x = case.x[start:end]
         if kind == "moe":
             return component(ops, x)
         if kind in ("residual", "final"):
             mixed, injection = component.mix(ops, x)
             if injection is None:
                 return mixed
-            return component.combine(ops, x, branch[step.start_pos : step.end_pos], injection)
+            return component.combine(ops, x, branch[start:end], injection)
         if kind == "ple":
-            return component(ops, x, case.tokens[step.start_pos : step.end_pos], step)
+            return component(ops, x, case.tokens[start:end], step)
         out = component(ops, x, step)
         return out[0] if kind == "qwen_atten" else out
 
-    def reset() -> None:
-        if kind not in ("residual", "final", "moe"):
-            component.reset()
+    return component, call, getattr(component, "reset", lambda: None)
 
-    def measure(prepare: Callable[[], None], run: Callable[[], list[torch.Tensor]]) -> float:
-        prepare()
-        _check_finite(run())
 
-        def reading() -> float:
-            prepare()
-            outputs, seconds = _timed(run)
-            _check_finite(outputs)
-            return seconds
-
-        return _median_of_three(reading)
-
-    prefill_steps = {n: FlashNextStep.build(0, n, case.cos, case.sin) for n in PREFILL_LENGTHS}
-    prefill = {
-        str(n): n / measure(reset, lambda step=step: [call(step)])
-        for n, step in prefill_steps.items()
-    }
+def _flash_next(kind: str, device: torch.device) -> dict:
+    """One Flash-Next component, each prefill and each run of ``DECODE_STEPS`` decode steps
+    replayed from a CUDA graph and timed on the device by CUDA events. The reset, and for
+    decode the prefill of its context, run untimed before each replay."""
+    cfg, total = Qwen3_8FlashNextConfig(), max(PREFILL_LENGTHS)
+    case = flash_next_reference.make_case(kind, asdict(cfg), total + DECODE_STEPS, device)
+    _, call, reset = flash_next_component(kind, cfg, case, total + DECODE_STEPS)
+    prefill = {}
+    for n in PREFILL_LENGTHS:
+        step = QwenStep.build(0, n, case.cos_sin)
+        reset()
+        graph, outputs = _captured(lambda step=step: [call(step)])
+        prefill[str(n)] = n / _replay_seconds(graph, reset)
+        _check_finite(outputs)
+        del graph, outputs
     decode = {}
     for context in sorted({min(PREFILL_LENGTHS), total}):
-        steps = [
-            FlashNextStep.build(context + i, 1, case.cos, case.sin) for i in range(DECODE_STEPS)
-        ]
+        start = QwenStep.build(0, context, case.cos_sin)
+        steps = [QwenStep.build(context + i, 1, case.cos_sin) for i in range(DECODE_STEPS)]
 
-        def prepare(context=context) -> None:
+        def prepare(start: QwenStep = start) -> None:
             reset()
-            call(prefill_steps[context])
+            call(start)
 
-        seconds = measure(prepare, lambda steps=steps: [call(step) for step in steps])
-        decode[str(context)] = DECODE_STEPS / seconds
+        prepare()
+        graph, outputs = _captured(lambda steps=steps: [call(step) for step in steps])
+        decode[str(context)] = DECODE_STEPS / _replay_seconds(graph, prepare)
+        _check_finite(outputs)
+        del graph, outputs
     return {
-        "run": "component (eager; PLE vocab base 67)" if kind == "ple" else "component (eager)",
+        "run": "component (PLE vocab base 67)" if kind == "ple" else "component",
         "test_suite": "qwen3_8_flash_next_components",
         "prefill_tokens_per_s": prefill,
         "decode_tokens_per_s": decode,
@@ -527,7 +548,7 @@ _MODELS = {
     "glm5_next/vision": _glm5_next_vision,
     **{
         f"qwen3_8_flash_next/{kind}": functools.partial(_flash_next, kind)
-        for kind in ("residual", "final", "ple", "indexer", "qwen_atten", "gdn", "moe")
+        for kind in ("residual", "final", "ple", "qwen_atten", "gdn", "moe")
     },
 }
 

@@ -6,23 +6,10 @@ Checkpoint file reading and full decoder-layer dispatch belong to model assembly
 
 import torch
 
-from models.qwen3_8_flash_next.layers import (
-    PLE,
-    GatedDeltaNet,
-    GatedResidual,
-    MoE,
-    QwenAtten,
-    QwenAttenIndexer,
-)
+from models.qwen3_8.loader import GATED_DELTA_NET_TENSORS, load_gated_delta_net
+from models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, MoE, QwenAtten
 
-__all__ = [
-    "load_gated_residual",
-    "load_gdn",
-    "load_indexer",
-    "load_moe",
-    "load_ple",
-    "load_qwen_atten",
-]
+__all__ = ["load_gated_residual", "load_gdn", "load_moe", "load_ple", "load_qwen_atten"]
 
 
 def _check_keys(t: dict[str, torch.Tensor], expected: set[str]) -> None:
@@ -48,18 +35,9 @@ def load_moe(component: MoE, t: dict[str, torch.Tensor]) -> None:
 
 
 def load_gdn(component: GatedDeltaNet, t: dict[str, torch.Tensor]) -> None:
-    """Pack projections once; keep decay parameters float32 and repeat the per-head norm."""
-    projections = tuple(f"in_proj_{p}.weight" for p in ("qkv", "z", "b", "a"))
-    _check_keys(
-        t,
-        set(projections) | {"conv1d.weight", "A_log", "dt_bias", "norm.weight", "out_proj.weight"},
-    )
-    component.in_proj = torch.cat([t.pop(name) for name in projections])
-    component.conv_weight = t.pop("conv1d.weight").squeeze(1)
-    component.A_log = t.pop("A_log").float()
-    component.dt_bias = t.pop("dt_bias").float()
-    component.norm = t.pop("norm.weight").repeat(component.cfg.linear_num_value_heads)
-    component.out_proj = t.pop("out_proj.weight")
+    """Load the GDN as Qwen3.8 does."""
+    _check_keys(t, set(GATED_DELTA_NET_TENSORS))
+    load_gated_delta_net(component, t)
 
 
 def load_gated_residual(component: GatedResidual, t: dict[str, torch.Tensor]) -> None:
@@ -68,11 +46,12 @@ def load_gated_residual(component: GatedResidual, t: dict[str, torch.Tensor]) ->
     if component.use_combine:
         expected.add("block_inject_weight.weight")
     _check_keys(t, expected)
+    hc_count = component.cfg.hc_count
     component.hc_norm = t.pop("hc_norm.weight")
-    component.mix_down = t.pop("input_mix_weight_down.weight")
+    component.mix_down = t.pop("input_mix_weight_down.weight") / hc_count
     component.mix_up = t.pop("input_mix_weight_up.weight")
     if component.use_combine:
-        component.inject = t.pop("block_inject_weight.weight")
+        component.inject = t.pop("block_inject_weight.weight") / hc_count
 
 
 def load_ple(component: PLE, t: dict[str, torch.Tensor]) -> None:
@@ -93,21 +72,27 @@ def load_ple(component: PLE, t: dict[str, torch.Tensor]) -> None:
     component.conv_weight = t.pop("conv1d.weight").squeeze(1)
 
 
-_INDEXER_KEYS = {"index_qk_proj.weight", "q_layernorm.weight", "k_layernorm.weight"}
-
-
-def load_indexer(component: QwenAttenIndexer, t: dict[str, torch.Tensor]) -> None:
-    """Load a standalone bf16 indexer."""
-    _check_keys(t, _INDEXER_KEYS)
-    component.qk_proj = t.pop("index_qk_proj.weight")
-    component.q_norm = t.pop("q_layernorm.weight")
-    component.k_norm = t.pop("k_layernorm.weight")
-
-
 def load_qwen_atten(component: QwenAtten, t: dict[str, torch.Tensor]) -> None:
-    """Load the QwenAtten projections and its nested indexer."""
-    names = ("q_proj", "k_proj", "v_proj", "o_proj", "q_norm", "k_norm")
-    _check_keys(t, {f"{n}.weight" for n in names} | {f"indexer.{k}" for k in _INDEXER_KEYS})
-    load_indexer(component.indexer, {k: t.pop(f"indexer.{k}") for k in _INDEXER_KEYS})
-    for name in names:
-        setattr(component, name, t.pop(f"{name}.weight"))
+    """Load the QwenAtten projections, stacked into ``proj``, and its indexer's norms."""
+    _check_keys(
+        t,
+        {f"{n}.weight" for n in ("q_proj", "k_proj", "v_proj", "o_proj", "q_norm", "k_norm")}
+        | {f"indexer.{n}.weight" for n in ("index_qk_proj", "q_layernorm", "k_layernorm")},
+    )
+    cfg = component.cfg
+    # Each head's q_proj rows are its query, then its output gate.
+    q, gate = t.pop("q_proj.weight").view(cfg.num_attention_heads, 2, cfg.head_dim, -1).unbind(1)
+    component.proj = torch.cat(
+        [
+            q.flatten(0, 1),
+            t.pop("k_proj.weight"),
+            t.pop("v_proj.weight"),
+            gate.flatten(0, 1),
+            t.pop("indexer.index_qk_proj.weight"),
+        ]
+    )
+    component.o_proj = t.pop("o_proj.weight")
+    component.q_norm = t.pop("q_norm.weight")
+    component.k_norm = t.pop("k_norm.weight")
+    component.indexer.q_norm = t.pop("indexer.q_layernorm.weight")
+    component.indexer.k_norm = t.pop("indexer.k_layernorm.weight")

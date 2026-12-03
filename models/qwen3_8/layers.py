@@ -7,13 +7,14 @@ state. Weights are filled by the loader in the layouts the ops read.
 from __future__ import annotations
 
 import dataclasses
+from typing import Protocol
 
 import torch
 
 from models.qwen3_8.config import LINEAR_ATTENTION, Qwen3_8Config
-from models.qwen3_8.ops import ModelOps
+from models.qwen3_8.ops import GatedDeltaNetOps, ModelOps
 
-__all__ = ["DecoderLayer", "GatedAttention", "GatedDeltaNet", "Step"]
+__all__ = ["DecoderLayer", "GatedAttention", "GatedDeltaNet", "GatedDeltaNetConfig", "Step"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -22,7 +23,7 @@ class Step:
 
     ``positions`` is ``[3, T]`` int64, contiguous as the q/k norm and RoPE reads it, each
     token's position repeated over the temporal, height and width axes, as text tokens take
-    it; ``cu_seqlens`` is int32 ``[0, T]``;
+    it; ``cu_seqlens`` is int32 ``[0, T]``; ``cu_seqlens_k`` is int32 ``[0, start_pos + T]``;
     ``cache_seqlens`` is int32 ``[start_pos + T]``; ``cos_sin`` is the device's RoPE table.
     A layer's one host-side branch on ``start_pos``, whether a call is a decode step, goes the
     same way for every decode step, and the layers read the position from these tensors, so a
@@ -32,26 +33,45 @@ class Step:
     start_pos: int
     positions: torch.Tensor
     cu_seqlens: torch.Tensor
+    cu_seqlens_k: torch.Tensor
     cache_seqlens: torch.Tensor
     cos_sin: torch.Tensor
 
     @classmethod
     def build(cls, start_pos: int, tokens: int, cos_sin: torch.Tensor) -> Step:
-        device = cos_sin.device
-        pos = torch.arange(start_pos, start_pos + tokens, dtype=torch.int64, device=device)
+        if start_pos < 0 or tokens <= 0:
+            raise ValueError(
+                f"a step needs start_pos >= 0 and tokens > 0, got {start_pos} and {tokens}"
+            )
+        device, end = cos_sin.device, start_pos + tokens
+        pos = torch.arange(start_pos, end, dtype=torch.int64, device=device)
+        # Filled on the device: a tensor copied from the host waits for the queued work. The
+        # check above keeps each arange step, tokens and end, positive.
         return cls(
             start_pos=start_pos,
             positions=pos.repeat(3, 1),
-            cu_seqlens=torch.tensor([0, tokens], dtype=torch.int32, device=device),
-            cache_seqlens=torch.tensor([start_pos + tokens], dtype=torch.int32, device=device),
+            cu_seqlens=torch.arange(0, 2 * tokens, tokens, dtype=torch.int32, device=device),
+            cu_seqlens_k=torch.arange(0, 2 * end, end, dtype=torch.int32, device=device),
+            cache_seqlens=torch.full((1,), end, dtype=torch.int32, device=device),
             cos_sin=cos_sin,
         )
 
     def moved_to(self, start_pos: int) -> Step:
         """This one-token step at ``start_pos``: its tensors rewritten in place."""
         self.positions.fill_(start_pos)
+        self.cu_seqlens_k[1:].fill_(start_pos + 1)
         self.cache_seqlens.fill_(start_pos + 1)
         return dataclasses.replace(self, start_pos=start_pos)
+
+
+class GatedDeltaNetConfig(Protocol):
+    """The config fields that size a Gated DeltaNet layer."""
+
+    linear_num_key_heads: int
+    linear_num_value_heads: int
+    linear_key_head_dim: int
+    linear_value_head_dim: int
+    linear_conv_kernel_dim: int
 
 
 class GatedDeltaNet:
@@ -66,24 +86,30 @@ class GatedDeltaNet:
     """
 
     @staticmethod
-    def states(cfg: Qwen3_8Config, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        """The zeroed causal-conv and recurrent states of every Gated DeltaNet layer, each kind
-        one tensor indexed by the layer's rank among them, so one fill clears each kind."""
-        layers = cfg.layer_types.count(LINEAR_ATTENTION)
+    def states(
+        cfg: GatedDeltaNetConfig, layers: int, device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The zeroed causal-conv and recurrent states of ``layers`` Gated DeltaNet layers, each
+        kind one tensor indexed by the layer's rank among them, so one fill clears each kind."""
         key_dim = cfg.linear_num_key_heads * cfg.linear_key_head_dim
         conv_dim = 2 * key_dim + cfg.linear_num_value_heads * cfg.linear_value_head_dim
-        dim = cfg.linear_key_head_dim
         conv_state = torch.zeros(
             layers, 1, conv_dim, cfg.linear_conv_kernel_dim - 1, dtype=torch.bfloat16, device=device
         )
         state = torch.zeros(
-            layers, 1, cfg.linear_num_value_heads, dim, dim, dtype=torch.float32, device=device
+            layers,
+            1,
+            cfg.linear_num_value_heads,
+            cfg.linear_key_head_dim,
+            cfg.linear_value_head_dim,
+            dtype=torch.float32,
+            device=device,
         )
         return conv_state, state
 
     def __init__(
         self,
-        cfg: Qwen3_8Config,
+        cfg: GatedDeltaNetConfig,
         device: torch.device,
         conv_state: torch.Tensor,
         state: torch.Tensor,
@@ -93,7 +119,8 @@ class GatedDeltaNet:
         self.conv_dim = 2 * self.key_dim + self.value_dim
         self.heads = cfg.linear_num_key_heads
         self.value_heads = cfg.linear_num_value_heads
-        self.head_dim = cfg.linear_key_head_dim
+        self.key_head_dim = cfg.linear_key_head_dim
+        self.value_head_dim = cfg.linear_value_head_dim
         self.in_proj: torch.Tensor
         self.conv_weight: torch.Tensor
         self.A_log: torch.Tensor
@@ -105,22 +132,22 @@ class GatedDeltaNet:
         self.has_state = torch.ones(1, dtype=torch.bool, device=device)
         self.slot = torch.zeros(1, dtype=torch.int32, device=device)
 
-    def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
+    def __call__(self, ops: GatedDeltaNetOps, x: torch.Tensor, step: Step) -> torch.Tensor:
         tokens = x.shape[0]
-        hv, dim = self.value_heads, self.head_dim
+        h, hv, dk, dv = self.heads, self.value_heads, self.key_head_dim, self.value_head_dim
         proj = ops.gemm(x, self.in_proj)
         mixed, z, b, a = proj.split([self.conv_dim, self.value_dim, hv, hv], dim=-1)
         if tokens == 1 and step.start_pos > 0:
-            mixed = ops.conv_update(mixed, self.conv_weight, self.conv_state)
+            mixed = ops.gdn_conv_update(mixed, self.conv_weight, self.conv_state)
         else:
-            mixed = ops.conv(
+            mixed = ops.gdn_conv(
                 mixed, self.conv_weight, self.conv_state, step.cu_seqlens, None, self.has_state
             )
         q, k, v = mixed.split([self.key_dim, self.key_dim, self.value_dim], dim=-1)
         o, _ = ops.gdn(
-            q.view(1, tokens, self.heads, dim),
-            k.view(1, tokens, self.heads, dim),
-            v.view(1, tokens, hv, dim),
+            q.view(1, tokens, h, dk),
+            k.view(1, tokens, h, dk),
+            v.view(1, tokens, hv, dv),
             a.view(1, tokens, hv),
             b.view(1, tokens, hv),
             self.state,
@@ -128,7 +155,7 @@ class GatedDeltaNet:
             dt_bias=self.dt_bias,
             state_indices=self.slot,
         )
-        o = ops.gated_norm(o.view(tokens, self.value_dim), self.norm, None, z)
+        o = ops.gdn_norm(o.view(tokens, self.value_dim), self.norm, None, z)
         return ops.gemm(o, self.out_proj)
 
 

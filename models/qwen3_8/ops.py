@@ -14,10 +14,28 @@ from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
 from tileops.norm import FusedAddRMSNormFwdOp, FusedQKNormRoPEFwdOp, RMSNormFwdOp, RMSNormGatedFwdOp
 from tileops.reduction import ArgmaxFwdOp
 
-__all__ = ["ModelOps", "rope_cos_sin"]
+__all__ = ["GatedDeltaNetOps", "ModelOps", "rope_cos_sin"]
 
 
-class ModelOps:
+class GatedDeltaNetOps:
+    """The ops a Gated DeltaNet layer calls; ``gate_activation`` (``"silu"`` or ``"sigmoid"``)
+    is that of its gated output norm."""
+
+    def __init__(self, eps: float, value_head_dim: int, gate_activation: str) -> None:
+        self.gemm = GEMMFwdOp()
+        self.gdn_conv = CausalConv1dFwdOp("silu")
+        self.gdn_conv_update = CausalConv1dUpdateFwdOp("silu")
+        self.gdn = GDNFwdOp(
+            use_qk_l2norm_in_kernel=True,
+            use_beta_sigmoid_in_kernel=True,
+            use_gate_in_kernel=True,
+        )
+        self.gdn_norm = RMSNormGatedFwdOp(
+            eps, value_head_dim, norm_before_gate=True, activation=gate_activation
+        )
+
+
+class ModelOps(GatedDeltaNetOps):
     """One instance of every op the model calls; ops take their shapes from each call.
 
     Every RMSNorm of the decoder, the q/k norms included, scales by ``1 + w``; the Gated
@@ -26,22 +44,12 @@ class ModelOps:
 
     def __init__(self, cfg: Qwen3_8Config) -> None:
         eps = cfg.rms_norm_eps
+        super().__init__(eps, cfg.linear_value_head_dim, "silu")
         self.embedding = EmbeddingFwdOp()
         self.norm = RMSNormFwdOp((cfg.hidden_size,), eps, zero_centered=True)
         self.add_norm = FusedAddRMSNormFwdOp(eps, zero_centered=True)
-        self.gemm = GEMMFwdOp()
         self.gemm_silu_and_mul = GEMMFwdOp(activation="silu_and_mul")
         self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
-        self.conv = CausalConv1dFwdOp("silu")
-        self.conv_update = CausalConv1dUpdateFwdOp("silu")
-        self.gdn = GDNFwdOp(
-            use_qk_l2norm_in_kernel=True,
-            use_beta_sigmoid_in_kernel=True,
-            use_gate_in_kernel=True,
-        )
-        self.gated_norm = RMSNormGatedFwdOp(
-            eps, cfg.linear_value_head_dim, norm_before_gate=True, activation="silu"
-        )
         self.qk_norm_rope = FusedQKNormRoPEFwdOp(
             cfg.num_attention_heads,
             cfg.num_key_value_heads,
