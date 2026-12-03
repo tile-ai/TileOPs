@@ -24,7 +24,9 @@ class CausalLM:
     With ``cuda_graph`` on a CUDA device, a decode step (one token at ``start_pos > 0``)
     replays the CUDA graph of its phase (``_phase``), which the phase's first decode step
     captures; ``moved_to`` rewrites the captured step's tensors in place for each position, so
-    the weights and the decoding state must keep the addresses the graphs captured.
+    the weights and the decoding state must keep the addresses the graphs captured. A subclass
+    whose ``_run`` serves continuing calls of a few tokens the same way lists their lengths in
+    ``graph_lengths``; their graphs are captured and replayed per length and phase.
     """
 
     config_type: ClassVar[Any]
@@ -35,12 +37,14 @@ class CausalLM:
     device: torch.device
     layers: list[Any]
     cuda_graph: bool
+    graph_lengths: tuple[int, ...] = (1,)
     _next_pos: int | None = None
     _graphs: dict[Hashable, tuple[torch.cuda.CUDAGraph, torch.Tensor]] | None = None
     _graph_pool: tuple[int, int]
     _graph_stream: torch.cuda.Stream
-    _graph_ids: torch.Tensor
-    _graph_step: Any
+    # Per run and call length, the input and the step its graphs captured.
+    _graph_ids: dict[Hashable, torch.Tensor]
+    _graph_step: dict[Hashable, Any]
 
     def __init__(
         self,
@@ -100,39 +104,54 @@ class CausalLM:
     def forward(self, input_ids: torch.Tensor, start_pos: int = 0) -> torch.Tensor:
         """Run ``input_ids`` (``[1, S]``) from ``start_pos`` with ``device`` current; return the
         float32 logits of its last token, ``[1, vocab_size]``."""
+        return self._forward(input_ids, start_pos)[-1:]
+
+    __call__ = forward
+
+    def _forward(self, input_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
+        """Run the call; return what ``_run`` returns for it."""
         seqlen = self._continue(input_ids, start_pos)
         ids = input_ids.to(self.device)
+        graphed = self.cuda_graph and self.device.type == "cuda" and start_pos > 0
         with torch.accelerator.device_index(self.device.index):
-            if self.cuda_graph and self.device.type == "cuda" and start_pos and seqlen == 1:
+            if graphed and seqlen in self.graph_lengths:
                 logits = self._replay(ids, start_pos)
             else:
                 logits = self._run(ids, self._step(start_pos, seqlen))
         self._next_pos = start_pos + seqlen
         return logits
 
-    __call__ = forward
-
-    def _replay(self, ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """The logits of the decode step of ``ids`` (``[1, 1]``) at ``start_pos``, replayed from
-        the graph of its phase. A phase's first step runs eagerly on a step of its own, so the
-        captured step derives anything it caches inside the capture."""
+    def _replay(
+        self,
+        ids: torch.Tensor,
+        start_pos: int,
+        run: Callable[[torch.Tensor, Any], torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """What ``run`` (``_run`` unless given) returns for the continuing call of ``ids``
+        (``[1, S]``) at ``start_pos``, replayed from the graph of the run, its length and its
+        phase. A phase's first call runs eagerly on a step of its own, so the captured step
+        derives anything it caches inside the capture."""
+        run = run or self._run
+        key = run.__name__, ids.shape[1]
         if self._graphs is None:
             self._graphs = {}
             self._graph_pool = torch.cuda.graph_pool_handle()
             self._graph_stream = torch.cuda.Stream(self.device)
-            self._graph_ids = torch.empty_like(ids)
-            self._graph_step = self._step(start_pos, 1)
-        self._graph_ids.copy_(ids)
-        step = self._graph_step.moved_to(start_pos)
-        phase = self._phase(step)
+            self._graph_ids, self._graph_step = {}, {}
+        if key not in self._graph_ids:
+            self._graph_ids[key] = torch.empty_like(ids)
+            self._graph_step[key] = self._step(start_pos, ids.shape[1])
+        self._graph_ids[key].copy_(ids)
+        step = self._graph_step[key].moved_to(start_pos)
+        phase = *key, self._phase(step)
         if phase in self._graphs:
             graph, logits = self._graphs[phase]
             graph.replay()
             return logits.clone()
-        logits = self._run(ids, self._step(start_pos, 1))
+        logits = run(ids, self._step(start_pos, ids.shape[1]))
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, pool=self._graph_pool, stream=self._graph_stream):
-            out = self._run(self._graph_ids, step)
+            out = run(self._graph_ids[key], step)
         self._graphs[phase] = graph, out
         return logits
 
@@ -149,14 +168,8 @@ class CausalLM:
         token (``config.eos_token_id`` unless given) or once prompt and new tokens fill
         ``max_seq_len``. ``inputs`` are the keywords of the prompt's call to ``forward``, such
         as a multimodal model's images."""
-        if max_new_tokens < 0:
-            raise ValueError(f"max_new_tokens must be >= 0, got {max_new_tokens}")
-        eos = self.config.eos_token_id if eos_token_id is None else eos_token_id
-        eos_ids = {eos} if isinstance(eos, int) else set(eos)
-        tokens = torch.tensor([list(prompt_ids)], dtype=torch.long, device=self.device)
-        logits = self.forward(tokens, 0, **inputs)
-        pos = tokens.shape[1]
-        budget = min(max_new_tokens, self.max_seq_len - pos)
+        _, logits, budget, eos_ids = self._prefill(prompt_ids, max_new_tokens, eos_token_id, inputs)
+        pos = len(prompt_ids)
         out: list[int] = []
         for _ in range(budget):
             with torch.accelerator.device_index(self.device.index):
@@ -168,6 +181,25 @@ class CausalLM:
             logits = self.forward(nxt.view(1, 1), pos)
             pos += 1
         return out
+
+    def _prefill(
+        self,
+        prompt_ids: Sequence[int],
+        max_new_tokens: int,
+        eos_token_id: int | Sequence[int] | None,
+        inputs: dict[str, Any],
+    ) -> tuple[torch.Tensor, torch.Tensor, int, set[int]]:
+        """Start a greedy generation: run the prompt (``inputs`` its call's keywords); return
+        it as IDs ``[1, P]``, its last token's logits, how many tokens may follow it and the
+        EOS token IDs, ``config.eos_token_id`` unless given."""
+        if max_new_tokens < 0:
+            raise ValueError(f"max_new_tokens must be >= 0, got {max_new_tokens}")
+        eos = self.config.eos_token_id if eos_token_id is None else eos_token_id
+        eos_ids = {eos} if isinstance(eos, int) else set(eos)
+        prompt = torch.tensor([list(prompt_ids)], dtype=torch.long, device=self.device)
+        logits = self.forward(prompt, 0, **inputs)
+        budget = min(max_new_tokens, self.max_seq_len - prompt.shape[1])
+        return prompt, logits, budget, eos_ids
 
 
 def indexed_device(device: torch.device | str) -> torch.device:

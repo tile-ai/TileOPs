@@ -40,6 +40,11 @@ class Step:
     decode step branches on its position only through ``closes`` and ``has_pools`` and reads
     it from these tensors, so a step moved in place to a position where both answer the same
     serves a CUDA graph captured at another.
+
+    An ``incremental`` step continues a request whose states keep a slot per draft: its tokens
+    run as decode steps do, each leaving its states in its own slot, and it starts from the
+    states after the last call's first ``accepted`` (int32 ``[1]``) tokens. It branches on its
+    position only through ``has_pools``.
     """
 
     start_pos: int
@@ -52,9 +57,18 @@ class Step:
     pools_seen: torch.Tensor
     pool_starts: torch.Tensor
     tail: torch.Tensor
+    accepted: torch.Tensor | None = None
 
     @classmethod
-    def build(cls, start_pos: int, seqlen: int, kpool: int, device: torch.device) -> Step:
+    def build(
+        cls,
+        start_pos: int,
+        seqlen: int,
+        kpool: int,
+        device: torch.device,
+        accepted: torch.Tensor | None = None,
+    ) -> Step:
+        """The step of a call; an ``incremental`` one with ``accepted``."""
         positions = torch.arange(start_pos, start_pos + seqlen, device=device)
         step = cls(
             start_pos=start_pos,
@@ -67,6 +81,7 @@ class Step:
             pools_seen=torch.empty(1, seqlen, dtype=torch.int32, device=device),
             pool_starts=torch.zeros(1, seqlen, dtype=torch.int32, device=device),
             tail=torch.empty(seqlen, kpool - 1, dtype=torch.int32, device=device),
+            accepted=accepted,
         )
         step._derive()
         return step
@@ -84,6 +99,11 @@ class Step:
         """Whether this call is one token continuing a request, a decode step."""
         return self.seqlen == 1 and self.start_pos > 0
 
+    @property
+    def incremental(self) -> bool:
+        """Whether this call's tokens run as decode steps on states with a slot per draft."""
+        return self.accepted is not None
+
     def closes(self) -> bool:
         """Whether this decode step's token closes a pool."""
         return (self.start_pos + 1) % self.kpool == 0
@@ -93,8 +113,8 @@ class Step:
         return self.start_pos + self.seqlen >= self.kpool
 
     def moved_to(self, start_pos: int) -> Step:
-        """This one-token step at ``start_pos``: its tensors rewritten in place."""
-        self.positions.fill_(start_pos)
+        """This continuing step at ``start_pos``: its tensors rewritten in place."""
+        torch.arange(start_pos, start_pos + self.seqlen, out=self.positions)
         self.starts.fill_(start_pos)
         step = dataclasses.replace(self, start_pos=start_pos)
         step._derive()
@@ -109,9 +129,15 @@ class KimiDeltaAttention:
     filters, float32. The forget gate's low-rank output is the raw gate the KDA op bounds by
     ``lower_bound * sigmoid(exp(A_log) * (g + dt_bias))``. ``norm`` is HF's per-head output
     norm weight repeated over the heads: the norm runs head by head over a token's row.
+
+    With ``drafts`` above 1, an incremental call of up to ``drafts`` tokens leaves the state
+    after each of its tokens in its own slot of ``state`` and keeps their convolution history
+    in ``conv_state``'s ``drafts - 1`` extra columns, so the next call resumes after any of
+    them; a prefill call runs from and into the first slot, which ``settle`` moves the
+    accepted state to.
     """
 
-    def __init__(self, cfg: Glm5NextConfig, device: torch.device) -> None:
+    def __init__(self, cfg: Glm5NextConfig, device: torch.device, drafts: int = 1) -> None:
         self.heads = cfg.linear_num_heads
         self.head_dim = cfg.linear_head_dim
         self.dim = self.heads * self.head_dim
@@ -123,25 +149,46 @@ class KimiDeltaAttention:
         self.dt_bias: torch.Tensor
         self.norm: torch.Tensor
         self.o_proj: torch.Tensor
+        self.width = cfg.linear_conv_kernel_dim - 1
         self.conv_state = torch.zeros(
-            1, 3 * self.dim, cfg.linear_conv_kernel_dim - 1, dtype=torch.bfloat16, device=device
+            1, 3 * self.dim, self.width + drafts - 1, dtype=torch.bfloat16, device=device
         )
         self.state = torch.zeros(
-            1, self.heads, self.head_dim, self.head_dim, dtype=torch.float32, device=device
+            drafts, self.heads, self.head_dim, self.head_dim, dtype=torch.float32, device=device
         )
         self.has_state = torch.ones(1, dtype=torch.bool, device=device)
         self.slot = torch.zeros(1, dtype=torch.int32, device=device)
+        self.slots = torch.arange(drafts, dtype=torch.int32, device=device).view(1, drafts)
 
     def reset(self) -> None:
         self.conv_state.zero_()
         self.state.zero_()
+
+    def settle(self, accepted: int) -> None:
+        """Move the states after the last incremental call's first ``accepted`` tokens to
+        where a prefill call starts: the first slot and the first convolution columns."""
+        if accepted > 1:
+            self.state[0].copy_(self.state[accepted - 1])
+            history = self.conv_state[..., accepted - 1 : accepted - 1 + self.width].clone()
+            self.conv_state[..., : self.width].copy_(history)
 
     def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
         tokens = x.shape[0]
         h, d, k = self.heads, self.dim, self.head_dim
         proj = ops.gemm(x, self.in_proj)
         mixed, f_a, g_a, b = proj.split([3 * d, k, k, h], dim=-1)
-        if step.decode:
+        rollback = {}
+        if step.incremental:
+            mixed = ops.conv_verify(
+                mixed,
+                self.conv_weight,
+                self.conv_state,
+                conv_state_indices=self.slot,
+                num_accepted_tokens=step.accepted,
+                query_start_loc=step.cu_seqlens,
+            )
+            rollback = {"state_indices": self.slots, "num_accepted_tokens": step.accepted}
+        elif step.decode:
             mixed = ops.conv_update(mixed, self.conv_weight, self.conv_state)
         else:
             mixed = ops.conv(
@@ -159,7 +206,7 @@ class KimiDeltaAttention:
             self.state,
             A_log=self.A_log,
             dt_bias=self.dt_bias,
-            state_indices=self.slot,
+            **({"state_indices": self.slot} | rollback),
         )
         gate = ops.gemm(g_a.contiguous(), self.g_b_proj)
         o = ops.gated_norm(o.view(tokens, d), self.norm, None, gate)
@@ -177,6 +224,9 @@ class Indexer:
     ``(index_n_heads * index_head_dim) ** -0.5``, a positive factor of every pool's score,
     which the ReLU commutes with and the ranking ignores.
     ``proj`` stacks HF's ``wk``, ``index_kpool_compress_gate`` and ``weights_proj`` rows.
+    An incremental call writes the key of every token, a token that closes no pool into a
+    spare row past ``keys``, so where its tokens close pools is read on the device only; a
+    draft's key that the next call rolls back is rewritten by it before any query reads it.
     """
 
     # The most float32 scores one call holds at once: a prefill scores and selects its queries
@@ -193,9 +243,9 @@ class Indexer:
         self.key_norm: torch.Tensor
         self.key_bias: torch.Tensor
         self.ape: torch.Tensor
-        self.keys = torch.zeros(
-            -(-max_seq_len // self.kpool), self.head_dim, dtype=torch.bfloat16, device=device
-        )
+        rows = -(-max_seq_len // self.kpool)
+        self._keys = torch.zeros(rows + 1, self.head_dim, dtype=torch.bfloat16, device=device)
+        self.keys = self._keys[:rows]
         ring = (1, self.kpool, self.head_dim)
         self.kv_state = torch.zeros(ring, dtype=torch.float32, device=device)
         self.score_state = torch.zeros(ring, dtype=torch.float32, device=device)
@@ -218,7 +268,11 @@ class Indexer:
             step.starts,
             step.slots,
         )
-        if step.decode:
+        if step.incremental:
+            seen = step.positions + 1
+            rows = torch.where(seen % kp == 0, seen // kp - 1, self.keys.shape[0])
+            self._keys.index_copy_(0, rows, entries)
+        elif step.decode:
             if step.closes():
                 self.keys.index_copy_(0, step.pools_seen.view(-1).long() - 1, entries)
         else:
@@ -237,9 +291,10 @@ class Indexer:
         and whose head weights ``pool`` returned."""
         tokens, kp = q_resid.shape[0], self.kpool
         if step.has_pools():
-            # A decode step scores every row of ``keys``, the shape its CUDA graph captures;
-            # its window reads the closed ones only.
-            pools = self.keys if step.decode else self.keys[: (step.start_pos + tokens) // kp]
+            # A decode or incremental step scores every row of ``keys``, the shape its CUDA
+            # graph captures; its window reads the closed ones only.
+            whole = step.decode or step.incremental
+            pools = self.keys if whole else self.keys[: (step.start_pos + tokens) // kp]
             q = ops.gemm(q_resid, self.wq_b).view(tokens, self.heads, self.head_dim)
             chunk = max(1, self.score_elements // (self.heads * pools.shape[0]))
             selected = torch.cat(
@@ -386,15 +441,23 @@ class DecoderLayer:
     """
 
     def __init__(
-        self, cfg: Glm5NextConfig, layer_id: int, max_seq_len: int, device: torch.device
+        self,
+        cfg: Glm5NextConfig,
+        layer_id: int,
+        max_seq_len: int,
+        device: torch.device,
+        drafts: int = 1,
     ) -> None:
+        """A KDA mixer keeps a state slot for each of ``drafts`` tokens of a call."""
         self.layer_id = layer_id
         self.input_norm: torch.Tensor
         self.post_norm: torch.Tensor
         self.hc_attn: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
         self.hc_ffn: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
         if cfg.layer_types[layer_id] == LINEAR_ATTENTION:
-            self.mixer: KimiDeltaAttention | SparseAttention = KimiDeltaAttention(cfg, device)
+            self.mixer: KimiDeltaAttention | SparseAttention = KimiDeltaAttention(
+                cfg, device, drafts
+            )
         else:
             self.mixer = SparseAttention(cfg, max_seq_len, device)
         self.mlp: SwiGLU | MoE = SwiGLU() if cfg.mlp_layer_types[layer_id] == DENSE_MLP else MoE()
