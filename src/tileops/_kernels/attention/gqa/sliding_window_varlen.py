@@ -301,9 +301,14 @@ class GQASlidingWindowVarlenFwdWGMMAPipelinedKernel(VarlenKernel):
 
     @property
     def autotune_configs(self) -> list[dict]:
-        configs = list(itertools.product([64, 128], [64, 128], [2, 3], [128, 256]))
+        configs = itertools.product([64, 128], [64, 128], [2, 3], [128, 256])
+        # Each 128-thread warpgroup takes 64 rows of the FullRow GEMMs, so 256 threads
+        # need a 128-row tile: split by columns, the scores cannot feed the second GEMM's A
+        # operand from registers.
         return [
-            {"block_m": c[0], "block_n": c[1], "num_stages": c[2], "threads": c[3]} for c in configs
+            {"block_m": m, "block_n": n, "num_stages": s, "threads": t}
+            for m, n, s, t in configs
+            if m >= t // 2
         ]
 
     def forward(
