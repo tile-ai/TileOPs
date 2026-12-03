@@ -45,6 +45,10 @@ _STEP = 64
 # many blocks.
 _DECODE_SPAN = 256
 
+# The bits of a one-launch partial slot no block has written: a NaN with the sign and payload
+# set, which no float32 arithmetic produces (a computed NaN is 0x7fffffff).
+_EMPTY_SLOT = -1
+
 
 def _projection_smem(block_m: int, num_stages: int, q: int) -> int:
     """Shared bytes of a projection of ``block_m``-token tiles and ``num_stages`` slots, each
@@ -371,10 +375,10 @@ def _pre_decode_kernel(
     sizes ``partial`` by too, and sums their squares on CUDA cores, a warp an eighth of
     ``fn``'s rows, and writes its sums to ``partial``. The last block to count itself in
     ``counter`` sums the partials in block order, each thread one of ``parts`` equal shares of
-    a sum, polling each slot until it is written. Its first warp a token computes the post
-    and comb mixes and runs Sinkhorn; its upper half loads the streams as it arrives and
-    writes the weighted sum, 16 bytes a store. ``partial`` must hold ``kHcEmptySlot`` and
-    ``counter`` zero, as each launch leaves them.
+    a sum, polling each slot until it is written and emptying it after. Its first warp a token
+    computes the post and comb mixes and runs Sinkhorn; its upper half loads the streams as it
+    arrives and writes the weighted sum, 16 bytes a store. ``partial`` holds float32 bits and
+    must hold ``_EMPTY_SLOT`` and ``counter`` zero, as each launch leaves them.
     """
     q = n * n + 2 * n
     k_total = n * c
@@ -412,7 +416,7 @@ def _pre_decode_kernel(
     def _func():
         @T.macro
         def put_slot(partial, b, t, j, value):
-            T.call_extern("handle", "tileops::hc_put_slot", T.address_of(partial[b, t, j]), value)
+            T.atomic_store(partial[b, t, j], T.reinterpret(value, "int32"), memory_order="relaxed")
 
         @T.prim_func
         def main(
@@ -420,7 +424,7 @@ def _pre_decode_kernel(
             fn: T.Tensor((q, k_total), "float32"),
             hc_scale: T.Tensor((3,), "float32"),
             hc_base: T.Tensor((q,), "float32"),
-            partial: T.Tensor((blocks, tokens, width), "float32"),
+            partial: T.Tensor((blocks, tokens, width), "int32"),
             counter: T.Tensor((1,), "int32"),
             post_mix: T.Tensor((tokens, n), "float32"),
             comb_mix: T.Tensor((tokens, n * n), "float32"),
@@ -440,6 +444,10 @@ def _pre_decode_kernel(
                 xs = T.alloc_local((tokens, vecs, streams, vec), "bfloat16")
                 out = T.alloc_local((vec,), "float32")
                 part_s = T.alloc_shared((parts, sums), "float32")
+                arrived = T.alloc_var("int32")
+                pending = T.alloc_var("int32")
+                bits = T.alloc_local((share,), "int32")
+                taken = T.alloc_var("float32")
                 ch = b * _DECODE_SPAN + lane_channels * lane
                 for r in T.unroll(rows):
                     for i in T.vectorized(lane_channels):
@@ -473,10 +481,16 @@ def _pre_decode_kernel(
                             put_slot(partial, b, t, w * rows + r, acc[t * rows + r])
                         if w == 0:
                             put_slot(partial, b, t, q, sq[t])
-                last = T.call_extern(
-                    "bool", "tileops::hc_arrive_last", T.address_of(counter[0]), blocks
-                )
-                if last:
+                # The add is relaxed: a slot written before it may not show yet, so the last
+                # block polls each slot.
+                arrived = 0
+                if tx == 0:
+                    arrived = T.Cast(
+                        "int32", T.atomic_add(counter[0], 1, return_prev=True) == blocks - 1
+                    )
+                    if arrived:
+                        counter[0] = 0
+                if T.syncthreads_or(arrived):
                     if tx >= writers:
                         for t in T.unroll(tokens):
                             for v in T.unroll(vecs):
@@ -486,14 +500,25 @@ def _pre_decode_kernel(
                                         for e in T.vectorized(vec):
                                             xs[t, v, s, e] = x[t, s * c + k + e]
                     if tx < parts * sums:
-                        part_s[tx // sums, tx % sums] = T.call_extern(
-                            "float32",
-                            f"tileops::hc_take_sum<{share}>",
-                            T.address_of(
-                                partial[tx // sums * share, tx % sums // width, tx % width]
-                            ),
-                            sums,
-                        )
+                        first = tx // sums * share
+                        token = tx % sums // width
+                        pending = 1
+                        while pending:
+                            pending = 0
+                            for i in T.unroll(share):
+                                bits[i] = T.atomic_load(
+                                    partial[first + i, token, tx % width], memory_order="relaxed"
+                                )
+                                pending = pending | T.Cast("int32", bits[i] == _EMPTY_SLOT)
+                        taken = 0.0
+                        for i in T.unroll(share):
+                            taken += T.reinterpret(bits[i], "float32")
+                            T.atomic_store(
+                                partial[first + i, token, tx % width],
+                                _EMPTY_SLOT,
+                                memory_order="relaxed",
+                            )
+                        part_s[tx // sums, tx % sums] = taken
                     T.sync_threads()
                     if w < tokens:
                         j = lane % (n * n)
@@ -698,12 +723,12 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Run the one-launch program of *tokens* tokens, at most ``_DECODE_TOKENS``, whose
         writer threads load every token's streams while the partials are summed. The
-        partials of *x*'s device start with every bit set, ``kHcEmptySlot``, and its counter
-        at zero; each launch leaves them so for the next."""
+        partials of *x*'s device start at ``_EMPTY_SLOT`` and its counter at zero; each launch
+        leaves them so for the next."""
         shape = (self.n * self.c // _DECODE_SPAN, tokens, self.n * self.n + 2 * self.n + 1)
         partial = self._workspace(
             ("partial", x.device, tokens),
-            lambda: torch.full(shape, -1, dtype=torch.int32, device=x.device).view(torch.float32),
+            lambda: torch.full(shape, _EMPTY_SLOT, dtype=torch.int32, device=x.device),
         )
         counter = self._workspace(
             ("counter", x.device), lambda: torch.zeros(1, dtype=torch.int32, device=x.device)
