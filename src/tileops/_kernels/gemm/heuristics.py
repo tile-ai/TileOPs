@@ -754,14 +754,16 @@ def _best_config_cached(
     best = min(cands, key=score)
     # On a loaded grid, a last tile along the output's shorter side that TMA mostly fills with
     # zeros slows the call while such tiles are a large share of it; the tied transpose, lying
-    # along the longer side, pads less.
+    # along the longer side, pads less. Measured on H200, the swap pays from a quarter-filled
+    # edge tile, but only from an eighth-filled one once four K splits shorten every tile.
     edge_tile = best.block_n if m > n else best.block_m
+    edge_fill = min(m, n) % edge_tile
     ctas = math.ceil(m / best.block_m) * math.ceil(n / best.block_n) * best.split_k
     if (
         best.structure in _UNFLAGGED
         and (best.block_m < best.block_n) == (m > n)
         and 3 * ctas > 2 * sm_count
-        and 4 * (min(m, n) % edge_tile) <= edge_tile
+        and 0 < (4 if best.split_k < 4 else 8) * edge_fill <= edge_tile
         and min(m, n) <= 3 * edge_tile
     ):
         cost = score(best)[0]
@@ -773,6 +775,7 @@ def _best_config_cached(
                 if c.structure == best.structure
                 and (c.block_m, c.block_n, c.block_k, c.num_stages, c.split_k) == transpose
                 and padded(c) < padded(best)
+                # Tied scores can differ in the last bits: they round in another order.
                 and math.isclose(score(c)[0], cost, rel_tol=1e-12)
             ),
             best,
