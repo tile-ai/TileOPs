@@ -963,6 +963,7 @@ class GQAVarlenFP8FwdKernel(VarlenKernel):
     """Packed prefill over FP8 Q/K/V with one dequantization scale per request and KV head."""
 
     supported_archs: list[int] = [89, 90]
+    _AUTOTUNE_PIPELINE_ARCHS = (89,)
     # A call without rotation still hands the program its tables, so the placeholder's
     # innermost extent is a whole vectorized access, which the packed ABI requires.
     _ROPE_PLACEHOLDER_WIDTH = VECTOR_ACCESS_BYTES // 2

@@ -315,11 +315,11 @@ def test_a_reading_lost_for_one_candidate_stores_no_result(monkeypatch, request,
         assert not AutoTuner._memory_cache
 
 
-def _stored_key(target: str) -> str:
+def _stored_key(target: str, *, use_pipeline: bool = False) -> str:
     """The key under which a tuning of the accumulating kernel for *target* is stored."""
-    tuner = tileops_autotune.autotune(configs=_AccumulatingKernel.autotune_configs)(
-        _accumulating_builder(target)
-    ).get_tunner()
+    tuner = tileops_autotune.autotune(
+        configs=_AccumulatingKernel.autotune_configs, use_pipeline=use_pipeline
+    )(_accumulating_builder(target)).get_tunner()
     return tuner.generate_cache_key(inspect.signature(tuner.fn).parameters, {})
 
 
@@ -337,6 +337,12 @@ def test_a_result_ranked_by_another_reading_is_not_reused(monkeypatch, target, p
     before = _stored_key(target)
     monkeypatch.setattr(tileops_autotune, policy, "another reading")
     assert _stored_key(target) != before
+
+
+@pytest.mark.smoke
+def test_overlapping_compilation_has_its_own_tuning_key():
+    """A CUDA result stores the schedule used to time its candidates."""
+    assert _stored_key(_CUDA_TARGET, use_pipeline=True) != _stored_key(_CUDA_TARGET)
 
 
 @pytest.mark.smoke
