@@ -23,6 +23,7 @@ class Glm5NextConfig:
     (SwiGLU) or ``"sparse"`` (routed experts plus shared ones). Every attention and MLP
     block runs between the pre and post steps of a ``hc_mult``-stream mHC. The projections
     the checkpoint quantizes hold FP8 e4m3 weights with float32 128 x 128 block scales.
+    ``num_nextn_predict_layers`` MTP layers follow the decoder's in the checkpoint.
     """
 
     vocab_size: int
@@ -55,6 +56,7 @@ class Glm5NextConfig:
     hc_sinkhorn_iters: int
     rms_norm_eps: float
     eos_token_id: tuple[int, ...]
+    num_nextn_predict_layers: int = 0
 
     def __post_init__(self) -> None:
         for name in ("layer_types", "mlp_layer_types"):
@@ -205,6 +207,7 @@ class Glm5NextConfig:
             hc_sinkhorn_iters=config["hc_sinkhorn_iters"],
             rms_norm_eps=config["rms_norm_eps"],
             eos_token_id=(eos,) if isinstance(eos, int) else tuple(eos),
+            num_nextn_predict_layers=config.get("num_nextn_predict_layers", 0),
         )
 
 

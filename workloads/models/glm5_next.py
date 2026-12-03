@@ -28,7 +28,9 @@ from workloads.models.torch_paths import torch_paths as shared_torch_paths
 __all__ = [
     "GLM5_3_FLASH_CONFIG",
     "GLM5_3_FLASH_VISION_CONFIG",
+    "ReferenceDraft",
     "ReferenceRequest",
+    "mtp_reference_model",
     "multimodal_reference_model",
     "random_checkpoint",
     "random_vision_checkpoint",
@@ -159,15 +161,17 @@ _BLOCK = 128
 _FP8_MAX = 448.0
 
 
-def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
+def random_checkpoint(config: dict, seed: int, *, mtp: bool = False) -> dict[str, torch.Tensor]:
     """Random tensors under the names, shapes and dtypes of a GLM-5.3-Flash checkpoint.
 
     The projections the published checkpoint quantizes hold ``float8_e4m3fn`` codes and
     float32 128 x 128 block scales (``weight_scale_inv``); the others are bfloat16, and
     ``A_log``, ``dt_bias``, the mHC ``base`` and ``scale`` and the router bias float32.
     Projections are scaled by ``fan_in ** -0.5`` so activations stay of unit size; norm
-    weights are ``1 + N(0, 0.1)``. One ``model.visual.`` tensor and the MTP layer's
-    ``layers.<num_hidden_layers>.`` tensor stand in for the parts the text decoder skips.
+    weights are ``1 + N(0, 0.1)``. One ``model.visual.`` tensor stands in for the vision
+    tower, and one ``layers.<num_hidden_layers>.`` tensor for the MTP layer unless ``mtp``
+    asks for the whole of it: a sparse-attention, routed-experts layer without mHC, plus its
+    ``enorm``, ``hnorm``, ``eh_proj`` and ``shared_head.norm``, drawn after the decoder's.
     """
     from workloads.quantization.quantize import fp8_quant_per_block
 
@@ -192,19 +196,21 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
         f"{_PREFIX}norm.weight": norm(hidden),
         "lm_head.weight": linear(c["vocab_size"], hidden),
         "model.visual.patch_embed.proj.weight": randn(1),
-        f"{_PREFIX}layers.{c['num_hidden_layers']}.eh_proj.weight": randn(1),
     }
+    mtp_prefix = f"{_PREFIX}layers.{c['num_hidden_layers']}."
+    if not mtp:
+        t[mtp_prefix + "eh_proj.weight"] = randn(1)
 
     def fp8(name: str, out_features: int, in_features: int) -> None:
         codes, scale = fp8_quant_per_block(linear(out_features, in_features))
         t[name + ".weight"], t[name + ".weight_scale_inv"] = codes, scale
 
-    for i, kind in enumerate(c["layer_types"]):
-        p = f"{_PREFIX}layers.{i}."
-        for block in ("attn", "ffn"):
-            t[f"{p}hc_{block}_fn"] = linear((2 + hc) * hc, hc * hidden)
-            t[f"{p}hc_{block}_base"] = randn((2 + hc) * hc, std=0.5, dtype=torch.float32)
-            t[f"{p}hc_{block}_scale"] = randn(3, std=0.1, mean=1.0, dtype=torch.float32)
+    def layer(p: str, kind: str, mlp: str, mhc: bool = True) -> None:
+        if mhc:
+            for block in ("attn", "ffn"):
+                t[f"{p}hc_{block}_fn"] = linear((2 + hc) * hc, hc * hidden)
+                t[f"{p}hc_{block}_base"] = randn((2 + hc) * hc, std=0.5, dtype=torch.float32)
+                t[f"{p}hc_{block}_scale"] = randn(3, std=0.1, mean=1.0, dtype=torch.float32)
         t[p + "input_layernorm.weight"] = norm(hidden)
         t[p + "post_attention_layernorm.weight"] = norm(hidden)
         a = p + "self_attn."
@@ -241,7 +247,7 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
             t[x + "index_kpool_compress_ape"] = randn(c["index_kpool"], index_dim, std=0.5)
             t[x + "index_kpool_compress_gate"] = linear(index_dim, hidden)
         m = p + "mlp."
-        if c["mlp_layer_types"][i] == "dense":
+        if mlp == "dense":
             fp8(m + "gate_proj", c["intermediate_size"], hidden)
             fp8(m + "up_proj", c["intermediate_size"], hidden)
             fp8(m + "down_proj", hidden, c["intermediate_size"])
@@ -259,6 +265,15 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
             fp8(m + "shared_experts.gate_proj", shared, hidden)
             fp8(m + "shared_experts.up_proj", shared, hidden)
             fp8(m + "shared_experts.down_proj", hidden, shared)
+
+    for i, kind in enumerate(c["layer_types"]):
+        layer(f"{_PREFIX}layers.{i}.", kind, c["mlp_layer_types"][i])
+    if mtp:
+        t[mtp_prefix + "enorm.weight"] = norm(hidden)
+        t[mtp_prefix + "hnorm.weight"] = norm(hidden)
+        t[mtp_prefix + "eh_proj.weight"] = linear(hidden, 2 * hidden)
+        t[mtp_prefix + "shared_head.norm.weight"] = norm(hidden)
+        layer(mtp_prefix, "deepseek_sparse_attention", "sparse", mhc=False)
     return t
 
 
@@ -480,15 +495,114 @@ def multimodal_reference_model(path: str | Path, dtype: torch.dtype, device: tor
     return model.eval(), lm_head
 
 
+def mtp_reference_model(path: str | Path, dtype: torch.dtype, device: torch.device | str):
+    """The MTP layer of the GLM-5.3-Flash checkpoint at ``path``, in ``dtype`` on ``device``,
+    composed of HF's ``glm5_next`` modules as SGLang's and vLLM's ``DeepseekModelNextN``
+    compose it (transformers has no MTP layer), with the checkpoint's embedding and LM head:
+    ``layers[0]`` holds the ``enorm``, ``hnorm`` and ``eh_proj`` of the input, a sparse
+    attention (``self_attn``) and routed experts (``mlp``) after their norms, without mHC, and
+    ``shared_head.norm``. Its FP8 projections run as :func:`reference_model`'s do."""
+    from transformers.models.glm5_next.configuration_glm5_next import Glm5NextTextConfig
+    from transformers.models.glm5_next.modeling_glm5_next import (
+        Glm5NextTextAttention,
+        Glm5NextTextMoE,
+        Glm5NextTextRMSNorm,
+    )
+
+    path = Path(path)
+    text = json.loads((path / "config.json").read_text())["text_config"]
+    layer = f"{_PREFIX}layers.{text['num_hidden_layers']}."
+    # The MTP layer alone, as a one-layer model's sparse attention with routed experts.
+    config = Glm5NextTextConfig(
+        **{
+            **text,
+            "num_hidden_layers": 1,
+            "layer_types": ["deepseek_sparse_attention"],
+            "mlp_layer_types": ["sparse"],
+            "indexer_types": ["full"],
+            "linear_attn_config": {
+                **text["linear_attn_config"],
+                "kda_layers": [],
+                "full_attn_layers": [0],
+            },
+        }
+    )
+    config._attn_implementation = "eager"
+    hidden, eps = config.hidden_size, config.rms_norm_eps
+    with torch.device("meta"):
+        model = torch.nn.Module()
+        model.embed_tokens = torch.nn.Embedding(config.vocab_size, hidden)
+        model.lm_head = torch.nn.Linear(hidden, config.vocab_size, bias=False)
+        block = torch.nn.Module()
+        for name in ("enorm", "hnorm", "input_layernorm", "post_attention_layernorm"):
+            setattr(block, name, Glm5NextTextRMSNorm(hidden, eps))
+        block.eh_proj = torch.nn.Linear(2 * hidden, hidden, bias=False)
+        block.self_attn = Glm5NextTextAttention(config, 0)
+        block.mlp = Glm5NextTextMoE(config)
+        block.shared_head = torch.nn.ModuleDict({"norm": Glm5NextTextRMSNorm(hidden, eps)})
+        model.layers = torch.nn.ModuleList([block])
+    tensors = read_tensors(path, device, prefix=layer)
+    tensors = {"layers.0." + name: t for name, t in tensors.items()}
+    for name in (f"{_PREFIX}embed_tokens.weight", "lm_head.weight"):
+        tensors[name.removeprefix(_PREFIX)] = read_tensors(path, device, prefix=name)[""]
+    state, fp8 = _state(tensors, config, dtype)
+    model.load_state_dict(state, strict=True, assign=True)
+    _quantize_activations(model, fp8, dtype)
+    model.config = config
+    return model.eval()
+
+
+class ReferenceDraft:
+    """One request's drafts through an ``mtp_reference_model``, call by call, as
+    ``Glm5NextForCausalLM.draft`` takes them; records the MTP layer's normalized output
+    ``[1, S, hidden]`` of the last call in ``hidden``."""
+
+    def __init__(self, model) -> None:
+        self.model = model
+        self.cache = None
+        self.hidden: torch.Tensor | None = None
+
+    @torch.inference_mode()
+    def __call__(
+        self, next_ids: torch.Tensor, hidden: torch.Tensor, start_pos: int
+    ) -> torch.Tensor:
+        """Run the positions from ``start_pos`` on the tokens after them, ``next_ids``
+        ``[1, S]``, and the decoder's normalized hidden states at them, ``[1, S, hidden]``;
+        return the float32 logits of the last, ``[1, vocab_size]``."""
+        from transformers.cache_utils import DynamicCache
+
+        if start_pos == 0:
+            self.cache = DynamicCache(config=self.model.config)
+        assert start_pos == self.cache.get_seq_length()
+        block = self.model.layers[0]
+        device = block.eh_proj.weight.device
+        embeds = self.model.embed_tokens(next_ids.to(device))
+        x = block.eh_proj(
+            torch.cat([block.enorm(embeds), block.hnorm(hidden.to(embeds.dtype))], dim=-1)
+        )
+        mask = torch.ones(next_ids.shape, dtype=torch.bool, device=device)
+        x = (
+            x
+            + block.self_attn(
+                block.input_layernorm(x), attention_mask=mask, past_key_values=self.cache
+            )[0]
+        )
+        x = x + block.mlp(block.post_attention_layernorm(x))
+        self.hidden = block.shared_head["norm"](x)
+        return self.model.lm_head(self.hidden[:, -1]).float()
+
+
 class ReferenceRequest:
     """One request through a ``reference_model`` or a ``multimodal_reference_model``, call by
     call, as ``Glm5NextForCausalLM`` takes it; records each decoder layer's output streams
-    ``[1, S, hc_mult, hidden]`` and each indexer's selected token indices of the last call in
-    ``layers`` and ``selections``."""
+    ``[1, S, hc_mult, hidden]``, each indexer's selected token indices and the normalized last
+    hidden states ``[1, S, hidden]`` of the last call in ``layers``, ``selections`` and
+    ``hidden``."""
 
     def __init__(self, reference) -> None:
         self.model, self.lm_head = reference
         self.cache = None
+        self.hidden: torch.Tensor | None = None
         self.layers: list[torch.Tensor] = []
         self.selections: dict[int, torch.Tensor] = {}
         text = getattr(self.model, "language_model", self.model)
@@ -514,4 +628,5 @@ class ReferenceRequest:
             input_ids=input_ids.to(device), past_key_values=self.cache, use_cache=True, **inputs
         )
         self.cache = out.past_key_values
-        return self.lm_head(out.last_hidden_state[:, -1]).float()
+        self.hidden = out.last_hidden_state
+        return self.lm_head(self.hidden[:, -1]).float()

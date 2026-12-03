@@ -23,6 +23,7 @@ def read_checkpoint(
     skipped: tuple[str, ...],
     outside: tuple[str, ...],
     load_layer: Callable[[int, dict[str, torch.Tensor]], None],
+    layers: int | None = None,
 ) -> dict[str, torch.Tensor]:
     """Read the tensors of the checkpoint at ``path`` onto ``model.device``, and return those
     outside the layers.
@@ -30,12 +31,14 @@ def read_checkpoint(
     Needs the ``safetensors`` package. A layer's tensors are ``<prefix>layers.<i>.<name>``,
     passed as ``{name: tensor}`` to ``load_layer(i, ...)`` once all of them are read;
     ``outside`` names the tensors outside the layers, and tensors starting with one of
-    ``skipped`` are not read.
+    ``skipped`` are not read. ``layers`` is the number of layers read, ``len(model.layers)``
+    unless given.
     Any other tensor and a layer without tensors raise ``ValueError`` before any tensor is read;
     a tensor ``load_layer`` asks for and does not find raises ``ValueError``.
     """
     from safetensors import safe_open
 
+    layers = len(model.layers) if layers is None else layers
     layer_re = re.compile(rf"{re.escape(prefix)}layers\.(\d+)\.")
     with open(path / "model.safetensors.index.json") as f:
         weight_map: dict[str, str] = json.load(f)["weight_map"]
@@ -46,7 +49,7 @@ def read_checkpoint(
         if name.startswith(skipped):
             continue
         m = layer_re.match(name)
-        known = int(m.group(1)) < len(model.layers) if m else name in outside
+        known = int(m.group(1)) < layers if m else name in outside
         if not known:
             unused.append(name)
             continue
@@ -55,7 +58,7 @@ def read_checkpoint(
             per_layer[int(m.group(1))].add(name)
     if unused:
         raise ValueError(f"unused checkpoint tensors: {sorted(unused)[:8]}")
-    missing = set(range(len(model.layers))) - set(per_layer)
+    missing = set(range(layers)) - set(per_layer)
     if missing:
         raise ValueError(f"the checkpoint holds no tensors of layers {sorted(missing)}")
     tensors: dict[str, torch.Tensor] = {}

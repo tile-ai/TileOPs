@@ -9,7 +9,7 @@ import torch
 
 from models.causal_lm import CausalLM
 from models.glm5_next.config import Glm5NextConfig, Glm5NextMultimodalConfig
-from models.glm5_next.layers import DecoderLayer, Step
+from models.glm5_next.layers import DecoderLayer, MTPLayer, Step
 from models.glm5_next.loader import load_multimodal_weights, load_weights
 from models.glm5_next.ops import ModelOps
 from models.glm5_next.vision import VisionEncoder
@@ -23,29 +23,56 @@ class Glm5NextForCausalLM(CausalLM):
 
     A call at ``start_pos`` 0 clears the decoding state; a later call continues the request
     with one token (a decode step) or several (a chunk of a chunked prefill). A decode phase
-    is whether the step's token closes an indexer pool and whether any pool has closed. The
-    MTP layer is not built.
+    is whether the step's token closes an indexer pool and whether any pool has closed.
+
+    With ``mtp``, the model also builds and loads its MTP layer and keeps each call's
+    normalized last hidden states, ``hidden`` (``[max_seq_len, hidden]`` bfloat16, the call's
+    tokens in its first rows), which :meth:`draft` reads.
     """
 
     config_type = Glm5NextConfig
     load_weights = staticmethod(load_weights)
 
-    def __init__(self, config: Glm5NextConfig, **options: Any) -> None:
+    def __init__(self, config: Glm5NextConfig, *, mtp: bool = False, **options: Any) -> None:
+        """``options`` are :class:`CausalLM`'s; ``mtp`` builds the MTP layer, which the
+        config must have."""
         super().__init__(config, **options)
+        if mtp and config.num_nextn_predict_layers != 1:
+            raise ValueError(
+                f"the model drafts with one MTP layer, the config has "
+                f"{config.num_nextn_predict_layers}"
+            )
         self.ops = ModelOps(config)
         self.layers = [
             DecoderLayer(config, i, self.max_seq_len, self.device)
             for i in range(config.num_hidden_layers)
         ]
+        self.mtp = MTPLayer(config, self.max_seq_len, self.device) if mtp else None
+        if mtp:
+            self.hidden = torch.empty(
+                self.max_seq_len, config.hidden_size, dtype=torch.bfloat16, device=self.device
+            )
         self.embed: torch.Tensor
         self.norm: torch.Tensor
         self.lm_head: torch.Tensor
+        # The first position and the length of the last call, which ran if the request continues
+        # after it, and where the MTP layer resumes.
+        self._call: tuple[int, int] | None = None
+        self._draft_pos = 0
 
     def reset(self) -> None:
         """Clear every layer's decoding state; the next call must start at position 0."""
         for layer in self.layers:
             layer.reset()
+        if self.mtp is not None:
+            self.mtp.reset()
+        self._call, self._draft_pos = None, 0
         super().reset()
+
+    def _continue(self, input_ids: torch.Tensor, start_pos: int) -> int:
+        seqlen = super()._continue(input_ids, start_pos)
+        self._call = start_pos, seqlen
+        return seqlen
 
     def _step(self, start_pos: int, seqlen: int) -> Step:
         return Step.build(start_pos, seqlen, self.config.index_kpool, self.device)
@@ -72,7 +99,50 @@ class Glm5NextForCausalLM(CausalLM):
         h = self.streams(ids)
         for layer in self.layers:
             h = layer(self.ops, h, step)
-        return self.logits(h)
+        if self.mtp is None:
+            return self.logits(h)
+        ops = self.ops
+        x = ops.norm(ops.stream_mean(h), self.norm)
+        self.hidden[: x.shape[0]].copy_(x)
+        return ops.gemm_f32(x[-1:], self.lm_head)
+
+    @torch.inference_mode()
+    def draft(self, next_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
+        """Run the MTP layer over positions ``start_pos`` to ``start_pos + S - 1`` of the last
+        call; return the float32 logits ``[1, vocab_size]`` drafting the token after the last
+        of ``next_ids``.
+
+        ``next_ids`` (``[1, S]``) holds the token after each position: the request's next
+        tokens, the last one chosen from the logits of the position before it. The MTP layer
+        keeps its own decoding state, so it runs a request's positions in order, from 0, each
+        once; it may run fewer positions of a call than the call ran, and resumes after them.
+        Its input is the token embeddings, a multimodal prompt's placeholders included.
+        """
+        if self.mtp is None:
+            raise ValueError("the model was built without its MTP layer (mtp=False)")
+        batch, seqlen = next_ids.shape
+        if batch != 1 or seqlen == 0:
+            raise ValueError(f"draft runs one request's tokens, got shape {tuple(next_ids.shape)}")
+        if self._call is None or self._next_pos != sum(self._call):
+            raise ValueError("draft follows a call of the request")
+        if start_pos != self._draft_pos:
+            raise ValueError(
+                f"the MTP layer continues at position {self._draft_pos}, got {start_pos}"
+            )
+        first, length = self._call
+        if start_pos < first or start_pos + seqlen > first + length:
+            raise ValueError(
+                f"the last call ran positions {first} to {first + length - 1}, the draft "
+                f"positions {start_pos} to {start_pos + seqlen - 1}"
+            )
+        ops = self.ops
+        with torch.accelerator.device_index(self.device.index):
+            embeds = ops.embedding(next_ids[0].to(self.device), self.embed)
+            rows = self.hidden[start_pos - first : start_pos - first + seqlen]
+            x = self.mtp(ops, embeds, rows, self._step(start_pos, seqlen))
+            logits = ops.gemm_f32(x[-1:], self.lm_head)
+        self._draft_pos = start_pos + seqlen
+        return logits
 
 
 class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
