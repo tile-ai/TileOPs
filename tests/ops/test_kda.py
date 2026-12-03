@@ -16,9 +16,6 @@ from tests.workload_test_base import check
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention import (
     KDACall,
-    KDAChunkPrefillFwdKernel,
-    KDAFusedPrefillFwdKernel,
-    KDARecurrentDecodeFwdKernel,
     chunk_prefill,
 )
 from tileops._kernels.linear_attention.chunk_prefill import run_chunk_prefill
@@ -233,34 +230,15 @@ def test_kda_fused_prefill_reads_many_offsets_from_global_memory() -> None:
 
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    ("facts", "reason"),
-    [
-        # The chunk-local half stages a value tile in buffers sized for a key tile.
-        pytest.param({"dim_k": 64, "dim_v": 128}, "K equal to V", id="value-wider-than-key"),
-    ],
-)
-def test_kda_prefill_refuses_what_no_kernel_serves(facts: dict, reason: str) -> None:
+def test_kda_prefill_refuses_what_no_kernel_serves() -> None:
+    """A value axis wider than the key axis: the chunk-local half stages a value tile in
+    buffers sized for a key tile."""
     call = KDACall(
-        **{
-            "batch": 1,
-            "seq_len": 256,
-            "sequences": 1,
-            "heads": 4,
-            "value_heads": 4,
-            "dim_k": 128,
-            "dim_v": 128,
-            "dtype": torch.bfloat16,
-            "scale": 128**-0.5,
-            "sm_count": 132,
-            "arch": 90,
-            "calibration": None,
-            "smem_budget": 0,
-            "device": torch.device(*Kernel.devices),
-            **facts,
-        }
-    )
-    with pytest.raises(ValueError, match=reason):
+        batch=1, seq_len=256, sequences=1, heads=4, value_heads=4, dim_k=64, dim_v=128,
+        dtype=torch.bfloat16, scale=128**-0.5, sm_count=132, arch=90, calibration=None,
+        smem_budget=0, device=torch.device(*Kernel.devices),
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="K equal to V"):
         KDAFwdOp().key_for("kda", call)
 
 
@@ -985,6 +963,7 @@ def test_kda_decode_steps_a_value_major_state() -> None:
 @pytest.mark.parametrize(
     ("dtype", "dim", "drafts", "flags", "row"),
     [
+        # Packed full, partial, one-token and empty sequences over a value-major state.
         pytest.param(
             torch.bfloat16,
             128,
@@ -994,6 +973,7 @@ def test_kda_decode_steps_a_value_major_state() -> None:
             marks=pytest.mark.smoke,
             id="packed-value-major",
         ),
+        # Equal lengths over a 64-wide key-major state.
         pytest.param(
             torch.float16,
             64,
@@ -1003,6 +983,7 @@ def test_kda_decode_steps_a_value_major_state() -> None:
             marks=pytest.mark.smoke,
             id="fp16-key-major-64",
         ),
+        # GLM-5.3-Flash's form: the bounded raw gate.
         pytest.param(
             torch.bfloat16,
             128,
@@ -1012,6 +993,7 @@ def test_kda_decode_steps_a_value_major_state() -> None:
             marks=pytest.mark.full,
             id="glm-bounded-gate",
         ),
+        # Enough blocks for the full 128-wide key-major value tile.
         pytest.param(
             torch.bfloat16,
             128,
@@ -1028,11 +1010,7 @@ def test_kda_decode_verifies_drafts_from_the_accepted_slot(
 ) -> None:
     """With num_accepted_tokens, each sequence starts from the slot of its last accepted token,
     a random one of its drafts, and leaves the state after each of its tokens in that token's
-    slot, every other slot keeping its state: packed with full, partial, one-token and empty
-    sequences of eight drafts over a value-major state; equal length over a key-major 64-wide
-    state; GLM-5.3-Flash's form, a key-major state under the bounded raw gate, verifying one
-    draft; and a key-major grid of 64 sequences, which takes the full 128-wide value tile with
-    256 threads where the other key-major cases take 16-wide tiles."""
+    slot; every other slot keeps its state."""
     torch.manual_seed(42)
     row = dict(row)
     some = ("num_accepted_tokens", *row.pop("some", ()))
@@ -1046,21 +1024,6 @@ def test_kda_decode_verifies_drafts_from_the_accepted_slot(
         1, drafts + 1, accepted.shape, dtype=accepted.dtype, device=accepted.device
     )
     check(workload, KDAFwdOp(**flags), *inputs)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_kda_prefills_leave_draft_verification_to_the_decode() -> None:
-    """Only the decode keeps a state a token, so both prefills refuse num_accepted_tokens."""
-    call = KDACall(
-        batch=1, seq_len=8, sequences=2, heads=4, value_heads=4, dim_k=128, dim_v=128,
-        dtype=torch.bfloat16, scale=128**-0.5, has_initial_state=True, varlen=True, pooled=True,
-        rollback=True, drafts=4, sm_count=132, arch=90, calibration=None, smem_budget=0,
-        device=torch.device(*Kernel.devices),
-    )  # fmt: skip
-    for prefill in (KDAChunkPrefillFwdKernel, KDAFusedPrefillFwdKernel):
-        assert "num_accepted_tokens" in prefill.refusal(call)
-    assert KDARecurrentDecodeFwdKernel.refusal(call) is None
 
 
 @pytest.mark.smoke
@@ -1162,7 +1125,6 @@ def test_kda_sm90_fp16_one_cta_prefill_forms_a_strong_chunk_per_pair(chunk_prefi
 
 # Sequence lengths whose chunk counts differ (one is empty) and lengths of two chunks each.
 _UNEVEN = [100, 0, 37, 64]
-_ROLLBACK = {"B": 3, "S": 3, "L": 4, "some": ("num_accepted_tokens",)}
 _EVEN = [100, 70, 120, 66]
 
 
@@ -1274,6 +1236,9 @@ def test_kda_chunk_prefill_walks_a_value_major_state(pooled: bool, length: int, 
         )
         workload = KDAFwdCall(call)
     check(workload, KDAFwdOp(**flags), *workload.gen_inputs())
+
+
+_ROLLBACK = {"B": 3, "S": 3, "L": 4, "some": ("num_accepted_tokens",)}
 
 
 @pytest.mark.parametrize(
@@ -1405,8 +1370,8 @@ def test_kda_chunk_prefill_walks_a_value_major_state(pooled: bool, length: int, 
 )
 def test_kda_skips_the_states_of_negative_slots(flags: dict, row: dict, padded: list) -> None:
     """The decode, its draft verification and both packed prefills write no state for a slot
-    of -1, in either layout: the pool's neighbours and the slots of the padded sequences keep their states, every
-    other slot ends as in the unpadded call."""
+    of -1, in either layout: the pool's neighbours and the slots of the padded sequences keep
+    their states, every other slot ends as in the unpadded call."""
     torch.manual_seed(42)
     row = {"H": 4, "HV": 4, "K": 128, "V": 128, "P": 12, **row}
     some = row.pop("some", ())

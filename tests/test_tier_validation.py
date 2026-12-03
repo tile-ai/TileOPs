@@ -144,8 +144,13 @@ def test_a_model_test_below_nightly_fails():
         pytest_collection_modifyitems([_item(0, "full", path="tests/models/test_foo.py")])
 
 
-@pytest.mark.parametrize("first_tier", ["smoke", "full"])
-def test_selecting_one_full_case_validates_its_parameter_group(pytester, monkeypatch, first_tier):
+# The node the helper selects on the command line and the one each test expects collected.
+_SELECTED = "tests/ops/test_example.py::test_op[2]"
+
+
+def _collect_one_full_case(pytester, monkeypatch, first_tier: str):
+    """Collect only the second, full case of a two-case op test whose first case is
+    *first_tier*, as an exact node selector does."""
     pytester.makeconftest('pytest_plugins = ("tests.conftest",)')
     source = pytester.path / "tests" / "ops" / "test_example.py"
     source.parent.mkdir(parents=True)
@@ -161,16 +166,21 @@ def test_op(size):
     pass
 """
     )
-    selected = "tests/ops/test_example.py::test_op[2]"
     # The inner session uses the same conftest module as the outer session.
     monkeypatch.setattr(conftest, "_cuda_only_must_fail", False)
     monkeypatch.setattr(conftest, "_run_target", None)
     monkeypatch.setattr(conftest, "_arch_skipped", defaultdict(list))
-    result = pytester.runpytest_inprocess("--collect-only", "-q", selected)
-    if first_tier == "smoke":
-        assert result.ret == pytest.ExitCode.OK
-        assert result.stdout.lines[0] == selected
-        result.stdout.fnmatch_lines(["1 test collected in *"])
-    else:
-        assert result.ret == pytest.ExitCode.USAGE_ERROR
-        result.stderr.fnmatch_lines(["*each test must have at least one smoke case*"])
+    return pytester.runpytest_inprocess("--collect-only", "-q", _SELECTED)
+
+
+def test_selecting_one_full_case_counts_the_unselected_smoke_case(pytester, monkeypatch):
+    result = _collect_one_full_case(pytester, monkeypatch, "smoke")
+    assert result.ret == pytest.ExitCode.OK
+    assert result.stdout.lines[0] == _SELECTED
+    result.stdout.fnmatch_lines(["1 test collected in *"])
+
+
+def test_selecting_one_full_case_still_requires_a_smoke_case(pytester, monkeypatch):
+    result = _collect_one_full_case(pytester, monkeypatch, "full")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*each test must have at least one smoke case*"])

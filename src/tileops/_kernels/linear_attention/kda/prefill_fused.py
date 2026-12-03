@@ -126,8 +126,7 @@ class KDAFusedPrefillFwdKernel(Kernel, KDAFwdInterface):
         num_accepted_tokens: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run every chunk inside its own CTA; see the interface for the tensors."""
-        del num_accepted_tokens
-        del cu_seqlens_cpu, A_log, dt_bias
+        del cu_seqlens_cpu, A_log, dt_bias, num_accepted_tokens
         self._require_devices(q=q, k=k, v=v, g=g, beta=beta)
         batch, seq_len = q.shape[:2]
         H, K = q.shape[2], q.shape[3]
