@@ -1,4 +1,5 @@
-"""Single-token Kimi Delta Attention (KDA) decode over a caller-owned state."""
+"""Kimi Delta Attention (KDA) decode over a caller-owned state: one token a sequence, or each
+sequence's tokens in turn when verifying drafts on a state pool."""
 
 import torch
 
@@ -17,7 +18,8 @@ __all__ = ["KDARecurrentDecodeFwdKernel"]
 
 class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
     """One recurrence step per sequence, in either state layout, in batch order or in the
-    slots of a state pool."""
+    slots of a state pool; with ``num_accepted_tokens``, each sequence's tokens in turn,
+    equal-length or packed, a slot a token."""
 
     supported_archs = [80, 89, 90]
 
@@ -27,6 +29,8 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
         chunked = call.chunk_refusal
         if chunked is not None:
             return chunked
+        if call.rollback:
+            return super().refusal(call)
         if call.seq_len != 1:
             return "serves a single-token step"
         if call.sequences != call.batch:
@@ -40,7 +44,7 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
         return build_entry(
             cls,
             call,
-            batch=call.batch,
+            batch=call.sequences,
             heads=call.heads,
             value_heads=call.value_heads,
             dim_k=call.dim_k,
@@ -52,6 +56,11 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
             lower_bound=call.lower_bound,
             state_v_first=call.state_v_first,
             pooled=call.pooled,
+            rollback=call.rollback,
+            varlen=call.varlen,
+            # A packed call's token count is runtime data; an equal-length one's is built in.
+            tokens=1 if call.varlen else call.seq_len,
+            drafts=call.drafts,
             dtype=call.dtype,
         )
 
@@ -72,6 +81,10 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
         lower_bound: float | None = None,
         state_v_first: bool = False,
         pooled: bool = False,
+        rollback: bool = False,
+        varlen: bool = False,
+        tokens: int = 1,
+        drafts: int = 0,
     ) -> None:
         """Hold the call facts the decode program is built from."""
         super().__init__(device_index=device_index)
@@ -87,6 +100,10 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
         self.lower_bound = lower_bound
         self.state_v_first = state_v_first
         self.pooled = pooled
+        self.rollback = rollback
+        self.varlen = varlen
+        self.tokens = tokens
+        self.drafts = drafts
         self.dtype = dtype
         if state_v_first:
             # The delta-rule decode's value-major block: whole rows, a lane group a row.
@@ -99,6 +116,8 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
             )
             self.threads = 128 if self.value_tile <= 32 else 256
         self.program(self._compile)
+        # A call without offsets hands the program this one-element placeholder for them.
+        self._unread_offsets = torch.zeros(1, dtype=torch.int64, device=self._build_device)
 
     def _compile(self, cfg: dict):
         """The decode program for the call facts this kernel holds."""
@@ -118,6 +137,10 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
             lower_bound=self.lower_bound,
             state_v_first=self.state_v_first,
             pooled=self.pooled,
+            rollback=self.rollback,
+            varlen=self.varlen,
+            tokens=self.tokens,
+            drafts=self.drafts,
         )
 
     @staticmethod
@@ -147,9 +170,10 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
         A_log: torch.Tensor | None = None,
         dt_bias: torch.Tensor | None = None,
         state_indices: torch.Tensor | None = None,
+        num_accepted_tokens: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Advance every sequence by one token; see the interface for the tensors."""
-        del cu_seqlens, cu_seqlens_cpu
+        """Advance every sequence by its tokens; see the interface for the tensors."""
+        del cu_seqlens_cpu
         self._require_devices(q=q, k=k, v=v, g=g, beta=beta)
         batch = q.shape[0]
         HV, V = v.shape[2], v.shape[3]
@@ -166,8 +190,15 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
         gate_params = (
             raw_gate_arguments(self.gate_in_kernel, A_log, dt_bias) or (state.view(-1)[:1],) * 2
         )
-        tokens = packed(q), packed(k), packed(v), packed(g), packed(beta)
         program = self.program(self._compile)
+        if self.rollback:
+            # The tokens are read in the caller's rows, each sequence's in turn.
+            offsets = cu_seqlens if self.varlen else self._unread_offsets
+            o = program(
+                q, k, v, g, beta, state, state_indices, num_accepted_tokens, offsets, *gate_params
+            )
+            return o, state
+        tokens = packed(q), packed(k), packed(v), packed(g), packed(beta)
         if self.pooled:
             # The pool is advanced in place and returned as the final state.
             o = program(*tokens, state, state_indices, *gate_params)

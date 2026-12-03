@@ -7,12 +7,11 @@ from workloads.linear_attention.common import (
     in_call_order,
     log_gates,
     longest_first,
+    on_drafts,
     on_state_pool,
-    read_states,
     sequences,
     small,
     step_sizes,
-    write_states,
 )
 from workloads.numerics import (
     Custom,
@@ -224,9 +223,10 @@ class GDNFwdCall(CallWorkload):
             state_v_first=p["state_v_first"],
         )
         if num_accepted_tokens is not None:
-            return gdn_rollback_ref(
-                q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias,
-                state_indices, num_accepted_tokens, **flags,
+            return on_drafts(
+                lambda *step: gdn_ref(*step, None, None, a_log, dt_bias, **flags),
+                q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, state_indices,
+                num_accepted_tokens,
             )  # fmt: skip
         return on_state_pool(
             lambda state: gdn_ref(
@@ -332,50 +332,6 @@ def gdn_ref(
         state[:running] = live
         output[r.expand_as(t)[valid], t[valid]] = out[valid].to(q.dtype)
     return output, in_call_order(state, order, state_v_first)
-
-
-def gdn_rollback_ref(
-    q,
-    k,
-    v,
-    g,
-    beta,
-    pool,
-    cu_seqlens,
-    cu_seqlens_cpu,
-    a_log,
-    dt_bias,
-    state_indices,
-    num_accepted_tokens,
-    **flags,
-):
-    """The verification of drafts on a state pool: sequence ``n`` starts from slot
-    ``state_indices[n, num_accepted_tokens[n] - 1]`` and the state after its token ``t`` goes
-    to slot ``state_indices[n, t]``; every other slot keeps its state. A slot of -1 is never
-    written, and a sequence starting from one writes none of its slots.
-
-    Each token is one FP32 step of :func:`gdn_ref`, all sequences still running stepping
-    together, so a sequence's tokens see the state exactly as one-token decode calls leave it.
-    """
-    rows, starts, lengths = sequences(q, cu_seqlens, cu_seqlens_cpu)
-    slots = state_indices.long()
-    first = slots[torch.arange(len(lengths), device=q.device), num_accepted_tokens.long() - 1]
-    state = read_states(pool, first)
-    slots = slots.masked_fill((first < 0)[:, None], -1)
-    pool = pool.clone()
-    output = torch.empty_like(v)
-    for t in range(max(lengths, default=0)):
-        live = [n for n, length in enumerate(lengths) if length > t]
-        n = torch.tensor(live, dtype=torch.long, device=q.device)
-        r = torch.tensor([rows[i] for i in live], dtype=torch.long, device=q.device)
-        c = torch.tensor([starts[i] + t for i in live], dtype=torch.long, device=q.device)
-        out, state[n] = gdn_ref(
-            *(x[r, c][:, None] for x in (q, k, v, g, beta)), state[n], None, None, a_log, dt_bias,
-            **flags,
-        )  # fmt: skip
-        output[r, c] = out[:, 0]
-        write_states(pool, slots[n, t], state[n])
-    return output, pool
 
 
 def gated_verification(

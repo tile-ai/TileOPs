@@ -182,6 +182,7 @@ class KDACall(CallSpec):
     # As GDNCall.
     pooled: bool = False
     rollback: bool = False
+    drafts: int = 0
 
     @property
     def chunk_refusal(self) -> str | None:
@@ -195,7 +196,6 @@ class KDACall(CallSpec):
             for name, present in (
                 ("use_beta_sigmoid_in_kernel=True", self.beta_sigmoid),
                 ("allow_neg_eigval=True", self.allow_neg_eigval),
-                ("num_accepted_tokens", self.rollback),
             )
             if present
         ]
@@ -541,6 +541,7 @@ class KDAFwdInterface(KernelInterface):
         A_log: torch.Tensor | None = None,
         dt_bias: torch.Tensor | None = None,
         state_indices: torch.Tensor | None = None,
+        num_accepted_tokens: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the recurrence from *initial_state* over the call's sequence.
 
@@ -569,8 +570,15 @@ class KDAFwdInterface(KernelInterface):
             state_indices: ``int32`` ``(n,)``, passed exactly when ``call.pooled``:
                 sequence ``i`` starts from ``initial_state[state_indices[i]]`` and its
                 final state is written back there. *initial_state* is then a pool of
-                states, one a slot, the slots other than -1 distinct across the call. A slot
-                of -1 is never written, and its sequence's outputs are unspecified.
+                states, one a slot, the slots other than -1 distinct across the call. Under
+                ``call.rollback`` it is ``(n, L)``, one slot a token: the state after token
+                ``t`` of sequence ``i`` is written to ``initial_state[state_indices[i, t]]``,
+                a sequence holding at most ``L`` tokens. A slot of -1 is never written; a
+                sequence starting from it has unspecified outputs and leaves unspecified
+                states in its other slots.
+            num_accepted_tokens: ``int32`` ``(n,)``, passed exactly when ``call.rollback``:
+                sequence ``i`` starts from ``initial_state[state_indices[i, a - 1]]``, ``a``
+                its entry, at least 1 and at most ``L``.
 
         Returns:
             ``(o, final_state)``: a new ``o`` shaped like *v* in ``call.dtype``, and

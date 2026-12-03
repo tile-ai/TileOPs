@@ -43,6 +43,10 @@ def decode_program(
     lower_bound: float | None = None,
     state_v_first: bool = False,
     pooled: bool = False,
+    rollback: bool = False,
+    varlen: bool = False,
+    tokens: int = 1,
+    drafts: int = 1,
 ):
     """Build the decode program for one static packed shape.
 
@@ -50,7 +54,15 @@ def decode_program(
     out value-major, ``[N, HV, V, K]``; *pooled* reads sequence ``n``'s state from slot
     ``slots[n]`` of a state pool and writes the advanced state back there, returning
     only the output.
+
+    *rollback* verifies drafts on the pool: sequence ``n`` starts from slot
+    ``slots[n, accepted[n] - 1]``, runs its tokens in turn on the state it holds in
+    registers, and writes the state after token ``t`` to slot ``slots[n, t]``; ``slots`` is
+    ``[N, drafts]``, which bounds each sequence's tokens. The tokens come *tokens* to a row,
+    or packed in one row at the offsets the program reads under *varlen*.
     """
+    if rollback and not pooled:
+        raise ValueError("a rollback keeps the state after each token in a slot of a pool")
     H, HV, K, V = heads, value_heads, dim_k, dim_v
     BV = min(value_tile, V)
     tiles = V // BV
@@ -68,19 +80,19 @@ def decode_program(
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
     )
     def build():
-        def channel_decay(g, a_log, dt_bias, iseq, ihv, j):
-            """The decay factor of key channel *j*."""
+        def channel_decay(g, a_log, dt_bias, trow, tcol, ihv, j):
+            """The decay factor of key channel *j* of the token at (*trow*, *tcol*)."""
             if gate_in_kernel:
                 return T.exp2(
                     log_decay(
-                        g[0, iseq, ihv, j],
+                        g[trow, tcol, ihv, j],
                         a_log[ihv],
                         dt_bias[ihv * K + j] if has_dt_bias else T.float32(0.0),
                         lower_bound,
                     )
                     * LOG2E
                 )
-            return T.exp2(T.cast(g[0, iseq, ihv, j], accum) * LOG2E)
+            return T.exp2(T.cast(g[trow, tcol, ihv, j], accum) * LOG2E)
 
         def coordinates(block):
             """The value tile, sequence, value head and key head of a block launched in the
@@ -90,14 +102,14 @@ def decode_program(
             return block % tiles, iseq, ihv, ihv // group
 
         @T.macro
-        def stage_rows(q, k, g, a_log, dt_bias, iseq, ih, ihv, tx, q_s, k_s, d_s):
-            """Stage the query, key and decay rows in shared memory."""
+        def stage_rows(q, k, g, a_log, dt_bias, trow, tcol, ih, ihv, tx, q_s, k_s, d_s):
+            """Stage the token's query, key and decay rows in shared memory."""
             for i in T.serial(T.ceildiv(K, threads)):
                 j = tx + i * threads
                 if j < K:
-                    q_s[j] = T.cast(q[0, iseq, ih, j], accum)
-                    k_s[j] = T.cast(k[0, iseq, ih, j], accum)
-                    d_s[j] = channel_decay(g, a_log, dt_bias, iseq, ihv, j)
+                    q_s[j] = T.cast(q[trow, tcol, ih, j], accum)
+                    k_s[j] = T.cast(k[trow, tcol, ih, j], accum)
+                    d_s[j] = channel_decay(g, a_log, dt_bias, trow, tcol, ihv, j)
             T.sync_threads()
 
         @T.macro
@@ -121,80 +133,86 @@ def decode_program(
                 return row_gain(q_s, tx) * scale, row_gain(k_s, tx)
             return scale, 1.0
 
+        def row_of(slots, iseq, slot):
+            """The state row a load or store reads: under rollback *slot*, the pool row the
+            caller bound once for the sequence or its token; else the sequence's own slot or
+            row, formed at its use site, so a build without a pool binds no new local."""
+            return slot if rollback else state_row(slots, iseq)
+
         @T.macro
-        def compute_value_major(q, k, v, g, beta, h0, o, ht, a_log, dt_bias, slots):
-            with T.Kernel(num_seqs * HV * tiles, threads=threads) as (block,):
-                tx = T.get_thread_binding()
-                iv, iseq, ihv, ih = coordinates(block)
-                row = iv * BV + tx // lane_group
-                rank = tx % lane_group
-                q_s = T.alloc_shared([K], accum)
-                k_s = T.alloc_shared([K], accum)
-                d_s = T.alloc_shared([K], accum)
-                state = T.alloc_local([key_chunk], accum)
-                old = T.alloc_var(accum, init=0.0)
-                out = T.alloc_var(accum, init=0.0)
+        def load_value_major(h0, slots, start, iseq, ihv, tile):
+            """Load the block's value rows of the sequence's starting state."""
+            row, rank, _q_s, _k_s, _d_s, state, _old, _out = tile
+            for run in T.serial(key_chunk // key_run):
+                for e in T.vectorized(key_run):
+                    state[run * key_run + e] = h0[
+                        row_of(slots, iseq, start),
+                        ihv,
+                        row,
+                        key_of(rank, run * key_run + e, lane_group, key_run),
+                    ]
 
-                # The state loads go out first, so they are in flight while the block forms its
-                # query, key and decay rows.
-                for run in T.serial(key_chunk // key_run):
-                    for e in T.vectorized(key_run):
-                        state[run * key_run + e] = h0[
-                            state_row(slots, iseq),
-                            ihv,
-                            row,
-                            key_of(rank, run * key_run + e, lane_group, key_run),
-                        ]
-                stage_rows(q, k, g, a_log, dt_bias, iseq, ih, ihv, tx, q_s, k_s, d_s)
-                k_gain = row_gain(k_s, tx) if l2norm else 1.0
+        @T.macro
+        def advance_value_major(
+            q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv, tx,
+            tile,
+        ):  # fmt: skip
+            """Advance the block's value rows by the token at (*trow*, *tcol*), write them to
+            the state row of its *slot* and its output columns to ``o``."""
+            row, rank, q_s, k_s, d_s, state, old, out = tile
+            if rollback:
+                old = 0.0
+                out = 0.0
+            stage_rows(q, k, g, a_log, dt_bias, trow, tcol, ih, ihv, tx, q_s, k_s, d_s)
+            k_gain = row_gain(k_s, tx) if l2norm else 1.0
 
+            for i in T.serial(key_chunk):
+                state[i] = state[i] * d_s[key_of(rank, i, lane_group, key_run)]
+                old += state[i] * k_s[key_of(rank, i, lane_group, key_run)]
+            for stage in T.unroll(lane_group.bit_length() - 1):
+                old += T.shfl_xor(old, 1 << stage, width=lane_group)
+            # The sums run over the raw rows and take the gains after, which keeps one
+            # rounding in the delta below. Under l2norm, a sum whose gained value passes the
+            # FP32 limit is taken again over the normalized row, as the reference sums it;
+            # the warp votes, so its lanes shuffle together.
+            old_gain = T.alloc_var(accum, init=k_gain)
+            if rollback:
+                old_gain = k_gain
+            if l2norm:  # noqa: SIM102
+                if T.all_sync(T.isfinite(old * k_gain)) == 0:
+                    old = 0.0
+                    for i in T.serial(key_chunk):
+                        old += state[i] * (k_s[key_of(rank, i, lane_group, key_run)] * k_gain)
+                    for stage in T.unroll(lane_group.bit_length() - 1):
+                        old += T.shfl_xor(old, 1 << stage, width=lane_group)
+                    old_gain = 1.0
+            written = T.cast(beta[trow, tcol, ihv], accum) * (
+                T.cast(v[trow, tcol, ihv, row], accum) - old * old_gain
+            )
+            for i in T.serial(key_chunk):
+                state[i] = state[i] + k_s[key_of(rank, i, lane_group, key_run)] * k_gain * written
+                out += state[i] * q_s[key_of(rank, i, lane_group, key_run)]
+            for run in T.serial(key_chunk // key_run):
+                for e in T.vectorized(key_run):
+                    ht[
+                        row_of(slots, iseq, slot),
+                        ihv,
+                        row,
+                        key_of(rank, run * key_run + e, lane_group, key_run),
+                    ] = state[run * key_run + e]
+            for stage in T.unroll(lane_group.bit_length() - 1):
+                out += T.shfl_xor(out, 1 << stage, width=lane_group)
+            # The query norm folds after the state stores, off their path.
+            q_gain = row_gain(q_s, tx) * scale if l2norm else scale
+            out *= q_gain
+            if T.all_sync(T.isfinite(out)) == 0:
+                out = 0.0
                 for i in T.serial(key_chunk):
-                    state[i] = state[i] * d_s[key_of(rank, i, lane_group, key_run)]
-                    old += state[i] * k_s[key_of(rank, i, lane_group, key_run)]
-                for stage in T.unroll(lane_group.bit_length() - 1):
-                    old += T.shfl_xor(old, 1 << stage, width=lane_group)
-                # The sums run over the raw rows and take the gains after, which keeps one
-                # rounding in the delta below. Under l2norm, a sum whose gained value passes the
-                # FP32 limit is taken again over the normalized row, as the reference sums it;
-                # the warp votes, so its lanes shuffle together.
-                old_gain = T.alloc_var(accum, init=k_gain)
-                if l2norm:  # noqa: SIM102
-                    if T.all_sync(T.isfinite(old * k_gain)) == 0:
-                        old = 0.0
-                        for i in T.serial(key_chunk):
-                            old += state[i] * (k_s[key_of(rank, i, lane_group, key_run)] * k_gain)
-                        for stage in T.unroll(lane_group.bit_length() - 1):
-                            old += T.shfl_xor(old, 1 << stage, width=lane_group)
-                        old_gain = 1.0
-                written = T.cast(beta[0, iseq, ihv], accum) * (
-                    T.cast(v[0, iseq, ihv, row], accum) - old * old_gain
-                )
-                for i in T.serial(key_chunk):
-                    state[i] = (
-                        state[i] + k_s[key_of(rank, i, lane_group, key_run)] * k_gain * written
-                    )
-                    out += state[i] * q_s[key_of(rank, i, lane_group, key_run)]
-                for run in T.serial(key_chunk // key_run):
-                    for e in T.vectorized(key_run):
-                        ht[
-                            state_row(slots, iseq),
-                            ihv,
-                            row,
-                            key_of(rank, run * key_run + e, lane_group, key_run),
-                        ] = state[run * key_run + e]
+                    out += state[i] * (q_s[key_of(rank, i, lane_group, key_run)] * q_gain)
                 for stage in T.unroll(lane_group.bit_length() - 1):
                     out += T.shfl_xor(out, 1 << stage, width=lane_group)
-                # The query norm folds after the state stores, off their path.
-                q_gain = row_gain(q_s, tx) * scale if l2norm else scale
-                out *= q_gain
-                if T.all_sync(T.isfinite(out)) == 0:
-                    out = 0.0
-                    for i in T.serial(key_chunk):
-                        out += state[i] * (q_s[key_of(rank, i, lane_group, key_run)] * q_gain)
-                    for stage in T.unroll(lane_group.bit_length() - 1):
-                        out += T.shfl_xor(out, 1 << stage, width=lane_group)
-                if rank == 0:
-                    o[0, iseq, ihv, row] = T.cast(out, dtype)
+            if rank == 0:
+                o[trow, tcol, ihv, row] = T.cast(out, dtype)
 
         # Over a key-major state, a lane owns a run of value columns that moves as one 16-byte
         # vector of FP32; the lanes that share a column run split its key rows.
@@ -223,76 +241,174 @@ def decode_program(
                     total[e] += part_s[r, lane * vector + e]
 
         @T.macro
-        def compute(q, k, v, g, beta, h0, o, ht, a_log, dt_bias, slots):
+        def load_key_major(h0, slots, start, iseq, ihv, tile):
+            """Load the block's column runs of the sequence's starting state."""
+            lane, rank, v0, _q_s, _k_s, _d_s, _part_s, state, _part, _written = tile
+            for r in T.unroll(rows_per):
+                for e in T.vectorized(vector):
+                    state[r * vector + e] = h0[
+                        row_of(slots, iseq, start), ihv, rank + r * row_groups, v0 + e
+                    ]
+
+        @T.macro
+        def advance_key_major(
+            q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv, tx,
+            tile,
+        ):  # fmt: skip
+            """Advance the block's column runs by the token at (*trow*, *tcol*), write them to
+            the state row of its *slot* and its output columns to ``o``."""
+            lane, rank, v0, q_s, k_s, d_s, part_s, state, part, written = tile
+            stage_rows(q, k, g, a_log, dt_bias, trow, tcol, ih, ihv, tx, q_s, k_s, d_s)
+            q_gain, k_gain = row_gains(q_s, k_s, tx)
+
+            for e in T.unroll(vector):
+                part[e] = 0.0
+            for r in T.unroll(rows_per):
+                for e in T.unroll(vector):
+                    state[r * vector + e] = state[r * vector + e] * d_s[rank + r * row_groups]
+                    # The gains go into each product, as the normalized rows would: a
+                    # state near the FP32 limit stays finite.
+                    part[e] += state[r * vector + e] * (k_s[rank + r * row_groups] * k_gain)
+            share_sums(part, part_s, rank, lane)
+            sum_ranks(part_s, lane, written)
+            for e in T.unroll(vector):
+                written[e] = T.cast(beta[trow, tcol, ihv], accum) * (
+                    T.cast(v[trow, tcol, ihv, v0 + e], accum) - written[e]
+                )
+                part[e] = 0.0
+            for r in T.unroll(rows_per):
+                for e in T.unroll(vector):
+                    state[r * vector + e] = (
+                        state[r * vector + e] + k_s[rank + r * row_groups] * k_gain * written[e]
+                    )
+                    part[e] += state[r * vector + e] * (q_s[rank + r * row_groups] * q_gain)
+            for r in T.unroll(rows_per):
+                for e in T.vectorized(vector):
+                    ht[row_of(slots, iseq, slot), ihv, rank + r * row_groups, v0 + e] = state[
+                        r * vector + e
+                    ]
+            # Every lane has read the first sums before any lane overwrites them.
+            T.sync_threads()
+            share_sums(part, part_s, rank, lane)
+            if rank == 0:
+                sum_ranks(part_s, lane, written)
+                for e in T.unroll(vector):
+                    o[trow, tcol, ihv, v0 + e] = T.cast(written[e], dtype)
+
+        @T.macro
+        def load(h0, slots, start, iseq, ihv, tile):
+            if state_v_first:
+                load_value_major(h0, slots, start, iseq, ihv, tile)
+            else:
+                load_key_major(h0, slots, start, iseq, ihv, tile)
+
+        @T.macro
+        def advance(
+            q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv, tx, tile
+        ):  # fmt: skip
+            if state_v_first:
+                advance_value_major(
+                    q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv,
+                    tx, tile,
+                )  # fmt: skip
+            else:
+                advance_key_major(
+                    q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv,
+                    tx, tile,
+                )  # fmt: skip
+
+        @T.macro
+        def compute(q, k, v, g, beta, h0, o, ht, a_log, dt_bias, slots, accepted, offsets):
             # The blocks go in the state's memory order, so the blocks resident at once read
             # neighbouring states.
             with T.Kernel(num_seqs * HV * tiles, threads=threads) as (block,):
                 tx = T.get_thread_binding()
                 iv, iseq, ihv, ih = coordinates(block)
-                lane = tx % col_lanes
-                rank = tx // col_lanes
-                v0 = iv * BV + lane * vector
                 q_s = T.alloc_shared([K], accum)
                 k_s = T.alloc_shared([K], accum)
                 d_s = T.alloc_shared([K], accum)
-                # One row of partial sums per lane rank; the second product reuses it.
-                part_s = T.alloc_shared([row_groups, BV], accum)
-                state = T.alloc_local([rows_per * vector], accum)
-                part = T.alloc_local([vector], accum)
-                written = T.alloc_local([vector], accum)
-
-                # The state loads go out first, so they are in flight while the block forms its
-                # query, key and decay rows.
-                for r in T.unroll(rows_per):
-                    for e in T.vectorized(vector):
-                        state[r * vector + e] = h0[
-                            state_row(slots, iseq), ihv, rank + r * row_groups, v0 + e
-                        ]
-                stage_rows(q, k, g, a_log, dt_bias, iseq, ih, ihv, tx, q_s, k_s, d_s)
-                q_gain, k_gain = row_gains(q_s, k_s, tx)
-
-                for e in T.unroll(vector):
-                    part[e] = 0.0
-                for r in T.unroll(rows_per):
-                    for e in T.unroll(vector):
-                        state[r * vector + e] = state[r * vector + e] * d_s[rank + r * row_groups]
-                        # The gains go into each product, as the normalized rows would: a
-                        # state near the FP32 limit stays finite.
-                        part[e] += state[r * vector + e] * (k_s[rank + r * row_groups] * k_gain)
-                share_sums(part, part_s, rank, lane)
-                sum_ranks(part_s, lane, written)
-                for e in T.unroll(vector):
-                    written[e] = T.cast(beta[0, iseq, ihv], accum) * (
-                        T.cast(v[0, iseq, ihv, v0 + e], accum) - written[e]
+                if state_v_first:
+                    # A lane group splits one value row's keys; the rows are the value slice.
+                    tile = (
+                        iv * BV + tx // lane_group,
+                        tx % lane_group,
+                        q_s,
+                        k_s,
+                        d_s,
+                        T.alloc_local([key_chunk], accum),
+                        T.alloc_var(accum, init=0.0),
+                        T.alloc_var(accum, init=0.0),
                     )
-                    part[e] = 0.0
-                for r in T.unroll(rows_per):
-                    for e in T.unroll(vector):
-                        state[r * vector + e] = (
-                            state[r * vector + e] + k_s[rank + r * row_groups] * k_gain * written[e]
-                        )
-                        part[e] += state[r * vector + e] * (q_s[rank + r * row_groups] * q_gain)
-                for r in T.unroll(rows_per):
-                    for e in T.vectorized(vector):
-                        ht[state_row(slots, iseq), ihv, rank + r * row_groups, v0 + e] = state[
-                            r * vector + e
-                        ]
-                # Every lane has read the first sums before any lane overwrites them.
-                T.sync_threads()
-                share_sums(part, part_s, rank, lane)
-                if rank == 0:
-                    sum_ranks(part_s, lane, written)
-                    for e in T.unroll(vector):
-                        o[0, iseq, ihv, v0 + e] = T.cast(written[e], dtype)
+                else:
+                    lane = tx % col_lanes
+                    tile = (
+                        lane,
+                        tx // col_lanes,
+                        iv * BV + lane * vector,
+                        q_s,
+                        k_s,
+                        d_s,
+                        # One row of partial sums per lane rank; the second product reuses it.
+                        T.alloc_shared([row_groups, BV], accum),
+                        T.alloc_local([rows_per * vector], accum),
+                        T.alloc_local([vector], accum),
+                        T.alloc_local([vector], accum),
+                    )
+                if rollback:
+                    # The state starts from the slot of the sequence's last accepted token and
+                    # stays in registers across its tokens, each written to the token's slot.
+                    load(
+                        h0, slots, T.cast(slots[iseq, accepted[iseq] - 1], "int64"), iseq, ihv, tile
+                    )
+                    first = T.cast(offsets[iseq], "int32") if varlen else 0
+                    length = T.cast(offsets[iseq + 1], "int32") - first if varlen else tokens
+                    for t in T.serial(drafts):
+                        if t < length:
+                            # The previous token's lanes have read the rows this one overwrites.
+                            T.sync_threads()
+                            advance(
+                                q, k, v, g, beta, o, ht, a_log, dt_bias, 0 if varlen else iseq,
+                                first + t, slots, iseq, T.cast(slots[iseq, t], "int64"), ih,
+                                ihv, tx, tile,
+                            )  # fmt: skip
+                else:
+                    # The state loads go out first, so they are in flight while the block forms
+                    # its query, key and decay rows.
+                    load(h0, slots, None, iseq, ihv, tile)
+                    advance(
+                        q, k, v, g, beta, o, ht, a_log, dt_bias, 0, iseq, slots, iseq, None, ih,
+                        ihv, tx, tile,
+                    )  # fmt: skip
 
-        body = compute_value_major if state_v_first else compute
+        body = compute
         state_shape = [num_seqs, HV, V, K] if state_v_first else [num_seqs, HV, K, V]
         pool_shape = [T.dynamic("pool"), *state_shape[1:]]
         # A gate parameter a build without the raw gate leaves unread is declared one element
         # wide.
         a_log_shape = [HV] if gate_in_kernel else [1]
         dt_bias_shape = [HV * K if has_dt_bias else HV] if gate_in_kernel else [1]
-        if pooled:
+        if rollback:
+            # The tokens of every sequence: packed in one row, or `tokens` a row.
+            rows = 1 if varlen else num_seqs
+            steps = T.dynamic("tokens") if varlen else tokens
+
+            @T.prim_func
+            def main(
+                q: T.Tensor([rows, steps, H, K], dtype),
+                k: T.Tensor([rows, steps, H, K], dtype),
+                v: T.Tensor([rows, steps, HV, V], dtype),
+                g: T.Tensor([rows, steps, HV, K], dtype),
+                beta: T.Tensor([rows, steps, HV], dtype),
+                h0: T.Tensor(pool_shape, accum),
+                slots: T.Tensor([num_seqs, drafts], "int32"),
+                accepted: T.Tensor([num_seqs], "int32"),
+                offsets: T.Tensor([num_seqs + 1] if varlen else [1], "int64"),
+                a_log: T.Tensor(a_log_shape, "float32"),
+                dt_bias: T.Tensor(dt_bias_shape, "float32"),
+                o: T.Tensor([rows, steps, HV, V], dtype),
+            ):
+                body(q, k, v, g, beta, h0, o, h0, a_log, dt_bias, slots, accepted, offsets)
+        elif pooled:
 
             @T.prim_func
             def main(
@@ -307,7 +423,7 @@ def decode_program(
                 dt_bias: T.Tensor(dt_bias_shape, "float32"),
                 o: T.Tensor([1, num_seqs, HV, V], dtype),
             ):
-                body(q, k, v, g, beta, h0, o, h0, a_log, dt_bias, slots)
+                body(q, k, v, g, beta, h0, o, h0, a_log, dt_bias, slots, None, None)
         else:
 
             @T.prim_func
@@ -323,7 +439,7 @@ def decode_program(
                 o: T.Tensor([1, num_seqs, HV, V], dtype),
                 ht: T.Tensor(state_shape, accum),
             ):
-                body(q, k, v, g, beta, h0, o, ht, a_log, dt_bias, None)
+                body(q, k, v, g, beta, h0, o, ht, a_log, dt_bias, None, None, None)
 
         return main
 
