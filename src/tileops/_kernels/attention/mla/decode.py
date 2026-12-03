@@ -80,15 +80,25 @@ def _uniform_wgmma_bases(code: str) -> str:
 
     A base broadcast from lane 0 is provably uniform, so ptxas keeps the descriptors in
     uniform registers instead of paying an R2UR per WGMMA issue; TileLang cannot express the
-    broadcast. Code without the marker statement is returned unchanged.
+    broadcast. Code without the marker is returned unchanged.
+
+    Raises:
+        RuntimeError: A marked kernel without one bare marker statement, or with no descriptor
+            base the rewrite recognizes.
     """
-    marker = re.compile(rf"^[ \t]*{re.escape(_UNIFORM_BASES_CALL)}\(\);$", re.MULTILINE)
-    if len(marker.findall(code)) != 1:
+    if _UNIFORM_BASES_CALL not in code:
         return code
+    marker = re.compile(rf"^[ \t]*{re.escape(_UNIFORM_BASES_CALL)}\(\);$", re.MULTILINE)
     descriptor_base = re.compile(
         r"(tl::initialize_wgmma_descriptor<[^>]*>\(\w+, )(\(&\(\(\(\w+\*\)\w+\)\[0\]\)\))\);"
     )
-    return descriptor_base.sub(r"\1tileops::warp_uniform_ptr\2);", code)
+    code, bases = descriptor_base.subn(r"\1tileops::warp_uniform_ptr\2);", code)
+    if len(marker.findall(code)) != 1 or bases == 0:
+        raise RuntimeError(
+            f"a kernel marked by {_UNIFORM_BASES_CALL} lacks one bare marker statement or a "
+            "WGMMA descriptor base the rewrite recognizes"
+        )
+    return code
 
 
 chain_cuda_postproc(_uniform_wgmma_bases)
