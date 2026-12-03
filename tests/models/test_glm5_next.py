@@ -627,9 +627,10 @@ def test_mtp_drafts_and_state_match_hf(mtp_checkpoint, chunks, decode_steps, mon
 
 
 @pytest.mark.sm90
-def test_draft_refuses_positions_it_cannot_run(mtp_checkpoint, checkpoint):
+def test_draft_refuses_positions_it_cannot_run(mtp_checkpoint, checkpoint, monkeypatch):
     """``draft`` runs a request's positions in order, each once, within the last call, on a
-    model built with its MTP layer."""
+    model built with its MTP layer, and not after a call that failed once checked, whose
+    hidden states were never written."""
     mine = Glm5NextForCausalLM.from_pretrained(
         mtp_checkpoint, device=run_device(), max_seq_len=64, mtp=True
     )
@@ -648,6 +649,15 @@ def test_draft_refuses_positions_it_cannot_run(mtp_checkpoint, checkpoint):
     # Positions 3 and 4, which the prefill ran and the draft did not, are past.
     with pytest.raises(ValueError, match="last call ran positions 5 to 5"):
         mine.draft(ids[:, 4:6], 3)
+    # A chunk that fails as it runs, after the MTP layer drafted every position before it.
+    mine(ids[:, :5], 0)
+    mine.draft(ids[:, 1:6], 0)
+    with monkeypatch.context() as patch:
+        patch.setattr(mine, "_run", lambda *_: (_ for _ in ()).throw(RuntimeError("failed")))
+        with pytest.raises(RuntimeError, match="failed"):
+            mine(ids[:, 5:8], 5)
+    with pytest.raises(ValueError, match="follows a call"):
+        mine.draft(ids[:, 6:9], 5)
     without = Glm5NextForCausalLM.from_pretrained(checkpoint, device=run_device(), max_seq_len=64)
     without(ids[:, :5], 0)
     with pytest.raises(ValueError, match="without its MTP layer"):
