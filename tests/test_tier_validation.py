@@ -4,15 +4,18 @@ full case that differs from a smoke case only by dtype."""
 
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from tests import conftest
 from tests.conftest import _freeze_value, pytest_collection_modifyitems
 
 pytestmark = pytest.mark.smoke
+pytest_plugins = ("pytester",)
 
 
 def _item(
@@ -29,6 +32,7 @@ def _item(
         path=Path(path),
         name=f"test_op[{index}]",
         originalname="test_op",
+        parent=SimpleNamespace(nodeid=path, stash=pytest.Stash()),
         iter_markers=lambda name=None: iter(()),
         user_properties=[],
         get_closest_marker=lambda name: True if name in markers else None,
@@ -138,3 +142,35 @@ def test_a_nightly_model_test_passes():
 def test_a_model_test_below_nightly_fails():
     with pytest.raises(pytest.UsageError, match="a test under tests/models is nightly"):
         pytest_collection_modifyitems([_item(0, "full", path="tests/models/test_foo.py")])
+
+
+@pytest.mark.parametrize("first_tier", ["smoke", "full"])
+def test_selecting_one_full_case_validates_its_parameter_group(pytester, monkeypatch, first_tier):
+    pytester.makeconftest('pytest_plugins = ("tests.conftest",)')
+    source = pytester.path / "tests" / "ops" / "test_example.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        f"""
+import pytest
+
+@pytest.mark.parametrize("size", [
+    pytest.param(1, marks=pytest.mark.{first_tier}),
+    pytest.param(2, marks=pytest.mark.full),
+])
+def test_op(size):
+    pass
+"""
+    )
+    selected = "tests/ops/test_example.py::test_op[2]"
+    # The inner session uses the same conftest module as the outer session.
+    monkeypatch.setattr(conftest, "_cuda_only_must_fail", False)
+    monkeypatch.setattr(conftest, "_run_target", None)
+    monkeypatch.setattr(conftest, "_arch_skipped", defaultdict(list))
+    result = pytester.runpytest_inprocess("--collect-only", "-q", selected)
+    if first_tier == "smoke":
+        assert result.ret == pytest.ExitCode.OK
+        assert result.stdout.lines[0] == selected
+        result.stdout.fnmatch_lines(["1 test collected in *"])
+    else:
+        assert result.ret == pytest.ExitCode.USAGE_ERROR
+        result.stderr.fnmatch_lines(["*each test must have at least one smoke case*"])
