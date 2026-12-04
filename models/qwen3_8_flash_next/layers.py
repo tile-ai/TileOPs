@@ -1,4 +1,4 @@
-"""Batch-one QwenAtten, gated residual, PLE and GDN components, with deferred weight loading.
+"""Batch-one Flash-Next text components, with deferred weight loading.
 
 Weights use Transformers' state-dict names and layouts. Activations are token-major
 bfloat16, without padding. The caller owns request continuity and resets all
@@ -15,7 +15,7 @@ import torch
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.ops import ModelOps
 
-__all__ = ["PLE", "GatedDeltaNet", "GatedResidual", "QwenAtten", "QwenAttenIndexer", "Step"]
+__all__ = ["PLE", "GatedDeltaNet", "GatedResidual", "MoE", "QwenAtten", "QwenAttenIndexer", "Step"]
 
 
 @dataclass(frozen=True)
@@ -154,6 +154,37 @@ class GatedDeltaNet:
         )
         out = ops.gated_norm(out.view(tokens, self.value_dim), self.norm, None, z)
         return ops.gemm(out, self.out_proj)
+
+
+class MoE:
+    """Bfloat16 routed SwiGLU experts plus a sigmoid-gated shared expert.
+
+    The router projects to bfloat16 before softmax and top-k. Expert weights store
+    gate rows before up rows, [experts, 2 * intermediate, hidden]. This stateless
+    branch returns [tokens, hidden]; the caller's gated residual injects it.
+    """
+
+    def __init__(self, cfg: Qwen3_8FlashNextConfig):
+        self.cfg = cfg
+        self.gate: torch.Tensor
+        self.gate_up: torch.Tensor
+        self.down: torch.Tensor
+        self.shared_gate_up: torch.Tensor
+        self.shared_down: torch.Tensor
+        self.shared_gate: torch.Tensor
+
+    def __call__(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
+        _check_tokens(x, self.cfg.hidden_size)
+        shared, routed = ops.moe(
+            x,
+            ops.gemm(x, self.gate).float(),
+            self.gate_up,
+            self.down,
+            shared_w_gate_up=self.shared_gate_up,
+            shared_w_down=self.shared_down,
+        )
+        gate = ops.sigmoid(ops.gemm(x, self.shared_gate))
+        return ops.add(routed, ops.mul(shared, gate))
 
 
 class GatedResidual:

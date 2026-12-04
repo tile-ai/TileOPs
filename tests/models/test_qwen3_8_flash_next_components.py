@@ -17,6 +17,7 @@ from models.qwen3_8_flash_next.layers import (
     PLE,
     GatedDeltaNet,
     GatedResidual,
+    MoE,
     QwenAtten,
     QwenAttenIndexer,
     Step,
@@ -25,6 +26,7 @@ from models.qwen3_8_flash_next.loader import (
     load_gated_residual,
     load_gdn,
     load_indexer,
+    load_moe,
     load_ple,
     load_qwen_atten,
 )
@@ -40,6 +42,30 @@ from workloads.models.qwen3_8_flash_next import (
 from workloads.models.rounding import check_within_rounding
 
 pytestmark = pytest.mark.nightly
+
+
+@torch.no_grad()
+def test_moe_outputs_match_hf():
+    """All 512 experts at published widths, with multi-token and single-token calls.
+
+    Reusing the component across calls exercises the stateless decode path; the shared
+    expert has a nonconstant sigmoid gate, and routed weights are renormalized top-10.
+    """
+    cfg = Qwen3_8FlashNextConfig()
+    case = make_case("moe", asdict(cfg), 17, run_device())
+    ops, component = ModelOps(cfg), MoE(cfg)
+    weights = case.rounded.state_dict()
+    load_moe(component, weights)
+    assert not weights
+    for x in (case.x, case.x[:1]):
+        actual = component(ops, x)
+        assert actual.shape == x.shape and actual.dtype == x.dtype and actual.device == x.device
+        check_within_rounding(
+            [actual],
+            [case.reference(x.float()[None]).squeeze(0)],
+            [case.rounded(x[None]).squeeze(0)],
+            "MoE routed and gated shared outputs",
+        )
 
 
 @pytest.fixture(scope="module")
@@ -338,8 +364,16 @@ def test_step_token_count_mismatch_does_not_mutate_caches():
 @pytest.mark.parametrize("bad", ["missing", "unused"])
 @torch.no_grad()
 def test_loader_rejects_incomplete_or_unused_tensors(bad):
-    cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128, ple_embed_dim=128)
+    cfg = replace(
+        Qwen3_8FlashNextConfig(),
+        hidden_size=128,
+        ple_embed_dim=128,
+        num_experts=16,
+        moe_intermediate_size=64,
+        shared_expert_intermediate_size=64,
+    )
     for kind, component, loader in (
+        ("moe", MoE(cfg), load_moe),
         ("residual", GatedResidual(cfg), load_gated_residual),
         ("ple", PLE(cfg, run_device()), load_ple),
         ("qwen_atten", QwenAtten(cfg, 3, run_device()), load_qwen_atten),
@@ -361,7 +395,14 @@ def test_loader_rejects_incomplete_or_unused_tensors(bad):
 def component_throughput(monkeypatch, tmp_path):
     """Run a selected CLI row with short prefill/decode sequences on the real components."""
     throughput = importlib.import_module("scripts.model_throughput")
-    cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128, ple_embed_dim=128)
+    cfg = replace(
+        Qwen3_8FlashNextConfig(),
+        hidden_size=128,
+        ple_embed_dim=128,
+        num_experts=16,
+        moe_intermediate_size=64,
+        shared_expert_intermediate_size=64,
+    )
     monkeypatch.setattr(throughput, "Qwen3_8FlashNextConfig", lambda: cfg)
     monkeypatch.setattr(throughput, "PREFILL_LENGTHS", (3, 5))
     monkeypatch.setattr(throughput, "DECODE_STEPS", 2)
@@ -386,6 +427,7 @@ def component_throughput(monkeypatch, tmp_path):
         "ple",
         "indexer",
         "qwen_atten",
+        "moe",
         pytest.param("gdn", marks=pytest.mark.sm90),
     ],
 )
