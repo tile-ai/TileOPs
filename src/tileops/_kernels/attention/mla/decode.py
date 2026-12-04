@@ -429,7 +429,7 @@ def _mla_decode_ws_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dty
                     )
                     T.cp_async_barrier_noinc(bar_k_1_ready[0])
 
-        combine = _split_combine(batch, heads, num_split, dim, dtype, dtype)
+        combine = _split_combine(batch, heads, num_split, dim, dtype, accum_dtype)
 
         @T.prim_func
         def main_split(
@@ -437,7 +437,7 @@ def _mla_decode_ws_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dty
             Q_pe: T.Tensor([batch, heads, pe_dim], dtype),
             KV: T.Tensor([batch, seqlen_kv, kv_head_num, dim], dtype),
             K_pe: T.Tensor([batch, seqlen_kv, kv_head_num, pe_dim], dtype),
-            glse: T.Tensor([batch, heads, num_split], dtype),
+            glse: T.Tensor([batch, heads, num_split], accum_dtype),
             Output_partial: T.Tensor([batch, heads, num_split, dim], dtype),
             Output: T.Tensor([batch, heads, dim], dtype),
         ):
@@ -455,7 +455,7 @@ def _mla_decode_ws_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dty
             Q_pe: T.Tensor([batch, heads, pe_dim], dtype),
             KV: T.Tensor([batch, seqlen_kv, kv_head_num, dim], dtype),
             K_pe: T.Tensor([batch, seqlen_kv, kv_head_num, pe_dim], dtype),
-            glse: T.Tensor([batch, heads, num_split], dtype),
+            glse: T.Tensor([batch, heads, num_split], accum_dtype),
             Output_partial: T.Tensor([batch, heads, num_split, dim], dtype),
             Output: T.Tensor([batch, heads, dim], dtype),
         ):
@@ -685,7 +685,7 @@ class MLADecodeWSKernel(Kernel, MLADecodeFwdInterface):
 
     @property
     def lse_dtype(self) -> torch.dtype:
-        return self.dtype
+        return torch.float32
 
     @property
     def default_config(self) -> dict:
@@ -769,10 +769,6 @@ class MLADecodeMMAKernel(MLADecodeWSKernel):
                 f"pe_dim {call.pe_dim} in {call.dtype}; the device gives {call.smem_budget}"
             )
         return None
-
-    @property
-    def lse_dtype(self) -> torch.dtype:
-        return torch.float32
 
     @property
     def default_config(self) -> dict:
