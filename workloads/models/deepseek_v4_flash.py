@@ -290,15 +290,15 @@ def _official_state_dict(tensors: dict[str, torch.Tensor]) -> dict[str, torch.Te
 @contextlib.contextmanager
 def official_defaults(device: torch.device | str):
     """Make bfloat16 and ``device`` torch's defaults, which the official model is built and run
-    under, and restore the previous ones after."""
-    dtype, previous = torch.get_default_dtype(), torch.get_default_device()
+    under, and restore the previous ones after. The device is a ``torch.device`` context, which
+    leaves no default device behind where none was set before."""
+    dtype = torch.get_default_dtype()
     torch.set_default_dtype(torch.bfloat16)
-    torch.set_default_device(device)
     try:
-        yield
+        with torch.device(device):
+            yield
     finally:
         torch.set_default_dtype(dtype)
-        torch.set_default_device(previous)
 
 
 def official_model(

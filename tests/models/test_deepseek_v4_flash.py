@@ -171,6 +171,18 @@ def _check_decode_state(block, official_block, positions: int) -> None:
         assert rel <= tol, f"{name}: {rel:.3e} relative L2 from the official state, bound {tol:.0e}"
 
 
+def test_official_defaults_leave_no_default_device_behind():
+    """``official_defaults`` makes bfloat16 and the run device torch's defaults only inside it:
+    after it, a factory call writes into an ``out`` on the run device, as it does where no
+    default device was ever set, and the default dtype is the one before it."""
+    dtype, out = torch.get_default_dtype(), torch.empty(2, dtype=torch.long, device=run_device())
+    with official_defaults(run_device()):
+        assert torch.get_default_dtype() == torch.bfloat16
+        assert torch.empty(1).device.type == out.device.type
+    assert torch.get_default_dtype() == dtype
+    assert torch.arange(3, 5, out=out).tolist() == [3, 4]
+
+
 @pytest.mark.sm90
 @pytest.mark.parametrize(
     ("prompt_len", "decode_steps"),

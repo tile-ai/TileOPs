@@ -114,7 +114,9 @@ class Step:
 
     def moved_to(self, start_pos: int) -> Step:
         """This continuing step at ``start_pos``: its tensors rewritten in place."""
-        torch.arange(start_pos, start_pos + self.seqlen, out=self.positions)
+        torch.arange(
+            start_pos, start_pos + self.seqlen, device=self.positions.device, out=self.positions
+        )
         self.starts.fill_(start_pos)
         step = dataclasses.replace(self, start_pos=start_pos)
         step._derive()
