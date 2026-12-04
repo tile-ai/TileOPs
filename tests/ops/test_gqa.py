@@ -1662,8 +1662,16 @@ def test_gqa_varlen_fp8_matches_reference(
 @pytest.mark.sm89
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
-def test_gqa_varlen_fp8_tuned() -> None:
-    """FP8 packed calls supply offsets and scales throughout public autotuning."""
+def test_gqa_varlen_fp8_tuned(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FP8 packed calls supply offsets and scales and launch the tuned program."""
+    compile_program = GQAVarlenFP8FwdKernel._compile
+    launch_compiles = []
+
+    def record_compile(kernel, config):
+        launch_compiles.append(config)
+        return compile_program(kernel, config)
+
+    monkeypatch.setattr(GQAVarlenFP8FwdKernel, "_compile", record_compile)
     workload = GQAVarlenScaledWorkload(
         2,
         [129, 17],
@@ -1680,6 +1688,7 @@ def test_gqa_varlen_fp8_tuned() -> None:
     op = GQAVarlenFwdOp(is_causal=True, out_dtype=torch.float16, target=BUILTIN)
     op.request_tune()
     check(workload, op, *workload.gen_inputs())
+    assert not launch_compiles, "launch should reuse the autotuner's compiled winner"
 
 
 @pytest.mark.sm90

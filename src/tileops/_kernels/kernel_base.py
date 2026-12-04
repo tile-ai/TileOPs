@@ -793,19 +793,31 @@ class Kernel(ABC):
         tuned_kernel = self.tune_jit_kernel(
             jit_kernel, self.autotune_configs, warmup=warmup, rep=rep, seed_config=seed_config
         )
-        self._publish_tuned(
-            self._tuned_config(
-                {
-                    self._AUTOTUNE_PARAM_ALIASES.get(key, key): value
-                    for key, value in tuned_kernel.config.items()
-                }
-            )
+        config = self._tuned_config(
+            {
+                self._AUTOTUNE_PARAM_ALIASES.get(key, key): value
+                for key, value in tuned_kernel.config.items()
+            }
         )
+        self._publish_tuned(config, program=self._tuned_program(tuned_kernel))
 
-    def _publish_tuned(self, config: dict[str, Any]) -> None:
+    def _tuned_program(self, kernel: Any) -> tuple[Callable[..., Any], CompiledProgram] | None:
+        """Return a launch builder and its compiled program when tuning built that exact program."""
+        return None
+
+    def _publish_tuned(
+        self,
+        config: dict[str, Any],
+        *,
+        program: tuple[Callable[..., Any], CompiledProgram] | None = None,
+    ) -> None:
         """Publish a tuned configuration, restoring the replaced one if a build fails before a
-        launch under it completes."""
+        launch under it completes. An already compiled program takes no launch facts."""
         generation = _Generation(config)
+        if program is not None:
+            build, compiled = program
+            key = (id(build.__code__),)
+            generation.programs[key] = compiled
         generation.previous = self.__dict__.get("_generation")
         self._generation = generation
 

@@ -49,6 +49,7 @@ from tileops._kernels.constants import (
     WGMMA_ROWS,
 )
 from tileops._kernels.grouped_tiling import GroupTiling
+from tileops._kernels.kernel_base import CompiledProgram
 
 __all__ = ["GQAVarlenFP8FwdKernel", "GQAVarlenFP8WSFwdKernel"]
 
@@ -1107,6 +1108,10 @@ class GQAVarlenFP8FwdKernel(VarlenKernel):
         return [
             {"block_m": c[0], "block_n": c[1], "num_stages": c[2], "threads": c[3]} for c in configs
         ]
+
+    def _tuned_program(self, kernel: tilelang.JITKernel) -> tuple[Callable, CompiledProgram]:
+        # The tuned program already takes the real packed lengths as runtime inputs.
+        return self._compile, CompiledProgram(kernel)
 
     def forward(
         self,
