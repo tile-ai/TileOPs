@@ -21,6 +21,7 @@ from tileops.gemm import GEMMFwdOp
 from tileops.indexing import EmbeddingFwdOp
 from tileops.linear_attention import GDNFwdOp
 from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
+from tileops.moe import FusedMoESharedExpertFwdOp
 from tileops.norm import RMSNormFwdOp, RMSNormGatedFwdOp
 from tileops.reduction import MeanFwdOp, SumFwdOp
 from tileops.sequence_modeling import NGramHashFwdOp
@@ -34,6 +35,11 @@ class ModelOps:
     def __init__(self, cfg: Qwen3_8FlashNextConfig):
         self.gemm = GEMMFwdOp()
         self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
+        self.moe = FusedMoESharedExpertFwdOp(
+            top_k=cfg.num_experts_per_tok,
+            scoring_func="softmax",
+            renormalize=cfg.norm_topk_prob,
+        )
         self.add, self.mul, self.div = AddFwdOp(), MulFwdOp(), DivFwdOp()
         self.silu, self.sigmoid = SiLUFwdOp(), SigmoidFwdOp()
         self.relu, self.neg = ReLUFwdOp(), NegFwdOp()

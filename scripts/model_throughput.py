@@ -52,6 +52,7 @@ from models.qwen3_8_flash_next.layers import (
     PLE,
     GatedDeltaNet,
     GatedResidual,
+    MoE,
     QwenAtten,
     QwenAttenIndexer,
 )
@@ -447,6 +448,9 @@ def _flash_next(kind: str, device: torch.device) -> dict:
     if kind in ("residual", "final"):
         component = GatedResidual(cfg, use_combine=kind != "final")
         flash_next_loader.load_gated_residual(component, weights)
+    elif kind == "moe":
+        component = MoE(cfg)
+        flash_next_loader.load_moe(component, weights)
     elif kind == "ple":
         component = PLE(cfg, device)
         flash_next_loader.load_ple(component, weights)
@@ -463,6 +467,8 @@ def _flash_next(kind: str, device: torch.device) -> dict:
 
     def call(step: FlashNextStep) -> torch.Tensor:
         x = case.x[step.start_pos : step.end_pos]
+        if kind == "moe":
+            return component(ops, x)
         if kind in ("residual", "final"):
             mixed, injection = component.mix(ops, x)
             if injection is None:
@@ -474,7 +480,7 @@ def _flash_next(kind: str, device: torch.device) -> dict:
         return out[0] if kind == "qwen_atten" else out
 
     def reset() -> None:
-        if kind not in ("residual", "final"):
+        if kind not in ("residual", "final", "moe"):
             component.reset()
 
     def measure(prepare: Callable[[], None], run: Callable[[], list[torch.Tensor]]) -> float:
@@ -521,7 +527,7 @@ _MODELS = {
     "glm5_next/vision": _glm5_next_vision,
     **{
         f"qwen3_8_flash_next/{kind}": functools.partial(_flash_next, kind)
-        for kind in ("residual", "final", "ple", "indexer", "qwen_atten", "gdn")
+        for kind in ("residual", "final", "ple", "indexer", "qwen_atten", "gdn", "moe")
     },
 }
 

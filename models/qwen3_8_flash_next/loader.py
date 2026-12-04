@@ -10,17 +10,41 @@ from models.qwen3_8_flash_next.layers import (
     PLE,
     GatedDeltaNet,
     GatedResidual,
+    MoE,
     QwenAtten,
     QwenAttenIndexer,
 )
 
-__all__ = ["load_gated_residual", "load_gdn", "load_indexer", "load_ple", "load_qwen_atten"]
+__all__ = [
+    "load_gated_residual",
+    "load_gdn",
+    "load_indexer",
+    "load_moe",
+    "load_ple",
+    "load_qwen_atten",
+]
 
 
 def _check_keys(t: dict[str, torch.Tensor], expected: set[str]) -> None:
     missing, unused = expected - t.keys(), t.keys() - expected
     if missing or unused:
         raise ValueError(f"component tensors: missing {sorted(missing)}, unused {sorted(unused)}")
+
+
+def load_moe(component: MoE, t: dict[str, torch.Tensor]) -> None:
+    """Load HF's packed experts and pack the shared gate/up projections once."""
+    names = {
+        "gate": "gate.weight",
+        "gate_up": "experts.gate_up_proj",
+        "down": "experts.down_proj",
+        "shared_down": "shared_expert.down_proj.weight",
+        "shared_gate": "shared_expert_gate.weight",
+    }
+    shared = ("shared_expert.gate_proj.weight", "shared_expert.up_proj.weight")
+    _check_keys(t, set(names.values()) | set(shared))
+    component.shared_gate_up = torch.cat([t.pop(name) for name in shared])
+    for attr, key in names.items():
+        setattr(component, attr, t.pop(key))
 
 
 def load_gdn(component: GatedDeltaNet, t: dict[str, torch.Tensor]) -> None:

@@ -100,6 +100,7 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
         Qwen4ExpTextGatedResidual,
         Qwen4ExpTextPLELayer,
         Qwen4ExpTextRotaryEmbedding,
+        Qwen4ExpTextSparseMoeBlock,
     )
 
     weights_rng = torch.Generator().manual_seed(20261129)
@@ -126,7 +127,10 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
     cfg._attn_implementation = "eager"
     # HF constructors initialize CPU parameters before we replace their values.
     with torch.random.fork_rng(devices=[]):
-        if kind == "gdn":
+        if kind == "moe":
+            module = Qwen4ExpTextSparseMoeBlock(cfg)
+            width = cfg.hidden_size
+        elif kind == "gdn":
             module = Qwen4ExpTextGatedDeltaNet(cfg, 0)
             width = cfg.hidden_size
         elif kind == "qwen_atten":
@@ -140,7 +144,9 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
             width = cfg.hidden_size * cfg.hc_count
     with torch.no_grad():
         for name, parameter in module.named_parameters():
-            if kind == "gdn":
+            if kind == "moe":
+                parameter.normal_(0, parameter.shape[-1] ** -0.5, generator=weights_rng)
+            elif kind == "gdn":
                 # Unit-size projected activations, nonuniform per-head scales, and
                 # decay rates exp(A_log) spanning slow and fast recurrent memory.
                 if name == "A_log":
