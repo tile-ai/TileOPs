@@ -3912,6 +3912,8 @@ class GEMMTMAKernel(Kernel, GEMMFwdInterface):
 
     @classmethod
     def refusal(cls, call: GEMMCall) -> str | None:
+        if call.k == 0:
+            return "the warp-specialized mainloop has no K-tile to run at k=0"
         return _activation_refusal(call) or _tma_misalignment(
             call.m, call.n, call.k, call.dtype, call.trans_a, call.trans_b
         )
