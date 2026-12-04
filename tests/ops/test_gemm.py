@@ -2916,7 +2916,7 @@ def test_gemm_rows_of_half_a_tile_keep_tiles_at_least_64_wide() -> None:
         # Rows the warp-specialized TMA kernel would serve, which at K = 0 never clears its
         # accumulator.
         pytest.param(
-            1024, 1024, torch.bfloat16, False, False, marks=pytest.mark.smoke, id="bf16-no-bias"
+            1024, 1024, torch.bfloat16, False, False, marks=pytest.mark.full, id="bf16-no-bias"
         ),
         # TMA cannot address 63 transposed rows, so every architecture takes the cp.async kernel.
         pytest.param(63, 65, torch.float16, True, True, marks=pytest.mark.full, id="cp-async"),
