@@ -12,25 +12,35 @@ from typing import TYPE_CHECKING
 import torch
 
 from models.causal_lm import FP8Linear
-from models.deepseek_v4_flash.layers import Block, Compressor
+from models.deepseek_v4_flash.layers import Block, Compressor, MTPBlock
 from models.loader import read_checkpoint
 
 if TYPE_CHECKING:
     from models.deepseek_v4_flash.model import DeepseekV4FlashForCausalLM
 
-__all__ = ["load_layer", "load_outside", "load_weights"]
+__all__ = ["load_layer", "load_mtp", "load_outside", "load_weights"]
 
 _SCALE_BLOCK = 128
 
 
 def load_weights(model: DeepseekV4FlashForCausalLM, path: Path) -> None:
     """Read every tensor of the checkpoint at ``path`` onto its layer's device, as
-    :func:`read_checkpoint` does. The MTP layer's tensors are not read."""
+    :func:`read_checkpoint` does, the MTP layer's, ``mtp.0.``, as layer ``n_layers``'s if the
+    model builds it, and not otherwise."""
+    layers, n_experts, mtp = model.config.n_layers, model.config.n_routed_experts, model.mtp
+
+    def fill(i: int, t: dict[str, torch.Tensor]) -> None:
+        if i < layers:
+            load_layer(model.layers[i], t, n_experts)
+        else:
+            assert mtp is not None
+            load_mtp(mtp, t, n_experts)
+
     tensors = read_checkpoint(
         model,
         path,
         prefix="",
-        skipped=("mtp.",),
+        skipped=() if mtp is not None else ("mtp.",),
         outside=(
             "embed.weight",
             "norm.weight",
@@ -39,7 +49,9 @@ def load_weights(model: DeepseekV4FlashForCausalLM, path: Path) -> None:
             "hc_head_scale",
             "hc_head_base",
         ),
-        load_layer=lambda i, t: load_layer(model.layers[i], t, model.config.n_routed_experts),
+        load_layer=fill,
+        layers=layers + (mtp is not None),
+        renamed=("mtp.0.", f"layers.{layers}."),
     )
     load_outside(model, tensors)
 
@@ -80,6 +92,18 @@ def _load_compressor(c: Compressor, t: dict[str, torch.Tensor], prefix: str) -> 
     c.wkv_gate = torch.cat([t.pop(f"{prefix}.wkv.weight"), t.pop(f"{prefix}.wgate.weight")])
     c.ape = t.pop(f"{prefix}.ape")
     c.norm = t.pop(f"{prefix}.norm.weight")
+
+
+def load_mtp(mtp: MTPBlock, t: dict[str, torch.Tensor], n_experts: int) -> None:
+    """Fill the MTP layer, with ``n_experts`` routed experts, from its tensors, named relative
+    to ``mtp.0.``."""
+    mtp.e_proj = _fp8(t, "e_proj")
+    mtp.h_proj = _fp8(t, "h_proj")
+    mtp.enorm = t.pop("enorm.weight")
+    mtp.hnorm = t.pop("hnorm.weight")
+    mtp.norm = t.pop("norm.weight")
+    mtp.hc_head = (t.pop("hc_head_fn"), t.pop("hc_head_scale"), t.pop("hc_head_base"))
+    load_layer(mtp.block, t, n_experts)
 
 
 def load_layer(block: Block, t: dict[str, torch.Tensor], n_experts: int) -> None:

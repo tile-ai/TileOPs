@@ -224,9 +224,9 @@ DEEPSEEK_V4_FLASH_CONFIG = {
 }
 
 
-def _official_args(module: types.ModuleType, config: dict, max_seq_len: int):
-    """The official ``ModelArgs`` of a Hugging Face ``config`` dict for one request, without MTP
-    layers."""
+def _official_args(module: types.ModuleType, config: dict, max_seq_len: int, mtp: bool):
+    """The official ``ModelArgs`` of a Hugging Face ``config`` dict for one request, with its
+    MTP layers if ``mtp``."""
     rope = config["rope_scaling"]
     return module.ModelArgs(
         max_batch_size=1,
@@ -240,7 +240,7 @@ def _official_args(module: types.ModuleType, config: dict, max_seq_len: int):
         moe_inter_dim=config["moe_intermediate_size"],
         n_layers=config["num_hidden_layers"],
         n_hash_layers=config["num_hash_layers"],
-        n_mtp_layers=0,
+        n_mtp_layers=config["num_nextn_predict_layers"] if mtp else 0,
         n_heads=config["num_attention_heads"],
         n_routed_experts=config["n_routed_experts"],
         n_shared_experts=config["n_shared_experts"],
@@ -271,13 +271,14 @@ def _official_args(module: types.ModuleType, config: dict, max_seq_len: int):
     )
 
 
-def _official_state_dict(tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+def _official_state_dict(tensors: dict[str, torch.Tensor], mtp: bool) -> dict[str, torch.Tensor]:
     """Checkpoint tensors in the dtypes the official modules hold, as ``convert.py`` writes
     them, for their ``load_state_dict``: ``wo_a`` dequantized to bfloat16 by its block scale,
-    routed-expert bytes as ``float4_e2m1fn_x2``; MTP tensors and ``wo_a`` scales are dropped."""
+    routed-expert bytes as ``float4_e2m1fn_x2``; ``wo_a`` scales are dropped, and MTP tensors
+    unless ``mtp``."""
     out = {}
     for name, tensor in tensors.items():
-        if name.startswith("mtp.") or name.endswith("wo_a.scale"):
+        if (name.startswith("mtp.") and not mtp) or name.endswith("wo_a.scale"):
             continue
         if name.endswith("wo_a.weight"):
             tensor = dequant_blocks(tensor, tensors[name.replace("weight", "scale")]).bfloat16()
@@ -307,29 +308,31 @@ def official_model(
     max_seq_len: int,
     *,
     rounded: bool = False,
+    mtp: bool = False,
 ):
     """The official ``Transformer`` of ``config``, for one request and holding the checkpoint
     ``tensors``; ``rounded`` rounds its attention probabilities to bfloat16, as its TileLang
-    kernel does. Build and run it under :func:`official_defaults`."""
+    kernel does, and ``mtp`` builds its MTP layers, ``model.mtp``, which share its embedding
+    and head. Build and run it under :func:`official_defaults`."""
     module = _load_official()
     if rounded:
         module.sparse_attn = functools.partial(sparse_attn, p_dtype=torch.bfloat16)
-    model = module.Transformer(_official_args(module, config, max_seq_len))
-    missing, unexpected = model.load_state_dict(_official_state_dict(tensors), strict=False)
-    buffers = ("kv_cache", "freqs_cis", "kv_state", "score_state")
-    assert [m for m in missing if not any(b in m for b in buffers)] == []
+    model = module.Transformer(_official_args(module, config, max_seq_len, mtp))
+    missing, unexpected = model.load_state_dict(_official_state_dict(tensors, mtp), strict=False)
+    unread = ("kv_cache", "freqs_cis", "kv_state", "score_state", ".embed.weight", ".head.weight")
+    assert [m for m in missing if not any(b in m for b in unread)] == []
     assert unexpected == []
     return model
 
 
-def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
+def random_checkpoint(config: dict, seed: int, mtp: bool = False) -> dict[str, torch.Tensor]:
     """Random weights for ``config`` under the official tensor names, dtypes and layouts.
 
     Dense linears are standard normal FP8 codes under one power-of-two scale near ``k ** -0.5``
     per 128x128 block, routed experts uniformly random e2m1 bytes under per-32 power-of-two
     scales near ``k ** -0.5 / 2.9``, 2.9 being the RMS of a uniformly random e2m1 code, each
-    jittered by up to an octave: magnitudes near the published checkpoint's. MTP tensors are
-    not generated.
+    jittered by up to an octave: magnitudes near the published checkpoint's. ``mtp`` adds the
+    MTP layer, ``mtp.0.``, the layer after the decoder's in ``compress_ratios``.
     """
     g = torch.Generator().manual_seed(seed)
 
@@ -371,9 +374,8 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
         t[f"{name}.weight"] = torch.randint(-128, 128, (n, k // 2), generator=g, dtype=torch.int8)
         t[f"{name}.scale"] = pow2_scale((n, k // 32), k**-0.5 / 2.9)
 
-    t["embed.weight"] = normal(config["vocab_size"], dim).bfloat16()
-    for i, ratio in enumerate(config["compress_ratios"][: config["num_hidden_layers"]]):
-        p = f"layers.{i}."
+    def layer(p, i):
+        ratio = config["compress_ratios"][i]
         norm(p + "attn_norm", dim)
         norm(p + "ffn_norm", dim)
         for part in ("attn", "ffn"):
@@ -407,11 +409,27 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
             fp4_expert(f"{p}ffn.experts.{e}.w1", inter, dim)
             fp4_expert(f"{p}ffn.experts.{e}.w3", inter, dim)
             fp4_expert(f"{p}ffn.experts.{e}.w2", dim, inter)
+
+    def hc_head(p):
+        t[p + "hc_head_fn"] = normal(hc, hc * dim, std=0.05)
+        t[p + "hc_head_base"] = normal(hc)
+        t[p + "hc_head_scale"] = normal(1, std=0.05, mean=0.1)
+
+    t["embed.weight"] = normal(config["vocab_size"], dim).bfloat16()
+    n_layers = config["num_hidden_layers"]
+    for i in range(n_layers):
+        layer(f"layers.{i}.", i)
     norm("norm", dim)
     t["head.weight"] = normal(config["vocab_size"], dim, std=dim**-0.5).bfloat16()
-    t["hc_head_fn"] = normal(hc, hc * dim, std=0.05)
-    t["hc_head_base"] = normal(hc)
-    t["hc_head_scale"] = normal(1, std=0.05, mean=0.1)
+    hc_head("")
+    if mtp:
+        p = "mtp.0."
+        layer(p, n_layers)
+        fp8_linear(p + "e_proj", dim, dim)
+        fp8_linear(p + "h_proj", dim, dim)
+        for name in ("enorm", "hnorm", "norm"):
+            norm(p + name, dim)
+        hc_head(p)
     return t
 
 

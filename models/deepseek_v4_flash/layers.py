@@ -17,7 +17,7 @@ from models.causal_lm import FP8Linear
 from models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from models.deepseek_v4_flash.ops import ModelOps, RoPETable
 
-__all__ = ["Attention", "Block", "Compressor", "Indexer", "MoE", "Step"]
+__all__ = ["Attention", "Block", "Compressor", "Indexer", "MTPBlock", "MoE", "Step"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -536,3 +536,40 @@ class Block:
         x = ops.norm(x, self.ffn_norm).view(seqlen, dim)
         x = self.ffn(ops, x, input_ids.view(-1), step)
         return ops.hc_post(x.view(1, seqlen, dim), h, post, comb)
+
+
+class MTPBlock:
+    """The multi-token prediction (MTP) layer, the checkpoint's ``mtp.0``: from the last
+    decoder layer's streams at a position and the embedding of the token after it, the streams
+    whose logits draft the token after that.
+
+    ``h_proj`` projects each ``hnorm``-normalized stream and ``e_proj`` the
+    ``enorm``-normalized embedding, added to every stream, into ``block``, a decoder layer
+    numbered ``n_layers``. ``hc_head`` and ``norm`` collapse its streams as the decoder's do
+    theirs, for the decoder's LM head.
+    """
+
+    def __init__(self, cfg: DeepseekV4FlashConfig, max_seq_len: int, device: torch.device) -> None:
+        self.block = Block(cfg, cfg.n_layers, max_seq_len, device)
+        self.e_proj: FP8Linear
+        self.h_proj: FP8Linear
+        self.enorm: torch.Tensor
+        self.hnorm: torch.Tensor
+        self.norm: torch.Tensor
+        self.hc_head: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+
+    def __call__(
+        self,
+        ops: ModelOps,
+        embeds: torch.Tensor,
+        h: torch.Tensor,
+        input_ids: torch.Tensor,
+        step: Step,
+    ) -> torch.Tensor:
+        """The streams ``[1, S, hc_mult, dim]`` of the positions ``step`` covers, from the
+        last decoder layer's streams ``h`` at them, of that shape, and the embeddings
+        ``embeds`` (``[S, dim]``) of the tokens after them, ``input_ids`` (``[1, S]``)."""
+        dim = h.shape[-1]
+        x = self.h_proj(ops, ops.norm(h, self.hnorm).view(-1, dim)).view(h.shape)
+        e = self.e_proj(ops, ops.norm(embeds, self.enorm))
+        return self.block(ops, x + e.view(1, -1, 1, dim), input_ids, step)
