@@ -351,7 +351,8 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
     """After every call, the MTP layer drafts over the call's positions from the tokens after
     them, the prefill's in two drafts, the second of its last position: the MTP layer's output
     streams, its draft logits over all calls and its window ring, against the official
-    ``MTPBlock``, all fed the unrounded official decoder's last-layer streams. The decoder layer
+    ``MTPBlock``, all fed the unrounded official decoder's last-layer streams, against which
+    the streams the model keeps for the draft are checked first. The decoder layer
     inside takes its input rounded apart, through ``h_proj`` and ``e_proj``, so its window
     ring flips more FP8 codes than a decoder layer fed the official input."""
     path, tensors = checkpoint
@@ -371,16 +372,21 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
             official_model(on_device, _SMALL, max_seq_len, rounded=r, mtp=True)
             for r in (False, True)
         ]
-        last, streams = [None], [None, None]
-        refs[0].layers[-1].register_forward_hook(lambda _m, _args, out: last.__setitem__(0, out))
+        last, streams = [None, None], [None, None]
         for i, ref in enumerate(refs):
+            ref.layers[-1].register_forward_hook(
+                lambda _m, _args, out, i=i: last.__setitem__(i, out)
+            )
             ref.mtp[0].head.register_forward_pre_hook(
                 lambda _m, args, i=i: streams.__setitem__(i, args[0])
             )
-        drafts, hidden = ([], [], []), ([], [], [])
+        drafts, hidden, kept = ([], [], []), ([], [], []), ([], [], [])
         for start, n in calls:
             mine(ids[:, start : start + n], start)
-            refs[0](ids[:, start : start + n], start)
+            for ref in refs:
+                ref(ids[:, start : start + n], start)
+            for i, x in enumerate((mine.hidden, last[0][0], last[1][0])):
+                kept[i].append(x.clone())
             mine.hidden.copy_(last[0][0])
             at = start
             for m in (n - 1, 1) if n > 1 else (1,):
@@ -392,6 +398,7 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
                     drafts[i + 1].append(ref.mtp[0](rows, at, after).float())
                     hidden[i + 1].append(streams[i])
                 at += m
+        check_within_rounding(*kept, "kept last-layer streams")
         check_within_rounding(*hidden, "MTP output streams")
         check_within_rounding(*drafts, "draft logits")
         _check_decode_state(mine.mtp.block, refs[0].mtp[0], prompt_len + decode_steps, 3e-2)
