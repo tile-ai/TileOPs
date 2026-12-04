@@ -363,8 +363,7 @@ def supply_fingerprint(supply_prog: Callable | None) -> str:
     return fingerprint.hexdigest()
 
 
-# How a candidate is read, by the kind of target it is compiled for. Part of the key of every
-# stored result, so a result ranked by another reading is tuned again.
+# The stored result key identifies the timing method and the compilation schedule.
 _DEVICE_BUSY = "median-device-busy-after-l2-read"
 _TILELANG_EVENTS = "tilelang-cuda-events"
 
@@ -492,6 +491,7 @@ class _SupplyKeyedAutoTune(AutoTuneImpl):
     """Include supplier and timing policy in cache keys and use CUPTI on CUDA."""
 
     supply_key: str = ""
+    use_pipeline: bool = False
 
     def _make_jit_compile_func(self, mode: str, args: tuple, kwargs: dict) -> Callable:
         """Compile candidates concurrently, each on a JIT object no other candidate writes.
@@ -518,6 +518,9 @@ class _SupplyKeyedAutoTune(AutoTuneImpl):
         tilelang_key = tuner.generate_cache_key
         on_cuda = tuner.compile_args.target.kind.name == "cuda"
         timing = _DEVICE_BUSY if on_cuda else _TILELANG_EVENTS
+        if on_cuda and self.use_pipeline:
+            # Keep results measured while other candidates compile separate.
+            timing += ":compile-pipeline"
 
         def generate_cache_key(parameters: dict, extra_parameters: dict) -> str:
             key = tilelang_key(parameters, extra_parameters)
@@ -543,6 +546,8 @@ class _SupplyKeyedAutoTune(AutoTuneImpl):
             save(key, result)
 
         def tune(*args: Any, **kwargs: Any) -> Any:
+            if self.use_pipeline:
+                kwargs["use_pipeline"] = True
             try:
                 result = run(*args, **kwargs)
             except Exception as exc:
@@ -559,12 +564,17 @@ class _SupplyKeyedAutoTune(AutoTuneImpl):
         return tuner
 
 
-def autotune(*, supply_prog: Callable | None = None, **kwargs: Any) -> Callable:
+def autotune(
+    *, supply_prog: Callable | None = None, use_pipeline: bool = False, **kwargs: Any
+) -> Callable:
     """``tilelang.autotuner.autotune``, keying each result by the fingerprint of *supply_prog*.
 
     Takes the arguments TileLang's ``autotune`` takes. The key is TileLang's key hashed with
     :func:`supply_fingerprint`, so the in-process and the on-disk cache both miss once the
     supplier changes, and both hit while it does not.
+
+    On CUDA, *use_pipeline* overlaps candidate compilation with timing and uses a
+    separate result key for that timing schedule.
     """
     supply_key = supply_fingerprint(supply_prog)
     tilelang_tune = tilelang_autotune(supply_prog=supply_prog, **kwargs)
@@ -577,6 +587,6 @@ def autotune(*, supply_prog: Callable | None = None, **kwargs: Any) -> Callable:
         )
         impl = tilelang_tune(jit_kernel)
         fields = {f.name: getattr(impl, f.name) for f in dataclasses.fields(AutoTuneImpl)}
-        return _SupplyKeyedAutoTune(**fields, supply_key=supply_key)
+        return _SupplyKeyedAutoTune(**fields, supply_key=supply_key, use_pipeline=use_pipeline)
 
     return decorator

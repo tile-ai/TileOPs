@@ -225,6 +225,8 @@ class Kernel(ABC):
     autotune_configs: list[dict[str, Any]] | None = None
     supported_archs: list[int] | None = None
     kernel: Callable[[dict], Callable]
+    # CUDA architectures where autotuning may compile and time candidates concurrently.
+    _AUTOTUNE_PIPELINE_ARCHS: tuple[int, ...] = ()
     _AUTOTUNE_PARAM_ALIASES = {
         "threads_arg": "threads",
         "npt_arg": "num_per_thread",
@@ -742,6 +744,11 @@ class Kernel(ABC):
         if rename:
             configs = [{rename.get(k, k): v for k, v in cfg.items()} for cfg in configs]
         autotune_kwargs: dict[str, Any] = dict(configs=configs, warmup=warmup, rep=rep)
+        if (
+            self._AUTOTUNE_PIPELINE_ARCHS
+            and self.build_target.arch in self._AUTOTUNE_PIPELINE_ARCHS
+        ):
+            autotune_kwargs["use_pipeline"] = True
         if seeds:
             autotune_kwargs["do_not_specialize"] = list(seeds)
         if supply_prog is self._INHERIT_SUPPLY_PROG:
