@@ -33,21 +33,34 @@ def _uniform_role_branches(code: str) -> str:
 
     ptxas cannot prove a threadIdx.x test uniform across a warp, so the WGMMA descriptors
     inside it stay in ordinary registers; TileLang reads each role's thread range from that
-    form, so the generated CUDA is rewritten instead. Code without the marker statement, or
-    whose branches TileLang emitted differently, is returned unchanged.
+    form, so the generated CUDA is rewritten instead. Code without the marker is returned
+    unchanged.
+
+    Raises:
+        RuntimeError: A marked kernel whose marker statement, or role branches past it, the
+            rewrite does not recognize.
     """
+    if ROLE_INDEX_CALL not in code:
+        return code
     marker = re.compile(rf"^([ \t]*){re.escape(ROLE_INDEX_CALL)}\(\);$", re.MULTILINE)
     role_tests = (
         ("if (256 <= ((int)threadIdx.x)) {", 2),
         ("if (((int)threadIdx.x) < 128) {", 0),
         ("if ((128 <= ((int)threadIdx.x)) && (((int)threadIdx.x) < 256)) {", 1),
     )
-    if len(marker.findall(code)) != 1 or any(code.count(test) != 1 for test, _ in role_tests):
-        return code
-    code = marker.sub(rf"\1const int warpgroup_role = {ROLE_INDEX_CALL}();", code)
+    marks = list(marker.finditer(code))
+    # Only the code past the marker holds the role branches; a thread guard before it, such
+    # as a scan over 128 slots, can print as a role test.
+    branches = code[marks[0].end() :] if len(marks) == 1 else ""
+    if any(branches.count(test) != 1 for test, _ in role_tests):
+        raise RuntimeError(
+            f"a kernel marked by {ROLE_INDEX_CALL} lacks one bare marker statement or, past "
+            "it, one of each 128-thread role test"
+        )
     for test, role in role_tests:
-        code = code.replace(test, f"if (warpgroup_role == {role}) {{")
-    return code
+        branches = branches.replace(test, f"if (warpgroup_role == {role}) {{")
+    head = code[: marks[0].start()]
+    return f"{head}{marks[0][1]}const int warpgroup_role = {ROLE_INDEX_CALL}();{branches}"
 
 
 chain_cuda_postproc(_uniform_role_branches)

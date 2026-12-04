@@ -102,6 +102,14 @@ def test_dsa_paged(row, arch) -> None:
     _check(_call(**row))
 
 
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_dsa_paged_topk_128() -> None:
+    """A topk of 128, whose live-slot scan guard prints as a role branch test in the SM90
+    program."""
+    _check(_call(S_q=1, H=64, K=128, NP=8, PS=64, W=4, cache_lens=[200, 100]))
+
+
 # GLM-5.3-Flash's latent rows: a topk off the 64-slot block, its last block's slots past topk
 # dead; key splits.
 _LATENT = dict(S_q=1, H=64, DK=512, K=2051, NP=80, PS=64, W=40, cache_lens=[2100, 300])
@@ -150,7 +158,8 @@ _SINK_UNSPLIT = dict(
             id="key-tail",
             marks=pytest.mark.full,
         ),
-        # Two 64-head blocks of a query row, each gathering every row.
+        # Two 64-head blocks of a query row, each gathering every row; a topk of 128, whose
+        # live-slot scan guard prints as a role branch test.
         pytest.param(
             dict(S_q=1, H=128, DK=512, K=128, NP=16, PS=64, W=4, cache_lens=[200, 130]),
             id="h128",
