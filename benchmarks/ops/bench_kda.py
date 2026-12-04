@@ -55,47 +55,25 @@ def test_kda_fwd_bench(case) -> None:
         return chunk_kda(q, k, v, g, beta, cu_seqlens_cpu=cu_cpu, safe_gate=safe_gate, **arguments)
 
     slots, accepted = inputs[10:12]
-    if accepted is not None:
-        # FLA's recurrent kernel verifies drafts on the pool itself, through
-        # `fused_recurrent_kda_fwd`: each sequence starts from the slot of its last accepted
-        # token and the state after each token goes to that token's slot. It runs on a private
-        # copy of the pool.
-        recurrent_fla = baseline_module(
-            "fla.ops.kda.fused_recurrent", "fla"
-        ).fused_recurrent_kda_fwd
-
-        def fla_drafts(q, k, v, g, beta, pool, cu, cu_cpu, a_log, dt_bias, slots, accepted):
-            o, _ = recurrent_fla(
-                q, k, v, g, beta, A_log=a_log, dt_bias=dt_bias, scale=scale, initial_state=pool,
-                use_qk_l2norm_in_kernel=params["use_qk_l2norm_in_kernel"],
-                use_gate_in_kernel=params["use_gate_in_kernel"],
-                use_beta_sigmoid_in_kernel=params["use_beta_sigmoid_in_kernel"],
-                allow_neg_eigval=params["allow_neg_eigval"], lower_bound=params["lower_bound"],
-                state_v_first=params["state_v_first"], cu_seqlens=cu, ssm_state_indices=slots,
-                num_accepted_tokens=accepted,
-            )  # fmt: skip
-            return o, pool
-
-        bench.Runner(op, case).compare({FLA_TAG: private_inputs(fla_drafts, inputs, 5)})
-        return
     if slots is None:
         bench.Runner(op, case).compare({FLA_TAG: fla_fn})
         return
 
     # On a state pool each baseline runs on a private copy of the pool. FLA's recurrent kernel
-    # reads and writes the slots of a decode step itself, through `fused_recurrent_kda_fwd`: its
-    # public wrapper drops the slots, and over a longer sequence it stores the state after each
-    # token to a slot of its own. A chunked prefill takes one state a sequence: the call gathers
-    # its sequences' states from the pool and scatters their final states back, as vLLM's KDA
-    # prefill does around its chunked kernel; both copies are timed.
+    # reads and writes the slots itself, through `fused_recurrent_kda_fwd`: its public wrapper
+    # drops the slots. A decode step writes each sequence's slot; a draft verification starts
+    # each sequence from the slot of its last accepted token and writes the state after each
+    # token to that token's slot. A chunked prefill takes one state a sequence: the call
+    # gathers its sequences' states from the pool and scatters their final states back, as
+    # vLLM's KDA prefill does around its chunked kernel; both copies are timed.
     q, k, v, g, beta, pool, cu, *_ = inputs
     decode = q.shape[1] == 1
-    if decode:
+    if decode or accepted is not None:
         recurrent_fla = baseline_module(
             "fla.ops.kda.fused_recurrent", "fla"
         ).fused_recurrent_kda_fwd
 
-        def fla_pool(q, k, v, g, beta, pool, cu, cu_cpu, a_log, dt_bias, slots, _accepted):
+        def fla_pool(q, k, v, g, beta, pool, cu, cu_cpu, a_log, dt_bias, slots, accepted):
             return recurrent_fla(
                 q, k, v, g, beta, A_log=a_log, dt_bias=dt_bias, scale=scale, initial_state=pool,
                 use_qk_l2norm_in_kernel=params["use_qk_l2norm_in_kernel"],
@@ -103,6 +81,7 @@ def test_kda_fwd_bench(case) -> None:
                 use_beta_sigmoid_in_kernel=params["use_beta_sigmoid_in_kernel"],
                 allow_neg_eigval=params["allow_neg_eigval"], lower_bound=params["lower_bound"],
                 state_v_first=params["state_v_first"], cu_seqlens=cu, ssm_state_indices=slots,
+                num_accepted_tokens=accepted,
             )  # fmt: skip
     else:
 
@@ -112,6 +91,10 @@ def test_kda_fwd_bench(case) -> None:
             return o, pool
 
     implementations = {FLA_TAG: private_inputs(fla_pool, inputs, 5)}
+    if accepted is not None:
+        # The vLLM adapters below map one pool slot a sequence, not one a token.
+        bench.Runner(op, case).compare(implementations)
+        return
     # vLLM keeps the state value-major, the layout of its pool, and reads the gate and the step
     # size transformed, as every pool row of the manifest has them.
     l2norm = params["use_qk_l2norm_in_kernel"]

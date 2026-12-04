@@ -134,15 +134,14 @@ def decode_program(
             return scale, 1.0
 
         def row_of(slots, iseq, slot):
-            """The state row a load or store reads: under rollback *slot*, the pool row the
-            caller bound once for the sequence or its token; else the sequence's own slot or
-            row, formed at its use site, so a build without a pool binds no new local."""
+            """The state row a load or store reads: *slot* under rollback, else the sequence's
+            slot or row, formed at its use site so a build without a pool binds no new local."""
             return slot if rollback else state_row(slots, iseq)
 
         @T.macro
         def load_value_major(h0, slots, start, iseq, ihv, tile):
             """Load the block's value rows of the sequence's starting state."""
-            row, rank, _q_s, _k_s, _d_s, state, _old, _out = tile
+            row, rank, _q_s, _k_s, _d_s, state = tile
             for run in T.serial(key_chunk // key_run):
                 for e in T.vectorized(key_run):
                     state[run * key_run + e] = h0[
@@ -159,10 +158,9 @@ def decode_program(
         ):  # fmt: skip
             """Advance the block's value rows by the token at (*trow*, *tcol*), write them to
             the state row of its *slot* and its output columns to ``o``."""
-            row, rank, q_s, k_s, d_s, state, old, out = tile
-            if rollback:
-                old = 0.0
-                out = 0.0
+            row, rank, q_s, k_s, d_s, state = tile
+            old = T.alloc_var(accum, init=0.0)
+            out = T.alloc_var(accum, init=0.0)
             stage_rows(q, k, g, a_log, dt_bias, trow, tcol, ih, ihv, tx, q_s, k_s, d_s)
             k_gain = row_gain(k_s, tx) if l2norm else 1.0
 
@@ -176,8 +174,6 @@ def decode_program(
             # FP32 limit is taken again over the normalized row, as the reference sums it;
             # the warp votes, so its lanes shuffle together.
             old_gain = T.alloc_var(accum, init=k_gain)
-            if rollback:
-                old_gain = k_gain
             if l2norm:  # noqa: SIM102
                 if T.all_sync(T.isfinite(old * k_gain)) == 0:
                     old = 0.0
@@ -304,7 +300,8 @@ def decode_program(
 
         @T.macro
         def advance(
-            q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv, tx, tile
+            q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv, tx,
+            tile,
         ):  # fmt: skip
             if state_v_first:
                 advance_value_major(
@@ -336,8 +333,6 @@ def decode_program(
                         k_s,
                         d_s,
                         T.alloc_local([key_chunk], accum),
-                        T.alloc_var(accum, init=0.0),
-                        T.alloc_var(accum, init=0.0),
                     )
                 else:
                     lane = tx % col_lanes
@@ -380,7 +375,6 @@ def decode_program(
                         ihv, tx, tile,
                     )  # fmt: skip
 
-        body = compute
         state_shape = [num_seqs, HV, V, K] if state_v_first else [num_seqs, HV, K, V]
         pool_shape = [T.dynamic("pool"), *state_shape[1:]]
         # A gate parameter a build without the raw gate leaves unread is declared one element
@@ -407,7 +401,7 @@ def decode_program(
                 dt_bias: T.Tensor(dt_bias_shape, "float32"),
                 o: T.Tensor([rows, steps, HV, V], dtype),
             ):
-                body(q, k, v, g, beta, h0, o, h0, a_log, dt_bias, slots, accepted, offsets)
+                compute(q, k, v, g, beta, h0, o, h0, a_log, dt_bias, slots, accepted, offsets)
         elif pooled:
 
             @T.prim_func
@@ -423,7 +417,7 @@ def decode_program(
                 dt_bias: T.Tensor(dt_bias_shape, "float32"),
                 o: T.Tensor([1, num_seqs, HV, V], dtype),
             ):
-                body(q, k, v, g, beta, h0, o, h0, a_log, dt_bias, slots, None, None)
+                compute(q, k, v, g, beta, h0, o, h0, a_log, dt_bias, slots, None, None)
         else:
 
             @T.prim_func
@@ -439,7 +433,7 @@ def decode_program(
                 o: T.Tensor([1, num_seqs, HV, V], dtype),
                 ht: T.Tensor(state_shape, accum),
             ):
-                body(q, k, v, g, beta, h0, o, ht, a_log, dt_bias, None, None, None)
+                compute(q, k, v, g, beta, h0, o, ht, a_log, dt_bias, None, None, None)
 
         return main
 
