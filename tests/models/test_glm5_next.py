@@ -17,7 +17,7 @@ from models.glm5_next import (
     Glm5NextForConditionalGeneration,
     Glm5NextMultimodalConfig,
 )
-from models.glm5_next.layers import Indexer, KimiDeltaAttention
+from models.glm5_next.layers import Indexer, KimiDeltaAttention, Step
 from tests.models.conftest import Recorded
 from workloads.device import run_device
 from workloads.models.checkpoint import read_tensors, write_checkpoint
@@ -486,6 +486,18 @@ def test_generate_takes_the_hf_argmax(checkpoint):
             check_argmax_within_rounding(
                 token, exact(step, pos)[0], rounded(step, pos)[0], f"position {pos}"
             )
+
+
+def test_a_step_moves_under_another_default_device():
+    """A step moved to a later position rewrites its tensors on their device whatever torch's
+    default device is, as when an earlier test in the process left it on the CPU."""
+    device = torch.device(run_device())
+    step = Step.build(5, 2, 4, device)
+    with torch.device("cpu"):
+        moved = step.moved_to(7)
+    assert moved.positions is step.positions and moved.positions.device.type == device.type
+    assert moved.positions.tolist() == [7, 8] and moved.starts.tolist() == [7]
+    assert moved.pools_seen.tolist() == [[2, 2]]
 
 
 @pytest.mark.sm90
