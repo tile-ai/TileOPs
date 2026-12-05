@@ -1659,6 +1659,54 @@ def test_gqa_varlen_fp8_matches_reference(
     check(workload, op, *inputs)
 
 
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("seqlens", "heads", "heads_kv"),
+    [
+        pytest.param([512] * 2, 16, 4, marks=pytest.mark.smoke, id="uniform-causal"),
+        # Long enough that the two streams' launches run at the same time.
+        pytest.param([4096] * 8, 32, 8, marks=pytest.mark.full, id="overlapping"),
+    ],
+)
+def test_gqa_varlen_fp8_calls_overlapping_on_two_streams_each_claim_every_item(
+    seqlens: list[int], heads: int, heads_kv: int
+) -> None:
+    """A warm op launched on two streams at once claims each stream's items from that
+    stream's counter, so neither call takes the other's."""
+    workload = GQAVarlenScaledWorkload(
+        len(seqlens),
+        seqlens,
+        seqlens,
+        heads,
+        heads_kv,
+        128,
+        True,
+        -1,
+        -1,
+        torch.float8_e4m3fn,
+        out_dtype=torch.bfloat16,
+    )
+    inputs = workload.gen_inputs()
+    op = GQAVarlenFwdOp(is_causal=True, out_dtype=torch.bfloat16, target=BUILTIN)
+    check(workload, op, *inputs)
+    expected = op(*inputs)
+    streams = (torch.cuda.Stream(), torch.cuda.Stream())
+    for stream in streams:
+        stream.wait_stream(torch.cuda.current_stream())
+    # The first round fills each stream's allocator pool, so the second allocates its outputs
+    # without a synchronizing cudaMalloc between the launches.
+    for _ in range(2):
+        outputs = []
+        for _ in range(4):
+            for stream in streams:
+                with torch.cuda.stream(stream):
+                    outputs.append(op(*inputs))
+        torch.cuda.synchronize()
+    for output in outputs:
+        torch.testing.assert_close(output, expected)
+
+
 @pytest.mark.sm89
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
