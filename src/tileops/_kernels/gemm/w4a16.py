@@ -397,7 +397,8 @@ def _legal_configs(m: int, n: int, k: int, group_size: int, sms: int | None = No
                         if num_stages > max(k_iters, _CONFIG_SPACE.stages[0]):
                             continue
                         for split_k in _CONFIG_SPACE.split_ks:
-                            if split_k > 1 and k_iters // split_k < 2:
+                            # The builder takes 1 to ``k_iters`` slices.
+                            if split_k > k_iters or (split_k > 1 and k_iters // split_k < 2):
                                 continue
                             smem = _smem_bytes(
                                 block_m,

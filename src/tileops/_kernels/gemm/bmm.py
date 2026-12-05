@@ -784,6 +784,8 @@ class BMMPersistentKernel(TemplateKernel, BMMFwdInterface):
         band = cls._PERSISTENT_BANDS.get(call.calibration)
         if band is None:
             return "has no persistent band for this board"
+        if call.k == 0:
+            return "the batched template needs at least one K step"
         # TMA addresses the K-contiguous operands and the output row in 16-byte steps.
         step = 16 // call.dtype.itemsize
         if call.n % step != 0 or call.k % step != 0:
