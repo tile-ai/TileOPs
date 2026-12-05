@@ -804,81 +804,30 @@ def test_conv1d_graph_reads_updated_inference_weights() -> None:
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
-    "op_cls, conv, x_shape, w_shape, stride, groups, kernel_name",
+    "x_shape, w_shape, stride, groups",
     [
-        pytest.param(
-            Conv1dFwdOp,
-            F.conv1d,
-            (1, 32, 256),
-            (64, 32, 3),
-            2,
-            1,
-            "Conv1dKernel",
-            marks=pytest.mark.smoke,
-            id="conv1d",
-        ),
-        pytest.param(
-            Conv2dFwdOp,
-            F.conv2d,
-            (5, 96, 9, 9),
-            (64, 96, 3, 3),
-            1,
-            1,
-            "Conv2dKernel",
-            marks=pytest.mark.full,
-            id="conv2d",
-        ),
-        pytest.param(
-            Conv3dFwdOp,
-            F.conv3d,
-            (1, 32, 2, 4, 4),
-            (64, 32, 3, 3, 3),
-            1,
-            1,
-            "Conv3dKernel",
-            marks=pytest.mark.full,
-            id="conv3d",
-        ),
-        # 16-byte weight rows, which the weight copy loads through TMA.
-        pytest.param(
-            Conv2dFwdOp,
-            F.conv2d,
-            (1, 256, 16, 16),
-            (256, 8, 3, 3),
-            1,
-            32,
-            "GroupConv2dKernel",
-            marks=pytest.mark.full,
-            id="conv2d-grouped",
-        ),
-        pytest.param(
-            Conv3dFwdOp,
-            F.conv3d,
-            (1, 256, 4, 8, 8),
-            (256, 8, 3, 3, 3),
-            1,
-            32,
-            "GroupConv3dKernel",
-            marks=pytest.mark.full,
-            id="conv3d-grouped",
+        pytest.param((1, 32, 256), (64, 32, 3), 2, 1, marks=pytest.mark.smoke),
+        *(
+            pytest.param(*case, marks=pytest.mark.full)
+            for case in [
+                ((5, 96, 9, 9), (64, 96, 3, 3), 1, 1),
+                ((1, 32, 2, 4, 4), (64, 32, 3, 3, 3), 1, 1),
+                # 16-byte weight rows, which a warp-specialized build loads through TMA.
+                ((1, 256, 16, 16), (256, 8, 3, 3), 1, 32),
+                ((1, 256, 4, 8, 8), (256, 8, 3, 3, 3), 1, 32),
+            ]
         ),
     ],
 )
-def test_conv_gather_kernels_publish_the_data_tile(
-    op_cls, conv, x_shape, w_shape, stride, groups, kernel_name
-) -> None:
-    """The gathering kernels write the data tile with ordinary stores, which a cp.async
-    arrive on the stage barrier does not publish to the GEMM that reads the tile."""
+def test_conv_gather_kernels_publish_the_data_tile(x_shape, w_shape, stride, groups) -> None:
+    """A cp.async stage arrive does not publish the gathered data tile's ordinary stores."""
     from tileops.backend import BUILTIN
 
+    rank = len(x_shape) - 2
+    op_cls = (Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp)[rank - 1]
     op = op_cls(stride=stride, padding=1, groups=groups, target=BUILTIN)
     x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
-    weight = torch.randn(*w_shape, device=run_device(), dtype=torch.float16)
-    out = op(x, weight)
-    ref = conv(x, weight, stride=stride, padding=1, groups=groups)
-    compare_outputs(out, ref, convolution_verification(out.dtype))
+    op(x, torch.randn(*w_shape, device=run_device(), dtype=torch.float16))
     (kernel,) = op.iter_kernels()
-    assert type(kernel).__name__ == kernel_name
-    # The race leaves no trace in the output, so the program's source is the evidence.
-    source = kernel.kernel(**kernel.config).get_kernel_source()
-    assert "cp_async_arrive_noinc" not in source
+    assert type(kernel).__name__ == f"{'Group' if groups > 1 else ''}Conv{rank}dKernel"
+    assert "cp_async_arrive_noinc" not in kernel.kernel(**kernel.config).get_kernel_source()

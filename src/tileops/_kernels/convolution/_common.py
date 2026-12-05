@@ -2,6 +2,7 @@
 
 import itertools
 
+import tilelang
 import tilelang.language as T
 import torch
 
@@ -11,6 +12,14 @@ from tileops._kernels.kernel_base import Kernel
 # The panel every convolution kernel's block swizzle groups blocks into: a power of two so the
 # block remap divides by shift, and the narrowest one because long grids lose as it widens.
 SWIZZLE_PANEL = 2
+
+# FIXME(staged-rollout): the gathering kernels build without warp specialization
+#
+# Broken invariant: the stage barrier publishes every store to the stage's buffers.
+# Why: the warp-specialized producer arrives with cp.async.mbarrier.arrive.noinc, which does
+#      not publish the ordinary stores of the gathered data tile.
+# Cleanup: drop this config and its uses once tile-ai/tilelang#3641 is fixed.
+NO_WARP_SPECIALIZATION = {tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True}
 
 
 @T.macro

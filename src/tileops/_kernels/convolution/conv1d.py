@@ -8,6 +8,7 @@ import torch
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.convolution._common import (
+    NO_WARP_SPECIALIZATION,
     SWIZZLE_PANEL,
     conv_autotune_configs,
     conv_num_stages,
@@ -49,15 +50,7 @@ def _conv1d_kernel(
     @tilelang.jit(
         out_idx=[2],
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
-        pass_configs={
-            # FIXME(staged-rollout): warp specialization is off
-            #
-            # Broken invariant: the stage barrier publishes every store to the stage's buffers.
-            # Why: the warp-specialized producer arrives with cp.async.mbarrier.arrive.noinc,
-            #      which does not publish the ordinary stores of the gathered data tile.
-            # Cleanup: drop this pass config once tile-ai/tilelang#3641 is fixed.
-            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
-        },
+        pass_configs=NO_WARP_SPECIALIZATION,
     )
     def _conv1d_func(
         block_m: int,
