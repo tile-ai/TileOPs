@@ -156,6 +156,7 @@ def _calibration(calibration: str | None) -> _Calibration | None:
                 ("coop2_swap_3stage", 1.36),
                 ("fill", 0.58),
                 ("fill_one", 0.524),
+                ("pair", 1.16),
                 ("simple", 0.763),
                 ("splitk", 0.904),
             ),
@@ -180,6 +181,7 @@ class _Cand:
     block_k: int
     num_stages: int
     split_k: int = 1
+    cluster_k: int = 1
     stage_n: int = 0
     panel_size: int = 16
     cluster_m: int = 1
@@ -194,7 +196,7 @@ class _Cand:
 
 
 # The structures the basic or split-K launch path runs, which carry no structure flag.
-_UNFLAGGED = ("basic", "splitk", "fill")
+_UNFLAGGED = ("basic", "splitk", "fill", "pair")
 # The config keys each structure's launch reads; a fill tile is a cluster launch without a
 # panel swizzle (its panel_size is 0).
 _BASIC_KEYS = ("block_m", "block_n", "block_k", "num_stages", "panel_size", "split_k")
@@ -202,6 +204,7 @@ _CONFIG_KEYS = {
     "basic": _BASIC_KEYS,
     "splitk": _BASIC_KEYS,
     "fill": (*_BASIC_KEYS, "cluster_m"),
+    "pair": (*_BASIC_KEYS, "cluster_k"),
     "simple": (
         "block_m",
         "block_n",
@@ -340,7 +343,7 @@ def _enumerate(
     wave_15_16 = -(-15 * sm_count // 16)
     one_wave = None
     if nt and (m % 128 == 0 or m % 128 > 64):
-        widths = (64, 128, 144, 160, 176, 192, 224, 240, 256)
+        widths = (64, 128, *_HELPER_WIDTHS, 256)
         fits = [w for w in widths if rows * math.ceil(n / w) <= sm_count]
         if fits and rows * math.ceil(n / fits[0]) >= wave_15_16:
             one_wave = fits[0]
@@ -378,6 +381,8 @@ def _enumerate(
                     for sk in (2, 4, 8):
                         if k_iters % sk == 0 and k_iters // sk >= 4 and mn_tiles * sk >= min_ctas:
                             out.append(_Cand("coop2_splitk", 128, bn, bk, ns_sk, split_k=sk))
+    if nt and out_bytes == 4:
+        out += _pair_cands(m, n, k, sm_count)
     fill = _fill_cand(m, n, k, sm_count, out_bytes) if nt else None
     if fill is not None:
         out.append(fill)
@@ -404,6 +409,31 @@ def _enumerate(
             # Three stages cannot hide mixed-width tiles; require whole uniform tiles.
             if ns >= _COOP2_SWAP_FULL_RING or (ns >= 3 and m % bn == 0):
                 out.append(_Cand("coop2_swap", 256, bn, 64, ns))
+    return out
+
+
+# The 64-row widths ``dense_wgmma_helper.h`` issues as one WGMMA that 256 does not divide.
+_HELPER_WIDTHS = (144, 160, 176, 192, 224, 240)
+
+
+def _pair_cands(m: int, n: int, k: int, sm_count: int) -> list:
+    """The ``cluster_k = 2`` tiles at each helper width that divides ``n`` and fits the pair
+    grid in one wave.
+
+    Why: a padded column tile's partly out-of-bounds B boxes slow every K step."""
+    k_steps = -(-k // 64)
+    # Why: each CTA keeps the 4-step floor a split-K slice has.
+    if k_steps % 2 or k_steps // 2 < 4:
+        return []
+    out = []
+    for bn in _HELPER_WIDTHS:
+        if n % bn or -(-m // 64) * (n // bn) * 2 > sm_count:
+            continue
+        # The staging is the half-width float32 C tile plus the peer's half-width landing.
+        ns = _ring_budget(64 * bn * 4, bn) // ((64 + bn) * 64 * 2)
+        # Why: a tile below 128 x 192 needs 4 stages, as for the basic tiles.
+        if ns >= 4:
+            out.append(_Cand("pair", 64, bn, 64, ns, cluster_k=2, panel_size=0))
     return out
 
 
@@ -689,7 +719,8 @@ def _score_us(
         return n * k * 2 / rate
     if cd.structure == "coop2_swap":
         m, n = n, m
-    bm, bn, sk = cd.block_m, cd.block_n, cd.split_k
+    # The CTAs a tile's K steps are split over: a split-K grid's, or a pair's.
+    bm, bn, sk = cd.block_m, cd.block_n, cd.split_k * cd.cluster_k
     elem, elem_out = 2, out_bytes
     num_blocks = math.ceil(m / bm) * math.ceil(n / bn) * sk
     num_waves = math.ceil(num_blocks / sm_count)
@@ -708,7 +739,7 @@ def _score_us(
     issue_us = (k_exp / cd.block_k) * num_waves * cal.issue_ns * 1e-3
 
     us = max(tc_us, l1_us, l2_us) / wave_eff + issue_us
-    if sk > 1:
+    if cd.split_k > 1:
         red_bytes = sk * m * n * 4 + m * n * elem_out
         us += red_bytes / (cal.reduce_tbps * 1e6)
     # A 3-stage swap ring takes its own factor: it scores fewer bytes and K steps than a

@@ -201,11 +201,13 @@ def _gemm_kernel(
     ``tma_misalignment``. Traced builds append a ``slots`` output after C.
     *has_bias* builds the program taking ``bias[n]`` before C. C is *out_dtype*, or
     *dtype* when it is ``None``. ``cluster_m`` launches that many M tiles of one N
-    column as a cluster, so the SMs reading the same B tile run together.
+    column as a cluster, so the SMs reading the same B tile run together. ``cluster_k = 2``
+    splits a tile's K steps over a 2-CTA cluster that sums the float32 partials in shared
+    memory.
 
     Returns:
         JIT factory taking ``(block_m, block_n, block_k, num_stages, panel_size,
-        cluster_m)``."""
+        cluster_m, cluster_k)``."""
     accum_dtype = "float"
     c_dtype = out_dtype or dtype
     wgmma_dtype = "kBFloat16" if dtype == "bfloat16" else "kFloat16"
@@ -213,7 +215,10 @@ def _gemm_kernel(
     @tilelang.jit(
         out_idx=trace.out_idx(1, traced),
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("dense_wgmma_helper.h")],
+        compile_flags=[
+            *CUDA_BF16_COMPILE_FLAGS,
+            *csrc_include("cluster_partials.h", "dense_wgmma_helper.h"),
+        ],
     )
     def _gemm_func(
         block_m: int = 128,
@@ -222,10 +227,16 @@ def _gemm_kernel(
         num_stages: int = 3,
         panel_size: int = 10,
         cluster_m: int = 1,
+        cluster_k: int = 1,
     ) -> Callable:
         # One TMA producer and one WGMMA consumer warpgroup; the barrier counts assume it.
         threads = 256
         k_iters = T.ceildiv(k, block_k)
+        # The K steps one CTA of a cluster_k pair runs, and the columns it stores.
+        k_slice = k_iters // cluster_k
+        out_n = block_n // cluster_k
+        num_accum_regs = (block_m * block_n) // WARPGROUP_THREADS
+        half_regs = num_accum_regs // cluster_k
         # SMEM tile shapes follow the storage layout; the WGMMA transpose flags
         # reconcile them with the logical (M,K) x (K,N) contraction.
         a_tile = (block_k, block_m) if trans_a else (block_m, block_k)
@@ -249,10 +260,35 @@ def _gemm_kernel(
             and 256 % block_n != 0
         )
         native_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {block_n}>"
+        # The pair exchange takes a thread's registers as its columns in order, which holds
+        # for the helper's one 64 x block_n WGMMA accumulator; each rank TMA-stores whole
+        # 8-column groups of its half.
+        if cluster_k not in (1, 2) or (
+            cluster_k > 1
+            and (
+                cluster_m > 1
+                or k_iters % 2
+                or out_n % 8
+                or not native_wgmma
+                or c_dtype != "float32"
+            )
+        ):
+            raise ValueError(
+                f"cluster_k={cluster_k} must be 1, or 2 on the 64-row native WGMMA tile with a "
+                "float32 C, whole 8-column halves and an even K-step count, without cluster_m"
+            )
         # The first thread of the helper accumulator's layout; see its annotation.
         acc_first = WARPGROUP_THREADS if c_dtype == "float32" else 0
 
         def _launch():
+            if cluster_k > 1:
+                return T.ClusterKernel(
+                    T.ceildiv(n, block_n),
+                    T.ceildiv(m, block_m),
+                    cluster_k,
+                    cluster_dims=(1, 1, cluster_k),
+                    threads=threads,
+                )
             if cluster_m > 1:
                 return T.ClusterKernel(
                     T.ceildiv(n, block_n),
@@ -263,8 +299,33 @@ def _gemm_kernel(
             return T.Kernel(T.ceildiv(n, block_n), T.ceildiv(m, block_m), threads=threads)
 
         @T.macro
+        def _pair_sum(c_local, landing, received, keep: int, t):
+            """Send the column half rank ``1 - keep`` stores to that rank, and leave the sum of
+            half ``keep`` and the half it sends in the registers of the first half."""
+            T.call_extern(
+                "handle",
+                f"tileops::send_partials<{half_regs}, {(1 - keep) * half_regs}>",
+                c_local.data,
+                T.address_of(landing[0, 0, 0]),
+                T.address_of(received[0]),
+                1 - keep,
+                t,
+            )
+            T.mbarrier_wait_parity(received[0], 0)
+            T.call_extern(
+                "handle",
+                f"tileops::add_partials<{half_regs}, {keep * half_regs}>",
+                c_local.data,
+                T.address_of(landing[0, 0, 0]),
+                t,
+            )
+
+        @T.macro
         def _gemm_body(a, b, bias, c):
-            with _launch() as (bx, by):
+            with _launch() as ids:
+                bx, by = ids[0], ids[1]
+                # The pair rank: rank r runs the r-th half of K and stores column half r.
+                rank = ids[2] if cluster_k > 1 else 0
                 T.use_swizzle(panel_size, enable=panel_size > 0)
                 # A ring of num_stages A/B slots: K step ki takes slot ki % num_stages, whose
                 # barrier phase flips every num_stages steps.
@@ -274,7 +335,7 @@ def _gemm_kernel(
 
                 smem = [a_smem, b_smem]
                 if tma_epilogue:
-                    c_smem = T.alloc_shared((block_m, block_n), c_dtype)
+                    c_smem = T.alloc_shared((block_m, out_n), c_dtype)
                     smem.append(c_smem)
                 T.annotate_layout({buf: tilelang.layout.make_swizzled_layout(buf) for buf in smem})
                 if native_wgmma:
@@ -298,22 +359,37 @@ def _gemm_kernel(
                 # barrier per ring slot, each arrived on by one warpgroup.
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
                 ab_empty = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
+                if cluster_k > 1:
+                    landing = T.alloc_shared((half_regs // 4, WARPGROUP_THREADS, 4), "float32")
+                    received = T.alloc_barrier([1])
 
                 m_start = by * block_m
                 n_start = bx * block_n
+                ki_base = rank * k_slice
 
                 ps = T.alloc_local((1,), "int32")
 
                 tx = T.get_thread_binding()
+                if cluster_k > 1:
+                    # Each rank expects its peer's half before the cluster barrier that lets
+                    # the peer send it.
+                    if tx == 0:
+                        T.call_extern(
+                            "handle",
+                            f"tileops::expect_peer_partials<{half_regs}>",
+                            T.address_of(received[0]),
+                            T.address_of(landing[0, 0, 0]),
+                        )
+                    T.cluster_arrive_relaxed()
 
                 if tx < WARPGROUP_THREADS:
                     # Producer warpgroup. Intern the "producer" group first so it gets gid 0.
                     T.dec_max_nreg(24)
                     with trace.group("producer", lead=0):
-                        for ki in T.serial(k_iters):
+                        for ki in T.serial(k_slice):
                             slot = ki % num_stages
                             phase = (ki // num_stages) % 2
-                            k_start = ki * block_k
+                            k_start = (ki_base + ki) * block_k
                             T.barrier_wait(ab_empty[slot], phase ^ 1)
                             with trace.range("tma", lane="tma"):
                                 _load_a(
@@ -356,9 +432,8 @@ def _gemm_kernel(
                 else:
                     # Consumer warpgroup.
                     T.inc_max_nreg(240)
-                    num_accum_regs = (block_m * block_n) // WARPGROUP_THREADS
                     with trace.group("consumer", lead=WARPGROUP_THREADS):
-                        for ki in T.serial(k_iters):
+                        for ki in T.serial(k_slice):
                             slot = ki % num_stages
                             phase = (ki // num_stages) % 2
                             with trace.range("wait", lane="barrier"):
@@ -392,15 +467,27 @@ def _gemm_kernel(
                         T.wait_wgmma(0)
                         T.warpgroup_fence_operand(c_local, num_regs=num_accum_regs)
                         T.barrier_arrive(ab_empty[ps[0]])
+                        if cluster_k > 1:
+                            T.cluster_wait()
+                            if rank == 0:
+                                _pair_sum(c_local, landing, received, 0, tx - WARPGROUP_THREADS)
+                            else:
+                                _pair_sum(c_local, landing, received, 1, tx - WARPGROUP_THREADS)
                         if has_bias:
                             T.barrier_wait(bias_full[0], 0)
-                            _add_bias(c_local, bias_smem, 0, block_n, helper_layout=native_wgmma)
+                            _add_bias(
+                                c_local,
+                                bias_smem,
+                                rank * out_n,
+                                block_n,
+                                helper_layout=native_wgmma,
+                            )
                         if tma_epilogue:
                             with trace.range("epilogue"):
-                                T.copy(c_local, c_smem)
+                                T.copy(c_local[:, 0:out_n], c_smem)
                                 T.fence_proxy_async()
                                 T.sync_threads(barrier_id=4, arrive_count=WARPGROUP_THREADS)
-                                T.copy(c_smem, c[m_start, n_start])
+                                T.copy(c_smem, c[m_start, n_start + rank * out_n])
                         else:
                             with trace.range("epilogue"):
                                 for i, j in T.Parallel(block_m, block_n):
