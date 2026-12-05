@@ -411,6 +411,14 @@ def candidate_busy_ms(fn: Callable[[], Any], n_warmup: int, n_repeat: int) -> fl
         return median_busy_ms(samples)
 
 
+def _warn_skipped(config: dict, reason: object, stacklevel: int) -> None:
+    """Warn that the tuning candidate *config* failed for *reason*, an exception or its text,
+    and is skipped; *stacklevel* counts from the caller."""
+    warnings.warn(
+        f"Autotune config {config} failed: {reason}", RuntimeWarning, stacklevel=stacklevel + 1
+    )
+
+
 def tune_launch(
     kernel: Any,
     launch: Callable[[], Any],
@@ -437,7 +445,7 @@ def tune_launch(
         except TUNING_FATAL:
             raise
         except Exception as exc:
-            warnings.warn(f"Autotune config {config} failed: {exc}", RuntimeWarning, stacklevel=3)
+            _warn_skipped(config, exc, stacklevel=3)
             continue
         if ms < best_ms:
             best_config, best_ms = config, ms
@@ -486,6 +494,42 @@ class _BusyTimedKernel:
         return profiler
 
 
+def _candidate_key(config: dict) -> str:
+    """*config* as TileLang's candidate list and its compile step both spell it."""
+    return repr(sorted((k, v) for k, v in config.items() if k != "pass_configs" or v is not None))
+
+
+@dataclasses.dataclass
+class _TuningRun:
+    """What one tuning run records beside TileLang."""
+
+    # TileLang's outcome record of each candidate, and the exception of each failed one by
+    # ``_candidate_key``; a compiled kernel's key, by ``id``, names the candidate it benchmarks.
+    outcomes: list[dict] = dataclasses.field(default_factory=list)
+    errors: dict[str, Exception] = dataclasses.field(default_factory=dict)
+    built: dict[int, str] = dataclasses.field(default_factory=dict)
+    # Collector failures, which void the ranking.
+    failures: list[BaseException] = dataclasses.field(default_factory=list)
+
+
+# The outcomes of a candidate TileLang skips.
+_SKIPPED = frozenset({"compile_error", "benchmark_error", "timeout"})
+
+
+def _warn_outcomes(configs: list[dict], record: _TuningRun) -> None:
+    """Warn, from the tuning thread, for each candidate *record*'s outcomes mark skipped."""
+    skipped = [outcome for outcome in record.outcomes if outcome["status"] in _SKIPPED]
+    for outcome in sorted(skipped, key=lambda outcome: outcome["index"]):
+        config = configs[outcome["index"]]
+        reason = record.errors.get(_candidate_key(config))
+        if reason is None:
+            reason = (
+                "the benchmark timed out" if outcome["status"] == "timeout" else outcome["error"]
+            )
+        # Past ``tune`` and TileLang's ``__call__``: the frame that asked for the tuning.
+        _warn_skipped(config, reason, stacklevel=4)
+
+
 @dataclasses.dataclass
 class _SupplyKeyedAutoTune(AutoTuneImpl):
     """Include supplier and timing policy in cache keys and use CUPTI on CUDA."""
@@ -528,36 +572,90 @@ class _SupplyKeyedAutoTune(AutoTuneImpl):
 
         # Instance attributes, as TileLang's own ``get_tunner`` overrides ``run``.
         tuner.generate_cache_key = generate_cache_key
-        if not on_cuda:
-            return tuner
 
-        # A reading the instrument failed to take leaves the ranking incomplete: the tuning
-        # raises it, before TileLang stores a result chosen without that candidate.
-        failures: list[BaseException] = []
-        benchmark, save, run = tuner._benchmark_target, tuner._save_result_to_disk, tuner.run
+        # FIXME(staged-rollout): TileOPs reads skipped candidates' exceptions off TileLang's
+        # private compile and benchmark steps.
+        #
+        # Broken invariant: every candidate a tuning skips reaches the caller as the warning
+        # ``tune_launch`` gives, with its exception.
+        # Why: TileLang logs a failed compile at DEBUG only, and its ``on_trial`` outcome
+        #      records carry a benchmark failure as a traceback cut to 2048 characters, which
+        #      can drop the error line.
+        # Cleanup: warn from the ``on_trial`` records alone once they carry the exception.
+        #
+        # Each run warns, on the tuning thread where the caller's filters apply, for every
+        # candidate its outcome records mark skipped. A reading the instrument failed to take
+        # leaves the ranking incomplete: the run raises it instead, before TileLang stores a
+        # result chosen without that candidate.
+        current = _TuningRun()
+        ensure, benchmark, save, run = (
+            tuner._ensure_jit_functions,
+            tuner._benchmark_target,
+            tuner._save_result_to_disk,
+            tuner.run,
+        )
+
+        def ensure_jit_functions() -> tuple[Callable, Callable]:
+            compile_candidate, elaborate = ensure()
+            # TileLang keeps the returned compiler as ``jit_compile``, so a later run gets it.
+            compile_candidate = getattr(compile_candidate, "__wrapped__", compile_candidate)
+            record = current
+
+            def compile_recording(**config_arg: Any) -> Any:
+                config = dict(config_arg)
+                options = config.pop(_tilelang_tuner._PASS_CONFIGS_KEY, None)
+                key = _candidate_key({**config, "pass_configs": options})
+                try:
+                    kernel = compile_candidate(**config_arg)
+                except Exception as exc:
+                    record.errors[key] = exc
+                    raise
+                record.built[id(kernel)] = key
+                return kernel
+
+            compile_recording.__wrapped__ = compile_candidate
+            return compile_recording, elaborate
 
         def benchmark_target(jit_kernel: Any, **kwargs: Any) -> Any:
-            with _READING:
-                return benchmark(jit_kernel=_BusyTimedKernel(jit_kernel, failures), **kwargs)
+            record = current
+            try:
+                if not on_cuda:
+                    return benchmark(jit_kernel=jit_kernel, **kwargs)
+                with _READING:
+                    timed = _BusyTimedKernel(jit_kernel, record.failures)
+                    return benchmark(jit_kernel=timed, **kwargs)
+            except Exception as exc:
+                key = record.built.get(id(jit_kernel))
+                if key is not None:
+                    record.errors[key] = exc
+                raise
 
         def save_result_to_disk(key: str, result: Any) -> None:
-            if failures:
-                raise failures[0]
+            if current.failures:
+                raise current.failures[0]
             save(key, result)
 
         def tune(*args: Any, **kwargs: Any) -> Any:
-            if self.use_pipeline:
+            nonlocal current
+            if on_cuda and self.use_pipeline:
                 kwargs["use_pipeline"] = True
+            if "on_trial" in kwargs:
+                raise ValueError("on_trial is not supported: the tuner observes every candidate")
+            current = record = _TuningRun()
             try:
-                result = run(*args, **kwargs)
+                result = run(*args, on_trial=record.outcomes.append, **kwargs)
             except Exception as exc:
-                if failures and exc is not failures[0]:
-                    raise failures[0] from exc
+                if record.failures and exc is not record.failures[0]:
+                    raise record.failures[0] from exc
                 raise
-            if failures:
-                raise failures[0]
+            finally:
+                if not record.failures:
+                    _warn_outcomes(tuner.configs, record)
+            if record.failures:
+                raise record.failures[0]
             return result
 
+        tuner._ensure_jit_functions = ensure_jit_functions
         tuner._benchmark_target = benchmark_target
         tuner._save_result_to_disk = save_result_to_disk
         tuner.run = tune
@@ -576,6 +674,9 @@ def autotune(
     On CUDA, *use_pipeline* overlaps candidate compilation with timing and uses a
     separate result key for that timing schedule.
     """
+    if kwargs.get("early_stop"):
+        # TileLang reports no candidate outcomes under early stopping.
+        raise ValueError("early_stop is not supported: every skipped candidate must be reported")
     supply_key = supply_fingerprint(supply_prog)
     tilelang_tune = tilelang_autotune(supply_prog=supply_prog, **kwargs)
 

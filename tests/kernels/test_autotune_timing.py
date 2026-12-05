@@ -79,13 +79,6 @@ class _AccumulatingKernel(Kernel):
 
 
 @pytest.fixture
-def uncached(monkeypatch):
-    """Tune every candidate, whatever an earlier run stored."""
-    monkeypatch.setattr(AutoTuner, "_memory_cache", {})
-    monkeypatch.setattr(tilelang.env, "is_autotune_cache_disabled", lambda: True)
-
-
-@pytest.fixture
 def cache_dir(monkeypatch):
     """An empty TileLang cache, the only one tuning reads and writes, on the file system of
     TileLang's cache."""
@@ -260,7 +253,7 @@ def test_a_reading_under_a_dead_drop_counter_fails_at_once(monkeypatch, no_devic
 
 @pytest.mark.smoke
 @pytest.mark.cuda_only("cuda-kernel")
-def test_the_tuner_keeps_the_candidate_with_the_lowest_busy_reading(monkeypatch, uncached):
+def test_the_tuner_keeps_the_candidate_with_the_lowest_busy_reading(monkeypatch, uncached_tuning):
     """With every busy reading inverted, the candidate that runs longest wins, which an
     event timing would never choose."""
     real_collect = cupti.collect_repeats
@@ -290,7 +283,7 @@ def test_the_tuner_keeps_the_candidate_with_the_lowest_busy_reading(monkeypatch,
 
 @pytest.mark.smoke
 @pytest.mark.cuda_only("cuda-kernel")
-@pytest.mark.parametrize("fail_at, caching", [(1, "uncached"), (2, "cache_dir")])
+@pytest.mark.parametrize("fail_at, caching", [(1, "uncached_tuning"), (2, "cache_dir")])
 def test_a_reading_lost_for_one_candidate_stores_no_result(monkeypatch, request, fail_at, caching):
     """A ranking missing a candidate is neither returned nor stored, so the next tuning
     measures every candidate again."""
@@ -313,6 +306,109 @@ def test_a_reading_lost_for_one_candidate_stores_no_result(monkeypatch, request,
     if caching == "cache_dir":
         assert not any(stored.rglob(_stored_key(_CUDA_TARGET)))
         assert not AutoTuner._memory_cache
+
+
+class _Unlaunchable:
+    def get_profiler(self, **kwargs):
+        raise RuntimeError("cannot launch")
+
+
+def _cannot_build():
+    raise ValueError("cannot build")
+
+
+@pytest.mark.smoke
+@pytest.mark.cuda_only("cuda-kernel")
+@pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
+@pytest.mark.parametrize("refuse, reason", [(_cannot_build, "build"), (_Unlaunchable, "launch")])
+def test_a_skipped_candidate_warns_the_tuning_caller(monkeypatch, uncached_tuning, refuse, reason):
+    """TileLang skips a candidate that fails to build or launch with a log record only; the
+    tuning caller gets ``tune_launch``'s warning, on its own thread, where its filters apply."""
+    make_compile = tileops_autotune._SupplyKeyedAutoTune._make_jit_compile_func
+
+    def refusing_compile(self, mode, args, kwargs):
+        compile_one = make_compile(self, mode, args, kwargs)
+        return lambda **config: refuse() if config["loops"] == 256 else compile_one(**config)
+
+    monkeypatch.setattr(
+        tileops_autotune._SupplyKeyedAutoTune, "_make_jit_compile_func", refusing_compile
+    )
+
+    with pytest.raises(RuntimeWarning, match=rf"config {{'loops': 256}} failed: cannot {reason}"):
+        _AccumulatingKernel().tune()
+
+
+class _Candidate:
+    """A stand-in compiled candidate, for a tuner whose steps are stubbed."""
+
+    prim_func = None
+
+    def __init__(self, loops: int) -> None:
+        self.loops = loops
+
+    def get_kernel_source(self) -> str:
+        return ""
+
+    def update_tuner_result(self, **kwargs) -> "_Candidate":
+        return self
+
+
+def _stub_tuner(monkeypatch, benchmark, refuse=(), **autotune_kwargs) -> AutoTuner:
+    """A tuner off CUDA whose candidates compile to stand-ins, except the ``loops`` in
+    *refuse*, which fail to build, and whose benchmark step is *benchmark*."""
+    monkeypatch.setattr(
+        AutoTuner, "_benchmark_target", lambda self, jit_kernel, **kwargs: benchmark(jit_kernel)
+    )
+    impl = tileops_autotune.autotune(
+        configs=_AccumulatingKernel.autotune_configs, **autotune_kwargs
+    )(_accumulating_builder("hip"))
+    tuner = impl.get_tunner()
+
+    def compile_one(loops, **options):
+        if loops in refuse:
+            raise ValueError("cannot build")
+        return _Candidate(loops)
+
+    tuner.jit_compile = compile_one
+    tuner.jit_elaborate = lambda loops, **options: impl.jit_impl.get_tir(loops=loops)
+    return tuner
+
+
+def _autotune_messages(caught) -> list[str]:
+    return [str(w.message) for w in caught if str(w.message).startswith("Autotune")]
+
+
+@pytest.mark.smoke
+def test_each_tuning_run_warns_only_its_own_skipped_candidates(monkeypatch, uncached_tuning):
+    """A tuner run again warns once per skipped candidate, not again for earlier runs."""
+    tuner = _stub_tuner(monkeypatch, lambda kernel: (1.0, None), refuse={256})
+
+    for _ in range(2):
+        with pytest.warns(RuntimeWarning) as caught:
+            assert tuner.run().config == {"loops": 1}
+        assert _autotune_messages(caught) == ["Autotune config {'loops': 256} failed: cannot build"]
+
+
+@pytest.mark.smoke
+def test_a_timed_out_candidate_warns_the_tuning_caller(monkeypatch, uncached_tuning):
+    """A candidate whose benchmark outlives the timeout raises nothing, yet is skipped."""
+    release = threading.Event()
+
+    def benchmark(kernel):
+        if kernel.loops == 256:
+            release.wait()
+        return 1.0, None
+
+    tuner = _stub_tuner(monkeypatch, benchmark, timeout=1)
+
+    try:
+        with pytest.warns(RuntimeWarning) as caught:
+            assert tuner.run().config == {"loops": 1}
+    finally:
+        release.set()
+    assert _autotune_messages(caught) == [
+        "Autotune config {'loops': 256} failed: the benchmark timed out"
+    ]
 
 
 def _stored_key(target: str, *, use_pipeline: bool = False) -> str:
@@ -346,12 +442,19 @@ def test_overlapping_compilation_has_its_own_tuning_key():
 
 
 @pytest.mark.smoke
-def test_a_candidate_for_another_target_keeps_tilelangs_reading():
+def test_a_candidate_for_another_target_keeps_tilelangs_reading(monkeypatch):
     """Off CUDA there is no CUPTI, and the tuner reads candidates as TileLang does."""
+    read = []
+    monkeypatch.setattr(
+        AutoTuner, "_benchmark_target", lambda self, jit_kernel, **kwargs: read.append(jit_kernel)
+    )
     tuner = tileops_autotune.autotune(configs=_AccumulatingKernel.autotune_configs)(
         _accumulating_builder("hip")
     ).get_tunner()
-    assert tuner._benchmark_target.__func__ is AutoTuner._benchmark_target
+
+    tuner._benchmark_target(jit_kernel="candidate", warmup=1, rep=1)
+
+    assert read == ["candidate"]
 
 
 class _LoopingKernel(Kernel):

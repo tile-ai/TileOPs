@@ -312,7 +312,8 @@ def test_varlen_reuses_one_op_across_dynamic_packed_totals() -> None:
 
 @pytest.mark.smoke
 @pytest.mark.sm90
-def test_varlen_tuned_window_large_batch() -> None:
+@pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
+def test_varlen_tuned_window_large_batch(uncached_tuning) -> None:
     """Hopper window attention must retain valid packed inputs when tuning large batches."""
     batch = 449
     workload = GQAVarlenFwdWorkload(

@@ -582,11 +582,12 @@ def test_bmm_fp8_one_32_wide_k_step() -> None:
     check(workload, op, a, b_kn, a_scale, b_scale)
 
 
+@FAIL_ON_SKIPPED_CANDIDATE
 @pytest.mark.parametrize(
     "tune",
     [pytest.param(False, marks=pytest.mark.smoke), pytest.param(True, marks=pytest.mark.full)],
 )
-def test_bmm_fp8_under_tuning(tune: bool) -> None:
+def test_bmm_fp8_under_tuning(tune: bool, uncached_tuning) -> None:
     workload = BMMFP8Workload(2, 128, 144, 96, torch.float8_e4m3fn)
     op = BMMFP8FwdOp(out_dtype=torch.bfloat16, trans_b=False)
     if tune:

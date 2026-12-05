@@ -615,3 +615,14 @@ def isolated_registry():
     _registry._loaded = True
     yield
     _registry.restore(state)
+
+
+@pytest.fixture
+def uncached_tuning(monkeypatch):
+    """TileLang's tuner reuses no stored tuning result and writes none to disk; compiled
+    kernels stay cached."""
+    import tilelang
+    from tilelang.autotuner.tuner import AutoTuner
+
+    monkeypatch.setattr(AutoTuner, "_memory_cache", {})
+    monkeypatch.setattr(tilelang.env, "is_autotune_cache_disabled", lambda: True)

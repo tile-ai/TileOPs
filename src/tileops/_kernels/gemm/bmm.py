@@ -11,7 +11,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, SM90_REGISTERS
 from tileops._kernels.gemm.call_spec import (
     BMMCall,
     BMMFP8Call,
@@ -1022,6 +1022,19 @@ class _BMMFP8Kernel(Kernel, BMMFP8FwdInterface):
                 for block_k in (32, 64, 128):
                     if block_k > k or (whole_tiles and k % block_k):
                         continue
+                    threads = 128 if block_m == 64 else 256
+                    # The classic program copies an operand by TMA when its tile divides
+                    # the operand, element-wise otherwise. Warp-specialized, it adds a
+                    # producer: one warpgroup for two TMA copies, as many threads as the
+                    # consumers for one element-wise copy. A consumer's FP32 accumulator
+                    # must fit under each launched thread's share of the register file.
+                    by_tma = [
+                        k % block_k == 0 and m % block_m == 0,
+                        k % block_k == 0 and n % block_n == 0,
+                    ]
+                    producer = 128 if all(by_tma) else threads if any(by_tma) else 0
+                    if block_m * block_n // threads >= SM90_REGISTERS // (threads + producer):
+                        continue
                     for num_stages in (2, 3, 4):
                         smem = (block_m * block_k + block_k * block_n) * num_stages
                         if smem + block_m * block_n * 2 > budget:
@@ -1032,7 +1045,7 @@ class _BMMFP8Kernel(Kernel, BMMFP8FwdInterface):
                                 "block_n": block_n,
                                 "block_k": block_k,
                                 "num_stages": num_stages,
-                                "threads": 128 if block_m == 64 else 256,
+                                "threads": threads,
                             }
                         )
         return configs
