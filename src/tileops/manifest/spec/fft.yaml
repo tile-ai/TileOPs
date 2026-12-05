@@ -16,21 +16,21 @@ FFTC2CFwdOp:
     - "n > 0 and 268435456 % n == 0"
 
   workloads:
-  # A three-pass single-CTA length: unbatched for latency, batch 64 at both dtypes for throughput.
+  # A 4096-point transform: unbatched for latency, batch 64 at both dtypes for throughput.
   - {B: [], n: 4096, dtype_cases: [{T: complex64}], label: latency-4k}
   - {B: [64], n: 4096, dtype_cases: [{T: complex64}], label: throughput-4k}
   - {B: [64], n: 4096, dtype_cases: [{T: complex128}], label: throughput-4k}
   # FlashFFTConv / Hyena long convolution, where the transform length is 2*L:
-  # 16384 is a sequence of 8192, run in one CTA; 65536 is a sequence of 32768, decomposed.
+  # 16384 is a sequence of 8192, 65536 one of 32768.
   - {B: [64], n: 16384, dtype_cases: [{T: complex64}], label: longconv-16k}
   - {B: [8], n: 65536, dtype_cases: [{T: complex64}], label: longconv-64k}
   # Audio spectrogram: 256 frames of an n_fft = 1024 window.
   - {B: [256], n: 1024, dtype_cases: [{T: complex64}], label: spectrogram-1k}
   # FNet token mixing along a 512-token sequence, batch x hidden flattened into 4096 rows.
   - {B: [4096], n: 512, dtype_cases: [{T: complex64}], label: fnet-512}
-  # Per-channel short convolution: a batch above CUDA's 65535 grid.y limit.
+  # Per-channel short convolution over 65536 channels.
   - {B: [65536], n: 64, dtype_cases: [{T: complex64}], label: shortconv-64}
-  # Double-precision scientific transform: 2**20 at complex128, decomposed 1024*1024.
+  # Double-precision scientific transform: 2**20 points at complex128.
   - {B: [4], n: 1048576, dtype_cases: [{T: complex128}], label: scientific-1m}
   # The same window over 300 frames: a batch that is not a power of two.
   - {B: [300], n: 1024, dtype_cases: [{T: complex64}], label: spectrogram-1k-b300}

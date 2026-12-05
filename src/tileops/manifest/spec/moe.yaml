@@ -88,11 +88,9 @@ FusedMoEExpertsFwdOp:
   composition:
     kind: composite
     stages:
-    # Built per expert count, on the calls the indexed path does not serve.
     - {name: pre_permute, op: MoEPrePermuteFwdOp, optional: true}
     - {name: expert_mlp, op: MoEExpertMLPFwdOp}
     - {name: post_permute, op: MoEPostPermuteFwdOp}
-    # Held for silu_and_mul; serves a call with T * K <= 2 * E, H % 128 == 0 and F % 256 == 0.
     - {name: indexed_small_route, op: IndexedExpertMLPFwdOp, optional: true}
 
 IndexedExpertMLPFwdOp:
@@ -178,7 +176,7 @@ FusedTopKFwdOp:
   - {T: 32, E: 384, top_k: 8, scoring_func: sigmoid, renormalize: true, dtype_cases: [{G: bfloat16}], label: "kimi-k2-t32"}
   - {T: 512, E: 384, top_k: 8, scoring_func: sigmoid, renormalize: true, dtype_cases: [{G: bfloat16}], label: "kimi-k2-t512"}
   - {T: 4096, E: 384, top_k: 8, scoring_func: sigmoid, renormalize: true, dtype_cases: [{G: bfloat16}], label: "kimi-k2-t4096"}
-  # Kimi K2 also routes with a per-expert bias, which is a second kernel build.
+  # Kimi K2 also routes with a per-expert bias.
   - {T: 512, E: 384, top_k: 8, scoring_func: sigmoid, renormalize: true, some: [correction_bias], dtype_cases: [{G: bfloat16}, {G: float16}, {G: float32}], label: "kimi-k2-t512-bias"}
   - {T: 32, E: 128, top_k: 8, scoring_func: softmax, renormalize: true, dtype_cases: [{G: bfloat16}], label: "qwen3-235b-t32"}
   - {T: 512, E: 128, top_k: 8, scoring_func: softmax, renormalize: true, dtype_cases: [{G: bfloat16}, {G: float16}, {G: float32}], label: "qwen3-235b-t512"}

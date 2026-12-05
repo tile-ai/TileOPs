@@ -597,14 +597,13 @@ GLAChunkFwdOp:
     # state decay (DK), the causal q k^T, the output from the state and the causal product
     # with v, and the k^T v state update.
     flops: >-
-      B * H * (S // chunk_size) * (4 * chunk_size * DK * DV + DK * DV
+      B * H * NC * (4 * chunk_size * DK * DV + DK * DV
       + chunk_size * (chunk_size + 1) * (DK + DV) + 10 * chunk_size * DK + DK)
 
 GLAChunkBwdOp:
-  # Chunked GLA backward over the forward's per-chunk states h. Gradients are
-  # fp32 (accumulator dtype). has_initial_state says whether the forward this
-  # backward pairs with was seeded; then dinitial_state is the gradient of its
-  # initial_state, else None. scale None means DK ** -0.5.
+  # Chunked GLA backward over the forward's per-chunk states h. has_initial_state says
+  # whether the forward this backward pairs with was seeded; then dinitial_state is the
+  # gradient of its initial_state, else None. scale None means DK ** -0.5.
   family: linear_attention
   status: implemented
   ref_api: fla.ops.gla.chunk.chunk_gla_bwd
