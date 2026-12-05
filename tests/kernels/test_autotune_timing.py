@@ -562,4 +562,3 @@ def test_concurrent_readings_are_taken_in_turn(monkeypatch, no_device):
     _from_threads(lambda: tileops_autotune.candidate_busy_ms(lambda: None, 0, 1))
 
     assert overlap.most == 1
-
