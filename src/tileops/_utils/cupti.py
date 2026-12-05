@@ -3,7 +3,7 @@
 CUPTI delivers activity records to one pair of buffer callbacks per process, so every
 reading in a process goes through this collector: the benchmarks' timer and the autotuner
 alike. A reading is one :class:`Sample` per iteration, its ``device_busy_ms`` the union of
-the kernel intervals the iteration launched; work run between iterations is excluded.
+the kernel and memset intervals the iteration launched; work run between iterations is excluded.
 
 A kernel belongs to the iteration whose external correlation id it carries, so nothing
 is inferred from timestamps. CUPTI's id stack is per-thread: a timed callable must launch
@@ -162,12 +162,7 @@ def _buffer_completed(records) -> None:
         kind = int(record.kind)
         if kind in (kernel_kind, copy_kind, memset_kind):
             is_copy = kind == copy_kind
-            if is_copy:
-                name = "memcpy"
-            elif kind == memset_kind:
-                name = "memset"
-            else:
-                name = str(record.name)
+            name = "memcpy" if is_copy else "memset" if kind == memset_kind else str(record.name)
             entry = {
                 "name": name,
                 "start_ns": int(record.start),
@@ -322,7 +317,7 @@ class Sample(NamedTuple):
     device_busy_ms: float
     """Union of the call's kernel and memset execution intervals. Host-independent."""
     latency_ms: float
-    """Earliest kernel start to latest kernel end. Includes gaps the host caused."""
+    """Earliest kernel or memset start to latest end. Includes gaps the host caused."""
     n_kernels: int | None
     """Kernels attributed to the call, or None when the timer cannot see them.
 
