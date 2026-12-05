@@ -1661,17 +1661,25 @@ def test_gqa_varlen_fp8_matches_reference(
 
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
-@pytest.mark.full
-def test_gqa_varlen_fp8_calls_overlapping_on_two_streams_each_claim_every_item() -> None:
+@pytest.mark.parametrize(
+    ("seqlens", "heads", "heads_kv"),
+    [
+        pytest.param([512] * 2, 16, 4, marks=pytest.mark.smoke, id="uniform-causal"),
+        # Long enough that the two streams' launches run at the same time.
+        pytest.param([4096] * 8, 32, 8, marks=pytest.mark.full, id="overlapping"),
+    ],
+)
+def test_gqa_varlen_fp8_calls_overlapping_on_two_streams_each_claim_every_item(
+    seqlens: list[int], heads: int, heads_kv: int
+) -> None:
     """A warm op launched on two streams at once claims each stream's items from that
     stream's counter, so neither call takes the other's."""
-    # Long enough that the two streams' launches run at the same time.
     workload = GQAVarlenScaledWorkload(
-        8,
-        [4096] * 8,
-        [4096] * 8,
-        32,
-        8,
+        len(seqlens),
+        seqlens,
+        seqlens,
+        heads,
+        heads_kv,
         128,
         True,
         -1,
