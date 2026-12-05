@@ -32,7 +32,7 @@ from tileops._kernels.gemm.w4a16 import (
     _select_config,
 )
 from tileops._utils import calibration_key, device_facts
-from tileops.backend import BUILTIN
+from tileops.backend import BUILTIN, OpNotAvailableError
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.gemm import GEMMFP8FwdOp, GEMMFwdOp, GEMMINT8W8A8FwdOp, GEMMW4A8FwdOp, GEMMW4A16FwdOp
 from workloads.device import run_device
@@ -3513,6 +3513,18 @@ def test_gemm_w4a16_wgmma_kernel_refuses_a_bfloat16_call() -> None:
     )
     reason = GEMMW4A16Kernel.refusal(call)
     assert reason is not None and "float16" in reason
+
+
+@pytest.mark.smoke
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+def test_gemm_w4a16_refuses_an_empty_contraction_before_building() -> None:
+    """SM90 runs only the WGMMA W4A16 programs, and none has a K tile to run at K = 0."""
+    workload = GEMMW4A16Workload(8, 256, 0, torch.float16)
+    op = GEMMW4A16FwdOp()
+    with pytest.raises(OpNotAvailableError, match="no tile covers"):
+        op(*workload.gen_inputs())
+    assert not op._entries_built("gemm_w4a16")
 
 
 def _repacked(op: GEMMW4A8FwdOp):

@@ -32,9 +32,8 @@ GEMMFwdOp:
       d: {dtype: "coalesce_dtype(out_dtype, T)", shape: "[M, N]"}
 
   workloads:
-  # trans_a/trans_b pick the storage layout the kernel compiles for. The NT (N, K) shapes mirror
-  # DeepGEMM's normal-GEMM test set (DeepSeek-V3 MLP/attention projections), swept over decode
-  # (M=128) and prefill (M=4096) token counts.
+  # The NT (N, K) shapes mirror DeepGEMM's normal-GEMM test set (DeepSeek-V3 MLP/attention
+  # projections), swept over decode (M=128) and prefill (M=4096) token counts.
   - {M: 1024, N: 1024, K: 1024, trans_a: false, trans_b: false, dtype_cases: [{T: float16}, {T: bfloat16}], label: square-1k}
   - {M: 128, N: 2112, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-decode-qkv-a}
   - {M: 128, N: 7168, K: 2048, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-decode-down}
@@ -49,7 +48,7 @@ GEMMFwdOp:
   - {M: 32, N: 4096, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m32-mlp-up}
   - {M: 64, N: 7168, K: 2048, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m64-down}
   - {M: 96, N: 2112, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m96-qkv-a}
-  # M = 1 and M = 2 reach the two bandwidth kernel modes; a wider N sends M = 2 to the swapped kernel.
+  # One- and two-token decode.
   - {M: 1, N: 2112, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m1-qkv-a}
   - {M: 2, N: 2112, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m2-qkv-a}
   # Qwen3.8-27B's MLP down projection at one decode token: 5120 rows of 17408 values.
@@ -60,7 +59,7 @@ GEMMFwdOp:
   # ViT-L/16's ImageNet-21k classifier over a 256-image batch: 21843 classes, an N that is not a
   # multiple of 8.
   - {M: 256, N: 21843, K: 1024, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: vit-l16-in21k-head}
-  # Qwen3.8-27B's stacked MLP gate and up projection over a 512-token prefill: four 128-row tiles.
+  # Qwen3.8-27B's stacked MLP gate and up projection over a 512-token prefill.
   - {M: 512, N: 34816, K: 5120, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-gate-up-pf512}
   # The same projection with its SiLU-and-mul, as the model calls it: one decode token, and
   # prefills of 512 and 4096 tokens.
@@ -156,8 +155,8 @@ GEMMFP8FwdOp:
   - {M: 4096, N: 576, K: 7168, SA: [4096, 56], SB: [5, 56], dtype_cases: [{T: float8_e4m3fn}], label: ds-v3-kv-a-m4096-s128}
   - {M: 4096, N: 32768, K: 512, SA: [4096, 4], SB: [32768, 4], dtype_cases: [{T: float8_e4m3fn}], label: ds-v3-kv-b-m4096-s1}
   - {M: 4096, N: 32768, K: 512, SA: [4096, 4], SB: [256, 4], dtype_cases: [{T: float8_e4m3fn}], label: ds-v3-kv-b-m4096-s128}
-  # Model projections at decode batches, each in a decode dispatch region no row above reaches,
-  # with the scales their FP8 checkpoints carry (Llama-3 per tensor; Qwen3, DeepSeek-V3 128x128).
+  # Model projections at decode batches, with the scales their FP8 checkpoints carry
+  # (Llama-3 per tensor; Qwen3, DeepSeek-V3 128x128).
   - {M: 16, N: 6144, K: 4096, SA: [1, 1], SB: [1, 1], dtype_cases: [{T: float8_e4m3fn}], label: llama-8b-qkv-b16}
   - {M: 16, N: 10240, K: 8192, SA: [1, 1], SB: [1, 1], dtype_cases: [{T: float8_e4m3fn}], label: llama-70b-qkv-b16}
   - {M: 16, N: 1280, K: 8192, SA: [1, 1], SB: [1, 1], dtype_cases: [{T: float8_e4m3fn}], label: llama-70b-qkv-tp8-b16}
@@ -209,26 +208,23 @@ GEMMW4A16FwdOp:
     - "K % 128 == 0 and K % group_size == 0"
 
   workloads:
-  # Decode shapes; the small non-decode shapes only check that the kernel compiles and runs.
-  - {M: 64, N: 64, K: 128, dtype_cases: [{T: float16}], nightly: skip, label: single-tile}
-  - {M: 128, N: 256, K: 256, dtype_cases: [{T: float16}], nightly: skip, label: multi-tile}
   - {M: 1, N: 8192, K: 8192, dtype_cases: [{T: float16}], label: decode-l2-resident}
   - {M: 1, N: 8192, K: 16384, dtype_cases: [{T: float16}], label: decode-hbm-streaming}
   - {M: 1, N: 7168, K: 20480, dtype_cases: [{T: float16}], label: decode-non-pow2}
   - {M: 1, N: 8192, K: 81920, dtype_cases: [{T: float16}], label: decode-long-k}
-  # The token axis at one shape; the kernel picks a different tile at each count.
+  # The token axis at one shape, from batched decode to prefill.
   - {M: 2, N: 8192, K: 8192, dtype_cases: [{T: float16}], label: decode-b2}
   - {M: 8, N: 8192, K: 8192, dtype_cases: [{T: float16}], label: decode-b8}
   - {M: 32, N: 8192, K: 8192, dtype_cases: [{T: float16}], label: decode-b32}
   - {M: 128, N: 8192, K: 8192, dtype_cases: [{T: float16}], label: chunked-prefill-tile}
   - {M: 512, N: 8192, K: 8192, dtype_cases: [{T: float16}], label: prefill-mlp-up}
-  # Hidden sizes other than 8192, where the tile selector answers differently from the rows above.
+  # Llama-3 8B and Qwen3-32B down projections: hidden sizes other than 8192.
   - {M: 1, N: 4096, K: 14336, dtype_cases: [{T: float16}], label: llama-8b-decode-down}
   - {M: 128, N: 4096, K: 14336, dtype_cases: [{T: float16}], label: llama-8b-prefill-down}
   - {M: 128, N: 5120, K: 25600, dtype_cases: [{T: float16}], label: qwen3-32b-prefill-down}
-  # A tensor-parallel shard: a grid far smaller than the machine.
+  # An eight-way tensor-parallel shard of the attention output projection.
   - {M: 1, N: 1024, K: 8192, dtype_cases: [{T: float16}], label: decode-tp8-attn-out}
-  # Model projections at decode batches, each in a decode dispatch region no row above reaches.
+  # Model projections at decode batches.
   - {M: 1, N: 24576, K: 1536, dtype_cases: [{T: float16}], label: ds-v3-q-b-b1}
   - {M: 1, N: 768, K: 4096, dtype_cases: [{T: float16}], label: llama-8b-qkv-tp8-b1}
   - {M: 1, N: 28672, K: 4096, dtype_cases: [{T: float16}], label: llama-8b-gate-up-b1}
@@ -463,7 +459,7 @@ GEMMW4A8FwdOp:
   - {M: 128, N: 7168, K: 18432, label: ds-r1-down-b128}
   - {M: 512, N: 7168, K: 18432, label: ds-r1-down-b512}
   - {M: 1024, N: 7168, K: 18432, label: ds-r1-down-b1024}
-  # Eight-way tensor-parallel shards: an eighth of N shrinks the grid, an eighth of K the K loop.
+  # Eight-way tensor-parallel shards of the up and down projections.
   - {M: 1, N: 2304, K: 7168, label: ds-r1-up-tp8-b1}
   - {M: 4096, N: 2304, K: 7168, label: ds-r1-up-tp8-4k}
   - {M: 1, N: 7168, K: 2304, label: ds-r1-down-tp8-b1}
@@ -544,10 +540,10 @@ GEMMW4A8FwdOp:
   - {M: 129, N: 18432, K: 7168, label: ds-r1-up-b129}
   - {M: 257, N: 18432, K: 7168, label: ds-r1-up-b257}
   - {M: 513, N: 18432, K: 7168, label: ds-r1-up-b513}
-  # Llama-3 8B up projection (hidden 4096, MLP intermediate 14336): 112 row tiles, one H200 wave.
+  # Llama-3 8B up projection (hidden 4096, MLP intermediate 14336).
   - {M: 33, N: 14336, K: 4096, label: llama-8b-up-b33}
   - {M: 128, N: 14336, K: 4096, label: llama-8b-up-b128}
-  # Model projections at decode batches, each in a decode dispatch region no row above reaches.
+  # Model projections at decode batches.
   - {M: 1, N: 4096, K: 1792, label: llama-8b-down-tp8-b1}
   - {M: 1, N: 5120, K: 25600, label: qwen3-32b-down-b1}
   - {M: 1, N: 10240, K: 5120, label: qwen3-32b-qkv-b1}

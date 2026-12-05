@@ -195,6 +195,10 @@ class BMMFP8FwdOp(Op):
             ``b`` itself when it already lies K-innermost, else a transposed copy.
         """
         b_nk = b if self.trans_b else b.transpose(-2, -1)
+        if b_nk.numel() == 0:
+            # torch calls an empty view contiguous whatever its strides; the program's ABI
+            # checks them, and an empty operand holds nothing to copy.
+            return b_nk.new_empty(b_nk.shape)
         if b_nk.is_contiguous():
             return b_nk
         batch, n, k = b_nk.shape

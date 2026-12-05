@@ -19,8 +19,8 @@ HadamardTransformFwdOp:
     outputs:
       output: {dtype: T, shape: "[*B, n]"}
     shape_rules:
-    # The orders below 64 at which a Hadamard matrix is known and small enough to hold
-    # in registers; `base_order == 1` is the plain radix-2 transform.
+    # The base orders fast_hadamard_transform provides; `base_order == 1` is the plain
+    # radix-2 transform.
     - "base_order == 1 or base_order == 12 or base_order == 20 or base_order == 28 or base_order == 40"
     - "n > 0 and n % base_order == 0"
     # 268435456 is 2 ** 28: the quotient is a power of two no larger than the largest row served.

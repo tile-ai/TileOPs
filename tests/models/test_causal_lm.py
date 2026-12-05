@@ -90,3 +90,64 @@ def test_generate_stops_when_the_sequence_fills_max_seq_len():
     assert model.generate([1, 2, 3], 0) == []
     with pytest.raises(ValueError, match="max_new_tokens"):
         model.generate([1, 2, 3], -1)
+
+
+class _Drafting(_Model):
+    """A model with an MTP layer whose hidden state of a token is its id; a draft returns the
+    hidden states it reads."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.mtp = object()
+        self._step_hidden = torch.zeros(1, dtype=torch.long)
+
+    def _run(self, ids: torch.Tensor, step: torch.Tensor) -> torch.Tensor:
+        self._keep_hidden(ids[0])
+        return super()._run(ids, step)
+
+    def _draft(self, ids: torch.Tensor, step: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
+        return rows
+
+
+def test_draft_runs_the_last_calls_positions_in_order(monkeypatch):
+    """``draft`` runs a request's positions in order, each once, within the last call, reading
+    the hidden states that call kept, a prefill's own and a decode step's from the buffer its
+    graphs write. It refuses a draft before any call, after a call that failed once checked,
+    and on a model without an MTP layer; a refused call leaves the drafts where they were."""
+    model = _Drafting()
+    ids = torch.arange(2, 14).view(1, -1)
+    with pytest.raises(ValueError, match="follows a call"):
+        model.draft(ids[:, :1], 0)
+    model(ids[:, :5], 0)
+    refused = [
+        (ids[:, 2:6], 1, "continues at position 0, got 1"),
+        (ids[:, 1:7], 0, "last call ran positions 0 to 4"),
+        (ids[:, :0], 0, "one request's tokens"),
+    ]
+    for next_ids, pos, match in refused:
+        with pytest.raises(ValueError, match=match):
+            model.draft(next_ids, pos)
+    assert model.draft(ids[:, 1:3], 0).tolist() == [2, 3]
+    with pytest.raises(ValueError, match="continues at position 5"):
+        model(ids[:, 6:7], 6)
+    assert model.draft(ids[:, 3:6], 2).tolist() == [4, 5, 6]
+    model(ids[:, 5:6], 5)
+    assert model.draft(ids[:, 6:7], 5).tolist() == [7]
+    model(ids[:, 6:9], 6)
+    # Positions 7 and 8, which the call ran and no draft did, are past.
+    model(ids[:, 9:10], 9)
+    with pytest.raises(ValueError, match="continues at position 6, got 9"):
+        model.draft(ids[:, 10:11], 9)
+    with pytest.raises(ValueError, match="last call ran positions 9 to 9"):
+        model.draft(ids[:, 7:8], 6)
+    model(ids[:, :5], 0)
+    with monkeypatch.context() as patch:
+        patch.setattr(model, "_run", lambda *_: (_ for _ in ()).throw(RuntimeError("failed")))
+        with pytest.raises(RuntimeError, match="failed"):
+            model(ids[:, 5:6], 5)
+    with pytest.raises(ValueError, match="follows a call"):
+        model.draft(ids[:, 1:6], 0)
+    plain = _Model()
+    plain(ids[:, :5], 0)
+    with pytest.raises(ValueError, match="without its MTP layer"):
+        plain.draft(ids[:, 1:6], 0)

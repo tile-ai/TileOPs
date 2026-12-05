@@ -7,6 +7,7 @@ import torch
 
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check
+from tileops._kernels.attention.varlen import VarlenKernel
 from tileops._perf.formulas import visible_scores
 from tileops.attention import GQAVarlenFwdOp
 from tileops.backend import OpNotAvailableError
@@ -313,8 +314,18 @@ def test_varlen_reuses_one_op_across_dynamic_packed_totals() -> None:
 @pytest.mark.smoke
 @pytest.mark.sm90
 @pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
-def test_varlen_tuned_window_large_batch(uncached_tuning) -> None:
-    """Hopper window attention must retain valid packed inputs when tuning large batches."""
+@pytest.mark.in_tree_kernels
+def test_varlen_tuned_window_large_batch(uncached_tuning, monkeypatch) -> None:
+    """Hopper window attention must retain valid packed inputs when tuning large batches, and
+    launch the tuner's program."""
+    compile_program = VarlenKernel._compile
+    launch_compiles = []
+
+    def record_compile(kernel, config):
+        launch_compiles.append(config)
+        return compile_program(kernel, config)
+
+    monkeypatch.setattr(VarlenKernel, "_compile", record_compile)
     batch = 449
     workload = GQAVarlenFwdWorkload(
         batch, [2] * batch, [4] * batch, 2, 1, 64, True, 64, -1, torch.float16
@@ -322,6 +333,7 @@ def test_varlen_tuned_window_large_batch(uncached_tuning) -> None:
     op = GQAVarlenFwdOp(is_causal=True, window_size_left=64)
     op.request_tune()
     check(workload, op, *workload.gen_inputs())
+    assert not launch_compiles, "launch should reuse the autotuner's compiled winner"
 
 
 @pytest.mark.parametrize(

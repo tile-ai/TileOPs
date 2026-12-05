@@ -57,6 +57,7 @@ class MLADecodeFixture(FixtureBase):
 
 
 @MLADecodeFixture
+@pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
 def test_mla_decode(
     batch: int,
     heads: int,
@@ -66,6 +67,7 @@ def test_mla_decode(
     dim_pe: int,
     dtype: torch.dtype,
     tune: bool,
+    uncached_tuning,
 ):
     workload = MLADecodeWorkload(batch, heads, heads_kv, seq_len_kv, dim, dim_pe, dtype)
     op = MLADenseDecodeFwdOp()

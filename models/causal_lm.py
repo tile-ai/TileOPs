@@ -27,6 +27,16 @@ class CausalLM:
     the weights and the decoding state must keep the addresses the graphs captured. A subclass
     whose ``_run`` serves continuing calls of a few tokens the same way lists their lengths in
     ``graph_lengths``; their graphs are captured and replayed per length and phase.
+
+    A model built with a multi-token prediction (MTP) layer, ``mtp``, keeps the hidden states
+    of its last call's tokens that the layer reads, ``hidden``, one row per token: a continuing
+    call of a length in ``graph_lengths`` writes them into the first rows of ``_step_hidden``,
+    a buffer of the subclass's that the call's graphs capture, any other call keeps its own.
+    It implements ``_draft(ids, step, rows)``, the MTP layer's float32 logits ``[1,
+    vocab_size]`` of the last of ``ids`` over the positions of ``step``, whose hidden states
+    are ``rows``, which :meth:`draft` runs; with ``draft_graphs``, a draft from the first
+    position of a call that wrote ``_step_hidden`` replays a graph as that call does, ``rows``
+    then left to ``_draft``.
     """
 
     config_type: ClassVar[Any]
@@ -39,6 +49,14 @@ class CausalLM:
     cuda_graph: bool
     graph_lengths: tuple[int, ...] = (1,)
     _next_pos: int | None = None
+    mtp: Any = None
+    hidden: torch.Tensor
+    _step_hidden: torch.Tensor
+    draft_graphs: bool = False
+    # First position and length of the request's last call; it ran if _next_pos follows it.
+    _call: tuple[int, int] | None = None
+    # Position the MTP layer drafts from next.
+    _draft_pos: int = 0
     _graphs: dict[Hashable, tuple[torch.cuda.CUDAGraph, torch.Tensor]] | None = None
     _graph_pool: tuple[int, int]
     _graph_stream: torch.cuda.Stream
@@ -73,12 +91,12 @@ class CausalLM:
 
     def reset(self) -> None:
         """End the request; the next call must start at position 0."""
-        self._next_pos = None
+        self._next_pos, self._call, self._draft_pos = None, None, 0
 
     def _continue(self, input_ids: torch.Tensor, start_pos: int) -> int:
         """Check that ``input_ids`` (``[1, S]``) is one request's tokens from ``start_pos``: 0
         resets and starts a new request, any later position must be the number of tokens
-        already passed. Returns ``S``."""
+        already passed; then record the call. Returns ``S``."""
         batch, seqlen = input_ids.shape
         if batch != 1:
             raise ValueError(f"forward runs one request, got a batch of {batch}")
@@ -88,13 +106,30 @@ class CausalLM:
             raise ValueError(
                 f"position {start_pos + seqlen} exceeds max_seq_len {self.max_seq_len}"
             )
+        self._check_call(start_pos, seqlen)
         if start_pos == 0:
             self.reset()
         elif self._next_pos is None:
             raise ValueError("a call at start_pos > 0 needs a prefill at start_pos 0 first")
         elif start_pos != self._next_pos:
             raise ValueError(f"the request continues at position {self._next_pos}, got {start_pos}")
+        self._call = start_pos, seqlen
+        self._draft_pos = min(self._draft_pos, start_pos)
+        if self.mtp is not None:
+            self.hidden = self._step_hidden
         return seqlen
+
+    def _check_call(self, start_pos: int, seqlen: int) -> None:
+        """Raise if the decoder or the MTP layer cannot run ``seqlen`` tokens at ``start_pos``;
+        the default accepts every call."""
+
+    def _keep_hidden(self, hidden: torch.Tensor) -> None:
+        """Keep the call's ``hidden`` states, one row per token, for :meth:`draft`."""
+        start_pos, seqlen = self._call
+        if start_pos and seqlen in self.graph_lengths:
+            self._step_hidden[:seqlen].copy_(hidden)
+        else:
+            self.hidden = hidden
 
     def _phase(self, step: Any) -> Hashable:
         """The host-side branches the decode step ``step`` takes; none by default."""
@@ -153,6 +188,53 @@ class CausalLM:
         with torch.cuda.graph(graph, pool=self._graph_pool, stream=self._graph_stream):
             out = run(self._graph_ids[key], step)
         self._graphs[phase] = graph, out
+        return logits
+
+    @torch.inference_mode()
+    def draft(self, next_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
+        """Run the MTP layer over positions ``start_pos`` to ``start_pos + S - 1`` of the last
+        call; return the float32 logits ``[1, vocab_size]`` drafting the token after the last
+        of ``next_ids``.
+
+        ``next_ids`` (``[1, S]``) holds the token after each position: the request's next
+        tokens, the last one chosen from the logits of the position before it. The MTP layer
+        keeps its own decoding state, so it runs a request's positions in order, from 0, each
+        once, in calls the decoder could run; the positions of a call it does not run before
+        the next call are past.
+        """
+        if self.mtp is None:
+            raise ValueError("the model was built without its MTP layer (mtp=False)")
+        batch, seqlen = next_ids.shape
+        if batch != 1 or seqlen == 0:
+            raise ValueError(f"draft runs one request's tokens, got shape {tuple(next_ids.shape)}")
+        if self._call is None or self._next_pos != sum(self._call):
+            raise ValueError("draft follows a call of the request")
+        if start_pos != self._draft_pos:
+            raise ValueError(
+                f"the MTP layer continues at position {self._draft_pos}, got {start_pos}"
+            )
+        first, length = self._call
+        if start_pos < first or start_pos + seqlen > first + length:
+            raise ValueError(
+                f"the last call ran positions {first} to {first + length - 1}, the draft "
+                f"positions {start_pos} to {start_pos + seqlen - 1}"
+            )
+        self._check_call(start_pos, seqlen)
+        ids = next_ids.to(self.device)
+        graphed = (
+            self.draft_graphs
+            and self.cuda_graph
+            and self.device.type == "cuda"
+            and start_pos == first > 0
+            and length in self.graph_lengths
+        )
+        with torch.accelerator.device_index(self.device.index):
+            if graphed:
+                logits = self._replay(ids, start_pos, self._draft)
+            else:
+                rows = self.hidden[start_pos - first : start_pos - first + seqlen]
+                logits = self._draft(ids, self._step(start_pos, seqlen), rows)
+        self._draft_pos = start_pos + seqlen
         return logits
 
     @torch.inference_mode()

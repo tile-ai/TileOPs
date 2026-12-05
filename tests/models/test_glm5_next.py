@@ -8,6 +8,8 @@ the truth, and in bfloat16; ``check_within_rounding`` bounds this model's L2 dis
 float32 over all calls by twice HF bfloat16's.
 """
 
+import itertools
+
 import pytest
 import torch
 
@@ -585,16 +587,22 @@ def mtp_checkpoint(tmp_path_factory):
     return path
 
 
+# ``_REQUESTS`` without the long one: the MTP layer's indexer is a decoder layer's, whose chunked
+# scoring of a long prefill ``test_layers_logits_and_state_match_hf`` checks.
+_MTP_REQUESTS = {name: _REQUESTS[name] for name in ("short", "chunked-prefill")}
+
+
 @pytest.mark.sm90
-@pytest.mark.parametrize(("chunks", "decode_steps"), list(_REQUESTS.values()), ids=list(_REQUESTS))
-def test_mtp_drafts_and_state_match_hf(mtp_checkpoint, chunks, decode_steps, monkeypatch):
+@pytest.mark.parametrize(
+    ("chunks", "decode_steps"), list(_MTP_REQUESTS.values()), ids=list(_MTP_REQUESTS)
+)
+def test_mtp_drafts_and_state_match_hf(mtp_checkpoint, chunks, decode_steps):
     """After every call, the MTP layer drafts over the call's positions from the tokens after
-    them, a call of several tokens in two drafts: the decoder's logits, the MTP layer's normalized output and its draft logits over all
-    calls, then its cached latents, against HF's modules composed as the MTP layer, each fed its
-    own decoder's hidden states."""
-    monkeypatch.setattr(Indexer, "score_elements", 1 << 22)
+    them, a call of several tokens in two drafts: the decoder's logits, the MTP layer's
+    normalized output and its draft logits over all calls, then its cached latents, against
+    HF's modules composed as the MTP layer, each fed its own decoder's hidden states."""
     mine = Glm5NextForCausalLM.from_pretrained(
-        mtp_checkpoint, device=run_device(), max_seq_len=2304, cuda_graph=False, mtp=True
+        mtp_checkpoint, device=run_device(), max_seq_len=512, cuda_graph=False, mtp=True
     )
     outputs = []
     mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out.unsqueeze(0).float()))
@@ -640,44 +648,6 @@ def test_mtp_drafts_and_state_match_hf(mtp_checkpoint, chunks, decode_steps, mon
         *([d.cache.layers[0].keys[0, 0, :start]] for d in drafts),
         "MTP cached latents",
     )
-
-
-@pytest.mark.sm90
-def test_draft_refuses_positions_it_cannot_run(mtp_checkpoint, checkpoint, monkeypatch):
-    """``draft`` runs a request's positions in order, each once, within the last call, on a
-    model built with its MTP layer, and not after a call that failed once checked, whose
-    hidden states were never written."""
-    mine = Glm5NextForCausalLM.from_pretrained(
-        mtp_checkpoint, device=run_device(), max_seq_len=64, mtp=True
-    )
-    ids = torch.arange(2, 12, device=run_device()).view(1, -1)
-    with pytest.raises(ValueError, match="follows a call"):
-        mine.draft(ids[:, :1], 0)
-    mine(ids[:, :5], 0)
-    with pytest.raises(ValueError, match="continues at position 0, got 1"):
-        mine.draft(ids[:, 2:6], 1)
-    with pytest.raises(ValueError, match="last call ran positions 0 to 4"):
-        mine.draft(ids[:, 1:7], 0)
-    with pytest.raises(ValueError, match="one request's tokens"):
-        mine.draft(ids[:, :0], 0)
-    mine.draft(ids[:, 1:4], 0)
-    mine(ids[:, 5:6], 5)
-    # Positions 3 and 4, which the prefill ran and the draft did not, are past.
-    with pytest.raises(ValueError, match="last call ran positions 5 to 5"):
-        mine.draft(ids[:, 4:6], 3)
-    # A chunk that fails as it runs, after the MTP layer drafted every position before it.
-    mine(ids[:, :5], 0)
-    mine.draft(ids[:, 1:6], 0)
-    with monkeypatch.context() as patch:
-        patch.setattr(mine, "_run", lambda *_: (_ for _ in ()).throw(RuntimeError("failed")))
-        with pytest.raises(RuntimeError, match="failed"):
-            mine(ids[:, 5:8], 5)
-    with pytest.raises(ValueError, match="follows a call"):
-        mine.draft(ids[:, 6:9], 5)
-    without = Glm5NextForCausalLM.from_pretrained(checkpoint, device=run_device(), max_seq_len=64)
-    without(ids[:, :5], 0)
-    with pytest.raises(ValueError, match="without its MTP layer"):
-        without.draft(ids[:, 1:6], 0)
 
 
 # A request from a one-token prompt continued call by call: "a" verifies a token and a draft
@@ -965,16 +935,26 @@ def test_from_pretrained_refuses_a_vision_tensor_it_does_not_read_or_find(tmp_pa
         )
 
 
-@pytest.fixture(scope="module")
-def multimodal_checkpoint(tmp_path_factory):
-    """The multimodal model's checkpoint directory."""
-    path = tmp_path_factory.mktemp("glm5_next-multimodal")
+def _write_multimodal(path, mtp: bool):
+    """Write the multimodal model's checkpoint to ``path``, with its MTP layer if ``mtp``."""
     tensors = {
-        **random_checkpoint(_MULTIMODAL, seed=0),
+        **random_checkpoint(_MULTIMODAL, seed=0, mtp=mtp),
         **random_vision_checkpoint(_VISION, seed=1),
     }
     write_checkpoint(path, _MULTIMODAL, tensors)
     return path
+
+
+@pytest.fixture(scope="module")
+def multimodal_checkpoint(tmp_path_factory):
+    """The multimodal model's checkpoint directory."""
+    return _write_multimodal(tmp_path_factory.mktemp("glm5_next-multimodal"), mtp=False)
+
+
+@pytest.fixture(scope="module")
+def multimodal_mtp_checkpoint(tmp_path_factory):
+    """The multimodal model's checkpoint directory, with its MTP layer."""
+    return _write_multimodal(tmp_path_factory.mktemp("glm5_next-multimodal-mtp"), mtp=True)
 
 
 def _pixels(grids: list[list[int]], seed: int) -> torch.Tensor:
@@ -1148,20 +1128,74 @@ def test_multimodal_generate_takes_the_hf_argmax(multimodal_checkpoint):
 
 
 @pytest.mark.sm90
-def test_a_refused_call_after_verify_leaves_the_request(tmp_path):
+@pytest.mark.parametrize(
+    ("chunks", "kind"),
+    [([40, 76, 60], "image"), ([40, 58, 78], "video")],
+    ids=["chunk-ends-before-an-image", "chunk-ends-inside-the-video"],
+)
+def test_multimodal_drafts_read_the_merged_tokens(multimodal_mtp_checkpoint, chunks, kind):
+    """The prompt of two images and a video, prefilled in three chunks, each drafted over once
+    it runs: the MTP layer's normalized output and its draft logits match HF's modules
+    composed as the MTP layer, fed the embeddings HF's model reads, merged tokens placed, and
+    its decoder's hidden states. A chunk ends right before a placeholder of ``kind``, so its
+    last draft reads the merged token the next chunk places there."""
+    prompt = _prompt(seed=7)
+    ends = list(itertools.accumulate(chunks[:-1]))
+    in_video = [prompt[:e].count(_VIDEO_START) > prompt[:e].count(_VIDEO_END) for e in ends]
+    assert any(
+        prompt[e] == _IMAGE and v == (kind == "video") for e, v in zip(ends, in_video, strict=True)
+    )
+    ids = torch.tensor([prompt + [5]], device=run_device())
+    inputs = _inputs()
+    mine = Glm5NextForConditionalGeneration.from_pretrained(
+        multimodal_mtp_checkpoint, device=run_device(), max_seq_len=256, cuda_graph=False, mtp=True
+    )
+    outputs = []
+    mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out.unsqueeze(0).float()))
+    logits, hidden, start = ([], [], []), ([], [], []), 0
+    for i, n in enumerate(chunks):
+        mine(ids[:, start : start + n], start, **(inputs if i == 0 else {}))
+        logits[0].append(mine.draft(ids[:, start + 1 : start + n + 1], start))
+        hidden[0].append(outputs.pop())
+        start += n
+    with torch_paths():
+        for i, dtype in enumerate((torch.float32, torch.bfloat16), 1):
+            request = ReferenceRequest(
+                multimodal_reference_model(multimodal_mtp_checkpoint, dtype, run_device())
+            )
+            draft = ReferenceDraft(
+                mtp_reference_model(multimodal_mtp_checkpoint, dtype, run_device())
+            )
+            request(ids[:, :-1], 0, **inputs)
+            with torch.inference_mode():
+                last = draft.model.embed_tokens(ids[:, -1:])
+            embeds = torch.cat([request.embeds[:, 1:], last], dim=1)
+            start = 0
+            for n in chunks:
+                rows = slice(start, start + n)
+                after = ids[:, start + 1 : start + n + 1]
+                logits[i].append(draft(after, request.hidden[:, rows], start, embeds[:, rows]))
+                hidden[i].append(draft.hidden.float())
+                start += n
+            del request, draft
+    check_within_rounding(*hidden, "MTP outputs")
+    check_within_rounding(*logits, "draft logits")
+
+
+@pytest.mark.sm90
+def test_a_refused_call_after_verify_leaves_the_request(multimodal_mtp_checkpoint):
     """With the MTP layer, calls that would roll a verified call back and are refused, one
     giving images and a chunk of more placeholders than the image's tokens, leave the request
     as it was: the call after them, accepting the whole verified call, gives, bitwise, the
     logits it gives without the refused calls. A call of two tokens before every image token
     is placed is incremental, refused as a decode step is."""
-    tensors = {
-        **random_checkpoint(_MULTIMODAL, seed=0, mtp=True),
-        **random_vision_checkpoint(_VISION, seed=1),
-    }
-    write_checkpoint(tmp_path, _MULTIMODAL, tensors)
     refused, clean = (
         Glm5NextForConditionalGeneration.from_pretrained(
-            tmp_path, device=run_device(), max_seq_len=64, cuda_graph=False, mtp=True
+            multimodal_mtp_checkpoint,
+            device=run_device(),
+            max_seq_len=64,
+            cuda_graph=False,
+            mtp=True,
         )
         for _ in range(2)
     )

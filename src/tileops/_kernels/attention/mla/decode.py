@@ -22,13 +22,14 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 __all__ = ["MLADecodeMMAKernel", "MLADecodeSeesawKernel", "MLADecodeWSKernel"]
 
 
-def _split_combine(batch, heads, num_split, dim, dtype, lse_dtype):
+def _split_combine(batch, heads, num_split, dim, dtype):
     """Merge the splits' partial outputs, each weighted by its share of the log-sum-exp."""
     accum_dtype = "float"
 
     @T.macro
     def combine(
-        glse: T.Tensor([batch, heads, num_split], lse_dtype),
+        # float32: rounded to the operand type, a split's log-sum-exp shifts its weight.
+        glse: T.Tensor([batch, heads, num_split], accum_dtype),
         Output_partial: T.Tensor([batch, heads, num_split, dim], dtype),
         Output: T.Tensor([batch, heads, dim], dtype),
     ):
@@ -429,7 +430,7 @@ def _mla_decode_ws_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dty
                     )
                     T.cp_async_barrier_noinc(bar_k_1_ready[0])
 
-        combine = _split_combine(batch, heads, num_split, dim, dtype, accum_dtype)
+        combine = _split_combine(batch, heads, num_split, dim, dtype)
 
         @T.prim_func
         def main_split(
@@ -594,9 +595,7 @@ def _mla_decode_mma_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dt
                         O_shared, Output_partial[bid, hid * block_H : (hid + 1) * block_H, bz, :]
                     )
 
-        # The split log-sum-exps stay in float32; rounded to the operand type they would
-        # shift each split's weight in the combine.
-        combine = _split_combine(batch, heads, num_split, dim, dtype, accum_dtype)
+        combine = _split_combine(batch, heads, num_split, dim, dtype)
 
         @T.prim_func
         def main(
@@ -684,10 +683,6 @@ class MLADecodeWSKernel(Kernel, MLADecodeFwdInterface):
         self.init_config(config)
 
     @property
-    def lse_dtype(self) -> torch.dtype:
-        return torch.float32
-
-    @property
     def default_config(self) -> dict:
         return {
             "block_H": min(64, self.heads // self.kv_head_num),
@@ -719,7 +714,7 @@ class MLADecodeWSKernel(Kernel, MLADecodeFwdInterface):
             )
         glse = torch.empty(
             (self.batch, self.heads, self.config["num_split"]),
-            dtype=self.lse_dtype,
+            dtype=torch.float32,
             device=q.device,
         )
         Output_partial = torch.empty(

@@ -106,6 +106,29 @@ def test_bmm_k_not_multiple_of_16_raises() -> None:
 
 
 @pytest.mark.parametrize(
+    "fp8",
+    [
+        # Enough tiles that the calibrated board would take the persistent template.
+        pytest.param(False, marks=pytest.mark.smoke, id="bf16"),
+        # The default layout passes b as an empty transposed view.
+        pytest.param(True, marks=pytest.mark.smoke, id="fp8-kn"),
+    ],
+)
+def test_bmm_empty_contraction_is_zero(fp8: bool) -> None:
+    """A product over K = 0 sums nothing: every element is zero."""
+    if fp8:
+        workload = BMMFP8Workload(4, 1024, 1024, 0, torch.float8_e4m3fn)
+        op = BMMFP8FwdOp(out_dtype=torch.bfloat16)
+    else:
+        workload = BMMWorkload(4, 1024, 1024, 0, torch.bfloat16)
+        op = BMMFwdOp()
+    inputs = workload.gen_inputs()
+    # Not check(): the FP8 verification's zeroed-operand control cannot fail at K = 0.
+    # assert_close also compares dtype, shape and device.
+    torch.testing.assert_close(op(*inputs), workload.ref_program(*inputs), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
     "batch, m, n, k, dtype",
     [
         # K past the ping-pong band keeps these on the persistent 128x256 tile.

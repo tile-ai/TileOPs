@@ -25,22 +25,15 @@ _SCALE_BLOCK = 128
 
 def load_weights(model: DeepseekV4FlashForCausalLM, path: Path) -> None:
     """Read every tensor of the checkpoint at ``path`` onto its layer's device, as
-    :func:`read_checkpoint` does, the MTP layer's, ``mtp.0.``, as layer ``n_layers``'s if the
-    model builds it, and not otherwise."""
-    layers, n_experts, mtp = model.config.n_layers, model.config.n_routed_experts, model.mtp
+    :func:`read_checkpoint` does.
 
-    def fill(i: int, t: dict[str, torch.Tensor]) -> None:
-        if i < layers:
-            load_layer(model.layers[i], t, n_experts)
-        else:
-            assert mtp is not None
-            load_mtp(mtp, t, n_experts)
-
+    The MTP layer's tensors, prefixed ``mtp.0.``, are read only if the model builds it."""
+    n_experts = model.config.n_routed_experts
     tensors = read_checkpoint(
         model,
         path,
         prefix="",
-        skipped=() if mtp is not None else ("mtp.",),
+        skipped=() if model.mtp is not None else ("mtp.",),
         outside=(
             "embed.weight",
             "norm.weight",
@@ -49,9 +42,8 @@ def load_weights(model: DeepseekV4FlashForCausalLM, path: Path) -> None:
             "hc_head_scale",
             "hc_head_base",
         ),
-        load_layer=fill,
-        layers=layers + (mtp is not None),
-        renamed=("mtp.0.", f"layers.{layers}."),
+        load_layer=lambda i, t: load_layer(model.layers[i], t, n_experts),
+        mtp=("mtp.0.", lambda t: load_mtp(model.mtp, t, n_experts)),
     )
     load_outside(model, tensors)
 

@@ -379,9 +379,14 @@ def _nsa_fwd_varlen_gather_kernel(
         chunks = dim // 8  # 16-byte copies per key row
         split_slots = -(-selected_blocks // (blocks_per_step * splits)) * blocks_per_step
         rescale = make_rescale(rows, dim)
-        # Why: where the compile-time step bound is 2 to num_stages, the simplifier folds
-        # j % num_stages to j, and ptxas 13.2 then addresses p_shared from the advanced stage
-        # base on the second step, past the shared memory. Such a program carries the stage.
+        # FIXME(staged-rollout): a step bound of 2 to num_stages carries the ring stage
+        #
+        # Broken invariant: every program indexes the ring by j % num_stages.
+        # Why: the simplifier folds j % num_stages to j there, and ptxas 13.2 then
+        #      addresses p_shared from the advanced stage base on the second step,
+        #      past the shared memory.
+        # Cleanup: drop carry_stage and always index by j once the image's ptxas
+        #          addresses it correctly.
         carry_stage = 1 < split_slots // blocks_per_step <= num_stages
 
         def ring(j, st, ahead=0):

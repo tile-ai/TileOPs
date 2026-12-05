@@ -429,17 +429,17 @@ VectorNormFwdOp:
   - {ord: 1, S: [64, 32768], dim: -1, dtype_cases: [{T: bfloat16}], label: l1-long-seq}
   - {ord: 1, S: [4, 128, 4096], dim: [0, 2], dtype_cases: [{T: float16}], label: l1-3d-multidim}
   - {ord: 1, S: [2048, 11008], dim: -1, dtype_cases: [{T: float32}], label: l1-mlp-intermediate}
-  - {ord: 1, S: [2048, 4096], dim: -1, dtype: float32, dtype_cases: [{T: bfloat16}], label: l1-hidden-state-fp32}
+  - {ord: 1, S: [2048, 4096], dim: -1, dtype: float32, dtype_cases: [{T: bfloat16}], label: l1-hidden-state}
   - {ord: 2, S: [2048, 4096], dim: -1, dtype_cases: [{T: float16}, {T: bfloat16}], label: l2-hidden-state}
   - {ord: 2, S: [64, 32768], dim: -1, dtype_cases: [{T: bfloat16}], label: l2-long-seq}
   - {ord: 2, S: [4, 128, 4096], dim: [0, 2], dtype_cases: [{T: float16}], label: l2-3d-multidim}
   - {ord: 2, S: [2048, 11008], dim: -1, dtype_cases: [{T: float32}], label: l2-mlp-intermediate}
-  - {ord: 2, S: [2048, 4096], dim: -1, dtype: float32, dtype_cases: [{T: bfloat16}], label: l2-hidden-state-fp32}
+  - {ord: 2, S: [2048, 4096], dim: -1, dtype: float32, dtype_cases: [{T: bfloat16}], label: l2-hidden-state}
   - {ord: .inf, S: [2048, 4096], dim: -1, dtype_cases: [{T: float16}, {T: bfloat16}], label: inf-hidden-state}
   - {ord: .inf, S: [64, 32768], dim: -1, dtype_cases: [{T: bfloat16}], label: inf-long-seq}
   - {ord: .inf, S: [4, 128, 4096], dim: [0, 2], dtype_cases: [{T: float16}], label: inf-3d-multidim}
   - {ord: .inf, S: [2048, 11008], dim: -1, dtype_cases: [{T: float32}], label: inf-mlp-intermediate}
-  - {ord: .inf, S: [2048, 4096], dim: -1, dtype: float32, dtype_cases: [{T: bfloat16}], label: inf-hidden-state-fp32}
+  - {ord: .inf, S: [2048, 4096], dim: -1, dtype: float32, dtype_cases: [{T: bfloat16}], label: inf-hidden-state}
   roofline:
     # One fold per element; ord 2 adds a square root per output.
     flops: "2 * prod(S) + (prod(reduced(S, dim, keepdim, 'full')) if ord == 2 else 0)"

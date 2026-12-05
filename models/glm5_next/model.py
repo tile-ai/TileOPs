@@ -26,8 +26,7 @@ class Glm5NextForCausalLM(CausalLM):
     is whether the step's token closes an indexer pool and whether any pool has closed.
 
     With ``mtp``, the model also builds and loads its MTP layer and keeps each call's
-    normalized last hidden states, ``hidden`` (``[max_seq_len, hidden]`` bfloat16, the call's
-    tokens in its first rows), which :meth:`draft` reads. Its KDA layers then keep a state
+    normalized last hidden states, which :meth:`draft` reads. Its KDA layers then keep a state
     for each token of a continuing call of up to ``DRAFTS`` tokens, which runs as decode steps
     do and which :meth:`verify` returns the logits of every token of: the call after it may
     start after any of its tokens, rolling back the rest. :meth:`speculate` decodes greedily
@@ -39,6 +38,7 @@ class Glm5NextForCausalLM(CausalLM):
 
     config_type = Glm5NextConfig
     load_weights = staticmethod(load_weights)
+    draft_graphs = True
 
     def __init__(self, config: Glm5NextConfig, *, mtp: bool = False, **options: Any) -> None:
         """``options`` are :class:`CausalLM`'s; ``mtp`` builds the MTP layer, which the
@@ -57,8 +57,8 @@ class Glm5NextForCausalLM(CausalLM):
         ]
         self.mtp = MTPLayer(config, self.max_seq_len, self.device) if mtp else None
         if mtp:
-            self.hidden = torch.empty(
-                self.max_seq_len, config.hidden_size, dtype=torch.bfloat16, device=self.device
+            self._step_hidden = torch.empty(
+                drafts, config.hidden_size, dtype=torch.bfloat16, device=self.device
             )
             self.graph_lengths = tuple(range(1, drafts + 1))
             # The tokens of the last incremental call the next one starts after.
@@ -66,11 +66,6 @@ class Glm5NextForCausalLM(CausalLM):
         self.embed: torch.Tensor
         self.norm: torch.Tensor
         self.lm_head: torch.Tensor
-        # The first position and the length of the last call, which ran if the request continues
-        # after it, whether it was incremental, and where the MTP layer resumes.
-        self._call: tuple[int, int] | None = None
-        self._incremental = False
-        self._draft_pos = 0
 
     def reset(self) -> None:
         """Clear every layer's decoding state; the next call must start at position 0."""
@@ -78,15 +73,15 @@ class Glm5NextForCausalLM(CausalLM):
             layer.reset()
         if self.mtp is not None:
             self.mtp.reset()
-        self._call, self._incremental, self._draft_pos = None, False, 0
         super().reset()
 
     def _continue(self, input_ids: torch.Tensor, start_pos: int) -> int:
         """Check the call as :class:`CausalLM` does; after an incremental call it may also
         start after any of that call's tokens, rolling back the rest, the MTP layer's drafts of
         them included."""
-        resumed = self._next_pos
-        if self._incremental and self._call[0] < start_pos < self._next_pos:
+        last, resumed = self._call, self._next_pos
+        incremental = last is not None and self._incremental_call(*last)
+        if incremental and last[0] < start_pos < resumed:
             self._next_pos = start_pos
         try:
             seqlen = super()._continue(input_ids, start_pos)
@@ -94,16 +89,13 @@ class Glm5NextForCausalLM(CausalLM):
             self._next_pos = resumed
             raise
         if self.mtp is not None and start_pos:
-            self._draft_pos = min(self._draft_pos, start_pos)
-            accepted = start_pos - self._call[0] if self._incremental else 1
+            accepted = start_pos - last[0] if incremental else 1
             if self._incremental_call(start_pos, seqlen):
                 self.accepted.fill_(accepted)
             else:
                 for layer in self.layers:
                     if isinstance(layer.mixer, KimiDeltaAttention):
                         layer.mixer.settle(accepted)
-        self._call = start_pos, seqlen
-        self._incremental = self._incremental_call(start_pos, seqlen)
         return seqlen
 
     def _incremental_call(self, start_pos: int, seqlen: int) -> bool:
@@ -130,9 +122,12 @@ class Glm5NextForCausalLM(CausalLM):
 
     def logits(self, streams: torch.Tensor) -> torch.Tensor:
         """Collapse the last token's streams and project to vocabulary logits."""
-        ops = self.ops
-        x = ops.stream_mean(streams[-1:])
-        return ops.gemm_f32(ops.norm(x, self.norm), self.lm_head)
+        return self.ops.gemm_f32(self._final(streams[-1:]), self.lm_head)
+
+    def _final(self, streams: torch.Tensor) -> torch.Tensor:
+        """The normalized hidden states ``[T, hidden]`` of the streams ``[T, hc_mult,
+        hidden]``: their mean under the final norm."""
+        return self.ops.norm(self.ops.stream_mean(streams), self.norm)
 
     def _run(self, ids: torch.Tensor, step: Step) -> torch.Tensor:
         h = self.streams(ids)
@@ -140,10 +135,9 @@ class Glm5NextForCausalLM(CausalLM):
             h = layer(self.ops, h, step)
         if self.mtp is None:
             return self.logits(h)
-        ops = self.ops
-        x = ops.norm(ops.stream_mean(h), self.norm)
-        self.hidden[: x.shape[0]].copy_(x)
-        return ops.gemm_f32(x if step.incremental else x[-1:], self.lm_head)
+        x = self._final(h)
+        self._keep_hidden(x)
+        return self.ops.gemm_f32(x if step.incremental else x[-1:], self.lm_head)
 
     @torch.inference_mode()
     def verify(self, input_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
@@ -214,57 +208,24 @@ class Glm5NextForCausalLM(CausalLM):
         with torch.accelerator.device_index(self.device.index):
             return self.ops.argmax(logits).view(-1)
 
-    @torch.inference_mode()
-    def draft(self, next_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """Run the MTP layer over positions ``start_pos`` to ``start_pos + S - 1`` of the last
-        call; return the float32 logits ``[1, vocab_size]`` drafting the token after the last
-        of ``next_ids``.
-
-        ``next_ids`` (``[1, S]``) holds the token after each position: the request's next
-        tokens, the last one chosen from the logits of the position before it. The MTP layer
-        keeps its own decoding state, so it runs a request's positions in order, from 0, each
-        once; it may run fewer positions of a call than the call ran, and resumes after them.
-        Its input is the token embeddings, a multimodal prompt's placeholders included.
-        """
-        if self.mtp is None:
-            raise ValueError("the model was built without its MTP layer (mtp=False)")
-        batch, seqlen = next_ids.shape
-        if batch != 1 or seqlen == 0:
-            raise ValueError(f"draft runs one request's tokens, got shape {tuple(next_ids.shape)}")
-        if self._call is None or self._next_pos != sum(self._call):
-            raise ValueError("draft follows a call of the request")
-        if start_pos != self._draft_pos:
-            raise ValueError(
-                f"the MTP layer continues at position {self._draft_pos}, got {start_pos}"
-            )
-        first, length = self._call
-        if start_pos < first or start_pos + seqlen > first + length:
-            raise ValueError(
-                f"the last call ran positions {first} to {first + length - 1}, the draft "
-                f"positions {start_pos} to {start_pos + seqlen - 1}"
-            )
-        ids = next_ids.to(self.device)
-        # A draft from the call's first position, as speculate's are, of up to DRAFTS
-        # positions replays a CUDA graph as a decode step does.
-        graphed = self.cuda_graph and self.device.type == "cuda" and start_pos == first > 0
-        with torch.accelerator.device_index(self.device.index):
-            if graphed and seqlen <= self.DRAFTS:
-                logits = self._replay(ids, start_pos, self._draft)
-            else:
-                rows = self.hidden[start_pos - first : start_pos - first + seqlen]
-                logits = self._draft(ids, self._step(start_pos, seqlen), rows)
-        self._draft_pos = start_pos + seqlen
-        return logits
-
     def _draft(
         self, ids: torch.Tensor, step: Step, rows: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """The MTP layer's logits of the last of ``ids`` (``[1, S]``) over ``step``'s
-        positions, whose hidden states are ``rows``, the first of ``hidden`` unless given."""
+        """Return the MTP layer's logits for ``ids`` (``[1, S]``) at ``step``'s positions.
+
+        ``rows`` holds the decoder's hidden states at those positions; it defaults to the
+        leading rows of ``_step_hidden``."""
         ops = self.ops
-        rows = self.hidden[: ids.shape[1]] if rows is None else rows
-        x = self.mtp(ops, ops.embedding(ids[0], self.embed), rows, step)
+        rows = self._step_hidden[: ids.shape[1]] if rows is None else rows
+        x = self.mtp(ops, self._draft_embeddings(ids, step.start_pos), rows, step)
         return ops.gemm_f32(x[-1:], self.lm_head)
+
+    def _draft_embeddings(self, ids: torch.Tensor, start_pos: int) -> torch.Tensor:
+        """Return the MTP layer's input embeddings ``[S, hidden]`` for ``ids`` (``[1, S]``).
+
+        ``ids`` are the tokens that follow the positions from ``start_pos``; the text model
+        embeds them as tokens."""
+        return self.ops.embedding(ids[0], self.embed)
 
 
 class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
@@ -280,7 +241,8 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
     image token. A call with more placeholders of a kind than its tokens left, and a decode
     step or an incremental call before every token is placed, raise ``ValueError``; as in HF,
     placeholders of a kind the request gives none of keep their token's embedding. The text
-    decoder has no positional encoding, so decode steps run as the text model's do.
+    decoder has no positional encoding, so decode steps run as the text model's do. The MTP
+    layer reads the embeddings the decoder read, merged tokens included.
     """
 
     config_type = Glm5NextMultimodalConfig
@@ -298,10 +260,12 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
         self._placement: tuple[dict[str, tuple[torch.Tensor, int]], int] | None = None
         # The images and videos of the call in progress, by kind.
         self._given: dict[str, tuple[torch.Tensor, Any]] = {}
+        # The embeddings of the last call's tokens, if it placed merged tokens, for its drafts.
+        self._merged: torch.Tensor | None = None
 
     def reset(self) -> None:
         """End the request and free its merged tokens."""
-        self._tokens, self._open_videos, self._placement = {}, 0, None
+        self._tokens, self._open_videos, self._placement, self._merged = {}, 0, None, None
         super().reset()
 
     @torch.inference_mode()
@@ -349,6 +313,7 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
                 raise ValueError(f"a decode step before the prompt places every token: {left} left")
             self._placement = self._place(input_ids) if self._tokens and not decode else None
         seqlen = super()._continue(input_ids, start_pos)
+        self._merged = None
         if not start_pos:
             self._tokens, self._open_videos = {}, 0
             with torch.accelerator.device_index(self.device.index):
@@ -370,6 +335,25 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
             tokens, used = self._tokens[kind]
             self._tokens[kind] = tokens, used + n
             x = self.visual.ops.scatter(x, mask.unsqueeze(-1), tokens[used : used + n])
+        if self.mtp is not None:
+            self._merged = x
+        return x
+
+    def _draft_embeddings(self, ids: torch.Tensor, start_pos: int) -> torch.Tensor:
+        """Return the token embeddings of ``ids``, with the merged embeddings the last call read
+        in place of its tokens, and the next merged token in place of a placeholder right after
+        that call."""
+        x = super()._draft_embeddings(ids, start_pos)
+        if self._merged is None:
+            return x
+        first, length = self._call
+        inside = min(ids.shape[1], first + length - 1 - start_pos)
+        x[:inside] = self._merged[start_pos + 1 - first : start_pos + 1 - first + inside]
+        if inside < ids.shape[1] and ids[0, -1].item() == self.multimodal.image_token_id:
+            kind = "video" if self._open_videos else "image"
+            tokens, used = self._tokens.get(kind, (None, 0))
+            if tokens is not None and used < len(tokens):
+                x[-1] = tokens[used]
         return x
 
     def _place(self, input_ids: torch.Tensor) -> tuple[dict[str, tuple[torch.Tensor, int]], int]:
