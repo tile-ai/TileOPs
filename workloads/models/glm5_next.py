@@ -564,11 +564,16 @@ class ReferenceDraft:
 
     @torch.inference_mode()
     def __call__(
-        self, next_ids: torch.Tensor, hidden: torch.Tensor, start_pos: int
+        self,
+        next_ids: torch.Tensor,
+        hidden: torch.Tensor,
+        start_pos: int,
+        embeds: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Run the positions from ``start_pos`` on the tokens after them, ``next_ids``
         ``[1, S]``, and the decoder's normalized hidden states at them, ``[1, S, hidden]``;
-        return the float32 logits of the last, ``[1, vocab_size]``."""
+        return the float32 logits of the last, ``[1, vocab_size]``. ``embeds`` (``[1, S,
+        hidden]``) replaces the tokens' embeddings, as a multimodal model's merged ones do."""
         from transformers.cache_utils import DynamicCache
 
         if start_pos == 0:
@@ -576,7 +581,8 @@ class ReferenceDraft:
         assert start_pos == self.cache.get_seq_length()
         block = self.model.layers[0]
         device = block.eh_proj.weight.device
-        embeds = self.model.embed_tokens(next_ids.to(device))
+        if embeds is None:
+            embeds = self.model.embed_tokens(next_ids.to(device))
         x = block.eh_proj(
             torch.cat([block.enorm(embeds), block.hnorm(hidden.to(embeds.dtype))], dim=-1)
         )
@@ -597,15 +603,22 @@ class ReferenceRequest:
     call, as ``Glm5NextForCausalLM`` takes it; records each decoder layer's output streams
     ``[1, S, hc_mult, hidden]``, each indexer's selected token indices and the normalized last
     hidden states ``[1, S, hidden]`` of the last call in ``layers``, ``selections`` and
-    ``hidden``."""
+    ``hidden``, and a multimodal model's input embeddings, merged tokens placed, in
+    ``embeds``."""
 
     def __init__(self, reference) -> None:
         self.model, self.lm_head = reference
         self.cache = None
         self.hidden: torch.Tensor | None = None
+        self.embeds: torch.Tensor | None = None
         self.layers: list[torch.Tensor] = []
         self.selections: dict[int, torch.Tensor] = {}
         text = getattr(self.model, "language_model", self.model)
+        if text is not self.model:
+            text.register_forward_pre_hook(
+                lambda _m, _args, kwargs: setattr(self, "embeds", kwargs["inputs_embeds"]),
+                with_kwargs=True,
+            )
         for i, layer in enumerate(text.layers):
             layer.register_forward_hook(lambda _m, _args, out: self.layers.append(out[0]))
             indexer = getattr(layer.self_attn, "indexer", None)

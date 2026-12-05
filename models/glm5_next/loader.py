@@ -54,25 +54,18 @@ def load_multimodal_weights(model: Glm5NextForConditionalGeneration, path: Path)
 def _read(model: Glm5NextForCausalLM, path: Path, *, vision: bool) -> dict[str, torch.Tensor]:
     """Load the layers, the MTP layer's if the model builds it, and return the tensors outside
     them, with the vision tower's if ``vision``."""
-    layers, mtp = model.config.num_hidden_layers, model.mtp
-
-    def fill(i: int, t: dict[str, torch.Tensor]) -> None:
-        if i < layers:
-            load_layer(model.layers[i], t)
-        else:
-            assert mtp is not None
-            load_mtp(mtp, t)
-
-    skipped = () if mtp is not None else (f"{_PREFIX}layers.{layers}.",)
     return read_checkpoint(
         model,
         path,
         prefix=_PREFIX,
-        skipped=skipped if vision else (_VISION, *skipped),
+        skipped=() if vision else (_VISION,),
         outside=(f"{_PREFIX}embed_tokens.weight", f"{_PREFIX}norm.weight", "lm_head.weight"),
-        load_layer=fill,
-        layers=layers + (mtp is not None),
+        load_layer=lambda i, t: load_layer(model.layers[i], t),
         kept=(_VISION,) if vision else (),
+        mtp=(
+            f"{_PREFIX}layers.{model.config.num_hidden_layers}.",
+            lambda t: load_mtp(model.mtp, t),
+        ),
     )
 
 

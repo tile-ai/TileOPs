@@ -22,8 +22,9 @@ class DeepseekV4FlashForCausalLM(CausalLM):
     decode phase is which compressors close a window and whether the indexers hold an entry.
 
     With ``mtp``, the model also builds and loads its MTP layer and keeps the last call's last
-    decoder layer's streams, ``hidden`` (``[S, hc_mult, dim]`` bfloat16), which :meth:`draft`
-    reads: a prefill's own, and a decode step's in a fixed buffer its CUDA graph writes.
+    decoder layer's streams, ``[S, hc_mult, dim]`` bfloat16, which :meth:`draft` reads. The MTP
+    layer runs a request's positions as the decoder does: a draft at ``start_pos`` 0 the
+    prefill's first positions, a later draft one position.
     """
 
     config_type = DeepseekV4FlashConfig
@@ -67,22 +68,10 @@ class DeepseekV4FlashForCausalLM(CausalLM):
             self._step_hidden = torch.empty(
                 1, config.hc_mult, config.dim, dtype=torch.bfloat16, device=self.device
             )
-        self._call: tuple[int, int] | None = None
-        self._draft_pos = 0
 
-    def reset(self) -> None:
-        """End the request; the next call must start at position 0."""
-        self._call, self._draft_pos = None, 0
-        super().reset()
-
-    def _continue(self, input_ids: torch.Tensor, start_pos: int) -> int:
-        seqlen = super()._continue(input_ids, start_pos)
+    def _check_call(self, start_pos: int, seqlen: int) -> None:
         if start_pos and seqlen != 1:
-            raise ValueError(f"a decode step takes one token, got {seqlen}")
-        self._call = start_pos, seqlen
-        if self.mtp is not None:
-            self.hidden = self._step_hidden
-        return seqlen
+            raise ValueError(f"a call after position 0 runs one token, got {seqlen}")
 
     def _step(self, start_pos: int, seqlen: int) -> Step:
         return Step.build(self.config, start_pos, seqlen, self.device)
@@ -92,52 +81,15 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         for layer in self.layers:
             h = layer(self.ops, h, ids, step)
         if self.mtp is not None:
-            if h.shape[1] == 1:
-                self._step_hidden.copy_(h[0])
-            else:
-                self.hidden = h[0]
+            self._keep_hidden(h[0])
         return self.logits(h)
 
-    @torch.inference_mode()
-    def draft(self, next_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """Run the MTP layer over positions ``start_pos`` to ``start_pos + S - 1`` of the last
-        call; return the float32 logits ``[1, vocab_size]`` drafting the token after the last
-        of ``next_ids``.
-
-        ``next_ids`` (``[1, S]``) holds the token after each position: the request's next
-        tokens, the last one chosen from the logits of the position before it. The MTP layer
-        keeps its own decoding state, so it runs a request's positions in order, from 0, each
-        once, as the decoder does: a draft at ``start_pos`` 0 runs the prefill's first
-        positions, a later draft one position.
-        """
-        if self.mtp is None:
-            raise ValueError("the model was built without its MTP layer (mtp=False)")
-        batch, seqlen = next_ids.shape
-        if batch != 1 or seqlen == 0:
-            raise ValueError(f"draft runs one request's tokens, got shape {tuple(next_ids.shape)}")
-        if self._call is None or self._next_pos != sum(self._call):
-            raise ValueError("draft follows a call of the request")
-        if start_pos != self._draft_pos:
-            raise ValueError(
-                f"the MTP layer continues at position {self._draft_pos}, got {start_pos}"
-            )
-        if start_pos and seqlen != 1:
-            raise ValueError(f"a draft after position 0 runs one position, got {seqlen}")
-        first, length = self._call
-        if start_pos < first or start_pos + seqlen > first + length:
-            raise ValueError(
-                f"the last call ran positions {first} to {first + length - 1}, the draft "
-                f"positions {start_pos} to {start_pos + seqlen - 1}"
-            )
-        ops, mtp = self.ops, self.mtp
-        with torch.accelerator.device_index(self.device.index):
-            ids = next_ids.to(self.device)
-            rows = self.hidden[start_pos - first : start_pos - first + seqlen].unsqueeze(0)
-            step = self._step(start_pos, seqlen)
-            h = mtp(ops, ops.embedding(ids[0], self.embed), rows, ids, step)
-            logits = self.logits(h, mtp)
-        self._draft_pos = start_pos + seqlen
-        return logits
+    def _draft(self, ids: torch.Tensor, step: Step, rows: torch.Tensor) -> torch.Tensor:
+        """The MTP layer's logits of the last of ``ids`` (``[1, S]``) over ``step``'s
+        positions, whose last-layer streams are ``rows``."""
+        ops = self.ops
+        h = self.mtp(ops, ops.embedding(ids[0], self.embed), rows.unsqueeze(0), ids, step)
+        return self.logits(h, self.mtp)
 
     def _phase(self, step: Step) -> tuple[bool, ...]:
         """For each compression ratio, whether ``step`` closes a window, then for each indexed

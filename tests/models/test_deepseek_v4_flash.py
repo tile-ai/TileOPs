@@ -405,33 +405,21 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
 
 
 @pytest.mark.sm90
-def test_draft_refuses_positions_it_cannot_run(checkpoint):
-    """``draft`` runs a request's positions in order, each once, within the last call, one
-    position after position 0, on a model built with its MTP layer."""
+def test_a_call_after_position_0_runs_one_token(checkpoint):
+    """After position 0, a decode step and a draft each run one position; a refused call
+    leaves the drafts of the call before it."""
     path, _ = checkpoint
     mine = DeepseekV4FlashForCausalLM.from_pretrained(
         path, device=run_device(), max_seq_len=64, mtp=True
     )
     ids = torch.arange(2, 12, device=run_device()).view(1, -1)
-    with pytest.raises(ValueError, match="follows a call"):
-        mine.draft(ids[:, :1], 0)
     mine(ids[:, :5], 0)
-    with pytest.raises(ValueError, match="continues at position 0, got 1"):
-        mine.draft(ids[:, 2:3], 1)
-    with pytest.raises(ValueError, match="last call ran positions 0 to 4"):
-        mine.draft(ids[:, 1:7], 0)
-    with pytest.raises(ValueError, match="one request's tokens"):
-        mine.draft(ids[:, :0], 0)
     mine.draft(ids[:, 1:3], 0)
-    with pytest.raises(ValueError, match="runs one position, got 2"):
+    with pytest.raises(ValueError, match="runs one token, got 2"):
         mine.draft(ids[:, 3:5], 2)
-    mine(ids[:, 5:6], 5)
-    with pytest.raises(ValueError, match="last call ran positions 5 to 5"):
-        mine.draft(ids[:, 3:4], 2)
-    without = DeepseekV4FlashForCausalLM.from_pretrained(path, device=run_device(), max_seq_len=64)
-    without(ids[:, :5], 0)
-    with pytest.raises(ValueError, match="without its MTP layer"):
-        without.draft(ids[:, 1:6], 0)
+    with pytest.raises(ValueError, match="runs one token, got 2"):
+        mine(ids[:, 5:7], 5)
+    mine.draft(ids[:, 3:4], 2)
 
 
 def _delay_side_streams(monkeypatch) -> None:

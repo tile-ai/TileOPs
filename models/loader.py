@@ -23,40 +23,50 @@ def read_checkpoint(
     skipped: tuple[str, ...],
     outside: tuple[str, ...],
     load_layer: Callable[[int, dict[str, torch.Tensor]], None],
-    layers: int | None = None,
-    renamed: tuple[str, str] = ("", ""),
     kept: tuple[str, ...] = (),
+    mtp: tuple[str, Callable[[dict[str, torch.Tensor]], None]] | None = None,
 ) -> dict[str, torch.Tensor]:
     """Read the tensors of the checkpoint at ``path`` onto ``model.device``, and return those
     outside the layers.
 
     Needs the ``safetensors`` package. A layer's tensors are ``<prefix>layers.<i>.<name>``,
-    passed as ``{name: tensor}`` to ``load_layer(i, ...)`` once all of them are read;
-    ``outside`` names the tensors outside the layers, tensors starting with one of ``kept``
-    are returned with them, and tensors starting with one of ``skipped`` are not read.
-    ``layers`` is the number of layers read, ``len(model.layers)`` unless given. A tensor named
-    ``old<name>``, ``(old, new)`` being ``renamed``, is read as ``new<name>``, as if the
-    checkpoint named it so.
-    Any other tensor and a layer without tensors, the renamed one named ``old``, raise
-    ``ValueError`` before any tensor is read;
-    a tensor ``load_layer`` asks for and does not find raises ``ValueError``.
+    passed as ``{name: tensor}`` to ``load_layer(i, ...)`` once all of them are read, for each
+    of ``model.layers``; ``outside`` names the tensors outside the layers, tensors starting
+    with one of ``kept`` are returned with them, and tensors starting with one of ``skipped``
+    are not read. ``mtp`` is the MTP layer's: the prefix of its tensors, read as one more
+    layer's and passed, named relative to it, to its loader if ``model.mtp`` is built, and not
+    read otherwise.
+    Any other tensor and a layer without tensors raise ``ValueError`` before any tensor is
+    read; a tensor a loader asks for and does not find raises ``ValueError``.
     """
     from safetensors import safe_open
 
-    layers = len(model.layers) if layers is None else layers
+    layers = len(model.layers)
     layer_re = re.compile(rf"{re.escape(prefix)}layers\.(\d+)\.")
     with open(path / "model.safetensors.index.json") as f:
         weight_map: dict[str, str] = json.load(f)["weight_map"]
-    old, new = renamed
+    mtp_prefix, load_mtp = mtp if mtp is not None else (None, None)
+    if model.mtp is None:
+        load_mtp = None
+    # The MTP layer's tensors are read as layer ``layers``'s.
+    read_mtp = load_mtp is not None
+    mtp_layer = f"{prefix}layers.{layers}."
     by_shard: dict[str, list[tuple[str, str]]] = defaultdict(list)
     per_layer: dict[int, set[str]] = defaultdict(set)
     unused = []
     for stored, shard in weight_map.items():
-        if stored.startswith(skipped):
+        if mtp_prefix is not None and stored.startswith(mtp_prefix):
+            if not read_mtp:
+                continue
+            name = mtp_layer + stored[len(mtp_prefix) :]
+        elif stored.startswith(skipped):
             continue
-        name = new + stored[len(old) :] if stored.startswith(old) else stored
+        else:
+            name = stored
         m = layer_re.match(name)
-        known = int(m.group(1)) < layers if m else name in outside or name.startswith(kept)
+        known = (
+            int(m.group(1)) < layers + read_mtp if m else name in outside or name.startswith(kept)
+        )
         if not known:
             unused.append(stored)
             continue
@@ -65,9 +75,9 @@ def read_checkpoint(
             per_layer[int(m.group(1))].add(name)
     if unused:
         raise ValueError(f"unused checkpoint tensors: {sorted(unused)[:8]}")
-    missing = sorted(set(range(layers)) - set(per_layer))
+    missing = sorted(set(range(layers + read_mtp)) - set(per_layer))
     if missing:
-        named = [old if f"{prefix}layers.{i}." == new else i for i in missing]
+        named = [mtp_prefix if i == layers else i for i in missing]
         raise ValueError(f"the checkpoint holds no tensors of layers {named}")
     tensors: dict[str, torch.Tensor] = {}
     for shard, names in sorted(by_shard.items()):
@@ -79,7 +89,10 @@ def read_checkpoint(
                 layer_prefix = f"{prefix}layers.{layer_id}."
                 own = {n[len(layer_prefix) :]: tensors.pop(n) for n in per_layer[layer_id]}
                 try:
-                    load_layer(layer_id, own)
+                    if load_mtp is not None and layer_id == layers:
+                        load_mtp(own)
+                    else:
+                        load_layer(layer_id, own)
                 except KeyError as missing_name:
                     raise ValueError(f"layer {layer_id}: missing tensor {missing_name}") from None
     return tensors
