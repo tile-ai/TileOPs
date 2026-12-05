@@ -228,6 +228,23 @@ def test_a_copy_counts_only_where_the_case_asks_for_copies():
 
 @pytest.mark.smoke
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_a_memset_the_call_issues_counts_as_device_work():
+    from cuda.bindings import runtime as cuda_runtime
+
+    x = torch.empty(8 * 1024 * 1024, device="cuda", dtype=torch.float16)
+
+    def memset_then_add():
+        y = torch.empty_like(x)
+        stream = torch.cuda.current_stream().cuda_stream
+        cuda_runtime.cudaMemsetAsync(y.data_ptr(), 0, y.numel() * y.element_size(), stream)
+        y.add_(x)
+        return y
+
+    assert all(s.n_kernels == 2 for s in bench_kernel(memset_then_add))
+
+
+@pytest.mark.smoke
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_a_slow_host_leaves_no_device_idle_between_samples():
     """A call that spends 2 ms on the host before its kernel still runs its samples back to
     back: each starts when the previous one ends, not once the host has launched it. Every
