@@ -8,6 +8,7 @@ import torch
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.convolution._common import (
+    NO_WARP_SPECIALIZATION,
     SWIZZLE_PANEL,
     conv_autotune_configs,
     conv_num_stages,
@@ -46,7 +47,11 @@ def _conv1d_kernel(
     accum_dtype = "float"
     k_total = c_in * kernel_l
 
-    @tilelang.jit(out_idx=[2], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(
+        out_idx=[2],
+        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        pass_configs=NO_WARP_SPECIALIZATION,
+    )
     def _conv1d_func(
         block_m: int,
         block_n: int,

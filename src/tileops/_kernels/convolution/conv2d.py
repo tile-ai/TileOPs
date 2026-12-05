@@ -6,6 +6,7 @@ import torch
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.convolution._common import (
+    NO_WARP_SPECIALIZATION,
     SWIZZLE_PANEL,
     conv_autotune_configs,
     grid_refusal,
@@ -127,11 +128,11 @@ def _conv2d_kernel(
     k_total = kernel_h * kernel_w * c_in
 
     # Automatic async copy is off: TileLang does not widen the scalar cp.async it emits for
-    # the gathered data loads. The weight T.copy stays eligible for TMA.
+    # the gathered data loads.
     @tilelang.jit(
         out_idx=[2],
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
-        pass_configs={"tl.enable_async_copy": False},
+        pass_configs={"tl.enable_async_copy": False, **NO_WARP_SPECIALIZATION},
     )
     def _conv2d_func(
         block_m: int,
@@ -251,7 +252,7 @@ def _conv2d_group_kernel(
     @tilelang.jit(
         out_idx=[2],
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
-        pass_configs={"tl.enable_async_copy": False},
+        pass_configs={"tl.enable_async_copy": False, **NO_WARP_SPECIALIZATION},
     )
     def _conv2d_group_func(
         block_m: int,

@@ -799,3 +799,34 @@ def test_conv1d_graph_reads_updated_inference_weights() -> None:
     with torch.inference_mode():
         x, weight, bias = workload.gen_inputs()
         check_replay(workload, op, (x, weight, torch.randn_like(bias)))
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    "x_shape, w_shape, stride, groups",
+    [
+        pytest.param((1, 32, 256), (64, 32, 3), 2, 1, marks=pytest.mark.smoke),
+        *(
+            pytest.param(*case, marks=pytest.mark.full)
+            for case in [
+                ((5, 96, 9, 9), (64, 96, 3, 3), 1, 1),
+                ((1, 32, 2, 4, 4), (64, 32, 3, 3, 3), 1, 1),
+                # 16-byte weight rows, which a warp-specialized build loads through TMA.
+                ((1, 256, 16, 16), (256, 8, 3, 3), 1, 32),
+                ((1, 256, 4, 8, 8), (256, 8, 3, 3, 3), 1, 32),
+            ]
+        ),
+    ],
+)
+def test_conv_gather_kernels_publish_the_data_tile(x_shape, w_shape, stride, groups) -> None:
+    from tileops.backend import BUILTIN
+
+    rank = len(x_shape) - 2
+    op_cls = (Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp)[rank - 1]
+    op = op_cls(stride=stride, padding=1, groups=groups, target=BUILTIN)
+    x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
+    op(x, torch.randn(*w_shape, device=run_device(), dtype=torch.float16))
+    (kernel,) = op.iter_kernels()
+    assert type(kernel).__name__ == f"{'Group' if groups > 1 else ''}Conv{rank}dKernel"
+    assert "cp_async_arrive_noinc" not in kernel.kernel(**kernel.config).get_kernel_source()
