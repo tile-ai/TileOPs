@@ -157,12 +157,19 @@ def _buffer_completed(records) -> None:
     cupti = _load_cupti()
     kernel_kind = int(cupti.ActivityKind.CONCURRENT_KERNEL)
     copy_kind = int(cupti.ActivityKind.MEMCPY)
+    memset_kind = int(cupti.ActivityKind.MEMSET)
     for record in records:
         kind = int(record.kind)
-        if kind in (kernel_kind, copy_kind):
+        if kind in (kernel_kind, copy_kind, memset_kind):
             is_copy = kind == copy_kind
+            if is_copy:
+                name = "memcpy"
+            elif kind == memset_kind:
+                name = "memset"
+            else:
+                name = str(record.name)
             entry = {
-                "name": "memcpy" if is_copy else str(record.name),
+                "name": name,
                 "start_ns": int(record.start),
                 "end_ns": int(record.end),
                 "correlation_id": int(record.correlation_id),
@@ -176,8 +183,8 @@ def _buffer_completed(records) -> None:
 
 
 def _trace_launches_only(cupti) -> None:
-    """Trace launch and memcpy APIs for correlation, after enabling activity collection."""
-    issuers = ("Launch", "Memcpy")
+    """Trace launch, memcpy and memset APIs for correlation, after enabling activity collection."""
+    issuers = ("Launch", "Memcpy", "Memset")
     for toggle, cbids in (
         (cupti.activity_enable_runtime_api, cupti.runtime_api_trace_cbid),
         (cupti.activity_enable_driver_api, cupti.driver_api_trace_cbid),
@@ -201,13 +208,15 @@ def _phase_session(buffer_bytes: int = _BUFFER_BYTES):
         raise RuntimeError("CUPTI collector is already active")
     cupti = _load_cupti()
     # Copies are always collected and counted only where the case asks, since only the
-    # case knows whether a copy is the arithmetic.
+    # case knows whether a copy is the arithmetic. A memset always counts: it writes
+    # memory the call reads or returns.
     kinds = [
         cupti.ActivityKind.CONCURRENT_KERNEL,
         cupti.ActivityKind.EXTERNAL_CORRELATION,
         cupti.ActivityKind.RUNTIME,
         cupti.ActivityKind.DRIVER,
         cupti.ActivityKind.MEMCPY,
+        cupti.ActivityKind.MEMSET,
     ]
     previous_bytes = _buffer_bytes
     try:
@@ -311,13 +320,14 @@ class Sample(NamedTuple):
     """One iteration's reading."""
 
     device_busy_ms: float
-    """Union of the call's kernel execution intervals. Host-independent."""
+    """Union of the call's kernel and memset execution intervals. Host-independent."""
     latency_ms: float
     """Earliest kernel start to latest kernel end. Includes gaps the host caused."""
     n_kernels: int | None
     """Kernels attributed to the call, or None when the timer cannot see them.
 
-    A copy counts as one where the case asked for copies; see ``count_copies``.
+    A memset counts as one; a copy counts as one where the case asked for copies; see
+    ``count_copies``.
     """
     uncounted_copy_ms: float = 0.0
     """Device time in copies the call issued and this case left out of the reading.
