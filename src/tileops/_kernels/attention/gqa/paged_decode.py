@@ -38,12 +38,13 @@ def gqa_decode_paged_block_ns(page_size: int) -> tuple[int, ...]:
     """
     if page_size <= 0:
         raise ValueError("page_size must be positive")
+    # The PV product reduces over a tile's keys in 16-wide MMA k-steps.
+    if page_size % 16 != 0:
+        raise ValueError(f"page_size={page_size} is not a multiple of the 16-key MMA k-step")
     block_ns = tuple(n for n in (128, 64, 32, 16) if page_size % n == 0)
     if page_size < 64 and page_size not in block_ns:
         block_ns = (page_size, *block_ns)
-    if block_ns:
-        return block_ns
-    raise ValueError(f"page_size={page_size} matches no supported block_N")
+    return block_ns
 
 
 def _softmax_scale(dim, sm_scale, softcap):

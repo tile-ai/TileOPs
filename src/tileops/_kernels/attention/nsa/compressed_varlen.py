@@ -158,6 +158,20 @@ class NSACompressedFwdVarlenKernel(Kernel, NSACompressedFwdInterface):
     _BC = 32
 
     @classmethod
+    def refusal(cls, call: NSACall) -> str | None:
+        reason = cls._group_refusal(call.heads // call.heads_kv)
+        if reason is not None:
+            return reason
+        return super().refusal(call)
+
+    @classmethod
+    def _group_refusal(cls, group: int) -> str | None:
+        """Why a query group of *group* heads does not fit this kernel's MMA rows."""
+        if group % 16 != 0:
+            return f"feeds each query group to a 16-row MMA, got {group} heads"
+        return None
+
+    @classmethod
     def entry_for(cls, call: NSACall) -> Entry:
         return call, lambda: cls(
             seq_num=call.batch,
@@ -545,10 +559,13 @@ class NSACompressedFwdVarlenTMAKernel(NSACompressedFwdVarlenKernel):
         """Two 64-column halves per head and one m64 row block per tile."""
         if call.dim != 2 * cls._HALF or call.dim_v != 2 * cls._HALF:
             return f"head dims ({call.dim}, {call.dim_v}) are not two {cls._HALF}-column halves"
-        group = call.heads // call.heads_kv
+        return super().refusal(call)
+
+    @classmethod
+    def _group_refusal(cls, group: int) -> str | None:
         if cls._TILE_ROWS % group != 0:
             return f"a group of {group} heads does not tile the {cls._TILE_ROWS}-row WGMMA block"
-        return super().refusal(call)
+        return None
 
     @classmethod
     def entry_for(cls, call: NSACall) -> Entry:

@@ -549,6 +549,43 @@ class NSATopKVarlenKernel(Kernel, NSATopKFwdInterface):
     _TILE_ROWS = 64
 
     @classmethod
+    def refusal(cls, call: NSACall) -> str | None:
+        """The per-token kernel, which serves the groups the tiled kernel does not, feeds a
+        whole group to a 16-row MMA and keeps one block's worth of candidates."""
+        group = call.heads // call.heads_kv
+        if cls._tiles(group) or cls._narrow(
+            group, call.dim, call.chunk_num, call.c_seq_len, call.block_size, call.arch
+        ):
+            return super().refusal(call)
+        if group % 16 != 0:
+            return (
+                f"a group of {group} heads neither divides the {cls._TILE_ROWS}-row tile nor "
+                "fills whole 16-row MMA tiles"
+            )
+        if call.selected_blocks > call.block_size:
+            return (
+                f"a group of {group} heads ranks at most block_size={call.block_size} "
+                f"candidates, got {call.selected_blocks} selected blocks"
+            )
+        return super().refusal(call)
+
+    @classmethod
+    def _tiles(cls, group: int) -> bool:
+        """Whether whole tokens fill the tiled kernel's WGMMA row tiles."""
+        return cls._TILE_ROWS % group == 0 or group % cls._TILE_ROWS == 0
+
+    @staticmethod
+    def _narrow(group: int, dim: int, chunk_num: int, c_seq_len: int, bs: int, arch: int) -> bool:
+        """Whether the 16-row SM89 layout serves group 48 over the chunk range it is checked
+        on."""
+        return (
+            group == 48
+            and dim in (64, 128, 256)
+            and min(chunk_num, tilelang.cdiv(c_seq_len, bs)) <= 2048
+            and arch == 89
+        )
+
+    @classmethod
     def entry_for(cls, call: NSACall) -> Entry:
         return call, lambda: cls(
             seq_num=call.batch,
@@ -603,11 +640,6 @@ class NSATopKVarlenKernel(Kernel, NSATopKFwdInterface):
     def autotune_configs(self) -> list[dict]:
         return [{"threads": 32}]
 
-    @property
-    def _tiled(self) -> bool:
-        """Whether whole tokens fill the tiled kernel's WGMMA row tiles."""
-        return self._TILE_ROWS % self.group == 0 or self.group % self._TILE_ROWS == 0
-
     def forward(
         self,
         q: torch.Tensor,
@@ -628,14 +660,8 @@ class NSATopKVarlenKernel(Kernel, NSATopKFwdInterface):
 
     def _compile(self, cfg: dict, arch: int):
         """The program for a device of architecture *arch*, compiled from *cfg*."""
-        # The 16-row SM89 layout serves group 48 over the chunk range it is checked on.
-        narrow = (
-            self.group == 48
-            and self.dim in (64, 128, 256)
-            and min(self.chunk_num, tilelang.cdiv(self.c_seq_len, self.bs)) <= 2048
-            and arch == 89
-        )
-        if not (self._tiled or narrow):
+        narrow = self._narrow(self.group, self.dim, self.chunk_num, self.c_seq_len, self.bs, arch)
+        if not (self._tiles(self.group) or narrow):
             return _nsa_topk_varlen_pool_kernel(
                 self.seq_num,
                 self.c_seq_len,

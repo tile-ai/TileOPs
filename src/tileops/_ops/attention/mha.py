@@ -57,7 +57,7 @@ class MHAPagedFwdOp(Op):
         """Build the op. Shapes and dtype are taken from each call.
 
         Args:
-            page_size: Rows per cache page; a positive multiple of 16 that divides ``N_kv``.
+            page_size: Rows per cache page; a positive divisor of ``N_kv``.
             is_causal: Align the queries to the end of each request's cache and mask later
                 keys.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``

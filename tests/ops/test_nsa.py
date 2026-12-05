@@ -391,6 +391,37 @@ def test_nsa_varlen_heads_past_grid_y_limit_are_refused() -> None:
         op(*workload.gen_inputs())
 
 
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("heads", "selected_block_num", "reason"),
+    [(12, None, "16-row MMA"), (12, 8, "16-row MMA"), (80, 48, "at most block_size=32")],
+    ids=["compressed-group", "topk-group", "topk-pool"],
+)
+def test_nsa_unserved_call_is_refused(
+    heads: int, selected_block_num: "int | None", reason: str
+) -> None:
+    """A query group or selection no kernel serves is refused before anything is built.
+
+    Every head shares one KV head. Without ``selected_block_num`` the call is the compression
+    forward, else the top-k selection.
+    """
+    if selected_block_num is None:
+        workload = NSACompressedFwdWorkload(1, 64, heads, 128, 128, heads, 0.1, 32, torch.float16)
+        op = NSACompressedVarlenFwdOp(sm_scale=0.1, block_size=32)
+    else:
+        workload = NSATopKWorkload(
+            1, 64, heads, 64, heads, 0.125, selected_block_num, 32, torch.float16
+        )
+        op = NSATopKVarlenFwdOp(
+            sm_scale=0.125, selected_block_num=selected_block_num, block_size=32
+        )
+    with pytest.raises(OpNotAvailableError, match=reason):
+        op(*workload.gen_inputs())
+    for interface in type(op).interfaces:
+        assert not op._entries_built(interface)
+
+
 class NSACompressedFwdFixture(FixtureBase):
     PARAMS = [
         (
@@ -412,6 +443,19 @@ class NSACompressedFwdFixture(FixtureBase):
                 # chunk, so their output is zero and their lse -inf.
                 pytest.param(
                     1, 65, 16, 64, 64, 16, 0.125, 32, torch.bfloat16, marks=pytest.mark.smoke
+                ),
+                # A group under 16 rows fills the TMA kernel's 64-row tile with eight tokens.
+                pytest.param(
+                    2,
+                    300,
+                    8,
+                    128,
+                    128,
+                    8,
+                    128**-0.5,
+                    32,
+                    torch.float16,
+                    marks=[pytest.mark.sm90, pytest.mark.full],
                 ),
             ],
         ),

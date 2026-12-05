@@ -397,8 +397,6 @@ MHAPagedFwdOp:
       NP: "N_kv // page_size"
     shape_rules:
     - "page_size > 0 and N_kv % page_size == 0"
-    # A key tile never straddles a page; the narrowest tile is 16 rows.
-    - "page_size % 16 == 0"
   workloads:
   - {S_q: 1, H: 16, D: 128, N_kv: 512, W: 4, kv_lens: [512], page_size: 128, dtype_cases: [{T: float16}], label: serving-p128}
   - {S_q: 1, H: 8, D: 64, N_kv: 1024, W: 4, kv_lens: "repeat(1024, 2)", page_size: 256, dtype_cases: [{T: float16}], label: serving-b2}
@@ -544,8 +542,7 @@ NSACompressedVarlenFwdOp:
       # with no closed chunk, whose o is zero.
       lse: {dtype: float32, shape: "[H, T_q]"}
     shape_rules:
-    # One query group per KV head, and the MMA the group feeds needs 16 rows.
-    - "H_kv > 0 and H % H_kv == 0 and H // H_kv % 16 == 0"
+    - "H_kv > 0 and H % H_kv == 0"
     - "block_size > 0"
     - "not present(sm_scale) or 0 < sm_scale < inf"
   workloads:
@@ -576,9 +573,8 @@ NSATopKVarlenFwdOp:
     outputs:
       block_indices: {dtype: int32, shape: "[T_q, H_kv, selected_block_num]"}
     shape_rules:
-    - "H_kv > 0 and H % H_kv == 0 and H // H_kv % 16 == 0"
-    # The selection ranks at most one block's worth of chunks against its pool.
-    - "0 < selected_block_num and selected_block_num <= block_size"
+    - "H_kv > 0 and H % H_kv == 0"
+    - "selected_block_num > 0 and block_size > 0"
     - "not present(sm_scale) or 0 < sm_scale < inf"
   workloads:
   - {C: 256, H: 32, H_kv: 2, D: 128, sm_scale: 1.0, selected_block_num: 16, block_size: 32, seq_lens: "repeat(1024, 8)", dtype_cases: [{T: float16}, {T: bfloat16}], label: prefill-8x1k}
