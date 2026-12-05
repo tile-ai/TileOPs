@@ -13,53 +13,12 @@ from workloads.sequence_metadata import make_cu_seqlens
 from workloads.workload_base import CallWorkload, WorkloadBase
 
 __all__ = [
-    "GQAPrefillVarlenFwdWorkload",
     "GQAVarlenCall",
     "GQAVarlenFwdWorkload",
     "GQAVarlenScaledCall",
     "GQAVarlenScaledWorkload",
     "GQAVarlenSinkWorkload",
 ]
-
-
-@dataclass(eq=False)
-class GQAPrefillVarlenFwdWorkload(WorkloadBase):
-    batch: int
-    heads: int
-    heads_kv: int
-    q_lens: list[int]
-    kv_lens: list[int]
-    dim: int
-    is_causal: bool
-    dtype: torch.dtype
-
-    @property
-    def total_q(self) -> int:
-        return sum(self.q_lens)
-
-    @property
-    def total_kv(self) -> int:
-        return sum(self.kv_lens)
-
-    @property
-    def max_seqlen_q(self) -> int:
-        return max(self.q_lens)
-
-    @property
-    def max_seqlen_kv(self) -> int:
-        return max(self.kv_lens)
-
-    def gen_inputs(
-        self,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        q = torch.randn(self.total_q, self.heads, self.dim, device=run_device(), dtype=self.dtype)
-        k = torch.randn(
-            self.total_kv, self.heads_kv, self.dim, device=run_device(), dtype=self.dtype
-        )
-        v = torch.randn(
-            self.total_kv, self.heads_kv, self.dim, device=run_device(), dtype=self.dtype
-        )
-        return q, k, v, make_cu_seqlens(self.q_lens), make_cu_seqlens(self.kv_lens)
 
 
 @dataclass(eq=False)

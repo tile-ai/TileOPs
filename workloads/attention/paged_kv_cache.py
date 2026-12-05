@@ -26,3 +26,12 @@ def make_fragmented_block_table(
             [torch.randperm(pool_pages, generator=generator)[:pages_per_req] for _ in range(batch)]
         )
     return table.to(device=run_device(), dtype=torch.int32).contiguous()
+
+
+def request_rows(
+    cache_rows: torch.Tensor, table_row: torch.Tensor, page_size: int, length: int, start: int = 0
+) -> torch.Tensor:
+    """Positions ``start`` to ``start + length`` of one request, read through its block-table
+    row from a pool of ``page_size``-row pages flattened to ``[pages * page_size, ...]``."""
+    positions = torch.arange(start, start + length, device=cache_rows.device)
+    return cache_rows[table_row[positions // page_size].long() * page_size + positions % page_size]

@@ -144,7 +144,7 @@ from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkloa
 from workloads.attention.gqa.bwd import GQABwdWorkload
 from workloads.attention.gqa.dense import GQADenseDecodeWorkload, GQADenseWithLSECall
 from workloads.attention.gqa.paged import GQAPagedFwdWorkload
-from workloads.attention.gqa.varlen import GQAPrefillVarlenFwdWorkload
+from workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
 from workloads.attention.mha import MHADecodePagedWorkload
 from workloads.attention.mla import (
     MLADecodeWorkload,
@@ -195,7 +195,7 @@ def _attention_cases():
 
     def gqa_varlen():
         lens = [128, 128]
-        case = GQAPrefillVarlenFwdWorkload(2, _HEADS, _HEADS_KV, lens, lens, _DIM, True, _DTYPE)
+        case = GQAVarlenFwdWorkload(2, lens, lens, _HEADS, _HEADS_KV, _DIM, True, -1, -1, _DTYPE)
         op = GQAVarlenFwdOp()
         return op, case.gen_inputs()
 
