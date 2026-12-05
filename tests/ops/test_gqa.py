@@ -1661,7 +1661,7 @@ def test_gqa_varlen_fp8_matches_reference(
 
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
-@pytest.mark.smoke
+@pytest.mark.full
 def test_gqa_varlen_fp8_calls_overlapping_on_two_streams_each_claim_every_item() -> None:
     """A warm op launched on two streams at once claims each stream's items from that
     stream's counter, so neither call takes the other's."""
