@@ -21,11 +21,14 @@ from tileops._kernels.linear_attention.gla.call_spec import (
 from tileops._kernels.linear_attention.gla.varlen_prefill import (
     CHUNK_TOKENS,
     _GLAVarlenPrefillKernel,
+    advance_state,
     contract_chunk,
     gla_varlen_causal_kernel,
     gla_varlen_cumsum_kernel,
     stage_chunk_operands,
+    stage_tail,
 )
+from tileops._kernels.linear_attention.prefill_common import locate_chunk
 from tileops._kernels.linear_attention.v_tile import GEMM_MIN_N
 
 __all__ = ["GLAVarlenPrefillPartitionedFwdKernel"]
@@ -96,10 +99,6 @@ def gla_varlen_local_state_kernel(
                 leads = (bx % num_slices) % num_v_partitions == 0
 
                 part_cum = T.alloc_shared([num_seqs + 1], "int32")
-                lo = T.alloc_local([1], "int32")
-                hi = T.alloc_local([1], "int32")
-                seq = T.alloc_local([1], "int32")
-                first = T.alloc_local([1], "int32")
                 # The state is the GEMM's own accumulator, so no chunk lands it in shared
                 # memory.
                 state = T.alloc_fragment([dim_k_part, dim_v_part], "float32")
@@ -118,9 +117,7 @@ def gla_varlen_local_state_kernel(
 
                 part_tiling.cumsum_offsets(cu_seqlens, part_cum)
                 if part < part_cum[num_seqs]:
-                    part_tiling.decode(part, part_cum, lo, hi, seq, first)
-                    start = T.cast(cu_seqlens[seq[0]], "int32") + first[0]
-                    end = T.cast(cu_seqlens[seq[0] + 1], "int32")
+                    start, end, seq, first = locate_chunk(part_tiling, part, cu_seqlens, part_cum)
                     # The global index of this partition's first chunk, counted here rather
                     # than from a second prefix array the block would also hold.
                     chunks[0] = first[0] // CHUNK_TOKENS
@@ -177,25 +174,7 @@ def gla_varlen_local_state_kernel(
                             gate,
                             disable_tma=True,
                         )
-                        for d in T.Parallel(dim_k_part):
-                            last[d] = gate[CHUNK_TOKENS - 1, d]
-                        for i_k, i_v in T.Parallel(dim_k_part, dim_v_part):
-                            state[i_k, i_v] = state[i_k, i_v] * T.exp2(last[i_k] * LOG2E)
-                        for d in T.Parallel(dim_k_part):
-                            reach[d] = reach[d] + last[d]
-                        for i, d in T.Parallel(CHUNK_TOKENS, dim_k_part):
-                            decayed[i, d] = T.cast(
-                                T.cast(keys[i, d], "float32")
-                                * T.exp2((last[d] - gate[i, d]) * LOG2E),
-                                dtype,
-                            )
-                        T.gemm(
-                            decayed,
-                            values,
-                            state,
-                            transpose_A=True,
-                            policy=T.GemmWarpPolicy.FullRow,
-                        )
+                        advance_state(keys, values, gate, last, decayed, state, reach)
 
                     # The sequence's last chunk, which falls in this partition only while the
                     # partition has chunks left. A token past the end reads a zero key and
@@ -209,39 +188,21 @@ def gla_varlen_local_state_kernel(
                         if leads:
                             for i_k in T.Parallel(dim_k_part):
                                 chunk_reach[base + whole, i_h, k_offset + i_k] = reach[i_k]
-                        for i, d in T.Parallel(CHUNK_TOKENS, dim_k_part):
-                            tail_gate[i, d] = g_cumsum[
-                                0, T.min(token + i, end - 1), i_h, k_offset + d
-                            ]
-                            tail_keys[i, d] = T.if_then_else(
-                                token + i < end,
-                                k[0, T.min(token + i, end - 1), i_h, k_offset + d],
-                                T.cast(0, dtype),
-                            )
-                        for i, d in T.Parallel(CHUNK_TOKENS, dim_v_part):
-                            tail_values[i, d] = T.if_then_else(
-                                token + i < end,
-                                v[0, T.min(token + i, end - 1), i_h, v_offset + d],
-                                T.cast(0, dtype),
-                            )
-                        for d in T.Parallel(dim_k_part):
-                            last[d] = tail_gate[CHUNK_TOKENS - 1, d]
-                        for i_k, i_v in T.Parallel(dim_k_part, dim_v_part):
-                            state[i_k, i_v] = state[i_k, i_v] * T.exp2(last[i_k] * LOG2E)
-                        for d in T.Parallel(dim_k_part):
-                            reach[d] = reach[d] + last[d]
-                        for i, d in T.Parallel(CHUNK_TOKENS, dim_k_part):
-                            decayed[i, d] = T.cast(
-                                T.cast(tail_keys[i, d], "float32")
-                                * T.exp2((last[d] - tail_gate[i, d]) * LOG2E),
-                                dtype,
-                            )
-                        T.gemm(
-                            decayed,
+                        stage_tail(
+                            k,
+                            v,
+                            g_cumsum,
+                            tail_keys,
                             tail_values,
-                            state,
-                            transpose_A=True,
-                            policy=T.GemmWarpPolicy.FullRow,
+                            tail_gate,
+                            token,
+                            end,
+                            i_h,
+                            k_offset,
+                            v_offset,
+                        )
+                        advance_state(
+                            tail_keys, tail_values, tail_gate, last, decayed, state, reach
                         )
 
                     for i_k, i_v in T.Parallel(dim_k_part, dim_v_part):
@@ -397,10 +358,6 @@ def gla_varlen_partitioned_output_kernel(
         ):
             with T.Kernel(num_chunks, heads, threads=threads) as (chunk, i_h):
                 tile_cum = T.alloc_shared([num_seqs + 1], "int32")
-                lo = T.alloc_local([1], "int32")
-                hi = T.alloc_local([1], "int32")
-                seq = T.alloc_local([1], "int32")
-                first = T.alloc_local([1], "int32")
                 values = T.alloc_shared([CHUNK_TOKENS, dim_v], dtype)
                 weights = T.alloc_shared([CHUNK_TOKENS, CHUNK_TOKENS], dtype)
                 q_gated = T.alloc_shared([CHUNK_TOKENS, dim_k], dtype)
@@ -410,9 +367,7 @@ def gla_varlen_partitioned_output_kernel(
 
                 tiling.cumsum_offsets(cu_seqlens, tile_cum)
                 if chunk < tile_cum[num_seqs]:
-                    tiling.decode(chunk, tile_cum, lo, hi, seq, first)
-                    start = T.cast(cu_seqlens[seq[0]], "int32") + first[0]
-                    end = T.cast(cu_seqlens[seq[0] + 1], "int32")
+                    start, end, seq, first = locate_chunk(tiling, chunk, cu_seqlens, tile_cum)
                     # The partition this chunk lies in, counted here rather than from a second
                     # prefix array the block would also hold.
                     partitions[0] = first[0] // partition_tokens

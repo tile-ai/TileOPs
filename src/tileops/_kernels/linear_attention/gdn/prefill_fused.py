@@ -18,6 +18,7 @@ from tileops._kernels.grouped_tiling import GroupTiling
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention.prefill_common import (
     L2NORM_EPS,
+    locate_chunk,
     softplus,
     step_size,
     token_tensor,
@@ -929,10 +930,6 @@ def _build_chunk_products_kernel(
     def products(q, k, g, b, a_log, dt_bias, cu_seqlens, tp, f):
         with T.Kernel(num_tiles, heads // heads_per_cta, threads=WARPGROUP_THREADS) as (cid, hid):
             tile_cum = T.alloc_shared([num_sequences + 1], "int32")
-            lo = T.alloc_local([1], "int32")
-            hi = T.alloc_local([1], "int32")
-            seq = T.alloc_local([1], "int32")
-            first = T.alloc_local([1], "int32")
             q_shared = T.alloc_shared((chunk, dim), dtype)
             k_shared = T.alloc_shared((chunk, dim), dtype)
             gc_shared = T.alloc_shared((heads_per_cta, chunk), accum_dtype)
@@ -964,9 +961,7 @@ def _build_chunk_products_kernel(
             bhg = first_head // group
             tiling.cumsum_offsets(cu_seqlens, tile_cum)
             if cid < tile_cum[num_sequences]:
-                tiling.decode(cid, tile_cum, lo, hi, seq, first)
-                left = T.cast(cu_seqlens[seq[0]], "int32") + first[0]
-                seq_end = T.cast(cu_seqlens[seq[0] + 1], "int32")
+                left, seq_end, seq, first = locate_chunk(tiling, cid, cu_seqlens, tile_cum)
                 if tx < 32:
                     T.tma_copy(
                         q[0, left : left + chunk, bhg, 0:dim],

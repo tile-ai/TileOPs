@@ -1,4 +1,4 @@
-"""Program helpers the GDN, DeltaNet and KDA kernels share."""
+"""Program helpers the GDN, DeltaNet, KDA and GLA kernels share."""
 
 import math
 
@@ -12,6 +12,22 @@ L2NORM_EPS: float = 1e-6
 # The edge of the blocks the chunk inverse works in; the solve that stages them and the
 # macro that inverts them must agree on it.
 INVERSE_BLOCK: int = 16
+
+
+@T.macro
+def locate_chunk(tiling, chunk, offsets, cum):
+    """Locate packed chunk *chunk* from the chunk counts *tiling* summed into *cum*.
+
+    Returns its first token, its sequence's end, and ``(1,)`` buffers holding the sequence and
+    the chunk's first row within it.
+    """
+    lo = T.alloc_local([1], "int32")
+    hi = T.alloc_local([1], "int32")
+    seq = T.alloc_local([1], "int32")
+    first = T.alloc_local([1], "int32")
+    tiling.decode(chunk, cum, lo, hi, seq, first)
+    start = T.cast(offsets[seq[0]], "int32") + first[0]
+    return start, T.cast(offsets[seq[0] + 1], "int32"), seq, first
 
 
 def token_tensor(shape: tuple, token_stride: "int | None", dtype):

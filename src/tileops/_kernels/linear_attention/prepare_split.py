@@ -20,9 +20,14 @@ from tileops._kernels.linear_attention.channel_gate import (
     log_decay,
     scaled_query,
 )
+from tileops._kernels.linear_attention.chunk_inverse import substitute_diagonal
 from tileops._kernels.linear_attention.chunk_plan import CHUNK_SIZE
 from tileops._kernels.linear_attention.chunk_programs import REFERENCE_BLOCK
-from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS, step_size
+from tileops._kernels.linear_attention.prefill_common import (
+    L2NORM_EPS,
+    locate_chunk,
+    step_size,
+)
 
 
 @T.macro
@@ -31,15 +36,9 @@ def _locate_chunk(tiling, chunk_size, ic, offsets, cum, seqs):
 
     A CTA past the last live chunk decodes that chunk, so its reads stay in bounds.
     """
-    lo = T.alloc_local([1], "int32")
-    hi = T.alloc_local([1], "int32")
-    seq = T.alloc_local([1], "int32")
-    first = T.alloc_local([1], "int32")
-    tiling.decode(T.min(ic, cum[seqs] - 1), cum, lo, hi, seq, first)
-    bos = T.cast(offsets[seq[0]], "int32") + first[0]
-    rows = T.if_then_else(
-        ic < cum[seqs], T.min(chunk_size, T.cast(offsets[seq[0] + 1], "int32") - bos), 0
-    )
+    located = locate_chunk(tiling, T.min(ic, cum[seqs] - 1), offsets, cum)
+    bos = located[0]
+    rows = T.if_then_else(ic < cum[seqs], T.min(chunk_size, located[1] - bos), 0)
     return bos, rows
 
 
@@ -817,10 +816,6 @@ def _inverse_wy_program(
                 T.annotate_min_blocks_per_sm(blocks_per_sm)
                 tx = T.get_thread_binding()
                 cum = T.alloc_shared([num_seqs + 1], "int32")
-                lo = T.alloc_local([1], "int32")
-                hi = T.alloc_local([1], "int32")
-                seq = T.alloc_local([1], "int32")
-                first = T.alloc_local([1], "int32")
                 bt_s = T.alloc_shared([BT], accum)
                 last_s = T.alloc_shared([K], accum)
                 m_s = T.alloc_shared([BT, BT], dtype)
@@ -847,11 +842,9 @@ def _inverse_wy_program(
 
                 tiling.cumsum_offsets(cu, cum)
                 live = cum[num_seqs]
-                tiling.decode(T.min(ic, live - 1), cum, lo, hi, seq, first)
-                bos = T.cast(cu[seq[0]], "int32") + first[0]
-                rows = T.if_then_else(
-                    ic < live, T.min(BT, T.cast(cu[seq[0] + 1], "int32") - bos), 0
-                )
+                located = locate_chunk(tiling, T.min(ic, live - 1), cu, cum)
+                bos = located[0]
+                rows = T.if_then_else(ic < live, T.min(BT, located[1] - bos), 0)
                 last = T.max(rows - 1, 0)
                 for i in T.Parallel(BT):
                     bt_s[i] = T.if_then_else(
@@ -898,16 +891,9 @@ def _inverse_wy_program(
                         for e in T.vectorized(lanes):
                             aqk[0, bos + i, ihv, c0 + e] = attention[e]
                 T.sync_threads()
-                # Forward substitution, one thread per column of a diagonal block.
-                if tx < BT:
-                    for row in T.unroll(BC):
-                        value = T.alloc_var(accum)
-                        value = T.if_then_else(row == tx % BC, T.float32(1.0), T.float32(0.0))
-                        for prior in T.unroll(row):
-                            value += d_s[(tx // BC) * BC + row, prior] * x[prior]
-                        x[row] = value
-                        p_s[(tx // BC) * BC + row, tx] = T.cast(value, dtype)
-                T.sync_threads()
+                substitute_diagonal(
+                    tx, BC, BT, x, lambda base, row, prior: d_s[base + row, prior], p_s, tx, dtype
+                )
                 T.clear(scratch)
                 T.gemm(m_s, p_s, scratch)
                 T.sync_threads()

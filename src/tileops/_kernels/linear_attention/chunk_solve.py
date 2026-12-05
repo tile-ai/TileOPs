@@ -14,6 +14,7 @@ from tileops._kernels.grouped_tiling import GroupTiling
 from tileops._kernels.linear_attention.chunk_plan import CHUNK_SIZE
 from tileops._kernels.linear_attention.prefill_common import (
     L2NORM_EPS,
+    locate_chunk,
     softplus,
     step_size,
     token_tensor,
@@ -61,10 +62,6 @@ def prefill_chunk_local_cumsum_bthd_tl(
         @T.macro
         def accumulate(cid, g, cu_seqlens, a_log, dt_bias, out):
             tile_cum = T.alloc_shared([num_sequences + 1], "int32")
-            lo = T.alloc_local([1], "int32")
-            hi = T.alloc_local([1], "int32")
-            seq = T.alloc_local([1], "int32")
-            first = T.alloc_local([1], "int32")
             chunk_s = T.alloc_shared([chunk_size, head_tile], "float32")
             acc_s = T.alloc_shared([head_tile], "float32")
             rate_s = T.alloc_shared([head_tile], "float32")
@@ -72,9 +69,7 @@ def prefill_chunk_local_cumsum_bthd_tl(
 
             tiling.cumsum_offsets(cu_seqlens, tile_cum)
             if cid < tile_cum[num_sequences]:
-                tiling.decode(cid, tile_cum, lo, hi, seq, first)
-                base = T.cast(cu_seqlens[seq[0]], "int32") + first[0]
-                end = T.cast(cu_seqlens[seq[0] + 1], "int32")
+                base, end, seq, first = locate_chunk(tiling, cid, cu_seqlens, tile_cum)
 
                 for slab in range(num_head_slabs):
                     first_head = slab * head_tile
@@ -238,10 +233,6 @@ def prefill_blocksolve_A_bthd_tl(
         ):
             with T.Kernel(num_chunks, head, threads=threads) as (cid, hid):
                 tile_cum = T.alloc_shared([num_sequences + 1], "int32")
-                lo = T.alloc_local([1], "int32")
-                hi = T.alloc_local([1], "int32")
-                seq = T.alloc_local([1], "int32")
-                first = T.alloc_local([1], "int32")
                 k0 = T.alloc_shared([block_c, block_k], dtype)
                 k1 = T.alloc_shared([block_c, block_k], dtype)
                 k2 = T.alloc_shared([block_c, block_k], dtype)
@@ -275,9 +266,9 @@ def prefill_blocksolve_A_bthd_tl(
                     # The grid covers the most chunks the offsets can describe; a block
                     # past their count repeats the last one and writes its own bytes.
                     last = tile_cum[num_sequences] - 1
-                    tiling.decode(T.min(cid, last), tile_cum, lo, hi, seq, first)
-                    base = T.cast(cu_seqlens[seq[0]], "int32") + first[0]
-                    end = T.cast(cu_seqlens[seq[0] + 1], "int32")
+                    base, end, seq, first = locate_chunk(
+                        tiling, T.min(cid, last), cu_seqlens, tile_cum
+                    )
                 # Recurrent head ``hid`` reads the key head it shares with its group.
                 khid = hid // group
 
