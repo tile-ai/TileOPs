@@ -10,6 +10,7 @@ import torch
 from tileops._utils.device import current_device, device_context, on_current_index
 
 __all__ = [
+    "CUDA_BF16_COMPILE_FLAGS",
     "CUDA_COMPILE_FLAGS",
     "BuildTarget",
     "building_on",
@@ -32,6 +33,8 @@ CUDA_COMPILE_FLAGS: tuple[str, ...] = (
     "--expt-extended-lambda",
     "-DNDEBUG",
 )
+# The same flags for generated CUDA that also includes TileLang's bfloat16 wrapper.
+CUDA_BF16_COMPILE_FLAGS: tuple[str, ...] = (*CUDA_COMPILE_FLAGS, "-DENABLE_BF16")
 
 
 class BuildTarget(NamedTuple):

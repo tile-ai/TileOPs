@@ -2,7 +2,7 @@
 
 import tilelang.language as T
 
-__all__ = ["ALIGNMENT", "align_up", "grouped_tile_id", "one_wave_divisor"]
+__all__ = ["ALIGNMENT", "align_up", "grouped_tile_id", "int32_index_refusal", "one_wave_divisor"]
 
 # Element count a row is padded to before ``T.copy`` moves it through shared
 # memory: 256 elements, i.e. 512 bytes for fp16/bf16 and 1024 for fp32.
@@ -32,3 +32,14 @@ def grouped_tile_id(flat_id, mt, nt, *, group_size_m: int, num_pid_m: int, num_p
     gsize = T.min(T.int32(group_size_m), T.int32(num_pid_m) - first_m)
     mt[0] = first_m + (flat_id % gin) % gsize
     nt[0] = (flat_id % gin) // gsize
+
+
+def int32_index_refusal(product: str, elements: int, slack: int = 0) -> str | None:
+    """Why a program indexing *elements* elements with int32 offsets cannot run, or ``None``.
+
+    *slack* is how far past the last element the offsets reach; *product* names the element
+    count in the reason, such as ``"M * K"``.
+    """
+    if elements > 2**31 - 1 - slack:
+        return f"indexes elements with int32, and {product} = {elements}"
+    return None
