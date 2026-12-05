@@ -46,7 +46,13 @@ def _conv1d_kernel(
     accum_dtype = "float"
     k_total = c_in * kernel_l
 
-    @tilelang.jit(out_idx=[2], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    # Warp specialization is off: its producer signals the stage with a cp.async arrive,
+    # which does not publish the ordinary stores of the gathered data tile.
+    @tilelang.jit(
+        out_idx=[2],
+        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
+    )
     def _conv1d_func(
         block_m: int,
         block_n: int,

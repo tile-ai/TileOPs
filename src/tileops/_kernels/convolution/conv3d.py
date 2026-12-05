@@ -54,11 +54,15 @@ def _conv3d_kernel(
     k_total = kernel_d * kernel_h * kernel_w * c_in
 
     # Automatic async copy is off: TileLang does not widen the scalar cp.async it emits for
-    # the gathered data loads. The weight T.copy stays eligible for TMA.
+    # the gathered data loads. Warp specialization is off: its producer signals the stage with
+    # a cp.async arrive, which does not publish the ordinary stores of the gathered data tile.
     @tilelang.jit(
         out_idx=[2],
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
-        pass_configs={"tl.enable_async_copy": False},
+        pass_configs={
+            "tl.enable_async_copy": False,
+            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        },
     )
     def _conv3d_func(
         block_m: int,

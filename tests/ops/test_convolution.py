@@ -799,3 +799,45 @@ def test_conv1d_graph_reads_updated_inference_weights() -> None:
     with torch.inference_mode():
         x, weight, bias = workload.gen_inputs()
         check_replay(workload, op, (x, weight, torch.randn_like(bias)))
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    "op_cls, conv, x_shape, w_shape, stride, kernel_name",
+    [
+        pytest.param(
+            Conv1dFwdOp, F.conv1d, (1, 32, 256), (64, 32, 3), 2, "Conv1dKernel", id="conv1d"
+        ),
+        pytest.param(
+            Conv2dFwdOp, F.conv2d, (5, 96, 9, 9), (64, 96, 3, 3), 1, "Conv2dKernel", id="conv2d"
+        ),
+        pytest.param(
+            Conv3dFwdOp,
+            F.conv3d,
+            (1, 32, 2, 4, 4),
+            (64, 32, 3, 3, 3),
+            1,
+            "Conv3dKernel",
+            id="conv3d",
+        ),
+    ],
+)
+def test_conv_gather_kernels_publish_the_data_tile(
+    op_cls, conv, x_shape, w_shape, stride, kernel_name
+) -> None:
+    """The generic kernels gather the data tile with ordinary stores, which a cp.async
+    arrive on the stage barrier does not publish to the GEMM that reads the tile."""
+    from tileops.backend import BUILTIN
+
+    op = op_cls(stride=stride, padding=1, target=BUILTIN)
+    x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
+    weight = torch.randn(*w_shape, device=run_device(), dtype=torch.float16)
+    out = op(x, weight)
+    ref = conv(x, weight, stride=stride, padding=1)
+    compare_outputs(out, ref, convolution_verification(out.dtype))
+    (kernel,) = op.iter_kernels()
+    assert type(kernel).__name__ == kernel_name
+    (program,) = kernel._generation.programs.values()
+    assert "cp_async_arrive_noinc" not in program.get_kernel_source()
