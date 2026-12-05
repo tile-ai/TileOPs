@@ -53,9 +53,9 @@ class CausalLM:
     hidden: torch.Tensor
     _step_hidden: torch.Tensor
     draft_graphs: bool = False
-    # The first position and the length of the last call, which ran if the request continues
-    # after it, and the position the MTP layer runs next.
+    # First position and length of the request's last call; it ran if _next_pos follows it.
     _call: tuple[int, int] | None = None
+    # Position the MTP layer drafts from next.
     _draft_pos: int = 0
     _graphs: dict[Hashable, tuple[torch.cuda.CUDAGraph, torch.Tensor]] | None = None
     _graph_pool: tuple[int, int]
@@ -120,8 +120,8 @@ class CausalLM:
         return seqlen
 
     def _check_call(self, start_pos: int, seqlen: int) -> None:
-        """Refuse a call of ``seqlen`` tokens at ``start_pos`` the layers cannot run, the
-        decoder's or the MTP layer's; none by default."""
+        """Raise if the decoder or the MTP layer cannot run ``seqlen`` tokens at ``start_pos``;
+        the default accepts every call."""
 
     def _keep_hidden(self, hidden: torch.Tensor) -> None:
         """Keep the call's ``hidden`` states, one row per token, for :meth:`draft`."""

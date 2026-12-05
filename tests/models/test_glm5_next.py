@@ -8,6 +8,8 @@ the truth, and in bfloat16; ``check_within_rounding`` bounds this model's L2 dis
 float32 over all calls by twice HF bfloat16's.
 """
 
+import itertools
+
 import pytest
 import torch
 
@@ -1126,13 +1128,23 @@ def test_multimodal_generate_takes_the_hf_argmax(multimodal_checkpoint):
 
 
 @pytest.mark.sm90
-def test_multimodal_drafts_read_the_merged_tokens(multimodal_mtp_checkpoint):
+@pytest.mark.parametrize(
+    ("chunks", "kind"),
+    [([40, 76, 60], "image"), ([40, 58, 78], "video")],
+    ids=["chunk-ends-before-an-image", "chunk-ends-inside-the-video"],
+)
+def test_multimodal_drafts_read_the_merged_tokens(multimodal_mtp_checkpoint, chunks, kind):
     """The prompt of two images and a video, prefilled in three chunks, each drafted over once
     it runs: the MTP layer's normalized output and its draft logits match HF's modules
     composed as the MTP layer, fed the embeddings HF's model reads, merged tokens placed, and
-    its decoder's hidden states. The first chunk's last draft reads the image token the next
-    chunk places at its first token."""
+    its decoder's hidden states. A chunk ends right before a placeholder of ``kind``, so its
+    last draft reads the merged token the next chunk places there."""
     prompt = _prompt(seed=7)
+    ends = list(itertools.accumulate(chunks[:-1]))
+    in_video = [prompt[:e].count(_VIDEO_START) > prompt[:e].count(_VIDEO_END) for e in ends]
+    assert any(
+        prompt[e] == _IMAGE and v == (kind == "video") for e, v in zip(ends, in_video, strict=True)
+    )
     ids = torch.tensor([prompt + [5]], device=run_device())
     inputs = _inputs()
     mine = Glm5NextForConditionalGeneration.from_pretrained(
@@ -1140,9 +1152,8 @@ def test_multimodal_drafts_read_the_merged_tokens(multimodal_mtp_checkpoint):
     )
     outputs = []
     mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out.unsqueeze(0).float()))
-    assert prompt[_MULTIMODAL_CHUNKS[0]] == _IMAGE
     logits, hidden, start = ([], [], []), ([], [], []), 0
-    for i, n in enumerate(_MULTIMODAL_CHUNKS):
+    for i, n in enumerate(chunks):
         mine(ids[:, start : start + n], start, **(inputs if i == 0 else {}))
         logits[0].append(mine.draft(ids[:, start + 1 : start + n + 1], start))
         hidden[0].append(outputs.pop())
@@ -1160,7 +1171,7 @@ def test_multimodal_drafts_read_the_merged_tokens(multimodal_mtp_checkpoint):
                 last = draft.model.embed_tokens(ids[:, -1:])
             embeds = torch.cat([request.embeds[:, 1:], last], dim=1)
             start = 0
-            for n in _MULTIMODAL_CHUNKS:
+            for n in chunks:
                 rows = slice(start, start + n)
                 after = ids[:, start + 1 : start + n + 1]
                 logits[i].append(draft(after, request.hidden[:, rows], start, embeds[:, rows]))

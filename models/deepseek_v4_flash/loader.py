@@ -25,7 +25,9 @@ _SCALE_BLOCK = 128
 
 def load_weights(model: DeepseekV4FlashForCausalLM, path: Path) -> None:
     """Read every tensor of the checkpoint at ``path`` onto its layer's device, as
-    :func:`read_checkpoint` does, the MTP layer's, ``mtp.0.``, if the model builds it."""
+    :func:`read_checkpoint` does.
+
+    The MTP layer's tensors, prefixed ``mtp.0.``, are read only if the model builds it."""
     n_experts = model.config.n_routed_experts
     tensors = read_checkpoint(
         model,

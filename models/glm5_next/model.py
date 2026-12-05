@@ -211,17 +211,20 @@ class Glm5NextForCausalLM(CausalLM):
     def _draft(
         self, ids: torch.Tensor, step: Step, rows: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """The MTP layer's logits of the last of ``ids`` (``[1, S]``) over ``step``'s
-        positions, whose hidden states are ``rows``, the first of ``_step_hidden`` unless
-        given."""
+        """Return the MTP layer's logits for ``ids`` (``[1, S]``) at ``step``'s positions.
+
+        ``rows`` holds the decoder's hidden states at those positions; it defaults to the
+        leading rows of ``_step_hidden``."""
         ops = self.ops
         rows = self._step_hidden[: ids.shape[1]] if rows is None else rows
         x = self.mtp(ops, self._draft_embeddings(ids, step.start_pos), rows, step)
         return ops.gemm_f32(x[-1:], self.lm_head)
 
     def _draft_embeddings(self, ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """The MTP layer's input embeddings ``[S, hidden]`` of ``ids`` (``[1, S]``), the
-        tokens after the positions from ``start_pos``: their token embeddings."""
+        """Return the MTP layer's input embeddings ``[S, hidden]`` for ``ids`` (``[1, S]``).
+
+        ``ids`` are the tokens that follow the positions from ``start_pos``; the text model
+        embeds them as tokens."""
         return self.ops.embedding(ids[0], self.embed)
 
 
@@ -337,8 +340,9 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
         return x
 
     def _draft_embeddings(self, ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """The token embeddings, those of the last call's tokens the embeddings the call read,
-        and a placeholder after the call the merged token the next call places there."""
+        """Return the token embeddings of ``ids``, with the merged embeddings the last call read
+        in place of its tokens, and the next merged token in place of a placeholder right after
+        that call."""
         x = super()._draft_embeddings(ids, start_pos)
         if self._merged is None:
             return x

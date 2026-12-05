@@ -85,8 +85,9 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         return self.logits(h)
 
     def _draft(self, ids: torch.Tensor, step: Step, rows: torch.Tensor) -> torch.Tensor:
-        """The MTP layer's logits of the last of ``ids`` (``[1, S]``) over ``step``'s
-        positions, whose last-layer streams are ``rows``."""
+        """Return the MTP layer's logits for ``ids`` (``[1, S]``) at ``step``'s positions.
+
+        ``rows`` holds the decoder's last-layer streams at those positions."""
         ops = self.ops
         h = self.mtp(ops, ops.embedding(ids[0], self.embed), rows.unsqueeze(0), ids, step)
         return self.logits(h, self.mtp)
