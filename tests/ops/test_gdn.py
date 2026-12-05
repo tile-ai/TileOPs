@@ -796,6 +796,20 @@ def test_gdn_decode_updates_its_slots_of_a_state_pool(
     check(workload, GDNFwdOp(**flags), *workload.gen_inputs())
 
 
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_gdn_value_major_decode_reads_lane_rows_from_a_pool() -> None:
+    """A pooled value-major step reads lane rows, two vectors a lane in four warps, and holds
+    its query and key in the input dtype."""
+    torch.manual_seed(42)
+    flags = {"state_v_first": True, "use_qk_l2norm_in_kernel": True}
+    workload = _pooled(torch.float16, B=5, S=1, H=2, HV=4, K=128, V=128, P=16, **flags)
+    op = GDNFwdOp(**flags, target=BUILTIN)
+    check(workload, op, *workload.gen_inputs())
+    [kernel] = op.iter_kernels()
+    assert kernel.config == {"threads": 128, "lane_group": 16}
+
+
 @pytest.mark.sm90
 @pytest.mark.parametrize("state_v_first", STATE_LAYOUTS)
 def test_gdn_prefill_updates_its_slots_of_a_state_pool(state_v_first: bool) -> None:
