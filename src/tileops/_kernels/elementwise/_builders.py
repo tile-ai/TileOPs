@@ -64,6 +64,42 @@ def _backwards(j, count):
     return count - 1 - j
 
 
+def _apply(op_func, operands, at):
+    """*op_func* of element *at* of each operand buffer."""
+    return op_func(*[buf[at] for buf in operands])
+
+
+@T.macro
+def regcopy_body(srcs, regs, y_reg, y, bx, threads, num_per_thread, lanes, op_func, fast):
+    """Compute a block's results from the operands' fragments *regs* and store them.
+
+    With a ``GuardedOpFunc``'s *fast* form, a thread whose fast form fails for any element
+    recomputes its elements with *op_func*, reading *srcs* again.
+    """
+    block_size = threads * num_per_thread
+    if fast is None:
+        for i, j in T.Parallel(threads, num_per_thread):
+            idx = i * num_per_thread + j
+            y_reg[idx] = _apply(op_func, regs, idx)
+        T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
+    else:
+        chunks = num_per_thread // lanes
+        # Whether the fast form held for every element of this thread.
+        held = T.alloc_local((1,), "bool")
+        held[0] = True
+        for c, i, v in T.Parallel(chunks, threads, lanes):
+            idx = (c * threads + i) * lanes + v
+            value, holds = _apply(fast, regs, idx)
+            y_reg[idx] = value
+            held[0] = held[0] and holds
+        T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
+        if not held[0]:
+            for c, i, v in T.Parallel(chunks, threads, lanes):
+                e = (_backwards(c, chunks) * threads + i) * lanes + _backwards(v, lanes)
+                y_reg[e] = _apply(op_func, srcs, bx * block_size + e)
+            T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
+
+
 def _broadcast_index_terms(plan_name):
     """Return ``(divisors, a_strides, b_strides)`` for one broadcast plan; a builder may not
     close over these lists."""
@@ -108,11 +144,10 @@ def make_unary_regcopy(N, dtype, op_name, out_dtype, headers, full_occupancy):
         # A narrower result is stored from a thread's own contiguous run, in one
         # store; the fragment layout would split it into one store per vector.
         contiguous = _narrows(dtype, out_dtype) and N % block_size == 0
-        # The fragment copy hands a thread one vector in each block-wide chunk.
-        chunks = npt_arg // vec
         ragged = N % block_size != 0
-        # The guarded loops walk a thread's elements in that order, so a ragged last
-        # block, or a thread holding part of a vector, runs the body per element.
+        # The fragment copy hands a thread one vector in each block-wide chunk, and the
+        # guarded loops walk it in that order, so a ragged last block, or a thread holding
+        # part of a vector, runs the body per element.
         whole = not ragged and npt_arg % vec == 0
         fast = _fast_of(op_func) if whole and not contiguous else None
         # A body over two 16-bit lanes (``LaneMaskedOpFunc``) builds the run's bool bytes
@@ -150,27 +185,9 @@ def make_unary_regcopy(N, dtype, op_name, out_dtype, headers, full_occupancy):
                     x_reg = T.alloc_fragment((block_size,), dtype)
                     y_reg = T.alloc_fragment((block_size,), out_dtype)
                     T.copy(x[bx * block_size : (bx + 1) * block_size], x_reg)
-                    if fast is None:
-                        for i, j in T.Parallel(threads_arg, npt_arg):
-                            y_reg[i * npt_arg + j] = op_func(x_reg[i * npt_arg + j])
-                        T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
-                    else:
-                        # Whether the fast form held for every element of this thread.
-                        held = T.alloc_local((1,), "bool")
-                        held[0] = True
-                        for c, i, v in T.Parallel(chunks, threads_arg, vec):
-                            idx = (c * threads_arg + i) * vec + v
-                            value, holds = fast(x_reg[idx])
-                            y_reg[idx] = value
-                            held[0] = held[0] and holds
-                        T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
-                        if not held[0]:
-                            for c, i, v in T.Parallel(chunks, threads_arg, vec):
-                                e = (_backwards(c, chunks) * threads_arg + i) * vec + _backwards(
-                                    v, vec
-                                )
-                                y_reg[e] = op_func(x[bx * block_size + e])
-                            T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
+                    regcopy_body(
+                        (x,), (x_reg,), y_reg, y, bx, threads_arg, npt_arg, vec, op_func, fast
+                    )
 
         return main
 
@@ -907,7 +924,6 @@ def make_binary_register_copy(N_total, dtype, op_name, out_dtype, headers):
         # thread holding part of a vector, has no such layout; it runs the body per
         # element instead.
         lanes = min(num_per_thread, VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize)
-        chunks = num_per_thread // lanes
         whole = N_total % block_size == 0 and num_per_thread % lanes == 0
         fast = _fast_of(op_func) if whole else None
         # A narrower result is stored from a thread's own contiguous run, in one
@@ -942,28 +958,18 @@ def make_binary_register_copy(N_total, dtype, op_name, out_dtype, headers):
                     y_reg = T.alloc_fragment((block_size,), out_dtype)
                     T.copy(a[bx * block_size : (bx + 1) * block_size], a_reg)
                     T.copy(b[bx * block_size : (bx + 1) * block_size], b_reg)
-                    if fast is None:
-                        for i, j in T.Parallel(threads, num_per_thread):
-                            idx = i * num_per_thread + j
-                            y_reg[idx] = op_func(a_reg[idx], b_reg[idx])
-                        T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
-                    else:
-                        # Whether the fast form held for every element of this thread.
-                        held = T.alloc_local((1,), "bool")
-                        held[0] = True
-                        for c, i, v in T.Parallel(chunks, threads, lanes):
-                            idx = (c * threads + i) * lanes + v
-                            value, holds = fast(a_reg[idx], b_reg[idx])
-                            y_reg[idx] = value
-                            held[0] = held[0] and holds
-                        T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
-                        if not held[0]:
-                            for c, i, v in T.Parallel(chunks, threads, lanes):
-                                e = (_backwards(c, chunks) * threads + i) * lanes + _backwards(
-                                    v, lanes
-                                )
-                                y_reg[e] = op_func(a[bx * block_size + e], b[bx * block_size + e])
-                            T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
+                    regcopy_body(
+                        (a, b),
+                        (a_reg, b_reg),
+                        y_reg,
+                        y,
+                        bx,
+                        threads,
+                        num_per_thread,
+                        lanes,
+                        op_func,
+                        fast,
+                    )
 
         return main
 

@@ -12,6 +12,7 @@ from tilelang.cuda.intrinsics.macro.wgmma_macro_generator import (
 )
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
+from tileops._kernels.tiling import grouped_tile_id
 
 __all__ = [
     "CONSUMER_BAR_WG0",
@@ -20,7 +21,6 @@ __all__ = [
     "GEMMOutputMixin",
     "NarrowGrid",
     "declared_strides",
-    "grouped_rows",
     "narrow_grid",
     "narrow_grid_tile",
     "native_acc_layout",
@@ -328,23 +328,14 @@ def narrow_grid(
 
 
 @T.macro
-def grouped_rows(f, mt, nt, *, rows: int, cols: int, row0: int, group_size_m: int):
-    """Grouped-raster tile ``f`` of a ``rows x cols`` block starting at row tile ``row0``."""
-    gin = T.int32(group_size_m * cols)
-    gid = f // gin
-    first_m = gid * T.int32(group_size_m)
-    gsize = T.min(T.int32(group_size_m), T.int32(rows) - first_m)
-    mt[0] = row0 + first_m + (f % gin) % gsize
-    nt[0] = (f % gin) // gsize
-
-
-@T.macro
 def narrow_grid_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int):
     """Write tile ``flat_id``'s row tile to ``mt[0]``. On a uniform grid ``nt[0]`` gets its
     column tile; with narrow tiles, its first column, and ``nt[1]`` 1 for a narrow tile."""
     g = grid
     if g.narrow_n == 0:
-        grouped_rows(flat_id, mt, nt, rows=g.rows, cols=g.cols, row0=0, group_size_m=group_size_m)
+        grouped_tile_id(
+            flat_id, mt, nt, group_size_m=group_size_m, num_pid_m=g.rows, num_pid_n=g.cols
+        )
     else:
         # An empty segment gets no branch (its raster would divide by zero).
         if g.wide_tiles == 0:
@@ -353,14 +344,13 @@ def narrow_grid_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int):
             if g.full_tiles == 0:
                 _segment_tile(flat_id, mt, nt, grid=g, group_size_m=group_size_m, narrow=False)
             elif g.wide_tiles == g.full_tiles or flat_id < T.int32(g.full_tiles):
-                grouped_rows(
+                grouped_tile_id(
                     flat_id,
                     mt,
                     nt,
-                    rows=g.full_rows,
-                    cols=g.cols,
-                    row0=0,
                     group_size_m=group_size_m,
+                    num_pid_m=g.full_rows,
+                    num_pid_n=g.cols,
                 )
                 nt[0] = nt[0] * g.block_n
                 nt[1] = 0
@@ -375,14 +365,14 @@ def _segment_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int, narro
     """Tile ``flat_id`` of the last ``narrow_rows`` row tiles: a narrow tile, or a wide one
     right of the narrow tiles."""
     g = grid
-    grouped_rows(
+    grouped_tile_id(
         flat_id - T.int32(g.wide_tiles if narrow else g.full_tiles),
         mt,
         nt,
-        rows=g.narrow_rows,
-        cols=g.narrow_cols if narrow else g.tail_cols,
-        row0=g.full_rows,
         group_size_m=group_size_m,
+        num_pid_m=g.narrow_rows,
+        num_pid_n=g.narrow_cols if narrow else g.tail_cols,
+        row0=g.full_rows,
     )
     if narrow:
         nt[0] = nt[0] * g.narrow_n

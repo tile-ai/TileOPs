@@ -13,6 +13,8 @@ from tileops._kernels.quantization.int8_codes import (
     INV_QMAX,
     SCALE_UP,
     SMALL_SCALE,
+    fold_word_max,
+    merge_word_max,
     quantize,
     widen,
 )
@@ -122,12 +124,8 @@ def _int8_quant_per_block_kernel(m: int, k: int, dtype: str):
                     if exact or ((b < blocks) & (window(s, tx) < count)):
                         for c in T.unroll(words):
                             bits = values[s, c] & T.uint32(magnitude)
-                            if per_word == 2:
-                                acc[0] = T.call_extern("uint32", "__vmaxu2", acc[0], bits)
-                            else:
-                                acc[0] = T.max(acc[0], bits)
-                if per_word == 2:
-                    acc[0] = T.max(acc[0] & T.uint32(0xFFFF), acc[0] >> T.uint32(16))
+                            fold_word_max(acc, bits, per_word)
+                merge_word_max(acc, per_word)
                 # The lanes of a group are adjacent and aligned, so XOR offsets below
                 # ``lanes`` stay inside it; every lane of the warp takes part.
                 warp_reduce(acc, T.max, lanes=lanes, high_first=True)
@@ -280,12 +278,10 @@ def _int8_quant_per_block_shifted_kernel(m: int, k: int, dtype: str):
                             T.uint32(magnitude),
                             T.if_then_else(c * 2 < count, T.uint32(0x7FFF), T.uint32(0)),
                         )
-                        acc[0] = T.call_extern("uint32", "__vmaxu2", acc[0], own[c] & keep)
                     else:
                         keep = T.if_then_else(c < count, T.uint32(magnitude), T.uint32(0))
-                        acc[0] = T.max(acc[0], own[c] & keep)
-                if per_word == 2:
-                    acc[0] = T.max(acc[0] & T.uint32(0xFFFF), acc[0] >> T.uint32(16))
+                    fold_word_max(acc, own[c] & keep, per_word)
+                merge_word_max(acc, per_word)
                 # Every lane of the warp takes part in the shuffles.
                 warp_reduce(acc, T.max, lanes=lanes, high_first=True)
                 amax = widen(acc[0], 0, dtype)

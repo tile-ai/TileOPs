@@ -24,13 +24,16 @@ def one_wave_divisor(count: int, blocks: int, num_sms: int) -> int:
 
 
 @T.macro
-def grouped_tile_id(flat_id, mt, nt, *, group_size_m: int, num_pid_m: int, num_pid_n: int):
-    """Write the grouped-rasterization (m, n) tile coordinates of a flat tile id."""
+def grouped_tile_id(
+    flat_id, mt, nt, *, group_size_m: int, num_pid_m: int, num_pid_n: int, row0: int = 0
+):
+    """Write the grouped-rasterization (m, n) tile coordinates of a flat tile id over a
+    ``num_pid_m x num_pid_n`` grid whose first row tile is *row0*."""
     gin = T.int32(group_size_m * num_pid_n)
     gid = flat_id // gin
     first_m = gid * T.int32(group_size_m)
     gsize = T.min(T.int32(group_size_m), T.int32(num_pid_m) - first_m)
-    mt[0] = first_m + (flat_id % gin) % gsize
+    mt[0] = row0 + first_m + (flat_id % gin) % gsize
     nt[0] = (flat_id % gin) // gsize
 
 

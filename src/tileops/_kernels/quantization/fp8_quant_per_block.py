@@ -15,7 +15,12 @@ from tileops._kernels.constants import (
 )
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.quantization.call_spec import FP8QuantPerBlockFwdInterface, QuantizeCall
-from tileops._kernels.quantization.int8_codes import SMALL_SCALE, widen
+from tileops._kernels.quantization.int8_codes import (
+    SMALL_SCALE,
+    fold_word_max,
+    merge_word_max,
+    widen,
+)
 from tileops._kernels.streaming_load import load16, load16_evict_first
 from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
@@ -149,12 +154,8 @@ def _fp8_quant_per_block_kernel(n: int, k: int, dtype: str, aligned: bool):
                 for s in T.unroll(slots):
                     for c in T.unroll(words):
                         bits = values[s, c] & T.uint32(magnitude)
-                        if per_word == 2:
-                            acc[0] = T.call_extern("uint32", "__vmaxu2", acc[0], bits)
-                        else:
-                            acc[0] = T.max(acc[0], bits)
-                if per_word == 2:
-                    acc[0] = T.max(acc[0] & T.uint32(0xFFFF), acc[0] >> T.uint32(16))
+                        fold_word_max(acc, bits, per_word)
+                merge_word_max(acc, per_word)
                 warp_reduce(acc, T.max)
                 if tx % WARP_LANES == 0:
                     partial[tx // WARP_LANES] = acc[0]

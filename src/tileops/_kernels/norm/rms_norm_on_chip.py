@@ -6,8 +6,6 @@ across a thread-block cluster; the CTAs of a cluster exchange their partial sums
 through each other's shared memory.
 """
 
-import operator
-
 import tilelang
 import tilelang.language as T
 import torch
@@ -16,6 +14,7 @@ from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import MAX_PORTABLE_CLUSTER_BLOCKS, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.norm._config import block_sum
 from tileops._kernels.norm.call_spec import (
     LayerNormCall,
     RMSNormCall,
@@ -23,7 +22,6 @@ from tileops._kernels.norm.call_spec import (
     whole_row_scale_refusal,
 )
 from tileops._kernels.streaming_load import cp_async16, load16
-from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
 
 __all__ = ["RMSNormOnChipKernel"]
@@ -121,13 +119,7 @@ def _rms_norm_on_chip_kernel(M, N, eps, dtype, has_weight, cluster, held_vectors
                     for i in T.unroll(vec):
                         value = T.cast(piece[i], "float32")
                         total[0] += value * value
-                warp_reduce(total, operator.add)
-                if tx % WARP_LANES == 0:
-                    sums[tx // WARP_LANES] = total[0]
-                T.sync_threads()
-                total[0] = T.cast(0, "float32")
-                for w in T.unroll(warps):
-                    total[0] += sums[w]
+                block_sum(total, total, sums, tx, warps)
 
                 if clustered:
                     # Every peer's barrier is initialized past this wait.

@@ -4,17 +4,22 @@ Non-power-of-two fragment rows use ``block_m=1``: larger row blocks can produce
 replicated layouts, register spills, and serial reductions. Whole 16-byte-vector
 rows up to 1024 elements can instead use an unpadded warp reduction."""
 
+import operator
+
 import tilelang.language as T
 import torch
 
 from tileops._kernels.constants import STATIC_SHARED_BYTES, VECTOR_ACCESS_BYTES
 from tileops._kernels.tiling import ALIGNMENT, align_up
+from tileops._kernels.warp_reduce import warp_reduce
+from tileops._utils import WARP_LANES
 
 __all__ = [
     "FP32_RANGE_BOUND",
     "FP32_RANGE_BOUND_BITS",
     "NARROW_ROW",
     "VARIANCE_FLOOR",
+    "block_sum",
     "fold_chains",
     "make_centred_row_reduce",
     "make_corrected_row_reduce",
@@ -161,6 +166,31 @@ def rms_scale(weight, zero_centered: bool):
 def fold_chains(partial, first: int = 0, chains: int = 4):
     """The pairwise sum of a thread's add chains, ``partial[first:first + chains]``."""
     return pairwise_sum([partial[first + j] for j in range(chains)])
+
+
+@T.macro
+def block_sum(value, total, slots, tx, warps: int, count: int = 1, row=None):
+    """Sum ``value[0:count]`` over a block of *warps* warps into ``total[0:count]`` of every
+    thread; *total* may be *value*.
+
+    Each warp's first lane writes its sums to the shared *slots*: ``slots[w]``, or with *row*,
+    ``slots[row + s, w]`` for value ``s``. Reusing *slots* needs a barrier first.
+    """
+    warp_reduce(value, operator.add, count)
+    if tx % WARP_LANES == 0:
+        for s in T.unroll(count):
+            if row is None:
+                slots[tx // WARP_LANES] = value[s]
+            else:
+                slots[row + s, tx // WARP_LANES] = value[s]
+    T.sync_threads()
+    for s in T.unroll(count):
+        total[s] = T.cast(0, "float32")
+        for w in T.unroll(warps):
+            if row is None:
+                total[s] += slots[w]
+            else:
+                total[s] += slots[row + s, w]
 
 
 @T.macro
