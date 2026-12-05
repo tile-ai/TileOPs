@@ -112,9 +112,9 @@ def test_config_refuses_what_the_model_does_not_compute(config, match):
 
 @pytest.fixture(scope="module")
 def checkpoint(tmp_path_factory):
-    """The small model's checkpoint directory and its tensors."""
+    """The small model's checkpoint directory, with its MTP layer, and its tensors."""
     path = tmp_path_factory.mktemp("dsv4-small")
-    tensors = random_checkpoint(_SMALL, seed=0)
+    tensors = random_checkpoint(_SMALL, seed=0, mtp=True)
     write_checkpoint(path, _SMALL, tensors)
     return path, tensors
 
@@ -139,22 +139,53 @@ def test_from_pretrained_refuses_a_checkpoint_it_cannot_read_whole(tmp_path, cha
         DeepseekV4FlashForCausalLM.from_pretrained(tmp_path, device=run_device())
 
 
-def test_from_pretrained_skips_the_mtp_tensors(tmp_path):
-    tensors = random_checkpoint(_TINY, seed=0)
-    tensors["mtp.0.norm.weight"] = torch.ones(_TINY["hidden_size"], dtype=torch.bfloat16)
+def test_from_pretrained_reads_the_mtp_layer_on_request(tmp_path):
+    """The MTP layer is built and read with ``mtp`` only, and only for a config that has one."""
+    write_checkpoint(tmp_path, _TINY, random_checkpoint(_TINY, seed=0, mtp=True))
+    with_mtp = DeepseekV4FlashForCausalLM.from_pretrained(tmp_path, device=run_device(), mtp=True)
+    dim = _TINY["hidden_size"]
+    assert with_mtp.mtp.h_proj.weight.shape == (dim, dim)
+    assert with_mtp.mtp.block.ffn.w13.shape[0] == _TINY["n_routed_experts"]
+    without = DeepseekV4FlashForCausalLM.from_pretrained(tmp_path, device=run_device())
+    assert without.mtp is None
+    none = DeepseekV4FlashConfig.from_hf(
+        {**_TINY, "num_nextn_predict_layers": 0, "compress_ratios": [0]}
+    )
+    with pytest.raises(ValueError, match="one MTP layer, the config has 0"):
+        DeepseekV4FlashForCausalLM(none, device=run_device(), mtp=True)
+    compressed = DeepseekV4FlashConfig.from_hf({**_TINY, "compress_ratios": [0, 4]})
+    with pytest.raises(ValueError, match="sliding window only, its compress ratio is 4"):
+        DeepseekV4FlashForCausalLM(compressed, device=run_device(), mtp=True)
+
+
+@pytest.mark.parametrize(
+    ("mtp_tensors", "extra", "match"),
+    [
+        pytest.param(False, None, r"no tensors of layers \['mtp\.0\.'\]", id="no-mtp-layer"),
+        pytest.param(True, "mtp.0.attn.bias", "layer 1: unused tensors", id="in-mtp-layer"),
+        pytest.param(True, "mtp.1.norm.weight", "unused checkpoint tensors", id="second-mtp"),
+    ],
+)
+def test_from_pretrained_refuses_an_mtp_layer_it_cannot_fill(tmp_path, mtp_tensors, extra, match):
+    """With ``mtp``, the MTP layer's tensors are read as layer ``n_layers``'s: a checkpoint
+    without them, and a tensor the model has no place for, are refused."""
+    tensors = random_checkpoint(_TINY, seed=0, mtp=mtp_tensors)
+    if extra is not None:
+        tensors[extra] = torch.zeros(1)
     write_checkpoint(tmp_path, _TINY, tensors)
-    model = DeepseekV4FlashForCausalLM.from_pretrained(tmp_path, device=run_device())
-    assert model.head.shape == (_TINY["vocab_size"], _TINY["hidden_size"])
+    with pytest.raises(ValueError, match=match):
+        DeepseekV4FlashForCausalLM.from_pretrained(tmp_path, device=run_device(), mtp=True)
 
 
-def _check_decode_state(block, official_block, positions: int) -> None:
+def _check_decode_state(block, official_block, positions: int, fp8_tol: float = 1e-2) -> None:
     """Assert a TileOPs layer's decoding state matches the official block's after both took the
     same inputs over ``positions`` tokens; entries are compared once a window has closed.
 
-    The bounds admit FP8 and FP4 codes flipped by bfloat16 rounding of the inputs; a wrong
-    position, rotation or slot moves the state by order one.
+    The bounds admit FP8 and FP4 codes flipped by bfloat16 rounding of the inputs, ``fp8_tol``
+    raised for a layer whose own input is rounded apart; a wrong position, rotation or slot
+    moves the state by order one.
     """
-    fp8_tol, fp4_tol = 1e-2, 2e-2
+    fp4_tol = 2e-2
     attn, official = block.attn, official_block.attn
     ring = slice(0, attn.window)
     pairs = [("window ring", attn.kv_cache[:, ring], official.kv_cache[:, ring], fp8_tol)]
@@ -307,6 +338,102 @@ def test_generate_takes_the_official_argmax(checkpoint):
             )
 
 
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    ("prompt_len", "decode_steps"),
+    [
+        pytest.param(3, 6, id="short-prompt"),
+        # Twice the sliding window: the decode steps overwrite the ring's first slots.
+        pytest.param(256, 2, id="two-windows-prompt"),
+    ],
+)
+def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_steps):
+    """After every call, the MTP layer drafts over the call's positions from the tokens after
+    them, the prefill's in two drafts, the second of its last position: the MTP layer's output
+    streams, its draft logits over all calls and its window ring, against the official
+    ``MTPBlock``, all fed the unrounded official decoder's last-layer streams, against which
+    the streams the model keeps for the draft are checked first. The decoder layer
+    inside takes its input rounded apart, through ``h_proj`` and ``e_proj``, so its window
+    ring flips more FP8 codes than a decoder layer fed the official input."""
+    path, tensors = checkpoint
+    max_seq_len = 264
+    mine = DeepseekV4FlashForCausalLM.from_pretrained(
+        path, device=run_device(), max_seq_len=max_seq_len, cuda_graph=False, mtp=True
+    )
+    outputs = []
+    mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out))
+    g = torch.Generator().manual_seed(4)
+    ids = torch.randint(0, _SMALL["vocab_size"], (1, prompt_len + decode_steps + 1), generator=g)
+    ids = ids.to(run_device())
+    calls = [(0, prompt_len)] + [(pos, 1) for pos in range(prompt_len, prompt_len + decode_steps)]
+    with official_defaults(run_device()), torch.inference_mode():
+        on_device = {k: v.to(run_device()) for k, v in tensors.items()}
+        refs = [
+            official_model(on_device, _SMALL, max_seq_len, rounded=r, mtp=True)
+            for r in (False, True)
+        ]
+        last, streams = [None, None], [None, None]
+        for i, ref in enumerate(refs):
+            ref.layers[-1].register_forward_hook(
+                lambda _m, _args, out, i=i: last.__setitem__(i, out)
+            )
+            ref.mtp[0].head.register_forward_pre_hook(
+                lambda _m, args, i=i: streams.__setitem__(i, args[0])
+            )
+        drafts, hidden, kept = ([], [], []), ([], [], []), ([], [], [])
+        for start, n in calls:
+            mine(ids[:, start : start + n], start)
+            for ref in refs:
+                ref(ids[:, start : start + n], start)
+            for i, x in enumerate((mine.hidden, last[0][0], last[1][0])):
+                kept[i].append(x.clone())
+            mine.hidden.copy_(last[0][0])
+            at = start
+            for m in (n - 1, 1) if n > 1 else (1,):
+                after = ids[:, at + 1 : at + m + 1]
+                drafts[0].append(mine.draft(after, at))
+                hidden[0].append(outputs.pop())
+                rows = last[0][:, at - start : at - start + m]
+                for i, ref in enumerate(refs):
+                    drafts[i + 1].append(ref.mtp[0](rows, at, after).float())
+                    hidden[i + 1].append(streams[i])
+                at += m
+        check_within_rounding(*kept, "kept last-layer streams")
+        check_within_rounding(*hidden, "MTP output streams")
+        check_within_rounding(*drafts, "draft logits")
+        _check_decode_state(mine.mtp.block, refs[0].mtp[0], prompt_len + decode_steps, 3e-2)
+
+
+@pytest.mark.sm90
+def test_draft_refuses_positions_it_cannot_run(checkpoint):
+    """``draft`` runs a request's positions in order, each once, within the last call, one
+    position after position 0, on a model built with its MTP layer."""
+    path, _ = checkpoint
+    mine = DeepseekV4FlashForCausalLM.from_pretrained(
+        path, device=run_device(), max_seq_len=64, mtp=True
+    )
+    ids = torch.arange(2, 12, device=run_device()).view(1, -1)
+    with pytest.raises(ValueError, match="follows a call"):
+        mine.draft(ids[:, :1], 0)
+    mine(ids[:, :5], 0)
+    with pytest.raises(ValueError, match="continues at position 0, got 1"):
+        mine.draft(ids[:, 2:3], 1)
+    with pytest.raises(ValueError, match="last call ran positions 0 to 4"):
+        mine.draft(ids[:, 1:7], 0)
+    with pytest.raises(ValueError, match="one request's tokens"):
+        mine.draft(ids[:, :0], 0)
+    mine.draft(ids[:, 1:3], 0)
+    with pytest.raises(ValueError, match="runs one position, got 2"):
+        mine.draft(ids[:, 3:5], 2)
+    mine(ids[:, 5:6], 5)
+    with pytest.raises(ValueError, match="last call ran positions 5 to 5"):
+        mine.draft(ids[:, 3:4], 2)
+    without = DeepseekV4FlashForCausalLM.from_pretrained(path, device=run_device(), max_seq_len=64)
+    without(ids[:, :5], 0)
+    with pytest.raises(ValueError, match="without its MTP layer"):
+        without.draft(ids[:, 1:6], 0)
+
+
 def _delay_side_streams(monkeypatch) -> None:
     """Queue a sleep at the head of every side-stream block of the graphs captured from here on,
     so the current stream, reading a block's result without waiting for it, reads it
@@ -327,35 +454,46 @@ def _delay_side_streams(monkeypatch) -> None:
 
 
 @pytest.mark.sm90
-@pytest.mark.parametrize("delayed", [False, True], ids=["in-order", "late-side"])
+@pytest.mark.parametrize(
+    ("delayed", "mtp"),
+    [(False, False), (True, False), (False, True)],
+    ids=["in-order", "late-side", "mtp"],
+)
 def test_decode_replays_the_eager_step_bitwise_in_every_phase(
-    checkpoint, graph_calls, monkeypatch, delayed
+    checkpoint, graph_calls, monkeypatch, delayed, mtp
 ):
     """Decode steps replayed from CUDA graphs return the eager step's logits bitwise and leave
     the same KV and indexer caches, over two requests: the first, from a one-token prompt, takes
     each of the four phases at least twice; the second replays the graphs the first captured.
     An indexer top-k of 8 lets its scores reach the logits. Delayed side-stream blocks change
-    no result, so the current stream waits for each block it reads."""
+    no result, so the current stream waits for each block it reads. With the MTP layer, the
+    replayed steps also keep the streams it reads: the draft after every call equals the eager
+    model's bitwise."""
     if delayed:
         _delay_side_streams(monkeypatch)
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     eager, graph = (
         DeepseekV4FlashForCausalLM(
-            config, device=run_device(), max_seq_len=264, cuda_graph=cuda_graph
+            config, device=run_device(), max_seq_len=264, cuda_graph=cuda_graph, mtp=mtp
         )
         for cuda_graph in (False, True)
     )
     for model in (eager, graph):
         load_weights(model, path)
     g = torch.Generator().manual_seed(3)
-    ids = torch.randint(0, _SMALL["vocab_size"], (1, 264), generator=g).to(run_device())
+    ids = torch.randint(0, _SMALL["vocab_size"], (1, 265), generator=g).to(run_device())
     requests = ((1, 264), (130, 140))
     for prompt_len, end in requests:
         logits = {}
         for pos in [0, *range(prompt_len, end)]:
-            tokens = ids[:, :prompt_len] if pos == 0 else ids[:, pos : pos + 1]
+            n = prompt_len if pos == 0 else 1
+            tokens = ids[:, pos : pos + n]
             logits[pos] = eager(tokens, pos), graph(tokens, pos)
+            if mtp:
+                after = ids[:, pos + 1 : pos + n + 1]
+                expected, actual = eager.draft(after, pos), graph.draft(after, pos)
+                assert torch.equal(actual, expected), f"draft after the call at {pos}"
         for pos, (expected, actual) in logits.items():
             assert torch.equal(actual, expected), f"request of {prompt_len}, position {pos}"
         for i, (mine, ref) in enumerate(zip(graph.layers, eager.layers, strict=True)):
