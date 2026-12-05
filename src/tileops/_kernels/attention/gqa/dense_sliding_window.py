@@ -10,7 +10,11 @@ from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.attention.call_spec import AttentionCall, GQADenseFwdInterface
 from tileops._kernels.attention.gqa.dense_rope import make_dense_qk_rope_preprocessor
-from tileops._kernels.attention.online_softmax import make_apply_softcap, make_dense_sink_scale
+from tileops._kernels.attention.online_softmax import (
+    make_apply_softcap,
+    make_dense_sink_scale,
+    make_online_softmax_with_mask_guard,
+)
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
@@ -47,6 +51,7 @@ def _gqa_sw_fwd_wgmma_pipelined_kernel(
     )
     def _gqa_sw_fwd_wgmma_pipelined_func(block_m, block_n, num_stages, threads):
         sink_scale = make_dense_sink_scale(scale, block_m)
+        online_softmax = make_online_softmax_with_mask_guard(scale, accum_dtype, block_m, block_n)
         q_shape = (batch, seq_len, heads, dim)
         kv_shape = (batch, seq_len, heads_kv, dim)
         apply_softcap = (
@@ -165,25 +170,9 @@ def _gqa_sw_fwd_wgmma_pipelined_kernel(
                     mma0(k, q_shared, k_shared, acc_s, k_idx, bx, by, bz)
                     if use_softcap:
                         apply_softcap(acc_s)
-                    T.copy(scores_max, scores_max_prev)
-                    T.fill(scores_max, -T.infinity(accum_dtype))
-                    T.reduce_max(acc_s, scores_max, dim=1, clear=False)
-                    for i in T.Parallel(block_m):
-                        scores_max[i] = T.max(scores_max[i], scores_max_prev[i])
-                    for i in T.Parallel(block_m):
-                        # Clamp to a finite floor so exp2(prev - curr) never
-                        # evaluates to exp2(-inf - (-inf)) = exp2(nan).
-                        scores_max[i] = T.max(scores_max[i], T.cast(-1e38, accum_dtype))
-                    for i in T.Parallel(block_m):
-                        # Subtract before scaling: two clamped maxima then differ by exactly 0,
-                        # where fast math's fused prev * scale - curr * scale leaves the
-                        # product's rounding error (about 2**99) in the exponent.
-                        scores_scale[i] = T.exp2((scores_max_prev[i] - scores_max[i]) * scale)
-                    for i, j in T.Parallel(block_m, block_n):
-                        acc_s[i, j] = T.exp2(acc_s[i, j] * scale - scores_max[i] * scale)
-                    T.reduce_sum(acc_s, scores_sum, dim=1)
-                    for i in T.Parallel(block_m):
-                        logsum[i] = logsum[i] * scores_scale[i] + scores_sum[i]
+                    online_softmax(
+                        acc_s, scores_max, scores_max_prev, scores_scale, scores_sum, logsum
+                    )
                     T.copy(acc_s, acc_s_cast)
                     for i, j in T.Parallel(block_m, dim):
                         acc_o[i, j] *= scores_scale[i]

@@ -16,6 +16,7 @@ from tileops._kernels.attention.call_spec import (
     MLAVarlenCall,
 )
 from tileops._kernels.attention.mla.prefill_varlen import _MLAVarlenFwdBase
+from tileops._kernels.attention.online_softmax import make_ws_online_softmax
 from tileops._kernels.attention.ws_schedule import claim_work
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
@@ -61,25 +62,12 @@ def _mla_varlen_ws_kernel(
     total_q = T.dynamic("total_q")
     q_tiling = GroupTiling(batch, block_m)
 
-    @T.macro
-    def row_max(acc_s, red, sm):
-        """sm = max(sm, row max): per-thread partials over the column groups, then one
-        cross-thread reduce."""
-        T.reduce_max(T.reshape(acc_s, [half, block_n // 8, 8]), red, dim=1, clear=True)
-        T.reduce_max(red, sm, dim=1, clear=False, batch=2)
+    ws_online_softmax = make_ws_online_softmax(half, block_n)
 
     @T.macro
     def softmax_step(acc_s, sm, smp, alpha, ss, red):
         """Fold one score tile into the running max, rescale factor, and row sums."""
-        T.copy(sm, smp)
-        row_max(acc_s, red, sm)
-        for i in T.Parallel(half):
-            sm[i] = T.if_then_else((sm[i] - smp[i]) * scale > 8.0, sm[i], smp[i])
-            alpha[i] = 1.0
-            if sm[i] != smp[i]:
-                alpha[i] = T.exp2(smp[i] * scale - sm[i] * scale)
-        for i, j in T.Parallel(half, block_n):
-            acc_s[i, j] = T.exp2(acc_s[i, j] * scale - sm[i] * scale)
+        ws_online_softmax(acc_s, sm, smp, alpha, red, scale)
         T.reduce_sum(acc_s, ss, dim=1, batch=2)
 
     @T.macro
