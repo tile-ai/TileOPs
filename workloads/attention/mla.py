@@ -4,6 +4,7 @@ import torch
 
 from workloads.attention.gqa.bwd import attention_grad_verification
 from workloads.attention.gqa.call_metadata import _dtype, _segments
+from workloads.attention.paged_kv_cache import request_rows
 from workloads.device import run_device
 from workloads.numerics import (
     Custom,
@@ -175,8 +176,8 @@ class MLAPagedWorkload(WorkloadBase):
         lse = torch.empty(batch, heads, s_q, dtype=torch.float32, device=q.device)
         for b in range(batch):
             length = int(cache_seqlens[b])
-            pages = block_table[b, : -(-length // self.page_size)].long()
-            keys = kv_cache[pages].reshape(-1, dim)[:length].float()
+            keys = request_rows(kv_cache.flatten(0, 1), block_table[b], self.page_size, length)
+            keys = keys.float()
             if kv_scale is not None:
                 keys = keys * kv_scale[0]
             scores = torch.einsum("shd,nd->shn", q[b].float(), keys) * scale

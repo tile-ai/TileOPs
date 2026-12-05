@@ -3,7 +3,7 @@
 import torch
 
 from workloads.attention.gqa.call_metadata import _dtype, _segments
-from workloads.attention.paged_kv_cache import make_fragmented_block_table
+from workloads.attention.paged_kv_cache import make_fragmented_block_table, request_rows
 from workloads.device import run_device
 from workloads.numerics import Exact
 from workloads.sequence_metadata import make_cu_seqlens
@@ -60,16 +60,20 @@ class PagedKVCacheGatherWorkload(WorkloadBase):
         """Index each request's logical slots independently of the packed-row kernel."""
         offsets = cu_seqlens.tolist()
         starts = seq_starts.tolist() if seq_starts is not None else [0] * (len(offsets) - 1)
-        slots = []
-        for b, (begin, end) in enumerate(zip(offsets, offsets[1:], strict=False)):
-            positions = torch.arange(starts[b], starts[b] + end - begin, device=kv_cache.device)
-            slots.append(
-                block_table[b, positions // kv_cache.shape[1]].long() * kv_cache.shape[1]
-                + positions % kv_cache.shape[1]
-            )
         if out.numel() == 0:
             return torch.empty_like(out)
-        rows = kv_cache.flatten(0, 1)[torch.cat(slots)]
+        rows = torch.cat(
+            [
+                request_rows(
+                    kv_cache.flatten(0, 1),
+                    block_table[b],
+                    kv_cache.shape[1],
+                    end - begin,
+                    starts[b],
+                )
+                for b, (begin, end) in enumerate(zip(offsets, offsets[1:], strict=False))
+            ]
+        )
         if kv_scale is not None:
             rows = rows.float() * kv_scale
         return rows.to(out.dtype)

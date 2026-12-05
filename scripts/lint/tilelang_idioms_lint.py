@@ -28,7 +28,6 @@ Exempt: an extern call carrying ``lint: extern-target allow: <reason>`` on its f
 ``benchmarks/``, ``workloads/``.
 """
 
-import argparse
 import ast
 import io
 import re
@@ -39,7 +38,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from comment_lines import allowed_lines
-from common import REPO_ROOT, files, report
+from common import REPO_ROOT, lint_files
 
 SCANNED = ("src/tileops", "tests", "benchmarks", "workloads")
 
@@ -655,8 +654,10 @@ def _extern_targets(path: Path, text: str, tree: ast.Module) -> list[str]:
     return out
 
 
-def check(path: Path) -> list[str]:
+def findings(path: Path) -> list[str]:
     """Violations in one file, each rendered as ``path:line: message``."""
+    if not path.is_file():
+        return []
     raw = path.read_bytes()
     try:
         # Decode as Python does, honouring a BOM and a `coding:` line.
@@ -713,12 +714,9 @@ def check(path: Path) -> list[str]:
     return out
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("files", nargs="*", type=Path)
-    paths = files(parser.parse_args().files, SCANNED, (".py",))
-    return report(v for path in paths if path.is_file() for v in check(path))
+def main(argv: list[str]) -> int:
+    return lint_files(argv, __doc__, SCANNED, (".py",), findings)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

@@ -7,10 +7,8 @@ attention probabilities rounded to bfloat16, as its TileLang kernel rounds them.
 """
 
 import contextlib
-import importlib.util
 import json
 import time
-from pathlib import Path
 
 import pytest
 import torch
@@ -494,19 +492,11 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
     assert graph_calls == {"capture_end": 4, "replay": decode_steps - 4}
 
 
-def _throughput_script():
-    """``scripts/model_throughput.py`` as a module."""
-    script = Path(__file__).resolve().parents[2] / "scripts" / "model_throughput.py"
-    spec = importlib.util.spec_from_file_location("model_throughput", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def test_the_throughput_run_samples_the_first_layer_of_each_kind():
     """The throughput run gives every layer the weights of the first sampled layer of its kind,
     and refuses a sample that leaves a kind out."""
-    throughput = _throughput_script()
+    from scripts import model_throughput as throughput
+
     kinds = ["window", "window", "ratio-4", "ratio-128", "ratio-4"]
     assert throughput._first_of_each_kind(kinds, 4) == {"window": 0, "ratio-4": 2, "ratio-128": 3}
     with pytest.raises(ValueError, match="ratio-128"):
@@ -516,7 +506,8 @@ def test_the_throughput_run_samples_the_first_layer_of_each_kind():
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 def test_the_throughput_run_refuses_non_finite_logits(bad):
     """A run whose logits overflowed reports an error, not its tokens/s."""
-    throughput = _throughput_script()
+    from scripts import model_throughput as throughput
+
     throughput._check_finite([torch.zeros(2), torch.ones(2)])
     with pytest.raises(ValueError, match="non-finite"):
         throughput._check_finite([torch.zeros(2), torch.tensor([0.0, bad])])
@@ -525,7 +516,8 @@ def test_the_throughput_run_refuses_non_finite_logits(bad):
 def test_a_layer_call_counts_the_seconds_one_more_call_adds(monkeypatch):
     """Two calls less one reads one call and leaves out the start from an idle device: a call
     that takes 20 ms, and 10 ms more when a synchronize has left the device idle, reads 20 ms."""
-    throughput = _throughput_script()
+    from scripts import model_throughput as throughput
+
     idle = [True]
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: idle.__setitem__(0, True))
 
@@ -540,7 +532,8 @@ def test_a_throughput_run_killed_mid_model_leaves_that_model_an_error(monkeypatc
     """While each model is timed, the JSON on disk already holds the finished models' results
     and an error for every other model, so a run killed there, even by SIGKILL, leaves the report
     a row for each."""
-    throughput = _throughput_script()
+    from scripts import model_throughput as throughput
+
     output = tmp_path / "throughput.json"
     on_disk = []
 
@@ -570,7 +563,8 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
     ``forward`` runs: with each layer filled, run over the prefills and decode steps, and dropped
     before the next, its logits of the prompt and of every decode step equal ``forward``'s."""
     path, tensors = checkpoint
-    throughput = _throughput_script()
+    from scripts import model_throughput as throughput
+
     lengths, steps = (130, 260), 6
     max_seq_len = lengths[-1] + steps
     whole = DeepseekV4FlashForCausalLM.from_pretrained(

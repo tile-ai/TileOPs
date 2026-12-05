@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from models.loader import read_checkpoint
+from models.loader import load_outside, read_checkpoint
 from models.qwen3_8.layers import DecoderLayer, GatedDeltaNet
 
 if TYPE_CHECKING:
@@ -19,6 +19,7 @@ __all__ = [
     "load_layer",
     "load_outside",
     "load_weights",
+    "stack_gated_attention",
 ]
 
 _PREFIX = "model.language_model."
@@ -49,14 +50,7 @@ def load_weights(model: Qwen3_8ForCausalLM, path: Path) -> None:
         outside=(f"{_PREFIX}embed_tokens.weight", f"{_PREFIX}norm.weight", "lm_head.weight"),
         load_layer=lambda i, t: load_layer(model.layers[i], t),
     )
-    load_outside(model, tensors)
-
-
-def load_outside(model: Qwen3_8ForCausalLM, t: dict[str, torch.Tensor]) -> None:
-    """Fill the embedding, the final norm and the LM head from their tensors."""
-    model.embed = t.pop(f"{_PREFIX}embed_tokens.weight")
-    model.norm = t.pop(f"{_PREFIX}norm.weight")
-    model.lm_head = t.pop("lm_head.weight")
+    load_outside(model, tensors, _PREFIX)
 
 
 def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
@@ -69,17 +63,12 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
     if isinstance(mixer, GatedDeltaNet):
         load_gated_delta_net(mixer, t, "linear_attn.")
     else:
-        # Each head's q_proj rows are its query, then its output gate.
-        q, gate = (
-            t.pop("self_attn.q_proj.weight").view(mixer.heads, 2, mixer.head_dim, -1).unbind(1)
-        )
-        mixer.qkv_gate_proj = torch.cat(
-            [
-                q.flatten(0, 1),
-                t.pop("self_attn.k_proj.weight"),
-                t.pop("self_attn.v_proj.weight"),
-                gate.flatten(0, 1),
-            ]
+        mixer.qkv_gate_proj = stack_gated_attention(
+            t.pop("self_attn.q_proj.weight"),
+            t.pop("self_attn.k_proj.weight"),
+            t.pop("self_attn.v_proj.weight"),
+            mixer.heads,
+            mixer.head_dim,
         )
         mixer.q_norm = t.pop("self_attn.q_norm.weight")
         mixer.k_norm = t.pop("self_attn.k_norm.weight")
@@ -100,3 +89,17 @@ def load_gated_delta_net(
     layer.dt_bias = w["dt_bias"].float()
     layer.norm = w["norm.weight"].repeat(layer.value_heads)
     layer.out_proj = w["out_proj.weight"]
+
+
+def stack_gated_attention(
+    q_proj: torch.Tensor,
+    k_proj: torch.Tensor,
+    v_proj: torch.Tensor,
+    heads: int,
+    head_dim: int,
+    *rest: torch.Tensor,
+) -> torch.Tensor:
+    """Stack HF's gated-attention projections as the q, k, v, then gate rows, then ``rest``."""
+    # Each head's q_proj rows are its query, then its output gate.
+    q, gate = q_proj.view(heads, 2, head_dim, -1).unbind(1)
+    return torch.cat([q.flatten(0, 1), k_proj, v_proj, gate.flatten(0, 1), *rest])

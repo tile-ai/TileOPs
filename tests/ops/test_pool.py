@@ -6,7 +6,9 @@ import torch
 import torch.nn.functional as F
 
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
+from tests.cuda_graph_contract import CapturedGraph
 from tests.misaligned import misaligned
+from tests.run_device import requires_run_device
 from tests.workload_test_base import FixtureBase, check, op_preferring
 from tileops._kernels.constants import SM_RESIDENT_BLOCKS
 from tileops._kernels.kernel_base import Kernel
@@ -38,7 +40,7 @@ from tileops.pool import (
     MaxPool3dIndicesFwdOp,
     MeanPoolingFwdOp,
 )
-from workloads.device import run_device, run_device_available, run_device_is_cuda
+from workloads.device import run_device, run_device_is_cuda
 from workloads.numerics import compare_outputs
 from workloads.pool import (
     AdaptiveAvgPool2dWorkload,
@@ -1030,7 +1032,7 @@ def test_max_pool1d_window_wider_than_the_row(l_in: int, kernel_l: int) -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize(
     ("ndim", "shape"),
     [
@@ -1056,7 +1058,7 @@ def test_avg_pool_negative_divisor_override_matches_torch(
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 def test_a_pool_param_changed_after_a_call_runs_the_next_call() -> None:
     """A call reads the op's params as they are on that call, and a return to the first
     params runs them again."""
@@ -1723,7 +1725,7 @@ for _case in _MAX_POOL_COMPILE_CASES:
     register_compile_contract(_case.values[0])
 
 
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.usefixtures("isolated_dynamo")
 @pytest.mark.parametrize(
     ("op_cls", "ndim", "return_indices", "x_shape"),
@@ -1758,7 +1760,7 @@ def test_max_pool_compile_fullgraph(
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.usefixtures("isolated_dynamo")
 def test_pool_compile_two_instances_one_frame() -> None:
     """Second instance through the same frame must not degrade the dispatch key.
@@ -1792,7 +1794,7 @@ for _case in _AVG_POOL_COMPILE_CASES:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.usefixtures("isolated_dynamo")
 @pytest.mark.parametrize(("op_cls", "x_shape"), _AVG_POOL_COMPILE_CASES)
 def test_avg_pool_compile_fullgraph(op_cls: type, x_shape: tuple) -> None:
@@ -1926,7 +1928,7 @@ class _PassthroughGenericKernel(Kernel, AvgPool2dFwdInterface):
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 def test_avg_pool_runs_a_registered_implementation_preferred_over_the_general_one() -> None:
     """An added implementation inheriting the key's interface runs where it is preferred."""
 
@@ -2177,7 +2179,7 @@ for _case in _ADAPTIVE_POOL_COMPILE_CASES:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.usefixtures("isolated_dynamo")
 @pytest.mark.parametrize(
     ("op_cls", "x_shape", "return_indices"),
@@ -2633,16 +2635,10 @@ def test_mean_pooling_op(
         # Output rows follow the caller's chunk order, not the canonical one.
         inputs[2] = inputs[2].flip(0).contiguous()
     if seq_lens is not None and run_device_is_cuda():
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            op(*inputs)
-        torch.cuda.current_stream().wait_stream(stream)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
-            output = op(*inputs)
-        graph.replay()
-        check(workload, op, *inputs, runs=lambda *args: output)
+        graph = CapturedGraph((op, inputs))
+        # The replay repeats the captured inputs; the reordered chunks are what it checks.
+        graph.replay(held=inputs)
+        check(workload, op, *inputs, runs=lambda *args: graph.outputs[0])
     else:
         check(workload, op, *inputs)
 

@@ -6,8 +6,9 @@ import pytest
 import torch
 
 import tileops._ops.elementwise as elementwise_mod
+from tests.run_device import requires_run_device
 from tests.workload_test_base import check
-from workloads.device import run_device, run_device_available
+from workloads.device import run_device
 from workloads.elementwise import ElementwiseWorkload
 
 
@@ -64,7 +65,7 @@ _BROADCAST_OPS = [
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize(
     "op_name, dtype, gen_a, gen_b",
     _BROADCAST_OPS,
@@ -83,7 +84,7 @@ def test_binary_op_bidirectional_broadcast(
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("op_name", ["MaximumFwdOp", "DivFwdOp"])
 def test_channel_broadcast_with_ragged_inner_dim(op_name: str) -> None:
     """A per-channel operand over 300 columns, which leave a guarded tail block.
@@ -142,7 +143,7 @@ _RAGGED_ROW_CASES = [
 ]
 
 
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("op_name, a_shape, b_shape, dtype", _RAGGED_ROW_CASES)
 def test_ragged_rows_match_torch(op_name, a_shape, b_shape, dtype) -> None:
     """Each lane of a vector that straddles two rows reads its own row's operand.
@@ -177,7 +178,7 @@ _TWO_VECTOR_ROW_CASES = [
 ]
 
 
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("op_name, kwargs, a_shape, b_shape", _TWO_VECTOR_ROW_CASES)
 def test_two_vector_row_blocks_match_torch(op_name, kwargs, a_shape, b_shape) -> None:
     """Both of a thread's vectors land where torch puts them.

@@ -9,16 +9,17 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from tests.run_device import requires_run_device
 from tileops._ops.elementwise import AddFwdOp, ReLUFwdOp
 from tileops._ops.moe import ContiguousLayoutSpec, MoEExpertMLPFwdOp
 from tileops._ops.reduction import SumFwdOp
 from tileops.norm import InstanceNormFwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
-from workloads.device import run_device, run_device_available
+from workloads.device import run_device
 
 pytestmark = [
     pytest.mark.smoke,
-    pytest.mark.skipif(not run_device_available(), reason="the run device is not available"),
+    requires_run_device,
 ]
 
 

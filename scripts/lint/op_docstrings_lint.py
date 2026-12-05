@@ -19,7 +19,7 @@ import re
 import sys
 from pathlib import Path
 
-from common import files, relative, report
+from common import lint_files, relative
 
 SCANNED = ("src/tileops/_ops",)
 
@@ -93,7 +93,9 @@ def _call_problems(where: str, method: ast.FunctionDef, doc: str) -> list[str]:
     return problems
 
 
-def check_file(path: Path) -> list[str]:
+def findings(path: Path) -> list[str]:
+    if not path.exists():
+        return []
     try:
         tree = ast.parse(path.read_text())
     except SyntaxError as exc:  # ruff reports these; do not double up
@@ -139,8 +141,7 @@ def check_file(path: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    paths = files(argv, SCANNED, (".py",))
-    return report(e for p in paths if p.exists() for e in check_file(p))
+    return lint_files(argv, __doc__, SCANNED, (".py",), findings)
 
 
 if __name__ == "__main__":

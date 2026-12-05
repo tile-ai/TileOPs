@@ -36,6 +36,6 @@ def prepare_chunk_indices(offsets: torch.LongTensor, chunk_size: int) -> torch.L
     return torch.stack([prepare_sequence_ids(indices), indices], 1).to(offsets)
 
 
-def make_cu_seqlens(lengths: list[int]) -> torch.Tensor:
+def make_cu_seqlens(lengths: list[int], dtype: torch.dtype = torch.int32) -> torch.Tensor:
     """Exclusive prefix sum of *lengths*, the packed-varlen offset vector."""
-    return torch.tensor([0, *accumulate(lengths)], device=run_device(), dtype=torch.int32)
+    return torch.tensor([0, *accumulate(lengths)], device=run_device(), dtype=dtype)

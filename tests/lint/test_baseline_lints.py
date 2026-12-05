@@ -17,7 +17,7 @@ pytestmark = pytest.mark.smoke
     ids=["module", "from-submodule", "guarded-in-function"],
 )
 def test_an_import_of_a_baseline_library_is_flagged(source: str) -> None:
-    assert len(baseline_import_lint.findings(source)) == 1
+    assert len(baseline_import_lint.source_findings(source)) == 1
 
 
 def test_the_harness_tools_and_the_resolvers_pass() -> None:
@@ -26,7 +26,7 @@ def test_the_harness_tools_and_the_resolvers_pass() -> None:
         "from benchmarks.baselines import optional_baseline\n"
         'chunk_gla = optional_baseline("fla.ops.gla", "fla", "chunk_gla")\n'
     )
-    assert baseline_import_lint.findings(source) == []
+    assert baseline_import_lint.source_findings(source) == []
 
 
 # Concatenated so this file does not carry the marker it tests.

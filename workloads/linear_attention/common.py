@@ -9,6 +9,7 @@ from collections.abc import Callable
 import torch
 
 from workloads.numerics import Custom, assert_close, assert_normalized_error, assert_rounded
+from workloads.workload_base import CallWorkload
 
 
 def step_sizes(like: torch.Tensor) -> torch.Tensor:
@@ -98,6 +99,32 @@ def longest_first(
     return order, row, start, length, state
 
 
+def key_chunks(q, k, v, lengths, order, row, start, length, *, chunk, dtype, l2norm):
+    """Each step of :func:`longest_first`'s sequences, ``chunk`` tokens at a time.
+
+    Yields the running sequence count, their batch rows ``r`` and token indices ``t``
+    (``[running, chunk]``), which of those tokens are ``valid``, that mask in *dtype*, and the
+    query and key chunks ``[running, chunk, value heads, K]`` in *dtype*, L2-normalized with
+    *l2norm*; value head ``h`` reads the key head its group shares.
+    """
+    group = v.shape[2] // q.shape[2]
+    offset = torch.arange(chunk, device=q.device)
+    running = len(order)
+    for first in range(0, max(lengths, default=0), chunk):
+        while lengths[order[running - 1]] <= first:
+            running -= 1
+        r = row[:running, None]
+        valid = first + offset < length[:running, None]
+        t = (start[:running, None] + first + offset).clamp(max=q.shape[1] - 1)
+        mask = valid.to(dtype)[..., None]
+        q_c = q[r, t].to(dtype).repeat_interleave(group, dim=2)
+        k_c = k[r, t].to(dtype).repeat_interleave(group, dim=2)
+        if l2norm:
+            q_c = q_c * torch.rsqrt(q_c.square().sum(-1, keepdim=True) + 1e-6)
+            k_c = k_c * torch.rsqrt(k_c.square().sum(-1, keepdim=True) + 1e-6)
+        yield running, r, t, valid, mask, q_c, k_c
+
+
 def in_call_order(state: torch.Tensor, order: list[int], state_v_first: bool) -> torch.Tensor:
     """The float32 states of :func:`longest_first`'s *order* back in the call's order and
     layout."""
@@ -178,3 +205,89 @@ def on_drafts(
         output[r, c] = out[:, 0]
         write_states(pool, slots[n, t], state[n])
     return output, pool
+
+
+class GatedDeltaCall(CallWorkload):
+    """A manifest call of a gated delta-rule op: Gated DeltaNet (GDN), or Kimi Delta Attention
+    (KDA) with per-channel decay.
+
+    A subclass names its recurrence (``reference``), the log gates it draws when the call
+    passes them precomputed (``gates``), the ``A_log`` and ``dt_bias`` it draws when the
+    kernel computes the gate (``decay_parameters``), and the call indices its recurrence
+    reads beyond the shared ones (``extra_flags``).
+    """
+
+    extra_flags: tuple[str, ...] = ()
+
+    @staticmethod
+    def reference(*inputs, **flags):
+        raise NotImplementedError
+
+    @staticmethod
+    def gates(like: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError
+
+    @staticmethod
+    def decay_parameters(a_log: torch.Tensor, dt_bias: torch.Tensor | None) -> tuple:
+        raise NotImplementedError
+
+    def gen_inputs(self):
+        q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias, *serving = (
+            super().gen_inputs()
+        )
+        raw_gate = self.call.indices["use_gate_in_kernel"]
+        if raw_gate:
+            a_log, dt_bias = self.decay_parameters(a_log, dt_bias)
+        return (
+            small(q),
+            small(k),
+            small(v),
+            g if raw_gate else self.gates(g),
+            beta if self.call.indices["use_beta_sigmoid_in_kernel"] else step_sizes(beta),
+            small(initial_state, 0.01),
+            cu_seqlens,
+            cu_seqlens_cpu,
+            a_log,
+            dt_bias,
+            *serving,
+        )
+
+    def ref_program(
+        self,
+        q,
+        k,
+        v,
+        g,
+        beta,
+        initial_state,
+        cu_seqlens,
+        cu_seqlens_cpu,
+        a_log,
+        dt_bias,
+        state_indices=None,
+        num_accepted_tokens=None,
+    ):
+        p = self.call.indices
+        flags = dict(
+            scale=p["scale"],
+            raw_gate=p["use_gate_in_kernel"],
+            beta_sigmoid=p["use_beta_sigmoid_in_kernel"],
+            allow_neg_eigval=p["allow_neg_eigval"],
+            l2norm=p["use_qk_l2norm_in_kernel"],
+            state_v_first=p["state_v_first"],
+            **{name: p[name] for name in self.extra_flags},
+        )
+        reference = self.reference
+        if num_accepted_tokens is not None:
+            return on_drafts(
+                lambda *step: reference(*step, None, None, a_log, dt_bias, **flags),
+                q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, state_indices,
+                num_accepted_tokens,
+            )  # fmt: skip
+        return on_state_pool(
+            lambda state: reference(
+                q, k, v, g, beta, state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias, **flags
+            ),
+            initial_state,
+            state_indices,
+        )

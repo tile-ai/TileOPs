@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from tests.ops.reduction_helpers import check_reduction, reduction_input
 from tests.workload_test_base import check
 from tileops._ops.reduction.cumulative import CumprodFwdOp, CumsumFwdOp
 from workloads.device import run_device
@@ -12,17 +13,13 @@ from workloads.reduction import CumprodExceptionalWorkload, CumulativeWorkload
 _OPS = {"cumsum": CumsumFwdOp, "cumprod": CumprodFwdOp}
 
 
-def _input(op_kind: str, shape: tuple, dtype: torch.dtype) -> torch.Tensor:
-    """Gaussian values; near one for a product, so it stays finite."""
-    if op_kind == "cumprod":
-        return torch.rand(*shape, dtype=dtype, device=run_device()) * 0.01 + 0.99
-    return torch.randn(*shape, dtype=dtype, device=run_device())
-
-
 def _check(op_kind: str, x: torch.Tensor, dim: int = -1) -> None:
-    y = _OPS[op_kind](dim=dim)(x)
-    ref = getattr(x.float(), op_kind)(dim=dim).to(x.dtype)
-    compare_outputs(y, ref, CumulativeWorkload(tuple(x.shape), x.dtype, op_kind).verification(x))
+    check_reduction(
+        _OPS[op_kind](dim=dim),
+        x,
+        CumulativeWorkload(tuple(x.shape), x.dtype, op_kind).verification(x),
+        ref=getattr(x.float(), op_kind)(dim=dim).to(x.dtype),
+    )
 
 
 def _row_cases() -> list:
@@ -54,7 +51,9 @@ def test_cumulative_rows(op_kind: str, m: int, n: int, dtype: torch.dtype) -> No
 def test_cumulative_views(op_kind: str, view: str) -> None:
     """A strided view, a 1-D row, leading axes folded into rows, and a scan along dim=1."""
     shape = {"strided": (128, 1024), "1d": (512,), "4d": (2, 4, 8, 512), "dim1": (2, 512, 256)}
-    x = _input(op_kind, shape[view], torch.float16)
+    x = reduction_input(
+        shape[view], torch.float16, "near_one" if op_kind == "cumprod" else "normal"
+    )
     if view == "strided":
         x = x[:, :512]
     _check(op_kind, x, 1 if view == "dim1" else -1)

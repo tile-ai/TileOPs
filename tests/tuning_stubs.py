@@ -3,6 +3,8 @@ a kernel's own sweep publishes without compiling or timing one."""
 
 import sys
 
+import pytest
+
 from tileops._utils import cupti
 
 
@@ -45,3 +47,31 @@ def stub_sweep(monkeypatch, kernel, reading) -> list:
     published = []
     monkeypatch.setattr(kernel, "_publish", lambda config, build, *facts: published.append(config))
     return published
+
+
+def check_sweep_keeps_lowest_reading(monkeypatch, op, kernel) -> None:
+    """*op*'s tuning reads every candidate *kernel*'s sweep offers and publishes the lowest."""
+    swept, readings = [], []
+    candidates = kernel.tuning_candidates
+
+    def recorded(*args, **kwargs):
+        swept.extend(candidates(*args, **kwargs))
+        return list(swept)
+
+    monkeypatch.setattr(kernel, "tuning_candidates", recorded)
+    published = stub_sweep(monkeypatch, kernel, lowest_in_the_middle(readings, swept))
+
+    op.request_tune()
+
+    assert len(swept) > 1
+    assert len(readings) == len(swept)
+    assert published == [swept[readings.index(min(readings))]]
+
+
+def check_sweep_fails_without_reading(monkeypatch, op, kernel) -> None:
+    """*op*'s tuning raises, and publishes nothing, when no reading of *kernel* can be taken."""
+    published = stub_sweep(monkeypatch, kernel, unavailable)
+
+    with pytest.raises(cupti.CUPTIError, match="unavailable"):
+        op.request_tune()
+    assert not published

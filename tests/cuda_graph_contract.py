@@ -70,10 +70,11 @@ class CapturedGraph:
     """
 
     def __init__(self, *calls: tuple[Callable[..., Any], Sequence[Any]]) -> None:
+        # The stream comes first, so off CUDA the capture fails on its CUDA dependence.
+        stream = torch.cuda.Stream()
         self._calls = [(fn, tuple(inputs)) for fn, inputs in calls]
         storages: dict[int, tuple[torch.UntypedStorage, torch.UntypedStorage]] = {}
         copies = [[_copy(x, storages) for x in inputs] for _, inputs in self._calls]
-        stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             for (fn, _), inputs in zip(self._calls, copies, strict=True):

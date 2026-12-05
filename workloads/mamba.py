@@ -476,9 +476,6 @@ class SSDStatePassingFwdCall(CallWorkload, SSDStatePassingFwdWorkload):
             None if initial_states is None else initial_states * 0.1,
         )
 
-    def ref_program(self, states, dA_chunk_cumsum, initial_states):
-        return ssd_state_passing_fwd_ref(states, dA_chunk_cumsum, initial_states)
-
 
 class SSDChunkScanFwdCall(CallWorkload, SSDChunkScanFwdWorkload):
     """A manifest call of SSDChunkScanFwdOp."""
@@ -510,10 +507,6 @@ class SSDDecodeFwdCall(CallWorkload, SSDDecodeWorkload):
         A = -A[:, :1, :1].abs().expand_as(A).contiguous()
         dt = _step_sizes(dt[:, :, :1]).expand_as(dt).contiguous()
         return A, dt, x * 0.1, B * 0.1, C * 0.1, state * 0.1
-
-    def ref_program(self, A, dt, x, B, C, state):
-        output = ssd_decode_ref(A, dt, x, B, C, state)
-        return output, state
 
 
 # The end-to-end Mamba-2 SSD forward pass: its reference and its manifest calls.

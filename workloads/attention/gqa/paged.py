@@ -6,7 +6,7 @@ from workloads.attention.gqa.call_metadata import _dtype, _segments
 from workloads.attention.gqa.dense import packed_gqa_ref
 from workloads.attention.gqa.rope import apply_dense_rope
 from workloads.attention.paged_cache_write import PagedKVCacheWriteWorkload
-from workloads.attention.paged_kv_cache import make_fragmented_block_table
+from workloads.attention.paged_kv_cache import make_fragmented_block_table, request_rows
 from workloads.device import run_device
 from workloads.numerics import Exact, reference_tolerance
 from workloads.sequence_metadata import make_cu_seqlens
@@ -211,10 +211,9 @@ class GQAPagedFwdWorkload(WorkloadBase):
         outputs = []
         for b in range(len(bounds) - 1):
             q_len, kv_len = bounds[b + 1] - bounds[b], int(cache_seqlens[b])
-            pages = block_table[b, : -(-kv_len // page_size)].long()
             q_b = q[bounds[b] : bounds[b + 1]].float()
-            k_b = k_cache[pages].flatten(0, 1)[:kv_len].float()
-            v_b = v_cache[pages].flatten(0, 1)[:kv_len].float()
+            k_b = request_rows(k_cache.flatten(0, 1), block_table[b], page_size, kv_len).float()
+            v_b = request_rows(v_cache.flatten(0, 1), block_table[b], page_size, kv_len).float()
             if q_scale is not None:
                 q_b = q_b * q_scale[b].repeat_interleave(groups).view(1, -1, 1)
             if k_scale is not None:

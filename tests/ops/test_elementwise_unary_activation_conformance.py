@@ -4,9 +4,10 @@ validation and registered-implementation dispatch."""
 import pytest
 import torch
 
+from tests.run_device import requires_run_device
 from tests.workload_test_base import op_preferring
 from tileops.backend import BUILTIN
-from workloads.device import run_device, run_device_available
+from workloads.device import run_device
 from workloads.elementwise import ElementwiseWorkload
 from workloads.numerics import compare_outputs
 
@@ -46,7 +47,7 @@ _TORCH_REFERENCES = {
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("form", sorted(_CLAMP_FORMS))
 def test_clamp_family_registered_implementation_is_dispatched(form: str) -> None:
     """A registered subclass preferred over the in-tree kernel is the class that builds each
@@ -84,7 +85,7 @@ def test_nan_to_num_canonical_kwarg_names() -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize(
     "op_name",
     _INPLACE_PARAM_FREE_OPS + _INPLACE_PARAMETRIC_OPS,
@@ -102,7 +103,7 @@ def test_unary_activation_inplace_true_aliases_input(op_name: str) -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize(
     "op_name",
     _INPLACE_PARAM_FREE_OPS + _INPLACE_PARAMETRIC_OPS,

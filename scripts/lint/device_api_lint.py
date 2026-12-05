@@ -13,7 +13,7 @@ import ast
 import sys
 from pathlib import Path
 
-from common import allow_marker, files, relative, report
+from common import allow_marker, lint_files, relative
 
 SCANNED = (
     "src/tileops/backend",
@@ -49,7 +49,7 @@ def _names_cuda(node: ast.AST) -> bool:
     return False
 
 
-def findings(source: str) -> list[int]:
+def source_findings(source: str) -> list[int]:
     """Lines reaching ``torch.cuda`` in *source* that carry no allow marker.
 
     An import of it is flagged as well as an attribute access, so an alias cannot hide one.
@@ -63,7 +63,7 @@ def _scanned(rel: str) -> bool:
     return any(rel == s or rel.startswith(f"{s}/") for s in SCANNED)
 
 
-def file_findings(path: Path) -> list[str]:
+def findings(path: Path) -> list[str]:
     rel = relative(path)
     if not _scanned(rel):
         return []
@@ -71,14 +71,12 @@ def file_findings(path: Path) -> list[str]:
         f"{rel}:{line}: torch.cuda in a path every device runs through — use "
         "tileops._utils.device or torch.accelerator, or mark CUDA-only code "
         "'# lint: device-api allow: <reason>'"
-        for line in findings(path.read_text())
+        for line in source_findings(path.read_text())
     ]
 
 
 def main(argv: list[str]) -> int:
-    trees = [s for s in SCANNED if not s.endswith(".py")]
-    named = argv or [*files([], trees, (".py",)), *(s for s in SCANNED if s.endswith(".py"))]
-    return report(e for p in named for e in file_findings(Path(p)))
+    return lint_files(argv, __doc__, SCANNED, (".py",), findings)
 
 
 if __name__ == "__main__":
