@@ -1,6 +1,7 @@
 """Shared construction contract for packed variable-length attention kernels."""
 
 from collections.abc import Callable
+from typing import Any
 
 import torch
 
@@ -10,7 +11,7 @@ from tileops._kernels.attention.call_spec import (
     check_head_groups,
 )
 from tileops._kernels.attention.varlen_rope import VarlenKeyRoPE
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 
 __all__ = ["VarlenKernel"]
 
@@ -127,6 +128,11 @@ class VarlenKernel(Kernel, GQAVarlenFwdInterface):
     def _compile(self, cfg: dict):
         """The program for *cfg*."""
         return self.kernel(cfg["block_m"], cfg["block_n"], cfg["num_stages"], cfg["threads"])
+
+    def _tuned_program(self, kernel: Any) -> tuple[Callable, CompiledProgram]:
+        """The tuner's winner is the program ``_compile`` builds: packed lengths are runtime
+        inputs. A subclass whose ``_compile`` builds another program overrides this."""
+        return self._compile, CompiledProgram(kernel)
 
     def _make_supply_prog(self, *, with_sink_input: bool = True) -> Callable:
         """Supply valid packed tensors matching the program's input interface.

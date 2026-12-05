@@ -340,6 +340,13 @@ class Kernel(ABC):
             tensor = held[key] = make()
         return tensor
 
+    @staticmethod
+    def _program_key(build: Callable[..., Any], *facts: Hashable) -> tuple:
+        """The key of the program *build* compiles for *facts* in a generation."""
+        # Why id: hashing a code object hashes its whole body, and a code object lives as
+        # long as the function or module defining it.
+        return (id(build.__code__), *facts)
+
     def program(self, build: Callable[..., Any], *facts: Hashable) -> Any:
         """The program *build* compiles for *facts* under the generation this launch runs.
 
@@ -354,9 +361,7 @@ class Kernel(ABC):
         """
         generation = self._current()
         programs = generation.programs
-        # Why id: hashing a code object hashes its whole body, and a code object lives as
-        # long as the function or module defining it.
-        key = (id(build.__code__), *facts)
+        key = self._program_key(build, *facts)
         program = programs.get(key)
         if program is None:
             with generation.building:
@@ -823,8 +828,7 @@ class Kernel(ABC):
         generation = _Generation(config)
         if program is not None:
             build, compiled = program
-            key = (id(build.__code__),)
-            generation.programs[key] = compiled
+            generation.programs[self._program_key(build)] = compiled
         generation.previous = self.__dict__.get("_generation")
         self._generation = generation
 
