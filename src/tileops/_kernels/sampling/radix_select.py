@@ -14,6 +14,7 @@ import torch
 
 from tileops._kernels.constants import MAX_PORTABLE_CLUSTER_BLOCKS, VECTOR_ACCESS_BYTES
 from tileops._kernels.streaming_load import load16_evict_first
+from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
@@ -88,8 +89,9 @@ def row_refusal(call, threads: int, max_slots: int) -> str | None:
 
     ``max_slots`` bounds a thread's slots where a cluster spreads a row.
     """
-    if call.batch * call.vocab > 2**31 - 1:
-        return f"indexes elements with int32, and B * V = {call.batch * call.vocab}"
+    reason = int32_index_refusal("B * V", call.batch * call.vocab)
+    if reason is not None:
+        return reason
     # Where a row stays in one CTA: the fewest slots holding a 128256-value float32 vocabulary
     # at 1024 threads; those past the registers spill to local memory.
     max_slots_one_cta = 32

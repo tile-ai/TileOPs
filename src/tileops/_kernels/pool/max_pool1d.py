@@ -6,7 +6,7 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import STATIC_SHARED_BYTES, VECTOR_ACCESS_BYTES
 from tileops._kernels.pool.call_spec import (
     MaxPool1dFwdInterface,
@@ -25,7 +25,6 @@ __all__ = ["MaxPool1dKernel", "MaxPool1dWithIndicesKernel"]
 
 _NEG_INF = float("-inf")
 _NAN = float("nan")
-_JIT_FLAGS = [*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"]
 
 # Taps one row-reduce block may hold. It bounds the two f32 fragments together: 8192
 # taps is 64 KB over a 256-thread block, or 64 registers a thread. _plan admits a row
@@ -157,7 +156,9 @@ def _windowed_builder(shape: _Shape, plan: _SignaturePlan):
     total_output = rows * out_l
     evict_first = rows * l_in * getattr(torch, dtype).itemsize <= EVICT_HINT_MAX_BYTES
 
-    @tilelang.jit(out_idx=[1], compile_flags=[*_JIT_FLAGS, *csrc_include("streaming_load.h")])
+    @tilelang.jit(
+        out_idx=[1], compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("streaming_load.h")]
+    )
     def _build(block_ol: int, threads: int):
         @T.macro
         def scan(x, out, row, ol, idx):
@@ -234,7 +235,9 @@ def _windowed_indices_builder(shape: _Shape, plan: _SignaturePlan):
     total_output = rows * out_l
     evict_last = rows * l_in * getattr(torch, dtype).itemsize <= EVICT_HINT_MAX_BYTES
 
-    @tilelang.jit(out_idx=[1, 2], compile_flags=[*_JIT_FLAGS, *csrc_include("streaming_load.h")])
+    @tilelang.jit(
+        out_idx=[1, 2], compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("streaming_load.h")]
+    )
     def _build(block_ol: int, threads: int):
         @T.macro
         def scan(x, out, indices, row, ol, idx):
@@ -354,7 +357,7 @@ def _staged_builder(shape: _Shape, plan: _SignaturePlan):
     base = head - pad_w
     staged, tail = _staged_extents(l_in, head, span)
 
-    @tilelang.jit(out_idx=[1], compile_flags=_JIT_FLAGS)
+    @tilelang.jit(out_idx=[1], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _build(block_ol: int, threads: int):
         @T.macro
         def scan(tile, out, r, row, ol):
@@ -400,7 +403,7 @@ def _staged_indices_builder(shape: _Shape, plan: _SignaturePlan):
     base = head - pad_w
     staged, tail = _staged_extents(l_in, head, span)
 
-    @tilelang.jit(out_idx=[1, 2], compile_flags=_JIT_FLAGS)
+    @tilelang.jit(out_idx=[1, 2], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _build(block_ol: int, threads: int):
         @T.macro
         def scan(tile, out, indices, r, row, ol):
@@ -453,7 +456,7 @@ def _rowreduce_builder(shape: _Shape, plan: _SignaturePlan):
     rows, l_in, kernel_w, dtype = shape.rows, shape.l_in, shape.kernel_w, shape.dtype
     window_vectors = plan.window_vectors
 
-    @tilelang.jit(out_idx=[1], compile_flags=_JIT_FLAGS)
+    @tilelang.jit(out_idx=[1], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _build(block_ol: int, threads: int):
         block_rows = _block_rows(rows, kernel_w, window_vectors, threads)
 
@@ -514,9 +517,6 @@ class _MaxPool1dKernelBase(MaxPoolKernelBase):
         "staged": ((256, 128),),
         "rowreduce": ((256, 256), (256, 512)),
     }
-    # Threads a launch needs before a candidate is offered: below one resident block per
-    # SM on a device of a few hundred SMs, a wider block is the better trade.
-    _MIN_LAUNCH_THREADS: ClassVar[int] = 1 << 16
 
     def _build(self, call: MaxPoolCall, dtype: str):
         return _max_pool1d_kernel(call, dtype, self._with_indices)
@@ -554,10 +554,13 @@ class _MaxPool1dKernelBase(MaxPoolKernelBase):
             {"block_ol": block_ol, "threads": threads}
             for block_ol, threads in self._CANDIDATES[self._plan.body]
         ]
+        # Threads a launch needs before a candidate is offered: below one resident block per
+        # SM on a device of a few hundred SMs, a wider block is the better trade.
+        min_launch_threads = 1 << 16
         return [
             candidate
             for candidate in candidates
-            if self._blocks(candidate) * candidate["threads"] >= self._MIN_LAUNCH_THREADS
+            if self._blocks(candidate) * candidate["threads"] >= min_launch_threads
         ] or [self.default_config]
 
 

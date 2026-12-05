@@ -10,7 +10,7 @@ from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import SM_RESIDENT_BLOCKS, VECTOR_ACCESS_BYTES
 from tileops._kernels.indexing.call_spec import EmbeddingCall, EmbeddingFwdInterface
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.tiling import align_up
 from tileops._utils import WARP_LANES
 
@@ -146,17 +146,12 @@ class EmbeddingKernel(Kernel, EmbeddingFwdInterface):
             return "does not renormalize rows by max_norm"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: EmbeddingCall) -> Entry:
-        index = call.device_index
-        return (call.dim, call.dtype, call.index_dtype, index), lambda: cls(
-            call.dim, call.dtype, call.index_dtype, device_index=index
+    def __init__(self, call: EmbeddingCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.dim, self.dtype = call.dim, call.dtype
+        self.kernel = _embedding_kernel(
+            call.dim, self.dtype_str, self.dtype_to_str(call.index_dtype)
         )
-
-    def __init__(self, dim, dtype, index_dtype, device_index=None):
-        super().__init__(device_index=device_index)
-        self.dim, self.dtype = dim, dtype
-        self.kernel = _embedding_kernel(dim, self.dtype_str, self.dtype_to_str(index_dtype))
         self.init_config()
 
     @property

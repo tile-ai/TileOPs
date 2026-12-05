@@ -15,10 +15,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import CompiledProgram, Entry
+from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.tiling import align_up
-from tileops._kernels.transform.call_spec import HadamardTransformCall
-from tileops._kernels.transform.hadamard_register import (
+from tileops._kernels.transform._common import (
     PASS_CONFIGS,
     HadamardKernel,
     base_outputs,
@@ -29,6 +28,7 @@ from tileops._kernels.transform.hadamard_register import (
     mma_operand_dtype,
     sylvester_fragment,
 )
+from tileops._kernels.transform.call_spec import HadamardTransformCall
 
 __all__ = ["HadamardMultiPassKernel", "HadamardSharedRowsKernel"]
 
@@ -174,15 +174,7 @@ def _shared_rows_threads(n: int, rows: int) -> int:
 
 
 class HadamardSharedRowsKernel(HadamardKernel):
-    """Any base order, rows that fit a block's shared memory as float32.
-
-    Args:
-        n: Row length.
-        base_order: 1, 12, 20, 28 or 40.
-        dtype: float16 or bfloat16.
-        config: Optional ``{"rows_per_cta", "threads"}`` override.
-        device_index: The device the kernel runs on.
-    """
+    """Any base order, rows that fit a block's shared memory as float32."""
 
     preferred_over = frozenset({"hadamard_multi_pass"})
 
@@ -193,30 +185,13 @@ class HadamardSharedRowsKernel(HadamardKernel):
             return f"a row takes {need} bytes as float32, past the {call.smem_budget} a block has"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: HadamardTransformCall) -> Entry:
-        index = call.device_index
-        return (call.n, call.base_order, call.dtype, index), lambda: cls(
-            call.n, call.base_order, call.dtype, device_index=index
-        )
-
-    def __init__(
-        self,
-        n: int,
-        base_order: int,
-        dtype: torch.dtype,
-        config: dict[str, Any] | None = None,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.n = n
-        self.base_order = base_order
-        self.dtype = dtype
+    def __init__(self, call: HadamardTransformCall) -> None:
+        super().__init__(call)
         self.kernel = functools.partial(
-            _hadamard_shared_rows_kernel, n, base_order, self.dtype_str, self.dtype_str,
-            1.0 / math.sqrt(n),
+            _hadamard_shared_rows_kernel, self.n, self.base_order, self.dtype_str, self.dtype_str,
+            1.0 / math.sqrt(self.n),
         )  # fmt: skip
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict[str, Any]:
@@ -316,35 +291,13 @@ class HadamardMultiPassKernel(HadamardKernel):
     float32 copy; each later pass takes four more bits of the segment index, and the base
     product, where there is one, comes last. Each call allocates one float32 buffer the size
     of the input, which every pass but the last writes in place.
-
-    Args:
-        n: Row length.
-        base_order: 1, 12, 20, 28 or 40.
-        dtype: float16 or bfloat16.
-        device_index: The device the kernel runs on.
     """
 
     general = True
 
-    @classmethod
-    def entry_for(cls, call: HadamardTransformCall) -> Entry:
-        index = call.device_index
-        return (call.n, call.base_order, call.dtype, index), lambda: cls(
-            call.n, call.base_order, call.dtype, device_index=index
-        )
-
-    def __init__(
-        self,
-        n: int,
-        base_order: int,
-        dtype: torch.dtype,
-        config: dict[str, Any] | None = None,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.n = n
-        self.base_order = base_order
-        self.dtype = dtype
+    def __init__(self, call: HadamardTransformCall) -> None:
+        super().__init__(call)
+        n, base_order = self.n, self.base_order
         m = n // base_order
         # 8192 float32 values, 32 KB, a chunk: the shared-rows pass at four rows' width.
         chunk = min(m, 8192)
@@ -378,7 +331,7 @@ class HadamardMultiPassKernel(HadamardKernel):
             else None
         )
         self.kernel = None
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict[str, Any]:

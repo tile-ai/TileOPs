@@ -4,7 +4,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.pool.call_spec import (
@@ -18,6 +18,7 @@ from tileops._kernels.pool.common import (
     axes_inside,
     max_pool_out,
 )
+from tileops._kernels.tiling import int32_index_refusal
 from tileops._utils import WARP_LANES
 
 __all__ = ["MaxPool2dKernel", "MaxPool2dWarpKernel", "MaxPool2dWithIndicesKernel"]
@@ -37,7 +38,7 @@ def _max_pool2d_kernel(call: MaxPoolCall, dtype: str):
     rows_inside, cols_inside = axes_inside(call, out)
     rows = call.n * call.c_in
 
-    @tilelang.jit(out_idx=[1], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[1], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _max_pool2d_func(block_m: int, threads: int, tile_h: int, tile_w: int):
         band_h = _band(tile_h, stride_h, kernel_h, dilation_h)
         band_w = _band(tile_w, stride_w, kernel_w, dilation_w)
@@ -142,7 +143,7 @@ def _max_pool2d_with_indices_kernel(call: MaxPoolCall, dtype: str):
     plane = out_h * out_w
     total = rows * plane
 
-    @tilelang.jit(out_idx=[1, 2], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[1, 2], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _max_pool2d_with_indices_func(block_m: int, threads: int):
         tile_full = total % block_m == 0
 
@@ -298,9 +299,8 @@ class MaxPool2dWarpKernel(Kernel, MaxPool2dFwdInterface):
             47 <= extent <= 63 and extent % 2 for extent in (h_in, w_in)
         ):
             return "requires a 33-by-33 input or odd spatial extents from 47 to 63"
-        if call.n * call.c_in * h_in * w_in >= 2**31:
-            return "requires fewer than 2**31 input elements for 32-bit indexing"
-        return super().refusal(call)
+        elements = call.n * call.c_in * h_in * w_in
+        return int32_index_refusal("N * C * H * W", elements) or super().refusal(call)
 
     def __init__(self, call: MaxPoolCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -316,7 +316,7 @@ class MaxPool2dWarpKernel(Kernel, MaxPool2dFwdInterface):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h_in, w_in = self.call.size
-        y = self.program(lambda config: self.kernel(**config))(x.reshape(-1, h_in, w_in))
+        y = self.program(self._compile)(x.reshape(-1, h_in, w_in))
         return y.view(x.shape[0], x.shape[1], (h_in - 1) // 2, (w_in - 1) // 2)
 
 

@@ -366,7 +366,6 @@ class TopKTopPMaskFwdKernel(Kernel, TopKTopPMaskFwdInterface):
 
     Args:
         call: The call's shape, dtype and device facts.
-        config: Optional dict with ``threads``, ``cluster`` and ``slots``.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -384,12 +383,12 @@ class TopKTopPMaskFwdKernel(Kernel, TopKTopPMaskFwdInterface):
             return reason
         return row_refusal(call, cls._THREADS, cls._MAX_SLOTS)
 
-    def __init__(self, call: SamplingCall, config: dict | None = None):
+    def __init__(self, call: SamplingCall):
         super().__init__(device_index=call.device_index)
         self.call = call
         self.dtype = call.dtype
         self.kernel = _top_k_top_p_mask_kernel(call.batch, call.vocab, self.dtype_str)
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -402,7 +401,3 @@ class TopKTopPMaskFwdKernel(Kernel, TopKTopPMaskFwdInterface):
             return out
         self.program(self._compile)(logits.view(-1), k, p, out.view(-1))
         return out
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)

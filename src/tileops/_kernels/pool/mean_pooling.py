@@ -22,11 +22,6 @@ class _BlockTiling:
     _WIDTHS = (8192, 4096, 2048, 1024, 512, 256, 128, 64, 32)
     # Elements a lane accumulates; eight fp16 of them is a 16-byte load.
     _LANE_ELEMS = 8
-    # Lane shares a tuning run tries, either side of `_LANE_ELEMS`.
-    _TUNED_LANE_ELEMS = (4, 8, 16)
-    # Widths a tuning run tries around the default, wider and narrower.
-    _TUNED_WIDER = 1
-    _TUNED_NARROWER = 2
 
     def __init__(self, width: int, blocks: int, sm_count: int) -> None:
         # ``width`` is ``heads * dim``; ``blocks`` is one a chunk, before the width is cut.
@@ -68,11 +63,13 @@ class _BlockTiling:
         """`default`'s width and its neighbours, at each lane share."""
         widths = self._widths()
         chosen = widths.index(self.default()["bwidth"])
-        band = widths[max(0, chosen - self._TUNED_WIDER) : chosen + self._TUNED_NARROWER + 1]
+        # One width wider and two narrower than the default, at lane shares either side of
+        # `_LANE_ELEMS`.
+        band = widths[max(0, chosen - 1) : chosen + 3]
         return [
             {"bwidth": w, "threads": t}
             for w in band
-            for t in sorted({self._threads(w, e) for e in self._TUNED_LANE_ELEMS})
+            for t in sorted({self._threads(w, e) for e in (4, 8, 16)})
         ]
 
 
@@ -158,7 +155,9 @@ def _mean_pooling_kernel(call: MeanPoolingCall, dtype: str, accum_dtype: str) ->
 class MeanPoolingFwdKernel(Kernel, MeanPoolingFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    def __init__(self, call: MeanPoolingCall, config: dict | None = None) -> None:
+    _unread_offsets: tuple[torch.Tensor, torch.Tensor] | None = None
+
+    def __init__(self, call: MeanPoolingCall) -> None:
         super().__init__(device_index=call.device_index)
         self.call = call
         self.dtype = call.dtype
@@ -170,7 +169,7 @@ class MeanPoolingFwdKernel(Kernel, MeanPoolingFwdInterface):
         self.kernel = _mean_pooling_kernel(
             without_device(call), self.dtype_str, self.dtype_to_str(call.accum_dtype)
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def autotune_supply_prog(self):
@@ -232,10 +231,22 @@ class MeanPoolingFwdKernel(Kernel, MeanPoolingFwdInterface):
         return self._tiling.space()
 
     def forward(
-        self, x: torch.Tensor, cu_seqlens: torch.Tensor, chunk_indices: torch.Tensor
+        self,
+        x: torch.Tensor,
+        cu_seqlens: torch.Tensor | None,
+        chunk_indices: torch.Tensor | None,
     ) -> torch.Tensor:
         self._require_devices(x=x, cu_seqlens=cu_seqlens, chunk_indices=chunk_indices)
         call = self.call
+        if not call.use_offsets:
+            # The program takes both slots without reading them; one pair per instance,
+            # whose call fixes their shapes and device.
+            if self._unread_offsets is None:
+                self._unread_offsets = (
+                    torch.zeros(call.seq_num + 1, dtype=torch.int32, device=x.device),
+                    torch.zeros((call.chunks_per_batch, 2), dtype=torch.int32, device=x.device),
+                )
+            cu_seqlens, chunk_indices = self._unread_offsets
         pooled = self.program(self._compile)(
             x.view(call.batch_size, call.seq_len, call.heads * call.dim), cu_seqlens, chunk_indices
         )

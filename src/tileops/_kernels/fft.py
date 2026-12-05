@@ -21,7 +21,7 @@ import torch
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, MAX_BLOCK_THREADS
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import CompiledProgram, Kernel, KernelInterface
 
 __all__ = [
     "FFTC2CCall",
@@ -1507,42 +1507,19 @@ class _FFTC2CKernel(Kernel, FFTC2CFwdInterface):
             return f"no {kind} plan covers n={call.n} in {dtype} on sm{call.arch}"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: FFTC2CCall) -> Entry:
-        """Identity without the batch extent, which every kernel takes symbolically."""
-        index = call.device_index
-        identity = (call.n, call.dtype, index)
-        return identity, lambda: cls(call.n, call.dtype, device_index=index)
-
-    def __init__(
-        self,
-        n: int,
-        dtype: torch.dtype = torch.complex64,
-        config: dict[str, Any] | None = None,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.n = n
-        self.dtype = dtype
+    def __init__(self, call: FFTC2CCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.n = n = call.n
+        self.dtype = call.dtype
         arch = self.build_target.arch
         self.plan = _plan_for(n, self.dtype_str, arch, self.decomposed)
         if self.plan is None:
             kind = "decomposed" if self.decomposed else "one-CTA"
             raise ValueError(f"no {kind} FFT plan serves n = {n} in {self.dtype_str} on sm_{arch}")
-        if config is not None:
-            self._check_config(config)
         builders = _fft_builders(self.plan)
         self.kernel = builders if self.decomposed else builders[0]
         self._tables: dict = {}
-        self.init_config(config)
-
-    @abstractmethod
-    def _check_config(self, config: dict[str, Any]) -> None:
-        """Refuse a *config* the plan cannot run.
-
-        Raises:
-            ValueError: A key is missing or unknown, or a value is out of bounds.
-        """
+        self.init_config()
 
     @abstractmethod
     def _build_tables(self, device: torch.device) -> tuple:
@@ -1566,44 +1543,9 @@ class _FFTC2CKernel(Kernel, FFTC2CFwdInterface):
 
 
 class FFTC2COneCTAKernel(_FFTC2CKernel):
-    """One-launch C2C FFT for the plans of a single factor.
-
-    Args:
-        n: Transform length; (n, dtype) must have a one-factor plan.
-        dtype: complex64 or complex128.
-        config: Optional ``{"row", "grp"}`` shared-memory padding override.
-        device_index: The device the kernel runs on.
-    """
+    """One-launch C2C FFT for the plans of a single factor."""
 
     decomposed = False
-
-    def _check_config(self, config: dict[str, Any]) -> None:
-        """Refuse strides below the record's floor or past the shared-memory limit.
-
-        Raises:
-            ValueError: A key is missing or unknown, or a value is out of bounds.
-        """
-        if set(config) != {"row", "grp"}:
-            raise ValueError(f"config keys must be {{'row', 'grp'}}, got {sorted(config)}")
-        row, grp = config["row"], config["grp"]
-        floor_row, floor_grp = self.plan.pad[0]
-        if (row, grp) == (floor_row, floor_grp):
-            return
-        if self.plan.fixed_pad:
-            raise ValueError(
-                f"n = {self.n} takes its strides from its length; the only config it runs is "
-                f"{{'row': {floor_row}, 'grp': {floor_grp}}}"
-            )
-        if row < floor_row or grp < floor_grp:
-            raise ValueError(
-                f"strides must be at or above the record's floor ({floor_row}, {floor_grp}), "
-                f"got ({row}, {grp}); below it the exchange reads outside its own rows"
-            )
-        if self.plan.one_cta_smem_bytes(row, grp) > self.plan.smem_cap:
-            raise ValueError(
-                f"{self.plan.one_cta_smem_bytes(row, grp)} bytes of shared memory exceeds "
-                f"the {self.plan.smem_cap} every architecture the plan serves can give a block"
-            )
 
     @property
     def default_config(self) -> dict[str, Any]:
@@ -1661,14 +1603,7 @@ class FFTC2COneCTAKernel(_FFTC2CKernel):
 
 
 class FFTC2CFourStepKernel(_FFTC2CKernel):
-    """Four-step C2C FFT for the plans of two or three factors, one launch per factor.
-
-    Args:
-        n: Transform length; (n, dtype) must have a decomposed plan.
-        dtype: complex64 or complex128.
-        config: Optional ``{"tile", "pad"}`` override, one entry per kernel.
-        device_index: The device the kernel runs on.
-    """
+    """Four-step C2C FFT for the plans of two or three factors, one launch per factor."""
 
     decomposed = True
 
@@ -1678,38 +1613,6 @@ class FFTC2CFourStepKernel(_FFTC2CKernel):
         if tw < 1 or extent % tw or tw * lanes > MAX_BLOCK_THREADS:
             return False
         return self.plan.four_step_smem_bytes(index, tw, strides) <= self.plan.smem_cap
-
-    def _check_config(self, config: dict[str, Any]) -> None:
-        """Refuse a tile or stride set that breaks a kernel's structural bounds.
-
-        Raises:
-            ValueError: A key is missing or unknown, or a value is out of bounds.
-        """
-        if set(config) != {"tile", "pad"}:
-            raise ValueError(f"config keys must be {{'tile', 'pad'}}, got {sorted(config)}")
-        tile, pad = config["tile"], config["pad"]
-        factors = self.plan.factors
-        if len(tile) != len(factors) or len(pad) != len(factors):
-            raise ValueError(
-                f"config must name one tile and one pad per factor: "
-                f"{len(factors)} factors, got {len(tile)} and {len(pad)}"
-            )
-        for index, (tw, strides) in enumerate(zip(tile, pad, strict=True)):
-            floor = self.plan.pad[index]
-            if len(strides) != len(floor):
-                raise ValueError(
-                    f"kernel {index}: expected {len(floor)} shared strides, got {len(strides)}"
-                )
-            if any(value < minimum for value, minimum in zip(strides, floor, strict=True)):
-                raise ValueError(
-                    f"kernel {index}: strides must be at or above the record's floor "
-                    f"{floor}, got {strides}"
-                )
-            if not self._fits(index, tw, strides):
-                raise ValueError(
-                    f"kernel {index}: tile {tw} with strides {strides} breaks the grid, "
-                    f"thread or shared-memory bound"
-                )
 
     @property
     def default_config(self) -> dict[str, Any]:

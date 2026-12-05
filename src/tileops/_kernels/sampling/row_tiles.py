@@ -12,12 +12,15 @@ import tilelang.language as T
 
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.streaming_load import load16, load16_evict_first
+from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = [
     "INF_BITS",
     "QUIET_NAN",
+    "descent_plan",
+    "descent_split",
     "gather_part_totals",
     "load_vector",
     "mask_plan",
@@ -50,6 +53,31 @@ def row_split(row_tiles: int, batch: int, sm_count: int) -> int:
     the grid barrier a split takes needs the whole grid resident, which this keeps it.
     """
     return max(1, min(row_tiles, sm_count // max(batch, 1)))
+
+
+def descent_split(vocab: int, vec: int, threads: int, batch: int, sm_count: int) -> tuple[int, int]:
+    """How many blocks of ``threads`` share a draw's row, and a block's ``seg`` entries.
+
+    A block's chunk folds into one ``seg`` entry per (slot, warp).
+    """
+    row_tiles = max(1, -(-(vocab // vec) // threads))
+    parts = row_split(row_tiles, batch, sm_count)
+    return parts, -(-row_tiles // parts) * (threads // WARP_LANES)
+
+
+def descent_plan(vocab: int, vec: int, threads: int, parts: int) -> tuple[int, ...]:
+    """A draw's walk of a row split over ``parts`` blocks of ``threads``.
+
+    Returns ``(full, chunk, warps, leaves, leaf_span, part_span)``: the row's vectors, a
+    block's slots of them, its warps, its ``seg`` entries, and how many entries and how many of
+    the row's blocks one lane of a descent walks.
+    """
+    full = vocab // vec
+    row_tiles = -(-full // threads)
+    chunk = -(-row_tiles // parts)
+    warps = threads // WARP_LANES
+    leaves = chunk * warps
+    return full, chunk, warps, leaves, -(-leaves // WARP_LANES), -(-parts // WARP_LANES)
 
 
 @T.macro
@@ -173,9 +201,7 @@ def offset_refusal(call, threads: int) -> str | None:
     The offsets run up to one tile past ``B * V``, and a vector is at most
     ``VECTOR_ACCESS_BYTES`` elements.
     """
-    if call.batch * call.vocab > 2**31 - 1 - threads * VECTOR_ACCESS_BYTES:
-        return f"indexes elements with int32, and B * V = {call.batch * call.vocab}"
-    return None
+    return int32_index_refusal("B * V", call.batch * call.vocab, threads * VECTOR_ACCESS_BYTES)
 
 
 def mask_tiles(

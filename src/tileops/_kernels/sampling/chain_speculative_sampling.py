@@ -9,18 +9,18 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sampling.call_spec import ChainSpeculativeSamplingFwdInterface, SamplingCall
 from tileops._kernels.sampling.philox import draw, uniform_of
 from tileops._kernels.sampling.row_tiles import (
+    descent_plan,
+    descent_split,
     gather_part_totals,
     load_vector,
     pick_entry,
-    row_split,
     vector_width,
 )
-from tileops._kernels.tiling import align_up
+from tileops._kernels.tiling import align_up, int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
 
@@ -37,17 +37,10 @@ def _chain_speculative_sampling_kernel(
     at, folded and searched as in `_sampling_from_probs_kernel`: float32 warp folds over groups
     ``vocab`` and ``threads`` fix, float64 above them.
     """
-    full = vocab // vec
-    row_tiles = -(-full // threads)
-    chunk = -(-row_tiles // parts)
-    warps = threads // WARP_LANES
+    full, chunk, warps, leaves, leaf_span, part_span = descent_plan(vocab, vec, threads, parts)
     grid = batch * parts
-    # Entries of ``seg``, and how many of them one lane of a descent walks.
-    leaves = chunk * warps
-    leaf_span = -(-leaves // WARP_LANES)
     rounds = -(-chunk // pace)
     draw_rounds = -(-(num_draft + 1) // threads)
-    part_span = -(-parts // WARP_LANES)
 
     @tilelang.jit(compile_flags=csrc_include("streaming_load.h"))
     def _chain_speculative_sampling_func():
@@ -357,7 +350,6 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
 
     Args:
         call: The call's shape, dtype and device facts.
-        config: Unused; the launch follows from the call.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -365,10 +357,6 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
     # ``draft_token_ids`` indexes a row, so a value outside ``[0, V)`` reads out of bounds.
     autotune_accepts_random_int_inputs: bool = False
 
-    # Threads of a block, and the narrower block a batch of at least one block an SM takes, so
-    # two blocks stay resident on an SM.
-    _THREADS: ClassVar[int] = 512
-    _CROWDED_THREADS: ClassVar[int] = 256
     # Vectors of each row a thread stages before folding any of them.
     _PACE: ClassVar[int] = 4
 
@@ -379,10 +367,10 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
         The leaves are the ``seg`` entries a block's chunk folds into, one per (slot, warp).
         """
         vec = vector_width(vocab, torch.float32.itemsize)
-        threads = cls._CROWDED_THREADS if batch >= sm_count else cls._THREADS
-        row_tiles = max(1, -(-(vocab // vec) // threads))
-        parts = row_split(row_tiles, batch, sm_count)
-        return vec, threads, parts, -(-row_tiles // parts) * (threads // WARP_LANES)
+        # A batch of at least one block an SM takes the narrower block, so two blocks stay
+        # resident on an SM.
+        threads = 256 if batch >= sm_count else 512
+        return vec, threads, *descent_split(vocab, vec, threads, batch, sm_count)
 
     @classmethod
     def refusal(cls, call: SamplingCall) -> str | None:
@@ -390,12 +378,13 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
         if reason is not None:
             return reason
         elements = call.batch * (call.num_draft + 1) * call.vocab
-        if elements > 2**31 - 1:
-            return f"indexes elements with int32, and B * (N + 1) * V = {elements}"
+        reason = int32_index_refusal("B * (N + 1) * V", elements)
+        if reason is not None:
+            return reason
         _vec, _threads, parts, leaves = cls._plan(call.vocab, call.batch, call.sm_count)
         # ``seg``, one float64 entry per (slot, warp) of a block's chunk, against the budget
         # less the descent's scratch, each buffer on a 16-byte boundary.
-        budget = BLOCK_SHARED_BYTES_OPT_IN[call.arch] - (
+        budget = call.smem_budget - (
             align_up(8 * parts, 16)
             + 3 * 8 * WARP_LANES  # tail, lane, prefix
             + 2 * 16  # total, left
@@ -406,7 +395,7 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
             return f"folds a row into {leaves} shared float64 entries, past {budget // 8}"
         return None
 
-    def __init__(self, call: SamplingCall, config: dict | None = None) -> None:
+    def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
         self.call = call
         self.dtype = call.dtype
@@ -414,7 +403,7 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
         self.kernel = _chain_speculative_sampling_kernel(
             call.batch, call.num_draft, call.vocab, vec, threads, self._parts, self._PACE
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

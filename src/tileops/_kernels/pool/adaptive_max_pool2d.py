@@ -4,7 +4,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.pool.call_spec import (
     AdaptiveMaxPool2dFwdInterface,
     AdaptiveMaxPool2dIndicesFwdInterface,
@@ -30,9 +30,6 @@ __all__ = [
 class _PlaneStaging:
     """How many planes a block of these kernels takes, and how wide that block is."""
 
-    # A block taking more than this leaves the grid shorter than the device has
-    # multiprocessors, and these shapes hold a megabyte or two in total.
-    _TILE_BYTES = 4096
     # The narrowest and widest block.
     _THREAD_CHOICES = (128, 256, 512)
 
@@ -73,7 +70,10 @@ class _PlaneStaging:
 
     def default(self) -> dict:
         counts = self.counts()
-        fitting = [p for p in counts if self._tile_bytes(p) <= self._TILE_BYTES]
+        # A block taking more than this leaves the grid shorter than the device has
+        # multiprocessors, and these shapes hold a megabyte or two in total.
+        most_bytes = 4096
+        fitting = [p for p in counts if self._tile_bytes(p) <= most_bytes]
         planes = max(fitting) if fitting else min(counts)
         return {"planes": planes, "threads": self.threads(planes)}
 
@@ -119,7 +119,7 @@ def _adaptive_max_pool2d_kernel(call: AdaptivePool2dCall, dtype: str, stage_plan
 
     # The autotuner reads this builder's free variables and accepts only int, float,
     # str, bool and None, so every value the jit function closes over is a scalar.
-    @tilelang.jit(out_idx=[1], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[1], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _adaptive_max_pool2d_func(planes: int, threads: int):
         _check_planes(rows, planes)
         # A global pool has one bin a plane; finer bins keep a thread each, where the
@@ -242,7 +242,7 @@ def _adaptive_max_pool2d_with_indices_kernel(call: AdaptivePool2dCall, dtype: st
     idx_dtype = "int32" if plane < 2**31 else "int64"
 
     # Scalar free variables only, as the autotuner requires.
-    @tilelang.jit(out_idx=[1, 2], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[1, 2], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _adaptive_max_pool2d_with_indices_func(planes: int, threads: int):
         _check_planes(rows, planes)
         staged = fits_static_shared(planes * plane, dtype)

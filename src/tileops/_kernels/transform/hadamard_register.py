@@ -13,97 +13,27 @@ does the same for a row of base_order segments and adds the base product in each
 import functools
 import itertools
 import math
-from collections.abc import Callable
 from typing import Any
 
 import tilelang
 import tilelang.language as T
 import torch
-from tvm import DataType
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
-from tileops._kernels.transform.call_spec import (
-    HADAMARD_BASES,
-    HadamardTransformCall,
-    HadamardTransformFwdInterface,
+from tileops._kernels.transform._common import (
+    PASS_CONFIGS,
+    HadamardKernel,
+    base_outputs,
+    base_program,
+    base_temps,
+    butterflies,
+    first_bits,
+    mma_operand_dtype,
+    sylvester_fragment,
 )
+from tileops._kernels.transform.call_spec import HadamardTransformCall
 
 __all__ = ["HadamardBaseExchangeKernel", "HadamardExchangeKernel", "HadamardWarpRowsKernel"]
-
-# The pass configs every Hadamard program, here and in hadamard_shared, builds with.
-PASS_CONFIGS = {
-    tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
-    # Every shared-memory hazard is fenced by hand: the inferred fences land inside branches
-    # one warp of a pair takes.
-    tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
-}
-
-
-class HadamardKernel(Kernel, HadamardTransformFwdInterface):
-    """The architectures and the config-built program every Hadamard kernel shares."""
-
-    # mma.m16n8k16 on 16-bit operands.
-    supported_archs: list[int] = [80, 86, 89, 90]
-
-    def _compile(self, cfg: dict[str, Any]) -> Callable:
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)()
-
-
-def _bit(x, b: int):
-    return (x >> b) & 1
-
-
-@T.macro
-def sylvester_fragment(hb, lane, scale: float):
-    """The B fragment of the order-16 Sylvester matrix times *scale*.
-
-    MMA k and n index element bits (0, 3, 4, 2) of a slot, so entry (k, n) is the sign of
-    popcount(k & n).
-    """
-    g = lane // 4
-    q = lane % 4
-    for j in T.unroll(8):
-        k = 2 * q + j % 2 + 8 * ((j // 2) % 2)
-        c = g + 8 * (j // 4)
-        odd = (_bit(k & c, 0) + _bit(k & c, 1) + _bit(k & c, 2) + _bit(k & c, 3)) % 2
-        hb[j] = T.if_then_else(odd == 1, -scale, scale)
-
-
-@T.macro
-def first_bits(xa, hb, acc, slots: int, mma_dtype: str):
-    """acc slot s = xa slot s transformed over element bits {0, 2, 3, 4}; xa holds a slot's
-    16 bytes as 32-bit words or as its eight 16-bit elements."""
-    slot_size = 128 // DataType(xa.dtype).bits
-    for i in T.unroll(slots * 8):
-        acc[i] = 0.0
-    for s in T.unroll(slots):
-        for half in T.unroll(2):
-            T.evaluate(
-                T.ptx_mma(
-                    "float32", "m16n8k16", "row", "col", mma_dtype, mma_dtype, "fp32",
-                    xa.data, s * slot_size, hb.data, half * 4, acc.data, s * 8 + half * 4, False,
-                )
-            )  # fmt: skip
-
-
-@T.macro
-def butterflies(acc, strides: tuple, k: int, size: int):
-    """Add/subtract butterflies between registers *stride* apart, for each stride in turn."""
-    if k < len(strides):
-        d = strides[k]
-        for i in T.unroll(size // 2):
-            lo = (i // d) * (2 * d) + i % d
-            u = acc[lo]
-            w = acc[lo + d]
-            acc[lo] = u + w
-            acc[lo + d] = u - w
-        butterflies(acc, strides, k + 1, size)
-
-
-def mma_operand_dtype(dtype: str) -> str:
-    return "bf16" if dtype == "bfloat16" else "fp16"
 
 
 def pow2_scale(log_n: int) -> float:
@@ -375,12 +305,7 @@ class _WordRowsKernel(HadamardKernel):
 class HadamardWarpRowsKernel(_WordRowsKernel):
     """Base order 1, rows of 32 to 512 elements, each in four lanes' registers.
 
-    Args:
-        n: Row length, a power of two from 32 to 512.
-        dtype: float16 or bfloat16.
-        config: Optional ``{"slots", "ctas_per_sm"}`` override.
-        sm_count: SMs of the device; the grid is that many times ``ctas_per_sm``.
-        device_index: The device the kernel runs on.
+    The grid is the build device's SMs times ``ctas_per_sm``.
     """
 
     preferred_over = frozenset({"hadamard_shared_rows"})
@@ -393,32 +318,14 @@ class HadamardWarpRowsKernel(_WordRowsKernel):
             return f"n = {call.n}: a thread's slots hold a row of 32 to 512 elements"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: HadamardTransformCall) -> Entry:
-        index = call.device_index
-        sms = call.sm_count
-        return (call.n, call.dtype, index), lambda: cls(
-            call.n, call.dtype, sm_count=sms, device_index=index
-        )
-
-    def __init__(
-        self,
-        n: int,
-        dtype: torch.dtype,
-        config: dict[str, Any] | None = None,
-        *,
-        sm_count: int,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.n = n
-        self.dtype = dtype
-        self.sm_count = sm_count
-        self.kernel = functools.partial(self._program, n.bit_length() - 1, self.dtype_str)
-        self.init_config(config)
+    def __init__(self, call: HadamardTransformCall) -> None:
+        super().__init__(call)
+        self.kernel = functools.partial(self._program, self.n.bit_length() - 1, self.dtype_str)
+        self.init_config()
 
     def _program(self, log_n: int, dtype: str, slots: int, ctas_per_sm: int):
-        return _hadamard_warp_rows_kernel(log_n, dtype, slots, ctas_per_sm * self.sm_count)
+        sms = self.build_target.sm_count
+        return _hadamard_warp_rows_kernel(log_n, dtype, slots, ctas_per_sm * sms)
 
     @property
     def default_config(self) -> dict[str, Any]:
@@ -437,14 +344,6 @@ class HadamardExchangeKernel(_WordRowsKernel):
     A thread takes the fewest slots the exchange allows, so a row spreads over the most warps
     and each thread has the fewest 16-byte loads in flight; the grid is every CTA the exchange
     buffers let an SM hold.
-
-    Args:
-        n: Row length, a power of two from 1024 to 32768.
-        dtype: float16 or bfloat16.
-        config: Optional ``{"slots"}`` override.
-        sm_count: SMs of the device.
-        smem_budget: Shared memory one block may take.
-        device_index: The device the kernel runs on.
     """
 
     preferred_over = frozenset({"hadamard_shared_rows"})
@@ -461,120 +360,26 @@ class HadamardExchangeKernel(_WordRowsKernel):
             return f"a row's exchange takes {need} bytes, past the {call.smem_budget} a block has"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: HadamardTransformCall) -> Entry:
-        index = call.device_index
-        sms, budget = call.sm_count, call.smem_budget
-        return (call.n, call.dtype, index), lambda: cls(
-            call.n, call.dtype, sm_count=sms, smem_budget=budget, device_index=index
-        )
-
-    def __init__(
-        self,
-        n: int,
-        dtype: torch.dtype,
-        config: dict[str, Any] | None = None,
-        *,
-        sm_count: int,
-        smem_budget: int,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.n = n
-        self.dtype = dtype
-        self.sm_count = sm_count
-        self.smem_budget = smem_budget
-        self.log_n = n.bit_length() - 1
+    def __init__(self, call: HadamardTransformCall) -> None:
+        super().__init__(call)
+        self.log_n = self.n.bit_length() - 1
         self.kernel = self._program
-        self.init_config(config)
+        self.init_config()
 
     def _program(self, slots: int):
+        target = self.build_target
         warps = _exchange_plan(self.log_n, slots)[0]
         # Every CTA an SM holds: 2048 threads, and the exchange buffers its shared memory fits.
-        resident = min(2048 // (32 * warps), self.smem_budget // _exchange_bytes(self.log_n, slots))
+        resident = min(
+            2048 // (32 * warps), target.smem_budget // _exchange_bytes(self.log_n, slots)
+        )
         return _hadamard_exchange_kernel(
-            self.log_n, self.dtype_str, slots, max(1, resident) * self.sm_count
+            self.log_n, self.dtype_str, slots, max(1, resident) * target.sm_count
         )
 
     @property
     def default_config(self) -> dict[str, Any]:
         return {"slots": _fewest_slots(self.log_n)}
-
-
-@target_cache(maxsize=8)
-def base_program(base: int) -> tuple:
-    """A straight-line add/subtract program for y[c] = sum over a of B[a][c] * v[a].
-
-    Greedy common-pair elimination over the sign table: while some signed pair of operands
-    recurs in two or more outputs, it becomes one temporary. Returns ``(temps, outputs)``:
-    temps[k] = (u, v, s) means operand ``base + k`` is u + s * v; outputs[c] is a tuple of
-    (operand, sign) to sum. B20 takes 150 adds this way against 380 term by term.
-    """
-    rows = HADAMARD_BASES[base]
-    exprs = [{(a, 1 if rows[a][c] == "+" else -1) for a in range(base)} for c in range(base)]
-    temps = []
-    while True:
-        count: dict[tuple, int] = {}
-        for e in exprs:
-            for (u, su), (v, sv) in itertools.combinations(sorted(e), 2):
-                count[(u, v, su * sv)] = count.get((u, v, su * sv), 0) + 1
-        if not count or max(count.values()) < 2:
-            break
-        (u, v, rel), _ = max(count.items(), key=lambda kv: kv[1])
-        new = base + len(temps)
-        temps.append((u, v, rel))
-        for e in exprs:
-            for su in (1, -1):
-                if (u, su) in e and (v, su * rel) in e:
-                    e -= {(u, su), (v, su * rel)}
-                    e.add((new, su))
-                    break
-    return tuple(temps), tuple(tuple(sorted(e)) for e in exprs)
-
-
-# Module level: TileLang rewrites every function defined inside a jit builder.
-def _operand(vals, tmp, base: int, cols: int, k: int, j: int):
-    """Operand k of the base program at segment position j: an input below base, else a temp."""
-    return vals[k * cols + j] if k < base else tmp[k - base]
-
-
-def _temp_value(vals, tmp, base: int, cols: int, temps: tuple, k: int, j: int):
-    u, v, s = temps[k]
-    a, b = _operand(vals, tmp, base, cols, u, j), _operand(vals, tmp, base, cols, v, j)
-    return a + b if s > 0 else a - b
-
-
-def _result_value(vals, tmp, base: int, cols: int, terms: tuple, j: int):
-    first, sign = terms[0]
-    total = _operand(vals, tmp, base, cols, first, j)
-    total = total if sign > 0 else -total
-    for op, sign in terms[1:]:
-        value = _operand(vals, tmp, base, cols, op, j)
-        total = total + value if sign > 0 else total - value
-    return total
-
-
-@T.macro
-def base_temps(vals, tmp, base: int, cols: int, temps: tuple, j: int, k: int):
-    """tmp[k ..] of the base program at segment position j; four a level keep the recursion
-    shallow for the 148 temporaries of base 40."""
-    if k < len(temps):
-        tmp[k] = _temp_value(vals, tmp, base, cols, temps, k, j)
-        if k + 1 < len(temps):
-            tmp[k + 1] = _temp_value(vals, tmp, base, cols, temps, k + 1, j)
-        if k + 2 < len(temps):
-            tmp[k + 2] = _temp_value(vals, tmp, base, cols, temps, k + 2, j)
-        if k + 3 < len(temps):
-            tmp[k + 3] = _temp_value(vals, tmp, base, cols, temps, k + 3, j)
-        base_temps(vals, tmp, base, cols, temps, j, k + 4)
-
-
-@T.macro
-def base_outputs(vals, tmp, out, base: int, cols: int, outputs: tuple, j: int, c: int):
-    """out[c ..] of the base program at segment position j, once its temporaries are in tmp."""
-    if c < base:
-        out[c] = _result_value(vals, tmp, base, cols, outputs[c], j)
-        base_outputs(vals, tmp, out, base, cols, outputs, j, c + 1)
 
 
 @target_cache(maxsize=16)
@@ -659,13 +464,7 @@ def _hadamard_base_exchange_kernel(base: int, log_m: int, dtype: str, ctas: int)
 class HadamardBaseExchangeKernel(_WordRowsKernel):
     """Base order above 1, segments of 32 to 128, a row in one warp's registers.
 
-    Args:
-        n: Row length, base_order times a power of two from 32 to 128.
-        base_order: 12, 20, 28 or 40.
-        dtype: float16 or bfloat16.
-        config: Optional ``{"ctas_per_sm"}`` override.
-        sm_count: SMs of the device.
-        device_index: The device the kernel runs on.
+    The grid is the build device's SMs times ``ctas_per_sm``.
     """
 
     preferred_over = frozenset({"hadamard_shared_rows"})
@@ -681,35 +480,15 @@ class HadamardBaseExchangeKernel(_WordRowsKernel):
             return f"n = {call.n}: more than 112 values a lane"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: HadamardTransformCall) -> Entry:
-        index = call.device_index
-        sms = call.sm_count
-        return (call.n, call.base_order, call.dtype, index), lambda: cls(
-            call.n, call.base_order, call.dtype, sm_count=sms, device_index=index
-        )
-
-    def __init__(
-        self,
-        n: int,
-        base_order: int,
-        dtype: torch.dtype,
-        config: dict[str, Any] | None = None,
-        *,
-        sm_count: int,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.n = n
-        self.base_order = base_order
-        self.dtype = dtype
-        self.sm_count = sm_count
-        log_m = (n // base_order).bit_length() - 1
-        self.kernel = functools.partial(self._program, base_order, log_m, self.dtype_str)
-        self.init_config(config)
+    def __init__(self, call: HadamardTransformCall) -> None:
+        super().__init__(call)
+        log_m = (self.n // self.base_order).bit_length() - 1
+        self.kernel = functools.partial(self._program, self.base_order, log_m, self.dtype_str)
+        self.init_config()
 
     def _program(self, base: int, log_m: int, dtype: str, ctas_per_sm: int):
-        return _hadamard_base_exchange_kernel(base, log_m, dtype, ctas_per_sm * self.sm_count)
+        sms = self.build_target.sm_count
+        return _hadamard_base_exchange_kernel(base, log_m, dtype, ctas_per_sm * sms)
 
     @property
     def default_config(self) -> dict[str, Any]:

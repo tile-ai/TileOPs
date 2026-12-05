@@ -418,14 +418,7 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         vec = math.gcd(*call.widths, VECTOR_ACCESS_BYTES // widest)
         args = (call.dim, vec, call.dtypes, call.out_dtype)
         index = call.device_index
-        resident = call.threads_per_sm // _THREADS
-        return (*args, index), lambda: cls(
-            *args,
-            device_index=index,
-            sm_count=call.sm_count,
-            resident_ctas=resident,
-            l2_bytes=call.l2_bytes,
-        )
+        return (*args, index), lambda: cls(*args, device_index=index)
 
     def __init__(
         self,
@@ -434,14 +427,9 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         dtypes: tuple[torch.dtype, ...],
         out_dtype: torch.dtype,
         device_index: int | None = None,
-        *,
-        sm_count: int,
-        resident_ctas: int,
-        l2_bytes: int,
     ) -> None:
         super().__init__(device_index=device_index)
         self.dim, self.vec, self.dtypes, self.dtype = dim, vec, dtypes, out_dtype
-        self.sm_count, self.resident_ctas, self.l2_bytes = sm_count, resident_ctas, l2_bytes
         self.init_config()
 
     def _compile(self, cfg: dict, dtypes: tuple[str, ...], per_thread: tuple[int, ...]):
@@ -471,8 +459,10 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         # An input of width 0 holds no element, so no launch carries it and no grid is empty.
         present = [j for j, w in enumerate(widths) if w]
         groups = [present[first : first + _SLOTS] for first in range(0, len(present), _SLOTS)]
-        # One resident wave: the CTAs the device's thread limit keeps on its SMs at once.
-        wave = self.sm_count * self.resident_ctas
+        target = self.build_target
+        # The CTAs the device's thread limit keeps on one SM, and on all of them at once.
+        resident_ctas = target.threads_per_sm // _THREADS
+        wave = target.sm_count * resident_ctas
         # The vectors of each input that hold 16 bytes.
         most = [VECTOR_ACCESS_BYTES // (self.vec * d.itemsize) for d in self.dtypes]
         total = sum(widths)
@@ -485,7 +475,7 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         # Per-row tiles of one vector a thread fill more CTAs than one resident wave holds.
         past_wave = rows * sum(-(-widths[j] // _THREADS) for j in present) > wave
         # The call's inputs and output do not fit in L2 together.
-        past_l2 = sum(t.nbytes for t in (*tensors, out)) > self.l2_bytes
+        past_l2 = sum(t.nbytes for t in (*tensors, out)) > target.l2_bytes
         if (
             self.dtype == torch.float32
             and all(d.itemsize == 2 for d in self.dtypes)
@@ -527,7 +517,7 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
             # ptxas holds that without spills for at most two inputs.
             runs = [-(-rows * total // (_THREADS * p)) for p in (per_thread, 2 * per_thread)]
             if len(present) <= 2 and runs[0] > wave >= runs[1]:
-                per_thread, resident = 2 * per_thread, self.resident_ctas
+                per_thread, resident = 2 * per_thread, resident_ctas
             self.program(self._compile_flat, len(present), per_thread, resident)(
                 flat, *_row_divisor(total), *(views[j] for j in present)
             )
@@ -548,7 +538,7 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                 # and doubling removes CTAs: up to 16 bytes in flight past one resident wave, up
                 # to eight vectors (32 registers of data) within one.
                 per = [1] * len(group)
-                while (now := ctas(per)) > self.sm_count:
+                while (now := ctas(per)) > target.sm_count:
                     grown = [
                         min(2 * p, most[j] if now > wave else 8)
                         for j, p in zip(group, per, strict=True)
