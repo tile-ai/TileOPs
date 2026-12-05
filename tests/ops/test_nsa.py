@@ -515,6 +515,14 @@ class NSATopKFixture(FixtureBase):
                 pytest.param(
                     2, 817, 48, 64, 48, 0.125, 16, 32, torch.float16, marks=pytest.mark.full
                 ),
+                # A group under 16 rows puts eight tokens in a 64-row tile.
+                pytest.param(
+                    2, 300, 8, 64, 8, 0.125, 16, 32, torch.float16, marks=pytest.mark.full
+                ),
+                # More selected blocks than a block holds tokens.
+                pytest.param(
+                    2, 2048, 32, 64, 16, 0.125, 48, 32, torch.bfloat16, marks=pytest.mark.full
+                ),
             ],
         ),
     ]
