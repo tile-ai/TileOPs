@@ -46,12 +46,18 @@ def _conv1d_kernel(
     accum_dtype = "float"
     k_total = c_in * kernel_l
 
-    # Warp specialization is off: its producer signals the stage with a cp.async arrive,
-    # which does not publish the ordinary stores of the gathered data tile.
     @tilelang.jit(
         out_idx=[2],
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
-        pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
+        pass_configs={
+            # FIXME(staged-rollout): warp specialization is off
+            #
+            # Broken invariant: the stage barrier publishes every store to the stage's buffers.
+            # Why: the warp-specialized producer arrives with cp.async.mbarrier.arrive.noinc,
+            #      which does not publish the ordinary stores of the gathered data tile.
+            # Cleanup: drop this pass config once tile-ai/tilelang#3641 is fixed.
+            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        },
     )
     def _conv1d_func(
         block_m: int,

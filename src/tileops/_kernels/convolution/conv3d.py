@@ -54,13 +54,18 @@ def _conv3d_kernel(
     k_total = kernel_d * kernel_h * kernel_w * c_in
 
     # Automatic async copy is off: TileLang does not widen the scalar cp.async it emits for
-    # the gathered data loads. Warp specialization is off: its producer signals the stage with
-    # a cp.async arrive, which does not publish the ordinary stores of the gathered data tile.
+    # the gathered data loads.
     @tilelang.jit(
         out_idx=[2],
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
         pass_configs={
             "tl.enable_async_copy": False,
+            # FIXME(staged-rollout): warp specialization is off
+            #
+            # Broken invariant: the stage barrier publishes every store to the stage's buffers.
+            # Why: the warp-specialized producer arrives with cp.async.mbarrier.arrive.noinc,
+            #      which does not publish the ordinary stores of the gathered data tile.
+            # Cleanup: drop this pass config once tile-ai/tilelang#3641 is fixed.
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
         },
     )
@@ -192,7 +197,16 @@ def _conv3d_group_kernel(
     @tilelang.jit(
         out_idx=[2],
         compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
-        pass_configs={"tl.enable_async_copy": False},
+        pass_configs={
+            "tl.enable_async_copy": False,
+            # FIXME(staged-rollout): warp specialization is off
+            #
+            # Broken invariant: the stage barrier publishes every store to the stage's buffers.
+            # Why: the warp-specialized producer arrives with cp.async.mbarrier.arrive.noinc,
+            #      which does not publish the ordinary stores of the gathered data tile.
+            # Cleanup: drop this pass config once tile-ai/tilelang#3641 is fixed.
+            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        },
     )
     def _conv3d_group_func(
         block_m: int,
