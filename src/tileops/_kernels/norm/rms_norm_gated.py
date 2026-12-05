@@ -213,50 +213,26 @@ class RMSNormGatedKernel(Kernel, RMSNormGatedFwdInterface):
             call.bias_dtype,
             call.z_dtype,
         )
-        return identity, lambda: cls(*identity)
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        n: int,
-        group: int,
-        eps: float,
-        norm_before_gate: bool,
-        activation: str,
-        dtype: torch.dtype,
-        weight_dtype: torch.dtype,
-        bias_dtype: "torch.dtype | None",
-        z_dtype: "torch.dtype | None",
-        config: dict | None = None,
-    ) -> None:
-        """Build for a row width, its group width, the gate and the tensors' dtypes.
-
-        Args:
-            n: Elements of a row.
-            group: Elements each norm runs over; divides *n*.
-            eps: Added to the mean square.
-            norm_before_gate: Whether the gate multiplies the normalized row, else its input.
-            activation: ``"silu"`` or ``"sigmoid"``.
-            dtype: Of ``x`` and the output.
-            weight_dtype: Of ``weight``.
-            bias_dtype: Of ``bias``, or ``None`` when no bias is passed.
-            z_dtype: Of ``z``, or ``None`` when no gate is passed.
-            config: Optional ``{"threads"}`` override.
-        """
+    def __init__(self, call: RMSNormGatedCall) -> None:
+        """Build for *call*'s row width, group width, gate and tensor dtypes; it reads no
+        other field."""
         super().__init__()
-        self.n = n
-        self.dtype = dtype
+        self.n = call.n
+        self.dtype = call.dtype
         self.kernel = _rms_norm_gated_kernel(
-            n,
-            group,
-            eps,
-            norm_before_gate,
-            activation,
+            call.n,
+            call.group,
+            call.eps,
+            call.norm_before_gate,
+            call.activation,
             self.dtype_str,
-            self.dtype_to_str(weight_dtype),
-            None if bias_dtype is None else self.dtype_to_str(bias_dtype),
-            None if z_dtype is None else self.dtype_to_str(z_dtype),
+            self.dtype_to_str(call.weight_dtype),
+            None if call.bias_dtype is None else self.dtype_to_str(call.bias_dtype),
+            None if call.z_dtype is None else self.dtype_to_str(call.z_dtype),
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

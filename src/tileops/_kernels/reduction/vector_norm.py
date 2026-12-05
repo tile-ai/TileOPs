@@ -19,12 +19,8 @@ from tileops._kernels.reduction._primitives import (
     down_rows_launcher,
     down_rows_splits,
 )
-from tileops._kernels.reduction.call_spec import ReduceCall, VectorNormFwdInterface
-from tileops._kernels.reduction.reduce import (
-    EdgeReduceKernelBase,
-    ReduceFoldKernel,
-    RowReduceKernelBase,
-)
+from tileops._kernels.reduction.call_spec import VectorNormFwdInterface
+from tileops._kernels.reduction.reduce import EdgeReduceKernelBase, RowReduceKernelBase
 from tileops._kernels.tiling import ALIGNMENT, align_up
 
 __all__ = [
@@ -251,30 +247,17 @@ class VectorNormEdgeKernel(EdgeReduceKernelBase, VectorNormFwdInterface):
 
     preferred_over = frozenset({"vector_norm_fold"})
 
-    @classmethod
-    def _edge_refusal(cls, call: ReduceCall) -> "str | None":
-        if ReduceFoldKernel.holds_edge_row_in_flight(call):
-            return "leaves a row ReduceFoldKernel holds in flight to its one launch"
-        return None
-
     def _launcher(self, cfg: dict) -> Callable:
         """The rows pass into fp32 partials, then the fold down them."""
-        lead, kept, trail, planner, rows_cfg = self.edge_plan(self.call)
-        if planner.needs_tiling:
-            builder = _vector_norm_kernel_tiled(
-                lead * kept,
-                trail,
-                self.op_kind,
-                self.dtype_str,
-                "float32",
-                rows_cfg["tile_n"],
-                partial=True,
-            )
-        else:
-            builder = _vector_norm_kernel(
+        lead, kept, trail = self.edge_plan(self.call)[:3]
+        rows_pass = self._rows_pass(
+            lambda: _vector_norm_kernel(
                 lead * kept, trail, self.op_kind, self.dtype_str, "float32", partial=True
-            )
-        rows_pass = CompiledProgram(builder(rows_cfg["block_m"], rows_cfg["threads"]))
+            ),
+            lambda tile_n: _vector_norm_kernel_tiled(
+                lead * kept, trail, self.op_kind, self.dtype_str, "float32", tile_n, partial=True
+            ),
+        )
         if self.op_kind == "inf":
             fold = CompiledProgram(
                 _inf_merge_kernel(lead, kept, self.out_dtype_str, DEFAULT_THREADS)()

@@ -21,7 +21,7 @@ from tileops._kernels.norm._config import (
     select_row_configs,
 )
 from tileops._kernels.norm.call_spec import LayerNormCall, LayerNormFwdInterface
-from tileops._kernels.norm.fused_add_norm import LayerNormHeldKernel
+from tileops._kernels.norm.layer_norm_held import LayerNormHeldKernel
 from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
@@ -260,36 +260,23 @@ def _layer_norm_kernel(M, N, eps, dtype, has_weight, has_bias, sm_count):
     return _func
 
 
-class LayerNormKernel(Kernel, LayerNormFwdInterface):
-    """LayerNorm kernel.
+class _LayerNormRowsKernel(Kernel):
+    """A LayerNorm kernel built per hidden size and dtype, compiling a program per row count,
+    with or without a weight and a bias.
 
-    Supports SM80+ architectures. Uses 256-element alignment (512 bytes for
-    fp16/bf16) for the shared buffer the partial reduction walks; every other
-    path holds the row in a register fragment from the load through the store.
+    A subclass names its ``_compile(cfg, m, has_weight, has_bias)``.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
-
-    @classmethod
-    def refusal(cls, call: LayerNormCall) -> "str | None":
-        if not LayerNormHeldKernel._queued_past_registers(
-            call.n, call.dtype, call.rows, call.arch, call.sm_count
-        ):
-            return f"{call.rows} rows of {call.n} fit a thread's registers or leave SMs idle"
-        return super().refusal(call)
+    # Whether a program is compiled per device the input is on, its index a launch fact.
+    _per_device = False
 
     @classmethod
     def entry_for(cls, call: LayerNormCall) -> Entry:
         identity = (call.n, call.eps, call.dtype)
         return identity, lambda: cls(*identity)
 
-    def __init__(
-        self,
-        N: int,
-        eps: float,
-        dtype: torch.dtype,
-        config: dict | None = None,
-    ):
+    def __init__(self, N: int, eps: float, dtype: torch.dtype):
         """Build for a hidden size and dtype.
 
         The program for a given row count is compiled on the first launch with that row count.
@@ -298,24 +285,12 @@ class LayerNormKernel(Kernel, LayerNormFwdInterface):
         self.N = N
         self.eps = eps
         self.dtype = dtype
-        self.N_padded = align_up(N, ALIGNMENT)
-        self.init_config(config)
-
-    @property
-    def default_config(self) -> dict:
-        return select_row_config()
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        return select_row_configs(self.N_padded, self.dtype, block_ms=(1,))
+        self.init_config()
 
     def forward(
         self, x: torch.Tensor, weight: torch.Tensor | None, bias: torch.Tensor | None
     ) -> torch.Tensor:
         """Normalize ``x`` over its trailing ``N`` elements.
-
-        Flattening to 2-D rows and a flat weight and bias happens here; the prim_func
-        handles the non-aligned tail itself.
 
         Args:
             x: Input whose trailing axes multiply to ``N``, contiguous, on a CUDA device.
@@ -339,11 +314,40 @@ class LayerNormKernel(Kernel, LayerNormFwdInterface):
         weight = weight.reshape(self.N) if has_weight else rows.new_empty(1)
         bias = bias.reshape(self.N) if has_bias else rows.new_empty(1)
 
-        # The device the input is on, not whichever is current.
-        program = self.program(
-            self._compile, rows.shape[0], has_weight, has_bias, rows.device.index
-        )
+        facts = (rows.shape[0], has_weight, has_bias)
+        if self._per_device:
+            # The device the input is on, not whichever is current.
+            facts = (*facts, rows.device.index)
+        program = self.program(self._compile, *facts)
         return program(rows, weight, bias).reshape(original_shape)
+
+
+class LayerNormKernel(_LayerNormRowsKernel, LayerNormFwdInterface):
+    """LayerNorm kernel.
+
+    Supports SM80+ architectures. Uses 256-element alignment (512 bytes for
+    fp16/bf16) for the shared buffer the partial reduction walks; every other
+    path holds the row in a register fragment from the load through the store.
+    The prim_func handles the non-aligned tail itself.
+    """
+
+    _per_device = True
+
+    @classmethod
+    def refusal(cls, call: LayerNormCall) -> "str | None":
+        return LayerNormHeldKernel.fragment_refusal(call) or super().refusal(call)
+
+    @property
+    def N_padded(self) -> int:
+        return align_up(self.N, ALIGNMENT)
+
+    @property
+    def default_config(self) -> dict:
+        return select_row_config()
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        return select_row_configs(self.N_padded, self.dtype, block_ms=(1,))
 
     def _compile(self, cfg: dict, m: int, has_weight: bool, has_bias: bool, device_index: int):
         """The program for *m* rows, with or without a weight and a bias, on *device_index*."""

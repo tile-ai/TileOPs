@@ -11,6 +11,10 @@ from tileops._kernels.elementwise._base import (
 )
 from tileops._kernels.elementwise._dtype import BINARY_FULL_DTYPES
 from tileops._kernels.elementwise._nan import HALF_COMPARE_HEADER, lane_compare, ne_unordered
+from tileops._kernels.elementwise.bitwise import (
+    BitwiseAndBoolStorageFwdKernel,
+    BitwiseOrBoolStorageFwdKernel,
+)
 from tileops._kernels.elementwise.call_spec import (
     BinaryPredicateFwdInterface,
     UnaryPredicateFwdInterface,
@@ -45,10 +49,8 @@ class LogicalAndBoolStorageFwdKernel(Uint8StorageBinaryKernel, BinaryPredicateFw
     """Element-wise logical AND on uint8-backed bool storage."""
 
     preferred_over = frozenset({"logical_and"})
-
-    @staticmethod
-    def op_func(a, b):
-        return T.bitwise_and(a, b)
+    # On 0/1 bytes the logical and the bitwise AND agree.
+    op_func = staticmethod(BitwiseAndBoolStorageFwdKernel.op_func)
 
 
 class LogicalOrFwdKernel(BinaryKernel, BinaryPredicateFwdInterface):
@@ -74,10 +76,7 @@ class LogicalOrBoolStorageFwdKernel(Uint8StorageBinaryKernel, BinaryPredicateFwd
     """Element-wise logical OR on uint8-backed bool storage."""
 
     preferred_over = frozenset({"logical_or"})
-
-    @staticmethod
-    def op_func(a, b):
-        return T.bitwise_or(a, b)
+    op_func = staticmethod(BitwiseOrBoolStorageFwdKernel.op_func)
 
 
 class LogicalNotFwdKernel(LogicalUnaryKernel, UnaryPredicateFwdInterface):

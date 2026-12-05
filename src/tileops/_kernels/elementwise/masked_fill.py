@@ -78,9 +78,9 @@ class MaskedFillFwdKernel(MultiInputElementwiseKernel, MaskedFillFwdInterface):
         dtype, value = _bool_as_uint8(call.dtype, call.value)
         return call, lambda: cls(call.n_total, dtype, value)
 
-    def __init__(self, N_total, dtype, fill_value, config=None):
+    def __init__(self, N_total, dtype, fill_value):
         self.fill_value = clamp_to_dtype_range(fill_value, dtype)
-        super().__init__(N_total, dtype, config=config)
+        super().__init__(N_total, dtype)
 
     _builder = staticmethod(_make_masked_fill_kernel)
 

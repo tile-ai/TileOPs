@@ -13,6 +13,7 @@ hold: it reads a row's inputs once per reduction and once to write the codes.
 """
 
 import operator
+from abc import abstractmethod
 
 import tilelang
 import tilelang.language as T
@@ -490,7 +491,6 @@ class _FusedAddRMSNormPerTokenQuantBase(Kernel, FusedAddRMSNormPerTokenQuantFwdI
         dtype: torch.dtype,
         quant_dtype: torch.dtype,
         scale_ub: float | None,
-        config: dict | None = None,
     ):
         """Build for a hidden size, the storage and code dtypes and the amax bound.
 
@@ -502,7 +502,6 @@ class _FusedAddRMSNormPerTokenQuantBase(Kernel, FusedAddRMSNormPerTokenQuantFwdI
             dtype: Element type ``x``, ``residual`` and ``weight`` are stored in.
             quant_dtype: ``torch.float8_e4m3fn`` or ``torch.int8``.
             scale_ub: Upper bound on a row's absolute maximum, or ``None``.
-            config: Optional launch override; see ``default_config``.
         """
         super().__init__()
         self.N = N
@@ -511,11 +510,50 @@ class _FusedAddRMSNormPerTokenQuantBase(Kernel, FusedAddRMSNormPerTokenQuantFwdI
         self.quant_dtype = quant_dtype
         self.scale_ub = scale_ub
         self.vec = _vec(N)
-        self.init_config(config)
+        self.init_config()
 
     @property
     def autotune_configs(self) -> list[dict]:
         return [self.default_config]
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        residual: torch.Tensor,
+        weight: torch.Tensor,
+    ) -> list[torch.Tensor]:
+        """Run the fused add, RMSNorm and quantization over the trailing ``N`` elements.
+
+        Args:
+            x: ``(*B, N)`` on a CUDA device.
+            residual: Shaped like *x*, on the same device.
+            weight: Affine scale holding ``N`` elements, on the same device.
+
+        Returns:
+            ``[q, scale, residual_out]``: *q* and *residual_out* shaped like *x*, *scale*
+            ``(*B, 1)``.
+
+        Raises:
+            ValueError: An input is not on a CUDA device.
+        """
+        self._require_devices(x=x, residual=residual, weight=weight)
+        leading = x.shape[:-1]
+        q, scale, residual_out = self._forward_rows(
+            x.contiguous().reshape(-1, self.N),
+            residual.contiguous().reshape(-1, self.N),
+            weight.contiguous().reshape(self.N),
+        )
+        return [
+            q.reshape(*leading, self.N),
+            scale.reshape(*leading, 1),
+            residual_out.reshape(*leading, self.N),
+        ]
+
+    @abstractmethod
+    def _forward_rows(
+        self, x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor
+    ) -> list[torch.Tensor]:
+        """``[q, scale, residual_out]`` for contiguous ``(rows, N)`` *x* and *residual*."""
 
 
 class FusedAddRMSNormPerTokenQuantKernel(_FusedAddRMSNormPerTokenQuantBase):
@@ -553,26 +591,10 @@ class FusedAddRMSNormPerTokenQuantKernel(_FusedAddRMSNormPerTokenQuantBase):
         spread = min(512 >> (ctas_per_sm - 1).bit_length(), align_up(-(-accesses // 2), WARP_LANES))
         return min(max(fewest, spread), align_up(accesses, WARP_LANES))
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        residual: torch.Tensor,
-        weight: torch.Tensor,
+    def _forward_rows(
+        self, x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor
     ) -> list[torch.Tensor]:
-        """Run the fused add, RMSNorm and quantization over the trailing ``N`` elements.
-
-        Args:
-            x: ``(rows, N)`` on a CUDA device.
-            residual: Shaped like *x*, on the same device.
-            weight: Affine scale holding ``N`` elements, on the same device.
-
-        Returns:
-            ``[q, scale, residual_out]``.
-
-        Raises:
-            ValueError: An input is not on a CUDA device.
-        """
-        self._require_devices(x=x, residual=residual, weight=weight)
+        """``[q, scale, residual_out]`` for contiguous ``(rows, N)`` *x* and *residual*."""
         m = x.shape[0]
         target = self.build_target
         sm_count = target.sm_count
@@ -620,26 +642,10 @@ class FusedAddRMSNormPerTokenQuantStreamKernel(_FusedAddRMSNormPerTokenQuantBase
     def default_config(self) -> dict:
         return {"threads": 512, "accesses": 4}
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        residual: torch.Tensor,
-        weight: torch.Tensor,
+    def _forward_rows(
+        self, x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor
     ) -> list[torch.Tensor]:
-        """Run the fused add, RMSNorm and quantization over the trailing ``N`` elements.
-
-        Args:
-            x: ``(rows, N)`` on a CUDA device.
-            residual: Shaped like *x*, on the same device.
-            weight: Affine scale holding ``N`` elements, on the same device.
-
-        Returns:
-            ``[q, scale, residual_out]``.
-
-        Raises:
-            ValueError: An input is not on a CUDA device.
-        """
-        self._require_devices(x=x, residual=residual, weight=weight)
+        """``[q, scale, residual_out]`` for contiguous ``(rows, N)`` *x* and *residual*."""
         return self.program(self._compile, x.shape[0])(x, residual, weight)
 
     def _compile(self, cfg: dict, m: int):

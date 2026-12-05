@@ -289,7 +289,7 @@ class SoftmaxOnChipKernel(_PlannedSoftmaxKernel):
             held_vectors,
             ctas_per_sm,
         )
-        self.init_config(None)
+        self.init_config()
 
 
 @target_cache(maxsize=32)
@@ -595,4 +595,4 @@ class SoftmaxClusterSplitKernel(_PlannedSoftmaxKernel):
             threads,
             min_blocks,
         )
-        self.init_config(None)
+        self.init_config()

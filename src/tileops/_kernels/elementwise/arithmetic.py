@@ -458,9 +458,9 @@ class LerpFwdKernel(BinaryKernel, LerpFwdInterface):
     def entry_for(cls, call: LerpCall) -> Entry:
         return call, lambda: cls(call.a_shape, call.b_shape, call.dtype, weight=call.weight)
 
-    def __init__(self, a_shape, b_shape, dtype, config=None, *, weight=0.5):
+    def __init__(self, a_shape, b_shape, dtype, *, weight=0.5):
         self._weight = weight
-        super().__init__(a_shape, b_shape, dtype, config=config)
+        super().__init__(a_shape, b_shape, dtype)
 
     def _get_effective_op_func(self):
         weight = self._weight

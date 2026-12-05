@@ -23,7 +23,7 @@ from tileops._kernels.norm.call_spec import (
     AdaLayerNormZeroFwdInterface,
     LayerNormCall,
 )
-from tileops._kernels.norm.fused_add_norm import AdaLayerNormHeldKernel, AdaLayerNormZeroHeldKernel
+from tileops._kernels.norm.layer_norm_held import AdaLayerNormHeldKernel, AdaLayerNormZeroHeldKernel
 from tileops._kernels.tiling import ALIGNMENT, align_up
 
 __all__ = ["AdaLayerNormKernel", "AdaLayerNormZeroKernel"]
@@ -223,7 +223,6 @@ class AdaLayerNormKernel(Kernel, AdaLayerNormFwdInterface):
         eps: Epsilon for numerical stability.
         dtype: Data type (float32, float16, or bfloat16).
         has_gate: If True, uses the AdaLN-Zero variant with gating.
-        config: Optional kernel config override.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -231,11 +230,7 @@ class AdaLayerNormKernel(Kernel, AdaLayerNormFwdInterface):
 
     @classmethod
     def refusal(cls, call: LayerNormCall) -> "str | None":
-        if not cls._held._queued_past_registers(
-            call.n, call.dtype, call.rows, call.arch, call.sm_count
-        ):
-            return f"{call.rows} rows of {call.n} fit a thread's registers or leave SMs idle"
-        return super().refusal(call)
+        return cls._held.fragment_refusal(call) or super().refusal(call)
 
     @classmethod
     def entry_for(cls, call: LayerNormCall) -> Entry:
@@ -248,7 +243,6 @@ class AdaLayerNormKernel(Kernel, AdaLayerNormFwdInterface):
         eps: float,
         dtype: torch.dtype,
         has_gate: bool = False,
-        config: dict | None = None,
     ):
         """Build for a hidden size, dtype and variant.
 
@@ -261,7 +255,7 @@ class AdaLayerNormKernel(Kernel, AdaLayerNormFwdInterface):
         self.has_gate = has_gate
         self.N_padded = align_up(N, ALIGNMENT)
         self.use_cp_async = _should_use_cp_async(N, dtype, has_gate)
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

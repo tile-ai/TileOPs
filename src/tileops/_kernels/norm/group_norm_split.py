@@ -234,7 +234,6 @@ class GroupNormSplitKernel(Kernel, GroupNormFwdInterface):
         num_groups: Number of groups G.
         channels_per_group: C / G.
         affine: Whether the call passes weight and bias.
-        config: Optional ``{"threads", "accesses"}``.
     """
 
     supported_archs = [80, 86, 89, 90]
@@ -284,7 +283,6 @@ class GroupNormSplitKernel(Kernel, GroupNormFwdInterface):
         num_groups: int,
         channels_per_group: int,
         affine: bool,
-        config: dict | None = None,
     ) -> None:
         super().__init__()
         self.D, self.eps, self.dtype = D, eps, dtype
@@ -293,7 +291,7 @@ class GroupNormSplitKernel(Kernel, GroupNormFwdInterface):
             channels_per_group,
             affine,
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

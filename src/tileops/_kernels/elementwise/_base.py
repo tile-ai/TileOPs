@@ -205,7 +205,6 @@ class UnaryKernel(_StrategyKernel):
     Args:
         N_total: Total number of elements (flattened).
         dtype: Torch dtype for input.
-        config: Optional dict with "threads" and "num_per_thread".
     """
 
     # Whether the fragment-copy program holds nvcc to 32 registers a thread, so an SM keeps
@@ -217,7 +216,7 @@ class UnaryKernel(_StrategyKernel):
     def entry_for(cls, call: ElementwiseCall) -> Entry:
         return call, lambda: cls(call.n_total, call.dtype)
 
-    def __init__(self, N_total, dtype, config=None):
+    def __init__(self, N_total, dtype):
         super().__init__()
         self.N_total = N_total
         self.dtype = dtype
@@ -226,7 +225,7 @@ class UnaryKernel(_StrategyKernel):
         self.output_dtype = self.output_plan.logical_dtype
         self._bool_via_int8 = self.output_plan.bool_via_int8
         self.kernel = self._build_kernel()
-        self.init_config(config)
+        self.init_config()
 
     @functools.cached_property
     def _one_wave_in_l2(self) -> bool:
@@ -284,7 +283,6 @@ class BinaryKernel(_StrategyKernel):
         a_shape: Shape of input a.
         b_shape: Shape of input b, broadcasting against *a_shape* under the PyTorch rules.
         dtype: Torch dtype for input.
-        config: Optional dict with "threads" and "num_per_thread".
     """
 
     # Sixteen elements a thread, capped at two 16-byte vectors, keep two loads of a 2-,
@@ -298,7 +296,7 @@ class BinaryKernel(_StrategyKernel):
     def entry_for(cls, call: BroadcastCall) -> Entry:
         return call, lambda: cls(call.a_shape, call.b_shape, call.dtype)
 
-    def __init__(self, a_shape, b_shape, dtype, config=None):
+    def __init__(self, a_shape, b_shape, dtype):
         super().__init__()
         self.a_shape = tuple(a_shape)
         self.b_shape = tuple(b_shape)
@@ -322,7 +320,7 @@ class BinaryKernel(_StrategyKernel):
         self.output_dtype = self.output_plan.logical_dtype
         self._bool_via_int8 = self.output_plan.bool_via_int8
         self.kernel = self._build_kernel()
-        self.init_config(config)
+        self.init_config()
 
     @property
     def stage_broadcast(self) -> bool:
@@ -375,7 +373,6 @@ class FusedGatedKernel(_StrategyKernel, FusedGatedFwdInterface):
         M: Number of rows.
         N: Half the column dimension (output width).
         dtype: Torch dtype.
-        config: Optional dict with "threads" and "num_per_thread".
     """
 
     row_scaled = False
@@ -389,7 +386,7 @@ class FusedGatedKernel(_StrategyKernel, FusedGatedFwdInterface):
     def entry_for(cls, call: FusedGatedCall) -> Entry:
         return call, lambda: cls(call.m, call.n, call.dtype)
 
-    def __init__(self, M, N, dtype, config=None):
+    def __init__(self, M, N, dtype):
         super().__init__()
         self.M = M
         self.N = N
@@ -399,7 +396,7 @@ class FusedGatedKernel(_StrategyKernel, FusedGatedFwdInterface):
         self.kernel = make_fused_gated_explicit(
             M, N, self.dtype_str, register_op_func(*self._get_effective_op_func()), self.row_scaled
         )
-        self.init_config(config)
+        self.init_config()
 
     def _get_effective_op_func(self):
         """The op body this kernel builds with, and the name that identifies it."""
@@ -524,9 +521,9 @@ class AlphaScaledBinaryKernel(BinaryKernel, AlphaScaledBinaryFwdInterface):
     def entry_for(cls, call: AlphaScaledCall) -> Entry:
         return call, lambda: cls(call.a_shape, call.b_shape, call.dtype, alpha=call.alpha)
 
-    def __init__(self, a_shape, b_shape, dtype, config=None, *, alpha=1):
+    def __init__(self, a_shape, b_shape, dtype, *, alpha=1):
         self._alpha = alpha
-        super().__init__(a_shape, b_shape, dtype, config=config)
+        super().__init__(a_shape, b_shape, dtype)
 
     def _alpha_op_func(self):
         """The binary body with ``alpha`` baked in.
@@ -575,15 +572,15 @@ class AlphaScaledBinaryKernel(BinaryKernel, AlphaScaledBinaryFwdInterface):
 class ScalarParamUnaryKernel(UnaryKernel):
     """A unary kernel whose op body bakes in construction-time scalars.
 
-    Every distinct value is its own specialization. The keyword arguments after
-    ``config`` are the scalars; a subclass implements ``_make_op_func`` taking them.
+    Every distinct value is its own specialization. The keyword arguments are the
+    scalars; a subclass implements ``_make_op_func`` taking them.
     """
 
     SUPPORTED_DTYPES = FLOAT_DTYPES
 
-    def __init__(self, N_total, dtype, config=None, **params):
+    def __init__(self, N_total, dtype, **params):
         self.params = params
-        super().__init__(N_total, dtype, config=config)
+        super().__init__(N_total, dtype)
 
     def _make_op_func(self, **params):
         """Return the op body for this specialization's scalars."""
@@ -623,13 +620,13 @@ class MultiInputElementwiseKernel(_ElementwiseKernel):
     def entry_for(cls, call: ElementwiseCall) -> Entry:
         return call, lambda: cls(call.n_total, call.dtype)
 
-    def __init__(self, N_total, dtype, config=None):
+    def __init__(self, N_total, dtype):
         super().__init__()
         self.N_total = N_total
         self.dtype = dtype
         self.output_dtype = dtype
         self.kernel = self._builder(self.N_total, self.dtype_str, *self._builder_args())
-        self.init_config(config)
+        self.init_config()
 
     def _builder_args(self) -> tuple:
         """Return the builder's positional args after ``N_total`` and the dtype."""

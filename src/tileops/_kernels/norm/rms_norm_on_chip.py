@@ -224,13 +224,14 @@ class RMSNormOnChipKernel(Kernel, RMSNormFwdInterface):
 
     @classmethod
     def entry_for(cls, call: LayerNormCall) -> Entry:
-        identity = (call.n, call.eps, call.dtype, call.smem_budget)
+        identity = (call.n, call.eps, call.dtype)
         return identity, lambda: cls(*identity)
 
-    def __init__(self, n: int, eps: float, dtype: torch.dtype, smem_budget: int) -> None:
+    def __init__(self, n: int, eps: float, dtype: torch.dtype) -> None:
         super().__init__()
         self.n, self.eps, self.dtype = n, eps, dtype
-        self.cluster, self.held_vectors, self.async_stage = self._plan(n, dtype, smem_budget)
+        plan = self._plan(n, dtype, self.build_target.smem_budget)
+        self.cluster, self.held_vectors, self.async_stage = plan
         self.init_config()
 
     @property

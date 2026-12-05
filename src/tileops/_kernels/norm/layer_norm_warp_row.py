@@ -13,9 +13,9 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import fold_chains, make_raw_sums_hold
 from tileops._kernels.norm.call_spec import LayerNormCall, LayerNormFwdInterface
+from tileops._kernels.norm.layer_norm import _LayerNormRowsKernel
 from tileops._kernels.tiling import ALIGNMENT
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
@@ -151,14 +151,13 @@ def _layer_norm_warp_row_kernel(M, N, eps, dtype, has_weight, has_bias):
     return _func
 
 
-class LayerNormWarpRowKernel(Kernel, LayerNormFwdInterface):
+class LayerNormWarpRowKernel(_LayerNormRowsKernel, LayerNormFwdInterface):
     """LayerNorm with one warp per row, for rows that split into 16-byte vectors, at most
     twelve fp32 or fifteen 16-bit vectors to a lane, but not into 256-element blocks.
 
     Supports SM80+ architectures.
     """
 
-    supported_archs: list[int] = [80, 86, 89, 90]
     preferred_over = frozenset({"layer_norm", "layer_norm_held"})
 
     @classmethod
@@ -175,28 +174,6 @@ class LayerNormWarpRowKernel(Kernel, LayerNormFwdInterface):
             return f"holds a row of at most {widest} elements in one warp's registers"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: LayerNormCall) -> Entry:
-        identity = (call.n, call.eps, call.dtype)
-        return identity, lambda: cls(*identity)
-
-    def __init__(
-        self,
-        N: int,
-        eps: float,
-        dtype: torch.dtype,
-        config: dict | None = None,
-    ):
-        """Build for a hidden size and dtype.
-
-        The program for a given row count is compiled on the first launch with that row count.
-        """
-        super().__init__()
-        self.N = N
-        self.eps = eps
-        self.dtype = dtype
-        self.init_config(config)
-
     @property
     def default_config(self) -> dict:
         # Warps, and so rows, in one CTA.
@@ -205,36 +182,6 @@ class LayerNormWarpRowKernel(Kernel, LayerNormFwdInterface):
     @property
     def autotune_configs(self) -> list[dict]:
         return [{"warps": warps} for warps in (1, 2, 4, 8)]
-
-    def forward(
-        self, x: torch.Tensor, weight: torch.Tensor | None, bias: torch.Tensor | None
-    ) -> torch.Tensor:
-        """Normalize ``x`` over its trailing ``N`` elements.
-
-        Args:
-            x: Input whose trailing axes multiply to ``N``, contiguous, on a CUDA device.
-            weight: Affine scale holding ``N`` elements, contiguous, on the same device, or
-                ``None`` to scale by one.
-            bias: Affine shift holding ``N`` elements, contiguous, on the same device, or
-                ``None`` to shift by zero.
-
-        Returns:
-            Tensor shaped like *x*.
-
-        Raises:
-            ValueError: An input is not on a CUDA device.
-        """
-        self._require_devices(x=x, weight=weight, bias=bias)
-
-        original_shape = x.shape
-        rows = x.reshape(-1, self.N)
-        has_weight, has_bias = weight is not None, bias is not None
-        # An absent tensor is a one-element placeholder the program never reads.
-        weight = weight.reshape(self.N) if has_weight else rows.new_empty(1)
-        bias = bias.reshape(self.N) if has_bias else rows.new_empty(1)
-
-        program = self.program(self._compile, rows.shape[0], has_weight, has_bias)
-        return program(rows, weight, bias).reshape(original_shape)
 
     def _compile(self, cfg: dict, m: int, has_weight: bool, has_bias: bool):
         """The program for *m* rows, with or without a weight and a bias."""

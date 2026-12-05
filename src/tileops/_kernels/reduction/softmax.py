@@ -714,7 +714,7 @@ class SoftmaxStreamingKernel(_SoftmaxKernelBase):
             # A CTA keeps 1 KB for the warps' statistics rather than row tiles.
             call.smem_budget // ctas_per_sm - 1024,
         )
-        self.init_config(None)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -732,10 +732,6 @@ class SoftmaxStreamingKernel(_SoftmaxKernelBase):
         """Normalize ``call.axis`` of the contiguous input *x*."""
         y = self.program(self._compile)(self._rows(x))
         return restore_same_shape(y, self.call.shape, (self.call.axis,))
-
-    def _compile(self, cfg: dict):
-        """The program *cfg* tiles."""
-        return self.kernel(**cfg)
 
 
 class SoftmaxKernel(RowTiledAutotuneMixin, _SoftmaxKernelBase):
@@ -773,7 +769,7 @@ class SoftmaxKernel(RowTiledAutotuneMixin, _SoftmaxKernelBase):
         )
         self._block_m, self._tile_n = self.row_plan(call)
         self.kernel = self._build_row_kernel(self._tile_n)
-        self.init_config(None)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

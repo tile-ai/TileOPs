@@ -55,10 +55,10 @@ class PReLUFwdKernel(MultiInputElementwiseKernel, PReLUFwdInterface):
     def entry_for(cls, call: PReLUCall) -> Entry:
         return call, lambda: cls(call.n_total, call.num_channels, call.inner_size, call.dtype)
 
-    def __init__(self, N_total, C, inner_size, dtype, config=None):
+    def __init__(self, N_total, C, inner_size, dtype):
         self.C = C
         self.inner_size = inner_size
-        super().__init__(N_total, dtype, config=config)
+        super().__init__(N_total, dtype)
 
     _builder = staticmethod(_make_prelu_kernel)
 

@@ -144,4 +144,4 @@ class SoftmaxWarpRowsKernel(_PlannedSoftmaxKernel):
             warps=-(-threads // (WARP_LANES * SM_RESIDENT_BLOCKS[call.arch])),
             keep=keeps_input_rows(call),
         )
-        self.init_config(None)
+        self.init_config()

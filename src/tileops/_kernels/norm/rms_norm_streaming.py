@@ -14,13 +14,9 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Entry, Kernel
-from tileops._kernels.norm.call_spec import (
-    LayerNormCall,
-    RMSNormCall,
-    RMSNormFwdInterface,
-    whole_row_scale_refusal,
-)
+from tileops._kernels.kernel_base import Entry
+from tileops._kernels.norm.call_spec import LayerNormCall, RMSNormCall, whole_row_scale_refusal
+from tileops._kernels.norm.rms_norm import _RMSNormRowsKernel
 from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
@@ -105,11 +101,11 @@ def _rms_norm_streaming_kernel(M, N, eps, dtype, has_weight, ctas):
     return build
 
 
-class RMSNormStreamingKernel(Kernel, RMSNormFwdInterface):
+class RMSNormStreamingKernel(_RMSNormRowsKernel):
     """Reduce a row in tiles, then reread it from the far end to normalize it."""
 
-    supported_archs = [80, 86, 89, 90]
     preferred_over = frozenset({"rms_norm", "rms_norm_two_pass"})
+    _per_device = True
 
     @classmethod
     def refusal(cls, call: RMSNormCall) -> "str | None":
@@ -126,33 +122,15 @@ class RMSNormStreamingKernel(Kernel, RMSNormFwdInterface):
         identity = (call.n, call.eps, call.dtype)
         return identity, lambda: cls(*identity)
 
-    def __init__(self, n: int, eps: float, dtype: torch.dtype) -> None:
-        super().__init__()
-        self.n, self.eps, self.dtype = n, eps, dtype
-        self.init_config()
-
     @property
     def default_config(self) -> dict:
         return {"threads": 512, "accesses": 8}
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        return [self.default_config]
-
-    def forward(self, x: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:
-        self._require_devices(x=x, weight=weight)
-        rows = x.reshape(-1, self.n)
-        has_weight = weight is not None
-        weight = weight.reshape(self.n) if has_weight else rows.new_empty(1)
-        # The device the input is on, not whichever is current.
-        program = self.program(self._compile, rows.shape[0], has_weight, x.device.index)
-        return program(rows, weight).reshape_as(x)
 
     def _compile(self, cfg: dict, m: int, has_weight: bool, device_index: int):
         """The program for *m* rows, with or without a weight, on device *device_index*."""
         # Two CTAs an SM, each walking its share of the rows.
         ctas = min(m, 2 * self.build_target.sm_count)
         self.kernel = kernel = _rms_norm_streaming_kernel(
-            m, self.n, self.eps, self.dtype_str, has_weight, ctas
+            m, self.N, self.eps, self.dtype_str, has_weight, ctas
         )
         return kernel(**cfg)

@@ -482,51 +482,104 @@ def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budg
     return _func
 
 
-class RMSNormKernel(Kernel, RMSNormFwdInterface):
-    """RMSNorm kernel.
+class _RMSNormRowsKernel(Kernel, RMSNormFwdInterface):
+    """An RMS normalization kernel built per hidden size and dtype, compiling a program per
+    row count, with or without a weight.
 
-    Supports SM80+ architectures. The row's width and dtype select one of the module's
-    bodies (``_row_body``); rows of at most ``_SHARED_ROW_MAX`` elements share a block.
+    A subclass names its builder ``_builder(M, N, eps, dtype, has_weight)``, whose program
+    takes the launch config as keyword arguments; a builder that also takes a device fact
+    overrides ``_compile`` to pass it. A subclass that sets ``serves_zero_centered`` builds a
+    body scaling by ``1 + weight`` and overrides ``_compile`` to pass ``zero_centered``.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
+    preferred_over = frozenset({"rms_norm"})
+    # Whether the builder scales by ``1 + weight`` where the call is zero-centered; a body
+    # that scales by the weight itself refuses such a call.
+    serves_zero_centered = False
+    # Whether a program is compiled per device the input is on, its index a launch fact.
+    _per_device = False
 
     @classmethod
     def refusal(cls, call: RMSNormCall) -> str | None:
-        return whole_row_refusal(call) or super().refusal(call)
+        rule = whole_row_refusal if cls.serves_zero_centered else whole_row_scale_refusal
+        return rule(call) or super().refusal(call)
 
     @classmethod
     def entry_for(cls, call: RMSNormCall) -> Entry:
         identity = (call.n, call.eps, call.dtype, call.zero_centered)
         return identity, lambda: cls(call.n, call.eps, call.dtype, zero_centered=call.zero_centered)
 
-    # Rows at most this wide share a block of the default 128 threads: one of them gives
-    # each thread less than one 16-byte access of a 16-bit dtype.
-    _SHARED_ROW_MAX = 512
-
-    def __init__(
-        self,
-        N: int,
-        eps: float,
-        dtype: torch.dtype,
-        config: dict | None = None,
-        *,
-        zero_centered: bool = False,
-    ):
-        """Build for a hidden size and dtype, scaling by ``1 + weight`` where *zero_centered*.
-
-        The program for a given row count is compiled on the first launch with that row count.
-        """
+    def __init__(self, N: int, eps: float, dtype: torch.dtype, *, zero_centered: bool = False):
+        """Build for a hidden size and dtype, scaling by ``1 + weight`` where *zero_centered*;
+        ``forward`` resolves the program per row count."""
         super().__init__()
         self.N = N
         self.eps = eps
         self.dtype = dtype
         self.zero_centered = zero_centered
+        self.init_config()
+
+    @property
+    def default_config(self) -> dict:
+        return {}
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        return [self.default_config]
+
+    def forward(self, x: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:
+        """Normalize ``x`` over its trailing ``N`` elements.
+
+        Args:
+            x: Input whose trailing axes multiply to ``N``, contiguous, on a CUDA device.
+            weight: Affine scale holding ``N`` elements, contiguous, on the same device,
+                or ``None`` to scale by one.
+
+        Returns:
+            Tensor shaped like *x*.
+
+        Raises:
+            ValueError: Either input is not on a device this kernel's ``devices`` names.
+        """
+        self._require_devices(x=x, weight=weight)
+        rows = x.reshape(-1, self.N)
+        has_weight = weight is not None
+        # The prim_func keeps its weight parameter without one; it reads nothing from it.
+        weight = weight.reshape(self.N) if has_weight else rows.new_empty(1)
+        facts = (rows.shape[0], has_weight)
+        if self._per_device:
+            # The device the input is on, not whichever is current.
+            facts = (*facts, x.device.index)
+        return self.program(self._compile, *facts)(rows, weight).reshape(x.shape)
+
+    def _compile(self, cfg: dict, m: int, has_weight: bool):
+        """The program for *m* rows, with or without a weight."""
+        self.kernel = kernel = self._builder(m, self.N, self.eps, self.dtype_str, has_weight)
+        return kernel(**cfg)
+
+
+class RMSNormKernel(_RMSNormRowsKernel):
+    """RMSNorm kernel.
+
+    Supports SM80+ architectures. The row's width and dtype select one of the module's
+    bodies (``_row_body``); rows of at most ``_SHARED_ROW_MAX`` elements share a block.
+    """
+
+    preferred_over = frozenset()
+    serves_zero_centered = True
+    _per_device = True
+
+    # Rows at most this wide share a block of the default 128 threads: one of them gives
+    # each thread less than one 16-byte access of a 16-bit dtype.
+    _SHARED_ROW_MAX = 512
+
+    def __init__(self, N: int, eps: float, dtype: torch.dtype, *, zero_centered: bool = False):
         # A row sharing a block is held at a power of two, so whole rows tile the fragment.
         self.N_padded = (
             1 << (N - 1).bit_length() if N <= self._SHARED_ROW_MAX else align_up(N, ALIGNMENT)
         )
-        self.init_config(config)
+        super().__init__(N, eps, dtype, zero_centered=zero_centered)
 
     @property
     def _body(self) -> str:
@@ -569,31 +622,6 @@ class RMSNormKernel(Kernel, RMSNormFwdInterface):
         # Past the shared budget the best width still varies with the row.
         return select_row_configs(self.N_padded, self.dtype, every_width_past_budget=True)
 
-    def forward(self, x: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:
-        """Normalize ``x`` over its trailing ``N`` elements.
-
-        Args:
-            x: Input whose trailing axes multiply to ``N``, contiguous, on a CUDA device.
-            weight: Affine scale holding ``N`` elements, contiguous, on the same device,
-                or ``None`` to scale by one.
-
-        Returns:
-            Tensor shaped like *x*.
-
-        Raises:
-            ValueError: Either input is not on a device this kernel's ``devices`` names.
-        """
-        self._require_devices(x=x, weight=weight)
-
-        original_shape = x.shape
-        rows = x.reshape(-1, self.N)
-        has_weight = weight is not None
-        # The prim_func keeps its weight parameter without one; it reads nothing from it.
-        weight = weight.reshape(self.N) if has_weight else rows.new_empty(1)
-        # The device the input is on, not whichever is current.
-        program = self.program(self._compile, rows.shape[0], has_weight, x.device.index)
-        return program(rows, weight).reshape(original_shape)
-
     def _compile(self, cfg: dict, m: int, has_weight: bool, device_index: int):
         """The program for *m* rows, with or without a weight, on device *device_index*."""
         self.kernel = kernel = _rms_norm_kernel(
@@ -611,86 +639,6 @@ class RMSNormKernel(Kernel, RMSNormFwdInterface):
         if self.N_padded <= self._SHARED_ROW_MAX:
             block_m = min(block_m, 1 << (m - 1).bit_length())
         return kernel(block_m, cfg["threads"])
-
-
-class _RMSNormRowsKernel(Kernel, RMSNormFwdInterface):
-    """An RMS normalization kernel built per hidden size and dtype, compiling a program per
-    row count, with or without a weight.
-
-    A subclass names its builder ``_builder(M, N, eps, dtype, has_weight)``, whose program
-    takes the launch config as keyword arguments; a builder that also takes a device fact
-    overrides ``_compile`` to pass it. A subclass that sets ``serves_zero_centered`` builds a
-    body scaling by ``1 + weight`` and overrides ``_compile`` to pass ``zero_centered``.
-    """
-
-    supported_archs: list[int] = [80, 86, 89, 90]
-    preferred_over = frozenset({"rms_norm"})
-    # Whether the builder scales by ``1 + weight`` where the call is zero-centered; a body
-    # that scales by the weight itself refuses such a call.
-    serves_zero_centered = False
-
-    @classmethod
-    def refusal(cls, call: RMSNormCall) -> str | None:
-        rule = whole_row_refusal if cls.serves_zero_centered else whole_row_scale_refusal
-        return rule(call) or super().refusal(call)
-
-    @classmethod
-    def entry_for(cls, call: RMSNormCall) -> Entry:
-        identity = (call.n, call.eps, call.dtype, call.zero_centered)
-        return identity, lambda: cls(call.n, call.eps, call.dtype, zero_centered=call.zero_centered)
-
-    def __init__(
-        self,
-        N: int,
-        eps: float,
-        dtype: torch.dtype,
-        config: dict | None = None,
-        *,
-        zero_centered: bool = False,
-    ):
-        """Build for a hidden size and dtype, scaling by ``1 + weight`` where *zero_centered*;
-        ``forward`` resolves the program per row count."""
-        super().__init__()
-        self.N = N
-        self.eps = eps
-        self.dtype = dtype
-        self.zero_centered = zero_centered
-        self.init_config(config)
-
-    @property
-    def default_config(self) -> dict:
-        return {}
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        return [self.default_config]
-
-    def forward(self, x: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:
-        """Normalize ``x`` over its trailing ``N`` elements.
-
-        Args:
-            x: Input whose trailing axes multiply to ``N``, contiguous, on a CUDA device.
-            weight: Affine scale holding ``N`` elements, contiguous, on the same device,
-                or ``None`` to scale by one.
-
-        Returns:
-            Tensor shaped like *x*.
-
-        Raises:
-            ValueError: Either input is not on a device this kernel's ``devices`` names.
-        """
-        self._require_devices(x=x, weight=weight)
-        rows = x.reshape(-1, self.N)
-        has_weight = weight is not None
-        # The prim_func keeps its weight parameter without one; it reads nothing from it.
-        weight = weight.reshape(self.N) if has_weight else rows.new_empty(1)
-        program = self.program(self._compile, rows.shape[0], has_weight)
-        return program(rows, weight).reshape(x.shape)
-
-    def _compile(self, cfg: dict, m: int, has_weight: bool):
-        """The program for *m* rows, with or without a weight."""
-        self.kernel = kernel = self._builder(m, self.N, self.eps, self.dtype_str, has_weight)
-        return kernel(**cfg)
 
 
 @target_cache(maxsize=32)

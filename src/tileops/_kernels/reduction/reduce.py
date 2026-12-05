@@ -161,16 +161,15 @@ class RowReduceKernelBase(ReduceKernelBase):
 
     Args:
         call: The call this implementation serves.
-        config: Optional kernel configuration dict.
     """
 
-    def __init__(self, call: ReduceCall, config: dict | None = None):
+    def __init__(self, call: ReduceCall):
         super().__init__(call)
         self._planner = self.row_planner(call)
         self._needs_tiling = self._planner.needs_tiling
         self.kernel = None if self._needs_tiling else self._untiled()
-        self.init_config(config)
-        # A caller-provided config may have block_m without tile_n.
+        self.init_config()
+        # A config may have block_m without tile_n.
         if self._needs_tiling:
             bm = self.config.get("block_m", 1)
             threads = self.config.get("threads", DEFAULT_THREADS)
@@ -233,7 +232,7 @@ class ReduceFoldKernel(
             return f"requires a row of whole {VECTOR_ACCESS_BYTES}-byte vectors"
         return super().refusal(call)
 
-    def __init__(self, call: ReduceCall, config: dict | None = None):
+    def __init__(self, call: ReduceCall):
         super().__init__(call)
         self._planner = self.row_planner(call)
         self._lead = self.edge_plan(call)[0] if self.reduces_edge_axes(call) else 1
@@ -246,7 +245,7 @@ class ReduceFoldKernel(
             self._UNROLL,
             self._lead,
         )
-        self.init_config(config)
+        self.init_config()
 
     @staticmethod
     def _default_threads(call: ReduceCall) -> int:
@@ -341,8 +340,6 @@ class ReduceProdKernel(ReduceKernelBase, ProdFwdInterface):
     """Product of each row, staged through shared memory, one block a row."""
 
     general = True
-    # Columns each thread multiplies per staged tile, each into its own fp32 chain.
-    _COLS_PER_THREAD = 8
 
     def __init__(self, call: ReduceCall):
         super().__init__(call)
@@ -352,7 +349,8 @@ class ReduceProdKernel(ReduceKernelBase, ProdFwdInterface):
             self.dtype_str,
             self.out_dtype_str,
             DEFAULT_THREADS,
-            self._COLS_PER_THREAD,
+            # Columns each thread multiplies per staged tile, each into its own fp32 chain.
+            8,
         )
 
     def _reduce(self, x: torch.Tensor) -> torch.Tensor:
@@ -432,6 +430,8 @@ class EdgeReduceKernelBase(ReduceKernelBase):
     @classmethod
     def _edge_refusal(cls, call: ReduceCall) -> "str | None":
         """Why this implementation declines an edge-axis *call*, or None."""
+        if ReduceFoldKernel.holds_edge_row_in_flight(call):
+            return "leaves a row ReduceFoldKernel holds in flight to its one launch"
         return None
 
     def __init__(self, call: ReduceCall):
@@ -440,6 +440,15 @@ class EdgeReduceKernelBase(ReduceKernelBase):
 
     def _reduce(self, x: torch.Tensor) -> object:
         return self.program(self._launcher)(x)
+
+    def _rows_pass(
+        self, untiled: Callable[[], Callable], tiled: Callable[[int], Callable]
+    ) -> CompiledProgram:
+        """The rows pass over the ``(lead * kept, trail)`` view: the builder *untiled* returns
+        where a row fits one block pass, else the one *tiled* returns for the plan's tile."""
+        _, _, _, planner, rows_cfg = self.edge_plan(self.call)
+        builder = tiled(rows_cfg["tile_n"]) if planner.needs_tiling else untiled()
+        return CompiledProgram(builder(rows_cfg["block_m"], rows_cfg["threads"]))
 
     def _launcher(self, cfg: dict) -> Callable:
         raise NotImplementedError
@@ -456,25 +465,18 @@ class ReduceEdgeKernel(EdgeReduceKernelBase, ReduceFwdInterface):
 
     preferred_over = frozenset({"reduce_fold"})
 
-    @classmethod
-    def _edge_refusal(cls, call: ReduceCall) -> "str | None":
-        if ReduceFoldKernel.holds_edge_row_in_flight(call):
-            return "leaves a row ReduceFoldKernel holds in flight to its one launch"
-        return None
-
     def _launcher(self, cfg: dict) -> Callable:
         """The rows pass into fp32 partials, then the columns pass down them."""
-        lead, kept, trail, planner, rows_cfg = self.edge_plan(self.call)
+        lead, kept, trail = self.edge_plan(self.call)[:3]
         inner_kind = "sum" if self.op_kind == "mean" else self.op_kind
-        if planner.needs_tiling:
-            builder = _simple_reduce_kernel_tiled(
-                lead * kept, trail, inner_kind, self.dtype_str, rows_cfg["tile_n"], "float32"
-            )
-        else:
-            builder = _simple_reduce_kernel(
+        rows_pass = self._rows_pass(
+            lambda: _simple_reduce_kernel(
                 lead * kept, trail, inner_kind, self.dtype_str, "float32"
-            )
-        rows_pass = CompiledProgram(builder(rows_cfg["block_m"], rows_cfg["threads"]))
+            ),
+            lambda tile_n: _simple_reduce_kernel_tiled(
+                lead * kept, trail, inner_kind, self.dtype_str, tile_n, "float32"
+            ),
+        )
         divisor = float(lead * trail) if self.op_kind == "mean" else 0.0
         # The columns pass writes the storage dtype itself; leaving it in fp32 and
         # casting after costs a third kernel launch.
@@ -519,14 +521,13 @@ class WelfordEdgeKernel(EdgeReduceKernelBase, VarianceFwdInterface, VarMeanFwdIn
 
     def _launcher(self, cfg: dict) -> Callable:
         """The rows pass into fp32 ``(mean, M2)`` partials, then Chan's merge of them."""
-        lead, kept, trail, planner, rows_cfg = self.edge_plan(self.call)
-        if planner.needs_tiling:
-            builder = _welford_reduce_kernel_tiled(
-                lead * kept, trail, "partials", 0, self.dtype_str, rows_cfg["tile_n"]
-            )
-        else:
-            builder = _welford_reduce_kernel(lead * kept, trail, "partials", 0, self.dtype_str)
-        rows_pass = CompiledProgram(builder(rows_cfg["block_m"], rows_cfg["threads"]))
+        lead, kept, trail = self.edge_plan(self.call)[:3]
+        rows_pass = self._rows_pass(
+            lambda: _welford_reduce_kernel(lead * kept, trail, "partials", 0, self.dtype_str),
+            lambda tile_n: _welford_reduce_kernel_tiled(
+                lead * kept, trail, "partials", 0, self.dtype_str, tile_n
+            ),
+        )
         merge = CompiledProgram(
             _welford_merge_kernel(
                 lead, kept, self.op_kind, self.correction, trail, self.dtype_str, DEFAULT_THREADS

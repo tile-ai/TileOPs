@@ -586,7 +586,7 @@ class LogSumExpKernel(RowTiledAutotuneMixin, _LogSumExpKernelBase):
         )
         self._block_m, self._tile_n = self.row_plan(call)
         self.kernel = self._build_row_kernel(self._tile_n)
-        self.init_config(None)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

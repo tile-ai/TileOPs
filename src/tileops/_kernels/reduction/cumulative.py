@@ -460,7 +460,7 @@ class _CumulativeKernelBase(Kernel):
         row_bytes = call.n * max(call.dtype.itemsize, call.out_dtype.itemsize)
         return row_bytes >= 64 * 1024 and call.m * 4096 <= row_bytes
 
-    def __init__(self, call: CumulativeCall, config: dict | None = None):
+    def __init__(self, call: CumulativeCall):
         super().__init__(device_index=call.device_index)
         if call.op_kind not in ("sum", "prod"):
             raise ValueError(
@@ -476,7 +476,7 @@ class _CumulativeKernelBase(Kernel):
         self._elem_bytes = self.dtype.itemsize
         self._out_elem_bytes = call.out_dtype.itemsize
         self.kernel = self._program()
-        self.init_config(config)
+        self.init_config()
 
     def _program(self) -> object:
         """The jit factory this implementation launches, or None for several."""
@@ -550,9 +550,9 @@ class CumulativeParallelScanKernel(_CumulativeKernelBase, CumsumFwdInterface, Cu
     the longest of 16, 8 and 4 elements that still gives every SM three blocks.
     """
 
-    def __init__(self, call: CumulativeCall, config: dict | None = None):
+    def __init__(self, call: CumulativeCall):
         self._sm_count = call.sm_count
-        super().__init__(call, config)
+        super().__init__(call)
 
     @classmethod
     def refusal(cls, call: CumulativeCall) -> "str | None":
