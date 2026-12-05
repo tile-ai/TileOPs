@@ -196,8 +196,9 @@ def kda_ref(
         beta = torch.sigmoid(beta) * (2.0 if allow_neg_eigval else 1.0)
     longest = max(lengths, default=0)
     # The exact per-channel decay gap is [sequences, value heads, chunk, chunk, K] in FP64,
-    # which bounds the chunk; a decode call runs one token per step and needs no gap tensor.
-    chunk = 1 if longest <= 1 else 16
+    # which bounds the chunk; capping it at the longest sequence keeps a call of only short
+    # sequences from padding each to 16.
+    chunk = min(16, max(longest, 1))
     order, row, start, length, state = longest_first(
         q, v, rows, starts, lengths, initial_state, state_v_first, dtype
     )
