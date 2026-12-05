@@ -7,6 +7,7 @@ state. Weights are filled by the loader in the layouts the ops read.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from typing import Protocol
 
 import torch
@@ -14,7 +15,14 @@ import torch
 from models.qwen3_8.config import LINEAR_ATTENTION, Qwen3_8Config
 from models.qwen3_8.ops import GatedDeltaNetOps, ModelOps
 
-__all__ = ["DecoderLayer", "GatedAttention", "GatedDeltaNet", "GatedDeltaNetConfig", "Step"]
+__all__ = [
+    "DecoderLayer",
+    "GatedAttention",
+    "GatedDeltaNet",
+    "GatedDeltaNetConfig",
+    "Step",
+    "project_qkv",
+]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -159,6 +167,18 @@ class GatedDeltaNet:
         return ops.gemm(o, self.out_proj)
 
 
+def project_qkv(
+    gemm: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+    x: torch.Tensor,
+    proj: torch.Tensor,
+    qkv_rows: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``x`` projected by ``proj``, split into its first ``qkv_rows`` columns and the rest."""
+    if x.shape[0] == 1:
+        return gemm(x, proj).split([qkv_rows, proj.shape[0] - qkv_rows], dim=-1)
+    return gemm(x, proj[:qkv_rows]), gemm(x, proj[qkv_rows:])
+
+
 class GatedAttention:
     """Causal GQA over a paged KV cache, its output gated by ``sigmoid(gate)``.
 
@@ -190,11 +210,7 @@ class GatedAttention:
         tokens = x.shape[0]
         h, hkv, d = self.heads, self.kv_heads, self.head_dim
         qkv_rows = (h + 2 * hkv) * d
-        if tokens == 1:
-            qkv, gate = ops.gemm(x, self.qkv_gate_proj).split([qkv_rows, h * d], dim=-1)
-        else:
-            qkv = ops.gemm(x, self.qkv_gate_proj[:qkv_rows])
-            gate = ops.gemm(x, self.qkv_gate_proj[qkv_rows:])
+        qkv, gate = project_qkv(ops.gemm, x, self.qkv_gate_proj, qkv_rows)
         ops.qk_norm_rope(qkv, self.q_norm, self.k_norm, step.cos_sin, step.positions)
         q, k, v = qkv.split([h * d, hkv * d, hkv * d], dim=-1)
         # The block table is the identity, so a token's cache slot is its position.

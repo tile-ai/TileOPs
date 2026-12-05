@@ -15,14 +15,13 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
-import math
 import weakref
 from collections import Counter
 from pathlib import Path
 
 import torch
 
-from workloads.models.checkpoint import dequant_blocks, read_tensors
+from workloads.models.checkpoint import dequant_blocks, random_weights, read_tensors
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
 __all__ = [
@@ -157,8 +156,6 @@ GLM5_3_FLASH_VISION_CONFIG = {
 
 _PREFIX = "model.language_model."
 _VISION = "model.visual."
-_BLOCK = 128
-_FP8_MAX = 448.0
 
 
 def random_checkpoint(config: dict, seed: int, *, mtp: bool = False) -> dict[str, torch.Tensor]:
@@ -182,11 +179,7 @@ def random_checkpoint(config: dict, seed: int, *, mtp: bool = False) -> dict[str
     kda_dim = lin["num_heads"] * lin["head_dim"]
     heads, index_heads = c["num_attention_heads"], c["index_n_heads"]
 
-    def randn(*shape: int, std: float = 1.0, mean: float = 0.0, dtype=torch.bfloat16):
-        return (torch.randn(shape, generator=g) * std + mean).to(dtype)
-
-    def linear(out_features: int, in_features: int) -> torch.Tensor:
-        return randn(out_features, in_features, std=in_features**-0.5)
+    randn, linear = random_weights(g)
 
     def norm(dim: int) -> torch.Tensor:
         return randn(dim, std=0.1, mean=1.0)
@@ -288,15 +281,11 @@ def random_vision_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]
     patch = (config["in_channels"], config["temporal_patch_size"], *[config["patch_size"]] * 2)
     head_dim = dim // config["num_heads"]
 
-    def randn(*shape: int, std: float = 1.0, mean: float = 0.0) -> torch.Tensor:
-        return (torch.randn(shape, generator=g) * std + mean).to(torch.bfloat16)
-
+    randn, weight = random_weights(g)
     t = {}
 
     def linear(name: str, out_features: int, *in_shape: int, bias: bool = True) -> None:
-        t[f"{_VISION}{name}.weight"] = randn(
-            out_features, *in_shape, std=math.prod(in_shape) ** -0.5
-        )
+        t[f"{_VISION}{name}.weight"] = weight(out_features, *in_shape)
         if bias:
             t[f"{_VISION}{name}.bias"] = randn(out_features, std=0.1)
 
@@ -329,8 +318,9 @@ def random_vision_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]
 def fp8_fake_quant(x: torch.Tensor) -> torch.Tensor:
     """``x`` quantized per row and 128 columns as DeepGEMM's ``per_token_cast_to_fp8`` does
     with float32 scales, and dequantized, in ``x``'s dtype."""
-    groups = x.unflatten(-1, (-1, _BLOCK))
-    scale = groups.abs().float().amax(dim=-1, keepdim=True).clamp(min=1e-4) / _FP8_MAX
+    groups = x.unflatten(-1, (-1, 128))
+    # The largest finite float8_e4m3fn magnitude.
+    scale = groups.abs().float().amax(dim=-1, keepdim=True).clamp(min=1e-4) / 448.0
     codes = (groups * (1.0 / scale)).to(torch.float8_e4m3fn)
     return (codes.float() * scale).to(x.dtype).flatten(-2)
 

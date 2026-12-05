@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 
+from models.hf_config import check_model_type, refuse
+
 __all__ = ["DeepseekV4FlashConfig"]
 
 
@@ -77,8 +79,7 @@ class DeepseekV4FlashConfig:
         scaling other than YaRN, tied embeddings, a dtype other than bfloat16, routed experts
         other than FP4, and weights other than FP8 e4m3 under UE8M0 128x128 block scales.
         """
-        if config.get("model_type") != "deepseek_v4":
-            raise ValueError(f"model_type {config.get('model_type')!r} is not deepseek_v4")
+        check_model_type(config, "deepseek_v4")
         rope = config["rope_scaling"]
         quant = config.get("quantization_config", {})
         refused = {
@@ -97,8 +98,7 @@ class DeepseekV4FlashConfig:
             )
             != ("fp8", "e4m3", "ue8m0", [128, 128]),
         }
-        if any(refused.values()):
-            raise ValueError(f"unsupported config: {[k for k, v in refused.items() if v]}")
+        refuse(refused)
         return cls(
             vocab_size=config["vocab_size"],
             dim=config["hidden_size"],

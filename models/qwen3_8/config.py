@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 
+from models.hf_config import refuse, text_config
+
 __all__ = ["Qwen3_8Config"]
 
 FULL_ATTENTION = "full_attention"
@@ -71,12 +73,7 @@ class Qwen3_8Config:
         type other than default interleaved MRoPE, tied embeddings, a dtype other than
         bfloat16, and a recurrent state other than float32.
         """
-        model_type = config.get("model_type")
-        if model_type == "qwen3_5":
-            config = config["text_config"]
-            model_type = config.get("model_type")
-        if model_type != "qwen3_5_text":
-            raise ValueError(f"model_type {model_type!r} is not qwen3_5 or qwen3_5_text")
+        config = text_config(config, "qwen3_5")
         rope = config["rope_parameters"]
         refused = {
             "attention_bias": config.get("attention_bias", False) is not False,
@@ -89,8 +86,7 @@ class Qwen3_8Config:
             "dtype": config.get("dtype", "bfloat16") != "bfloat16",
             "mamba_ssm_dtype": config.get("mamba_ssm_dtype", "float32") != "float32",
         }
-        if any(refused.values()):
-            raise ValueError(f"unsupported config: {[k for k, v in refused.items() if v]}")
+        refuse(refused)
         head_dim = config["head_dim"]
         return cls(
             vocab_size=config["vocab_size"],

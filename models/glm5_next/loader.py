@@ -18,7 +18,7 @@ from models.glm5_next.layers import (
     SwiGLU,
 )
 from models.glm5_next.vision import VisionEncoder
-from models.loader import read_checkpoint
+from models.loader import load_outside, read_checkpoint
 
 if TYPE_CHECKING:
     from models.glm5_next.model import Glm5NextForCausalLM, Glm5NextForConditionalGeneration
@@ -40,14 +40,14 @@ def load_weights(model: Glm5NextForCausalLM, path: Path) -> None:
     """Read the text decoder's tensors of the checkpoint at ``path`` onto the model's device,
     as :func:`read_checkpoint` does, and the MTP layer's, numbered after the decoder's
     layers, if the model builds it. The vision tower's tensors are not read."""
-    load_outside(model, _read(model, path, vision=False))
+    load_outside(model, _read(model, path, vision=False), _PREFIX)
 
 
 def load_multimodal_weights(model: Glm5NextForConditionalGeneration, path: Path) -> None:
     """Read the text decoder's tensors as :func:`load_weights` does, and the vision
     encoder's."""
     tensors = _read(model, path, vision=True)
-    load_outside(model, tensors)
+    load_outside(model, tensors, _PREFIX)
     load_vision(model.visual, {n.removeprefix(_VISION): t for n, t in tensors.items()})
 
 
@@ -115,13 +115,6 @@ def _fill_vision(encoder: VisionEncoder, t: dict[str, torch.Tensor]) -> None:
         [t.pop("merger.gate_proj.weight"), t.pop("merger.up_proj.weight")]
     )
     encoder.merger_down = t.pop("merger.down_proj.weight")
-
-
-def load_outside(model: Glm5NextForCausalLM, t: dict[str, torch.Tensor]) -> None:
-    """Fill the embedding, the final norm and the LM head from their tensors."""
-    model.embed = t.pop(f"{_PREFIX}embed_tokens.weight")
-    model.norm = t.pop(f"{_PREFIX}norm.weight")
-    model.lm_head = t.pop("lm_head.weight")
 
 
 def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:

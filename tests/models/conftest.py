@@ -7,6 +7,9 @@ from typing import Any
 import pytest
 import torch
 
+from workloads.device import run_device
+from workloads.models.rounding import check_argmax_within_rounding
+
 
 @pytest.fixture
 def graph_calls(monkeypatch) -> collections.Counter:
@@ -38,3 +41,31 @@ class Recorded:
         out = self._part(*args)
         self._record(out, *args)
         return out
+
+
+def check_generate_takes_the_hf_argmax(
+    model_cls: Any,
+    checkpoint: Any,
+    vocab_size: int,
+    reference_request: Callable[[Any], Callable[..., Any]],
+    reference_model: Callable[..., Any],
+    torch_paths: Callable[[], Any],
+) -> None:
+    """``generate`` from a three-token prompt: each token's HF float32 logit, given the tokens
+    before it, is the HF float32 maximum to within twice HF bfloat16's largest logit error."""
+    g = torch.Generator().manual_seed(2)
+    prompt = torch.randint(0, vocab_size, (3,), generator=g).tolist()
+    mine = model_cls.from_pretrained(checkpoint, device=run_device(), max_seq_len=64)
+    out = mine.generate(prompt, 12, eos_token_id=-1)
+    with torch_paths():
+        exact, rounded = (
+            reference_request(reference_model(checkpoint, dtype, run_device()))
+            for dtype in (torch.float32, torch.bfloat16)
+        )
+        ids = torch.tensor([prompt + out[:-1]], device=run_device())
+        steps = [(ids[:, : len(prompt)], 0)]
+        steps += [(ids[:, pos : pos + 1], pos) for pos in range(len(prompt), ids.shape[1])]
+        for token, (step, pos) in zip(out, steps, strict=True):
+            check_argmax_within_rounding(
+                token, exact(step, pos)[0], rounded(step, pos)[0], f"position {pos}"
+            )
