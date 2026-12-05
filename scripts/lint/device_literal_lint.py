@@ -72,7 +72,7 @@ def _module_marked(tree: ast.Module) -> bool:
     )
 
 
-def findings(source: str) -> list[int]:
+def literal_findings(source: str) -> list[int]:
     """Line numbers of CUDA device literals outside ``cuda_only`` scope."""
     tree = ast.parse(source)
     if _module_marked(tree):
@@ -102,7 +102,7 @@ def findings(source: str) -> list[int]:
     return sorted({n for n in lines if not _ALLOW.search(source_lines[n - 1])})
 
 
-def file_findings(path: Path) -> list[str]:
+def findings(path: Path) -> list[str]:
     """Both rules over the file at *path*; none outside the scanned trees or in an exempt file."""
     rel = relative(path)
     if not rel.startswith(tuple(f"{d}/" for d in SCANNED)) or rel in EXEMPT:
@@ -111,7 +111,7 @@ def file_findings(path: Path) -> list[str]:
     out = [
         f"{rel}:{line}: CUDA device literal — use workloads.device.run_device(), "
         'or mark the test pytest.mark.cuda_only("<reason>")'
-        for line in findings(source)
+        for line in literal_findings(source)
     ]
     if path.name != "conftest.py":
         out += [
@@ -123,7 +123,7 @@ def file_findings(path: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    return lint_files(argv, __doc__, SCANNED, (".py",), file_findings)
+    return lint_files(argv, __doc__, SCANNED, (".py",), findings)
 
 
 if __name__ == "__main__":

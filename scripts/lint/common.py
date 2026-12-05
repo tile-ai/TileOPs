@@ -32,8 +32,8 @@ def files(
 ) -> list[Path]:
     """The *named* files, or every file under *trees* when none is named.
 
-    *trees* are relative to the repository root. Only files with one of *suffixes* are kept;
-    None keeps every file.
+    *trees* are relative to the repository root, and a tree may be a single file. Only files
+    with one of *suffixes* are kept; None keeps every file.
     """
 
     def kept(path: Path) -> bool:
@@ -46,9 +46,13 @@ def files(
     return sorted(
         p
         for tree in trees
-        for p in (REPO_ROOT / tree).rglob("*")
+        for p in _under(REPO_ROOT / tree)
         if kept(p) and p.is_file() and "__pycache__" not in p.parts
     )
+
+
+def _under(tree: Path) -> Iterable[Path]:
+    return [tree] if tree.is_file() else tree.rglob("*")
 
 
 def relative(path: Path) -> str:

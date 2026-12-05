@@ -1,6 +1,5 @@
 """Tests for scripts/perf_tracker.py, the wiki's daily Perf Tracker page, and scripts/perf_board.py."""
 
-import importlib
 import json
 import subprocess
 import sys
@@ -8,14 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from scripts import perf_board as board
+from scripts import perf_tracker as tracker
+
 pytestmark = pytest.mark.smoke
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "perf_tracker.py"
-
-
-@pytest.fixture(scope="module")
-def tracker():
-    return importlib.import_module("scripts.perf_tracker")
 
 
 def _xml(cases):
@@ -123,7 +120,7 @@ def test_page_flags_a_timing_method_that_moved_between_rows(tmp_path):
     assert "- `tileops_l2_flush, 1 rows`: `zero` -> `read`" in page
 
 
-def test_nightlies_takes_one_complete_commit_per_run(tracker, tmp_path):
+def test_nightlies_takes_one_complete_commit_per_run(tmp_path):
     repo = _snapshots(tmp_path, [[], [], []])
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
     # A second commit for the newest run, then one without a benchmark XML.
@@ -146,7 +143,7 @@ def test_a_stale_snapshot_writes_nothing(tmp_path):
     assert not list((tmp_path / "wiki").iterdir())
 
 
-def test_sidebar_rewrites_only_its_own_block(tracker, tmp_path):
+def test_sidebar_rewrites_only_its_own_block(tmp_path):
     for date in ("2026-11-01", "2026-11-02"):
         (tmp_path / f"Perf-Tracker-{date}.md").write_text("")
     first = tracker.render_sidebar(tmp_path)
@@ -166,17 +163,12 @@ def test_sidebar_rewrites_only_its_own_block(tracker, tmp_path):
         tracker.render_sidebar(tmp_path)
 
 
-@pytest.fixture(scope="module")
-def board():
-    return importlib.import_module("scripts.perf_board")
-
-
 def _entry(op, worst, behind):
     rows = [{"op": op, "category": "cat"}] * behind
     return {"op": op, "label": "P2", "worst": worst, "rows": rows, "streak": 1}
 
 
-def test_board_plan_follows_the_sync_rules(board):
+def test_board_plan_follows_the_sync_rules():
     date = "2026-11-07"
     measured = {"Priority": "P2", "Worst ratio": 0.85, "Rows behind": 1, "Nightlies behind": 1}
     measured.update({"Category": "cat", "Measured": date})
@@ -219,7 +211,7 @@ def test_board_plan_follows_the_sync_rules(board):
     assert board.plan(current, queue, caught, date, set()) == {}
 
 
-def test_an_op_whose_behind_row_went_unmeasured_is_not_caught_up(tracker):
+def test_an_op_whose_behind_row_went_unmeasured_is_not_caught_up():
     """Another row measured tonight does not close an op whose row behind last night is
     unmeasured, even with only two nightlies loaded; measuring that row closes it, and a
     failed row keeps it open."""
@@ -236,7 +228,7 @@ def test_an_op_whose_behind_row_went_unmeasured_is_not_caught_up(tracker):
         assert tracker.caught_up([tonight, previous], behind) == caught
 
 
-def test_board_plan_tracks_regressions(board):
+def test_board_plan_tracks_regressions():
     """A regressed op goes to Regressed, behind or not, and keeps the gap fields of its last
     night behind. A Regressed op stays until moved by hand, caught up or not, unless it was
     archived; a status set by hand stays. A Done item without a date gets one, so it
@@ -274,7 +266,7 @@ def test_board_plan_tracks_regressions(board):
     }
 
 
-def test_board_reads_the_regressed_ops_of_a_snapshot(board, tmp_path):
+def test_board_reads_the_regressed_ops_of_a_snapshot(tmp_path):
     repo = _snapshots(tmp_path, [[]])
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
