@@ -5,6 +5,7 @@ import itertools
 import pytest
 import torch
 
+from tests.ops.reduction_helpers import check_reduction
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.reduction import (
     AllFwdOp,
@@ -63,11 +64,7 @@ def _mixed(shape: tuple, dtype: torch.dtype) -> torch.Tensor:
 
 def _check(op_kind: str, x: torch.Tensor, dim, keepdim: bool = False) -> None:
     kwargs = {} if op_kind == "count_nonzero" else {"keepdim": keepdim}
-    y = _OPS[op_kind](dim=dim, **kwargs)(x)
-    ref = _reference(op_kind, x, dim, keepdim)
-    assert y.dtype == (torch.int64 if op_kind == "count_nonzero" else torch.bool)
-    assert y.shape == ref.shape, f"shape {y.shape} vs ref {ref.shape}"
-    compare_outputs(y, ref, reduction_verification(ref.dtype))
+    check_reduction(_OPS[op_kind](dim=dim, **kwargs), x, dim=dim, keepdim=keepdim)
 
 
 @pytest.mark.parametrize("op_kind", list(_OPS))

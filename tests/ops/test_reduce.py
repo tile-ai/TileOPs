@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from tests.misaligned import misaligned
+from tests.ops.reduction_helpers import check_reduction, reduction_input
 from tests.workload_test_base import check
 from tileops._ops.reduction import (
     AmaxFwdOp,
@@ -240,22 +241,8 @@ def test_reduce_tiled_autotune(op_kind: str) -> None:
     check(workload, op, *workload.gen_inputs())
 
 
-def _check(op, x: torch.Tensor, **params) -> None:
-    """Compare every output of *op* on *x* with the reduction oracle at *params*."""
-    out = op(x)
-    ref = reduction_reference(type(op).__name__, x, params)
-    pairs = zip(out, ref, strict=True) if isinstance(ref, tuple) else [(out, ref)]
-    for got, want in pairs:
-        assert got.shape == want.shape, f"shape {got.shape} vs ref {want.shape}"
-        assert got.dtype == want.dtype, f"dtype {got.dtype} vs ref {want.dtype}"
-        compare_outputs(got, want, reduction_verification(want.dtype))
-
-
 def _input(op_kind: str, shape: tuple, dtype: torch.dtype) -> torch.Tensor:
-    """Gaussian values; near one for a product, so it stays finite."""
-    if op_kind == "prod":
-        return torch.rand(*shape, dtype=dtype, device=run_device()) * 0.01 + 0.99
-    return torch.randn(*shape, dtype=dtype, device=run_device())
+    return reduction_input(shape, dtype, "near_one" if op_kind == "prod" else "normal")
 
 
 def _dim_cases() -> list:
@@ -287,7 +274,7 @@ def _dim_cases() -> list:
 def test_reduce_dim_and_keepdim(
     op_kind: str, shape: tuple, dim: int, keepdim: bool, dtype: torch.dtype
 ) -> None:
-    _check(
+    check_reduction(
         _OPS[op_kind](dim=dim, keepdim=keepdim),
         _input(op_kind, shape, dtype),
         dim=dim,
@@ -308,7 +295,7 @@ def test_reduce_views(op_kind: str, view: str) -> None:
         x = _input(op_kind, (128, 1024), torch.float16)[:, :512]
     else:
         x = _input(op_kind, (512,), torch.float16)
-    _check(_OPS[op_kind](dim=-1), x, dim=-1, correction=None)
+    check_reduction(_OPS[op_kind](dim=-1), x, dim=-1, correction=None)
 
 
 @pytest.mark.smoke
@@ -361,7 +348,7 @@ _VARIANCE_OPS = ["var", "std", "var_mean"]
 
 def _check_variance(op_kind: str, x: torch.Tensor, dim, keepdim: bool, correction) -> None:
     op = _OPS[op_kind](dim=dim, correction=correction, keepdim=keepdim)
-    _check(op, x, dim=dim, keepdim=keepdim, correction=correction)
+    check_reduction(op, x, dim=dim, keepdim=keepdim, correction=correction)
 
 
 @pytest.mark.parametrize(
@@ -441,7 +428,7 @@ def test_a_fractional_or_excess_variance_correction_matches_torch(op_cls, correc
     ``inf``, including one too small for the storage dtype, and no spread is NaN. Any
     correction of at least ``n`` takes the same branch."""
     x = torch.tensor([[0.0, 1e-4], [1.0, 1.0]], dtype=torch.float16, device=run_device())
-    _check(op_cls(dim=1, correction=correction), x, dim=1, correction=correction)
+    check_reduction(op_cls(dim=1, correction=correction), x, dim=1, correction=correction)
 
 
 @pytest.mark.in_tree_kernels

@@ -11,15 +11,14 @@ import warnings
 import pytest
 import torch
 
+from tests.run_device import requires_run_device
 from tileops.manifest import load_adts, load_manifest
 from tileops.manifest._values import convert
-from workloads.device import run_device, run_device_available
+from workloads.device import run_device
 from workloads.numerics import compare_outputs
 from workloads.reduction import reduction_reference, reduction_verification
 
-pytestmark = pytest.mark.skipif(
-    not run_device_available(), reason="the run device is not available"
-)
+pytestmark = requires_run_device
 
 _MANIFEST = load_manifest()
 _ADTS = load_adts()

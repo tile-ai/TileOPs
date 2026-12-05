@@ -9,6 +9,8 @@ import torch
 import torch.nn.functional as F
 from tilelang.jit.kernel import JITKernel
 
+from tests.ops.reduction_helpers import check_reduction
+from tests.run_device import requires_run_device
 from tests.workload_test_base import check
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.reduction.call_spec import SoftmaxCall
@@ -16,7 +18,7 @@ from tileops._kernels.reduction.softmax_on_chip import SoftmaxClusterSplitKernel
 from tileops._kernels.tiling import ALIGNMENT
 from tileops._ops.reduction.softmax import LogSoftmaxFwdOp, LogSumExpFwdOp, SoftmaxFwdOp
 from tileops._utils import device_facts
-from workloads.device import run_device, run_device_available
+from workloads.device import run_device
 from workloads.numerics import compare_outputs
 from workloads.reduction import (
     LogSoftmaxCase,
@@ -32,12 +34,8 @@ _CASES = {"softmax": SoftmaxCase, "log_softmax": LogSoftmaxCase, "logsumexp": Lo
 def _check(op_kind: str, x: torch.Tensor, dim, keepdim: bool = False) -> None:
     """*op_kind* over *dim* on *x* against its workload's reference."""
     kwargs = {"keepdim": keepdim} if op_kind == "logsumexp" else {}
-    y = _OPS[op_kind](dim=dim, **kwargs)(x)
-    ref = _CASES[op_kind](tuple(x.shape), x.dtype, dim=dim).ref_program(x)
-    if keepdim:
-        ref = ref.unsqueeze(dim)
-    assert y.shape == ref.shape, f"shape {y.shape} vs ref {ref.shape}"
-    compare_outputs(y, ref, softmax_verification(x.dtype, logarithmic=op_kind != "softmax"))
+    verification = softmax_verification(x.dtype, logarithmic=op_kind != "softmax")
+    check_reduction(_OPS[op_kind](dim=dim, **kwargs), x, verification, dim=dim, keepdim=keepdim)
 
 
 def _op_case(slot: int, k: str, shape: tuple, dim: int, dtype, tune: bool, marks):
@@ -312,7 +310,7 @@ def test_softmax_dim_none_reused_across_ranks(op_kind: str) -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 def test_log_softmax_eval_roofline_flops_5mn() -> None:
     """LogSoftmaxFwdOp.eval_roofline() must report flops == 5 * M * N."""
     M, N = 64, 256
@@ -329,7 +327,7 @@ def test_log_softmax_eval_roofline_flops_5mn() -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("dtype", [torch.float16], ids=["fp16"])
 def test_softmax_few_long_rows_split_across_blocks(dtype: torch.dtype) -> None:
     """A handful of long rows runs as segments plus a fold, not one block per row.
@@ -354,7 +352,7 @@ def test_softmax_few_long_rows_split_across_blocks(dtype: torch.dtype) -> None:
 
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 def test_log_softmax_widest_one_tile_row() -> None:
     """The widest fp32 row shared memory holds, at rows enough to fill the grid, where a one
     tile log_softmax would stage it beside the scratch of its reductions."""
@@ -368,7 +366,7 @@ def test_log_softmax_widest_one_tile_row() -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 def test_split_rows_survive_fully_masked_segments() -> None:
     """A segment of only ``-inf`` contributes zero to the fold, not NaN.
 

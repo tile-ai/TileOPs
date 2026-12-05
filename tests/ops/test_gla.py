@@ -6,7 +6,7 @@ import pytest
 import torch
 from fla.ops.gla import chunk_gla, fused_recurrent_gla
 
-from tests.tuning_stubs import lowest_in_the_middle, stub_sweep, unavailable
+from tests.tuning_stubs import check_sweep_fails_without_reading, check_sweep_keeps_lowest_reading
 from tests.workload_test_base import FixtureBase, check
 from tileops._kernels.linear_attention.gla import (
     GLAChunkBwdKernel,
@@ -23,7 +23,6 @@ from tileops._kernels.linear_attention.gla.dense_prefill_partitioned import (
 from tileops._kernels.linear_attention.gla.dense_prefill_subchunk import (
     GLADensePrefillSubchunkKernel,
 )
-from tileops._utils import cupti
 from tileops.backend import BUILTIN, TensorSpec
 from tileops.backend import _registry as registry
 from tileops.linear_attention import GLAChunkBwdOp, GLAChunkFwdOp, GLAFwdOp, GLARecurrentFwdOp
@@ -1096,22 +1095,7 @@ def test_a_linear_attention_sweep_keeps_the_lowest_busy_reading(
     monkeypatch, kernel_type, serve
 ) -> None:
     """Every candidate is read by the tuner's reading, and the lowest reading is published."""
-    op, kernel = _served_kernel(kernel_type, serve)
-    swept, readings = [], []
-    candidates = kernel.tuning_candidates
-
-    def recorded(*args, **kwargs):
-        swept.extend(candidates(*args, **kwargs))
-        return list(swept)
-
-    monkeypatch.setattr(kernel, "tuning_candidates", recorded)
-    published = stub_sweep(monkeypatch, kernel, lowest_in_the_middle(readings, swept))
-
-    op.request_tune()
-
-    assert len(swept) > 1
-    assert len(readings) == len(swept)
-    assert published == [swept[readings.index(min(readings))]]
+    check_sweep_keeps_lowest_reading(monkeypatch, *_served_kernel(kernel_type, serve))
 
 
 @pytest.mark.smoke
@@ -1121,9 +1105,4 @@ def test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken(
     monkeypatch, kernel_type, serve
 ) -> None:
     """A loop skips a candidate that fails, but not a reading the collector failed to take."""
-    op, kernel = _served_kernel(kernel_type, serve)
-    published = stub_sweep(monkeypatch, kernel, unavailable)
-
-    with pytest.raises(cupti.CUPTIError, match="unavailable"):
-        op.request_tune()
-    assert not published
+    check_sweep_fails_without_reading(monkeypatch, *_served_kernel(kernel_type, serve))

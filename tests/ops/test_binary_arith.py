@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
+from tests.run_device import requires_run_device
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise import (
     AddFwdOp,
@@ -19,7 +20,7 @@ from tileops._ops.elementwise import (
     RemainderFwdOp,
     SubFwdOp,
 )
-from workloads.device import run_device, run_device_available
+from workloads.device import run_device
 from workloads.elementwise import (
     AddBroadcastWorkload,
     BinaryPositiveCase,
@@ -219,7 +220,7 @@ def test_floor_ops_match_torch_on_special_values(a_shape, b_shape, dtype) -> Non
         assert torch.equal(torch.signbit(out[number]), torch.signbit(ref[number]))
 
 
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize(
     "dtype, make_op, ref_fn",
     [
@@ -282,7 +283,7 @@ _DIV_LAYOUTS = [
 ]
 
 
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("a_shape, b_shape", _DIV_LAYOUTS)
 def test_div_matches_torch_bit_for_bit(a_shape, b_shape, dtype) -> None:
@@ -324,7 +325,7 @@ def test_div_matches_torch_bit_for_bit(a_shape, b_shape, dtype) -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("broadcast", [False, True], ids=["same", "column"])
 def test_float16_div_rounds_subnormal_ties_as_torch(broadcast) -> None:
     """float16 division gives torch's quotient where a two-ulp quotient rounds a subnormal
@@ -334,7 +335,7 @@ def test_float16_div_rounds_subnormal_ties_as_torch(broadcast) -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize(
     "a_shape, b_shape",
     [
@@ -585,7 +586,7 @@ _LERP_TENSOR_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("dtype", _LERP_TENSOR_DTYPES)
 def test_lerp_tensor_same_shape(dtype: torch.dtype) -> None:
     """LerpFwdOp matches torch.lerp on same-shape inputs."""
@@ -597,7 +598,7 @@ def test_lerp_tensor_same_shape(dtype: torch.dtype) -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize(
     ("a_shape", "b_shape", "w_shape", "dtype"),
     [
@@ -628,7 +629,7 @@ def test_lerp_tensor_rejects_fp8_dtype() -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 def test_lerp_tensor_dtype_mismatch_rejected() -> None:
     """LerpFwdOp rejects operands whose dtypes disagree."""
     shape = (4, 8)
@@ -646,7 +647,7 @@ def test_lerp_tensor_dtype_mismatch_rejected() -> None:
 # The other dtype and mode pairs run in the 16-bit bit-exact test and test_binary_arith_op's
 # floor_divide cases, which reach the same kernels.
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize(
     "rounding_mode, dtype", [pytest.param("trunc", torch.float32, id="dtype2-trunc")]
 )
@@ -799,7 +800,7 @@ def test_add_bool_broadcast() -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_lerp_tensor_cancellation_uses_float_intermediates(dtype: torch.dtype) -> None:
     """Rounding end-start to the storage dtype can erase a nonzero midpoint."""

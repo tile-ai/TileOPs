@@ -523,19 +523,13 @@ def test_gqa_paged_rope_replays_positions_from_device_lengths() -> None:
     )
     inputs = workload.gen_inputs()
     op = GQAPagedFwdOp(is_causal=True, pos_encoding_mode="rope", rotary_dim=64)
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(stream):
-        op(*inputs)
-    torch.cuda.current_stream().wait_stream(stream)
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        output = op(*inputs)
+    graph = CapturedGraph((op, inputs))
     inputs[4].copy_(torch.tensor([33, 63], device=inputs[0].device, dtype=torch.int32))
     inputs[5][1] = 2
     workload.q_lens, workload.cache_lens = [2, 2], [33, 63]
-    graph.replay()
-    check(workload, op, *inputs, runs=lambda *args: output)
+    # Only the lengths and query boundaries move; the tokens and tables stay.
+    graph.replay(held=[x for i, x in enumerate(inputs) if i not in (4, 5)])
+    check(workload, op, *inputs, runs=lambda *args: graph.outputs[0])
 
 
 @pytest.mark.smoke
@@ -552,14 +546,7 @@ def test_gqa_paged_rope_prefill_replays_rotated_key_channels() -> None:
     inputs = _poisoned_inputs(workload)
     op = GQAPagedFwdOp(**{"is_causal": True, **semantics})
     assert isinstance(_kernel(op, inputs), GQAPagedFwdWSKernel)
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(stream):
-        op(*inputs)
-    torch.cuda.current_stream().wait_stream(stream)
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        output = op(*inputs)
+    graph = CapturedGraph((op, inputs))
     inputs[4].copy_(torch.tensor([250, 180], device=inputs[0].device, dtype=torch.int32))
     inputs[5][1] = 50
     workload.q_lens, workload.cache_lens = [50, 54], [250, 180]
@@ -569,8 +556,9 @@ def test_gqa_paged_rope_prefill_replays_rotated_key_channels() -> None:
         stale = (inputs[3][request, slots // 64], slots % 64)
         inputs[1][stale] = float("nan")
         inputs[2][stale] = float("nan")
-    graph.replay()
-    check(workload, op, *inputs, runs=lambda *args: output)
+    # The lengths, query boundaries and stale cache rows move; the queries and tables stay.
+    graph.replay(held=[x for i, x in enumerate(inputs) if i not in (1, 2, 4, 5)])
+    check(workload, op, *inputs, runs=lambda *args: graph.outputs[0])
 
 
 class GQAPagedDecodeFixture(FixtureBase):
@@ -2040,19 +2028,13 @@ def test_gqa_paged_fp8_split_runs(
     if mode != "graph":
         check(workload, op, *inputs)
         return
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(stream):
-        op(*inputs)
-    torch.cuda.current_stream().wait_stream(stream)
-    cuda_graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(cuda_graph):
-        output = op(*inputs)
+    graph = CapturedGraph((op, inputs))
     v_cache = inputs[2]
     for scale in (1.0, -1.0):
         v_cache.copy_((v_cache.float() * scale).to(FP8))
-        cuda_graph.replay()
-        check(workload, op, *inputs, runs=lambda *args: output)
+        # Only the values move, and the first replay repeats the captured ones.
+        graph.replay(held=[x for x in inputs if scale == 1.0 or x is not v_cache])
+        check(workload, op, *inputs, runs=lambda *args: graph.outputs[0])
 
 
 @pytest.mark.in_tree_kernels

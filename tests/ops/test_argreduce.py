@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
+from tests.ops.reduction_helpers import check_reduction
 from tests.workload_test_base import check
 from tileops._ops.reduction import ArgmaxFwdOp, ArgminFwdOp
 from workloads.device import run_device
@@ -16,11 +17,7 @@ _OPS = {"argmax": ArgmaxFwdOp, "argmin": ArgminFwdOp}
 
 
 def _check(op_kind: str, x: torch.Tensor, dim, keepdim: bool = False) -> None:
-    y = _OPS[op_kind](dim=dim, keepdim=keepdim)(x)
-    ref = getattr(torch, op_kind)(x, dim=dim, keepdim=keepdim)
-    assert y.dtype == torch.int64
-    assert y.shape == ref.shape, f"shape {y.shape} vs ref {ref.shape}"
-    compare_outputs(y, ref, reduction_verification(ref.dtype))
+    check_reduction(_OPS[op_kind](dim=dim, keepdim=keepdim), x, dim=dim, keepdim=keepdim)
 
 
 def _row_cases() -> list:
