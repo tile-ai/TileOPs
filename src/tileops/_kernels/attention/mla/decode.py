@@ -637,38 +637,17 @@ class MLADecodeWSKernel(Kernel, MLADecodeFwdInterface):
 
     @classmethod
     def entry_for(cls, call: MLADecodeCall) -> Entry:
-        return call, lambda: cls(
-            call.batch,
-            call.heads,
-            call.heads_kv,
-            call.seqlen_kv,
-            call.dim,
-            call.pe_dim,
-            call.dtype,
-            device_index=call.device_index,
-        )
+        return call, lambda: cls(call)
 
-    def __init__(
-        self,
-        batch,
-        heads,
-        kv_head_num,
-        seqlen_kv,
-        dim,
-        pe_dim,
-        dtype,
-        config: dict | None = None,
-        *,
-        device_index: int | None = None,
-    ):
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.heads = heads
-        self.kv_head_num = kv_head_num
-        self.seqlen_kv = seqlen_kv
-        self.dim = dim
-        self.pe_dim = pe_dim
-        self.dtype = dtype
+    def __init__(self, call: MLADecodeCall):
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.heads = call.heads
+        self.kv_head_num = call.heads_kv
+        self.seqlen_kv = call.seqlen_kv
+        self.dim = call.dim
+        self.pe_dim = call.pe_dim
+        self.dtype = call.dtype
 
         self.kernel = self._build(
             self.batch,
@@ -680,7 +659,7 @@ class MLADecodeWSKernel(Kernel, MLADecodeFwdInterface):
             self.dtype_str,
         )
 
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -723,10 +702,6 @@ class MLADecodeWSKernel(Kernel, MLADecodeFwdInterface):
             device=q.device,
         )
         return self.program(self._compile)(q, q_pe, k, k_pe, glse, Output_partial)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
 
 
 class MLADecodeMMAKernel(MLADecodeWSKernel):
@@ -882,7 +857,6 @@ class MLADecodeSeesawKernel(Kernel, MLADecodeFwdInterface):
         dim: int,
         pe_dim: int,
         dtype: torch.dtype,
-        config: dict | None = None,
         *,
         device_index: int | None = None,
     ):
@@ -893,13 +867,12 @@ class MLADecodeSeesawKernel(Kernel, MLADecodeFwdInterface):
             dim: Width of the latent, the value.
             pe_dim: Width of the rope part of the key.
             dtype: Query, cache and output dtype.
-            config: Unused; the schedule's geometry is fixed.
             device_index: The device the program is built for, or None for the current one.
         """
         super().__init__(device_index=device_index)
         self.heads, self.dim, self.pe_dim, self.dtype = heads, dim, pe_dim, dtype
         self.sm_count = self.build_target.sm_count
-        self.init_config(config)
+        self.init_config()
         self.program(self._compile, 1)
 
     def _compile(self, cfg: dict, splits: int):

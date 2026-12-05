@@ -2,9 +2,8 @@
 
 One CTA owns ``block_M`` query rows of one KV head. Row ``r`` of a request is
 query position ``r // group`` of head ``r % group`` within the heads sharing
-that KV head. MHA is the ``group == 1`` case; a one-token GQA decode is the
-``seqlen_q == 1`` case. ``MHADecodePagedKernel`` serves MHA paged decode; the
-batch-1 GQA paged kernel builds on this module's programs.
+that KV head. ``MHADecodePagedKernel`` serves MHA paged decode, the ``group == 1``
+case; the batch-1 GQA paged kernel reads its key tile heights.
 """
 
 import itertools
@@ -19,14 +18,14 @@ from tileops._kernels.attention.call_spec import (
     check_head_groups,
 )
 from tileops._kernels.attention.online_softmax import (
-    make_apply_softcap,
     make_online_softmax,
     make_online_softmax_with_mask_guard,
     make_rescale,
 )
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.tiling import align_up
 
 __all__ = ["MHADecodePagedKernel"]
 
@@ -45,23 +44,6 @@ def gqa_decode_paged_block_ns(page_size: int) -> tuple[int, ...]:
     if page_size < 64 and page_size not in block_ns:
         block_ns = (page_size, *block_ns)
     return block_ns
-
-
-def _softmax_scale(dim, sm_scale, softcap):
-    """The score scale, the exp2-domain factor the softmax applies, and whether scores are 0.
-
-    Negative scales are applied before masking; softmax then uses a positive exp2 factor.
-    A zero scale makes every score zero. The kernel then zeroes the scores before the
-    mask and applies a unit factor, so a masked key stays at -inf instead of -inf * 0.
-    """
-    score_scale = dim**-0.5 if sm_scale is None else sm_scale
-    if softcap > 0.0:
-        return score_scale, LOG2E, False
-    if score_scale == 0.0:
-        return score_scale, 1.0, True
-    if score_scale < 0.0:
-        return score_scale, LOG2E, False
-    return score_scale, score_scale * LOG2E, False
 
 
 def _tail_block_n(block_N: int) -> int:
@@ -129,13 +111,12 @@ def _shared_bytes(config: dict, dim: int, element: int, arch: int) -> int:
         *2 * (tail_n * dim * element,),
         *weights,
     )
-    return sum(-(-size // 1024) * 1024 for size in buffers)
+    return sum(align_up(size, 1024) for size in buffers)
 
 
 def _make_tile_steps(
-    block_M, block_N, num_stages, dim, dtype, page_size, group, seqlen_q, is_causal, sm_scale,
-    softcap,
-):  # fmt: skip
+    block_M, block_N, num_stages, dim, dtype, page_size, group, seqlen_q, is_causal
+):
     """The macros both variants share: the Q gather and the key scan.
 
     Full tiles run pipelined at ``block_N`` rows. The tile crossing the cache end runs
@@ -143,7 +124,7 @@ def _make_tile_steps(
     zeros past the cache: a non-finite value there would survive a zero weight.
     """
     accum_dtype = "float"
-    score_scale, softmax_scale, zero_scores = _softmax_scale(dim, sm_scale, softcap)
+    softmax_scale = dim**-0.5 * LOG2E
     # A causal mask can hide a whole tile from a query row.
     make_softmax = make_online_softmax_with_mask_guard if is_causal else make_online_softmax
     rescale = make_rescale(block_M, dim)
@@ -160,11 +141,6 @@ def _make_tile_steps(
 
     def make_tile_step(tile_n, crosses_cache_end):
         online_softmax = make_softmax(softmax_scale, accum_dtype, block_M, tile_n)
-        apply_softcap = (
-            make_apply_softcap(score_scale, softcap, accum_dtype, block_M, tile_n)
-            if softcap > 0.0
-            else None
-        )
 
         @T.macro
         def tile_step(
@@ -200,15 +176,7 @@ def _make_tile_steps(
             else:
                 T.copy(V[base : base + tile_n, kv_head, :], V_shared)
             T.clear(acc_s)
-            # The GEMM runs even for zero scores: it fixes the layout the row statistics share.
             T.gemm(Q_shared, K_shared, acc_s, transpose_B=True, policy=T.GemmWarpPolicy.FullRow)
-            if zero_scores:
-                T.clear(acc_s)
-            elif softcap <= 0.0 and score_scale < 0.0:
-                for i, j in T.Parallel(block_M, tile_n):
-                    acc_s[i, j] *= score_scale
-            if softcap > 0.0:
-                apply_softcap(acc_s)
             if is_causal:
                 # Causal queries sit at the end of the cache.
                 for i, j in T.Parallel(block_M, tile_n):
@@ -275,8 +243,6 @@ def gqa_decode_paged_kernel(
     page_size,
     max_pages_per_req,
     is_causal,
-    sm_scale,
-    softcap,
     dtype,
     split=False,
 ):
@@ -285,14 +251,14 @@ def gqa_decode_paged_kernel(
     accum_dtype = "float"
     group = heads // heads_kv
     rows = seqlen_q * group
-    _, softmax_scale, _ = _softmax_scale(dim, sm_scale, softcap)
+    softmax_scale = dim**-0.5 * LOG2E
 
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _func(block_M, block_N, num_stages, threads, num_split=1):
         shape_q = [batch, seqlen_q, heads, dim]
@@ -302,9 +268,8 @@ def gqa_decode_paged_kernel(
         tail_n = _tail_block_n(block_N)
         alloc_weights = _weights_alloc(threads)
         load_q, scan_keys, visible_end = _make_tile_steps(
-            block_M, block_N, num_stages, dim, dtype, page_size, group, seqlen_q, is_causal,
-            sm_scale, softcap,
-        )  # fmt: skip
+            block_M, block_N, num_stages, dim, dtype, page_size, group, seqlen_q, is_causal
+        )
         # The table's capacity splits into equal runs of whole key tiles, the last split
         # taking the remainder.
         capacity_tiles = max_pages_per_req * page_size // block_N
@@ -412,7 +377,7 @@ def gqa_decode_paged_kernel(
         # A one-dimensional fragment has a layout only when every thread owns the same
         # number of its elements, so the accumulator spans the head dim rounded up to a
         # multiple of the thread count.
-        combine_width = -(-dim // combine_threads) * combine_threads
+        combine_width = align_up(dim, combine_threads)
 
         @T.macro
         def combine(
@@ -517,9 +482,7 @@ class MHADecodePagedKernel(Kernel, MHAPagedDecodeFwdInterface):
             call.is_causal and call.max_seqlen_q > 1,
             call.dtype,
         )
-        extra = dict(sm_scale=call.sm_scale, softcap=call.softcap)
-        identity = (*args, *extra.values(), index)
-        return identity, lambda: cls(*args, **extra, device_index=index)
+        return (*args, index), lambda: cls(*args, device_index=index)
 
     def __init__(
         self,
@@ -533,9 +496,6 @@ class MHADecodePagedKernel(Kernel, MHAPagedDecodeFwdInterface):
         max_pages_per_req,
         is_causal,
         dtype="float16",
-        sm_scale: float | None = None,
-        softcap: float = 0.0,
-        config: dict | None = None,
         device_index: int | None = None,
     ):
         super().__init__(device_index=device_index)
@@ -556,14 +516,8 @@ class MHADecodePagedKernel(Kernel, MHAPagedDecodeFwdInterface):
         self.max_pages_per_req = max_pages_per_req
         self.is_causal = is_causal
         self.dtype = dtype
-        self.sm_scale = dim**-0.5 if sm_scale is None else sm_scale
-        self.softcap = softcap
         self.rows = seqlen_q * (heads // heads_kv)
         self._supported_block_ns = gqa_decode_paged_block_ns(page_size)
-        if config is not None:
-            block_n = config.get("block_N")
-            if block_n is not None and block_n not in self._supported_block_ns:
-                raise ValueError(f"block_N={block_n} is not supported for page_size={page_size}")
 
         self._builder_args = (
             self.batch,
@@ -575,14 +529,12 @@ class MHADecodePagedKernel(Kernel, MHAPagedDecodeFwdInterface):
             self.page_size,
             self.max_pages_per_req,
             self.is_causal,
-            self.sm_scale,
-            self.softcap,
             self.dtype_str,
         )
         # autotune targets the split kernel
         self.kernel = gqa_decode_paged_kernel(*self._builder_args, split=True)
         self._supply_prog = self._make_supply_prog()
-        self.init_config(config)
+        self.init_config()
 
     def _make_supply_prog(self):
         """Create a supply_prog that handles int32 tensor parameters for paged attention."""

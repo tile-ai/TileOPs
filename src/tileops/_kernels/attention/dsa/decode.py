@@ -8,7 +8,7 @@ import torch
 
 from tileops._kernels.attention.call_spec import DSADecodeCall, SparseMLADecodeFwdInterface
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, LOG2E
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 
 __all__ = ["DSADecodeBasicKernel", "DSADecodeKernel", "DSADecodeKernelBase"]
@@ -21,41 +21,26 @@ class DSADecodeKernelBase(Kernel, SparseMLADecodeFwdInterface):
     # The builder __init__ compiles from, or None for a kernel that builds at launch.
     _build: ClassVar[Callable | None] = None
 
-    def __init__(
-        self,
-        batch: int,
-        seq_len: int,
-        seq_len_kv: int,
-        heads: int,
-        dim: int,
-        tail_dim: int,
-        dtype: torch.dtype,
-        topk: int,
-        kv_stride: int,
-        q_start_index_s: int,
-        kv_group: int,
-        sm_scale: float | None,
-        is_causal: bool,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.seq_len = seq_len
-        self.seq_len_kv = seq_len_kv
-        self.heads = heads
-        self.dim = dim
-        self.tail_dim = tail_dim
-        self.dtype = dtype
-        self.topk = topk
-        self.kv_stride = kv_stride
-        self.q_start_index_s = q_start_index_s
-        self.kv_group = kv_group
-        self.sm_scale = sm_scale
-        self.is_causal = is_causal
+    def __init__(self, call: DSADecodeCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.seq_len = call.seq_len
+        self.seq_len_kv = call.seq_len_kv
+        self.heads = call.heads
+        self.dim = call.dim
+        self.tail_dim = call.tail_dim
+        self.dtype = call.dtype
+        self.topk = call.topk
+        self.kv_stride = call.kv_stride
+        self.q_start_index_s = call.q_start_index_s
+        self.kv_group = call.kv_group
+        self.sm_scale = call.sm_scale
+        self.is_causal = call.is_causal
         if self._build is not None:
             self.kernel = self._build(
-                batch, seq_len, seq_len_kv, heads, dim, tail_dim, topk, kv_stride,
-                q_start_index_s, kv_group, sm_scale, is_causal, self.dtype_str,
+                self.batch, self.seq_len, self.seq_len_kv, self.heads, self.dim, self.tail_dim,
+                self.topk, self.kv_stride, self.q_start_index_s, self.kv_group, self.sm_scale,
+                self.is_causal, self.dtype_str,
             )  # fmt: skip
             self.init_config()
 
@@ -74,28 +59,12 @@ class DSADecodeKernelBase(Kernel, SparseMLADecodeFwdInterface):
     @classmethod
     def entry_for(cls, call: DSADecodeCall) -> Entry:
         """The call spec is the identity; the kernel is built on its device."""
-        return call, lambda: cls(
-            call.batch,
-            call.seq_len,
-            call.seq_len_kv,
-            call.heads,
-            call.dim,
-            call.tail_dim,
-            call.dtype,
-            call.topk,
-            call.kv_stride,
-            call.q_start_index_s,
-            call.kv_group,
-            call.sm_scale,
-            call.is_causal,
-            device_index=call.device_index,
-            **cls.entry_options(call),
-        )
+        return call, lambda: cls(call, **cls.entry_options(call))
 
     @classmethod
     def entry_options(cls, call: DSADecodeCall) -> dict:
-        """The keywords past the shape that the constructor takes for `call`."""
-        return {"has_attn_sink": call.has_attn_sink} if cls.serves_attn_sink else {}
+        """The keywords past the call that the constructor takes for `call`."""
+        return {}
 
     @staticmethod
     def shape_refusal(
@@ -657,14 +626,14 @@ class DSADecodeBasicKernel(DSADecodeKernelBase):
         reason = cls.shape_refusal(
             call.dim, call.tail_dim, call.heads, call.kv_group, call.is_causal
         )
-        limit = BLOCK_SHARED_BYTES_OPT_IN.get(call.arch)
+        limit = call.smem_budget
         if reason is not None:
             return reason
-        if limit is not None:
+        if limit:
             head_kv = call.heads // call.kv_group
             itemsize = call.dtype.itemsize
             config = cls._default_config_for(
-                call.arch, head_kv, call.dim, call.tail_dim, itemsize, call.topk
+                call.arch, limit, head_kv, call.dim, call.tail_dim, itemsize, call.topk
             )
             need = cls._shared_bytes(
                 cls.heads_per_block(head_kv, config["block_h"]),
@@ -689,17 +658,24 @@ class DSADecodeBasicKernel(DSADecodeKernelBase):
 
     @classmethod
     def _default_config_for(
-        cls, arch: int, head_kv: int, dim: int, tail_dim: int, itemsize: int, topk: int
+        cls,
+        arch: int,
+        limit: int,
+        head_kv: int,
+        dim: int,
+        tail_dim: int,
+        itemsize: int,
+        topk: int,
     ) -> dict:
-        """The config this kernel builds on *arch*, which its region is sized for."""
+        """The config this kernel builds on *arch* with *limit* bytes of shared memory a block,
+        which its region is sized for."""
         block_i = 64 if arch >= 90 else 32
         threads = 128
-        limit = BLOCK_SHARED_BYTES_OPT_IN.get(arch)
         block_h = next(
             (
                 h
                 for h in (64, 32)
-                if limit is None
+                if not limit
                 or cls._shared_bytes(
                     cls.heads_per_block(head_kv, h),
                     dim,
@@ -739,6 +715,7 @@ class DSADecodeBasicKernel(DSADecodeKernelBase):
     def default_config(self) -> dict:
         return self._default_config_for(
             self.build_target.arch,
+            self.build_target.smem_budget,
             self.heads // self.kv_group,
             self.dim,
             self.tail_dim,

@@ -18,7 +18,7 @@ from tileops._kernels.attention.gqa.decode import (
     GQADecodeKernel,
     gqa_decode_kernel,
 )
-from tileops._kernels.attention.gqa.decode_bs1_common import (
+from tileops._kernels.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     RING_DEPTH,
     allocate_partials,
@@ -179,7 +179,7 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
         num_tiles = (real_seqlen_kv + block_n - 1) // block_n
         split_capacity = max(
             1,
-            min(self._CTX_SPLIT_CANDIDATES[-1], self._TARGET_PARTIAL_CTAS // self.groups),
+            min(self._CTX_SPLIT_CANDIDATES[-1], self._TARGET_PARTIAL_CTAS // self.heads_kv),
         )
         selected = 1
         for ctx_splits in self._CTX_SPLIT_CANDIDATES:
@@ -194,8 +194,6 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
     def refusal(cls, call: AttentionCall) -> str | None:
         """The calls :attr:`AttentionCall.dense_decode_program` names ``"batch1"``, within
         the group and head dimension one 64-row consumer tile holds."""
-        if call.return_lse:
-            return "does not return the log-sum-exp"
         if call.dense_decode_program != "batch1":
             return "does not serve this call"
         if call.heads // call.heads_kv > 64 or call.dim > 128:
@@ -218,7 +216,6 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
         dtype="float16",
         sm_scale: float | None = None,
         softcap: float = 0.0,
-        config: dict | None = None,
         *,
         fuse_rope: bool = False,
         max_position: int = 1,
@@ -231,7 +228,7 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
         self.has_sinks = has_sinks
         self.batch = batch
         self.heads = heads
-        self.groups = heads_kv
+        self.heads_kv = heads_kv
         self.seqlen_kv = seq_len_kv
         self.dim = dim
         self.dtype = dtype
@@ -241,8 +238,8 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
         self.max_position = max_position
         self.rotary_dim = rotary_dim
         self.rope_layout = rope_layout
-        check_head_groups(self.heads, self.groups)
-        self.init_config(config)
+        check_head_groups(self.heads, self.heads_kv)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -287,7 +284,7 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
         return gqa_decode_kernel(
             self.batch,
             self.heads,
-            self.groups,
+            self.heads_kv,
             self.dim,
             self.sm_scale,
             self.softcap,
@@ -306,7 +303,7 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
         return gqa_decode_bs1_ctx_kernel(
             self.batch,
             self.heads,
-            self.groups,
+            self.heads_kv,
             self.dim,
             self.sm_scale,
             self.softcap,

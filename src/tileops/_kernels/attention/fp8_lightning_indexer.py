@@ -1,6 +1,4 @@
-import dataclasses
 import itertools
-from abc import abstractmethod
 
 import tilelang
 import torch
@@ -8,74 +6,19 @@ from tilelang import language as T
 from tilelang.layout import make_swizzled_layout
 
 from tileops._csrc import csrc_include
-from tileops._kernels.attention.dsa.decode_ws import mark_role_branches
+from tileops._kernels.attention.call_spec import (
+    FP8LightningIndexerCall,
+    FP8LightningIndexerFwdInterface,
+)
+from tileops._kernels.attention.ws_roles import mark_role_branches
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import SETMAXNREG_GRANULARITY, SM90_REGISTERS
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 
 __all__ = [
-    "FP8LightningIndexerCall",
-    "FP8LightningIndexerFwdInterface",
     "FP8LightningIndexerKernel",
     "FP8LightningIndexerWSKernel",
 ]
-
-
-@dataclasses.dataclass(frozen=True)
-class FP8LightningIndexerCall(CallSpec):
-    """One lightning-indexer call over FP8 index keys."""
-
-    batch: int = 0
-    seq_len: int = 0
-    heads: int = 0
-    index_dim: int = 0
-    seq_len_kv: int = 0
-    kv_group: int = 0
-    clean_logits: bool = True
-    check_scale_sign: bool = True
-
-
-class FP8LightningIndexerFwdInterface(KernelInterface):
-    """Lightning-indexer logits over FP8 index keys."""
-
-    request = FP8LightningIndexerCall
-
-    @abstractmethod
-    def forward(
-        self,
-        IndexQ: torch.Tensor,
-        IndexK: torch.Tensor,
-        IndexKScale: torch.Tensor,
-        Weights: torch.Tensor,
-        CuSeqLenKS: torch.Tensor,
-        CuSeqLenKE: torch.Tensor,
-    ) -> torch.Tensor:
-        """Score each key inside its query's window; nothing is written in place.
-
-        The logit of query ``s`` and key ``t`` of group ``g`` sums ``Weights[s, h]`` times
-        ``relu((IndexQ[s, h] . IndexK[t, g]) * IndexKScale[t, g])`` over the heads of group
-        ``g``. Where ``call.clean_logits``, a key outside ``[CuSeqLenKS[s], CuSeqLenKE[s])``
-        is set to negative infinity; otherwise its slot holds whatever the scan left.
-        Nothing is written in place, and the output aliases no input.
-
-        Every tensor is on ``call.device``, contiguous and row-major in the axis order
-        given; the op makes them contiguous before the call.
-
-        Args:
-            IndexQ: ``float8_e4m3fn``
-                ``(call.batch, call.seq_len, call.heads, call.index_dim)``.
-            IndexK: ``float8_e4m3fn``
-                ``(call.batch, call.seq_len_kv, call.kv_group, call.index_dim)``.
-            IndexKScale: ``float32`` ``(call.batch, call.seq_len_kv, call.kv_group)``.
-            Weights: ``float32`` ``(call.seq_len, call.heads)``.
-            CuSeqLenKS: ``int32`` ``(call.seq_len,)``, the first key of each window.
-            CuSeqLenKE: ``int32`` ``(call.seq_len,)``, one past the last key.
-
-        Returns:
-            A new contiguous ``float32``
-            ``(call.batch, call.seq_len, call.seq_len_kv, call.kv_group)`` logit tensor.
-        """
 
 
 @target_cache(maxsize=32)
@@ -259,23 +202,7 @@ def _clean_logits_(
 class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
     """FP8 lightning indexer: per-query logits over an fp8-quantized index cache.
 
-    Args:
-        batch: Batch size.
-        seq_len: Query sequence length.
-        heads: Number of index heads.
-        index_dim: Index head dimension.
-        seq_len_kv: Key/value sequence length.
-        kv_group: Number of key/value groups.
-        clean_logits: Whether to set the logits to ``-inf`` outside each query's
-            ``[cu_seqlen_ks, cu_seqlen_ke)`` window.
-        dtype: Torch dtype of the quantized index tensors. The tensor-core
-            path this kernel emits accepts ``torch.float8_e4m3fn`` only; the
-            weights, scales and logits are fixed at ``torch.float32``.
-        config: Optional dict with "block_N", "num_stages", "threads" and
-            "block_Q".
-
-    Raises:
-        ValueError: If *dtype* is not ``torch.float8_e4m3fn``.
+    The index tensors are ``float8_e4m3fn``; the weights, scales and logits are ``float32``.
     """
 
     supported_archs: list[int] = [89, 90]
@@ -329,45 +256,18 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
 
     @classmethod
     def entry_for(cls, call: FP8LightningIndexerCall) -> Entry:
-        return call, lambda: cls(
-            call.batch,
-            call.seq_len,
-            call.heads,
-            call.index_dim,
-            call.seq_len_kv,
-            call.kv_group,
-            call.clean_logits,
-            check_scale_sign=call.check_scale_sign,
-        )
+        return call, lambda: cls(call)
 
-    def __init__(
-        self,
-        batch,
-        seq_len,
-        heads,
-        index_dim,
-        seq_len_kv,
-        kv_group,
-        clean_logits=True,
-        dtype: torch.dtype = torch.float8_e4m3fn,
-        config: dict | None = None,
-        *,
-        check_scale_sign: bool = True,
-    ):
+    def __init__(self, call: FP8LightningIndexerCall):
         super().__init__()
-        if dtype != torch.float8_e4m3fn:
-            raise ValueError(
-                f"FP8LightningIndexerKernel indexes float8_e4m3fn tensors, got {dtype}"
-            )
-        self.dtype = dtype
-        self.batch = batch
-        self.seq_len = seq_len
-        self.heads = heads
-        self.index_dim = index_dim
-        self.seq_len_kv = seq_len_kv
-        self.kv_group = kv_group
-        self.clean_logits = clean_logits
-        self.config = config
+        self.dtype = torch.float8_e4m3fn
+        self.batch = call.batch
+        self.seq_len = call.seq_len
+        self.heads = call.heads
+        self.index_dim = call.index_dim
+        self.seq_len_kv = call.seq_len_kv
+        self.kv_group = call.kv_group
+        self.clean_logits = call.clean_logits
 
         self.kernel = _fp8_lightning_indexer_kernel(
             self.batch,
@@ -376,10 +276,10 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
             self.index_dim,
             self.seq_len_kv,
             self.kv_group,
-            check_scale_sign,
+            call.check_scale_sign,
         )
 
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -806,50 +706,31 @@ class FP8LightningIndexerWSKernel(Kernel, FP8LightningIndexerFwdInterface):
         splits = cls.splits_for(call)
         partial_wave = cls.partial_wave_for(call)
         index = call.device_index
-        return (call, splits, partial_wave, index), lambda: cls(
-            call.batch,
-            call.seq_len,
-            call.heads,
-            call.index_dim,
-            call.seq_len_kv,
-            call.clean_logits,
-            splits,
-            partial_wave,
-            device_index=index,
-            check_scale_sign=call.check_scale_sign,
-        )
+        return (call, splits, partial_wave, index), lambda: cls(call, splits, partial_wave)
 
     def __init__(
         self,
-        batch: int,
-        seq_len: int,
-        heads: int,
-        index_dim: int,
-        seq_len_kv: int,
-        clean_logits: bool = True,
+        call: FP8LightningIndexerCall,
         splits: int = 1,
         partial_wave: tuple[int, int] | None = None,
-        device_index: int | None = None,
-        *,
-        check_scale_sign: bool = True,
     ) -> None:
-        super().__init__(device_index=device_index)
+        super().__init__(device_index=call.device_index)
         self.dtype = torch.float8_e4m3fn
-        self.batch = batch
-        self.seq_len = seq_len
-        self.heads = heads
-        self.index_dim = index_dim
-        self.seq_len_kv = seq_len_kv
-        self.clean_logits = clean_logits
+        self.batch = call.batch
+        self.seq_len = call.seq_len
+        self.heads = call.heads
+        self.index_dim = call.index_dim
+        self.seq_len_kv = call.seq_len_kv
+        self.clean_logits = call.clean_logits
         if partial_wave is None:
             self.launch_args = (0, 0, 0)  # unread
         else:
             whole, pieces = partial_wave
-            tiles = -(-seq_len_kv // 64)
+            tiles = -(-call.seq_len_kv // 64)
             self.launch_args = (whole, pieces.bit_length() - 1, -(-tiles // pieces))
         self.splits = splits
         self.partial_wave = partial_wave
-        self.check_scale_sign = check_scale_sign
+        self.check_scale_sign = call.check_scale_sign
         self.program(self._compile)
 
     def _compile(self, cfg: dict):

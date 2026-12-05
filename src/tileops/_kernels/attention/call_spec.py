@@ -19,11 +19,17 @@ __all__ = [
     "DSADecodeCall",
     "DSAPagedCall",
     "DSAPagedFwdInterface",
+    "FP8LightningIndexQueryCall",
+    "FP8LightningIndexQueryFwdInterface",
+    "FP8LightningIndexerCall",
+    "FP8LightningIndexerFwdInterface",
     "GQABwdInterface",
     "GQADenseFwdInterface",
     "GQAPagedFwdInterface",
     "GQAPreprocessBwdInterface",
     "GQAVarlenFwdInterface",
+    "GatedPoolCompressCall",
+    "GatedPoolCompressFwdInterface",
     "MHAPagedDecodeFwdInterface",
     "MLABwdCall",
     "MLADecodeCall",
@@ -42,9 +48,13 @@ __all__ = [
     "NSACompressedFwdInterface",
     "NSAFwdInterface",
     "NSATopKFwdInterface",
+    "PagedKVCacheGatherCall",
+    "PagedKVCacheGatherFwdInterface",
     "PagedKVCacheWriteCall",
     "PagedKVCacheWriteFwdInterface",
     "SparseMLADecodeFwdInterface",
+    "TopKSelectCall",
+    "TopKSelectFwdInterface",
     "check_head_groups",
 ]
 
@@ -1132,4 +1142,254 @@ class MLAKVCacheWriteFwdInterface(KernelInterface):
 
         Returns:
             ``None``; the cache is mutated and no other tensor is touched.
+        """
+
+
+@dataclasses.dataclass(frozen=True)
+class FP8LightningIndexerCall(CallSpec):
+    """One lightning-indexer call over FP8 index keys."""
+
+    batch: int = 0
+    seq_len: int = 0
+    heads: int = 0
+    index_dim: int = 0
+    seq_len_kv: int = 0
+    kv_group: int = 0
+    clean_logits: bool = True
+    check_scale_sign: bool = True
+
+
+class FP8LightningIndexerFwdInterface(KernelInterface):
+    """Lightning-indexer logits over FP8 index keys."""
+
+    request = FP8LightningIndexerCall
+
+    @abstractmethod
+    def forward(
+        self,
+        IndexQ: torch.Tensor,
+        IndexK: torch.Tensor,
+        IndexKScale: torch.Tensor,
+        Weights: torch.Tensor,
+        CuSeqLenKS: torch.Tensor,
+        CuSeqLenKE: torch.Tensor,
+    ) -> torch.Tensor:
+        """Score each key inside its query's window; nothing is written in place.
+
+        The logit of query ``s`` and key ``t`` of group ``g`` sums ``Weights[s, h]`` times
+        ``relu((IndexQ[s, h] . IndexK[t, g]) * IndexKScale[t, g])`` over the heads of group
+        ``g``. Where ``call.clean_logits``, a key outside ``[CuSeqLenKS[s], CuSeqLenKE[s])``
+        is set to negative infinity; otherwise its slot holds whatever the scan left.
+        Nothing is written in place, and the output aliases no input.
+
+        Every tensor is on ``call.device``, contiguous and row-major in the axis order
+        given; the op makes them contiguous before the call.
+
+        Args:
+            IndexQ: ``float8_e4m3fn``
+                ``(call.batch, call.seq_len, call.heads, call.index_dim)``.
+            IndexK: ``float8_e4m3fn``
+                ``(call.batch, call.seq_len_kv, call.kv_group, call.index_dim)``.
+            IndexKScale: ``float32`` ``(call.batch, call.seq_len_kv, call.kv_group)``.
+            Weights: ``float32`` ``(call.seq_len, call.heads)``.
+            CuSeqLenKS: ``int32`` ``(call.seq_len,)``, the first key of each window.
+            CuSeqLenKE: ``int32`` ``(call.seq_len,)``, one past the last key.
+
+        Returns:
+            A new contiguous ``float32``
+            ``(call.batch, call.seq_len, call.seq_len_kv, call.kv_group)`` logit tensor.
+        """
+
+
+@dataclasses.dataclass(frozen=True)
+class FP8LightningIndexQueryCall(CallSpec):
+    """Heads, head width, rotary half width, the weights' dtype and whether the table offset
+    is a tensor; the token count and the table's rows are dynamic in every kernel."""
+
+    heads: int = 0
+    head_dim: int = 0
+    rotary_half: int = 0
+    weights_dtype: torch.dtype = torch.bfloat16
+    offset_tensor: bool = False
+
+
+class FP8LightningIndexQueryFwdInterface(KernelInterface):
+    """The FP8 queries and folded head weights of the lightning indexer."""
+
+    request = FP8LightningIndexQueryCall
+
+    @abstractmethod
+    def forward(
+        self,
+        q: torch.Tensor,
+        weights: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        seqlen_offsets: int | torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Quantize each head row of *q*; nothing is written in place.
+
+        Token ``s`` reads table row ``s + seqlen_offsets``. A head row rotates its trailing
+        ``2 * call.rotary_half`` columns by adjacent pairs, takes the Hadamard transform scaled
+        by ``1 / sqrt(call.head_dim)``, is fake-quantized to e2m1 per 32 columns under
+        power-of-two scales, and is quantized to e4m3 under its power-of-two scale, whose
+        product with the row's weight is its folded weight.
+
+        Args:
+            q: bfloat16 ``(S, call.heads, call.head_dim)``, contiguous.
+            weights: ``call.weights_dtype`` ``(S, call.heads)``, contiguous.
+            cos: float32 ``(P, call.rotary_half)``, contiguous.
+            sin: float32 ``(P, call.rotary_half)``, contiguous.
+            seqlen_offsets: An int from 0 to ``P - S``, or int32 ``(1,)`` where
+                ``call.offset_tensor``, a token whose row falls outside the tables reading
+                its nearest row.
+
+        Returns:
+            New contiguous ``(index_q, index_weights)``: float8_e4m3fn shaped as *q* and
+            float32 shaped as *weights*.
+        """
+
+
+@dataclasses.dataclass(frozen=True)
+class PagedKVCacheGatherCall(CallSpec):
+    """The cache layout and optional metadata of one gather; lengths remain device data."""
+
+    batch: int = 0
+    num_pages: int = 0
+    page_size: int = 0
+    table_width: int = 0
+    row_width: int = 0
+    dtype: torch.dtype | None = None
+    out_dtype: torch.dtype | None = None
+    has_starts: bool = False
+    total_tokens: int = 0
+
+
+class PagedKVCacheGatherFwdInterface(KernelInterface):
+    """Write contiguous packed rows from the logical ranges named by the page table."""
+
+    request = PagedKVCacheGatherCall
+
+    @abstractmethod
+    def forward(self, dst, cache, block_table, cu_seq_lens, seq_starts=None, scale=None) -> None:
+        """Gather on call.device; all tensors are contiguous.
+
+        Args:
+            dst: Write-only [total_tokens, *row_shape] in call.out_dtype; returns no tensor.
+            cache: Read-only [num_pages, page_size, *row_shape] in call.dtype.
+            block_table: Physical page ids, int32 [batch, table_width].
+            cu_seq_lens: Packed row offsets, int32 [batch + 1], ending at total_tokens.
+            seq_starts: Optional int32 [batch] logical start positions; absent means zero.
+            scale: FP32 [1] multiplier, present exactly when call.dtype is FP8 E4M3.
+        """
+
+
+@dataclasses.dataclass(frozen=True)
+class GatedPoolCompressCall(CallSpec):
+    """One gated pooling of packed tokens into an entry every ``ratio`` positions."""
+
+    ratio: int = 0
+    overlap: bool = False
+    dim: int = 0
+    dtype: torch.dtype | None = None
+
+
+class GatedPoolCompressFwdInterface(KernelInterface):
+    """The softmax-gated sum of every window of ``ratio`` positions, and the state it leaves."""
+
+    request = GatedPoolCompressCall
+
+    @abstractmethod
+    def forward(
+        self,
+        kv: torch.Tensor,
+        score: torch.Tensor,
+        ape: torch.Tensor,
+        kv_state: torch.Tensor,
+        score_state: torch.Tensor,
+        cu_seqlens: torch.Tensor,
+        start_pos: torch.Tensor,
+        state_slots: torch.Tensor,
+    ) -> "tuple[torch.Tensor, torch.Tensor]":
+        """Pool the windows the packed tokens close and write their state rows in place.
+
+        Request ``i`` holds tokens ``cu_seqlens[i]:cu_seqlens[i + 1]`` at positions from
+        ``start_pos[i]``. The token at position ``p`` with ``(p + 1) % call.ratio == 0``
+        closes a window: per channel, the softmax over the window's positions of
+        ``score + ape`` in float32, the weights and their products with ``kv`` rounded to
+        ``call.dtype``, summed in float32 and rounded to bfloat16. With ``call.overlap`` the
+        window also takes the first ``call.dim`` channels of the previous window's
+        positions, its own giving the last ``call.dim``. Positions before ``start_pos[i]``
+        come from the ring of slot ``state_slots[i]``, row ``p % (c * ratio)``; the call
+        writes the rows of the request's last ``c * ratio`` positions.
+
+        Args:
+            kv: ``(T_q, c * call.dim)`` in ``call.dtype``, its channels contiguous and its
+                rows any stride apart.
+            score: As ``kv``.
+            ape: ``(call.ratio, c * call.dim)`` in ``call.dtype``, contiguous.
+            kv_state: ``(NS, c * call.ratio, c * call.dim)`` float32, contiguous; written.
+            score_state: As ``kv_state``, holding ``score + ape``; written.
+            cu_seqlens: ``(N + 1,)`` int32 packed offsets.
+            start_pos: ``(N,)`` int32 first position of each request.
+            state_slots: ``(N,)`` int32 state slot of each request.
+
+        Returns:
+            ``entries`` ``(T_q, call.dim)`` bfloat16, defined at the closing tokens, and
+            ``valid`` ``(T_q,)`` bool, true at them.
+        """
+
+
+@dataclasses.dataclass(frozen=True)
+class TopKSelectCall(CallSpec):
+    """One windowed top-k selection over a $[B \\times S \\times S\\_kv \\times G]$ score tensor."""
+
+    batch: int = 0
+    seq_len: int = 0
+    seq_len_kv: int = 0
+    kv_group: int = 0
+    topk: int = 0
+    fill_value: int | None = None
+    offset_tensor: bool = False
+    dtype: torch.dtype | None = None
+    out_dtype: torch.dtype | None = None
+
+
+class TopKSelectFwdInterface(KernelInterface):
+    """The highest-scoring key positions of each query row's own window."""
+
+    request = TopKSelectCall
+
+    @abstractmethod
+    def forward(
+        self,
+        index_score: torch.Tensor,
+        starts: torch.Tensor,
+        ends: torch.Tensor,
+        offset: int | torch.Tensor = 0,
+    ) -> torch.Tensor:
+        """Select each row's top ``call.topk`` keys; nothing is written in place.
+
+        Row ``(b, s, g)`` selects from ``index_score[b, s, starts[b, s]:ends[b, s], g]``. The
+        positions come back in no particular order along the ``topk`` axis, and a window
+        holding fewer than ``call.topk`` positions fills the rest with ``call.fill_value``,
+        ``call.seq_len_kv`` when that is ``None``. Each selected position comes back plus
+        ``offset``, a filled slot does not. ``call.topk`` may exceed ``call.seq_len_kv``.
+        Nothing is written in place, and the output aliases no input.
+
+        Args:
+            index_score: The scores,
+                ``(call.batch, call.seq_len, call.seq_len_kv, call.kv_group)`` in
+                ``call.dtype`` on ``call.device``, contiguous in that axis order.
+            starts: The first key of each window, ``int32``
+                ``(call.batch, call.seq_len)`` on ``call.device``, contiguous.
+            ends: One past the last key of each window, in the same shape, dtype, device
+                and layout.
+            offset: Added to each selected position: an ``int``, or, when
+                ``call.offset_tensor``, an ``int32`` ``(call.batch,)`` tensor on
+                ``call.device`` holding each batch row's.
+
+        Returns:
+            A new contiguous ``(call.batch, call.seq_len, call.kv_group, call.topk)`` tensor
+            in ``call.out_dtype`` on ``call.device``.
         """

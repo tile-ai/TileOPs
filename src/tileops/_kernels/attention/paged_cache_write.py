@@ -166,7 +166,6 @@ class PagedKVCacheWriteKernel(Kernel, PagedKVCacheWriteFwdInterface):
         page_size: int,
         dtype: torch.dtype,
         cache_dtype: torch.dtype,
-        config: dict | None = None,
         device_index: int | None = None,
     ):
         """Build the program for one page pool geometry.
@@ -178,7 +177,6 @@ class PagedKVCacheWriteKernel(Kernel, PagedKVCacheWriteFwdInterface):
             page_size: Rows in a page.
             dtype: Torch dtype of the rows the call passes in.
             cache_dtype: Torch dtype of the page pool; float8_e4m3fn quantizes on write.
-            config: Threads per block, or None for ``default_config``.
             device_index: The device the program is built for, or None for the current one.
         """
         super().__init__(device_index=device_index)
@@ -187,7 +185,7 @@ class PagedKVCacheWriteKernel(Kernel, PagedKVCacheWriteFwdInterface):
         self.physical_tokens = num_pages * page_size
         self.quantized = cache_dtype == torch.float8_e4m3fn
         self.kernel = self._builder(self.row_width, self.row_width)
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self):

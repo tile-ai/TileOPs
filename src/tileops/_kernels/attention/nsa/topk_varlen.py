@@ -587,49 +587,21 @@ class NSATopKVarlenKernel(Kernel, NSATopKFwdInterface):
 
     @classmethod
     def entry_for(cls, call: NSACall) -> Entry:
-        return call, lambda: cls(
-            seq_num=call.batch,
-            c_seq_len=call.c_seq_len,
-            heads=call.heads,
-            dim=call.dim,
-            chunk_num=call.chunk_num,
-            group=call.heads // call.heads_kv,
-            scale=call.scale,
-            selected_block_num=call.selected_blocks,
-            bs=call.block_size,
-            dtype=call.dtype,
-            accum_dtype=torch.float32,
-        )
+        return call, lambda: cls(call)
 
-    def __init__(
-        self,
-        seq_num: int,
-        c_seq_len: int,
-        heads: int,
-        dim: int,
-        chunk_num: int,
-        group: int,
-        scale: float,
-        selected_block_num: int,
-        bs: int,
-        dtype: torch.dtype,
-        accum_dtype: torch.dtype,
-        config: dict | None = None,
-    ) -> None:
+    def __init__(self, call: NSACall) -> None:
         super().__init__()
-        self.seq_num = seq_num
-        self.c_seq_len = c_seq_len
-        self.heads = heads
-        self.dim = dim
-        self.chunk_num = chunk_num
-        self.group = group
-        self.scale = scale
-        self.selected_block_num = selected_block_num
-        self.bs = bs
-        self.dtype = dtype
-        self.accum_dtype = accum_dtype
-        self.accum_dtype_str = self.dtype_to_str(self.accum_dtype)
-        self.init_config(config)
+        self.seq_num = call.batch
+        self.c_seq_len = call.c_seq_len
+        self.heads = call.heads
+        self.dim = call.dim
+        self.chunk_num = call.chunk_num
+        self.group = call.heads // call.heads_kv
+        self.scale = call.scale
+        self.selected_block_num = call.selected_blocks
+        self.bs = call.block_size
+        self.dtype = call.dtype
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -673,7 +645,7 @@ class NSATopKVarlenKernel(Kernel, NSATopKFwdInterface):
                 self.selected_block_num,
                 self.bs,
                 self.dtype_str,
-                self.accum_dtype_str,
+                "float32",
             )(cfg["threads"])
         return _nsa_topk_varlen_kernel(
             self.seq_num,
@@ -692,5 +664,5 @@ class NSATopKVarlenKernel(Kernel, NSATopKFwdInterface):
             self.bs,
             16 if narrow else self._TILE_ROWS,
             self.dtype_str,
-            self.accum_dtype_str,
+            "float32",
         )

@@ -1,58 +1,22 @@
 """Coalesced paged-cache gather with an optional FP8 dequantization multiply."""
 
-import dataclasses
-from abc import abstractmethod
-
 import tilelang
 import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
+from tileops._kernels.attention.call_spec import (
+    PagedKVCacheGatherCall,
+    PagedKVCacheGatherFwdInterface,
+)
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.call_spec import CallSpec
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import Entry, Kernel
 
 __all__ = [
-    "PagedKVCacheGatherCall",
-    "PagedKVCacheGatherFwdInterface",
     "PagedKVCacheGatherKernel",
     "PagedKVCacheGatherRowsKernel",
     "PagedKVCacheGatherShortKernel",
 ]
-
-
-@dataclasses.dataclass(frozen=True)
-class PagedKVCacheGatherCall(CallSpec):
-    """The cache layout and optional metadata of one gather; lengths remain device data."""
-
-    batch: int = 0
-    num_pages: int = 0
-    page_size: int = 0
-    table_width: int = 0
-    row_width: int = 0
-    dtype: torch.dtype | None = None
-    out_dtype: torch.dtype | None = None
-    has_starts: bool = False
-    total_tokens: int = 0
-
-
-class PagedKVCacheGatherFwdInterface(KernelInterface):
-    """Write contiguous packed rows from the logical ranges named by the page table."""
-
-    request = PagedKVCacheGatherCall
-
-    @abstractmethod
-    def forward(self, dst, cache, block_table, cu_seq_lens, seq_starts=None, scale=None) -> None:
-        """Gather on call.device; all tensors are contiguous.
-
-        Args:
-            dst: Write-only [total_tokens, *row_shape] in call.out_dtype; returns no tensor.
-            cache: Read-only [num_pages, page_size, *row_shape] in call.dtype.
-            block_table: Physical page ids, int32 [batch, table_width].
-            cu_seq_lens: Packed row offsets, int32 [batch + 1], ending at total_tokens.
-            seq_starts: Optional int32 [batch] logical start positions; absent means zero.
-            scale: FP32 [1] multiplier, present exactly when call.dtype is FP8 E4M3.
-        """
 
 
 @T.macro
@@ -296,7 +260,7 @@ class PagedKVCacheGatherShortKernel(Kernel, PagedKVCacheGatherFwdInterface):
         self.init_config()
 
     def forward(self, dst, cache, block_table, cu_seq_lens, seq_starts=None, scale=None) -> None:
-        self.program(lambda config: self.kernel(**config))(
+        self.program(self._compile)(
             dst.view(dst.shape[0], self.row_width),
             cache.view(cache.shape[0] * cache.shape[1], self.row_width),
             block_table,
@@ -327,7 +291,6 @@ class _PagedKVCacheGatherTiles(Kernel, PagedKVCacheGatherFwdInterface):
         dtype,
         out_dtype,
         has_starts=False,
-        config=None,
         device_index=None,
         small_batch=0,
     ):
@@ -343,7 +306,7 @@ class _PagedKVCacheGatherTiles(Kernel, PagedKVCacheGatherFwdInterface):
             has_starts,
             small_batch,
         )
-        self.init_config(config)
+        self.init_config()
 
     def forward(self, dst, cache, block_table, cu_seq_lens, seq_starts=None, scale=None) -> None:
         flat_dst = dst.view(dst.shape[0], self.row_width)
@@ -357,10 +320,6 @@ class _PagedKVCacheGatherTiles(Kernel, PagedKVCacheGatherFwdInterface):
             seq_starts if self.has_starts else cu_seq_lens,
             scale if scale is not None else flat_cache,
         )
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
 
 
 class PagedKVCacheGatherRowsKernel(_PagedKVCacheGatherTiles):

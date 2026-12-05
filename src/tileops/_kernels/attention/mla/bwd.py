@@ -19,7 +19,7 @@ from tileops._kernels.attention.call_spec import (
     MLADenseBwdInterface,
     MLAVarlenBwdInterface,
 )
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
@@ -42,7 +42,7 @@ def _delta_kernel(
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_DATA_RACE_CHECK: True}
         if ws
         else {tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS] if ws else [*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=[*CUDA_COMPILE_FLAGS] if ws else list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _delta_func() -> Callable:
         total = T.dynamic("total_q")
@@ -92,7 +92,7 @@ def _dq_land_kernel(heads: int, dim_qk: int, scale: float, dtype: str) -> Callab
     @tilelang.jit(
         out_idx=[1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _dq_land_func() -> Callable:
         total = T.dynamic("total_q")
@@ -133,7 +133,7 @@ def _bwd_kernel(
 
     @tilelang.jit(
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _bwd_func(block_n: int, block_m: int, num_stages: int, threads: int) -> Callable:
         total_q = T.dynamic("total_q")
@@ -321,7 +321,6 @@ class _MLABwdBase(Kernel):
         is_causal: bool,
         dtype: torch.dtype,
         sm_scale: float | None = None,
-        config: dict | None = None,
         *,
         device_index: int | None = None,
     ) -> None:
@@ -332,7 +331,7 @@ class _MLABwdBase(Kernel):
         self.is_causal = is_causal
         self.dtype = dtype
         self.scale = dim_qk**-0.5 if sm_scale is None else sm_scale
-        self.init_config(config)
+        self.init_config()
 
 
 class _MLABwdKernelBase(_MLABwdBase):

@@ -20,21 +20,21 @@ from tileops._kernels.attention.fp8_fa3_layouts import (
     fa3_qk_acc_column,
     fa3_qk_row_fragment,
 )
-from tileops._kernels.attention.gqa.prefill_varlen import (
-    _aligned_bytes,
-    stages_score_tile,
-    varlen_key_tiles,
-    varlen_visible,
-)
 from tileops._kernels.attention.online_softmax import (
     finite_max_floor,
     make_online_softmax_with_mask_guard,
     make_rescale,
     make_sink_scale,
 )
-from tileops._kernels.attention.varlen import VarlenKernel
+from tileops._kernels.attention.varlen import (
+    VarlenKernel,
+    aligned_bytes,
+    stages_score_tile,
+    varlen_key_tiles,
+    varlen_visible,
+)
 from tileops._kernels.attention.varlen_rope import make_varlen_query_rope
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     LOG2E,
     TMA_DTYPE_BFLOAT16,
@@ -82,7 +82,7 @@ def _gqa_varlen_fp8_fwd_kernel(
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _gqa_varlen_fp8_fwd_func(
         block_m: int, block_n: int, num_stages: int, threads: int
@@ -336,8 +336,7 @@ def _gqa_varlen_fp8_ws_kernel(
             tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            "-DENABLE_BF16",
+            *CUDA_BF16_COMPILE_FLAGS,
             "-DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED",
             *csrc_include("fp8_gqa_helper.h"),
         ],
@@ -957,7 +956,7 @@ def fp8_prefill_shared_bytes(
     ]
     if stages_score_tile(block_m, config["threads"]):
         buffers += [4 * config["threads"], 4 * config["threads"]]
-    return _aligned_bytes(buffers)
+    return aligned_bytes(buffers)
 
 
 class GQAVarlenFP8FwdKernel(VarlenKernel):
@@ -965,9 +964,6 @@ class GQAVarlenFP8FwdKernel(VarlenKernel):
 
     supported_archs: list[int] = [89, 90]
     _AUTOTUNE_PIPELINE_ARCHS = (89,)
-    # A call without rotation still hands the program its tables, so the placeholder's
-    # innermost extent is a whole vectorized access, which the packed ABI requires.
-    _ROPE_PLACEHOLDER_WIDTH = VECTOR_ACCESS_BYTES // 2
 
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
@@ -980,13 +976,14 @@ class GQAVarlenFP8FwdKernel(VarlenKernel):
         return None
 
     @staticmethod
-    def _contract_refusal(call: AttentionCall) -> str | None:
-        """The inputs the FP8 programs take, apart from the resources one needs."""
+    def _contract_refusal(call: AttentionCall, rope_ok: bool = False) -> str | None:
+        """The inputs the FP8 programs take, apart from the resources one needs; *rope_ok*
+        admits fused RoPE."""
         if not call.is_fp8:
             return "requires float8_e4m3fn q, k and v"
         if call.dim != 128:
             return "requires head dimension 128"
-        if call.fuse_rope:
+        if call.fuse_rope and not rope_ok:
             return "does not serve fused RoPE"
         return None
 
@@ -1011,27 +1008,7 @@ class GQAVarlenFP8FwdKernel(VarlenKernel):
     def __init__(self, *args, dtype: torch.dtype, **kwargs) -> None:
         if dtype not in ATTENTION_DTYPES:
             raise ValueError("FP8 packed-varlen GQA outputs float16 or bfloat16")
-        self._rope_placeholder: torch.Tensor | None = None
         super().__init__(*args, dtype=dtype, **kwargs)
-
-    def _rope_tables(
-        self, rope_cos: torch.Tensor | None, rope_sin: torch.Tensor | None
-    ) -> "tuple[torch.Tensor, torch.Tensor]":
-        """The rotation tables, or the placeholder a call without rotation passes instead."""
-        if self.key_rope is None:
-            if rope_cos is not None or rope_sin is not None:
-                raise ValueError(f"{type(self).__name__} was not built for fused RoPE")
-            if self._rope_placeholder is None:
-                self._rope_placeholder = torch.zeros(
-                    self.max_position,
-                    self._ROPE_PLACEHOLDER_WIDTH,
-                    dtype=self.dtype,
-                    device=torch.device("cuda", self.device_index or 0),
-                )
-            return self._rope_placeholder, self._rope_placeholder
-        if rope_cos is None or rope_sin is None:
-            raise ValueError("fused RoPE requires rope_cos and rope_sin")
-        return rope_cos, rope_sin
 
     @property
     def rotated_dtype_str(self) -> str:
@@ -1157,14 +1134,18 @@ class GQAVarlenFP8WSFwdKernel(GQAVarlenFP8FwdKernel):
     # per-request tile prefix takes four bytes a request out of what is left. Recompute
     # it from the buffer list in the program if any shared buffer grows.
     _MAX_BATCH: int = 2048
+    # A call without rotation still hands the program its tables, so the placeholder's
+    # innermost extent is a whole vectorized access, which the packed ABI requires.
+    _ROPE_PLACEHOLDER_WIDTH = VECTOR_ACCESS_BYTES // 2
+    _rope_placeholder: torch.Tensor | None = None
 
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
         """Why this class does not serve *call*, or ``None`` when it does."""
-        base = GQAVarlenFP8FwdKernel._contract_refusal(call)
         # The rotation is this class's alone: it rotates the query tile inside the CTA
         # that owns it, which the pipelined program has no warpgroup split to do.
-        if base is not None and base != "does not serve fused RoPE":
+        base = GQAVarlenFP8FwdKernel._contract_refusal(call, rope_ok=True)
+        if base is not None:
             return base
         if call.empty_kv:
             return "requires a key in at least one request"
@@ -1182,6 +1163,25 @@ class GQAVarlenFP8WSFwdKernel(GQAVarlenFP8FwdKernel):
     def __init__(self, *args, **kwargs) -> None:
         self._counters: dict = {}
         super().__init__(*args, **kwargs)
+
+    def _rope_tables(
+        self, rope_cos: torch.Tensor | None, rope_sin: torch.Tensor | None
+    ) -> "tuple[torch.Tensor, torch.Tensor]":
+        """The rotation tables, or the placeholder a call without rotation passes instead."""
+        if self.key_rope is None:
+            if rope_cos is not None or rope_sin is not None:
+                raise ValueError(f"{type(self).__name__} was not built for fused RoPE")
+            if self._rope_placeholder is None:
+                self._rope_placeholder = torch.zeros(
+                    self.max_position,
+                    self._ROPE_PLACEHOLDER_WIDTH,
+                    dtype=self.dtype,
+                    device=torch.device("cuda", self.device_index or 0),
+                )
+            return self._rope_placeholder, self._rope_placeholder
+        if rope_cos is None or rope_sin is None:
+            raise ValueError("fused RoPE requires rope_cos and rope_sin")
+        return rope_cos, rope_sin
 
     def _make_kernel(self) -> Callable:
         return _gqa_varlen_fp8_ws_kernel(

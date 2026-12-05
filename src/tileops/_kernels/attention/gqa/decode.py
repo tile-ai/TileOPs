@@ -9,7 +9,7 @@ from tileops._kernels.attention.call_spec import (
     GQADenseFwdInterface,
     check_head_groups,
 )
-from tileops._kernels.attention.gqa.decode_bs1_common import (
+from tileops._kernels.attention.gqa.decode_common import (
     allocate_partials,
     balanced_split,
     make_gqa_decode_bs1_combine,
@@ -21,7 +21,7 @@ from tileops._kernels.attention.online_softmax import (
     make_online_softmax,
     make_rescale,
 )
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
 
@@ -137,13 +137,13 @@ class GQADecodeNarrowGroupKernel(Kernel, GQADenseFwdInterface):
 
     def __init__(self, call: AttentionCall) -> None:
         super().__init__(device_index=call.device_index)
-        self.groups = call.heads_kv
+        self.heads_kv = call.heads_kv
         self.keys_per_part = self._keys_per_part(call.seqlen_kv)
         self.parts = call.seqlen_kv // self.keys_per_part
         self.scale = call.dim**-0.5 * LOG2E
 
     def _compile(self, _config: dict):
-        return _narrow_group_decode(self.groups, self.parts, self.scale, self.keys_per_part)
+        return _narrow_group_decode(self.heads_kv, self.parts, self.scale, self.keys_per_part)
 
     def forward(
         self,
@@ -189,7 +189,7 @@ def gqa_decode_kernel(
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _func(block_H, block_N, num_stages, threads, num_split=1):
         seqlen_kv = T.dynamic("seqlen_kv")
@@ -516,7 +516,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         self.has_sinks = has_sinks
         self.batch = batch
         self.heads = heads
-        self.groups = heads_kv
+        self.heads_kv = heads_kv
         self.seqlen_kv = seq_len_kv
         self.dim = dim
         self.dtype = dtype
@@ -533,7 +533,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         self._shared_memory_optin = self.build_target.smem_budget
         if fuse_rope and arch != 90:
             raise ValueError("fused RoPE decode requires SM90")
-        check_head_groups(self.heads, self.groups)
+        check_head_groups(self.heads, self.heads_kv)
         reason = self._limit_refusal(dim, seq_len_kv, arch)
         if reason is not None:
             raise ValueError(f"{type(self).__name__} {reason}")
@@ -541,7 +541,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
             self._is_sm90
             and self.batch > 1
             and self.dim == 128
-            and self.heads // self.groups <= 8
+            and self.heads // self.heads_kv <= 8
             and not self.fuse_rope
         )
 
@@ -551,7 +551,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         self.no_split_jit = gqa_decode_kernel(
             self.batch,
             self.heads,
-            self.groups,
+            self.heads_kv,
             self.dim,
             self.sm_scale,
             self.softcap,
@@ -562,7 +562,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         self.split_jit = gqa_decode_kernel(
             self.batch,
             self.heads,
-            self.groups,
+            self.heads_kv,
             self.dim,
             self.sm_scale,
             self.softcap,
@@ -578,7 +578,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
             self.ws_rope_jit = gqa_decode_bs1_ctx_kernel(
                 self.batch,
                 self.heads,
-                self.groups,
+                self.heads_kv,
                 self.dim,
                 self.sm_scale,
                 self.softcap,
@@ -605,7 +605,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
             # If the no-split output rows exceed the device limit, forward uses two splits.
             return {"block_H": 64, "block_N": 64, "num_split": 16, "num_stages": 1, "threads": 128}
         if self._use_batched_config:
-            head_ctas = self.batch * self.groups
+            head_ctas = self.batch * self.heads_kv
             splits = max(1, (256 + head_ctas - 1) // head_ctas)
             return {
                 "block_H": 64,
@@ -628,7 +628,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         """
         rows = config["block_H"] + 2 * config["num_stages"] * config["block_N"]
         if not split:
-            rows += min(config["block_H"], self.heads // self.groups)
+            rows += min(config["block_H"], self.heads // self.heads_kv)
         return rows * self.dim * getattr(torch, self.dtype_str).itemsize
 
     def _fits(self, config: dict, *, split: bool) -> bool:
@@ -783,7 +783,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         return gqa_decode_kernel(
             self.batch,
             self.heads,
-            self.groups,
+            self.heads_kv,
             self.dim,
             self.sm_scale,
             self.softcap,
@@ -810,8 +810,6 @@ class GQADecodeSplitKernel(GQADecodeKernel):
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
         """The split's region, within what the general decode program serves."""
-        if call.return_lse:
-            return "does not return the log-sum-exp"
         if call.dense_decode_program != "split":
             return "does not serve this call"
         return super().refusal(call)

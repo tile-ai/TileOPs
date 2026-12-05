@@ -16,6 +16,7 @@ from tileops._kernels.attention.call_spec import (
 )
 from tileops._kernels.attention.gqa.paged_rope_prepare import _gqa_paged_rope_prepare_kernel
 from tileops._kernels.attention.online_softmax import make_apply_softcap, make_sink_scale
+from tileops._kernels.attention.ws_schedule import claim_work
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WGMMA_ROWS
 from tileops._kernels.grouped_tiling import GroupTiling
@@ -23,15 +24,6 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.stream_counter import stream_counter
 
 __all__ = ["GQAPagedFwdWSKernel"]
-
-
-@T.macro
-def claim_work(Sched, lane, work):
-    """Claim the next work item of a persistent launch into work[0]: lane 0 claims, the warp
-    shares it."""
-    if lane == 0:
-        work[0] = T.atomic_add(Sched[0], 1, return_prev=True)
-    work[0] = T.tvm_warp_shuffle(T.uint32(0xFFFFFFFF), work[0], 0, 32, 32)
 
 
 @target_cache(maxsize=32)
@@ -990,7 +982,6 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
         max_position: int = 1,
         rotary_dim: int = 0,
         rope_layout: str = "neox",
-        config: dict | None = None,
         device_index: int | None = None,
     ) -> None:
         super().__init__(device_index=device_index)
@@ -1040,7 +1031,7 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
             else None
         )
         self._counters: dict = {}
-        self.init_config(config)
+        self.init_config()
 
     @property
     def split_small(self) -> bool:

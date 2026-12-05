@@ -8,6 +8,7 @@ from tileops._kernels.attention.gqa.bwd import (
 from tileops._kernels.attention.gqa.bwd_ws import GQABwdWSKernel
 from tileops._kernels.attention.gqa.decode import (
     GQADecodeKernel,
+    GQADecodeNarrowGroupKernel,
     GQADecodeSplitKernel,
 )
 from tileops._kernels.attention.gqa.decode_bs1 import (
@@ -19,23 +20,19 @@ from tileops._kernels.attention.gqa.decode_fp8 import (
 from tileops._kernels.attention.gqa.decode_ws import (
     GQADecodeWSKernel,
 )
-from tileops._kernels.attention.gqa.dense import (
-    GQADensePersistentWSKernel,
-    GQADenseSlidingWindowBandKernel,
-    GQADenseSlidingWindowKernel,
-    GQADenseWSKernel,
-)
+from tileops._kernels.attention.gqa.dense import GQADensePersistentWSKernel, GQADenseWSKernel
 from tileops._kernels.attention.gqa.dense_fp8 import (
     GQADenseFP8Kernel,
 )
 from tileops._kernels.attention.gqa.dense_prefill import (
     GQADensePrefillFwdKernel,
 )
+from tileops._kernels.attention.gqa.dense_sliding_window import (
+    GQADenseSlidingWindowBandKernel,
+    GQADenseSlidingWindowKernel,
+)
 from tileops._kernels.attention.gqa.paged import (
     GQAPagedFwdKernel,
-)
-from tileops._kernels.attention.gqa.paged_decode import (
-    MHADecodePagedKernel,
 )
 from tileops._kernels.attention.gqa.paged_decode_bs1 import (
     GQADecodePagedBs1Kernel,
@@ -71,6 +68,7 @@ __all__ = [
     "GQABwdWSKernel",
     "GQADecodeBs1Kernel",
     "GQADecodeKernel",
+    "GQADecodeNarrowGroupKernel",
     "GQADecodePagedBs1Kernel",
     "GQADecodeSplitKernel",
     "GQADecodeWSKernel",
@@ -91,5 +89,4 @@ __all__ = [
     "GQAVarlenFP8FwdKernel",
     "GQAVarlenFP8WSFwdKernel",
     "GQAVarlenPackedWSFwdKernel",
-    "MHADecodePagedKernel",
 ]

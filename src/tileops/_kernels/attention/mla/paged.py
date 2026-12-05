@@ -24,12 +24,13 @@ from tileops._kernels.attention.mla.seesaw import (
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.tiling import align_up
 
 __all__ = ["MLAPagedFwdKernel", "MLAPagedSeesawKernel"]
 
 
 def _pad16(width: int) -> int:
-    return -(-width // 16) * 16
+    return align_up(width, 16)
 
 
 @target_cache(maxsize=32)
@@ -187,7 +188,6 @@ class _MLAPagedBase(Kernel, MLAPagedFwdInterface):
         sm_scale: float | None,
         dtype: torch.dtype,
         cache_dtype: torch.dtype,
-        config: dict | None = None,
         device_index: int | None = None,
     ):
         """Hold one model's decode geometry.
@@ -202,8 +202,6 @@ class _MLAPagedBase(Kernel, MLAPagedFwdInterface):
             sm_scale: Score scale, or None for ``dim ** -0.5``.
             dtype: Query and output dtype.
             cache_dtype: Cache dtype; float8_e4m3fn dequantizes by the call's scale.
-            config: ``MLAPagedFwdKernel``'s tile sizes, or None for the widest the device
-                holds; the seesaw's geometry is fixed and reads none.
             device_index: The device the program is built for, or None for the current one.
         """
         super().__init__(device_index=device_index)
@@ -217,7 +215,7 @@ class _MLAPagedBase(Kernel, MLAPagedFwdInterface):
             heads, s_q, dim, dim_v, page_size, is_causal, sm_scale,
             self.dtype_str, self.dtype_to_str(cache_dtype),
         )  # fmt: skip
-        self.init_config(config)
+        self.init_config()
 
     def forward(
         self,
@@ -356,7 +354,3 @@ class MLAPagedFwdKernel(_MLAPagedBase):
                 break
         block_h, block_n, threads = config
         return {"block_h": block_h, "block_n": block_n, "threads": threads}
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)

@@ -15,8 +15,8 @@ from tileops._kernels.attention.call_spec import (
     ATTENTION_DTYPES,
     MLAVarlenCall,
 )
-from tileops._kernels.attention.gqa.paged_ws import claim_work
 from tileops._kernels.attention.mla.prefill_varlen import _MLAVarlenFwdBase
+from tileops._kernels.attention.ws_schedule import claim_work
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling

@@ -13,7 +13,7 @@ from tileops._kernels.attention.call_spec import (
     GQAPreprocessBwdInterface,
     check_head_groups,
 )
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 
@@ -122,7 +122,6 @@ class GQABwdPreprocessKernel(Kernel, GQAPreprocessBwdInterface):
         seq_len: Sequence length.
         dim: Head dimension.
         dtype: Torch dtype of ``o`` / ``do``.
-        config: Optional config dict. This kernel exposes no tunable knobs.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -140,7 +139,6 @@ class GQABwdPreprocessKernel(Kernel, GQAPreprocessBwdInterface):
         dim: int,
         dtype: torch.dtype,
         sm_scale: float | None = None,
-        config: dict | None = None,
     ) -> None:
         super().__init__()
         self.batch = batch
@@ -150,7 +148,7 @@ class GQABwdPreprocessKernel(Kernel, GQAPreprocessBwdInterface):
         self.dtype = dtype
         self.sm_scale = sm_scale
 
-        self.init_config(config)
+        self.init_config()
 
     def forward(
         self,
@@ -252,7 +250,7 @@ def _gqa_bwd_kernel(
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"] if wgmma else ["-O3", "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS) if wgmma else ["-O3", "-DENABLE_BF16"],
     )
     def _gqa_bwd_func(block_m: int, block_n: int, num_stages: int, threads: int) -> Callable:
         q_shape = (batch, seq_len, heads, dim)
@@ -454,7 +452,6 @@ class _GQABwdBase(Kernel):
         is_causal: bool,
         dtype: torch.dtype,
         sm_scale: float | None = None,
-        config: dict | None = None,
         *,
         device_index: int | None = None,
     ) -> None:
@@ -468,7 +465,7 @@ class _GQABwdBase(Kernel):
         self.is_causal = is_causal
         self.dtype = dtype
         self.sm_scale = sm_scale
-        self.init_config(config)
+        self.init_config()
 
 
 class GQABwdWGMMAPipelinedKernel(_GQABwdBase, GQABwdInterface):

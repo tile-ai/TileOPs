@@ -16,12 +16,9 @@ from tileops._kernels.attention.fp8_fa3_layouts import (
     fa3_qk_acc_column,
     fa3_qk_row_fragment,
 )
-from tileops._kernels.attention.gqa.dense import make_dense_qk_rope_preprocessor
-from tileops._kernels.attention.online_softmax import (
-    make_dense_sink_scale,
-    make_online_softmax_with_score_scale,
-)
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.attention.gqa.dense_rope import make_dense_qk_rope_preprocessor
+from tileops._kernels.attention.online_softmax import make_dense_sink_scale
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     LOG2E,
     TMA_DTYPE_UINT8,
@@ -33,6 +30,35 @@ from tileops._kernels.constants import (
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 
 __all__ = ["GQADenseFP8Kernel"]
+
+
+def make_online_softmax_with_score_scale(scale, accum_dtype, block_rows, block_cols):
+    """Create an online softmax macro that fuses a positive score scale.
+
+    ``scores_max`` stores the max of the actual scaled logits for the most
+    recent tile, not the raw QK max. This keeps the rescale factor valid even
+    when ``score_scale`` changes between KV tiles.
+    """
+
+    @T.macro
+    def online_softmax(
+        acc_s, scores_max, scores_max_prev, scores_scale, scores_sum, logsum, score_scale
+    ):
+        score_scale_softmax = score_scale * scale
+        T.copy(scores_max, scores_max_prev)
+        T.fill(scores_max, -T.infinity(accum_dtype))
+        T.reduce_max(acc_s, scores_max, dim=1, clear=False)
+        for i in T.Parallel(block_rows):
+            scores_max[i] *= score_scale
+        for i in T.Parallel(block_rows):
+            scores_scale[i] = T.exp2(scores_max_prev[i] * scale - scores_max[i] * scale)
+        for i, j in T.Parallel(block_rows, block_cols):
+            acc_s[i, j] = T.exp2(acc_s[i, j] * score_scale_softmax - scores_max[i] * scale)
+        T.reduce_sum(acc_s, scores_sum, dim=1)
+        for i in T.Parallel(block_rows):
+            logsum[i] = logsum[i] * scores_scale[i] + scores_sum[i]
+
+    return online_softmax
 
 
 @target_cache(maxsize=32)
@@ -82,8 +108,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
             tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            "-DENABLE_BF16",
+            *CUDA_BF16_COMPILE_FLAGS,
             "-DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED",
             *csrc_include("fp8_gqa_helper.h"),
         ],
@@ -775,7 +800,6 @@ class GQADenseFP8Kernel(Kernel, GQADenseFwdInterface):
         dtype: torch.dtype,
         sm_scale: float | None = None,
         softcap: float = 0.0,
-        config: dict | None = None,
         *,
         fuse_rope: bool = False,
         max_position: int = 1,
@@ -815,7 +839,7 @@ class GQADenseFP8Kernel(Kernel, GQADenseFwdInterface):
             dtype="float8_e4m3fn",
             rope_dtype=self.dtype_str,
         )
-        self.init_config(config)
+        self.init_config()
 
     def _validate_spec(self) -> None:
         check_head_groups(self.heads, self.heads_kv)
