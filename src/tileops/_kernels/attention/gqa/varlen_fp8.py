@@ -49,6 +49,7 @@ from tileops._kernels.constants import (
     WGMMA_ROWS,
 )
 from tileops._kernels.grouped_tiling import GroupTiling
+from tileops._kernels.stream_counter import stream_counter
 
 __all__ = ["GQAVarlenFP8FwdKernel", "GQAVarlenFP8WSFwdKernel"]
 
@@ -1149,10 +1150,8 @@ class GQAVarlenFP8WSFwdKernel(GQAVarlenFP8FwdKernel):
     # Which CTA runs which item follows the order the claims land in, which is not fixed
     # between launches. An item owns a disjoint slice of the output, so the result does
     # not depend on that order.
-    _claim: torch.Tensor | None = None
     # The work counter the persistent CTAs claim from: the next item to hand out, and the
-    # CTAs that have stopped claiming. The program leaves both at zero, so one buffer serves
-    # every launch and no call has to clear it.
+    # CTAs that have stopped claiming. The program leaves both at zero for the next launch.
     _CLAIM_SLOTS = 2
     # The staged FA3 buffers take 217 KB of the 227 KB an SM90 block may use, and the
     # per-request tile prefix takes four bytes a request out of what is left. Recompute
@@ -1179,6 +1178,10 @@ class GQAVarlenFP8WSFwdKernel(GQAVarlenFP8FwdKernel):
                 f"holds the per-request tile prefix in shared memory, so batch <= {cls._MAX_BATCH}"
             )
         return None
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._counters: dict = {}
+        super().__init__(*args, **kwargs)
 
     def _make_kernel(self) -> Callable:
         return _gqa_varlen_fp8_ws_kernel(
@@ -1231,8 +1234,7 @@ class GQAVarlenFP8WSFwdKernel(GQAVarlenFP8FwdKernel):
         if self.key_rope is not None:
             k = self.key_rope(k, cu_seqlens_kv, rope_cos, rope_sin)
         out = torch.empty(q.shape, dtype=self.dtype, device=q.device)
-        if self._claim is None:
-            self._claim = torch.zeros(self._CLAIM_SLOTS, dtype=torch.int32, device=q.device)
+        claim = stream_counter(self._counters, q.device, self._CLAIM_SLOTS)
         self.program(self._compile)(
             q,
             k,
@@ -1244,7 +1246,7 @@ class GQAVarlenFP8WSFwdKernel(GQAVarlenFP8FwdKernel):
             v_scale,
             cos,
             sin,
-            self._claim,
+            claim,
             out,
             sinks if self.has_sinks else self._unused_sinks,
         )
