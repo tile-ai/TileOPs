@@ -116,3 +116,24 @@ def test_mla_decode_takes_the_seesaw_on_sm90(batch, heads, seq_len_kv, dtype, sp
     (kernel,) = op._entries_built("mla_decode_kernel").values()
     assert type(kernel).__name__ == "MLADecodeSeesawKernel"
     assert kernel.num_splits(batch, seq_len_kv) == splits
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_mla_decode_weighs_splits_by_float32_log_sum_exps() -> None:
+    """The split combine weighs each split by its log-sum-exp; one rounded to bf16 misweighs
+    splits whose outputs differ."""
+    batch, heads, seq_len_kv, dim = 2, 128, 4096, 256
+    workload = MLADecodeWorkload(batch, heads, 1, seq_len_kv, dim, 64, torch.bfloat16)
+    q, q_pe, kv, k_pe = workload.gen_inputs()
+    # The upper value columns are +1 in the first half of the cache and -1 in the second,
+    # so the two splits' partial outputs differ there; zeroed query columns keep the scores.
+    q[..., dim // 2 :] = 0
+    kv[:, : seq_len_kv // 2, :, dim // 2 :] = 1.0
+    kv[:, seq_len_kv // 2 :, :, dim // 2 :] = -1.0
+    op = MLADenseDecodeFwdOp(target=BUILTIN)
+    check(workload, op, q, q_pe, kv, k_pe)
+    (kernel,) = op._entries_built("mla_decode_kernel").values()
+    assert type(kernel).__name__ == "MLADecodeWSKernel"
+    assert kernel.config["num_split"] > 1
