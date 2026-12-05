@@ -29,7 +29,7 @@ from tileops._kernels.quantization.int8_codes import (
     widen,
 )
 from tileops._kernels.streaming_load import load16, load16_evict_first
-from tileops._kernels.tiling import align_up
+from tileops._kernels.tiling import align_up, int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
 
@@ -405,11 +405,9 @@ class _INT8QuantPerRowKernel(Kernel):
 
     @classmethod
     def refusal(cls, call: QuantizeCall) -> str | None:
-        int32_max = 2**31 - 1
-        reason = super().refusal(call)
-        if reason is None and call.rows * call.cols > int32_max - VECTOR_ACCESS_BYTES:
-            return f"indexes elements with int32, and N * K = {call.rows * call.cols}"
-        return reason
+        return super().refusal(call) or int32_index_refusal(
+            "N * K", call.rows * call.cols, VECTOR_ACCESS_BYTES
+        )
 
     def __init__(self, call: QuantizeCall, config: dict | None = None) -> None:
         super().__init__(device_index=call.device_index)
@@ -425,6 +423,15 @@ class _INT8QuantPerRowKernel(Kernel):
         self.kernel = self._builder(call.rows, call.cols, self.dtype_str)
         self.init_config(config)
 
+    def _row_launch(self, threads: int) -> dict:
+        """``threads``, the ``vpt`` vectors a thread holds to cover a row with them, and
+        whether those vectors load and store in adjacent pairs, which holds where they cover
+        the row exactly in an even count a thread."""
+        vpt = -(-self._span // threads)
+        vec = VECTOR_ACCESS_BYTES // self.dtype.itemsize
+        exact = self.cols % vec == 0 and threads * vpt == self.cols // vec
+        return {"threads": threads, "vpt": vpt, "pair": exact and vpt % 2 == 0}
+
 
 class INT8QuantPerChannelFwdKernel(_INT8QuantPerRowKernel, INT8QuantPerChannelFwdInterface):
     """Quantize each row of ``w`` against its own amax, reading ``w`` once.
@@ -437,54 +444,33 @@ class INT8QuantPerChannelFwdKernel(_INT8QuantPerRowKernel, INT8QuantPerChannelFw
 
     _builder = staticmethod(_int8_quant_per_channel_kernel)
 
-    # Calibrated vector count balances per-row parallelism and register pressure.
-    _VPT: ClassVar[int] = 4
-    _FEW_ROWS_VPT: ClassVar[int] = 2
-    # Float32 rows of at least _WIDE_ROW elements hold _WIDE_ROW_ELEMENTS per thread and fill
-    # the SM with threads.
-    _WIDE_ROW: ClassVar[int] = 8192
-    _WIDE_ROW_ELEMENTS: ClassVar[int] = 16
-    # Wider blocks use MAX_BLOCK_THREADS to avoid spilling at the two-CTA register cap.
-    _WIDE_THREADS: ClassVar[int] = 512
-    # Register cap for short rows keeps at least two CTAs resident per SM.
-    _MAX_REGISTERS: ClassVar[int] = 64
-
-    def config_for(self, vpt: int, pair: bool, evict_first: bool, min_blocks: int) -> dict:
-        """The launch holding about ``vpt`` vectors per thread."""
-        threads = -(-self._span // vpt)
-        threads = align_up(threads, WARP_LANES)
-        if threads > self._WIDE_THREADS:
-            threads = MAX_BLOCK_THREADS
-        vpt = -(-self._span // threads)
-        vec = VECTOR_ACCESS_BYTES // self.dtype.itemsize
-        exact = self.cols % vec == 0 and threads * vpt == self.cols // vec
-        return {
-            "threads": threads,
-            "vpt": vpt,
-            "pair": pair and exact and vpt % 2 == 0,
-            "evict_first": evict_first,
-            "min_blocks": min_blocks,
-        }
-
     @property
     def default_config(self) -> dict:
-        if self.cols >= self._WIDE_ROW and self.dtype.itemsize == 2:
-            vpt = self._VPT
-        elif self.cols >= self._WIDE_ROW:
-            vpt = self._WIDE_ROW_ELEMENTS * self.dtype.itemsize // VECTOR_ACCESS_BYTES
+        # Float32 rows of at least this many elements hold 16 a thread and fill the SM with
+        # threads.
+        wide_row = 8192
+        if self.cols >= wide_row and self.dtype.itemsize != 2:
+            vpt = 16 * self.dtype.itemsize // VECTOR_ACCESS_BYTES
+        elif self.cols < wide_row and self.rows < self._sm_count:
+            vpt = 2
         else:
-            vpt = self._FEW_ROWS_VPT if self.rows < self._sm_count else self._VPT
-        threads = self.config_for(vpt, True, True, 1)["threads"]
-        if self.cols < self._WIDE_ROW:
-            min_blocks = max(2, self._register_file // (threads * self._MAX_REGISTERS))
+            # Calibrated vector count balances per-row parallelism and register pressure.
+            vpt = 4
+        threads = align_up(-(-self._span // vpt), WARP_LANES)
+        # Blocks wider than this take MAX_BLOCK_THREADS, which avoids spilling at the two-CTA
+        # register cap.
+        if threads > 512:
+            threads = MAX_BLOCK_THREADS
+        if self.cols < wide_row:
+            # A register cap of 64 a thread keeps at least two CTAs resident an SM.
+            min_blocks = max(2, self._register_file // (threads * 64))
         elif self.dtype.itemsize == 2:
             # Five CTAs an SM; a sixth caps a thread below what it holds.
             min_blocks = min(5, self._resident_threads // threads)
         else:
             min_blocks = self._resident_threads // threads
         evict_first = self.rows * self.cols * self.dtype.itemsize < self._EVICT_FIRST_BYTES
-        # Pairs of adjacent vectors store 16 bytes of codes at a time.
-        return self.config_for(vpt, True, evict_first, min_blocks)
+        return {**self._row_launch(threads), "evict_first": evict_first, "min_blocks": min_blocks}
 
     def forward(self, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         self._require_devices(w=w)
@@ -512,42 +498,25 @@ class SmoothQuantFwdKernel(_INT8QuantPerRowKernel, SmoothQuantFwdInterface):
     # The one integer tensor is ``q``, written before anything reads it.
     autotune_accepts_random_int_inputs = True
 
-    # Rows spanning at least this many vectors load and store them in adjacent pairs.
-    _PAIRED_ROW: ClassVar[int] = 512
-    # Register budget used to derive CTA residency.
-    _MAX_REGISTERS: ClassVar[int] = 80
-
-    def config_for(
-        self, vpt: int, pair: bool, evict_first: bool, min_blocks: int, rows_per_cta: int = 1
-    ) -> dict:
-        """The launch holding about ``vpt`` vectors per thread and ``rows_per_cta`` rows."""
-        threads = -(-self._span // vpt)
-        threads = min(align_up(threads, WARP_LANES), MAX_BLOCK_THREADS)
-        vpt = -(-self._span // threads)
+    def _launch(self, rows_per_cta: int | None) -> dict:
+        """The fitted launch, with ``rows_per_cta`` rows a CTA or as many as fill the SMs once."""
         vec = VECTOR_ACCESS_BYTES // self.dtype.itemsize
-        exact = self.cols % vec == 0 and threads * vpt == self.cols // vec
+        # Rows spanning at least 512 vectors load and store them in adjacent pairs.
+        paired = self.cols % vec == 0 and self._span >= 512 and self.rows >= self._sm_count
+        vpt = 2 if paired else 1
+        threads = min(align_up(-(-self._span // vpt), WARP_LANES), MAX_BLOCK_THREADS)
+        # A register budget of 80 a thread sets the CTAs resident an SM.
+        min_blocks = max(2, self._register_file // (threads * 80))
+        if rows_per_cta is None:
+            rows_per_cta = -(-self.rows // (self._sm_count * min_blocks))
+        evict_first = self.rows * self.cols * self.dtype.itemsize < self._EVICT_FIRST_BYTES
         return {
-            "threads": threads,
-            "vpt": vpt,
-            "pair": pair and exact and vpt % 2 == 0,
+            **self._row_launch(threads),
             "evict_first": evict_first,
             "min_blocks": min_blocks,
             # Rows split evenly over the CTAs.
             "ctas": -(-self.rows // rows_per_cta),
         }
-
-    def _launch(self, rows_per_cta: int | None) -> dict:
-        """The fitted launch, with ``rows_per_cta`` rows a CTA or as many as fill the SMs once."""
-        vec = VECTOR_ACCESS_BYTES // self.dtype.itemsize
-        paired = (
-            self.cols % vec == 0 and self._span >= self._PAIRED_ROW and self.rows >= self._sm_count
-        )
-        threads = self.config_for(2 if paired else 1, True, True, 1)["threads"]
-        min_blocks = max(2, self._register_file // (threads * self._MAX_REGISTERS))
-        if rows_per_cta is None:
-            rows_per_cta = -(-self.rows // (self._sm_count * min_blocks))
-        evict_first = self.rows * self.cols * self.dtype.itemsize < self._EVICT_FIRST_BYTES
-        return self.config_for(2 if paired else 1, True, evict_first, min_blocks, rows_per_cta)
 
     @property
     def default_config(self) -> dict:

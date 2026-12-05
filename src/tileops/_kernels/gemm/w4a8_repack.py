@@ -111,14 +111,8 @@ def _w4a8_repack_kernel(n: int, k: int) -> Callable:
 
 
 class W4A8RepackKernel(Kernel, W4A8RepackFwdInterface):
-    """Move each weight into its tensor-core fragment slot and re-encode its nibble.
-
-    Args:
-        n: Output columns of the weight this repacks, a multiple of 16.
-        k: Contraction length of the weight, a multiple of 128.
-        config: Unused; the program has no tunable parameter.
-        device_index: CUDA device the kernel is built for.
-    """
+    """Move each weight into its tensor-core fragment slot and re-encode its nibble; ``n`` is
+    a multiple of 16 and ``k`` of 128."""
 
     # `packed_weight` is a uint8 payload, not an extent.
     autotune_accepts_random_int_inputs: bool = True
@@ -126,22 +120,28 @@ class W4A8RepackKernel(Kernel, W4A8RepackFwdInterface):
     supported_archs: list[int] = [90]
 
     @classmethod
+    def refusal(cls, call: W4A8RepackCall) -> "str | None":
+        n, k = call.n, call.k
+        if n <= 0 or k <= 0:
+            return f"repack needs positive N and K, got N={n}, K={k}"
+        if n % W4A8_LAYOUT.unit_rows or k % W4A8_LAYOUT.tile_k:
+            return (
+                f"repack needs N={n} to be a multiple of {W4A8_LAYOUT.unit_rows} and K={k} of"
+                f" {W4A8_LAYOUT.tile_k}, the extents of one packed unit"
+            )
+        return super().refusal(call)
+
+    @classmethod
     def entry_for(cls, call: W4A8RepackCall) -> Entry:
         """The program depends on ``(n, k)`` only; the architecture is validated, not read."""
-        return (call.n, call.k), lambda: cls(call.n, call.k, device_index=call.device_index)
+        return (call.n, call.k), lambda: cls(call)
 
-    def __init__(
-        self,
-        n: int,
-        k: int,
-        config: dict | None = None,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.n = n
-        self.k = k
-        self.kernel = _w4a8_repack_kernel(n, k)
-        self.init_config(config)
+    def __init__(self, call: W4A8RepackCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.n = call.n
+        self.k = call.k
+        self.kernel = _w4a8_repack_kernel(call.n, call.k)
+        self.init_config()
 
     def forward(self, packed_weight: torch.Tensor) -> torch.Tensor:
         """Reorder and re-encode a ``[N, K/2]`` row-major packed weight.
@@ -154,7 +154,3 @@ class W4A8RepackKernel(Kernel, W4A8RepackFwdInterface):
         """
         words = self.program(self._compile)(packed_weight)
         return words.view(torch.uint8).reshape(packed_weight.shape)
-
-    def _compile(self, cfg: dict) -> Callable:
-        """The repack program; it has no tunable parameter, so *cfg* is not read."""
-        return self.kernel()

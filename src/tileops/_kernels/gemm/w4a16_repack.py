@@ -16,13 +16,7 @@ __all__ = ["W4A16RepackKernel"]
 
 @target_cache(maxsize=32)
 def _w4a16_repack_kernel(n: int, packed_k: int) -> Callable:
-    step_k = W4A16_LAYOUT.mma_step_k
-    step = step_k // 2
-    if packed_k % step or step % (4 * W4A16_LAYOUT.lanes):
-        raise ValueError(
-            f"K/2={packed_k} must be a multiple of step_k/2={step}, which must itself"
-            f" be a multiple of {4 * W4A16_LAYOUT.lanes}"
-        )
+    step = W4A16_LAYOUT.mma_step_k // 2
     words_per_step = step // 4
     words_per_lane = words_per_step // W4A16_LAYOUT.lanes
     n_steps = packed_k // step
@@ -57,14 +51,7 @@ def _w4a16_repack_kernel(n: int, packed_k: int) -> Callable:
 
 
 class W4A16RepackKernel(Kernel, W4A16RepackFwdInterface):
-    """Move each K step's nibbles into the order the prepacked GEMM decodes.
-
-    Args:
-        n: Output columns of the weight this repacks.
-        packed_k: Bytes per weight row, ``K / 2``.
-        config: Optional explicit config; defaults to :attr:`default_config`.
-        device_index: CUDA device the kernel is built for.
-    """
+    """Move each K step's nibbles into the order the prepacked GEMM decodes."""
 
     # `packed_weight` is a uint8 payload, not an extent.
     autotune_accepts_random_int_inputs: bool = True
@@ -72,27 +59,29 @@ class W4A16RepackKernel(Kernel, W4A16RepackFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     @classmethod
+    def refusal(cls, call: W4A16RepackCall) -> "str | None":
+        step = W4A16_LAYOUT.mma_step_k // 2
+        if call.packed_k % step:
+            return (
+                f"repack needs K/2={call.packed_k} to be a multiple of {step}, the"
+                " packed width of one MMA K step"
+            )
+        return super().refusal(call)
+
+    @classmethod
     def entry_for(cls, call: W4A16RepackCall) -> Entry:
         """The program depends on ``(n, packed_k)`` only; the architecture is validated, not
         read."""
-        return (call.n, call.packed_k), lambda: cls(
-            call.n, call.packed_k, device_index=call.device_index
-        )
+        return (call.n, call.packed_k), lambda: cls(call)
 
-    def __init__(
-        self,
-        n: int,
-        packed_k: int,
-        config: dict | None = None,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.n = n
-        self.packed_k = packed_k
-        self.kernel = _w4a16_repack_kernel(n, packed_k)
-        self.init_config(config)
+    def __init__(self, call: W4A16RepackCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.n = call.n
+        self.packed_k = call.packed_k
+        self.kernel = _w4a16_repack_kernel(call.n, call.packed_k)
+        self.init_config()
         block_n = self.config["block_n"]
-        while n % block_n:
+        while self.n % block_n:
             block_n //= 2
         self.config = {**self.config, "block_n": block_n}
 
@@ -121,7 +110,3 @@ class W4A16RepackKernel(Kernel, W4A16RepackFwdInterface):
         """
         words = self.program(self._compile)(packed_weight)
         return words.view(torch.uint8).reshape(packed_weight.shape)
-
-    def _compile(self, cfg: dict) -> Callable:
-        """The repack program, compiled from *cfg*."""
-        return self.kernel(**cfg)

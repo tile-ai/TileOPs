@@ -8,7 +8,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.autotune import candidate_busy_ms, tune_launch
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.gemm.call_spec import GEMMCall
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel
 from tileops._kernels.gemm.heuristics import small_m_splitk_config
@@ -34,7 +34,7 @@ def _silu_mul_fused_kernel(M: int, N: int, dtype_str: str):
     @tilelang.jit(
         out_idx=[1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _func(block_m, block_n, threads):
         gate_up_shape = (M, N * 2)

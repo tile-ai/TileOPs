@@ -1,20 +1,25 @@
-"""Pieces the per-group quantize kernels share: launch geometry, power-of-two scales, and the
-rows an in-place call writes.
+"""Pieces the per-group quantize kernels share: launch geometry, power-of-two scales, e2m1
+rounding, the rows an in-place call writes, and the kernel base.
 
 The power-of-two scales are DeepSeek-V4-Flash ``inference/kernel.py``'s ``fast_round_scale``,
 so a kernel's scales equal its ``act_quant`` and ``fp4_act_quant`` bit for bit.
 """
 
 import struct
+from abc import abstractmethod
 from collections.abc import Callable
 
 import tilelang.language as T
 import torch
 
-from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import FP8_E4M3_MAX, MAX_GRID_YZ_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.kernel_base import Kernel
 
 __all__ = [
     "LAUNCH_CONFIG",
+    "e2m1_scale_exponent",
+    "e2m1_step",
+    "e2m1_value",
     "exponent_scale",
     "float32_constant",
     "launch_regime",
@@ -22,6 +27,7 @@ __all__ = [
     "pow2_ceil_exponent",
     "register_refusal",
     "store_groups",
+    "ue8m0_scale_exponent",
     "write_in_place",
 ]
 
@@ -86,6 +92,44 @@ def exponent_scale(biased):
     of ``exponent_scale(e)``: a value times it equals the value divided by the scale.
     """
     return T.reinterpret(biased << T.uint32(23), "float32")
+
+
+def ue8m0_scale_exponent(amax):
+    """The biased exponent of the power-of-two e4m3 scale of a group whose floored float32
+    absolute maximum is *amax*: ``amax`` times the float32 nearest ``1 / 448``, rounded up to a
+    power of two of at least ``2 ** -126``, as ``act_quant`` rounds it."""
+    return T.max(pow2_ceil_exponent(amax * float32_constant(1 / FP8_E4M3_MAX)), T.uint32(1))
+
+
+def e2m1_step(bits):
+    """The biased float32 exponent of the e2m1 spacing at the magnitude whose float32 bits are
+    *bits*: 0.5 below 2, and half the binade at and above it."""
+    return T.max((bits >> T.uint32(23)) & T.uint32(0xFF), T.uint32(127)) - T.uint32(1)
+
+
+def e2m1_value(y):
+    """A float32 *y* in ``[-6, 6]`` rounded half to even to the nearest e2m1 value, its sign
+    kept for a zero.
+
+    Adding ``2 ** 23`` spacings rounds the magnitude to a whole number of spacings, and
+    subtracting them back is exact; ``ieee_add`` and ``ieee_sub`` keep any compiler from
+    folding the pair.
+    """
+    bits = T.reinterpret(y, "uint32")
+    rounder = exponent_scale(e2m1_step(bits) + T.uint32(23))
+    magnitude = T.reinterpret(bits & T.uint32(0x7FFFFFFF), "float32")
+    rounded = T.ieee_sub(T.ieee_add(magnitude, rounder), rounder)
+    return T.reinterpret(
+        T.reinterpret(rounded, "uint32") | (bits & T.uint32(0x80000000)), "float32"
+    )
+
+
+def e2m1_scale_exponent(amax):
+    """The biased exponent of the power-of-two scale of a block whose float32 absolute maximum
+    is *amax*: ``2 ** ceil(log2(max(amax, 6 * 2 ** -126) * r))``, ``r`` the float32 nearest
+    ``1 / 6``, as ``fp4_act_quant`` rounds it."""
+    e2m1_max = 6.0
+    return pow2_ceil_exponent(T.max(amax, e2m1_max * 2.0**-126) * float32_constant(1 / e2m1_max))
 
 
 def launch_regime(x: torch.Tensor) -> str:
@@ -172,3 +216,53 @@ def write_in_place(
     dense = x.contiguous()
     launch(dense.view(-1, group_size), 1, group_size)
     x.copy_(dense)
+
+
+class _GroupQuantKernel(Kernel):
+    """What the per-group quantize kernels share: the call, the launch config, and the
+    in-place launch.
+
+    Args:
+        call: The call record.
+        config: Optional dict with the threads and 16-byte vectors a thread of the lane
+            layout runs and loads in each launch regime, ``LAUNCH_CONFIG``'s keys.
+    """
+
+    supported_archs: list[int] = [89, 90]
+
+    def __init__(self, call, config: dict | None = None):
+        super().__init__()
+        self.call = call
+        self.dtype = call.dtype
+        self.width, self.group = self._groups(call)
+        self.init_config(config)
+
+    @staticmethod
+    @abstractmethod
+    def _groups(call) -> tuple[int, int]:
+        """Columns of *call*'s last axis, and elements per group."""
+
+    @property
+    def default_config(self) -> dict:
+        return dict(LAUNCH_CONFIG)
+
+    def _launch_shape(self, cfg: dict, regime: str) -> tuple[int, int]:
+        """Threads a block runs, and groups it owns, under config *cfg* in *regime*."""
+        return launch_shape(cfg, regime, self.group, self.dtype.itemsize)
+
+    def _fake_quantize(self, input_tensor: torch.Tensor, regime: str) -> None:
+        """Overwrite *input_tensor* with its fake-quantized values by ``_compile_fake``'s
+        programs."""
+        write_in_place(
+            input_tensor,
+            self.width,
+            self.group,
+            lambda rows, row_groups, row_stride: self.program(
+                self._compile_fake, regime, row_groups, row_stride
+            )(rows),
+        )
+
+    @abstractmethod
+    def _compile_fake(self, cfg: dict, regime: str, row_groups: int, row_stride: int):
+        """The in-place program of config *cfg* in *regime* over rows of *row_groups* groups,
+        *row_stride* elements apart."""

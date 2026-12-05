@@ -6,27 +6,19 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.quantization.call_spec import FP4QuantCall, FP4QuantFwdInterface
 from tileops._kernels.quantization.group_quant import (
-    LAUNCH_CONFIG,
+    _GroupQuantKernel,
+    e2m1_scale_exponent,
+    e2m1_step,
+    e2m1_value,
     exponent_scale,
-    float32_constant,
     launch_regime,
-    launch_shape,
-    pow2_ceil_exponent,
     register_refusal,
     store_groups,
-    write_in_place,
 )
 
 __all__ = ["FP4QuantKernel"]
-
-
-def _e2m1_step(bits):
-    """The biased float32 exponent of the e2m1 spacing at the magnitude whose float32 bits are
-    *bits*: 0.5 below 2, and half the binade at and above it."""
-    return T.max((bits >> T.uint32(23)) & T.uint32(0xFF), T.uint32(127)) - T.uint32(1)
 
 
 def _e2m1_code(y):
@@ -40,37 +32,12 @@ def _e2m1_code(y):
     """
     rounder = T.float32(2.0**23)
     bits = T.reinterpret(y, "uint32")
-    step = _e2m1_step(bits)
+    step = e2m1_step(bits)
     spacings = T.reinterpret(bits & T.uint32(0x7FFFFFFF), "float32") * exponent_scale(
         T.uint32(254) - step
     )
     k = T.reinterpret(T.ieee_add(spacings, rounder), "uint32") & T.uint32(7)
     return (k + T.uint32(2) * (step - T.uint32(126))) | ((bits >> T.uint32(31)) << T.uint32(3))
-
-
-def e2m1_value(y):
-    """A float32 *y* in ``[-6, 6]`` rounded half to even to the nearest e2m1 value, its sign
-    kept for a zero.
-
-    Adding ``2 ** 23`` spacings rounds the magnitude to a whole number of spacings, and
-    subtracting them back is exact; ``ieee_add`` and ``ieee_sub`` keep any compiler from
-    folding the pair.
-    """
-    bits = T.reinterpret(y, "uint32")
-    rounder = exponent_scale(_e2m1_step(bits) + T.uint32(23))
-    magnitude = T.reinterpret(bits & T.uint32(0x7FFFFFFF), "float32")
-    rounded = T.ieee_sub(T.ieee_add(magnitude, rounder), rounder)
-    return T.reinterpret(
-        T.reinterpret(rounded, "uint32") | (bits & T.uint32(0x80000000)), "float32"
-    )
-
-
-def e2m1_scale_exponent(amax):
-    """The biased exponent of the power-of-two scale of a block whose float32 absolute maximum
-    is *amax*: ``2 ** ceil(log2(max(amax, 6 * 2 ** -126) * r))``, ``r`` the float32 nearest
-    ``1 / 6``, as ``fp4_act_quant`` rounds it."""
-    e2m1_max = 6.0
-    return pow2_ceil_exponent(T.max(amax, e2m1_max * 2.0**-126) * float32_constant(1 / e2m1_max))
 
 
 def _load_blocks(block_m: int, block_size: int, vector: int):
@@ -216,21 +183,16 @@ def _fp4_fake_quant_kernel(
     return _fp4_fake_quant_fwd_func
 
 
-class FP4QuantKernel(Kernel, FP4QuantFwdInterface):
+class FP4QuantKernel(_GroupQuantKernel, FP4QuantFwdInterface):
     """Per-block e2m1 quantization; one program per regime serves any number of blocks.
     Rounding to e2m1 is integer arithmetic on the float32 bits, so it needs no FP4
     conversion instruction.
 
     Args:
-        n: Columns of the last axis.
-        block_size: Elements per block; divides ``n``.
-        dtype: Torch dtype of the tensor being quantized.
-        inplace: Overwrite the input with its fake-quantized values.
+        call: The call record.
         config: Optional dict with the threads and 16-byte vectors a thread of the lane
             layout runs and loads in each launch regime, ``LAUNCH_CONFIG``'s keys.
     """
-
-    supported_archs: list[int] = [89, 90]
 
     @classmethod
     def refusal(cls, call: FP4QuantCall) -> str | None:
@@ -244,71 +206,48 @@ class FP4QuantKernel(Kernel, FP4QuantFwdInterface):
             return reason
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: FP4QuantCall) -> Entry:
-        return call, lambda: cls(call.n, call.block_size, call.dtype, call.inplace)
-
-    def __init__(
-        self,
-        n: int,
-        block_size: int,
-        dtype: torch.dtype,
-        inplace: bool = False,
-        config: dict | None = None,
-    ):
-        super().__init__()
-        self.n = n
-        self.block_size = block_size
-        self.dtype = dtype
-        self.inplace = inplace
+    def __init__(self, call: FP4QuantCall, config: dict | None = None):
+        super().__init__(call, config)
         # Elements of the run a thread holds: one 16-byte vector, or the widest power of two
         # dividing the block.
-        self.vector = math.gcd(block_size, VECTOR_ACCESS_BYTES // dtype.itemsize)
-        self.init_config(config)
+        self.vector = math.gcd(call.block_size, VECTOR_ACCESS_BYTES // call.dtype.itemsize)
 
-    @property
-    def default_config(self) -> dict:
-        return dict(LAUNCH_CONFIG)
+    @staticmethod
+    def _groups(call: FP4QuantCall) -> tuple[int, int]:
+        return call.n, call.block_size
 
     def forward(
         self, input_tensor: torch.Tensor
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         regime = launch_regime(input_tensor)
-        if self.inplace:
-            write_in_place(
-                input_tensor,
-                self.n,
-                self.block_size,
-                lambda rows, row_blocks, row_stride: self.program(
-                    self._compile_fake, regime, row_blocks, row_stride
-                )(rows),
-            )
+        if self.call.inplace:
+            self._fake_quantize(input_tensor, regime)
             return None, None
-        blocks = input_tensor.numel() // self.block_size
+        blocks = input_tensor.numel() // self.group
         q = torch.empty(
-            (*input_tensor.shape[:-1], self.n // 2), dtype=torch.uint8, device=input_tensor.device
+            (*input_tensor.shape[:-1], self.width // 2),
+            dtype=torch.uint8,
+            device=input_tensor.device,
         )
         scale = torch.empty(
-            (*input_tensor.shape[:-1], self.n // self.block_size),
+            (*input_tensor.shape[:-1], self.width // self.group),
             dtype=torch.float8_e8m0fnu,
             device=input_tensor.device,
         )
         self.program(self._compile, regime)(
-            input_tensor.view(blocks, self.block_size),
+            input_tensor.view(blocks, self.group),
             scale.view(torch.uint8).view(blocks),
-            q.view(blocks, self.block_size // 2).view(getattr(torch, _PACKED_DTYPES[self.vector])),
+            q.view(blocks, self.group // 2).view(getattr(torch, _PACKED_DTYPES[self.vector])),
         )
         return q, scale
 
     def _compile(self, cfg: dict, regime: str):
         """The program of config *cfg* for a launch in *regime*."""
-        threads, block_m = launch_shape(cfg, regime, self.block_size, self.dtype.itemsize)
-        return _fp4_quant_kernel(self.block_size, self.dtype_str, threads, self.vector)(block_m)
+        threads, block_m = self._launch_shape(cfg, regime)
+        return _fp4_quant_kernel(self.group, self.dtype_str, threads, self.vector)(block_m)
 
-    def _compile_fake(self, cfg: dict, regime: str, row_blocks: int, row_stride: int):
-        """The in-place program of config *cfg* in *regime* over rows of *row_blocks* blocks,
-        *row_stride* elements apart."""
-        threads, block_m = launch_shape(cfg, regime, self.block_size, self.dtype.itemsize)
+    def _compile_fake(self, cfg: dict, regime: str, row_groups: int, row_stride: int):
+        threads, block_m = self._launch_shape(cfg, regime)
         return _fp4_fake_quant_kernel(
-            self.block_size, self.dtype_str, threads, self.vector, row_blocks, row_stride
+            self.group, self.dtype_str, threads, self.vector, row_groups, row_stride
         )(block_m)

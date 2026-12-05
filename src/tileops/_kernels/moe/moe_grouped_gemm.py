@@ -336,10 +336,6 @@ class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
             return None
         return super().autotune_configs
 
-    def autotune(self, warmup: int = 25, rep: int = 50) -> None:
-        if self.autotune_configs is not None:
-            super().autotune(warmup, rep)
-
     def _tuning_call(self, device: "torch.device | str | None") -> tuple[tuple, dict]:
         """The call's rows split over the experts by ``moe_layout_metadata``."""
         call = self.call
@@ -473,7 +469,3 @@ class MoEGroupedGEMMMMAKernel(MoEGroupedGEMMKernel):
         else:
             kernel(a, b, layout_metadata, out, bias)
         return out
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)

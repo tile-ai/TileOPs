@@ -18,7 +18,7 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     BLOCK_SHARED_BYTES_OPT_IN,
     QUANT_SCALE_BLOCK,
@@ -28,10 +28,11 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.gemm.bmm import _declared_strides
 from tileops._kernels.gemm.call_spec import BMMW8A16Call, BMMW8A16FwdInterface
-from tileops._kernels.gemm.heuristics import _STATIC_SMEM_BYTES
+from tileops._kernels.gemm.common import declared_strides
+from tileops._kernels.gemm.heuristics import STATIC_SMEM_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.tiling import align_up
 
 __all__ = ["BMMW8A16Kernel"]
 
@@ -57,7 +58,7 @@ def _fixed_bytes(k: int, tile: dict) -> int:
         (ksplit - 1) * wgs * tile_m // 2 * WARPGROUP_THREADS * 4,
     ]
     align = SHARED_BUFFER_ALIGN_BYTES
-    return _STATIC_SMEM_BYTES + sum(-(-b // align) * align for b in kib)
+    return STATIC_SMEM_BYTES + sum(align_up(b, align) for b in kib)
 
 
 def _tile_config(m: int, n: int, batch: int, sm_count: int) -> dict:
@@ -71,7 +72,7 @@ def _tile_config(m: int, n: int, batch: int, sm_count: int) -> dict:
     unless the 128-row units would leave SMs idle that 64-row ones fill.
     """
     if m <= 64:
-        return {"tile_m": -(-m // 8) * 8, "wgs": 1, "ksplit": 7 if m <= 8 else 4}
+        return {"tile_m": align_up(m, 8), "wgs": 1, "ksplit": 7 if m <= 8 else 4}
     wide = {"tile_m": 128, "wgs": 2, "ksplit": 1}
     units = batch * -(-m // wide["tile_m"]) * -(-n // (wide["wgs"] * WGMMA_ROWS))
     if units < sm_count:
@@ -166,8 +167,7 @@ def _bmm_w8a16_kernel(
         out_idx=[],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            "-DENABLE_BF16",
+            *CUDA_BF16_COMPILE_FLAGS,
             "-DENABLE_FP8",
             *csrc_include("w8a16_dequant.h"),
         ],
@@ -322,17 +322,8 @@ def _bmm_w8a16_kernel(
 
 
 class BMMW8A16Kernel(Kernel, BMMW8A16FwdInterface):
-    """Batched W8A16 NT GEMM on SM90: ``c[i] = a[i] @ dequant(b[i])^T``.
-
-    Args:
-        batch: Batch items.
-        m: Activation rows per item.
-        n: Weight rows per item.
-        k: Contraction dim.
-        config: Kernel config override; unset keys take their default.
-        device_index: The device the kernel is built for.
-        sm_count: SMs of that device.
-    """
+    """Batched W8A16 NT GEMM on SM90: ``c[i] = a[i] @ dequant(b[i])^T``, with ``m``
+    activation rows and ``n`` weight rows per item."""
 
     supported_archs = [90]
     general = True
@@ -354,30 +345,17 @@ class BMMW8A16Kernel(Kernel, BMMW8A16FwdInterface):
 
     @classmethod
     def entry_for(cls, call: BMMW8A16Call) -> Entry:
-        index = call.device_index
-        identity = (call.batch, call.m, call.n, call.k, index)
-        return identity, lambda: cls(
-            call.batch, call.m, call.n, call.k, device_index=index, sm_count=call.sm_count
-        )
+        identity = (call.batch, call.m, call.n, call.k, call.device_index)
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        m: int,
-        n: int,
-        k: int,
-        config: dict | None = None,
-        device_index: int | None = None,
-        *,
-        sm_count: int,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.m = m
-        self.n = n
-        self.k = k
-        self.sm_count = sm_count
-        self.init_config(config)
+    def __init__(self, call: BMMW8A16Call) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.m = call.m
+        self.n = call.n
+        self.k = call.k
+        self.sm_count = self.build_target.sm_count
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -396,7 +374,7 @@ class BMMW8A16Kernel(Kernel, BMMW8A16FwdInterface):
         target = out
         if out is None or not _in_place(out):
             target = torch.empty(shape, dtype=torch.bfloat16, device=a.device)
-        self.program(self._compile, _declared_strides(a), _declared_strides(target))(
+        self.program(self._compile, declared_strides(a), declared_strides(target))(
             a, b, scale, target
         )
         if out is None or target is out:

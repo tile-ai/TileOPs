@@ -14,11 +14,12 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm.call_spec import GEMMW4A16Call, GEMMW4A16FwdInterface
-from tileops._kernels.gemm.dense import splitk_reduce_kernel
+from tileops._kernels.gemm.common import splitk_reduce_kernel
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.tiling import align_up
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,7 @@ def _w4a16_streamk_reduce_kernel(
 ) -> Callable:
     """Sum the ``[tiles_n, slots, m, block_n]`` FP32 stream-K partials into ``[m, n]``."""
 
-    @tilelang.jit(compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(compile_flags=[*CUDA_BF16_COMPILE_FLAGS])
     def build(elems_per_cta: int = 1024) -> Callable:
         def slot_sum(partials, tile, row, offset):
             return functools.reduce(
@@ -590,8 +591,7 @@ def _gemm_w4a16_kernel(
         out_idx=-1,
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            "-DENABLE_BF16",
+            *CUDA_BF16_COMPILE_FLAGS,
             *csrc_include("cluster_partials.h", "w4a16_decode_helper.h", "dense_wgmma_helper.h"),
         ],
     )
@@ -1670,7 +1670,6 @@ class GEMMW4A16Kernel(Kernel, GEMMW4A16FwdInterface):
         n: Output columns.
         k: Contraction dim.
         dtype: Activation/output torch dtype; the accumulation is FP32.
-        config: Optional explicit config; defaults to :attr:`default_config`.
         group_size: Weights per dequantization group.
         device_index: CUDA device the kernel is built for.
     """
@@ -1721,7 +1720,6 @@ class GEMMW4A16Kernel(Kernel, GEMMW4A16FwdInterface):
         n: int,
         k: int,
         dtype: torch.dtype,
-        config: dict | None = None,
         group_size: int = _GROUP_SIZE,
         device_index: int | None = None,
     ) -> None:
@@ -1731,14 +1729,14 @@ class GEMMW4A16Kernel(Kernel, GEMMW4A16FwdInterface):
         self.k = k
         self.dtype = dtype
         self.group_size = group_size
-        self.init_config(config)
+        self.init_config()
         self.kernel = self._builder(self._padded_m(self.config))
 
     def _padded_m(self, cfg: dict) -> int:
         """The M extent *cfg*'s tile runs: logical M for the narrow decode tile, else whole
         tiles."""
         block_m = cfg["block_m"]
-        return self.m if _narrow_tile(block_m) else -(-self.m // block_m) * block_m
+        return self.m if _narrow_tile(block_m) else align_up(self.m, block_m)
 
     def _builder(self, m_pad: int) -> Callable:
         return _gemm_w4a16_kernel(
@@ -1901,7 +1899,6 @@ class GEMMW4A16MMAKernel(Kernel, GEMMW4A16FwdInterface):
         n: Output columns.
         k: Contraction dim.
         dtype: Activation/output torch dtype; the accumulation is FP32.
-        config: Optional explicit config; defaults to :attr:`default_config`.
         device_index: CUDA device the kernel is built for.
     """
 
@@ -1931,7 +1928,6 @@ class GEMMW4A16MMAKernel(Kernel, GEMMW4A16FwdInterface):
         n: int,
         k: int,
         dtype: torch.dtype,
-        config: dict | None = None,
         device_index: int | None = None,
     ) -> None:
         super().__init__(device_index=device_index)
@@ -1940,7 +1936,7 @@ class GEMMW4A16MMAKernel(Kernel, GEMMW4A16FwdInterface):
         self.k = k
         self.dtype = dtype
         self.kernel = _gemm_w4a16_mma_kernel(m, n, k, self.dtype_str)
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -1974,7 +1970,3 @@ class GEMMW4A16MMAKernel(Kernel, GEMMW4A16FwdInterface):
     ) -> torch.Tensor:
         program = self.program(self._compile)
         return program(activation, packed_weight.view(torch.uint32), weight_scale, weight_zero)
-
-    def _compile(self, cfg: dict) -> Callable:
-        """The MMA program, compiled from *cfg*."""
-        return self.kernel(**cfg)

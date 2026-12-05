@@ -1,7 +1,5 @@
 """Per-block symmetric INT8 quantization: a group of lanes owns each 128-element block."""
 
-from typing import ClassVar
-
 import tilelang
 import tilelang.language as T
 import torch
@@ -19,6 +17,7 @@ from tileops._kernels.quantization.int8_codes import (
     widen,
 )
 from tileops._kernels.streaming_load import load16_evict_first
+from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
 
 __all__ = ["INT8QuantPerBlockFwdKernel", "INT8QuantPerBlockShiftedFwdKernel"]
@@ -329,11 +328,10 @@ class _INT8QuantPerBlockFwdKernel(Kernel, INT8QuantPerBlockFwdInterface):
 
     @classmethod
     def refusal(cls, call: QuantizeCall) -> str | None:
-        reason = super().refusal(call)
         # Element indices reach one block past M * K.
-        if reason is None and call.rows * call.cols > 2**31 - 1 - QUANT_SCALE_BLOCK:
-            return f"indexes elements with int32, and M * K = {call.rows * call.cols}"
-        return reason
+        return super().refusal(call) or int32_index_refusal(
+            "M * K", call.rows * call.cols, QUANT_SCALE_BLOCK
+        )
 
     def __init__(self, call: QuantizeCall, config: dict | None = None) -> None:
         super().__init__(device_index=call.device_index)
@@ -353,10 +351,6 @@ class _INT8QuantPerBlockFwdKernel(Kernel, INT8QuantPerBlockFwdInterface):
         self.program(self._compile)(x.view(-1), q.view(-1), scale.view(-1))
         return q, scale
 
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)
-
 
 class INT8QuantPerBlockFwdKernel(_INT8QuantPerBlockFwdKernel):
     """Quantize each 128-element block of ``x`` against its own amax, reading ``x`` once.
@@ -371,15 +365,6 @@ class INT8QuantPerBlockFwdKernel(_INT8QuantPerBlockFwdKernel):
 
     _builder = staticmethod(_int8_quant_per_block_kernel)
 
-    # Calibrated lanes a block and adjacent vectors a lane stores at once.
-    _LANES: ClassVar[int] = 8
-    _PACK: ClassVar[int] = 2
-    # Block widths for small and large grids.
-    _THREADS: ClassVar[int] = 256
-    _WIDE_THREADS: ClassVar[int] = 512
-    # Grids that fill the device's resident threads this many times over take _WIDE_THREADS.
-    _WIDE_WAVES: ClassVar[int] = 2
-
     @classmethod
     def refusal(cls, call: QuantizeCall) -> str | None:
         if call.cols * call.dtype.itemsize % VECTOR_ACCESS_BYTES:
@@ -388,14 +373,13 @@ class INT8QuantPerBlockFwdKernel(_INT8QuantPerBlockFwdKernel):
 
     @property
     def default_config(self) -> dict:
+        # Calibrated lanes a block and adjacent vectors a lane stores at once.
+        lanes, pack = 8, 2
         blocks = self.call.rows * -(-self.call.cols // QUANT_SCALE_BLOCK)
         per_sm = self.call.threads_per_sm
-        wide = blocks * self._LANES >= self._WIDE_WAVES * self.call.sm_count * per_sm
-        return {
-            "threads": self._WIDE_THREADS if wide else self._THREADS,
-            "lanes": self._LANES,
-            "pack": self._PACK,
-        }
+        # Grids that fill the device's resident threads twice over take 512-thread blocks.
+        wide = blocks * lanes >= 2 * self.call.sm_count * per_sm
+        return {"threads": 512 if wide else 256, "lanes": lanes, "pack": pack}
 
 
 class INT8QuantPerBlockShiftedFwdKernel(_INT8QuantPerBlockFwdKernel):
@@ -411,10 +395,7 @@ class INT8QuantPerBlockShiftedFwdKernel(_INT8QuantPerBlockFwdKernel):
 
     general = True
 
-    # Calibrated launch for ragged rows.
-    _THREADS: ClassVar[int] = 256
-    _LANES: ClassVar[int] = 8
-
     @property
     def default_config(self) -> dict:
-        return {"threads": self._THREADS, "lanes": self._LANES}
+        # Calibrated launch for ragged rows.
+        return {"threads": 256, "lanes": 8}

@@ -50,9 +50,9 @@ from tileops._kernels.moe.grouped_tasks import (
 __all__ = ["MoEGroupedGEMMMXFP4Kernel", "MoEGroupedGEMMMXFP4SharedDecodeKernel"]
 
 # K values one ``b`` scale covers.
-_B_SCALE_BLOCK = 32
+B_SCALE_BLOCK = 32
 # Sub-blocks of one 128-wide K step, each under its own ``b`` scale.
-_SUB_BLOCKS = QUANT_SCALE_BLOCK // _B_SCALE_BLOCK
+SUB_BLOCKS = QUANT_SCALE_BLOCK // B_SCALE_BLOCK
 # Columns of one output staging box: 128 bytes of bfloat16, the TMA store's 128B swizzle.
 _STORE_BOX_COLS = 64
 # Registers a math thread holds for a split step's accumulator sets and the task accumulators
@@ -86,7 +86,7 @@ def _smem_bytes(
         token_codes = 2 * block_m * scale_k if _table_box(scale_k) else 0
         tables_bytes = 2 * block_n * scale_k * 4 + SHARED_BUFFER_ALIGN_BYTES + token_codes
     else:
-        tables_bytes = num_stages * block_n * _SUB_BLOCKS * scale_bytes
+        tables_bytes = num_stages * block_n * SUB_BLOCKS * scale_bytes
     # Each math warp's token scales of two steps, as floats.
     token_slices = _math_warps(block_n) * 2 * block_m * 4
     barriers = (2 * num_stages + 4) * 8
@@ -353,9 +353,9 @@ def _moe_grouped_gemm_mxfp4_kernel(
         # fold) holds up to four sub-blocks at once in independent accumulator sets, as many
         # as _ACCUMULATOR_REGS gives each of the warp-group's blocks; a folded step takes the
         # first set alone.
-        acc_sets = max(1, min(_SUB_BLOCKS, _ACCUMULATOR_REGS // (fragment_regs * wg_blocks)))
+        acc_sets = max(1, min(SUB_BLOCKS, _ACCUMULATOR_REGS // (fragment_regs * wg_blocks)))
         # First sub-blocks of a split step's passes after its first, acc_sets sub-blocks each.
-        later_passes = tuple(range(acc_sets, _SUB_BLOCKS, acc_sets))
+        later_passes = tuple(range(acc_sets, SUB_BLOCKS, acc_sets))
         # A Python tuple: TileLang turns a loop over a range into a run-time loop.
         blocks = tuple(range(wg_blocks))
         # The producer keeps 40 registers a thread (its walk and copies fit them) and the
@@ -472,7 +472,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
                         if fold:  # noqa: SIM108
                             row = scales[e // 2]
                         else:
-                            row = scales[e // 2 * _SUB_BLOCKS + first + s]
+                            row = scales[e // 2 * SUB_BLOCKS + first + s]
                         value = step[s * fragment_regs + i * 4 + e]
                         f = block * fragment_regs + i * 4 + e
                         if safe:
@@ -644,7 +644,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
             # A folded step's four slices accumulate in the tensor core; otherwise each
             # sub-block goes to its own set, acc_sets at a time.
             if fold:
-                wgmma_slices(step, frags, a_desc, slot, 0, _SUB_BLOCKS, 1, width)
+                wgmma_slices(step, frags, a_desc, slot, 0, SUB_BLOCKS, 1, width)
             else:
                 wgmma_slices(step, frags, a_desc, slot, 0, acc_sets, acc_sets, width)
             head = (A_scale, b_packed, scale_at, fold, token_slices, token_scales, frags_next,
@@ -749,7 +749,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
             A: T.Tensor((*rows_shape, k), a_dtype),  # type: ignore
             A_scale: T.Tensor((*rows_shape, scale_k), scale_dtype),  # type: ignore
             B: T.Tensor((num_groups, n, k // 2), "uint8"),  # type: ignore
-            B_scale: T.Tensor((num_groups, n, k // _B_SCALE_BLOCK), scale_dtype),  # type: ignore
+            B_scale: T.Tensor((num_groups, n, k // B_SCALE_BLOCK), scale_dtype),  # type: ignore
             layout: T.Tensor((m,) if metadata_kind == "per_row" else (num_groups,), "int32"),  # type: ignore
             C: T.Tensor((*rows_shape, n), cd_dtype),  # type: ignore
         ) -> None:
@@ -760,7 +760,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 # scope="shared": a shared.dyn store here makes TileLang fence it against the TMA
                 # writes with a barrier one warp cannot complete.
                 b_scale_shared = T.alloc_shared(
-                    (1 if tables else num_stages, block_n * _SUB_BLOCKS),
+                    (1 if tables else num_stages, block_n * SUB_BLOCKS),
                     scale_dtype,
                     scope="shared",
                 )
@@ -770,10 +770,10 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 step = T.alloc_local((acc_sets * fragment_regs,), accum_dtype)
                 # Two steps' weight fragments and row scales: one a WGMMA reads while the next
                 # step's decode.
-                frags0 = T.alloc_local((_SUB_BLOCKS * 4,), "uint32")
-                frags1 = T.alloc_local((_SUB_BLOCKS * 4,), "uint32")
-                scales0 = T.alloc_local((2 * _SUB_BLOCKS,), accum_dtype)
-                scales1 = T.alloc_local((2 * _SUB_BLOCKS,), accum_dtype)
+                frags0 = T.alloc_local((SUB_BLOCKS * 4,), "uint32")
+                frags1 = T.alloc_local((SUB_BLOCKS * 4,), "uint32")
+                scales0 = T.alloc_local((2 * SUB_BLOCKS,), accum_dtype)
+                scales1 = T.alloc_local((2 * SUB_BLOCKS,), accum_dtype)
                 # Each math warp's token scales of two steps: the promotion of one reads them
                 # while the next step's are staged. Lane l loads tokens l + 32 j a step ahead.
                 token_slices = T.alloc_shared(token_slices_shape, accum_dtype)
@@ -911,12 +911,12 @@ def _moe_grouped_gemm_mxfp4_kernel(
                                         b_row = T.meta_var(T.min(n_start + row, n - 1))
                                         T.ptx_cp_async(
                                             T.access_ptr(
-                                                b_scale_shared[slot, row * _SUB_BLOCKS], "w", 4
+                                                b_scale_shared[slot, row * SUB_BLOCKS], "w", 4
                                             ),
                                             T.access_ptr(
-                                                B_scale[g, b_row, kk * _SUB_BLOCKS], "r", 4
+                                                B_scale[g, b_row, kk * SUB_BLOCKS], "r", 4
                                             ),
-                                            _SUB_BLOCKS,
+                                            SUB_BLOCKS,
                                         )
                                     # Arrives once each lane's copies land.
                                     T.cp_async_barrier_noinc(full[slot])
@@ -1267,7 +1267,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
         decode_threads = decode_warps * 32
         # Decode units (a sub-block of a weight row) a decode thread covers each step: its whole
         # units and, when the threads do not divide the units, the unit of its half.
-        unit_slots = -(-_SUB_BLOCKS * block_n // decode_threads)
+        unit_slots = -(-SUB_BLOCKS * block_n // decode_threads)
         producer_threads = producer_groups * WARPGROUP_THREADS
         producer_regs = (
             (SM90_REGISTERS - math_threads * math_regs)
@@ -1384,7 +1384,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                         T.float32(1.0),
                     )
                 else:
-                    for sub_block in T.unroll(_SUB_BLOCKS):
+                    for sub_block in T.unroll(SUB_BLOCKS):
                         T.call_extern(
                             "handle",
                             f"tileops::mxfp4_wgmma_ss_slice<{block_n}>",
@@ -1414,7 +1414,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
             A: T.Tensor((m, k), "float8_e4m3fn"),  # type: ignore
             A_scale: T.Tensor((m, scale_k), "uint8"),  # type: ignore
             B: T.Tensor((num_groups, n, k // 2), "uint8"),  # type: ignore
-            B_scale: T.Tensor((num_groups, n, k // _B_SCALE_BLOCK), "uint8"),  # type: ignore
+            B_scale: T.Tensor((num_groups, n, k // B_SCALE_BLOCK), "uint8"),  # type: ignore
             layout: T.Tensor((m,) if metadata_kind == "per_row" else (num_groups,), "int32"),  # type: ignore
             C: T.Tensor((m, n), "bfloat16"),  # type: ignore
         ) -> None:
@@ -1730,7 +1730,7 @@ def mxfp4_tuning_operands(
         torch.randint(
             0, 256, (call.num_groups, call.n, call.k // 2), dtype=torch.uint8, device=device
         ),
-        scales(call.num_groups, call.n, call.k // _B_SCALE_BLOCK),
+        scales(call.num_groups, call.n, call.k // B_SCALE_BLOCK),
     ]
 
 
@@ -1776,9 +1776,6 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
     # Kept free below the device's opt-in shared-memory limit for allocator padding
     # ``_smem_bytes`` does not model; no legal config's footprint lies in it.
     _SMEM_HEADROOM: ClassVar[int] = 2048
-    # The default (block_m, block_n) of a contiguous call without row alignment; aligned
-    # contiguous calls keep its block_n.
-    _CONTIGUOUS_TILE: ClassVar[tuple[int, int]] = (64, 128)
     _PREFILL_ROWS: ClassVar[int] = 4
     _PREFILL_BLOCK_M: ClassVar[tuple[int, ...]] = (32, 64, 128)
     # Weight tiles of the prefill program: its two math warp-groups each run one or two 64-row
@@ -1827,9 +1824,7 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
             if prefill
             else _config_smem(block_m, block_n, stages, scale_bytes, scale_k, smem_limit)
         )
-        if smem > smem_limit:
-            return f"takes {smem} bytes of shared memory, past the {smem_limit} a block may"
-        return None
+        return cls._smem_refusal(smem, smem_limit)
 
     @classmethod
     def refusal(cls, call: MGroupedGEMMMXFP4Call) -> str | None:
@@ -1842,9 +1837,7 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
         # The output's TMA store moves rows of whole 16-byte units.
         if call.n % 8:
             return f"needs N a multiple of 8, got N = {call.n}"
-        if call.packing == "aligned" and call.alignment % min(cls._BLOCK_M):
-            return f"tiles aligned runs in {cls._BLOCK_M}-row tiles, got alignment {call.alignment}"
-        return cls.walk_refusal(call) or super().refusal(call)
+        return cls._alignment_refusal(call) or cls.walk_refusal(call) or super().refusal(call)
 
     @classmethod
     def _least_smem(cls, call: MGroupedGEMMMXFP4Call) -> int:
@@ -1927,7 +1920,8 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
         the narrowest holding twice an expert's mean rows; float32 scales' sub-block path spills
         in four warp-groups."""
         if call.kind == "contiguous":
-            unaligned_m, block_n = cls._CONTIGUOUS_TILE
+            # The tile of a call without row alignment; aligned calls keep its block_n.
+            unaligned_m, block_n = 64, 128
             alignment = call.alignment if call.packing == "aligned" else 0
             block_m = (
                 max(m for m in cls._BLOCK_M if alignment % m == 0) if alignment else unaligned_m
@@ -2135,9 +2129,7 @@ class MoEGroupedGEMMMXFP4SharedDecodeKernel(MoEGroupedGEMMMXFP4Kernel):
         if scale_k % unroll:
             return f"unrolls the K steps by {unroll}, which does not divide {scale_k}"
         smem = _shared_decode_smem_bytes(config["block_n"], config["num_stages"], scale_k)
-        if smem > smem_limit:
-            return f"takes {smem} bytes of shared memory, past the {smem_limit} a block may"
-        return None
+        return cls._smem_refusal(smem, smem_limit)
 
     @classmethod
     def refusal(cls, call: MGroupedGEMMMXFP4Call) -> str | None:

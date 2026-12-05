@@ -440,14 +440,12 @@ class MoEPermuteAlignKernel(Kernel, PermuteAlignFwdInterface):
     Converts ``topk_ids`` into the three index arrays required by MoE grouped GEMM.
 
     Args:
-        numel: Total number of (token, expert) assignments = total_tokens * top_k.
-        num_experts: Number of experts.
-        block_size: GEMM tile size (M dimension).
-        device_index: The device this kernel is built for.
+        call: The call: ``num_routes`` (``total_tokens * top_k``), ``num_experts`` and
+            ``block_size``, the GEMM tile height.
 
     Example:
         ```python linenums="1"
-        kernel = MoEPermuteAlignKernel(numel=32, num_experts=8, block_size=16)
+        kernel = MoEPermuteAlignKernel(PermuteAlignCall(num_routes=32, num_experts=8, block_size=16))
         sorted_ids, expert_ids, num_post_pad = kernel(topk_ids)
         ```
     """
@@ -457,22 +455,13 @@ class MoEPermuteAlignKernel(Kernel, PermuteAlignFwdInterface):
     @classmethod
     def entry_for(cls, call: PermuteAlignCall) -> Entry:
         """One build per routed count, expert count, tile height and device."""
-        index = call.device_index
-        args = (call.num_routes, call.num_experts, call.block_size)
-        return (*args, index), lambda: cls(*args, device_index=index)
+        identity = (call.num_routes, call.num_experts, call.block_size, call.device_index)
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        numel: int,
-        num_experts: int,
-        block_size: int,
-        *,
-        device_index: int | None = None,
-    ):
-        super().__init__(device_index=device_index)
-        self.numel = numel
-        self.num_experts = num_experts
-        self.block_size = block_size
+    def __init__(self, call: PermuteAlignCall):
+        super().__init__(device_index=call.device_index)
+        numel, num_experts, block_size = call.num_routes, call.num_experts, call.block_size
+        self.numel, self.num_experts, self.block_size = numel, num_experts, block_size
 
         # Fewer routes than this, with at most a warp of experts, take the small-batch kernel.
         small_numel_threshold = 1024

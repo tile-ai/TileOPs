@@ -836,7 +836,6 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
         m: Token rows.
         n: Output columns, a multiple of 16.
         k: Contraction dim, a multiple of 128.
-        config: Keys of :attr:`default_config` to override; the others keep their default.
         device_index: CUDA device the kernel is built for.
     """
 
@@ -874,14 +873,13 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
         m: int,
         n: int,
         k: int,
-        config: dict | None = None,
         device_index: int | None = None,
     ) -> None:
         super().__init__(device_index=device_index)
         self.m = m
         self.n = n
         self.k = k
-        self.init_config(config)
+        self.init_config()
         self.program(self._compile)
 
     @property

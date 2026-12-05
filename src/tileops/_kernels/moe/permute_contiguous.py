@@ -6,7 +6,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.moe.call_spec import PrePermuteCall, PrePermuteFwdInterface
@@ -21,7 +21,7 @@ _BYTE_CODES = (torch.float8_e4m3fn, torch.float8_e8m0fnu)
 def _copy_dtype(dtype: torch.dtype) -> str:
     """The TileLang dtype rows of ``dtype`` are copied as: an FP8 or e8m0 value as its byte,
     the code the gathers move unchanged."""
-    return "uint8" if dtype in _BYTE_CODES else str(dtype).split(".")[-1]
+    return "uint8" if dtype in _BYTE_CODES else Kernel.dtype_to_str(dtype)
 
 
 def _as_copied(t: torch.Tensor | None) -> torch.Tensor | None:
@@ -333,7 +333,7 @@ def _make_aligned_gather(
     threads = row_threads(hidden_size, vector)
     grid = (physical_rows + rows_per_block - 1) // rows_per_block
 
-    @tilelang.jit(out_idx=[], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _gather():
         @T.macro
         def gather(hidden_states, permuted_idx, expert_input, hidden_scales, expert_scales):
@@ -414,7 +414,7 @@ def _make_token_gather(
     per_block = (top_k + splits - 1) // splits
     rows = num_tokens * top_k
 
-    @tilelang.jit(out_idx=[], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _gather():
         @T.macro
         def gather(

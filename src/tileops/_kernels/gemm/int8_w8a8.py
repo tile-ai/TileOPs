@@ -15,13 +15,18 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm.call_spec import GEMMINT8W8A8Call, GEMMINT8W8A8FwdInterface
-from tileops._kernels.gemm.dense import _narrow_grid, _narrow_grid_tile, native_acc_layout
+from tileops._kernels.gemm.common import (
+    GEMMOutputMixin,
+    narrow_grid,
+    narrow_grid_tile,
+    native_acc_layout,
+)
 from tileops._kernels.gemm.heuristics import int8_pingpong_grid, int8_w8a8_config
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops._kernels.tiling import grouped_tile_id
+from tileops._kernels.tiling import align_up, grouped_tile_id
 
 __all__ = ["GEMMINT8W8A8Kernel", "GEMMINT8W8A8PingPongKernel", "GEMMINT8W8A8SimpleKernel"]
 
@@ -29,7 +34,7 @@ __all__ = ["GEMMINT8W8A8Kernel", "GEMMINT8W8A8PingPongKernel", "GEMMINT8W8A8Simp
 def _vector_width(block_n: int) -> int:
     """The width a consumer's 128 threads stage a tile's column vectors over, in whole passes:
     ``T.Parallel`` over a width that is not a multiple of the thread count writes past it."""
-    return -(-block_n // 128) * 128
+    return align_up(block_n, 128)
 
 
 def _epilogue_shapes(m: int, n: int, per_token: bool, per_channel: bool, has_bias: bool):
@@ -259,7 +264,7 @@ def _gemm_int8_ws_kernel(
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("dense_wgmma_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("dense_wgmma_helper.h")],
     )
     def _gemm_int8_ws_func(
         block_n: int = 64,
@@ -490,7 +495,7 @@ def _gemm_int8_pingpong_kernel(
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("dense_wgmma_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("dense_wgmma_helper.h")],
     )
     def _gemm_int8_pingpong_func(
         num_stages: int = 4,
@@ -501,7 +506,7 @@ def _gemm_int8_pingpong_kernel(
         narrow_cols: int = 0,
     ) -> Callable:
         nr = (half_m * block_n) // 128
-        grid = _narrow_grid(m, n, block_n, narrow_n, narrow_rows, narrow_cols)
+        grid = narrow_grid(m, n, block_n, narrow_n, narrow_rows, narrow_cols)
         total_tiles = grid.total_tiles
         max_waves = -(-total_tiles // sm_count)
         # Each consumer takes every other wave.
@@ -639,7 +644,7 @@ def _gemm_int8_pingpong_kernel(
                 w = 2 * j + wg
                 flat_id = T.int32(sm_count) * w + pid
                 if flat_id < total_tiles:
-                    _narrow_grid_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m)
+                    narrow_grid_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m)
                     m_start = mt[0] * block_m
                     # A narrow grid gives the tile's first column; a uniform one its index.
                     n_start = nt[0] if narrow_n else nt[0] * block_n
@@ -789,7 +794,7 @@ def _gemm_int8_pingpong_kernel(
                     for w in T.serial(max_waves):
                         flat_id = T.int32(sm_count) * w + pid
                         if flat_id < total_tiles:
-                            _narrow_grid_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m)
+                            narrow_grid_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m)
                             m_start = mt[0] * block_m
                             n_start = nt[0] if narrow_n else nt[0] * block_n
                             for ki in T.Pipelined(k_iters, num_stages=0):
@@ -853,7 +858,7 @@ def _gemm_int8_simple_kernel(
     """
     sa_shape, sb_shape, bias_shape = _epilogue_shapes(m, n, per_token, per_channel, has_bias)
 
-    @tilelang.jit(out_idx=[-1], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[-1], compile_flags=[*CUDA_BF16_COMPILE_FLAGS])
     def _gemm_int8_simple_func(
         block_m: int = 128,
         block_n: int = 128,
@@ -923,55 +928,34 @@ def _gemm_int8_simple_kernel(
     return _gemm_int8_simple_func
 
 
-class _GEMMINT8Kernel(Kernel, GEMMINT8W8A8FwdInterface):
+class _GEMMINT8Kernel(GEMMOutputMixin, Kernel, GEMMINT8W8A8FwdInterface):
     """The facts every INT8 kernel holds, its entry and launch, and the stand-in for an
     absent bias."""
 
     @classmethod
     def entry_for(cls, call: GEMMINT8W8A8Call) -> Entry:
         """The entry takes every fact of the call; the device picks the config."""
-        index = call.device_index
         facts = (call.m, call.n, call.k, call.per_token, call.per_channel)
         facts += (call.out_dtype, call.has_bias)
-        return (*facts, index), lambda: cls(*facts, device_index=index)
+        return (*facts, call.device_index), lambda: cls(call)
 
-    def __init__(
-        self,
-        m: int,
-        n: int,
-        k: int,
-        per_token: bool,
-        per_channel: bool,
-        out_dtype: torch.dtype,
-        has_bias: bool,
-        config: dict | None = None,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.m = m
-        self.n = n
-        self.k = k
+    def __init__(self, call: GEMMINT8W8A8Call) -> None:
+        super().__init__(device_index=call.device_index)
+        self.m = call.m
+        self.n = call.n
+        self.k = call.k
         # A one-row ``scale_a`` and a one-column ``scale_b`` are one scale either way.
-        self.per_token = per_token and m > 1
-        self.per_channel = per_channel and n > 1
-        self.out_dtype = out_dtype
-        self.has_bias = has_bias
-        self.init_config(config)
-        self._unused_bias: torch.Tensor | None = None
+        self.per_token = call.per_token and call.m > 1
+        self.per_channel = call.per_channel and call.n > 1
+        self.out_dtype = call.out_dtype
+        self.has_bias = call.has_bias
+        self.init_config()
 
     @property
     def _program_facts(self) -> tuple:
         """The positional arguments of every INT8 program builder."""
-        out_dtype = self.dtype_to_str(self.out_dtype)
+        out_dtype = self.out_dtype_str
         return (self.m, self.n, self.k, out_dtype, self.per_token, self.per_channel, self.has_bias)
-
-    def _bias_operand(self, bias: torch.Tensor | None, like: torch.Tensor) -> torch.Tensor:
-        """The bias, or a one-element stand-in the no-bias program never reads."""
-        if bias is not None:
-            return bias
-        if self._unused_bias is None or self._unused_bias.device != like.device:
-            self._unused_bias = torch.zeros(1, dtype=self.out_dtype, device=like.device)
-        return self._unused_bias
 
     @abstractmethod
     def _builder(self) -> Callable:

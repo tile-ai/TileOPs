@@ -76,7 +76,10 @@ class TemplateKernel(Kernel):
         return legal_configs(desc)
 
     def autotune(self, warmup: int = 25, rep: int = 50) -> None:
-        """Time the legal configs on :meth:`_tuning_call`'s inputs and publish the fastest."""
+        """Time the legal configs on :meth:`_tuning_call`'s inputs and publish the fastest;
+        do nothing without candidates."""
+        if self.autotune_configs is None:
+            return
         args, kwargs = self._tuning_call(self._build_device)
         tune_launch(
             self,

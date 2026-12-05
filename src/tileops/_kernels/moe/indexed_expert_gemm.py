@@ -5,7 +5,7 @@ import tilelang.language as T
 import torch
 from tilelang.transform import PassConfigKey
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import (
     IndexedExpertCall,
@@ -77,7 +77,7 @@ def _indexed_expert_gemm(
 
     @tilelang.jit(
         out_idx=[],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
         # The A tile is rewritten inside the K loop, so producer/consumer WS would race.
         pass_configs={PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
     )
@@ -281,10 +281,6 @@ class IndexedRouteStatsKernel(Kernel, IndexedRouteStatsFwdInterface):
         self.program(self._compile)(expert_ids, out)
         return out
 
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)
-
 
 class IndexedExpertGEMMTemplate(Kernel):
     """Compute expert-selected rows directly from ``expert_ids``.
@@ -418,10 +414,6 @@ class IndexedExpertGEMMTemplate(Kernel):
         self.program(self._compile)(a, weights, expert_ids, route_metadata, out)
         return out
 
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)
-
 
 class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
     """Apply routing weights and reduce route-major expert output to tokens."""
@@ -483,10 +475,6 @@ class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
             raise TypeError("topk_weights must be float32")
         self.program(self._compile)(expert_output, topk_weights, output)
         return output
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)
 
 
 class IndexedExpertGateUpKernel(IndexedExpertGEMMTemplate, IndexedExpertGateUpFwdInterface):

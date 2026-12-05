@@ -15,7 +15,7 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
     WARPGROUP_THREADS,
@@ -251,7 +251,7 @@ def _gemm_w4a8_decode_kernel(
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
             tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("w4a8_decode_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("w4a8_decode_helper.h")],
     )
     def build():
         def clamp_row(row):
@@ -881,7 +881,6 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
         m: Token rows, 1..40; dispatch takes 33..40 only on the grids the 40-token tile wins.
         n: Output columns, a multiple of 16.
         k: Contraction dim, a multiple of 128.
-        config: Optional explicit config; defaults to :attr:`default_config`.
         device_index: CUDA device the kernel is built for.
     """
 
@@ -890,12 +889,6 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
     # counts in them.
     _WIDE_UNIT_WARPGROUPS = 2
     _WIDE_ITEM_K = 4 * GROUP_SIZE
-    # By calibration key (``tileops._utils.calibration_key``). A board without an entry keeps
-    # 33 to 40 tokens on the prefill kernel.
-    _FORTY_TOKEN_BOARDS = {
-        "h200": _FortyTokenBoard(sm_count=132, min_slow_block_stride=512 * 1024),
-    }
-
     base_token_limit = 32
     token_tiles = (8, 16, base_token_limit, 40)
     preferred_over = frozenset({"gemm_w4a8_prefill"})
@@ -911,7 +904,10 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
         if call.m > cls.token_tiles[-1]:
             return f"serves m <= {cls.token_tiles[-1]}, got {call.m}"
         if call.m > cls.base_token_limit:
-            board = cls._FORTY_TOKEN_BOARDS.get(call.calibration)
+            # By calibration key (``tileops._utils.calibration_key``). A board without an
+            # entry keeps 33 to 40 tokens on the prefill kernel.
+            boards = {"h200": _FortyTokenBoard(sm_count=132, min_slow_block_stride=512 * 1024)}
+            board = boards.get(call.calibration)
             if board is None or call.sm_count != board.sm_count:
                 return "40-token tiles have no rule measured on this board"
             # Whole two-warpgroup units and wide items: narrower items double each item's
@@ -961,12 +957,11 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
         m: int,
         n: int,
         k: int,
-        config: dict | None = None,
         device_index: int | None = None,
     ) -> None:
         super().__init__(device_index=device_index)
         self.m, self.n, self.k = m, n, k
-        self.init_config(config)
+        self.init_config()
         self._smem = self.build_target.smem_budget
         self.program(self._compile)
         device = self._build_device

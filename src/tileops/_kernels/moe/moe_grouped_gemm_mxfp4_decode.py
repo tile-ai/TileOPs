@@ -33,8 +33,8 @@ from tileops._kernels.constants import (
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import MGroupedGEMMMXFP4Call, MGroupedGEMMMXFP4FwdInterface
 from tileops._kernels.moe.moe_grouped_gemm_mxfp4 import (
-    _B_SCALE_BLOCK,
-    _SUB_BLOCKS,
+    B_SCALE_BLOCK,
+    SUB_BLOCKS,
     MoEGroupedGEMMMXFP4Kernel,
     mxfp4_tuning_operands,
 )
@@ -50,9 +50,9 @@ def _decode_smem_bytes(num_stages: int, scale_k: int) -> int:
     kernel = MoEGroupedGEMMMXFP4DecodeKernel
     rows = kernel._ROW_TILE * kernel._ROW_TILES
     ring = num_stages * (rows * QUANT_SCALE_BLOCK + WGMMA_ROWS * QUANT_SCALE_BLOCK // 2)
-    codes = kernel._CODE_SLOTS * WGMMA_ROWS * kernel._CODE_STEPS * _SUB_BLOCKS
+    codes = kernel._CODE_SLOTS * WGMMA_ROWS * kernel._CODE_STEPS * SUB_BLOCKS
     tokens = rows * scale_k * 4
-    folds = WGMMA_ROWS * kernel._CODE_STEPS * (_SUB_BLOCKS * 8 + 4)
+    folds = WGMMA_ROWS * kernel._CODE_STEPS * (SUB_BLOCKS * 8 + 4)
     return ring + codes + tokens + folds + 32 + (2 * num_stages + 1) * 8
 
 
@@ -75,7 +75,8 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
     row_tile, row_tiles, code_steps = kernel._ROW_TILE, kernel._ROW_TILES, kernel._CODE_STEPS
     code_slots = kernel._CODE_SLOTS
     threads, blocks_per_sm = kernel._THREADS, kernel._BLOCKS_PER_SM
-    tokens_barrier, vote_barrier = kernel._TOKENS_BARRIER, kernel._VOTE_BARRIER
+    # TileLang numbers its own named barriers up from 0, so these take the last two.
+    tokens_barrier, vote_barrier = 14, 15
     block_k = QUANT_SCALE_BLOCK
     packed_k = block_k // 2
     scale_k = k // block_k
@@ -84,7 +85,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
     tile_bytes = row_tile * block_k
     group_bytes = tile_bytes * row_tiles
     weight_bytes = block_n * packed_k
-    code_bytes = block_n * code_steps * _SUB_BLOCKS
+    code_bytes = block_n * code_steps * SUB_BLOCKS
 
     @tilelang.jit(
         pass_configs={
@@ -134,7 +135,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                         s_desc,
                         full[slot],
                         T.address_of(codes[(kk + again * scale_k) // code_steps % code_slots, 0]),
-                        kk * _SUB_BLOCKS,
+                        kk * SUB_BLOCKS,
                         n0,
                         g,
                         0,
@@ -234,7 +235,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
             """K step ``kk``: its first WGMMAs while the next step's weights decode, then the rest
             of its sub-blocks when split, the release of its stage and its promotion."""
             slot = kk % num_stages
-            wgmma(built, 0, _SUB_BLOCKS if fold else 1, a_shared, slot, step, frags)
+            wgmma(built, 0, SUB_BLOCKS if fold else 1, a_shared, slot, step, frags)
             if kk + 1 < scale_k:
                 decode(
                     fold,
@@ -316,7 +317,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
             A: T.Tensor((m, k), "float8_e4m3fn"),  # type: ignore
             A_scale: T.Tensor((m, scale_k), "uint8"),  # type: ignore
             B: T.Tensor((num_groups, n, k // 2), "uint8"),  # type: ignore
-            B_scale: T.Tensor((num_groups, n, k // _B_SCALE_BLOCK), "uint8"),  # type: ignore
+            B_scale: T.Tensor((num_groups, n, k // B_SCALE_BLOCK), "uint8"),  # type: ignore
             layout: T.Tensor((num_groups,), "int32"),  # type: ignore
             C: T.Tensor((m, n), "bfloat16"),  # type: ignore
         ) -> None:
@@ -328,7 +329,7 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                 codes = T.alloc_shared((code_slots, block_n * code_steps), "uint32")
                 tokens = T.alloc_shared((row_tile * row_tiles * scale_k,), "float32")
                 fold_table = T.alloc_shared(
-                    (block_n * code_steps * (_SUB_BLOCKS * 2 + 1),), "uint32"
+                    (block_n * code_steps * (SUB_BLOCKS * 2 + 1),), "uint32"
                 )
                 run_shared = T.alloc_shared((4,), "int32", scope="shared")
                 vote = T.alloc_shared((1,), "int32", scope="shared")
@@ -406,13 +407,13 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                     TMA_DTYPE_UINT8,
                     3,
                     B_scale.data,
-                    k // _B_SCALE_BLOCK,
+                    k // B_SCALE_BLOCK,
                     n,
                     num_groups,
                     1,
-                    k // _B_SCALE_BLOCK,
-                    n * k // _B_SCALE_BLOCK,
-                    code_steps * _SUB_BLOCKS,
+                    k // B_SCALE_BLOCK,
+                    n * k // B_SCALE_BLOCK,
+                    code_steps * SUB_BLOCKS,
                     block_n,
                     1,
                     1,
@@ -554,8 +555,6 @@ class MoEGroupedGEMMMXFP4DecodeKernel(Kernel, MGroupedGEMMMXFP4FwdInterface):
     _LOOKUP_ENDS: ClassVar[int] = 16
     _THREADS: ClassVar[int] = WARPGROUP_THREADS + 32
     _BLOCKS_PER_SM: ClassVar[int] = 3
-    _TOKENS_BARRIER: ClassVar[int] = 14
-    _VOTE_BARRIER: ClassVar[int] = 15
     _NUM_STAGES: ClassVar[int] = _CODE_SLOTS * _CODE_STEPS
     _SMEM_HEADROOM: ClassVar[int] = MoEGroupedGEMMMXFP4Kernel._SMEM_HEADROOM
 
@@ -644,7 +643,3 @@ class MoEGroupedGEMMMXFP4DecodeKernel(Kernel, MGroupedGEMMMXFP4FwdInterface):
             a, a_scale.view(torch.uint8), b, b_scale.view(torch.uint8), layout_metadata, out
         )
         return out
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)

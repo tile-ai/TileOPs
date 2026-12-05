@@ -637,6 +637,21 @@ class GroupedGEMMConfigMixin:
             return f"block_m must divide the layout's alignment {alignment}, got {block_m}"
         return None
 
+    @classmethod
+    def _alignment_refusal(cls, call) -> str | None:
+        """Why an aligned layout's runs do not split into whole tiles of the shortest height,
+        or ``None``."""
+        if call.packing == "aligned" and call.alignment % min(cls._BLOCK_M):
+            return f"tiles aligned runs in {cls._BLOCK_M}-row tiles, got alignment {call.alignment}"
+        return None
+
+    @staticmethod
+    def _smem_refusal(smem: int, smem_limit: int) -> str | None:
+        """Why a config taking *smem* bytes of shared memory does not fit, or ``None``."""
+        if smem > smem_limit:
+            return f"takes {smem} bytes of shared memory, past the {smem_limit} a block may"
+        return None
+
     def _refusal_inputs(self) -> dict:
         """The device and layout facts ``config_refusal`` takes beside the config."""
         return {
@@ -671,11 +686,9 @@ class GroupedGEMMConfigMixin:
             ValueError: *config* names a key the kernel does not take, or the resulting
                 config is one ``config_refusal`` refuses.
         """
+        # The base class drops keys it does not know; ``config_refusal`` names them first.
         if config is not None and not set(config) <= set(self._CONFIG_KEYS):
-            raise ValueError(
-                f"{type(self).__name__} takes the config keys {list(self._CONFIG_KEYS)}, "
-                f"got {sorted(config)}"
-            )
+            self._check_config(config)
         super().init_config(config)
         self._check_config(self.config)
 
@@ -737,7 +750,3 @@ class GroupedGEMMConfigMixin:
             return out
         self.program(self._compile)(a, a_scale, b, b_scale, layout_metadata, out)
         return out
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)

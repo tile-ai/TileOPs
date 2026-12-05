@@ -622,9 +622,7 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
         if stage_scales not in (0, 1):
             return f"stage_scales must be 0 or 1, got {stage_scales}"
         smem = _smem_bytes(block_m, block_n, stages, stage_scales, scale_k)
-        if smem > smem_limit:
-            return f"takes {smem} bytes of shared memory, past the {smem_limit} a block may"
-        return None
+        return cls._smem_refusal(smem, smem_limit)
 
     @classmethod
     def refusal(cls, call: MGroupedGEMMFP8Call) -> str | None:
@@ -633,8 +631,9 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
             return f"serves float8_e4m3fn operands, got {call.ab_dtype}"
         if call.k % QUANT_SCALE_BLOCK or call.n % QUANT_SCALE_BLOCK:
             return f"needs K and N multiples of {QUANT_SCALE_BLOCK}, got K = {call.k}, N = {call.n}"
-        if call.packing == "aligned" and call.alignment % min(cls._BLOCK_M):
-            return f"tiles aligned runs in {cls._BLOCK_M}-row tiles, got alignment {call.alignment}"
+        reason = cls._alignment_refusal(call)
+        if reason is not None:
+            return reason
         scale_k = call.k // QUANT_SCALE_BLOCK
         rows = (call.m,) if call.kind == "contiguous" else (call.num_groups, call.max_m)
         a_scale = (*rows, scale_k)

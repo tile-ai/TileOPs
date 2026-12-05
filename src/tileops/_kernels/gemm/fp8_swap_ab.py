@@ -13,13 +13,13 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, SHARED_BUFFER_ALIGN_BYTES
 from tileops._kernels.gemm.call_spec import GEMMFP8Call, GEMMFP8FwdInterface
-from tileops._kernels.gemm.dense import splitk_reduce_kernel
+from tileops._kernels.gemm.common import FP8NoBiasMixin, splitk_reduce_kernel
 from tileops._kernels.gemm.heuristics import (
-    _STATIC_SMEM_BYTES,
     FP8_MIN_SLICE_K_TILES,
+    STATIC_SMEM_BYTES,
     stream_width,
 )
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
@@ -66,7 +66,7 @@ def _stream_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) ->
     # Beside the ring: the static mbarriers' KiB, the output staging tile (float32 where a
     # second kernel sums the slices), a pair's landing of its peer's float32 partial and,
     # under block scales, a's scales over all of K and b's for each unit.
-    fixed = _STATIC_SMEM_BYTES + _ROWS * mpad * (2 if split_k <= 2 else 4)
+    fixed = STATIC_SMEM_BYTES + _ROWS * mpad * (2 if split_k <= 2 else 4)
     if split_k == 2:
         fixed += _ROWS * mpad * 4
     if block_scaled:
@@ -125,8 +125,7 @@ def _gemm_fp8_stream_kernel(
         # The producer and consumer warpgroups are written by hand below.
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            "-DENABLE_BF16",
+            *CUDA_BF16_COMPILE_FLAGS,
             "-DENABLE_FP8",
             *csrc_include("cluster_partials.h"),
         ],
@@ -436,7 +435,7 @@ def _short_block_scaled_gemm(n, out_dtype):
     return kernel
 
 
-class GEMMFP8SwapABKernel(Kernel, GEMMFP8FwdInterface):
+class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
     """FP8 NT GEMM for ``m <= 16``, per-tensor or 1D2D scales, computed as ``(b @ a^T)^T``.
 
     Args:
@@ -445,10 +444,8 @@ class GEMMFP8SwapABKernel(Kernel, GEMMFP8FwdInterface):
         k: Contraction dim.
         dtype: Operand dtype; ``torch.float8_e4m3fn``.
         out_dtype: ``torch.bfloat16`` or ``torch.float16``.
-        config: Kernel config override; unset keys take their default.
         device_index: The device the kernel is built for.
         block_scaled: Whether the scales form the 1D2D block128 grid rather than two scalars.
-        sm_count: SMs of that device.
     """
 
     supported_archs = [90]
@@ -492,7 +489,6 @@ class GEMMFP8SwapABKernel(Kernel, GEMMFP8FwdInterface):
             call.out_dtype,
             block_scaled=block_scaled,
             device_index=index,
-            sm_count=call.sm_count,
         )
 
     def __init__(
@@ -502,11 +498,9 @@ class GEMMFP8SwapABKernel(Kernel, GEMMFP8FwdInterface):
         k: int,
         dtype: torch.dtype,
         out_dtype: torch.dtype,
-        config: dict | None = None,
         device_index: int | None = None,
         *,
         block_scaled: bool,
-        sm_count: int,
     ) -> None:
         super().__init__(device_index=device_index)
         self.m = m
@@ -515,8 +509,8 @@ class GEMMFP8SwapABKernel(Kernel, GEMMFP8FwdInterface):
         self.dtype = dtype
         self.out_dtype = out_dtype
         self.block_scaled = block_scaled
-        self.sm_count = sm_count
-        self.init_config(config)
+        self.sm_count = self.build_target.sm_count
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -546,18 +540,6 @@ class GEMMFP8SwapABKernel(Kernel, GEMMFP8FwdInterface):
     def _tuned_config(self, tuned: dict) -> dict:
         # Tuning sweeps the mainloop's ring; the K split stays the default's.
         return {**self.default_config, **tuned}
-
-    def forward(
-        self,
-        a: torch.Tensor,
-        b: torch.Tensor,
-        scale_a: torch.Tensor,
-        scale_b: torch.Tensor,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        if bias is not None:
-            raise ValueError(f"{type(self).__name__} has no bias epilogue")
-        return self.program(self._compile)(a, b, scale_a, scale_b)
 
     def _uses_short_panels(self) -> bool:
         return (

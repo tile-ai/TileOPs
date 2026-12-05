@@ -23,6 +23,12 @@ from tileops._kernels.quantization.fp8_quant_per_block import (
     FP8QuantPerBlockFwdKernel,
     FP8QuantPerBlockUnalignedFwdKernel,
 )
+from tileops._kernels.quantization.group_quant import (
+    e2m1_scale_exponent,
+    e2m1_value,
+    exponent_scale,
+    ue8m0_scale_exponent,
+)
 from tileops._kernels.quantization.int4_quant_per_group import (
     INT4QuantPerGroupFwdKernel,
     INT4QuantPerGroupRowFwdKernel,
@@ -76,4 +82,8 @@ __all__ = [
     "QuantizeCall",
     "SmoothQuantFwdInterface",
     "SmoothQuantFwdKernel",
+    "e2m1_scale_exponent",
+    "e2m1_value",
+    "exponent_scale",
+    "ue8m0_scale_exponent",
 ]
