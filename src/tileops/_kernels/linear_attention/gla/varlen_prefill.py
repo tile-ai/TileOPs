@@ -489,39 +489,45 @@ def gla_varlen_output_kernel(
     return _fn
 
 
-class GLAVarlenPrefillFwdKernel(Kernel, GLAFwdInterface):
-    """Run the chunked recurrence per sequence, with every launch bounded by the shapes.
+class _GLAVarlenPrefillKernel(Kernel, GLAFwdInterface):
+    """A GLA prefill that reads every call as packed sequences: the call's extents, the
+    state walk's partitions, and the admission by shared memory.
 
-    Each chunk-parallel launch covers ``total_tokens // 64 + num_sequences`` chunks, the most
-    the offsets can describe, and a block past the count the offsets give retires at once.
+    A subclass states its walk's partitions in ``_partitions``, the shared memory of one
+    prefetch stage plus everything else its largest program holds in ``_shared_bytes``, and
+    its launches in ``_programs``.
     """
 
     supported_archs = [80, 89, 90]
 
-    # Threads per block. The state walk and the causal product run two warps: their GEMMs
-    # tile a 16-wide operand, which a wider block cannot partition into whole warps. The
-    # gate accumulation and the output contractions run eight, which is what their
-    # full-width tiles fill.
-    _state_threads = 64
-    _wide_threads = 256
-
-    # Chunks the state walk prefetches ahead. The walk is serial, so without them every
-    # chunk's product waits on its own loads; the depth only pays once the loop body holds
-    # no branch, which is why the sequence's last chunk is taken outside it. More stages cost
-    # shared memory the state tile also needs.
-    _state_stages = 4
+    @classmethod
+    def _partitions(cls, dim_k: int, dim_v: int) -> tuple[int, int]:
+        """Key and value partitions of the state walk."""
+        raise NotImplementedError
 
     @classmethod
-    def refusal(cls, call: GLACall) -> str | None:
-        """Either the call is packed, or its rows are equal-length and not a whole chunk.
+    def _shared_bytes(cls, dim_k: int, dim_v: int, elem: int, num_sequences: int) -> int:
+        """Shared memory of the largest program as TileLang compiles it."""
+        raise NotImplementedError
 
-        The two are the same work once the rows are read as one packed sequence each.
-        """
-        reason = extents_refusal(call)
-        if reason is not None:
-            return reason
-        if not (call.varlen or (call.seq_len > 1 and call.seq_len % CHUNK_TOKENS != 0)):
-            return f"serves a packed call or equal rows that are not a whole number of {CHUNK_TOKENS}-token chunks"
+    @classmethod
+    def _stage_bytes(cls, dim_k: int, dim_v: int, elem: int) -> int:
+        """Shared memory of one prefetch stage of the walk: a chunk of the block's key and
+        value slices and of its float32 gate slice."""
+        k_partitions, v_partitions = cls._partitions(dim_k, dim_v)
+        k, v = dim_k // k_partitions, dim_v // v_partitions
+        return CHUNK_TOKENS * ((k + v) * elem + k * 4)
+
+    @staticmethod
+    def _offsets_bytes(num_sequences: int) -> int:
+        """The int32 sequence offsets, which TileLang places apart from the tiles in 16-byte
+        steps."""
+        return align_up(4 * (num_sequences + 1), 16)
+
+    @classmethod
+    def _budget_refusal(cls, call: GLACall) -> str | None:
+        """The arch refusal, or why the largest program does not fit the device's shared
+        memory."""
         reason = super().refusal(call)
         if reason is not None or not call.smem_budget:
             return reason
@@ -533,30 +539,9 @@ class GLAVarlenPrefillFwdKernel(Kernel, GLAFwdInterface):
             f"at head dim {call.dim_k}; the device gives {call.smem_budget}"
         )
 
-    @staticmethod
-    def _partitions(dim_k: int, dim_v: int) -> tuple[int, int]:
-        """Key and value partitions of the state walk."""
-        # What the launch waits on is one state block's walk, so the state tile is split
-        # until the device is covered. The key axis is split first and all the way: a block
-        # then reads only its own key channels and its own slice of the float32 gate, and
-        # nothing is read twice. The value axis is split once more, which halves the tile a
-        # prefetch stage stages and so raises how many blocks stay resident at the walk's
-        # prefetch depth; splitting it further reads the keys and the gate again per slice.
-        return dim_k // GEMM_MIN_N, 2 if dim_v // 2 >= GEMM_MIN_N else 1
-
     @classmethod
-    def _shared_bytes(cls, dim_k: int, dim_v: int, elem: int, num_sequences: int) -> int:
-        """Shared memory of the largest program as TileLang compiles it: the state walk's
-        prefetch stages or the output's four tiles, and the int32 offsets of the sequences,
-        which it places apart from them in 16-byte steps."""
-        k_partitions, v_partitions = cls._partitions(dim_k, dim_v)
-        k, v = dim_k // k_partitions, dim_v // v_partitions
-        stage = CHUNK_TOKENS * ((k + v) * elem + k * 4)
-        output = (CHUNK_TOKENS * (dim_v + CHUNK_TOKENS + dim_k) + dim_k * dim_v) * elem
-        return max(cls._state_stages * stage, output) + align_up(4 * (num_sequences + 1), 16)
-
-    @classmethod
-    def entry_for(cls, call: GLACall) -> Entry:
+    def _build_entry(cls, call: GLACall, **arguments: object) -> Entry:
+        """The entry of *call*, with the walk's partitions and the subclass's *arguments*."""
         k_partitions, v_partitions = cls._partitions(call.dim_k, call.dim_v)
         return build_entry(
             cls,
@@ -572,7 +557,12 @@ class GLAVarlenPrefillFwdKernel(Kernel, GLAFwdInterface):
             has_initial_state=call.has_initial_state,
             k_partitions=k_partitions,
             v_partitions=v_partitions,
+            **arguments,
         )
+
+    @classmethod
+    def entry_for(cls, call: GLACall) -> Entry:
+        return cls._build_entry(call)
 
     def __init__(
         self,
@@ -603,6 +593,75 @@ class GLAVarlenPrefillFwdKernel(Kernel, GLAFwdInterface):
         self.v_partitions = v_partitions
         self.program(self._programs)
         self._unread_state = torch.empty(1, dtype=torch.float32, device=self._build_device)
+
+    def _packed(
+        self,
+        q: torch.Tensor,
+        initial_state: torch.Tensor | None,
+        cu_seqlens: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, tuple[int, int, int, int], torch.Tensor]:
+        """``(cu_seqlens, packed_shape, state)``: the device offsets, the packed view of a
+        ``[batch, seq_len, heads, dim]`` input, and the state the launches read."""
+        # Built per call rather than held: a tensor allocated on one stream and reused
+        # on another is read before its own write unless the second stream is made to
+        # wait, and an equal-length call's offsets cost one launch of ``batch + 1``.
+        cu_seqlens = packed_offsets(self.batch, self.seq_len, cu_seqlens, q.device)
+        packed = (1, self.batch * self.seq_len, self.heads, -1)
+        state = initial_state if self.has_initial_state else self._unread_state
+        return cu_seqlens, packed, state
+
+
+class GLAVarlenPrefillFwdKernel(_GLAVarlenPrefillKernel):
+    """Run the chunked recurrence per sequence, with every launch bounded by the shapes.
+
+    Each chunk-parallel launch covers ``total_tokens // 64 + num_sequences`` chunks, the most
+    the offsets can describe, and a block past the count the offsets give retires at once.
+    """
+
+    # Threads per block. The state walk and the causal product run two warps: their GEMMs
+    # tile a 16-wide operand, which a wider block cannot partition into whole warps. The
+    # gate accumulation and the output contractions run eight, which is what their
+    # full-width tiles fill.
+    _state_threads = 64
+    _wide_threads = 256
+
+    # Chunks the state walk prefetches ahead. The walk is serial, so without them every
+    # chunk's product waits on its own loads; the depth only pays once the loop body holds
+    # no branch, which is why the sequence's last chunk is taken outside it. More stages cost
+    # shared memory the state tile also needs.
+    _state_stages = 4
+
+    @classmethod
+    def refusal(cls, call: GLACall) -> str | None:
+        """Either the call is packed, or its rows are equal-length and not a whole chunk.
+
+        The two are the same work once the rows are read as one packed sequence each.
+        """
+        reason = extents_refusal(call)
+        if reason is not None:
+            return reason
+        if not (call.varlen or (call.seq_len > 1 and call.seq_len % CHUNK_TOKENS != 0)):
+            return f"serves a packed call or equal rows that are not a whole number of {CHUNK_TOKENS}-token chunks"
+        return cls._budget_refusal(call)
+
+    @classmethod
+    def _partitions(cls, dim_k: int, dim_v: int) -> tuple[int, int]:
+        """Key and value partitions of the state walk."""
+        # What the launch waits on is one state block's walk, so the state tile is split
+        # until the device is covered. The key axis is split first and all the way: a block
+        # then reads only its own key channels and its own slice of the float32 gate, and
+        # nothing is read twice. The value axis is split once more, which halves the tile a
+        # prefetch stage stages and so raises how many blocks stay resident at the walk's
+        # prefetch depth; splitting it further reads the keys and the gate again per slice.
+        return dim_k // GEMM_MIN_N, 2 if dim_v // 2 >= GEMM_MIN_N else 1
+
+    @classmethod
+    def _shared_bytes(cls, dim_k: int, dim_v: int, elem: int, num_sequences: int) -> int:
+        """Shared memory of the largest program as TileLang compiles it: the state walk's
+        prefetch stages or the output's four tiles, and the sequence offsets."""
+        stage = cls._stage_bytes(dim_k, dim_v, elem)
+        output = (CHUNK_TOKENS * (dim_v + CHUNK_TOKENS + dim_k) + dim_k * dim_v) * elem
+        return max(cls._state_stages * stage, output) + cls._offsets_bytes(num_sequences)
 
     def _programs(self, cfg: dict) -> tuple:
         """The gate accumulation, state walk, causal product and output launches."""
@@ -643,12 +702,7 @@ class GLAVarlenPrefillFwdKernel(Kernel, GLAFwdInterface):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         # The offsets are read on the device, so the host copy is never needed.
         del cu_seqlens_cpu
-        # Built per call rather than held: a tensor allocated on one stream and reused
-        # on another is read before its own write unless the second stream is made to
-        # wait, and an equal-length call's offsets cost one launch of ``batch + 1``.
-        cu_seqlens = packed_offsets(self.batch, self.seq_len, cu_seqlens, q.device)
-        packed = (1, self.batch * self.seq_len, self.heads, -1)
-        state = initial_state if self.has_initial_state else self._unread_state
+        cu_seqlens, packed, state = self._packed(q, initial_state, cu_seqlens)
         cumsum_fn, state_fn, causal_fn, output_fn = self.program(self._programs)
         gate = cumsum_fn(g.view(packed), cu_seqlens)
         chunk_state, final_state = state_fn(k.view(packed), v.view(packed), gate, state, cu_seqlens)

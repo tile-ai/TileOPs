@@ -12,7 +12,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba.call_spec import SSDStatePassingCall, SSDStatePassingFwdInterface
 
 __all__ = ["SSDStatePassingFwdKernel"]
@@ -243,40 +243,20 @@ class SSDStatePassingFwdKernel(Kernel, SSDStatePassingFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    @classmethod
-    def entry_for(cls, call: SSDStatePassingCall) -> Entry:
-        return call, lambda: cls(
+    def __init__(self, call: SSDStatePassingCall) -> None:
+        super().__init__()
+        self.num_chunks = call.num_chunks
+        self.d_state = call.d_state
+        self.dtype = call.dtype
+        self.kernel = _ssd_state_passing_fwd_kernel(
             call.batch,
             call.num_chunks,
             call.n_heads,
             call.d_state,
-            has_initial_states=call.has_initial_states,
-            dtype=call.dtype,
-        )
-
-    def __init__(
-        self,
-        batch: int,
-        num_chunks: int,
-        n_heads: int,
-        d_state: int,
-        has_initial_states: bool = True,
-        dtype: torch.dtype = torch.float16,
-        config: dict | None = None,
-    ) -> None:
-        super().__init__()
-        self.num_chunks = num_chunks
-        self.d_state = d_state
-        self.dtype = dtype
-        self.kernel = _ssd_state_passing_fwd_kernel(
-            batch,
-            num_chunks,
-            n_heads,
-            d_state,
-            has_initial_states,
+            call.has_initial_states,
             self.dtype_str,
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -331,12 +311,10 @@ class SSDStatePassingFwdKernel(Kernel, SSDStatePassingFwdInterface):
         self,
         states: torch.Tensor,
         dA_chunk_cumsum: torch.Tensor,
-        initial_states: torch.Tensor,
+        initial_states: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        if initial_states is None:
+            # Fills the slot of a program that starts from zero; never read.
+            batch, _, n_heads, d_state = states.shape
+            initial_states = states.new_empty(batch, n_heads, d_state, dtype=torch.float32)
         return self.program(self._compile)(states, dA_chunk_cumsum, initial_states)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(
-            cfg["block_d"], cfg["threads"], cfg["vectorize"], cfg["items"], cfg["prefetch"]
-        )

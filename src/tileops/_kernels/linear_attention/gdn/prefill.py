@@ -13,9 +13,21 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     GDNCall,
     GDNFwdInterface,
+    build_entry,
     head_count_refusal,
+    square_state_refusal,
 )
-from tileops._kernels.linear_attention.chunk_plan import CHUNK_SIZE
+from tileops._kernels.linear_attention.chunk_plan import (
+    CHUNK_SIZE,
+    host_lengths,
+    partitions_fit_heads,
+    split_sequences,
+)
+from tileops._kernels.linear_attention.chunk_solve import (
+    prefill_blocksolve_A_bthd,
+    prefill_blocksolve_A_bthd_tl,
+    prefill_chunk_local_cumsum_bthd_tl,
+)
 from tileops._kernels.linear_attention.gdn.prefill_forward import (
     forward_value_tile,
     fused_gdr_fwd,
@@ -33,9 +45,6 @@ from tileops._kernels.linear_attention.gdn.prefill_prepare import (
     fused_gdr_h,
     fused_gdr_h_program,
     get_warmup_chunks,
-    prefill_blocksolve_A_bthd,
-    prefill_blocksolve_A_bthd_tl,
-    prefill_chunk_local_cumsum_bthd_tl,
     prefill_solve_warpgroup,
     prefill_solve_warpgroup_tl,
     warmup_chunks_program,
@@ -85,19 +94,18 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         """
         if call.rollback:
             return "keeps one state a sequence; num_accepted_tokens is not served"
-        heads = head_count_refusal(call.heads, call.value_heads)
-        if heads is not None:
-            return heads
-        if call.dim_k != call.dim_v or call.dim_k not in (64, 128):
-            return "does not support K and V other than matching 64 or 128"
+        reason = head_count_refusal(call.heads, call.value_heads) or square_state_refusal(call)
+        if reason is not None:
+            return reason
         if call.seq_len < 1 or (call.seq_len == 1 and not call.varlen):
             return "serves prefill, which is more than one token per sequence"
         return super().refusal(call)
 
     @classmethod
     def entry_for(cls, call: GDNCall) -> Entry:
-        index = call.device_index
-        arguments = dict(
+        return build_entry(
+            cls,
+            call,
             batch=call.batch,
             heads=call.heads,
             value_heads=call.value_heads,
@@ -113,9 +121,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             beta_sigmoid=call.beta_sigmoid,
             allow_neg_eigval=call.allow_neg_eigval,
             pooled=call.pooled,
-            device_index=index,
         )
-        return tuple(sorted(arguments.items(), key=lambda item: item[0])), lambda: cls(**arguments)
 
     def __init__(
         self,
@@ -171,35 +177,10 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
     ) -> tuple[torch.Tensor, ...]:
         """Build shape-only partition metadata once per static workload."""
         device = "cuda" if device_idx is None else f"cuda:{device_idx}"
-        raw_offsets = [0]
-        for length in raw_sequence_lengths:
-            raw_offsets.append(raw_offsets[-1] + length)
-        raw_cu_seqlens = torch.tensor(
-            raw_offsets, dtype=torch.int32, device=device, requires_grad=False
-        )
-        cp_cu_seqlens = []
-        ht_mask = []
-        seq_map_c2r = []
-        seq_map_r2c = [0]
-        split_tokens = max_local_chunks * CHUNK_SIZE
-        for raw_idx, (raw_start, raw_end) in enumerate(
-            zip(raw_offsets, raw_offsets[1:], strict=False)
-        ):
-            start = raw_start
-            while start < raw_end:
-                cp_cu_seqlens.append(start)
-                ht_mask.append(False)
-                seq_map_c2r.append(raw_idx)
-                start += split_tokens
-            ht_mask[-1] = True
-            seq_map_r2c.append(len(cp_cu_seqlens))
-        cp_cu_seqlens.append(raw_offsets[-1])
+        *maps, last = split_sequences(raw_sequence_lengths, max_local_chunks)
         return (
-            raw_cu_seqlens,
-            torch.tensor(cp_cu_seqlens, dtype=torch.int32, device=device),
-            torch.tensor(seq_map_c2r, dtype=torch.int32, device=device),
-            torch.tensor(seq_map_r2c, dtype=torch.int32, device=device),
-            torch.tensor(ht_mask, dtype=torch.bool, device=device),
+            *(torch.tensor(values, dtype=torch.int32, device=device) for values in maps),
+            torch.tensor(last, dtype=torch.bool, device=device),
         )
 
     @staticmethod
@@ -322,7 +303,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             return None
         num_chunks = tilelang.cdiv(num_tokens, CHUNK_SIZE)
         if not (
-            (num_heads <= 40 or (num_heads <= 64 and num_chunks >= 128))
+            partitions_fit_heads(num_heads, num_chunks)
             and self._partition_pays(sequence_lengths, num_heads, self.build_target.sm_count)
         ):
             return None
@@ -440,7 +421,6 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 None,
                 offsets_dtype,
                 state_dtype is not None,
-                False,
                 state_v_first=self.state_v_first,
                 pooled=self.pooled,
                 strides=(q_stride, k_stride, v_stride, None),
@@ -467,7 +447,6 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             total,
             self.num_sequences,
             value_heads,
-            CHUNK_SIZE,
             dtype_name,
             offsets_name,
             self.gate_in_kernel,
@@ -483,7 +462,6 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 beta_dtype,
                 offsets_dtype,
                 state_dtype is not None,
-                False,
                 state_v_first=self.state_v_first,
                 beta_sigmoid=self.beta_sigmoid,
                 allow_neg_eigval=self.allow_neg_eigval,
@@ -512,7 +490,6 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 self.num_sequences,
                 value_heads,
                 heads,
-                CHUNK_SIZE,
                 dim,
                 dtype_name,
                 offsets_name,
@@ -616,18 +593,13 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             _token_rows(tensor.reshape(1, batch * seq_len, *tensor.shape[2:]))
             for tensor in (q, k, v, g, beta)
         )
-        lengths: tuple[int, ...] | None
+        lengths = host_lengths(batch, seq_len, cu_seqlens, cu_seqlens_cpu)
         if cu_seqlens is None:
             # An equal-length call is a packed call whose offsets step by the row length:
             # the bytes are the same, so one set of kernels serves both.
             cu_seqlens = torch.arange(
                 0, (batch + 1) * seq_len, seq_len, dtype=torch.int32, device=q.device
             )
-            lengths = (seq_len,) * batch
-        elif cu_seqlens_cpu is not None:
-            lengths = tuple(int(length) for length in (cu_seqlens_cpu[1:] - cu_seqlens_cpu[:-1]))
-        else:
-            lengths = None
         device_index = q.device.index
         value_split = (
             self._fused_split(batch * seq_len, value_heads, lengths)
@@ -698,7 +670,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             k_rnorm = None
         else:
             inverse, k_rnorm = prefill_blocksolve_A_bthd(
-                solve_program, k, g, beta, cu_seqlens, CHUNK_SIZE, l2norm=self.l2norm
+                solve_program, k, g, beta, cu_seqlens, l2norm=self.l2norm
             )
         if split is None:
             initial, offsets, cp_seq_map, raw_offsets = (

@@ -13,7 +13,7 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import STATIC_SHARED_BYTES
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba.call_spec import SSDChunkCumsumCall, SSDChunkCumsumFwdInterface
 
 __all__ = ["SSDChunkCumsumFwdKernel"]
@@ -171,52 +171,24 @@ class SSDChunkCumsumFwdKernel(Kernel, SSDChunkCumsumFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    @classmethod
-    def entry_for(cls, call: SSDChunkCumsumCall) -> Entry:
-        return call, lambda: cls(
+    def __init__(self, call: SSDChunkCumsumCall) -> None:
+        super().__init__()
+        self.chunk_len = call.chunk_len
+        self.n_heads = call.n_heads
+        self.dtype = call.out_dtype
+        self.kernel = _ssd_chunk_cumsum_fwd_kernel(
             call.batch,
             call.seq_len // call.chunk_len,
             call.chunk_len,
             call.n_heads,
             call.seq_len,
-            call.out_dtype,
-            dt_softplus=call.dt_softplus,
-            has_dt_bias=call.has_dt_bias,
-            dt_min=call.dt_min,
-            dt_max=call.dt_max,
-        )
-
-    def __init__(
-        self,
-        batch: int,
-        num_chunks: int,
-        chunk_len: int,
-        n_heads: int,
-        seq_len: int,
-        dtype: torch.dtype = torch.float32,
-        dt_softplus: bool = False,
-        has_dt_bias: bool = False,
-        dt_min: float = 0.0,
-        dt_max: float = float("inf"),
-        config: dict | None = None,
-    ) -> None:
-        super().__init__()
-        self.chunk_len = chunk_len
-        self.n_heads = n_heads
-        self.dtype = dtype
-        self.kernel = _ssd_chunk_cumsum_fwd_kernel(
-            batch,
-            num_chunks,
-            chunk_len,
-            n_heads,
-            seq_len,
             self.dtype_str,
-            dt_softplus,
-            has_dt_bias,
-            dt_min,
-            dt_max,
+            call.dt_softplus,
+            call.has_dt_bias,
+            call.dt_min,
+            call.dt_max,
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -250,7 +222,3 @@ class SSDChunkCumsumFwdKernel(Kernel, SSDChunkCumsumFwdInterface):
         dt_bias = A if dt_bias is None else dt_bias.contiguous()
 
         return self.program(self._compile)(dt, A, dt_bias)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["block_h"], cfg["threads"])

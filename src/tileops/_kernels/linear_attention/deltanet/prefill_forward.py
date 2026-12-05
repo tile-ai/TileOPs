@@ -4,8 +4,9 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.linear_attention.gdn.prefill_common import L2NORM_EPS
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
+from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS
 
 __all__ = ["deltanet_prefill_fwd", "deltanet_prefill_fwd_program"]
 
@@ -17,7 +18,7 @@ __all__ = ["deltanet_prefill_fwd", "deltanet_prefill_fwd_program"]
         # Buffers of different warp roles are live at once.
         tilelang.PassConfigKey.TL_DISABLE_SHARED_MEMORY_REUSE: True,
     },
-    compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+    compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
 )
 def _build_prefill_fwd_kernel(
     heads: int,
@@ -415,9 +416,9 @@ def deltanet_prefill_fwd_program(
         heads,
         dim,
         float(scale),
-        str(dtype).removeprefix("torch."),
-        str(state_dtype).removeprefix("torch."),
-        str(seqlen_dtype).removeprefix("torch."),
+        Kernel.dtype_to_str(dtype),
+        Kernel.dtype_to_str(state_dtype),
+        Kernel.dtype_to_str(seqlen_dtype),
         use_initial_state,
         is_cp,
         l2norm,

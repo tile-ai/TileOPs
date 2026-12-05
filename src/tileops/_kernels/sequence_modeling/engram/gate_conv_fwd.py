@@ -20,15 +20,15 @@ Grid: (T, M) — one thread block per (batch, position).
 import tilelang
 import tilelang.language as T
 import torch
-import torch.nn.functional as F
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sequence_modeling.engram.call_spec import (
     CONV_KERNEL_SIZE,
     EngramGateConvCall,
     EngramGateConvFwdInterface,
 )
+from tileops._kernels.sequence_modeling.engram.padding import pad_channels, trim_channels
 from tileops._kernels.tiling import ALIGNMENT, align_up
 
 __all__ = ["EngramGateConvFwdKernel"]
@@ -67,7 +67,7 @@ def _engram_gate_conv_fwd_kernel(M, seq_len, d, eps, dtype):
 
     @tilelang.jit(
         out_idx=[6, 7, 8, 9, 10, 11],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _func(threads):
         @T.prim_func
@@ -163,31 +163,19 @@ class EngramGateConvFwdKernel(Kernel, EngramGateConvFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    @classmethod
-    def entry_for(cls, call: EngramGateConvCall) -> Entry:
-        return call, lambda: cls(call.m, call.seq_len, call.d, call.eps, call.dtype)
-
-    def __init__(
-        self,
-        M: int,
-        seq_len: int,
-        d: int,
-        eps: float,
-        dtype: torch.dtype,
-        config: dict | None = None,
-    ):
+    def __init__(self, call: EngramGateConvCall):
         super().__init__()
-        self.d = d
-        self.dtype = dtype
-        self.d_padded = align_up(d, ALIGNMENT)
+        self.d = call.d
+        self.dtype = call.dtype
+        self.d_padded = align_up(call.d, ALIGNMENT)
         self.kernel = _engram_gate_conv_fwd_kernel(
-            M,
-            seq_len,
-            d,
-            eps,
+            call.m,
+            call.seq_len,
+            call.d,
+            call.eps,
             self.dtype_str,
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -196,10 +184,6 @@ class EngramGateConvFwdKernel(Kernel, EngramGateConvFwdInterface):
     @property
     def autotune_configs(self) -> list[dict]:
         return [{"threads": t} for t in [128, 256, 512]]
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["threads"])
 
     def forward(
         self,
@@ -212,16 +196,6 @@ class EngramGateConvFwdKernel(Kernel, EngramGateConvFwdInterface):
     ) -> tuple[torch.Tensor, ...]:
         """Run the fused gate + conv forward pass, applying and trimming the alignment padding
         the prim_func requires."""
-        pad = self.d_padded - self.d
-        if pad:
-            H = F.pad(H, (0, pad))
-            k = F.pad(k, (0, pad))
-            v = F.pad(v, (0, pad))
-            rms_w_h = F.pad(rms_w_h, (0, pad))
-            rms_w_v = F.pad(rms_w_v, (0, pad))
-            conv_w = F.pad(conv_w, (0, pad))
-        results = list(self.program(self._compile)(H, k, v, rms_w_h, rms_w_v, conv_w))
-        if pad:
-            results[0] = results[0][:, :, : self.d]
-            results[1] = results[1][:, :, : self.d]
-        return tuple(results)
+        inputs = pad_channels(self.d_padded - self.d, H, k, v, rms_w_h, rms_w_v, conv_w)
+        results = self.program(self._compile)(*inputs)
+        return (*trim_channels(self.d, *results[:2]), *results[2:])

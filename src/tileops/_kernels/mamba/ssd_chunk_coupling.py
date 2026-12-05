@@ -11,7 +11,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba.call_spec import SSDChunkCouplingCall, SSDChunkCouplingFwdInterface
 
 __all__ = ["SSDChunkCouplingKernel"]
@@ -138,35 +138,19 @@ class SSDChunkCouplingKernel(Kernel, SSDChunkCouplingFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    @classmethod
-    def entry_for(cls, call: SSDChunkCouplingCall) -> Entry:
-        return call, lambda: cls(
+    def __init__(self, call: SSDChunkCouplingCall) -> None:
+        super().__init__()
+        self.chunk_len = call.chunk_len
+        self.dtype = call.dtype
+        self.kernel = _ssd_chunk_coupling_kernel(
             call.batch,
             call.seq_len // call.chunk_len,
             call.n_groups,
             call.chunk_len,
             call.d_state,
-            call.dtype,
+            self.dtype_str,
         )
-
-    def __init__(
-        self,
-        batch: int,
-        num_chunks: int,
-        n_groups: int,
-        chunk_len: int,
-        d_state: int,
-        dtype: torch.dtype,
-        config: dict | None = None,
-    ) -> None:
-        super().__init__()
-        self.chunk_len = chunk_len
-        self.dtype = dtype
-
-        self.kernel = _ssd_chunk_coupling_kernel(
-            batch, num_chunks, n_groups, chunk_len, d_state, self.dtype_str
-        )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -201,7 +185,3 @@ class SSDChunkCouplingKernel(Kernel, SSDChunkCouplingFwdInterface):
         B_mat: torch.Tensor,
     ) -> torch.Tensor:
         return self.program(self._compile)(C_mat, B_mat)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["block_l"], cfg["block_s"], cfg["block_n"], cfg["threads"])

@@ -4,7 +4,8 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
+from tileops._kernels.kernel_base import Kernel
 
 __all__ = ["deltanet_partition_states", "deltanet_partition_states_program"]
 
@@ -16,7 +17,7 @@ __all__ = ["deltanet_partition_states", "deltanet_partition_states_program"]
         # Buffers of different warp roles are live at once.
         tilelang.PassConfigKey.TL_DISABLE_SHARED_MEMORY_REUSE: True,
     },
-    compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+    compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
 )
 def _build_partition_states_kernel(
     heads: int,
@@ -231,7 +232,7 @@ def deltanet_partition_states_program(
         num_stages: Chunks of input the copy engine fetches ahead.
     """
     return _build_partition_states_kernel(
-        heads, dim, str(dtype).removeprefix("torch."), l2norm, num_stages
+        heads, dim, Kernel.dtype_to_str(dtype), l2norm, num_stages
     )
 
 

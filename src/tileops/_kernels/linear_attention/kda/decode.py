@@ -9,9 +9,9 @@ from tileops._kernels.linear_attention.call_spec import (
     KDAFwdInterface,
     build_entry,
 )
+from tileops._kernels.linear_attention.channel_gate import raw_gate_arguments
 from tileops._kernels.linear_attention.delta_decode import decode_launch
 from tileops._kernels.linear_attention.kda.decode_program import decode_program
-from tileops._kernels.linear_attention.kda.gate import raw_gate_arguments
 
 __all__ = ["KDARecurrentDecodeFwdKernel"]
 

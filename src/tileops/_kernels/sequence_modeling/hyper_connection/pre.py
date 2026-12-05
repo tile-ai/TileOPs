@@ -18,13 +18,17 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import (
+    CUDA_BF16_COMPILE_FLAGS,
+    CUDA_COMPILE_FLAGS,
+    target_cache,
+)
 from tileops._kernels.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
     HyperConnectionPreCall,
     HyperConnectionPreFwdInterface,
@@ -99,8 +103,7 @@ def _prenorm_gemm_kernel(
         out_idx=[2, 3],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            "-DENABLE_BF16",
+            *CUDA_BF16_COMPILE_FLAGS,
             *csrc_include("dense_wgmma_helper.h", "hyper_connection_helper.h"),
         ],
     )
@@ -591,14 +594,8 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
     short calls share its partials and counter.
 
     Args:
-        n: Streams a token.
-        c: Channels a stream.
-        broadcast: Whether the residual's stream axis has stride 0, its first stream
-            standing for all ``n``.
-        rms_eps, hc_pre_eps, hc_sinkhorn_eps, hc_post_mult_value, sinkhorn_repeat: The op's
-            constants.
-        sm_count: Device SM count, which sizes the reduction splits.
-        smem_budget: Shared memory a block may take, which bounds the projection's ring.
+        call: The pre step. Its ``sm_count`` sizes the reduction splits and its
+            ``smem_budget`` bounds the projection's ring.
     """
 
     supported_archs: list[int] = [90]
@@ -628,46 +625,18 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
             )
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: HyperConnectionPreCall) -> Entry:
-        return call, lambda: cls(
-            call.n,
-            call.c,
-            call.broadcast,
-            call.rms_eps,
-            call.hc_pre_eps,
-            call.hc_sinkhorn_eps,
-            call.hc_post_mult_value,
-            call.sinkhorn_repeat,
-            sm_count=call.sm_count,
-            smem_budget=call.smem_budget,
-        )
-
-    def __init__(
-        self,
-        n: int,
-        c: int,
-        broadcast: bool,
-        rms_eps: float,
-        hc_pre_eps: float,
-        hc_sinkhorn_eps: float,
-        hc_post_mult_value: float,
-        sinkhorn_repeat: int,
-        *,
-        sm_count: int,
-        smem_budget: int,
-    ):
+    def __init__(self, call: HyperConnectionPreCall):
         super().__init__()
-        self.n = n
-        self.c = c
-        self.broadcast = broadcast
-        self.rms_eps = rms_eps
-        self.hc_pre_eps = hc_pre_eps
-        self.hc_sinkhorn_eps = hc_sinkhorn_eps
-        self.hc_post_mult_value = hc_post_mult_value
-        self.sinkhorn_repeat = sinkhorn_repeat
-        self.sm_count = sm_count
-        self.smem_budget = smem_budget
+        self.n = call.n
+        self.c = call.c
+        self.broadcast = call.broadcast
+        self.rms_eps = call.rms_eps
+        self.hc_pre_eps = call.hc_pre_eps
+        self.hc_sinkhorn_eps = call.hc_sinkhorn_eps
+        self.hc_post_mult_value = call.hc_post_mult_value
+        self.sinkhorn_repeat = call.sinkhorn_repeat
+        self.sm_count = call.sm_count
+        self.smem_budget = call.smem_budget
 
     def _launch(self, tokens: int) -> tuple[int, int, int, bool]:
         """The ``block_m``, ``num_stages``, ``splits`` and ``trigger`` a call of *tokens*

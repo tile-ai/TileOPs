@@ -9,7 +9,7 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
     HyperConnectionHeadCall,
     HyperConnectionHeadFwdInterface,
@@ -272,12 +272,7 @@ class HyperConnectionHeadKernel(Kernel, HyperConnectionHeadFwdInterface):
     them, and the sum reads the streams again, from L2.
 
     Args:
-        n: Residual streams.
-        c: Columns of a stream.
-        rms_norm_eps: Epsilon added to the mean square.
-        hc_eps: Epsilon added to each stream's weight.
-        sm_count: SMs of the device, which the program is chosen against.
-        config: Optional dict with the threads of a CTA, ``{"threads": ...}``.
+        call: The collapse; its ``sm_count`` is what the program is chosen against.
     """
 
     supported_archs: list[int] = [80, 89, 90]
@@ -296,29 +291,17 @@ class HyperConnectionHeadKernel(Kernel, HyperConnectionHeadFwdInterface):
             )
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: HyperConnectionHeadCall) -> Entry:
-        return call, lambda: cls(call.n, call.c, call.rms_norm_eps, call.hc_eps, call.sm_count)
-
-    def __init__(
-        self,
-        n: int,
-        c: int,
-        rms_norm_eps: float,
-        hc_eps: float,
-        sm_count: int,
-        config: dict | None = None,
-    ):
+    def __init__(self, call: HyperConnectionHeadCall):
         super().__init__()
-        self.n = n
-        self.c = c
-        self.rms_norm_eps = rms_norm_eps
-        self.hc_eps = hc_eps
-        self.sm_count = sm_count
+        self.n = call.n
+        self.c = call.c
+        self.rms_norm_eps = call.rms_norm_eps
+        self.hc_eps = call.hc_eps
+        self.sm_count = call.sm_count
         # Elements of the 16-byte bfloat16 vector a thread loads, or the widest power of two
         # dividing c.
-        self.vector = math.gcd(c, VECTOR_ACCESS_BYTES // 2)
-        self.init_config(config)
+        self.vector = math.gcd(call.c, VECTOR_ACCESS_BYTES // 2)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

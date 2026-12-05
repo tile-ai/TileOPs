@@ -358,7 +358,7 @@ class SSDChunkStateFwdInterface(KernelInterface):
         Bmat: torch.Tensor,
         dt: torch.Tensor,
         dA_cumsum: torch.Tensor,
-        seq_idx: torch.Tensor,
+        seq_idx: torch.Tensor | None,
     ) -> torch.Tensor:
         """Accumulate each chunk's decayed outer products; nothing is written in place.
 
@@ -369,9 +369,8 @@ class SSDChunkStateFwdInterface(KernelInterface):
             Bmat: ``(batch, seq_len, n_groups, d_state)`` in ``call.dtype``.
             dt: ``(batch, n_heads, num_chunks, chunk_len)`` in ``call.dt_dtype``.
             dA_cumsum: ``float32`` ``(batch, n_heads, num_chunks, chunk_len)``.
-            seq_idx: ``int32`` ``(batch, seq_len)`` sequence ids. Read only when
-                ``call.has_seq_idx``; otherwise it fills the slot and the built program
-                has no branch reading it.
+            seq_idx: ``int32`` ``(batch, seq_len)`` sequence ids when ``call.has_seq_idx``;
+                otherwise ``None``, and the built program has no branch reading it.
 
         Returns:
             A new ``float32`` ``(batch, num_chunks, n_heads, d_head, d_state)`` state.
@@ -422,7 +421,7 @@ class SSDStatePassingFwdInterface(KernelInterface):
         self,
         states: torch.Tensor,
         dA_chunk_cumsum: torch.Tensor,
-        initial_states: torch.Tensor,
+        initial_states: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Carry each chunk's state into the next; nothing is written in place.
 
@@ -431,9 +430,9 @@ class SSDStatePassingFwdInterface(KernelInterface):
         Args:
             states: ``(batch, num_chunks, n_heads, d_state)`` in ``call.dtype``.
             dA_chunk_cumsum: ``float32`` ``(batch, n_heads, num_chunks)``.
-            initial_states: ``float32`` ``(batch, n_heads, d_state)``. Read only when
-                ``call.has_initial_states``; otherwise it fills the slot and the built
-                program starts from zero.
+            initial_states: ``float32`` ``(batch, n_heads, d_state)`` when
+                ``call.has_initial_states``; otherwise ``None``, and the built program
+                starts from zero.
 
         Returns:
             New ``(prev_states, final_states)`` in ``float32``: the state before each chunk,

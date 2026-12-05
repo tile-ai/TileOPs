@@ -13,7 +13,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba.call_spec import SSDDecodeCall, SSDDecodeFwdInterface
 
 __all__ = ["SSDDecodeKernel"]
@@ -149,33 +149,18 @@ class SSDDecodeKernel(Kernel, SSDDecodeFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    @classmethod
-    def entry_for(cls, call: SSDDecodeCall) -> Entry:
-        return call, lambda: cls(
-            call.batch, call.n_heads, call.d_head, call.d_state, call.n_groups, call.dtype
-        )
-
-    def __init__(
-        self,
-        batch: int,
-        n_heads: int,
-        d_head: int,
-        d_state: int,
-        n_groups: int = 1,
-        dtype: torch.dtype = torch.float16,
-        config: dict | None = None,
-    ) -> None:
+    def __init__(self, call: SSDDecodeCall) -> None:
         super().__init__()
-        self.dtype = dtype
+        self.dtype = call.dtype
         self.kernel = _ssd_decode_kernel(
-            batch,
-            n_heads,
-            d_head,
-            d_state,
-            n_groups,
+            call.batch,
+            call.n_heads,
+            call.d_head,
+            call.d_state,
+            call.n_groups,
             self.dtype_str,
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -203,7 +188,3 @@ class SSDDecodeKernel(Kernel, SSDDecodeFwdInterface):
         state: torch.Tensor,
     ) -> torch.Tensor:
         return self.program(self._compile)(A, dt, x, B_in, C_in, state)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["warps"], cfg["rows_per_thread"])

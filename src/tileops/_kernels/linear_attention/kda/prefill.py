@@ -16,6 +16,18 @@ from tileops._kernels.linear_attention.chunk_prefill import (
 __all__ = ["KDAChunkPrefillFwdKernel"]
 
 
+def prefill_refusal(call: KDACall) -> str | None:
+    """Why no in-tree Kimi Delta Attention prefill serves *call*, or ``None``."""
+    if call.rollback:
+        return "keeps one state a sequence; num_accepted_tokens is not served"
+    chunked = call.chunk_refusal
+    if chunked is not None:
+        return chunked
+    if call.seq_len < 2:
+        return "serves a sequence of at least two tokens"
+    return None
+
+
 class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
     """Prefill over a 64-token chunk, equal-length or packed varlen.
 
@@ -32,16 +44,11 @@ class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
     @classmethod
     def refusal(cls, call: KDACall) -> str | None:
         """Why this kernel does not serve *call*, or ``None`` when it does."""
-        if call.rollback:
-            return "keeps one state a sequence; num_accepted_tokens is not served"
-        chunked = call.chunk_refusal
-        if chunked is not None:
-            return chunked
-        if call.seq_len < 2:
-            return "serves a sequence of at least two tokens"
-        return chunk_refusal(
-            call, call.sequences, staged=staged_bytes(call), walk=True
-        ) or super().refusal(call)
+        return (
+            prefill_refusal(call)
+            or chunk_refusal(call, call.sequences, staged=staged_bytes(call), walk=True)
+            or super().refusal(call)
+        )
 
     @classmethod
     def entry_for(cls, call: KDACall) -> Entry:
@@ -64,41 +71,19 @@ class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
             call.dtype,
             index,
         )
-        return identity, lambda: cls(
-            scale=call.scale,
-            l2norm=call.l2norm,
-            gate_in_kernel=call.gate_in_kernel,
-            has_dt_bias=call.has_dt_bias,
-            lower_bound=call.lower_bound,
-            dtype=call.dtype,
-            device_index=index,
-            state_v_first=call.state_v_first,
-            pooled=call.pooled,
-        )
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        scale: float,
-        l2norm: bool,
-        dtype: torch.dtype,
-        *,
-        device_index: int | None = None,
-        gate_in_kernel: bool = False,
-        has_dt_bias: bool = False,
-        lower_bound: float | None = None,
-        state_v_first: bool = False,
-        pooled: bool = False,
-    ) -> None:
+    def __init__(self, call: KDACall) -> None:
         """Hold the call facts both programs are built from."""
-        super().__init__(device_index=device_index)
-        self.scale = scale
-        self.l2norm = l2norm
-        self.gate_in_kernel = gate_in_kernel
-        self.has_dt_bias = has_dt_bias
-        self.lower_bound = lower_bound
-        self.dtype = dtype
-        self.state_v_first = state_v_first
-        self.pooled = pooled
+        super().__init__(device_index=call.device_index)
+        self.scale = call.scale
+        self.l2norm = call.l2norm
+        self.gate_in_kernel = call.gate_in_kernel
+        self.has_dt_bias = call.has_dt_bias
+        self.lower_bound = call.lower_bound
+        self.dtype = call.dtype
+        self.state_v_first = call.state_v_first
+        self.pooled = call.pooled
 
     def forward(
         self,

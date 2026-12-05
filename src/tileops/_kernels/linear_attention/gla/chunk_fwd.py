@@ -11,211 +11,10 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     GLAChunkCall,
     GLAChunkFwdInterface,
+    build_entry,
     head_count_refusal,
 )
 from tileops._kernels.linear_attention.gla.call_spec import PASS_CONFIGS
-from tileops._kernels.linear_attention.v_tile import GEMM_MIN_N, min_gemm_n
-
-
-@target_cache(maxsize=32)
-def gla_precompute_g_kernel(
-    batch: int,
-    seq_len: int,
-    heads: int,
-    dim_k: int,
-    chunk_size: int,
-    dtype: str,
-    output_dtype: str = "float32",
-) -> Callable:
-    """Intra-chunk cumulative sum of g, one block a (batch, head, chunk)."""
-    accum_dtype = "float32"
-    num_chunks = seq_len // chunk_size
-
-    @tilelang.jit(
-        out_idx=[-1],
-        pass_configs=PASS_CONFIGS,
-    )
-    def _fn(threads=128):
-        g_shape = [batch, seq_len, heads, dim_k]
-        g_cumsum_shape = [batch, seq_len, heads, dim_k]
-
-        @T.prim_func
-        def _main(
-            g: T.Tensor(g_shape, dtype),
-            g_cumsum: T.Tensor(g_cumsum_shape, output_dtype),
-        ):
-            with T.Kernel(batch * heads * num_chunks, threads=threads) as bx:
-                i_b = bx // (heads * num_chunks)
-                i_h = (bx // num_chunks) % heads
-                i_c = bx % num_chunks
-                cs = i_c * chunk_size
-
-                g_s = T.alloc_shared([chunk_size, dim_k], dtype)
-                g_out_s = T.alloc_shared([chunk_size, dim_k], accum_dtype)
-
-                T.copy(g[i_b, cs : cs + chunk_size, i_h, :], g_s, disable_tma=True)
-
-                for i_k in T.Parallel(dim_k):
-                    g_out_s[0, i_k] = T.cast(g_s[0, i_k], accum_dtype)
-                for i_t in T.Serial(1, chunk_size):
-                    for i_k in T.Parallel(dim_k):
-                        g_out_s[i_t, i_k] = g_out_s[i_t - 1, i_k] + T.cast(
-                            g_s[i_t, i_k], accum_dtype
-                        )
-
-                T.copy(g_out_s, g_cumsum[i_b, cs : cs + chunk_size, i_h, :])
-
-        return _main
-
-    return _fn
-
-
-@target_cache(maxsize=32)
-def gla_fwd_h_kernel(
-    batch: int,
-    seq_len: int,
-    heads: int,
-    dim_k: int,
-    dim_v: int,
-    chunk_size: int,
-    dtype: str,
-    num_v_partitions: int = 1,
-    num_k_partitions: int = 1,
-    has_initial_state: bool = True,
-) -> Callable:
-    """Compute per-chunk hidden states h in forward order.
-
-    Sequential over chunks (inter-chunk recurrence); the pipelined loop prefetches k, v and
-    g_cumsum.
-
-    KV-partition parallelism: splits K and V dimensions across thread blocks
-    for higher SM utilization and more square GEMM shapes.
-    Grid: B * H * num_k_partitions * num_v_partitions blocks.
-    """
-    accum_dtype = "float32"
-    num_chunks = seq_len // chunk_size
-    if dim_v % num_v_partitions:
-        raise ValueError(
-            f"dim_v ({dim_v}) is not divisible by num_v_partitions ({num_v_partitions})"
-        )
-    dim_v_part = dim_v // num_v_partitions
-    if dim_v_part < GEMM_MIN_N:
-        raise ValueError(
-            f"dim_v ({dim_v}) split across num_v_partitions ({num_v_partitions}) gives a "
-            f"{dim_v_part}-column T.gemm B operand, below the minimum N extent ({GEMM_MIN_N})"
-        )
-    dim_k_part = dim_k // num_k_partitions
-    num_kv = num_k_partitions * num_v_partitions
-
-    @tilelang.jit(
-        out_idx=[-1],
-        pass_configs=PASS_CONFIGS,
-    )
-    def _h_func(num_stages, threads=128):
-        if dim_v_part < min_gemm_n(threads):
-            raise ValueError(
-                f"dim_v ({dim_v}) split across num_v_partitions ({num_v_partitions}) "
-                f"gives a {dim_v_part}-column T.gemm B operand, below the minimum N "
-                f"extent ({min_gemm_n(threads)}) at {threads} threads"
-            )
-        k_shape = [batch, seq_len, heads, dim_k]
-        v_shape = [batch, seq_len, heads, dim_v]
-        g_cumsum_shape = [batch, seq_len, heads, dim_k]
-        init_state_shape = [batch, heads, dim_k, dim_v] if has_initial_state else [1]
-        h_out_shape = [batch, num_chunks + 1, heads, dim_k, dim_v]
-
-        @T.prim_func
-        def _main(
-            k: T.Tensor(k_shape, dtype),
-            v: T.Tensor(v_shape, dtype),
-            g_cumsum: T.Tensor(g_cumsum_shape, accum_dtype),
-            initial_state: T.Tensor(init_state_shape, accum_dtype),
-            h_out: T.Tensor(h_out_shape, accum_dtype),
-        ):
-            with T.Kernel(batch * heads * num_kv, threads=threads) as bx:
-                i_b = bx // (heads * num_kv)
-                i_h = (bx // num_kv) % heads
-                i_kv = bx % num_kv
-                i_kp = i_kv // num_v_partitions
-                i_vp = i_kv % num_v_partitions
-                k_offset = i_kp * dim_k_part
-                v_offset = i_vp * dim_v_part
-
-                h_s = T.alloc_shared([dim_k_part, dim_v_part], accum_dtype)
-                k_s = T.alloc_shared([chunk_size, dim_k_part], dtype)
-                v_s = T.alloc_shared([chunk_size, dim_v_part], dtype)
-                g_cumsum_s = T.alloc_shared([chunk_size, dim_k_part], accum_dtype)
-
-                if has_initial_state:
-                    for i_k, i_v in T.Parallel(dim_k_part, dim_v_part):
-                        h_s[i_k, i_v] = initial_state[i_b, i_h, k_offset + i_k, v_offset + i_v]
-                else:
-                    T.clear(h_s)
-
-                for i_c in T.Pipelined(num_chunks, num_stages=num_stages):
-                    T.copy(
-                        k[
-                            i_b,
-                            i_c * chunk_size : (i_c + 1) * chunk_size,
-                            i_h,
-                            k_offset : k_offset + dim_k_part,
-                        ],
-                        k_s,
-                        disable_tma=True,
-                    )
-                    T.copy(
-                        v[
-                            i_b,
-                            i_c * chunk_size : (i_c + 1) * chunk_size,
-                            i_h,
-                            v_offset : v_offset + dim_v_part,
-                        ],
-                        v_s,
-                        disable_tma=True,
-                    )
-                    T.copy(
-                        g_cumsum[
-                            i_b,
-                            i_c * chunk_size : (i_c + 1) * chunk_size,
-                            i_h,
-                            k_offset : k_offset + dim_k_part,
-                        ],
-                        g_cumsum_s,
-                        disable_tma=True,
-                    )
-
-                    # h_out[i_c] is the state entering chunk i_c.
-                    for i_k, i_v in T.Parallel(dim_k_part, dim_v_part):
-                        h_out[i_b, i_c, i_h, k_offset + i_k, v_offset + i_v] = h_s[i_k, i_v]
-
-                    g_last = T.alloc_fragment([dim_k_part], accum_dtype)
-                    for i_k in T.Parallel(dim_k_part):
-                        g_last[i_k] = g_cumsum_s[chunk_size - 1, i_k]
-
-                    for i_k, i_v in T.Parallel(dim_k_part, dim_v_part):
-                        h_s[i_k, i_v] = h_s[i_k, i_v] * T.exp2(g_last[i_k] * LOG2E)
-
-                    # k_adj in fragment (RS GEMM: A=register, B=shared)
-                    k_adj_f = T.alloc_fragment([chunk_size, dim_k_part], dtype)
-                    for i_t, i_k in T.Parallel(chunk_size, dim_k_part):
-                        k_adj_f[i_t, i_k] = T.cast(
-                            T.cast(k_s[i_t, i_k], accum_dtype)
-                            * T.exp2((g_last[i_k] - g_cumsum_s[i_t, i_k]) * LOG2E),
-                            dtype,
-                        )
-
-                    delta_h = T.alloc_fragment([dim_k_part, dim_v_part], accum_dtype)
-                    T.fill(delta_h, 0.0)
-                    T.gemm(k_adj_f, v_s, delta_h, transpose_A=True, policy=T.GemmWarpPolicy.FullRow)
-                    for i_k, i_v in T.Parallel(dim_k_part, dim_v_part):
-                        h_s[i_k, i_v] = h_s[i_k, i_v] + delta_h[i_k, i_v]
-
-                for i_k, i_v in T.Parallel(dim_k_part, dim_v_part):
-                    h_out[i_b, num_chunks, i_h, k_offset + i_k, v_offset + i_v] = h_s[i_k, i_v]
-
-        return _main
-
-    return _h_func
 
 
 @T.macro
@@ -551,18 +350,90 @@ def _gla_fwd_output_kernel(
     return _output_func
 
 
-class GLAChunkedFwdKernel(Kernel):
-    """Gated Linear Attention (GLA) chunked forward: what its programs share.
+class GLATuningSweep:
+    """A tuning sweep that times each candidate on random inputs of the call's shape.
 
-    Holds the call's extents and scale, refuses extents the tiling cannot build, and tunes
-    the launches a subclass builds in ``_programs`` and runs in ``forward``. The default
-    config is the one of the per-chunk state pass ``gla_fwd_h_kernel``.
+    The kernel builds its launches in ``_programs``; ``_tuning_launch`` states the launch the
+    sweep times, by default the forward from a zero state.
+    """
+
+    def _tuning_launch(
+        self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.Tensor
+    ) -> Callable[[], object]:
+        """The launch the sweep times on the random inputs *q*, *k*, *v* and *g*."""
+        # State-reading specializations need a real input while tuning. Zero-state
+        # specializations ignore it; prepare it once, outside the timed calls.
+        B, H, K, V = self.batch, self.heads, self.dim_k, self.dim_v
+        initial_state = torch.zeros(B, H, K, V, device=q.device, dtype=torch.float32)
+        return lambda: self.forward(q, k, v, g, initial_state)
+
+    def autotune(self, warmup: int = 10, rep: int = 10) -> None:
+        """Time every candidate and publish the fastest."""
+        B, T, H, K, V = (self.batch, self.seq_len, self.heads, self.dim_k, self.dim_v)
+        device, dtype = self._build_device, self.dtype
+        q = torch.randn(B, T, H, K, device=device, dtype=dtype) * 0.1
+        k = torch.randn(B, T, H, K, device=device, dtype=dtype) * 0.1
+        v = torch.randn(B, T, H, V, device=device, dtype=dtype) * 0.1
+        g = -torch.rand(B, T, H, K, device=device, dtype=dtype).abs()
+        tune_launch(
+            self,
+            self._tuning_launch(q, k, v, g),
+            warmup,
+            rep,
+            candidate_busy_ms,
+            lambda config: self._publish(config, self._programs),
+        )
+
+
+class GLAChunkLaunches(GLATuningSweep):
+    """Launch config of the chunked forward and backward: chunk-parallel launches around a
+    walk of the state across the chunks."""
+
+    @property
+    def default_config(self) -> dict:
+        """One warp group for the chunk-parallel launches and the walk's prefetch depth, on
+        every device and extent: the walk takes fewer stages where the device cannot hold them.
+        """
+        return {"threads": 128, "num_stages": 16}
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        return [
+            {"threads": threads, "num_stages": stages}
+            for threads in (128, 256)
+            for stages in (4, 8, 16, 32)
+        ]
+
+    def _walk_plan(self, cfg: dict) -> tuple[int, int, int]:
+        """``(state_rows, num_stages, threads)`` of the walk *cfg* states on the build device."""
+        target = self.build_target
+        return state_walk_plan(
+            self.batch,
+            self.heads,
+            self.dim_k,
+            self.dim_v,
+            cfg["num_stages"],
+            target.smem_budget,
+            target.sm_count,
+        )
+
+
+class GLAChunkFwdKernel(GLAChunkLaunches, Kernel, GLAChunkFwdInterface):
+    """The chunked forward as the training op calls it, with its own recurrent state.
+
+    Three launches: every chunk's state update in parallel; a walk of the state across the
+    chunks, which writes the state entering each chunk (the backward reads it) and carries no
+    matmul on its serial chain; and every chunk's output in parallel from the state it is
+    handed.
 
     Reference:
         https://github.com/fla-org/flash-linear-attention/blob/main/fla/ops/gla/chunk.py
     """
 
     supported_archs: list[int] = [80, 89, 90]
+
+    # The one-element state a walk from zeros is handed and never reads, made on first use.
+    _unread_state: torch.Tensor | None = None
 
     def __init__(
         self,
@@ -574,7 +445,6 @@ class GLAChunkedFwdKernel(Kernel):
         chunk_size: int,
         scale: float,
         dtype: torch.dtype = torch.float16,
-        config: dict | None = None,
         device_index: int | None = None,
     ) -> None:
         super().__init__(device_index=device_index)
@@ -585,23 +455,20 @@ class GLAChunkedFwdKernel(Kernel):
         self.dim_v = dim_v
         self.chunk_size = chunk_size
         self.scale = scale
-        self.dtype_name = str(dtype).split(".")[-1]
+        self.dtype = dtype
+        self.dtype_name = self.dtype_to_str(dtype)
         reason = self.region_refusal(dim_k, dim_v, chunk_size)
         if reason:
             raise ValueError(f"{type(self).__name__} does not serve this call: {reason}")
-        self.init_config(config)
+        self.init_config()
         self.program(self._programs)
 
     @staticmethod
     def region_refusal(dim_k: int, dim_v: int, chunk_size: int) -> str | None:
-        """Why the default tiling cannot build these extents, or ``None`` when it can.
+        """Why the update and output launches cannot tile these extents, or ``None``.
 
-        Its three GEMMs run on two warps: the state update over
-        ``(dim_k / 2) x (dim_v / 4)`` and the two chunk outputs over
-        ``chunk_size x dim_v``. Each warp takes whole 16 x 8 tiles, so the chunk
-        either fills both warps' rows (a multiple of 32) or one warp's (16, the
-        warps then splitting the columns); the state update likewise needs
-        ``dim_k / 2`` a multiple of 32 or exactly 16.
+        Their products take whole 16 x 8 tiles a warp. A 16-token chunk runs on one warp; a
+        longer chunk is a multiple of 32 rows.
         """
         if not (chunk_size == 16 or chunk_size % 32 == 0):
             return f"chunk_size={chunk_size} must be 16 or a multiple of 32"
@@ -611,106 +478,6 @@ class GLAChunkedFwdKernel(Kernel):
                 "multiple of 32, or 32 with dim_v a multiple of 64"
             )
         return None
-
-    @staticmethod
-    def _v_partitions(dim_v: int, threads: int, candidates: list[int]) -> list[int]:
-        """Return the candidates the recurrence can build at *threads*, widest first."""
-        floor = max(GEMM_MIN_N, min_gemm_n(threads))
-        return [n for n in candidates if dim_v % n == 0 and dim_v // n >= floor]
-
-    @staticmethod
-    def _state_shared_bytes(c: int, k: int, v: int, elem: int, stages: int) -> int:
-        """Shared memory of the state pass over a k x v slice: the fp32 state, and k, v and the
-        fp32 gate once per stage."""
-        return stages * c * (k * (elem + 4) + v * elem) + k * v * 4
-
-    @property
-    def default_config(self) -> dict:
-        return self._default_config_for(
-            self.build_target.smem_budget,
-            self.chunk_size,
-            self.dim_k,
-            self.dim_v,
-            getattr(torch, self.dtype_name).itemsize,
-        )
-
-    @classmethod
-    def _default_config_for(
-        cls, budget: int, chunk_size: int, dim_k: int, dim_v: int, elem: int
-    ) -> dict:
-        """The config this kernel builds at *budget* bytes of shared memory per block."""
-        threads = 64
-        num_v_partitions, num_k_partitions = cls._v_partitions(dim_v, threads, [4, 2, 1])[0], 2
-        k, v = dim_k // num_k_partitions, dim_v // num_v_partitions
-        # Only the state pass pipelines, so its size alone sets the stages.
-        stages = next(
-            (s for s in (3, 2) if cls._state_shared_bytes(chunk_size, k, v, elem, s) <= budget),
-            1,
-        )
-        return {
-            "num_stages": stages,
-            "threads_par": threads,
-            "threads_seq": threads,
-            "num_v_partitions": num_v_partitions,
-            "num_k_partitions": num_k_partitions,
-        }
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        configs = []
-        for ns in [1, 2, 3]:
-            for t_par in [64, 128, 256]:
-                for t_seq in [64, 128, 256]:
-                    for nvp in self._v_partitions(self.dim_v, t_seq, [2, 4]):
-                        for nkp in [1, 2]:
-                            configs.append(
-                                {
-                                    "num_stages": ns,
-                                    "threads_par": t_par,
-                                    "threads_seq": t_seq,
-                                    "num_v_partitions": nvp,
-                                    "num_k_partitions": nkp,
-                                }
-                            )
-        return configs
-
-    def autotune(self, warmup: int = 10, rep: int = 10) -> None:
-        """Custom autotuning for multi-kernel forward pass."""
-        if self.autotune_configs is None:
-            return
-
-        B, T, H, K, V = (self.batch, self.seq_len, self.heads, self.dim_k, self.dim_v)
-        dtype_torch = getattr(torch, self.dtype_name)
-
-        q = torch.randn(B, T, H, K, device=self._build_device, dtype=dtype_torch) * 0.1
-        k = torch.randn(B, T, H, K, device=self._build_device, dtype=dtype_torch) * 0.1
-        v = torch.randn(B, T, H, V, device=self._build_device, dtype=dtype_torch) * 0.1
-        g = -torch.rand(B, T, H, K, device=self._build_device, dtype=dtype_torch).abs()
-        # State-reading specializations need a real input while tuning. Zero-state
-        # specializations ignore it; prepare it once, outside the timed calls.
-        initial_state = torch.zeros(B, H, K, V, device=q.device, dtype=torch.float32)
-
-        tune_launch(
-            self,
-            lambda: self.forward(q, k, v, g, initial_state),
-            warmup,
-            rep,
-            candidate_busy_ms,
-            lambda config: self._publish(config, self._programs),
-        )
-
-
-class GLAChunkFwdKernel(GLAChunkedFwdKernel, GLAChunkFwdInterface):
-    """The chunked forward as the training op calls it, with its own recurrent state.
-
-    Three launches: every chunk's state update in parallel; a walk of the state across the
-    chunks, which writes the state entering each chunk (the backward reads it) and carries no
-    matmul on its serial chain; and every chunk's output in parallel from the state it is
-    handed.
-    """
-
-    # The one-element state a walk from zeros is handed and never reads, made on first use.
-    _unread_state: torch.Tensor | None = None
 
     @staticmethod
     def _shared_bytes(c: int, k: int, v: int, elem: int) -> int:
@@ -733,21 +500,6 @@ class GLAChunkFwdKernel(GLAChunkedFwdKernel, GLAChunkFwdInterface):
         walk_stage = 2 * (v + 1) * 4
         return max(update, output, walk_stage)
 
-    @property
-    def default_config(self) -> dict:
-        """One warp group for the chunk-parallel launches and the walk's prefetch depth, on
-        every device and extent: the walk takes fewer stages where the device cannot hold them.
-        """
-        return {"threads": 128, "num_stages": 16}
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        return [
-            {"threads": threads, "num_stages": stages}
-            for threads in (128, 256)
-            for stages in (4, 8, 16, 32)
-        ]
-
     def _programs(self, cfg: dict) -> tuple:
         """The update and output launches *cfg* states."""
         # A 16-token chunk is one warp's rows in every product.
@@ -760,16 +512,7 @@ class GLAChunkFwdKernel(GLAChunkedFwdKernel, GLAChunkFwdInterface):
 
     def _walk_program(self, cfg: dict, has_initial_state: bool):
         """The walk *cfg* states, starting from a given state or from zeros."""
-        target = self.build_target
-        rows, stages, threads = state_walk_plan(
-            self.batch,
-            self.heads,
-            self.dim_k,
-            self.dim_v,
-            cfg["num_stages"],
-            target.smem_budget,
-            target.sm_count,
-        )
+        rows, stages, threads = self._walk_plan(cfg)
         return gla_state_walk_kernel(
             self.batch,
             self.seq_len,
@@ -789,8 +532,7 @@ class GLAChunkFwdKernel(GLAChunkedFwdKernel, GLAChunkFwdInterface):
         g: torch.Tensor,
         initial_state: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        dtype = getattr(torch, self.dtype_name)
-        q, k, v, g = (tensor.to(dtype).contiguous() for tensor in (q, k, v, g))
+        q, k, v, g = (tensor.to(self.dtype).contiguous() for tensor in (q, k, v, g))
         update_fn, output_fn = self.program(self._programs)
         update, g_last = update_fn(k, v, g)
         if initial_state is None:
@@ -833,16 +575,15 @@ class GLAChunkFwdKernel(GLAChunkedFwdKernel, GLAChunkFwdInterface):
         The device index is in the identity because the constructor compiles for the
         architecture it is built on.
         """
-        arguments = (
-            call.batch,
-            call.seq_len,
-            call.heads,
-            call.dim_k,
-            call.dim_v,
-            call.chunk_size,
-            call.scale,
-        )
-        index = call.device_index
-        return (*arguments, call.dtype, index), lambda: cls(
-            *arguments, dtype=call.dtype, device_index=index
+        return build_entry(
+            cls,
+            call,
+            batch=call.batch,
+            seq_len=call.seq_len,
+            heads=call.heads,
+            dim_k=call.dim_k,
+            dim_v=call.dim_v,
+            chunk_size=call.chunk_size,
+            scale=call.scale,
+            dtype=call.dtype,
         )

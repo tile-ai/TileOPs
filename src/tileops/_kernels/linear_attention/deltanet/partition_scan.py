@@ -5,6 +5,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
+from tileops._kernels.kernel_base import Kernel
 
 __all__ = ["partition_scan", "partition_scan_program"]
 
@@ -91,8 +92,8 @@ def partition_scan_program(
         16,
         2,
         has_initial_state,
-        str(state_dtype).removeprefix("torch."),
-        str(buffer_dtype).removeprefix("torch."),
+        Kernel.dtype_to_str(state_dtype),
+        Kernel.dtype_to_str(buffer_dtype),
     )
 
 

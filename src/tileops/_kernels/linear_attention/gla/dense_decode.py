@@ -12,7 +12,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import build_entry
@@ -63,7 +63,7 @@ def _gla_dense_decode_tl(
     @tilelang.jit(
         out_idx=[-2, -1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def decode():
         # A parameter this build leaves unread is declared one element wide, and the kernel
@@ -170,10 +170,6 @@ class GLADenseDecodeFwdKernel(Kernel, GLAFwdInterface):
         device_index: int | None = None,
     ) -> None:
         super().__init__(device_index=device_index)
-        if dim_k not in (64, 128) or dim_v not in (64, 128):
-            raise ValueError("GLA dense decode requires K and V dimensions of 64 or 128")
-        if dtype not in (torch.float16, torch.bfloat16):
-            raise ValueError("GLA dense decode requires float16 or bfloat16 activations")
         self.batch = batch
         self.heads = heads
         self.dim_k = dim_k
@@ -219,8 +215,6 @@ class GLADenseDecodeFwdKernel(Kernel, GLAFwdInterface):
         cu_seqlens: torch.Tensor | None = None,
         cu_seqlens_cpu: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if cu_seqlens is not None or cu_seqlens_cpu is not None:
-            raise ValueError("GLA dense decode does not support packed varlen inputs")
         if self.has_initial_state and initial_state is None:
             raise ValueError("the build reads initial_state, but the call passed none")
         program = self.program(self._compile)
