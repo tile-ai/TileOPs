@@ -820,7 +820,6 @@ def test_conv1d_graph_reads_updated_inference_weights() -> None:
     ],
 )
 def test_conv_gather_kernels_publish_the_data_tile(x_shape, w_shape, stride, groups) -> None:
-    """A cp.async stage arrive does not publish the gathered data tile's ordinary stores."""
     from tileops.backend import BUILTIN
 
     rank = len(x_shape) - 2
