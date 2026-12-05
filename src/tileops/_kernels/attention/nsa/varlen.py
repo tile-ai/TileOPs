@@ -918,22 +918,21 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
         return super().refusal(call)
 
     @staticmethod
-    def _placement(call: NSACall) -> tuple[dict, int] | None:
+    def _placement(call: NSACall, num_stages: int = 2) -> tuple[dict, int] | None:
         """The config whose steps keep the most gathered key rows in flight per SM, and how
         many of its CTAs an SM holds; ``None`` where no step fits.
 
         A gather is bound by the latency of row-sized loads from L2, so what counts is the
-        rows in flight across the CTAs an SM holds: two warps per CTA and two stages, the
-        step width trading rows per CTA against CTAs per SM; a tie keeps the wider step.
+        rows in flight across the CTAs an SM holds: two warps per CTA, the step width trading
+        rows per CTA against CTAs per SM; a tie keeps the wider step.
         """
         element = torch.finfo(call.dtype).bits // 8
         rows = -(-(call.heads // call.heads_kv) // 16) * 16
         best, best_rows = None, 0
         for block_n in (64, 32, 16):
-            # Two warps split a step's keys for the scores and the value dims for P V; two
-            # stages overlap one step's copies with the last one's MMAs. A deeper ring or
-            # more warps cost CTAs per SM, which a gather needs more.
-            config = {"block_n": block_n, "num_stages": 2, "threads": 64}
+            # Two warps split a step's keys for the scores and the value dims for P V.
+            # Each extra K/V stage trades resident CTAs for overlap between steps.
+            config = {"block_n": block_n, "num_stages": num_stages, "threads": 64}
             step_n = max(1, block_n // call.block_size) * call.block_size
             # The staged Q rows, the K and V tiles of every stage, and the softmax weights.
             tiles = 2 * config["num_stages"] * step_n * call.dim
@@ -947,16 +946,24 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
                 best, best_rows = (config, ctas), ctas * step_n
         return best
 
+    @staticmethod
+    def _splits(call: NSACall, config: dict, ctas: int) -> int:
+        """Fill the resident slots while each split keeps a step of keys. Rounding up to a
+        power of two lets decode batches reuse a small set of program specializations."""
+        steps = -(-call.selected_blocks // max(1, config["block_n"] // call.block_size))
+        fill = -(-call.sm_count * ctas // (call.c_seq_len * call.heads_kv))
+        return max(1, min(1 << (fill - 1).bit_length(), steps))
+
     @classmethod
     def entry_for(cls, call: NSACall) -> Entry:
         config, ctas = cls._placement(call)
-        # Split each selection until the (token, KV head) pairs fill every resident slot
-        # of the device, while each split keeps a step of keys. The count rounds up to a
-        # power of two: the split count keys the program, and a decode batch of any size
-        # reuses one of a few.
+        splits = cls._splits(call, config, ctas)
         steps = -(-call.selected_blocks // max(1, config["block_n"] // call.block_size))
-        fill = -(-call.sm_count * ctas // (call.c_seq_len * call.heads_kv))
-        splits = max(1, min(1 << (fill - 1).bit_length(), steps))
+        # An unsplit grid favors wider steps over a second K/V stage; a one-step split has
+        # no next step to overlap. Multi-step splits retain the two-stage placement.
+        if splits == 1 or splits == steps:
+            config, ctas = cls._placement(call, 1)
+            splits = cls._splits(call, config, ctas)
         args = dict(
             heads=call.heads,
             heads_kv=call.heads_kv,
