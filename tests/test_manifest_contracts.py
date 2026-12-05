@@ -13,11 +13,10 @@ import torch
 from tests.manifest_calls import implemented_ops
 from tileops._ops._signature_codegen import CheckError
 from tileops.backend import OpNotAvailableError
-from tileops.manifest import load_adts, load_manifest, op_class
+from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest, op_class
 from tileops.manifest._kinds import split_union
-from tileops.manifest._plan import check_entry, entry_plan
+from tileops.manifest._plan import check_entry
 from tileops.manifest._values import ADTValue, convert
-from tileops.manifest._workload import instantiate
 
 pytestmark = pytest.mark.smoke
 

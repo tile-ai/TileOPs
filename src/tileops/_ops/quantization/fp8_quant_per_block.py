@@ -10,14 +10,13 @@ from tileops._kernels.quantization import (
     FP8QuantPerBlockFwdInterface,
     FP8QuantPerBlockFwdKernel,
     FP8QuantPerBlockUnalignedFwdKernel,
-    QuantizeCall,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.quantization._base import _QuantizeOp
 
 __all__ = ["FP8QuantPerBlockFwdOp"]
 
 
-class FP8QuantPerBlockFwdOp(Op):
+class FP8QuantPerBlockFwdOp(_QuantizeOp):
     """Block-scaled ``float8_e4m3fn`` quantization of a weight, one scale per 128x128 tile.
 
     This is the block-scaled FP8 weight format of DeepSeek-V3 checkpoints, where ``scale`` is
@@ -48,9 +47,4 @@ class FP8QuantPerBlockFwdOp(Op):
             ``q`` $[N \\times K]$ in ``float8_e4m3fn`` and ``scale``
                 $[\\lceil N / 128 \\rceil \\times \\lceil K / 128 \\rceil]$ in ``float32``.
         """
-        w = w.contiguous()
-        kernel = self.kernel_for(
-            "fp8_quant_per_block_fwd",
-            lambda: QuantizeCall(device=w.device, rows=w.shape[0], cols=w.shape[1], dtype=w.dtype),
-        )
-        return kernel(w)
+        return self._launch(w)

@@ -9,14 +9,13 @@ from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.quantization import (
     INT8QuantPerChannelFwdInterface,
     INT8QuantPerChannelFwdKernel,
-    QuantizeCall,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.quantization._base import _QuantizeOp
 
 __all__ = ["INT8QuantPerChannelFwdOp"]
 
 
-class INT8QuantPerChannelFwdOp(Op):
+class INT8QuantPerChannelFwdOp(_QuantizeOp):
     """Symmetric INT8 quantization of a weight with one scale per output channel (row).
 
     ``scale[n]`` is ``amax(|w[n, :]|) / 127`` in float32, or 1.0 for an all-zero row, and is
@@ -46,9 +45,4 @@ class INT8QuantPerChannelFwdOp(Op):
         Returns:
             ``q`` $[N \\times K]$ in ``int8`` and ``scale`` $[N]$ in ``float32``.
         """
-        w = w.contiguous()
-        kernel = self.kernel_for(
-            "int8_quant_per_channel_fwd",
-            lambda: QuantizeCall(device=w.device, rows=w.shape[0], cols=w.shape[1], dtype=w.dtype),
-        )
-        return kernel(w)
+        return self._launch(w)

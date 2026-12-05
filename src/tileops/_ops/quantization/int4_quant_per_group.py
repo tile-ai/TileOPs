@@ -10,15 +10,14 @@ from tileops._kernels.quantization import (
     INT4QuantPerGroupFwdInterface,
     INT4QuantPerGroupFwdKernel,
     INT4QuantPerGroupRowFwdKernel,
-    QuantizeCall,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.quantization._base import _QuantizeOp
 from tileops.backend import Target
 
 __all__ = ["INT4QuantPerGroupFwdOp"]
 
 
-class INT4QuantPerGroupFwdOp(Op):
+class INT4QuantPerGroupFwdOp(_QuantizeOp):
     """DeepSpeed's asymmetric INT4 quantization, grouped along K.
 
     For a group's minimum ``lo`` and maximum ``hi``, the quantization multiplier is
@@ -66,15 +65,4 @@ class INT4QuantPerGroupFwdOp(Op):
             ``packed_weight`` $[N \\times K / 2]$ in ``int8`` and ``params``
                 $[(N K / group\\_size) \\times 2]$ in ``float32``.
         """
-        w = w.contiguous()
-        kernel = self.kernel_for(
-            "int4_quant_per_group_fwd",
-            lambda: QuantizeCall(
-                device=w.device,
-                rows=w.shape[0],
-                cols=w.shape[1],
-                dtype=w.dtype,
-                group_size=self.group_size,
-            ),
-        )
-        return kernel(w)
+        return self._launch(w, group_size=self.group_size)

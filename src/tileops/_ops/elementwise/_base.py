@@ -14,6 +14,7 @@ type is not a construction parameter: an instance serves whichever dtype its cal
 passes, one specialization per element type, built on first use.
 """
 
+import dataclasses
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -21,18 +22,30 @@ import torch
 
 from tileops._kernels.elementwise.call_spec import (
     BinaryElementwiseFwdInterface,
+    BinaryPredicateFwdInterface,
     BroadcastCall,
     ElementwiseCall,
     FusedGatedCall,
     FusedGatedFwdInterface,
     UnaryElementwiseFwdInterface,
+    UnaryPredicateFwdInterface,
 )
 from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops._signature_codegen import tensorless_device
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
 # The one name every elementwise op calls its kernel through.
 ELEMENTWISE = "elementwise"
+
+
+def _call_with_params(op: Op, base: type, **facts: object) -> object:
+    """``op._call_type`` from the call's *facts* and the manifest params ``base`` lacks."""
+    own = {f.name for f in dataclasses.fields(op._call_type)} - {
+        f.name for f in dataclasses.fields(base)
+    }
+    params = {name: value for name, value in op._manifest_params().items() if name in own}
+    return op._call_type(**facts, **params)
 
 
 class UnaryOp(Op):
@@ -45,10 +58,14 @@ class UnaryOp(Op):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: UnaryElementwiseFwdInterface
     }
+    # A subclass with construction parameters names the call record that carries them.
+    _call_type: ClassVar[type[ElementwiseCall]] = ElementwiseCall
 
     def _call_spec(self, input: torch.Tensor) -> ElementwiseCall:
-        """The call record for *input*; a subclass with parameters widens it."""
-        return ElementwiseCall(device=input.device, n_total=input.numel(), dtype=input.dtype)
+        """The call record for *input*, with the op's parameters ``_call_type`` declares."""
+        return _call_with_params(
+            self, ElementwiseCall, device=input.device, n_total=input.numel(), dtype=input.dtype
+        )
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         """Run the op on ``input``.
@@ -74,10 +91,15 @@ class BinaryOp(Op):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: BinaryElementwiseFwdInterface
     }
+    # A subclass with construction parameters names the call record that carries them.
+    _call_type: ClassVar[type[BroadcastCall]] = BroadcastCall
 
     def _call_spec(self, input: torch.Tensor, other: torch.Tensor) -> BroadcastCall:
-        """The call record for the two operands; a subclass with parameters widens it."""
-        return BroadcastCall(
+        """The call record for the two operands, with the op's parameters ``_call_type``
+        declares."""
+        return _call_with_params(
+            self,
+            BroadcastCall,
             device=input.device,
             a_shape=tuple(input.shape),
             b_shape=tuple(other.shape),
@@ -112,10 +134,18 @@ class FusedGatedOp(Op):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: FusedGatedFwdInterface
     }
+    # A subclass with construction parameters names the call record that carries them.
+    _call_type: ClassVar[type[FusedGatedCall]] = FusedGatedCall
 
     def _call_spec(self, input: torch.Tensor) -> FusedGatedCall:
-        return FusedGatedCall(
-            device=input.device, m=input.shape[0], n=input.shape[1] // 2, dtype=input.dtype
+        """The call record for *input*, with the op's parameters ``_call_type`` declares."""
+        return _call_with_params(
+            self,
+            FusedGatedCall,
+            device=input.device,
+            m=input.shape[0],
+            n=input.shape[1] // 2,
+            dtype=input.dtype,
         )
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
@@ -131,7 +161,46 @@ class FusedGatedOp(Op):
         return self.kernel_for(ELEMENTWISE, lambda: self._call_spec(input))(input)
 
 
+class _GeneratorOp(Op):
+    """Template base class for ops with no tensor input, whose output the params fix.
+
+    A subclass sets ``kernel_types``, ``interfaces`` with one interface, ``_call_type`` and
+    ``out_dtype``, and passes its extents to ``_generate``.
+    """
+
+    _call_type: ClassVar[type]
+
+    def _generate(self, **extents: int) -> torch.Tensor:
+        """The tensor of *extents*, in ``out_dtype`` whatever storage the kernel computes in."""
+        (interface,) = self.interfaces
+        kernel = self.kernel_for(
+            interface,
+            lambda: self._call_type(
+                device=tensorless_device(self), dtype=self.out_dtype, **extents
+            ),
+        )
+        out = kernel()
+        return out if out.dtype == self.out_dtype else out.to(self.out_dtype)
+
+
 # Intermediate (private) base classes shared by leaf op modules
+
+
+class _UnaryPredicateOp(UnaryOp):
+    """Shared base for the unary ops with a bool result; each leaf declares ``kernel_types``."""
+
+    interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
+        ELEMENTWISE: UnaryPredicateFwdInterface
+    }
+
+
+class _BinaryPredicateOp(BinaryOp):
+    """Shared base for the broadcasting binary ops with a bool result; each leaf declares
+    ``kernel_types``."""
+
+    interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
+        ELEMENTWISE: BinaryPredicateFwdInterface
+    }
 
 
 class _UnaryActivationMixin:

@@ -78,26 +78,26 @@ class DropoutFwdOp(Op):
             return input if self.inplace else input.clone()
         if self.p == 1.0:
             return input.zero_() if self.inplace else torch.zeros_like(input)
-        flat = input.contiguous().reshape(-1)
-        # The kernel is handed the flat view; the signature declares `input` itself.
         kernel = self.kernel_for(
             "dropout",
-            lambda: DropoutCall(count=flat.numel(), p=self.p, dtype=flat.dtype, device=flat.device),
+            lambda: DropoutCall(
+                count=input.numel(), p=self.p, dtype=input.dtype, device=input.device
+            ),
         )
-        result = kernel(flat, *self._philox_state(flat)).reshape(input.shape)
+        result = kernel(input, *self._philox_state(input))
         if not self.inplace:
             return result
         input.copy_(result)
         return input
 
-    def _philox_state(self, flat: torch.Tensor) -> tuple[int, int]:
+    def _philox_state(self, input: torch.Tensor) -> tuple[int, int]:
         """The ``(seed, offset)`` this call draws from, advancing the generator past it."""
         if self.seed is not None:
             return self.seed, 0
-        generator = torch.cuda.default_generators[flat.device.index]
+        generator = torch.cuda.default_generators[input.device.index]
         offset = generator.get_offset()
         # torch keeps offsets a multiple of 4.
-        draws = max(flat.numel(), DropoutFwdInterface.MAX_DRAWS_PER_STREAM)
+        draws = max(input.numel(), DropoutFwdInterface.MAX_DRAWS_PER_STREAM)
         generator.set_offset(offset + (draws + 3) // 4 * 4)
         # The seed is a 64-bit pattern; the kernel takes it as a signed 64-bit integer.
         seed = generator.initial_seed()

@@ -75,16 +75,7 @@ class MeanPoolingFwdOp(Op):
         self.validate_inputs = validate_inputs
         self.chunk_size = chunk_size
         self.accum_dtype = accum_dtype
-        # Keyed by (device, shape): the uniform path hands the kernel tensors it never
-        # reads, and a placeholder on the wrong device would route the launch there.
-        self._placeholders: dict[tuple, torch.Tensor] = {}
         super().__init__(target=target)
-
-    def _placeholder(self, shape: tuple[int, ...], device: torch.device) -> torch.Tensor:
-        key = (device, shape)
-        if key not in self._placeholders:
-            self._placeholders[key] = torch.zeros(shape, dtype=torch.int32, device=device)
-        return self._placeholders[key]
 
     def forward(
         self,
@@ -118,15 +109,11 @@ class MeanPoolingFwdOp(Op):
         if ragged:
             chunks = chunk_indices.shape[0]
             seq_num = cu_seqlens.shape[0] - 1
-            cu_seqlens_arg, chunk_indices_arg = cu_seqlens.contiguous(), chunk_indices.contiguous()
+            cu_seqlens, chunk_indices = cu_seqlens.contiguous(), chunk_indices.contiguous()
         else:
             chunks = -(-seq_len // self.chunk_size)
-            # The kernel takes both tensors whether or not it reads them; `inputs` keeps
-            # the caller's `None`s, which is where presence is read from. `seq_num = 0`
-            # divides by zero in the autotune supply, so one whole-axis sequence it is.
+            # A uniform split is one whole-axis sequence.
             seq_num = 1
-            cu_seqlens_arg = self._placeholder((2,), x.device)
-            chunk_indices_arg = self._placeholder((chunks, 2), x.device)
 
         kernel = self.kernel_for(
             "mean_pooling",
@@ -144,4 +131,4 @@ class MeanPoolingFwdOp(Op):
                 device=x.device,
             ),
         )
-        return kernel(x, cu_seqlens_arg, chunk_indices=chunk_indices_arg)
+        return kernel(x, cu_seqlens, chunk_indices=chunk_indices)

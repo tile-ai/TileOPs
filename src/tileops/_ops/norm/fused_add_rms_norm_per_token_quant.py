@@ -1,3 +1,4 @@
+import math
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -106,26 +107,17 @@ class FusedAddRMSNormPerTokenQuantFwdOp(Op):
         Raises:
             ValueError: Dtypes or shapes disagree. Raised by the generated signature checks.
         """
-        n = input.shape[-1]
-        leading = input.shape[:-1]
-        rows = input.reshape(-1, n).contiguous()
         kernel = self.kernel_for(
             "fused_add_rms_norm_per_token_quant",
             lambda: RMSNormQuantCall(
                 device=input.device,
-                n=n,
-                rows=rows.shape[0],
+                n=input.shape[-1],
+                rows=math.prod(input.shape[:-1]),
                 eps=self.eps,
                 dtype=input.dtype,
                 quant_dtype=self.quant_dtype,
                 scale_ub=self.scale_ub,
             ),
         )
-        q, scale, residual_out = kernel(
-            rows, residual.reshape(-1, n).contiguous(), weight.contiguous()
-        )
-        return (
-            q.reshape(*leading, n),
-            scale.reshape(*leading, 1),
-            residual_out.reshape(*leading, n),
-        )
+        q, scale, residual_out = kernel(input, residual, weight)
+        return q, scale, residual_out

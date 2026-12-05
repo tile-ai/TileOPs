@@ -7,16 +7,15 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.quantization import (
-    QuantizeCall,
     SmoothQuantFwdInterface,
     SmoothQuantFwdKernel,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.quantization._base import _QuantizeOp
 
 __all__ = ["SmoothQuantFwdOp"]
 
 
-class SmoothQuantFwdOp(Op):
+class SmoothQuantFwdOp(_QuantizeOp):
     """SmoothQuant activation quantization: per-channel smoothing, then symmetric INT8 per row.
 
     Each column of ``x`` is divided by its smoothing factor, ``xs = x / smooth`` in float32,
@@ -46,10 +45,4 @@ class SmoothQuantFwdOp(Op):
         Returns:
             ``q`` $[M \\times K]$ in ``int8`` and ``scale`` $[M]$ in ``float32``.
         """
-        x = x.contiguous()
-        smooth = smooth.contiguous()
-        kernel = self.kernel_for(
-            "smooth_quant_fwd",
-            lambda: QuantizeCall(device=x.device, rows=x.shape[0], cols=x.shape[1], dtype=x.dtype),
-        )
-        return kernel(x, smooth)
+        return self._launch(x, smooth)

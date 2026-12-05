@@ -13,12 +13,10 @@ from tileops._ops._signature_codegen import (
     CheckError,
     _SignaturePlan,
     install,
-    install_compile_boundary,
 )
-from tileops.manifest import load_adts, load_manifest
+from tileops._ops.compile_boundary import install_compile_boundary
+from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest
 from tileops.manifest._expr import SignatureError
-from tileops.manifest._plan import entry_plan
-from tileops.manifest._workload import instantiate
 from workloads.device import run_device, run_device_available
 
 pytestmark = pytest.mark.smoke

@@ -14,6 +14,7 @@ every other name in this package is internal. The spec format is public too
 - `manifest_files` — list the YAML files contributing to the manifest.
 - `load_adts` — return the algebraic data types shared through ``types.yaml``.
 - `entry_plan`, `instantiate`, `Call` — turn an entry's workload row into a concrete call.
+- `op_class` — return the class of an op from its manifest entry.
 - `tileops.manifest.primitives` — the functions a spec expression may call.
 """
 
@@ -39,6 +40,7 @@ __all__ = [
     "load_manifest",
     "load_workloads",
     "manifest_files",
+    "op_class",
 ]
 
 # Workload instantiation, resolved on first access so reading the YAML stays cheap.
@@ -156,17 +158,6 @@ def load_adts() -> dict[str, Any]:
 
     data = _types_document()
     return check_adts(data.get("adts", {}) if isinstance(data, dict) else {})[0]
-
-
-def _try_load_entry(op_name: str) -> dict[str, Any] | None:
-    """Return the manifest entry for *op_name*, or None when the manifest has no such entry.
-
-    An unreadable or malformed manifest raises rather than drop an op's generated methods.
-    """
-    entry = load_manifest().get(op_name)
-    if entry is not None and not isinstance(entry, dict):
-        raise ValueError(f"manifest entry {op_name!r} must be a mapping")
-    return entry
 
 
 def _manifest_key(op: str | type) -> str:

@@ -64,6 +64,7 @@ class GELUFwdOp(UnaryOp):
     """
 
     kernel_types = {"gelu": GELUFwdKernel, "gelu_tanh": GELUTanhFwdKernel}
+    _call_type = GELUCall
 
     def __init__(
         self,
@@ -81,14 +82,6 @@ class GELUFwdOp(UnaryOp):
         """
         self.approximate = approximate
         super().__init__(target=target)
-
-    def _call_spec(self, input: torch.Tensor) -> GELUCall:
-        return GELUCall(
-            device=input.device,
-            n_total=input.numel(),
-            dtype=input.dtype,
-            approximate=self.approximate,
-        )
 
 
 class SiLUFwdOp(_ParamFreeActivationOp):
@@ -141,6 +134,7 @@ class LeakyReLUFwdOp(_UnaryActivationMixin, UnaryOp):
 
     kernel_types = {"leaky_relu": LeakyReLUFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: LeakyReLUFwdInterface}
+    _call_type = LeakyReLUCall
 
     def __init__(
         self,
@@ -161,20 +155,13 @@ class LeakyReLUFwdOp(_UnaryActivationMixin, UnaryOp):
         self.inplace = inplace
         super().__init__(target=target)
 
-    def _call_spec(self, input: torch.Tensor) -> LeakyReLUCall:
-        return LeakyReLUCall(
-            device=input.device,
-            n_total=input.numel(),
-            dtype=input.dtype,
-            negative_slope=self.negative_slope,
-        )
-
 
 class ELUFwdOp(_UnaryActivationMixin, UnaryOp):
     """ELU: y = x if x > 0 else alpha * (exp(x) - 1); in place when ``inplace``."""
 
     kernel_types = {"elu": ELUFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: ELUFwdInterface}
+    _call_type = ELUCall
 
     def __init__(
         self,
@@ -195,11 +182,6 @@ class ELUFwdOp(_UnaryActivationMixin, UnaryOp):
         self.inplace = inplace
         super().__init__(target=target)
 
-    def _call_spec(self, input: torch.Tensor) -> ELUCall:
-        return ELUCall(
-            device=input.device, n_total=input.numel(), dtype=input.dtype, alpha=self.alpha
-        )
-
 
 class HardtanhFwdOp(_UnaryActivationMixin, UnaryOp):
     """Hardtanh: y = clamp(x, min_val, max_val); in place when ``inplace``."""
@@ -208,6 +190,7 @@ class HardtanhFwdOp(_UnaryActivationMixin, UnaryOp):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: BoundedUnaryFwdInterface
     }
+    _call_type = BoundsCall
 
     def __init__(
         self,
@@ -231,21 +214,13 @@ class HardtanhFwdOp(_UnaryActivationMixin, UnaryOp):
         self.inplace = inplace
         super().__init__(target=target)
 
-    def _call_spec(self, input: torch.Tensor) -> BoundsCall:
-        return BoundsCall(
-            device=input.device,
-            n_total=input.numel(),
-            dtype=input.dtype,
-            min_val=self.min_val,
-            max_val=self.max_val,
-        )
-
 
 class SoftplusFwdOp(UnaryOp):
     """Softplus: y = log(1 + exp(x*beta))/beta if x*beta <= threshold else x."""
 
     kernel_types = {"softplus": SoftplusFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: SoftplusFwdInterface}
+    _call_type = SoftplusCall
 
     def __init__(
         self,
@@ -265,15 +240,6 @@ class SoftplusFwdOp(UnaryOp):
         self.beta = beta
         self.threshold = threshold
         super().__init__(target=target)
-
-    def _call_spec(self, input: torch.Tensor) -> SoftplusCall:
-        return SoftplusCall(
-            device=input.device,
-            n_total=input.numel(),
-            dtype=input.dtype,
-            beta=self.beta,
-            threshold=self.threshold,
-        )
 
 
 class SiLUAndMulFwdOp(FusedGatedOp):
@@ -346,6 +312,7 @@ class GELUAndMulFwdOp(FusedGatedOp):
         "gelu_and_mul": GELUAndMulFwdKernel,
         "gelu_tanh_and_mul": GELUTanhAndMulFwdKernel,
     }
+    _call_type = GELUAndMulCall
 
     def __init__(
         self,
@@ -363,12 +330,3 @@ class GELUAndMulFwdOp(FusedGatedOp):
         """
         self.approximate = approximate
         super().__init__(target=target)
-
-    def _call_spec(self, input: torch.Tensor) -> GELUAndMulCall:
-        return GELUAndMulCall(
-            device=input.device,
-            m=input.shape[0],
-            n=input.shape[1] // 2,
-            dtype=input.dtype,
-            approximate=self.approximate,
-        )

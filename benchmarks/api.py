@@ -28,10 +28,9 @@ from benchmarks.timing import (
 )
 from tileops._utils.cupti import Sample, median_busy_ms
 from tileops.backend import OpNotAvailableError
-from tileops.manifest import _manifest_key, load_adts, load_manifest, load_workloads
-from tileops.manifest._plan import entry_plan
+from tileops.manifest import Call, entry_plan, instantiate, load_adts, load_manifest, load_workloads
 from tileops.manifest._values import ADTValue
-from tileops.manifest._workload import Call, Elements, bench_calls, instantiate
+from tileops.manifest._workload import Elements, bench_calls
 from workloads.calls import call_workload
 from workloads.device import torch_compile_unavailable
 from workloads.numerics import CheckResult, Request, check_inputs_preserved, verify
@@ -172,7 +171,7 @@ def cases(op: "str | type") -> list[Case]:
     """
     from benchmarks._cases import entry
 
-    name = _manifest_key(op)
+    name = op if isinstance(op, str) else op.__name__
     workload = call_workload(name)
     calling = entry(name)
     plan = entry_plan(name, load_manifest()[name], load_adts(), resolve=False)

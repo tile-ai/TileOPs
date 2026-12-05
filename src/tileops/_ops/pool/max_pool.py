@@ -23,7 +23,7 @@ from tileops._kernels.pool import (
     MaxPoolCall,
 )
 from tileops._ops._spatial import per_axis_values
-from tileops._ops.op_base import Op
+from tileops._ops.pool._window_pool import _WindowPoolFwdOpBase
 from tileops.backend import Target
 
 __all__ = [
@@ -36,14 +36,14 @@ __all__ = [
 ]
 
 
-class _MaxPoolFwdOpBase(Op):
+class _MaxPoolFwdOpBase(_WindowPoolFwdOpBase):
     """Generic max-pooling forward, parametrized by class attributes.
 
     Concrete subclasses set ``ndim``, ``kernel_types`` and ``interfaces`` and inherit this
     ``__init__``.
     """
 
-    ndim: ClassVar[int]
+    _call_type = MaxPoolCall
 
     def __init__(
         self,
@@ -85,26 +85,10 @@ class _MaxPoolFwdOpBase(Op):
             A new tensor of the pooled maximums, $[N \\times C]$ followed by the ``ndim``
             pooled extents, in the dtype of ``input``.
         """
-        input = input.contiguous()
-        n, c_in, *in_dims = input.shape
+        return self._pool(input)
 
-        def call() -> MaxPoolCall:
-            nd = self.ndim
-            window = per_axis_values(self.kernel_size, nd)
-            return MaxPoolCall(
-                n=n,
-                c_in=c_in,
-                size=tuple(in_dims),
-                window=window,
-                stride=window if self.stride is None else per_axis_values(self.stride, nd),
-                pad=per_axis_values(self.padding, nd),
-                dilation=per_axis_values(self.dilation, nd),
-                ceil_mode=self.ceil_mode,
-                dtype=input.dtype,
-                device=input.device,
-            )
-
-        return self.kernel_for("max_pool", call)(input)
+    def _window_fields(self, ndim: int) -> dict[str, object]:
+        return {"dilation": per_axis_values(self.dilation, ndim), "ceil_mode": self.ceil_mode}
 
 
 class MaxPool1dFwdOp(_MaxPoolFwdOpBase):

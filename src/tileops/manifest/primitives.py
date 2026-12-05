@@ -10,6 +10,7 @@ import math
 import numbers
 import random
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -712,131 +713,134 @@ def moe_routed_metadata(layout: Any, experts: int, routed: Sequence[int]) -> lis
     return [start + n for start, n in zip(prefix_sum(runs), routed, strict=False)]
 
 
+@dataclass(frozen=True)
+class _Generator:
+    """One generator and the facts the workload instantiation reads of it.
+
+    ``args`` are its argument kinds, ``shape`` its result's shape from its arguments, ``rank``
+    that shape's rank where fixed, and ``random`` whether it takes an RNG as first argument.
+    """
+
+    fn: Callable[..., Any]
+    args: tuple[str, ...]
+    shape: Callable[..., tuple[int, ...]]
+    rank: int | None = None
+    random: bool = False
+
+
+# Argument kinds leave out a pseudo-random generator's RNG; `full`'s and `random_ints`' rank
+# is the length of their shape.
+_GENERATORS: dict[str, _Generator] = {
+    "as_tensor": _Generator(as_tensor, ("Seq[Int]",), lambda L: (len(L),), rank=1),
+    "prefix_sum": _Generator(prefix_sum, ("Seq[Int]",), lambda L: (len(L) + 1,), rank=1),
+    "exclusive_prefix_sum": _Generator(
+        exclusive_prefix_sum, ("Seq[Int]",), lambda L: (len(L),), rank=1
+    ),
+    "chunk_indices": _Generator(
+        chunk_indices, ("Seq[Int]", "Int"), lambda L, c: (sum(ceil_div(n, c) for n in L), 2), rank=2
+    ),
+    "token_indices": _Generator(token_indices, ("Seq[Int]",), lambda L: (sum(L), 2), rank=2),
+    "packed_positions": _Generator(packed_positions, ("Seq[Int]",), lambda L: (sum(L),), rank=1),
+    "stacked_positions": _Generator(
+        stacked_positions,
+        ("Seq[Int]", "Seq[Int]", "image=Seq[Int]"),
+        lambda lead, L, image=(): (*lead, sum(L)),
+    ),
+    "chunk_offsets": _Generator(
+        chunk_offsets, ("Seq[Int]", "Int"), lambda L, c: (len(L) + 1,), rank=1
+    ),
+    "paged_block_table": _Generator(
+        paged_block_table,
+        ("Int", "Int", "Int"),
+        lambda batch, width, pool: (batch, width),
+        rank=2,
+        random=True,
+    ),
+    "nsa_block_indices": _Generator(
+        nsa_block_indices,
+        ("Seq[Int]", "Int", "Int", "Int", "key_lengths=Seq[Int]"),
+        lambda L, block, selected, heads, key_lengths=None: (sum(L), heads, selected),
+        rank=3,
+        random=True,
+    ),
+    "nsa_block_counts": _Generator(
+        nsa_block_counts,
+        ("Int", "Int", "Int"),
+        lambda tokens, heads, selected: (tokens, heads),
+        rank=2,
+        random=True,
+    ),
+    "topk_ids": _Generator(
+        topk_ids, ("Int", "Int", "Int"), lambda rows, k, experts: (rows, k), rank=2, random=True
+    ),
+    "random_ints": _Generator(
+        random_ints, ("Seq[Int]", "Int", "Int"), lambda shape, lo, hi: tuple(shape), random=True
+    ),
+    "sample_indices": _Generator(
+        sample_indices, ("Int", "Int"), lambda n, hi: (n,), rank=1, random=True
+    ),
+    "distinct_ids": _Generator(
+        distinct_ids, ("Seq[Int]", "Int"), lambda shape, hi: tuple(shape), random=True
+    ),
+    "moe.layout_metadata": _Generator(
+        moe_layout_metadata,
+        ("ADT", "Int", "Int"),
+        lambda layout, rows, experts: (
+            (rows,)
+            if layout.kind == "contiguous" and layout.metadata_kind == "per_row"
+            else (experts,)
+        ),
+        rank=1,
+    ),
+    "moe.masked_routed_metadata": _Generator(
+        moe_masked_routed_metadata,
+        ("ADT", "Int", "Int"),
+        lambda layout, experts, tokens: (experts,),
+        rank=1,
+    ),
+    "moe.routed_metadata": _Generator(
+        moe_routed_metadata,
+        ("ADT", "Int", "Seq[Int]"),
+        lambda layout, experts, routed: (
+            (sum(_contiguous_runs(layout, routed)),)
+            if layout.kind == "contiguous" and layout.metadata_kind == "per_row"
+            else (experts,)
+        ),
+        rank=1,
+    ),
+    "causal_topk_indices": _Generator(
+        causal_topk_indices,
+        ("Int", "Int", "Int", "Int", "Int", "Int", "Int"),
+        lambda batch, seq, heads, k, extent, start, stride: (batch, seq, heads, k),
+        rank=4,
+        random=True,
+    ),
+    "attn.sparse_topk_positions": _Generator(
+        sparse_topk_positions,
+        ("Seq[Int]", "Int", "Int"),
+        lambda L, queries, k: (len(L), queries, k),
+        rank=3,
+        random=True,
+    ),
+    "key_windows": _Generator(
+        key_windows,
+        ("Seq[Int]", "Int", "Int", "'start' | 'end'"),
+        lambda L, first, count, side: (count,),
+        rank=1,
+    ),
+    "full": _Generator(full, ("Seq[Int]", "Int"), lambda shape, value: tuple(shape)),
+}
 # Deterministic generators take no RNG; pseudo-random ones take it as their first argument.
-GENERATORS: dict[str, Callable[..., Any]] = {
-    "as_tensor": as_tensor,
-    "prefix_sum": prefix_sum,
-    "exclusive_prefix_sum": exclusive_prefix_sum,
-    "chunk_indices": chunk_indices,
-    "token_indices": token_indices,
-    "packed_positions": packed_positions,
-    "stacked_positions": stacked_positions,
-    "chunk_offsets": chunk_offsets,
-    "paged_block_table": paged_block_table,
-    "nsa_block_indices": nsa_block_indices,
-    "nsa_block_counts": nsa_block_counts,
-    "topk_ids": topk_ids,
-    "random_ints": random_ints,
-    "sample_indices": sample_indices,
-    "distinct_ids": distinct_ids,
-    "moe.layout_metadata": moe_layout_metadata,
-    "moe.masked_routed_metadata": moe_masked_routed_metadata,
-    "moe.routed_metadata": moe_routed_metadata,
-    "causal_topk_indices": causal_topk_indices,
-    "attn.sparse_topk_positions": sparse_topk_positions,
-    "key_windows": key_windows,
-    "full": full,
-}
-# Argument kinds of each generator; a pseudo-random one's RNG is not an argument.
+GENERATORS: dict[str, Callable[..., Any]] = {n: g.fn for n, g in _GENERATORS.items()}
+# Every generator yields a value.
 GENERATOR_KINDS: dict[str, tuple[tuple[str, ...], str]] = {
-    "as_tensor": (("Seq[Int]",), "Value"),
-    "prefix_sum": (("Seq[Int]",), "Value"),
-    "exclusive_prefix_sum": (("Seq[Int]",), "Value"),
-    "paged_block_table": (("Int", "Int", "Int"), "Value"),
-    "chunk_indices": (("Seq[Int]", "Int"), "Value"),
-    "token_indices": (("Seq[Int]",), "Value"),
-    "packed_positions": (("Seq[Int]",), "Value"),
-    "stacked_positions": (("Seq[Int]", "Seq[Int]", "image=Seq[Int]"), "Value"),
-    "chunk_offsets": (("Seq[Int]", "Int"), "Value"),
-    "nsa_block_indices": (("Seq[Int]", "Int", "Int", "Int", "key_lengths=Seq[Int]"), "Value"),
-    "nsa_block_counts": (("Int", "Int", "Int"), "Value"),
-    "topk_ids": (("Int", "Int", "Int"), "Value"),
-    "random_ints": (("Seq[Int]", "Int", "Int"), "Value"),
-    "sample_indices": (("Int", "Int"), "Value"),
-    "distinct_ids": (("Seq[Int]", "Int"), "Value"),
-    "moe.layout_metadata": (("ADT", "Int", "Int"), "Value"),
-    "moe.masked_routed_metadata": (("ADT", "Int", "Int"), "Value"),
-    "moe.routed_metadata": (("ADT", "Int", "Seq[Int]"), "Value"),
-    "causal_topk_indices": (("Int", "Int", "Int", "Int", "Int", "Int", "Int"), "Value"),
-    "attn.sparse_topk_positions": (("Seq[Int]", "Int", "Int"), "Value"),
-    "key_windows": (("Seq[Int]", "Int", "Int", "'start' | 'end'"), "Value"),
-    "full": (("Seq[Int]", "Int"), "Value"),
+    n: (g.args, "Value") for n, g in _GENERATORS.items()
 }
-# The rank of each generator's result where it is fixed; `full`'s and `random_ints`' is the
-# length of their shape.
-GENERATOR_RANKS = {
-    "as_tensor": 1,
-    "prefix_sum": 1,
-    "exclusive_prefix_sum": 1,
-    "paged_block_table": 2,
-    "chunk_indices": 2,
-    "token_indices": 2,
-    "packed_positions": 1,
-    "chunk_offsets": 1,
-    "nsa_block_indices": 3,
-    "nsa_block_counts": 2,
-    "topk_ids": 2,
-    "sample_indices": 1,
-    "moe.layout_metadata": 1,
-    "moe.masked_routed_metadata": 1,
-    "moe.routed_metadata": 1,
-    "causal_topk_indices": 4,
-    "attn.sparse_topk_positions": 3,
-    "key_windows": 1,
-}
-# The shape of each generator's result, from its arguments.
+GENERATOR_RANKS = {n: g.rank for n, g in _GENERATORS.items() if g.rank is not None}
 GENERATOR_SHAPES: dict[str, Callable[..., tuple[int, ...]]] = {
-    "as_tensor": lambda L: (len(L),),
-    "prefix_sum": lambda L: (len(L) + 1,),
-    "exclusive_prefix_sum": lambda L: (len(L),),
-    "paged_block_table": lambda batch, width, pool: (batch, width),
-    "chunk_indices": lambda L, c: (sum(ceil_div(n, c) for n in L), 2),
-    "token_indices": lambda L: (sum(L), 2),
-    "packed_positions": lambda L: (sum(L),),
-    "stacked_positions": lambda lead, L, image=(): (*lead, sum(L)),
-    "chunk_offsets": lambda L, c: (len(L) + 1,),
-    "nsa_block_indices": lambda L, block, selected, heads, key_lengths=None: (
-        sum(L),
-        heads,
-        selected,
-    ),
-    "nsa_block_counts": lambda tokens, heads, selected: (tokens, heads),
-    "topk_ids": lambda rows, k, experts: (rows, k),
-    "random_ints": lambda shape, lo, hi: tuple(shape),
-    "sample_indices": lambda n, hi: (n,),
-    "distinct_ids": lambda shape, hi: tuple(shape),
-    "moe.layout_metadata": lambda layout, rows, experts: (
-        (rows,) if layout.kind == "contiguous" and layout.metadata_kind == "per_row" else (experts,)
-    ),
-    "moe.masked_routed_metadata": lambda layout, experts, tokens: (experts,),
-    "moe.routed_metadata": lambda layout, experts, routed: (
-        (sum(_contiguous_runs(layout, routed)),)
-        if layout.kind == "contiguous" and layout.metadata_kind == "per_row"
-        else (experts,)
-    ),
-    "causal_topk_indices": lambda batch, seq, heads, k, extent, start, stride: (
-        batch,
-        seq,
-        heads,
-        k,
-    ),
-    "attn.sparse_topk_positions": lambda L, queries, k: (len(L), queries, k),
-    "key_windows": lambda L, first, count, side: (count,),
-    "full": lambda shape, value: tuple(shape),
+    n: g.shape for n, g in _GENERATORS.items()
 }
-RANDOM_GENERATORS = frozenset(
-    {
-        "paged_block_table",
-        "nsa_block_indices",
-        "nsa_block_counts",
-        "topk_ids",
-        "random_ints",
-        "sample_indices",
-        "distinct_ids",
-        "causal_topk_indices",
-        "attn.sparse_topk_positions",
-    }
-)
+RANDOM_GENERATORS = frozenset(n for n, g in _GENERATORS.items() if g.random)
 
 
 # ---------------------------------------------------------------- requires predicates

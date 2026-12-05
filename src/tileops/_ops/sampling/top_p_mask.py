@@ -6,13 +6,13 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sampling import SamplingCall, TopPMaskFwdInterface, TopPMaskFwdKernel
-from tileops._ops.op_base import Op
+from tileops._kernels.sampling import TopPMaskFwdInterface, TopPMaskFwdKernel
+from tileops._ops.sampling._base import _RowSamplingOp
 
 __all__ = ["TopPMaskFwdOp"]
 
 
-class TopPMaskFwdOp(Op):
+class TopPMaskFwdOp(_RowSamplingOp):
     """Top-p logit filter: keeps row ``b``'s most probable tokens until they hold ``top_p[b]``.
 
     With ``prob = softmax(logits[b])``, a token survives while the total probability of the
@@ -49,13 +49,4 @@ class TopPMaskFwdOp(Op):
         Returns:
             ``[B, V]`` logits of ``logits``' dtype, ``-inf`` where masked.
         """
-        logits = logits.contiguous()
-        top_p = top_p.contiguous()
-        batch, vocab = logits.shape
-        kernel = self.kernel_for(
-            "top_p_mask_fwd",
-            lambda: SamplingCall(
-                device=logits.device, batch=batch, vocab=vocab, dtype=logits.dtype
-            ),
-        )
-        return kernel(logits, top_p)
+        return self._launch(logits, top_p)

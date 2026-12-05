@@ -64,9 +64,7 @@ READ_BOUND_EXCEPTIONS: dict = {
 
 def _call(op_name: str, entry: dict, row: dict, case: dict):
     """One row and dtype case of an entry, instantiated."""
-    from tileops.manifest import load_adts
-    from tileops.manifest._plan import entry_plan
-    from tileops.manifest._workload import instantiate
+    from tileops.manifest import entry_plan, instantiate, load_adts
 
     return instantiate(entry_plan(op_name, entry, load_adts()), row, case)
 

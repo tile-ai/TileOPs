@@ -65,11 +65,7 @@ class SSDStatePassingFwdOp(Op):
 
         states = states.contiguous()
         dA_chunk_cumsum = dA_chunk_cumsum.contiguous()
-        if initial_states is None:
-            # The kernel built for this call starts from zero, so this buffer
-            # only fills the argument slot and is never read.
-            initial_states = states.new_empty(batch, n_heads, d_state, dtype=torch.float32)
-        else:
+        if initial_states is not None:
             initial_states = initial_states.contiguous()
 
         return kernel(states, dA_chunk_cumsum, initial_states)

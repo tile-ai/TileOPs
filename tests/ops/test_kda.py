@@ -17,11 +17,12 @@ from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention import (
     KDACall,
     chunk_prefill,
+    chunk_programs,
+    prepare_split,
 )
 from tileops._kernels.linear_attention.chunk_prefill import run_chunk_prefill
-from tileops._kernels.linear_attention.kda import chunk_programs, prepare_split
 from tileops._kernels.linear_attention.kda import prefill as kda_prefill
-from tileops._kernels.linear_attention.kda.prepare_split import split_prepare_program
+from tileops._kernels.linear_attention.prepare_split import split_prepare_program
 from tileops._utils.utils import device_facts
 from tileops.backend import OpNotAvailableError
 from tileops.linear_attention import KDAFwdOp

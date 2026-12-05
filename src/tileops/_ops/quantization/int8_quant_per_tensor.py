@@ -9,14 +9,13 @@ from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.quantization import (
     INT8QuantPerTensorFwdInterface,
     INT8QuantPerTensorFwdKernel,
-    QuantizeCall,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.quantization._base import _QuantizeOp
 
 __all__ = ["INT8QuantPerTensorFwdOp"]
 
 
-class INT8QuantPerTensorFwdOp(Op):
+class INT8QuantPerTensorFwdOp(_QuantizeOp):
     """Symmetric INT8 quantization of a 2-D tensor against one scale for the whole tensor.
 
     ``scale`` is ``amax(|x|) / 127`` in float32, or 1.0 when ``x`` is all zero, and is the
@@ -43,9 +42,4 @@ class INT8QuantPerTensorFwdOp(Op):
         Returns:
             ``q`` $[M \\times K]$ in ``int8`` and ``scale`` $[1]$ in ``float32``.
         """
-        x = x.contiguous()
-        kernel = self.kernel_for(
-            "int8_quant_per_tensor_fwd",
-            lambda: QuantizeCall(device=x.device, rows=x.shape[0], cols=x.shape[1], dtype=x.dtype),
-        )
-        return kernel(x)
+        return self._launch(x)

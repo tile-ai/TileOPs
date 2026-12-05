@@ -6,9 +6,7 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import NSACompressedVarlenFwdOp, NSATopKVarlenFwdOp, NSAVarlenFwdOp
 from tileops.backend import OpNotAvailableError
-from tileops.manifest import load_adts, load_manifest, load_workloads
-from tileops.manifest._plan import entry_plan
-from tileops.manifest._workload import instantiate
+from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest, load_workloads
 from workloads.attention.nsa import (
     NSACompressedFwdWorkload,
     NSAFwdCall,

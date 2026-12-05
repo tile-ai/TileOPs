@@ -13,13 +13,13 @@ from tileops._kernels.linear_attention import (
     KDAFwdInterface,
     KDARecurrentDecodeFwdKernel,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.linear_attention._delta_rule import _GatedDeltaRuleFwdOp
 from tileops.backend import Target
 
 __all__ = ["KDAFwdOp"]
 
 
-class KDAFwdOp(Op):
+class KDAFwdOp(_GatedDeltaRuleFwdOp):
     """Kimi Delta Attention (KDA) forward; updates a state pool in place given slot indices.
 
     ``q`` and ``k`` use ``[B, T, H, K]``. ``v``, ``beta`` and the output use
@@ -55,8 +55,6 @@ class KDAFwdOp(Op):
     verified in turn on the pool, by decode. Raw beta, other state widths and the other
     calls still require an external target implementation.
     """
-
-    contraction_dtype_from = "q"
 
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "kda_chunk_prefill": KDAChunkPrefillFwdKernel,
@@ -168,54 +166,25 @@ class KDAFwdOp(Op):
             ``initial_state`` takes, or the pool itself with ``state_indices``.
             $N = B$ unless ``cu_seqlens`` is given.
         """
-        inputs = tuple(
-            tensor.contiguous() if tensor is not None else None
-            for tensor in (
-                q,
-                k,
-                v,
-                g,
-                beta,
-                initial_state,
-                cu_seqlens,
-                cu_seqlens_cpu,
-                A_log,
-                dt_bias,
-                state_indices,
-                num_accepted_tokens,
-            )
+        return self._run(
+            q,
+            k,
+            v,
+            g,
+            beta,
+            initial_state,
+            cu_seqlens,
+            cu_seqlens_cpu,
+            A_log,
+            dt_bias,
+            state_indices,
+            num_accepted_tokens,
         )
-        batch, seq_len, heads, dim_k = q.shape
-        value_heads, dim_v = v.shape[2:]
-        o, final_state = self.kernel_for(
-            "kda",
-            lambda: KDACall(
-                batch=batch,
-                seq_len=seq_len,
-                sequences=batch if cu_seqlens is None else cu_seqlens.shape[0] - 1,
-                heads=heads,
-                value_heads=value_heads,
-                dim_k=dim_k,
-                dim_v=dim_v,
-                dtype=q.dtype,
-                scale=self.scale if self.scale is not None else dim_k**-0.5,
-                has_initial_state=initial_state is not None,
-                varlen=cu_seqlens is not None,
-                state_v_first=self.state_v_first,
-                l2norm=self.use_qk_l2norm_in_kernel,
-                gate_in_kernel=self.use_gate_in_kernel,
-                beta_sigmoid=self.use_beta_sigmoid_in_kernel,
-                allow_neg_eigval=self.allow_neg_eigval,
-                lower_bound=self.lower_bound,
-                has_dt_bias=dt_bias is not None,
-                pooled=state_indices is not None,
-                rollback=num_accepted_tokens is not None,
-                drafts=0 if num_accepted_tokens is None else state_indices.shape[1],
-                device=q.device,
-            ),
-        )(*inputs)
-        if state_indices is not None and final_state is not initial_state:
-            # A strided pool was advanced as a contiguous copy; the call updates the caller's.
-            initial_state.copy_(final_state)
-            final_state = initial_state
-        return o, final_state
+
+    def _delta_call(self, sequences: int, dt_bias: torch.Tensor | None, **facts: object) -> KDACall:
+        return KDACall(
+            sequences=sequences,
+            lower_bound=self.lower_bound,
+            has_dt_bias=dt_bias is not None,
+            **facts,
+        )

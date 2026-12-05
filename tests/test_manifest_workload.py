@@ -9,17 +9,14 @@ import pytest
 import torch
 import yaml
 
-from tileops.manifest import load_adts, load_manifest
-from tileops.manifest._plan import entry_plan
+from tileops.manifest import Call, entry_plan, instantiate, load_adts, load_manifest
 from tileops.manifest._values import ADTValue
 from tileops.manifest._workload import (
-    Call,
     RowError,
     TensorSpec,
     bench_calls,
     call_from_tensors,
     check_workloads,
-    instantiate,
 )
 from tileops.manifest.primitives import GENERATOR_SHAPES, GENERATORS, PREDICATES
 

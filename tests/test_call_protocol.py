@@ -28,9 +28,8 @@ from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._ops._signature_codegen import (
     PARAM_NAMES_ATTRIBUTE,
     install,
-    install_compile_boundary,
 )
-from tileops._ops.compile_boundary import get_instance
+from tileops._ops.compile_boundary import get_instance, install_compile_boundary
 from tileops._ops.op_base import Op
 
 pytestmark = pytest.mark.smoke

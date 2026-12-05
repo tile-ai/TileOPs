@@ -88,7 +88,7 @@ __all__ = [
 _GATED_ACTIVATION = {"silu_and_mul": 6, "gelu_and_mul": 6, "swigluoai": 10}
 
 
-def _derived_bytes(call: CallView) -> int:
+def _call_bytes(call: CallView) -> int:
     """Each tensor the call binds moved once; a derived input moves nothing."""
     return sum(call.bytes(t) for t in call.tensors if not call.derived(t))
 
@@ -106,7 +106,7 @@ def moe_post_permute_roofline(call) -> tuple[int, int]:
     epilogue = call.indices["epilogue"]
     scaled = epilogue is not None and epilogue.routed_scaling_factor != 1.0
     flops = 2 * t * k * h + (t * h if scaled else 0) + (t * h if call.present("residual") else 0)
-    return flops, _derived_bytes(call)
+    return flops, _call_bytes(call)
 
 
 def routed_active_experts(call) -> int:
@@ -285,7 +285,7 @@ def _moe_layout_bytes(call: CallView, rows: tuple[str, ...], weights: tuple[str,
     """Each tensor moved once, the row-shaped *rows* by :func:`moe_slab_bytes`, and the
     per-expert *weights* only for the experts with a valid row."""
     active, experts = moe_layout_active_experts(call), call.indices["E"]
-    moved = _derived_bytes(call)
+    moved = _call_bytes(call)
     for name in rows:
         moved += moe_slab_bytes(call, name) - call.bytes(name)
     for name in weights:
@@ -303,7 +303,7 @@ def grouped_gemm_roofline(call: CallView) -> tuple[int, int]:
     the groups split the rows, an empty group reads none of ``b``."""
     indices = call.indices
     flops = 2 * indices["M"] * indices["N"] * indices["K"]
-    moved = _derived_bytes(call)
+    moved = _call_bytes(call)
     if not indices["trans_a"]:
         moved += _rows_read(call, ("b",), grouped_gemm_active_groups(call), indices["G"])
     return flops, moved
@@ -357,14 +357,14 @@ def hadamard_roofline(call: CallView) -> tuple[int, int]:
     n, order = indices["n"], indices["base_order"]
     radix2 = (n // order).bit_length() - 1
     flops = prod(indices["B"]) * n * (radix2 + 1 + (2 * order if order > 1 else 0))
-    return flops, _derived_bytes(call)
+    return flops, _call_bytes(call)
 
 
 def fft_c2c_roofline(call: CallView) -> tuple[int, int]:
     """1D complex FFT: ``5 * n * log2(n)`` FLOPs per transform, each tensor moved once."""
     n = call.indices["n"]
     flops = prod(call.indices["B"]) * 5 * n * (n.bit_length() - 1)
-    return flops, _derived_bytes(call)
+    return flops, _call_bytes(call)
 
 
 def _adaptive_scan(extent: int, out: int) -> int:
@@ -410,7 +410,7 @@ def _windowed_bytes(call: CallView, axes: list[tuple]) -> int:
     """
     whole = prod(axis[0] for axis in axes)
     read = prod(_window_reads(*axis) for axis in axes)
-    return _derived_bytes(call) - call.bytes("input") + call.bytes("input") * read // whole
+    return _call_bytes(call) - call.bytes("input") + call.bytes("input") * read // whole
 
 
 def pool_roofline(call: CallView) -> tuple[int, int]:
@@ -473,7 +473,7 @@ def adaptive_pool2d_roofline(call: CallView) -> tuple[int, int]:
     scan = _adaptive_scan(indices["H_in"], indices["H_out"]) * _adaptive_scan(
         indices["W_in"], indices["W_out"]
     )
-    return prod(indices["B"]) * indices["C"] * scan, _derived_bytes(call)
+    return prod(indices["B"]) * indices["C"] * scan, _call_bytes(call)
 
 
 # ---------------------------------------------------------------- attention
@@ -545,6 +545,15 @@ def _span_rows(span: tuple[int, int] | None) -> int:
     return 0 if span is None else span[1] - span[0] + 1
 
 
+def _visible_totals(pairs) -> tuple[int, int]:
+    """``(scores, rows)`` summed over the requests' :func:`visible_score_rows`."""
+    scores = rows = 0
+    for s, r in pairs:
+        scores += s
+        rows += r
+    return scores, rows
+
+
 def _covered_positions(spans: list) -> int:
     """Distinct positions the inclusive ranges in *spans* cover."""
     covered, reach = 0, -1
@@ -606,7 +615,7 @@ def _q_groups_read(call: CallView, groups: int) -> int:
 
 def _attention_bytes(call: CallView, q_rows: int, kv_rows: int) -> int:
     """``bytes`` with ``q`` at *q_rows* rows, ``k`` and ``v`` at *kv_rows* rows."""
-    moved = _derived_bytes(call) + _rows_read(call, ("q",), q_rows)
+    moved = _call_bytes(call) + _rows_read(call, ("q",), q_rows)
     return moved + _rows_read(call, ("k", "v"), kv_rows)
 
 
@@ -676,43 +685,47 @@ def gqa_dense_fwd_roofline(call: CallView) -> tuple[int, int]:
     return flops, moved + _request_table_reads(call, [span] * indices["B"])
 
 
-def _gqa_varlen_spans(call: CallView) -> list:
+def _gqa_spans(call: CallView, kv_lens: list) -> list:
+    """The key span some query of each packed GQA request sees, or ``None``."""
     indices = call.indices
     return [
         _visible_key_span(
             q, kv, indices["is_causal"], indices["window_size_left"], indices["window_size_right"]
         )
-        for q, kv in zip(
-            _segments(call, "cu_seqlens_q"), _segments(call, "cu_seqlens_kv"), strict=True
-        )
+        for q, kv in zip(_segments(call, "cu_seqlens_q"), kv_lens, strict=True)
     ]
+
+
+def _gqa_fwd_flops(call: CallView, kv_lens: list) -> tuple[int, int]:
+    """The forward attention arithmetic of a packed GQA call and its visible query rows."""
+    indices = call.indices
+    scores, rows = _visible_totals(
+        visible_score_rows(
+            q, kv, indices["is_causal"], indices["window_size_left"], indices["window_size_right"]
+        )
+        for q, kv in zip(_segments(call, "cu_seqlens_q"), kv_lens, strict=True)
+    )
+    flops = attention_flops(indices["H"], scores, rows, indices["D"], indices["D"], _softcap(call))
+    if call.present("sinks"):
+        # Per visible query row: subtract the max, exponentiate, add to the denominator.
+        # A row with no visible KV is identically zero and needs no normalization.
+        flops += 3 * indices["H"] * rows
+    return flops, rows
 
 
 def gqa_visible_kv_rows(call: CallView) -> int:
     """Packed key rows some query of their own request sees, summed over the requests."""
-    return sum(_span_rows(s) for s in _gqa_varlen_spans(call))
+    return sum(_span_rows(s) for s in _gqa_spans(call, _segments(call, "cu_seqlens_kv")))
 
 
 def gqa_varlen_fwd_roofline(call: CallView) -> tuple[int, int]:
     """Packed GQA forward: the attention arithmetic of the scores each request sees under its
     mask and window, summed over the requests the offsets carry; each tensor moves the part
     some visible score needs."""
-    indices = call.indices
-    left, right = indices["window_size_left"], indices["window_size_right"]
-    pairs = [
-        visible_score_rows(q, kv, indices["is_causal"], left, right)
-        for q, kv in zip(
-            _segments(call, "cu_seqlens_q"), _segments(call, "cu_seqlens_kv"), strict=True
-        )
-    ]
-    scores, rows = sum(p[0] for p in pairs), sum(p[1] for p in pairs)
-    flops = attention_flops(indices["H"], scores, rows, indices["D"], indices["D"], _softcap(call))
-    if call.present("sinks"):
-        # Per visible query row: subtract the max, exponentiate, add to the denominator.
-        # A row with no visible KV is identically zero and needs no normalization.
-        flops += 3 * indices["H"] * rows
+    kv_lens = _segments(call, "cu_seqlens_kv")
+    flops, rows = _gqa_fwd_flops(call, kv_lens)
     moved = _attention_bytes(call, rows, gqa_visible_kv_rows(call))
-    return flops, moved + _request_table_reads(call, _gqa_varlen_spans(call))
+    return flops, moved + _request_table_reads(call, _gqa_spans(call, kv_lens))
 
 
 def paged_rows(table: list, lengths: list, page_size: int, starts: list | None = None):
@@ -740,7 +753,7 @@ def paged_rows(table: list, lengths: list, page_size: int, starts: list | None =
 def _paged_kv_bytes(call: CallView, k: str, v: str, table: str, lengths, page_size, starts=None):
     """``bytes`` with the key and value pools and the block table priced at what the call reads."""
     rows, consulted = paged_rows(call.metadata_values(table), lengths, page_size, starts)
-    moved = _derived_bytes(call) - call.bytes(table) + _rows_read(call, (k, v), rows)
+    moved = _call_bytes(call) - call.bytes(table) + _rows_read(call, (k, v), rows)
     return moved + consulted * _elem_bytes(call, table)
 
 
@@ -759,19 +772,6 @@ def _gqa_paged_read_starts(call: CallView) -> list:
     ]
 
 
-def _gqa_paged_spans(call: CallView) -> list:
-    """The key span some query of each paged GQA request sees, or ``None``."""
-    indices = call.indices
-    return [
-        _visible_key_span(
-            q, c, indices["is_causal"], indices["window_size_left"], indices["window_size_right"]
-        )
-        for q, c in zip(
-            _segments(call, "cu_seqlens_q"), call.metadata_values("cache_seqlens"), strict=True
-        )
-    ]
-
-
 def gqa_paged_read_terms(call: CallView) -> dict[str, int]:
     """The counts that decide a paged GQA call's bytes: the distinct pool rows and the
     block-table entries its reads reach, the requests that see a key, and, with RoPE, the
@@ -781,7 +781,7 @@ def gqa_paged_read_terms(call: CallView) -> dict[str, int]:
     rows, entries = paged_rows(
         call.metadata_values("block_table"), lengths, page_size, _gqa_paged_read_starts(call)
     )
-    spans = _gqa_paged_spans(call)
+    spans = _gqa_spans(call, lengths)
     terms = {
         "cache_rows": rows,
         "table_entries": entries,
@@ -799,15 +799,8 @@ def gqa_paged_fwd_roofline(call: CallView) -> tuple[int, int]:
     table names; the RoPE tables and FP8 scales move the part some visible score needs, every
     other tensor once. ``q_len <= cache_seqlens`` makes every query see a key.
     """
-    indices = call.indices
-    q_lens, cache_lens = _segments(call, "cu_seqlens_q"), call.metadata_values("cache_seqlens")
-    pairs = [
-        visible_score_rows(
-            q, c, indices["is_causal"], indices["window_size_left"], indices["window_size_right"]
-        )
-        for q, c in zip(q_lens, cache_lens, strict=True)
-    ]
-    scores, rows = sum(p[0] for p in pairs), sum(p[1] for p in pairs)
+    cache_lens = call.metadata_values("cache_seqlens")
+    flops = _gqa_fwd_flops(call, cache_lens)[0]
     page_size = call.tensors["k_cache"][0][1]
     moved = _paged_kv_bytes(
         call,
@@ -818,11 +811,7 @@ def gqa_paged_fwd_roofline(call: CallView) -> tuple[int, int]:
         page_size,
         _gqa_paged_read_starts(call),
     )
-    moved += _request_table_reads(call, _gqa_paged_spans(call))
-    flops = attention_flops(indices["H"], scores, rows, indices["D"], indices["D"], _softcap(call))
-    if call.present("sinks"):
-        # Subtract max, exponentiate and add to the denominator for each visible row.
-        flops += 3 * indices["H"] * rows
+    moved += _request_table_reads(call, _gqa_spans(call, cache_lens))
     return flops, moved
 
 
@@ -851,8 +840,8 @@ def paged_decode_roofline(call: CallView) -> tuple[int, int]:
     indices = call.indices
     lengths = call.metadata_values("cache_seqlens")
     s_q = indices.get("S_q", 1)
-    pairs = [visible_score_rows(s_q, n, indices.get("is_causal", False), -1, -1) for n in lengths]
-    scores, rows = sum(p[0] for p in pairs), sum(p[1] for p in pairs)
+    causal = indices.get("is_causal", False)
+    scores, rows = _visible_totals(visible_score_rows(s_q, n, causal, -1, -1) for n in lengths)
     moved = _paged_kv_bytes(
         call,
         "k_cache",
@@ -891,7 +880,7 @@ def nsa_compressed_fwd_varlen_roofline(call: CallView) -> tuple[int, int]:
     flops = attention_flops(
         indices["H"], nsa_closed_chunk_pairs(call), rows, indices["DK"], indices["DV"]
     )
-    moved = _derived_bytes(call) + _rows_read(call, ("q",), rows)
+    moved = _call_bytes(call) + _rows_read(call, ("q",), rows)
     return flops, moved + _rows_read(call, ("k_cmp", "v_cmp"), sum(n // bs for n in lengths))
 
 
@@ -911,7 +900,7 @@ def nsa_topk_varlen_roofline(call: CallView) -> tuple[int, int]:
     """NSA block selection: one QK contraction per scored pair, no PV."""
     indices = call.indices
     flops = 2 * nsa_topk_scored_pairs(call) * indices["H"] * indices["D"]
-    return flops, _derived_bytes(call)
+    return flops, _call_bytes(call)
 
 
 def nsa_selected_rows(call: CallView) -> tuple[int, int, int]:
@@ -1015,17 +1004,19 @@ def dsa_decode_roofline(call: CallView) -> tuple[int, int]:
         flops += 3 * group * rows
     kv_row = call.bytes("kv") // max(1, prod(call.tensors["kv"][0][:-1]))
     distinct = len({(b, g, j) for b, g, keys in selections for j in keys})
-    moved = _derived_bytes(call) - call.bytes("kv") + distinct * kv_row
+    moved = _call_bytes(call) - call.bytes("kv") + distinct * kv_row
     return flops, moved + _q_groups_read(call, rows)
+
+
+def _window_scores(starts: list, ends: list) -> int:
+    """Keys the windows ``[starts[s], ends[s])`` cover, summed over the windows."""
+    return sum(max(0, e - s) for s, e in zip(starts, ends, strict=True))
 
 
 def lightning_indexer_scored_keys(call: CallView) -> int:
     """Keys the lightning indexer scores per batch row: query ``s`` scores its window
     ``[starts[s], ends[s])``."""
-    return sum(
-        max(0, e - s)
-        for s, e in zip(call.metadata_values("starts"), call.metadata_values("ends"), strict=True)
-    )
+    return _window_scores(call.metadata_values("starts"), call.metadata_values("ends"))
 
 
 def lightning_indexer_read_keys(call: CallView) -> int:
@@ -1047,7 +1038,7 @@ def fp8_lightning_indexer_roofline(call: CallView) -> tuple[int, int]:
     queries = sum(e > s for s, e in windows)
     keys = indices["B"] * lightning_indexer_read_keys(call)
     scale = ("index_k_scale",) if call.present("index_k_scale") else ()
-    moved = _derived_bytes(call) + _rows_read(call, ("index_k", *scale), keys)
+    moved = _call_bytes(call) + _rows_read(call, ("index_k", *scale), keys)
     moved += _rows_read(call, ("index_q",), indices["B"] * queries)
     return flops, moved + _rows_read(call, ("weights",), queries, indices["S"])
 
@@ -1064,7 +1055,7 @@ def fp8_lightning_index_query_roofline(call: CallView) -> tuple[int, int]:
     reached = indices["S"] if rows else 0
     per_row = 6 * rh + d * d.bit_length() + 5 * d + 5 * (d // 32) + 4 * d + 3
     unread = (indices["P"] - reached) * rh * (_elem_bytes(call, "cos") + _elem_bytes(call, "sin"))
-    return rows * per_row, _derived_bytes(call) - unread
+    return rows * per_row, _call_bytes(call) - unread
 
 
 def _pool_windows(call: CallView) -> list[tuple[int, int, list[int]]]:
@@ -1110,7 +1101,7 @@ def gated_pool_compress_roofline(call: CallView) -> tuple[int, int]:
         written += min(n, c * ratio)
     ape_rows = {(f + j) % ratio for f, n, _c in windows for j in range(min(n, ratio))}
     state = _elem_bytes(call, "kv_state")
-    moved = _derived_bytes(call) - call.bytes("kv_state") - call.bytes("score_state")
+    moved = _call_bytes(call) - call.bytes("kv_state") - call.bytes("score_state")
     moved += _rows_read(call, ("ape",), len(ape_rows), ratio)
     moved += 2 * (state_reads * d + written * c * d) * state
     moved += emitted * d * _elem_bytes(call, "entries") - call.bytes("entries")
@@ -1120,11 +1111,10 @@ def gated_pool_compress_roofline(call: CallView) -> tuple[int, int]:
 def topk_select_window_scores(call: CallView) -> int:
     """Scores in the windows ``[starts, ends)`` of every row ``(b, s)``, per group."""
     return sum(
-        max(0, e - s)
+        _window_scores(srow, erow)
         for srow, erow in zip(
             call.metadata_values("starts"), call.metadata_values("ends"), strict=True
         )
-        for s, e in zip(srow, erow, strict=True)
     )
 
 
@@ -1135,7 +1125,7 @@ def topk_select_roofline(call: CallView) -> tuple[int, int]:
     widths = topk_select_window_scores(call)
     shape = call.tensors["logits"][0]
     read = widths * indices["G"] * call.bytes("logits") // max(1, prod(shape))
-    return indices["G"] * widths, _derived_bytes(call) - call.bytes("logits") + read
+    return indices["G"] * widths, _call_bytes(call) - call.bytes("logits") + read
 
 
 # ---------------------------------------------------------------- paged caches and MLA
@@ -1162,12 +1152,13 @@ def mla_paged_fwd_roofline(call: CallView) -> tuple[int, int]:
     """
     indices = call.indices
     lengths = call.metadata_values("cache_seqlens")
-    pairs = [visible_score_rows(indices["S_q"], c, indices["is_causal"], -1, -1) for c in lengths]
-    scores, rows = sum(p[0] for p in pairs), sum(p[1] for p in pairs)
+    scores, rows = _visible_totals(
+        visible_score_rows(indices["S_q"], c, indices["is_causal"], -1, -1) for c in lengths
+    )
     flops = attention_flops(indices["H"], scores, rows, indices["DK"], indices["kv_lora_rank"])
     if call.tensors["kv_cache"][1] in FLOAT8_DTYPES:
         flops += indices["H"] * rows
-    moved = _derived_bytes(call) - call.bytes("kv_cache") - call.bytes("block_table")
+    moved = _call_bytes(call) - call.bytes("kv_cache") - call.bytes("block_table")
     moved += _paged_cache_read_bytes(call, "kv_cache", "block_table", lengths)
     return flops, moved
 
@@ -1176,15 +1167,14 @@ def mla_varlen_fwd_roofline(call: CallView) -> tuple[int, int]:
     """Packed MLA prefill: QK over ``DN + PE``, PV over ``DV``, for the scores each request
     sees under its mask; every tensor moves once."""
     indices = call.indices
-    pairs = [
+    scores, rows = _visible_totals(
         visible_score_rows(n, n, indices["is_causal"], -1, -1)
         for n in _segments(call, "cu_seqlens")
-    ]
-    scores, rows = sum(p[0] for p in pairs), sum(p[1] for p in pairs)
+    )
     flops = attention_flops(
         indices["H"], scores, rows, indices["DN"] + indices["PE"], indices["DV"]
     )
-    return flops, _derived_bytes(call)
+    return flops, _call_bytes(call)
 
 
 def mla_dense_bwd_roofline(call: CallView) -> tuple[int, int]:
@@ -1195,22 +1185,21 @@ def mla_dense_bwd_roofline(call: CallView) -> tuple[int, int]:
     flops = indices["B"] * attention_bwd_flops(
         indices["H"], scores, rows, indices["D_qk"], indices["D_v"]
     )
-    return flops, _derived_bytes(call)
+    return flops, _call_bytes(call)
 
 
 def mla_varlen_bwd_roofline(call: CallView) -> tuple[int, int]:
     """Packed MLA backward: the backward arithmetic of the scores each request sees under its
     mask, summed over the requests the offsets carry; every tensor moves once."""
     indices = call.indices
-    pairs = [
+    scores, rows = _visible_totals(
         visible_score_rows(q, kv, indices["is_causal"], -1, -1)
         for q, kv in zip(
             _segments(call, "cu_seqlens_q"), _segments(call, "cu_seqlens_kv"), strict=True
         )
-    ]
-    scores, rows = sum(p[0] for p in pairs), sum(p[1] for p in pairs)
+    )
     flops = attention_bwd_flops(indices["H"], scores, rows, indices["D_qk"], indices["D_v"])
-    return flops, _derived_bytes(call)
+    return flops, _call_bytes(call)
 
 
 def dsa_paged_fwd_roofline(call: CallView) -> tuple[int, int]:
@@ -1245,7 +1234,7 @@ def dsa_paged_fwd_roofline(call: CallView) -> tuple[int, int]:
     if call.present("attn_sink"):
         # Subtract the max, exponentiate and add to the denominator.
         flops += 3 * indices["H"] * rows
-    moved = _derived_bytes(call) - call.bytes("q") - call.bytes("kv_cache")
+    moved = _call_bytes(call) - call.bytes("q") - call.bytes("kv_cache")
     moved -= call.bytes("block_table")
     moved += rows * indices["H"] * qk_dim * _elem_bytes(call, "q")
     moved += len(distinct) * shape[2] * _elem_bytes(call, "kv_cache")
@@ -1303,7 +1292,7 @@ def paged_kv_cache_gather_roofline(call: CallView) -> tuple[int, int]:
     fp8 = call.tensors["kv_cache"][1] in FLOAT8_DTYPES
     flops = prod(call.tensors["out"][0]) if fp8 else 0
     # `output` is the `out` buffer, counted once through `out`.
-    moved = _derived_bytes(call) - call.bytes("output")
+    moved = _call_bytes(call) - call.bytes("output")
     moved -= call.bytes("kv_cache") + call.bytes("block_table")
     moved += _paged_cache_read_bytes(call, "kv_cache", "block_table", ends, starts)
     if call.present("kv_scale") and not prod(call.tensors["out"][0]):
@@ -1514,7 +1503,7 @@ def top_k_mask_roofline(call: CallView) -> tuple[int, int]:
     moves once."""
     vocab = call.indices["V"]
     flops = 2 * vocab * sum(1 for k in call.metadata_values("top_k") if k < vocab)
-    return flops, _derived_bytes(call)
+    return flops, _call_bytes(call)
 
 
 def top_k_top_p_mask_roofline(call: CallView) -> tuple[int, int]:
@@ -1527,4 +1516,4 @@ def top_k_top_p_mask_roofline(call: CallView) -> tuple[int, int]:
         (vocab if k < vocab else 0) + 6 * min(k, vocab) + 1 + vocab
         for k in call.metadata_values("top_k")
     )
-    return flops, _derived_bytes(call)
+    return flops, _call_bytes(call)

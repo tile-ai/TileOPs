@@ -30,7 +30,6 @@ from tileops._kernels.gemm import (
 )
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._ops.op_base import Op
-from tileops._perf.profile import tensor_core_roof
 from tileops.backend import Target
 
 __all__ = ["BMMFP8FwdOp", "BMMFwdOp", "BMMW8A16FwdOp"]
@@ -240,6 +239,8 @@ class BMMW8A16FwdOp(Op):
     needs $N$ to be a multiple of 8.
     """
 
+    contraction_dtype_from = "activation"
+
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"bmm_w8a16": BMMW8A16Kernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"bmm_w8a16": BMMW8A16FwdInterface}
 
@@ -278,7 +279,3 @@ class BMMW8A16FwdOp(Op):
             lambda: BMMW8A16Call(batch=batch, m=m, n=weight.shape[1], k=k, device=a.device),
         )
         return kernel(a, weight, weight_scale, out)
-
-    def roof_key(self) -> str:
-        """FLOPs are bfloat16 matmul contractions; priced on tensor cores."""
-        return tensor_core_roof(torch.bfloat16)

@@ -87,9 +87,7 @@ def _manifest_rows(op_name: str) -> list:
 def _manifest_call(op_name: str, row: "dict | None" = None):
     """The call a workload row of *op_name* states, its metadata generated; the first row
     and dtype case unless *row* is given."""
-    from tileops.manifest import load_adts, load_manifest
-    from tileops.manifest._plan import entry_plan
-    from tileops.manifest._workload import instantiate
+    from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest
 
     plan = entry_plan(op_name, load_manifest()[op_name], load_adts())
     row = row if row is not None else _manifest_rows(op_name)[0]
@@ -728,9 +726,7 @@ def _evaluated(op_name: str, row: dict, case: dict, **values):
     import dataclasses
 
     from tests.roofline_binder import signature_class
-    from tileops.manifest import load_adts, load_manifest
-    from tileops.manifest._plan import entry_plan
-    from tileops.manifest._workload import instantiate
+    from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest
 
     entry = load_manifest()[op_name]
     plan = entry_plan(op_name, entry, load_adts())

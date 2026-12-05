@@ -10,9 +10,7 @@ from zlib import crc32
 
 import torch
 
-from tileops.manifest import load_adts, load_manifest
-from tileops.manifest._plan import entry_plan
-from tileops.manifest._workload import Call, instantiate
+from tileops.manifest import Call, entry_plan, instantiate, load_adts, load_manifest
 from tileops.manifest.primitives import WORKLOAD_SEED
 from workloads.device import run_device
 from workloads.numerics import Evidence, Exact

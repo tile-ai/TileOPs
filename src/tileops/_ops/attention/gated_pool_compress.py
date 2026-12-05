@@ -3,11 +3,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.gated_pool_compress import (
+from tileops._kernels.attention.call_spec import (
     GatedPoolCompressCall,
     GatedPoolCompressFwdInterface,
-    GatedPoolCompressKernel,
 )
+from tileops._kernels.attention.gated_pool_compress import GatedPoolCompressKernel
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target

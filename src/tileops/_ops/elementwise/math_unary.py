@@ -3,8 +3,6 @@
 from collections.abc import Mapping
 from typing import ClassVar
 
-import torch
-
 from tileops._kernels.elementwise import (
     AbsFwdKernel,
     AbsIntFwdKernel,
@@ -128,6 +126,7 @@ class RoundFwdOp(UnaryOp):
         "round_decimals": RoundDecimalsFwdKernel,
     }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: RoundFwdInterface}
+    _call_type = RoundCall
 
     def __init__(
         self,
@@ -145,14 +144,6 @@ class RoundFwdOp(UnaryOp):
         """
         self.decimals = decimals
         super().__init__(target=target)
-
-    def _call_spec(self, input: torch.Tensor) -> RoundCall:
-        return RoundCall(
-            device=input.device,
-            n_total=input.numel(),
-            dtype=input.dtype,
-            decimals=self.decimals,
-        )
 
 
 class TruncFwdOp(UnaryOp):

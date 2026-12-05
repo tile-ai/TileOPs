@@ -3,9 +3,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.fp8_lightning_indexer import (
+from tileops._kernels.attention.call_spec import (
     FP8LightningIndexerCall,
     FP8LightningIndexerFwdInterface,
+)
+from tileops._kernels.attention.fp8_lightning_indexer import (
     FP8LightningIndexerKernel,
     FP8LightningIndexerWSKernel,
 )

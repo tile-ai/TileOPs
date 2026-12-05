@@ -41,9 +41,9 @@ __all__ = [
     "OPEN",
     "EvaluationError",
     "KindEnv",
+    "ReplaceCalls",
     "SignatureError",
     "Substitute",
-    "Unpresent",
     "argument_errors",
     "bind",
     "call_errors",
@@ -156,18 +156,21 @@ def names(node: ast.AST) -> set[str]:
     return set().union(set(), *(names(c) for c in ast.iter_child_nodes(node)))
 
 
-class Unpresent(ast.NodeTransformer):
-    """Drop `present(x)` and `member(x)`, which read the member `x` holds and not its value."""
+class ReplaceCalls(ast.NodeTransformer):
+    """Replace each call to one of `callees`, which read no argument's value, by `value`."""
+
+    def __init__(self, callees: tuple[str, ...], value: object) -> None:
+        self.callees, self.value = callees, value
 
     def visit_Call(self, node):
-        if callee(node.func) in ("present", "member"):
-            return ast.Constant(True)
+        if callee(node.func) in self.callees:
+            return ast.Constant(self.value)
         return self.generic_visit(node)
 
 
 def value_names(node: ast.AST) -> set[str]:
     """The names an expression reads the values of, leaving out `present(x)` and `member(x)`."""
-    return names(Unpresent().visit(copy.deepcopy(node)))
+    return names(ReplaceCalls(("present", "member"), True).visit(copy.deepcopy(node)))
 
 
 def discriminant_names(node: ast.AST) -> set[str]:

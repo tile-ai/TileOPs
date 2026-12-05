@@ -6,13 +6,13 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sampling import MinPMaskFwdInterface, MinPMaskFwdKernel, SamplingCall
-from tileops._ops.op_base import Op
+from tileops._kernels.sampling import MinPMaskFwdInterface, MinPMaskFwdKernel
+from tileops._ops.sampling._base import _RowSamplingOp
 
 __all__ = ["MinPMaskFwdOp"]
 
 
-class MinPMaskFwdOp(Op):
+class MinPMaskFwdOp(_RowSamplingOp):
     """Min-p logit filter: masks every token less probable than ``min_p[b]`` times row ``b``'s top.
 
     A token's probability is below ``min_p[b] * max(prob[b])`` exactly when its logit is
@@ -41,13 +41,4 @@ class MinPMaskFwdOp(Op):
         Returns:
             ``[B, V]`` logits of ``logits``' dtype, ``-inf`` where masked.
         """
-        logits = logits.contiguous()
-        min_p = min_p.contiguous()
-        batch, vocab = logits.shape
-        kernel = self.kernel_for(
-            "min_p_mask_fwd",
-            lambda: SamplingCall(
-                device=logits.device, batch=batch, vocab=vocab, dtype=logits.dtype
-            ),
-        )
-        return kernel(logits, min_p)
+        return self._launch(logits, min_p)

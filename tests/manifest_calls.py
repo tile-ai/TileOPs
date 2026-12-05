@@ -2,9 +2,9 @@
 
 import math
 
-from tileops.manifest import load_manifest
+from tileops.manifest import Call, instantiate, load_manifest
 from tileops.manifest._plan import EntryPlan
-from tileops.manifest._workload import Call, Elements, instantiate
+from tileops.manifest._workload import Elements
 
 __all__ = ["implemented_ops", "smallest_call"]
 
