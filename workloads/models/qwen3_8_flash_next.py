@@ -23,7 +23,6 @@ if TYPE_CHECKING:
 __all__ = [
     "ComponentCase",
     "gdn_torch_paths",
-    "indexer_scores",
     "inject_residual",
     "make_case",
     "selection_mask",
@@ -47,7 +46,11 @@ def gdn_torch_paths() -> contextlib.AbstractContextManager[Counter]:
 
 @dataclass
 class ComponentCase:
-    """The same rounded weights and inputs for a bf16 run and a float32 reference."""
+    """The same rounded weights and inputs for a bf16 run and a float32 reference.
+
+    ``cos`` and ``sin`` are HF's bf16 tables over the rotary half; ``cos_sin`` concatenates
+    them, the layout the components' Step takes.
+    """
 
     config: Qwen4ExpTextConfig
     rounded: torch.nn.Module
@@ -56,6 +59,7 @@ class ComponentCase:
     tokens: torch.Tensor
     cos: torch.Tensor
     sin: torch.Tensor
+    cos_sin: torch.Tensor
 
     def cache(self) -> DynamicCache:
         from transformers.cache_utils import DynamicCache
@@ -115,7 +119,6 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
         heads_per_ngram=8,
         ngram_vocab_size_base=67,
         split_ngram_parts=1,
-        output_gate_type="sigmoid",
         rope_parameters={
             "rope_type": "default",
             "rope_theta": 1e7,
@@ -172,8 +175,13 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
     rotary = Qwen4ExpTextRotaryEmbedding(cfg).to(device)
     pos = torch.arange(length, device=device).view(1, 1, -1)
     cos, sin = rotary(x, pos)
-    half = parameters["rotary_dim"] // 2
-    return ComponentCase(cfg, rounded, reference, x, tokens, cos[0, :, :half], sin[0, :, :half])
+    cos, sin = (
+        cos[0, :, : parameters["rotary_dim"] // 2],
+        sin[0, :, : parameters["rotary_dim"] // 2],
+    )
+    return ComponentCase(
+        cfg, rounded, reference, x, tokens, cos, sin, torch.cat((cos, sin), dim=-1)
+    )
 
 
 def selection_mask(blocks: torch.Tensor, start: int, end: int, ratio: int) -> torch.Tensor:
@@ -195,8 +203,3 @@ def inject_residual(residual, branch, injection):
         residual.unflatten(-1, (streams, branch.shape[-1]))
         + injection.unsqueeze(-1) * branch.unsqueeze(1)
     ).flatten(1)
-
-
-def indexer_scores(q, keys):
-    """The float32 score expression inside the official indexer's per-query loop."""
-    return torch.relu(q.float() @ keys.float().T).sum(1) / q.shape[-1] ** 0.5

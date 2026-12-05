@@ -3,8 +3,6 @@ read."""
 
 from __future__ import annotations
 
-import json
-from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -41,10 +39,22 @@ _VISION = "model.visual."
 def load_weights(model: Glm5NextForCausalLM, path: Path) -> None:
     """Read the text decoder's tensors of the checkpoint at ``path`` onto the model's device,
     as :func:`read_checkpoint` does, and the MTP layer's, numbered after the decoder's
-    layers, if the model builds it. The vision tower's tensors are not read, nor the MTP
-    layer's otherwise."""
-    layers = model.config.num_hidden_layers
-    mtp = model.mtp
+    layers, if the model builds it. The vision tower's tensors are not read."""
+    load_outside(model, _read(model, path, vision=False))
+
+
+def load_multimodal_weights(model: Glm5NextForConditionalGeneration, path: Path) -> None:
+    """Read the text decoder's tensors as :func:`load_weights` does, and the vision
+    encoder's."""
+    tensors = _read(model, path, vision=True)
+    load_outside(model, tensors)
+    load_vision(model.visual, {n.removeprefix(_VISION): t for n, t in tensors.items()})
+
+
+def _read(model: Glm5NextForCausalLM, path: Path, *, vision: bool) -> dict[str, torch.Tensor]:
+    """Load the layers, the MTP layer's if the model builds it, and return the tensors outside
+    them, with the vision tower's if ``vision``."""
+    layers, mtp = model.config.num_hidden_layers, model.mtp
 
     def fill(i: int, t: dict[str, torch.Tensor]) -> None:
         if i < layers:
@@ -53,42 +63,17 @@ def load_weights(model: Glm5NextForCausalLM, path: Path) -> None:
             assert mtp is not None
             load_mtp(mtp, t)
 
-    tensors = read_checkpoint(
+    skipped = () if mtp is not None else (f"{_PREFIX}layers.{layers}.",)
+    return read_checkpoint(
         model,
         path,
         prefix=_PREFIX,
-        skipped=(_VISION,) if mtp is not None else (_VISION, f"{_PREFIX}layers.{layers}."),
+        skipped=skipped if vision else (_VISION, *skipped),
         outside=(f"{_PREFIX}embed_tokens.weight", f"{_PREFIX}norm.weight", "lm_head.weight"),
         load_layer=fill,
         layers=layers + (mtp is not None),
+        kept=(_VISION,) if vision else (),
     )
-    load_outside(model, tensors)
-
-
-def load_multimodal_weights(model: Glm5NextForConditionalGeneration, path: Path) -> None:
-    """Read the text decoder's tensors as :func:`load_weights` does, then the vision
-    encoder's."""
-    load_weights(model, path)
-    load_vision(model.visual, _read_vision(path, model.device))
-
-
-def _read_vision(path: Path, device: torch.device) -> dict[str, torch.Tensor]:
-    """The vision encoder's tensors of the checkpoint at ``path``, named relative to
-    ``model.visual.``, on ``device``."""
-    from safetensors import safe_open
-
-    with open(path / "model.safetensors.index.json") as f:
-        weight_map: dict[str, str] = json.load(f)["weight_map"]
-    by_shard: dict[str, list[str]] = defaultdict(list)
-    for name, shard in weight_map.items():
-        if name.startswith(_VISION):
-            by_shard[shard].append(name)
-    tensors = {}
-    for shard, names in sorted(by_shard.items()):
-        with safe_open(str(path / shard), framework="pt", device=str(device)) as f:
-            for name in names:
-                tensors[name.removeprefix(_VISION)] = f.get_tensor(name)
-    return tensors
 
 
 def load_vision(encoder: VisionEncoder, t: dict[str, torch.Tensor]) -> None:

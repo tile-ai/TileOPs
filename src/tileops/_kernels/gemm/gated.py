@@ -25,6 +25,7 @@ class GEMMSiLUAndMulKernel(TemplateKernel, GEMMFwdInterface):
 
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"gemm_tma"})
+    fuses_activation = True
 
     @classmethod
     def refusal(cls, call: GEMMCall) -> str | None:

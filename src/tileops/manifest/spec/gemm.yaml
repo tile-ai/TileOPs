@@ -89,6 +89,7 @@ GEMMFwdOp:
   - {M: 2048, N: 288, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-router-2k}
 
   roofline:
+    # Under activation, the 2N-column product plus SiLUAndMulFwdOp's 6 per output element.
     flops: "(2 if present(activation) else 1) * (2 * M * N * K + (M * N if present(bias) else 0)) + (6 * M * N if present(activation) else 0)"
 
 GEMMFP8FwdOp:

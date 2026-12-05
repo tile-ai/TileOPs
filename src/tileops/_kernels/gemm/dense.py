@@ -60,13 +60,6 @@ _CONSUMER_BAR_WG0 = 8
 _CONSUMER_BAR_WG1 = 9
 
 
-def _activation_refusal(call: GEMMCall) -> str | None:
-    """Refuse a gated activation other than ``silu_and_mul``, the one the op applies itself."""
-    if call.activation not in (None, "silu_and_mul"):
-        return f"leaves only silu_and_mul to the op, not activation={call.activation!r}"
-    return None
-
-
 def _tma_misalignment(
     m: int, n: int, k: int, dtype: torch.dtype, trans_a: bool, trans_b: bool
 ) -> str | None:
@@ -3914,9 +3907,7 @@ class GEMMTMAKernel(Kernel, GEMMFwdInterface):
     def refusal(cls, call: GEMMCall) -> str | None:
         if call.k == 0:
             return "the warp-specialized mainloop has no K-tile to run at k=0"
-        return _activation_refusal(call) or _tma_misalignment(
-            call.m, call.n, call.k, call.dtype, call.trans_a, call.trans_b
-        )
+        return _tma_misalignment(call.m, call.n, call.k, call.dtype, call.trans_a, call.trans_b)
 
     @classmethod
     def entry_for(cls, call: GEMMCall) -> Entry:
@@ -4462,8 +4453,6 @@ class GemvKernel(Kernel, GEMMFwdInterface):
 
     @classmethod
     def refusal(cls, call: GEMMCall) -> "str | None":
-        if reason := _activation_refusal(call):
-            return reason
         if cls.band_for(call) is None:
             return "no GEMV band serves this shape"
         return super().refusal(call)
@@ -4787,8 +4776,6 @@ class GEMMCpAsyncKernel(Kernel, GEMMFwdInterface):
 
     @classmethod
     def refusal(cls, call: GEMMCall) -> str | None:
-        if reason := _activation_refusal(call):
-            return reason
         # At k=0 the operands hold no element and the mainloop runs no K step, so no row is
         # loaded and the program writes the bias, or zeros.
         if call.k == 0:

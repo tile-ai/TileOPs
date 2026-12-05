@@ -647,28 +647,20 @@ _SILU_AND_MUL = "silu_and_mul"
 
 
 @pytest.mark.parametrize(
-    "m, n, dtype, trans_b, bias",
+    "m, n, dtype",
     [
-        pytest.param(
-            2048, 1000, torch.bfloat16, True, False, marks=pytest.mark.smoke, id="m2048-n-tail"
-        ),
-        pytest.param(2048, 1000, torch.float16, True, False, marks=pytest.mark.smoke, id="fp16"),
-        pytest.param(1, 1000, torch.bfloat16, True, False, marks=pytest.mark.full, id="m1"),
-        pytest.param(2049, 1024, torch.bfloat16, True, False, marks=pytest.mark.full, id="m-tail"),
-        pytest.param(
-            2048, 1004, torch.bfloat16, True, False, marks=pytest.mark.full, id="n-off-16-columns"
-        ),
-        pytest.param(2048, 1000, torch.bfloat16, True, True, marks=pytest.mark.full, id="bias"),
-        pytest.param(2048, 1000, torch.bfloat16, False, False, marks=pytest.mark.full, id="nn"),
+        pytest.param(2048, 1000, torch.bfloat16, marks=pytest.mark.smoke, id="m2048-n-tail"),
+        pytest.param(2048, 1000, torch.float16, marks=pytest.mark.smoke, id="fp16"),
+        pytest.param(2049, 1024, torch.bfloat16, marks=pytest.mark.full, id="m-tail"),
     ],
 )
 def test_gemm_silu_and_mul_equals_the_gemm_then_silu_and_mul(
-    m: int, n: int, dtype: torch.dtype, trans_b: bool, bias: bool
+    m: int, n: int, dtype: torch.dtype
 ) -> None:
-    workload = GEMMWorkload(m, n, 256, dtype, trans_b=trans_b, bias=bias, activation=_SILU_AND_MUL)
+    workload = GEMMWorkload(m, n, 256, dtype, trans_b=True, activation=_SILU_AND_MUL)
     inputs = workload.gen_inputs()
-    fused = GEMMFwdOp(trans_b=trans_b, activation=_SILU_AND_MUL)(*inputs)
-    chain = SiLUAndMulFwdOp()(GEMMFwdOp(trans_b=trans_b)(*inputs))
+    fused = GEMMFwdOp(activation=_SILU_AND_MUL)(*inputs)
+    chain = SiLUAndMulFwdOp()(GEMMFwdOp()(*inputs))
     assert torch.equal(fused, chain)
 
 
@@ -678,12 +670,14 @@ def test_gemm_silu_and_mul_equals_the_gemm_then_silu_and_mul(
     [
         pytest.param(64, 8192, None, marks=pytest.mark.smoke, id="split-k-narrow-deep"),
         pytest.param(1000, 256, torch.float32, marks=pytest.mark.full, id="float32-out"),
+        pytest.param(1004, 256, None, marks=pytest.mark.full, id="n-off-16-columns"),
     ],
 )
 def test_gemm_silu_and_mul_falls_back_to_the_gemm_then_silu_and_mul(
     n: int, k: int, out_dtype: "torch.dtype | None"
 ) -> None:
-    """At 2048 rows, a GEMM the plain op splits over K and a float32 output run unfused."""
+    """At 2048 rows, a GEMM the plain op splits over K, a float32 output and gate and up
+    halves not in whole 16-byte rows run unfused."""
     workload = GEMMWorkload(
         2048, n, k, torch.bfloat16, trans_b=True, out_dtype=out_dtype, activation=_SILU_AND_MUL
     )
@@ -705,18 +699,29 @@ def test_gemm_silu_and_mul_falls_back_to_the_gemm_then_silu_and_mul(
 
 
 @pytest.mark.parametrize(
-    "m, n, k, tune",
+    "m, n, k, trans_b, bias, tune",
     [
-        pytest.param(1, 1024, 512, False, marks=pytest.mark.smoke, id="gemv"),
-        pytest.param(2048, 1024, 512, False, marks=pytest.mark.full, id="fused"),
+        pytest.param(1, 1024, 512, True, False, False, marks=pytest.mark.smoke, id="gemv"),
+        pytest.param(2048, 1024, 512, True, False, False, marks=pytest.mark.full, id="fused"),
+        pytest.param(300, 1000, 256, True, True, False, marks=pytest.mark.full, id="bias"),
+        pytest.param(300, 1000, 256, False, False, False, marks=pytest.mark.full, id="nn"),
         pytest.param(
-            2048, 8, 64, True, marks=[pytest.mark.full, pytest.mark.sm90], id="fused-tuned"
+            2048,
+            8,
+            64,
+            True,
+            False,
+            True,
+            marks=[pytest.mark.full, pytest.mark.sm90],
+            id="fused-tuned",
         ),
     ],
 )
-def test_gemm_silu_and_mul(m: int, n: int, k: int, tune: bool) -> None:
-    workload = GEMMWorkload(m, n, k, torch.bfloat16, trans_b=True, activation=_SILU_AND_MUL)
-    op = GEMMFwdOp(activation=_SILU_AND_MUL)
+def test_gemm_silu_and_mul(m: int, n: int, k: int, trans_b: bool, bias: bool, tune: bool) -> None:
+    workload = GEMMWorkload(
+        m, n, k, torch.bfloat16, trans_b=trans_b, bias=bias, activation=_SILU_AND_MUL
+    )
+    op = GEMMFwdOp(trans_b=trans_b, activation=_SILU_AND_MUL)
     if tune:
         op.request_tune()
     check(workload, op, *workload.gen_inputs())

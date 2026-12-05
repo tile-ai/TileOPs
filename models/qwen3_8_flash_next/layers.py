@@ -2,80 +2,20 @@
 
 Weights use Transformers' state-dict names and layouts. Activations are token-major
 bfloat16, without padding. The caller owns request continuity and resets all
-layers before a new request; a shared Step supplies absolute positions and RoPE tables.
-No checkpoint is read here.
+layers before a new request; a shared Qwen3.8 Step supplies absolute positions and the RoPE
+table. No checkpoint is read here.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import torch
 
+from models.qwen3_8 import layers as qwen3_8_layers
+from models.qwen3_8.layers import Step
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.ops import ModelOps
 
-__all__ = ["PLE", "GatedDeltaNet", "GatedResidual", "MoE", "QwenAtten", "QwenAttenIndexer", "Step"]
-
-
-@dataclass(frozen=True)
-class Step:
-    """One unpadded request's call, built once and passed unchanged through its layers.
-
-    RoPE tables cover absolute positions and contain half the rotary width. The caller
-    owns continuity: reset every layer before position zero, then append contiguous calls.
-    This metadata does not track a layer's cache validity or implement CUDA graph replay.
-    """
-
-    start_pos: int
-    tokens: int
-    cos: torch.Tensor
-    sin: torch.Tensor
-    positions: torch.Tensor
-    cu_seqlens: torch.Tensor
-    cu_seqlens_k: torch.Tensor
-    token_indices: torch.Tensor
-
-    @property
-    def end_pos(self) -> int:
-        return self.start_pos + self.tokens
-
-    @classmethod
-    def build(cls, start_pos: int, tokens: int, cos: torch.Tensor, sin: torch.Tensor) -> Step:
-        if start_pos < 0 or tokens <= 0:
-            raise ValueError("Step requires a nonnegative start_pos and positive token count")
-        if (
-            cos.ndim != 2
-            or sin.shape != cos.shape
-            or cos.shape[0] < start_pos + tokens
-            or cos.shape[1] == 0
-            or cos.dtype != torch.bfloat16
-            or sin.dtype != cos.dtype
-            or sin.device != cos.device
-        ):
-            raise ValueError("RoPE tables must match and cover absolute positions in bfloat16")
-        device = cos.device
-        local = torch.arange(tokens, dtype=torch.int32, device=device)
-        return cls(
-            start_pos,
-            tokens,
-            cos,
-            sin,
-            local + start_pos,
-            torch.tensor([0, tokens], dtype=torch.int32, device=device),
-            torch.tensor([0, start_pos + tokens], dtype=torch.int32, device=device),
-            torch.stack((torch.zeros_like(local), local), dim=-1),
-        )
-
-    def check(self, x: torch.Tensor, rotary_dim: int | None = None) -> None:
-        """Reject a mismatched call before any component updates its cache; ``rotary_dim`` is
-        the width of a component that reads the RoPE tables."""
-        if x.shape[0] != self.tokens:
-            raise ValueError("Step token count must match the activations")
-        if x.device != self.cos.device or x.dtype != self.cos.dtype:
-            raise ValueError("Step dtype and device must match the activations")
-        if rotary_dim is not None and self.cos.shape[1] * 2 != rotary_dim:
-            raise ValueError("Step RoPE width must match the component")
+__all__ = ["PLE", "GatedDeltaNet", "GatedResidual", "MoE", "QwenAtten", "QwenAttenIndexer"]
 
 
 def _check_tokens(x: torch.Tensor, width: int) -> None:
@@ -85,75 +25,36 @@ def _check_tokens(x: torch.Tensor, width: int) -> None:
         raise ValueError("components take bfloat16 activations")
 
 
-class GatedDeltaNet:
-    """Flash-Next GDN with a sigmoid output gate and one request's in-place states.
+def _check_call(x: torch.Tensor, width: int, step: Step) -> None:
+    """Reject a malformed call, or one its ``step`` does not describe, before any cache
+    changes."""
+    _check_tokens(x, width)
+    if step.positions.shape[-1] != x.shape[0]:
+        raise ValueError("Step token count must match the activations")
+    if x.device != step.positions.device:
+        raise ValueError("Step device must match the activations")
 
-    The loader stacks qkv, z, b and a projection rows. Convolution reads its qkv
-    slice and retains the last kernel_size - 1 inputs. The recurrent state is
-    float32 [1, value_heads, key_dim, value_dim]; q/k heads are shared across
-    value heads. Output RMSNorm scales by w (not 1 + w), independently per head.
+
+class GatedDeltaNet(qwen3_8_layers.GatedDeltaNet):
+    """Qwen3.8's GDN owning one request's states; ``ModelOps`` sets its output gate.
+
     The caller resets before a new request and owns position continuity.
     """
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig, device: torch.device) -> None:
-        self.cfg = cfg
-        self.key_dim = cfg.linear_num_key_heads * cfg.linear_key_head_dim
-        self.value_dim = cfg.linear_num_value_heads * cfg.linear_value_head_dim
-        self.conv_dim = 2 * self.key_dim + self.value_dim
-        self.in_proj: torch.Tensor
-        self.conv_weight: torch.Tensor
-        self.A_log: torch.Tensor
-        self.dt_bias: torch.Tensor
-        self.norm: torch.Tensor
-        self.out_proj: torch.Tensor
-        self.conv_state = torch.zeros(
-            1, self.conv_dim, cfg.linear_conv_kernel_dim - 1, dtype=torch.bfloat16, device=device
-        )
-        self.state = torch.zeros(
-            1,
-            cfg.linear_num_value_heads,
-            cfg.linear_key_head_dim,
-            cfg.linear_value_head_dim,
-            dtype=torch.float32,
-            device=device,
-        )
-        self.has_state = torch.ones(1, dtype=torch.bool, device=device)
-        self.slot = torch.zeros(1, dtype=torch.int32, device=device)
+        conv_state, state = self.states(cfg, 1, device)
+        super().__init__(cfg, device, conv_state[0], state[0])
+        self.hidden_size = cfg.hidden_size
 
     def reset(self) -> None:
         self.conv_state.zero_()
         self.state.zero_()
 
     def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
-        cfg = self.cfg
-        _check_tokens(x, cfg.hidden_size)
-        step.check(x)
+        _check_call(x, self.hidden_size, step)
         if x.device != self.state.device:
             raise ValueError("activations and GDN state must be on the same device")
-        tokens, hk, hv = x.shape[0], cfg.linear_num_key_heads, cfg.linear_num_value_heads
-        dk, dv = cfg.linear_key_head_dim, cfg.linear_value_head_dim
-        proj = ops.gemm(x, self.in_proj)
-        mixed, z, b, a = proj.split([self.conv_dim, self.value_dim, hv, hv], dim=-1)
-        if tokens == 1 and step.start_pos > 0:
-            mixed = ops.gdn_conv_update(mixed, self.conv_weight, self.conv_state)
-        else:
-            mixed = ops.gdn_conv(
-                mixed, self.conv_weight, self.conv_state, step.cu_seqlens, None, self.has_state
-            )
-        q, k, v = mixed.split([self.key_dim, self.key_dim, self.value_dim], dim=-1)
-        out, _ = ops.gdn(
-            q.view(1, tokens, hk, dk),
-            k.view(1, tokens, hk, dk),
-            v.view(1, tokens, hv, dv),
-            a.view(1, tokens, hv),
-            b.view(1, tokens, hv),
-            self.state,
-            A_log=self.A_log,
-            dt_bias=self.dt_bias,
-            state_indices=self.slot,
-        )
-        out = ops.gated_norm(out.view(tokens, self.value_dim), self.norm, None, z)
-        return ops.gemm(out, self.out_proj)
+        return super().__call__(ops, x, step)
 
 
 class MoE:
@@ -192,6 +93,9 @@ class GatedResidual:
 
     ``mix`` returns [T, hidden] and injection weights [T, streams, 1], or None for
     the final mixer. The caller keeps the original residual until ``combine``.
+    ``mix_down`` and ``inject`` hold HF's weights divided by ``hc_count``, a power of two,
+    so the products equal HF's division of the rounded projections unless a weight or
+    product falls to a subnormal or overflows.
     """
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig, *, use_combine: bool = True):
@@ -206,12 +110,12 @@ class GatedResidual:
         cfg = self.cfg
         _check_tokens(x, cfg.hc_count * cfg.hidden_size)
         normed = ops.group_norm(x, self.hc_norm)
-        low = ops.silu(ops.divide(ops.gemm(normed, self.mix_down), cfg.hc_count))
+        low = ops.silu(ops.gemm(normed, self.mix_down))
         mix = ops.sigmoid(ops.gemm(low, self.mix_up))
         mixed = ops.mean(ops.mul(mix, normed).view(-1, cfg.hc_count, cfg.hidden_size))
         if not self.use_combine:
             return mixed, None
-        gate = ops.sigmoid(ops.divide(ops.gemm(normed, self.inject), cfg.hc_count))
+        gate = ops.sigmoid(ops.gemm(normed, self.inject))
         return mixed, ops.add(gate, gate).unsqueeze(-1)
 
     def combine(
@@ -256,6 +160,8 @@ class PLE:
             device=device,
         )
         self.has_state = torch.ones(1, dtype=torch.bool, device=device)
+        # HF divides by the float32 root, not by its bfloat16 rounding.
+        self.gate_divisor = torch.tensor(cfg.hidden_size**0.5, dtype=torch.float32, device=device)
 
     def reset(self) -> None:
         self.context.fill_(self.cfg.eos_token_id)
@@ -265,8 +171,7 @@ class PLE:
         self, ops: ModelOps, x: torch.Tensor, tokens: torch.Tensor, step: Step
     ) -> torch.Tensor:
         cfg = self.cfg
-        _check_tokens(x, cfg.hc_count * cfg.hidden_size)
-        step.check(x)
+        _check_call(x, cfg.hc_count * cfg.hidden_size, step)
         if x.device != self.context.device:
             raise ValueError("activations and PLE cache must be on the same device")
         if (
@@ -288,15 +193,13 @@ class PLE:
         )
         key = ops.group_norm(ops.gemm(embeddings, self.key_proj), self.norm_key)
         query = ops.group_norm(x, self.norm_query)
-        gate = ops.divide(
-            ops.sum_last(ops.mul(key, query).view(-1, cfg.hc_count, cfg.hidden_size)),
-            cfg.hidden_size**0.5,
-        )
+        dot = ops.sum_last(ops.mul(key, query).view(-1, cfg.hc_count, cfg.hidden_size))
+        gate = ops.div(dot.float(), self.gate_divisor).to(dot.dtype)
         signed_root = ops.mul(ops.sqrt(ops.clamp(ops.abs(gate), min=1e-6)), ops.sign(gate))
         value = ops.gemm(embeddings, self.value_proj)
         gated = ops.mul(ops.sigmoid(signed_root), value.unsqueeze(1)).flatten(1)
         conv_input = ops.group_norm(gated, self.norm_conv)
-        if x.shape[0] == 1:
+        if x.shape[0] == 1 and step.start_pos > 0:
             convolved = ops.conv_update(conv_input, self.conv_weight, self.conv_state)
         else:
             convolved = ops.conv(
@@ -311,11 +214,11 @@ class QwenAttenIndexer:
     Cache stores raw keys and normalized, rotated complete-block keys. A selection has
     ``budget / ratio + 1`` slots: top complete blocks, then the incomplete tail block.
     Empty slots are -1; attention applies the per-query causal limit within the tail.
+    Its rotations round as HF's do, since selection must match HF's exactly.
     """
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig, max_seq_len: int, device: torch.device):
-        self.cfg, self.max_seq_len = cfg, max_seq_len
-        self.qk_proj: torch.Tensor
+        self.cfg = cfg
         self.q_norm: torch.Tensor
         self.k_norm: torch.Tensor
         self.raw_keys = torch.zeros(
@@ -326,80 +229,71 @@ class QwenAttenIndexer:
             dtype=torch.bfloat16,
             device=device,
         )
+        # HF divides by the float32 root, not by a float64 one.
+        self.score_divisor = torch.tensor(
+            cfg.indexer_head_dim**0.5, dtype=torch.float32, device=device
+        )
 
     def reset(self) -> None:
         self.raw_keys.zero_()
         self.block_keys.zero_()
 
-    def scores(self, ops: ModelOps, q: torch.Tensor, keys: torch.Tensor) -> torch.Tensor:
-        """[T, H, D] queries against [P, D] keys, without quantization or bf16 logits."""
-        dot = ops.gemm_f32(q.flatten(0, 1), keys).view(q.shape[0], q.shape[1], keys.shape[0])
-        return ops.divide(ops.sum_heads(ops.relu(dot)), self.cfg.indexer_head_dim**0.5)
-
-    def check(self, x: torch.Tensor, step: Step) -> None:
-        _check_tokens(x, self.cfg.hidden_size)
-        step.check(x, self.cfg.rotary_dim)
-        if step.end_pos > self.max_seq_len:
-            raise ValueError("call exceeds max_seq_len")
-        if x.device != self.raw_keys.device:
-            raise ValueError("activations and QwenAtten cache must be on the same device")
-
-    def __call__(
-        self,
-        ops: ModelOps,
-        x: torch.Tensor,
-        step: Step,
-    ) -> torch.Tensor:
-        self.check(x, step)
+    def __call__(self, ops: ModelOps, qk: torch.Tensor, step: Step) -> torch.Tensor:
+        """Select blocks for the projected queries and key, ``qk`` [T, (heads + 1) * dim]."""
         cfg = self.cfg
-        start, end = step.start_pos, step.end_pos
-        cos, sin = step.cos, step.sin
-        ratio, dim = cfg.indexer_compress_ratio, cfg.indexer_head_dim
-        projected = ops.gemm(x, self.qk_proj)
-        q, raw = projected.split((cfg.indexer_n_heads * dim, dim), dim=-1)
+        tokens, ratio, dim = qk.shape[0], cfg.indexer_compress_ratio, cfg.indexer_head_dim
+        start, end = step.start_pos, step.start_pos + tokens
+        q, raw = qk.split((cfg.indexer_n_heads * dim, dim), dim=-1)
         q = ops.index_norm(q.reshape(-1, cfg.indexer_n_heads, dim), self.q_norm)
-        q = ops.rotary(q, cos[start:end], sin[start:end])
+        q = ops.rotary(q, step.cos_sin[start:end])
         self.raw_keys[start:end].copy_(raw)
         first, count = start // ratio, end // ratio
         if count > first:
             pooled = ops.pool(self.raw_keys[first * ratio : count * ratio].view(-1, ratio, dim))
-            pooled = ops.index_norm(pooled.to(x.dtype), self.k_norm)
+            pooled = ops.index_norm(pooled.to(qk.dtype), self.k_norm)
             keys = ops.rotary(
-                pooled.unsqueeze(1),
-                cos[first * ratio : count * ratio : ratio],
-                sin[first * ratio : count * ratio : ratio],
+                pooled.unsqueeze(1), step.cos_sin[first * ratio : count * ratio : ratio]
             ).squeeze(1)
             self.block_keys[first:count].copy_(keys)
-        positions = step.positions + 1
-        ends = (positions // ratio).view(1, -1)
+        # One past each query: its complete blocks end there, and it sees a tail block unless
+        # it closes one.
+        visible = step.positions[0] + 1
+        ends = torch.div(visible, ratio, rounding_mode="floor").to(torch.int32)
         topk = cfg.indexer_budget // ratio
-        selected = torch.full((x.shape[0], topk + 1), -1, dtype=torch.int32, device=x.device)
+        selected = torch.full((tokens, topk + 1), -1, dtype=torch.int32, device=qk.device)
         if count:
             # Bounds each float32 score tensor to 4 * score_chunk * heads bytes per block.
             score_chunk = 256
-            for offset in range(0, x.shape[0], score_chunk):
-                stop = min(offset + score_chunk, x.shape[0])
-                logits = self.scores(ops, q[offset:stop], self.block_keys[:count])
-                limits = ends[:, offset:stop].contiguous()
-                chosen = ops.topk(logits[None, :, :, None], torch.zeros_like(limits), limits)
+            starts = torch.zeros((1, min(tokens, score_chunk)), dtype=torch.int32, device=qk.device)
+            for offset in range(0, tokens, score_chunk):
+                stop = min(offset + score_chunk, tokens)
+                dot = ops.gemm_f32(q[offset:stop].flatten(0, 1), self.block_keys[:count])
+                dot = dot.view(stop - offset, cfg.indexer_n_heads, count)
+                logits = ops.div(ops.sum_heads(ops.relu(dot)), self.score_divisor)
+                chosen = ops.topk(
+                    logits[None, :, :, None], starts[:, : stop - offset], ends[None, offset:stop]
+                )
                 selected[offset:stop, :topk] = chosen.view(stop - offset, topk)
-        selected[:, -1] = torch.where(positions % ratio != 0, positions // ratio, -1)
+        selected[:, -1] = torch.where(visible % ratio != 0, ends, -1)
         return selected
 
 
 class QwenAtten:
     """Complete text QwenAtten branch over contiguous KV storage, for one unpadded request.
 
+    ``proj`` stacks the q rows of HF's ``q_proj`` (the first half of each head's rows), then
+    ``k_proj`` and ``v_proj``, then the gate rows (the second half of each head's rows), then
+    the indexer's ``index_qk_proj``. A one-token call projects all of them in one product,
+    whose q, k and v part is contiguous; a longer one projects q, k and v apart from the rest,
+    as the q and k norm rewrites them in place and takes them contiguous.
     Returns the branch output and selected block ids; the latter also exposes the
     discrete indexer's result independently of floating-point attention outputs.
     """
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig, max_seq_len: int, device: torch.device):
-        self.cfg = cfg
+        self.cfg, self.max_seq_len = cfg, max_seq_len
         self.indexer = QwenAttenIndexer(cfg, max_seq_len, device)
-        self.q_proj: torch.Tensor
-        self.k_proj: torch.Tensor
-        self.v_proj: torch.Tensor
+        self.proj: torch.Tensor
         self.o_proj: torch.Tensor
         self.q_norm: torch.Tensor
         self.k_norm: torch.Tensor
@@ -409,6 +303,16 @@ class QwenAtten:
             device=device,
         )
         self.values = torch.zeros_like(self.keys)
+        # The attention's per-token metadata: request 0 at each local index, and every
+        # selection slot consulted.
+        local = torch.arange(max_seq_len, dtype=torch.int32, device=device)
+        self.token_indices = torch.stack((torch.zeros_like(local), local), dim=-1)
+        self.counts = torch.full(
+            (max_seq_len, cfg.num_key_value_heads),
+            cfg.indexer_budget // cfg.indexer_compress_ratio + 1,
+            dtype=torch.int32,
+            device=device,
+        )
 
     def reset(self) -> None:
         self.indexer.reset()
@@ -422,46 +326,49 @@ class QwenAtten:
         step: Step,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         cfg = self.cfg
-        start, end = step.start_pos, step.end_pos
-        cos, sin = step.cos, step.sin
-        # The indexer checks the call before any cache is written.
-        blocks = self.indexer(ops, x, step)
-        q, gate = (
-            ops.gemm(x, self.q_proj)
-            .view(-1, cfg.num_attention_heads, 2 * cfg.head_dim)
-            .chunk(2, -1)
-        )
-        q = ops.head_norm(q, self.q_norm)
-        k = ops.head_norm(
-            ops.gemm(x, self.k_proj).view(-1, cfg.num_key_value_heads, cfg.head_dim),
-            self.k_norm,
-        )
-        q = ops.rotary(q, cos[start:end], sin[start:end])
-        k = ops.rotary(k, cos[start:end], sin[start:end])
-        self.keys[start:end].copy_(k)
-        self.values[start:end].copy_(
-            ops.gemm(x, self.v_proj).view(-1, cfg.num_key_value_heads, cfg.head_dim),
-        )
+        _check_call(x, cfg.hidden_size, step)
+        tokens, start = x.shape[0], step.start_pos
+        end = start + tokens
+        # Both the indexer and the fused q/k norm read the table: reject what either refuses
+        # before the indexer writes its cache.
+        table = step.cos_sin
+        if table.ndim != 2 or table.shape[1] != cfg.rotary_dim or table.shape[0] < end:
+            raise ValueError("Step RoPE table must cover the call at the rotary width")
+        if table.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            raise ValueError("Step RoPE table must be float16, bfloat16 or float32")
+        if table.device != x.device:
+            raise ValueError("Step RoPE table must be on the activations' device")
+        if end > self.max_seq_len:
+            raise ValueError("call exceeds max_seq_len")
+        if x.device != self.keys.device:
+            raise ValueError("activations and QwenAtten cache must be on the same device")
+        h, hkv, d = cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim
+        qkv_rows = (h + 2 * hkv) * d
+        if tokens == 1:
+            qkv, rest = ops.gemm(x, self.proj).split([qkv_rows, self.proj.shape[0] - qkv_rows], -1)
+        else:
+            qkv = ops.gemm(x, self.proj[:qkv_rows])
+            rest = ops.gemm(x, self.proj[qkv_rows:])
+        gate, qk = rest.split([h * d, rest.shape[-1] - h * d], dim=-1)
+        # The fused kernel may still refuse the call; it writes only this call's qkv, so it
+        # runs before the indexer writes its cache.
+        ops.qk_norm_rope(qkv, self.q_norm, self.k_norm, step.cos_sin, step.positions[0])
+        blocks = self.indexer(ops, qk, step)
+        q, k, v = qkv.split([h * d, hkv * d, hkv * d], dim=-1)
+        self.keys[start:end].copy_(k.view(tokens, hkv, d))
+        self.values[start:end].copy_(v.view(tokens, hkv, d))
         # NSA's invalid id lies beyond the sequence; -1 is the indexer's fill convention.
-        padded = torch.where(
-            blocks < 0, (end + cfg.indexer_compress_ratio - 1) // cfg.indexer_compress_ratio, blocks
-        )
-        indices = padded.unsqueeze(1).expand(-1, cfg.num_key_value_heads, -1)
-        counts = torch.full(
-            indices.shape[:2],
-            indices.shape[-1],
-            dtype=torch.int32,
-            device=x.device,
-        )
+        ratio = cfg.indexer_compress_ratio
+        padded = torch.where(blocks < 0, (end + ratio - 1) // ratio, blocks)
         attended = ops.attention(
-            q,
+            q.view(tokens, h, d),
             self.keys[:end],
             self.values[:end],
-            indices,
-            counts,
+            padded.unsqueeze(1).expand(-1, hkv, -1),
+            self.counts[:tokens],
             step.cu_seqlens,
-            step.token_indices,
+            self.token_indices[:tokens],
             cu_seqlens_k=step.cu_seqlens_k,
         )
-        gated = ops.mul(attended.flatten(1), ops.sigmoid(gate.reshape(x.shape[0], -1)))
+        gated = ops.mul(attended.flatten(1), ops.sigmoid(gate))
         return ops.gemm(gated, self.o_proj), blocks

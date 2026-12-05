@@ -13,9 +13,28 @@ from models.qwen3_8.layers import DecoderLayer, GatedDeltaNet
 if TYPE_CHECKING:
     from models.qwen3_8.model import Qwen3_8ForCausalLM
 
-__all__ = ["load_layer", "load_outside", "load_weights"]
+__all__ = [
+    "GATED_DELTA_NET_TENSORS",
+    "load_gated_delta_net",
+    "load_layer",
+    "load_outside",
+    "load_weights",
+]
 
 _PREFIX = "model.language_model."
+
+# The tensor names load_gated_delta_net reads; a loader checking its input exactly uses them too.
+GATED_DELTA_NET_TENSORS = (
+    "in_proj_qkv.weight",
+    "in_proj_z.weight",
+    "in_proj_b.weight",
+    "in_proj_a.weight",
+    "conv1d.weight",
+    "A_log",
+    "dt_bias",
+    "norm.weight",
+    "out_proj.weight",
+)
 
 
 def load_weights(model: Qwen3_8ForCausalLM, path: Path) -> None:
@@ -48,14 +67,7 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
     layer.down_proj = t.pop("mlp.down_proj.weight")
     mixer = layer.mixer
     if isinstance(mixer, GatedDeltaNet):
-        mixer.in_proj = torch.cat(
-            [t.pop(f"linear_attn.in_proj_{p}.weight") for p in ("qkv", "z", "b", "a")]
-        )
-        mixer.conv_weight = t.pop("linear_attn.conv1d.weight").squeeze(1)
-        mixer.A_log = t.pop("linear_attn.A_log").float()
-        mixer.dt_bias = t.pop("linear_attn.dt_bias").float()
-        mixer.norm = t.pop("linear_attn.norm.weight").repeat(mixer.value_heads)
-        mixer.out_proj = t.pop("linear_attn.out_proj.weight")
+        load_gated_delta_net(mixer, t, "linear_attn.")
     else:
         # Each head's q_proj rows are its query, then its output gate.
         q, gate = (
@@ -74,3 +86,17 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
         mixer.o_proj = t.pop("self_attn.o_proj.weight")
     if t:
         raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)[:8]}")
+
+
+def load_gated_delta_net(
+    layer: GatedDeltaNet, t: dict[str, torch.Tensor], prefix: str = ""
+) -> None:
+    """Fill a Gated DeltaNet layer from HF's tensors named ``<prefix><name>``: stack the four
+    input projections, keep the decay parameters float32 and repeat the per-head norm weight."""
+    w = {name: t.pop(f"{prefix}{name}") for name in GATED_DELTA_NET_TENSORS}
+    layer.in_proj = torch.cat([w[f"in_proj_{p}.weight"] for p in ("qkv", "z", "b", "a")])
+    layer.conv_weight = w["conv1d.weight"].squeeze(1)
+    layer.A_log = w["A_log"].float()
+    layer.dt_bias = w["dt_bias"].float()
+    layer.norm = w["norm.weight"].repeat(layer.value_heads)
+    layer.out_proj = w["out_proj.weight"]

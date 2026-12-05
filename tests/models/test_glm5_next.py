@@ -1188,7 +1188,7 @@ def test_forward_refuses_images_it_cannot_place(multimodal_checkpoint):
     a ragged merge block, images after the first call, more placeholders than tokens in one call
     or over two, and a decode step before every token is placed. A refused call, a batch or an
     image and video chunk with too many video placeholders, leaves the request's placement as it
-    was."""
+    was; reset frees the request's merged tokens."""
     mine = Glm5NextForConditionalGeneration.from_pretrained(
         multimodal_checkpoint, device=run_device(), max_seq_len=64
     )
@@ -1219,6 +1219,8 @@ def test_forward_refuses_images_it_cannot_place(multimodal_checkpoint):
         mine(two.expand(2, -1), 0)
     with pytest.raises(ValueError, match="decode step before"):
         mine(two[:, 3:4], 3)
+    mine.reset()
+    assert mine._tokens == {} and mine._placement is None
     both = {"pixel_values": one, "image_grid_thw": [[1, 2, 2]]}
     both |= {"pixel_values_videos": one, "video_grid_thw": [[1, 2, 2]]}
     mine(ids[:, :1], 0, **both)

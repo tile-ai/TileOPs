@@ -773,6 +773,7 @@ def _best_config_cached(
                 if c.structure == best.structure
                 and (c.block_m, c.block_n, c.block_k, c.num_stages, c.split_k) == transpose
                 and padded(c) < padded(best)
+                # Tied scores can differ in the last bits: they round in another order.
                 and math.isclose(score(c)[0], cost, rel_tol=1e-12)
             ),
             best,

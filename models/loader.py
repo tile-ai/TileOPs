@@ -25,16 +25,18 @@ def read_checkpoint(
     load_layer: Callable[[int, dict[str, torch.Tensor]], None],
     layers: int | None = None,
     renamed: tuple[str, str] = ("", ""),
+    kept: tuple[str, ...] = (),
 ) -> dict[str, torch.Tensor]:
     """Read the tensors of the checkpoint at ``path`` onto ``model.device``, and return those
     outside the layers.
 
     Needs the ``safetensors`` package. A layer's tensors are ``<prefix>layers.<i>.<name>``,
     passed as ``{name: tensor}`` to ``load_layer(i, ...)`` once all of them are read;
-    ``outside`` names the tensors outside the layers, and tensors starting with one of
-    ``skipped`` are not read. ``layers`` is the number of layers read, ``len(model.layers)``
-    unless given. A tensor named ``old<name>``, ``(old, new)`` being ``renamed``, is read as
-    ``new<name>``, as if the checkpoint named it so.
+    ``outside`` names the tensors outside the layers, tensors starting with one of ``kept``
+    are returned with them, and tensors starting with one of ``skipped`` are not read.
+    ``layers`` is the number of layers read, ``len(model.layers)`` unless given. A tensor named
+    ``old<name>``, ``(old, new)`` being ``renamed``, is read as ``new<name>``, as if the
+    checkpoint named it so.
     Any other tensor and a layer without tensors, the renamed one named ``old``, raise
     ``ValueError`` before any tensor is read;
     a tensor ``load_layer`` asks for and does not find raises ``ValueError``.
@@ -54,7 +56,7 @@ def read_checkpoint(
             continue
         name = new + stored[len(old) :] if stored.startswith(old) else stored
         m = layer_re.match(name)
-        known = int(m.group(1)) < layers if m else name in outside
+        known = int(m.group(1)) < layers if m else name in outside or name.startswith(kept)
         if not known:
             unused.append(stored)
             continue
