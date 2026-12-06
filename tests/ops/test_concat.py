@@ -5,6 +5,7 @@ from tests.compile_contract import register_compile_contract
 from tests.workload_test_base import check
 from tileops._kernels.indexing import ConcatKernel
 from tileops._kernels.indexing.concat import _GROUP, _THREADS
+from tileops._utils.utils import device_facts
 from tileops.indexing import ConcatFwdOp
 from workloads.device import run_device
 from workloads.indexing import ConcatWorkload, TransposedConcatWorkload
@@ -246,6 +247,56 @@ def test_concat_widen_dispatch(rows, widths, program, monkeypatch) -> None:
     # A widening launch's second fact is its evict-last read; per-row launches state none.
     seen = [(name, facts[1] if name == "_compile_widen" else None) for name, facts in launches]
     assert seen and all(launch == program for launch in seen), launches
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "extra, per_thread",
+    [
+        # At eight vectors a thread the launch has as many CTAs as the thread limit admits on
+        # the device at once: every thread copies eight vectors.
+        pytest.param(0, 8, marks=_SMOKE, id="eight-vectors-within-thread-capacity"),
+        # Two CTAs more at eight: the launch keeps one 16-byte vector a thread.
+        pytest.param(1, 1, marks=_FULL, id="past-thread-capacity"),
+    ],
+)
+def test_concat_rows_thread_capacity(extra, per_thread, monkeypatch) -> None:
+    """Two bfloat16 inputs joined along dim 0, each row eight CTAs of 16-byte vectors at one
+    vector a thread, with *extra* rows past half the CTAs the thread limit admits on the device;
+    every launch copies *per_thread* vectors a thread."""
+    props = torch.cuda.get_device_properties(run_device())
+    capacity = props.multi_processor_count * (props.max_threads_per_multi_processor // _THREADS)
+    rows = capacity // 2 + extra
+    call = manifest_call("ConcatFwdOp", {"D": [_BF16] * 2}, S=[[rows, 8192]] * 2, dim=0)
+    launches = _checked_launches(call, monkeypatch)
+    expected = ("_compile", ((per_thread,) * 2,))
+    assert launches and all((name, facts[1:]) == expected for name, facts in launches), launches
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "extra, per_thread",
+    [
+        # At four vectors a thread the launch holds seven eighths of the device's thread slots
+        # at once, 14 CTAs of 16 an SM: every thread copies four vectors.
+        pytest.param(0, 4, marks=_SMOKE, id="four-vectors-at-crowded-share"),
+        # One row more is held at once past that share: the launch takes two vectors a thread.
+        pytest.param(1, 2, marks=_FULL, id="past-crowded-share"),
+    ],
+)
+def test_concat_rows_crowded_share(extra, per_thread, monkeypatch) -> None:
+    """Two float16 inputs of 4096 columns joined along dim 1, one CTA each a row at four vectors
+    a thread, with *extra* rows past seven eighths of the CTAs the thread limit admits on the
+    device; every launch copies *per_thread* vectors a thread."""
+    device = device_facts(torch.device(run_device()).index)
+    if not (device.hbm_latency and device.cta_interval):
+        pytest.skip("the device profile holds no DRAM latency or CTA start interval")
+    capacity = device.sm_count * (device.threads_per_sm // _THREADS)
+    rows = 7 * capacity // 16 + extra
+    call = manifest_call("ConcatFwdOp", {"D": [_FP16] * 2}, S=[[rows, 4096]] * 2, dim=1)
+    launches = _checked_launches(call, monkeypatch)
+    seen = [facts[1] for name, facts in launches if name == "_compile"]
+    assert seen == [(per_thread,) * 2], launches
 
 
 @pytest.mark.smoke

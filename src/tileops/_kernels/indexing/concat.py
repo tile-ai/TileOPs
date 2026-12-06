@@ -23,6 +23,12 @@ _SLOTS = 4
 # The threads of a CTA: small CTAs spread a decode row's few hundred vectors over the SMs, and
 # 128 divides every architecture's per-SM thread limit.
 _THREADS = 128
+# The registers a thread is allocated in: 256 a warp on SM80 and SM90.
+_REGISTER_STEP = 8
+# Calibrated together with `slots()`'s data-register residency against off-benchmark calls,
+# not a measured hardware limit: a launch held at once past this share of the thread slots is
+# not taken.
+_CROWDED = 7 / 8
 # The float32 elements of one 16-byte vector: an output vector of the widening program, and the
 # width of the output view `ConcatKernel.forward` passes it.
 _LANES = VECTOR_ACCESS_BYTES // 4
@@ -534,18 +540,83 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                         for j, p in zip(group, per, strict=True)
                     )
 
-                # Double every input's vectors a thread while the launch has more CTAs than SMs
-                # and doubling removes CTAs: up to 16 bytes in flight past one resident wave, up
-                # to eight vectors (32 registers of data) within one.
+                def slots(per: list[int], group=group) -> int:
+                    # The CTAs an SM holds at once: the thread limit's count, or fewer where a
+                    # thread's data alone takes its share of the register file at that count,
+                    # since ptxas then allocates at least one step of registers more. An
+                    # estimate calibrated with _CROWDED, not the compiled program's registers.
+                    held = max(
+                        p * self.vec * self.dtypes[j].itemsize // 4
+                        for j, p in zip(group, per, strict=True)
+                    )
+                    # The registers a thread gets at the thread limit's count of CTAs.
+                    share = target.regs_per_sm // target.threads_per_sm
+                    if held < share:
+                        return resident_ctas
+                    return target.regs_per_sm // ((share + _REGISTER_STEP) * _THREADS)
+
+                def busiest(per: list[int], group=group, rows: int = last - first) -> float:
+                    # Seconds of the SM that receives the most: its bytes read and written at
+                    # its share of HBM, or its bytes read at the rate its reads in flight
+                    # sustain (Little's law), whichever is longer, plus the starts of its CTAs.
+                    sizes = []  # (bytes read, bytes read and written) of each CTA of a row
+                    for j, p in zip(group, per, strict=True):
+                        read = self.vec * self.dtypes[j].itemsize
+                        moved = read + self.vec * self.dtype.itemsize
+                        full, tail = divmod(widths[j], _THREADS * p)
+                        sizes += [(_THREADS * p * read, _THREADS * p * moved)] * full
+                        sizes += [(tail * read, tail * moved)] * (tail > 0)
+                    count, big = rows * len(sizes), max(sizes, key=lambda size: size[1])
+                    on_sm = -(-count // target.sm_count)
+                    held = slots(per)
+                    if count <= target.sm_count * held:
+                        # Held at once: an SM may receive only the largest CTAs.
+                        read, moved = on_sm * big[0], on_sm * big[1]
+                    else:
+                        # Finished slots take further CTAs: an even share and one CTA more.
+                        read = rows * sum(size[0] for size in sizes) / target.sm_count + big[0]
+                        moved = rows * sum(size[1] for size in sizes) / target.sm_count + big[1]
+                    reads = (
+                        min(held, on_sm)
+                        * _THREADS
+                        * max(
+                            p * self.vec * self.dtypes[j].itemsize
+                            for j, p in zip(group, per, strict=True)
+                        )
+                    )
+                    seconds = max(
+                        moved * target.sm_count / target.hbm_rate,
+                        read * target.hbm_latency / reads,
+                    )
+                    return seconds + on_sm * target.cta_interval
+
+                def crowded(per: list[int]) -> bool:
+                    # Held at once past _CROWDED of every SM's thread slots.
+                    count = ctas(per)
+                    return count <= target.sm_count * slots(per) and count > _CROWDED * wave
+
+                # The counts c1's doublings pass: double every input's vectors a thread while
+                # the launch has more CTAs than SMs and doubling removes CTAs, up to eight
+                # vectors where the launch at eight has no more CTAs than the thread limit
+                # admits on the device at once, else up to 16 bytes past that count.
                 per = [1] * len(group)
+                passed = [per]
+                reach = ctas([8] * len(group)) <= wave
                 while (now := ctas(per)) > target.sm_count:
                     grown = [
-                        min(2 * p, most[j] if now > wave else 8)
+                        min(2 * p, most[j] if now > wave and not reach else 8)
                         for j, p in zip(group, per, strict=True)
                     ]
                     if ctas(grown) >= now:
                         break
                     per = grown
+                    passed.append(per)
+                # Of those, the count whose busiest SM finishes first; the most vectors on a tie.
+                # A device without these facts keeps the last count passed.
+                facts = (target.threads_per_sm, target.hbm_rate, target.hbm_latency)
+                if all(facts) and target.cta_interval:
+                    kept = [p for p in passed if not crowded(p)] or passed
+                    per = min(reversed(kept), key=busiest)
                 per_thread = tuple(per)
                 self.program(self._compile, kinds, per_thread)(
                     flat[first:last],
