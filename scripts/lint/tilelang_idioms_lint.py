@@ -22,6 +22,9 @@
   ``_EXTERN_TARGETS``, or that does not resolve to strings bound in the same file. Call the
   ``T.*`` intrinsic that emits it; a function no intrinsic emits joins ``_EXTERN_TARGETS``
   with its reason.
+- A ``tileops::<name>`` extern target whose name, up to its template arguments, no header
+  under ``src/tileops/csrc`` declares; a name an f-string builds is checked up to its first
+  field, as the start of a declared name.
 - Outside ``tileops._kernels.build_target``, a list or tuple holding both
   ``*CUDA_COMPILE_FLAGS`` and ``"-DENABLE_BF16"``; that is ``CUDA_BF16_COMPILE_FLAGS``.
 - ``self.dtype_to_str(self.dtype)`` in a kernel class in ``src/tileops/_kernels/`` outside
@@ -30,6 +33,8 @@
   ``_compile``, ``entry_for`` or ``default_config`` with the kind (sync or async),
   decorators, parameter names and defaults, and body of ``Kernel``'s own, docstrings and
   annotations aside; the override changes nothing.
+
+A ``src/tileops/csrc`` header among the named files runs the default scan.
 
 Exempt: an extern call carrying ``lint: extern-target allow: <reason>`` on its first line.
 ``T.Buffer`` is ruff's ``TID251``. Default scan: ``src/tileops/``, ``tests/``,
@@ -48,6 +53,7 @@ from pathlib import Path
 
 from comment_lines import allowed_lines
 from common import REPO_ROOT, is_kernel_class, lint_files
+from csrc_names_lint import code_text
 
 SCANNED = ("src/tileops", "tests", "benchmarks", "workloads")
 
@@ -112,6 +118,15 @@ _EXTERN_TARGETS = {
     "tl_trace_marker",
 }
 _EXTERN_CALLS = ("call_extern", "call_pure_extern")
+
+# The headers a tileops:: target names into. A target names a device function or a constant
+# declared where every enclosing brace is a namespace's; ``namespace <name> {`` opens one.
+_CSRC = REPO_ROOT / "src" / "tileops" / "csrc"
+_CSRC_HEADERS = (".h", ".cuh", ".hpp")
+_CSRC_DECLARATION = re.compile(
+    r"__device__\b[^;{}()]*?\b(\w+)\s*\(|\bconstexpr\b[^;{}()=]*?\b(\w+)\s*="
+)
+_CSRC_SCOPE = re.compile(r"\bnamespace\s+(\w+)\s*\{|\{|\}")
 
 _FILE_LEVEL_NOQA = re.compile(r"^#\s*(ruff|flake8)\s*:\s*noqa")
 _DTYPE_NAME = re.compile(r"^(u?int[0-9]+|b?float[0-9]+|float8[a-z0-9_]*|bool|handle)$")
@@ -639,8 +654,50 @@ def _string_bindings(tree: ast.Module) -> dict[str, list[str] | None]:
     return out
 
 
+@functools.cache
+def _csrc_names() -> frozenset[str]:
+    """The functions and constants the headers under ``src/tileops/csrc`` declare at namespace
+    scope, each qualified by its namespaces below ``tileops`` (``ns::name``, or ``name``)."""
+    names = set()
+    for header in sorted(_CSRC.rglob("*")):
+        if header.suffix not in _CSRC_HEADERS:
+            continue
+        code = code_text(header.read_text(encoding="utf-8"))
+        # Each open brace's namespace name, None for any other scope.
+        scopes: list[str | None] = []
+        events = sorted(
+            [(m.start(), 0, m) for m in _CSRC_DECLARATION.finditer(code)]
+            + [(m.end() - 1, 1, m) for m in _CSRC_SCOPE.finditer(code)]
+        )
+        for _, kind, match in events:
+            if kind == 1:
+                if match.group() == "}":
+                    if scopes:
+                        scopes.pop()
+                else:
+                    scopes.append(match.group(1))
+            elif scopes and None not in scopes:
+                name = next(group for group in match.groups() if group)
+                names.add("::".join([*scopes[1:], name]))  # below the outer tileops
+    return frozenset(names)
+
+
+def _declared(function: str) -> bool:
+    """Whether a csrc header declares the ``tileops::`` *function*, its template arguments cut,
+    under the same namespace path.
+
+    An f-string's field, read as ``{}``, ends the literal part, which then has to start a
+    declared name.
+    """
+    literal = function.removeprefix("tileops::").split("{", 1)[0]
+    if "{" in function:
+        return any(name.startswith(literal) for name in _csrc_names())
+    return literal in _csrc_names()
+
+
 def _extern_targets(path: Path, text: str, tree: ast.Module) -> list[str]:
-    """Extern calls whose target is outside ``tileops::`` and ``_EXTERN_TARGETS``."""
+    """Extern calls whose target is outside ``tileops::`` and ``_EXTERN_TARGETS``, or names a
+    ``tileops::`` function no csrc header declares."""
     assigned = _string_bindings(tree)
     allowed = allowed_lines(text, "extern-target")
     allow = 'or add "# lint: extern-target allow: <reason>" on the line'
@@ -662,7 +719,13 @@ def _extern_targets(path: Path, text: str, tree: ast.Module) -> list[str]:
             continue
         for name in names:
             function = name.split("<", 1)[0]
-            if not function.startswith("tileops::") and function not in _EXTERN_TARGETS:
+            if function.startswith("tileops::"):
+                if not _declared(function):
+                    out.append(
+                        f"{path}:{node.lineno}: {member}({function!r}) — no header under "
+                        f"src/tileops/csrc declares it, {allow}"
+                    )
+            elif function not in _EXTERN_TARGETS:
                 out.append(
                     f"{path}:{node.lineno}: {member}({function!r}) — call the T.* intrinsic "
                     "that emits it; a function no intrinsic emits joins _EXTERN_TARGETS"
@@ -840,6 +903,9 @@ def findings(path: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    # A csrc header edit can break any extern target, so a named header scans every consumer.
+    if any(Path(arg).suffix in _CSRC_HEADERS for arg in argv):
+        argv = [arg for arg in argv if arg.startswith("-")]
     return lint_files(argv, __doc__, SCANNED, (".py",), findings)
 
 

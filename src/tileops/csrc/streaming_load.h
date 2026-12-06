@@ -2,14 +2,15 @@
 
 #include <cstdint>
 
+#include "l2_policy.h"
+
 namespace tileops {
 
 // Loads 16 bytes of read-once global memory into dst, evict-first in L1 and L2.
 // Not volatile: the source is read-only for the kernel, so loads may issue
 // ahead.
 __device__ __forceinline__ void load16_evict_first(void* dst, const void* src) {
-  uint64_t policy;
-  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(policy));
+  const uint64_t policy = l2_policy_evict_first();
   uint4 v;
   asm("ld.global.L1::evict_first.L2::cache_hint.v4.u32 {%0, %1, %2, %3}, [%4], "
       "%5;"
@@ -23,8 +24,7 @@ __device__ __forceinline__ void load16_evict_first(void* dst, const void* src) {
 template <typename T>
 __device__ __forceinline__ T load_evict_first(const T* src) {
   static_assert(sizeof(T) == 4 || sizeof(T) == 2, "a 4- or 2-byte element");
-  uint64_t policy;
-  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(policy));
+  const uint64_t policy = l2_policy_evict_first();
   T v;
   if constexpr (sizeof(T) == 4) {
     uint32_t bits;
@@ -47,8 +47,7 @@ __device__ __forceinline__ T load_evict_first(const T* src) {
 template <typename T>
 __device__ __forceinline__ T load_evict_last(const T* src) {
   static_assert(sizeof(T) == 4 || sizeof(T) == 2, "a 4- or 2-byte element");
-  uint64_t policy;
-  asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(policy));
+  const uint64_t policy = l2_policy_evict_last();
   T v;
   if constexpr (sizeof(T) == 4) {
     uint32_t bits;
@@ -80,8 +79,7 @@ __device__ __forceinline__ float load_f32_evict_last(const float* src) {
 // Loads 16 bytes of global memory into dst, evict-last in L2: for data a later
 // read needs, such as a row many blocks share or the first of two passes.
 __device__ __forceinline__ void load16_evict_last(void* dst, const void* src) {
-  uint64_t policy;
-  asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(policy));
+  const uint64_t policy = l2_policy_evict_last();
   uint4 v;
   asm("ld.global.L2::cache_hint.v4.u32 {%0, %1, %2, %3}, [%4], %5;"
       : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)

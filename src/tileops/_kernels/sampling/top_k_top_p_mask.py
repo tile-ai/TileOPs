@@ -26,7 +26,9 @@ def _top_k_top_p_mask_kernel(batch: int, vocab: int, dtype: str):
     walk_bins = 512
     walk_bits = walk_bins.bit_length() - 1
 
-    @tilelang.jit(compile_flags=csrc_include("streaming_load.h", "top_k_mask_helper.h"))
+    @tilelang.jit(
+        compile_flags=csrc_include("streaming_load.h", "cluster_partials.h", "top_k_mask_helper.h")
+    )
     def _top_k_top_p_mask_func(threads: int, cluster: int, slots: int):
         rows = key_select(vocab, dtype, threads, cluster, slots)
         words, held, per_word, packed = rows.words, rows.held, rows.per_word, rows.packed

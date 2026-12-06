@@ -15,13 +15,14 @@
 #include <cutlass/gemm/collective/builders/sm90_common.inl>
 #include <type_traits>
 
+#include "tma_store.h"
+
 namespace tileops {
 template <typename BarrierType = uint64_t>
-TL_DEVICE void fp8_tma_load_4d_ptx(const CUtensorMap& descriptor,
-                                   BarrierType& smem_mbar,
-                                   void const* const smem_ptr,
-                                   int32_t const& crd0, int32_t const& crd1,
-                                   int32_t const& crd2, int32_t const& crd3) {
+__device__ __forceinline__ void fp8_tma_load_4d_ptx(
+    const CUtensorMap& descriptor, BarrierType& smem_mbar,
+    void const* const smem_ptr, int32_t const& crd0, int32_t const& crd1,
+    int32_t const& crd2, int32_t const& crd3) {
   uint64_t gmem_int_desc = reinterpret_cast<uint64_t>(&descriptor);
   uint32_t smem_int_mbar;
   if constexpr (std::is_pointer_v<BarrierType>) {
@@ -92,7 +93,7 @@ struct VTranspose128x224 {
 };
 // The SM90 accumulator layout ((2, 2, V), M, N) regrouped as (rows, columns).
 template <typename Layout0>
-CUTLASS_DEVICE auto convert_layout_acc_rowcol(Layout0 acc_layout) {
+__device__ __forceinline__ auto convert_layout_acc_rowcol(Layout0 acc_layout) {
   static_assert(decltype(rank<0>(acc_layout))::value == 3);
   static_assert(decltype(size<0, 0>(acc_layout))::value == 2);
   static_assert(decltype(size<0, 1>(acc_layout))::value == 2);
@@ -102,7 +103,7 @@ CUTLASS_DEVICE auto convert_layout_acc_rowcol(Layout0 acc_layout) {
                      make_layout(get<0, 0>(l), get<0, 2>(l), get<2>(l)));
 }
 template <typename Fragment>
-CUTLASS_DEVICE void permute_output_fp8(Fragment& out) {
+__device__ __forceinline__ void permute_output_fp8(Fragment& out) {
   Tensor frag = group_modes<1, 3>(out);
 #pragma unroll
   for (int mi = 0; mi < size<1>(frag); ++mi) {
@@ -120,7 +121,7 @@ CUTLASS_DEVICE void permute_output_fp8(Fragment& out) {
 }
 
 template <typename Fragment>
-CUTLASS_DEVICE void permute_output_fp8_Vcolmajor(Fragment& frag) {
+__device__ __forceinline__ void permute_output_fp8_Vcolmajor(Fragment& frag) {
   int const quad_idx = static_cast<int>(threadIdx.x) & 3;
   bool const lane_03 = quad_idx == 0 || quad_idx == 3;
   static constexpr int upper_map[4] = {0, 2, 3, 1};
@@ -583,35 +584,18 @@ __device__ __forceinline__ auto fp8_fa3_packed_output_tensor(
 // group. The tile's 64-column halves are each 64 rows of 128 swizzled bytes,
 // which is the box a 128-byte-swizzled tensor map reads.
 template <int Positions, typename OutT>
-TL_DEVICE void fp8_fa3_o_smem_tma_store_packed_64x128(
+__device__ __forceinline__ void fp8_fa3_o_smem_tma_store_packed_64x128(
     const CUtensorMap& descriptor, OutT* o_smem, int head_base, int q_at) {
-  uint64_t const gmem_int_desc = reinterpret_cast<uint64_t>(&descriptor);
 #pragma unroll
   for (int half = 0; half < 2; ++half) {
 #pragma unroll
     for (int g = 0; g < 64 / Positions; ++g) {
-      uint32_t const smem_int_ptr =
-          smem_ptr_to_uint(o_smem + half * 64 * 64 + g * Positions * 64);
-      asm volatile(
-          "cp.async.bulk.tensor.3d.global.shared::cta.bulk_group"
-          " [%0, {%2, %3, %4}], [%1];"
-          :
-          : "l"(gmem_int_desc), "r"(smem_int_ptr), "r"(half * 64),
-            "r"(head_base + g), "r"(q_at)
-          : "memory");
+      tma_store_3d_issue(descriptor,
+                         o_smem + half * 64 * 64 + g * Positions * 64,
+                         half * 64, head_base + g, q_at);
     }
   }
   asm volatile("cp.async.bulk.commit_group;" ::: "memory");
-}
-
-// Waits until this thread's bulk stores have read their shared source.
-TL_DEVICE void fp8_bulk_store_wait_read() {
-  asm volatile("cp.async.bulk.wait_group.read 0;" ::: "memory");
-}
-
-// Waits until this thread's bulk stores have completed.
-TL_DEVICE void fp8_bulk_store_wait() {
-  asm volatile("cp.async.bulk.wait_group 0;" ::: "memory");
 }
 
 template <int Positions, typename OutT>

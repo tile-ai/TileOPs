@@ -241,7 +241,7 @@ def _gemm_w4a8_decode_kernel(
     frag_regs = 2 * WGMMA_ROWS * mma_k // (WARPGROUP_THREADS * torch.uint32.itemsize)
     # In-CTA partial-sum workspace; a placeholder, never read, when the slots are shared.
     ws_floats = num_ctas * nw * _PARTIAL_SLOTS * slot if not shared_slots else 4
-    load_slice = f"tileops::w4a8::load_slice<{uw}, {chunk_slices}, {units_per_block}, {unit_bytes}>"
+    load_slice = f"tileops::w4a8_load_slice<{uw}, {chunk_slices}, {units_per_block}, {unit_bytes}>"
 
     # The kernel orders its shared memory itself, through the ring's mbarriers and its per-role
     # named barriers. Why: TileLang 0.1.16's thread-sync pass adds named barriers inside branches
@@ -260,7 +260,7 @@ def _gemm_w4a8_decode_kernel(
         def channel_scale(ch, tile, row):
             return T.call_extern(
                 "float32",
-                "tileops::w4a8::load_early",
+                "tileops::w4a8_load_early",
                 T.address_of(ch[0]),
                 clamp_row(tile * WGMMA_ROWS * uw + row),
             )
@@ -314,7 +314,7 @@ def _gemm_w4a8_decode_kernel(
             for gi in T.unroll(groups_per_chunk):
                 if (not flip) or gi * GROUP_SIZE < kc:
                     T.call_extern(
-                        "handle", f"tileops::w4a8::group_tables<{fl}>", group.data, tables.data, gi
+                        "handle", f"tileops::w4a8_group_tables<{fl}>", group.data, tables.data, gi
                     )
                     for h2 in T.unroll(slices_per_group):
                         sl = gi * slices_per_group + h2
@@ -334,7 +334,7 @@ def _gemm_w4a8_decode_kernel(
                         for pp in T.unroll(steps_per_slice):
                             T.call_extern(
                                 "handle",
-                                f"tileops::w4a8::dequant_step<{fl}>",
+                                f"tileops::w4a8_dequant_step<{fl}>",
                                 T.address_of(
                                     frag[((sl * steps_per_slice + pp) % ring) * frag_regs]
                                 ),
@@ -388,10 +388,10 @@ def _gemm_w4a8_decode_kernel(
         def consume(fixed, stage, kc, fresh, release, units_per_slice):
             acc, frag, tables, group, vnext, vcur, desc, negative, wring, scring, empty = fixed[:11]
             atom, srow0, lane = fixed[11:]
-            # item_tables fills the tables both branches read, so it is not part of the test.
+            # w4a8_item_tables fills the tables both branches read, so it is not part of the test.
             negative[0] = T.call_extern(
                 "int32",
-                f"tileops::w4a8::item_tables<{groups_per_chunk}>",
+                f"tileops::w4a8_item_tables<{groups_per_chunk}>",
                 tables.data,
                 scring.access_ptr("r"),
                 stage * stage_scale_bytes,
@@ -409,7 +409,7 @@ def _gemm_w4a8_decode_kernel(
             """Hand ``partial`` to the CTA that owns its tile, in slot ``owner``."""
             T.call_extern(
                 "handle",
-                f"tileops::w4a8::publish<{nt}>",
+                f"tileops::w4a8_publish<{nt}>",
                 T.address_of(xs[owner * slot]),
                 T.address_of(xf[owner]),
                 partial.data,
@@ -421,7 +421,7 @@ def _gemm_w4a8_decode_kernel(
             """Add every earlier CTA's published part of the tile at ``first_item``."""
             T.call_extern(
                 "handle",
-                f"tileops::w4a8::receive_all<{nt}>",
+                f"tileops::w4a8_receive_all<{nt}>",
                 partial.data,
                 T.address_of(xs[0]),
                 T.address_of(xf[0]),
@@ -438,7 +438,7 @@ def _gemm_w4a8_decode_kernel(
         def load_item_scales(scales, gs, item):
             T.call_extern(
                 "handle",
-                f"tileops::w4a8::load_item_scales<{unit_scale_rows}, {groups_per_chunk}>",
+                f"tileops::w4a8_load_item_scales<{unit_scale_rows}, {groups_per_chunk}>",
                 scales.data,
                 T.address_of(gs[0, 0]),
                 k_groups,
@@ -458,7 +458,7 @@ def _gemm_w4a8_decode_kernel(
             if staged:
                 T.call_extern(
                     "handle",
-                    f"tileops::w4a8::store_staged<{nt}, {_STAGE_STRIDE}>",
+                    f"tileops::w4a8_store_staged<{nt}, {_STAGE_STRIDE}>",
                     v.data,
                     T.address_of(out[0, 0]),
                     m,
@@ -582,11 +582,6 @@ def _gemm_w4a8_decode_kernel(
                     ie = gb + (pu + 1) * count // nu
                     nx = T.alloc_local((scale_words,), "uint32")
                     cur = T.alloc_local((scale_words,), "uint32")
-                    wsa = T.alloc_var("uint32", init=0)
-                    if ragged:
-                        wsa = T.call_extern(
-                            "uint32", "tileops::w4a8::shared_address", wring.access_ptr("r")
-                        )
                     if ib < ie:
                         load_item_scales(nx, gs, item_of(0, gb, ge, he, ts) if rotated else ib)
                     for kk in T.serial(count // nu + 1):
@@ -611,8 +606,8 @@ def _gemm_w4a8_decode_kernel(
                                 if lane == 0:
                                     T.call_extern(
                                         "handle",
-                                        f"tileops::w4a8::load_compact_block<{unit_bytes}>",
-                                        wsa,
+                                        f"tileops::w4a8_load_compact_block<{unit_bytes}>",
+                                        wring.access_ptr("r"),
                                         T.int64((pu * st + s) * uw * chunk_slices * slice_bytes),
                                         wtail.access_ptr("r"),
                                         c * chunk_slices,
@@ -636,7 +631,7 @@ def _gemm_w4a8_decode_kernel(
                                 )
                             T.call_extern(
                                 "handle",
-                                f"tileops::w4a8::store_item_scales<{unit_scale_rows}, {groups_per_chunk}>",
+                                f"tileops::w4a8_store_item_scales<{unit_scale_rows}, {groups_per_chunk}>",
                                 T.address_of(scring[(pu * st + s) * stage_scale_bytes]),
                                 cur.data,
                             )
@@ -647,7 +642,8 @@ def _gemm_w4a8_decode_kernel(
                     # Consumer warpgroup wg computes rows [sub * 64, sub * 64 + 64) of each tile
                     # of unit ul.
                     wg = T.alloc_var("int32", init=0)
-                    wg = T.call_extern("int32", "tileops::w4a8::warpgroup_uniform")
+                    # truncdiv, not //: the signed division the kernel's schedule is built from.
+                    wg = T.shfl_sync(T.truncdiv(tx, WARPGROUP_THREADS), 0)
                     ul = wg // uw
                     sub = wg % uw
                     wi = warp % warps_per_warpgroup
@@ -659,7 +655,7 @@ def _gemm_w4a8_decode_kernel(
                     ie = gb + (ul + 1) * count // nu
                     acc = T.alloc_local((acc_regs,), "float32")
                     frag = T.alloc_local((ring * frag_regs,), "uint32")
-                    # The word counts item_tables and group_tables fill, which their array
+                    # The word counts w4a8_item_tables and w4a8_group_tables fill, which their array
                     # parameters fix.
                     tables = T.alloc_local((5,), "uint32")
                     group = T.alloc_local((8,), "uint32")
@@ -669,7 +665,7 @@ def _gemm_w4a8_decode_kernel(
                     desc = T.alloc_wgmma_desc()
                     T.call_extern(
                         "handle",
-                        "tileops::w4a8::swizzled_descriptor",
+                        "tileops::w4a8_swizzled_descriptor",
                         desc[0],
                         aring.access_ptr("r"),
                     )
@@ -801,14 +797,14 @@ def _gemm_w4a8_decode_kernel(
                         if parked0 == 1:
                             T.call_extern(
                                 "handle",
-                                f"tileops::w4a8::park<{nt}>",
+                                f"tileops::w4a8_park<{nt}>",
                                 T.address_of(slots[sbase + (wg * _PARTIAL_SLOTS) * slot]),
                                 park0.data,
                             )
                         if parked1 == 1:
                             T.call_extern(
                                 "handle",
-                                f"tileops::w4a8::park<{nt}>",
+                                f"tileops::w4a8_park<{nt}>",
                                 T.address_of(slots[sbase + (wg * _PARTIAL_SLOTS + 1) * slot]),
                                 park1.data,
                             )
@@ -830,7 +826,7 @@ def _gemm_w4a8_decode_kernel(
                                         if vb < ve and ve > lfirst:
                                             T.call_extern(
                                                 "handle",
-                                                f"tileops::w4a8::add_parked<{nt}>",
+                                                f"tileops::w4a8_add_parked<{nt}>",
                                                 park0.data,
                                                 T.address_of(
                                                     slots[

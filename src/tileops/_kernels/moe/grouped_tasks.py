@@ -214,7 +214,7 @@ def task_walk(
             if store_box:
                 T.call_extern(
                     "handle",
-                    "tileops::moe_fp8_tma_store_3d_issue",
+                    "tileops::tma_store_3d_issue",
                     output_desc,
                     T.address_of(shared_c[tx * block_m * box_cols]),
                     n_start + tx * box_cols,
@@ -238,7 +238,7 @@ def task_walk(
             if store_box:
                 T.call_extern(
                     "handle",
-                    "tileops::moe_fp8_tma_store_2d_issue",
+                    "tileops::tma_store_2d_issue",
                     output_desc,
                     T.address_of(shared_c[tx * block_m * box_cols]),
                     n_start + tx * box_cols,

@@ -688,8 +688,7 @@ def _gemm_coop2_kernel(
     c_dtype = out_dtype or dtype
     cast = c_dtype != "float32"
     block_m = 128
-    # ``dense_wgmma_helper.h``'s name for each dtype.
-    wgmma_dtype_tag = {"bfloat16": "bf16", "float16": "fp16"}[dtype]
+    wgmma_dtype = "kBFloat16" if dtype == "bfloat16" else "kFloat16"
 
     @tilelang.jit(
         out_idx=[-1],
@@ -737,8 +736,8 @@ def _gemm_coop2_kernel(
         # tile's, as one N-wide WGMMA per 16 of K over 64-wide K steps; other K steps keep
         # T.wgmma_gemm.
         wide_wgmma = (256 % block_n or mixed) and block_k == 64
-        wgmma_helper = f"tileops::dense_wgmma_{wgmma_dtype_tag}_64x{block_n}_k64"
-        narrow_helper = f"tileops::dense_wgmma_{wgmma_dtype_tag}_64x{narrow_n}_k64"
+        wgmma_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {block_n}>"
+        narrow_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {narrow_n}>"
 
         def helper(narrow):
             return narrow_helper if narrow else wgmma_helper if wide_wgmma else None
@@ -1432,8 +1431,7 @@ def _gemm_pingpong_kernel(
     accum_dtype = "float"
     block_m = 128
     half_m = WGMMA_ROWS
-    # ``dense_wgmma_helper.h``'s name for each dtype.
-    wgmma_dtype_tag = {"bfloat16": "bf16", "float16": "fp16"}[dtype]
+    wgmma_dtype = "kBFloat16" if dtype == "bfloat16" else "kFloat16"
 
     @tilelang.jit(
         out_idx=[-1],
@@ -1474,10 +1472,10 @@ def _gemm_pingpong_kernel(
         consumer_waves = -(-max_waves // 2)
         k_iters = -(-k // block_k)
         wide_wgmma = block_n in (176, 192) and block_k == 64
-        wgmma_helper = f"tileops::dense_wgmma_{wgmma_dtype_tag}_64x{block_n}_k64"
+        wgmma_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {block_n}>"
         if mixed and not wide_wgmma:
             raise ValueError("narrow tiles run on dense_wgmma_helper.h's 64-wide K steps")
-        narrow_helper = f"tileops::dense_wgmma_{wgmma_dtype_tag}_64x{narrow_n}_k64"
+        narrow_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {narrow_n}>"
 
         def helper(narrow):
             return narrow_helper if narrow else wgmma_helper if wide_wgmma else None

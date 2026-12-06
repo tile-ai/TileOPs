@@ -299,9 +299,10 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def desc_of(buf, offset, leading_byte_offset):
+        """The descriptor of a tile under the 128-byte swizzle: 8 rows 1024 bytes apart."""
         return T.call_extern(
             "uint64",
-            f"tileops::attn_desc<{leading_byte_offset}>",
+            f"tileops::attn_desc_swizzled<1, {leading_byte_offset}, 64>",
             buf.access_ptr("r", offset=offset),
         )
 
@@ -2156,7 +2157,7 @@ def _gqa_prefill_varlen_ws_kernel(
             args = (*args, rope_cos, rope_sin)
         # One consumer body serves every warpgroup: warpgroup wg is threadIdx.y, broadcast
         # from lane 0 so ptxas keeps what derives from it in uniform registers.
-        wg = T.call_extern("int32", "tileops::warp_uniform_int", T.get_thread_binding(1))
+        wg = T.shfl_sync(T.get_thread_binding(1), 0)
         if wg < wgs:
             if packs:
                 packed_consumer(wg, *args, Part=Part, Stat=Stat, Merge=Merge)

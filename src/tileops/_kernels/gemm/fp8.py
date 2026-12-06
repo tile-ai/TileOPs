@@ -520,10 +520,12 @@ def _fp8_ws_plain_step(
     if native_n:
         T.call_extern(
             "handle",
-            f"tileops::dense_wgmma_fp8_64x{native_n}_k128",
+            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32, "
+            f"{native_n}, 1>",
             acc.data,
             T.address_of(a_smem[slot, 0, 0]),
             T.address_of(b_smem[slot, 0, 0]),
+            0,
             ki > 0,
         )
     else:
@@ -596,9 +598,8 @@ def _gemm_fp8_ws_kernel(
 
         # One consumer warpgroup per 64 rows of the tile, beside the producer warpgroup.
         consumers = block_m // half_m
-        # ``dense_wgmma_helper.h`` issues the tile's own width for the widths it
-        # instantiates, under per-tensor scales, whose accumulator nothing else reads
-        # inside the mainloop.
+        # These widths issue the tile's own width through ``dense_wgmma_helper.h``, under
+        # per-tensor scales, whose accumulator nothing else reads inside the mainloop.
         native_widths = (176,)
         native_n = block_n if not block_scaled and block_n in native_widths else 0
 

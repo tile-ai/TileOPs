@@ -2,7 +2,7 @@
 
 // WGMMA, promotion and epilogue helpers of the FP8 M-grouped GEMM. The MXFP4
 // M-grouped GEMM also calls the descriptor (moe_fp8_wgmma_desc_lo,
-// kMoeFp8WgmmaDescHi), TMA store and row store helpers, so a change to those
+// kMoeFp8WgmmaDescHi) and row store helpers, so a change to those
 // changes both kernels. The promotion serves tiles whose columns span several
 // ``b`` scale rows.
 
@@ -13,6 +13,8 @@
 #include <tl_templates/cuda/intrin.h>
 
 #include <cute/arch/copy_sm90.hpp>
+
+#include "pack.h"
 
 namespace tileops {
 
@@ -119,42 +121,11 @@ __device__ __forceinline__ void moe_fp8_stsm_bf16_swizzled(
         warp_in_group * (kWgmmaMPerWarp * kSwizzleBytes) +
         m_offset * kSwizzleBytes + atom_offset * BlockM * kSwizzleBytes +
         row * 128 + col * 16);
-    __nv_bfloat162_raw const v0 =
-        __float22bfloat162_rn({accumulator[i * 4 + 0], accumulator[i * 4 + 1]});
-    __nv_bfloat162_raw const v1 =
-        __float22bfloat162_rn({accumulator[i * 4 + 2], accumulator[i * 4 + 3]});
-    cute::SM90_U32x2_STSM_N::copy((uint32_t(v0.x) | (uint32_t(v0.y) << 16)),
-                                  (uint32_t(v1.x) | (uint32_t(v1.y) << 16)),
-                                  *dst);
+    cute::SM90_U32x2_STSM_N::copy(
+        pack_f32x2<bfloat16_t>(accumulator[i * 4 + 0], accumulator[i * 4 + 1]),
+        pack_f32x2<bfloat16_t>(accumulator[i * 4 + 2], accumulator[i * 4 + 3]),
+        *dst);
   }
-}
-
-// One TMA store of a staged box to a rank-3 tensor at {x, y, z}; the box is
-// clipped at the tensor's extents. The caller commits the bulk group and waits
-// for it, so the wait can be deferred.
-TL_DEVICE void moe_fp8_tma_store_3d_issue(const CUtensorMap& descriptor,
-                                          void const* smem_ptr, int x, int y,
-                                          int z) {
-  uint64_t desc = reinterpret_cast<uint64_t>(&descriptor);
-  uint32_t src = smem_ptr_to_uint(smem_ptr);
-  asm volatile(
-      "cp.async.bulk.tensor.3d.global.shared::cta.bulk_group "
-      "[%0, {%2, %3, %4}], [%1];"
-      :
-      : "l"(desc), "r"(src), "r"(x), "r"(y), "r"(z)
-      : "memory");
-}
-
-TL_DEVICE void moe_fp8_tma_store_2d_issue(const CUtensorMap& descriptor,
-                                          void const* smem_ptr, int x, int y) {
-  uint64_t desc = reinterpret_cast<uint64_t>(&descriptor);
-  uint32_t src = smem_ptr_to_uint(smem_ptr);
-  asm volatile(
-      "cp.async.bulk.tensor.2d.global.shared::cta.bulk_group "
-      "[%0, {%2, %3}], [%1];"
-      :
-      : "l"(desc), "r"(src), "r"(x), "r"(y)
-      : "memory");
 }
 
 // Copy valid rows/columns from the swizzled tile in 16-byte chunks.
@@ -188,7 +159,8 @@ __device__ __forceinline__ void moe_fp8_store_rows_bf16_swizzled(
 
 // One float copied from global to shared memory by cp.async, so the issuing
 // thread does not wait for the load.
-TL_DEVICE void moe_fp8_cp_async_f32(void* smem_dst, void const* gmem_src) {
+__device__ __forceinline__ void moe_fp8_cp_async_f32(void* smem_dst,
+                                                     void const* gmem_src) {
   uint32_t dst = smem_ptr_to_uint(smem_dst);
   asm volatile("cp.async.ca.shared.global [%0], [%1], 4;"
                :
@@ -198,7 +170,7 @@ TL_DEVICE void moe_fp8_cp_async_f32(void* smem_dst, void const* gmem_src) {
 
 // Arrive on ``barrier`` once every cp.async this thread issued has landed. The
 // arrival does not raise the pending count, so the barrier's count includes it.
-TL_DEVICE void moe_fp8_cp_async_arrive(void* barrier) {
+__device__ __forceinline__ void moe_fp8_cp_async_arrive(void* barrier) {
   uint32_t bar = smem_ptr_to_uint(barrier);
   asm volatile("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];"
                :

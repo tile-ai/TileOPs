@@ -78,12 +78,7 @@ def _rms_norm_on_chip_kernel(M, N, eps, dtype, has_weight, cluster, held_vectors
                     # registers, so a CTA may leave once it has received every partial.
                     received = T.alloc_barrier([1])
                     if tx == 0:
-                        T.call_extern(
-                            "handle",
-                            "tileops::expect_partials",
-                            T.address_of(received[0]),
-                            4 * (cluster - 1),
-                        )
+                        T.mbarrier_arrive_expect_tx(received[0], 4 * (cluster - 1))
                     # Peers may write here once this CTA's barrier is initialized; their wait
                     # for that overlaps the loads below.
                     T.cluster_arrive_relaxed()

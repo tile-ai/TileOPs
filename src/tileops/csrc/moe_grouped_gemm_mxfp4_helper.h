@@ -11,6 +11,7 @@
 #include <tl_templates/cuda/intrin.h>
 
 #include "moe_grouped_gemm_fp8_helper.h"
+#include "pack.h"
 
 namespace tileops {
 
@@ -106,9 +107,8 @@ constexpr uint32_t kMxfp4BinadeHi = 0x08080808u;
 __device__ __forceinline__ uint32_t mxfp4_e2m1x4_e4m3(uint32_t codes,
                                                       uint2 row) {
   uint32_t const magnitude = __byte_perm(row.x, row.y, codes & 0x7777u);
-  // prmt itself: __byte_perm's runtime selector drops the sign-fill bit.
-  uint32_t signs;
-  asm("prmt.b32 %0, %1, %1, %2;" : "=r"(signs) : "r"(0x80808080u), "r"(codes));
+  // prmt, not __byte_perm: the runtime selector keeps its sign-fill bit.
+  uint32_t const signs = prmt(0x80808080u, 0x80808080u, codes);
   return magnitude | ((signs << 1) & 0x80808080u);
 }
 
@@ -122,14 +122,10 @@ __device__ __forceinline__ void mxfp4_e2m1x8_e4m3(uint32_t codes, uint2 row,
                                                   uint32_t& lo, uint32_t& hi) {
   uint32_t const magnitudes = codes & 0x77777777u;
   uint32_t const low_signs = codes << 4;
-  // prmt itself: __byte_perm masks each selector nibble to three bits again.
-  uint32_t lo_magnitudes, hi_magnitudes;
-  asm("prmt.b32 %0, %1, %2, %3;"
-      : "=r"(lo_magnitudes)
-      : "r"(row.x), "r"(row.y), "r"(magnitudes));
-  asm("prmt.b32 %0, %1, %2, %3;"
-      : "=r"(hi_magnitudes)
-      : "r"(row.x), "r"(row.y), "r"(magnitudes >> 16));
+  // prmt, not __byte_perm: __byte_perm masks each selector nibble to three bits
+  // again.
+  uint32_t const lo_magnitudes = prmt(row.x, row.y, magnitudes);
+  uint32_t const hi_magnitudes = prmt(row.x, row.y, magnitudes >> 16);
   lo = lo_magnitudes | (__byte_perm(low_signs, codes, 0x5140u) & 0x80808080u);
   hi = hi_magnitudes | (__byte_perm(low_signs, codes, 0x7362u) & 0x80808080u);
 }

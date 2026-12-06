@@ -5,6 +5,7 @@
 #include <tl_templates/cuda/intrin.h>
 #include <tl_templates/cuda/ldsm.h>
 
+#include "pack.h"
 #include "warp_uniform.h"
 
 namespace tileops {
@@ -73,44 +74,6 @@ __device__ __forceinline__ void mla_wgmma_tn_x48(float* accumulator, T* a_smem,
   tl::warpgroup_fence_operand(accumulator, M / 64 * 24);
 }
 
-#define TILEOPS_MLA_BWD_WGMMA(TAG, CT, DT)                                     \
-  __device__ __forceinline__ void mla_bwd_s_##TAG(float* acc, CT* q, CT* k,    \
-                                                  int accumulate) {            \
-    mla_wgmma_nt_x48<DT, 192, 64, 48>(acc, q, k, accumulate);                  \
-  }                                                                            \
-  __device__ __forceinline__ void mla_bwd_dp_##TAG(float* acc, CT* d_o, CT* v, \
-                                                   int accumulate) {           \
-    mla_wgmma_nt_x48<DT, 128, 64, 48>(acc, d_o, v, accumulate);                \
-  }                                                                            \
-  __device__ __forceinline__ void mla_bwd_dvt_##TAG(float* acc, CT* d_o,       \
-                                                    CT* p) {                   \
-    mla_wgmma_tn_x48<DT, 128>(acc, d_o, p);                                    \
-  }                                                                            \
-  __device__ __forceinline__ void mla_bwd_dkt_##TAG(float* acc, CT* q,         \
-                                                    CT* ds) {                  \
-    mla_wgmma_tn_x48<DT, 192>(acc, q, ds);                                     \
-  }
-
-TILEOPS_MLA_BWD_WGMMA(bf16, bfloat16_t, tl::DataType::kBFloat16)
-TILEOPS_MLA_BWD_WGMMA(fp16, half_t, tl::DataType::kFloat16)
-
-#undef TILEOPS_MLA_BWD_WGMMA
-
-}  // namespace tileops
-
-namespace tileops {
-
-__device__ __forceinline__ uint32_t mla_bwd_pack(float lo, float hi,
-                                                 bfloat16_t*) {
-  __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
-  return *reinterpret_cast<uint32_t*>(&v);
-}
-
-__device__ __forceinline__ uint32_t mla_bwd_pack(float lo, float hi, half_t*) {
-  __half2 v = __floats2half2_rn(lo, hi);
-  return *reinterpret_cast<uint32_t*>(&v);
-}
-
 // Store a warpgroup's 64 x 48 f32 accumulator (the n48 WGMMA layout) as 16-bit
 // values into a 64 x 48 tile with 32-byte swizzle, one stmatrix.x4 per 16 x 16
 // block: the accumulator's register quads are the four 8 x 8 matrices of a
@@ -128,21 +91,10 @@ __device__ __forceinline__ void mla_bwd_stsm_64x48(const float* accumulator,
 #pragma unroll
   for (int b = 0; b < 3; ++b) {
     const float* a = accumulator + 8 * b;
-    tl::ptx_stmatrix_m8n8_x4(base + b * 2048, mla_bwd_pack(a[0], a[1], tile),
-                             mla_bwd_pack(a[2], a[3], tile),
-                             mla_bwd_pack(a[4], a[5], tile),
-                             mla_bwd_pack(a[6], a[7], tile));
+    tl::ptx_stmatrix_m8n8_x4(
+        base + b * 2048, pack_f32x2<T>(a[0], a[1]), pack_f32x2<T>(a[2], a[3]),
+        pack_f32x2<T>(a[4], a[5]), pack_f32x2<T>(a[6], a[7]));
   }
-}
-
-__device__ __forceinline__ void mla_bwd_stsm_bf16(const float* accumulator,
-                                                  bfloat16_t* tile, int t) {
-  mla_bwd_stsm_64x48(accumulator, tile, t);
-}
-
-__device__ __forceinline__ void mla_bwd_stsm_fp16(const float* accumulator,
-                                                  half_t* tile, int t) {
-  mla_bwd_stsm_64x48(accumulator, tile, t);
 }
 
 }  // namespace tileops

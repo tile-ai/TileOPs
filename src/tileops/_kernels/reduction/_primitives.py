@@ -1065,7 +1065,7 @@ def _down_rows_cluster_kernel(
 
     @tilelang.jit(
         out_idx=[1],
-        compile_flags=csrc_include("streaming_load.h", "cluster_store.h", "nan_extrema.h"),
+        compile_flags=csrc_include("streaming_load.h", "cluster_partials.h", "nan_extrema.h"),
     )
     def _func():
         @T.prim_func

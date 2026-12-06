@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "l2_policy.h"
+
 namespace tileops {
 
 // Zeroes chunks [from, to) of the calling CTA's share of `buf`: chunk k is the
@@ -13,8 +15,7 @@ __device__ __forceinline__ void bulk_zero_chunks(void* buf, const void* zeros,
                                                  unsigned bytes, long long from,
                                                  long long to) {
   unsigned src = static_cast<unsigned>(__cvta_generic_to_shared(zeros));
-  uint64_t policy;
-  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(policy));
+  const uint64_t policy = l2_policy_evict_first();
   for (long long k = from; k < to; ++k) {
     char* dst = static_cast<char*>(buf) +
                 (k * gridDim.x + blockIdx.x) * static_cast<long long>(bytes);

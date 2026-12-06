@@ -375,7 +375,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
             # Leaves this step's WGMMAs in flight and retires the previous step's, which read
             # a_prev and the previous stage.
             T.wait_wgmma(1)
-            T.call_extern("handle", "tileops::w4a8_keep16", a_prev.data)
+            T.warpgroup_fence_operand(a_prev, num_regs=16)
             if kk > kfirst and tx % WARP_LANES == 0:
                 release_stage(empty, ci)
 
@@ -534,12 +534,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                     if tx == 0:
                                         # This CTA's barrier counts the whole tile: its own box
                                         # and the boxes the other CTAs multicast to it.
-                                        T.call_extern(
-                                            "handle",
-                                            "tileops::w4a8_expect_tx",
-                                            T.address_of(full[slot]),
-                                            block_m * step_k,
-                                        )
+                                        T.mbarrier_expect_tx(full[slot], block_m * step_k)
                                         T.call_extern(
                                             "handle",
                                             "tileops::w4a8_tma_multicast_2d",

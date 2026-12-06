@@ -10,32 +10,24 @@
 // + e % 4, in the nibble code repack_w4a8_weight defines; bit 3 is the sign.
 //
 // For a row with fp8 group scale s, Tm[i] = e4m3_rne(|s| * (i + 1)), i = 0..7.
-// dequant_step's plus fragment holds Tm[|q| - 1] where q * s > 0 and 0
+// w4a8_dequant_step's plus fragment holds Tm[|q| - 1] where q * s > 0 and 0
 // elsewhere, its minus fragment Tm[|q| - 1] where q * s < 0; with the minus
 // WGMMA issued at scale-a = -1, the weight entering the product is
 // e4m3_rne(q * s).
 
 #include <cuda_bf16.h>
 #include <tl_templates/cuda/barrier.h>
+#include <tl_templates/cuda/common.h>
 
 #include <cstdint>
 
+#include "pack.h"
+
 namespace tileops {
-namespace w4a8 {
 
 // Warp and warpgroup sizes: ISA facts.
-constexpr int kWarpLanes = 32;
-constexpr int kWarpgroupThreads = 128;
-
-__device__ __forceinline__ uint32_t shared_address(const void* p) {
-  return static_cast<uint32_t>(__cvta_generic_to_shared(p));
-}
-
-__device__ __forceinline__ uint32_t prmt(uint32_t a, uint32_t b, uint32_t sel) {
-  uint32_t d;
-  asm("prmt.b32 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(sel));
-  return d;
-}
+constexpr int kW4a8WarpLanes = 32;
+constexpr int kW4a8WarpgroupThreads = 128;
 
 // Per item: this lane builds the tables of group t % NG for its rows srow0 and
 // srow0 + 8 from the stage's raw scale bytes ([row][group], NG per row) at
@@ -44,8 +36,9 @@ __device__ __forceinline__ uint32_t prmt(uint32_t a, uint32_t b, uint32_t sel) {
 // with m <= 8 is exact in fp16, so the e4m3 conversion is the only rounding.
 // Returns 1 when any lane of the warp holds a negative scale.
 template <int NG>
-__device__ __forceinline__ int item_tables(uint32_t (&L)[5], const void* scales,
-                                           int stage_bytes, int srow0) {
+__device__ __forceinline__ int w4a8_item_tables(uint32_t (&L)[5],
+                                                const void* scales,
+                                                int stage_bytes, int srow0) {
   static_assert(NG == 1 || NG == 2 || NG == 4,
                 "one group per quad lane: NG is 1, 2 or 4");
   const uint8_t* sc = static_cast<const uint8_t*>(scales) + stage_bytes;
@@ -82,9 +75,10 @@ __device__ __forceinline__ int item_tables(uint32_t (&L)[5], const void* scales,
 // b1, a1 and b1 with entry 7 cleared, selector flips of a negative scale for
 // rows srow0 and srow0 + 8}.
 template <bool FLIP>
-__device__ __forceinline__ void group_tables(uint32_t (&G)[8],
-                                             const uint32_t (&L)[5], int gi) {
-  const int src = ((threadIdx.x % kWarpLanes) & ~3) | gi;
+__device__ __forceinline__ void w4a8_group_tables(uint32_t (&G)[8],
+                                                  const uint32_t (&L)[5],
+                                                  int gi) {
+  const int src = ((threadIdx.x % kW4a8WarpLanes) & ~3) | gi;
   G[0] = __shfl_sync(0xffffffffu, L[0], src);
   G[1] = __shfl_sync(0xffffffffu, L[1], src);
   G[2] = __shfl_sync(0xffffffffu, L[2], src);
@@ -107,29 +101,31 @@ __device__ __forceinline__ void group_tables(uint32_t (&G)[8],
 // compact last block has units_per_slice < UNITS. Issued as written, so a load
 // placed one slice ahead stays ahead.
 template <int UW, int SLICES, int UNITS, int UNIT_BYTES>
-__device__ __forceinline__ void load_slice(uint32_t (&v)[4], const void* ring,
-                                           int stage, int atom, int s2,
-                                           int units_per_slice) {
-  static_assert(UNIT_BYTES == kWarpLanes * sizeof(v),
+__device__ __forceinline__ void w4a8_load_slice(uint32_t (&v)[4],
+                                                const void* ring, int stage,
+                                                int atom, int s2,
+                                                int units_per_slice) {
+  static_assert(UNIT_BYTES == kW4a8WarpLanes * sizeof(v),
                 "a unit is one 16-byte vector load per lane");
   const uint8_t* p =
       static_cast<const uint8_t*>(ring) +
       ((long)stage * UW * SLICES * UNITS + (atom / UNITS) * SLICES * UNITS +
        s2 * units_per_slice + (atom % UNITS)) *
           UNIT_BYTES +
-      (threadIdx.x % kWarpLanes) * sizeof(v);
+      (threadIdx.x % kW4a8WarpLanes) * sizeof(v);
   asm volatile("ld.shared.v4.u32 {%0,%1,%2,%3}, [%4];"
                : "=r"(v[0]), "=r"(v[1]), "=r"(v[2]), "=r"(v[3])
-               : "r"(shared_address(p)));
+               : "r"(smem_ptr_to_uint(p)));
 }
 
 // Plus (f[0..3]) and minus (f[4..7]) A fragments of K32 step pp (0 or 1) of a
 // loaded slice. A selector nibble with bit 3 set makes PRMT replicate a table
 // byte's sign bit, 0 for every entry, so the other sign's nibbles give 0x00.
 template <bool FLIP>
-__device__ __forceinline__ void dequant_step(uint32_t* f,
-                                             const uint32_t (&v)[4],
-                                             const uint32_t (&G)[8], int pp) {
+__device__ __forceinline__ void w4a8_dequant_step(uint32_t* f,
+                                                  const uint32_t (&v)[4],
+                                                  const uint32_t (&G)[8],
+                                                  int pp) {
   const uint32_t w0 = pp ? v[2] : v[0], w1 = pp ? v[3] : v[1];
   const uint32_t a0 = G[0], a1 = G[1], b0 = G[2], b1 = G[3], pa1 = G[4],
                  pb1 = G[5];
@@ -160,39 +156,29 @@ __device__ __forceinline__ void dequant_step(uint32_t* f,
   }
 }
 
-// Warpgroup index broadcast from lane 0: provably warp-uniform, so WGMMA
-// descriptor arithmetic that depends on it stays in uniform registers.
-__device__ __forceinline__ int warpgroup_uniform() {
-  return __shfl_sync(0xffffffffu,
-                     static_cast<int>(threadIdx.x) / kWarpgroupThreads, 0);
-}
-
 // K-major, 128-byte-swizzled B descriptor (LBO 16 B, SBO 1024 B) of a shared
 // buffer.
 template <typename Desc>
-__device__ __forceinline__ void swizzled_descriptor(Desc& d, const void* smem) {
-  const uint32_t a = __shfl_sync(0xffffffffu, shared_address(smem), 0);
+__device__ __forceinline__ void w4a8_swizzled_descriptor(Desc& d,
+                                                         const void* smem) {
+  const uint32_t a = __shfl_sync(0xffffffffu, smem_ptr_to_uint(smem), 0);
   d.desc_ = (uint64_t)((a >> 4) & 0x3FFF) | ((uint64_t)1 << 16) |
             ((uint64_t)(1024 >> 4) << 32) | ((uint64_t)1 << 62);
 }
 
 // Slices [s0, s0 + nsl) of a compact last row block of `units` units
-// (units * UNIT_BYTES * nsl contiguous bytes) into the stage at shared address
-// ring + stage_bytes, completing on `bar`'s transaction count.
+// (units * UNIT_BYTES * nsl contiguous bytes) into the stage at
+// byte stage_bytes of ring, completing on `bar`'s transaction count.
 template <int UNIT_BYTES>
-__device__ __forceinline__ void load_compact_block(uint32_t ring,
-                                                   long stage_bytes,
-                                                   const void* block, int s0,
-                                                   int nsl, int units,
-                                                   Barrier* bar) {
-  const uint32_t b = shared_address(bar);
+__device__ __forceinline__ void w4a8_load_compact_block(
+    const void* ring, long stage_bytes, const void* block, int s0, int nsl,
+    int units, Barrier* bar) {
+  const uint32_t b = smem_ptr_to_uint(bar);
   const uint32_t bytes = (uint32_t)(nsl * units * UNIT_BYTES);
-  asm volatile(
-      "mbarrier.expect_tx.relaxed.cta.shared::cta.b64 [%0], %1;" ::"r"(b),
-      "r"(bytes));
+  bar->expect_transaction(bytes);
   asm volatile(
       "cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], "
-      "[%1], %2, [%3];" ::"r"(ring + (uint32_t)stage_bytes),
+      "[%1], %2, [%3];" ::"r"(smem_ptr_to_uint(ring) + (uint32_t)stage_bytes),
       "l"(static_cast<const uint8_t*>(block) + (long)s0 * units * UNIT_BYTES),
       "r"(bytes), "r"(b)
       : "memory");
@@ -204,18 +190,18 @@ __device__ __forceinline__ void load_compact_block(uint32_t ring,
 // past nrows read row nrows - 1, whose outputs are never stored; the loads stay
 // unconditional so they issue early.
 template <int ROWS, int NG>
-__device__ __forceinline__ void load_item_scales(
-    uint32_t (&r)[ROWS / kWarpLanes], const void* gs_, int groups, int item,
+__device__ __forceinline__ void w4a8_load_item_scales(
+    uint32_t (&r)[ROWS / kW4a8WarpLanes], const void* gs_, int groups, int item,
     int nchunk, int nrows) {
   static_assert(NG <= sizeof(r[0]), "a row's NG scale bytes fill one word");
   const uint8_t* gs = static_cast<const uint8_t*>(gs_);
-  const int lane = threadIdx.x % kWarpLanes;
+  const int lane = threadIdx.x % kW4a8WarpLanes;
   const int tile = item / nchunk, g0 = (item - tile * nchunk) * NG;
   const int row0 = tile * ROWS;
   const int ng = min(NG, groups - g0);
 #pragma unroll
-  for (int h = 0; h < ROWS / kWarpLanes; ++h) {
-    const int row = min(row0 + h * kWarpLanes + lane, nrows - 1);
+  for (int h = 0; h < ROWS / kW4a8WarpLanes; ++h) {
+    const int row = min(row0 + h * kW4a8WarpLanes + lane, nrows - 1);
     const uint8_t* q = gs + (long)row * groups + g0;
     uint32_t v = 0;
 #pragma unroll
@@ -225,16 +211,16 @@ __device__ __forceinline__ void load_item_scales(
   }
 }
 
-// Writes load_item_scales' words as the stage's [row][NG] scale bytes.
+// Writes w4a8_load_item_scales' words as the stage's [row][NG] scale bytes.
 template <int ROWS, int NG>
-__device__ __forceinline__ void store_item_scales(
-    void* sc_, const uint32_t (&r)[ROWS / kWarpLanes]) {
+__device__ __forceinline__ void w4a8_store_item_scales(
+    void* sc_, const uint32_t (&r)[ROWS / kW4a8WarpLanes]) {
   static_assert(NG == 1 || NG == 2 || NG == 4, "NG is 1, 2 or 4");
   uint8_t* sc = static_cast<uint8_t*>(sc_);
-  const int lane = threadIdx.x % kWarpLanes;
+  const int lane = threadIdx.x % kW4a8WarpLanes;
 #pragma unroll
-  for (int h = 0; h < ROWS / kWarpLanes; ++h) {
-    const int row = h * kWarpLanes + lane;
+  for (int h = 0; h < ROWS / kW4a8WarpLanes; ++h) {
+    const int row = h * kW4a8WarpLanes + lane;
     if constexpr (NG == 4)
       reinterpret_cast<uint32_t*>(sc)[row] = r[h];
     else if constexpr (NG == 2)
@@ -246,7 +232,7 @@ __device__ __forceinline__ void store_item_scales(
 
 // One element of `base`, loaded through the read-only path and issued where it
 // is written.
-__device__ __forceinline__ float load_early(const float* base, int idx) {
+__device__ __forceinline__ float w4a8_load_early(const float* base, int idx) {
   float v;
   asm volatile("ld.global.nc.f32 %0, [%1];" : "=f"(v) : "l"(base + idx));
   return v;
@@ -258,11 +244,11 @@ __device__ __forceinline__ float load_early(const float* base, int idx) {
 // barriers `bar_id` of its threads, then writes 16-byte row pieces of tokens
 // < M and rows < N.
 template <int NT, int STRIDE>
-__device__ __forceinline__ void store_staged(const float (&v)[NT / 2],
-                                             void* out_, int M, int N,
-                                             long row0, int rl0, float ch0,
-                                             float ch1, const float* as_s,
-                                             void* stage_, int bar_id) {
+__device__ __forceinline__ void w4a8_store_staged(const float (&v)[NT / 2],
+                                                  void* out_, int M, int N,
+                                                  long row0, int rl0, float ch0,
+                                                  float ch1, const float* as_s,
+                                                  void* stage_, int bar_id) {
   constexpr int kWgmmaRows = 64;  // M extent of the FP8 WGMMA instruction.
   constexpr int kPieceRows = sizeof(uint4) / sizeof(__nv_bfloat16);
   constexpr int kPieces = kWgmmaRows / kPieceRows;
@@ -270,16 +256,16 @@ __device__ __forceinline__ void store_staged(const float (&v)[NT / 2],
                 "a staged token row holds the tile's rows in 16-byte pieces");
   __nv_bfloat16* out = static_cast<__nv_bfloat16*>(out_);
   __nv_bfloat16* stage = static_cast<__nv_bfloat16*>(stage_);
-  const int tw = threadIdx.x % kWarpgroupThreads, t = threadIdx.x % 4;
-  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kWarpgroupThreads));
+  const int tw = threadIdx.x % kW4a8WarpgroupThreads, t = threadIdx.x % 4;
+  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kW4a8WarpgroupThreads));
 #pragma unroll
   for (int c = 0; c < NT / 2; ++c) {
     const int tok = (c >> 2) * 8 + 2 * t + (c & 1);
     stage[tok * STRIDE + rl0 + 8 * ((c >> 1) & 1)] =
         __float2bfloat16_rn(v[c] * ((c & 2) ? ch1 : ch0) * as_s[tok]);
   }
-  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kWarpgroupThreads));
-  for (int j = tw; j < NT * kPieces; j += kWarpgroupThreads) {
+  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kW4a8WarpgroupThreads));
+  for (int j = tw; j < NT * kPieces; j += kW4a8WarpgroupThreads) {
     const int tok = j / kPieces, piece = j % kPieces;
     if (tok < M && row0 + piece * kPieceRows < N)
       *reinterpret_cast<uint4*>(out + (long)tok * N + row0 +
@@ -293,19 +279,20 @@ __device__ __forceinline__ void store_staged(const float (&v)[NT / 2],
 // shared or global. The caller's CTA barriers order the slot's writes and
 // reads.
 template <int NT>
-__device__ __forceinline__ void park(float* slot, const float (&v)[NT / 2]) {
+__device__ __forceinline__ void w4a8_park(float* slot,
+                                          const float (&v)[NT / 2]) {
   float4* d = reinterpret_cast<float4*>(
-      slot + (threadIdx.x % kWarpgroupThreads) * (NT / 2));
+      slot + (threadIdx.x % kW4a8WarpgroupThreads) * (NT / 2));
 #pragma unroll
   for (int q = 0; q < NT / 8; ++q)
     d[q] = make_float4(v[4 * q], v[4 * q + 1], v[4 * q + 2], v[4 * q + 3]);
 }
-// Adds a slot park wrote into sum.
+// Adds a slot w4a8_park wrote into sum.
 template <int NT>
-__device__ __forceinline__ void add_parked(float (&sum)[NT / 2],
-                                           const float* slot) {
+__device__ __forceinline__ void w4a8_add_parked(float (&sum)[NT / 2],
+                                                const float* slot) {
   const float4* s = reinterpret_cast<const float4*>(
-      slot + (threadIdx.x % kWarpgroupThreads) * (NT / 2));
+      slot + (threadIdx.x % kW4a8WarpgroupThreads) * (NT / 2));
 #pragma unroll
   for (int q = 0; q < NT / 8; ++q) {
     const float4 x = s[q];
@@ -320,16 +307,17 @@ __device__ __forceinline__ void add_parked(float (&sum)[NT / 2],
 // to the global slot, then sets `flag` to 1 with release semantics. A CTA
 // publishes at most once per launch, and only the owner reads its flag.
 template <int NT>
-__device__ __forceinline__ void publish(float* slot, int* flag,
-                                        const float (&v)[NT / 2], int bar_id) {
-  const int tw = threadIdx.x % kWarpgroupThreads;
+__device__ __forceinline__ void w4a8_publish(float* slot, int* flag,
+                                             const float (&v)[NT / 2],
+                                             int bar_id) {
+  const int tw = threadIdx.x % kW4a8WarpgroupThreads;
   float4* d = reinterpret_cast<float4*>(slot + tw * (NT / 2));
 #pragma unroll
   for (int q = 0; q < NT / 8; ++q)
     __stcg(d + q,
            make_float4(v[4 * q], v[4 * q + 1], v[4 * q + 2], v[4 * q + 3]));
   __threadfence();
-  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kWarpgroupThreads)
+  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kW4a8WarpgroupThreads)
                : "memory");
   if (tw == 0)
     asm volatile("st.release.gpu.global.b32 [%0], %1;" ::"l"(flag), "r"(1)
@@ -341,11 +329,12 @@ __device__ __forceinline__ void publish(float* slot, int* flag,
 // clears it to 0, so the flags are zero again when the launch ends and a
 // captured graph replays without resetting them.
 template <int NT>
-__device__ __forceinline__ void receive_all(float (&sum)[NT / 2],
-                                            const float* xs, int* xf, int item0,
-                                            int items, int ctas, int cid,
-                                            int uw, int sub, int bar_id) {
-  const int tw = threadIdx.x % kWarpgroupThreads;
+__device__ __forceinline__ void w4a8_receive_all(float (&sum)[NT / 2],
+                                                 const float* xs, int* xf,
+                                                 int item0, int items, int ctas,
+                                                 int cid, int uw, int sub,
+                                                 int bar_id) {
+  const int tw = threadIdx.x % kW4a8WarpgroupThreads;
   int c = (int)((long)item0 * ctas / items);
   while ((long)(c + 1) * items / ctas <= item0) ++c;
   while ((long)c * items / ctas > item0) --c;
@@ -361,10 +350,10 @@ __device__ __forceinline__ void receive_all(float (&sum)[NT / 2],
       } while (seen != 1);
       *flag = 0;
     }
-    asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kWarpgroupThreads)
+    asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kW4a8WarpgroupThreads)
                  : "memory");
     const float4* s = reinterpret_cast<const float4*>(
-        xs + ((long)c * uw + sub) * kWarpgroupThreads * (NT / 2) +
+        xs + ((long)c * uw + sub) * kW4a8WarpgroupThreads * (NT / 2) +
         tw * (NT / 2));
 #pragma unroll
     for (int q = 0; q < NT / 8; ++q) {
@@ -377,5 +366,4 @@ __device__ __forceinline__ void receive_all(float (&sum)[NT / 2],
   }
 }
 
-}  // namespace w4a8
 }  // namespace tileops

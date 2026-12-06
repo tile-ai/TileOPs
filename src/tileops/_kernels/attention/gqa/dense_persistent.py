@@ -160,7 +160,7 @@ def _persistent_tiles(
 @tilelang.jit(
     out_idx=[3],
     pass_configs=PASS_CONFIGS,
-    compile_flags=[*COMPILE_FLAGS, *csrc_include("warp_uniform.h", "value_wait_anchor.h")],
+    compile_flags=[*COMPILE_FLAGS, *csrc_include("value_wait_anchor.h")],
 )
 def _gqa_dense_ws_persistent_kernel(
     B,
@@ -349,10 +349,10 @@ def _gqa_dense_ws_persistent_kernel(
             # before q_free hands the slot to the tile after next.
             # Broadcast from lane 0 so that ptxas keeps the ring stages, parities and the
             # descriptors derived from them in uniform registers.
-            q0 = T.call_extern("int32", "tileops::warp_uniform_int", meta[qs, 0])
-            eff = T.call_extern("int32", "tileops::warp_uniform_int", meta[qs, 1])
-            head = T.call_extern("int32", "tileops::warp_uniform_int", meta[qs, 2])
-            batch = T.call_extern("int32", "tileops::warp_uniform_int", meta[qs, 3])
+            q0 = T.shfl_sync(meta[qs, 0], 0)
+            eff = T.shfl_sync(meta[qs, 1], 0)
+            head = T.shfl_sync(meta[qs, 2], 0)
+            batch = T.shfl_sync(meta[qs, 3], 0)
             for i in T.Parallel(half):
                 limit[i] = q0 + r0 + i + causal_offset
 

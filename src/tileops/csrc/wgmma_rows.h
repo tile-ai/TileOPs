@@ -5,17 +5,13 @@
 // 4-byte writes; exchanging values within each quad of lanes lets every lane
 // store 16 contiguous bytes instead.
 
+#include "pack.h"
+
 namespace tileops {
 
 __device__ __forceinline__ unsigned pick4(unsigned a, unsigned b, unsigned c,
                                           unsigned d, int k) {
   return k == 0 ? a : k == 1 ? b : k == 2 ? c : d;
-}
-
-template <typename T>
-__device__ __forceinline__ unsigned pack2(float x, float y) {
-  T v[2] = {T(x), T(y)};
-  return *reinterpret_cast<unsigned*>(v);
 }
 
 // One warpgroup writes its 64 x 128 f32 WGMMA accumulator `acc` into `out` (its
@@ -39,7 +35,7 @@ __device__ __forceinline__ void store_acc_rows(const float* acc, T* out,
 #pragma unroll
       for (int k = 0; k < 4; ++k) {
         int e = (4 * c4 + k) * 4 + 2 * h;
-        v[k] = pack2<T>(acc[e], acc[e + 1]);
+        v[k] = pack_f32x2<T>(acc[e], acc[e + 1]);
       }
       // Lane m of a quad holds columns 2m, 2m + 1 of group 4 c4 + k; after the
       // exchange lane q holds all eight columns of group 4 c4 + q.

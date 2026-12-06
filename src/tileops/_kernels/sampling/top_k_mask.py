@@ -20,7 +20,9 @@ def _top_k_mask_kernel(batch: int, vocab: int, dtype: str):
     """Build the top-k mask of ``batch`` rows of ``vocab`` logits."""
     n = batch * vocab
 
-    @tilelang.jit(compile_flags=csrc_include("streaming_load.h", "top_k_mask_helper.h"))
+    @tilelang.jit(
+        compile_flags=csrc_include("streaming_load.h", "cluster_partials.h", "top_k_mask_helper.h")
+    )
     def _top_k_mask_func(threads: int, cluster: int, slots: int):
         rows = key_select(vocab, dtype, threads, cluster, slots)
         words, held, halves = rows.words, rows.held, rows.halves

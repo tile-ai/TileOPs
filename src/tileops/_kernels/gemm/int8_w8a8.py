@@ -116,7 +116,8 @@ def _mma_step(a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, 
     if native_n:
         T.call_extern(
             "handle",
-            f"tileops::dense_wgmma_s8_64xN<{native_n}, {a_smem.shape[2] // 128}>",
+            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kInt8, tl::DataType::kInt32, "
+            f"{native_n}, {a_smem.shape[2] // 128}>",
             acc.data,
             T.address_of(a_smem[0, 0, 0]),
             T.address_of(b_smem[0, 0, 0]),
@@ -288,7 +289,7 @@ def _gemm_int8_ws_kernel(
         store_rows = block_m if stage_store else 1
         # The consumer's epilogue staging barrier.
         bar = CONSUMER_BAR_WG0
-        # These widths run one WGMMA of their own width through dense_wgmma_s8_64xN.
+        # These widths run one WGMMA of their own width through dense_wgmma_8bit_64xN.
         native_n = block_n if block_n in (96, 160) else 0
 
         def consumer_acc_layout(buf):
@@ -483,7 +484,7 @@ def _gemm_int8_pingpong_kernel(
     turn, so one consumer's epilogue runs under the other's mainloop.
 
     Tiles are 128 or 192 wide (:func:`int8_pingpong_grid`); the 192-wide tile and the
-    narrow tiles issue one WGMMA of their own width through ``dense_wgmma_s8_64xN``. Every
+    narrow tiles issue one WGMMA of their own width through ``dense_wgmma_8bit_64xN``. Every
     tile leaves through the TMA store, which drops what an M / N tail puts past the output.
 
     Returns:
@@ -525,7 +526,8 @@ def _gemm_int8_pingpong_kernel(
             if native:
                 T.call_extern(
                     "handle",
-                    f"tileops::dense_wgmma_s8_64xN<{width}, 1>",
+                    "tileops::dense_wgmma_8bit_64xN<tl::DataType::kInt8, tl::DataType::kInt32, "
+                    f"{width}, 1>",
                     acc.data,
                     T.address_of(a_ring[slot, 0, 0]),
                     T.address_of(b_ring[slot, 0, 0]),

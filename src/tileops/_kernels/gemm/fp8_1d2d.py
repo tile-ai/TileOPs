@@ -166,7 +166,7 @@ def _gemm_fp8_1d2d_kernel(
             "-O3",
             "--use_fast_math",
             "-DENABLE_BF16",
-            *csrc_include("fp8_1d2d_helper.h"),
+            *csrc_include("dense_wgmma_helper.h", "fp8_1d2d_helper.h", "tma_store.h"),
         ],
     )
     def kernel_func(
@@ -182,10 +182,13 @@ def _gemm_fp8_1d2d_kernel(
             raise ValueError(f"group_size_m must be positive, got {group_size_m}")
         if num_stages < 1:
             raise ValueError(f"num_stages must be positive, got {num_stages}")
-        wgmma_helper = f"tileops::fp8_gemm_wgmma_64x128_by_128x{block_n}"
-        promotion_helper = f"tileops::fp8_gemm_1d2d_promote_64x{block_n}"
-        global_store_helper = f"tileops::fp8_gemm_raw_acc_store_global_64x{block_n}_v2"
-        smem_store_helper = f"tileops::fp8_gemm_raw_acc_stsm_bf16_64x{block_n}"
+        wgmma_helper = (
+            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32, "
+            f"{block_n}, 1>"
+        )
+        promotion_helper = f"tileops::fp8_gemm_1d2d_promote<{block_n}>"
+        global_store_helper = f"tileops::fp8_gemm_raw_acc_store_global_vec2<{block_n}>"
+        smem_store_helper = f"tileops::fp8_gemm_raw_acc_stsm_bf16<{block_n}>"
         fragment_regs = (half_m * block_n) // 128
         num_pid_m = -(-m // block_m)
         num_pid_n = -(-n // block_n)
@@ -259,6 +262,8 @@ def _gemm_fp8_1d2d_kernel(
                                 partial.data,
                                 T.address_of(a_shared[slot, row, 0]),
                                 T.address_of(b_shared[slot, 0, 0]),
+                                0,
+                                0,
                             )
                             T.wait_wgmma(0)
                             # Nothing reads the stage past here; releasing it before
@@ -296,7 +301,7 @@ def _gemm_fp8_1d2d_kernel(
                             )
                             T.call_extern(
                                 "handle",
-                                "tileops::fp8_tma_store_2d_issue",
+                                "tileops::tma_store_2d_issue",
                                 output_desc,
                                 T.address_of(shared_c[0, 0]),
                                 n_start,
@@ -544,7 +549,10 @@ def _gemm_fp8_block128_wave_kernel(
         pass_configs={
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
         },
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("fp8_1d2d_helper.h")],
+        compile_flags=[
+            *CUDA_BF16_COMPILE_FLAGS,
+            *csrc_include("fp8_1d2d_helper.h", "cluster_partials.h", "tma_store.h"),
+        ],
     )
     def _gemm_fp8_block128_wave_func(
         block_n: int = 128,
@@ -572,7 +580,7 @@ def _gemm_fp8_block128_wave_kernel(
         if k_split == 2 and (waves != 1 or scale_span or scale_b_per_row):
             raise ValueError("k_split=2 needs waves=1, no scale_span and 128x128 scale_b blocks")
         if k_split == 2 and block_n != 112:
-            raise ValueError(f"k_split=2 instantiates block_n=112 only, got {block_n}")
+            raise ValueError(f"k_split=2 takes block_n=112 only, got {block_n}")
         if k_blocks % (k_split * scale_group):
             raise ValueError(
                 f"k_split={k_split} needs whole scale groups of {scale_group} K blocks per "
@@ -600,7 +608,7 @@ def _gemm_fp8_block128_wave_kernel(
             raise ValueError(f"group_size_m must be positive, got {group_size_m}")
         if num_stages < 1:
             raise ValueError(f"num_stages must be positive, got {num_stages}")
-        # The widths ``fp8_1d2d_helper.h`` instantiates a wave WGMMA for. A 64- or
+        # The widths the wave kernel takes. A 64- or
         # 128-wide tile reads one B-scale block; a 192-wide tile starts at a multiple
         # of 64 and spans two: columns below ``former`` take the first, the rest the
         # second. A 112-wide tile starts at a multiple of 16 in a B-scale block and spans
@@ -721,7 +729,7 @@ def _gemm_fp8_block128_wave_kernel(
             """Issue one 128-row wave's WGMMA over a K block into ``partial``."""
             T.call_extern(
                 "handle",
-                f"tileops::fp8_wave_wgmma_64x{block_n}",
+                f"tileops::fp8_wave_wgmma_64xN<{block_n}>",
                 partial.data,
                 T.access_ptr(a_wave[slot, 0, 0], "r", wave_m * block_k),
                 T.access_ptr(b_smem[slot, 0, 0], "r", block_n * block_k),
@@ -797,7 +805,7 @@ def _gemm_fp8_block128_wave_kernel(
             if three_sb:
                 T.call_extern(
                     "handle",
-                    f"tileops::fp8_wave_fold_three_{block_n}_{split}",
+                    f"tileops::fp8_wave_fold_three<{block_n}, {split}>",
                     final.data,
                     partial.data,
                     row_scales[0].data,
@@ -807,7 +815,7 @@ def _gemm_fp8_block128_wave_kernel(
             elif split_sb:
                 T.call_extern(
                     "handle",
-                    f"tileops::fp8_wave_fold_split_{block_n}",
+                    f"tileops::fp8_wave_fold_split<{block_n}>",
                     final.data,
                     partial.data,
                     row_scales[0].data,
@@ -817,7 +825,7 @@ def _gemm_fp8_block128_wave_kernel(
             elif scale_b_per_row:
                 T.call_extern(
                     "handle",
-                    f"tileops::fp8_wave_fold_per_column_{block_n}x{scale_group}",
+                    f"tileops::fp8_wave_fold_per_column<{block_n}, {scale_group}>",
                     final.data,
                     partial.data,
                     row_scales[0].data,
@@ -848,19 +856,9 @@ def _gemm_fp8_block128_wave_kernel(
                 for col in T.unroll(scale_group, unroll_factor=dispatch_unroll if split else None):
                     # Every consumer thread holds the same counters; the broadcast lets the
                     # compiler keep what derives from them in uniform registers.
-                    slot = T.call_extern(
-                        "int32", "tileops::fp8_uniform", T.cast(counters[0] % num_stages, "int32")
-                    )
-                    buf = T.call_extern(
-                        "int32",
-                        "tileops::fp8_uniform",
-                        T.cast(counters[1] % scale_buffers, "int32"),
-                    )
-                    buf_b = T.call_extern(
-                        "int32",
-                        "tileops::fp8_uniform",
-                        T.cast(counters[1] % scale_b_buffers, "int32"),
-                    )
+                    slot = T.shfl_sync(T.cast(counters[0] % num_stages, "int32"), 0)
+                    buf = T.shfl_sync(T.cast(counters[1] % scale_buffers, "int32"), 0)
+                    buf_b = T.shfl_sync(T.cast(counters[1] % scale_b_buffers, "int32"), 0)
                     T.barrier_wait(full[slot], (counters[0] // num_stages) & 1)
                     wave_step(
                         partial,
@@ -928,7 +926,7 @@ def _gemm_fp8_block128_wave_kernel(
                 T.mbarrier_wait_parity(received[0], 0)
                 T.call_extern(
                     "handle",
-                    f"tileops::fp8_wave_add_half_{block_n}",
+                    f"tileops::add_partials<{block_n // 2}>",
                     final.data,
                     T.address_of(landing[0, 0, 0]),
                     tx % (consumer_threads // 2),
@@ -938,7 +936,7 @@ def _gemm_fp8_block128_wave_kernel(
                 T.cluster_wait()
                 T.call_extern(
                     "handle",
-                    f"tileops::fp8_wave_send_half_{block_n}",
+                    f"tileops::send_partials<{block_n // 2}>",
                     final.data,
                     T.address_of(landing[0, 0, 0]),
                     T.address_of(received[0]),
@@ -987,7 +985,7 @@ def _gemm_fp8_block128_wave_kernel(
                 c_smem0 = T.alloc_shared((wave_m, block_n), "bfloat16")
                 c_smem1 = T.alloc_shared((wave_m, block_n), "bfloat16") if waves == 2 else None
                 if k_split == 2:
-                    # The peer's partial of this CTA's 64 rows; see ``fp8_wave_send_half``.
+                    # The peer's partial of this CTA's 64 rows; see ``send_partials``.
                     landing = T.alloc_shared((block_n // 8, consumer_threads // 2, 4), "float32")
                 partial = T.alloc_fragment((wave_m, block_n), "float32")
                 final0 = T.alloc_fragment((wave_m, block_n), "float32")
@@ -1046,7 +1044,7 @@ def _gemm_fp8_block128_wave_kernel(
                     if tx == 0:
                         T.call_extern(
                             "handle",
-                            f"tileops::fp8_wave_expect_half_{block_n}",
+                            f"tileops::expect_peer_partials<{block_n // 2}>",
                             T.address_of(received[0]),
                             T.address_of(landing[0, 0, 0]),
                         )
@@ -1185,7 +1183,7 @@ def _gemm_fp8_block128_wave_kernel(
                     counters[1] = 0
                     # The consumer warpgroup, broadcast from lane 0 once: the compiler keeps
                     # it, and the A descriptors derived from it, in uniform registers.
-                    consumer_wg[0] = T.call_extern("int32", "tileops::fp8_uniform", tx // 128)
+                    consumer_wg[0] = T.shfl_sync(tx // 128, 0)
                     for w in T.serial(max_tiles):
                         flat_id = T.int32(positions) * w + position
                         if flat_id < total_tiles:
@@ -1236,7 +1234,7 @@ def _gemm_fp8_block128_wave_kernel(
                                 )
                                 T.call_extern(
                                     "handle",
-                                    "tileops::fp8_tma_store_2d_issue",
+                                    "tileops::tma_store_2d_issue",
                                     c_half,
                                     T.address_of(c_smem0[rank * half_m, 0]),
                                     n_start,

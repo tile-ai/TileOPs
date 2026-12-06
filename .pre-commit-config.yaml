@@ -83,7 +83,7 @@ repos:
         name: TileLang idiom lint
         entry: python scripts/lint/tilelang_idioms_lint.py
         language: python
-        files: ^(src/tileops|tests|benchmarks|workloads)/.*\.py$
+        files: ^((src/tileops|tests|benchmarks|workloads)/.*\.py|src/tileops/csrc/.*\.(h|cuh|hpp))$
 
       - id: import-boundary-lint
         name: layer and package import boundary lint

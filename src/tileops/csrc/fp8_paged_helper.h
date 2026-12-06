@@ -9,7 +9,7 @@ namespace tileops {
 // The 16-bit pair that e4m3 bytes b0 (low) and b1 convert to, packed as one
 // word.
 template <typename OutT>
-TL_DEVICE uint32_t fp8x2_to_wide(uint32_t bytes) {
+__device__ __forceinline__ uint32_t fp8x2_to_wide(uint32_t bytes) {
   __half2_raw const f16 = __nv_cvt_fp8x2_to_halfraw2(
       static_cast<__nv_fp8x2_storage_t>(bytes), __NV_E4M3);
   if constexpr (std::is_same_v<OutT, half_t>) {
@@ -25,8 +25,8 @@ TL_DEVICE uint32_t fp8x2_to_wide(uint32_t bytes) {
 // `lo_chunk` and `lo_chunk + 1` of the 128-byte row at `dst_row`, chunks
 // swizzled by row j % 8.
 template <typename OutT>
-TL_DEVICE void fp8x16_to_wide_store(uint4 raw, char* dst_row, int lo_chunk,
-                                    int j) {
+__device__ __forceinline__ void fp8x16_to_wide_store(uint4 raw, char* dst_row,
+                                                     int lo_chunk, int j) {
   uint4 const lo_words =
       make_uint4(fp8x2_to_wide<OutT>(raw.x), fp8x2_to_wide<OutT>(raw.x >> 16),
                  fp8x2_to_wide<OutT>(raw.y), fp8x2_to_wide<OutT>(raw.y >> 16));
@@ -39,8 +39,8 @@ TL_DEVICE void fp8x16_to_wide_store(uint4 raw, char* dst_row, int lo_chunk,
 }
 
 template <int ROWS, int THREADS, typename OutT, bool CUT>
-TL_DEVICE void fp8_tile_to_wide_rows(const char* in, char* out, int t,
-                                     int valid_rows) {
+__device__ __forceinline__ void fp8_tile_to_wide_rows(const char* in, char* out,
+                                                      int t, int valid_rows) {
   // THREADS is a multiple of 8, so a thread keeps one column chunk and steps
   // down THREADS / 8 rows at a time.
   int const c = t & 7;
@@ -73,8 +73,9 @@ TL_DEVICE void fp8_tile_to_wide_rows(const char* in, char* out, int t,
 // t / 8, t / 8 + THREADS / 8, ...; a row at or past `valid_rows` is written as
 // zero, so a stale page row cannot reach the value product.
 template <int ROWS, int THREADS, typename OutT>
-TL_DEVICE void fp8_tile_to_wide_sw128(const void* src, void* dst, int t,
-                                      int valid_rows) {
+__device__ __forceinline__ void fp8_tile_to_wide_sw128(const void* src,
+                                                       void* dst, int t,
+                                                       int valid_rows) {
   static_assert(sizeof(OutT) == 2, "the converted tile is 16-bit");
   static_assert(THREADS % 8 == 0, "a thread keeps one 16-byte column chunk");
   const char* in = static_cast<const char*>(src);
@@ -90,8 +91,8 @@ TL_DEVICE void fp8_tile_to_wide_sw128(const void* src, void* dst, int t,
 // whole share of the tile: every load is issued before the first conversion,
 // so the loads' latencies overlap instead of each stalling its conversion.
 template <int ROWS, int THREADS, typename OutT>
-TL_DEVICE void fp8_tile_to_wide_sw128_prefetched(const void* src, void* dst,
-                                                 int t, int valid_rows) {
+__device__ __forceinline__ void fp8_tile_to_wide_sw128_prefetched(
+    const void* src, void* dst, int t, int valid_rows) {
   static_assert(sizeof(OutT) == 2, "the converted tile is 16-bit");
   static_assert(ROWS % (THREADS / 8) == 0,
                 "every thread converts as many rows");
@@ -125,8 +126,8 @@ TL_DEVICE void fp8_tile_to_wide_sw128_prefetched(const void* src, void* dst,
 // t / 4, t / 4 + THREADS / 4, ...; a row at or past `valid_rows` is written as
 // zero.
 template <int ROWS, int THREADS, typename OutT>
-TL_DEVICE void fp8_tile_to_wide_d64(const void* src, void* dst, int t,
-                                    int valid_rows) {
+__device__ __forceinline__ void fp8_tile_to_wide_d64(const void* src, void* dst,
+                                                     int t, int valid_rows) {
   static_assert(sizeof(OutT) == 2, "the converted tile is 16-bit");
   static_assert(THREADS % 4 == 0, "a thread keeps one 16-byte column chunk");
   const char* in = static_cast<const char*>(src);
