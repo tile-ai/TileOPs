@@ -15,8 +15,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.norm._affine import affine_or_constant
 from tileops._kernels.norm._config import (
     block_sum,
     row_padding,
@@ -24,7 +25,6 @@ from tileops._kernels.norm._config import (
 )
 from tileops._kernels.norm.call_spec import GroupNormCall, GroupNormFwdInterface
 from tileops._kernels.norm.group_norm import GroupNormKernel
-from tileops._utils import WARP_LANES
 
 __all__ = ["GroupNormSplitKernel"]
 
@@ -281,19 +281,24 @@ class GroupNormSplitKernel(Kernel, GroupNormFwdInterface):
         weight: torch.Tensor | None = None,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Normalize *x*'s groups; *weight* and *bias* come exactly when built with the affine.
+        """Normalize *x*'s groups; *weight* or *bias* comes exactly when built with the
+        affine, an absent one of the pair standing for ones or zeros.
 
         Raises:
-            ValueError: An input is off CUDA, or the affine pair does not match the build.
+            ValueError: An input is off CUDA, or whether an affine tensor is passed does not
+                match the build.
         """
         self._require_devices(x=x, weight=weight, bias=bias)
-        if (weight is not None, bias is not None) != (self.affine, self.affine):
+        if (weight is not None or bias is not None) != self.affine:
             raise ValueError(
                 f"{type(self).__name__} was built {'with' if self.affine else 'without'} an "
-                "affine; pass weight and bias exactly when it has one."
+                "affine; pass weight or bias exactly when it has one."
             )
         rows = x.reshape(-1, self.D)
-        if not self.affine:
+        if self.affine:
+            weight = affine_or_constant(weight, x.shape[1:2], 1.0, x.dtype, x.device)
+            bias = affine_or_constant(bias, x.shape[1:2], 0.0, x.dtype, x.device)
+        else:
             weight = bias = rows.new_empty(1)
         return self.program(self._launcher, rows.shape[0])(rows, weight, bias).reshape(x.shape)
 

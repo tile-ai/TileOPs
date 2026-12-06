@@ -5,8 +5,7 @@ import re
 import tilelang.language as T
 
 from tileops._kernels.build_target import chain_cuda_postproc
-from tileops._kernels.constants import WARPGROUP_THREADS
-from tileops._utils import WARP_LANES
+from tileops._kernels.constants import WARP_LANES, WARPGROUP_THREADS
 
 __all__ = ["mark_role_branches"]
 

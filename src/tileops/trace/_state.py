@@ -31,8 +31,8 @@ class TraceState:
     Event, group and lane names intern in separate namespaces, each numbered from 0 in
     first-use order: an event name to the 24-bit ``event_id`` and a lane name to the
     4-bit lane id packed into a record, a group name to the ``gid`` that selects the
-    slot row. The ``*_to_name`` maps, ``group_id_to_lead`` and ``declared_flows`` are
-    what ``trace.lower`` copies into the host decode maps.
+    slot row. The ``*_to_name`` maps and ``declared_flows`` are what ``trace.lower``
+    copies into the host decode maps; ``group_id_to_lead`` picks each group's writer.
     """
 
     def __init__(self) -> None:

@@ -19,7 +19,7 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry
 from tileops._kernels.norm._config import (
     make_corrected_row_reduce,
@@ -36,7 +36,6 @@ from tileops._kernels.norm.group_norm import (
     GroupNormNoAffineKernel,
     make_warp_row_norm,
 )
-from tileops._utils import WARP_LANES
 
 __all__ = [
     "InstanceNormFwdTrainKernel",

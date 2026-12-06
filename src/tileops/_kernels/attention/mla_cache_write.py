@@ -15,9 +15,8 @@ from tileops._kernels.attention.call_spec import (
     MLAKVCacheWriteFwdInterface,
 )
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import MAX_BLOCK_THREADS, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import MAX_BLOCK_THREADS, VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops._utils import WARP_LANES
 
 __all__ = ["MLAKVCacheWriteKernel"]
 

@@ -3,12 +3,16 @@
 # Widest vectorized global access the kernels plan for: 128 bits.
 VECTOR_ACCESS_BYTES: int = 16
 
-# Address range the shared-memory banks cover before repeating: 32 banks of 4 bytes.
-SHARED_BANK_SPAN_BYTES: int = 128
-
 # Alignment of a shared buffer a 128-byte-swizzled TMA copy targets. TileLang aligns every
 # shared buffer to it, so a buffer's footprint is its size rounded up to this.
 SHARED_BUFFER_ALIGN_BYTES: int = 1024
+
+# Lanes in a CUDA warp. Identical on every supported architecture (SM80-SM90) and baked into
+# TIR at build time (loop bounds, shuffle widths), so it is a constant, not a device query.
+WARP_LANES: int = 32
+
+# Butterfly shuffle steps that reduce one warp: log2(WARP_LANES).
+WARP_SHUFFLE_STAGES: int = WARP_LANES.bit_length() - 1
 
 # Threads in an SM90 warpgroup, the four warps a WGMMA instruction issues across.
 WARPGROUP_THREADS: int = 128
@@ -46,9 +50,6 @@ MAX_BLOCK_THREADS: int = 1024
 
 # Blocks one thread-block cluster may hold without opting in to a non-portable size.
 MAX_PORTABLE_CLUSTER_BLOCKS: int = 8
-
-# Blocks a grid may hold along x.
-MAX_GRID_X_BLOCKS: int = 2**31 - 1
 
 # Blocks a grid may hold along y or along z.
 MAX_GRID_YZ_BLOCKS: int = 65535

@@ -12,12 +12,11 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.norm._config import block_sum
 from tileops._kernels.norm.call_spec import RMSNormCall
 from tileops._kernels.norm.rms_norm import _RMSNormRowsKernel
 from tileops._kernels.tiling import ALIGNMENT, align_up
-from tileops._utils import WARP_LANES
 
 __all__ = ["RMSNormStreamingKernel"]
 

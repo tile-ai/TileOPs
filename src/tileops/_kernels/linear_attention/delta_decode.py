@@ -15,10 +15,9 @@ import tilelang
 import tilelang.language as T
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, MAX_BLOCK_THREADS
+from tileops._kernels.constants import LOG2E, MAX_BLOCK_THREADS, WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS, softplus
 from tileops._kernels.state_pool import state_row
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["decode_launch", "delta_decode_tl", "key_of"]
 

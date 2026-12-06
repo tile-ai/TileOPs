@@ -18,6 +18,8 @@ from tileops._kernels.constants import (
     SM_RESIDENT_BLOCKS,
     STATIC_SHARED_BYTES,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
+    WARP_SHUFFLE_STAGES,
 )
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.reduction._primitives import (
@@ -28,7 +30,6 @@ from tileops._kernels.reduction._primitives import (
 from tileops._kernels.reduction.call_spec import ArgreduceCall, ArgreduceFwdInterface
 from tileops._kernels.streaming_load import load16
 from tileops._kernels.tiling import align_up, ceil_div
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["ArgreduceKernel", "ArgreduceSplitKernel", "ArgreduceStridedKernel"]
 

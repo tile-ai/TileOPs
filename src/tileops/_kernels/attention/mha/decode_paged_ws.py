@@ -22,11 +22,11 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     LOG2E,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
 )
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.stream_counter import stream_counter
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = ["MHADecodePagedWSKernel"]
 

@@ -9,6 +9,7 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
+from tileops._kernels.constants import WARP_LANES
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.philox import draw, uniform_of
 from tileops._kernels.sampling.call_spec import ChainSpeculativeSamplingFwdInterface, SamplingCall
@@ -22,7 +23,6 @@ from tileops._kernels.sampling.row_tiles import (
 )
 from tileops._kernels.tiling import align_up, int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = ["ChainSpeculativeSamplingFwdKernel"]
 

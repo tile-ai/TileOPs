@@ -18,6 +18,8 @@ from tileops._kernels.constants import (
     MAX_PORTABLE_CLUSTER_BLOCKS,
     SM90_REGISTERS,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
+    WARP_SHUFFLE_STAGES,
 )
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
@@ -34,7 +36,6 @@ from tileops._kernels.norm.call_spec import (
 )
 from tileops._kernels.tiling import align_up
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = [
     "AdaLayerNormHeldKernel",

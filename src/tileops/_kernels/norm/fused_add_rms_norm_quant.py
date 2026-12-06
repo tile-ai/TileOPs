@@ -25,6 +25,7 @@ from tileops._kernels.constants import (
     FP8_E4M3_MAX,
     MAX_PORTABLE_CLUSTER_BLOCKS,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
 )
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import pairwise_sum
@@ -35,7 +36,6 @@ from tileops._kernels.norm.call_spec import (
 from tileops._kernels.streaming_load import load16, load16_evict_last
 from tileops._kernels.tiling import align_up
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = ["FusedAddRMSNormPerTokenQuantKernel", "FusedAddRMSNormPerTokenQuantStreamKernel"]
 

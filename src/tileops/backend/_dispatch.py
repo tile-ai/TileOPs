@@ -147,16 +147,7 @@ def device_facts_and_tuning(device: torch.device | None) -> tuple[DeviceFacts, T
         facts = device_facts(device.index)
         return (
             DeviceFacts(arch=facts.arch, sm_count=facts.sm_count, smem_budget=facts.smem_budget),
-            TuningFacts(
-                calibration=facts.calibration,
-                threads_per_sm=facts.threads_per_sm,
-                regs_per_sm=facts.regs_per_sm,
-                smem_per_sm=facts.smem_per_sm,
-                l2_bytes=facts.l2_bytes,
-                tensor_core_rates=facts.tensor_core_rates,
-                hbm_rate=facts.hbm_rate,
-                launch_latency=facts.launch_latency,
-            ),
+            TuningFacts(*(getattr(facts, f) for f in TuningFacts._fields)),
         )
     registry.ensure_loaded()
     read = registry.DEVICE_FACTS.get(device.type)
