@@ -527,8 +527,6 @@ class NSACompressedFwdCall(CallWorkload, NSACompressedFwdWorkload):
             getattr(torch, indices["T"]),
         )
 
-    gen_inputs = CallWorkload.gen_inputs
-
 
 class NSATopKCall(CallWorkload, NSATopKWorkload):
     """A manifest call of NSATopKVarlenFwdOp."""
@@ -548,8 +546,6 @@ class NSATopKCall(CallWorkload, NSATopKWorkload):
             params["block_size"],
             getattr(torch, indices["T"]),
         )
-
-    gen_inputs = CallWorkload.gen_inputs
 
 
 class NSAFwdCall(CallWorkload, NSAFwdWorkload):
@@ -571,5 +567,3 @@ class NSAFwdCall(CallWorkload, NSAFwdWorkload):
             indices["SEL"],
             getattr(torch, indices["T"]),
         )
-
-    gen_inputs = CallWorkload.gen_inputs

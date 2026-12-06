@@ -106,5 +106,3 @@ class TopKSelectCall(CallWorkload, TopKSelectWorkload):
             torch.int32,
             call.params["fill_value"],
         )
-
-    gen_inputs = CallWorkload.gen_inputs

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import tilelang_idioms_lint
 
 from tests.lint.lint_probe import LINT_DIR, run_lint_script
 
@@ -659,3 +660,145 @@ def test_ruff_reports_the_deprecated_buffer_annotation(tmp_path, source):
     )
     assert result.returncode == 1, result.stdout
     assert "use T.Tensor(shape, dtype)" in result.stdout
+
+
+_BF16 = "from tileops._kernels.build_target import CUDA_COMPILE_FLAGS{alias}\nFLAGS = {flags}\n"
+
+
+@pytest.mark.parametrize(
+    "path, source, rejected",
+    [
+        (
+            "src/tileops/_kernels/k.py",
+            _BF16.format(alias="", flags='[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"]'),
+            True,
+        ),
+        (
+            "benchmarks/b.py",
+            _BF16.format(alias=" as F", flags='(*F, "-O3", "-DENABLE_BF16")'),
+            True,
+        ),
+        (
+            "src/tileops/_kernels/k.py",
+            "from tileops._kernels import build_target as bt\n"
+            'FLAGS = [*bt.CUDA_COMPILE_FLAGS, "-DENABLE_BF16"]\n',
+            True,
+        ),
+        # The definition itself spells the flags out.
+        (
+            "src/tileops/_kernels/build_target.py",
+            _BF16.format(alias="", flags='(*CUDA_COMPILE_FLAGS, "-DENABLE_BF16")'),
+            False,
+        ),
+        # A custom list that does not start from the standard flags.
+        ("src/tileops/_kernels/k.py", 'FLAGS = ["-O3", "-DENABLE_BF16"]\n', False),
+        (
+            "src/tileops/_kernels/k.py",
+            _BF16.format(alias="", flags='[*CUDA_COMPILE_FLAGS, "-DENABLE_FP8"]'),
+            False,
+        ),
+    ],
+)
+def test_the_standard_flags_with_bf16_are_the_bf16_flags(tmp_path, path, source, rejected):
+    result = _run_at(tmp_path, path, source)
+    assert (result.returncode == 1) is rejected, result.stdout
+    assert ("CUDA_BF16_COMPILE_FLAGS" in result.stdout) is rejected
+
+
+_DTYPE_STR = "class K(Kernel):\n    def f(self):\n        return {expr}\n"
+
+
+@pytest.mark.parametrize(
+    "path, source, rejected",
+    [
+        (
+            "src/tileops/_kernels/k.py",
+            _DTYPE_STR.format(expr="self.dtype_to_str(self.dtype)"),
+            True,
+        ),
+        ("src/tileops/_kernels/k.py", _DTYPE_STR.format(expr="self.dtype_str"), False),
+        (
+            "src/tileops/_kernels/k.py",
+            "class K(RowKernelBase):\n    def f(self):\n        return self.dtype_to_str(self.dtype)\n",
+            True,
+        ),
+        # A class that is not a kernel has its own dtype_to_str.
+        (
+            "src/tileops/_kernels/k.py",
+            "class Spec:\n    def f(self):\n        return self.dtype_to_str(self.dtype)\n",
+            False,
+        ),
+        # Another dtype is a conversion dtype_str does not make.
+        (
+            "src/tileops/_kernels/k.py",
+            _DTYPE_STR.format(expr="self.dtype_to_str(self.accum_dtype)"),
+            False,
+        ),
+        (
+            "src/tileops/_kernels/kernel_base.py",
+            _DTYPE_STR.format(expr="self.dtype_to_str(self.dtype)"),
+            False,
+        ),
+        ("tests/t.py", _DTYPE_STR.format(expr="self.dtype_to_str(self.dtype)"), False),
+    ],
+)
+def test_the_kernel_dtype_string_is_dtype_str(tmp_path, path, source, rejected):
+    result = _run_at(tmp_path, path, source)
+    assert (result.returncode == 1) is rejected, result.stdout
+    assert ("self.dtype_str" in result.stdout) is rejected
+
+
+_COMPILE = "    def _compile(self, config):\n        return self.kernel(**config)\n"
+_ENTRY_FOR = (
+    "    @classmethod\n    def entry_for(cls, call):\n"
+    '        """Build from the call."""\n        return call, lambda: cls(call)\n'
+)
+_DEFAULT_CONFIG = "    @property\n    def default_config(self) -> dict:\n        return {}\n"
+
+
+@pytest.mark.parametrize(
+    "source, rejected",
+    [
+        (f"class K(Kernel):\n{_COMPILE}", True),
+        (f"class K(Kernel, KInterface):\n{_ENTRY_FOR}", True),
+        (f"class K(Kernel):\n{_DEFAULT_CONFIG}", True),
+        # A different body, or a missing decorator, changes the method.
+        (
+            "class K(Kernel):\n    def _compile(self, config):\n        return self.kernel(config)\n",
+            False,
+        ),
+        ("class K(Kernel):\n    def default_config(self):\n        return {}\n", False),
+        (
+            "class K(Kernel):\n    @property\n    def default_config(self):\n"
+            "        return {'threads': 128}\n",
+            False,
+        ),
+        # Another parameter name makes another signature, so the override is left alone.
+        (
+            "class K(Kernel):\n    def _compile(self, cfg):\n        return self.kernel(**cfg)\n",
+            False,
+        ),
+        # A default, or an async method, is not the base's method.
+        (
+            "class K(Kernel):\n    @classmethod\n    def entry_for(cls, call=None):\n"
+            "        return call, lambda: cls(call)\n",
+            False,
+        ),
+        (
+            "class K(Kernel):\n    async def _compile(self, config):\n        return self.kernel(**config)\n",
+            False,
+        ),
+        # Only a class whose first base is Kernel is read; its parent may define another body.
+        (f"class K(BaseK):\n{_DEFAULT_CONFIG}", False),
+        (f"class K(KInterface, Kernel):\n{_DEFAULT_CONFIG}", False),
+    ],
+)
+def test_an_override_repeating_the_kernel_base_is_reported(tmp_path, source, rejected):
+    result = _run_at(tmp_path, "src/tileops/_kernels/k.py", source)
+    assert (result.returncode == 1) is rejected, result.stdout
+    assert ("delete the override" in result.stdout) is rejected
+
+
+def test_the_kernel_base_methods_are_read_from_kernel_base():
+    """The rule compares against Kernel's own definitions; each one must be found there."""
+    assert set(tilelang_idioms_lint._kernel_base_shapes()) == set(tilelang_idioms_lint._INHERITED)

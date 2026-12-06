@@ -62,10 +62,10 @@ repos:
         files: ^(src/tileops|tests|benchmarks|scripts|workloads|models)/
         types: [text]
       - id: workload-names-lint
-        name: benchmark case name lint
+        name: benchmark case name and workload class lint
         entry: python scripts/lint/workload_names_lint.py
         language: python
-        files: ^benchmarks/ops/.*\.py$
+        files: ^(benchmarks/ops|workloads)/.*\.py$
 
       - id: bench-baseline-lint
         name: benchmark baseline lint
@@ -85,6 +85,12 @@ repos:
         language: python
         files: ^(src/tileops|tests|benchmarks|workloads)/.*\.py$
 
+      - id: import-boundary-lint
+        name: layer and package import boundary lint
+        entry: python scripts/lint/import_boundary_lint.py
+        language: python
+        files: ^(src/tileops|benchmarks|workloads|models|scripts|tests)/.*\.py$
+
       - id: device-literal-lint
         name: test and workload device lint
         entry: python scripts/lint/device_literal_lint.py
@@ -95,7 +101,7 @@ repos:
         name: device API lint for the shared op and benchmark path
         entry: python scripts/lint/device_api_lint.py
         language: python
-        files: ^(src/tileops/(backend/.*|_kernels/build_target|_kernels/call_spec|_kernels/kernel_base|_ops/_signature_codegen|_ops/compile_boundary|_ops/op_base|_utils/device)|benchmarks/(api|baselines|conftest|report|timing))\.py$
+        files: ^(src/tileops/(backend/.*|_kernels/.*|_ops/_signature_codegen|_ops/compile_boundary|_ops/op_base|_utils/device)|benchmarks/(api|baselines|conftest|report|timing))\.py$
 
       - id: baseline-import-lint
         name: benchmark baseline import lint

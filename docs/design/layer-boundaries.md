@@ -19,6 +19,11 @@ it state what one layer owns and what it must not reach into.
 | Docs site                                                   | the manifest YAML (read without torch), op docstrings, benchmark and roofline output                                       |
 | Models                                                      | the public op interface                                                                                                    |
 
+### Imports
+
+- `src/tileops/_kernels/` does not import `tileops._ops`, except under `if TYPE_CHECKING:`, where an import adds no runtime dependency; `benchmarks/`, `workloads/` and `models/` import neither `tileops._kernels` nor `tileops._ops`.
+- Code under `src/tileops/` imports a single-underscore symbol only from a module in its own package directory.
+
 ## Manifest
 
 Source of truth for op interfaces: signatures (shapes, dtypes, presence,

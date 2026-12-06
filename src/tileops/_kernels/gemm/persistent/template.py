@@ -15,7 +15,7 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import WARPGROUP_THREADS
 from tileops._kernels.elementwise._division import quartered_fdiv
 from tileops._kernels.elementwise._erf import erf
-from tileops._kernels.elementwise.activations import _silu
+from tileops._kernels.elementwise.activations import silu
 from tileops._kernels.gemm.common import wgmma_acc_layout
 from tileops._kernels.gemm.persistent.heuristics import (
     ACTIVATIONS,
@@ -495,7 +495,7 @@ def _make_prim_func(
             u = C_up[i, j]
             g = C_l[i, j]
             if rounded_gate:
-                C_s[i, j] = T.cast(_silu(g, quartered_fdiv) * u, cd_dtype)
+                C_s[i, j] = T.cast(silu(g, quartered_fdiv) * u, cd_dtype)
             elif activation == "silu_and_mul" and dense:
                 # The tanh form on one MUFU.TANH, where tanhf is a software sequence; TileLang
                 # has no tanh.approx primitive.

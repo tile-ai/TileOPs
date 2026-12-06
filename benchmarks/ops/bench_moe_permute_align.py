@@ -15,8 +15,6 @@ import triton.language as tl
 
 from benchmarks import api as bench
 from benchmarks.baselines import VLLM_TAG, vllm_op
-from tileops._kernels.constants import MAX_BLOCK_THREADS
-from tileops._utils import WARP_LANES
 from tileops.moe import MoEPermuteAlignFwdOp
 
 
@@ -156,8 +154,10 @@ def test_permute_align_bench(case) -> None:
 
     implementations = {"triton": bench.Implementation(run=_triton_fn, reset=_triton_reset)}
     # vLLM (csrc/moe/moe_align_sum_kernels.cu) refuses an expert count that, rounded up to a
-    # warp, reaches 1024; past 64 experts, it fails on a call with no routes.
-    library_accepts = math.ceil(num_experts / WARP_LANES) * WARP_LANES < MAX_BLOCK_THREADS and (
+    # warp, reaches 1024; past 64 experts, it fails on a call with no routes. The warp width
+    # and the block-thread limit are vLLM's own.
+    vllm_warp, vllm_max_threads = 32, 1024
+    library_accepts = math.ceil(num_experts / vllm_warp) * vllm_warp < vllm_max_threads and (
         numel > 0 or num_experts <= 64
     )
     if library_accepts:

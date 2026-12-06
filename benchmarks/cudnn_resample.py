@@ -14,7 +14,7 @@ from typing import Optional
 
 import torch
 
-from tileops._kernels.pool.common import pool_output_dim
+from tileops.manifest.primitives import pool_out
 
 # Each enum below mirrors the cudnn_graph.h type named beside it, value for value.
 
@@ -366,8 +366,9 @@ def cudnn_pool_fn(
         key = (tuple(x.shape), x.dtype)
         entry = state.get(key)
         if entry is None:
+            # Resample has no dilation.
             out_spatial = tuple(
-                pool_output_dim(n, k, s, p, ceil_mode)
+                pool_out(n, k, s, p, 1, ceil_mode)
                 for n, k, s, p in zip(x.shape[2:], kernel_size, stride, padding, strict=True)
             )
             entry = _build(x, out_spatial, _DATA_TYPES[x.dtype])

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Flag a benchmark parametrize case without an id.
+"""Flag a benchmark parametrize case without an id, and a workload class restating what it
+inherits.
 
-pytest's positional id (``shape0-dtype0``) shifts when a case is inserted, and the perf
-history keyed by it starts over. Flags a ``pytest.param(...)`` without ``id=`` anywhere and
-a bare tuple or list in a parametrize value list.
+- In ``benchmarks/ops/``, a ``pytest.param(...)`` without ``id=`` anywhere and a bare tuple
+  or list in a parametrize value list. pytest's positional id (``shape0-dtype0``) shifts
+  when a case is inserted, and the perf history keyed by it starts over.
+- In ``workloads/``, a class-body ``gen_inputs = CallWorkload.gen_inputs``, annotated or not,
+  in a class whose first base is ``CallWorkload``; the class inherits that method already.
 
-Default scan: ``benchmarks/ops/``.
+Default scan: ``benchmarks/ops/``, ``workloads/``.
 """
 
 import ast
@@ -14,7 +17,7 @@ from pathlib import Path
 
 from common import lint_files, relative
 
-SCANNED = ("benchmarks/ops",)
+SCANNED = ("benchmarks/ops", "workloads")
 
 
 def _case_lists(tree: ast.Module):
@@ -60,15 +63,50 @@ def unnamed_cases(source: str) -> list[int]:
     return sorted(lines)
 
 
+def _assigned(node: ast.AST) -> tuple[str, str] | None:
+    """(target, value) of a single-target assignment, annotated or not; None otherwise."""
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        return ast.unparse(node.targets[0]), ast.unparse(node.value)
+    if isinstance(node, ast.AnnAssign) and node.value is not None:
+        return ast.unparse(node.target), ast.unparse(node.value)
+    return None
+
+
+def restated_gen_inputs(source: str) -> list[int]:
+    """Lines of ``gen_inputs = CallWorkload.gen_inputs`` in a class ``CallWorkload`` leads."""
+    lines = []
+    for cls in ast.walk(ast.parse(source)):
+        if not (
+            isinstance(cls, ast.ClassDef)
+            and cls.bases
+            and isinstance(cls.bases[0], ast.Name)
+            and cls.bases[0].id == "CallWorkload"
+        ):
+            continue
+        lines += [
+            node.lineno
+            for node in cls.body
+            if _assigned(node) == ("gen_inputs", "CallWorkload.gen_inputs")
+        ]
+    return sorted(lines)
+
+
 def findings(path: Path) -> list[str]:
-    """One finding per case in *path* that has no id; none outside ``benchmarks/ops/``."""
+    """Cases in ``benchmarks/ops/`` with no id, and restated ``gen_inputs`` in ``workloads/``."""
     rel = relative(path)
-    if not rel.startswith("benchmarks/ops/"):
-        return []
-    return [
-        f"{rel}:{line}: parametrize case has no id — give it one naming the scenario it stands for"
-        for line in unnamed_cases(path.read_text(encoding="utf-8"))
-    ]
+    if rel.startswith("benchmarks/ops/"):
+        return [
+            f"{rel}:{line}: parametrize case has no id — give it one naming the scenario it "
+            "stands for"
+            for line in unnamed_cases(path.read_text(encoding="utf-8"))
+        ]
+    if rel.startswith("workloads/"):
+        return [
+            f"{rel}:{line}: gen_inputs = CallWorkload.gen_inputs restates the inherited "
+            "method — delete it"
+            for line in restated_gen_inputs(path.read_text(encoding="utf-8"))
+        ]
+    return []
 
 
 def main(argv: list[str]) -> int:

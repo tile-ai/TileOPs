@@ -167,8 +167,6 @@ class AvgPoolCall(CallWorkload, AvgPoolWorkload):
             dtype=dtype,
         )
 
-    gen_inputs = CallWorkload.gen_inputs
-
 
 class MaxPoolCall(CallWorkload, MaxPoolWorkload):
     """A manifest call of a ``MaxPool{1,2,3}d[Indices]FwdOp``; the rank is the input's."""
@@ -189,8 +187,6 @@ class MaxPoolCall(CallWorkload, MaxPoolWorkload):
             return_indices=return_indices,
         )
 
-    gen_inputs = CallWorkload.gen_inputs
-
 
 class AdaptiveAvgPool2dCall(CallWorkload, AdaptiveAvgPool2dWorkload):
     """A manifest call of AdaptiveAvgPool2dFwdOp.
@@ -201,8 +197,6 @@ class AdaptiveAvgPool2dCall(CallWorkload, AdaptiveAvgPool2dWorkload):
     def __init__(self, call: Any) -> None:
         CallWorkload.__init__(self, call)
         self.output_size = call.params["output_size"]
-
-    gen_inputs = CallWorkload.gen_inputs
 
 
 class AdaptiveMaxPool2dCall(CallWorkload, AdaptiveMaxPool2dWorkload):
@@ -215,8 +209,6 @@ class AdaptiveMaxPool2dCall(CallWorkload, AdaptiveMaxPool2dWorkload):
         CallWorkload.__init__(self, call)
         self.output_size = call.params["output_size"]
         self.return_indices = return_indices
-
-    gen_inputs = CallWorkload.gen_inputs
 
 
 @dataclass(eq=False)

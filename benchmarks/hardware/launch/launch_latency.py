@@ -19,7 +19,9 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.autotune import candidate_busy_ms
+from tileops._kernels.autotune import (  # lint: import-boundary allow: times as the tuner times
+    candidate_busy_ms,
+)
 
 _LANES = 128
 

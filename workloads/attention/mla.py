@@ -110,8 +110,6 @@ class MLADecodeCall(CallWorkload, MLADecodeWorkload):
             getattr(torch, indices["T"]),
         )
 
-    gen_inputs = CallWorkload.gen_inputs
-
 
 @dataclass(eq=False)
 class MLAPagedWorkload(WorkloadBase):
@@ -304,8 +302,6 @@ class MLAVarlenCall(CallWorkload, MLAVarlenWorkload):
             is_causal=params["is_causal"],
             sm_scale=params.get("sm_scale"),
         )
-
-    gen_inputs = CallWorkload.gen_inputs
 
 
 def _request_slabs(q, k, *, is_causal, scale):

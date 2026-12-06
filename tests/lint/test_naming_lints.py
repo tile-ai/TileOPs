@@ -1,4 +1,5 @@
-"""The naming lints: manifest entry names, kernel interface names and benchmark case ids."""
+"""The naming lints: manifest entry names, kernel interface names, benchmark case ids and
+restated workload methods."""
 
 import functools
 from pathlib import Path
@@ -119,3 +120,58 @@ def test_a_file_outside_the_op_benchmarks_is_left_alone(tmp_path) -> None:
     path.write_text("pytest.param(1)\n", encoding="utf-8")
 
     assert workload_names_lint.findings(path) == []
+
+
+RESTATED = [
+    pytest.param(
+        "class XCall(CallWorkload, XWorkload):\n    gen_inputs = CallWorkload.gen_inputs\n",
+        id="first-base",
+    ),
+    pytest.param(
+        "class XCall(CallWorkload, XWorkload):\n"
+        "    gen_inputs: Callable = CallWorkload.gen_inputs\n",
+        id="annotated",
+    ),
+]
+
+KEPT = [
+    # The second base's method is the one the class picks, so the assignment is needed.
+    pytest.param(
+        "class XCall(CallWorkload, XWorkload):\n    gen_inputs = XWorkload.gen_inputs\n",
+        id="other-base-method",
+    ),
+    pytest.param(
+        "class XCall(XWorkload, CallWorkload):\n    gen_inputs = CallWorkload.gen_inputs\n",
+        id="call-workload-not-first",
+    ),
+    pytest.param(
+        "class XCall(CallWorkload):\n    def gen_inputs(self):\n"
+        "        return CallWorkload.gen_inputs(self)[:2]\n",
+        id="override",
+    ),
+]
+
+
+@pytest.mark.parametrize("source", RESTATED)
+def test_a_restated_inherited_gen_inputs_is_reported(source: str) -> None:
+    assert workload_names_lint.restated_gen_inputs(source) == [2]
+
+
+@pytest.mark.parametrize("source", KEPT)
+def test_a_gen_inputs_that_changes_the_method_is_left_alone(source: str) -> None:
+    assert workload_names_lint.restated_gen_inputs(source) == []
+
+
+def test_the_restated_gen_inputs_rule_reads_workloads(tmp_path, monkeypatch) -> None:
+    source = RESTATED[0].values[0]
+    for rel in ("workloads/x.py", "benchmarks/ops/bench_x.py"):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    monkeypatch.setattr(
+        workload_names_lint, "relative", lambda p: p.relative_to(tmp_path).as_posix()
+    )
+
+    (found,) = workload_names_lint.findings(tmp_path / "workloads/x.py")
+    assert found.startswith("workloads/x.py:2: ")
+    assert workload_names_lint.findings(tmp_path / "benchmarks/ops/bench_x.py") == []
