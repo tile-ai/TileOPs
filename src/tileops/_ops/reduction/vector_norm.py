@@ -44,7 +44,7 @@ class VectorNormFwdOp(ReduceCallOp):
         dtype: torch.dtype | None = None,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             ord: Norm order; 1, 2 or ``inf``.

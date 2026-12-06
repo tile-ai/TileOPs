@@ -84,7 +84,7 @@ class _ConvFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             stride: Stride, an int or one value per spatial axis (default 1).

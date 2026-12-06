@@ -93,7 +93,7 @@ class BatchNormFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             training: Whether the batch statistics come from this call's input, which is
@@ -211,7 +211,7 @@ class BatchNormBwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the

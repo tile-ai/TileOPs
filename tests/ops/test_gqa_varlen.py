@@ -19,10 +19,16 @@ def _padded(inputs: tuple) -> tuple:
     return tuple(inputs) + (None,) * (11 - len(inputs))
 
 
+def _kernel(op: GQAVarlenFwdOp, inputs: tuple):
+    """The ``gqa_varlen`` kernel *op* serves a workload's *inputs* with."""
+    padded = _padded(inputs)
+    return op.kernel_for("gqa_varlen", lambda: op._varlen_call(padded))
+
+
 def _launched_rows(op: GQAVarlenFwdOp, inputs: tuple) -> int:
     """Query rows a tile of the program the warp-specialized kernel launched for *inputs*:
     64 a consumer warpgroup, read from the program's thread count."""
-    kernel = op._get_kernel(_padded(inputs))
+    kernel = _kernel(op, inputs)
     program = kernel.program(kernel._compile, *kernel._program_facts(inputs[0]))
     threads = re.search(r"__launch_bounds__\((\d+)", program.jit.get_kernel_source())
     return 64 * (int(threads.group(1)) // 128 - 1)
@@ -1090,7 +1096,7 @@ def test_varlen_one_op_selects_packed_programs_by_call() -> None:
         workload = GQAVarlenFwdWorkload(2, q_lens, kv_lens, 64, 8, 64, True, -1, -1, torch.bfloat16)
         inputs = workload.gen_inputs()
         check(workload, op, *inputs)
-        kernel = op._get_kernel(_padded(inputs))
+        kernel = _kernel(op, inputs)
         kernel = getattr(kernel, "__self__", kernel)
         assert kernel._program_facts(inputs[0]) == facts
     assert {key[1:] for key in kernel._generation.programs} == {facts for *_, facts in calls}

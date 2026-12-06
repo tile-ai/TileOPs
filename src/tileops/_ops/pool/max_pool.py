@@ -55,7 +55,7 @@ class _MaxPoolFwdOpBase(_WindowPoolFwdOpBase):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             kernel_size: Window extent, an int or one per spatial axis.
@@ -91,6 +91,24 @@ class _MaxPoolFwdOpBase(_WindowPoolFwdOpBase):
         return {"dilation": per_axis_values(self.dilation, ndim), "ceil_mode": self.ceil_mode}
 
 
+class _MaxPoolIndicesFwdOpBase(_MaxPoolFwdOpBase):
+    """Max pooling that also returns where each maximum came from."""
+
+    def forward(self, input: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Pool ``input`` and return where each maximum came from.
+
+        Args:
+            input: Input, $[N \\times C]$ followed by ``ndim`` spatial axes, float16,
+                bfloat16 or float32.
+
+        Returns:
+            ``output``, $[N \\times C]$ followed by the ``ndim`` pooled extents, in the
+            input dtype, and ``indices``, int64 of the same shape: the flat position of each
+            maximum within its ``(n, c)`` plane.
+        """
+        return super().forward(input)
+
+
 class MaxPool1dFwdOp(_MaxPoolFwdOpBase):
     """Max pooling over PyTorch-compatible NCL inputs (return_indices=False)."""
 
@@ -99,7 +117,7 @@ class MaxPool1dFwdOp(_MaxPoolFwdOpBase):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"max_pool": MaxPool1dFwdInterface}
 
 
-class MaxPool1dIndicesFwdOp(_MaxPoolFwdOpBase):
+class MaxPool1dIndicesFwdOp(_MaxPoolIndicesFwdOpBase):
     """Max pooling over PyTorch-compatible NCL inputs (return_indices=True)."""
 
     ndim = 1
@@ -109,18 +127,6 @@ class MaxPool1dIndicesFwdOp(_MaxPoolFwdOpBase):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "max_pool": MaxPool1dIndicesFwdInterface
     }
-
-    def forward(self, input: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pool ``input`` and return where each maximum came from.
-
-        Args:
-            input: ``(N, C, L_in)``, float16, bfloat16 or float32.
-
-        Returns:
-            ``output`` ``(N, C, L_out)`` in the input dtype and ``indices``, int64 of the same
-            shape: the flat position of each maximum within its ``(n, c)`` plane.
-        """
-        return super().forward(input)
 
 
 class MaxPool2dFwdOp(_MaxPoolFwdOpBase):
@@ -135,7 +141,7 @@ class MaxPool2dFwdOp(_MaxPoolFwdOpBase):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"max_pool": MaxPool2dFwdInterface}
 
 
-class MaxPool2dIndicesFwdOp(_MaxPoolFwdOpBase):
+class MaxPool2dIndicesFwdOp(_MaxPoolIndicesFwdOpBase):
     """Max pooling over PyTorch-compatible NCHW inputs (return_indices=True)."""
 
     ndim = 2
@@ -147,18 +153,6 @@ class MaxPool2dIndicesFwdOp(_MaxPoolFwdOpBase):
         "max_pool": MaxPool2dIndicesFwdInterface
     }
 
-    def forward(self, input: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pool ``input`` and return where each maximum came from.
-
-        Args:
-            input: ``(N, C, H_in, W_in)``, float16, bfloat16 or float32.
-
-        Returns:
-            ``output`` ``(N, C, H_out, W_out)`` in the input dtype and ``indices``, int64 of the same
-            shape: the flat position of each maximum within its ``(n, c)`` plane.
-        """
-        return super().forward(input)
-
 
 class MaxPool3dFwdOp(_MaxPoolFwdOpBase):
     """Max pooling over PyTorch-compatible NCDHW inputs (return_indices=False)."""
@@ -168,7 +162,7 @@ class MaxPool3dFwdOp(_MaxPoolFwdOpBase):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"max_pool": MaxPool3dFwdInterface}
 
 
-class MaxPool3dIndicesFwdOp(_MaxPoolFwdOpBase):
+class MaxPool3dIndicesFwdOp(_MaxPoolIndicesFwdOpBase):
     """Max pooling over PyTorch-compatible NCDHW inputs (return_indices=True)."""
 
     ndim = 3
@@ -178,15 +172,3 @@ class MaxPool3dIndicesFwdOp(_MaxPoolFwdOpBase):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "max_pool": MaxPool3dIndicesFwdInterface
     }
-
-    def forward(self, input: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pool ``input`` and return where each maximum came from.
-
-        Args:
-            input: ``(N, C, D_in, H_in, W_in)``, float16, bfloat16 or float32.
-
-        Returns:
-            ``output`` ``(N, C, D_out, H_out, W_out)`` in the input dtype and ``indices``, int64 of the same
-            shape: the flat position of each maximum within its ``(n, c)`` plane.
-        """
-        return super().forward(input)

@@ -60,7 +60,7 @@ class GroupNormFwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             num_groups: Number of groups; it divides the channel count.

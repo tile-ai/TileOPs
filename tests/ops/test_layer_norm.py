@@ -16,7 +16,7 @@ from tests.ops.layer_norm_helpers import (
     warp_leads,
 )
 from tests.workload_test_base import FixtureBase, check, op_preferring, smoke_first
-from tileops._kernels.constants import SM90_REGISTERS
+from tileops._kernels.constants import SM90_REGISTERS, WARP_LANES
 from tileops._kernels.norm import (
     FusedAddLayerNormHeldKernel,
     FusedAddLayerNormKernel,
@@ -27,7 +27,7 @@ from tileops._kernels.norm import (
 from tileops._kernels.norm import layer_norm as layer_norm_kernel_module
 from tileops._ops.norm.fused_add_layer_norm import FusedAddLayerNormFwdOp
 from tileops._ops.norm.layer_norm import LayerNormFwdOp
-from tileops._utils import WARP_LANES, device_facts
+from tileops._utils import device_facts
 from workloads.device import run_device
 from workloads.norm import (
     FusedAddLayerNormFarRowWorkload,

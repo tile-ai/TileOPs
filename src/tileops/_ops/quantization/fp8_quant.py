@@ -69,7 +69,7 @@ class FP8QuantPerTokenGroupFwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and the input dtype are taken from the first call.
+        """Build the op; shapes and the input dtype arrive with each call.
 
         Args:
             group_size: Columns per group; divides the last axis.

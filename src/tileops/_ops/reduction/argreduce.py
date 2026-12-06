@@ -35,7 +35,7 @@ class _ArgreduceOpBase(_ReduceOpBase):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             dim: Reduction axis. ``None`` (the default) returns the index into the

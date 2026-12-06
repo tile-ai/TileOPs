@@ -61,7 +61,7 @@ class SinusoidalFwdOp(_GeneratorOp):
         super().__init__(target=target)
 
     def forward(self) -> torch.Tensor:
-        """Generate the tensor, in ``out_dtype`` whatever storage the kernel computes in.
+        """Generate the tensor in ``out_dtype``.
 
         Returns:
             A new tensor $[\\text{seq\\_len} \\times \\text{d\\_model}]$ in ``out_dtype``.
