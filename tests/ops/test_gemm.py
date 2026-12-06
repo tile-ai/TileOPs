@@ -2275,6 +2275,43 @@ def test_gemm_bias_on_selected_kernels(
             marks=pytest.mark.full,
             id="coop2s",
         ),
+        # 17 K steps a CTA, a ragged last K step and an M tail.
+        pytest.param(
+            1000,
+            288,
+            2120,
+            False,
+            True,
+            True,
+            {
+                "block_m": 64,
+                "block_n": 144,
+                "block_k": 64,
+                "num_stages": 6,
+                "panel_size": 0,
+                "cluster_k": 2,
+            },
+            marks=pytest.mark.full,
+            id="pair-144",
+        ),
+        pytest.param(
+            200,
+            1152,
+            1024,
+            False,
+            True,
+            False,
+            {
+                "block_m": 64,
+                "block_n": 192,
+                "block_k": 64,
+                "num_stages": 5,
+                "panel_size": 0,
+                "cluster_k": 2,
+            },
+            marks=pytest.mark.full,
+            id="pair-192",
+        ),
     ],
 )
 def test_gemm_float32_output_on_each_structure(
@@ -2818,6 +2855,27 @@ def test_gemm_one_wave_grid_keeps_other_tiles_where_coop2_gains_nothing(
         assert (cfg["block_m"], cfg["block_n"]) == basic
 
 
+@pytest.mark.parametrize(
+    ("m", "n", "k", "pair_n"),
+    [
+        # GLM-5.3-Flash router, 2048 tokens: two 144-wide tiles.
+        pytest.param(2048, 288, 4096, 144, marks=pytest.mark.smoke, id="router-2k"),
+        # No helper width divides 1024 columns.
+        pytest.param(768, 1024, 4096, None, marks=pytest.mark.full, id="padded"),
+        # 65 K steps do not split over two CTAs.
+        pytest.param(2048, 288, 4160, None, marks=pytest.mark.full, id="odd-k-steps"),
+    ],
+)
+def test_gemm_pair_tile_runs_where_its_width_divides_n_in_one_wave(
+    m: int, n: int, k: int, pair_n: int | None
+) -> None:
+    """A float32-output NT call runs the K-pair tile only at a helper width dividing ``n``
+    whose pair grid fits one wave on a 132-SM H200, where it scores below every other tile;
+    *pair_n* is that width, or None."""
+    cfg = best_config(m, n, k, False, True, 132, "h200", l2_bytes=_H200_L2_BYTES, out_bytes=4)
+    assert (cfg["block_n"] if cfg.get("cluster_k") else None) == pair_n
+
+
 @pytest.mark.smoke
 def test_gemm_coop2_several_tiles_a_cta_stage_the_widest_chunk_of_the_deepest_ring() -> None:
     """A coop2 grid whose CTAs each run several tiles, 2 row tiles by 108 column tiles 176 wide
@@ -2864,9 +2922,8 @@ def test_gemm_four_row_tiles_run_ping_pong_tiles_where_they_fill_the_waves_bette
 @pytest.mark.parametrize(
     ("m", "n", "k", "out_dtype", "tile"),
     [
-        pytest.param(
-            1936, 288, 4096, torch.float32, (128, 64, 1), marks=pytest.mark.smoke, id="n288"
-        ),
+        # A bfloat16 output: at float32, N = 288 takes the cluster_k = 2 pair tile.
+        pytest.param(1936, 288, 4096, None, (128, 64, 1), marks=pytest.mark.smoke, id="n288"),
         pytest.param(720, 160, 4096, None, (128, 64, 4), marks=pytest.mark.full, id="split-k"),
         pytest.param(129, 2888, 2048, None, (64, 128, 1), marks=pytest.mark.full, id="along-n"),
         pytest.param(464, 320, 4096, None, (64, 128, 4), marks=pytest.mark.full, id="half-filled"),
