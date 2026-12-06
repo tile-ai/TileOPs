@@ -13,6 +13,7 @@ __all__ = [
     "make_online_softmax_with_mask_guard",
     "make_rescale",
     "make_sink_scale",
+    "make_ws_lazy_max",
     "make_ws_online_softmax",
 ]
 
@@ -141,19 +142,17 @@ def make_online_softmax_with_mask_guard(scale, accum_dtype, block_rows, block_co
     return online_softmax
 
 
-def make_ws_online_softmax(block_rows, block_cols, exp_scores=True):
-    """Create the lazy-rescale online softmax step of a warp-specialized consumer.
+def make_ws_lazy_max(block_rows, block_cols):
+    """Create the lazy running-max step of a warp-specialized consumer.
 
-    The macro folds a WGMMA score tile into the running maximum ``sm``, sets ``alpha`` to the
-    factor that rescales earlier tiles, and leaves the tile's probabilities in ``acc_s``; the
-    caller adds the row sums. ``item_scale`` converts raw scores to base-2 logits and may change
-    between work items. The maximum moves only when it grows by more than ``8 / item_scale``,
-    so most tiles skip the output rescale. ``exp_scores=False`` leaves the exponent to the
-    caller, for a kernel that subtracts a guarded maximum.
+    The macro folds a WGMMA score tile into the running maximum ``sm`` and sets ``alpha`` to the
+    factor that rescales earlier tiles. ``item_scale`` converts raw scores to base-2 logits and
+    may change between work items. The maximum moves only when it grows by more than
+    ``8 / item_scale``, so most tiles skip the output rescale.
     """
 
     @T.macro
-    def ws_online_softmax(acc_s, sm, smp, alpha, red, item_scale):
+    def ws_lazy_max(acc_s, sm, smp, alpha, red, item_scale):
         T.copy(sm, smp)
         # Per-thread partial maxima over the column groups, then one cross-thread reduce.
         T.reduce_max(T.reshape(acc_s, [block_rows, block_cols // 8, 8]), red, dim=1, clear=True)
@@ -163,9 +162,23 @@ def make_ws_online_softmax(block_rows, block_cols, exp_scores=True):
             alpha[i] = 1.0
             if sm[i] != smp[i]:
                 alpha[i] = T.exp2(smp[i] * item_scale - sm[i] * item_scale)
-        if exp_scores:
-            for i, j in T.Parallel(block_rows, block_cols):
-                acc_s[i, j] = T.exp2(acc_s[i, j] * item_scale - sm[i] * item_scale)
+
+    return ws_lazy_max
+
+
+def make_ws_online_softmax(block_rows, block_cols):
+    """Create the lazy-rescale online softmax step of a warp-specialized consumer.
+
+    The macro runs the :func:`make_ws_lazy_max` step, then leaves the tile's probabilities in
+    ``acc_s``; the caller adds the row sums.
+    """
+    ws_lazy_max = make_ws_lazy_max(block_rows, block_cols)
+
+    @T.macro
+    def ws_online_softmax(acc_s, sm, smp, alpha, red, item_scale):
+        ws_lazy_max(acc_s, sm, smp, alpha, red, item_scale)
+        for i, j in T.Parallel(block_rows, block_cols):
+            acc_s[i, j] = T.exp2(acc_s[i, j] * item_scale - sm[i] * item_scale)
 
     return ws_online_softmax
 

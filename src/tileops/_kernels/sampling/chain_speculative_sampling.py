@@ -16,8 +16,9 @@ from tileops._kernels.sampling.row_tiles import (
     descent_plan,
     descent_split,
     gather_part_totals,
+    lane_sums,
     load_vector,
-    locate,
+    pick_entry,
     vector_width,
 )
 from tileops._kernels.tiling import align_up, int32_index_refusal
@@ -69,6 +70,47 @@ def _chain_speculative_sampling_kernel(
             for c in T.serial(1, vec):
                 held[slot, 0] = held[slot, 0] + held[slot, c]
             dst[0] = held[slot, 0]
+
+        @T.macro
+        def locate(src, n, span, frac, base, lane, pick, prefix, total, left, acc, idx):
+            """Leave in ``pick[0]`` the entry of ``src[0:n]`` the draw lands on and in ``left[0]`` how
+            much of the draw point is left inside it: the first entry with positive weight whose
+            inclusive prefix passes ``frac * total + base``, else the last positive entry, so rounding
+            past the total still lands on weight the row carries.
+            """
+            tx = T.get_thread_binding()
+            lane_sums(src, n, span, lane, acc)
+            if tx == 0:
+                acc[0] = T.cast(0, "float64")
+                for l in T.serial(WARP_LANES):
+                    prefix[l] = acc[0]
+                    acc[0] = acc[0] + lane[l]
+                total[0] = acc[0]
+            T.sync_threads()
+            if tx < WARP_LANES:
+                acc[0] = prefix[tx]
+                # Clamped at zero: the level above summed in another order, so the remainder can
+                # be negative, and only positive entries may pass.
+                acc[1] = T.max(frac * total[0] + base, T.cast(0, "float64"))
+                idx[0] = n
+                idx[1] = -1
+                for i in T.serial(span):
+                    if tx * span + i < n:
+                        if src[tx * span + i] > T.cast(0, "float64"):
+                            idx[1] = tx * span + i
+                            if (idx[0] == n) & (acc[0] + src[tx * span + i] > acc[1]):
+                                idx[0] = tx * span + i
+                        acc[0] = acc[0] + src[tx * span + i]
+                pick_entry(idx, pick, n)
+            T.sync_threads()
+            if tx == 0:
+                acc[1] = T.max(frac * total[0] + base, T.cast(0, "float64"))
+                acc[0] = prefix[pick[0] // span]
+                for i in T.serial(span):
+                    if (pick[0] // span) * span + i < pick[0]:
+                        acc[0] = acc[0] + src[(pick[0] // span) * span + i]
+                left[0] = acc[1] - acc[0]
+            T.sync_threads()
 
         @T.prim_func
         def _chain_speculative_sampling_main(
@@ -193,8 +235,6 @@ def _chain_speculative_sampling_kernel(
                         left,
                         acc,
                         idx,
-                        shift=0,
-                        clamp=True,
                     )
                     if tx == 0:
                         owner_part[0] = pick[0]
@@ -216,8 +256,6 @@ def _chain_speculative_sampling_kernel(
                         left,
                         acc,
                         idx,
-                        shift=0,
-                        clamp=True,
                     )
                     remainder[0] = left[0]
                     if tx == 0:
@@ -254,8 +292,6 @@ def _chain_speculative_sampling_kernel(
                         left,
                         acc,
                         idx,
-                        shift=0,
-                        clamp=True,
                     )
                     if tx == 0:
                         # The chosen lane's weights, walked in index order: the token is the

@@ -20,7 +20,7 @@ from tileops._kernels.gemm.call_spec import (
     BMMFP8TransposeFwdInterface,
     BMMFwdInterface,
 )
-from tileops._kernels.gemm.common import GEMMOutputMixin, declared_strides, wgmma_step
+from tileops._kernels.gemm.common import GEMMOutputMixin, declared_strides
 from tileops._kernels.gemm.persistent.heuristics import GEMMType, legal_configs
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
 from tileops._kernels.gemm.persistent.wrapper import TemplateKernel
@@ -455,7 +455,14 @@ def _bmm_fp8_persistent_ws_kernel(
                     for kk in T.Pipelined(k_iters, num_stages=0):
                         slot = gi_cons % num_stages
                         T.barrier_wait(ab_full[slot], (gi_cons // num_stages) & 1)
-                        wgmma_step(a_smem, B_smem, slot, c_local, kk, None, False, True)
+                        T.wgmma_gemm(
+                            a_smem[slot, :, :],
+                            B_smem[slot, :, :],
+                            c_local,
+                            transpose_B=True,
+                            policy=T.GemmWarpPolicy.FullRow,
+                            clear_accum=(kk == 0),
+                        )
                         if kk > 0:
                             T.wait_wgmma(1)
                             T.barrier_arrive(ab_empty[prev_slot[0]])

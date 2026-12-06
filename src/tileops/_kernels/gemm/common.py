@@ -37,10 +37,8 @@ __all__ = [
     "tma_2d",
     "tma_misalignment",
     "wgmma_acc_layout",
-    "wgmma_step",
     "ws_load_stage",
     "ws_mma_drain",
-    "ws_mma_step",
 ]
 
 
@@ -429,31 +427,6 @@ def _segment_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int, narro
 
 
 @T.macro
-def wgmma_step(a_ring, b_ring, slot, acc, ki, helper, trans_a, trans_b):
-    """One K step of ring slot *slot* into *acc*: one ``dense_wgmma_helper.h`` *helper* call,
-    or ``T.wgmma_gemm`` where *helper* is ``None``."""
-    if helper:
-        T.call_extern(  # lint: extern-target allow: a dense_wgmma_helper.h WGMMA, by tile width
-            "handle",
-            helper,
-            acc.data,
-            T.address_of(a_ring[slot, 0, 0]),
-            T.address_of(b_ring[slot, 0, 0]),
-            T.if_then_else(ki > 0, 1, 0),
-        )
-    else:
-        T.wgmma_gemm(
-            a_ring[slot, :, :],
-            b_ring[slot, :, :],
-            acc,
-            transpose_A=trans_a,
-            transpose_B=trans_b,
-            policy=T.GemmWarpPolicy.FullRow,
-            clear_accum=(ki == 0),
-        )
-
-
-@T.macro
 def ws_load_stage(
     a,
     b,
@@ -494,24 +467,9 @@ def ws_load_stage(
 
 
 @T.macro
-def ws_mma_step(
-    a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, native=None, native_n=0
-):
-    """Wait for the slot, issue the WGMMA, and release the previous slot after ``wait_wgmma(1)``."""
-    T.barrier_wait(ab_full[slot], phase)
-    if native_n:
-        native(acc, a_smem, b_smem, slot, ki, native_n)
-    else:
-        wgmma_step(a_smem, b_smem, slot, acc, ki, None, False, True)
-    if ki > 0:
-        T.wait_wgmma(1)
-        T.barrier_arrive(ab_empty[prev[0]])
-    prev[0] = slot
-
-
-@T.macro
 def ws_mma_drain(ab_empty, acc, prev, *, num_regs: int):
-    """Close a :func:`ws_mma_step` mainloop: the last WGMMA retires and releases its slot."""
+    """Close a warp-specialized consumer's mainloop: the last WGMMA retires and releases its
+    slot."""
     T.wait_wgmma(0)
     T.barrier_arrive(ab_empty[prev[0]])
     T.warpgroup_fence_operand(acc, num_regs=num_regs)

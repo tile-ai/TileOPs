@@ -48,7 +48,7 @@ def chunk_gate_cumsum(g_s, g_cumsum_s, chunk_size: int, dim_k: int, threads: int
 
 
 @target_cache(maxsize=32)
-def gla_chunk_update_kernel(
+def _gla_fwd_update_kernel(
     batch: int,
     seq_len: int,
     heads: int,
@@ -56,11 +56,13 @@ def gla_chunk_update_kernel(
     dim_v: int,
     chunk_size: int,
     dtype: str,
-    backward: bool = False,
-    scale: float = 1.0,
 ) -> Callable:
-    """Each chunk's last gate cumsum and update: forward (k * exp(g_last - g))^T v, backward
-    scale * (q * exp(g))^T do."""
+    """Each chunk's contribution to the state, every chunk in parallel.
+
+    One block a (batch, head, chunk) takes the gate cumsum g, writes its last row g_last, and
+    writes U = (k * exp(g_last - g))^T v, so that the state the chunk leaves is
+    exp(g_last) * S + U for the state S it is handed.
+    """
     accum_dtype = "float32"
     num_chunks = seq_len // chunk_size
 
@@ -69,77 +71,41 @@ def gla_chunk_update_kernel(
         pass_configs=PASS_CONFIGS,
     )
     def _update_func(threads=128):
-        @T.macro
-        def body(bx, a, b, g, update, g_last, g_s, g_cumsum_s, b_s, a_gated_s):
-            # a is k (forward) or q (backward); b is v or do.
-            i_b = bx // (heads * num_chunks)
-            i_h = (bx // num_chunks) % heads
-            i_c = bx % num_chunks
-            start = i_c * chunk_size
+        @T.prim_func
+        def _main(
+            k: T.Tensor([batch, seq_len, heads, dim_k], dtype),
+            v: T.Tensor([batch, seq_len, heads, dim_v], dtype),
+            g: T.Tensor([batch, seq_len, heads, dim_k], dtype),
+            update: T.Tensor([batch, num_chunks, heads, dim_k, dim_v], accum_dtype),
+            g_last: T.Tensor([batch, num_chunks, heads, dim_k], accum_dtype),
+        ):
+            with T.Kernel(batch * heads * num_chunks, threads=threads) as bx:
+                i_b = bx // (heads * num_chunks)
+                i_h = (bx // num_chunks) % heads
+                i_c = bx % num_chunks
+                start = i_c * chunk_size
 
-            T.copy(g[i_b, start : start + chunk_size, i_h, :], g_s, disable_tma=True)
-            T.copy(b[i_b, start : start + chunk_size, i_h, :], b_s, disable_tma=True)
-            chunk_gate_cumsum(g_s, g_cumsum_s, chunk_size, dim_k, threads, dtype)
+                g_s = T.alloc_shared([chunk_size, dim_k], dtype)
+                g_cumsum_s = T.alloc_shared([chunk_size, dim_k], accum_dtype)
+                v_s = T.alloc_shared([chunk_size, dim_v], dtype)
+                k_adj_s = T.alloc_shared([chunk_size, dim_k], dtype)
 
-            for i_t, i_k in T.Parallel(chunk_size, dim_k):
-                a_gated_s[i_t, i_k] = T.cast(
-                    T.cast(a[i_b, start + i_t, i_h, i_k], accum_dtype)
-                    # The gate exponent of row i_t: g (backward) or g_last - g (forward).
-                    * T.exp2(
-                        (
-                            g_cumsum_s[i_t, i_k]
-                            if backward
-                            else g_cumsum_s[chunk_size - 1, i_k] - g_cumsum_s[i_t, i_k]
-                        )
-                        * LOG2E
-                    ),
-                    dtype,
-                )
-            acc = T.alloc_fragment([dim_k, dim_v], accum_dtype)
-            T.clear(acc)
-            T.gemm(a_gated_s, b_s, acc, transpose_A=True)
-            if backward:
-                for i_k, i_v in T.Parallel(dim_k, dim_v):
-                    update[i_b, i_c, i_h, i_k, i_v] = acc[i_k, i_v] * scale
-            else:
+                T.copy(g[i_b, start : start + chunk_size, i_h, :], g_s, disable_tma=True)
+                T.copy(v[i_b, start : start + chunk_size, i_h, :], v_s, disable_tma=True)
+                chunk_gate_cumsum(g_s, g_cumsum_s, chunk_size, dim_k, threads, dtype)
+
+                for i_t, i_k in T.Parallel(chunk_size, dim_k):
+                    k_adj_s[i_t, i_k] = T.cast(
+                        T.cast(k[i_b, start + i_t, i_h, i_k], accum_dtype)
+                        * T.exp2((g_cumsum_s[chunk_size - 1, i_k] - g_cumsum_s[i_t, i_k]) * LOG2E),
+                        dtype,
+                    )
+                acc = T.alloc_fragment([dim_k, dim_v], accum_dtype)
+                T.clear(acc)
+                T.gemm(k_adj_s, v_s, acc, transpose_A=True)
                 T.copy(acc, update[i_b, i_c, i_h, :, :])
-            for i_k in T.Parallel(dim_k):
-                g_last[i_b, i_c, i_h, i_k] = g_cumsum_s[chunk_size - 1, i_k]
-
-        # The parameter and shared buffer names are the generated kernel's names.
-        if backward:
-
-            @T.prim_func
-            def _main(
-                q: T.Tensor([batch, seq_len, heads, dim_k], dtype),
-                do: T.Tensor([batch, seq_len, heads, dim_v], dtype),
-                g: T.Tensor([batch, seq_len, heads, dim_k], dtype),
-                update: T.Tensor([batch, num_chunks, heads, dim_k, dim_v], accum_dtype),
-                g_last: T.Tensor([batch, num_chunks, heads, dim_k], accum_dtype),
-            ):
-                with T.Kernel(batch * heads * num_chunks, threads=threads) as bx:
-                    g_s = T.alloc_shared([chunk_size, dim_k], dtype)
-                    g_cumsum_s = T.alloc_shared([chunk_size, dim_k], accum_dtype)
-                    do_s = T.alloc_shared([chunk_size, dim_v], dtype)
-                    q_gated_s = T.alloc_shared([chunk_size, dim_k], dtype)
-                    body(bx, q, do, g, update, g_last, g_s, g_cumsum_s, do_s, q_gated_s)
-
-        else:
-
-            @T.prim_func
-            def _main(
-                k: T.Tensor([batch, seq_len, heads, dim_k], dtype),
-                v: T.Tensor([batch, seq_len, heads, dim_v], dtype),
-                g: T.Tensor([batch, seq_len, heads, dim_k], dtype),
-                update: T.Tensor([batch, num_chunks, heads, dim_k, dim_v], accum_dtype),
-                g_last: T.Tensor([batch, num_chunks, heads, dim_k], accum_dtype),
-            ):
-                with T.Kernel(batch * heads * num_chunks, threads=threads) as bx:
-                    g_s = T.alloc_shared([chunk_size, dim_k], dtype)
-                    g_cumsum_s = T.alloc_shared([chunk_size, dim_k], accum_dtype)
-                    v_s = T.alloc_shared([chunk_size, dim_v], dtype)
-                    k_adj_s = T.alloc_shared([chunk_size, dim_k], dtype)
-                    body(bx, k, v, g, update, g_last, g_s, g_cumsum_s, v_s, k_adj_s)
+                for i_k in T.Parallel(dim_k):
+                    g_last[i_b, i_c, i_h, i_k] = g_cumsum_s[chunk_size - 1, i_k]
 
         return _main
 
@@ -534,7 +500,7 @@ class GLAChunkFwdKernel(GLAChunkLaunches, Kernel, GLAChunkFwdInterface):
         threads = cfg["threads"] if self.chunk_size >= 32 else 32
         shape = (self.batch, self.seq_len, self.heads, self.dim_k, self.dim_v, self.chunk_size)
         return (
-            CompiledProgram(gla_chunk_update_kernel(*shape, self.dtype_name)(threads)),
+            CompiledProgram(_gla_fwd_update_kernel(*shape, self.dtype_name)(threads)),
             CompiledProgram(_gla_fwd_output_kernel(*shape, self.scale, self.dtype_name)(threads)),
         )
 

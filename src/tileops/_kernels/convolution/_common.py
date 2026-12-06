@@ -52,19 +52,6 @@ def stage_output_tile(
         )
 
 
-@T.macro
-def store_group_tile(out_shared, store, bx, by, group_id, c_out_g, positions):
-    """Store the valid group channels and output positions through
-    ``store(oc, position, value)``."""
-    block_m, block_n = out_shared.shape
-    for i, j in T.Parallel(block_m, block_n):
-        oc_g = by * block_m + i
-        oc = group_id * c_out_g + oc_g
-        spatial_idx = bx * block_n + j
-        if oc_g < c_out_g and spatial_idx < positions:
-            store(oc, spatial_idx, out_shared[i, j])
-
-
 def grid_refusal(*, y: int = 1, z: int = 1) -> str | None:
     """Why a launch of ``y`` blocks along grid y and ``z`` along z cannot run, or ``None``."""
     for axis, blocks in (("y", y), ("z", z)):

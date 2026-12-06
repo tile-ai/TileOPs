@@ -28,7 +28,6 @@ from tileops._kernels.gemm.common import (
     splitk_reduce_kernel,
     tma_misalignment,
     wgmma_acc_layout,
-    wgmma_step,
 )
 from tileops._kernels.gemm.heuristics import (
     COOP2_SWAP_STAGING,
@@ -131,22 +130,66 @@ def _load_a(a, a_smem, ab_full, slot, m_start, k_start, block_m, block_k, rows, 
 
 
 @T.macro
-def _load_b(b, b_smem, ab_full, slot, n_start, k_start, block_n, block_k, width, trans_b, evict):
-    """TMA-load one K step of B into ring slot *slot*: ``width`` (at most ``block_n``) columns
-    of C from ``n_start``, into the slot's leading ``width`` N positions."""
+def _load_b(b, b_smem, ab_full, slot, n_start, k_start, trans_b, evict):
+    """TMA-load one full-width K step of B, laid out as the kernel's *trans_b* says, into ring
+    slot *slot*."""
     if trans_b:
+        block_n, block_k = b_smem.shape[1:]
         T.tma_copy(
-            b[n_start : n_start + width, k_start : k_start + block_k],
-            b_smem[slot, :, :] if width == block_n else b_smem[slot, 0:width, :],
+            b[n_start : n_start + block_n, k_start : k_start + block_k],
+            b_smem[slot, :, :],
             barrier=ab_full[slot],
             eviction_policy=evict,
         )
     else:
+        block_k, block_n = b_smem.shape[1:]
         T.tma_copy(
-            b[k_start : k_start + block_k, n_start : n_start + width],
-            b_smem[slot, :, :] if width == block_n else b_smem[slot, :, 0:width],
+            b[k_start : k_start + block_k, n_start : n_start + block_n],
+            b_smem[slot, :, :],
             barrier=ab_full[slot],
             eviction_policy=evict,
+        )
+
+
+@T.macro
+def _load_a_halves(a, a_top, a_bot, ab_full, slot, m_start, k_start):
+    """TMA-load one K step of a K-major A tile into ring slot *slot*: its top half into
+    *a_top*, its bottom half into *a_bot*."""
+    half_m, block_k = a_top.shape[1:]
+    T.tma_copy(
+        a[m_start : m_start + half_m, k_start : k_start + block_k],
+        a_top[slot, :, :],
+        barrier=ab_full[slot],
+    )
+    T.tma_copy(
+        a[m_start + half_m : m_start + 2 * half_m, k_start : k_start + block_k],
+        a_bot[slot, :, :],
+        barrier=ab_full[slot],
+    )
+
+
+@T.macro
+def _wgmma_step(a_ring, b_ring, slot, acc, ki, helper, trans_a, trans_b):
+    """One K step of ring slot *slot* into *acc*: one ``dense_wgmma_helper.h`` *helper* call,
+    or ``T.wgmma_gemm`` where *helper* is ``None``."""
+    if helper:
+        T.call_extern(  # lint: extern-target allow: a dense_wgmma_helper.h WGMMA, by tile width
+            "handle",
+            helper,
+            acc.data,
+            T.address_of(a_ring[slot, 0, 0]),
+            T.address_of(b_ring[slot, 0, 0]),
+            T.if_then_else(ki > 0, 1, 0),
+        )
+    else:
+        T.wgmma_gemm(
+            a_ring[slot, :, :],
+            b_ring[slot, :, :],
+            acc,
+            transpose_A=trans_a,
+            transpose_B=trans_b,
+            policy=T.GemmWarpPolicy.FullRow,
+            clear_accum=(ki == 0),
         )
 
 
@@ -402,17 +445,7 @@ def _gemm_kernel(
                                     trans_a,
                                 )
                                 _load_b(
-                                    b,
-                                    b_smem,
-                                    ab_full,
-                                    slot,
-                                    n_start,
-                                    k_start,
-                                    block_n,
-                                    block_k,
-                                    block_n,
-                                    trans_b,
-                                    b_evict,
+                                    b, b_smem, ab_full, slot, n_start, k_start, trans_b, b_evict
                                 )
                             with trace.range("arrive", lane="barrier"):
                                 T.barrier_arrive(ab_full[slot])
@@ -434,16 +467,25 @@ def _gemm_kernel(
                             with trace.range("wait", lane="barrier"):
                                 T.barrier_wait(ab_full[slot], phase)
                             with trace.range("mma", lane="wgmma"):
-                                wgmma_step(
-                                    a_smem,
-                                    b_smem,
-                                    slot,
-                                    c_local,
-                                    ki,
-                                    native_helper if native_wgmma else None,
-                                    trans_a,
-                                    trans_b,
-                                )
+                                if native_wgmma:
+                                    T.call_extern(
+                                        "handle",
+                                        native_helper,
+                                        c_local.data,
+                                        T.address_of(a_smem[slot, 0, 0]),
+                                        T.address_of(b_smem[slot, 0, 0]),
+                                        T.if_then_else(ki > 0, 1, 0),
+                                    )
+                                else:
+                                    T.wgmma_gemm(
+                                        a_smem[slot, :, :],
+                                        b_smem[slot, :, :],
+                                        c_local,
+                                        transpose_A=trans_a,
+                                        transpose_B=trans_b,
+                                        policy=T.GemmWarpPolicy.FullRow,
+                                        clear_accum=(ki == 0),
+                                    )
                             if ki > 0:
                                 T.wait_wgmma(1)
                                 T.warpgroup_fence_operand(c_local, num_regs=num_accum_regs)
@@ -587,19 +629,7 @@ def _gemm_splitk_kernel(
                             a_atom,
                             trans_a,
                         )
-                        _load_b(
-                            b,
-                            b_smem,
-                            ab_full,
-                            slot,
-                            n_start,
-                            k_start,
-                            block_n,
-                            block_k,
-                            block_n,
-                            trans_b,
-                            b_evict,
-                        )
+                        _load_b(b, b_smem, ab_full, slot, n_start, k_start, trans_b, b_evict)
                         T.barrier_arrive(ab_full[slot])
                 else:
                     T.inc_max_nreg(240)
@@ -608,7 +638,15 @@ def _gemm_splitk_kernel(
                         slot = ki % num_stages
                         phase = (ki // num_stages) % 2
                         T.barrier_wait(ab_full[slot], phase)
-                        wgmma_step(a_smem, b_smem, slot, c_local, ki, None, trans_a, trans_b)
+                        T.wgmma_gemm(
+                            a_smem[slot, :, :],
+                            b_smem[slot, :, :],
+                            c_local,
+                            transpose_A=trans_a,
+                            transpose_B=trans_b,
+                            policy=T.GemmWarpPolicy.FullRow,
+                            clear_accum=(ki == 0),
+                        )
                         if ki > 0:
                             T.wait_wgmma(1)
                             T.warpgroup_fence_operand(c_local, num_regs=num_accum_regs)
@@ -806,16 +844,27 @@ def _gemm_coop2_kernel(
 
         @T.macro
         def load_b(b, b_smem, ab_full, slot, n_start, ks, width):
-            _load_b(
-                b, b_smem, ab_full, slot, n_start, ks, block_n, block_k, width, trans_b, b_evict
-            )
+            if trans_b:
+                T.tma_copy(
+                    b[n_start : n_start + width, ks : ks + block_k],
+                    b_smem[slot, :, :] if width == block_n else b_smem[slot, 0:width, :],
+                    barrier=ab_full[slot],
+                    eviction_policy=b_evict,
+                )
+            else:
+                T.tma_copy(
+                    b[ks : ks + block_k, n_start : n_start + block_n],
+                    b_smem[slot, :, :],
+                    barrier=ab_full[slot],
+                    eviction_policy=b_evict,
+                )
 
         @T.macro
         def mainloop(a_smem, b_smem, ab_full, ab_empty, acc, prev, gi: T.Ref, narrow):
             for ki in T.Pipelined(k_iters, num_stages=0):
                 slot = gi % num_stages
                 T.barrier_wait(ab_full[slot], (gi // num_stages) & 1)
-                wgmma_step(a_smem, b_smem, slot, acc, ki, helper(narrow), trans_a, trans_b)
+                _wgmma_step(a_smem, b_smem, slot, acc, ki, helper(narrow), trans_a, trans_b)
                 if ki > 0:
                     T.wait_wgmma(1)
                     T.barrier_arrive(ab_empty[prev[0]])
@@ -1448,7 +1497,12 @@ def _gemm_pingpong_kernel(
 
         @T.macro
         def load_b(b, b_smem, ab_full, slot, n_start, ks, width):
-            _load_b(b, b_smem, ab_full, slot, n_start, ks, block_n, block_k, width, True, b_evict)
+            T.tma_copy(
+                b[n_start : n_start + width, ks : ks + block_k],
+                b_smem[slot, :, :] if width == block_n else b_smem[slot, 0:width, :],
+                barrier=ab_full[slot],
+                eviction_policy=b_evict,
+            )
 
         @T.macro
         def advance(pos):
@@ -1464,8 +1518,8 @@ def _gemm_pingpong_kernel(
                 slot = pos[0]
                 T.barrier_wait(ab_full[slot], pos[1])
                 # A narrow WGMMA writes a prefix of the wide one's accumulator registers.
-                wgmma_step(a_top, b_smem, slot, acc_top, ki, helper(narrow), False, True)
-                wgmma_step(a_bot, b_smem, slot, acc_bot, ki, helper(narrow), False, True)
+                _wgmma_step(a_top, b_smem, slot, acc_top, ki, helper(narrow), False, True)
+                _wgmma_step(a_bot, b_smem, slot, acc_bot, ki, helper(narrow), False, True)
                 if ki > 0:
                     T.wait_wgmma(2)
                     T.barrier_arrive(ab_empty[prev[0]])
@@ -1615,32 +1669,7 @@ def _gemm_pingpong_kernel(
                                 slot = rp[0]
                                 ks = ki * block_k
                                 T.barrier_wait(ab_empty[slot], rp[1] ^ 1)
-                                _load_a(
-                                    a,
-                                    a_top,
-                                    ab_full,
-                                    slot,
-                                    m_start,
-                                    ks,
-                                    half_m,
-                                    block_k,
-                                    half_m,
-                                    0,
-                                    False,
-                                )
-                                _load_a(
-                                    a,
-                                    a_bot,
-                                    ab_full,
-                                    slot,
-                                    m_start + half_m,
-                                    ks,
-                                    half_m,
-                                    block_k,
-                                    half_m,
-                                    0,
-                                    False,
-                                )
+                                _load_a_halves(a, a_top, a_bot, ab_full, slot, m_start, ks)
                                 if mixed and nt[1] == 1:
                                     load_b(b, b_smem, ab_full, slot, n_start, ks, narrow_n)
                                 else:
@@ -1748,7 +1777,14 @@ def _gemm_coop2_splitk_kernel(
             for ki in T.Pipelined(k_slice, num_stages=0):
                 slot = ki % num_stages
                 T.barrier_wait(ab_full[slot], (ki // num_stages) % 2)
-                wgmma_step(a_smem, b_smem, slot, acc, ki, None, False, True)
+                T.wgmma_gemm(
+                    a_smem[slot, :, :],
+                    b_smem[slot, :, :],
+                    acc,
+                    transpose_B=True,
+                    policy=T.GemmWarpPolicy.FullRow,
+                    clear_accum=(ki == 0),
+                )
                 if ki > 0:
                     T.wait_wgmma(1)
                     T.barrier_arrive(ab_empty[prev[0]])
@@ -1802,44 +1838,12 @@ def _gemm_coop2_splitk_kernel(
                         slot = ki % num_stages
                         ks = (ki_base + ki) * block_k
                         T.barrier_wait(ab_empty[slot], ((ki // num_stages) % 2) ^ 1)
-                        _load_a(
-                            a,
-                            a_smem_top,
-                            ab_full,
-                            slot,
-                            m_start,
-                            ks,
-                            half_m,
-                            block_k,
-                            half_m,
-                            0,
-                            False,
-                        )
-                        _load_a(
-                            a,
-                            a_smem_bot,
-                            ab_full,
-                            slot,
-                            m_start + half_m,
-                            ks,
-                            half_m,
-                            block_k,
-                            half_m,
-                            0,
-                            False,
-                        )
-                        _load_b(
-                            b,
-                            b_smem,
-                            ab_full,
-                            slot,
-                            n_start,
-                            ks,
-                            block_n,
-                            block_k,
-                            block_n,
-                            True,
-                            b_evict,
+                        _load_a_halves(a, a_smem_top, a_smem_bot, ab_full, slot, m_start, ks)
+                        T.tma_copy(
+                            b[n_start : n_start + block_n, ks : ks + block_k],
+                            b_smem[slot, :, :],
+                            barrier=ab_full[slot],
+                            eviction_policy=b_evict,
                         )
                         T.barrier_arrive(ab_full[slot])
                 elif tx < 2 * WARPGROUP_THREADS:
@@ -2198,7 +2202,14 @@ def _gemm_stream_kernel(
                                         T.if_then_else(ki + kc > 0, 1, 0),
                                     )
                             else:
-                                wgmma_step(b_smem, a_smem, slot, ct, ki, None, False, True)
+                                T.wgmma_gemm(
+                                    b_smem[slot, :, :],
+                                    a_smem[slot, :, :],
+                                    ct,
+                                    transpose_B=True,
+                                    policy=T.GemmWarpPolicy.FullRow,
+                                    clear_accum=(ki == 0),
+                                )
                             if ki > 0:
                                 T.wait_wgmma(block_k // 64 if native_wgmma else 1)
                                 T.warpgroup_fence_operand(ct, num_regs=num_accum_regs)
@@ -2312,7 +2323,14 @@ def _gemm_coop2s_kernel(
                 slot = ki % num_stages
                 phase = (ki // num_stages) % 2
                 T.barrier_wait(ab_full[slot], phase)
-                wgmma_step(a_smem, b_smem, slot, acc, ki, None, False, False)
+                T.wgmma_gemm(
+                    a_smem[slot, :, :],
+                    b_smem[slot, :, :],
+                    acc,
+                    transpose_B=False,
+                    policy=T.GemmWarpPolicy.FullRow,
+                    clear_accum=(ki == 0),
+                )
                 if ki > 0:
                     T.wait_wgmma(1)
                     T.barrier_arrive(ab_empty[prev[0]])
@@ -2370,44 +2388,12 @@ def _gemm_coop2s_kernel(
                         phase = (ki // num_stages) % 2
                         ks = ki * block_k
                         T.barrier_wait(ab_empty[slot], phase ^ 1)
-                        _load_a(
-                            a,
-                            a_smem_top,
-                            ab_full,
-                            slot,
-                            m_start,
-                            ks,
-                            half_m,
-                            block_k,
-                            half_m,
-                            0,
-                            False,
-                        )
-                        _load_a(
-                            a,
-                            a_smem_bot,
-                            ab_full,
-                            slot,
-                            m_start + half_m,
-                            ks,
-                            half_m,
-                            block_k,
-                            half_m,
-                            0,
-                            False,
-                        )
-                        _load_b(
-                            b,
-                            b_smem,
-                            ab_full,
-                            slot,
-                            n_start,
-                            ks,
-                            block_n,
-                            block_k,
-                            block_n,
-                            False,
-                            b_evict,
+                        _load_a_halves(a, a_smem_top, a_smem_bot, ab_full, slot, m_start, ks)
+                        T.tma_copy(
+                            b[ks : ks + block_k, n_start : n_start + block_n],
+                            b_smem[slot, :, :],
+                            barrier=ab_full[slot],
+                            eviction_policy=b_evict,
                         )
                         T.barrier_arrive(ab_full[slot])
                 elif tx < 2 * WARPGROUP_THREADS:

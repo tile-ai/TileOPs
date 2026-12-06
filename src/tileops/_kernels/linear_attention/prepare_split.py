@@ -157,47 +157,6 @@ def _gate_program(tokens, seqs, HV, K, dtype, has_bias, bound, grid_chunks=None,
     return build()
 
 
-def _guarded_load(src, index, inside):
-    """The float32 element of *src* at *index*, or 0 where the condition *inside* is false."""
-    value = T.cast(src[index], "float32")
-    return value if inside is True else T.if_then_else(inside, value, 0.0)
-
-
-@T.macro
-def l2_normalize_pair(block, q, k, qn, kn, index, inside, rows: int, dim: int, scale, dtype):
-    """L2-normalized rows of q (times *scale*) and k, one warp a row of *dim* channels.
-
-    ``index(block, r, c)`` locates channel *c* of the CTA's row *r* in all four tensors;
-    ``inside(block, r)`` is True, or the condition under which the row exists.
-    """
-    qf = T.alloc_fragment([rows, dim], "float32")
-    kf = T.alloc_fragment([rows, dim], "float32")
-    qs = T.alloc_fragment([rows, dim], "float32")
-    ks = T.alloc_fragment([rows, dim], "float32")
-    qr = T.alloc_fragment([rows], "float32")
-    kr = T.alloc_fragment([rows], "float32")
-    T.annotate_layout(
-        {
-            qf: T.Fragment(
-                [rows, dim],
-                forward_thread_fn=lambda r, c: r * 32 + c % 32,
-                forward_index_fn=lambda r, c: c // 32,
-            )
-        }
-    )
-    for r, c in T.Parallel(rows, dim):
-        qf[r, c] = _guarded_load(q, index(block, r, c), inside(block, r))
-        kf[r, c] = _guarded_load(k, index(block, r, c), inside(block, r))
-        qs[r, c] = qf[r, c] * qf[r, c]
-        ks[r, c] = kf[r, c] * kf[r, c]
-    T.reduce_sum(qs, qr, dim=1)
-    T.reduce_sum(ks, kr, dim=1)
-    for r, c in T.Parallel(rows, dim):
-        if inside(block, r):
-            qn[index(block, r, c)] = T.cast(qf[r, c] * T.rsqrt(qr[r] + L2NORM_EPS) * scale, dtype)
-            kn[index(block, r, c)] = T.cast(kf[r, c] * T.rsqrt(kr[r] + L2NORM_EPS), dtype)
-
-
 @target_cache(maxsize=64)
 def _norm_program(tokens, H, K, dtype, scale):
     """L2-normalized q (times *scale*) and k of *H* heads.
@@ -212,13 +171,6 @@ def _norm_program(tokens, H, K, dtype, scale):
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
-        def index(block, r, c):
-            row = block * R + r
-            return 0, row // H, row % H, c
-
-        def inside(block, r):
-            return block * R + r < tokens * H
-
         @T.prim_func
         def main(
             q: T.Tensor([1, tokens, H, K], dtype),
@@ -227,7 +179,46 @@ def _norm_program(tokens, H, K, dtype, scale):
             kn: T.Tensor([1, tokens, H, K], dtype),
         ):
             with T.Kernel(T.ceildiv(tokens * H, R), threads=R * 32) as (block,):
-                l2_normalize_pair(block, q, k, qn, kn, index, inside, R, K, scale, dtype)
+                qf = T.alloc_fragment([R, K], "float32")
+                kf = T.alloc_fragment([R, K], "float32")
+                qs = T.alloc_fragment([R, K], "float32")
+                ks = T.alloc_fragment([R, K], "float32")
+                qr = T.alloc_fragment([R], "float32")
+                kr = T.alloc_fragment([R], "float32")
+                T.annotate_layout(
+                    {
+                        qf: T.Fragment(
+                            [R, K],
+                            forward_thread_fn=lambda r, c: r * 32 + c % 32,
+                            forward_index_fn=lambda r, c: c // 32,
+                        )
+                    }
+                )
+                for r, c in T.Parallel(R, K):
+                    row = block * R + r
+                    qf[r, c] = T.if_then_else(
+                        row < tokens * H,
+                        T.cast(q[0, row // H, row % H, c], "float32"),
+                        0.0,
+                    )
+                    kf[r, c] = T.if_then_else(
+                        row < tokens * H,
+                        T.cast(k[0, row // H, row % H, c], "float32"),
+                        0.0,
+                    )
+                    qs[r, c] = qf[r, c] * qf[r, c]
+                    ks[r, c] = kf[r, c] * kf[r, c]
+                T.reduce_sum(qs, qr, dim=1)
+                T.reduce_sum(ks, kr, dim=1)
+                for r, c in T.Parallel(R, K):
+                    row = block * R + r
+                    if row < tokens * H:
+                        qn[0, row // H, row % H, c] = T.cast(
+                            qf[r, c] * T.rsqrt(qr[r] + L2NORM_EPS) * scale, dtype
+                        )
+                        kn[0, row // H, row % H, c] = T.cast(
+                            kf[r, c] * T.rsqrt(kr[r] + L2NORM_EPS), dtype
+                        )
 
         return main
 
@@ -249,12 +240,6 @@ def _staged_norm_program(rows, K, dtype, scale, rows_per_cta):
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
-        def index(block, r, c):
-            return r, c
-
-        def inside(block, r):
-            return True
-
         @T.prim_func
         def main(
             q: T.Tensor([rows, K], dtype),
@@ -265,10 +250,33 @@ def _staged_norm_program(rows, K, dtype, scale, rows_per_cta):
             with T.Kernel(rows // R, threads=R * 32) as (block,):
                 q_s = T.alloc_shared([R, K], dtype)
                 k_s = T.alloc_shared([R, K], dtype)
+                qf = T.alloc_fragment([R, K], "float32")
+                kf = T.alloc_fragment([R, K], "float32")
+                qs = T.alloc_fragment([R, K], "float32")
+                ks = T.alloc_fragment([R, K], "float32")
+                qr = T.alloc_fragment([R], "float32")
+                kr = T.alloc_fragment([R], "float32")
+                T.annotate_layout(
+                    {
+                        qf: T.Fragment(
+                            [R, K],
+                            forward_thread_fn=lambda r, c: r * 32 + c % 32,
+                            forward_index_fn=lambda r, c: c // 32,
+                        )
+                    }
+                )
                 T.copy(q[block * R, 0], q_s)
                 T.copy(k[block * R, 0], k_s)
-                # The rows normalize in place in shared memory.
-                l2_normalize_pair(block, q_s, k_s, q_s, k_s, index, inside, R, K, scale, dtype)
+                for r, c in T.Parallel(R, K):
+                    qf[r, c] = T.cast(q_s[r, c], "float32")
+                    kf[r, c] = T.cast(k_s[r, c], "float32")
+                    qs[r, c] = qf[r, c] * qf[r, c]
+                    ks[r, c] = kf[r, c] * kf[r, c]
+                T.reduce_sum(qs, qr, dim=1)
+                T.reduce_sum(ks, kr, dim=1)
+                for r, c in T.Parallel(R, K):
+                    q_s[r, c] = T.cast(qf[r, c] * T.rsqrt(qr[r] + L2NORM_EPS) * scale, dtype)
+                    k_s[r, c] = T.cast(kf[r, c] * T.rsqrt(kr[r] + L2NORM_EPS), dtype)
                 T.copy(q_s, qn[block * R, 0])
                 T.copy(k_s, kn[block * R, 0])
 

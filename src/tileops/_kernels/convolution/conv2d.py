@@ -18,7 +18,6 @@ from tileops._kernels.convolution._common import (
     grid_refusal,
     launch,
     stage_output_tile,
-    store_group_tile,
     with_bias,
 )
 from tileops._kernels.convolution.call_spec import Conv2dCall, Conv2dFwdInterface
@@ -380,17 +379,14 @@ def _conv2d_group_kernel(
                     # into the next group's rows.
                     T.copy(out_shared, out_flat[batch_id, oc_base, bx * block_n])
                 else:
-                    store_group_tile(
-                        out_shared,
-                        lambda oc, s, value: T.buffer_store(
-                            out, value, [batch_id, oc, s // out_w, s % out_w]
-                        ),
-                        bx,
-                        by,
-                        group_id,
-                        c_out_g,
-                        out_hw,
-                    )
+                    for i, j in T.Parallel(block_m, block_n):
+                        oc_g = by * block_m + i
+                        oc = group_id * c_out_g + oc_g
+                        spatial_idx = bx * block_n + j
+                        oh = spatial_idx // out_w
+                        ow = spatial_idx % out_w
+                        if oc_g < c_out_g and spatial_idx < out_hw:
+                            out[batch_id, oc, oh, ow] = out_shared[i, j]
 
         @T.prim_func
         def _conv2d_group_main(
