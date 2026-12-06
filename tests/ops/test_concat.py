@@ -165,6 +165,27 @@ def test_concat_flat_rows_within_one_wave_at_four(widths, monkeypatch) -> None:
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
+    "S, dim, fixed",
+    [
+        # Along the last dimension the flat program compiles in the inputs' widths, 1 and 3
+        # vectors of 8 float16 elements, and the output width.
+        pytest.param([[2048, 8], [2048, 24]], -1, (((1, 3), 4),), marks=_SMOKE, id="last-dim"),
+        # Along an earlier dimension the same vectors keep runtime widths.
+        pytest.param([[2048, 1, 8], [2048, 3, 8]], 1, (), marks=_FULL, id="middle-dim"),
+    ],
+)
+def test_concat_flat_compiled_widths(S, dim, fixed, monkeypatch) -> None:
+    """float16 inputs *S*, rows that end inside a line on more one-vector CTAs than one wave,
+    joined along *dim*: the flat program compiles in *fixed*, its ``(widths, total)``, or
+    none."""
+    call = manifest_call("ConcatFwdOp", {"D": [_FP16] * len(S)}, S=S, dim=dim)
+    launches = _checked_launches(call, monkeypatch)
+    assert [name for name, _ in launches] == ["_compile_flat"], launches
+    assert launches[0][1][3:] == fixed, launches
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
     "dtypes, widths",
     [
         # bfloat16 around float16: each group is widened by the dtype of the input it is read from.
@@ -247,6 +268,72 @@ def test_concat_widen_dispatch(rows, widths, program, monkeypatch) -> None:
     # A widening launch's second fact is its evict-last read; per-row launches state none.
     seen = [(name, facts[1] if name == "_compile_widen" else None) for name, facts in launches]
     assert seen and all(launch == program for launch in seen), launches
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "S, dim, fixed",
+    [
+        # Along the last dimension each per-row launch compiles its inputs' widths, the output
+        # width and its first column in, 640 vectors of 8 bfloat16 elements an input, and
+        # computes offsets in int32.
+        pytest.param(
+            [[4, 5120], [4, 5120]],
+            -1,
+            [((640, 640), 1280, 0, "int32")],
+            marks=_SMOKE,
+            id="last-dim",
+        ),
+        # Along dim 0 the widths hold the token count: the launch keeps them at runtime.
+        pytest.param([[4, 5120], [2, 5120]], 0, [None], marks=_SMOKE, id="dim-0"),
+        # Five inputs take two launches; the second starts at the fifth input's column.
+        pytest.param(
+            [[4, 128]] * 5,
+            -1,
+            [((16, 16, 16, 16), 80, 0, "int32"), ((16,), 80, 64, "int32")],
+            marks=_FULL,
+            id="last-dim-two-launches",
+        ),
+    ],
+)
+def test_concat_rows_compiled_widths(S, dim, fixed, monkeypatch) -> None:
+    """bfloat16 inputs *S* joined along *dim*; each per-row launch compiles in *fixed*, its
+    ``(widths, total, first column, offset type)``, or none."""
+    call = manifest_call("ConcatFwdOp", {"D": [_BF16] * len(S)}, S=S, dim=dim)
+    launches = _checked_launches(call, monkeypatch)
+    seen = [
+        (*facts[2], facts[3]) if len(facts) > 2 else None
+        for name, facts in launches
+        if name == "_compile"
+    ]
+    assert seen == fixed, launches
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "S, bits",
+    [
+        pytest.param([[32, 1036], [32, 1044]], 64, marks=_SMOKE, id="8-byte-vectors"),
+        pytest.param([[32, 1034], [32, 1030]], 32, marks=_FULL, id="4-byte-vectors"),
+    ],
+)
+def test_concat_rows_compiled_widths_vector_reads(S, bits, monkeypatch) -> None:
+    """bfloat16 inputs *S* joined along dim 1, whose vectors are *bits* wide: the compiled-width
+    program reads each input's vector in one load of that width."""
+    sources = []
+    program = ConcatKernel.program
+
+    def record(self, build, *facts):
+        kernel = program(self, build, *facts)
+        sources.append(kernel.get_kernel_source())
+        return kernel
+
+    monkeypatch.setattr(ConcatKernel, "program", record)
+    call = manifest_call("ConcatFwdOp", {"D": [_BF16] * 2}, S=S, dim=1)
+    workload = ConcatWorkload(call)
+    check(workload, ConcatFwdOp(**call.arguments()), *workload.gen_inputs())
+    assert len(sources) == 1, sources
+    assert sources[0].count(f"tl::load_global_{bits}_conditional(") == len(S), sources[0]
 
 
 @pytest.mark.in_tree_kernels

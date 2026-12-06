@@ -87,6 +87,22 @@ __device__ __forceinline__ void load16_evict_last(void* dst, const void* src) {
   __builtin_memcpy(dst, &v, 16);
 }
 
+// load16_evict_last where pred holds; dst holds zeros where it does not. The
+// predicate guards the PTX load instruction.
+__device__ __forceinline__ void load16_evict_last_if(void* dst, const void* src, bool pred) {
+  uint64_t policy;
+  asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(policy));
+  uint4 v = make_uint4(0, 0, 0, 0);
+  asm("{\n"
+      "  .reg .pred p;\n"
+      "  setp.ne.b32 p, %5, 0;\n"
+      "  @p ld.global.L2::cache_hint.v4.u32 {%0, %1, %2, %3}, [%4], %6;\n"
+      "}\n"
+      : "+r"(v.x), "+r"(v.y), "+r"(v.z), "+r"(v.w)
+      : "l"(src), "r"((int)pred), "l"(policy));
+  __builtin_memcpy(dst, &v, 16);
+}
+
 // Starts a 16-byte cp.async from global src to shared dst. The caller commits
 // and waits for the group.
 __device__ __forceinline__ void cp_async16(void* dst, const void* src) {
