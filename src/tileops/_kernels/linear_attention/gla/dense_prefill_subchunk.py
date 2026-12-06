@@ -8,8 +8,8 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops._kernels.linear_attention.call_spec import build_entry
+from tileops._kernels.kernel_base import CompiledProgram, Kernel
+from tileops._kernels.linear_attention.call_spec import StateInput
 from tileops._kernels.linear_attention.gla.call_spec import (
     PASS_CONFIGS,
     GLACall,
@@ -433,7 +433,7 @@ def _gla_fwd_o_from_a_kernel(
     return _o_func
 
 
-class _GLADensePrefillKernel(Kernel, GLAFwdInterface):
+class _GLADensePrefillKernel(StateInput, Kernel, GLAFwdInterface):
     """A dense GLA prefill over whole chunks: the call's extents, one build per presence of an
     initial state, and the zero state handed to a build that reads none."""
 
@@ -441,50 +441,20 @@ class _GLADensePrefillKernel(Kernel, GLAFwdInterface):
     # The tokens one chunk of the recurrence contracts over; every launch is laid out on it.
     chunk_size = 64
 
-    @classmethod
-    def entry_for(cls, call: GLACall) -> Entry:
-        return build_entry(
-            cls,
-            call,
-            scale=call.scale,
-            dtype=call.dtype,
-            batch=call.batch,
-            seq_len=call.seq_len,
-            heads=call.heads,
-            dim_k=call.dim_k,
-            dim_v=call.dim_v,
-            has_initial_state=call.has_initial_state,
-        )
-
-    def __init__(
-        self,
-        batch: int,
-        seq_len: int,
-        heads: int,
-        dim_k: int,
-        dim_v: int,
-        scale: float,
-        dtype: torch.dtype,
-        has_initial_state: bool = False,
-        device_index: int | None = None,
-    ) -> None:
-        self.has_initial_state = has_initial_state
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.seq_len = seq_len
-        self.heads = heads
-        self.dim_k = dim_k
-        self.dim_v = dim_v
-        self.scale = scale
-        self.dtype = dtype
-        self.dtype_name = self.dtype_to_str(dtype)
+    def __init__(self, call: GLACall) -> None:
+        self.has_initial_state = call.has_initial_state
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.seq_len = call.seq_len
+        self.heads = call.heads
+        self.dim_k = call.dim_k
+        self.dim_v = call.dim_v
+        self.scale = call.scale
+        self.dtype = call.dtype
+        self.dtype_name = self.dtype_str
         self.init_config()
         self.program(self._programs)
-        self._unread_state = torch.empty(1, dtype=torch.float32, device=self._build_device)
-
-    def _state_in(self, initial_state: torch.Tensor | None) -> torch.Tensor:
-        """The state the build's launches read: the caller's, or one they never read."""
-        return initial_state if self.has_initial_state else self._unread_state
+        self._unread = torch.empty(1, dtype=torch.float32, device=self._build_device)
 
 
 class GLADensePrefillSubchunkKernel(GLATuningSweep, _GLADensePrefillKernel):

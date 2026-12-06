@@ -4,7 +4,6 @@ A task is one ``block_m``-row tile of one expert's rows by one ``block_n``-colum
 persistent CTA runs tasks a grid apart.
 """
 
-import math
 from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 
@@ -13,7 +12,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.constants import TMA_INTERLEAVE_NONE, TMA_OOB_FILL_NONE
-from tileops.manifest.primitives import moe_layout_metadata
+from tileops._kernels.moe.layout import layout_rows
 
 __all__ = [
     "CURSOR",
@@ -652,6 +651,19 @@ class GroupedGEMMConfigMixin:
             return f"takes {smem} bytes of shared memory, past the {smem_limit} a block may"
         return None
 
+    @classmethod
+    def _checked_config(cls, values: tuple[int, ...], **inputs: object) -> None:
+        """Raise unless ``config_refusal`` accepts the config *values* state in ``_CONFIG_KEYS``
+        order, given the device and layout *inputs*.
+
+        Raises:
+            ValueError: ``config_refusal`` refuses the config.
+        """
+        config = dict(zip(cls._CONFIG_KEYS, values, strict=True))
+        reason = cls.config_refusal(config, **inputs)
+        if reason is not None:
+            raise ValueError(f"{cls.__name__} cannot build config {config}: {reason}")
+
     def _refusal_inputs(self) -> dict:
         """The device and layout facts ``config_refusal`` takes beside the config."""
         return {
@@ -724,11 +736,10 @@ class GroupedGEMMConfigMixin:
                     f"(a, a_scale, b, b_scale, layout, c), got {len(params)}"
                 )
             device = get_current_device()
-            rows = (call.m,) if call.kind == "contiguous" else (call.num_groups, call.max_m)
-            metadata = moe_layout_metadata(call, math.prod(rows), call.num_groups)
+            rows, layout = layout_rows(call, device)
             return [
                 *self._tuning_operands(rows, device),
-                torch.tensor(metadata, dtype=torch.int32, device=device),
+                layout,
                 torch.empty(*rows, call.n, dtype=torch.bfloat16, device=device),
             ]
 

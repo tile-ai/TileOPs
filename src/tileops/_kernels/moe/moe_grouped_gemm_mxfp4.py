@@ -297,15 +297,8 @@ def _moe_grouped_gemm_mxfp4_kernel(
     def _moe_grouped_gemm_mxfp4_func(
         block_m: int, block_n: int, num_stages: int, num_sms: int
     ) -> Callable:
-        config = dict(
-            zip(
-                MoEGroupedGEMMMXFP4Kernel._CONFIG_KEYS,
-                (block_m, block_n, num_stages, num_sms),
-                strict=True,
-            )
-        )
-        reason = MoEGroupedGEMMMXFP4Kernel.config_refusal(
-            config,
+        MoEGroupedGEMMMXFP4Kernel._checked_config(
+            (block_m, block_n, num_stages, num_sms),
             sm_count=sm_count,
             smem_limit=smem_limit,
             alignment=alignment if contiguous and not tight else 0,
@@ -313,8 +306,6 @@ def _moe_grouped_gemm_mxfp4_kernel(
             scale_k=scale_k,
             prefill=prefill,
         )
-        if reason is not None:
-            raise ValueError(f"cannot build the MXFP4 grouped GEMM for {config}: {reason}")
         tasks = table_task_walk(
             num_groups=num_groups,
             block_m=block_m,
@@ -1248,22 +1239,13 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
     def _moe_grouped_gemm_mxfp4_shared_decode_func(
         block_m: int, block_n: int, num_stages: int, num_sms: int
     ) -> Callable:
-        config = dict(
-            zip(
-                MoEGroupedGEMMMXFP4Kernel._CONFIG_KEYS,
-                (block_m, block_n, num_stages, num_sms),
-                strict=True,
-            )
-        )
-        reason = MoEGroupedGEMMMXFP4SharedDecodeKernel.config_refusal(
-            config,
+        MoEGroupedGEMMMXFP4SharedDecodeKernel._checked_config(
+            (block_m, block_n, num_stages, num_sms),
             sm_count=sm_count,
             smem_limit=smem_limit,
             alignment=alignment,
             scale_k=scale_k,
         )
-        if reason is not None:
-            raise ValueError(f"cannot build the MXFP4 grouped GEMM for {config}: {reason}")
         packed_stages = MoEGroupedGEMMMXFP4SharedDecodeKernel._PACKED_STAGES
         # The decode warps fill decoded stages as far ahead as the token rows are loaded, so
         # step kk's decoded stage and token slot share an index and a phase.

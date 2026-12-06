@@ -1,6 +1,8 @@
 """Gated DeltaNet (GDN) inference decode: one token a sequence, or each sequence's tokens
 in turn when verifying drafts on a state pool."""
 
+import dataclasses
+
 import tilelang
 import tilelang.language as T
 import torch
@@ -10,9 +12,10 @@ from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     GDNCall,
     GDNFwdInterface,
-    build_entry,
+    StateInput,
     head_count_refusal,
     square_state_refusal,
+    unsupported_refusal,
 )
 from tileops._kernels.linear_attention.delta_decode import decode_launch, delta_decode_tl
 from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS
@@ -20,7 +23,7 @@ from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS
 __all__ = ["GDNColumnDecodeKernel", "GDNDenseDecodeFwdKernel"]
 
 
-class GDNDenseDecodeFwdKernel(Kernel, GDNFwdInterface):
+class GDNDenseDecodeFwdKernel(StateInput, Kernel, GDNFwdInterface):
     """FP16/BF16 decode with FP32 recurrent state.
 
     The decayed state slice stays in registers, so the state update and output
@@ -41,89 +44,45 @@ class GDNDenseDecodeFwdKernel(Kernel, GDNFwdInterface):
         operator fixes; with ``num_accepted_tokens``, each sequence's tokens in turn,
         equal-length or packed, a slot a token.
         """
-        reason = head_count_refusal(call.heads, call.value_heads) or square_state_refusal(call)
-        if reason is not None:
-            return reason
-        unsupported = [
-            name
-            for name, present in (
+        return (
+            head_count_refusal(call.heads, call.value_heads)
+            or square_state_refusal(call)
+            or unsupported_refusal(
                 ("packed varlen", call.varlen and not call.rollback),
                 ("T other than 1", call.seq_len != 1 and not call.rollback),
             )
-            if present
-        ]
-        if unsupported:
-            return "does not support " + ", ".join(unsupported)
-        return super().refusal(call)
+            or super().refusal(call)
+        )
 
     @classmethod
     def entry_for(cls, call: GDNCall) -> Entry:
-        return build_entry(
-            cls,
-            call,
-            batch=call.num_sequences,
-            heads=call.heads,
-            value_heads=call.value_heads,
-            dim=call.dim_k,
-            scale=call.scale,
-            dtype=call.dtype,
-            has_initial_state=call.has_initial_state,
-            state_v_first=call.state_v_first,
-            l2norm=call.l2norm,
-            gate_in_kernel=call.gate_in_kernel,
-            beta_sigmoid=call.beta_sigmoid,
-            allow_neg_eigval=call.allow_neg_eigval,
-            pooled=call.pooled,
-            rollback=call.rollback,
-            varlen=call.varlen,
-            # A packed call's token count is runtime data; an equal-length one's is built in.
-            tokens=1 if call.varlen else call.seq_len,
-            drafts=call.drafts,
-        )
+        """The program is built for ``num_sequences`` rows; a packed call's token count is
+        runtime data, an equal-length one's is built in."""
+        identity = dataclasses.replace(call, batch=0, seq_len=0 if call.varlen else call.seq_len)
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        heads: int,
-        value_heads: int,
-        dim: int,
-        scale: float,
-        dtype: torch.dtype,
-        has_initial_state: bool,
-        state_v_first: bool,
-        l2norm: bool,
-        gate_in_kernel: bool,
-        beta_sigmoid: bool,
-        allow_neg_eigval: bool,
-        pooled: bool = False,
-        rollback: bool = False,
-        varlen: bool = False,
-        tokens: int = 1,
-        drafts: int = 0,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.heads = heads
-        self.value_heads = value_heads
-        self.dim = dim
-        self.scale = scale
-        self.dtype = dtype
-        self.has_initial_state = has_initial_state
-        self.state_v_first = state_v_first
-        self.gate_in_kernel = gate_in_kernel
-        self.l2norm = l2norm
-        self.beta_sigmoid = beta_sigmoid
-        self.allow_neg_eigval = allow_neg_eigval
-        self.pooled = pooled
-        self.rollback = rollback
-        self.varlen = varlen
-        self.tokens = tokens
-        self.drafts = drafts
+    def __init__(self, call: GDNCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.num_sequences
+        self.heads = call.heads
+        self.value_heads = call.value_heads
+        self.dim = call.dim_k
+        self.scale = call.scale
+        self.dtype = call.dtype
+        self.has_initial_state = call.has_initial_state
+        self.state_v_first = call.state_v_first
+        self.gate_in_kernel = call.gate_in_kernel
+        self.l2norm = call.l2norm
+        self.beta_sigmoid = call.beta_sigmoid
+        self.allow_neg_eigval = call.allow_neg_eigval
+        self.pooled = call.pooled
+        self.rollback = call.rollback
+        self.varlen = call.varlen
+        self.tokens = 1 if call.varlen else call.seq_len
+        self.drafts = call.drafts
         # A pooled step's state address waits on its slot read; reading q and k in each lane's
         # registers lets the slot read and the state loads go first.
-        self.lane_rows = state_v_first and pooled and not rollback
+        self.lane_rows = self.state_v_first and self.pooled and not self.rollback
         self.init_config()
         self.program(self._compile)
         device = self._build_device
@@ -200,9 +159,7 @@ class GDNDenseDecodeFwdKernel(Kernel, GDNFwdInterface):
         del cu_seqlens_cpu
         self._require_devices(q=q, k=k, v=v, g=g, beta=beta)
         q, k, v, g, beta = (tensor.contiguous() for tensor in (q, k, v, g, beta))
-        if self.has_initial_state and initial_state is None:
-            raise ValueError("the build reads initial_state, but the call passed none")
-        state = initial_state if self.has_initial_state else self._unread
+        state = self._state_in(initial_state)
         gate_params = (A_log, dt_bias) if self.gate_in_kernel else (self._unread, self._unread)
         program = self.program(self._compile)
         if self.rollback:

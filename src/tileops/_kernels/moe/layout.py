@@ -1,12 +1,31 @@
 """Row helpers shared by the MoE programs: tile ownership, row-copy widths and the layouts
 the permute kernels serve, and the expert counts they share."""
 
+import math
+
 import tilelang.language as T
 import torch
 
 from tileops._kernels.constants import MAX_BLOCK_THREADS
+from tileops.manifest.primitives import moe_layout_metadata
 
-__all__ = ["aligned_group", "count_routes", "permute_refusal", "row_threads", "zero_counts"]
+__all__ = [
+    "aligned_group",
+    "count_routes",
+    "layout_rows",
+    "permute_refusal",
+    "row_threads",
+    "zero_counts",
+]
+
+
+def layout_rows(call, device: "torch.device | str | None") -> tuple[tuple[int, ...], torch.Tensor]:
+    """``(rows, layout)`` of an M-grouped *call*'s tuning inputs: the leading shape of its
+    rows, ``(num_groups, max_m)`` masked or ``(m,)`` contiguous, and the int32 layout
+    metadata on *device* that splits them over the experts as evenly as the layout allows."""
+    rows = (call.num_groups, call.max_m) if call.kind == "masked" else (call.m,)
+    metadata = moe_layout_metadata(call, math.prod(rows), call.num_groups)
+    return rows, torch.tensor(metadata, dtype=torch.int32, device=device)
 
 
 def permute_refusal(

@@ -1,3 +1,4 @@
+import dataclasses
 from collections.abc import Callable
 
 import tilelang
@@ -11,7 +12,6 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     GLAChunkCall,
     GLAChunkFwdInterface,
-    build_entry,
     head_count_refusal,
 )
 from tileops._kernels.linear_attention.gla.call_spec import PASS_CONFIGS
@@ -389,6 +389,11 @@ class GLAChunkLaunches(GLATuningSweep):
     """Launch config of the chunked forward and backward: chunk-parallel launches around a
     walk of the state across the chunks."""
 
+    @classmethod
+    def entry_for(cls, call: GLAChunkCall) -> Entry:
+        """``has_initial_state`` is a launch argument, so it is out of the identity."""
+        return dataclasses.replace(call, has_initial_state=False), lambda: cls(call)
+
     @property
     def default_config(self) -> dict:
         """One warp group for the chunk-parallel launches and the walk's prefetch depth, on
@@ -435,29 +440,18 @@ class GLAChunkFwdKernel(GLAChunkLaunches, Kernel, GLAChunkFwdInterface):
     # The one-element state a walk from zeros is handed and never reads, made on first use.
     _unread_state: torch.Tensor | None = None
 
-    def __init__(
-        self,
-        batch: int,
-        seq_len: int,
-        heads: int,
-        dim_k: int,
-        dim_v: int,
-        chunk_size: int,
-        scale: float,
-        dtype: torch.dtype = torch.float16,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.seq_len = seq_len
-        self.heads = heads
-        self.dim_k = dim_k
-        self.dim_v = dim_v
-        self.chunk_size = chunk_size
-        self.scale = scale
-        self.dtype = dtype
-        self.dtype_name = self.dtype_to_str(dtype)
-        reason = self.region_refusal(dim_k, dim_v, chunk_size)
+    def __init__(self, call: GLAChunkCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.seq_len = call.seq_len
+        self.heads = call.heads
+        self.dim_k = call.dim_k
+        self.dim_v = call.dim_v
+        self.chunk_size = call.chunk_size
+        self.scale = call.scale
+        self.dtype = call.dtype
+        self.dtype_name = self.dtype_str
+        reason = self.region_refusal(self.dim_k, self.dim_v, self.chunk_size)
         if reason:
             raise ValueError(f"{type(self).__name__} does not serve this call: {reason}")
         self.init_config()
@@ -566,24 +560,4 @@ class GLAChunkFwdKernel(GLAChunkLaunches, Kernel, GLAChunkFwdInterface):
         return (
             f"needs at least {need} bytes of shared memory per block at chunk {c}, head dims "
             f"{k} / {v} in {call.dtype}; the device gives {call.smem_budget}"
-        )
-
-    @classmethod
-    def entry_for(cls, call: GLAChunkCall) -> Entry:
-        """The final state is always produced, and the initial one is a launch argument.
-
-        The device index is in the identity because the constructor compiles for the
-        architecture it is built on.
-        """
-        return build_entry(
-            cls,
-            call,
-            batch=call.batch,
-            seq_len=call.seq_len,
-            heads=call.heads,
-            dim_k=call.dim_k,
-            dim_v=call.dim_v,
-            chunk_size=call.chunk_size,
-            scale=call.scale,
-            dtype=call.dtype,
         )

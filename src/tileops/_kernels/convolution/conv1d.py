@@ -592,11 +592,22 @@ def _staged_default_config(
     kernel: "Conv1dPointwiseKernel | Conv1dKernel", block_k: int = 128
 ) -> dict:
     """A 64x128x*block_k* tile with as many stages, down to one, as *kernel*'s shared memory
-    holds."""
+    holds.
+
+    The bound on the program's shared memory: the pipeline buffers each weight tile per
+    stage, and each x tile too where the x load is a plain copy; otherwise the masked gather
+    holds one. The output tile is counted once.
+    """
     block_m, block_n = 64, 128
+    per_stage = block_m * block_k
+    once = block_m * block_n
+    if kernel._x_copied_per_stage(block_n, block_k):
+        per_stage += block_k * block_n
+    else:
+        once += block_k * block_n
     num_stages = conv_num_stages(kernel.build_target.arch)
     cap = kernel.build_target.smem_budget
-    while num_stages > 1 and kernel._shared_bytes(block_m, block_n, block_k, num_stages) > cap:
+    while num_stages > 1 and (num_stages * per_stage + once) * kernel.dtype.itemsize > cap:
         num_stages -= 1
     return {
         "block_m": block_m,
@@ -644,18 +655,9 @@ class Conv1dPointwiseKernel(Kernel, Conv1dFwdInterface):
     def default_config(self) -> dict:
         return _staged_default_config(self)
 
-    def _shared_bytes(self, block_m: int, block_n: int, block_k: int, num_stages: int) -> int:
-        """Upper bound on the program's shared memory. The pipeline buffers each weight
-        tile per stage, and each x tile too where the tiles divide ``c_in`` and ``l_in``,
-        since the x load is then a plain copy; otherwise the masked gather holds one. The
-        output tile is counted once."""
-        per_stage = block_m * block_k
-        once = block_m * block_n
-        if self.c_in % block_k == 0 and self.l_in % block_n == 0:
-            per_stage += block_k * block_n
-        else:
-            once += block_k * block_n
-        return (num_stages * per_stage + once) * self.dtype.itemsize
+    def _x_copied_per_stage(self, block_n: int, block_k: int) -> bool:
+        """The x load is a plain copy where the tiles divide ``c_in`` and ``l_in``."""
+        return self.c_in % block_k == 0 and self.l_in % block_n == 0
 
     @property
     def autotune_configs(self) -> list[dict]:
@@ -788,18 +790,6 @@ class Conv1dKernel(UngroupedConv, GatheredConvKernel, Conv1dFwdInterface):
         if self.build_target.arch == 90 and self.k_total <= 32 and self.call.stride_l > 1:
             block_k = 32
         return _staged_default_config(self, block_k)
-
-    def _shared_bytes(self, block_m: int, block_n: int, block_k: int, num_stages: int) -> int:
-        """Upper bound on the program's shared memory. The pipeline buffers each weight
-        tile per stage, and each x tile too where the x load is a plain copy; otherwise the
-        masked gather holds one. The output tile is counted once."""
-        per_stage = block_m * block_k
-        once = block_m * block_n
-        if self._x_copied_per_stage(block_n, block_k):
-            per_stage += block_k * block_n
-        else:
-            once += block_k * block_n
-        return (num_stages * per_stage + once) * self.dtype.itemsize
 
     def _x_tiles_inside(self, block_n: int) -> bool:
         call = self.call

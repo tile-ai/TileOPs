@@ -12,7 +12,7 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
-from tileops._kernels.kernel_base import CompiledProgram, Entry
+from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.linear_attention.gla.call_spec import (
     PASS_CONFIGS,
     GLACall,
@@ -474,24 +474,20 @@ class GLAVarlenPrefillPartitionedFwdKernel(_GLAVarlenPrefillKernel):
         stage = cls._stage_bytes(dim_k, dim_v, elem)
         return (cls._state_stages + 1) * stage + cls._offsets_bytes(num_sequences)
 
-    @classmethod
-    def entry_for(cls, call: GLACall) -> Entry:
-        k_partitions, v_partitions = cls._partitions(call.dim_k, call.dim_v)
+    def __init__(self, call: GLACall) -> None:
+        k_partitions, v_partitions = self._partitions(call.dim_k, call.dim_v)
         # The longest partition whose blocks still cover the device.
         chunks = call.batch * call.seq_len // CHUNK_TOKENS
         slices = k_partitions * v_partitions
-        target = cls._blocks_per_sm * call.sm_count
-        partition_chunks = cls._partition_lengths[-1]
-        for length in cls._partition_lengths:
+        target = self._blocks_per_sm * call.sm_count
+        partition_chunks = self._partition_lengths[-1]
+        for length in self._partition_lengths:
             if chunks // length * slices * call.heads >= target:
                 partition_chunks = length
                 break
-        return cls._build_entry(call, partition_chunks=partition_chunks)
-
-    def __init__(self, *, partition_chunks: int, **arguments: object) -> None:
         # Set first: the base constructor builds the launches, which read it.
         self.partition_chunks = partition_chunks
-        super().__init__(**arguments)
+        super().__init__(call)
 
     def _programs(self, cfg: dict) -> tuple:
         """The gate accumulation, partition walk, scan, causal product and output launches."""

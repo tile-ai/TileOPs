@@ -266,7 +266,7 @@ def test_kda_prefill_refuses_what_no_kernel_serves() -> None:
         smem_budget=0,
         device=torch.device(*Kernel.devices),
     )
-    with pytest.raises(ValueError, match="K equal to V"):
+    with pytest.raises(ValueError, match="K and V other than"):
         KDAFwdOp().key_for("kda", call)
 
 

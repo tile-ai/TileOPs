@@ -32,13 +32,13 @@ from tileops._kernels.constants import (
 )
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import MGroupedGEMMMXFP4Call, MGroupedGEMMMXFP4FwdInterface
+from tileops._kernels.moe.layout import layout_rows
 from tileops._kernels.moe.moe_grouped_gemm_mxfp4 import (
     B_SCALE_BLOCK,
     SUB_BLOCKS,
     MoEGroupedGEMMMXFP4Kernel,
     mxfp4_tuning_operands,
 )
-from tileops.manifest.primitives import moe_layout_metadata
 
 __all__ = ["MoEGroupedGEMMMXFP4DecodeKernel"]
 
@@ -606,11 +606,11 @@ class MoEGroupedGEMMMXFP4DecodeKernel(Kernel, MGroupedGEMMMXFP4FwdInterface):
 
         def supply_prog(params: list) -> list:
             device = get_current_device()
-            metadata = moe_layout_metadata(call, call.m, call.num_groups)
+            rows, layout = layout_rows(call, device)
             return [
-                *mxfp4_tuning_operands(call, self.scale_k, (call.m,), device),
-                torch.tensor(metadata, dtype=torch.int32, device=device),
-                torch.empty(call.m, call.n, dtype=torch.bfloat16, device=device),
+                *mxfp4_tuning_operands(call, self.scale_k, rows, device),
+                layout,
+                torch.empty(*rows, call.n, dtype=torch.bfloat16, device=device),
             ]
 
         return supply_prog

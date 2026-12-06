@@ -14,8 +14,8 @@ import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
-from tileops._kernels.kernel_base import Entry, Kernel
-from tileops._kernels.linear_attention.call_spec import build_entry
+from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.linear_attention.call_spec import StateInput
 from tileops._kernels.linear_attention.gla.call_spec import (
     GLACall,
     GLAFwdInterface,
@@ -130,7 +130,7 @@ def _gla_dense_decode_tl(
     return decode()
 
 
-class GLADenseDecodeFwdKernel(Kernel, GLAFwdInterface):
+class GLADenseDecodeFwdKernel(StateInput, Kernel, GLAFwdInterface):
     """Fuse one GLA recurrence step and output projection in one state pass."""
 
     supported_archs = [80, 89, 90]
@@ -144,44 +144,20 @@ class GLADenseDecodeFwdKernel(Kernel, GLAFwdInterface):
             return f"decodes one token, got {call.seq_len}"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: GLACall) -> Entry:
-        return build_entry(
-            cls,
-            call,
-            scale=call.scale,
-            dtype=call.dtype,
-            batch=call.batch,
-            heads=call.heads,
-            dim_k=call.dim_k,
-            dim_v=call.dim_v,
-            has_initial_state=call.has_initial_state,
-        )
-
-    def __init__(
-        self,
-        batch: int,
-        heads: int,
-        dim_k: int,
-        dim_v: int,
-        scale: float,
-        dtype: torch.dtype,
-        has_initial_state: bool = False,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.heads = heads
-        self.dim_k = dim_k
-        self.dim_v = dim_v
-        self.scale = scale
-        self.dtype = dtype
-        self.has_initial_state = has_initial_state
+    def __init__(self, call: GLACall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.heads = call.heads
+        self.dim_k = call.dim_k
+        self.dim_v = call.dim_v
+        self.scale = call.scale
+        self.dtype = call.dtype
+        self.has_initial_state = call.has_initial_state
         self.init_config()
         self.program(self._compile)
         device = self._build_device
-        self._unread_gate = torch.empty(1, dtype=dtype, device=device)
-        self._unread_state = torch.empty(1, dtype=torch.float32, device=device)
+        self._unread_gate = torch.empty(1, dtype=self.dtype, device=device)
+        self._unread = torch.empty(1, dtype=torch.float32, device=device)
 
     @property
     def default_config(self) -> dict:
@@ -215,9 +191,5 @@ class GLADenseDecodeFwdKernel(Kernel, GLAFwdInterface):
         cu_seqlens: torch.Tensor | None = None,
         cu_seqlens_cpu: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.has_initial_state and initial_state is None:
-            raise ValueError("the build reads initial_state, but the call passed none")
-        program = self.program(self._compile)
-        if self.has_initial_state:
-            return program(q, k, v, g, initial_state)
-        return program(q, k, v, self._unread_gate, self._unread_state)
+        gate = g if self.has_initial_state else self._unread_gate
+        return self.program(self._compile)(q, k, v, gate, self._state_in(initial_state))

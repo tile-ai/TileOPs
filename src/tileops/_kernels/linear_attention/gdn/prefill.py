@@ -1,6 +1,7 @@
 """Dense Gated DeltaNet (GDN) inference prefill, equal-length or packed."""
 
 import collections
+import dataclasses
 import math
 from typing import Any
 
@@ -13,7 +14,6 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     GDNCall,
     GDNFwdInterface,
-    build_entry,
     head_count_refusal,
     square_state_refusal,
 )
@@ -103,70 +103,34 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
 
     @classmethod
     def entry_for(cls, call: GDNCall) -> Entry:
-        return build_entry(
-            cls,
-            call,
-            batch=call.batch,
-            heads=call.heads,
-            value_heads=call.value_heads,
-            seq_len=call.seq_len,
-            num_sequences=call.num_sequences,
-            varlen=call.varlen,
-            dim=call.dim_k,
-            scale=call.scale,
-            dtype=call.dtype,
-            state_v_first=call.state_v_first,
-            l2norm=call.l2norm,
-            gate_in_kernel=call.gate_in_kernel,
-            beta_sigmoid=call.beta_sigmoid,
-            allow_neg_eigval=call.allow_neg_eigval,
-            pooled=call.pooled,
-        )
+        """The initial state is a launch argument, so it is out of the identity."""
+        return dataclasses.replace(call, has_initial_state=False), lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        heads: int,
-        value_heads: int,
-        seq_len: int,
-        num_sequences: int,
-        varlen: bool,
-        dim: int,
-        scale: float,
-        dtype: torch.dtype,
-        state_v_first: bool = False,
-        l2norm: bool = False,
-        gate_in_kernel: bool = False,
-        beta_sigmoid: bool = False,
-        allow_neg_eigval: bool = False,
-        pooled: bool = False,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.heads = heads
-        self.value_heads = value_heads
-        self.seq_len = seq_len
-        self.num_sequences = num_sequences
+    def __init__(self, call: GDNCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.heads = call.heads
+        self.value_heads = call.value_heads
+        self.seq_len = call.seq_len
+        self.num_sequences = call.num_sequences
         # A packed call reads the caller's int64 offsets and an equal-length one the
         # int32 offsets this kernel builds, so the two compile different programs.
-        self.varlen = varlen
-        self.dim = dim
-        self.scale = scale
-        self.dtype = dtype
+        self.varlen = call.varlen
+        self.dim = call.dim_k
+        self.scale = call.scale
+        self.dtype = call.dtype
         # The layout decides which axis the recurrence accumulates along, so it belongs to
         # the build identity.
-        self.state_v_first = state_v_first
+        self.state_v_first = call.state_v_first
         # Each transform the op left to the kernel changes what every stage is built to
         # read, so all four belong to the build identity rather than to a launch argument.
-        self.l2norm = l2norm
-        self.gate_in_kernel = gate_in_kernel
-        self.beta_sigmoid = beta_sigmoid
-        self.allow_neg_eigval = allow_neg_eigval
+        self.l2norm = call.l2norm
+        self.gate_in_kernel = call.gate_in_kernel
+        self.beta_sigmoid = call.beta_sigmoid
+        self.allow_neg_eigval = call.allow_neg_eigval
         # A pool is read and written through each sequence's slot, which every pass that
         # touches a state is built for.
-        self.pooled = pooled
+        self.pooled = call.pooled
 
     @staticmethod
     @target_cache(maxsize=32)
