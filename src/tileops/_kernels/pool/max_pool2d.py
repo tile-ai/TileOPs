@@ -5,7 +5,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.pool.call_spec import (
     MaxPool2dFwdInterface,
@@ -19,7 +19,6 @@ from tileops._kernels.pool.common import (
     max_pool_out,
 )
 from tileops._kernels.tiling import int32_index_refusal
-from tileops._utils import WARP_LANES
 
 __all__ = ["MaxPool2dKernel", "MaxPool2dWarpKernel", "MaxPool2dWithIndicesKernel"]
 

@@ -249,25 +249,26 @@ class KindEnv:
     """What kind inference reads: the kind of every name, and what a branch fixes."""
 
     # Every index, parameter, `let` and bound variable in scope.
-    kinds: dict
+    kinds: dict[str, Kind | None]
     # ADT name -> constructor -> field -> kind (None where the field's kind is malformed).
-    adts: dict = field(default_factory=dict)
+    adts: dict[str, dict[str, dict[str, Kind | None]]] = field(default_factory=dict)
     # Type family names, which are not values.
-    families: frozenset = frozenset()
+    families: frozenset[str] = frozenset()
     # Names `present(...)` may take besides a `Maybe` value: tensors and `out`.
-    presence: frozenset = frozenset()
+    presence: frozenset[str] = frozenset()
     # Parameters declared `Maybe`, read as their payload where `present(v)` narrows them.
-    maybes: frozenset = frozenset()
+    maybes: frozenset[str] = frozenset()
     # What a branch fixes: the constructor an ADT-valued name holds, keyed by the name, and
     # each finite field it fixes, keyed `name.field`.
-    facts: dict = field(default_factory=dict)
+    facts: dict[str, object] = field(default_factory=dict)
     # On one discriminant point a field read its constructor lacks is reported by the
     # point's read check instead.
     point: bool = False
     # Each call-time argument's members, which `member(x)` takes.
-    tags: dict = field(default_factory=dict)
+    tags: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
-    def narrowed(self, kinds: dict) -> KindEnv:
+    def narrowed(self, kinds: dict[str, Kind | None]) -> KindEnv:
+        """A copy whose `kinds` take *kinds* over the names they name."""
         return dataclasses.replace(self, kinds={**self.kinds, **kinds})
 
 

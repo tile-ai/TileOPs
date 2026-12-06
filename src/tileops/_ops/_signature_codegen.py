@@ -76,11 +76,16 @@ __all__ = [
     "PARAM_NAMES_ATTRIBUTE",
     "CheckError",
     "SignatureCall",
+    "eq",
     "in_tree",
     "install",
     "install_param_names",
     "leaves",
     "op_entry",
+    "param_state",
+    "require",
+    "snapshot",
+    "tensorless_device",
 ]
 
 
@@ -372,7 +377,7 @@ class _Lower(ast.NodeTransformer):
     def __init__(self, sig: Signature, present=None):
         """Lower for *sig*; *present* names the helper `present(t)` calls, when they remain."""
         self.sig, self.present = sig, present
-        self.maybes = {p for p in sig.params if sig.kind(p).tag == "Maybe"}
+        self.maybes = sig.maybe_params
 
     def visit_BoolOp(self, node):
         self.generic_visit(node)
@@ -898,7 +903,7 @@ class _CallCheck:
         if shapes_only:
             e.emit(f"return {{{', '.join(f'{o!r}: _s_{o}' for o in outputs)}}}")
             return e.function(name, "self, tensors, dtypes")
-        values = {n for n, k in sig.forall.items() if k == "Seq[Int]"}
+        values = set(sig.value_lists)
         solved = {n for s in steps for n in s.solved}
         indices = sorted((known | solved) - values)
         e.emit(f"_indices = {{{', '.join(f'{n!r}: {n}' for n in indices)}}}")
@@ -1002,7 +1007,7 @@ def _call_scalars(sig: Signature) -> set[str]:
 def _passes_buffer(sig: Signature, point: dict) -> bool:
     """Whether a call at *point* passes an output's `out` buffer; a required input named
     `out` is an input, which `present(out)` also marks."""
-    return any(t.buffer for t in sig.outputs.values()) and point.get("present(out)", False)
+    return sig.has_out and point.get("present(out)", False)
 
 
 def _roofline_source(sig: Signature, b: PlanBranch) -> str:
@@ -1136,9 +1141,7 @@ def _observer_source(sig: Signature) -> str:
     absent.
     """
     names = [f"_i{i}" for i in range(len(sig.inputs))]
-    writing = any(t.mutated or t.write_only for t in sig.inputs.values()) or any(
-        t.buffer for t in sig.outputs.values()
-    )
+    writing = any(t.mutated or t.write_only for t in sig.inputs.values()) or sig.has_out
     lines = ["def observe(op, inputs, writes, execution, direct):"]
     lines.append("    grad = direct and _grad_enabled()")
     if names:

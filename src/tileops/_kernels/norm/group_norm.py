@@ -16,7 +16,7 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
     NARROW_ROW,
@@ -31,7 +31,6 @@ from tileops._kernels.norm._config import (
 from tileops._kernels.norm.call_spec import GroupNormCall, GroupNormFwdInterface
 from tileops._kernels.streaming_load import load16
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = [
     "GroupNormKernel",

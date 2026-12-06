@@ -8,12 +8,11 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.quantization.call_spec import INT4QuantPerGroupFwdInterface, QuantizeCall
 from tileops._kernels.streaming_load import load16, load16_evict_first
 from tileops._kernels.tiling import align_up, int32_index_refusal
-from tileops._utils import WARP_LANES
 
 __all__ = ["INT4QuantPerGroupFwdKernel", "INT4QuantPerGroupRowFwdKernel"]
 

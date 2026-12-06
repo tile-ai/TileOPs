@@ -12,6 +12,7 @@ from tvm.ir import PrimExpr
 
 __all__ = [
     "MAX_EVENTS_DEFAULT",
+    "MAX_LANES",
     "EventKind",
     "pack_w1",
     "pack_w1_tir",

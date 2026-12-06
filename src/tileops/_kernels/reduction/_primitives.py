@@ -24,12 +24,12 @@ from tileops._kernels.constants import (
     MAX_PORTABLE_CLUSTER_BLOCKS,
     STATIC_SHARED_BYTES,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
 )
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.streaming_load import load16
 from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = [
     "AUTOTUNE_THREADS",

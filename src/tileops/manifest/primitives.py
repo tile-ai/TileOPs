@@ -300,31 +300,50 @@ def representable(v: complex, dtype: str) -> bool:
     return math.isfinite(v) and lo <= v < hi + 1
 
 
-PRIMITIVES: dict[str, Callable[..., Any]] = {
-    "broadcast": broadcast,
-    "concat": concat,
-    "reduced": reduced,
-    "valid_axes": valid_axes,
-    "unique_axes": unique_axes,
-    "per_axis": per_axis,
-    "ceil_div": ceil_div,
-    "len": len,
-    "prod": math.prod,
-    "sum": sum,
-    "max": _seq_extreme(max),
-    "min": _seq_extreme(min),
-    "all": all,
-    "conv.out": conv_out,
-    "pool.out": pool_out,
-    "moe.capacity": moe_capacity,
-    "rope.yarn_cache_rows": rope_yarn_cache_rows,
-    "promote_int_to_float": promote_int_to_float,
-    "coalesce_dtype": coalesce_dtype,
-    "promote": promote,
-    "balanced_sizes": balanced_sizes,
-    "repeat": repeat,
-    "category": category,
-    "representable": representable,
+@dataclass(frozen=True)
+class _Primitive:
+    """One primitive: its implementation, argument kinds and result kind."""
+
+    fn: Callable[..., Any]
+    args: tuple[str, ...]
+    result: str
+
+
+# Argument kinds: `Axes` is `Int | Seq[Int] | None`; `name=Kind` is an optional argument passed
+# by position or name; a quoted union restricts a string argument to its members.
+_PRIMITIVES: dict[str, _Primitive] = {
+    "broadcast": _Primitive(broadcast, ("Shape*",), "Shape"),
+    "concat": _Primitive(concat, ("Seq[Shape]", "Int"), "Shape"),
+    "reduced": _Primitive(
+        reduced, ("Shape", "Axes", "Bool", "'full' | 'noop' | 'reject'"), "Shape"
+    ),
+    "valid_axes": _Primitive(valid_axes, ("Axes", "Int"), "Bool"),
+    "unique_axes": _Primitive(unique_axes, ("Axes", "Int"), "Bool"),
+    "per_axis": _Primitive(
+        per_axis, ("Int | Seq[Maybe[Int]] | None", "Int", "Int", "fallback=Maybe[Int]"), "Int"
+    ),
+    "ceil_div": _Primitive(ceil_div, ("Int", "Int"), "Int"),
+    "len": _Primitive(len, ("Seq",), "Dim"),
+    "prod": _Primitive(math.prod, ("Seq[Int]",), "Int"),
+    "sum": _Primitive(sum, ("Seq[Int]",), "Int"),
+    "max": _Primitive(_seq_extreme(max), ("Seq[Int]", "default=Maybe[Int]"), "Int"),
+    "min": _Primitive(_seq_extreme(min), ("Seq[Int]", "default=Maybe[Int]"), "Int"),
+    "all": _Primitive(all, ("Seq[Bool]",), "Bool"),
+    "conv.out": _Primitive(conv_out, ("Int", "Int", "Int", "Int", "Int"), "Int"),
+    "pool.out": _Primitive(pool_out, ("Int", "Int", "Int", "Int", "Int", "Bool"), "Dim"),
+    "moe.capacity": _Primitive(moe_capacity, ("ADT", "Int", "Int"), "Dim"),
+    "rope.yarn_cache_rows": _Primitive(rope_yarn_cache_rows, ("Int", "Value"), "Dim"),
+    "promote_int_to_float": _Primitive(promote_int_to_float, ("DType",), "DType"),
+    "coalesce_dtype": _Primitive(coalesce_dtype, ("Maybe[DType]", "DType"), "DType"),
+    "promote": _Primitive(promote, ("Seq[DType]",), "DType"),
+    "balanced_sizes": _Primitive(balanced_sizes, ("Int", "Int"), "Seq[Int]"),
+    "repeat": _Primitive(repeat, ("Int", "Int"), "Seq[Int]"),
+    "category": _Primitive(category, ("Value",), "'bool' | 'int' | 'float' | 'complex'"),
+    "representable": _Primitive(representable, ("Value", "DType"), "Bool"),
+}
+PRIMITIVES: dict[str, Callable[..., Any]] = {n: p.fn for n, p in _PRIMITIVES.items()}
+PRIMITIVE_KINDS: dict[str, tuple[tuple[str, ...], str]] = {
+    n: (p.args, p.result) for n, p in _PRIMITIVES.items()
 }
 
 
@@ -338,37 +357,6 @@ def namespace() -> dict[str, object]:
         else:
             scope[name] = fn
     return scope
-
-
-# Argument kinds and result kind of each primitive.
-# `Axes` is `Int | Seq[Int] | None`; `name=Kind` is an optional argument passed by position or
-# name; a quoted union restricts a string argument to its members.
-PRIMITIVE_KINDS: dict[str, tuple[tuple[str, ...], str]] = {
-    "broadcast": (("Shape*",), "Shape"),
-    "concat": (("Seq[Shape]", "Int"), "Shape"),
-    "reduced": (("Shape", "Axes", "Bool", "'full' | 'noop' | 'reject'"), "Shape"),
-    "valid_axes": (("Axes", "Int"), "Bool"),
-    "unique_axes": (("Axes", "Int"), "Bool"),
-    "per_axis": (("Int | Seq[Maybe[Int]] | None", "Int", "Int", "fallback=Maybe[Int]"), "Int"),
-    "ceil_div": (("Int", "Int"), "Int"),
-    "len": (("Seq",), "Dim"),
-    "prod": (("Seq[Int]",), "Int"),
-    "sum": (("Seq[Int]",), "Int"),
-    "max": (("Seq[Int]", "default=Maybe[Int]"), "Int"),
-    "min": (("Seq[Int]", "default=Maybe[Int]"), "Int"),
-    "all": (("Seq[Bool]",), "Bool"),
-    "conv.out": (("Int", "Int", "Int", "Int", "Int"), "Int"),
-    "pool.out": (("Int", "Int", "Int", "Int", "Int", "Bool"), "Dim"),
-    "moe.capacity": (("ADT", "Int", "Int"), "Dim"),
-    "rope.yarn_cache_rows": (("Int", "Value"), "Dim"),
-    "promote_int_to_float": (("DType",), "DType"),
-    "coalesce_dtype": (("Maybe[DType]", "DType"), "DType"),
-    "promote": (("Seq[DType]",), "DType"),
-    "balanced_sizes": (("Int", "Int"), "Seq[Int]"),
-    "repeat": (("Int", "Int"), "Seq[Int]"),
-    "category": (("Value",), "'bool' | 'int' | 'float' | 'complex'"),
-    "representable": (("Value", "DType"), "Bool"),
-}
 
 
 # ---------------------------------------------------------------- generators
@@ -929,41 +917,38 @@ def moe_layout_valid(x: Sequence[int], layout: Any, rows: int, experts: int) -> 
     )
 
 
-# Argument kinds of each predicate after the constrained tensor's contents.
-PREDICATE_KINDS: dict[str, tuple[tuple[str, ...], str]] = {
-    "prefix_offsets": (("Int",), "Bool"),
-    "max_segment": (("Int",), "Bool"),
-    "in_range": (("Int", "Int"), "Bool"),
-    "sums_to": (("Int",), "Bool"),
-    "exclusive_prefix_of": (("Seq[Int]",), "Bool"),
-    "token_rows_of": (("Seq[Int]",), "Bool"),
-    "chunk_offsets_of": (("Seq[Int]", "Int"), "Bool"),
-    "attn.paged_fits": (("Seq[Int]", "Int"), "Bool"),
-    "moe.layout_valid": (("ADT", "Int", "Int"), "Bool"),
-}
-# The rank a predicate reads its constrained tensor at; `in_range` reads any.
-PREDICATE_RANKS = {
-    "prefix_offsets": 1,
-    "max_segment": 1,
-    "sums_to": 1,
-    "exclusive_prefix_of": 1,
-    "token_rows_of": 2,
-    "chunk_offsets_of": 1,
-    "attn.paged_fits": 1,
-    "moe.layout_valid": 1,
+@dataclass(frozen=True)
+class _Predicate:
+    """One predicate and the facts its checks read.
+
+    ``args`` are its argument kinds after the constrained tensor's contents, ``rank`` the rank
+    it reads that tensor at where fixed, and ``determining`` whether it fixes the tensor's
+    contents from its other arguments, so the roofline charges no read for the tensor.
+    """
+
+    fn: Callable[..., bool]
+    args: tuple[str, ...]
+    rank: int | None = None
+    determining: bool = False
+
+
+# `in_range` reads its tensor at any rank.
+_PREDICATES: dict[str, _Predicate] = {
+    "prefix_offsets": _Predicate(prefix_offsets, ("Int",), rank=1),
+    "max_segment": _Predicate(max_segment, ("Int",), rank=1),
+    "in_range": _Predicate(in_range, ("Int", "Int")),
+    "sums_to": _Predicate(sums_to, ("Int",), rank=1),
+    "exclusive_prefix_of": _Predicate(exclusive_prefix_of, ("Seq[Int]",), rank=1, determining=True),
+    "token_rows_of": _Predicate(token_rows_of, ("Seq[Int]",), rank=2, determining=True),
+    "chunk_offsets_of": _Predicate(chunk_offsets_of, ("Seq[Int]", "Int"), rank=1, determining=True),
+    "attn.paged_fits": _Predicate(paged_fits, ("Seq[Int]", "Int"), rank=1),
+    "moe.layout_valid": _Predicate(moe_layout_valid, ("ADT", "Int", "Int"), rank=1),
 }
 # The constrained tensor's contents are each predicate's first argument.
-PREDICATES: dict[str, Callable[..., bool]] = {
-    "prefix_offsets": prefix_offsets,
-    "max_segment": max_segment,
-    "in_range": in_range,
-    "sums_to": sums_to,
-    "exclusive_prefix_of": exclusive_prefix_of,
-    "token_rows_of": token_rows_of,
-    "chunk_offsets_of": chunk_offsets_of,
-    "attn.paged_fits": paged_fits,
-    "moe.layout_valid": moe_layout_valid,
+PREDICATES: dict[str, Callable[..., bool]] = {n: p.fn for n, p in _PREDICATES.items()}
+# Every predicate yields a bool.
+PREDICATE_KINDS: dict[str, tuple[tuple[str, ...], str]] = {
+    n: (p.args, "Bool") for n, p in _PREDICATES.items()
 }
-# Predicates that fix their tensor's contents from their other arguments; the roofline charges
-# no read for a tensor they constrain.
-DETERMINING_PREDICATES = frozenset({"exclusive_prefix_of", "chunk_offsets_of", "token_rows_of"})
+PREDICATE_RANKS = {n: p.rank for n, p in _PREDICATES.items() if p.rank is not None}
+DETERMINING_PREDICATES = frozenset(n for n, p in _PREDICATES.items() if p.determining)

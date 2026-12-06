@@ -9,10 +9,10 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
+from tileops._kernels.constants import WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops._kernels.sampling.call_spec import TopKTopPMaskFwdInterface
 from tileops._kernels.sampling.radix_select import ClusterSelectMaskKernel, key_select
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["TopKTopPMaskFwdKernel"]
 

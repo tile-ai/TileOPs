@@ -187,8 +187,8 @@ def entry_plan(
     A roofline with diagnostics leaves the plan without one.
     """
     sig = parse_signature(name, entry, adts)
-    errors, roofline = roofline_plan(sig, entry.get("roofline"), resolve=resolve)
-    return EntryPlan(sig, None if errors else roofline)
+    _, roofline = roofline_plan(sig, entry.get("roofline"), resolve=resolve)
+    return EntryPlan(sig, roofline)
 
 
 def roofline_plan(
@@ -229,11 +229,11 @@ def roofline_plan(
     if sig is not None:
         scalar_lets = call_scalar_lets(sig)
         indices = (
-            {n for n, k in sig.forall.items() if k != "Seq[Int]"} | set(sig.params) | set(sig.let)
+            set(sig.forall) - set(sig.value_lists) | set(sig.params) | set(sig.let)
         ) - scalar_lets
         tensors = {*sig.inputs, *sig.outputs}
-        maybes = {p for p in sig.params if sig.kind(p).tag == "Maybe"}
-        buffered = {_RESERVED} if any(o.buffer for o in sig.outputs.values()) else set()
+        maybes = sig.maybe_params
+        buffered = {_RESERVED} if sig.has_out else set()
     for key in ("flops", "bytes"):
         if key not in roofline:
             continue
@@ -798,7 +798,7 @@ def check_entry(name: str, entry: dict, adts: dict) -> tuple[list[str], list[str
     errors += let_errors + _argument_errors(sig)
     scalar_inputs = sig.scalar_inputs
     scalar_lets = call_scalar_lets(sig)
-    value_lists = {n for n, k in sig.forall.items() if k == "Seq[Int]"}
+    value_lists = set(sig.value_lists)
     # A parameter outside the type system appears only in refinements.
     untyped = {
         p
@@ -851,9 +851,7 @@ def check_entry(name: str, entry: dict, adts: dict) -> tuple[list[str], list[str
             errors += infer_kinds(node, env, f"tensor {t!r} {a}", BOOL)[1]
     families = {fam: (None if malformed[fam] else sig.types[fam]) for fam in malformed}
     # A `Maybe` parameter a shape reads is its payload; where it is absent, the point check reports.
-    payloads = env.narrowed(
-        {n: k.item for n, k in env.kinds.items() if n in sig.params and k and k.tag == "Maybe"}
-    )
+    payloads = env.narrowed(sig.maybe_payloads(env))
     for t, node in shapes.items():
         local = payloads.narrowed(_items_kinds(env, each)) if tensors[t].sequence else payloads
         errors += _shape_errors(node, local, f"tensor {t!r} shape", families)
@@ -893,8 +891,8 @@ def check_entry(name: str, entry: dict, adts: dict) -> tuple[list[str], list[str
     ]
     if errors:
         return sorted({f"{name}: {e}" for e in errors}), []
-    rules_ok, plan_roofline = roofline_plan(sig, entry.get("roofline"), resolve=False)
-    return _point_errors(EntryPlan(sig, None if rules_ok else plan_roofline), env)
+    _, roofline = roofline_plan(sig, entry.get("roofline"), resolve=False)
+    return _point_errors(EntryPlan(sig, roofline), env)
 
 
 def inference_errors(plan: EntryPlan, point: dict, b: PlanBranch) -> list[str]:
@@ -903,7 +901,7 @@ def inference_errors(plan: EntryPlan, point: dict, b: PlanBranch) -> list[str]:
     It fails on an index a call reads that no input, parameter or `let` solves.
     """
     sig = plan.sig
-    solvable = {n for n, k in sig.forall.items() if k != "Seq[Int]"}
+    solvable = set(sig.forall) - set(sig.value_lists)
     inputs = {t: node for t, node in b.shapes.items() if t in sig.inputs}
     known = set(sig.params) | {k for k in point if "(" not in k and "." not in k}
     known |= {

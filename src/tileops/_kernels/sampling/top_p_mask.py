@@ -15,6 +15,8 @@ from tileops._kernels.constants import (
     MAX_BLOCK_THREADS,
     SHARED_BUFFER_ALIGN_BYTES,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
+    WARP_SHUFFLE_STAGES,
 )
 from tileops._kernels.sampling.call_spec import SamplingCall, TopPMaskFwdInterface
 from tileops._kernels.sampling.row_tiles import (
@@ -27,7 +29,6 @@ from tileops._kernels.sampling.row_tiles import (
     vector_width,
 )
 from tileops._kernels.stream_counter import stream_counter
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["TopPMaskFwdKernel"]
 

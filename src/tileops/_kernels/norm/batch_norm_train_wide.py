@@ -14,6 +14,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
+from tileops._kernels.constants import WARP_LANES
 from tileops._kernels.kernel_base import Entry
 from tileops._kernels.norm._config import (
     fold_chains,
@@ -33,7 +34,6 @@ from tileops._kernels.norm.call_spec import (
     BatchNormCall,
 )
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = ["BatchNormFwdTrainWideKernel"]
 

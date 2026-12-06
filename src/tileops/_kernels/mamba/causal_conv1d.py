@@ -27,7 +27,7 @@ import torch
 from tvm import DataType
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, MAX_GRID_YZ_BLOCKS
+from tileops._kernels.constants import LOG2E, MAX_GRID_YZ_BLOCKS, WARP_LANES
 from tileops._kernels.elementwise._division import approx_fdiv
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba.call_spec import (
@@ -37,7 +37,6 @@ from tileops._kernels.mamba.call_spec import (
     CausalConv1dUpdateFwdInterface,
 )
 from tileops._kernels.state_pool import state_row
-from tileops._utils import WARP_LANES
 
 __all__ = ["CausalConv1dKernel", "CausalConv1dUpdateKernel", "CausalConv1dUpdateRegisterKernel"]
 

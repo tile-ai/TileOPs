@@ -13,12 +13,16 @@ from typing import ClassVar
 import tilelang.language as T
 import torch
 
-from tileops._kernels.constants import MAX_PORTABLE_CLUSTER_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import (
+    MAX_PORTABLE_CLUSTER_BLOCKS,
+    VECTOR_ACCESS_BYTES,
+    WARP_LANES,
+    WARP_SHUFFLE_STAGES,
+)
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.streaming_load import load16_evict_first
 from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["ClusterSelectMaskKernel", "cluster_plan", "key_select", "row_refusal"]
 

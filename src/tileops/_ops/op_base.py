@@ -346,8 +346,7 @@ class Op(ABC):
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = MappingProxyType({})
 
     # The places this op calls a kernel, each named and mapped to its kernel interface. An
-    # interface's implementations are the keys whose registered class inherits it, in-tree or
-    # added through ``tileops.backend._registry.register_kernel_type``.
+    # interface's implementations are the keys whose registered class inherits it.
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = MappingProxyType({})
 
     # The ops this op holds as sub-ops, by stage name in stage order: the sub-op counterpart of
@@ -1026,7 +1025,7 @@ class Op(ABC):
                 # its result is built here, so no result check runs. A named target must exist.
                 if self._target_builder is _UNRESOLVED and self.target is not None:
                     select_target(self.target, None)
-                result = self._empty_result(plan.call, inputs, writes)
+                result = plan.result_check.empty_result(inputs, writes)
             else:
                 caller_inputs = inputs
                 kernel_written = plan.call.written if written is None else written
@@ -1500,30 +1499,6 @@ class Op(ABC):
                     return False
                 written = True
         return written
-
-    def _empty_result(
-        self, call: object, inputs: tuple, writes: "dict[str, torch.Tensor]"
-    ) -> object:
-        """What ``forward`` returns for a call that writes nothing, computed from the signature.
-
-        An absent output is ``None``, a buffered one is the ``out`` passed, one aliasing a
-        written input is that input, and every other one is a new tensor of the checked shape
-        and dtype on the call device.
-        """
-        sig = type(self)._signature.sig
-        named = dict(zip(sig.inputs, inputs, strict=True))
-        values = []
-        for name, decl in sig.outputs.items():
-            if name not in call.tensors:
-                values.append(None)
-            elif decl.alias in call.written:
-                values.append(named[decl.alias])
-            elif decl.buffer and call.has_out:
-                values.append(writes["out"])
-            else:
-                shape, dtype = call.tensors[name]
-                values.append(torch.empty(shape, dtype=getattr(torch, dtype), device=call.device))
-        return None if not values else values[0] if len(values) == 1 else tuple(values)
 
     def _reset_binding(self) -> None:
         """Reset the binding group to what ``__init__`` built, when the call that bound the

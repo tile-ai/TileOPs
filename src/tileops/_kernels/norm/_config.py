@@ -9,10 +9,9 @@ import operator
 import tilelang.language as T
 import torch
 
-from tileops._kernels.constants import STATIC_SHARED_BYTES, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import STATIC_SHARED_BYTES, VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = [
     "FP32_RANGE_BOUND",

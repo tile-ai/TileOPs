@@ -18,7 +18,7 @@ import torch
 import torch.nn.functional as F
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
     make_corrected_row_reduce,
@@ -34,7 +34,6 @@ from tileops._kernels.norm.layer_norm import _LayerNormRowsKernel
 from tileops._kernels.norm.layer_norm_held import FusedAddLayerNormHeldKernel
 from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = ["FusedAddLayerNormKernel", "FusedAddRMSNormKernel"]
 

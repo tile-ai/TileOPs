@@ -18,7 +18,13 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import LOG2E, MAX_PORTABLE_CLUSTER_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import (
+    LOG2E,
+    MAX_PORTABLE_CLUSTER_BLOCKS,
+    VECTOR_ACCESS_BYTES,
+    WARP_LANES,
+    WARP_SHUFFLE_STAGES,
+)
 from tileops._kernels.reduction._primitives import (
     AUTOTUNE_THREADS,
     FRAGMENT_ELEMS_PER_THREAD,
@@ -30,7 +36,6 @@ from tileops._kernels.reduction.softmax import PlannedSoftmaxKernel
 from tileops._kernels.streaming_load import load16
 from tileops._kernels.tiling import align_up
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["SoftmaxClusterSplitKernel", "SoftmaxOnChipKernel"]
 
