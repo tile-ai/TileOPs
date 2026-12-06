@@ -2312,8 +2312,8 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
             return f"fuses RoPE only into a head held in one tile, got head dim {call.dim}"
         if call.is_fp8:
             return "does not serve FP8"
-        if call.sm_scale is not None and call.sm_scale <= 0:
-            return "requires a positive score scale"
+        if call.nonpositive_scale_refusal is not None:
+            return call.nonpositive_scale_refusal
         if call.empty_kv:
             return "does not serve an empty KV sequence"
         if call.batch > cls._MAX_BATCH:

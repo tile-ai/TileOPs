@@ -7,6 +7,7 @@ case; the batch-1 GQA paged kernel reads its key tile heights.
 """
 
 import itertools
+from collections.abc import Callable
 
 import tilelang
 import tilelang.language as T
@@ -44,6 +45,36 @@ def gqa_decode_paged_block_ns(page_size: int) -> tuple[int, ...]:
     if page_size < 64 and page_size not in block_ns:
         block_ns = (page_size, *block_ns)
     return block_ns
+
+
+def paged_decode_supply_prog(
+    batch: int,
+    width: int,
+    seqlen_kv: int,
+    pool_pages: int,
+    extra: "dict[int, Callable[[], torch.Tensor]] | None" = None,
+) -> Callable:
+    """The autotuner's inputs for a paged decode program: each request *seqlen_kv* long, its
+    *width* table entries naming pages inside a pool of *pool_pages*.
+
+    The int32 inputs are a length and a page table, not data: random values would index
+    outside the cache, so the candidates are fed values the kernel can legally follow. They
+    sit at positions 3 and 4 of the signature; *extra* maps further positions to their
+    makers.
+    """
+    from tilelang.utils.tensor import get_tensor_supply as _get_tensor_supply
+
+    default_supply = _get_tensor_supply(tilelang.TensorSupplyType.Auto)
+    makers = dict(extra or {})
+    makers[3] = lambda: torch.full((batch,), seqlen_kv, dtype=torch.int32, device="cuda")
+    makers[4] = lambda: (
+        torch.arange(batch * width, dtype=torch.int32, device="cuda") % pool_pages
+    ).view(batch, width)
+
+    def supply_prog(params):
+        return [makers[i]() if i in makers else default_supply(p) for i, p in enumerate(params)]
+
+    return supply_prog
 
 
 def _tail_block_n(block_N: int) -> int:
@@ -599,34 +630,14 @@ class MHADecodePagedKernel(Kernel, MHAPagedDecodeFwdInterface):
         )
         # autotune targets the split kernel
         self.kernel = gqa_decode_paged_kernel(*self._builder_args, split=True)
-        self._supply_prog = self._make_supply_prog()
-        self.init_config()
-
-    def _make_supply_prog(self):
-        """Create a supply_prog that handles int32 tensor parameters for paged attention."""
-        from tilelang.utils.tensor import get_tensor_supply as _get_tensor_supply
-
-        default_supply = _get_tensor_supply(tilelang.TensorSupplyType.Auto)
-        batch = self.batch
-        width = self.max_pages_per_req
-        pool_pages = self.seqlen_kv // self.page_size
         # Every request fills its table, whose entries name pages inside the pool.
-        seqlen_kv = width * self.page_size
-
-        def supply_prog(params):
-            inputs = []
-            for index, param in enumerate(params):
-                if index == 3:
-                    value = torch.full((batch,), seqlen_kv, dtype=torch.int32, device="cuda")
-                elif index == 4:
-                    pages = torch.arange(batch * width, dtype=torch.int32, device="cuda")
-                    value = (pages % pool_pages).view(batch, width)
-                else:
-                    value = default_supply(param)
-                inputs.append(value)
-            return inputs
-
-        return supply_prog
+        self._supply_prog = paged_decode_supply_prog(
+            batch,
+            max_pages_per_req,
+            max_pages_per_req * page_size,
+            seqlen_kv // page_size,
+        )
+        self.init_config()
 
     @property
     def autotune_supply_prog(self):

@@ -118,6 +118,39 @@ class AttentionCall(CallSpec):
         }
 
     @property
+    def contiguous_args(self) -> dict:
+        """The construction arguments every contiguous kernel takes, its device included."""
+        return {
+            "batch": self.batch,
+            "heads": self.heads,
+            "heads_kv": self.heads_kv,
+            "dim": self.dim,
+            "dtype": self.dtype,
+            "sm_scale": self.sm_scale,
+            "softcap": self.softcap,
+            "has_sinks": self.has_sinks,
+            "device_index": self.device_index,
+        }
+
+    @property
+    def paged_args(self) -> dict:
+        """The construction arguments every paged GQA kernel takes, its device excluded."""
+        return {
+            "batch": self.batch,
+            "heads": self.heads,
+            "heads_kv": self.heads_kv,
+            "dim": self.dim,
+            "page_size": self.page_size,
+            "max_pages_per_req": self.max_pages_per_req,
+            "is_causal": self.is_causal,
+            "dtype": self.dtype,
+            "query_dtype": self.query_dtype or self.dtype,
+            "per_request_kv_scale": self.per_request_kv_scale,
+            "sm_scale": self.sm_scale,
+            "softcap": self.softcap,
+        }
+
+    @property
     def whole_head_groups(self) -> bool:
         """Whether every KV head serves the same positive number of query heads."""
         return self.heads_kv > 0 and self.heads % self.heads_kv == 0
@@ -204,6 +237,13 @@ class AttentionCall(CallSpec):
         """The contiguous prefill and windowed kernels step the head dimension by one MMA
         k-slice."""
         return None if self.dim % 16 == 0 else "requires head dimension a multiple of 16"
+
+    @property
+    def nonpositive_scale_refusal(self) -> str | None:
+        """Why a kernel that needs a positive score scale cannot serve this call, or ``None``."""
+        if self.sm_scale is not None and self.sm_scale <= 0.0:
+            return f"requires a positive sm_scale, got {self.sm_scale}"
+        return None
 
 
 @dataclasses.dataclass(frozen=True)

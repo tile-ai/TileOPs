@@ -13,6 +13,7 @@ from tileops._kernels.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     allocate_partials,
     balanced_split,
+    ctx_splits_for,
     make_gqa_decode_bs1_combine,
 )
 from tileops._kernels.attention.gqa.dense_fp8 import validate_fa3_gqa_descales
@@ -299,12 +300,7 @@ class GQADenseFP8DecodeKernel(Kernel, GQADenseFwdInterface):
     def _ctx_splits_for(self, seq_len_kv: int) -> int:
         num_tiles = (seq_len_kv + self.config["block_n"] - 1) // self.config["block_n"]
         capacity = max(1, min(self._MAX_SPLITS, self._TARGET_CTAS // self.heads_kv))
-        selected = 1
-        for candidate in (1, 2, 4, 8, 16, 32):
-            if candidate > num_tiles or candidate > capacity:
-                break
-            selected = candidate
-        return selected
+        return ctx_splits_for(num_tiles, capacity, cover=False)
 
     def forward(
         self,

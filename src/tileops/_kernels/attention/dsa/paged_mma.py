@@ -14,7 +14,7 @@ from tileops._kernels.attention.online_softmax import (
 )
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
-from tileops._kernels.kernel_base import CompiledProgram, Kernel
+from tileops._kernels.kernel_base import CompiledProgram
 
 
 @target_cache(maxsize=32)
@@ -143,32 +143,32 @@ class DSAPagedMMAKernel(DSAPagedKernelBase):
         return (call, split), lambda: cls(call, split)
 
     def __init__(self, call, split=1):
-        index = call.device_index
-        Kernel.__init__(self, device_index=index)
-        self.call = call
-        self.split = split
-        self._sinkless = None
-        self.program(self._compile)
+        super().__init__(
+            call.batch,
+            call.seq_len,
+            call.heads,
+            call.topk,
+            call.page_size,
+            split,
+            call.sm_scale,
+            device_index=call.device_index,
+        )
 
     def _compile(self, cfg: dict):
         """The attention program and, over several key splits, the merge; no configuration."""
-        call, split = self.call, self.split
+        batch, seq_len, heads, topk, page_size, split, sm_scale = self._args
         self.kernel = kernel = _dsa_paged_mma(
-            batch=call.batch,
-            seq_len=call.seq_len,
-            heads=call.heads,
-            topk=call.topk,
-            page_size=call.page_size,
-            sm_scale=call.sm_scale,
+            batch=batch,
+            seq_len=seq_len,
+            heads=heads,
+            topk=topk,
+            page_size=page_size,
+            sm_scale=sm_scale,
             split=split,
         )
         combine = (
-            CompiledProgram(
-                dsa_paged_combine_kernel(
-                    call.batch, call.seq_len, call.heads, split, target="sm_89"
-                )
-            )
-            if split > 1
+            CompiledProgram(dsa_paged_combine_kernel(batch, seq_len, heads, split, target="sm_89"))
+            if self.parts > 1
             else None
         )
         return CompiledProgram(kernel), combine
@@ -181,28 +181,14 @@ class DSAPagedMMAKernel(DSAPagedKernelBase):
             cache_seqlens=cache_seqlens,
             indices=indices,
         )
-        if kv_cache.numel() >= 2**32:
-            raise ValueError("kv_cache must contain fewer than 2^32 bytes")
-        call = self.call
-        tokens = call.batch * call.seq_len
+        self._check_cache_bytes(kv_cache)
+        tokens = self.batch * self.seq_len
         main, combine = self.program(self._compile)
         out, lse = main(
-            q.view(tokens, call.heads, q.shape[-1]),
+            q.view(tokens, self.heads, q.shape[-1]),
             kv_cache.view(-1, kv_cache.shape[-1]),
             block_table,
             cache_seqlens,
-            indices.view(tokens, call.topk),
+            indices.view(tokens, -1),
         )
-        shape = (call.batch, call.seq_len, call.heads)
-        if self.split > 1:
-            output = torch.empty(
-                (tokens, call.heads, out.shape[-1]), dtype=q.dtype, device=q.device
-            )
-            final = torch.empty(
-                (call.batch, call.heads, call.seq_len), dtype=torch.float32, device=q.device
-            )
-            combine(out, lse, self._sink(None, call.heads, q.device), output, final)
-            out, lse = output, final
-        else:
-            lse = lse[0]
-        return out.view(*shape, out.shape[-1]), lse
+        return self._merge_parts(out, lse, self._sink(None, self.heads, q.device), combine, q)

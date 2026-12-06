@@ -17,6 +17,7 @@ from tileops._kernels.attention.call_spec import (
     AttentionCall,
     MHAPagedDecodeFwdInterface,
 )
+from tileops._kernels.attention.mha.decode_paged import paged_decode_supply_prog
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     LOG2E,
@@ -533,38 +534,18 @@ class MHADecodePagedWSKernel(Kernel, MHAPagedDecodeFwdInterface):
     # -- autotuning inputs ------------------------------------------------
 
     def _make_supply_prog(self):
-        """Supply in-range paging metadata and zeroed split counts to the autotuner.
-
-        The int32 inputs are a length, a page table and the split counts, not data:
-        random values would index outside the cache or skip the merge, so the
-        candidates are fed values the kernel can legally follow. They are matched by
-        position, since the counts can have the shape of the lengths.
-        """
-        from tilelang.utils.tensor import get_tensor_supply as _get_tensor_supply
-
-        default_supply = _get_tensor_supply(tilelang.TensorSupplyType.Auto)
-        batch, seqlen_kv, page_size = self.batch, self.seqlen_kv, self.page_size
-        table_width = self.max_pages_per_req
-        pool_pages = (seqlen_kv + page_size - 1) // page_size
+        """Supply in-range paging metadata and zeroed split counts to the autotuner; random
+        counts would skip the merge."""
+        seqlen_kv, page_size, width = self.seqlen_kv, self.page_size, self.max_pages_per_req
         counts = self.batch * self.seqlen_q * self.heads
-        # Positions of real_seqlen_kv, block_table and Arrived in the kernel signature.
-        lengths_arg, table_arg, arrived_arg = 3, 4, 7
-
-        def supply_prog(params):
-            table = torch.arange(batch * table_width, dtype=torch.int32, device="cuda")
-            given = {
-                lengths_arg: torch.full(
-                    (batch,),
-                    min(seqlen_kv, table_width * page_size),
-                    dtype=torch.int32,
-                    device="cuda",
-                ),
-                table_arg: (table % pool_pages).view(batch, table_width),
-                arrived_arg: torch.zeros(counts, dtype=torch.int32, device="cuda"),
-            }
-            return [given[i] if i in given else default_supply(p) for i, p in enumerate(params)]
-
-        return supply_prog
+        # Arrived sits at position 7 of the kernel signature.
+        return paged_decode_supply_prog(
+            self.batch,
+            width,
+            min(seqlen_kv, width * page_size),
+            (seqlen_kv + page_size - 1) // page_size,
+            extra={7: lambda: torch.zeros(counts, dtype=torch.int32, device="cuda")},
+        )
 
     @property
     def autotune_supply_prog(self):

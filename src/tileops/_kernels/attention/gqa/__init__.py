@@ -20,10 +20,11 @@ from tileops._kernels.attention.gqa.decode_fp8 import (
 from tileops._kernels.attention.gqa.decode_ws import (
     GQADecodeWSKernel,
 )
-from tileops._kernels.attention.gqa.dense import GQADensePersistentWSKernel, GQADenseWSKernel
+from tileops._kernels.attention.gqa.dense import GQADenseWSKernel
 from tileops._kernels.attention.gqa.dense_fp8 import (
     GQADenseFP8Kernel,
 )
+from tileops._kernels.attention.gqa.dense_persistent import GQADensePersistentWSKernel
 from tileops._kernels.attention.gqa.dense_prefill import (
     GQADensePrefillFwdKernel,
 )

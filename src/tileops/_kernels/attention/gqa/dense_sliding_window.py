@@ -9,7 +9,7 @@ import torch
 from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.attention.call_spec import AttentionCall, GQADenseFwdInterface
-from tileops._kernels.attention.gqa.dense_rope import make_dense_qk_rope_preprocessor
+from tileops._kernels.attention.gqa.dense_rope import dense_qk_rope_builder
 from tileops._kernels.attention.online_softmax import (
     make_apply_softcap,
     make_dense_sink_scale,
@@ -396,20 +396,12 @@ class GQADenseSlidingWindowKernel(Kernel, GQADenseFwdInterface):
     def entry_for(cls, call: AttentionCall) -> Entry:
         """Compiles exact extents, so the query length is in the identity."""
         args = dict(
-            batch=call.batch,
-            heads=call.heads,
-            heads_kv=call.heads_kv,
+            **call.contiguous_args,
             seq_len=call.max_seqlen_q,
-            dim=call.dim,
             is_causal=call.is_causal,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
-            dtype=call.dtype,
-            sm_scale=call.sm_scale,
-            softcap=call.softcap,
-            has_sinks=call.has_sinks,
             **call.rope_args,
-            device_index=call.device_index,
         )
         return tuple(args.values()), lambda: cls(**args)
 
@@ -447,7 +439,7 @@ class GQADenseSlidingWindowKernel(Kernel, GQADenseFwdInterface):
         self.dtype = dtype
         self.sm_scale = dim**-0.5 if sm_scale is None else sm_scale
         self.softcap = softcap
-        self.rope = make_dense_qk_rope_preprocessor(
+        self.rope = dense_qk_rope_builder(
             fuse_rope=fuse_rope,
             batch=batch,
             heads=heads,
@@ -521,7 +513,7 @@ class GQADenseSlidingWindowKernel(Kernel, GQADenseFwdInterface):
     def _compile(self, cfg: dict) -> tuple:
         """The attention program for *cfg*, and the Q/K rotation ahead of it or ``None``."""
         attention = self.kernel(cfg["block_m"], cfg["block_n"], cfg["num_stages"], cfg["threads"])
-        rope = self.rope.build() if self.rope is not None else None
+        rope = self.rope() if self.rope is not None else None
         return CompiledProgram(attention), rope
 
 
@@ -553,18 +545,10 @@ class GQADenseSlidingWindowBandKernel(GQADenseSlidingWindowKernel):
     def entry_for(cls, call: AttentionCall) -> Entry:
         """Compiles exact extents, so the query length is in the identity."""
         args = dict(
-            batch=call.batch,
-            heads=call.heads,
-            heads_kv=call.heads_kv,
+            **call.contiguous_args,
             seq_len=call.max_seqlen_q,
-            dim=call.dim,
             window_size_left=call.window_size_left,
-            dtype=call.dtype,
-            sm_scale=call.sm_scale,
-            softcap=call.softcap,
-            has_sinks=call.has_sinks,
             **call.rope_args,
-            device_index=call.device_index,
         )
         return tuple(args.values()), lambda: cls(**args)
 
@@ -634,5 +618,5 @@ class GQADenseSlidingWindowBandKernel(GQADenseSlidingWindowKernel):
 
     def _compile(self, cfg: dict) -> tuple:
         """The attention program for *cfg*, and the Q/K rotation ahead of it or ``None``."""
-        rope = self.rope.build() if self.rope is not None else None
+        rope = self.rope() if self.rope is not None else None
         return CompiledProgram(self.kernel(cfg["num_stages"])), rope

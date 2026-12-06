@@ -140,8 +140,8 @@ class GQADecodePagedBs1Kernel(Kernel, GQAPagedFwdInterface):
             return "serves the batch-1 decode region only"
         # The warp-specialized softmax reduces raw QK before applying the scale.
         # Zero needs scores cleared before masking; the general paged path does this.
-        if call.sm_scale is not None and call.sm_scale <= 0.0:
-            return f"requires a positive sm_scale, got {call.sm_scale}"
+        if call.nonpositive_scale_refusal is not None:
+            return call.nonpositive_scale_refusal
         if cls.block_n_for_page_size(call.page_size, call.dim) is None:
             return f"no key tile covers page size {call.page_size}"
         return super().refusal(call)

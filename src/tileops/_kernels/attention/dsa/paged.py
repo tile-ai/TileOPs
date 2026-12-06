@@ -1024,6 +1024,28 @@ class DSAPagedKernelBase(Kernel, DSAPagedFwdInterface):
             self._sinkless = torch.zeros(heads, dtype=torch.float32, device=device)
         return self._sinkless
 
+    @staticmethod
+    def _check_cache_bytes(kv_cache: torch.Tensor) -> None:
+        """The kernels address the cache's bfloat16 view with int32 offsets."""
+        if kv_cache.nbytes // 2 >= 2**31:
+            raise ValueError(
+                f"kv_cache holds {kv_cache.nbytes} bytes; this kernel addresses below 2^32"
+            )
+
+    def _merge_parts(self, out, lse, sink, combine, q):
+        """The output and log-sum-exp of the call from the kernel's ``parts`` partials."""
+        tokens = self.batch * self.seq_len
+        dim = out.shape[-1]
+        if self.parts == 1:
+            o, row_lse = out[0], lse[0]
+        else:
+            o = torch.empty((tokens, self.heads, dim), dtype=q.dtype, device=q.device)
+            row_lse = torch.empty(
+                (self.batch, self.heads, self.seq_len), dtype=torch.float32, device=q.device
+            )
+            combine(out, lse, sink, o, row_lse)
+        return o.view(self.batch, self.seq_len, self.heads, dim), row_lse
+
     def _compile(self, cfg: dict):
         """The attention program and, over key splits a pair does not merge, the combine; no
         configuration."""
@@ -1047,11 +1069,7 @@ class DSAPagedKernelBase(Kernel, DSAPagedFwdInterface):
             indices=indices,
             attn_sink=attn_sink,
         )
-        # The kernel addresses the cache's bfloat16 view with int32 offsets.
-        if kv_cache.nbytes // 2 >= 2**31:
-            raise ValueError(
-                f"kv_cache holds {kv_cache.nbytes} bytes; this kernel addresses below 2^32"
-            )
+        self._check_cache_bytes(kv_cache)
         tokens = self.batch * self.seq_len
         dim = 512  # value dims
         rows = kv_cache.view(-1, kv_cache.shape[-1])
@@ -1073,15 +1091,7 @@ class DSAPagedKernelBase(Kernel, DSAPagedFwdInterface):
             out,
             lse,
         )
-        if self.parts == 1:
-            o, row_lse = out[0], lse[0]
-        else:
-            o = torch.empty((tokens, self.heads, dim), dtype=q.dtype, device=q.device)
-            row_lse = torch.empty(
-                (self.batch, self.heads, self.seq_len), dtype=torch.float32, device=q.device
-            )
-            combine(out, lse, sink, o, row_lse)
-        return o.view(self.batch, self.seq_len, self.heads, dim), row_lse
+        return self._merge_parts(out, lse, sink, combine, q)
 
 
 class DSAPagedWSKernel(DSAPagedKernelBase):

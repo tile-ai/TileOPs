@@ -350,35 +350,37 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
         )
         return CompiledProgram(main), clean
 
-    def supply_prog(self, *args, **kwargs) -> tuple[torch.Tensor, ...]:
-        # TileLang passes the candidate's JIT parameters, which the inputs do not depend on.
-        batch, seq_len, heads, index_dim = self.batch, self.seq_len, self.heads, self.index_dim
-        seq_len_kv = self.seq_len_kv
-        accum_dtype = torch.float32
-        index_dtype = torch.int32
-        fp8_dtype = torch.float8_e4m3fn  # IndexQ/IndexK are fp8 in the kernel signature
-        # torch.randn does not support fp8 dtypes, so generate in fp16 then cast.
-        IndexQ = torch.randn(
-            batch, seq_len * heads, index_dim, device="cuda", dtype=torch.float16
-        ).to(fp8_dtype)
-        IndexK = torch.randn(
-            batch, seq_len_kv, self.kv_group, index_dim, device="cuda", dtype=torch.float16
-        ).to(fp8_dtype)
-        IndexKScale = torch.randn(
-            batch, seq_len_kv, self.kv_group, device="cuda", dtype=accum_dtype
-        )
-        Logits = torch.empty(
-            batch, seq_len, seq_len_kv, self.kv_group, device="cuda", dtype=accum_dtype
-        )
-        Weights = torch.randn(seq_len, heads, device="cuda", dtype=accum_dtype)
-        CuSeqLenKS = torch.zeros(seq_len, device="cuda", dtype=index_dtype)
-        CuSeqLenKE = torch.full((seq_len,), fill_value=seq_len_kv, device="cuda", dtype=index_dtype)
-
-        return IndexQ, IndexK, IndexKScale, Logits, Weights, CuSeqLenKS, CuSeqLenKE
-
     @property
     def autotune_supply_prog(self):
-        return self.supply_prog
+        # TileLang passes the candidate's JIT parameters, which the inputs do not depend on.
+        def supply_prog(*args, **kwargs) -> tuple[torch.Tensor, ...]:
+            batch, seq_len, heads, index_dim = self.batch, self.seq_len, self.heads, self.index_dim
+            seq_len_kv = self.seq_len_kv
+            accum_dtype = torch.float32
+            index_dtype = torch.int32
+            fp8_dtype = torch.float8_e4m3fn  # IndexQ/IndexK are fp8 in the kernel signature
+            # torch.randn does not support fp8 dtypes, so generate in fp16 then cast.
+            IndexQ = torch.randn(
+                batch, seq_len * heads, index_dim, device="cuda", dtype=torch.float16
+            ).to(fp8_dtype)
+            IndexK = torch.randn(
+                batch, seq_len_kv, self.kv_group, index_dim, device="cuda", dtype=torch.float16
+            ).to(fp8_dtype)
+            IndexKScale = torch.randn(
+                batch, seq_len_kv, self.kv_group, device="cuda", dtype=accum_dtype
+            )
+            Logits = torch.empty(
+                batch, seq_len, seq_len_kv, self.kv_group, device="cuda", dtype=accum_dtype
+            )
+            Weights = torch.randn(seq_len, heads, device="cuda", dtype=accum_dtype)
+            CuSeqLenKS = torch.zeros(seq_len, device="cuda", dtype=index_dtype)
+            CuSeqLenKE = torch.full(
+                (seq_len,), fill_value=seq_len_kv, device="cuda", dtype=index_dtype
+            )
+
+            return IndexQ, IndexK, IndexKScale, Logits, Weights, CuSeqLenKS, CuSeqLenKE
+
+        return supply_prog
 
     def autotune(self, warmup=10, rep=10):
         super().autotune(warmup=warmup, rep=rep)

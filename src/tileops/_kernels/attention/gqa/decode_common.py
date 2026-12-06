@@ -34,6 +34,15 @@ def allocate_partials(
     return glse, output_partial
 
 
+def ctx_splits_for(tiles: int, capacity: int, cover: bool) -> int:
+    """The power-of-two context-split count up to *capacity* over *tiles* key tiles: the fewest
+    that leave each split at most one tile when *cover*, else the most that leave each one."""
+    splits = 1
+    while 2 * splits <= capacity and (splits < tiles if cover else 2 * splits <= tiles):
+        splits *= 2
+    return splits
+
+
 def balanced_split(seqlen_kv, block_n: int, num_split: int, sid):
     """Split *sid*'s first key and key count: whole key tiles split as evenly as possible,
     the first ``num_tiles % num_split`` splits taking one tile more than the rest."""

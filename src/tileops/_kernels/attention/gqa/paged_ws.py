@@ -1112,8 +1112,8 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
             call.fuse_rope or call.uses_sliding_window or call.has_sinks
         ):
             return "serves flat query rows over one KV head without RoPE, windows or sinks"
-        if call.sm_scale is not None and call.sm_scale <= 0.0:
-            return "requires a positive scale"
+        if call.nonpositive_scale_refusal is not None:
+            return call.nonpositive_scale_refusal
         if call.page_size <= 0 or cls.block_n_for(call.page_size, call.dim) is None:
             return "requires a page size that is a multiple of 16 rows"
         if not call.fuse_rope and call.uses_sliding_window:
@@ -1149,19 +1149,8 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
         these call facts; the device index is in the identity, as the SM count is."""
         index = call.device_index
         args = dict(
-            batch=call.batch,
-            heads=call.heads,
-            heads_kv=call.heads_kv,
-            dim=call.dim,
-            page_size=call.page_size,
-            max_pages_per_req=call.max_pages_per_req,
-            is_causal=call.is_causal,
-            dtype=call.dtype,
-            query_dtype=call.query_dtype or call.dtype,
+            **call.paged_args,
             cache_dtype=call.cache_dtype or call.dtype,
-            per_request_kv_scale=call.per_request_kv_scale,
-            sm_scale=call.sm_scale,
-            softcap=call.softcap,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
             has_sinks=call.has_sinks,
