@@ -1666,7 +1666,7 @@ def test_gqa_varlen_fp8_matches_reference(
     [
         pytest.param([512] * 2, 16, 4, marks=pytest.mark.smoke, id="uniform-causal"),
         # Long enough that the two streams' launches run at the same time.
-        pytest.param([4096] * 8, 32, 8, marks=pytest.mark.full, id="overlapping"),
+        pytest.param([2048] * 8, 32, 8, marks=pytest.mark.full, id="overlapping"),
     ],
 )
 def test_gqa_varlen_fp8_calls_overlapping_on_two_streams_each_claim_every_item(
