@@ -15,6 +15,7 @@ from tileops._kernels.pool.common import (
     axes_inside,
     max_pool_out,
 )
+from tileops._kernels.streaming_load import load_evict_last
 
 __all__ = ["MaxPool3dKernel", "MaxPool3dWithIndicesKernel"]
 
@@ -109,9 +110,7 @@ def _max_pool3d_with_indices_kernel(call: MaxPoolCall, dtype: str):
             the CUDA generated for the per-element path.
             """
             if evict_last:
-                return T.call_extern(
-                    dtype, "tileops::load_evict_last", T.address_of(x[row, id_, ih, iw])
-                )
+                return load_evict_last(x, (row, id_, ih, iw))
             return x[row, id_, ih, iw]
 
         @T.macro

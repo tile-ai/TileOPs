@@ -16,6 +16,8 @@ from tileops._kernels.convolution._common import (
     grid_refusal,
     launch,
     stage_output_tile,
+    store_group_tile,
+    with_bias,
 )
 from tileops._kernels.convolution.call_spec import Conv3dCall, Conv3dFwdInterface
 from tileops._kernels.kernel_base import Kernel
@@ -26,6 +28,62 @@ __all__ = [
     "Conv3dNdhwcKernel",
     "GroupConv3dKernel",
 ]
+
+
+@T.macro
+def _gather_input(
+    x,
+    data_shared,
+    batch_id,
+    group_id,
+    k_iter,
+    bx,
+    *,
+    size,
+    kernel,
+    stride,
+    pad,
+    dilation,
+    out_size,
+    c_in_g,
+    k_total,
+    dtype,
+):
+    """Gather one group's im2col K tile, zero-filling invalid taps and tails."""
+    d_in, h_in, w_in = size
+    kernel_d, kernel_h, kernel_w = kernel
+    stride_d, stride_h, stride_w = stride
+    pad_d, pad_h, pad_w = pad
+    dilation_d, dilation_h, dilation_w = dilation
+    out_d, out_h, out_w = out_size
+    block_k, block_n = data_shared.shape
+    for i, j in T.Parallel(block_k, block_n):
+        k_idx = k_iter * block_k + i
+        spatial_idx = bx * block_n + j
+        ci_g = k_idx // (kernel_d * kernel_h * kernel_w)
+        ci = group_id * c_in_g + ci_g
+        kernel_idx = k_idx % (kernel_d * kernel_h * kernel_w)
+        kd = kernel_idx // (kernel_h * kernel_w)
+        kh = (kernel_idx // kernel_w) % kernel_h
+        kw = kernel_idx % kernel_w
+        od = spatial_idx // (out_h * out_w)
+        oh = (spatial_idx // out_w) % out_h
+        ow = spatial_idx % out_w
+        id_ = od * stride_d + kd * dilation_d - pad_d
+        ih = oh * stride_h + kh * dilation_h - pad_h
+        iw = ow * stride_w + kw * dilation_w - pad_w
+        data_shared[i, j] = T.if_then_else(
+            (spatial_idx < out_d * out_h * out_w)
+            & (k_idx < k_total)
+            & (id_ >= 0)
+            & (ih >= 0)
+            & (iw >= 0)
+            & (id_ < d_in)
+            & (ih < h_in)
+            & (iw < w_in),
+            x[batch_id, ci, id_, ih, iw],
+            T.cast(0.0, dtype),
+        )
 
 
 @target_cache(maxsize=64)
@@ -93,36 +151,23 @@ def _conv3d_kernel(
                 T.clear(out_local)
 
                 for k_iter in T.Pipelined(T.ceildiv(k_total, block_k), num_stages=num_stages):
-                    for i, j in T.Parallel(block_k, block_n):
-                        k_idx = k_iter * block_k + i
-                        spatial_idx = bx * block_n + j
-                        ci = k_idx // (kernel_d * kernel_h * kernel_w)
-                        kernel_idx = k_idx % (kernel_d * kernel_h * kernel_w)
-                        kd = kernel_idx // (kernel_h * kernel_w)
-                        kh = (kernel_idx // kernel_w) % kernel_h
-                        kw = kernel_idx % kernel_w
-                        od = spatial_idx // (out_h * out_w)
-                        oh = (spatial_idx // out_w) % out_h
-                        ow = spatial_idx % out_w
-                        id_ = od * stride_d + kd * dilation_d - pad_d
-                        ih = oh * stride_h + kh * dilation_h - pad_h
-                        iw = ow * stride_w + kw * dilation_w - pad_w
-                        in_bound = (
-                            (spatial_idx < out_dhw)
-                            & (k_idx < k_total)
-                            & (id_ >= 0)
-                            & (ih >= 0)
-                            & (iw >= 0)
-                            & (id_ < d_in)
-                            & (ih < h_in)
-                            & (iw < w_in)
-                        )
-                        data_shared[i, j] = T.if_then_else(
-                            in_bound,
-                            x[bz, ci, id_, ih, iw],
-                            T.cast(0.0, dtype),
-                        )
-
+                    _gather_input(
+                        x,
+                        data_shared,
+                        bz,
+                        0,
+                        k_iter,
+                        bx,
+                        size=(d_in, h_in, w_in),
+                        kernel=(kernel_d, kernel_h, kernel_w),
+                        stride=(stride_d, stride_h, stride_w),
+                        pad=(pad_d, pad_h, pad_w),
+                        dilation=(dilation_d, dilation_h, dilation_w),
+                        out_size=(out_d, out_h, out_w),
+                        c_in_g=c_in,
+                        k_total=k_total,
+                        dtype=dtype,
+                    )
                     T.copy(weight_flat[by * block_m, k_iter * block_k], weight_shared)
                     T.gemm(weight_shared, data_shared, out_local)
 
@@ -232,33 +277,23 @@ def _conv3d_group_kernel(
                 for k_iter in T.Pipelined(T.ceildiv(k_total, block_k), num_stages=num_stages):
                     T.copy(weight_flat[oc_base, k_iter * block_k], weight_shared)
 
-                    for k, j in T.Parallel(block_k, block_n):
-                        k_idx = k_iter * block_k + k
-                        spatial_idx = bx * block_n + j
-                        ci_g = k_idx // (kernel_d * kernel_h * kernel_w)
-                        ci = group_id * c_in_g + ci_g
-                        kernel_idx = k_idx % (kernel_d * kernel_h * kernel_w)
-                        kd = kernel_idx // (kernel_h * kernel_w)
-                        kh = (kernel_idx // kernel_w) % kernel_h
-                        kw = kernel_idx % kernel_w
-                        od = spatial_idx // (out_h * out_w)
-                        oh = (spatial_idx // out_w) % out_h
-                        ow = spatial_idx % out_w
-                        id_ = od * stride_d + kd * dilation_d - pad_d
-                        ih = oh * stride_h + kh * dilation_h - pad_h
-                        iw = ow * stride_w + kw * dilation_w - pad_w
-                        data_shared[k, j] = T.if_then_else(
-                            (spatial_idx < out_dhw)
-                            & (k_idx < k_total)
-                            & (id_ >= 0)
-                            & (ih >= 0)
-                            & (iw >= 0)
-                            & (id_ < d_in)
-                            & (ih < h_in)
-                            & (iw < w_in),
-                            x[batch_id, ci, id_, ih, iw],
-                            T.cast(0.0, dtype),
-                        )
+                    _gather_input(
+                        x,
+                        data_shared,
+                        batch_id,
+                        group_id,
+                        k_iter,
+                        bx,
+                        size=(d_in, h_in, w_in),
+                        kernel=(kernel_d, kernel_h, kernel_w),
+                        stride=(stride_d, stride_h, stride_w),
+                        pad=(pad_d, pad_h, pad_w),
+                        dilation=(dilation_d, dilation_h, dilation_w),
+                        out_size=(out_d, out_h, out_w),
+                        c_in_g=c_in_g,
+                        k_total=k_total,
+                        dtype=dtype,
+                    )
 
                     T.gemm(weight_shared, data_shared, out_local)
 
@@ -281,15 +316,19 @@ def _conv3d_group_kernel(
                     # into the next group's rows.
                     T.copy(out_shared, out_flat[batch_id, oc_base, bx * block_n])
                 else:
-                    for i, j in T.Parallel(block_m, block_n):
-                        oc_g = by * block_m + i
-                        oc = group_id * c_out_g + oc_g
-                        spatial_idx = bx * block_n + j
-                        od = spatial_idx // (out_h * out_w)
-                        oh = (spatial_idx // out_w) % out_h
-                        ow = spatial_idx % out_w
-                        if oc_g < c_out_g and spatial_idx < out_dhw:
-                            out[batch_id, oc, od, oh, ow] = out_shared[i, j]
+                    store_group_tile(
+                        out_shared,
+                        lambda oc, s, value: T.buffer_store(
+                            out,
+                            value,
+                            [batch_id, oc, s // (out_h * out_w), (s // out_w) % out_h, s % out_w],
+                        ),
+                        bx,
+                        by,
+                        group_id,
+                        c_out_g,
+                        out_dhw,
+                    )
 
         @T.prim_func
         def _conv3d_group_main(
@@ -450,18 +489,11 @@ def _conv3d_ndhwc_kernel(
                 for i, j in T.Parallel(block_m, block_n):
                     spatial_idx = by * block_m + i
                     oc = bx * block_n + j
-                    if has_bias:
-                        out_shared[i, j] = T.if_then_else(
-                            (spatial_idx < n * out_dhw) & (oc < c_out),
-                            T.cast(out_local[i, j] + T.cast(bias[oc], accum_dtype), dtype),
-                            T.cast(0.0, dtype),
-                        )
-                    else:
-                        out_shared[i, j] = T.if_then_else(
-                            (spatial_idx < n * out_dhw) & (oc < c_out),
-                            T.cast(out_local[i, j], dtype),
-                            T.cast(0.0, dtype),
-                        )
+                    out_shared[i, j] = T.if_then_else(
+                        (spatial_idx < n * out_dhw) & (oc < c_out),
+                        T.cast(with_bias(out_local[i, j], bias, oc), dtype),
+                        T.cast(0.0, dtype),
+                    )
 
                 # Rows of a tile are consecutive output positions, so one channel of the tile
                 # is a contiguous run of the NCDHW output.

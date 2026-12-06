@@ -20,7 +20,7 @@ from tileops._kernels.attention.online_softmax import (
     make_sink_scale,
     make_ws_online_softmax,
 )
-from tileops._kernels.attention.ws_schedule import claim_work
+from tileops._kernels.attention.ws_schedule import claim_work, release_work, stop_consumers
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WGMMA_ROWS
 from tileops._kernels.grouped_tiling import GroupTiling
@@ -462,14 +462,8 @@ def _gqa_paged_ws_kernel(
             loaded += 1
             claim_work(Sched, lane, work)
         # Stop the consumers, then leave the counters zeroed for the next launch.
-        T.mbarrier_wait_parity(qfree[loaded % q_slots], ((loaded // q_slots) % 2) ^ 1)
-        item_slot[loaded % q_slots, meta_count] = -1
-        T.mbarrier_arrive(q_bar[loaded % q_slots])
-        if lane == 0:
-            finished = T.atomic_add(Sched[1], 1, return_prev=True)
-            if finished == num_ctas - 1:
-                Sched[0] = 0
-                Sched[1] = 0
+        stop_consumers(qfree, q_bar, item_slot, loaded, q_slots, meta_count)
+        release_work(Sched, lane, num_ctas)
 
     @T.macro
     def split_item(

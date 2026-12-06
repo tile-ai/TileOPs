@@ -30,6 +30,7 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
+from tileops._kernels.gemm.common import tma_2d
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import MGroupedGEMMMXFP4Call, MGroupedGEMMMXFP4FwdInterface
 from tileops._kernels.moe.layout import layout_rows
@@ -347,39 +348,27 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                 scales0 = T.alloc_local((8,), "float32")
                 scales1 = T.alloc_local((8,), "float32")
                 tx = T.get_thread_binding()
-                a_desc = T.create_tma_descriptor(
+                a_desc = tma_2d(
                     TMA_DTYPE_UINT8,
-                    2,
                     A.data,
                     k,
                     m,
-                    1,
                     k,
                     block_k,
                     row_tile,
-                    1,
-                    1,
-                    TMA_INTERLEAVE_NONE,
-                    TMA_SWIZZLE_128B,
-                    TMA_L2_PROMOTION_256B,
-                    TMA_OOB_FILL_NONE,
+                    swizzle=TMA_SWIZZLE_128B,
+                    promotion=TMA_L2_PROMOTION_256B,
                 )
-                group_desc = T.create_tma_descriptor(
+                group_desc = tma_2d(
                     TMA_DTYPE_UINT8,
-                    2,
                     A.data,
                     k,
                     m,
-                    1,
                     k,
                     block_k,
                     row_tile * row_tiles,
-                    1,
-                    1,
-                    TMA_INTERLEAVE_NONE,
-                    TMA_SWIZZLE_128B,
-                    TMA_L2_PROMOTION_256B,
-                    TMA_OOB_FILL_NONE,
+                    swizzle=TMA_SWIZZLE_128B,
+                    promotion=TMA_L2_PROMOTION_256B,
                 )
                 b_desc = T.create_tma_descriptor(
                     TMA_DTYPE_UINT8,

@@ -20,7 +20,7 @@ from tileops._kernels.gemm.call_spec import (
     BMMFP8TransposeFwdInterface,
     BMMFwdInterface,
 )
-from tileops._kernels.gemm.common import GEMMOutputMixin, declared_strides
+from tileops._kernels.gemm.common import GEMMOutputMixin, declared_strides, wgmma_step
 from tileops._kernels.gemm.persistent.heuristics import GEMMType, legal_configs
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
 from tileops._kernels.gemm.persistent.wrapper import TemplateKernel
@@ -174,6 +174,32 @@ def _bmm_kernel(batch: int, m: int, n: int, k: int, dtype: str = "float16") -> C
     return _bmm_func
 
 
+@T.macro
+def _fp8_tile_buffers(block_m, block_n, block_k, dtype, out_dtype, accum_dtype):
+    """The swizzled A, B and output tiles and the accumulator of an FP8 BMM block."""
+    a_shared = T.alloc_shared((block_m, block_k), dtype)
+    b_shared = T.alloc_shared((block_n, block_k), dtype)
+    c_shared = T.alloc_shared((block_m, block_n), out_dtype)
+    c_local = T.alloc_fragment((block_m, block_n), accum_dtype)
+
+    T.annotate_layout(
+        {
+            a_shared: tilelang.layout.make_swizzled_layout(a_shared),
+            b_shared: tilelang.layout.make_swizzled_layout(b_shared),
+            c_shared: tilelang.layout.make_swizzled_layout(c_shared),
+        }
+    )
+    return a_shared, b_shared, c_shared, c_local
+
+
+@T.macro
+def _fp8_scale_to_shared(c_local, c_shared, scale_a, scale_b):
+    """Apply the two per-tensor scales to the accumulator and stage it in ``c_shared``."""
+    for i, j in T.Parallel(*c_local.shape):
+        c_local[i, j] = c_local[i, j] * scale_a[0] * scale_b[0]
+    T.copy(c_local, c_shared)
+
+
 @target_cache(maxsize=32)
 def _bmm_fp8_kernel(
     batch: int,
@@ -217,17 +243,8 @@ def _bmm_fp8_kernel(
                 by,
                 bz,
             ):
-                a_shared = T.alloc_shared((block_m, block_k), dtype)
-                b_shared = T.alloc_shared((block_n, block_k), dtype)
-                c_shared = T.alloc_shared((block_m, block_n), out_dtype)
-                c_local = T.alloc_fragment((block_m, block_n), accum_dtype)
-
-                T.annotate_layout(
-                    {
-                        a_shared: tilelang.layout.make_swizzled_layout(a_shared),
-                        b_shared: tilelang.layout.make_swizzled_layout(b_shared),
-                        c_shared: tilelang.layout.make_swizzled_layout(c_shared),
-                    }
+                a_shared, b_shared, c_shared, c_local = _fp8_tile_buffers(
+                    block_m, block_n, block_k, dtype, out_dtype, accum_dtype
                 )
 
                 m_start = by * block_m
@@ -267,9 +284,7 @@ def _bmm_fp8_kernel(
                         transpose_B=True,
                         policy=T.GemmWarpPolicy.FullRow,
                     )
-                for i, j in T.Parallel(block_m, block_n):
-                    c_local[i, j] = c_local[i, j] * scale_a[0] * scale_b[0]
-                T.copy(c_local, c_shared)
+                _fp8_scale_to_shared(c_local, c_shared, scale_a, scale_b)
                 for i, j in T.Parallel(block_m, block_n):
                     if m_start + i < m and n_start + j < n:
                         c[bz, m_start + i, n_start + j] = c_shared[i, j]
@@ -315,17 +330,8 @@ def _bmm_fp8_persistent_kernel(
             c: T.Tensor((batch, m, n), out_dtype),  # type: ignore
         ) -> None:
             with T.Kernel(sm_count, 1, 1, threads=threads) as (bx, _by, _bz):
-                a_shared = T.alloc_shared((block_m, block_k), dtype)
-                b_shared = T.alloc_shared((block_n, block_k), dtype)
-                c_shared = T.alloc_shared((block_m, block_n), out_dtype)
-                c_local = T.alloc_fragment((block_m, block_n), accum_dtype)
-
-                T.annotate_layout(
-                    {
-                        a_shared: tilelang.layout.make_swizzled_layout(a_shared),
-                        b_shared: tilelang.layout.make_swizzled_layout(b_shared),
-                        c_shared: tilelang.layout.make_swizzled_layout(c_shared),
-                    }
+                a_shared, b_shared, c_shared, c_local = _fp8_tile_buffers(
+                    block_m, block_n, block_k, dtype, out_dtype, accum_dtype
                 )
 
                 for tile_b, tile_m, tile_n in T.Persistent(
@@ -355,9 +361,7 @@ def _bmm_fp8_persistent_kernel(
                             transpose_B=True,
                             policy=T.GemmWarpPolicy.FullRow,
                         )
-                    for i, j in T.Parallel(block_m, block_n):
-                        c_local[i, j] = c_local[i, j] * scale_a[0] * scale_b[0]
-                    T.copy(c_local, c_shared)
+                    _fp8_scale_to_shared(c_local, c_shared, scale_a, scale_b)
                     T.copy(
                         c_shared,
                         c[tile_b, m_start : m_start + block_m, n_start : n_start + block_n],
@@ -451,14 +455,7 @@ def _bmm_fp8_persistent_ws_kernel(
                     for kk in T.Pipelined(k_iters, num_stages=0):
                         slot = gi_cons % num_stages
                         T.barrier_wait(ab_full[slot], (gi_cons // num_stages) & 1)
-                        T.wgmma_gemm(
-                            a_smem[slot, :, :],
-                            B_smem[slot, :, :],
-                            c_local,
-                            transpose_B=True,
-                            policy=T.GemmWarpPolicy.FullRow,
-                            clear_accum=(kk == 0),
-                        )
+                        wgmma_step(a_smem, B_smem, slot, c_local, kk, None, False, True)
                         if kk > 0:
                             T.wait_wgmma(1)
                             T.barrier_arrive(ab_empty[prev_slot[0]])

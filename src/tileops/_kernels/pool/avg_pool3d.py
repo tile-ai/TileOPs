@@ -9,7 +9,7 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.pool.call_spec import AvgPool3dFwdInterface
 from tileops._kernels.pool.common import ACCUM_DTYPE, AvgPoolKernelBase, AvgPoolWindow
-from tileops._kernels.streaming_load import load16_evict_last
+from tileops._kernels.streaming_load import load16_evict_last, load_evict_last
 
 __all__ = ["AvgPool3dKernel"]
 
@@ -136,16 +136,13 @@ def _avg_pool3d_kernel(window: AvgPoolWindow, dtype: str):
                                         id_ = front + kd
                                         ih = top + kh
                                         iw = left + kw
-                                        tap = T.call_extern(
-                                            dtype,
-                                            "tileops::load_evict_last",
-                                            T.address_of(
-                                                x[
-                                                    row,
-                                                    T.min(T.max(id_, 0), d_in - 1),
-                                                    T.min(T.max(ih, 0), h_in - 1),
-                                                    T.min(T.max(iw, 0), w_in - 1),
-                                                ]
+                                        tap = load_evict_last(
+                                            x,
+                                            (
+                                                row,
+                                                T.min(T.max(id_, 0), d_in - 1),
+                                                T.min(T.max(ih, 0), h_in - 1),
+                                                T.min(T.max(iw, 0), w_in - 1),
                                             ),
                                         )
                                         total_val += T.if_then_else(

@@ -241,6 +241,31 @@ def _write_perm16(s_re, s_im, reg, base, step):
 
 
 @T.macro
+def _first_pass16(x_pair, reg, st, cw, s_re, s_im, bb, at, stride, w, k, base, step):
+    """The first radix-16 pass into scratch, then a block sync."""
+    _read_pairs(x_pair, reg, bb, at, stride, 16)
+    _dft(reg, 0, 16)
+    for v in T.vectorized(2):
+        st[v] = w[k, v]
+    _twiddle_rotor(reg, cw, 0, 16, st[0], st[1])
+    _write_perm16(s_re, s_im, reg, base, step)
+    T.sync_threads()
+
+
+@T.macro
+def _stage_factor_tables(s_w1, s_w2, w1lut, w2lut, t, nf: int):
+    """Copy a four-step factor's pass-1 rotors, and at three passes its pass-2 ones, to shared
+    memory; *s_w2* is unused at two passes."""
+    if t < nf // 16:
+        for v in T.vectorized(2):
+            s_w1[t, v] = w1lut[t, v]
+    if _factor_passes(nf) == 3:  # noqa: SIM102
+        if t < _factor_radix(nf):
+            for v in T.vectorized(2):
+                s_w2[t, v] = w2lut[t, v]
+
+
+@T.macro
 def _write_lane(s_re, s_im, reg, base, step: int, lane, r: int, n: int):
     """The n outputs of a radix-r pass, transposed into scratch at base + k*step + lane."""
     for k in T.unroll(n):

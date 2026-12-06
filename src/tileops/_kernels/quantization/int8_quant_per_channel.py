@@ -25,6 +25,7 @@ from tileops._kernels.quantization.int8_codes import (
     SCALE_UP,
     SMALL_SCALE,
     abs_bits,
+    held_words,
     quantize,
     widen,
 )
@@ -67,11 +68,7 @@ def _quantize_rows(
     aligned = k % vec == 0
     # The storage may end inside the last vector.
     ragged_end = n % vec != 0
-    # A bfloat16 pair is held as one 32-bit word: each half widens to float32 in one bit
-    # operation, where extracting a 16-bit element first costs a second.
-    words = dtype == "bfloat16"
-    held = "uint32" if words else dtype
-    width = vec // 2 if words else vec
+    words, held, width = held_words(dtype)
     # With |smooth| in [2**-60, 2**60], the corrected product equals x / smooth for every
     # finite 16-bit x whose quotient lies in [2**-40, 2**40]; a quotient above that range
     # stays above it or turns non-finite, one below stays below it. A row whose amax is in

@@ -3,15 +3,19 @@
 import tilelang.language as T
 import torch
 
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+
 __all__ = [
     "INV_QMAX",
     "SCALE_UP",
     "SMALL_SCALE",
     "abs_bits",
     "fold_word_max",
+    "held_words",
     "merge_word_max",
     "quantize",
     "widen",
+    "word_layout",
 ]
 
 # torch's ``amax / 127`` multiplies by this float32 reciprocal, since the divisor is a CPU
@@ -23,6 +27,26 @@ INV_QMAX = float(torch.tensor(1.0, dtype=torch.float32) / torch.tensor(127.0))
 # least 2**-85.
 SMALL_SCALE = 2.0**-60
 SCALE_UP = 2.0**64
+
+
+def word_layout(dtype: str) -> tuple[int, int, int, int]:
+    """``(vec, words, per_word, magnitude)`` of a 16-byte vector of ``dtype`` held as 32-bit
+    words: its elements, its words, the elements a word holds, and the bits of a word's
+    elements that order as their magnitudes do, a NaN above every number."""
+    itemsize = getattr(torch, dtype).itemsize
+    per_word = 4 // itemsize
+    magnitude = 0x7FFF7FFF if per_word == 2 else 0x7FFFFFFF
+    return VECTOR_ACCESS_BYTES // itemsize, VECTOR_ACCESS_BYTES // 4, per_word, magnitude
+
+
+def held_words(dtype: str) -> tuple[bool, str, int]:
+    """``(words, held, width)`` of a 16-byte vector of ``dtype``: whether it is held as 32-bit
+    words, the dtype it is held in and how many of those it holds. A bfloat16 pair is one
+    word: each half widens to float32 in one bit operation, where extracting a 16-bit element
+    first costs a second."""
+    vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
+    words = dtype == "bfloat16"
+    return words, "uint32" if words else dtype, vec // 2 if words else vec
 
 
 def abs_bits(value):

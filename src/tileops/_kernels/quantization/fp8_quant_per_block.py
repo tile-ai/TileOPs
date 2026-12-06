@@ -20,6 +20,7 @@ from tileops._kernels.quantization.int8_codes import (
     fold_word_max,
     merge_word_max,
     widen,
+    word_layout,
 )
 from tileops._kernels.streaming_load import load16, load16_evict_first
 from tileops._kernels.tiling import int32_index_refusal
@@ -40,15 +41,10 @@ def _fp8_quant_per_block_kernel(n: int, k: int, dtype: str, aligned: bool):
     loaded alone, so that adjacent lanes still read adjacent elements.
     """
     tn, tk = -(-n // QUANT_SCALE_BLOCK), -(-k // QUANT_SCALE_BLOCK)
-    itemsize = getattr(torch, dtype).itemsize
-    vec = VECTOR_ACCESS_BYTES // itemsize
-    # A thread's elements are held as 32-bit words, ``per_word`` elements to a word.
-    words = VECTOR_ACCESS_BYTES // 4
-    per_word = 4 // itemsize
+    # A thread's elements are held as 32-bit words; a tile holding a NaN gets torch's NaN
+    # amax.
+    vec, words, per_word, magnitude = word_layout(dtype)
     whole = n % QUANT_SCALE_BLOCK == 0 and k % QUANT_SCALE_BLOCK == 0
-    # The bits of a word's elements that order as their magnitudes do; a NaN orders above
-    # every number, so a tile holding one gets torch's NaN amax.
-    magnitude = 0x7FFF7FFF if per_word == 2 else 0x7FFFFFFF
     # torch computes ``amax / 448`` as a product with the float32 reciprocal of 448.
     inv_fp8_max = float(torch.tensor(1.0, dtype=torch.float32) / torch.tensor(FP8_E4M3_MAX))
     # The reciprocal and two FMAs give the correctly rounded quotient while the residual

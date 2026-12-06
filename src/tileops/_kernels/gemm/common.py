@@ -12,6 +12,13 @@ from tilelang.cuda.intrinsics.macro.wgmma_macro_generator import (
 )
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
+from tileops._kernels.constants import (
+    TMA_INTERLEAVE_NONE,
+    TMA_L2_PROMOTION_128B,
+    TMA_OOB_FILL_NONE,
+    TMA_SWIZZLE_NONE,
+    WARPGROUP_THREADS,
+)
 from tileops._kernels.tiling import grouped_tile_id
 
 __all__ = [
@@ -26,8 +33,14 @@ __all__ = [
     "native_acc_layout",
     "prim_main",
     "splitk_reduce_kernel",
+    "store_tile",
+    "tma_2d",
     "tma_misalignment",
     "wgmma_acc_layout",
+    "wgmma_step",
+    "ws_load_stage",
+    "ws_mma_drain",
+    "ws_mma_step",
 ]
 
 
@@ -102,6 +115,39 @@ def tma_misalignment(
         f"TMA addresses each operand's innermost dimension in 16-byte units, so it "
         f"must be a multiple of {step} elements for {dtype}; the {layout} layout "
         f"makes that {a_dim} for a and {b_dim} for b, and {', '.join(offenders)}"
+    )
+
+
+def tma_2d(
+    tma_dtype,
+    data,
+    cols,
+    rows,
+    row_bytes,
+    box_cols,
+    box_rows,
+    *,
+    swizzle=TMA_SWIZZLE_NONE,
+    promotion=TMA_L2_PROMOTION_128B,
+):
+    """A TMA descriptor of a row-major ``[rows, cols]`` tensor in ``[box_rows, box_cols]``
+    boxes. TMA does not read the innermost stride, passed as 1."""
+    return T.create_tma_descriptor(
+        tma_dtype,
+        2,
+        data,
+        cols,
+        rows,
+        1,
+        row_bytes,
+        box_cols,
+        box_rows,
+        1,
+        1,
+        TMA_INTERLEAVE_NONE,
+        swizzle,
+        promotion,
+        TMA_OOB_FILL_NONE,
     )
 
 
@@ -380,3 +426,135 @@ def _segment_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int, narro
     else:
         nt[0] = g.narrow_cols * g.narrow_n + nt[0] * g.block_n
         nt[1] = 0
+
+
+@T.macro
+def wgmma_step(a_ring, b_ring, slot, acc, ki, helper, trans_a, trans_b):
+    """One K step of ring slot *slot* into *acc*: one ``dense_wgmma_helper.h`` *helper* call,
+    or ``T.wgmma_gemm`` where *helper* is ``None``."""
+    if helper:
+        T.call_extern(  # lint: extern-target allow: a dense_wgmma_helper.h WGMMA, by tile width
+            "handle",
+            helper,
+            acc.data,
+            T.address_of(a_ring[slot, 0, 0]),
+            T.address_of(b_ring[slot, 0, 0]),
+            T.if_then_else(ki > 0, 1, 0),
+        )
+    else:
+        T.wgmma_gemm(
+            a_ring[slot, :, :],
+            b_ring[slot, :, :],
+            acc,
+            transpose_A=trans_a,
+            transpose_B=trans_b,
+            policy=T.GemmWarpPolicy.FullRow,
+            clear_accum=(ki == 0),
+        )
+
+
+@T.macro
+def ws_load_stage(
+    a,
+    b,
+    a_top,
+    a_bot,
+    b_smem,
+    ab_full,
+    slot,
+    kb,
+    m_start,
+    n_start,
+    *,
+    top_rows: int,
+    bot_rows: int,
+    half_m: int,
+    block_n: int,
+    block_k: int,
+):
+    """Load the top A box, the optional bottom A box and the B box into one ring slot; TMA
+    zero-fills the tails."""
+    ks = kb * block_k
+    T.tma_copy(
+        a[m_start : m_start + top_rows, ks : ks + block_k],
+        a_top[slot, 0:top_rows, :],
+        barrier=ab_full[slot],
+    )
+    if bot_rows > 0:
+        T.tma_copy(
+            a[m_start + half_m : m_start + half_m + bot_rows, ks : ks + block_k],
+            a_bot[slot, 0:bot_rows, :],
+            barrier=ab_full[slot],
+        )
+    T.tma_copy(
+        b[n_start : n_start + block_n, ks : ks + block_k],
+        b_smem[slot, 0:block_n, :],
+        barrier=ab_full[slot],
+    )
+
+
+@T.macro
+def ws_mma_step(
+    a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, native=None, native_n=0
+):
+    """Wait for the slot, issue the WGMMA, and release the previous slot after ``wait_wgmma(1)``."""
+    T.barrier_wait(ab_full[slot], phase)
+    if native_n:
+        native(acc, a_smem, b_smem, slot, ki, native_n)
+    else:
+        wgmma_step(a_smem, b_smem, slot, acc, ki, None, False, True)
+    if ki > 0:
+        T.wait_wgmma(1)
+        T.barrier_arrive(ab_empty[prev[0]])
+    prev[0] = slot
+
+
+@T.macro
+def ws_mma_drain(ab_empty, acc, prev, *, num_regs: int):
+    """Close a :func:`ws_mma_step` mainloop: the last WGMMA retires and releases its slot."""
+    T.wait_wgmma(0)
+    T.barrier_arrive(ab_empty[prev[0]])
+    T.warpgroup_fence_operand(acc, num_regs=num_regs)
+
+
+@T.macro
+def store_tile(
+    c,
+    out,
+    c_smem,
+    m_start,
+    n_start,
+    rows,
+    cols,
+    *,
+    bar: int,
+    half_m: int,
+    block_n: int,
+    stage_store: bool,
+    native: bool = False,
+):
+    """Store full tiles through the staging tile and one TMA box when ``stage_store``, otherwise
+    element by element under guards. ``native`` marks ``out`` as carrying the annotated
+    :func:`native_acc_layout`.
+    """
+    if stage_store and rows == T.int32(half_m) and cols == T.int32(block_n):
+        T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
+        if native:
+            # FIXME(staged-rollout): the native-width store skips stmatrix.
+            #
+            # Broken invariant: T.copy of a fragment to shared memory lowers correctly
+            #   inside a warp-role branch.
+            # Why: TileLang's stmatrix lowering subtracts the branch's first thread from a
+            #      layout already absolute in threads.
+            # Cleanup: return to T.copy once TileLang offsets the thread once.
+            for i, j in T.Parallel(half_m, block_n):
+                c_smem[i, j] = out[i, j]
+        else:
+            T.copy(out, c_smem)
+        T.fence_proxy_async()
+        T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
+        T.copy(c_smem, c[m_start, n_start])
+    elif rows > T.int32(0):
+        for i, j in T.Parallel(half_m, block_n):
+            if i < rows and j < cols:
+                c[m_start + i, n_start + j] = out[i, j]

@@ -20,6 +20,7 @@ from tileops._kernels.pool.common import (
     pool_output_dim,
     window_span,
 )
+from tileops._kernels.streaming_load import load_evict_first, load_evict_last
 
 __all__ = ["MaxPool1dKernel", "MaxPool1dWithIndicesKernel"]
 
@@ -175,12 +176,7 @@ def _windowed_builder(shape: _Shape, plan: _SignaturePlan):
                 for kw in T.serial(kernel_w):
                     at = ol * stride_w - pad_w + kw * dilation_w
                     if evict_first:
-                        val = T.cast(
-                            T.call_extern(
-                                dtype, "tileops::load_evict_first", T.address_of(x[row, at])
-                            ),
-                            ACCUM_DTYPE,
-                        )
+                        val = T.cast(load_evict_first(x, (row, at)), ACCUM_DTYPE)
                     else:
                         val = T.cast(x[row, at], ACCUM_DTYPE)
                     has_nan = has_nan | T.isnan(val)
@@ -193,14 +189,7 @@ def _windowed_builder(shape: _Shape, plan: _SignaturePlan):
                     iw = ol * stride_w - pad_w + kw * dilation_w
                     if (iw >= 0) and (iw < l_in):
                         if evict_first:
-                            val = T.cast(
-                                T.call_extern(
-                                    dtype,
-                                    "tileops::load_evict_first",
-                                    T.address_of(x[row, iw]),
-                                ),
-                                ACCUM_DTYPE,
-                            )
+                            val = T.cast(load_evict_first(x, (row, iw)), ACCUM_DTYPE)
                         else:
                             val = T.cast(x[row, iw], ACCUM_DTYPE)
                         max_val = T.if_then_else(T.isnan(val) or (val > max_val), val, max_val)
@@ -262,12 +251,7 @@ def _windowed_indices_builder(shape: _Shape, plan: _SignaturePlan):
                 iw = iw0 + kw * dilation_w
                 if in_bounds or ((iw >= 0) and (iw < l_in)):
                     if evict_last:
-                        val = T.cast(
-                            T.call_extern(
-                                dtype, "tileops::load_evict_last", T.address_of(x[row, iw])
-                            ),
-                            ACCUM_DTYPE,
-                        )
+                        val = T.cast(load_evict_last(x, (row, iw)), ACCUM_DTYPE)
                     else:
                         val = T.cast(x[row, iw], ACCUM_DTYPE)
                     # Strict `>` reports the first of equal maxima, as PyTorch does, and
@@ -347,8 +331,9 @@ def _stage_macro(head: int, staged: int, tail: int, stage_rows: int, dtype: str)
     return _stage
 
 
-def _staged_builder(shape: _Shape, plan: _SignaturePlan):
-    """A block's rows staged in shared memory once, every tap read off them."""
+def _staged_builder(shape: _Shape, plan: _SignaturePlan, with_indices: bool):
+    """A block's rows staged in shared memory once, every tap read off them; the program also
+    returns each maximum's position when ``with_indices``."""
     rows, l_in, kernel_w, stride_w, pad_w, dilation_w, dtype = shape
     itemsize = shape.itemsize
     out_l, head, span = plan.out_l, plan.head, plan.span
@@ -356,94 +341,79 @@ def _staged_builder(shape: _Shape, plan: _SignaturePlan):
     base = head - pad_w
     staged, tail = _staged_extents(l_in, head, span)
 
-    @tilelang.jit(out_idx=[1], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
-    def _build(block_ol: int, threads: int):
-        @T.macro
-        def scan(tile, out, r, row, ol):
-            """Store output ``ol``'s maximum, every tap read off the tile."""
-            max_val = T.alloc_var(T.float32)
-            has_nan = T.alloc_var(T.bool)
-            max_val = T.cast(_NEG_INF, ACCUM_DTYPE)
-            has_nan = False
-            for kw in T.serial(kernel_w):
-                val = T.cast(tile[r, base + ol * stride_w + kw * dilation_w], ACCUM_DTYPE)
-                has_nan = has_nan | T.isnan(val)
-                max_val = T.max(max_val, val)
-
-            out[row, ol] = T.cast(
-                T.if_then_else(has_nan, T.cast(_NAN, ACCUM_DTYPE), max_val), dtype
-            )
-
-        stage_rows, row_stride = _stage_rows(rows, out_l, span, itemsize, threads)
-        stage = _stage_macro(head, staged, tail, stage_rows, dtype)
-
-        @T.prim_func
-        def _main(
-            x: T.Tensor((rows, l_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_l), dtype),  # type: ignore
-        ):
-            with T.Kernel(rows // stage_rows, threads=threads) as bx:
-                tile = T.alloc_shared((stage_rows, row_stride), dtype)
-                row0 = bx * stage_rows
-                stage(tile, x, row0)
-                for r, ol in T.Parallel(stage_rows, out_l):
-                    scan(tile, out, r, row0 + r, ol)
-
-        return _main
-
-    return _build
-
-
-def _staged_indices_builder(shape: _Shape, plan: _SignaturePlan):
-    """The staged body, also emitting each maximum's position."""
-    rows, l_in, kernel_w, stride_w, pad_w, dilation_w, dtype = shape
-    itemsize = shape.itemsize
-    out_l, head, span = plan.out_l, plan.head, plan.span
-    base = head - pad_w
-    staged, tail = _staged_extents(l_in, head, span)
-
-    @tilelang.jit(out_idx=[1, 2], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
+    @tilelang.jit(
+        out_idx=[1, 2] if with_indices else [1], compile_flags=list(CUDA_BF16_COMPILE_FLAGS)
+    )
     def _build(block_ol: int, threads: int):
         @T.macro
         def scan(tile, out, indices, r, row, ol):
-            """Store output ``ol``'s maximum and the tap that won it, every tap read off the
-            tile."""
-            max_val = T.alloc_var(T.float32)
-            max_idx = T.alloc_var(T.int32)
-            nan_idx = T.alloc_var(T.int32)
-            max_val = T.cast(_NEG_INF, ACCUM_DTYPE)
-            nan_idx = -1
-            iw0 = ol * stride_w - pad_w
-            # The first tap the row holds, which is what PyTorch reports for a window whose
-            # every in-row tap is -inf.
-            max_idx = iw0 + dilation_w * T.ceildiv(T.max(-iw0, 0), dilation_w)
-            for kw in T.serial(kernel_w):
-                val = T.cast(tile[r, base + ol * stride_w + kw * dilation_w], ACCUM_DTYPE)
-                take = val > max_val
-                max_val = T.if_then_else(take, val, max_val)
-                max_idx = T.if_then_else(take, iw0 + kw * dilation_w, max_idx)
-                nan_idx = T.if_then_else(T.isnan(val), iw0 + kw * dilation_w, nan_idx)
+            """Store the staged window's maximum and, with indices, the winning tap."""
+            if with_indices:
+                max_val = T.alloc_var(T.float32)
+                max_idx = T.alloc_var(T.int32)
+                nan_idx = T.alloc_var(T.int32)
+                max_val = T.cast(_NEG_INF, ACCUM_DTYPE)
+                nan_idx = -1
+                iw0 = ol * stride_w - pad_w
+                # The first tap the row holds, which is what PyTorch reports for a window whose
+                # every in-row tap is -inf.
+                max_idx = iw0 + dilation_w * T.ceildiv(T.max(-iw0, 0), dilation_w)
+                for kw in T.serial(kernel_w):
+                    val = T.cast(tile[r, base + ol * stride_w + kw * dilation_w], ACCUM_DTYPE)
+                    take = val > max_val
+                    max_val = T.if_then_else(take, val, max_val)
+                    max_idx = T.if_then_else(take, iw0 + kw * dilation_w, max_idx)
+                    nan_idx = T.if_then_else(T.isnan(val), iw0 + kw * dilation_w, nan_idx)
 
-            out[row, ol] = T.cast(
-                T.if_then_else(nan_idx >= 0, T.cast(_NAN, ACCUM_DTYPE), max_val), dtype
-            )
-            indices[row, ol] = T.cast(T.if_then_else(nan_idx >= 0, nan_idx, max_idx), "int64")
+                out[row, ol] = T.cast(
+                    T.if_then_else(nan_idx >= 0, T.cast(_NAN, ACCUM_DTYPE), max_val), dtype
+                )
+                indices[row, ol] = T.cast(T.if_then_else(nan_idx >= 0, nan_idx, max_idx), "int64")
+            else:
+                max_val = T.alloc_var(T.float32)
+                has_nan = T.alloc_var(T.bool)
+                max_val = T.cast(_NEG_INF, ACCUM_DTYPE)
+                has_nan = False
+                for kw in T.serial(kernel_w):
+                    val = T.cast(tile[r, base + ol * stride_w + kw * dilation_w], ACCUM_DTYPE)
+                    has_nan = has_nan | T.isnan(val)
+                    max_val = T.max(max_val, val)
+
+                out[row, ol] = T.cast(
+                    T.if_then_else(has_nan, T.cast(_NAN, ACCUM_DTYPE), max_val), dtype
+                )
 
         stage_rows, row_stride = _stage_rows(rows, out_l, span, itemsize, threads)
         stage = _stage_macro(head, staged, tail, stage_rows, dtype)
 
-        @T.prim_func
-        def _main(
-            x: T.Tensor((rows, l_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_l), dtype),  # type: ignore
-            indices: T.Tensor((rows, out_l), "int64"),  # type: ignore
-        ):
-            with T.Kernel(rows // stage_rows, threads=threads) as bx:
-                tile = T.alloc_shared((stage_rows, row_stride), dtype)
-                row0 = bx * stage_rows
-                stage(tile, x, row0)
-                for r, ol in T.Parallel(stage_rows, out_l):
-                    scan(tile, out, indices, r, row0 + r, ol)
+        @T.macro
+        def pool(x, out, indices, bx):
+            tile = T.alloc_shared((stage_rows, row_stride), dtype)
+            row0 = bx * stage_rows
+            stage(tile, x, row0)
+            for r, ol in T.Parallel(stage_rows, out_l):
+                scan(tile, out, indices, r, row0 + r, ol)
+
+        if with_indices:
+
+            @T.prim_func
+            def _main(
+                x: T.Tensor((rows, l_in), dtype),  # type: ignore
+                out: T.Tensor((rows, out_l), dtype),  # type: ignore
+                indices: T.Tensor((rows, out_l), "int64"),  # type: ignore
+            ):
+                with T.Kernel(rows // stage_rows, threads=threads) as bx:
+                    pool(x, out, indices, bx)
+
+        else:
+
+            @T.prim_func
+            def _main(
+                x: T.Tensor((rows, l_in), dtype),  # type: ignore
+                out: T.Tensor((rows, out_l), dtype),  # type: ignore
+            ):
+                with T.Kernel(rows // stage_rows, threads=threads) as bx:
+                    pool(x, out, None, bx)
 
         return _main
 
@@ -489,8 +459,8 @@ def _rowreduce_builder(shape: _Shape, plan: _SignaturePlan):
 
 _BUILDERS = {
     ("rowreduce", False): _rowreduce_builder,
-    ("staged", False): _staged_builder,
-    ("staged", True): _staged_indices_builder,
+    ("staged", False): functools.partial(_staged_builder, with_indices=False),
+    ("staged", True): functools.partial(_staged_builder, with_indices=True),
     ("windowed", False): _windowed_builder,
     ("windowed", True): _windowed_indices_builder,
 }

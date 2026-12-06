@@ -13,13 +13,14 @@ from tileops._kernels.fft._passes import (
     _each,
     _factor_passes,
     _factor_radix,
+    _first_pass16,
     _four_step_smem,
     _fs_slot,
     _fs_store,
     _gather16,
     _lane_split,
-    _read_pairs,
     _read_scratch,
+    _stage_factor_tables,
     _twiddle_exps,
     _twiddle_rotor,
     _write_perm16,
@@ -159,16 +160,11 @@ def _build_four_step_a(factors: tuple, level: int, real_dtype: str) -> Any:
             s_re = T.alloc_shared((_four_step_smem(n1, tw, row, grp),), real_dtype)
             s_im = T.alloc_shared((_four_step_smem(n1, tw, row, grp),), real_dtype)
             s_w1 = T.alloc_shared((n1 // 16, 2), real_dtype)
+            s_w2 = None
             if _factor_passes(n1) == 3:
                 s_w2 = T.alloc_shared((_factor_radix(n1), 2), real_dtype)
             s_tw = T.alloc_shared((len(_twiddle_exps(n1)), tw, 2), real_dtype)
-            if t < n1 // 16:
-                for v in T.vectorized(2):
-                    s_w1[t, v] = w1lut[t, v]
-            if _factor_passes(n1) == 3:  # noqa: SIM102
-                if t < _factor_radix(n1):
-                    for v in T.vectorized(2):
-                        s_w2[t, v] = w2lut[t, v]
+            _stage_factor_tables(s_w1, s_w2, w1lut, w2lut, t, n1)
             # A factor below 256 has fewer lanes than table rows and needs a second pass.
             if t < len(_twiddle_exps(n1)) * tw:
                 for v in T.vectorized(2):
@@ -180,13 +176,21 @@ def _build_four_step_a(factors: tuple, level: int, real_dtype: str) -> Any:
             T.sync_threads()
 
             # pass 1: read x[(j*lanes + lane)*n2 + j_a], DFT16, twiddle W_n1^(lane*k1)
-            _read_pairs(x_pair, reg, bb, by * rowlen + lane * n2 + ja, (n1 // 16) * n2, 16)
-            _dft(reg, 0, 16)
-            for v in T.vectorized(2):
-                st[v] = s_w1[lane, v]
-            _twiddle_rotor(reg, cw, 0, 16, st[0], st[1])
-            _write_perm16(s_re, s_im, reg, lane * tw + col, row * tw)
-            T.sync_threads()
+            _first_pass16(
+                x_pair,
+                reg,
+                st,
+                cw,
+                s_re,
+                s_im,
+                bb,
+                by * rowlen + lane * n2 + ja,
+                (n1 // 16) * n2,
+                s_w1,
+                lane,
+                lane * tw + col,
+                row * tw,
+            )
 
             if _factor_passes(n1) == 3:
                 _four_step_middle(s_re, s_im, reg, cw, s_w2, lane, col, tw, row, grp, n1)
@@ -312,25 +316,28 @@ def _build_four_step_b(factors: tuple, real_dtype: str) -> Any:
             s_re = T.alloc_shared((_four_step_smem(nf, tw, row, grp),), real_dtype)
             s_im = T.alloc_shared((_four_step_smem(nf, tw, row, grp),), real_dtype)
             s_w1 = T.alloc_shared((nf // 16, 2), real_dtype)
+            s_w2 = None
             if _factor_passes(nf) == 3:
                 s_w2 = T.alloc_shared((_factor_radix(nf), 2), real_dtype)
-            if t < nf // 16:
-                for v in T.vectorized(2):
-                    s_w1[t, v] = w1lut[t, v]
-            if _factor_passes(nf) == 3:  # noqa: SIM102
-                if t < _factor_radix(nf):
-                    for v in T.vectorized(2):
-                        s_w2[t, v] = w2lut[t, v]
+            _stage_factor_tables(s_w1, s_w2, w1lut, w2lut, t, nf)
             T.sync_threads()
 
             # pass 1: read T[k_b][j*lanes + lane], DFT16, twiddle W_nf^(lane*k1)
-            _read_pairs(t_pair, reg, bb, kb * row_stride + by * nf + lane, nf // 16, 16)
-            _dft(reg, 0, 16)
-            for v in T.vectorized(2):
-                st[v] = s_w1[lane, v]
-            _twiddle_rotor(reg, cw, 0, 16, st[0], st[1])
-            _write_perm16(s_re, s_im, reg, lane * tw + col, row * tw)
-            T.sync_threads()
+            _first_pass16(
+                t_pair,
+                reg,
+                st,
+                cw,
+                s_re,
+                s_im,
+                bb,
+                kb * row_stride + by * nf + lane,
+                nf // 16,
+                s_w1,
+                lane,
+                lane * tw + col,
+                row * tw,
+            )
 
             if _factor_passes(nf) == 3:
                 _four_step_middle(s_re, s_im, reg, cw, s_w2, lane, col, tw, row, grp, nf)

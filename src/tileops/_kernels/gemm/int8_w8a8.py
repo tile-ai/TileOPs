@@ -25,6 +25,11 @@ from tileops._kernels.gemm.common import (
     narrow_grid,
     narrow_grid_tile,
     native_acc_layout,
+    store_tile,
+    wgmma_step,
+    ws_load_stage,
+    ws_mma_drain,
+    ws_mma_step,
 )
 from tileops._kernels.gemm.heuristics import int8_pingpong_grid, int8_w8a8_config
 from tileops._kernels.kernel_base import Entry, Kernel
@@ -60,83 +65,18 @@ def _row_scale_layout(rows: int, first_thread: int):
 
 
 @T.macro
-def _load_stage(
-    a,
-    b,
-    a_top,
-    a_bot,
-    b_smem,
-    ab_full,
-    slot,
-    kb,
-    m_start,
-    n_start,
-    *,
-    top_rows: int,
-    bot_rows: int,
-    half_m: int,
-    block_n: int,
-    block_k: int,
-):
-    """One K step of the producer: the step's ``a`` boxes and its ``block_n``-row ``b`` box.
-
-    ``top_rows`` and ``bot_rows`` are the rows of ``a`` each consumer's box loads, 0 for
-    a consumer that does not exist. A box past the end of a tensor is zero-filled by TMA,
-    so the N and K tails need no predicate: a zero K tail adds nothing to the int32 sum.
-    A ``b`` box narrower than ``b_smem`` fills its first ``block_n`` rows.
-    """
-    ks = kb * block_k
-    T.tma_copy(
-        a[m_start : m_start + top_rows, ks : ks + block_k],
-        a_top[slot, 0:top_rows, :],
-        barrier=ab_full[slot],
+def _native_wgmma(acc, a_smem, b_smem, slot, ki, width):
+    """A ``width``-wide WGMMA over ring slot *slot*, the ring's stage stride in the helper."""
+    T.call_extern(
+        "handle",
+        "tileops::dense_wgmma_8bit_64xN<tl::DataType::kInt8, tl::DataType::kInt32, "
+        f"{width}, {a_smem.shape[2] // 128}>",
+        acc.data,
+        T.address_of(a_smem[0, 0, 0]),
+        T.address_of(b_smem[0, 0, 0]),
+        slot,
+        ki > 0,
     )
-    if bot_rows > 0:
-        T.tma_copy(
-            a[m_start + half_m : m_start + half_m + bot_rows, ks : ks + block_k],
-            a_bot[slot, 0:bot_rows, :],
-            barrier=ab_full[slot],
-        )
-    T.tma_copy(
-        b[n_start : n_start + block_n, ks : ks + block_k],
-        b_smem[slot, 0:block_n, :],
-        barrier=ab_full[slot],
-    )
-    T.barrier_arrive(ab_full[slot])
-
-
-@T.macro
-def _mma_step(a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, native_n: int = 0):
-    """One K step of a consumer: WGMMA accumulates, the previous slot is released.
-
-    The release trails by one step because step ``ki``'s WGMMA still reads slot ``ki``;
-    ``prev`` identifies that slot. ``native_n`` selects a full-width WGMMA helper.
-    """
-    T.barrier_wait(ab_full[slot], phase)
-    if native_n:
-        T.call_extern(
-            "handle",
-            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kInt8, tl::DataType::kInt32, "
-            f"{native_n}, {a_smem.shape[2] // 128}>",
-            acc.data,
-            T.address_of(a_smem[0, 0, 0]),
-            T.address_of(b_smem[0, 0, 0]),
-            slot,
-            ki > 0,
-        )
-    else:
-        T.wgmma_gemm(
-            a_smem[slot, :, :],
-            b_smem[slot, :, :],
-            acc,
-            transpose_B=True,
-            policy=T.GemmWarpPolicy.FullRow,
-            clear_accum=(ki == 0),
-        )
-    if ki > 0:
-        T.wait_wgmma(1)
-        T.barrier_arrive(ab_empty[prev[0]])
-    prev[0] = slot
 
 
 @T.macro
@@ -182,51 +122,6 @@ def _dequantize(
     else:
         for i, j in T.Parallel(half_m, block_n):
             out[i, j] = T.cast(T.cast(acc[i, j], "float32") * sa_f[i] * sb_f[j], out_dtype)
-
-
-@T.macro
-def _store_tile(
-    c,
-    out,
-    c_smem,
-    m_start,
-    n_start,
-    rows,
-    cols,
-    *,
-    bar: int,
-    half_m: int,
-    block_n: int,
-    stage_store: bool,
-    native: bool = False,
-):
-    """Store one consumer's cast tile: one TMA box when full, elements otherwise.
-
-    ``stage_store`` is False where no row tile can be full -- ``m`` below one consumer's
-    rows -- and the staging tile is then not allocated. ``native`` marks ``out`` as
-    carrying the annotated :func:`native_acc_layout`.
-    """
-    if stage_store and rows == T.int32(half_m) and cols == T.int32(block_n):
-        T.sync_threads(barrier_id=bar, arrive_count=128)
-        if native:
-            # FIXME(staged-rollout): the native-width store skips stmatrix.
-            #
-            # Broken invariant: T.copy of a fragment to shared memory lowers correctly
-            #   inside a warp-role branch.
-            # Why: TileLang's stmatrix lowering subtracts the branch's first thread from a
-            #      layout already absolute in threads.
-            # Cleanup: return to T.copy once TileLang offsets the thread once.
-            for i, j in T.Parallel(half_m, block_n):
-                c_smem[i, j] = out[i, j]
-        else:
-            T.copy(out, c_smem)
-        T.fence_proxy_async()
-        T.sync_threads(barrier_id=bar, arrive_count=128)
-        T.copy(c_smem, c[m_start, n_start])
-    elif rows > T.int32(0):
-        for i, j in T.Parallel(half_m, block_n):
-            if i < rows and j < cols:
-                c[m_start + i, n_start + j] = out[i, j]
 
 
 @target_cache(maxsize=32)
@@ -368,7 +263,7 @@ def _gemm_int8_ws_kernel(
                             for ki in T.Pipelined(k_iters, num_stages=0):
                                 slot = gi_prod % num_stages
                                 T.barrier_wait(ab_empty[slot], ((gi_prod // num_stages) & 1) ^ 1)
-                                _load_stage(
+                                ws_load_stage(
                                     a,
                                     b,
                                     a_smem,
@@ -385,6 +280,7 @@ def _gemm_int8_ws_kernel(
                                     block_n=block_n,
                                     block_k=block_k,
                                 )
+                                T.barrier_arrive(ab_full[slot])
                                 gi_prod = gi_prod + 1
                 else:
                     T.inc_max_nreg(232)
@@ -420,7 +316,7 @@ def _gemm_int8_ws_kernel(
                             )
                             for ki in T.Pipelined(k_iters, num_stages=0):
                                 slot = gi_cons % num_stages
-                                _mma_step(
+                                ws_mma_step(
                                     a_smem,
                                     b_smem,
                                     ab_full,
@@ -430,13 +326,11 @@ def _gemm_int8_ws_kernel(
                                     slot,
                                     (gi_cons // num_stages) & 1,
                                     ki,
+                                    native=_native_wgmma,
                                     native_n=native_n,
                                 )
                                 gi_cons = gi_cons + 1
-                            # The last WGMMA has retired: release the slot it read.
-                            T.wait_wgmma(0)
-                            T.barrier_arrive(ab_empty[prev[0]])
-                            T.warpgroup_fence_operand(acc, num_regs=nr)
+                            ws_mma_drain(ab_empty, acc, prev, num_regs=nr)
                             _dequantize(
                                 acc,
                                 out,
@@ -448,7 +342,7 @@ def _gemm_int8_ws_kernel(
                                 has_bias=has_bias,
                                 out_dtype=out_dtype,
                             )
-                            _store_tile(
+                            store_tile(
                                 c,
                                 out,
                                 c_smem,
@@ -535,14 +429,7 @@ def _gemm_int8_pingpong_kernel(
                     ki > 0,
                 )
             else:
-                T.wgmma_gemm(
-                    a_ring[slot, :, :],
-                    b_ring[slot, :, :],
-                    acc,
-                    transpose_B=True,
-                    policy=T.GemmWarpPolicy.FullRow,
-                    clear_accum=(ki == 0),
-                )
+                wgmma_step(a_ring, b_ring, slot, acc, ki, None, False, True)
 
         @T.macro
         def store_half(c, acc, sa_f, sb_s, bias_s, c_smem, row0, n_start, bar, width):
@@ -581,7 +468,7 @@ def _gemm_int8_pingpong_kernel(
         @T.macro
         def load(a, b, a_top, a_bot, b_smem, ab_full, slot, ki, m_start, n_start, width):
             """The producer's K step ``ki`` of a tile ``width`` columns wide."""
-            _load_stage(
+            ws_load_stage(
                 a,
                 b,
                 a_top,
@@ -598,6 +485,7 @@ def _gemm_int8_pingpong_kernel(
                 block_n=width,
                 block_k=block_k,
             )
+            T.barrier_arrive(ab_full[slot])
 
         @T.macro
         def store_tile(

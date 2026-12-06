@@ -2,7 +2,7 @@
 
 The two masks that settle a row's maximum before masking it share their launch plan, their
 read of a row, their masked write and their kernel base; the two draws share the barrier that meets a split
-row's totals and the warp fold that picks the entry a draw lands on. ``vector_width`` sits
+row's totals and the search that picks the entry a draw lands on. ``vector_width`` sits
 here beside the macros that read it rather than on the call record, which holds no TileLang.
 """
 
@@ -26,10 +26,10 @@ __all__ = [
     "descent_split",
     "gather_part_totals",
     "load_vector",
+    "locate",
     "mask_plan",
     "mask_tiles",
     "offset_refusal",
-    "pick_entry",
     "row_split",
     "vector_width",
 ]
@@ -139,6 +139,20 @@ def block_extremes(top, seen, warp_top, warp_seen, warps: int):
 
 
 @T.macro
+def lane_sums(src, n, span, lane, acc):
+    """Leave in ``lane[l]`` the float64 sum of ``src[l * span : (l + 1) * span)`` clipped to
+    ``n``, one lane of warp 0 each, then meet the block."""
+    tx = T.get_thread_binding()
+    if tx < WARP_LANES:
+        acc[0] = T.cast(0, "float64")
+        for i in T.serial(span):
+            if tx * span + i < n:
+                acc[0] = acc[0] + src[tx * span + i]
+        lane[tx] = acc[0]
+    T.sync_threads()
+
+
+@T.macro
 def gather_part_totals(
     seg, lane, partial, chunks, acc, bx, line, leaves: int, leaf_span: int, parts: int, threads: int
 ):
@@ -150,13 +164,7 @@ def gather_part_totals(
     it then descends agree entry for entry.
     """
     tx = T.get_thread_binding()
-    if tx < WARP_LANES:
-        acc[0] = T.cast(0, "float64")
-        for i in T.serial(leaf_span):
-            if tx * leaf_span + i < leaves:
-                acc[0] = acc[0] + seg[tx * leaf_span + i]
-        lane[tx] = acc[0]
-    T.sync_threads()
+    lane_sums(seg, leaves, leaf_span, lane, acc)
     if tx == 0:
         acc[0] = T.cast(0, "float64")
         for l in T.serial(WARP_LANES):
@@ -183,6 +191,65 @@ def pick_entry(idx, pick, n):
         idx[1] = T.max(idx[1], T.shfl_xor(idx[1], reach, width=WARP_LANES))
     if T.get_thread_binding() == 0:
         pick[0] = T.if_then_else(idx[0] < n, idx[0], T.max(idx[1], 0))
+
+
+def _draw_point(frac, total, base, clamp: bool):
+    """The draw point ``frac * total[0] + base``, clamped at zero under ``clamp``."""
+    if clamp:
+        return T.max(frac * total[0] + base, T.cast(0, "float64"))
+    return frac * total[0] + base
+
+
+@T.macro
+def locate(
+    src, n, span, frac, base, lane, pick, prefix, total, left, acc, idx, shift: int, clamp: bool
+):
+    """Leave in ``pick[0]`` the entry of ``src[0:n]`` a draw lands on and in ``left[0]`` how much
+    of the draw point ``frac * total + base`` is left inside it.
+
+    The entry is the first whose inclusive prefix passes the point, else the last carrying
+    weight, so a point rounded past the total still lands on weight. ``clamp`` lets only
+    positive entries pass and clamps the point at zero, for a ``base`` the level above summed
+    in another order. Lane ``l`` of warp 0 owns ``src[l * span : (l + 1) * span)`` and keeps its
+    exclusive prefix in ``prefix[l + shift]``; ``total`` and ``left`` may share a buffer.
+    """
+    tx = T.get_thread_binding()
+    lane_sums(src, n, span, lane, acc)
+    if tx == 0:
+        acc[0] = T.cast(0, "float64")
+        for l in T.serial(WARP_LANES):
+            prefix[l + shift] = acc[0]
+            acc[0] = acc[0] + lane[l]
+        total[0] = acc[0]
+    T.sync_threads()
+    if tx < WARP_LANES:
+        acc[0] = prefix[tx + shift]
+        acc[1] = _draw_point(frac, total, base, clamp)
+        idx[0] = n
+        idx[1] = -1
+        for i in T.serial(span):
+            if tx * span + i < n:
+                if clamp:
+                    if src[tx * span + i] > T.cast(0, "float64"):
+                        idx[1] = tx * span + i
+                        if (idx[0] == n) & (acc[0] + src[tx * span + i] > acc[1]):
+                            idx[0] = tx * span + i
+                else:
+                    if (idx[0] == n) & (acc[0] + src[tx * span + i] > acc[1]):
+                        idx[0] = tx * span + i
+                    if src[tx * span + i] > T.cast(0, "float64"):
+                        idx[1] = tx * span + i
+                acc[0] = acc[0] + src[tx * span + i]
+        pick_entry(idx, pick, n)
+    T.sync_threads()
+    if tx == 0:
+        acc[1] = _draw_point(frac, total, base, clamp)
+        acc[0] = prefix[pick[0] // span + shift]
+        for i in T.serial(span):
+            if (pick[0] // span) * span + i < pick[0]:
+                acc[0] = acc[0] + src[(pick[0] // span) * span + i]
+        left[0] = acc[1] - acc[0]
+    T.sync_threads()
 
 
 def mask_plan(vectors: int, batch: int, sm_count: int, threads: int, min_threads: int):
