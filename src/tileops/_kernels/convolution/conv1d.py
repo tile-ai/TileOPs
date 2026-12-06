@@ -20,6 +20,8 @@ from tileops._kernels.convolution._common import (
     grid_refusal,
     launch,
     stage_output_tile,
+    store_group_tile,
+    with_bias,
 )
 from tileops._kernels.convolution.call_spec import Conv1dCall, Conv1dFwdInterface
 from tileops._kernels.kernel_base import Kernel
@@ -346,13 +348,7 @@ def _conv1d_depthwise_kernel(
                     oc = by * block_m + i
                     ol = bx * block_n + j
                     if oc < c_out and ol < out_l:
-                        if has_bias:
-                            out[bz, oc, ol] = T.cast(
-                                out_local[i, j] + T.cast(bias[oc], accum_dtype),
-                                dtype,
-                            )
-                        else:
-                            out[bz, oc, ol] = T.cast(out_local[i, j], dtype)
+                        out[bz, oc, ol] = T.cast(with_bias(out_local[i, j], bias, oc), dtype)
 
         @T.prim_func
         def _conv1d_depthwise_main(
@@ -466,12 +462,15 @@ def _conv1d_group_kernel(
                     # into the next group's rows.
                     T.copy(out_shared, out[batch_id, oc_base, bx * block_n])
                 else:
-                    for i, j in T.Parallel(block_m, block_n):
-                        oc_g = by * block_m + i
-                        oc = group_id * c_out_g + oc_g
-                        ol = bx * block_n + j
-                        if oc_g < c_out_g and ol < out_l:
-                            out[batch_id, oc, ol] = out_shared[i, j]
+                    store_group_tile(
+                        out_shared,
+                        lambda oc, ol, value: T.buffer_store(out, value, [batch_id, oc, ol]),
+                        bx,
+                        by,
+                        group_id,
+                        c_out_g,
+                        out_l,
+                    )
 
         @T.prim_func
         def _conv1d_group_main(
@@ -711,10 +710,7 @@ def _conv1d_short_filter_kernel(
                         for i in T.unroll(positions):
                             acc[i] += samples[i + tap] * factor
                     for i in T.unroll(positions):
-                        if has_bias:
-                            values[i] = T.cast(acc[i] + T.cast(bias[channel], "float32"), dtype)
-                        else:
-                            values[i] = T.cast(acc[i], dtype)
+                        values[i] = T.cast(with_bias(acc[i], bias, channel), dtype)
                     if out_l % 2 == 0:
                         for pair in T.unroll(positions // 2):
                             if time + pair * 2 < out_l:

@@ -12,6 +12,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.constants import TMA_INTERLEAVE_NONE, TMA_OOB_FILL_NONE
+from tileops._kernels.gemm.common import tma_2d
 from tileops._kernels.moe.layout import layout_rows
 
 __all__ = [
@@ -276,22 +277,16 @@ def task_walk(
         ``box_rows`` rows.
         """
         if contiguous:
-            return T.create_tma_descriptor(
+            return tma_2d(
                 dtype,
-                2,
                 tensor.data,
                 row,
                 m,
-                1,
                 row_bytes,
                 box_row,
                 box_rows,
-                1,
-                1,
-                TMA_INTERLEAVE_NONE,
-                swizzle,
-                promotion,
-                TMA_OOB_FILL_NONE,
+                swizzle=swizzle,
+                promotion=promotion,
             )
         return T.create_tma_descriptor(
             dtype,

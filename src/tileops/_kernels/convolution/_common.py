@@ -24,6 +24,13 @@ SWIZZLE_PANEL = 2
 NO_WARP_SPECIALIZATION = {tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True}
 
 
+def with_bias(value, bias, c):
+    """``value`` plus ``bias[c]`` in ``value``'s dtype; ``value`` where ``bias`` is ``None``."""
+    if bias is None:
+        return value
+    return value + T.cast(bias[c], value.dtype)
+
+
 @T.macro
 def stage_output_tile(
     out_local, out_shared, bias, block_m, block_n, row0, rows, col0, cols, channel0, dtype
@@ -38,18 +45,24 @@ def stage_output_tile(
     for i, j in T.Parallel(block_m, block_n):
         row = row0 + i
         col = col0 + j
-        if bias is not None:
-            out_shared[i, j] = T.if_then_else(
-                (row < rows) & (col < cols),
-                T.cast(out_local[i, j] + T.cast(bias[channel0 + row], out_local.dtype), dtype),
-                T.cast(0.0, dtype),
-            )
-        else:
-            out_shared[i, j] = T.if_then_else(
-                (row < rows) & (col < cols),
-                T.cast(out_local[i, j], dtype),
-                T.cast(0.0, dtype),
-            )
+        out_shared[i, j] = T.if_then_else(
+            (row < rows) & (col < cols),
+            T.cast(with_bias(out_local[i, j], bias, channel0 + row), dtype),
+            T.cast(0.0, dtype),
+        )
+
+
+@T.macro
+def store_group_tile(out_shared, store, bx, by, group_id, c_out_g, positions):
+    """Store the valid group channels and output positions through
+    ``store(oc, position, value)``."""
+    block_m, block_n = out_shared.shape
+    for i, j in T.Parallel(block_m, block_n):
+        oc_g = by * block_m + i
+        oc = group_id * c_out_g + oc_g
+        spatial_idx = bx * block_n + j
+        if oc_g < c_out_g and spatial_idx < positions:
+            store(oc, spatial_idx, out_shared[i, j])
 
 
 def grid_refusal(*, y: int = 1, z: int = 1) -> str | None:

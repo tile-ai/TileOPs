@@ -17,7 +17,11 @@ from tileops._kernels.gemm.common import (
     GEMMOutputMixin,
     native_acc_layout,
     splitk_reduce_kernel,
+    store_tile,
     tma_misalignment,
+    ws_load_stage,
+    ws_mma_drain,
+    ws_mma_step,
 )
 from tileops._kernels.gemm.heuristics import fp8_ws_config
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
@@ -441,22 +445,22 @@ def _fp8_ws_stage(
     ``b_scale_rows`` is how many rows of ``b`` one ``scale_b`` row covers: 1 for a
     per-row grid, 128 for a per-128x128-block grid.
     """
-    ks = kb * QUANT_SCALE_BLOCK
-    T.tma_copy(
-        a[m_start : m_start + WGMMA_ROWS, ks : ks + QUANT_SCALE_BLOCK],
-        a_top[slot, :, :],
-        barrier=ab_full[slot],
-    )
-    if block_m > WGMMA_ROWS:
-        T.tma_copy(
-            a[m_start + WGMMA_ROWS : m_start + block_m, ks : ks + QUANT_SCALE_BLOCK],
-            a_bot[slot, :, :],
-            barrier=ab_full[slot],
-        )
-    T.tma_copy(
-        b[n_start : n_start + block_n, ks : ks + QUANT_SCALE_BLOCK],
-        b_smem[slot, :, :],
-        barrier=ab_full[slot],
+    ws_load_stage(
+        a,
+        b,
+        a_top,
+        a_bot,
+        b_smem,
+        ab_full,
+        slot,
+        kb,
+        m_start,
+        n_start,
+        top_rows=WGMMA_ROWS,
+        bot_rows=block_m - WGMMA_ROWS,
+        half_m=WGMMA_ROWS,
+        block_n=block_n,
+        block_k=QUANT_SCALE_BLOCK,
     )
     if block_scaled:
         for i in T.Parallel(block_m):
@@ -506,49 +510,24 @@ def _fp8_ws_scaled_step(
 
 
 @T.macro
-def _fp8_ws_plain_step(
-    a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, native_n: int = 0
-):
-    """One K-step of a per-tensor consumer: WGMMA accumulates, the previous slot is released.
-
-    The release trails by one step because step ``ki``'s WGMMA still reads slot
-    ``ki``; ``prev`` carries the slot the next release belongs to. A nonzero
-    ``native_n`` issues the step as ``native_n``-wide WGMMAs through
-    ``dense_wgmma_helper.h``.
-    """
-    T.barrier_wait(ab_full[slot], phase)
-    if native_n:
-        T.call_extern(
-            "handle",
-            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32, "
-            f"{native_n}, 1>",
-            acc.data,
-            T.address_of(a_smem[slot, 0, 0]),
-            T.address_of(b_smem[slot, 0, 0]),
-            0,
-            ki > 0,
-        )
-    else:
-        T.wgmma_gemm(
-            a_smem[slot, :, :],
-            b_smem[slot, :, :],
-            acc,
-            transpose_B=True,
-            policy=T.GemmWarpPolicy.FullRow,
-            clear_accum=(ki == 0),
-        )
-    if ki > 0:
-        T.wait_wgmma(1)
-        T.barrier_arrive(ab_empty[prev[0]])
-    prev[0] = slot
+def _native_wgmma(acc, a_smem, b_smem, slot, ki, width):
+    """A ``width``-wide WGMMA over ring slot *slot* through ``dense_wgmma_helper.h``."""
+    T.call_extern(
+        "handle",
+        "tileops::dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32, "
+        f"{width}, 1>",
+        acc.data,
+        T.address_of(a_smem[slot, 0, 0]),
+        T.address_of(b_smem[slot, 0, 0]),
+        0,
+        ki > 0,
+    )
 
 
 @T.macro
 def _fp8_ws_plain_drain(ab_empty, acc, prev, scale_a, scale_b, *, num_regs: int, block_n: int):
     """Close a per-tensor consumer's mainloop and apply the two scalars."""
-    T.wait_wgmma(0)
-    T.barrier_arrive(ab_empty[prev[0]])
-    T.warpgroup_fence_operand(acc, num_regs=num_regs)
+    ws_mma_drain(ab_empty, acc, prev, num_regs=num_regs)
     for i, j in T.Parallel(WGMMA_ROWS, block_n):
         acc[i, j] *= scale_a[0, 0] * scale_b[0, 0]
 
@@ -692,7 +671,7 @@ def _gemm_fp8_ws_kernel(
                     else:
                         for ki in T.Pipelined(k_iters, num_stages=0):
                             slot = gi % num_stages
-                            _fp8_ws_plain_step(
+                            ws_mma_step(
                                 a_smem,
                                 b_smem,
                                 ab_full,
@@ -702,6 +681,7 @@ def _gemm_fp8_ws_kernel(
                                 slot,
                                 (gi // num_stages) & 1,
                                 ki,
+                                native=_native_wgmma,
                                 native_n=native_n,
                             )
                             gi = gi + 1
@@ -714,9 +694,7 @@ def _gemm_fp8_ws_kernel(
                             num_regs=nr,
                             block_n=block_n,
                         )
-                    # Cast this consumer's rows and store them: one TMA box when full,
-                    # elements otherwise. Without stage_store no row tile is full.
-                    bar = CONSUMER_BAR_WG1 if wg else CONSUMER_BAR_WG0
+                    # Cast this consumer's rows and store them.
                     if has_bias:
                         for i, j in T.Parallel(half_m, block_n):
                             out[i, j] = T.cast(
@@ -725,32 +703,20 @@ def _gemm_fp8_ws_kernel(
                             )
                     else:
                         T.copy(acc, out)
-                    if not stage_store:
-                        if rows > T.int32(0):
-                            for i, j in T.Parallel(half_m, block_n):
-                                if i < rows and j < cols:
-                                    c[m_start + i, n_start + j] = out[i, j]
-                    elif rows == T.int32(half_m) and cols == T.int32(block_n):
-                        T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
-                        if native_n:
-                            # FIXME(staged-rollout): the native-width store skips stmatrix.
-                            #
-                            # Broken invariant: T.copy of a fragment to shared memory lowers
-                            #   correctly inside a warp-role branch.
-                            # Why: TileLang's stmatrix lowering subtracts the branch's first
-                            #      thread from a layout already absolute in threads.
-                            # Cleanup: return to T.copy once TileLang offsets the thread once.
-                            for i, j in T.Parallel(half_m, block_n):
-                                c_smem[i, j] = out[i, j]
-                        else:
-                            T.copy(out, c_smem)
-                        T.fence_proxy_async()
-                        T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
-                        T.copy(c_smem, c[m_start, n_start])
-                    elif rows > T.int32(0):
-                        for i, j in T.Parallel(half_m, block_n):
-                            if i < rows and j < cols:
-                                c[m_start + i, n_start + j] = out[i, j]
+                    store_tile(
+                        c,
+                        out,
+                        c_smem,
+                        m_start,
+                        n_start,
+                        rows,
+                        cols,
+                        bar=CONSUMER_BAR_WG1 if wg else CONSUMER_BAR_WG0,
+                        half_m=half_m,
+                        block_n=block_n,
+                        stage_store=stage_store,
+                        native=native_n > 0,
+                    )
 
         @T.prim_func
         def _gemm_fp8_ws_main(
@@ -1013,7 +979,7 @@ def _gemm_fp8_ws_splitk_kernel(
                     )
             else:
                 for ki in T.Pipelined(k_iters, num_stages=0):
-                    _fp8_ws_plain_step(
+                    ws_mma_step(
                         a_smem,
                         b_smem,
                         ab_full,

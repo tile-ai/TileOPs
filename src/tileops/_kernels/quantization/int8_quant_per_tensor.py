@@ -19,6 +19,7 @@ from tileops._kernels.quantization.int8_codes import (
     SCALE_UP,
     SMALL_SCALE,
     abs_bits,
+    held_words,
     quantize,
     widen,
 )
@@ -46,11 +47,7 @@ def _int8_quant_per_tensor_kernel(n: int, dtype: str, grid: int, threads: int):
     whole = tiles // grid
     ragged = tiles - whole * grid
     warps = threads // WARP_LANES
-    # A bfloat16 pair is held as one 32-bit word: each half widens to float32 in one bit
-    # operation, where extracting a 16-bit element first costs a second.
-    words = dtype == "bfloat16"
-    held = "uint32" if words else dtype
-    width = vec // 2 if words else vec
+    words, held, width = held_words(dtype)
 
     @tilelang.jit(compile_flags=csrc_include("streaming_load.h"))
     def _int8_quant_per_tensor_func(reg_tiles: int, smem_tiles: int, batch: int):

@@ -12,14 +12,12 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
     TMA_DTYPE_UINT8,
-    TMA_INTERLEAVE_NONE,
-    TMA_L2_PROMOTION_128B,
-    TMA_OOB_FILL_NONE,
     TMA_SWIZZLE_128B,
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
 from tileops._kernels.gemm.call_spec import GEMMW4A8Call, GEMMW4A8FwdInterface
+from tileops._kernels.gemm.common import tma_2d
 from tileops._kernels.gemm.w4a8_decode import GEMMW4A8DecodeKernel
 from tileops._kernels.gemm.w4a8_repack import GROUP_SIZE, W4A8_LAYOUT
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
@@ -444,22 +442,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 if cluster > 1:
                     T.cluster_sync()
                 # The activation as m rows of k bytes, read in sub_m x step_k boxes.
-                act_desc = T.create_tma_descriptor(
-                    TMA_DTYPE_UINT8,
-                    2,
-                    act.data,
-                    k,
-                    m,
-                    1,
-                    k,
-                    step_k,
-                    sub_m,
-                    1,
-                    1,
-                    TMA_INTERLEAVE_NONE,
-                    TMA_SWIZZLE_128B,
-                    TMA_L2_PROMOTION_128B,
-                    TMA_OOB_FILL_NONE,
+                act_desc = tma_2d(
+                    TMA_DTYPE_UINT8, act.data, k, m, k, step_k, sub_m, swizzle=TMA_SWIZZLE_128B
                 )
                 T.call_extern("handle", "tileops::w4a8_scale_rom_fill", T.address_of(rom_s[0]))
                 T.sync_threads()

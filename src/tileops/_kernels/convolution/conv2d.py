@@ -18,6 +18,8 @@ from tileops._kernels.convolution._common import (
     grid_refusal,
     launch,
     stage_output_tile,
+    store_group_tile,
+    with_bias,
 )
 from tileops._kernels.convolution.call_spec import Conv2dCall, Conv2dFwdInterface
 from tileops._kernels.kernel_base import Kernel
@@ -33,6 +35,55 @@ __all__ = [
     "DepthwiseConv2dWarpKernel",
     "GroupConv2dKernel",
 ]
+
+
+@T.macro
+def _gather_input(
+    x,
+    data_shared,
+    batch_id,
+    group_id,
+    k_iter,
+    bx,
+    *,
+    size,
+    kernel,
+    stride,
+    pad,
+    dilation,
+    out_size,
+    c_in_g,
+    k_total,
+    dtype,
+):
+    """Gather one group's im2col K tile, zero-filling invalid taps and tails."""
+    h, w = size
+    kernel_h, kernel_w = kernel
+    stride_h, stride_w = stride
+    pad_h, pad_w = pad
+    dilation_h, dilation_w = dilation
+    out_h, out_w = out_size
+    block_k, block_n = data_shared.shape
+    for i, j in T.Parallel(block_k, block_n):
+        k_idx = k_iter * block_k + i
+        spatial_idx = bx * block_n + j
+        ci = group_id * c_in_g + k_idx // (kernel_h * kernel_w)
+        kernel_idx = k_idx % (kernel_h * kernel_w)
+        kh = kernel_idx // kernel_w
+        kw = kernel_idx % kernel_w
+        oh = spatial_idx // out_w
+        ow = spatial_idx % out_w
+        ih = oh * stride_h + kh * dilation_h - pad_h
+        iw = ow * stride_w + kw * dilation_w - pad_w
+        in_bound = (
+            (spatial_idx < out_h * out_w)
+            & (k_idx < k_total)
+            & (ih >= 0)
+            & (iw >= 0)
+            & (ih < h)
+            & (iw < w)
+        )
+        data_shared[i, j] = T.if_then_else(in_bound, x[batch_id, ci, ih, iw], T.cast(0.0, dtype))
 
 
 @target_cache(maxsize=32)
@@ -169,31 +220,23 @@ def _conv2d_kernel(
                 T.clear(out_local)
 
                 for k_iter in T.Pipelined(T.ceildiv(k_total, block_k), num_stages=num_stages):
-                    for i, j in T.Parallel(block_k, block_n):
-                        k_idx = k_iter * block_k + i
-                        spatial_idx = bx * block_n + j
-                        ci = k_idx // (kernel_h * kernel_w)
-                        kernel_idx = k_idx % (kernel_h * kernel_w)
-                        kh = kernel_idx // kernel_w
-                        kw = kernel_idx % kernel_w
-                        oh = spatial_idx // out_w
-                        ow = spatial_idx % out_w
-                        ih = oh * stride_h + kh * dilation_h - pad_h
-                        iw = ow * stride_w + kw * dilation_w - pad_w
-                        in_bound = (
-                            (spatial_idx < out_hw)
-                            & (k_idx < k_total)
-                            & (ih >= 0)
-                            & (iw >= 0)
-                            & (ih < h)
-                            & (iw < w)
-                        )
-                        data_shared[i, j] = T.if_then_else(
-                            in_bound,
-                            x[bz, ci, ih, iw],
-                            T.cast(0.0, dtype),
-                        )
-
+                    _gather_input(
+                        x,
+                        data_shared,
+                        bz,
+                        0,
+                        k_iter,
+                        bx,
+                        size=(h, w),
+                        kernel=(kernel_h, kernel_w),
+                        stride=(stride_h, stride_w),
+                        pad=(pad_h, pad_w),
+                        dilation=(dilation_h, dilation_w),
+                        out_size=(out_h, out_w),
+                        c_in_g=c_in,
+                        k_total=k_total,
+                        dtype=dtype,
+                    )
                     T.copy(weight_flat[by * block_m, k_iter * block_k], weight_shared)
 
                     T.gemm(weight_shared, data_shared, out_local)
@@ -298,28 +341,23 @@ def _conv2d_group_kernel(
                 for k_iter in T.Pipelined(T.ceildiv(k_total, block_k), num_stages=num_stages):
                     T.copy(weight_flat[oc_base, k_iter * block_k], weight_shared)
 
-                    for k, j in T.Parallel(block_k, block_n):
-                        k_idx = k_iter * block_k + k
-                        spatial_idx = bx * block_n + j
-                        ci_g = k_idx // (kernel_h * kernel_w)
-                        ci = group_id * c_in_g + ci_g
-                        kernel_idx = k_idx % (kernel_h * kernel_w)
-                        kh = kernel_idx // kernel_w
-                        kw = kernel_idx % kernel_w
-                        oh = spatial_idx // out_w
-                        ow = spatial_idx % out_w
-                        ih = oh * stride_h + kh * dilation_h - pad_h
-                        iw = ow * stride_w + kw * dilation_w - pad_w
-                        data_shared[k, j] = T.if_then_else(
-                            (spatial_idx < out_hw)
-                            & (k_idx < k_total)
-                            & (ih >= 0)
-                            & (iw >= 0)
-                            & (ih < h)
-                            & (iw < w),
-                            x[batch_id, ci, ih, iw],
-                            T.cast(0.0, dtype),
-                        )
+                    _gather_input(
+                        x,
+                        data_shared,
+                        batch_id,
+                        group_id,
+                        k_iter,
+                        bx,
+                        size=(h, w),
+                        kernel=(kernel_h, kernel_w),
+                        stride=(stride_h, stride_w),
+                        pad=(pad_h, pad_w),
+                        dilation=(dilation_h, dilation_w),
+                        out_size=(out_h, out_w),
+                        c_in_g=c_in_g,
+                        k_total=k_total,
+                        dtype=dtype,
+                    )
 
                     T.gemm(weight_shared, data_shared, out_local)
 
@@ -342,14 +380,17 @@ def _conv2d_group_kernel(
                     # into the next group's rows.
                     T.copy(out_shared, out_flat[batch_id, oc_base, bx * block_n])
                 else:
-                    for i, j in T.Parallel(block_m, block_n):
-                        oc_g = by * block_m + i
-                        oc = group_id * c_out_g + oc_g
-                        spatial_idx = bx * block_n + j
-                        oh = spatial_idx // out_w
-                        ow = spatial_idx % out_w
-                        if oc_g < c_out_g and spatial_idx < out_hw:
-                            out[batch_id, oc, oh, ow] = out_shared[i, j]
+                    store_group_tile(
+                        out_shared,
+                        lambda oc, s, value: T.buffer_store(
+                            out, value, [batch_id, oc, s // out_w, s % out_w]
+                        ),
+                        bx,
+                        by,
+                        group_id,
+                        c_out_g,
+                        out_hw,
+                    )
 
         @T.prim_func
         def _conv2d_group_main(
@@ -441,13 +482,9 @@ def _conv2d_depthwise_kernel(
                     oc = by * block_m + i
                     spatial_idx = bx * block_n + j
                     if oc < c_out and spatial_idx < out_hw:
-                        if has_bias:
-                            out_flat[bz, oc, spatial_idx] = T.cast(
-                                out_local[i, j] + T.cast(bias[oc], accum_dtype),
-                                dtype,
-                            )
-                        else:
-                            out_flat[bz, oc, spatial_idx] = T.cast(out_local[i, j], dtype)
+                        out_flat[bz, oc, spatial_idx] = T.cast(
+                            with_bias(out_local[i, j], bias, oc), dtype
+                        )
 
         @T.prim_func
         def _conv2d_depthwise_main(
@@ -618,12 +655,7 @@ def _conv2d_symmetric_kernel(
 
                 for i, j in T.Parallel(block_m, block_n):
                     oc = bx * block_n + j
-                    if has_bias:
-                        out_shared[j, i] = T.cast(
-                            out_local[i, j] + T.cast(bias[oc], accum_dtype), dtype
-                        )
-                    else:
-                        out_shared[j, i] = T.cast(out_local[i, j], dtype)
+                    out_shared[j, i] = T.cast(with_bias(out_local[i, j], bias, oc), dtype)
 
                 # The region predicate and the config filter keep an m tile inside one
                 # image, so the whole tile is one 2-D region of ``out[image]``.
@@ -660,9 +692,7 @@ def _conv2d_symmetric_kernel(
             total = partial[0, image, c, spatial]
             for s in range(1, split_k):
                 total = total + partial[s, image, c, spatial]
-            if bias is not None:
-                total = total + T.cast(bias[c], accum_dtype)
-            return total
+            return with_bias(total, bias, c)
 
         @T.macro
         def sum_partials(partial, out, bias):
@@ -1083,12 +1113,7 @@ def _conv2d_depthwise_warp_kernel(
                 if column < w:
                     for j in T.unroll(2):
                         for k in T.unroll(2):
-                            if has_bias:
-                                out[j, k] = T.cast(
-                                    values[j, k] + T.cast(bias[channel], "float32"), dtype
-                                )
-                            else:
-                                out[j, k] = T.cast(values[j, k], dtype)
+                            out[j, k] = T.cast(with_bias(values[j, k], bias, channel), dtype)
                         for k in T.vectorized(2):
                             y[image, channel, row + j, column + k] = out[j, k]
 

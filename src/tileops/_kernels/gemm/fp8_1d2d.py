@@ -25,13 +25,9 @@ from tileops._kernels.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
     TMA_DTYPE_BFLOAT16,
     TMA_DTYPE_UINT8,
-    TMA_INTERLEAVE_NONE,
-    TMA_L2_PROMOTION_128B,
-    TMA_OOB_FILL_NONE,
-    TMA_SWIZZLE_NONE,
 )
 from tileops._kernels.gemm.call_spec import GEMMFP8Call, GEMMFP8FwdInterface
-from tileops._kernels.gemm.common import FP8NoBiasMixin
+from tileops._kernels.gemm.common import FP8NoBiasMixin, tma_2d
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 
@@ -105,28 +101,6 @@ def _wave_deepest_ring(waves: int, block_n: int, scale_group: int) -> int:
     fixed += waves * align_up(_WAVE_M * block_n * 2, align)
     per_stage = (block_m + block_n) * block_k
     return min(scale_group + 1, (BLOCK_SHARED_BYTES_OPT_IN[90] - fixed) // per_stage)
-
-
-def _tma_2d(tma_dtype, data, cols, rows, row_bytes, box_cols, box_rows):
-    """An unswizzled TMA descriptor of a row-major ``[rows, cols]`` tensor in
-    ``[box_rows, box_cols]`` boxes. TMA does not read the innermost stride, passed as 1."""
-    return T.create_tma_descriptor(
-        tma_dtype,
-        2,
-        data,
-        cols,
-        rows,
-        1,
-        row_bytes,
-        box_cols,
-        box_rows,
-        1,
-        1,
-        TMA_INTERLEAVE_NONE,
-        TMA_SWIZZLE_NONE,
-        TMA_L2_PROMOTION_128B,
-        TMA_OOB_FILL_NONE,
-    )
 
 
 @target_cache(maxsize=32)
@@ -296,7 +270,7 @@ def _gemm_fp8_1d2d_kernel(
                         T.fence_proxy_async()
                         T.sync_threads(barrier_id=14, arrive_count=consumer_threads)
                         if wg == 0 and tx == 128:
-                            output_desc = _tma_2d(
+                            output_desc = tma_2d(
                                 TMA_DTYPE_BFLOAT16, c.data, n, m, n * 2, block_n, block_m
                             )
                             T.call_extern(
@@ -1146,7 +1120,7 @@ def _gemm_fp8_block128_wave_kernel(
                                             # Pull the next K block of B into L2 now, so its
                                             # TMA load a stage later does not wait on DRAM.
                                             if tx == consumer_threads and ks + block_k < k:
-                                                b_prefetch = _tma_2d(
+                                                b_prefetch = tma_2d(
                                                     TMA_DTYPE_UINT8,
                                                     b.data,
                                                     k,
@@ -1229,7 +1203,7 @@ def _gemm_fp8_block128_wave_kernel(
                                 # The kept 64 rows of the unswizzled staging tile, under the
                                 # descriptor T.tma_copy builds for the whole tile but for a
                                 # 64-row box. The consumers' ``tma_store_wait`` covers it.
-                                c_half = _tma_2d(
+                                c_half = tma_2d(
                                     TMA_DTYPE_BFLOAT16, c.data, n, m, n * 2, block_n, half_m
                                 )
                                 T.call_extern(

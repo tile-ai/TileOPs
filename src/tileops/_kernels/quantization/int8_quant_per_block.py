@@ -17,6 +17,7 @@ from tileops._kernels.quantization.int8_codes import (
     merge_word_max,
     quantize,
     widen,
+    word_layout,
 )
 from tileops._kernels.streaming_load import load16_evict_first
 from tileops._kernels.tiling import int32_index_refusal
@@ -37,15 +38,9 @@ def _int8_quant_per_block_kernel(m: int, k: int, dtype: str):
     n = m * k
     nb = -(-k // QUANT_SCALE_BLOCK)
     blocks = m * nb
-    itemsize = getattr(torch, dtype).itemsize
-    vec = VECTOR_ACCESS_BYTES // itemsize
-    # A vector is held as 32-bit words, ``per_word`` elements to a word.
-    words = VECTOR_ACCESS_BYTES // 4
-    per_word = 4 // itemsize
+    # A vector is held as 32-bit words.
+    vec, words, per_word, magnitude = word_layout(dtype)
     whole = k % QUANT_SCALE_BLOCK == 0
-    # The bits of a word's elements that order as their magnitudes do; a NaN orders above
-    # every number, as torch's amax takes it.
-    magnitude = 0x7FFF7FFF if per_word == 2 else 0x7FFFFFFF
 
     @tilelang.jit(compile_flags=csrc_include("streaming_load.h"))
     def _int8_quant_per_block_func(threads: int, lanes: int, pack: int):
@@ -160,12 +155,8 @@ def _int8_quant_per_block_shifted_kernel(m: int, k: int, dtype: str):
     n = m * k
     nb = -(-k // QUANT_SCALE_BLOCK)
     blocks = m * nb
-    itemsize = getattr(torch, dtype).itemsize
-    vec = VECTOR_ACCESS_BYTES // itemsize
-    words = VECTOR_ACCESS_BYTES // 4
-    per_word = 4 // itemsize
+    vec, words, per_word, magnitude = word_layout(dtype)
     ragged_end = n % vec != 0
-    magnitude = 0x7FFF7FFF if per_word == 2 else 0x7FFFFFFF
 
     @tilelang.jit(compile_flags=csrc_include("streaming_load.h"))
     def _int8_quant_per_block_shifted_func(threads: int, lanes: int):
