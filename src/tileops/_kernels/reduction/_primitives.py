@@ -43,6 +43,7 @@ __all__ = [
     "down_rows_launcher",
     "down_rows_splits",
     "edge_axis_split",
+    "edge_extents",
     "exp_shifted",
     "exp_shifted_scaled",
     "extrema_combine",
@@ -192,6 +193,7 @@ def block_fold(
     return fold
 
 
+@dataclass(frozen=True)
 class BlockConfigPlanner:
     """Derives ``block_m`` / ``threads`` / ``tile_n`` for a kernel mapping one row per ``block_m``
     slot: whether a row fits shared memory, the untuned config, and the tuning candidates of the
@@ -222,23 +224,13 @@ class BlockConfigPlanner:
     # Extra tile widths offered to the autotuner beyond the default pick.
     _EXTRA_TILE_N = 2
 
-    def __init__(
-        self,
-        N_padded: int,
-        elem_bytes: int,
-        smem_budget: int,
-        num_buffers: int = 1,
-        frag_slots: int = 1,
-        workspace_bytes: int = 0,
-        split_workspace: bool = False,
-    ):
-        self.N_padded = N_padded
-        self.elem_bytes = elem_bytes
-        self.smem_budget = smem_budget
-        self.num_buffers = num_buffers
-        self.frag_slots = frag_slots
-        self.workspace_bytes = workspace_bytes
-        self.split_workspace = split_workspace
+    N_padded: int
+    elem_bytes: int
+    smem_budget: int
+    num_buffers: int = 1
+    frag_slots: int = 1
+    workspace_bytes: int = 0
+    split_workspace: bool = False
 
     @property
     def _row_bytes(self) -> int:
@@ -818,6 +810,13 @@ def edge_axis_split(ndim: int, axes: "tuple[int, ...]") -> "tuple[int, int]":
     if k + j >= ndim:
         return (0, 0)
     return (k, j)
+
+
+def edge_extents(shape: "tuple[int, ...]", k: int, j: int) -> "tuple[int, int, int]":
+    """The ``(lead, kept, trail)`` extents of *shape* around a *k*-axis prefix and a *j*-axis
+    suffix."""
+    end = len(shape) - j
+    return prod(shape[:k]), prod(shape[k:end]), prod(shape[end:])
 
 
 def _down_rows_ops(op_kind: str, divisor: float, out_dtype: str, epilogue: str):

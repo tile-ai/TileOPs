@@ -12,14 +12,13 @@ from tileops._kernels.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
     VECTOR_ACCESS_BYTES,
 )
-from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sampling.call_spec import MinPMaskFwdInterface, SamplingCall
 from tileops._kernels.sampling.row_tiles import (
     INF_BITS,
     QUIET_NAN,
+    RowMaskKernel,
     mask_plan,
     mask_tiles,
-    offset_refusal,
     vector_width,
 )
 
@@ -89,7 +88,7 @@ def _min_p_mask_kernel(batch: int, vocab: int, dtype: str, threads: int, parts: 
     return _min_p_mask_func
 
 
-class MinPMaskFwdKernel(Kernel, MinPMaskFwdInterface):
+class MinPMaskFwdKernel(RowMaskKernel, MinPMaskFwdInterface):
     """Mask every logit of a row below its max plus ``log(min_p)``, reading it about once.
 
     A row's maximum has to settle before any of its logits is masked, so the launch holds
@@ -103,20 +102,11 @@ class MinPMaskFwdKernel(Kernel, MinPMaskFwdInterface):
         call: The call's shape, dtype and device facts.
     """
 
-    supported_archs: list[int] = [80, 86, 89, 90]
-    general: ClassVar[bool] = True
-
     # Keep the grid resident for split-row barriers; shrink blocks when tiles underfill it.
     _THREADS: ClassVar[int] = 512
     _MIN_THREADS: ClassVar[int] = 256
     # Cap register-held tiles to preserve occupancy; shared memory holds the rest.
     _REG_TILES: ClassVar[int] = 8
-    # Vector loads a thread keeps in flight.
-    _PACE: ClassVar[int] = 8
-
-    @classmethod
-    def refusal(cls, call: SamplingCall) -> str | None:
-        return offset_refusal(call, cls._THREADS) or super().refusal(call)
 
     def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -134,14 +124,6 @@ class MinPMaskFwdKernel(Kernel, MinPMaskFwdInterface):
             call.batch, call.vocab, self.dtype_str, threads, self._parts
         )
         self.init_config()
-
-    @property
-    def default_config(self) -> dict:
-        return {"reg_tiles": self._reg_tiles, "smem_tiles": self._smem_tiles, "pace": self._PACE}
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        return [self.default_config]
 
     def forward(self, logits: torch.Tensor, min_p: torch.Tensor) -> torch.Tensor:
         self._require_devices(logits=logits, min_p=min_p)

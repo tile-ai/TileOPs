@@ -462,6 +462,7 @@ class _CumulativeKernelBase(Kernel):
 
     def __init__(self, call: CumulativeCall):
         super().__init__(device_index=call.device_index)
+        self.call = call
         self.M = call.m
         self.N = call.n
         self.op_kind = call.op_kind

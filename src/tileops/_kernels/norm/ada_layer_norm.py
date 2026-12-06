@@ -11,18 +11,16 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import STATIC_SHARED_BYTES
-from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
     make_centred_row_reduce,
     make_read_leads,
-    select_row_config,
     select_row_configs,
 )
 from tileops._kernels.norm.call_spec import (
     AdaLayerNormFwdInterface,
     AdaLayerNormZeroFwdInterface,
-    LayerNormCall,
 )
+from tileops._kernels.norm.layer_norm import _LayerNormRowsKernel
 from tileops._kernels.norm.layer_norm_held import AdaLayerNormHeldKernel, AdaLayerNormZeroHeldKernel
 from tileops._kernels.tiling import ALIGNMENT, align_up
 
@@ -212,58 +210,24 @@ def _ada_layer_norm_kernel(M, N, eps, dtype, has_gate, use_cp_async):
     return _func
 
 
-class AdaLayerNormKernel(Kernel, AdaLayerNormFwdInterface):
+class AdaLayerNormKernel(_LayerNormRowsKernel, AdaLayerNormFwdInterface):
     """Adaptive LayerNorm kernel.
 
-    Supports both AdaLN and AdaLN-Zero variants via the `has_gate` parameter.
+    Serves AdaLN, and AdaLN-Zero where ``_gated``.
     Uses 256-element alignment (512 bytes for fp16/bf16) for shared memory copies.
-
-    Args:
-        N: Hidden dimension (last dim).
-        eps: Epsilon for numerical stability.
-        dtype: Data type (float32, float16, or bfloat16).
-        has_gate: If True, uses the AdaLN-Zero variant with gating.
     """
 
-    supported_archs: list[int] = [80, 86, 89, 90]
     _held = AdaLayerNormHeldKernel
-
-    @classmethod
-    def refusal(cls, call: LayerNormCall) -> "str | None":
-        return cls._held.fragment_refusal(call) or super().refusal(call)
-
-    @classmethod
-    def entry_for(cls, call: LayerNormCall) -> Entry:
-        identity = (call.n, call.eps, call.dtype)
-        return identity, lambda: cls(*identity)
-
-    def __init__(
-        self,
-        N: int,
-        eps: float,
-        dtype: torch.dtype,
-        has_gate: bool = False,
-    ):
-        """Build for a hidden size, dtype and variant.
-
-        The program for a given row count is compiled on the first launch with that row count.
-        """
-        super().__init__()
-        self.N = N
-        self.eps = eps
-        self.dtype = dtype
-        self.has_gate = has_gate
-        self.N_padded = align_up(N, ALIGNMENT)
-        self.use_cp_async = _should_use_cp_async(N, dtype, has_gate)
-        self.init_config()
+    # Whether a gate multiplies the output (AdaLN-Zero).
+    _gated = False
 
     @property
-    def default_config(self) -> dict:
-        return select_row_config()
+    def use_cp_async(self) -> bool:
+        return _should_use_cp_async(self.N, self.dtype, self._gated)
 
     @property
     def autotune_configs(self) -> list[dict]:
-        num_buffers = (4 if self.has_gate else 3) if self.use_cp_async else 1
+        num_buffers = (4 if self._gated else 3) if self.use_cp_async else 1
         return select_row_configs(self.N_padded, self.dtype, num_buffers=num_buffers, block_ms=(1,))
 
     def forward(
@@ -281,18 +245,17 @@ class AdaLayerNormKernel(Kernel, AdaLayerNormFwdInterface):
             x: Input whose trailing axis is ``N``, contiguous, on a CUDA device.
             scale: Per-row scale shaped like *x*.
             shift: Per-row shift shaped like *x*.
-            gate: Per-row gate shaped like *x*, required when ``has_gate``.
+            gate: Per-row gate shaped like *x*, required by the gated variant.
 
         Returns:
             Tensor shaped like *x*.
 
         Raises:
-            ValueError: An input is not on a CUDA device, or ``gate`` is missing while
-                ``has_gate``.
+            ValueError: An input is not on a CUDA device, or the gated variant gets no ``gate``.
         """
         self._require_devices(x=x, scale=scale, shift=shift, gate=gate)
-        if self.has_gate and gate is None:
-            raise ValueError("gate tensor is required when has_gate=True")
+        if self._gated and gate is None:
+            raise ValueError(f"{type(self).__name__} requires a gate tensor")
 
         original_shape = x.shape
         rows = x.reshape(-1, self.N)
@@ -300,7 +263,7 @@ class AdaLayerNormKernel(Kernel, AdaLayerNormFwdInterface):
         shift = shift.reshape(-1, self.N)
 
         program = self.program(self._compile, rows.shape[0])
-        if self.has_gate:
+        if self._gated:
             y = program(rows, scale, shift, gate.reshape(-1, self.N))
         else:
             y = program(rows, scale, shift)
@@ -313,7 +276,7 @@ class AdaLayerNormKernel(Kernel, AdaLayerNormFwdInterface):
             self.N,
             self.eps,
             self.dtype_str,
-            self.has_gate,
+            self._gated,
             self.use_cp_async,
         )
         return kernel(cfg["block_m"], cfg["threads"])
@@ -323,8 +286,4 @@ class AdaLayerNormZeroKernel(AdaLayerNormKernel, AdaLayerNormZeroFwdInterface):
     """The AdaLN-Zero variant: `AdaLayerNormKernel` built with the gate."""
 
     _held = AdaLayerNormZeroHeldKernel
-
-    @classmethod
-    def entry_for(cls, call: LayerNormCall) -> Entry:
-        identity = (call.n, call.eps, call.dtype)
-        return identity, lambda: cls(*identity, has_gate=True)
+    _gated = True

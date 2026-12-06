@@ -9,9 +9,8 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.sampling.call_spec import SamplingCall, TopKTopPMaskFwdInterface
-from tileops._kernels.sampling.radix_select import cluster_plan, key_select, row_refusal
+from tileops._kernels.sampling.call_spec import TopKTopPMaskFwdInterface
+from tileops._kernels.sampling.radix_select import ClusterSelectMaskKernel, key_select
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
@@ -354,7 +353,7 @@ def _top_k_top_p_mask_kernel(batch: int, vocab: int, dtype: str):
     return _top_k_top_p_mask_func
 
 
-class TopKTopPMaskFwdKernel(Kernel, TopKTopPMaskFwdInterface):
+class TopKTopPMaskFwdKernel(ClusterSelectMaskKernel, TopKTopPMaskFwdInterface):
     """Mask each row of logits to its top ``k``, then to the nucleus ``p`` of those, reading
     and writing each row once.
 
@@ -368,28 +367,9 @@ class TopKTopPMaskFwdKernel(Kernel, TopKTopPMaskFwdInterface):
         call: The call's shape, dtype and device facts.
     """
 
-    supported_archs: list[int] = [80, 86, 89, 90]
-    general = True
-
-    # Block width for the supported cluster sizes.
-    _THREADS: ClassVar[int] = 1024
     # Cap register-held vectors; larger rows spread over more CTAs to preserve occupancy.
     _MAX_SLOTS: ClassVar[int] = 4
-
-    @classmethod
-    def refusal(cls, call: SamplingCall) -> str | None:
-        return row_refusal(call, cls._THREADS, cls._MAX_SLOTS) or super().refusal(call)
-
-    def __init__(self, call: SamplingCall):
-        super().__init__(device_index=call.device_index)
-        self.call = call
-        self.dtype = call.dtype
-        self.kernel = _top_k_top_p_mask_kernel(call.batch, call.vocab, self.dtype_str)
-        self.init_config()
-
-    @property
-    def default_config(self) -> dict:
-        return cluster_plan(self.call, self._THREADS, self._MAX_SLOTS)
+    _builder = staticmethod(_top_k_top_p_mask_kernel)
 
     def forward(self, logits: torch.Tensor, k: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
         self._require_devices(logits=logits, k=k, p=p)

@@ -11,7 +11,6 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
     block_sum,
     make_centred_row_reduce,
@@ -22,7 +21,7 @@ from tileops._kernels.norm._config import (
     select_row_configs,
 )
 from tileops._kernels.norm.call_spec import LayerNormCall, LayerNormFwdInterface
-from tileops._kernels.norm.layer_norm_held import LayerNormHeldKernel
+from tileops._kernels.norm.layer_norm_held import LayerNormHeldKernel, _LayerNormKernelBase
 from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
@@ -255,32 +254,30 @@ def _layer_norm_kernel(M, N, eps, dtype, has_weight, has_bias, sm_count):
     return _func
 
 
-class _LayerNormRowsKernel(Kernel):
-    """A LayerNorm kernel built per hidden size and dtype, compiling a program per row count,
-    with or without a weight and a bias.
+class _LayerNormRowsKernel(_LayerNormKernelBase):
+    """A LayerNorm kernel whose default ``forward`` takes a weight and a bias, each optional.
 
     A subclass names its ``_compile(cfg, m, has_weight, has_bias)``.
     """
 
-    supported_archs: list[int] = [80, 86, 89, 90]
+    # The held kernel whose refused calls (rows that queue on every SM past a thread's
+    # registers) this kernel serves, or ``None`` where its own limits decide.
+    _held: type | None = None
     # Whether a program is compiled per device the input is on, its index a launch fact.
     _per_device = False
 
     @classmethod
-    def entry_for(cls, call: LayerNormCall) -> Entry:
-        identity = (call.n, call.eps, call.dtype)
-        return identity, lambda: cls(*identity)
+    def refusal(cls, call: LayerNormCall) -> "str | None":
+        held_refusal = cls._held.fragment_refusal(call) if cls._held is not None else None
+        return held_refusal or super().refusal(call)
 
-    def __init__(self, N: int, eps: float, dtype: torch.dtype):
-        """Build for a hidden size and dtype.
+    @property
+    def N_padded(self) -> int:
+        return align_up(self.N, ALIGNMENT)
 
-        The program for a given row count is compiled on the first launch with that row count.
-        """
-        super().__init__()
-        self.N = N
-        self.eps = eps
-        self.dtype = dtype
-        self.init_config()
+    @property
+    def default_config(self) -> dict:
+        return select_row_config()
 
     def forward(
         self, x: torch.Tensor, weight: torch.Tensor | None, bias: torch.Tensor | None
@@ -326,19 +323,8 @@ class LayerNormKernel(_LayerNormRowsKernel, LayerNormFwdInterface):
     The prim_func handles the non-aligned tail itself.
     """
 
+    _held = LayerNormHeldKernel
     _per_device = True
-
-    @classmethod
-    def refusal(cls, call: LayerNormCall) -> "str | None":
-        return LayerNormHeldKernel.fragment_refusal(call) or super().refusal(call)
-
-    @property
-    def N_padded(self) -> int:
-        return align_up(self.N, ALIGNMENT)
-
-    @property
-    def default_config(self) -> dict:
-        return select_row_config()
 
     @property
     def autotune_configs(self) -> list[dict]:

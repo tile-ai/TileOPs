@@ -544,6 +544,7 @@ class _ArgreduceKernelBase(Kernel, ArgreduceFwdInterface):
 
     def __init__(self, call: ArgreduceCall):
         super().__init__(device_index=call.device_index)
+        self.call = call
         self.M = call.m
         self.N = call.n
         self.op_kind = call.op_kind

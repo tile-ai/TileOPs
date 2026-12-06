@@ -23,13 +23,11 @@ from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
     make_corrected_row_reduce,
     rms_scale,
-    select_row_config,
     select_row_configs,
 )
 from tileops._kernels.norm.call_spec import (
     FusedAddLayerNormFwdInterface,
     FusedAddRMSNormFwdInterface,
-    LayerNormCall,
     RMSNormCall,
 )
 from tileops._kernels.norm.layer_norm import _LayerNormRowsKernel
@@ -151,17 +149,7 @@ class FusedAddLayerNormKernel(_LayerNormRowsKernel, FusedAddLayerNormFwdInterfac
     that kernel would hold more than its registers.
     """
 
-    @classmethod
-    def refusal(cls, call: LayerNormCall) -> "str | None":
-        return FusedAddLayerNormHeldKernel.fragment_refusal(call) or super().refusal(call)
-
-    @property
-    def N_padded(self) -> int:
-        return align_up(self.N, ALIGNMENT)
-
-    @property
-    def default_config(self) -> dict:
-        return select_row_config()
+    _held = FusedAddLayerNormHeldKernel
 
     @property
     def autotune_configs(self) -> list[dict]:

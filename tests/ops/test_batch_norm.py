@@ -10,13 +10,13 @@ import torch
 
 from tests.tuning_stubs import Stub, lowest_in_the_middle, unavailable
 from tests.workload_test_base import FixtureBase, check, smoke_first
-from tileops._kernels.norm import batch_norm_train as batch_norm_kernels
+from tileops._kernels.norm import batch_norm_train_split
 from tileops._kernels.norm.batch_norm_train import (
     BatchNormFwdTrainKernel,
-    BatchNormFwdTrainSplitKernel,
     BatchNormFwdTrainWholeKernel,
-    BatchNormFwdTrainWideKernel,
 )
+from tileops._kernels.norm.batch_norm_train_split import BatchNormFwdTrainSplitKernel
+from tileops._kernels.norm.batch_norm_train_wide import BatchNormFwdTrainWideKernel
 from tileops._ops.norm.batch_norm import BatchNormBwdOp, BatchNormFwdOp
 from tileops._utils import cupti
 from workloads.device import run_device, run_device_available
@@ -753,7 +753,7 @@ def test_the_batch_norm_split_sweep_keeps_the_lowest_busy_reading(monkeypatch) -
     swept = kernel.tuning_candidates(kernel.autotune_configs)
     readings = []
     reading = lowest_in_the_middle(readings, swept)
-    monkeypatch.setattr(batch_norm_kernels, "candidate_busy_ms", reading)
+    monkeypatch.setattr(batch_norm_train_split, "candidate_busy_ms", reading)
 
     op.request_tune()
 
@@ -768,7 +768,7 @@ def test_the_batch_norm_split_sweep_fails_when_no_reading_can_be_taken(monkeypat
     """The sweep skips a pair the layout refuses, but not a reading the collector failed to
     take."""
     op, _, published = _split_kernel(monkeypatch)
-    monkeypatch.setattr(batch_norm_kernels, "candidate_busy_ms", unavailable)
+    monkeypatch.setattr(batch_norm_train_split, "candidate_busy_ms", unavailable)
 
     with pytest.raises(cupti.CUPTIError, match="unavailable"):
         op.request_tune()

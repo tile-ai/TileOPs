@@ -550,25 +550,11 @@ def _held_layer_norm_kernel(
     return _func
 
 
-class _HeldLayerNormKernel(Kernel):
-    """LayerNorm, fused with a residual add or not, holding a row, or its share of one, in
-    registers.
-
-    On SM90 a row may be split across a cluster; see :meth:`_cluster`. ``config["threads"]``
-    left ``None`` sizes the block per call by :meth:`_threads`, the untuned default, which
-    :meth:`request_tune` tunes from.
-    """
+class _LayerNormKernelBase(Kernel):
+    """A LayerNorm-family kernel built per hidden size, epsilon and dtype, compiling a program
+    per row count on its first launch."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
-    # 16-byte (or narrower) accesses in a CTA's share of the build tuning measures.
-    _tune_accesses: int | None = None
-    # Whether the row is ``x + residual``, written back as ``residual_out``.
-    _fused: bool = True
-    # Whether the affine pair is per element (AdaLayerNorm), and a gate multiplies the output.
-    _modulated: bool = False
-    _gated: bool = False
-    # Tensors a thread holds in the storage dtype, an element each, through the reductions.
-    _operands: int = 4
 
     @classmethod
     def entry_for(cls, call: LayerNormCall) -> Entry:
@@ -585,6 +571,26 @@ class _HeldLayerNormKernel(Kernel):
         self.eps = eps
         self.dtype = dtype
         self.init_config()
+
+
+class _HeldLayerNormKernel(_LayerNormKernelBase):
+    """LayerNorm, fused with a residual add or not, holding a row, or its share of one, in
+    registers.
+
+    On SM90 a row may be split across a cluster; see :meth:`_cluster`. ``config["threads"]``
+    left ``None`` sizes the block per call by :meth:`_threads`, the untuned default, which
+    :meth:`request_tune` tunes from.
+    """
+
+    # 16-byte (or narrower) accesses in a CTA's share of the build tuning measures.
+    _tune_accesses: int | None = None
+    # Whether the row is ``x + residual``, written back as ``residual_out``.
+    _fused: bool = True
+    # Whether the affine pair is per element (AdaLayerNorm), and a gate multiplies the output.
+    _modulated: bool = False
+    _gated: bool = False
+    # Tensors a thread holds in the storage dtype, an element each, through the reductions.
+    _operands: int = 4
 
     @property
     def default_config(self) -> dict:
