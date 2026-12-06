@@ -286,6 +286,18 @@ def test_bitwise_not_compile():
 
 # --- Remaining binary same-dtype ops ---
 
+
+def _check_binary_compile(op_cls, a: torch.Tensor, b: torch.Tensor) -> None:
+    """The compiled ``op_cls`` op on ``a`` and ``b`` against its workload."""
+    op = op_cls()
+    workload = ElementwiseWorkload(op_cls.__name__, (a, b))
+    check(workload, op, *workload.gen_inputs(), runs=torch.compile(op, fullgraph=True))
+
+
+def _randn_pair() -> tuple[torch.Tensor, torch.Tensor]:
+    return tuple(torch.randn((256, 256), dtype=_DTYPE, device=run_device()) for _ in range(2))
+
+
 _BINARY_ARITH_OPS = [
     pytest.param(SubFwdOp, "sub", marks=pytest.mark.smoke),
     pytest.param(MulFwdOp, "mul", marks=pytest.mark.full),
@@ -306,11 +318,7 @@ def test_binary_arith_compile(op_cls, name):
     shape = (256, 256)
     a = torch.randn(shape, dtype=_DTYPE, device=run_device())
     b = torch.randn(shape, dtype=_DTYPE, device=run_device()).abs().clamp(min=0.1)
-    op = op_cls()
-    compiled_op = torch.compile(op, fullgraph=True)
-
-    workload = ElementwiseWorkload(type(op).__name__, (a, b))
-    check(workload, op, *workload.gen_inputs(), runs=compiled_op)
+    _check_binary_compile(op_cls, a, b)
 
 
 register_compile_contract(PowFwdOp)
@@ -322,11 +330,7 @@ def test_pow_compile():
     shape = (256, 256)
     a = torch.rand(shape, dtype=_DTYPE, device=run_device()).clamp(min=0.1) * 5.0
     b = torch.rand(shape, dtype=_DTYPE, device=run_device()) * 2.0
-    op = PowFwdOp()
-    compiled_op = torch.compile(op, fullgraph=True)
-
-    workload = ElementwiseWorkload(type(op).__name__, (a, b))
-    check(workload, op, *workload.gen_inputs(), runs=compiled_op)
+    _check_binary_compile(PowFwdOp, a, b)
 
 
 # --- Lerp (Number or Tensor weight) ---
@@ -378,14 +382,7 @@ _register_table(_COMPARISON_OPS)
 @pytest.mark.parametrize("op_cls, name", _COMPARISON_OPS)
 def test_comparison_compile(op_cls, name):
     """Compile-smoke for remaining comparison ops (bool output)."""
-    shape = (256, 256)
-    a = torch.randn(shape, dtype=_DTYPE, device=run_device())
-    b = torch.randn(shape, dtype=_DTYPE, device=run_device())
-    op = op_cls()
-    compiled_op = torch.compile(op, fullgraph=True)
-
-    workload = ElementwiseWorkload(type(op).__name__, (a, b))
-    check(workload, op, *workload.gen_inputs(), runs=compiled_op)
+    _check_binary_compile(op_cls, *_randn_pair())
 
 
 # --- Logical binary ops ---
@@ -402,14 +399,7 @@ _register_table(_LOGICAL_OPS)
 @pytest.mark.parametrize("op_cls, name", _LOGICAL_OPS)
 def test_logical_binary_compile(op_cls, name):
     """Compile-smoke for logical binary ops (bool output)."""
-    shape = (256, 256)
-    a = torch.randn(shape, dtype=_DTYPE, device=run_device())
-    b = torch.randn(shape, dtype=_DTYPE, device=run_device())
-    op = op_cls()
-    compiled_op = torch.compile(op, fullgraph=True)
-
-    workload = ElementwiseWorkload(type(op).__name__, (a, b))
-    check(workload, op, *workload.gen_inputs(), runs=compiled_op)
+    _check_binary_compile(op_cls, *_randn_pair())
 
 
 # --- Bitwise binary ops ---
@@ -430,11 +420,7 @@ def test_bitwise_binary_compile(op_cls, name):
     shape = (256, 256)
     a = torch.randint(0, 256, shape, dtype=torch.uint8, device=run_device())
     b = torch.randint(0, 256, shape, dtype=torch.uint8, device=run_device())
-    op = op_cls()
-    compiled_op = torch.compile(op, fullgraph=True)
-
-    workload = ElementwiseWorkload(type(op).__name__, (a, b))
-    check(workload, op, *workload.gen_inputs(), runs=compiled_op)
+    _check_binary_compile(op_cls, a, b)
 
 
 @pytest.mark.parametrize("op_cls, name", _BITWISE_BINARY_OPS)
@@ -443,11 +429,7 @@ def test_bool_bitwise_binary_compile(op_cls, name):
     shape = (256, 256)
     a = torch.randint(0, 2, shape, device=run_device()).bool()
     b = torch.randint(0, 2, shape, device=run_device()).bool()
-    op = op_cls()
-    compiled_op = torch.compile(op, fullgraph=True)
-
-    workload = ElementwiseWorkload(type(op).__name__, (a, b))
-    check(workload, op, *workload.gen_inputs(), runs=compiled_op)
+    _check_binary_compile(op_cls, a, b)
 
 
 # --- Remaining fused gated ops ---

@@ -296,31 +296,31 @@ def _attention_cases():
         )
 
     return (
-        ("gqa-dense", gqa_dense),
+        ("gqa-dense", GQADenseFwdOp, gqa_dense),
         # Only the SM90 kernel serves it.
-        ("gqa-dense-with-lse", gqa_dense_with_lse, True, (pytest.mark.sm90,)),
-        ("gqa-bwd", gqa_bwd),
-        ("gqa-varlen", gqa_varlen),
-        ("gqa-paged-decode", gqa_paged_decode),
-        ("mha-decode-paged", mha_decode_paged),
-        ("mla-decode", mla_decode),
-        ("mla-varlen", mla_varlen),
+        ("gqa-dense-with-lse", GQADenseWithLSEFwdOp, gqa_dense_with_lse, True, (pytest.mark.sm90,)),
+        ("gqa-bwd", GQADenseBwdOp, gqa_bwd),
+        ("gqa-varlen", GQAVarlenFwdOp, gqa_varlen),
+        ("gqa-paged-decode", GQAPagedFwdOp, gqa_paged_decode),
+        ("mha-decode-paged", MHAPagedFwdOp, mha_decode_paged),
+        ("mla-decode", MLADenseDecodeFwdOp, mla_decode),
+        ("mla-varlen", MLAVarlenFwdOp, mla_varlen),
         # dQ lands through float32 atomic adds, whose order differs from run to run. Only the
         # SM90 kernels serve them.
-        ("mla-dense-bwd", mla_dense_bwd, False, (pytest.mark.sm90,)),
-        ("mla-varlen-bwd", mla_varlen_bwd, False, (pytest.mark.sm90,)),
-        ("nsa-fwd", nsa_fwd),
-        ("nsa-cmp-fwd", nsa_compressed_fwd),
-        ("nsa-topk", nsa_topk),
-        ("dsa-decode", dsa_decode),
-        ("dsa-paged", dsa_paged),
-        ("fp8-lightning-indexer", fp8_lightning_indexer),
-        ("fp8-lightning-index-query", fp8_lightning_index_query),
+        ("mla-dense-bwd", MLADenseBwdOp, mla_dense_bwd, False, (pytest.mark.sm90,)),
+        ("mla-varlen-bwd", MLAVarlenBwdOp, mla_varlen_bwd, False, (pytest.mark.sm90,)),
+        ("nsa-fwd", NSAVarlenFwdOp, nsa_fwd),
+        ("nsa-cmp-fwd", NSACompressedVarlenFwdOp, nsa_compressed_fwd),
+        ("nsa-topk", NSATopKVarlenFwdOp, nsa_topk),
+        ("dsa-decode", DSADenseFwdOp, dsa_decode),
+        ("dsa-paged", DSAPagedFwdOp, dsa_paged),
+        ("fp8-lightning-indexer", FP8LightningIndexerFwdOp, fp8_lightning_indexer),
+        ("fp8-lightning-index-query", FP8LightningIndexQueryFwdOp, fp8_lightning_index_query),
         # Picks the same set every time, but the atomic increments that claim the slots
         # decide which index lands where.
-        ("topk-selector", topk_select, False),
+        ("topk-selector", TopKSelectFwdOp, topk_select, False),
         # Entries are defined at the closing tokens only; the rest of the tensor is unwritten.
-        ("gated-pool-compress", gated_pool_compress, False),
+        ("gated-pool-compress", GatedPoolCompressFwdOp, gated_pool_compress, False),
     )
 
 
@@ -414,16 +414,16 @@ def _gemm_cases():
         )
 
     return (
-        ("gemm", gemm),
-        ("gemm-fp8", gemm_fp8),
-        ("gemm-int8-w8a8", gemm_int8_w8a8),
-        ("gemm-w4a16", gemm_w4a16),
+        ("gemm", GEMMFwdOp, gemm),
+        ("gemm-fp8", GEMMFP8FwdOp, gemm_fp8),
+        ("gemm-int8-w8a8", GEMMINT8W8A8FwdOp, gemm_int8_w8a8),
+        ("gemm-w4a16", GEMMW4A16FwdOp, gemm_w4a16),
         # Only the SM90 kernels serve it.
-        ("gemm-w4a8", gemm_w4a8, True, (pytest.mark.sm90,)),
-        ("grouped-gemm", grouped_gemm),
-        ("bmm", bmm),
-        ("bmm-fp8", bmm_fp8),
-        ("bmm-w8a16", bmm_w8a16),
+        ("gemm-w4a8", GEMMW4A8FwdOp, gemm_w4a8, True, (pytest.mark.sm90,)),
+        ("grouped-gemm", GroupedGEMMFwdOp, grouped_gemm),
+        ("bmm", BMMFwdOp, bmm),
+        ("bmm-fp8", BMMFP8FwdOp, bmm_fp8),
+        ("bmm-w8a16", BMMW8A16FwdOp, bmm_w8a16),
     )
 
 
@@ -512,15 +512,15 @@ def _mamba_cases():
         )
 
     return (
-        ("causal-conv1d", causal_conv1d),
-        ("causal-conv1d-update", causal_conv1d_update),
-        ("selective-scan", selective_scan),
-        ("da-cumsum", ssd_chunk_cumsum),
-        ("cb-producer", ssd_chunk_coupling),
-        ("ssd-chunk-state", ssd_chunk_state),
-        ("ssd-state-passing", ssd_state_passing),
-        ("ssd-chunk-scan", ssd_chunk_scan),
-        ("ssd-decode", ssd_decode),
+        ("causal-conv1d", CausalConv1dFwdOp, causal_conv1d),
+        ("causal-conv1d-update", CausalConv1dUpdateFwdOp, causal_conv1d_update),
+        ("selective-scan", SelectiveScanFwdOp, selective_scan),
+        ("da-cumsum", SSDChunkCumsumFwdOp, ssd_chunk_cumsum),
+        ("cb-producer", SSDChunkCouplingFwdOp, ssd_chunk_coupling),
+        ("ssd-chunk-state", SSDChunkStateFwdOp, ssd_chunk_state),
+        ("ssd-state-passing", SSDStatePassingFwdOp, ssd_state_passing),
+        ("ssd-chunk-scan", SSDChunkScanFwdOp, ssd_chunk_scan),
+        ("ssd-decode", SSDRecurrentFwdOp, ssd_decode),
     )
 
 
@@ -643,16 +643,16 @@ def _linear_attention_cases():
         )
 
     return (
-        ("gla-chunk-fwd", gla_chunk_fwd),
-        ("gla-chunk-bwd", gla_chunk_bwd),
-        ("gla-decode", gla_decode),
-        ("deltanet-chunk-fwd", deltanet_chunk_fwd),
-        ("deltanet-chunk-bwd", deltanet_chunk_bwd),
-        ("deltanet-decode", deltanet_decode),
-        ("gla", gla),
-        ("deltanet", deltanet),
-        ("gdn", gdn),
-        ("kda", kda),
+        ("gla-chunk-fwd", GLAChunkFwdOp, gla_chunk_fwd),
+        ("gla-chunk-bwd", GLAChunkBwdOp, gla_chunk_bwd),
+        ("gla-decode", GLARecurrentFwdOp, gla_decode),
+        ("deltanet-chunk-fwd", DeltaNetChunkFwdOp, deltanet_chunk_fwd),
+        ("deltanet-chunk-bwd", DeltaNetChunkBwdOp, deltanet_chunk_bwd),
+        ("deltanet-decode", DeltaNetRecurrentFwdOp, deltanet_decode),
+        ("gla", GLAFwdOp, gla),
+        ("deltanet", DeltaNetFwdOp, deltanet),
+        ("gdn", GDNFwdOp, gdn),
+        ("kda", KDAFwdOp, kda),
     )
 
 
@@ -739,24 +739,24 @@ def _other_cases():
         return MeanPoolingFwdOp(32, torch.float32), (x,)
 
     return (
-        ("fft-c2c", fft_c2c),
-        ("hadamard-transform", hadamard_transform),
-        ("embedding", embedding),
-        ("masked-scatter", masked_scatter),
-        ("fp8-quant", fp8_quant),
-        ("fp8-quant-ue8m0-inplace", fp8_quant_ue8m0_inplace),
-        ("fp4-quant", fp4_quant),
-        ("fp4-quant-inplace", fp4_quant_inplace),
-        ("fp8-quant-per-block", fp8_quant_per_block),
-        ("int4-quant-per-group", int4_quant_per_group),
-        ("int8-dequant-per-block", int8_dequant_per_block),
-        ("int8-dequant-per-channel", int8_dequant_per_channel),
-        ("int8-dequant-per-tensor", int8_dequant_per_tensor),
-        ("int8-quant-per-block", int8_quant_per_block),
-        ("int8-quant-per-channel", int8_quant_per_channel),
-        ("int8-quant-per-tensor", int8_quant_per_tensor),
-        ("mean-pooling", mean_pooling),
-        ("smooth-quant", smooth_quant),
+        ("fft-c2c", FFTC2CFwdOp, fft_c2c),
+        ("hadamard-transform", HadamardTransformFwdOp, hadamard_transform),
+        ("embedding", EmbeddingFwdOp, embedding),
+        ("masked-scatter", MaskedScatterFwdOp, masked_scatter),
+        ("fp8-quant", FP8QuantPerTokenGroupFwdOp, fp8_quant),
+        ("fp8-quant-ue8m0-inplace", FP8QuantPerTokenGroupFwdOp, fp8_quant_ue8m0_inplace),
+        ("fp4-quant", FP4QuantPerGroupFwdOp, fp4_quant),
+        ("fp4-quant-inplace", FP4QuantPerGroupFwdOp, fp4_quant_inplace),
+        ("fp8-quant-per-block", FP8QuantPerBlockFwdOp, fp8_quant_per_block),
+        ("int4-quant-per-group", INT4QuantPerGroupFwdOp, int4_quant_per_group),
+        ("int8-dequant-per-block", INT8DequantPerBlockFwdOp, int8_dequant_per_block),
+        ("int8-dequant-per-channel", INT8DequantPerChannelFwdOp, int8_dequant_per_channel),
+        ("int8-dequant-per-tensor", INT8DequantPerTensorFwdOp, int8_dequant_per_tensor),
+        ("int8-quant-per-block", INT8QuantPerTokenGroupFwdOp, int8_quant_per_block),
+        ("int8-quant-per-channel", INT8QuantPerChannelFwdOp, int8_quant_per_channel),
+        ("int8-quant-per-tensor", INT8QuantPerTensorFwdOp, int8_quant_per_tensor),
+        ("mean-pooling", MeanPoolingFwdOp, mean_pooling),
+        ("smooth-quant", SmoothQuantFwdOp, smooth_quant),
     )
 
 
@@ -797,12 +797,12 @@ def _sampling_cases():
         return ChainSpeculativeSamplingFwdOp(), (draft, ids, target, state, state)
 
     return (
-        ("min-p-mask", min_p_mask),
-        ("top-k-mask", top_k_mask),
-        ("top-p-mask", top_p_mask),
-        ("top-k-top-p-mask", top_k_top_p_mask),
-        ("sampling-from-probs", sampling_from_probs),
-        ("chain-speculative-sampling", chain_speculative_sampling),
+        ("min-p-mask", MinPMaskFwdOp, min_p_mask),
+        ("top-k-mask", TopKMaskFwdOp, top_k_mask),
+        ("top-p-mask", TopPMaskFwdOp, top_p_mask),
+        ("top-k-top-p-mask", TopKTopPMaskFwdOp, top_k_top_p_mask),
+        ("sampling-from-probs", SamplingFromProbsFwdOp, sampling_from_probs),
+        ("chain-speculative-sampling", ChainSpeculativeSamplingFwdOp, chain_speculative_sampling),
     )
 
 
@@ -891,12 +891,12 @@ def _sequence_modeling_cases():
         )
 
     return (
-        ("engram-gate-conv-fwd", engram_gate_conv_fwd),
-        ("engram-gate-conv-bwd", engram_gate_conv_bwd),
-        ("engram-decode", engram_decode),
-        ("hyper-connection-pre", hyper_connection_pre),
-        ("hyper-connection-post", hyper_connection_post),
-        ("hyper-connection-head", hyper_connection_head),
+        ("engram-gate-conv-fwd", EngramGateConvFwdOp, engram_gate_conv_fwd),
+        ("engram-gate-conv-bwd", EngramGateConvBwdOp, engram_gate_conv_bwd),
+        ("engram-decode", EngramDecodeFwdOp, engram_decode),
+        ("hyper-connection-pre", HyperConnectionPreFwdOp, hyper_connection_pre),
+        ("hyper-connection-post", HyperConnectionPostFwdOp, hyper_connection_post),
+        ("hyper-connection-head", HyperConnectionHeadFwdOp, hyper_connection_head),
     )
 
 
@@ -956,13 +956,13 @@ def _rope_cases():
         return op, (x, cos, sin, cu_seqlens, offsets)
 
     return (
-        ("rope-neox", rope),
-        ("rope-gptj-inplace", rope_inplace),
-        ("rope-llama31", llama31),
-        ("rope-yarn", yarn),
-        ("rope-longrope", longrope),
-        ("rope-cos-sin", cos_sin),
-        ("rope-cos-sin-packed-inplace", cos_sin_packed_inplace),
+        ("rope-neox", RoPEFwdOp, rope),
+        ("rope-gptj-inplace", RoPEFwdOp, rope_inplace),
+        ("rope-llama31", RoPELlama31FwdOp, llama31),
+        ("rope-yarn", YaRNFwdOp, yarn),
+        ("rope-longrope", LongRoPEFwdOp, longrope),
+        ("rope-cos-sin", RoPECosSinFwdOp, cos_sin),
+        ("rope-cos-sin-packed-inplace", RoPECosSinFwdOp, cos_sin_packed_inplace),
     )
 
 
@@ -989,32 +989,60 @@ def _norm_cases():
         return BatchNormBwdOp(), inputs, {"weight": x(4, dtype=f32)}
 
     return (
-        ("layer-norm", lambda: (LayerNormFwdOp(normalized_shape=(n,)), (x(8, n), x(n), x(n)))),
-        ("ada-layer-norm", lambda: (AdaLayerNormFwdOp(), (x(8, n), x(8, n), x(8, n)))),
+        (
+            "layer-norm",
+            LayerNormFwdOp,
+            lambda: (LayerNormFwdOp(normalized_shape=(n,)), (x(8, n), x(n), x(n))),
+        ),
+        (
+            "ada-layer-norm",
+            AdaLayerNormFwdOp,
+            lambda: (AdaLayerNormFwdOp(), (x(8, n), x(8, n), x(8, n))),
+        ),
         (
             "ada-layer-norm-zero",
+            AdaLayerNormZeroFwdOp,
             lambda: (AdaLayerNormZeroFwdOp(), (x(8, n), x(8, n), x(8, n), x(8, n))),
         ),
         (
             "fused-add-layer-norm",
+            FusedAddLayerNormFwdOp,
             lambda: (FusedAddLayerNormFwdOp(), (x(8, n), x(8, n), x(n), x(n))),
         ),
-        ("fused-add-rms-norm", lambda: (FusedAddRMSNormFwdOp(), (x(8, n), x(8, n), x(n)))),
+        (
+            "fused-add-rms-norm",
+            FusedAddRMSNormFwdOp,
+            lambda: (FusedAddRMSNormFwdOp(), (x(8, n), x(8, n), x(n))),
+        ),
         (
             "fused-add-rms-norm-per-token-quant",
+            FusedAddRMSNormPerTokenQuantFwdOp,
             lambda: (FusedAddRMSNormPerTokenQuantFwdOp(), (x(8, n), x(8, n), x(n))),
         ),
-        ("rms-norm-gated", lambda: (RMSNormGatedFwdOp(), (x(8, n), x(n), None, x(8, n)))),
-        ("group-norm", lambda: (GroupNormFwdOp(num_groups=2), (x(2, 4, 8, 8), x(4), x(4)))),
-        ("group-norm-no-affine", lambda: (GroupNormFwdOp(num_groups=2), (x(2, 4, 8, 8),))),
+        (
+            "rms-norm-gated",
+            RMSNormGatedFwdOp,
+            lambda: (RMSNormGatedFwdOp(), (x(8, n), x(n), None, x(8, n))),
+        ),
+        (
+            "group-norm",
+            GroupNormFwdOp,
+            lambda: (GroupNormFwdOp(num_groups=2), (x(2, 4, 8, 8), x(4), x(4))),
+        ),
+        (
+            "group-norm-no-affine",
+            GroupNormFwdOp,
+            lambda: (GroupNormFwdOp(num_groups=2), (x(2, 4, 8, 8),)),
+        ),
         (
             "instance-norm",
+            InstanceNormFwdOp,
             lambda: (InstanceNormFwdOp(), (x(2, 4, 8, 8), None, None, x(4), x(4))),
         ),
         # Training writes the running statistics, an input.
-        ("batch-norm-infer", batch_norm(False)),
-        ("batch-norm-train", batch_norm(True)),
-        ("batch-norm-bwd", batch_norm_bwd),
+        ("batch-norm-infer", BatchNormFwdOp, batch_norm(False)),
+        ("batch-norm-train", BatchNormFwdOp, batch_norm(True)),
+        ("batch-norm-bwd", BatchNormBwdOp, batch_norm_bwd),
     )
 
 
@@ -1038,39 +1066,39 @@ def _reduction_cases():
         return AllFwdOp(dim=[]), (x,)
 
     return (
-        ("sum", one_tensor(SumFwdOp, dim=-1)),
+        ("sum", SumFwdOp, one_tensor(SumFwdOp, dim=-1)),
         # A reduced leading axis: the fake follows `dim`, not the last axis.
-        ("sum-leading-axis", one_tensor(SumFwdOp, dim=0)),
-        ("sum-keepdim", one_tensor(SumFwdOp, dim=-1, keepdim=True)),
-        ("sum-full", one_tensor(SumFwdOp, dim=None)),
-        ("mean", one_tensor(MeanFwdOp, dim=-1)),
-        ("amin", one_tensor(AminFwdOp, dim=-1)),
-        ("amax", one_tensor(AmaxFwdOp, dim=-1)),
-        ("prod", one_tensor(ProdFwdOp, dim=-1)),
-        ("std", one_tensor(StdFwdOp, dim=-1)),
-        ("var", one_tensor(VarFwdOp, dim=-1)),
+        ("sum-leading-axis", SumFwdOp, one_tensor(SumFwdOp, dim=0)),
+        ("sum-keepdim", SumFwdOp, one_tensor(SumFwdOp, dim=-1, keepdim=True)),
+        ("sum-full", SumFwdOp, one_tensor(SumFwdOp, dim=None)),
+        ("mean", MeanFwdOp, one_tensor(MeanFwdOp, dim=-1)),
+        ("amin", AminFwdOp, one_tensor(AminFwdOp, dim=-1)),
+        ("amax", AmaxFwdOp, one_tensor(AmaxFwdOp, dim=-1)),
+        ("prod", ProdFwdOp, one_tensor(ProdFwdOp, dim=-1)),
+        ("std", StdFwdOp, one_tensor(StdFwdOp, dim=-1)),
+        ("var", VarFwdOp, one_tensor(VarFwdOp, dim=-1)),
         # Two outputs, so two names in the fake and a getitem per result in the graph.
-        ("var-mean", one_tensor(VarMeanFwdOp, dim=-1)),
-        ("argmax", one_tensor(ArgmaxFwdOp, dim=-1)),
-        ("argmin", one_tensor(ArgminFwdOp, dim=-1)),
+        ("var-mean", VarMeanFwdOp, one_tensor(VarMeanFwdOp, dim=-1)),
+        ("argmax", ArgmaxFwdOp, one_tensor(ArgmaxFwdOp, dim=-1)),
+        ("argmin", ArgminFwdOp, one_tensor(ArgminFwdOp, dim=-1)),
         # bool out, not the input dtype: the fake reads the manifest, not the input.
-        ("all", one_tensor(AllFwdOp, dim=-1)),
-        ("all-empty-dim-bool", all_empty_dim_bool),
-        ("any", one_tensor(AnyFwdOp, dim=-1)),
+        ("all", AllFwdOp, one_tensor(AllFwdOp, dim=-1)),
+        ("all-empty-dim-bool", AllFwdOp, all_empty_dim_bool),
+        ("any", AnyFwdOp, one_tensor(AnyFwdOp, dim=-1)),
         # int64 out.
-        ("count-nonzero", one_tensor(CountNonzeroFwdOp, dim=-1)),
-        ("l2-norm", one_tensor(VectorNormFwdOp, 2, dim=-1)),
+        ("count-nonzero", CountNonzeroFwdOp, one_tensor(CountNonzeroFwdOp, dim=-1)),
+        ("l2-norm", VectorNormFwdOp, one_tensor(VectorNormFwdOp, 2, dim=-1)),
         # A non-finite `ord` crosses the graph as a constant.
-        ("inf-norm", one_tensor(VectorNormFwdOp, inf, dim=-1)),
-        ("softmax", one_tensor(SoftmaxFwdOp, dim=-1)),
+        ("inf-norm", VectorNormFwdOp, one_tensor(VectorNormFwdOp, inf, dim=-1)),
+        ("softmax", SoftmaxFwdOp, one_tensor(SoftmaxFwdOp, dim=-1)),
         # A same-shape result over a non-last axis comes back through a permute, so its
         # strides have to match what the fake promised.
-        ("softmax-leading-axis", one_tensor(SoftmaxFwdOp, dim=0)),
-        ("log-softmax", one_tensor(LogSoftmaxFwdOp, dim=-1)),
-        ("logsumexp", one_tensor(LogSumExpFwdOp, dim=-1)),
-        ("cumsum", one_tensor(CumsumFwdOp, dim=-1)),
-        ("cumsum-leading-axis", one_tensor(CumsumFwdOp, dim=0)),
-        ("cumprod", one_tensor(CumprodFwdOp, dim=-1)),
+        ("softmax-leading-axis", SoftmaxFwdOp, one_tensor(SoftmaxFwdOp, dim=0)),
+        ("log-softmax", LogSoftmaxFwdOp, one_tensor(LogSoftmaxFwdOp, dim=-1)),
+        ("logsumexp", LogSumExpFwdOp, one_tensor(LogSumExpFwdOp, dim=-1)),
+        ("cumsum", CumsumFwdOp, one_tensor(CumsumFwdOp, dim=-1)),
+        ("cumsum-leading-axis", CumsumFwdOp, one_tensor(CumsumFwdOp, dim=0)),
+        ("cumprod", CumprodFwdOp, one_tensor(CumprodFwdOp, dim=-1)),
     )
 
 
@@ -1089,13 +1117,11 @@ _FAMILIES = (
 
 
 class _Case(NamedTuple):
-    """One op's case. ``build`` returns ``(op, inputs)`` or ``(op, inputs, keyword
-    inputs)``. ``exact`` is False where the kernel returns a tensor a compiled call
-    cannot be held equal to; the contract there is the traced graph plus the shapes and
-    dtypes the op promises. ``marks`` are its pytest marks, such as the architecture its
-    kernel needs."""
+    """`build` returns `(op, inputs[, kwargs])`. `exact=False` checks only the traced graph,
+    shapes and dtypes."""
 
     name: str
+    op_cls: type
     build: Callable[[], tuple]
     exact: bool = True
     marks: tuple = ()
@@ -1104,129 +1130,20 @@ class _Case(NamedTuple):
 def _built(case: _Case) -> tuple:
     """``case``'s op, positional inputs and keyword inputs."""
     op, inputs, *keywords = case.build()
+    assert type(op) is case.op_cls
     return op, inputs, dict(*keywords)
 
 
+# Builders run in the test: the CPU-only compile-contract runner imports this module.
+_CASES = [_Case(*entry) for family in _FAMILIES for entry in family()]
+
+
 def _cases():
-    """Every family's cases, as pytest params. The builders run inside the test: the CPU-only
-    runner of the compile-contract gate imports this module."""
-    cases = [_Case(*entry) for family in _FAMILIES for entry in family()]
-    return [pytest.param(case, id=case.name, marks=case.marks) for case in cases]
+    """Every case, as pytest params."""
+    return [pytest.param(case, id=case.name, marks=case.marks) for case in _CASES]
 
 
-# The op class of every case.
-for _op_cls in (
-    GQADenseFwdOp,
-    GQADenseWithLSEFwdOp,
-    GQADenseBwdOp,
-    GQAVarlenFwdOp,
-    GQAPagedFwdOp,
-    MHAPagedFwdOp,
-    MLADenseDecodeFwdOp,
-    MLADenseBwdOp,
-    MLAVarlenBwdOp,
-    MLAVarlenFwdOp,
-    NSAVarlenFwdOp,
-    NSACompressedVarlenFwdOp,
-    NSATopKVarlenFwdOp,
-    DSADenseFwdOp,
-    DSAPagedFwdOp,
-    FP8LightningIndexerFwdOp,
-    FP8LightningIndexQueryFwdOp,
-    GatedPoolCompressFwdOp,
-    TopKSelectFwdOp,
-    GEMMFwdOp,
-    GEMMFP8FwdOp,
-    GEMMINT8W8A8FwdOp,
-    GEMMW4A16FwdOp,
-    GEMMW4A8FwdOp,
-    GroupedGEMMFwdOp,
-    BMMFwdOp,
-    BMMFP8FwdOp,
-    BMMW8A16FwdOp,
-    CausalConv1dFwdOp,
-    CausalConv1dUpdateFwdOp,
-    SelectiveScanFwdOp,
-    SSDChunkCumsumFwdOp,
-    SSDChunkCouplingFwdOp,
-    SSDChunkStateFwdOp,
-    SSDStatePassingFwdOp,
-    SSDChunkScanFwdOp,
-    SSDRecurrentFwdOp,
-    GLAChunkFwdOp,
-    GLAChunkBwdOp,
-    GLARecurrentFwdOp,
-    GLAFwdOp,
-    DeltaNetChunkFwdOp,
-    DeltaNetChunkBwdOp,
-    DeltaNetRecurrentFwdOp,
-    DeltaNetFwdOp,
-    GDNFwdOp,
-    KDAFwdOp,
-    FFTC2CFwdOp,
-    HadamardTransformFwdOp,
-    EmbeddingFwdOp,
-    MaskedScatterFwdOp,
-    FP8QuantPerTokenGroupFwdOp,
-    FP4QuantPerGroupFwdOp,
-    ChainSpeculativeSamplingFwdOp,
-    FP8QuantPerBlockFwdOp,
-    INT4QuantPerGroupFwdOp,
-    INT8DequantPerBlockFwdOp,
-    INT8DequantPerChannelFwdOp,
-    INT8DequantPerTensorFwdOp,
-    INT8QuantPerTokenGroupFwdOp,
-    INT8QuantPerChannelFwdOp,
-    INT8QuantPerTensorFwdOp,
-    SmoothQuantFwdOp,
-    MeanPoolingFwdOp,
-    MinPMaskFwdOp,
-    SamplingFromProbsFwdOp,
-    TopPMaskFwdOp,
-    EngramGateConvFwdOp,
-    EngramGateConvBwdOp,
-    EngramDecodeFwdOp,
-    HyperConnectionPreFwdOp,
-    HyperConnectionPostFwdOp,
-    HyperConnectionHeadFwdOp,
-    RoPEFwdOp,
-    RoPELlama31FwdOp,
-    YaRNFwdOp,
-    LongRoPEFwdOp,
-    RoPECosSinFwdOp,
-    TopKMaskFwdOp,
-    TopKTopPMaskFwdOp,
-    LayerNormFwdOp,
-    AdaLayerNormFwdOp,
-    AdaLayerNormZeroFwdOp,
-    FusedAddLayerNormFwdOp,
-    FusedAddRMSNormFwdOp,
-    FusedAddRMSNormPerTokenQuantFwdOp,
-    RMSNormGatedFwdOp,
-    GroupNormFwdOp,
-    InstanceNormFwdOp,
-    BatchNormFwdOp,
-    BatchNormBwdOp,
-    SumFwdOp,
-    MeanFwdOp,
-    AminFwdOp,
-    AmaxFwdOp,
-    ProdFwdOp,
-    StdFwdOp,
-    VarFwdOp,
-    VarMeanFwdOp,
-    ArgmaxFwdOp,
-    ArgminFwdOp,
-    AllFwdOp,
-    AnyFwdOp,
-    CountNonzeroFwdOp,
-    VectorNormFwdOp,
-    SoftmaxFwdOp,
-    LogSoftmaxFwdOp,
-    LogSumExpFwdOp,
-    CumsumFwdOp,
-    CumprodFwdOp,
-):
+for _op_cls in dict.fromkeys(case.op_cls for case in _CASES):
     register_compile_contract(_op_cls)
 
 

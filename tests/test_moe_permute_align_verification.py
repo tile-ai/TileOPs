@@ -8,6 +8,7 @@ import random
 import pytest
 import torch
 
+from tests.workload_test_base import accepts
 from tileops.manifest import load_manifest
 from workloads.moe import MoEPermuteAlignWorkload
 from workloads.numerics import compare_outputs
@@ -24,14 +25,6 @@ def _workload(total_tokens: int, top_k: int, num_experts: int, block_size: int):
             block_size=block_size,
         )
     )
-
-
-def _accepts(workload, topk_ids, got) -> bool:
-    try:
-        compare_outputs(got, workload.ref_program(topk_ids), workload.verification(topk_ids))
-    except AssertionError:
-        return False
-    return True
 
 
 def _docstring_oracle(topk_ids, num_experts: int, block_size: int, got) -> bool:
@@ -113,7 +106,7 @@ def test_verifier_accepts_another_choice_of_what_the_op_leaves_open(
 ) -> None:
     """Another route order within each expert's slots, or -1 past the padded length, passes."""
     workload, topk_ids, got = _another_choice(order, marker)
-    assert _accepts(workload, topk_ids, got)
+    assert accepts(workload, (topk_ids,), got)
 
 
 def _route_twice(tokens, experts, count):
@@ -296,7 +289,7 @@ def test_verifier_matches_the_docstring_oracle_on_manifest_shapes(num_experts: i
             dtype=torch.int32,
         )
         allowed = (tokens, experts, count)
-        assert _accepts(workload, topk_ids, allowed)
+        assert accepts(workload, (topk_ids,), allowed)
         assert _docstring_oracle(topk_ids, num_experts, block_size, allowed)
         numel = total_tokens * top_k
         for _ in range(6):
@@ -310,6 +303,6 @@ def test_verifier_matches_the_docstring_oracle_on_manifest_shapes(num_experts: i
             else:
                 got[2][slot] += rng.choice((-block_size, block_size))
             got = tuple(got)
-            assert _accepts(workload, topk_ids, got) == _docstring_oracle(
+            assert accepts(workload, (topk_ids,), got) == _docstring_oracle(
                 topk_ids, num_experts, block_size, got
             ), (row, which, slot)

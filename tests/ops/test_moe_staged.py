@@ -1445,9 +1445,7 @@ def test_post_permute_more_tokens_than_sms_at_gpt_oss_hidden_size() -> None:
     expert_output = torch.randn(routes, hidden, dtype=torch.bfloat16, device=run_device())
     inverse = torch.randperm(routes, device=run_device()).int()
     weights = torch.rand(tokens, top_k, dtype=torch.float32, device=run_device())
-    inputs = (expert_output, weights, inverse)
-    output = MoEPostPermuteFwdOp(_TIGHT)(*inputs)
-    compare_outputs(output, workload.ref_program(*inputs), workload.verification(*inputs))
+    check(workload, MoEPostPermuteFwdOp(_TIGHT), expert_output, weights, inverse)
 
 
 @pytest.mark.smoke

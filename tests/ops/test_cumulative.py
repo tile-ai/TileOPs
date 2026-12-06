@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tests.ops.reduction_helpers import check_reduction, reduction_input
+from tests.ops.reduction_helpers import reduction_input
 from tests.workload_test_base import check
 from tileops._ops.reduction.cumulative import CumprodFwdOp, CumsumFwdOp
 from workloads.device import run_device
@@ -14,12 +14,8 @@ _OPS = {"cumsum": CumsumFwdOp, "cumprod": CumprodFwdOp}
 
 
 def _check(op_kind: str, x: torch.Tensor, dim: int = -1) -> None:
-    check_reduction(
-        _OPS[op_kind](dim=dim),
-        x,
-        CumulativeWorkload(tuple(x.shape), x.dtype, op_kind).verification(x),
-        ref=getattr(x.float(), op_kind)(dim=dim).to(x.dtype),
-    )
+    workload = CumulativeWorkload(tuple(x.shape), x.dtype, op_kind, dim=dim)
+    check(workload, _OPS[op_kind](dim=dim), x)
 
 
 def _row_cases() -> list:

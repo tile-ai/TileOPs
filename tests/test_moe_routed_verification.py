@@ -5,6 +5,7 @@ import math
 import pytest
 import torch
 
+from tests.workload_test_base import accepts
 from workloads import moe
 from workloads.moe import (
     FusedMoESharedExpertWorkload,
@@ -66,14 +67,6 @@ def _routed_output(inputs, scores, ids):
     return ref_routed_experts(inputs[0], inputs[2], inputs[3], weights, ids)
 
 
-def _accepts(workload, inputs, got):
-    try:
-        compare_outputs(got, workload.ref_program(*inputs), workload.verification(*inputs))
-    except AssertionError:
-        return False
-    return True
-
-
 @pytest.mark.parametrize(
     "selection, top_k, admissible, inadmissible",
     [
@@ -97,8 +90,8 @@ def test_routed_verification_accepts_exactly_the_admissible_routings(
     # Each routing moves the output past the elementwise bound, so the verdict is the routing's.
     for other in outputs[1:] + [wrong]:
         assert ((other.float() - outputs[0].float()).abs() > 0.1).any()
-    assert all(_accepts(workload, inputs, got) for got in outputs)
-    assert not _accepts(workload, inputs, wrong)
+    assert all(accepts(workload, inputs, got) for got in outputs)
+    assert not accepts(workload, inputs, wrong)
 
 
 def test_routed_verification_keeps_its_gate_up_control():
@@ -110,8 +103,8 @@ def test_shared_expert_verification_routes_and_checks_the_shared_half_on_its_own
     workload, inputs, scores = _case(GROUP_TIE, 3, shared=True)
     shared, _ = workload.ref_program(*inputs)
     routed = _routed_output(inputs, scores, [0, 1, 4])
-    assert _accepts(workload, inputs, (shared, routed))
-    assert not _accepts(workload, inputs, (shared * 1.1, routed))
+    assert accepts(workload, inputs, (shared, routed))
+    assert not accepts(workload, inputs, (shared * 1.1, routed))
 
 
 @pytest.mark.parametrize(
@@ -134,7 +127,7 @@ def test_topk_tie_tolerance_keeps_its_absolute_floor(gap, admissible):
     workload = FusedTopKWorkload(call, device="cpu")
     inputs = (torch.zeros(1, 4), torch.tensor([-0.5, -0.5 - gap, -1.0, -1.0]))
     runner_up = (torch.tensor([[0.5]]), torch.tensor([[1]], dtype=torch.int32))
-    assert _accepts(workload, inputs, runner_up) == admissible
+    assert accepts(workload, inputs, runner_up) == admissible
 
 
 @pytest.mark.timeout(60, method="thread")

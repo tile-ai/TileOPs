@@ -3996,7 +3996,7 @@ def test_gemv_largest_tuning_ring(reduce_threads: int, block_n: int, dtype: torc
     config = {"block_n": block_n, "reduce_threads": reduce_threads, "num_stages": 6}
     assert config in kernel.autotune_configs
     kernel.init_config(config)
-    compare_outputs(op(*inputs), workload.ref_program(*inputs), workload.verification(*inputs))
+    check(workload, op, *inputs)
 
 
 @pytest.mark.in_tree_kernels

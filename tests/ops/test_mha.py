@@ -7,7 +7,6 @@ from tests.workload_test_base import FixtureBase, check
 from tileops.attention import MHAPagedFwdOp
 from tileops.backend import OpNotAvailableError
 from workloads.attention.mha import MHADecodePagedWorkload
-from workloads.numerics import compare_outputs
 
 
 class MHADecodePagedFixture(FixtureBase):
@@ -152,12 +151,10 @@ def _check_partly_filled_cache(seqlen_q: int, is_causal: bool, real_lengths: lis
     v[~read] = float("nan")
 
     op = MHAPagedFwdOp(page_size=page_size, is_causal=is_causal)
-    output = op(q, k, v, block_table, cache_seqlens)
-
-    assert torch.isfinite(output).all(), "output is not finite for a partly filled cache"
-    compare_outputs(
-        output, workload.ref_program(q, k, v, block_table, cache_seqlens), workload.verification(q)
-    )
+    inputs = (q, k, v, block_table, cache_seqlens)
+    check(workload, op, *inputs)
+    # check() accepts NaN where the reference holds NaN.
+    assert torch.isfinite(op(*inputs)).all(), "output is not finite for a partly filled cache"
 
 
 @pytest.mark.sm90
@@ -176,11 +173,7 @@ def test_mha_decode_paged_table_width_is_independent_of_pool() -> None:
     lengths.fill_(512)
     op = MHAPagedFwdOp(page_size=256)
     for width in (2, 4):
-        block_table = table[:, :width].contiguous()
-        output = op(q, k, v, block_table, lengths)
-        compare_outputs(
-            output, workload.ref_program(q, k, v, block_table, lengths), workload.verification(q)
-        )
+        check(workload, op, q, k, v, table[:, :width].contiguous(), lengths)
 
 
 @pytest.mark.parametrize(

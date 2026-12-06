@@ -1,6 +1,7 @@
 """Tests for the MXFP4 M-grouped GEMM op."""
 
 import dataclasses
+import functools
 import re
 
 import pytest
@@ -10,7 +11,6 @@ from tests.cuda_graph_contract import CapturedGraph
 from tests.ops.moe_grouped_gemm_helpers import (
     SENTINEL,
     SIZES,
-    check_against_reference,
     check_manifest_row,
     contiguous_call,
     contiguous_layout,
@@ -18,6 +18,7 @@ from tests.ops.moe_grouped_gemm_helpers import (
     run_into_guarded_out,
     with_counts,
 )
+from tests.workload_test_base import check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.moe import (
     MGroupedGEMMMXFP4Call,
@@ -38,6 +39,7 @@ from tileops.backend import BUILTIN
 from tileops.manifest import load_workloads
 from workloads.device import run_device
 from workloads.moe import MoEGroupedGEMMMXFP4Workload
+from workloads.numerics import compare_outputs
 
 _OP = "MoEGroupedGEMMMXFP4FwdOp"
 _E8M0 = {"S": "float8_e8m0fnu"}
@@ -462,7 +464,9 @@ def test_moe_grouped_gemm_mxfp4_graph_replay(captured: list, replayed: list) -> 
     for workload, (a, a_scale, b, b_scale), out in zip(
         (up, down), (up_operands, down_operands), graph.outputs, strict=True
     ):
-        check_against_reference(out, workload, a, a_scale, b[owners], b_scale[owners], ends[owners])
+        # The replayed output against the experts that own rows; check() cannot read a replay.
+        inputs = (a, a_scale, b[owners], b_scale[owners], ends[owners])
+        compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
 
 
 def _aligned_workload(
@@ -984,7 +988,7 @@ def test_mxfp4_grouped_gemm_tune_picks_a_correct_config() -> None:
     inputs = with_counts(workload, [64, 0, 33, 10])
     op = MoEGroupedGEMMMXFP4FwdOp(MaskedLayoutSpec(max_m=64))
     op.request_tune()
-    check_against_reference(op(*inputs), workload, *inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.sm90
@@ -1384,9 +1388,9 @@ def test_mxfp4_grouped_gemm_decode_stores_each_run_and_no_other_row() -> None:
     a_scale = torch.cat([a_scale, a_scale[:extra]])
     op = MoEGroupedGEMMMXFP4FwdOp(workload.call.arguments()["layout"], target=BUILTIN)
     out = torch.full((a.shape[0], b.shape[1]), SENTINEL, dtype=torch.bfloat16, device=a.device)
-    op(a, a_scale, b, b_scale, ends, out=out)
+    # The reference leaves the rows past the last run out of the comparison.
+    check(workload, op, a, a_scale, b, b_scale, ends, runs=functools.partial(op, out=out))
     assert isinstance(next(op.iter_kernels()), MoEGroupedGEMMMXFP4DecodeKernel)
-    check_against_reference(out[:-extra], workload, a[:-extra], a_scale[:-extra], b, b_scale, ends)
     assert bool((out[-extra:] == SENTINEL).all()), "a row no expert owns was stored"
 
 

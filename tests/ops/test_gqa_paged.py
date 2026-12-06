@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph
-from tests.workload_test_base import FixtureBase, check
+from tests.workload_test_base import FixtureBase, check, check_overlapping_streams
 from tileops.attention import GQAPagedFwdOp, PagedKVCacheWriteFwdOp
 from tileops.backend import OpNotAvailableError
 from workloads.attention.gqa.paged import GQAPagedFwdWorkload
@@ -1390,18 +1390,7 @@ def test_gqa_paged_calls_overlapping_on_two_streams_each_claim_every_tile() -> N
     inputs = workload.gen_inputs()
     op = GQAPagedFwdOp(is_causal=True)
     check(workload, op, *inputs)
-    expected = op(*inputs)
-    streams = (torch.cuda.Stream(), torch.cuda.Stream())
-    for stream in streams:
-        stream.wait_stream(torch.cuda.current_stream())
-    outputs = []
-    for _ in range(4):
-        for stream in streams:
-            with torch.cuda.stream(stream):
-                outputs.append(op(*inputs))
-    torch.cuda.synchronize()
-    for output in outputs:
-        torch.testing.assert_close(output, expected)
+    check_overlapping_streams(op, inputs)
 
 
 @pytest.mark.smoke

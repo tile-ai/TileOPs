@@ -1,5 +1,6 @@
 """Tests for the block-scaled FP8 M-grouped GEMM op."""
 
+import functools
 import itertools
 
 import pytest
@@ -9,7 +10,6 @@ from tests.misaligned import misaligned
 from tests.ops.moe_grouped_gemm_helpers import (
     SENTINEL,
     SIZES,
-    check_against_reference,
     check_manifest_row,
     contiguous_call,
     contiguous_layout,
@@ -17,7 +17,7 @@ from tests.ops.moe_grouped_gemm_helpers import (
     run_into_guarded_out,
     with_counts,
 )
-from tests.workload_test_base import op_preferring
+from tests.workload_test_base import check, op_preferring
 from tileops._kernels.moe import (
     MGroupedGEMMFP8Call,
     MoEGroupedGEMMFP8Kernel,
@@ -501,9 +501,8 @@ def test_fp8_grouped_gemm_tune_picks_a_correct_config(arch: int) -> None:
     inputs = with_counts(workload, [128, 0, 33, 100])
     op = MoEGroupedGEMMFP8FwdOp(MaskedLayoutSpec(max_m=128))
     op.request_tune()
-    check_against_reference(op(*inputs), workload, *inputs)
-    inputs = with_counts(workload, [7, 128, 0, 64])
-    check_against_reference(op(*inputs), workload, *inputs)
+    check(workload, op, *inputs)
+    check(workload, op, *with_counts(workload, [7, 128, 0, 64]))
 
 
 @pytest.mark.parametrize(
@@ -666,8 +665,9 @@ def test_fp8_accepts_adjacent_dlpack_output(arch: int):
     op, inputs, out, workload, workspace = _fp8_in_workspace("a", False)
     before = workspace.clone()
     assert op(**inputs, out=out) is out
-    check_against_reference(out, workload, *inputs.values())
     assert torch.equal(workspace[out.nbytes :], before[out.nbytes :])
+    # check() restores the inputs after the call, so the input bytes are asserted above.
+    check(workload, op, *inputs.values(), runs=functools.partial(op, out=out))
 
 
 @pytest.mark.parametrize(
@@ -689,8 +689,9 @@ def test_fp8_grouped_gemm_accepts_offset_storage(arch: int):
     assert out.data_ptr() % 16
     op = MoEGroupedGEMMFP8FwdOp(MaskedLayoutSpec(max_m=65))
     assert op(*inputs, out=out) is out
-    check_against_reference(out, workload, *inputs)
     assert bool((out[0] == SENTINEL).all())
     assert storage[0].item() == SENTINEL and storage[-1].item() == SENTINEL
     for old, new in zip(before, inputs, strict=True):
         assert torch.equal(old.view(torch.uint8), new.view(torch.uint8))
+    # check() restores the inputs after the call, so their bytes are asserted above.
+    check(workload, op, *inputs, runs=functools.partial(op, out=out))

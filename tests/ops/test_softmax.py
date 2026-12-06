@@ -23,9 +23,11 @@ from workloads.numerics import compare_outputs
 from workloads.reduction import (
     LogSoftmaxCase,
     LogSumExpCase,
+    ReductionCall,
     SoftmaxCase,
     softmax_verification,
 )
+from workloads.workload_base import manifest_call
 
 _OPS = {"softmax": SoftmaxFwdOp, "log_softmax": LogSoftmaxFwdOp, "logsumexp": LogSumExpFwdOp}
 _CASES = {"softmax": SoftmaxCase, "log_softmax": LogSoftmaxCase, "logsumexp": LogSumExpCase}
@@ -130,38 +132,23 @@ def test_softmax_family_views(op_kind: str, view: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "op_cls, ref_fn, shape",
+    "op_cls, shape",
     [
-        pytest.param(SoftmaxFwdOp, F.softmax, (8, 1000), marks=pytest.mark.smoke, id="single"),
-        pytest.param(SoftmaxFwdOp, F.softmax, (64, 256), marks=pytest.mark.full, id="warp-rows"),
-        pytest.param(
-            LogSoftmaxFwdOp, F.log_softmax, (512, 40000), marks=pytest.mark.full, id="streaming"
-        ),
+        pytest.param(SoftmaxFwdOp, (8, 1000), marks=pytest.mark.smoke, id="single"),
+        pytest.param(SoftmaxFwdOp, (64, 256), marks=pytest.mark.full, id="warp-rows"),
+        pytest.param(LogSoftmaxFwdOp, (512, 40000), marks=pytest.mark.full, id="streaming"),
         # An odd row: no access wider than one element starts every row.
-        pytest.param(
-            SoftmaxFwdOp, F.softmax, (512, 40001), marks=pytest.mark.full, id="streaming-odd-width"
-        ),
-        pytest.param(
-            LogSoftmaxFwdOp, F.log_softmax, (64, 40000), marks=pytest.mark.full, id="split"
-        ),
-        pytest.param(
-            SoftmaxFwdOp, F.softmax, (4, 128256), marks=pytest.mark.full, id="fused-split"
-        ),
-        pytest.param(SoftmaxFwdOp, F.softmax, (264, 32768), marks=pytest.mark.full, id="on-chip"),
+        pytest.param(SoftmaxFwdOp, (512, 40001), marks=pytest.mark.full, id="streaming-odd-width"),
+        pytest.param(LogSoftmaxFwdOp, (64, 40000), marks=pytest.mark.full, id="split"),
+        pytest.param(SoftmaxFwdOp, (4, 128256), marks=pytest.mark.full, id="fused-split"),
+        pytest.param(SoftmaxFwdOp, (264, 32768), marks=pytest.mark.full, id="on-chip"),
     ],
 )
-def test_softmax_dtype_widens_in_kernel(op_cls, ref_fn, shape: tuple) -> None:
+def test_softmax_dtype_widens_in_kernel(op_cls, shape: tuple) -> None:
     """A float32 ``dtype`` on a bfloat16 input matches torch on every kernel path."""
     x = torch.randn(shape, device=run_device()).to(torch.bfloat16)
-    y = op_cls(dim=-1, dtype=torch.float32)(x)
-    assert y.dtype == torch.float32
-    # Relative only: softmax values sit below any absolute floor that would let a
-    # bfloat16-rounded output pass.
-    compare_outputs(
-        y,
-        ref_fn(x, dim=-1, dtype=torch.float32),
-        softmax_verification(y.dtype, input_dtype=x.dtype, logarithmic=op_cls is LogSoftmaxFwdOp),
-    )
+    call = manifest_call(op_cls.__name__, {"T": "bfloat16"}, S=list(shape), dim=-1, dtype="float32")
+    check(ReductionCall(call), op_cls(dim=-1, dtype=torch.float32), x)
 
 
 @pytest.mark.parametrize(
@@ -190,8 +177,7 @@ def test_contiguous_input_off_a_vector_boundary(case_cls, op_cls, dim, shape: tu
     """A contiguous input starting one element past a 16-byte boundary matches torch."""
     x = torch.randn(math.prod(shape) + 1, device=run_device(), dtype=torch.float16)[1:]
     x = x.view(shape)
-    case = case_cls(shape, x.dtype, dim=dim)
-    compare_outputs(op_cls(dim=dim)(x), case.ref_program(x), case.verification(x))
+    check(case_cls(shape, x.dtype, dim=dim), op_cls(dim=dim), x)
 
 
 @pytest.mark.parametrize(
@@ -263,10 +249,7 @@ def test_softmax_rejects_a_sequence_dim_at_construction(op_cls) -> None:
 def test_logsumexp_accepts_multidim() -> None:
     """LogSumExpFwdOp must accept list dim without error (multi-dim is supported)."""
     x = torch.randn(4, 8, device=run_device(), dtype=torch.float32)
-    op = LogSumExpFwdOp(dim=[0, 1])
-    y = op(x)
-    y_ref = torch.logsumexp(x.float(), dim=[0, 1])
-    compare_outputs(y, y_ref, softmax_verification(x.dtype, logarithmic=True))
+    check(LogSumExpCase((4, 8), x.dtype, dim=[0, 1]), LogSumExpFwdOp(dim=[0, 1]), x)
 
 
 @pytest.mark.parametrize(
@@ -288,12 +271,13 @@ def test_softmax_dim_none_implicit_axis(op_kind: str, shape: tuple, dtype: torch
     ``test_softmax_dim_none_reused_across_ranks``.
     """
     x = torch.randn(*shape, dtype=dtype, device=run_device())
+    op = _OPS[op_kind](dim=None)
     with pytest.warns(UserWarning, match="Implicit dimension choice"):
-        y = _OPS[op_kind](dim=None)(x)
+        op(x)
+    # The reference warns too; only the op's warning is under test.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        ref = getattr(F, op_kind)(x.float(), dim=None).to(dtype)
-    compare_outputs(y, ref, softmax_verification(x.dtype, logarithmic=op_kind != "softmax"))
+        check(_CASES[op_kind](shape, dtype, dim=None), op, x)
 
 
 @pytest.mark.smoke
@@ -304,8 +288,7 @@ def test_softmax_dim_none_reused_across_ranks(op_kind: str) -> None:
     op = _OPS[op_kind](dim=None)
     for shape in ((4,), (2, 4), (4, 3, 5)):
         x = torch.randn(*shape, dtype=torch.float32, device=run_device())
-        ref = getattr(F, op_kind)(x, dim=None)
-        compare_outputs(op(x), ref, softmax_verification(x.dtype, logarithmic=op_kind != "softmax"))
+        check(_CASES[op_kind](shape, x.dtype, dim=None), op, x)
     assert op.dim is None, f"op.dim was mutated to {op.dim!r}; expected None"
 
 
@@ -358,11 +341,7 @@ def test_log_softmax_widest_one_tile_row() -> None:
     tile log_softmax would stage it beside the scratch of its reductions."""
     n = device_facts().smem_budget // 4 // ALIGNMENT * ALIGNMENT
     x = torch.randn(2 * device_facts().sm_count, n, dtype=torch.float32, device=run_device())
-    compare_outputs(
-        LogSoftmaxFwdOp(dim=-1)(x),
-        F.log_softmax(x, dim=-1),
-        softmax_verification(x.dtype, logarithmic=True),
-    )
+    check(LogSoftmaxCase(x.shape, x.dtype), LogSoftmaxFwdOp(dim=-1), x)
 
 
 @pytest.mark.smoke
@@ -377,34 +356,14 @@ def test_split_rows_survive_fully_masked_segments() -> None:
     """
     x = torch.randn(4, 102392, dtype=torch.float32, device=run_device())
     x[:, :4096] = float("-inf")  # first segments fully masked, rest finite
-    compare_outputs(
-        SoftmaxFwdOp(dim=-1)(x),
-        F.softmax(x, dim=-1),
-        softmax_verification(x.dtype, logarithmic=False),
-    )
-    compare_outputs(
-        LogSumExpFwdOp(dim=-1)(x),
-        torch.logsumexp(x, dim=-1),
-        softmax_verification(x.dtype, logarithmic=True),
-    )
+    check(SoftmaxCase(x.shape, x.dtype), SoftmaxFwdOp(dim=-1), x)
+    check(LogSumExpCase(x.shape, x.dtype), LogSumExpFwdOp(dim=-1), x)
 
-    compare_outputs(
-        LogSoftmaxFwdOp(dim=-1)(x),
-        F.log_softmax(x, dim=-1),
-        softmax_verification(x.dtype, logarithmic=True),
-    )
+    check(LogSoftmaxCase(x.shape, x.dtype), LogSoftmaxFwdOp(dim=-1), x)
 
     x[0, :] = float("-inf")
-    compare_outputs(
-        SoftmaxFwdOp(dim=-1)(x),
-        F.softmax(x, dim=-1),
-        softmax_verification(x.dtype, logarithmic=False),
-    )
-    compare_outputs(
-        LogSumExpFwdOp(dim=-1)(x),
-        torch.logsumexp(x, dim=-1),
-        softmax_verification(x.dtype, logarithmic=True),
-    )
+    check(SoftmaxCase(x.shape, x.dtype), SoftmaxFwdOp(dim=-1), x)
+    check(LogSumExpCase(x.shape, x.dtype), LogSumExpFwdOp(dim=-1), x)
 
 
 @pytest.mark.smoke

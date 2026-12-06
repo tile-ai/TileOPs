@@ -32,23 +32,23 @@ from workloads.norm import (
     AdaLayerNormZeroWorkload,
 )
 
+_CASES = [
+    # Each dtype on the held kernel, its CTAs queued.
+    pytest.param(1024, 4096, torch.float32, marks=pytest.mark.smoke),
+    pytest.param(1024, 4096, torch.float16, marks=pytest.mark.smoke),
+    pytest.param(1024, 4096, torch.bfloat16, marks=pytest.mark.smoke),
+    # A held share the block's accesses do not divide: the last access skipped
+    pytest.param(1024, 3000, torch.float32, marks=pytest.mark.full, id="1024-3000-dtype5"),
+    pytest.param(1024, 3000, torch.bfloat16, marks=pytest.mark.full, id="1024-3000-dtype6"),
+]
+
 
 class AdaLayerNormFixture(FixtureBase):
     PARAMS = [
         (
             "m, n, dtype",
             [
-                # Each dtype on the held kernel, its CTAs queued.
-                pytest.param(1024, 4096, torch.float32, marks=pytest.mark.smoke),
-                pytest.param(1024, 4096, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(1024, 4096, torch.bfloat16, marks=pytest.mark.smoke),
-                # A held share the block's accesses do not divide: the last access skipped
-                pytest.param(
-                    1024, 3000, torch.float32, marks=pytest.mark.full, id="1024-3000-dtype5"
-                ),
-                pytest.param(
-                    1024, 3000, torch.bfloat16, marks=pytest.mark.full, id="1024-3000-dtype6"
-                ),
+                *_CASES,
                 # An odd row: one-element accesses
                 pytest.param(
                     4, 511, torch.float16, marks=pytest.mark.full, id="4-511-fp16-odd-row"
@@ -67,16 +67,17 @@ def test_ada_layer_norm_op(m: int, n: int, dtype: torch.dtype) -> None:
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
+@pytest.mark.parametrize("zero", [False, True], ids=["ada", "ada-zero"])
 @pytest.mark.parametrize(
     "dtype",
     [pytest.param(torch.float16, id="dtype0"), pytest.param(torch.float32, id="dtype2")],
 )
 def test_ada_layer_norm_kernel_handles_natural_unaligned_shape(
-    dtype: torch.dtype,
+    dtype: torch.dtype, zero: bool
 ) -> None:
     m, n = 16, 1152
-    workload = AdaLayerNormWorkload(m, n, dtype)
-    op = AdaLayerNormFwdOp(eps=workload.eps, target=BUILTIN)
+    workload = (AdaLayerNormZeroWorkload if zero else AdaLayerNormWorkload)(m, n, dtype)
+    op = (AdaLayerNormZeroFwdOp if zero else AdaLayerNormFwdOp)(eps=workload.eps, target=BUILTIN)
     check(workload, op, *workload.gen_inputs())
 
 
@@ -234,45 +235,13 @@ def test_ada_layer_norm_3d(zero: bool) -> None:
 
 
 class AdaLayerNormZeroFixture(FixtureBase):
-    PARAMS = [
-        (
-            "m, n, dtype",
-            [
-                # Each dtype on the held kernel, its CTAs queued.
-                pytest.param(1024, 4096, torch.float32, marks=pytest.mark.smoke),
-                pytest.param(1024, 4096, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(1024, 4096, torch.bfloat16, marks=pytest.mark.smoke),
-                # A held share the block's accesses do not divide: the last access skipped
-                pytest.param(
-                    1024, 3000, torch.float32, marks=pytest.mark.full, id="1024-3000-dtype5"
-                ),
-                pytest.param(
-                    1024, 3000, torch.bfloat16, marks=pytest.mark.full, id="1024-3000-dtype6"
-                ),
-            ],
-        ),
-    ]
+    PARAMS = [("m, n, dtype", _CASES)]
 
 
 @AdaLayerNormZeroFixture
 def test_ada_layer_norm_zero_op(m: int, n: int, dtype: torch.dtype) -> None:
     workload = AdaLayerNormZeroWorkload(m, n, dtype)
     op = AdaLayerNormZeroFwdOp()
-    check(workload, op, *workload.gen_inputs())
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "dtype",
-    [pytest.param(torch.float16, id="dtype0"), pytest.param(torch.float32, id="dtype2")],
-)
-def test_ada_layer_norm_zero_kernel_handles_natural_unaligned_shape(
-    dtype: torch.dtype,
-) -> None:
-    m, n = 16, 1152
-    workload = AdaLayerNormZeroWorkload(m, n, dtype)
-    op = AdaLayerNormZeroFwdOp(eps=workload.eps, target=BUILTIN)
     check(workload, op, *workload.gen_inputs())
 
 

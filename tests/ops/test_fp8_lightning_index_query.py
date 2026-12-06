@@ -210,9 +210,10 @@ def test_fp8_lightning_index_query(
 @pytest.mark.smoke
 def test_fp8_lightning_index_query_graph_replay() -> None:
     """DeepSeek-V4-Flash's decode-step indexer queries, the position read from the offset
-    tensor at replay."""
+    tensor at replay. Every draw repeats, so the replay changes each input itself."""
     workload = FP8LightningIndexQueryWorkload(1, 64, 128, 32, 4096, 100, True)
-    fresh = FP8LightningIndexQueryWorkload(1, 64, 128, 32, 4096, 3000, True).gen_inputs()
+    *values, offsets = FP8LightningIndexQueryWorkload(1, 64, 128, 32, 4096, 3000, True).gen_inputs()
+    fresh = (*(-t for t in values), offsets)
     check_replay(workload, FP8LightningIndexQueryFwdOp(), fresh)
 
 

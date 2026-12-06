@@ -9,7 +9,6 @@ from tileops._kernels.fft import FFTC2CCall, FFTC2CFourStepKernel
 from tileops.fft import FFTC2CFwdOp
 from workloads.device import run_device
 from workloads.fft import FFTWorkload
-from workloads.numerics import compare_outputs
 
 # One smallest or boundary case per execution structure. The range test below
 # covers every plan-table entry without allocating its tensors.
@@ -83,22 +82,14 @@ def test_fft_batch_above_grid_y_limit() -> None:
     """The symbolic batch is grid.x, so batch may exceed CUDA grid.y's 65535 limit."""
     n = 64
     x = torch.randn(65536, n, device=run_device(), dtype=torch.complex64)
-
-    got = FFTC2CFwdOp()(x)
-
-    workload = FFTWorkload(x.shape[-1], x.dtype)
-    compare_outputs(got, workload.ref_program(x), workload.verification(x))
+    check(FFTWorkload(n, x.dtype), FFTC2CFwdOp(), x)
 
 
 @pytest.mark.smoke
 def test_fft_lazy_conjugate_input() -> None:
     """A conjugate view keeps its conj bit through contiguous(); view_as_real rejects it."""
     x = torch.randn(4, 64, device=run_device(), dtype=torch.complex64).conj()
-
-    got = FFTC2CFwdOp()(x)
-
-    workload = FFTWorkload(x.shape[-1], x.dtype)
-    compare_outputs(got, workload.ref_program(x), workload.verification(x))
+    check(FFTWorkload(x.shape[-1], x.dtype), FFTC2CFwdOp(), x)
 
 
 @pytest.mark.in_tree_kernels
@@ -143,7 +134,4 @@ def test_tune_configures_every_kernel_of_a_four_step_plan(monkeypatch: pytest.Mo
     x = torch.randn(2, 1 << 14, device=run_device(), dtype=torch.complex128)
     op = FFTC2CFwdOp()
     op.request_tune()
-    got = op(x)
-
-    workload = FFTWorkload(x.shape[-1], x.dtype)
-    compare_outputs(got, workload.ref_program(x), workload.verification(x))
+    check(FFTWorkload(x.shape[-1], x.dtype), op, x)

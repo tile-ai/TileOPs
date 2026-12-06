@@ -227,9 +227,7 @@ def test_erf_matches_rounded_erf_over_every_value(dtype: torch.dtype) -> None:
 def test_erf_saturates_at_infinity_and_propagates_nan(dtype: torch.dtype) -> None:
     """erf reaches exactly +-1 at +-inf and answers NaN with NaN, as ``torch.erf`` does."""
     x = torch.tensor([float("inf"), -float("inf"), float("nan")], device=run_device(), dtype=dtype)
-    out = ErfFwdOp()(x)
-    workload = ErfRoundingWorkload(dtype)
-    compare_outputs(out, workload.ref_program(x), workload.verification(x))
+    check(ErfRoundingWorkload(dtype), ErfFwdOp(), x)
 
 
 def _erf_launch_bounds(n_total: int, dtype: torch.dtype) -> tuple[int, list]:

@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from tests.compile_contract import assert_op_owns_graph_nodes
-from tests.workload_test_base import FixtureBase, check
+from tests.workload_test_base import FixtureBase, check, check_overlapping_streams
 from tileops._kernels.attention import (
     GQADecodeBs1Kernel,
     GQADecodeKernel,
@@ -27,7 +27,6 @@ from workloads.attention.gqa.dense import (
     dense_gqa_ref,
     dense_gqa_verification,
 )
-from workloads.attention.gqa.rope import apply_dense_rope
 from workloads.attention.gqa.varlen import GQAVarlenScaledWorkload
 from workloads.device import run_device
 from workloads.numerics import compare_outputs
@@ -56,19 +55,22 @@ def test_gqa_dense_prefill_matches_reference(
     rotary_dim: int | None,
     dtype: torch.dtype,
 ) -> None:
-    batch, seq_len_q, seq_len_kv, heads, heads_kv, dim = 1, 160, 270, 8, 2, 128
-    q = torch.randn(batch, seq_len_q, heads, dim, device="cuda", dtype=dtype)
-    k = torch.randn(batch, seq_len_kv, heads_kv, dim, device="cuda", dtype=dtype)
-    v = torch.randn_like(k)
-
+    dim = 128
+    workload = GQADensePrefillWorkload(
+        1,
+        160,
+        270,
+        8,
+        2,
+        dim,
+        dtype,
+        is_causal=is_causal,
+        rotary_dim=None if rope_layout is None else rotary_dim or dim,
+        rope_layout=rope_layout or "neox",
+    )
     if rope_layout is None:
         op = GQADenseFwdOp(is_causal=is_causal, target=BUILTIN)
-        output = op(q, k, v)
-        q_ref, k_ref = q, k
     else:
-        resolved_rotary_dim = dim if rotary_dim is None else rotary_dim
-        angles = torch.randn(seq_len_kv, resolved_rotary_dim // 2, device="cuda") * 0.1
-        rope_cos, rope_sin = angles.cos().to(dtype), angles.sin().to(dtype)
         op = GQADenseFwdOp(
             is_causal=is_causal,
             pos_encoding_mode="rope",
@@ -76,31 +78,7 @@ def test_gqa_dense_prefill_matches_reference(
             rope_layout=rope_layout,
             target=BUILTIN,
         )
-        output = op(q, k, v, rope_cos=rope_cos, rope_sin=rope_sin)
-        q_positions = torch.arange(seq_len_kv - seq_len_q, seq_len_kv, device="cuda")
-        k_positions = torch.arange(seq_len_kv, device="cuda")
-        q_ref = apply_dense_rope(
-            q,
-            q_positions,
-            rope_cos,
-            rope_sin,
-            rotary_dim=resolved_rotary_dim,
-            layout=rope_layout,
-        )
-        k_ref = apply_dense_rope(
-            k,
-            k_positions,
-            rope_cos,
-            rope_sin,
-            rotary_dim=resolved_rotary_dim,
-            layout=rope_layout,
-        )
-
-    compare_outputs(
-        output,
-        dense_gqa_ref(q_ref, k_ref, v, heads=heads, heads_kv=heads_kv, is_causal=is_causal),
-        dense_gqa_verification(q.dtype),
-    )
+    check(workload, op, *workload.gen_inputs())
 
 
 @pytest.mark.in_tree_kernels
@@ -217,8 +195,7 @@ def test_gqa_dense_fp8_long_causal_tails(heads: int, has_sinks: bool) -> None:
         has_sinks=has_sinks,
     )
     inputs = workload.gen_inputs()
-    op = GQADenseFwdOp(is_causal=True, out_dtype=torch.float16)
-    compare_outputs(op(*inputs), workload.ref_program(*inputs), workload.verification(*inputs))
+    check(workload, GQADenseFwdOp(is_causal=True, out_dtype=torch.float16), *inputs)
 
 
 def _quantize_fa3(x: torch.Tensor, heads_kv: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -269,9 +246,8 @@ def test_gqa_dense_fp8_matches_dequantized_reference(
         is_causal=is_causal,
     )
     inputs = (q_fp8, k_fp8, v_fp8, q_scale, k_scale, v_scale)
-    output = GQADenseFwdOp(out_dtype=out_dtype, is_causal=is_causal)(*inputs)
-    assert output.dtype == out_dtype
-    compare_outputs(output, workload.ref_program(*inputs), workload.verification(*inputs))
+    # The reference returns out_dtype, which check() asserts.
+    check(workload, GQADenseFwdOp(out_dtype=out_dtype, is_causal=is_causal), *inputs)
 
 
 @pytest.mark.in_tree_kernels
@@ -406,48 +382,30 @@ def test_gqa_dense_persistent_prefill_matches_reference(
         target=BUILTIN,
     )
 
-    def check(seq_len_q: int, persistent: bool) -> None:
+    def check_at(seq_len_q: int, persistent: bool) -> None:
         served.clear()
-        q = torch.randn(batch, seq_len_q, heads, dim, device="cuda", dtype=torch.bfloat16)
-        k = torch.randn(batch, seq_len_kv, heads_kv, dim, device="cuda", dtype=torch.bfloat16)
-        v = torch.randn_like(k)
-        kwargs = {}
-        sinks = torch.randn(heads, device="cuda") if options.get("sinks") else None
-        if sinks is not None:
-            kwargs["sinks"] = sinks
-        q_ref, k_ref = q, k
-        if rotary_dim:
-            angles = torch.randn(seq_len_kv, rotary_dim // 2, device="cuda") * 0.1
-            kwargs["rope_cos"], kwargs["rope_sin"] = (
-                angles.cos().to(q.dtype),
-                angles.sin().to(q.dtype),
-            )
-            rope = dict(rotary_dim=rotary_dim, layout="neox")
-            q_positions = torch.arange(seq_len_kv - seq_len_q, seq_len_kv, device="cuda")
-            q_ref = apply_dense_rope(q, q_positions, kwargs["rope_cos"], kwargs["rope_sin"], **rope)
-            k_positions = torch.arange(seq_len_kv, device="cuda")
-            k_ref = apply_dense_rope(k, k_positions, kwargs["rope_cos"], kwargs["rope_sin"], **rope)
-        output = op(q, k, v, **kwargs)
-        assert bool(served) == persistent
-        compare_outputs(
-            output,
-            dense_gqa_ref(
-                q_ref,
-                k_ref,
-                v,
-                heads=heads,
-                heads_kv=heads_kv,
-                is_causal=is_causal,
-                softcap=softcap,
-                sinks=sinks,
-            ),
-            dense_gqa_verification(q.dtype),
+        workload = GQADensePrefillWorkload(
+            batch,
+            seq_len_q,
+            seq_len_kv,
+            heads,
+            heads_kv,
+            dim,
+            torch.bfloat16,
+            is_causal=is_causal,
+            softcap=softcap,
+            rotary_dim=rotary_dim,
         )
+        inputs = workload.gen_inputs()
+        if options.get("sinks"):
+            inputs = (*inputs[:-1], torch.randn(heads, device=run_device()))
+        check(workload, op, *inputs)
+        assert bool(served) == persistent
 
     # One wave of query tiles and several: the persistent kernel serves both where it fits.
     persistent = options.get("persistent", True)
-    check(128, persistent=persistent)
-    check(seq_len_q, persistent=persistent)
+    check_at(128, persistent=persistent)
+    check_at(seq_len_q, persistent=persistent)
     if options.get("grouped"):
         assert {kernel.rank_group for kernel in op.iter_kernels()} == {16}
     if options.get("split"):
@@ -469,15 +427,10 @@ def test_gqa_dense_reuses_one_kernel_across_sequence_lengths(batch: int) -> None
         (896, 896),
         (2, 270),
     ):
-        q = torch.randn(batch, seq_len_q, heads, dim, device="cuda", dtype=torch.float16)
-        k = torch.randn(batch, seq_len_kv, heads_kv, dim, device="cuda", dtype=torch.float16)
-        v = torch.randn_like(k)
-        output = op(q, k, v)
-        compare_outputs(
-            output,
-            dense_gqa_ref(q, k, v, heads=heads, heads_kv=heads_kv, is_causal=True),
-            dense_gqa_verification(q.dtype),
+        workload = GQADensePrefillWorkload(
+            batch, seq_len_q, seq_len_kv, heads, heads_kv, dim, torch.float16
         )
+        check(workload, op, *workload.gen_inputs())
 
 
 @pytest.mark.in_tree_kernels
@@ -645,40 +598,21 @@ def test_gqa_dense_decode_dispatch_and_dynamic_sequence_lengths(
     )
 
     for seq_len_kv in seq_lens_kv:
-        q = torch.randn(batch, 1, heads, dim, device="cuda", dtype=dtype)
-        k = torch.randn(batch, seq_len_kv, heads_kv, dim, device="cuda", dtype=dtype)
-        v = torch.randn_like(k)
-        if rope_layout is None:
-            rope_cos = rope_sin = None
-            q_ref, k_ref = q, k
-        else:
-            assert rotary_dim is not None
-            angles = torch.randn(seq_len_kv, rotary_dim // 2, device="cuda") * 0.1
-            rope_cos, rope_sin = angles.cos().to(dtype), angles.sin().to(dtype)
-            q_ref = apply_dense_rope(
-                q,
-                torch.tensor([seq_len_kv - 1], device="cuda"),
-                rope_cos,
-                rope_sin,
-                rotary_dim=rotary_dim,
-                layout=rope_layout,
-            )
-            k_ref = apply_dense_rope(
-                k,
-                torch.arange(seq_len_kv, device="cuda"),
-                rope_cos,
-                rope_sin,
-                rotary_dim=rotary_dim,
-                layout=rope_layout,
-            )
-        output = op(q, k, v, rope_cos=rope_cos, rope_sin=rope_sin)
-        call = op._dense_call((q, k, v, None, None, None, rope_cos, rope_sin, None))
-        assert type(op.kernel_for("gqa_dense", lambda call=call: call)) is kernel_type
-        compare_outputs(
-            output,
-            dense_gqa_ref(q_ref, k_ref, v, heads=heads, heads_kv=heads_kv, is_causal=True),
-            dense_gqa_verification(q.dtype),
+        workload = GQADensePrefillWorkload(
+            batch,
+            1,
+            seq_len_kv,
+            heads,
+            heads_kv,
+            dim,
+            dtype,
+            rotary_dim=rotary_dim,
+            rope_layout=rope_layout or "neox",
         )
+        inputs = workload.gen_inputs()
+        check(workload, op, *inputs)
+        call = op._dense_call(inputs)
+        assert type(op.kernel_for("gqa_dense", lambda call=call: call)) is kernel_type
 
 
 @pytest.mark.in_tree_kernels
@@ -742,15 +676,9 @@ def test_gqa_dense_decode_covers_a_group_wider_than_one_head_block(
     """Every output head is written when the group needs more than one head block of 64."""
     lengths = (1, 63, 2048) if dim == 256 else (2048,)
     for seq_len_kv in lengths:
-        q = torch.randn(2, 1, heads, dim, device=run_device(), dtype=dtype)
-        k = torch.randn(2, seq_len_kv, heads_kv, dim, device=run_device(), dtype=dtype)
-        v = torch.randn_like(k)
-        reference = dense_gqa_ref(q, k, v, heads=heads, heads_kv=heads_kv, is_causal=True)
-        compare_outputs(
-            GQADenseFwdOp(is_causal=True, target=BUILTIN)(q, k, v),
-            reference,
-            dense_gqa_verification(dtype),
-        )
+        workload = GQADensePrefillWorkload(2, 1, seq_len_kv, heads, heads_kv, dim, dtype)
+        inputs = workload.gen_inputs()
+        check(workload, GQADenseFwdOp(is_causal=True, target=BUILTIN), *inputs)
         if dim == 256:
             kernel = GQADecodeKernel(  # lint: test-placement allow: pins block_H to 64
                 batch=2,
@@ -767,7 +695,9 @@ def test_gqa_dense_decode_covers_a_group_wider_than_one_head_block(
                     "threads": 128,
                 },
             )
-            compare_outputs(kernel(q, k, v), reference, dense_gqa_verification(dtype))
+            compare_outputs(
+                kernel(*inputs[:3]), workload.ref_program(*inputs), workload.verification(*inputs)
+            )
 
 
 @pytest.mark.in_tree_kernels
@@ -992,12 +922,14 @@ def test_gqa_dense_weighs_keys_equally_when_the_scale_vanishes_under_a_cap_fp32_
     turn them into NaN; the output is the mean of the values, which a torch reference
     dividing by that cap cannot give."""
     torch.manual_seed(0)
-    q = torch.randn(2, 1, 8, 128, device=run_device(), dtype=torch.float16)
-    k = torch.randn(2, 1025, 2, 128, device=run_device(), dtype=torch.float16)
-    v = torch.randn_like(k)
+    workload = GQADensePrefillWorkload(
+        2, 1, 1025, 8, 2, 128, torch.float16, sm_scale=1e-50, softcap=1e-50
+    )
+    q, k, v = workload.gen_inputs()[:3]
     out = GQADenseFwdOp(is_causal=True, sm_scale=1e-50, softcap=1e-50)(q, k, v)
-    mean = v.float().mean(dim=1, keepdim=True).repeat_interleave(4, dim=2)
-    compare_outputs(out, mean.to(out.dtype), dense_gqa_verification(out.dtype))
+    mean = v.float().mean(dim=1, keepdim=True)
+    mean = mean.repeat_interleave(workload.heads // workload.heads_kv, dim=2)
+    compare_outputs(out, mean.to(out.dtype), workload.verification(q))
 
 
 @pytest.mark.in_tree_kernels
@@ -1018,10 +950,9 @@ def test_gqa_dense_follows_a_score_scale_changed_to_and_from_one_fp32_rounds_to_
 @pytest.mark.smoke
 def test_gqa_dense_decode_ws_leaves_a_scale_fp32_cannot_hold() -> None:
     """A scale whose base-2 form overflows FP32 stays on the general decode kernel."""
-    q = torch.randn(16, 1, 8, 128, device="cuda", dtype=torch.bfloat16)
-    k = torch.randn(16, 1025, 2, 128, device="cuda", dtype=torch.bfloat16)
+    workload = GQADensePrefillWorkload(16, 1, 1025, 8, 2, 128, torch.bfloat16, sm_scale=3e38)
     op = GQADenseFwdOp(is_causal=True, sm_scale=3e38)
-    call = op._dense_call((q, k, k, *([None] * 6)))
+    call = op._dense_call(workload.gen_inputs())
     assert op.key_for("gqa_dense", call) == "gqa_dense_decode"
 
 
@@ -1031,15 +962,9 @@ def test_gqa_dense_decode_combines_splits_at_large_scores() -> None:
     """Queries and keys scaled by 4 put each split's base-2 log-sum-exp between about 40
     and 90, where bfloat16 steps by 0.25 or 0.5: the combine must read it in float32."""
     torch.manual_seed(0)
-    batch, heads, heads_kv, dim, seq_len_kv = 8, 8, 2, 128, 2048
-    q = torch.randn(batch, 1, heads, dim, device=run_device(), dtype=torch.bfloat16) * 4
-    k = torch.randn(batch, seq_len_kv, heads_kv, dim, device=run_device(), dtype=torch.bfloat16) * 4
-    v = torch.randn_like(k)
-    compare_outputs(
-        GQADenseFwdOp(is_causal=True, target=BUILTIN)(q, k, v),
-        dense_gqa_ref(q, k, v, heads=heads, heads_kv=heads_kv, is_causal=True),
-        dense_gqa_verification(q.dtype),
-    )
+    workload = GQADensePrefillWorkload(8, 1, 2048, 8, 2, 128, torch.bfloat16)
+    q, k, *rest = workload.gen_inputs()
+    check(workload, GQADenseFwdOp(is_causal=True, target=BUILTIN), q * 4, k * 4, *rest)
 
 
 @pytest.mark.in_tree_kernels
@@ -1061,27 +986,13 @@ def test_gqa_dense_decode_tunes_the_fused_rope_programs(monkeypatch: pytest.Monk
     batch, heads, heads_kv, dim, seq_len_kv, dtype = 2, 8, 2, 128, 257, torch.bfloat16
     op = GQADenseFwdOp(is_causal=True, pos_encoding_mode="rope", rotary_dim=dim, target=BUILTIN)
     op.request_tune()
-    q = torch.randn(batch, 1, heads, dim, device="cuda", dtype=dtype)
-    k = torch.randn(batch, seq_len_kv, heads_kv, dim, device="cuda", dtype=dtype)
-    v = torch.randn_like(k)
-    angles = torch.randn(seq_len_kv, dim // 2, device="cuda") * 0.1
-    rope_cos, rope_sin = angles.cos().to(dtype), angles.sin().to(dtype)
-    output = op(q, k, v, rope_cos=rope_cos, rope_sin=rope_sin)
+    workload = GQADensePrefillWorkload(
+        batch, 1, seq_len_kv, heads, heads_kv, dim, dtype, rotary_dim=dim
+    )
+    check(workload, op, *workload.gen_inputs())
 
     assert timed_parameters
     assert all("rope_cos" in parameters for parameters in timed_parameters)
-    q_ref, k_ref = (
-        apply_dense_rope(x, positions, rope_cos, rope_sin, rotary_dim=dim, layout="neox")
-        for x, positions in (
-            (q, torch.tensor([seq_len_kv - 1], device="cuda")),
-            (k, torch.arange(seq_len_kv, device="cuda")),
-        )
-    )
-    compare_outputs(
-        output,
-        dense_gqa_ref(q_ref, k_ref, v, heads=heads, heads_kv=heads_kv, is_causal=True),
-        dense_gqa_verification(dtype),
-    )
 
 
 @pytest.mark.in_tree_kernels
@@ -1093,18 +1004,18 @@ def test_gqa_dense_split_decode_reuses_configuration_tiers() -> None:
     The 32 parts of three KV heads fill between half and all of an SM90 part's 96 to 132
     SMs, so the split program serves on every SM90 part."""
     op = GQADenseFwdOp(is_causal=True, target=BUILTIN)
-    q = torch.randn(1, 1, 24, 128, device="cuda", dtype=torch.float16)
     for seq_len in (131072, 131073, 262145, 131071):
-        k = torch.randn(1, seq_len, 3, 128, device="cuda", dtype=q.dtype)
-        v = torch.randn_like(k)
-        out = op(q, k, v)
-        call = op._dense_call((q, k, v, *([None] * 6)))
+        workload = GQADensePrefillWorkload(1, 1, seq_len, 24, 3, 128, torch.float16)
+        inputs = workload.gen_inputs()
+        q, k, v = inputs[:3]
+        out = op(*inputs)
+        call = op._dense_call(inputs)
         assert type(op.kernel_for("gqa_dense", lambda call=call: call)) is GQADecodeSplitKernel
         # Grouped FP32 matmuls avoid materializing eight copies of the long KV.
-        q_grouped = q[0, 0].reshape(3, 8, 128).float()
-        scores = q_grouped @ k[0].permute(1, 2, 0).float() * (128**-0.5)
+        q_grouped = q[0, 0].reshape(workload.heads_kv, -1, workload.dim).float()
+        scores = q_grouped @ k[0].permute(1, 2, 0).float() * workload.sm_scale
         ref = (scores.softmax(-1) @ v[0].transpose(0, 1).float()).reshape_as(out)
-        compare_outputs(out, ref.to(out.dtype), dense_gqa_verification(q.dtype))
+        compare_outputs(out, ref.to(out.dtype), workload.verification(*inputs))
 
 
 @pytest.mark.parametrize(
@@ -1214,12 +1125,9 @@ def test_gqa_dense_decode_d256_compile():
 def test_gqa_dense_int32_max_right_window_is_no_window() -> None:
     """A right window of INT32_MAX keys hides none; added to a query position it overflows
     int32, so the output must equal the unwindowed one."""
-    q = torch.randn(1, 270, 8, 128, device="cuda", dtype=torch.float16)
-    k = torch.randn(1, 270, 2, 128, device="cuda", dtype=torch.float16)
-    v = torch.randn_like(k)
+    workload = GQADensePrefillWorkload(1, 270, 270, 8, 2, 128, torch.float16, is_causal=False)
     op = GQADenseFwdOp(window_size_right=2**31 - 1, target=BUILTIN)
-    ref = dense_gqa_ref(q, k, v, heads=8, heads_kv=2, is_causal=False)
-    compare_outputs(op(q, k, v), ref, dense_gqa_verification(q.dtype))
+    check(workload, op, *workload.gen_inputs())
 
 
 @pytest.mark.in_tree_kernels
@@ -1243,16 +1151,22 @@ def test_gqa_dense_sliding_window_matches_reference(
     window_size_right = 0 if is_causal else 32
     sm_scale = 0.125
     softcap = 2.0
-    q = torch.randn(batch, seq_len, heads, dim, device="cuda", dtype=torch.float16)
-    k = torch.randn(batch, seq_len, heads_kv, dim, device="cuda", dtype=torch.float16)
-    v = torch.randn_like(k)
-
     rotary_dim = 64
-    if use_rope:
-        angles = torch.randn(seq_len, rotary_dim // 2, device="cuda") * 0.1
-        rope_cos, rope_sin = angles.cos().to(q.dtype), angles.sin().to(q.dtype)
-    else:
-        rope_cos = rope_sin = None
+    workload = GQADensePrefillWorkload(
+        batch,
+        seq_len,
+        seq_len,
+        heads,
+        heads_kv,
+        dim,
+        torch.float16,
+        is_causal=is_causal,
+        sm_scale=sm_scale,
+        softcap=softcap,
+        rotary_dim=rotary_dim if use_rope else None,
+        window_size_left=window_size_left,
+        window_size_right=window_size_right,
+    )
     op = GQADenseFwdOp(
         is_causal=is_causal,
         window_size_left=window_size_left,
@@ -1263,35 +1177,7 @@ def test_gqa_dense_sliding_window_matches_reference(
         rotary_dim=rotary_dim if use_rope else None,
         target=BUILTIN,
     )
-    output = op(
-        q,
-        k,
-        v,
-        rope_cos=rope_cos,
-        rope_sin=rope_sin,
-    )
-    if use_rope:
-        assert rope_cos is not None and rope_sin is not None
-        positions = torch.arange(seq_len, device="cuda")
-        q = apply_dense_rope(q, positions, rope_cos, rope_sin, rotary_dim=rotary_dim, layout="neox")
-        k = apply_dense_rope(k, positions, rope_cos, rope_sin, rotary_dim=rotary_dim, layout="neox")
-
-    compare_outputs(
-        output,
-        dense_gqa_ref(
-            q,
-            k,
-            v,
-            heads=heads,
-            heads_kv=heads_kv,
-            is_causal=is_causal,
-            sm_scale=sm_scale,
-            softcap=softcap,
-            window_size_left=window_size_left,
-            window_size_right=window_size_right,
-        ),
-        dense_gqa_verification(q.dtype),
-    )
+    check(workload, op, *workload.gen_inputs())
 
 
 @pytest.mark.in_tree_kernels
@@ -1316,20 +1202,13 @@ def test_gqa_dense_sliding_window_tuned_tile_skips_two_masked_key_tiles(
     batch, seq_len, heads, heads_kv, dim, window = 1, 512, 8, 2, 64, 129
     op = GQADenseFwdOp(is_causal=True, window_size_left=window, target=BUILTIN)
     op.request_tune()
-    q = torch.randn(batch, seq_len, heads, dim, device="cuda", dtype=torch.bfloat16)
-    k = torch.randn(batch, seq_len, heads_kv, dim, device="cuda", dtype=torch.bfloat16)
-    v = torch.randn_like(k)
-    output = op(q, k, v)
+    workload = GQADensePrefillWorkload(
+        batch, seq_len, seq_len, heads, heads_kv, dim, torch.bfloat16, window_size_left=window
+    )
+    check(workload, op, *workload.gen_inputs())
 
     assert tile in timed
     assert all(config["block_m"] * 2 >= config["threads"] for config in timed)
-    compare_outputs(
-        output,
-        dense_gqa_ref(
-            q, k, v, heads=heads, heads_kv=heads_kv, is_causal=True, window_size_left=window
-        ),
-        dense_gqa_verification(q.dtype),
-    )
 
 
 @pytest.mark.in_tree_kernels
@@ -1747,21 +1626,7 @@ def test_gqa_varlen_fp8_calls_overlapping_on_two_streams_each_claim_every_item(
     inputs = workload.gen_inputs()
     op = GQAVarlenFwdOp(is_causal=True, out_dtype=torch.bfloat16, target=BUILTIN)
     check(workload, op, *inputs)
-    expected = op(*inputs)
-    streams = (torch.cuda.Stream(), torch.cuda.Stream())
-    for stream in streams:
-        stream.wait_stream(torch.cuda.current_stream())
-    # The first round fills each stream's allocator pool, so the second allocates its outputs
-    # without a synchronizing cudaMalloc between the launches.
-    for _ in range(2):
-        outputs = []
-        for _ in range(4):
-            for stream in streams:
-                with torch.cuda.stream(stream):
-                    outputs.append(op(*inputs))
-        torch.cuda.synchronize()
-    for output in outputs:
-        torch.testing.assert_close(output, expected)
+    check_overlapping_streams(op, inputs, rounds=2)
 
 
 @pytest.mark.sm89
@@ -1878,18 +1743,11 @@ def test_gqa_dense_refuses_fp8_sinks_on_sm89() -> None:
     [pytest.param(False, marks=pytest.mark.smoke), pytest.param(True, marks=pytest.mark.full)],
 )
 def test_gqa_dense_decode_under_tuning(tune: bool) -> None:
-    batch, heads, heads_kv, dim = 2, 32, 4, 128
-    q = torch.randn(batch, 1, heads, dim, device=run_device(), dtype=torch.float16)
-    k = torch.randn(batch, 4096, heads_kv, dim, device=run_device(), dtype=torch.float16)
-    v = torch.randn_like(k)
+    workload = GQADensePrefillWorkload(2, 1, 4096, 32, 4, 128, torch.float16)
     op = GQADenseFwdOp(is_causal=True)
     if tune:
         op.request_tune()
-    compare_outputs(
-        op(q, k, v),
-        dense_gqa_ref(q, k, v, heads=heads, heads_kv=heads_kv, is_causal=True),
-        dense_gqa_verification(q.dtype),
-    )
+    check(workload, op, *workload.gen_inputs())
 
 
 @pytest.mark.parametrize(
@@ -2176,8 +2034,8 @@ def test_gqa_dense_with_lse_fwd_feeds_the_bwd(
     are, and the gradients are torch autograd's of the same attention."""
     torch.manual_seed(0)
     batch, seq_len, heads, heads_kv, dtype = 2, 256, 8, 2, torch.bfloat16
-    q = torch.randn(batch, seq_len, heads, dim, device="cuda", dtype=dtype)
-    k = torch.randn(batch, seq_len, heads_kv, dim, device="cuda", dtype=dtype)
+    q = torch.randn(batch, seq_len, heads, dim, device=run_device(), dtype=dtype)
+    k = torch.randn(batch, seq_len, heads_kv, dim, device=run_device(), dtype=dtype)
     v = torch.randn_like(k)
     forward = GQADenseWithLSEFwdOp(is_causal=is_causal, sm_scale=sm_scale, target=BUILTIN)
     o, lse = forward(q, k, v)
@@ -2193,7 +2051,8 @@ def test_gqa_dense_with_lse_fwd_feeds_the_bwd(
     )
     if is_causal:
         scores = scores.masked_fill(
-            torch.ones(seq_len, seq_len, dtype=torch.bool, device="cuda").triu(1), float("-inf")
+            torch.ones(seq_len, seq_len, dtype=torch.bool, device=run_device()).triu(1),
+            float("-inf"),
         )
     torch.testing.assert_close(lse, scores.logsumexp(-1), atol=1e-3, rtol=1e-4)
     compare_outputs(o, reference.detach().to(dtype), dense_gqa_verification(dtype))
@@ -2383,8 +2242,8 @@ def test_gqa_dense_split_merges_parts_without_rounding(case: str, dtype: torch.d
     per part would lose the result."""
     heads, heads_kv, dim = 32, 8, 128
     seq_len_kv = 1000 if case == "large" else 384
-    q = torch.zeros(1, 128, heads, dim, device="cuda", dtype=dtype)
-    k = torch.zeros(1, seq_len_kv, heads_kv, dim, device="cuda", dtype=dtype)
+    q = torch.zeros(1, 128, heads, dim, device=run_device(), dtype=dtype)
+    k = torch.zeros(1, seq_len_kv, heads_kv, dim, device=run_device(), dtype=dtype)
     v = torch.zeros_like(k)
     sm_scale, sinks = None, None
     if case == "cancel":
@@ -2400,7 +2259,7 @@ def test_gqa_dense_split_merges_parts_without_rounding(case: str, dtype: torch.d
             v[:, 768:] = 8
         else:
             v.fill_(1)
-            sinks = torch.full((heads,), 2.0**28, device="cuda")
+            sinks = torch.full((heads,), 2.0**28, device=run_device())
     op = GQADenseFwdOp(is_causal=False, sm_scale=sm_scale, target=BUILTIN)
     output = op(q, k, v, sinks=sinks) if sinks is not None else op(q, k, v)
     assert all(kernel.num_splits > 1 for kernel in op.iter_kernels())
@@ -2418,8 +2277,8 @@ def test_gqa_dense_persistent_masks_the_keys_past_a_narrow_last_tile() -> None:
     covers only the lower 64 keys of that tile. Equal logits and unit values give an output
     of exactly 1; a key past the end that escapes the mask lowers it to 897 / 960."""
     heads, heads_kv, dim, seq_len_kv = 32, 8, 128, 897
-    q = torch.zeros(1, 128, heads, dim, device="cuda", dtype=torch.bfloat16)
-    k = torch.zeros(1, seq_len_kv, heads_kv, dim, device="cuda", dtype=torch.bfloat16)
+    q = torch.zeros(1, 128, heads, dim, device=run_device(), dtype=torch.bfloat16)
+    k = torch.zeros(1, seq_len_kv, heads_kv, dim, device=run_device(), dtype=torch.bfloat16)
     v = torch.ones_like(k)
     op = GQADenseFwdOp(is_causal=False, target=BUILTIN)
     output = op(q, k, v)

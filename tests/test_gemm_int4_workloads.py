@@ -8,6 +8,7 @@ running a kernel.
 import pytest
 import torch
 
+from tests.workload_test_base import accepts
 from workloads.gemm import (
     GEMMW4A8Workload,
     gemm_w4a8_reference,
@@ -135,15 +136,6 @@ def _truncated_sum(products: torch.Tensor, mantissa_bits: int, chunk: int) -> to
     return acc
 
 
-def _accepts(inputs, got: torch.Tensor) -> bool:
-    workload = GEMMW4A8Workload(M, N, K, GROUP)
-    try:
-        compare_outputs(got, workload.ref_program(*inputs), workload.verification(*inputs))
-    except AssertionError:
-        return False
-    return True
-
-
 @pytest.mark.smoke
 @pytest.mark.parametrize(
     "accumulate",
@@ -156,7 +148,9 @@ def _accepts(inputs, got: torch.Tensor) -> bool:
 )
 def test_verifier_accepts_another_accumulation(accumulate) -> None:
     inputs = _inputs()
-    assert _accepts(inputs, _finish(accumulate(_products(inputs)), inputs))
+    assert accepts(
+        GEMMW4A8Workload(M, N, K, GROUP), inputs, _finish(accumulate(_products(inputs)), inputs)
+    )
 
 
 def _one_output_off(inputs) -> torch.Tensor:
@@ -188,7 +182,7 @@ def _one_output_off(inputs) -> torch.Tensor:
 )
 def test_verifier_rejects_an_inexact_step(build) -> None:
     inputs = _inputs()
-    assert not _accepts(inputs, build(inputs))
+    assert not accepts(GEMMW4A8Workload(M, N, K, GROUP), inputs, build(inputs))
 
 
 @pytest.mark.smoke

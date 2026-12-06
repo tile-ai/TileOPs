@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tests.tuning_stubs import check_sweep_fails_without_reading, check_sweep_keeps_lowest_reading
+from tests.tuning_stubs import sweep_tests
 from tests.workload_test_base import FixtureBase, check
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention import DeltaNetChunkCall
@@ -23,15 +23,15 @@ from tileops.linear_attention import (
 )
 from workloads.device import run_device
 from workloads.linear_attention.deltanet import (
+    DeltaNetChunkwiseCall,
     DeltaNetChunkwiseWorkload,
     DeltaNetDecodeWorkload,
     DeltaNetFwdWorkload,
-    chunkwise_verification,
     decode_verification,
-    deltanet_autograd_bwd_torch,
     deltanet_decode_torch,
 )
 from workloads.numerics import compare_outputs
+from workloads.workload_base import manifest_call
 
 # SM89 and SM90 prefill run different implementations. Each architecture's copy
 # carries its marker, so ``-m sm89`` selects the SM89 copies.
@@ -372,19 +372,20 @@ def test_deltanet_bwd(
     _o, S_fwd, Aw, Au, w_fwd, u_fwd = fwd_op(q, k, v, beta)
     do = torch.randn(B, H, S, DV, device=run_device(), dtype=dtype) * 0.1
 
-    ref_dq, ref_dk, ref_dv, ref_dbeta = deltanet_autograd_bwd_torch(do, q, k, v, beta, BC)
-    ref_outputs = (ref_dq, ref_dk, ref_dv, ref_dbeta)
-
     op = DeltaNetChunkBwdOp(chunk_size=BC)
     if tune:
         op.request_tune()
-    op_outputs = op(do, q, k, v, beta, S_fwd, Aw, Au, w_fwd, u_fwd)
-
-    compare_outputs(
-        op_outputs,
-        tuple(t.to(dtype) for t in ref_outputs),
-        chunkwise_verification(dtype, backward=True),
+    call = manifest_call(
+        "DeltaNetChunkBwdOp",
+        {"T": str(dtype).removeprefix("torch.")},
+        B=B,
+        H=H,
+        L=S,
+        DK=DK,
+        DV=DV,
+        chunk_size=BC,
     )
+    check(DeltaNetChunkwiseCall(call), op, do, q, k, v, beta, S_fwd, Aw, Au, w_fwd, u_fwd)
 
 
 def _sm90_chunk_call(chunk_size: int, dim_k: int, dim_v: int, dtype: torch.dtype):
@@ -691,53 +692,37 @@ def test_deltanet_decode_warp_real_128x128_multi_step_smoke(dtype: torch.dtype) 
     _check_decode_steps(DeltaNetRecurrentFwdOp(target=BUILTIN), 2, 4, 128, 128, dtype)
 
 
+def _served_decode(workload: DeltaNetDecodeWorkload) -> DeltaNetRecurrentFwdOp:
+    """The decode op after one call on *workload*'s inputs."""
+    op = DeltaNetRecurrentFwdOp()
+    op(*workload.gen_inputs())
+    return op
+
+
 # Decode calls whose kernel runs its own tuning loop: the kernel the op serves the call with,
-# and the call's workload.
+# and the op after serving it once.
 _DECODE_SWEEPS = [
     pytest.param(
         DeltaNetDecodeKernel,
-        DeltaNetDecodeWorkload(1, 2, 64, 64, torch.bfloat16),
+        lambda: _served_decode(DeltaNetDecodeWorkload(1, 2, 64, 64, torch.bfloat16)),
         id="deltanet-decode",
     ),
     # The low-precision warp decode serves SM90; a second batch row keeps the column decode out.
     pytest.param(
         DeltaNetDecodeWarpKernel,
-        DeltaNetDecodeWorkload(2, 2, 128, 128, torch.bfloat16),
+        lambda: _served_decode(DeltaNetDecodeWorkload(2, 2, 128, 128, torch.bfloat16)),
         marks=pytest.mark.sm90,
         id="deltanet-decode-warp",
     ),
     pytest.param(
         DeltaNetDecodeFP32Kernel,
-        DeltaNetDecodeWorkload(1, 2, 64, 64, torch.float32),
+        lambda: _served_decode(DeltaNetDecodeWorkload(1, 2, 64, 64, torch.float32)),
         id="deltanet-decode-fp32",
     ),
 ]
 
 
-def _decode_kernel(kernel_type: type, workload: DeltaNetDecodeWorkload) -> tuple:
-    """The op serving *workload* after one call, and the kernel it serves it with."""
-    op = DeltaNetRecurrentFwdOp()
-    op(*workload.gen_inputs())
-    (kernel,) = op.iter_kernels()
-    assert type(kernel) is kernel_type
-    return op, kernel
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(("kernel_type", "workload"), _DECODE_SWEEPS)
-def test_a_linear_attention_sweep_keeps_the_lowest_busy_reading(
-    monkeypatch, kernel_type, workload
-) -> None:
-    """Every candidate is read by the tuner's reading, and the lowest reading is published."""
-    check_sweep_keeps_lowest_reading(monkeypatch, *_decode_kernel(kernel_type, workload))
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(("kernel_type", "workload"), _DECODE_SWEEPS)
-def test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken(
-    monkeypatch, kernel_type, workload
-) -> None:
-    """A loop skips a candidate that fails, but not a reading the collector failed to take."""
-    check_sweep_fails_without_reading(monkeypatch, *_decode_kernel(kernel_type, workload))
+(
+    test_a_linear_attention_sweep_keeps_the_lowest_busy_reading,
+    test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken,
+) = sweep_tests(_DECODE_SWEEPS)

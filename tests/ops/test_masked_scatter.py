@@ -60,19 +60,34 @@ _ON_PATH = {
 
 
 @pytest.mark.parametrize("A, M, R, dtype", _CASES)
-def test_masked_scatter(A, M, R, dtype, request) -> None:
+def test_masked_scatter(A, M, R, dtype) -> None:
     call = manifest_call("MaskedScatterFwdOp", {"T": dtype}, A=A, M=M, R=R)
     op = MaskedScatterFwdOp(**call.arguments())
-    on_path = _ON_PATH.get(request.node.callspec.id)
-    if on_path is not None:
-        lead, run_len = mask_runs(tuple(A), tuple(M))
-        spec = MaskedScatterCall(
-            run_len=run_len, dtype=getattr(torch, dtype), device=torch.device(run_device())
-        )
-        cfg = op.kernel_for("masked_scatter", lambda: spec).config
-        assert on_path(cfg, math.prod(A[:lead]), run_len, spec.dtype.itemsize), cfg
     workload = MaskedScatterWorkload(call)
     check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "A, M, R, dtype",
+    # Smoke: reading a config allocates and launches nothing.
+    [
+        pytest.param(*case.values, marks=_SMOKE, id=case.id)
+        for case in _CASES
+        if case.id in _ON_PATH
+    ],
+)
+def test_masked_scatter_cases_take_their_kernel_path(A, M, R, dtype, request) -> None:
+    """Each named case selects its kernel path."""
+    call = manifest_call("MaskedScatterFwdOp", {"T": dtype}, A=A, M=M, R=R)
+    op = MaskedScatterFwdOp(**call.arguments())
+    lead, run_len = mask_runs(tuple(A), tuple(M))
+    spec = MaskedScatterCall(
+        run_len=run_len, dtype=getattr(torch, dtype), device=torch.device(run_device())
+    )
+    cfg = op.kernel_for("masked_scatter", lambda: spec).config
+    on_path = _ON_PATH[request.node.callspec.id]
+    assert on_path(cfg, math.prod(A[:lead]), run_len, spec.dtype.itemsize), cfg
 
 
 @pytest.mark.smoke
