@@ -24,7 +24,13 @@ __all__ = ["decode_launch", "delta_decode_tl", "key_of"]
 
 
 def decode_launch(
-    batch: int, value_heads: int, dim: int, state_v_first: bool, sm_count: int
+    batch: int,
+    value_heads: int,
+    dim: int,
+    state_v_first: bool,
+    sm_count: int,
+    *,
+    lane_rows: bool = False,
 ) -> dict:
     """The block shape the decode program runs this call in.
 
@@ -37,9 +43,13 @@ def decode_launch(
     Over a value-major state a lane holds four 16-byte vectors of its row, so ``dim // 16``
     lanes cover one row, and a block is two warps: the smallest block that still fills an
     SM's threads under its resident-block limit (2048 threads in 32 blocks on SM80 and SM90,
-    1536 in 24 on SM89), so each block is a short burst of loads and many are in flight.
+    1536 in 24 on SM89), so each block is a short burst of loads and many are in flight. In a
+    *lane_rows* program a lane holds two vectors of its row, so ``dim // 8`` lanes cover it, in
+    a block of four warps.
     """
     if state_v_first:
+        if lane_rows:
+            return {"threads": 4 * WARP_LANES, "lane_group": dim // 8}
         return {"threads": 2 * WARP_LANES, "lane_group": dim // 16}
     blocks_per_sm = 6
     if batch * value_heads * (dim // WARP_LANES) >= blocks_per_sm * sm_count:
@@ -78,6 +88,7 @@ def delta_decode_tl(
     state_v_first: bool,
     threads: int,
     lane_group: int,
+    lane_rows: bool = False,
     pooled: bool = False,
     rollback: bool = False,
     varlen: bool = False,
@@ -113,6 +124,9 @@ def delta_decode_tl(
         threads: Threads one block runs, a whole number of warps.
         lane_group: Lanes that split the key dimension for one state column; the rest of
             the block's threads take the other columns of its tile.
+        lane_rows: Over a value-major state without *rollback*, have each lane read the
+            query and key values at its own key positions into registers instead of staging
+            the rows in shared memory.
 
     Returns:
         A TileLang jit builder returning the program.
@@ -135,6 +149,8 @@ def delta_decode_tl(
         raise ValueError("a state pool is read and written in place, so it is an initial state")
     if rollback and not pooled:
         raise ValueError("a rollback keeps the state after each token in a slot of a pool")
+    if lane_rows and not (pooled and state_v_first and not rollback):
+        raise ValueError("lane_rows reads a pooled value-major state, one token a step")
 
     value_tiles = dim // v_tile
     total_blocks = batch * value_heads * value_tiles
@@ -159,6 +175,9 @@ def delta_decode_tl(
     # holding a longer key-major column needs its registers for the state, so its build asks
     # for one block, which sets no register limit of its own.
     resident_blocks = 65536 // (threads * 64) if k_chunk <= 16 else 1
+    # A lane_rows lane holds 8 state values and 8 query and key values as packed pairs, which
+    # fit 32 registers, so the SM's 65536 registers keep every thread an SM runs.
+    lane_row_blocks = 65536 // (threads * 32)
     # Token elements a thread stages as one 16-byte vector of a query or key row.
     token_vector = math.gcd(dim, 8)
 
@@ -194,6 +213,11 @@ def delta_decode_tl(
             # stages, or row tt of a rollback chunk.
             return row_buffer[tt, kk] if rollback else row_buffer[kk]
 
+        def lane_at(row_buffer, tt, ii, kk):
+            # Key position kk of the token's query or key row; a lane_rows lane holds it as
+            # its value ii.
+            return T.cast(row_buffer[ii], "float32") if lane_rows else at(row_buffer, tt, kk)
+
         @T.macro
         def gate(g, beta, A_log, dt_bias, row, col, head_idx):
             # The token's step size and decay, transformed as the recurrence flags state.
@@ -207,6 +231,28 @@ def delta_decode_tl(
                 shifted = log_decay + dt_bias[head_idx]
                 log_decay = -T.exp2(A_log[head_idx] * LOG2E) * softplus(shifted)
             return beta_value, T.exp2(log_decay * LOG2E)
+
+        @T.macro
+        def load_tile(state, state_local, start, head_idx, value_idx, k_rank):
+            # A value-major lane's runs of its state row in pool row start, each one vector.
+            for run in T.serial(k_chunk // key_run):
+                for e in T.vectorized(key_run):
+                    state_local[run * key_run + e] = state[
+                        start,
+                        head_idx,
+                        value_idx,
+                        run_start(k_rank, run, lane_group, key_run) + e,
+                    ]
+
+        @T.macro
+        def lane_square_sum(row_values):
+            # The sum of squares of a row whose values the lanes of a lane group split.
+            square = T.alloc_var("float32", init=0.0)
+            for ii in T.serial(k_chunk):
+                square += T.cast(row_values[ii], "float32") * T.cast(row_values[ii], "float32")
+            for stage in T.unroll(lane_group_stages):
+                square += T.shfl_xor(square, 1 << stage, width=lane_group)
+            return square
 
         @T.macro
         def advance(
@@ -252,6 +298,25 @@ def delta_decode_tl(
                 v_rows, decays, steps_staged = staged
                 beta_value = steps_staged[tt]
                 decay = decays[tt]
+            elif lane_rows:
+                # Read the slot once and issue the tile's loads first.
+                tile_row = state_row(slots, batch_idx)
+                load_tile(state, state_local, tile_row, head_idx, value_idx, k_rank)
+                q_gain = T.alloc_var("float32", init=scale)
+                k_gain = T.alloc_var("float32", init=1.0)
+                for run in T.serial(k_chunk // key_run):
+                    for e in T.vectorized(key_run):
+                        q_shared[run * key_run + e] = q[
+                            row, col, qk_head_idx, run_start(k_rank, run, lane_group, key_run) + e
+                        ]
+                        k_shared[run * key_run + e] = k[
+                            row, col, qk_head_idx, run_start(k_rank, run, lane_group, key_run) + e
+                        ]
+                beta_value, decay = gate(g, beta, A_log, dt_bias, row, col, head_idx)
+                value_in = T.alloc_var("float32")
+                value_in = T.cast(v[row, col, head_idx, value_idx], "float32")
+                if l2norm:
+                    k_gain = T.rsqrt(lane_square_sum(k_shared) + L2NORM_EPS)
             else:
                 q_square = T.alloc_var("float32", init=0.0)
                 k_square = T.alloc_var("float32", init=0.0)
@@ -287,20 +352,15 @@ def delta_decode_tl(
                 beta_value, decay = gate(g, beta, A_log, dt_bias, row, col, head_idx)
 
             if has_initial_state and state_v_first:
-                if not rollback:
-                    for run in T.serial(k_chunk // key_run):
-                        for e in T.vectorized(key_run):
-                            state_local[run * key_run + e] = state[
-                                state_row(slots, batch_idx),
-                                head_idx,
-                                value_idx,
-                                run_start(k_rank, run, lane_group, key_run) + e,
-                            ]
+                if not rollback and not lane_rows:
+                    load_tile(
+                        state, state_local, state_row(slots, batch_idx), head_idx, value_idx, k_rank
+                    )
                 for ii in T.serial(k_chunk):
                     decayed_state = state_local[ii] * decay if gated else state_local[ii]
                     state_local[ii] = decayed_state
-                    old_partial += decayed_state * at(
-                        k_shared, tt, key_of(k_rank, ii, lane_group, key_run)
+                    old_partial += decayed_state * lane_at(
+                        k_shared, tt, ii, key_of(k_rank, ii, lane_group, key_run)
                     )
             elif has_initial_state:
                 for ii in T.serial(k_chunk):
@@ -322,24 +382,28 @@ def delta_decode_tl(
                 (
                     v_rows[tt, value_lane]
                     if rollback
+                    else value_in
+                    if lane_rows
                     else T.cast(v[row, col, head_idx, value_idx], "float32")
                 )
-                - old_partial
+                - (old_partial * k_gain if lane_rows and l2norm else old_partial)
             )
+            if lane_rows and l2norm:
+                value_new = value_new * k_gain
 
             if state_v_first:
                 for ii in T.serial(k_chunk):
                     kk = key_of(k_rank, ii, lane_group, key_run)
                     if has_initial_state:
-                        updated = state_local[ii] + at(k_shared, tt, kk) * value_new
+                        updated = state_local[ii] + lane_at(k_shared, tt, ii, kk) * value_new
                     else:
-                        updated = at(k_shared, tt, kk) * value_new
+                        updated = lane_at(k_shared, tt, ii, kk) * value_new
                     state_local[ii] = updated
-                    out_partial += updated * at(q_shared, tt, kk)
+                    out_partial += updated * lane_at(q_shared, tt, ii, kk)
                 for run in T.serial(k_chunk // key_run):
                     for e in T.vectorized(key_run):
                         final_state[
-                            token_row(slots, batch_idx, t),
+                            tile_row if lane_rows else token_row(slots, batch_idx, t),
                             head_idx,
                             value_idx,
                             run_start(k_rank, run, lane_group, key_run) + e,
@@ -356,10 +420,14 @@ def delta_decode_tl(
                     final_state[token_row(slots, batch_idx, t), head_idx, kk, value_idx] = updated
                     out_partial += updated * at(q_shared, tt, kk)
 
+            if lane_rows and l2norm:
+                q_gain = T.rsqrt(lane_square_sum(q_shared) + L2NORM_EPS) * scale
             for stage in T.unroll(lane_group_stages):
                 out_partial += T.shfl_down(out_partial, 1 << stage, width=lane_group)
             if k_rank == 0:
-                o[row, col, head_idx, value_idx] = T.cast(out_partial, dtype)
+                o[row, col, head_idx, value_idx] = T.cast(
+                    out_partial * q_gain if lane_rows else out_partial, dtype
+                )
 
         @T.macro
         def stage_chunk(
@@ -470,6 +538,10 @@ def delta_decode_tl(
                         T.alloc_shared([chunk], "float32"),
                         T.alloc_shared([chunk], "float32"),
                     )
+                elif lane_rows:
+                    k_lane = T.alloc_local([k_chunk], dtype)
+                    q_lane = T.alloc_local([k_chunk], dtype)
+                    k_shared, q_shared, staged = k_lane, q_lane, None
                 else:
                     k_shared = T.alloc_shared([dim], "float32")
                     q_shared = T.alloc_shared([dim], "float32")
@@ -488,20 +560,15 @@ def delta_decode_tl(
                     state_local,
                 )
 
+                if lane_rows:
+                    T.annotate_min_blocks_per_sm(lane_row_blocks)
                 if rollback:
                     T.annotate_min_blocks_per_sm(resident_blocks)
                     # The tile starts from the slot of the sequence's last accepted token and
                     # stays in registers across its tokens, each written to the token's slot.
                     start = T.cast(slots[batch_idx, accepted[batch_idx] - 1], "int64")
                     if state_v_first:
-                        for run in T.serial(k_chunk // key_run):
-                            for e in T.vectorized(key_run):
-                                state_local[run * key_run + e] = state[
-                                    start,
-                                    head_idx,
-                                    value_idx,
-                                    run_start(k_rank, run, lane_group, key_run) + e,
-                                ]
+                        load_tile(state, state_local, start, head_idx, value_idx, k_rank)
                     else:
                         for ii in T.serial(k_chunk):
                             state_local[ii] = state[start, head_idx, k_begin + ii, value_idx]

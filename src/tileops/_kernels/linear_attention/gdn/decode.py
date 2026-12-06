@@ -121,6 +121,9 @@ class GDNDenseDecodeFwdKernel(Kernel, GDNFwdInterface):
         self.varlen = varlen
         self.tokens = tokens
         self.drafts = drafts
+        # A pooled step's state address waits on its slot read; reading q and k in each lane's
+        # registers lets the slot read and the state loads go first.
+        self.lane_rows = state_v_first and pooled and not rollback
         self.init_config()
         self.program(self._compile)
         device = self._build_device
@@ -146,6 +149,7 @@ class GDNDenseDecodeFwdKernel(Kernel, GDNFwdInterface):
             state_v_first=self.state_v_first,
             threads=cfg["threads"],
             lane_group=cfg["lane_group"],
+            lane_rows=self.lane_rows,
             pooled=self.pooled,
             rollback=self.rollback,
             varlen=self.varlen,
@@ -170,7 +174,12 @@ class GDNDenseDecodeFwdKernel(Kernel, GDNFwdInterface):
         ):
             return {"threads": 64, "lane_group": 4}
         return decode_launch(
-            self.batch, self.value_heads, self.dim, self.state_v_first, self.build_target.sm_count
+            self.batch,
+            self.value_heads,
+            self.dim,
+            self.state_v_first,
+            self.build_target.sm_count,
+            lane_rows=self.lane_rows,
         )
 
     def forward(
