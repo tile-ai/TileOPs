@@ -217,19 +217,25 @@ def test_fp8_quant_fake_quantizes_a_strided_view_in_place(wide_shape, index) -> 
     "shape, scale_dtype",
     [
         pytest.param(
-            (1, 4096), torch.float32, marks=pytest.mark.smoke,
+            (1, 4096),
+            torch.float32,
+            marks=pytest.mark.smoke,
             id="deepseek-v4-flash-wq-a-wkv-shared-w13",
         ),
         pytest.param(
-            (1, 1024), torch.float32, marks=pytest.mark.full,
+            (1, 1024),
+            torch.float32,
+            marks=pytest.mark.full,
             id="deepseek-v4-flash-wq-b-indexer-wq-b",
         ),
         pytest.param(
-            (6, 4096), torch.float8_e8m0fnu, marks=pytest.mark.full,
+            (6, 4096),
+            torch.float8_e8m0fnu,
+            marks=pytest.mark.full,
             id="deepseek-v4-flash-routed-w13",
         ),
     ],
-)  # fmt: skip
+)
 def test_fp8_quant_graph_replay(shape, scale_dtype) -> None:
     """DeepSeek-V4-Flash's decode-step quantization of an FP8 GEMM input."""
     workload = FP8QuantWorkload(shape, 128, torch.bfloat16, scale_dtype=scale_dtype, **_UE8M0)

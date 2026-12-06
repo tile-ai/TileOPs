@@ -61,9 +61,16 @@ def _decode(
 ) -> GQAPagedFwdWorkload:
     """A decode call: ``q_len`` query tokens per request, tables as wide as the longest cache."""
     return _paged(
-        [q_len] * batch, cache_lens, page_size, dtype, heads=heads, heads_kv=heads_kv, dim=dim,
-        pool_pages=pool_pages, **semantics,
-    )  # fmt: skip
+        [q_len] * batch,
+        cache_lens,
+        page_size,
+        dtype,
+        heads=heads,
+        heads_kv=heads_kv,
+        dim=dim,
+        pool_pages=pool_pages,
+        **semantics,
+    )
 
 
 def _poisoned_inputs(workload: GQAPagedFwdWorkload) -> tuple:
@@ -250,11 +257,23 @@ def test_gqa_paged_decode_keeps_the_narrow_query_tile() -> None:
         pytest.param(2, 16, 128, {"dim": 64}, 9, marks=pytest.mark.full, id="short-range"),
         pytest.param(8, 16, 64, {}, 4, marks=pytest.mark.full, id="stacked-start"),
         pytest.param(1, 16, 1024, {}, 17, marks=pytest.mark.full, id="stacked-combine-bound"),
-        pytest.param(1, 16, 1024, {"fuse_rope": True}, 33, marks=pytest.mark.full, id="stacked-rotated"),
-        pytest.param(2, 16, 1024, {"dim": 64, "window_size_left": 1024}, 9, marks=pytest.mark.full, id="left-window"),
-        pytest.param(2, 64, 256, {"window_size_left": 64}, 2, marks=pytest.mark.full, id="window-key-tiles"),
+        pytest.param(
+            1, 16, 1024, {"fuse_rope": True}, 33, marks=pytest.mark.full, id="stacked-rotated"
+        ),
+        pytest.param(
+            2,
+            16,
+            1024,
+            {"dim": 64, "window_size_left": 1024},
+            9,
+            marks=pytest.mark.full,
+            id="left-window",
+        ),
+        pytest.param(
+            2, 64, 256, {"window_size_left": 64}, 2, marks=pytest.mark.full, id="window-key-tiles"
+        ),
     ],
-)  # fmt: skip
+)
 def test_gqa_paged_split_count(
     batch: int, page_size: int, pages: int, semantics: dict, expected: int
 ) -> None:
@@ -754,7 +773,7 @@ def test_gqa_paged_drops_stale_rows_past_the_cache(
             False,
             marks=pytest.mark.full,
             id="bidirectional",
-        ),  # fmt: skip
+        ),
         pytest.param(
             32,
             8,
@@ -767,7 +786,7 @@ def test_gqa_paged_drops_stale_rows_past_the_cache(
             False,
             marks=pytest.mark.full,
             id="softcap",
-        ),  # fmt: skip
+        ),
         # Requests of one and three tokens over 17 and 12 key tiles: their rows fit one
         # warpgroup, so the two warpgroups split the tiles and merge.
         pytest.param(
@@ -782,7 +801,7 @@ def test_gqa_paged_drops_stale_rows_past_the_cache(
             True,
             marks=pytest.mark.full,
             id="split-small-requests",
-        ),  # fmt: skip
+        ),
         # Dimension 256: one query slot beside the key and value rings.
         pytest.param(
             32,
@@ -840,7 +859,7 @@ def test_gqa_paged_drops_stale_rows_past_the_cache(
             True,
             marks=pytest.mark.full,
             id="ranked-serving-step",
-        ),  # fmt: skip
+        ),
         # Over a table of split width, 128 requests are ranked by cache length before they are
         # claimed and 129 are claimed in packing order; both with tied lengths and empty
         # requests over empty caches.
@@ -856,7 +875,7 @@ def test_gqa_paged_drops_stale_rows_past_the_cache(
             True,
             marks=pytest.mark.full,
             id="ranked-128",
-        ),  # fmt: skip
+        ),
         pytest.param(
             32,
             8,
@@ -869,7 +888,7 @@ def test_gqa_paged_drops_stale_rows_past_the_cache(
             True,
             marks=pytest.mark.full,
             id="claimed-in-order-129",
-        ),  # fmt: skip
+        ),
         # More query tiles than multiprocessors: each persistent CTA claims several.
         pytest.param(
             32,
@@ -883,7 +902,7 @@ def test_gqa_paged_drops_stale_rows_past_the_cache(
             True,
             marks=pytest.mark.full,
             id="tiles-past-multiprocessors",
-        ),  # fmt: skip
+        ),
     ],
 )
 def test_gqa_paged_warp_specialized_query_tiles(
@@ -918,41 +937,103 @@ def test_gqa_paged_warp_specialized_query_tiles(
     ("heads", "heads_kv", "dim", "q_lens", "cache_lens", "page_size", "dtype", "semantics"),
     [
         pytest.param(
-            24, 4, 256, [300, 3, 0, 130], [900, 1500, 64, 131], 64, torch.bfloat16, {},
-            marks=pytest.mark.smoke, id="group-6",
+            24,
+            4,
+            256,
+            [300, 3, 0, 130],
+            [900, 1500, 64, 131],
+            64,
+            torch.bfloat16,
+            {},
+            marks=pytest.mark.smoke,
+            id="group-6",
         ),
         pytest.param(
-            24, 4, 128, [200, 9, 450], [700, 333, 900], 48, torch.bfloat16,
+            24,
+            4,
+            128,
+            [200, 9, 450],
+            [700, 333, 900],
+            48,
+            torch.bfloat16,
             {"pos_encoding_mode": "rope", "rotary_dim": 64, "window_size_left": 256},
-            marks=pytest.mark.full, id="group-6-rope-window",
+            marks=pytest.mark.full,
+            id="group-6-rope-window",
         ),
         pytest.param(
-            24, 4, 128, [200, 1, 450], [700, 333, 900], 64, torch.bfloat16,
+            24,
+            4,
+            128,
+            [200, 1, 450],
+            [700, 333, 900],
+            64,
+            torch.bfloat16,
             {"pos_encoding_mode": "rope", "rotary_dim": 64, "cache_dtype": torch.float8_e4m3fn},
-            marks=pytest.mark.full, id="group-6-fp8-cache-rope",
+            marks=pytest.mark.full,
+            id="group-6-fp8-cache-rope",
         ),
         pytest.param(
-            24, 4, 128, [250, 309], [250, 309], 64, torch.bfloat16, {"has_sinks": True},
-            marks=pytest.mark.full, id="group-6-sinks",
+            24,
+            4,
+            128,
+            [250, 309],
+            [250, 309],
+            64,
+            torch.bfloat16,
+            {"has_sinks": True},
+            marks=pytest.mark.full,
+            id="group-6-sinks",
         ),
         pytest.param(
-            12, 4, 128, [800, 1, 300], [901, 40, 301], 16, torch.bfloat16, {},
-            marks=pytest.mark.full, id="group-3",
+            12,
+            4,
+            128,
+            [800, 1, 300],
+            [901, 40, 301],
+            16,
+            torch.bfloat16,
+            {},
+            marks=pytest.mark.full,
+            id="group-3",
         ),
         pytest.param(
-            24, 2, 128, [600, 2, 33], [1100, 1200, 40], 64, torch.bfloat16, {},
-            marks=pytest.mark.full, id="group-12",
+            24,
+            2,
+            128,
+            [600, 2, 33],
+            [1100, 1200, 40],
+            64,
+            torch.bfloat16,
+            {},
+            marks=pytest.mark.full,
+            id="group-12",
         ),
         pytest.param(
-            48, 2, 128, [280, 70], [700, 333], 64, torch.bfloat16, {},
-            marks=pytest.mark.full, id="group-24-over-two-kv-heads",
+            48,
+            2,
+            128,
+            [280, 70],
+            [700, 333],
+            64,
+            torch.bfloat16,
+            {},
+            marks=pytest.mark.full,
+            id="group-24-over-two-kv-heads",
         ),
         pytest.param(
-            24, 4, 128, [44] * 129 + [1], [1100] * 129 + [1500], 64, torch.bfloat16, {},
-            marks=pytest.mark.full, id="group-6-claimed-in-order-130",
+            24,
+            4,
+            128,
+            [44] * 129 + [1],
+            [1100] * 129 + [1500],
+            64,
+            torch.bfloat16,
+            {},
+            marks=pytest.mark.full,
+            id="group-6-claimed-in-order-130",
         ),
     ],
-)  # fmt: skip
+)
 def test_gqa_paged_warp_specialized_head_groups(
     heads: int,
     heads_kv: int,
@@ -1012,50 +1093,137 @@ def _laid_out_queries(q: torch.Tensor, layout: tuple) -> tuple[torch.Tensor, tor
     ("heads", "heads_kv", "dim", "dtype", "q_lens", "cache_lens", "semantics", "layout", "key"),
     [
         pytest.param(
-            24, 4, 256, torch.bfloat16, [300, 3, 0, 130], [900, 1500, 64, 131], {},
-            ("columns", 8192), "gqa_paged_ws_kernel", marks=pytest.mark.smoke, id="qwen3.8-27b",
+            24,
+            4,
+            256,
+            torch.bfloat16,
+            [300, 3, 0, 130],
+            [900, 1500, 64, 131],
+            {},
+            ("columns", 8192),
+            "gqa_paged_ws_kernel",
+            marks=pytest.mark.smoke,
+            id="qwen3.8-27b",
         ),
         pytest.param(
-            32, 4, 128, torch.float16, [1], [4096], {}, ("padded-heads", 8),
-            "gqa_decode_paged_bs1_kernel", marks=pytest.mark.smoke, id="batch-1-decode",
+            32,
+            4,
+            128,
+            torch.float16,
+            [1],
+            [4096],
+            {},
+            ("padded-heads", 8),
+            "gqa_decode_paged_bs1_kernel",
+            marks=pytest.mark.smoke,
+            id="batch-1-decode",
         ),
         pytest.param(
-            24, 4, 256, torch.bfloat16, [600, 5], [700, 40], {}, ("columns", 6148),
-            "gqa_paged_ws_kernel", marks=pytest.mark.full, id="unaligned-tokens",
+            24,
+            4,
+            256,
+            torch.bfloat16,
+            [600, 5],
+            [700, 40],
+            {},
+            ("columns", 6148),
+            "gqa_paged_ws_kernel",
+            marks=pytest.mark.full,
+            id="unaligned-tokens",
         ),
         pytest.param(
-            24, 4, 256, torch.bfloat16, [600, 5], [700, 40], {}, ("padded-heads", 8),
-            "gqa_paged_ws_kernel", marks=pytest.mark.full, id="padded-heads",
+            24,
+            4,
+            256,
+            torch.bfloat16,
+            [600, 5],
+            [700, 40],
+            {},
+            ("padded-heads", 8),
+            "gqa_paged_ws_kernel",
+            marks=pytest.mark.full,
+            id="padded-heads",
         ),
         pytest.param(
-            24, 4, 256, torch.bfloat16, [600, 5], [700, 40], {}, ("expanded",),
-            "gqa_paged_ws_kernel", marks=pytest.mark.full, id="expanded",
+            24,
+            4,
+            256,
+            torch.bfloat16,
+            [600, 5],
+            [700, 40],
+            {},
+            ("expanded",),
+            "gqa_paged_ws_kernel",
+            marks=pytest.mark.full,
+            id="expanded",
         ),
         pytest.param(
-            24, 4, 256, torch.bfloat16, [600, 5], [700, 40],
-            {"pos_encoding_mode": "rope", "rotary_dim": 64}, ("columns", 8192),
-            "gqa_paged_ws_kernel", marks=pytest.mark.full, id="rope",
+            24,
+            4,
+            256,
+            torch.bfloat16,
+            [600, 5],
+            [700, 40],
+            {"pos_encoding_mode": "rope", "rotary_dim": 64},
+            ("columns", 8192),
+            "gqa_paged_ws_kernel",
+            marks=pytest.mark.full,
+            id="rope",
         ),
         pytest.param(
-            32, 1, 256, torch.bfloat16, [400, 3], [500, 30], {}, ("columns", 8448),
-            "gqa_paged_ws_kernel", marks=pytest.mark.full, id="flat-rows",
+            32,
+            1,
+            256,
+            torch.bfloat16,
+            [400, 3],
+            [500, 30],
+            {},
+            ("columns", 8448),
+            "gqa_paged_ws_kernel",
+            marks=pytest.mark.full,
+            id="flat-rows",
         ),
         pytest.param(
-            24, 4, 256, torch.bfloat16, [1] * 8, [300] * 8, {}, ("columns", 8192),
-            "gqa_paged_varlen_kernel", marks=pytest.mark.full, id="split-scan",
+            24,
+            4,
+            256,
+            torch.bfloat16,
+            [1] * 8,
+            [300] * 8,
+            {},
+            ("columns", 8192),
+            "gqa_paged_varlen_kernel",
+            marks=pytest.mark.full,
+            id="split-scan",
         ),
         pytest.param(
-            32, 8, 128, torch.bfloat16, [1] * 4, [300] * 4, {"cache_dtype": torch.float8_e4m3fn},
-            ("columns", 8192), "gqa_paged_fp8_decode_kernel", marks=pytest.mark.full,
+            32,
+            8,
+            128,
+            torch.bfloat16,
+            [1] * 4,
+            [300] * 4,
+            {"cache_dtype": torch.float8_e4m3fn},
+            ("columns", 8192),
+            "gqa_paged_fp8_decode_kernel",
+            marks=pytest.mark.full,
             id="fp8-decode",
         ),
         pytest.param(
-            32, 8, 128, torch.bfloat16, [600, 5], [700, 40], {"cache_dtype": torch.float8_e4m3fn},
-            ("columns", 8192), "gqa_paged_fp8_ws_kernel", marks=pytest.mark.full,
+            32,
+            8,
+            128,
+            torch.bfloat16,
+            [600, 5],
+            [700, 40],
+            {"cache_dtype": torch.float8_e4m3fn},
+            ("columns", 8192),
+            "gqa_paged_fp8_ws_kernel",
+            marks=pytest.mark.full,
             id="fp8-prefill",
         ),
     ],
-)  # fmt: skip
+)
 def test_gqa_paged_reads_projection_columns(
     heads, heads_kv, dim, dtype, q_lens, cache_lens, semantics, layout, key
 ) -> None:
@@ -1097,18 +1265,32 @@ def test_gqa_paged_reads_projection_columns(
 @pytest.mark.parametrize(
     ("heads", "heads_kv", "dim", "batch", "q_len", "rope", "served"),
     [
-        pytest.param(24, 4, 128, 9, 22, False, True, marks=pytest.mark.smoke, id="one-wave-a-third-full"),
-        pytest.param(28, 4, 128, 4, 40, False, False, marks=pytest.mark.smoke, id="under-a-third-full"),
+        pytest.param(
+            24, 4, 128, 9, 22, False, True, marks=pytest.mark.smoke, id="one-wave-a-third-full"
+        ),
+        pytest.param(
+            28, 4, 128, 4, 40, False, False, marks=pytest.mark.smoke, id="under-a-third-full"
+        ),
         pytest.param(24, 4, 64, 11, 22, False, False, marks=pytest.mark.smoke, id="dimension-64"),
-        pytest.param(24, 4, 128, 8, 22, False, False, marks=pytest.mark.full, id="partly-idle-wave"),
-        pytest.param(24, 4, 128, 22, 22, False, False, marks=pytest.mark.full, id="thin-tiles-two-waves"),
-        pytest.param(24, 4, 128, 22, 44, False, True, marks=pytest.mark.full, id="fuller-tiles-two-waves"),
+        pytest.param(
+            24, 4, 128, 8, 22, False, False, marks=pytest.mark.full, id="partly-idle-wave"
+        ),
+        pytest.param(
+            24, 4, 128, 22, 22, False, False, marks=pytest.mark.full, id="thin-tiles-two-waves"
+        ),
+        pytest.param(
+            24, 4, 128, 22, 44, False, True, marks=pytest.mark.full, id="fuller-tiles-two-waves"
+        ),
         pytest.param(24, 4, 256, 8, 22, False, True, marks=pytest.mark.full, id="dim-256-one-wave"),
-        pytest.param(24, 4, 256, 7, 24, False, False, marks=pytest.mark.full, id="dim-256-partial-wave"),
+        pytest.param(
+            24, 4, 256, 7, 24, False, False, marks=pytest.mark.full, id="dim-256-partial-wave"
+        ),
         pytest.param(24, 4, 128, 6, 22, True, True, marks=pytest.mark.full, id="rope-half-a-wave"),
-        pytest.param(24, 4, 128, 5, 22, True, False, marks=pytest.mark.full, id="rope-under-half-a-wave"),
+        pytest.param(
+            24, 4, 128, 5, 22, True, False, marks=pytest.mark.full, id="rope-under-half-a-wave"
+        ),
     ],
-)  # fmt: skip
+)
 def test_gqa_paged_split_group_dispatch(
     heads: int, heads_kv: int, dim: int, batch: int, q_len: int, rope: bool, served: bool
 ) -> None:
@@ -1456,15 +1638,21 @@ def test_gqa_paged_packed_query_lengths(
             1, 4096, {"heads": 32, "dim": 128}, marks=pytest.mark.full, id="single-request"
         ),
         pytest.param(
-            1, 4096, {"heads": 24, "dim": 256, "dtype": torch.bfloat16}, marks=pytest.mark.full,
+            1,
+            4096,
+            {"heads": 24, "dim": 256, "dtype": torch.bfloat16},
+            marks=pytest.mark.full,
             id="qwen3.8-27b",
         ),
         pytest.param(
-            1, 4128, {"heads": 24, "dim": 256, "dtype": torch.bfloat16}, marks=pytest.mark.full,
+            1,
+            4128,
+            {"heads": 24, "dim": 256, "dtype": torch.bfloat16},
+            marks=pytest.mark.full,
             id="qwen3.8-27b-4128",
         ),
     ],
-)  # fmt: skip
+)
 def test_gqa_paged_graph_replay(batch: int, longest: int, call: dict) -> None:
     """Dispatch is static; packed lengths and cache lengths remain replay inputs.
 
@@ -1591,7 +1779,7 @@ def test_gqa_paged_autotune_supplies_packed_inputs(monkeypatch) -> None:
             ANY,
             marks=pytest.mark.smoke,
             id="f16-tensor-scale-cut",
-        ),  # fmt: skip
+        ),
         # Four 16-row copies a key tile; causal rows of three query tokens a request.
         pytest.param(
             [3, 3],
@@ -1681,7 +1869,7 @@ def test_gqa_paged_autotune_supplies_packed_inputs(monkeypatch) -> None:
             ANY,
             marks=pytest.mark.full,
             id="f16-pages-1",
-        ),  # fmt: skip
+        ),
         pytest.param(
             [8, 8],
             [301, 500],
@@ -1716,7 +1904,7 @@ def test_gqa_paged_autotune_supplies_packed_inputs(monkeypatch) -> None:
             ANY,
             marks=pytest.mark.full,
             id="f16-request-spans-tiles",
-        ),  # fmt: skip
+        ),
         # The left window hides the first key tile of a chunk from the later rows, whose maximum
         # stays at its -1e38 floor; a score scale of 8 overflows float32 if it scales that floor.
         pytest.param(
@@ -1767,7 +1955,7 @@ def test_gqa_paged_autotune_supplies_packed_inputs(monkeypatch) -> None:
             (2, None),
             marks=pytest.mark.full,
             id="f16-rows-on-m-empty-chunks",
-        ),  # fmt: skip
+        ),
         # A table too short for a chunk to outlast filling its ring stays whole, so the tile
         # writes its rows without the combine.
         pytest.param(
@@ -1780,7 +1968,7 @@ def test_gqa_paged_autotune_supplies_packed_inputs(monkeypatch) -> None:
             (1, 1),
             marks=pytest.mark.full,
             id="f16-keys-on-m-unsplit",
-        ),  # fmt: skip
+        ),
         pytest.param(
             [16, 16],
             [200, 256],
@@ -1791,7 +1979,7 @@ def test_gqa_paged_autotune_supplies_packed_inputs(monkeypatch) -> None:
             (1, 1),
             marks=pytest.mark.full,
             id="f16-rows-on-m-unsplit",
-        ),  # fmt: skip
+        ),
     ],
 )
 def test_gqa_paged_fp8_decode(
@@ -1811,9 +1999,14 @@ def test_gqa_paged_fp8_decode(
     out_dtype = torch.bfloat16 if dtype == FP8 else None
     workload_semantics = {k: v for k, v in semantics.items() if k != "zero_key_scale"}
     workload = _paged(
-        q_lens, cache_lens, page_size, dtype, cache_dtype=FP8, out_dtype=out_dtype,
+        q_lens,
+        cache_lens,
+        page_size,
+        dtype,
+        cache_dtype=FP8,
+        out_dtype=out_dtype,
         **workload_semantics,
-    )  # fmt: skip
+    )
     op_semantics = {
         k: v
         for k, v in workload_semantics.items()
@@ -2016,9 +2209,14 @@ def test_gqa_paged_fp8_split_runs(
     if mode == "capped":
         monkeypatch.setattr(GQAPagedFP8WSKernel, "_SPLIT_WORKSPACE", 0)
     workload = _paged(
-        [1, 1, 1, 1, 1, 1, 1, 300, 0], [4099] * 9, 48, FP8, cache_dtype=FP8,
-        out_dtype=torch.bfloat16, **semantics,
-    )  # fmt: skip
+        [1, 1, 1, 1, 1, 1, 1, 300, 0],
+        [4099] * 9,
+        48,
+        FP8,
+        cache_dtype=FP8,
+        out_dtype=torch.bfloat16,
+        **semantics,
+    )
     op = _fp8_op(workload, **semantics)
     inputs = _poisoned_inputs(workload)
     kernel = _kernel(op, inputs)

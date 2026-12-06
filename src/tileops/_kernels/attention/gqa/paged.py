@@ -286,10 +286,33 @@ def _make_tile_parts(
 
     @T.macro
     def scan_keys(
-        K, V, page_table, rope_cos, rope_sin, q_shared, k_shared, v_shared, acc_s, acc_s_cast,
-        acc_o, scores_max, scores_max_prev, scores_scale, scores_sum, logsum, request, kv_head,
-        row0, rows, q_len, align, kv_len, qk_descale, chunk, chunks,
-    ):  # fmt: skip
+        K,
+        V,
+        page_table,
+        rope_cos,
+        rope_sin,
+        q_shared,
+        k_shared,
+        v_shared,
+        acc_s,
+        acc_s_cast,
+        acc_o,
+        scores_max,
+        scores_max_prev,
+        scores_scale,
+        scores_sum,
+        logsum,
+        request,
+        kv_head,
+        row0,
+        rows,
+        q_len,
+        align,
+        kv_len,
+        qk_descale,
+        chunk,
+        chunks,
+    ):
         """Fold chunk *chunk* of *chunks* of the key tiles the row tile sees into its output
         and softmax statistics: whole key tiles a chunk, so a chunk boundary never splits one.
         A copied tile the cache end cuts, at most the last, takes its own loop."""
@@ -436,9 +459,26 @@ def _gqa_paged_varlen_kernel(
 
         @T.macro
         def scan(
-            Q, K, V, cache_seqlens, page_table, cu_seqlens_q, QS, KS, VS, rope_cos, rope_sin,
-            Sinks, Output, glse, partial, tile_map, bx, by, bz,
-        ):  # fmt: skip
+            Q,
+            K,
+            V,
+            cache_seqlens,
+            page_table,
+            cu_seqlens_q,
+            QS,
+            KS,
+            VS,
+            rope_cos,
+            rope_sin,
+            Sinks,
+            Output,
+            glse,
+            partial,
+            tile_map,
+            bx,
+            by,
+            bz,
+        ):
             """Row tile *bx* of KV head *by* over key chunk *bz*: into ``Output`` unsplit, else
             into the chunk's ``partial`` rows and ``glse``, with the tile's decoded request in
             ``tile_map`` for the combine."""
@@ -495,11 +535,33 @@ def _gqa_paged_varlen_kernel(
                 T.fill(scores_max, -T.infinity(accum_dtype))
 
                 scan_keys(
-                    K, V, page_table, rope_cos, rope_sin, q_shared, k_shared, v_shared,
-                    acc_s, acc_s_cast, acc_o, scores_max, scores_max_prev, scores_scale,
-                    scores_sum, logsum, request, by, row0, rows, q_len, align, kv_len,
-                    qk_descale, bz, splits,
-                )  # fmt: skip
+                    K,
+                    V,
+                    page_table,
+                    rope_cos,
+                    rope_sin,
+                    q_shared,
+                    k_shared,
+                    v_shared,
+                    acc_s,
+                    acc_s_cast,
+                    acc_o,
+                    scores_max,
+                    scores_max_prev,
+                    scores_scale,
+                    scores_sum,
+                    logsum,
+                    request,
+                    by,
+                    row0,
+                    rows,
+                    q_len,
+                    align,
+                    kv_len,
+                    qk_descale,
+                    bz,
+                    splits,
+                )
 
                 if has_sinks and not split:
                     sink_scale(scores_max, logsum, Sinks, by * group, row_scale, row0)
@@ -551,9 +613,26 @@ def _gqa_paged_varlen_kernel(
                     tiling.tile_upper_bound(total_q * group), heads_kv, threads=threads
                 ) as (bx, by):
                     scan(
-                        Q, K, V, cache_seqlens, page_table, cu_seqlens_q, QS, KS, VS, rope_cos,
-                        rope_sin, Sinks, Output, None, None, None, bx, by, 0,
-                    )  # fmt: skip
+                        Q,
+                        K,
+                        V,
+                        cache_seqlens,
+                        page_table,
+                        cu_seqlens_q,
+                        QS,
+                        KS,
+                        VS,
+                        rope_cos,
+                        rope_sin,
+                        Sinks,
+                        Output,
+                        None,
+                        None,
+                        None,
+                        bx,
+                        by,
+                        0,
+                    )
 
             return gqa_paged_varlen
 
@@ -658,9 +737,26 @@ def _gqa_paged_varlen_kernel(
         ):
             with T.Kernel(tiles, heads_kv, splits, threads=threads) as (bx, by, bz):
                 scan(
-                    Q, K, V, cache_seqlens, page_table, cu_seqlens_q, QS, KS, VS, rope_cos,
-                    rope_sin, Sinks, Output, glse, partial, tile_map, bx, by, bz,
-                )  # fmt: skip
+                    Q,
+                    K,
+                    V,
+                    cache_seqlens,
+                    page_table,
+                    cu_seqlens_q,
+                    QS,
+                    KS,
+                    VS,
+                    rope_cos,
+                    rope_sin,
+                    Sinks,
+                    Output,
+                    glse,
+                    partial,
+                    tile_map,
+                    bx,
+                    by,
+                    bz,
+                )
             combine(Sinks, glse, partial, tile_map, Output)
 
         return gqa_paged_varlen_split

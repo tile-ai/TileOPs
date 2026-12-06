@@ -805,9 +805,18 @@ def test_gdn_prefill_updates_its_slots_of_a_state_pool(state_v_first: bool) -> N
     torch.manual_seed(42)
     flags = {"state_v_first": state_v_first, "use_qk_l2norm_in_kernel": True}
     workload = _pooled(
-        torch.bfloat16, some=("cu_seqlens",), B=1, S=201, seq_lens=[100, 0, 37, 64], H=2, HV=4,
-        K=128, V=128, P=12, **flags,
-    )  # fmt: skip
+        torch.bfloat16,
+        some=("cu_seqlens",),
+        B=1,
+        S=201,
+        seq_lens=[100, 0, 37, 64],
+        H=2,
+        HV=4,
+        K=128,
+        V=128,
+        P=12,
+        **flags,
+    )
     check(workload, GDNFwdOp(**flags), *workload.gen_inputs())
 
 
@@ -818,9 +827,16 @@ def test_gdn_fused_prefill_updates_its_slots_of_a_state_pool(state_v_first: bool
     layout."""
     torch.manual_seed(42)
     workload = _pooled(
-        torch.float16, B=FUSED_ROWS, S=100, H=16, HV=FUSED_HEADS, K=128, V=128, P=8,
+        torch.float16,
+        B=FUSED_ROWS,
+        S=100,
+        H=16,
+        HV=FUSED_HEADS,
+        K=128,
+        V=128,
+        P=8,
         state_v_first=state_v_first,
-    )  # fmt: skip
+    )
     check(workload, GDNFwdOp(state_v_first=state_v_first), *workload.gen_inputs())
 
 
@@ -911,18 +927,31 @@ def _whole_walk_row(sm_count: int) -> dict:
         # Qwen3.8-27B at batch 1: q, k, v the 10240 columns of the convolution output; beta
         # and g columns 0 and 48 of the 16480-wide input projection; walked in value halves.
         pytest.param(
-            {"S": 1000, "H": 16, "HV": 48, "P": 2}, _QWEN_FLAGS, (0, 16384),
-            marks=pytest.mark.smoke, id="qwen3.8-27b",
+            {"S": 1000, "H": 16, "HV": 48, "P": 2},
+            _QWEN_FLAGS,
+            (0, 16384),
+            marks=pytest.mark.smoke,
+            id="qwen3.8-27b",
         ),
         pytest.param(
-            _partitioned_row, _QWEN_FLAGS, (8, 16), marks=pytest.mark.full, id="partitioned",
+            _partitioned_row,
+            _QWEN_FLAGS,
+            (8, 16),
+            marks=pytest.mark.full,
+            id="partitioned",
         ),
         pytest.param(
-            _warp_group_row, {"use_gate_in_kernel": True}, (8, 16), marks=pytest.mark.full,
+            _warp_group_row,
+            {"use_gate_in_kernel": True},
+            (8, 16),
+            marks=pytest.mark.full,
             id="warp-group-solve",
         ),
         pytest.param(
-            _whole_walk_row, _QWEN_FLAGS, (0, 16384), marks=pytest.mark.full,
+            _whole_walk_row,
+            _QWEN_FLAGS,
+            (0, 16384),
+            marks=pytest.mark.full,
             id="packed-whole-walk",
         ),
         pytest.param(
@@ -934,11 +963,14 @@ def _whole_walk_row(sm_count: int) -> dict:
         ),
         # 128 walks: the one-kernel prefill.
         pytest.param(
-            {"S": 200, "H": 16, "HV": 128, "P": 1}, {}, (8, 16), marks=pytest.mark.full,
+            {"S": 200, "H": 16, "HV": 128, "P": 1},
+            {},
+            (8, 16),
+            marks=pytest.mark.full,
             id="one-kernel-prefill",
         ),
     ],
-)  # fmt: skip
+)
 def test_gdn_prefill_reads_projection_columns_in_place(
     row: dict | Callable[[int], dict], flags: dict, pads
 ) -> None:
@@ -974,35 +1006,53 @@ _COLUMN_FLAGS = {"use_qk_l2norm_in_kernel": True, "use_beta_sigmoid_in_kernel": 
     [
         # Tokens 10244 elements apart, off 16-byte alignment.
         pytest.param(
-            {"B": 1, "S": 1000, "P": 2}, _QWEN_FLAGS, "unaligned",
-            marks=(pytest.mark.smoke, pytest.mark.sm90), id="prefill",
+            {"B": 1, "S": 1000, "P": 2},
+            _QWEN_FLAGS,
+            "unaligned",
+            marks=(pytest.mark.smoke, pytest.mark.sm90),
+            id="prefill",
         ),
         # The SM89 chunk prefill copies at its entry.
         pytest.param(
-            {"B": 1, "S": 200}, _QWEN_FLAGS, "unaligned",
-            marks=(pytest.mark.full, pytest.mark.sm89), id="unpooled-prefill",
+            {"B": 1, "S": 200},
+            _QWEN_FLAGS,
+            "unaligned",
+            marks=(pytest.mark.full, pytest.mark.sm89),
+            id="unpooled-prefill",
         ),
         # q's heads 136 elements apart: a token's heads are not packed.
         pytest.param(
-            {"B": 1, "S": 200, "P": 4}, _QWEN_FLAGS, "padded-heads",
-            marks=(pytest.mark.full, pytest.mark.sm90), id="padded-heads",
+            {"B": 1, "S": 200, "P": 4},
+            _QWEN_FLAGS,
+            "padded-heads",
+            marks=(pytest.mark.full, pytest.mark.sm90),
+            id="padded-heads",
         ),
         # v expanded: its tokens zero elements apart.
         pytest.param(
-            {"B": 1, "S": 200, "P": 4}, _QWEN_FLAGS, "expanded",
-            marks=(pytest.mark.full, pytest.mark.sm90), id="expanded",
+            {"B": 1, "S": 200, "P": 4},
+            _QWEN_FLAGS,
+            "expanded",
+            marks=(pytest.mark.full, pytest.mark.sm90),
+            id="expanded",
         ),
         # The dense decode and, in batch order, the column decode read packed copies.
         pytest.param(
-            {"B": 3, "S": 1, "P": 4}, _QWEN_FLAGS, "unaligned", marks=pytest.mark.full,
+            {"B": 3, "S": 1, "P": 4},
+            _QWEN_FLAGS,
+            "unaligned",
+            marks=pytest.mark.full,
             id="decode",
         ),
         pytest.param(
-            {"B": 2, "S": 1, "HV": 16}, _COLUMN_FLAGS, "unaligned",
-            marks=(pytest.mark.full, pytest.mark.sm90), id="column-decode",
+            {"B": 2, "S": 1, "HV": 16},
+            _COLUMN_FLAGS,
+            "unaligned",
+            marks=(pytest.mark.full, pytest.mark.sm90),
+            id="column-decode",
         ),
     ],
-)  # fmt: skip
+)
 def test_gdn_copies_projection_columns_it_cannot_read_in_place(
     row: dict, flags: dict, layout: str
 ) -> None:
@@ -1039,9 +1089,19 @@ def test_gdn_graph_replay() -> None:
     the pool, so the test checks each against the state before it; both hold the one slot
     index."""
     workload = _pooled(
-        torch.bfloat16, some=("A_log", "dt_bias"), B=1, S=1, H=16, HV=48, K=128, V=128, P=1,
-        use_qk_l2norm_in_kernel=True, use_beta_sigmoid_in_kernel=True, use_gate_in_kernel=True,
-    )  # fmt: skip
+        torch.bfloat16,
+        some=("A_log", "dt_bias"),
+        B=1,
+        S=1,
+        H=16,
+        HV=48,
+        K=128,
+        V=128,
+        P=1,
+        use_qk_l2norm_in_kernel=True,
+        use_beta_sigmoid_in_kernel=True,
+        use_gate_in_kernel=True,
+    )
     op = GDNFwdOp(**workload.call.arguments())
     inputs = workload.gen_inputs()
     graph = CapturedGraph((op, inputs))

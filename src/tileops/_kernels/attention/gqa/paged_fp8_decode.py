@@ -182,9 +182,13 @@ def _gqa_paged_fp8_decode_kernel(
             """Issue the key product of tile *t* once its keys are widened."""
             T.mbarrier_wait_parity(kc_ready[t % cstages], (t // cstages) % 2)
             T.wgmma_gemm(
-                q_f, k_c[t % cstages, :, :], acc_s, transpose_B=True, policy=policy,
+                q_f,
+                k_c[t % cstages, :, :],
+                acc_s,
+                transpose_B=True,
+                policy=policy,
                 clear_accum=True,
-            )  # fmt: skip
+            )
 
         @T.macro
         def widen_values(v_r, v_c, valid, vr_ready, vr_free, t, tx):
@@ -203,9 +207,17 @@ def _gqa_paged_fp8_decode_kernel(
 
         @T.macro
         def cap_and_mask(
-            scores, keys_on_m: bool, key0, kv_len, first_q, last_q, row0, align, qk_descale,
+            scores,
+            keys_on_m: bool,
+            key0,
+            kv_len,
+            first_q,
+            last_q,
+            row0,
+            align,
+            qk_descale,
             item_scale,
-        ):  # fmt: skip
+        ):
             """Bring the score tile at *key0*, held rows-by-keys or (keys on M) keys-by-rows, to
             log2 units by item_scale, softcapped first when there is one, then send the scores
             of keys a row does not see to -inf. The scale applies before the mask, so no scale,
@@ -242,9 +254,21 @@ def _gqa_paged_fp8_decode_kernel(
 
         @T.macro
         def softmax(
-            acc_s, red, m, m_prev, rescale, lp, key0, kv_len, first_q, last_q, row0, align,
-            qk_descale, item_scale,
-        ):  # fmt: skip
+            acc_s,
+            red,
+            m,
+            m_prev,
+            rescale,
+            lp,
+            key0,
+            kv_len,
+            first_q,
+            last_q,
+            row0,
+            align,
+            qk_descale,
+            item_scale,
+        ):
             """Fold the rows-by-keys score tile at *key0* into the running maxima and sums,
             leaving its probabilities in acc_s and the factor that rescales earlier tiles in
             rescale."""
@@ -288,8 +312,23 @@ def _gqa_paged_fp8_decode_kernel(
                 )
 
         @T.macro
-        def store(acc, keys_on_m: bool, m, logsum, row_sum, glse, partial, Output, v_descale,
-                  q_start, row0, rows, bx, by, bz):  # fmt: skip
+        def store(
+            acc,
+            keys_on_m: bool,
+            m,
+            logsum,
+            row_sum,
+            glse,
+            partial,
+            Output,
+            v_descale,
+            q_start,
+            row0,
+            rows,
+            bx,
+            by,
+            bz,
+        ):
             """Normalize the tile's output, held rows-by-dims or (keys on M) dims-by-rows, and
             store it: the chunk's partial and log-sum-exp when the range is split, else the
             output rows."""
@@ -461,9 +500,21 @@ def _gqa_paged_fp8_decode_kernel(
                                 T.wait_wgmma(0)
                                 T.mbarrier_arrive(kc_free[0])
                                 softmax(
-                                    acc_s, red, m, m_prev, rescale, lp, first * block_n, kv_len,
-                                    first_q, last_q, row0, align, qk_descale, item_scale,
-                                )  # fmt: skip
+                                    acc_s,
+                                    red,
+                                    m,
+                                    m_prev,
+                                    rescale,
+                                    lp,
+                                    first * block_n,
+                                    kv_len,
+                                    first_q,
+                                    last_q,
+                                    row0,
+                                    align,
+                                    qk_descale,
+                                    item_scale,
+                                )
                                 T.copy(acc_s, p_f)
                                 # Tile t's key product and value widening run beside tile t - 1's
                                 # value product; tile t's softmax follows while the latter ends.
@@ -471,30 +522,61 @@ def _gqa_paged_fp8_decode_kernel(
                                     key_product(q_f, k_c, acc_s, kc_ready, t)
                                     rescale_rows(acc_o, rescale)
                                     T.wgmma_gemm(
-                                        p_f, v_c[(t - 1) % vstages, :, :], acc_o, policy=policy,
+                                        p_f,
+                                        v_c[(t - 1) % vstages, :, :],
+                                        acc_o,
+                                        policy=policy,
                                         clear_accum=False,
-                                    )  # fmt: skip
+                                    )
                                     widen_values(v_r, v_c, valid, vr_ready, vr_free, t, tx)
                                     T.wait_wgmma(1)
                                     T.mbarrier_arrive(kc_free[t % cstages])
                                     softmax(
-                                        acc_s, red, m, m_prev, rescale, lp, (first + t) * block_n,
-                                        kv_len, first_q, last_q, row0, align, qk_descale, item_scale,
-                                    )  # fmt: skip
+                                        acc_s,
+                                        red,
+                                        m,
+                                        m_prev,
+                                        rescale,
+                                        lp,
+                                        (first + t) * block_n,
+                                        kv_len,
+                                        first_q,
+                                        last_q,
+                                        row0,
+                                        align,
+                                        qk_descale,
+                                        item_scale,
+                                    )
                                     T.wait_wgmma(0)
                                     T.copy(acc_s, p_f)
                                 # The value product of the last tile.
                                 rescale_rows(acc_o, rescale)
                                 T.wgmma_gemm(
-                                    p_f, v_c[(mine - 1) % vstages, :, :], acc_o, policy=policy,
+                                    p_f,
+                                    v_c[(mine - 1) % vstages, :, :],
+                                    acc_o,
+                                    policy=policy,
                                     clear_accum=False,
-                                )  # fmt: skip
+                                )
                                 T.wait_wgmma(0)
                             T.reduce_sum(lp, logsum, dim=1)
                             store(
-                                acc_o, False, m, logsum, row_sum, glse, partial, Output, v_descale,
-                                q_start, row0, rows, bx, by, bz,
-                            )  # fmt: skip
+                                acc_o,
+                                False,
+                                m,
+                                logsum,
+                                row_sum,
+                                glse,
+                                partial,
+                                Output,
+                                v_descale,
+                                q_start,
+                                row0,
+                                rows,
+                                bx,
+                                by,
+                                bz,
+                            )
                         else:
                             k_f = T.alloc_fragment([block_n, dim], wide)
                             st = T.alloc_fragment([block_n, block_m], accum)
@@ -517,7 +599,7 @@ def _gqa_paged_fp8_decode_kernel(
                                 T.mbarrier_arrive(kr_free[s])
                                 T.wgmma_gemm(
                                     k_f, q_s, st, transpose_B=True, policy=policy, clear_accum=True
-                                )  # fmt: skip
+                                )
                                 # The previous value product reads the one value stage; the key
                                 # product just issued runs on while the values widen.
                                 T.wait_wgmma(1)
@@ -527,9 +609,17 @@ def _gqa_paged_fp8_decode_kernel(
                                 # per element until the last tile.
                                 key0 = (first + t) * block_n
                                 cap_and_mask(
-                                    st, True, key0, kv_len, first_q, last_q, row0, align,
-                                    qk_descale, item_scale,
-                                )  # fmt: skip
+                                    st,
+                                    True,
+                                    key0,
+                                    kv_len,
+                                    first_q,
+                                    last_q,
+                                    row0,
+                                    align,
+                                    qk_descale,
+                                    item_scale,
+                                )
                                 T.copy(m, m_prev)
                                 T.reduce_max(st, m, dim=0, clear=False)
                                 advance_max(m, m_prev, rescale)
@@ -543,15 +633,33 @@ def _gqa_paged_fp8_decode_kernel(
                                 T.fence_proxy_async()
                                 T.sync_threads(1, consumers)
                                 T.wgmma_gemm(
-                                    v_c[t % vstages, :, :], p_s, acc_ot, transpose_A=True,
-                                    transpose_B=True, policy=policy, clear_accum=False,
-                                )  # fmt: skip
+                                    v_c[t % vstages, :, :],
+                                    p_s,
+                                    acc_ot,
+                                    transpose_A=True,
+                                    transpose_B=True,
+                                    policy=policy,
+                                    clear_accum=False,
+                                )
                             T.wait_wgmma(0)
                             T.reduce_sum(lt, logsum, dim=0)
                             store(
-                                acc_ot, True, m, logsum, row_sum, glse, partial, Output, v_descale,
-                                q_start, row0, rows, bx, by, bz,
-                            )  # fmt: skip
+                                acc_ot,
+                                True,
+                                m,
+                                logsum,
+                                row_sum,
+                                glse,
+                                partial,
+                                Output,
+                                v_descale,
+                                q_start,
+                                row0,
+                                rows,
+                                bx,
+                                by,
+                                bz,
+                            )
 
         @T.macro
         def combine(
@@ -614,7 +722,7 @@ def _gqa_paged_fp8_decode_kernel(
         ):
             scan(
                 Q, K, V, cache_seqlens, page_table, cu_seqlens_q, QS, KS, VS, glse, partial, Output
-            )  # fmt: skip
+            )
             if split:
                 combine(cu_seqlens_q, glse, partial, Output)
 

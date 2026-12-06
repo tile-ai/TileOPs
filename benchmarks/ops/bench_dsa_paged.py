@@ -38,9 +38,17 @@ def _flashmla(case: bench.Case) -> "bench.Implementation":
 
     def fn():
         o, lse = run(
-            q, cache, None, None, head_dim_v, schedule, softmax_scale=sm_scale, is_fp8_kvcache=True,
-            indices=rows, attn_sink=attn_sink,
-        )  # fmt: skip
+            q,
+            cache,
+            None,
+            None,
+            head_dim_v,
+            schedule,
+            softmax_scale=sm_scale,
+            is_fp8_kvcache=True,
+            indices=rows,
+            attn_sink=attn_sink,
+        )
         # FlashMLA returns the log-sum-exp as (batch, heads, seq_len), the op's layout.
         return o, lse
 

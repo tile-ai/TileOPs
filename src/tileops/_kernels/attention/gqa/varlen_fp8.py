@@ -166,9 +166,15 @@ def _gqa_varlen_fp8_fwd_kernel(
                     T.fill(scores_max, -T.infinity(accum_dtype))
 
                     k_first, loop_range = varlen_key_tiles(
-                        q_row[0], block_m, kv_len, causal_offset, block_n,
-                        is_causal, window_size_left, window_size_right,
-                    )  # fmt: skip
+                        q_row[0],
+                        block_m,
+                        kv_len,
+                        causal_offset,
+                        block_n,
+                        is_causal,
+                        window_size_left,
+                        window_size_right,
+                    )
                     for k_idx in T.Pipelined(loop_range, num_stages=num_stages):
                         tile_start = (k_first + k_idx) * block_n
                         tile_end = tile_start + block_n
@@ -203,9 +209,15 @@ def _gqa_varlen_fp8_fwd_kernel(
                             q_pos = q_row[0] + i
                             kv_pos = tile_start + j
                             valid = varlen_visible(
-                                q_pos, kv_pos, q_len, kv_len, causal_offset,
-                                is_causal, window_size_left, window_size_right,
-                            )  # fmt: skip
+                                q_pos,
+                                kv_pos,
+                                q_len,
+                                kv_len,
+                                causal_offset,
+                                is_causal,
+                                window_size_left,
+                                window_size_right,
+                            )
                             if use_softcap:
                                 logit = T.cast(softcap * LOG2E, accum_dtype) * T.tanh(
                                     acc_s[i, j] * qk_scale / T.cast(softcap, accum_dtype)
@@ -484,10 +496,39 @@ def _gqa_varlen_fp8_ws_kernel(
 
         @T.macro
         def consumer(
-            wg: int, q_shared, o_shared, ss_shared, ls_shared, acc_s, acc_o, sm, smp, ss, ssum, ls,
-            item_ring, item_full, item_empty, q_full, q_free, k_smem, k_full, k_empty, v_smem,
-            v_full, v_empty, meta, QD, KD, VD, RopeCos, RopeSin, Sinks, O, tx,
-        ):  # fmt: skip
+            wg: int,
+            q_shared,
+            o_shared,
+            ss_shared,
+            ls_shared,
+            acc_s,
+            acc_o,
+            sm,
+            smp,
+            ss,
+            ssum,
+            ls,
+            item_ring,
+            item_full,
+            item_empty,
+            q_full,
+            q_free,
+            k_smem,
+            k_full,
+            k_empty,
+            v_smem,
+            v_full,
+            v_empty,
+            meta,
+            QD,
+            KD,
+            VD,
+            RopeCos,
+            RopeSin,
+            Sinks,
+            O,
+            tx,
+        ):
             """Compute warpgroup *wg*: positions ``wg * positions_per_half`` onward of each item.
 
             The warpgroups take turns at the tensor cores: each waits on named barrier
@@ -798,9 +839,27 @@ def _gqa_varlen_fp8_ws_kernel(
                 T.sync_threads()
                 tx = T.get_thread_binding()
                 shared = (
-                    item_ring, item_full, item_empty, q_full, q_free, k_smem, k_full, k_empty,
-                    v_smem, v_full, v_empty, meta, QD, KD, VD, RopeCos, RopeSin, Sinks, O, tx,
-                )  # fmt: skip
+                    item_ring,
+                    item_full,
+                    item_empty,
+                    q_full,
+                    q_free,
+                    k_smem,
+                    k_full,
+                    k_empty,
+                    v_smem,
+                    v_full,
+                    v_empty,
+                    meta,
+                    QD,
+                    KD,
+                    VD,
+                    RopeCos,
+                    RopeSin,
+                    Sinks,
+                    O,
+                    tx,
+                )
                 if tx < 128:
                     T.dec_max_nreg(24)
                     issued = T.alloc_var("int32", init=0)
@@ -886,8 +945,12 @@ def _gqa_varlen_fp8_ws_kernel(
                             # in flight while the previous tile's value is transformed.
                             if issued - folded >= stages:
                                 transpose_value_tile(
-                                    folded % stages, v_smem, v_raw_full, v_full, (folded // stages) % 2
-                                )  # fmt: skip
+                                    folded % stages,
+                                    v_smem,
+                                    v_raw_full,
+                                    v_full,
+                                    (folded // stages) % 2,
+                                )
                                 folded = folded + 1
                         # Every tile this item staged is turned into its operand before the
                         # item ends. Carrying one over would hold a compute warpgroup on
@@ -896,7 +959,7 @@ def _gqa_varlen_fp8_ws_kernel(
                         while folded < issued:
                             transpose_value_tile(
                                 folded % stages, v_smem, v_raw_full, v_full, (folded // stages) % 2
-                            )  # fmt: skip
+                            )
                             folded = folded + 1
                         published = published + 1
                         # The next item is claimed once the later compute warpgroup has run
@@ -913,7 +976,7 @@ def _gqa_varlen_fp8_ws_kernel(
                     while folded < issued:
                         transpose_value_tile(
                             folded % stages, v_smem, v_raw_full, v_full, (folded // stages) % 2
-                        )  # fmt: skip
+                        )
                         folded = folded + 1
                     # A CTA touches the counter for the last time before it arrives here,
                     # so the CTA that arrives last leaves both slots zeroed for the next
@@ -925,14 +988,36 @@ def _gqa_varlen_fp8_ws_kernel(
                             Claim[1] = 0
                 elif tx < 256:
                     consumer(
-                        0, q_shared_1, o_shared_1, ss_shared_1, ls_shared_1, acc_s_1, acc_o_1,
-                        sm_1, smp_1, ss_1, ssum_1, ls_1, *shared,
-                    )  # fmt: skip
+                        0,
+                        q_shared_1,
+                        o_shared_1,
+                        ss_shared_1,
+                        ls_shared_1,
+                        acc_s_1,
+                        acc_o_1,
+                        sm_1,
+                        smp_1,
+                        ss_1,
+                        ssum_1,
+                        ls_1,
+                        *shared,
+                    )
                 else:
                     consumer(
-                        1, q_shared_2, o_shared_2, ss_shared_2, ls_shared_2, acc_s_2, acc_o_2,
-                        sm_2, smp_2, ss_2, ssum_2, ls_2, *shared,
-                    )  # fmt: skip
+                        1,
+                        q_shared_2,
+                        o_shared_2,
+                        ss_shared_2,
+                        ls_shared_2,
+                        acc_s_2,
+                        acc_o_2,
+                        sm_2,
+                        smp_2,
+                        ss_2,
+                        ssum_2,
+                        ls_2,
+                        *shared,
+                    )
 
         return main
 

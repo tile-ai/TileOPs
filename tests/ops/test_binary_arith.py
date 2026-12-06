@@ -165,11 +165,14 @@ def test_binary_arith_op(op_cls, make_workload, n_total: int, dtype: torch.dtype
             "float32", [1, 64], [1], marks=pytest.mark.smoke, id="deepseek-v4-flash-indexer"
         ),
         pytest.param(
-            "bfloat16", [1, 24 * 256], [1, 24 * 256], marks=pytest.mark.full,
+            "bfloat16",
+            [1, 24 * 256],
+            [1, 24 * 256],
+            marks=pytest.mark.full,
             id="qwen3.8-27b-attention-gate",
         ),
     ],
-)  # fmt: skip
+)
 def test_mul_graph_replay(T: str, A: list[int], B: list[int]) -> None:
     """A decode step's product of two operands."""
     check_replay(ElementwiseCall(manifest_call("MulFwdOp", {"T": T}, A=A, B=B)), MulFwdOp())

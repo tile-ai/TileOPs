@@ -367,9 +367,19 @@ def test_nsa_varlen_strided_inputs() -> None:
     any kernel."""
     dim, block_size = 128, 32
     workload = NSAFwdWorkload(
-        2, 32, 256, dim, True, dim**-0.5, block_size, 16, 8, torch.bfloat16, [100, 156],
+        2,
+        32,
+        256,
+        dim,
+        True,
+        dim**-0.5,
+        block_size,
+        16,
+        8,
+        torch.bfloat16,
+        [100, 156],
         varied_dims=True,
-    )  # fmt: skip
+    )
     q, k, v, block_indices, block_counts, cu_seqlens, token_indices = workload.gen_inputs()
     block_indices = block_indices[:, :1].expand_as(block_indices)
     k = torch.cat([k, k], -1)[..., :dim]

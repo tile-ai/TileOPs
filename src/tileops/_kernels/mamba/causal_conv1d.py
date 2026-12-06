@@ -460,10 +460,18 @@ class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
         self.dim, self.width, self.dtype = call.dim, call.width, call.dtype
         self.pooled, self.dilation, self.x_stride = call.pooled, call.dilation, call.x_stride
         self.kernel = _causal_conv1d_kernel(
-            call.dim, call.width, self.dtype_str, self.dtype_to_str(call.weight_dtype),
-            call.dilation, call.state_len, call.has_bias, call.has_init, call.silu, call.pooled,
+            call.dim,
+            call.width,
+            self.dtype_str,
+            self.dtype_to_str(call.weight_dtype),
+            call.dilation,
+            call.state_len,
+            call.has_bias,
+            call.has_init,
+            call.silu,
+            call.pooled,
             call.x_stride,
-        )  # fmt: skip
+        )
         self.init_config()
 
     @property
@@ -689,10 +697,18 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
         )
         self.rollback = call.rollback
         self.kernel = _causal_conv1d_update_kernel(
-            call.dim, call.width, call.dilation, call.state_len, self.dtype_str,
-            self.dtype_to_str(call.weight_dtype), call.has_bias, call.silu, call.pooled,
-            call.varlen, call.rollback,
-        )  # fmt: skip
+            call.dim,
+            call.width,
+            call.dilation,
+            call.state_len,
+            self.dtype_str,
+            self.dtype_to_str(call.weight_dtype),
+            call.has_bias,
+            call.silu,
+            call.pooled,
+            call.varlen,
+            call.rollback,
+        )
 
         self.init_config()
         # The index tensors this build leaves unread are declared one element wide.
@@ -860,10 +876,17 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
         self.dtype = call.dtype
         self.pooled = call.pooled
         self.kernel = _causal_conv1d_update_register_kernel(
-            call.dim, call.width, self.dtype_str, self.dtype_to_str(call.weight_dtype),
-            call.dilation, call.state_len, call.has_bias, call.silu, _vector(call.dim, call.dtype),
+            call.dim,
+            call.width,
+            self.dtype_str,
+            self.dtype_to_str(call.weight_dtype),
+            call.dilation,
+            call.state_len,
+            call.has_bias,
+            call.silu,
+            _vector(call.dim, call.dtype),
             call.pooled,
-        )  # fmt: skip
+        )
         self.init_config()
         # The slots an unpooled build leaves unread are declared one element wide.
         self._unread = torch.zeros(1, dtype=torch.int32, device=self._build_device)

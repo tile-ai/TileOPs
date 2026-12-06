@@ -515,9 +515,22 @@ def _diagonal_program(
                     for r in T.unroll(2):
                         row = T.if_then_else(r == 0, gi, BC - 1 - gi)
                         row_gram(
-                            qr, kr, gr, 0, row, part, regs, store, kk, qk, bos, base, row, rows,
+                            qr,
+                            kr,
+                            gr,
+                            0,
+                            row,
+                            part,
+                            regs,
+                            store,
+                            kk,
+                            qk,
+                            bos,
+                            base,
+                            row,
+                            rows,
                             head,
-                        )  # fmt: skip
+                        )
                         # Columns of the skipped batches: lanes below tail store kk, the next qk.
                         tail = BC - BW - (row // BW) * BW
                         for z in T.serial(T.ceildiv(2 * tail, GROUP)):

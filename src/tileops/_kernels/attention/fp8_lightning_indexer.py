@@ -448,7 +448,25 @@ def _fp8_lightning_indexer_ws_kernel(
         return tilelang.layout.Fragment([block_n, rows], forward_fn=forward_fn)
 
     @T.macro
-    def consumer(wg, Logits, Weights, Qs, Ks, Ss, Win, q_full, k_full, k_free, b, s0, c0, count, in_lo, in_hi, tx):  # fmt: skip
+    def consumer(
+        wg,
+        Logits,
+        Weights,
+        Qs,
+        Ks,
+        Ss,
+        Win,
+        q_full,
+        k_full,
+        k_free,
+        b,
+        s0,
+        c0,
+        count,
+        in_lo,
+        in_hi,
+        tx,
+    ):
         """Score tiles wg, wg + 2, ... of this CTA's computed range and store them."""
         T.set_max_nreg(consumer_regs, 1)
         acc = T.alloc_fragment([block_n, rows], accum)
@@ -497,10 +515,21 @@ def _fp8_lightning_indexer_ws_kernel(
                     T.call_extern(
                         "handle",
                         f"tileops::indexer_tile_epilogue<{heads}, {block_q}, {str(clean_logits).lower()}>",
-                        T.address_of(acc[0, 0]), T.address_of(wt[0]), sgn0, sgn1, key_scale,
-                        T.address_of(Logits[b, 0, 0]), off, s0, k0, seq_len, seq_len_kv,
-                        T.address_of(Win[0, 0]), k0 >= in_lo and k0 + block_n <= in_hi, t,
-                    )  # fmt: skip
+                        T.address_of(acc[0, 0]),
+                        T.address_of(wt[0]),
+                        sgn0,
+                        sgn1,
+                        key_scale,
+                        T.address_of(Logits[b, 0, 0]),
+                        off,
+                        s0,
+                        k0,
+                        seq_len,
+                        seq_len_kv,
+                        T.address_of(Win[0, 0]),
+                        k0 >= in_lo and k0 + block_n <= in_hi,
+                        t,
+                    )
 
     @T.prim_func
     def main(
@@ -605,13 +634,15 @@ def _fp8_lightning_indexer_ws_kernel(
                         k0 = (c0 + j) * block_n
                         T.mbarrier_wait_parity(k_free[stage], ((j // stages) % 2) ^ 1)
                         T.tma_copy(
-                            IndexK[b, k0 : k0 + block_n, :], Ks[stage, :, :],
+                            IndexK[b, k0 : k0 + block_n, :],
+                            Ks[stage, :, :],
                             barrier=k_full[stage],
-                        )  # fmt: skip
+                        )
                         T.tma_copy(
-                            IndexKScale[b, k0 : k0 + block_n], Ss[stage, :],
+                            IndexKScale[b, k0 : k0 + block_n],
+                            Ss[stage, :],
                             barrier=k_full[stage],
-                        )  # fmt: skip
+                        )
                         T.mbarrier_arrive(k_full[stage])
                 elif clean_logits:
                     # Keys outside every window: TMA stores from an -inf tile, clipped at
@@ -635,12 +666,48 @@ def _fp8_lightning_indexer_ws_kernel(
                                 T.tma_copy(
                                     NegN,
                                     Logits[b, s0 : s0 + block_q, k : k + block_n],
-                                )  # fmt: skip
+                                )
                         T.tma_store_wait()
             with T.ws(0):
-                consumer(0, Logits, Weights, Qs, Ks, Ss, Win, q_full, k_full, k_free, b, s0, c0, count, in_lo, in_hi, tx)  # fmt: skip
+                consumer(
+                    0,
+                    Logits,
+                    Weights,
+                    Qs,
+                    Ks,
+                    Ss,
+                    Win,
+                    q_full,
+                    k_full,
+                    k_free,
+                    b,
+                    s0,
+                    c0,
+                    count,
+                    in_lo,
+                    in_hi,
+                    tx,
+                )
             with T.ws(1):
-                consumer(1, Logits, Weights, Qs, Ks, Ss, Win, q_full, k_full, k_free, b, s0, c0, count, in_lo, in_hi, tx)  # fmt: skip
+                consumer(
+                    1,
+                    Logits,
+                    Weights,
+                    Qs,
+                    Ks,
+                    Ss,
+                    Win,
+                    q_full,
+                    k_full,
+                    k_free,
+                    b,
+                    s0,
+                    c0,
+                    count,
+                    in_lo,
+                    in_hi,
+                    tx,
+                )
 
     return main
 

@@ -46,7 +46,7 @@ def _pair(bf16: bool, split: int) -> bool:
 )
 def _dsa_paged_kernel(
     batch, seq_len, heads, topk, page_size, split, sm_scale, cluster, bf16, tail, sink
-):  # fmt: skip
+):
     """One thread block (CTA) per (query row, 64-head block, key split).
 
     With ``bf16`` the rows are bfloat16, 512 latent values and ``tail`` more key values.
@@ -141,14 +141,20 @@ def _dsa_paged_kernel(
             row = Rows[stage, r]
             if i % 2 == 0:
                 T.call_extern(
-                    "handle", "tileops::cp_async16_l2_256", T.access_ptr(KL[stage, r, lane * vec], "w"),
-                    T.access_ptr(Rows16[T.max(row, 0), lane * vec], "r"), row >= 0,
-                )  # fmt: skip
+                    "handle",
+                    "tileops::cp_async16_l2_256",
+                    T.access_ptr(KL[stage, r, lane * vec], "w"),
+                    T.access_ptr(Rows16[T.max(row, 0), lane * vec], "r"),
+                    row >= 0,
+                )
             else:
                 T.call_extern(
-                    "handle", "tileops::cp_async16_l2_256", T.access_ptr(KR[stage, r, lane * vec], "w"),
-                    T.access_ptr(Rows16[T.max(row, 0), half + lane * vec], "r"), row >= 0,
-                )  # fmt: skip
+                    "handle",
+                    "tileops::cp_async16_l2_256",
+                    T.access_ptr(KR[stage, r, lane * vec], "w"),
+                    T.access_ptr(Rows16[T.max(row, 0), half + lane * vec], "r"),
+                    row >= 0,
+                )
         if rope > 0:
             for k in T.unroll(block_k * tail_lanes // producer_threads):
                 slot = k * (producer_threads // tail_lanes) + p // tail_lanes
@@ -173,14 +179,20 @@ def _dsa_paged_kernel(
             col = (2 + c % 16 // 8) * atom + (c % 8 ^ r % 8) * vec
             if c < 16:
                 T.call_extern(
-                    "handle", "tileops::cp_async16_l2_256", T.access_ptr(KL[stage, r, col], "w"),
-                    T.access_ptr(Rows16[T.max(row, 0), c * vec], "r"), row >= 0,
-                )  # fmt: skip
+                    "handle",
+                    "tileops::cp_async16_l2_256",
+                    T.access_ptr(KL[stage, r, col], "w"),
+                    T.access_ptr(Rows16[T.max(row, 0), c * vec], "r"),
+                    row >= 0,
+                )
             else:
                 T.call_extern(
-                    "handle", "tileops::cp_async16_l2_256", T.access_ptr(KR[stage, r, col], "w"),
-                    T.access_ptr(Rows16[T.max(row, 0), c * vec], "r"), row >= 0,
-                )  # fmt: skip
+                    "handle",
+                    "tileops::cp_async16_l2_256",
+                    T.access_ptr(KR[stage, r, col], "w"),
+                    T.access_ptr(Rows16[T.max(row, 0), c * vec], "r"),
+                    row >= 0,
+                )
         if p >= block_k and p < block_k + rows_mine:
             srow = Rows[stage, base + p - block_k]
             T.ptx_cp_async(
@@ -219,22 +231,33 @@ def _dsa_paged_kernel(
                 r = base + (warp * passes + n) * rows_per_warp + i
                 for h in T.unroll(2):
                     T.call_extern(
-                        "handle", "tileops::dequant8", T.address_of(outv[h, 0]),
-                        T.address_of(held[h, i, 0]), sScales[stage, r, 2 * h + lane // 16],
-                    )  # fmt: skip
+                        "handle",
+                        "tileops::dequant8",
+                        T.address_of(outv[h, 0]),
+                        T.address_of(held[h, i, 0]),
+                        sScales[stage, r, 2 * h + lane // 16],
+                    )
                 for v in T.vectorized(chunk):
                     KL[stage, r, lane * chunk + v] = outv[0, v]
                 for v in T.vectorized(chunk):
                     KR[stage, r, lane * chunk + v] = outv[1, v]
                 if cluster == 2:
                     T.call_extern(
-                        "handle", "tileops::send16", T.address_of(KL[stage, r, lane * chunk]),
-                        T.address_of(remote[stage]), peer, T.address_of(outv[0, 0]),
-                    )  # fmt: skip
+                        "handle",
+                        "tileops::send16",
+                        T.address_of(KL[stage, r, lane * chunk]),
+                        T.address_of(remote[stage]),
+                        peer,
+                        T.address_of(outv[0, 0]),
+                    )
                     T.call_extern(
-                        "handle", "tileops::send16", T.address_of(KR[stage, r, lane * chunk]),
-                        T.address_of(remote[stage]), peer, T.address_of(outv[1, 0]),
-                    )  # fmt: skip
+                        "handle",
+                        "tileops::send16",
+                        T.address_of(KR[stage, r, lane * chunk]),
+                        T.address_of(remote[stage]),
+                        peer,
+                        T.address_of(outv[1, 0]),
+                    )
 
     @T.macro
     def release(k_free, stage, lane, peer):
@@ -245,7 +268,25 @@ def _dsa_paged_kernel(
                 T.call_extern("handle", "tileops::arrive_peer", T.address_of(k_free[stage]), peer)
 
     @T.macro
-    def producer(Q, QL, QR, QT, KL, KR, sScales, q_full, k_landed, k_remote, k_ready, t, h0, count, base, peer, p):  # fmt: skip
+    def producer(
+        Q,
+        QL,
+        QR,
+        QT,
+        KL,
+        KR,
+        sScales,
+        q_full,
+        k_landed,
+        k_remote,
+        k_ready,
+        t,
+        h0,
+        count,
+        base,
+        peer,
+        p,
+    ):
         """Load Q, then dequantize this CTA's share of each landed block."""
         q_lanes = atom // vec
         q_rows = producer_threads // q_lanes
@@ -282,9 +323,11 @@ def _dsa_paged_kernel(
                 # Only after landing has the stage's previous phase completed.
                 if cluster == 2 and p == 0:
                     T.call_extern(
-                        "handle", "tileops::expect_bytes", T.address_of(k_remote[stage]),
+                        "handle",
+                        "tileops::expect_bytes",
+                        T.address_of(k_remote[stage]),
                         rows_mine * dim * 2,
-                    )  # fmt: skip
+                    )
                 if not bf16:
                     convert(KL, KR, sScales, k_remote, stage, held, outv, warp, lane, base, peer)
                 T.fence_proxy_async()
@@ -307,7 +350,30 @@ def _dsa_paged_kernel(
             T.copy(rO, O[sp, t, h0 : h0 + block_h, w * half : (w + 1) * half])
 
     @T.macro
-    def merge(w, rO, out, mx, mine, theirs, staged, O, LSE, Sink, R, sOwn, sPeer, sWeight, s_full, x_free, x_full, t, h0, x, rank, peer):  # fmt: skip
+    def merge(
+        w,
+        rO,
+        out,
+        mx,
+        mine,
+        theirs,
+        staged,
+        O,
+        LSE,
+        Sink,
+        R,
+        sOwn,
+        sPeer,
+        sWeight,
+        s_full,
+        x_free,
+        x_full,
+        t,
+        h0,
+        x,
+        rank,
+        peer,
+    ):
         """Consumer `w` of a pair after its last block: send value dims
         [256 w, 256 w + 256) to the peer when it stores them (rank 1 - w), or weigh them and
         the peer's by each CTA's share of the merged softmax, add and store them (rank w).
@@ -324,15 +390,25 @@ def _dsa_paged_kernel(
             T.call_extern("handle", "tileops::arrive_peer", T.address_of(x_free[0]), peer)
         if w == 0 and x < block_h:
             T.call_extern(
-                "handle", "tileops::send_partial2", T.address_of(sPeer[x, 0]),
-                T.address_of(s_full[0]), peer, sOwn[0, x], sOwn[1, x],
-            )  # fmt: skip
+                "handle",
+                "tileops::send_partial2",
+                T.address_of(sPeer[x, 0]),
+                T.address_of(s_full[0]),
+                peer,
+                sOwn[0, x],
+                sOwn[1, x],
+            )
         if w != rank:
             T.mbarrier_wait_parity(x_free[0], 0)
             T.call_extern(
-                "handle", "tileops::send_frag128", rO.data, T.address_of(R[0, 0, 0]), x,
-                T.address_of(x_full[0]), peer,
-            )  # fmt: skip
+                "handle",
+                "tileops::send_frag128",
+                rO.data,
+                T.address_of(R[0, 0, 0]),
+                x,
+                T.address_of(x_full[0]),
+                peer,
+            )
         else:
             T.mbarrier_wait_parity(s_full[0], 0)
             for i in T.Parallel(block_h):
@@ -353,9 +429,14 @@ def _dsa_paged_kernel(
             T.sync_threads(staged_ready + w, warpgroup)
             T.mbarrier_wait_parity(x_full[0], 0)
             T.call_extern(
-                "handle", "tileops::merge_frag128", rO.data, T.address_of(R[0, 0, 0]), x,
-                T.address_of(sWeight[0, 0]), T.address_of(sWeight[1, 0]),
-            )  # fmt: skip
+                "handle",
+                "tileops::merge_frag128",
+                rO.data,
+                T.address_of(R[0, 0, 0]),
+                x,
+                T.address_of(sWeight[0, 0]),
+                T.address_of(sWeight[1, 0]),
+            )
             for i, k in T.Parallel(block_h, half):
                 out[i, k] = rO[i, k]
             T.copy(out, staged)
@@ -364,7 +445,36 @@ def _dsa_paged_kernel(
             T.copy(staged, O[0, t, h0 : h0 + block_h, w * half : (w + 1) * half])
 
     @T.macro
-    def scorer(O, LSE, Sink, QL, QR, QT, KL, KR, KT, Rows, sScale, sInv, q_full, k_ready, k_remote, k_free, sp, t, h0, count, tx, peer, sOwn, sPeer, sWeight, s_full, x_free, x_full):  # fmt: skip
+    def scorer(
+        O,
+        LSE,
+        Sink,
+        QL,
+        QR,
+        QT,
+        KL,
+        KR,
+        KT,
+        Rows,
+        sScale,
+        sInv,
+        q_full,
+        k_ready,
+        k_remote,
+        k_free,
+        sp,
+        t,
+        h0,
+        count,
+        tx,
+        peer,
+        sOwn,
+        sPeer,
+        sWeight,
+        s_full,
+        x_free,
+        x_full,
+    ):
         """Warpgroup 0: scores, softmax and value dims [0, 256)."""
         T.set_max_nreg(scorer_regs, 1)
         rP = T.alloc_fragment([block_h, block_k], accum)
@@ -424,7 +534,30 @@ def _dsa_paged_kernel(
             T.named_barrier_arrive(sums_ready, consumer_threads)
             # Every row of sOwn is written before warpgroup 0 sends them.
             T.sync_threads(stats_ready, warpgroup)
-            merge(0, rO, out, rM, cur, keep, QL, O, LSE, Sink, KL, sOwn, sPeer, sWeight, s_full, x_free, x_full, t, h0, tx, sp, peer)  # fmt: skip
+            merge(
+                0,
+                rO,
+                out,
+                rM,
+                cur,
+                keep,
+                QL,
+                O,
+                LSE,
+                Sink,
+                KL,
+                sOwn,
+                sPeer,
+                sWeight,
+                s_full,
+                x_free,
+                x_full,
+                t,
+                h0,
+                tx,
+                sp,
+                peer,
+            )
         else:
             # A row without a live key has rL = 0: output 0, lse -inf.
             for i in T.Parallel(block_h):
@@ -438,7 +571,27 @@ def _dsa_paged_kernel(
             finish(0, rO, sInv, out, QL, O, sp, t, h0)
 
     @T.macro
-    def gather(Rows16, Scales, Indices, Table, KL, KR, KT, sScales, Rows, k_landed, src, pos, length, t, b, k0, j, base, x):  # fmt: skip
+    def gather(
+        Rows16,
+        Scales,
+        Indices,
+        Table,
+        KL,
+        KR,
+        KT,
+        sScales,
+        Rows,
+        k_landed,
+        src,
+        pos,
+        length,
+        t,
+        b,
+        k0,
+        j,
+        base,
+        x,
+    ):
         """Publish block j's rows, start its gathers, and look up the next block's rows."""
         stage = j % stages
         slot = x % block_k
@@ -453,7 +606,41 @@ def _dsa_paged_kernel(
         pos[0] = position(Indices, t, k0 + (j + 2) * block_k + slot)
 
     @T.macro
-    def mixer(O, QR, KL, KR, KT, Rows16, Scales, Indices, Table, Lens, sScales, Rows, sScale, sInv, k_landed, k_free, sp, t, b, h0, k0, count, base, peer, x, LSE, Sink, sOwn, sPeer, sWeight, s_full, x_free, x_full):  # fmt: skip
+    def mixer(
+        O,
+        QR,
+        KL,
+        KR,
+        KT,
+        Rows16,
+        Scales,
+        Indices,
+        Table,
+        Lens,
+        sScales,
+        Rows,
+        sScale,
+        sInv,
+        k_landed,
+        k_free,
+        sp,
+        t,
+        b,
+        h0,
+        k0,
+        count,
+        base,
+        peer,
+        x,
+        LSE,
+        Sink,
+        sOwn,
+        sPeer,
+        sWeight,
+        s_full,
+        x_free,
+        x_full,
+    ):
         """Warpgroup 1: gathers a block ahead and accumulates value dims [256, 512)."""
         # Equals the launch allocation, but still sets this role's register budget.
         T.set_max_nreg(mixer_regs, 0)
@@ -469,9 +656,26 @@ def _dsa_paged_kernel(
         pos[0] = position(Indices, t, k0 + block_k + x % block_k)
         if count > 0:
             gather(
-                Rows16, Scales, Indices, Table, KL, KR, KT, sScales, Rows, k_landed, src, pos,
-                length, t, b, k0, 0, base, x,
-            )  # fmt: skip
+                Rows16,
+                Scales,
+                Indices,
+                Table,
+                KL,
+                KR,
+                KT,
+                sScales,
+                Rows,
+                k_landed,
+                src,
+                pos,
+                length,
+                t,
+                b,
+                k0,
+                0,
+                base,
+                x,
+            )
         for j in T.serial(blocks):
             if j < count:
                 stage = j % stages
@@ -479,9 +683,26 @@ def _dsa_paged_kernel(
                     # Block j + 1 takes the buffer block j - 1 frees.
                     T.mbarrier_wait_parity(k_free[(j + 1) % stages], ((j + 1) // stages) % 2 ^ 1)
                     gather(
-                        Rows16, Scales, Indices, Table, KL, KR, KT, sScales, Rows, k_landed, src,
-                        pos, length, t, b, k0, j + 1, base, x,
-                    )  # fmt: skip
+                        Rows16,
+                        Scales,
+                        Indices,
+                        Table,
+                        KL,
+                        KR,
+                        KT,
+                        sScales,
+                        Rows,
+                        k_landed,
+                        src,
+                        pos,
+                        length,
+                        t,
+                        b,
+                        k0,
+                        j + 1,
+                        base,
+                        x,
+                    )
                 T.sync_threads(s_ready, consumer_threads)
                 for i, k in T.Parallel(block_h, half):
                     rO[i, k] *= sScale[stage, i]
@@ -493,7 +714,30 @@ def _dsa_paged_kernel(
             mx = T.alloc_fragment([block_h], accum)
             mine = T.alloc_fragment([block_h], accum)
             theirs = T.alloc_fragment([block_h], accum)
-            merge(1, rO, out, mx, mine, theirs, QR, O, LSE, Sink, KR, sOwn, sPeer, sWeight, s_full, x_free, x_full, t, h0, x, sp, peer)  # fmt: skip
+            merge(
+                1,
+                rO,
+                out,
+                mx,
+                mine,
+                theirs,
+                QR,
+                O,
+                LSE,
+                Sink,
+                KR,
+                sOwn,
+                sPeer,
+                sWeight,
+                s_full,
+                x_free,
+                x_full,
+                t,
+                h0,
+                x,
+                sp,
+                peer,
+            )
         else:
             finish(1, rO, sInv, out, QR, O, sp, t, h0)
 
@@ -510,9 +754,11 @@ def _dsa_paged_kernel(
         LSE: T.Tensor([parts, batch, heads, seq_len], accum),
     ):
         with T.ClusterKernel(
-            head_blocks * split, tokens, cluster_dims=(2 if pair else cluster, 1, 1),
+            head_blocks * split,
+            tokens,
+            cluster_dims=(2 if pair else cluster, 1, 1),
             threads=consumer_threads + producer_threads,
-        ) as (bx, t):  # fmt: skip
+        ) as (bx, t):
             # A pair's two CTAs are adjacent in x, as a cluster's are.
             hb = bx // split if pair else bx % head_blocks
             sp = bx % split if pair else bx // head_blocks
@@ -580,21 +826,91 @@ def _dsa_paged_kernel(
             if tx >= consumer_threads:
                 T.set_max_nreg(producer_regs, 0)
                 producer(
-                    Q, QL, QR, QT, KL, KR, sScales, q_full, k_landed, k_remote, k_ready, t, h0,
-                    count, base, peer, tx - consumer_threads,
-                )  # fmt: skip
+                    Q,
+                    QL,
+                    QR,
+                    QT,
+                    KL,
+                    KR,
+                    sScales,
+                    q_full,
+                    k_landed,
+                    k_remote,
+                    k_ready,
+                    t,
+                    h0,
+                    count,
+                    base,
+                    peer,
+                    tx - consumer_threads,
+                )
             with T.ws(0):
                 scorer(
-                    O, LSE, Sink, QL, QR, QT, KL, KR, KT, Rows, sScale, sInv, q_full, k_ready,
-                    k_remote, k_free, sp, t, h0, count, tx, peer, sOwn, sPeer, sWeight, s_full,
-                    x_free, x_full,
-                )  # fmt: skip
+                    O,
+                    LSE,
+                    Sink,
+                    QL,
+                    QR,
+                    QT,
+                    KL,
+                    KR,
+                    KT,
+                    Rows,
+                    sScale,
+                    sInv,
+                    q_full,
+                    k_ready,
+                    k_remote,
+                    k_free,
+                    sp,
+                    t,
+                    h0,
+                    count,
+                    tx,
+                    peer,
+                    sOwn,
+                    sPeer,
+                    sWeight,
+                    s_full,
+                    x_free,
+                    x_full,
+                )
             with T.ws(1):
                 mixer(
-                    O, QR, KL, KR, KT, Rows16, Scales, Indices, Table, Lens, sScales, Rows,
-                    sScale, sInv, k_landed, k_free, sp, t, b, h0, k0, count, base, peer,
-                    tx - warpgroup, LSE, Sink, sOwn, sPeer, sWeight, s_full, x_free, x_full,
-                )  # fmt: skip
+                    O,
+                    QR,
+                    KL,
+                    KR,
+                    KT,
+                    Rows16,
+                    Scales,
+                    Indices,
+                    Table,
+                    Lens,
+                    sScales,
+                    Rows,
+                    sScale,
+                    sInv,
+                    k_landed,
+                    k_free,
+                    sp,
+                    t,
+                    b,
+                    h0,
+                    k0,
+                    count,
+                    base,
+                    peer,
+                    tx - warpgroup,
+                    LSE,
+                    Sink,
+                    sOwn,
+                    sPeer,
+                    sWeight,
+                    s_full,
+                    x_free,
+                    x_full,
+                )
             if cluster == 2 or pair:
                 # Neither CTA exits while the peer may still write into it.
                 T.cluster_arrive()
@@ -675,9 +991,20 @@ class DSAPagedKernelBase(Kernel, DSAPagedFwdInterface):
         return split
 
     def __init__(
-        self, batch, seq_len, heads, topk, page_size, split, sm_scale, device_index=None, *,
-        bf16=False, tail=64, sink=False,
-    ):  # fmt: skip
+        self,
+        batch,
+        seq_len,
+        heads,
+        topk,
+        page_size,
+        split,
+        sm_scale,
+        device_index=None,
+        *,
+        bf16=False,
+        tail=64,
+        sink=False,
+    ):
         super().__init__(device_index=device_index)
         self.batch, self.seq_len, self.heads = batch, seq_len, heads
         self.split = split
@@ -713,9 +1040,13 @@ class DSAPagedKernelBase(Kernel, DSAPagedFwdInterface):
 
     def forward(self, q, kv_cache, block_table, cache_seqlens, indices, attn_sink=None):
         self._require_devices(
-            q=q, kv_cache=kv_cache, block_table=block_table, cache_seqlens=cache_seqlens,
-            indices=indices, attn_sink=attn_sink,
-        )  # fmt: skip
+            q=q,
+            kv_cache=kv_cache,
+            block_table=block_table,
+            cache_seqlens=cache_seqlens,
+            indices=indices,
+            attn_sink=attn_sink,
+        )
         # The kernel addresses the cache's bfloat16 view with int32 offsets.
         if kv_cache.nbytes // 2 >= 2**31:
             raise ValueError(

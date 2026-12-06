@@ -75,14 +75,25 @@ def test_kda_fwd_bench(case) -> None:
 
         def fla_pool(q, k, v, g, beta, pool, cu, cu_cpu, a_log, dt_bias, slots, accepted):
             return recurrent_fla(
-                q, k, v, g, beta, A_log=a_log, dt_bias=dt_bias, scale=scale, initial_state=pool,
+                q,
+                k,
+                v,
+                g,
+                beta,
+                A_log=a_log,
+                dt_bias=dt_bias,
+                scale=scale,
+                initial_state=pool,
                 use_qk_l2norm_in_kernel=params["use_qk_l2norm_in_kernel"],
                 use_gate_in_kernel=params["use_gate_in_kernel"],
                 use_beta_sigmoid_in_kernel=params["use_beta_sigmoid_in_kernel"],
-                allow_neg_eigval=params["allow_neg_eigval"], lower_bound=params["lower_bound"],
-                state_v_first=params["state_v_first"], cu_seqlens=cu, ssm_state_indices=slots,
+                allow_neg_eigval=params["allow_neg_eigval"],
+                lower_bound=params["lower_bound"],
+                state_v_first=params["state_v_first"],
+                cu_seqlens=cu,
+                ssm_state_indices=slots,
                 num_accepted_tokens=accepted,
-            )  # fmt: skip
+            )
     else:
 
         def fla_pool(q, k, v, g, beta, pool, cu, cu_cpu, a_log, dt_bias, slots, _accepted):
@@ -113,18 +124,33 @@ def test_kda_fwd_bench(case) -> None:
 
         def run():
             o, _ = recurrent(
-                q, k, v, g, beta, scale=scale, initial_state=lines,
-                use_qk_l2norm_in_kernel=l2norm, ssm_state_indices=line_of,
-            )  # fmt: skip
+                q,
+                k,
+                v,
+                g,
+                beta,
+                scale=scale,
+                initial_state=lines,
+                use_qk_l2norm_in_kernel=l2norm,
+                ssm_state_indices=line_of,
+            )
             return o, lines[1:]
     else:
         chunk = vllm_op("chunk_kda", module=kda_ops)
 
         def run():
             o, final = chunk(
-                q, k, values, decay, beta, scale=scale, initial_state=lines[line_of],
-                output_final_state=True, use_qk_l2norm_in_kernel=l2norm, cu_seqlens=cu,
-            )  # fmt: skip
+                q,
+                k,
+                values,
+                decay,
+                beta,
+                scale=scale,
+                initial_state=lines[line_of],
+                output_final_state=True,
+                use_qk_l2norm_in_kernel=l2norm,
+                cu_seqlens=cu,
+            )
             lines[line_of] = final
             return o, lines[1:]
 
@@ -152,9 +178,16 @@ def test_kda_fwd_bench(case) -> None:
 
         def kimi():
             o, _ = packed(
-                mixed_qkv=mixed, raw_g=raw, raw_beta=step, A_log=rates, dt_bias=zeros,
-                lower_bound=None, initial_state=lines, state_indices=line_of, scale=scale,
-            )  # fmt: skip
+                mixed_qkv=mixed,
+                raw_g=raw,
+                raw_beta=step,
+                A_log=rates,
+                dt_bias=zeros,
+                lower_bound=None,
+                initial_state=lines,
+                state_indices=line_of,
+                scale=scale,
+            )
             return o.reshape(v.shape), lines[1:]
     else:
         baseline_module("vllm._flashkda_C", "vllm")
@@ -172,9 +205,21 @@ def test_kda_fwd_bench(case) -> None:
 
         def kimi():
             flash.fwd(
-                q, k, v, raw, step, scale, out, workspace, rates, zeros.view(heads, dim), lower,
-                lines[line_of], final, cu,
-            )  # fmt: skip
+                q,
+                k,
+                v,
+                raw,
+                step,
+                scale,
+                out,
+                workspace,
+                rates,
+                zeros.view(heads, dim),
+                lower,
+                lines[line_of],
+                final,
+                cu,
+            )
             lines[line_of] = final
             return out, lines[1:]
 

@@ -348,10 +348,13 @@ def _mla_seesaw_program(
         """Ask L2 for ``count`` rows of ``width`` 16-bit columns, from row ``row0``."""
         T.evaluate(
             T.call_extern(
-                "handle", "tileops::bulk_prefetch_l2", base.data,
-                T.Cast("int64", row0) * width * 2, T.Cast("uint32", count * width * 2),
+                "handle",
+                "tileops::bulk_prefetch_l2",
+                base.data,
+                T.Cast("int64", row0) * width * 2,
+                T.Cast("uint32", count * width * 2),
             )
-        )  # fmt: skip
+        )
 
     @T.macro
     def prefetch(KV, KP, Table, b, t, L):
@@ -367,10 +370,13 @@ def _mla_seesaw_program(
                 k0 = tile_row(Table, b, t, j * piece)
                 T.evaluate(
                     T.call_extern(
-                        "handle", "tileops::bulk_prefetch_l2", KV.data,
-                        T.Cast("int64", k0) * row_bytes, T.uint32(piece * row_bytes),
+                        "handle",
+                        "tileops::bulk_prefetch_l2",
+                        KV.data,
+                        T.Cast("int64", k0) * row_bytes,
+                        T.uint32(piece * row_bytes),
                     )
-                )  # fmt: skip
+                )
         else:
             for j in T.unroll(pages_per_tile):
                 # The tile's keys on its j-th page: [lo, hi).
@@ -381,11 +387,13 @@ def _mla_seesaw_program(
                     k0 = tile_row(Table, b, t, lo - t * block_n)
                     T.evaluate(
                         T.call_extern(
-                            "handle", "tileops::bulk_prefetch_l2", KV.data,
+                            "handle",
+                            "tileops::bulk_prefetch_l2",
+                            KV.data,
                             T.Cast("int64", k0) * row_bytes,
                             T.Cast("uint32", (hi - lo) * row_bytes),
                         )
-                    )  # fmt: skip
+                    )
 
     @T.macro
     def load_tile(KV, KP, Table, Kl, Kr, Kp, kready, s, b, t):

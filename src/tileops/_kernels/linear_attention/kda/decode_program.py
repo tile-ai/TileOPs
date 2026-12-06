@@ -153,9 +153,25 @@ def decode_program(
 
         @T.macro
         def advance_value_major(
-            q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv, tx,
+            q,
+            k,
+            v,
+            g,
+            beta,
+            o,
+            ht,
+            a_log,
+            dt_bias,
+            trow,
+            tcol,
+            slots,
+            iseq,
+            slot,
+            ih,
+            ihv,
+            tx,
             tile,
-        ):  # fmt: skip
+        ):
             """Advance the block's value rows by the token at (*trow*, *tcol*), write them to
             the state row of its *slot* and its output columns to ``o``."""
             row, rank, q_s, k_s, d_s, state = tile
@@ -248,9 +264,25 @@ def decode_program(
 
         @T.macro
         def advance_key_major(
-            q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv, tx,
+            q,
+            k,
+            v,
+            g,
+            beta,
+            o,
+            ht,
+            a_log,
+            dt_bias,
+            trow,
+            tcol,
+            slots,
+            iseq,
+            slot,
+            ih,
+            ihv,
+            tx,
             tile,
-        ):  # fmt: skip
+        ):
             """Advance the block's column runs by the token at (*trow*, *tcol*), write them to
             the state row of its *slot* and its output columns to ``o``."""
             lane, rank, v0, q_s, k_s, d_s, part_s, state, part, written = tile
@@ -300,19 +332,67 @@ def decode_program(
 
         @T.macro
         def advance(
-            q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv, tx,
+            q,
+            k,
+            v,
+            g,
+            beta,
+            o,
+            ht,
+            a_log,
+            dt_bias,
+            trow,
+            tcol,
+            slots,
+            iseq,
+            slot,
+            ih,
+            ihv,
+            tx,
             tile,
-        ):  # fmt: skip
+        ):
             if state_v_first:
                 advance_value_major(
-                    q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv,
-                    tx, tile,
-                )  # fmt: skip
+                    q,
+                    k,
+                    v,
+                    g,
+                    beta,
+                    o,
+                    ht,
+                    a_log,
+                    dt_bias,
+                    trow,
+                    tcol,
+                    slots,
+                    iseq,
+                    slot,
+                    ih,
+                    ihv,
+                    tx,
+                    tile,
+                )
             else:
                 advance_key_major(
-                    q, k, v, g, beta, o, ht, a_log, dt_bias, trow, tcol, slots, iseq, slot, ih, ihv,
-                    tx, tile,
-                )  # fmt: skip
+                    q,
+                    k,
+                    v,
+                    g,
+                    beta,
+                    o,
+                    ht,
+                    a_log,
+                    dt_bias,
+                    trow,
+                    tcol,
+                    slots,
+                    iseq,
+                    slot,
+                    ih,
+                    ihv,
+                    tx,
+                    tile,
+                )
 
         @T.macro
         def compute(q, k, v, g, beta, h0, o, ht, a_log, dt_bias, slots, accepted, offsets):
@@ -362,18 +442,49 @@ def decode_program(
                             # The previous token's lanes have read the rows this one overwrites.
                             T.sync_threads()
                             advance(
-                                q, k, v, g, beta, o, ht, a_log, dt_bias, 0 if varlen else iseq,
-                                first + t, slots, iseq, T.cast(slots[iseq, t], "int64"), ih,
-                                ihv, tx, tile,
-                            )  # fmt: skip
+                                q,
+                                k,
+                                v,
+                                g,
+                                beta,
+                                o,
+                                ht,
+                                a_log,
+                                dt_bias,
+                                0 if varlen else iseq,
+                                first + t,
+                                slots,
+                                iseq,
+                                T.cast(slots[iseq, t], "int64"),
+                                ih,
+                                ihv,
+                                tx,
+                                tile,
+                            )
                 else:
                     # The state loads go out first, so they are in flight while the block forms
                     # its query, key and decay rows.
                     load(h0, slots, None, iseq, ihv, tile)
                     advance(
-                        q, k, v, g, beta, o, ht, a_log, dt_bias, 0, iseq, slots, iseq, None, ih,
-                        ihv, tx, tile,
-                    )  # fmt: skip
+                        q,
+                        k,
+                        v,
+                        g,
+                        beta,
+                        o,
+                        ht,
+                        a_log,
+                        dt_bias,
+                        0,
+                        iseq,
+                        slots,
+                        iseq,
+                        None,
+                        ih,
+                        ihv,
+                        tx,
+                        tile,
+                    )
 
         state_shape = [num_seqs, HV, V, K] if state_v_first else [num_seqs, HV, K, V]
         pool_shape = [T.dynamic("pool"), *state_shape[1:]]

@@ -150,7 +150,7 @@ class VarlenKernel(Kernel, GQAVarlenFwdInterface):
                 rope_layout,
                 self.rotated_dtype_str,
                 self.rope_table_dtype_str,
-            )  # fmt: skip
+            )
             if fuse_rope
             else None
         )

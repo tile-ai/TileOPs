@@ -150,8 +150,10 @@ def _exchange_fits(log_n: int, slots: int) -> bool:
 
 def _distinct(weights: list, unit: int, groups: int) -> bool:
     """Whether every 0/1 sum of *weights* lands in its own (word // unit) % groups."""
-    hit = {(sum(w for i, w in enumerate(weights) if c >> i & 1) // unit) % groups
-           for c in range(1 << len(weights))}  # fmt: skip
+    hit = {
+        (sum(w for i, w in enumerate(weights) if c >> i & 1) // unit) % groups
+        for c in range(1 << len(weights))
+    }
     return len(hit) == 1 << len(weights)
 
 

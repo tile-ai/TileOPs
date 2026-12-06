@@ -46,10 +46,29 @@ __all__ = ["GQAPagedFP8WSKernel"]
     ],
 )
 def _gqa_paged_fp8_ws_kernel(
-    batch, heads, heads_kv, dim, page_size, max_pages_per_req, is_causal, sm_scale, softcap,
-    dtype, q_dtype, per_request_kv_scale, block_n, stages, cstages, num_ctas, split_small,
-    split_chunks, row_sums, item_meta_words, sum_cols, split_min_tiles,
-):  # fmt: skip
+    batch,
+    heads,
+    heads_kv,
+    dim,
+    page_size,
+    max_pages_per_req,
+    is_causal,
+    sm_scale,
+    softcap,
+    dtype,
+    q_dtype,
+    per_request_kv_scale,
+    block_n,
+    stages,
+    cstages,
+    num_ctas,
+    split_small,
+    split_chunks,
+    row_sums,
+    item_meta_words,
+    sum_cols,
+    split_min_tiles,
+):
     """A persistent CTA per SM: a TMA warp and three converting warps feed two consumers."""
     fp8_dtype = "float8_e4m3fn"
     q_fp8 = q_dtype != dtype
@@ -148,10 +167,37 @@ def _gqa_paged_fp8_ws_kernel(
 
     @T.macro
     def kv_step(
-        q_tile, Ks, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm, smp, alpha, ss,
-        red, logsum, my_bar, nxt_bar, k, n, q0, wg, align, kv_len, tail: bool, item_scale,
-        qk_descale, ones, acc_l, anchor,
-    ):  # fmt: skip
+        q_tile,
+        Ks,
+        Vs,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        acc_s,
+        pcast,
+        acc_o,
+        sm,
+        smp,
+        alpha,
+        ss,
+        red,
+        logsum,
+        my_bar,
+        nxt_bar,
+        k,
+        n,
+        q0,
+        wg,
+        align,
+        kv_len,
+        tail: bool,
+        item_scale,
+        qk_descale,
+        ones,
+        acc_l,
+        anchor,
+    ):
         """QK of key tile k overlapped with PV of tile k - 1; n counts tiles across items."""
         sk = n % kstages
         svp = (n - 1) % cstages
@@ -278,10 +324,33 @@ def _gqa_paged_fp8_ws_kernel(
 
     @T.macro
     def producer(
-        Q, K, V, CuQ, cache_seqlens, page_table, Sched, Qs, Kr, Vr, item_slot, valid, q_bar,
-        qfree, kr_ready, kr_free, vr_ready, vr_free, total, tile_cum, lo, hi, request, q_row,
-        meta, lane,
-    ):  # fmt: skip
+        Q,
+        K,
+        V,
+        CuQ,
+        cache_seqlens,
+        page_table,
+        Sched,
+        Qs,
+        Kr,
+        Vr,
+        item_slot,
+        valid,
+        q_bar,
+        qfree,
+        kr_ready,
+        kr_free,
+        vr_ready,
+        vr_free,
+        total,
+        tile_cum,
+        lo,
+        hi,
+        request,
+        q_row,
+        meta,
+        lane,
+    ):
         """Claim work items until none remain; load each one's Q, then its key tiles."""
         issued = T.alloc_var("int32", init=0)
         loaded = T.alloc_var("int32", init=0)
@@ -359,8 +428,22 @@ def _gqa_paged_fp8_ws_kernel(
         )
 
     @T.macro
-    def converter(Kr, Vr, Kc, Vc, valid, kr_ready, kr_free, kc_ready, kc_free, vr_ready,
-                  vr_free, vc_ready, vc_free, t):  # fmt: skip
+    def converter(
+        Kr,
+        Vr,
+        Kc,
+        Vc,
+        valid,
+        kr_ready,
+        kr_free,
+        kc_ready,
+        kc_free,
+        vr_ready,
+        vr_free,
+        vc_ready,
+        vc_free,
+        t,
+    ):
         """Convert each landed tile into the consumers' 16-bit stage until the stop mark."""
         n = T.alloc_var("int32", init=0)
         running = T.alloc_var("int32", init=1)
@@ -392,11 +475,44 @@ def _gqa_paged_fp8_ws_kernel(
 
     @T.macro
     def split_item(
-        wg: int, q_frag, Ks, Vs, O, kready, kfree, vready, vfree, mrg, mrg_o, acc_s, pcast,
-        acc_o, sm, smp, alpha, ss, red, logsum, kv_head, q_start, q_len, kv_len, eff, done,
-        item_scale, qk_descale, v_descale, req, first, chunks, chunk, Part, PartML, Arrive,
+        wg: int,
+        q_frag,
+        Ks,
+        Vs,
+        O,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        mrg,
+        mrg_o,
+        acc_s,
+        pcast,
+        acc_o,
+        sm,
+        smp,
+        alpha,
+        ss,
+        red,
+        logsum,
+        kv_head,
+        q_start,
+        q_len,
+        kv_len,
+        eff,
+        done,
+        item_scale,
+        qk_descale,
+        v_descale,
+        req,
+        first,
+        chunks,
+        chunk,
+        Part,
+        PartML,
+        Arrive,
         item_slot,
-    ):  # fmt: skip
+    ):
         """Both warpgroups attend one request's rows, at most 64, held position-major in
         ``q_frag``, over one run of its key tiles: warpgroup *wg* scans tiles wg, wg + 2, ...
         and arrives on the others' barriers so that their phases stay shared; warpgroup 1
@@ -534,9 +650,30 @@ def _gqa_paged_fp8_ws_kernel(
 
     @T.macro
     def consumer(
-        wg: int, Q, Qs, Ks, Vs, O, QS, KS, VS, item_slot, q_bar, qfree, kready, kfree, vready,
-        vfree, meta, mrg, mrg_o, Part, PartML, Arrive, ones,
-    ):  # fmt: skip
+        wg: int,
+        Q,
+        Qs,
+        Ks,
+        Vs,
+        O,
+        QS,
+        KS,
+        VS,
+        item_slot,
+        q_bar,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        meta,
+        mrg,
+        mrg_o,
+        Part,
+        PartML,
+        Arrive,
+        ones,
+    ):
         """Consumer warpgroup *wg*: rows ``wg*64`` onward of each claimed item's tile."""
         # 2 x 128 x 224 + 128 x 56 registers: the 64512 the multiprocessor grants.
         T.set_max_nreg(224, 1)
@@ -627,12 +764,44 @@ def _gqa_paged_fp8_ws_kernel(
                 T.named_barrier_arrive(1, consumers)  # let warpgroup 0 go first
             if split == 1:
                 split_item(
-                    wg, q_frag, Ks, Vs, O, kready, kfree, vready, vfree, mrg, mrg_o, acc_s,
-                    pcast, acc_o, sm, smp, alpha, ss, red, logsum, kv_head, q_start, q_len,
-                    kv_len, eff, done, item_scale, qk_descale, v_descale, req,
-                    meta[7] if runs else 0, meta[8] if runs else 1, meta[9] if runs else 0, Part,
-                    PartML, Arrive, item_slot,
-                )  # fmt: skip
+                    wg,
+                    q_frag,
+                    Ks,
+                    Vs,
+                    O,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    mrg,
+                    mrg_o,
+                    acc_s,
+                    pcast,
+                    acc_o,
+                    sm,
+                    smp,
+                    alpha,
+                    ss,
+                    red,
+                    logsum,
+                    kv_head,
+                    q_start,
+                    q_len,
+                    kv_len,
+                    eff,
+                    done,
+                    item_scale,
+                    qk_descale,
+                    v_descale,
+                    req,
+                    meta[7] if runs else 0,
+                    meta[8] if runs else 1,
+                    meta[9] if runs else 0,
+                    Part,
+                    PartML,
+                    Arrive,
+                    item_slot,
+                )
             else:
                 # Key tile 0: QK and softmax only.
                 s0 = done % kstages
@@ -671,16 +840,50 @@ def _gqa_paged_fp8_ws_kernel(
                 step = (Ks, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm, smp)
                 for k in T.serial(1, T.max(1, full)):
                     kv_step(
-                        q_frag, *step, alpha, ss, red, logsum, my_bar, nxt_bar,
-                        k, done + k, q0, wg, align, kv_len, False, item_scale, qk_descale, ones,
-                        acc_l, mrg_o,  # anchor store: the idle split handover
-                    )  # fmt: skip
+                        q_frag,
+                        *step,
+                        alpha,
+                        ss,
+                        red,
+                        logsum,
+                        my_bar,
+                        nxt_bar,
+                        k,
+                        done + k,
+                        q0,
+                        wg,
+                        align,
+                        kv_len,
+                        False,
+                        item_scale,
+                        qk_descale,
+                        ones,
+                        acc_l,
+                        mrg_o,  # anchor store: the idle split handover
+                    )
                 for k in T.serial(T.max(1, full), eff):
                     kv_step(
-                        q_frag, *step, alpha, ss, red, logsum, my_bar, nxt_bar,
-                        k, done + k, q0, wg, align, kv_len, True, item_scale, qk_descale, ones,
-                        acc_l, mrg_o,
-                    )  # fmt: skip
+                        q_frag,
+                        *step,
+                        alpha,
+                        ss,
+                        red,
+                        logsum,
+                        my_bar,
+                        nxt_bar,
+                        k,
+                        done + k,
+                        q0,
+                        wg,
+                        align,
+                        kv_len,
+                        True,
+                        item_scale,
+                        qk_descale,
+                        ones,
+                        acc_l,
+                        mrg_o,
+                    )
 
                 # PV of the last tile.
                 svp = (done + eff - 1) % cstages
@@ -796,19 +999,74 @@ def _gqa_paged_fp8_ws_kernel(
                 T.set_max_nreg(56, 0)  # the producer warpgroup only copies and converts
             if tx >= consumers and tx < consumers + 32:
                 producer(
-                    Q, K, V, CuQ, cache_seqlens, page_table, Sched, se_Qs, sf_Kr, sh_Vr,
-                    sb_item_slot, sd_valid, q_bar, qfree, kr_ready, kr_free, vr_ready, vr_free,
-                    sa_tile_cum[batch] * heads_kv, sa_tile_cum, lo, hi, request, q_row, meta,
+                    Q,
+                    K,
+                    V,
+                    CuQ,
+                    cache_seqlens,
+                    page_table,
+                    Sched,
+                    se_Qs,
+                    sf_Kr,
+                    sh_Vr,
+                    sb_item_slot,
+                    sd_valid,
+                    q_bar,
+                    qfree,
+                    kr_ready,
+                    kr_free,
+                    vr_ready,
+                    vr_free,
+                    sa_tile_cum[batch] * heads_kv,
+                    sa_tile_cum,
+                    lo,
+                    hi,
+                    request,
+                    q_row,
+                    meta,
                     tx - consumers,
-                )  # fmt: skip
+                )
             if tx >= consumers + 32:
                 converter(
-                    sf_Kr, sh_Vr, si_Kc, sj_Vc, sd_valid, kr_ready, kr_free, kc_ready, kc_free,
-                    vr_ready, vr_free, vc_ready, vc_free, tx - consumers - 32,
-                )  # fmt: skip
-            args = (Q, se_Qs, si_Kc, sj_Vc, O, QS, KS, VS, sb_item_slot, q_bar, qfree, kc_ready,
-                    kc_free, vc_ready, vc_free, meta, sc_mrg, sg_mrg_o, Part, PartML, Arrive,
-                    sk_ones)  # fmt: skip
+                    sf_Kr,
+                    sh_Vr,
+                    si_Kc,
+                    sj_Vc,
+                    sd_valid,
+                    kr_ready,
+                    kr_free,
+                    kc_ready,
+                    kc_free,
+                    vr_ready,
+                    vr_free,
+                    vc_ready,
+                    vc_free,
+                    tx - consumers - 32,
+                )
+            args = (
+                Q,
+                se_Qs,
+                si_Kc,
+                sj_Vc,
+                O,
+                QS,
+                KS,
+                VS,
+                sb_item_slot,
+                q_bar,
+                qfree,
+                kc_ready,
+                kc_free,
+                vc_ready,
+                vc_free,
+                meta,
+                sc_mrg,
+                sg_mrg_o,
+                Part,
+                PartML,
+                Arrive,
+                sk_ones,
+            )
             with T.ws(0):
                 consumer(0, *args)
             with T.ws(1):

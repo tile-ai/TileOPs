@@ -382,10 +382,18 @@ class TestBytesOracle:
             self._nsa_forward_case(_manifest_call("NSAVarlenFwdOp", dict(row, is_causal=is_causal)))
         # Decode over cached keys: each request's queries are the last of its keys.
         decode = {
-            "T_kv": 22, "H": 16, "H_kv": 1, "D": 64, "SEL": 2, "block_size": 4,
-            "seq_lens": [1, 2], "kv_lens": [9, 13], "some": ["cu_seqlens_k"],
-            "label": "decode", "dtype_cases": [{"T": "float16"}],
-        }  # fmt: skip
+            "T_kv": 22,
+            "H": 16,
+            "H_kv": 1,
+            "D": 64,
+            "SEL": 2,
+            "block_size": 4,
+            "seq_lens": [1, 2],
+            "kv_lens": [9, 13],
+            "some": ["cu_seqlens_k"],
+            "label": "decode",
+            "dtype_cases": [{"T": "float16"}],
+        }
         for is_causal in (True, False):
             call = _manifest_call("NSAVarlenFwdOp", dict(decode, is_causal=is_causal))
             self._nsa_forward_case(call)

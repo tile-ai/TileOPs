@@ -32,9 +32,24 @@ __all__ = ["DSADecodeWSKernel"]
     ],
 )
 def _dsa_decode_ws_kernel(
-    batch, seq_len, seq_len_kv, heads, dim, tail_dim, topk, kv_stride, q_start, kv_group,
-    sm_scale, dtype, is_causal, has_sink, ctas, skip, split,
-):  # fmt: skip
+    batch,
+    seq_len,
+    seq_len_kv,
+    heads,
+    dim,
+    tail_dim,
+    topk,
+    kv_stride,
+    q_start,
+    kv_group,
+    sm_scale,
+    dtype,
+    is_causal,
+    has_sink,
+    ctas,
+    skip,
+    split,
+):
     """One work item per (token, 64-head block); the selected keys are taken in block pairs.
 
     A slot is live when its index is in ``[0, seq_len_kv)`` and, if *is_causal*, within
@@ -165,7 +180,22 @@ def _dsa_decode_ws_kernel(
             )
 
     @T.macro
-    def load_part(dst, dst_tail, with_tail, col0, src_rows, live_rows, blk, KV, b, g, group, lane, k_ready, part):  # fmt: skip
+    def load_part(
+        dst,
+        dst_tail,
+        with_tail,
+        col0,
+        src_rows,
+        live_rows,
+        blk,
+        KV,
+        b,
+        g,
+        group,
+        lane,
+        k_ready,
+        part,
+    ):
         """Gather block `blk`'s value dims from `col0`, and its key tail, then mark `part`."""
         for r in T.unroll(block_k // rows_per_pass):
             row = rows_per_pass * r + group
@@ -174,13 +204,48 @@ def _dsa_decode_ws_kernel(
             )
             if with_tail and has_tail:
                 copy_cols(
-                    dst_tail, row, KV, b, src_rows[blk, r], g, dim, tail_atoms, lane,
+                    dst_tail,
+                    row,
+                    KV,
+                    b,
+                    src_rows[blk, r],
+                    g,
+                    dim,
+                    tail_atoms,
+                    lane,
                     live_rows[blk, r],
-                )  # fmt: skip
+                )
         T.cp_async_barrier_noinc(k_ready[part])
 
     @T.macro
-    def gather_pair(pair, odd, phase, odd_phase, Indices, KV, K0L, K0R, K0T, K1L, K1R, K1T, Bias, k_ready, k_free, bias_ready, src_rows, live_rows, b, s, g, limit, off, group, lane, p):  # fmt: skip
+    def gather_pair(
+        pair,
+        odd,
+        phase,
+        odd_phase,
+        Indices,
+        KV,
+        K0L,
+        K0R,
+        K0T,
+        K1L,
+        K1R,
+        K1T,
+        Bias,
+        k_ready,
+        k_free,
+        bias_ready,
+        src_rows,
+        live_rows,
+        b,
+        s,
+        g,
+        limit,
+        off,
+        group,
+        lane,
+        p,
+    ):
         """Gather pair `pair`'s parts, its odd block's only when `odd`, and its mask."""
         # A dead row names row 0 and is zero-filled; its bias makes it weigh nothing.
         for blk in T.unroll(2):
@@ -197,9 +262,21 @@ def _dsa_decode_ws_kernel(
         if odd:
             T.mbarrier_wait_parity(k_free[part_1r], odd_phase ^ 1)
             load_part(
-                K1R, K1T, True, half, src_rows, live_rows, 1, KV, b, g, group, lane, k_ready,
+                K1R,
+                K1T,
+                True,
+                half,
+                src_rows,
+                live_rows,
+                1,
+                KV,
+                b,
+                g,
+                group,
+                lane,
+                k_ready,
                 part_1r,
-            )  # fmt: skip
+            )
         T.mbarrier_wait_parity(k_free[part_0r], phase ^ 1)
         load_part(
             K0R, K0T, True, half, src_rows, live_rows, 0, KV, b, g, group, lane, k_ready, part_0r
@@ -207,9 +284,21 @@ def _dsa_decode_ws_kernel(
         T.mbarrier_wait_parity(k_free[part_1l], phase ^ 1)
         if odd:
             load_part(
-                K1L, K1T, False, 0, src_rows, live_rows, 1, KV, b, g, group, lane, k_ready,
+                K1L,
+                K1T,
+                False,
+                0,
+                src_rows,
+                live_rows,
+                1,
+                KV,
+                b,
+                g,
+                group,
+                lane,
+                k_ready,
                 part_1l,
-            )  # fmt: skip
+            )
         # Bias is rewritten after the K1L free wait, which follows every read of the
         # previous pair's mask. Thread p masks slot p; the producer has 2 * block_k threads.
         idx = slot_index(Indices, b, s, g, off + 2 * pair * block_k + p)
@@ -218,12 +307,58 @@ def _dsa_decode_ws_kernel(
         T.mbarrier_arrive(bias_ready[0])
 
     @T.macro
-    def gather_pairs(taken, done, done_odd, Indices, KV, K0L, K0R, K0T, K1L, K1R, K1T, Bias, k_ready, k_free, bias_ready, src_rows, live_rows, b, s, g, limit, off, group, lane, p):  # fmt: skip
+    def gather_pairs(
+        taken,
+        done,
+        done_odd,
+        Indices,
+        KV,
+        K0L,
+        K0R,
+        K0T,
+        K1L,
+        K1R,
+        K1T,
+        Bias,
+        k_ready,
+        k_free,
+        bias_ready,
+        src_rows,
+        live_rows,
+        b,
+        s,
+        g,
+        limit,
+        off,
+        group,
+        lane,
+        p,
+    ):
         """Gather an item's pairs, `taken` blocks of them."""
         fixed = (
-            Indices, KV, K0L, K0R, K0T, K1L, K1R, K1T, Bias, k_ready, k_free, bias_ready,
-            src_rows, live_rows, b, s, g, limit, off, group, lane, p,
-        )  # fmt: skip
+            Indices,
+            KV,
+            K0L,
+            K0R,
+            K0T,
+            K1L,
+            K1R,
+            K1T,
+            Bias,
+            k_ready,
+            k_free,
+            bias_ready,
+            src_rows,
+            live_rows,
+            b,
+            s,
+            g,
+            limit,
+            off,
+            group,
+            lane,
+            p,
+        )
         for pair in T.serial(T.ceildiv(taken, 2)):
             gather_pair(
                 pair, has_odd(pair, taken), (done + pair) % 2, (done_odd + pair) % 2, *fixed
@@ -255,7 +390,32 @@ def _dsa_decode_ws_kernel(
             T.mbarrier_arrive(live_ready[0])
 
     @T.macro
-    def producer(Q, KV, Indices, QL, QR, QT, K0L, K0R, K0T, K1L, K1R, K1T, Bias, sLive, q_full, q_free, live_ready, k_ready, k_free, bias_ready, cta, off, own, p):  # fmt: skip
+    def producer(
+        Q,
+        KV,
+        Indices,
+        QL,
+        QR,
+        QT,
+        K0L,
+        K0R,
+        K0T,
+        K1L,
+        K1R,
+        K1T,
+        Bias,
+        sLive,
+        q_full,
+        q_free,
+        live_ready,
+        k_ready,
+        k_free,
+        bias_ready,
+        cta,
+        off,
+        own,
+        p,
+    ):
         """Per item: load Q, find the row's last live slot, then gather the pairs up to it.
 
         An item's count is published only after the consumers have scored the previous item's
@@ -285,13 +445,17 @@ def _dsa_decode_ws_kernel(
                 # TMA spares the registers a persistent producer's item loop needs. Q is read
                 # once: it leaves L2 first, ahead of the keys other rows gather.
                 T.tma_copy(
-                    Q[b, s, h0 : h0 + block_h, 0:half], QL, barrier=q_full[0],
+                    Q[b, s, h0 : h0 + block_h, 0:half],
+                    QL,
+                    barrier=q_full[0],
                     eviction_policy="evict_first",
-                )  # fmt: skip
+                )
                 T.tma_copy(
-                    Q[b, s, h0 : h0 + block_h, half:dim], QR, barrier=q_full[0],
+                    Q[b, s, h0 : h0 + block_h, half:dim],
+                    QR,
+                    barrier=q_full[0],
                     eviction_policy="evict_first",
-                )  # fmt: skip
+                )
                 T.mbarrier_arrive(q_full[0])
             else:
                 for r in T.unroll(block_h // rows_per_pass):
@@ -308,9 +472,32 @@ def _dsa_decode_ws_kernel(
             else:
                 taken = own
             gather_pairs(
-                taken, done, done_odd, Indices, KV, K0L, K0R, K0T, K1L, K1R, K1T, Bias, k_ready,
-                k_free, bias_ready, src_rows, live_rows, b, s, g, limit, off, group, lane, p,
-            )  # fmt: skip
+                taken,
+                done,
+                done_odd,
+                Indices,
+                KV,
+                K0L,
+                K0R,
+                K0T,
+                K1L,
+                K1R,
+                K1T,
+                Bias,
+                k_ready,
+                k_free,
+                bias_ready,
+                src_rows,
+                live_rows,
+                b,
+                s,
+                g,
+                limit,
+                off,
+                group,
+                lane,
+                p,
+            )
             if persistent:
                 done = done + T.ceildiv(taken, 2)
                 done_odd = done_odd + taken // 2
@@ -446,7 +633,29 @@ def _dsa_decode_ws_kernel(
         store_tiles(half, X0, X1, S0, S1, O, b, s, h0)
 
     @T.macro
-    def merge(w, rank, rO, rM, rL, sL, out, stage, Sinks, O, b, s, h0, sOwn, sPeer, sWeight, QL, QR, s_full, x_free, x_full):  # fmt: skip
+    def merge(
+        w,
+        rank,
+        rO,
+        rM,
+        rL,
+        sL,
+        out,
+        stage,
+        Sinks,
+        O,
+        b,
+        s,
+        h0,
+        sOwn,
+        sPeer,
+        sWeight,
+        QL,
+        QR,
+        s_full,
+        x_free,
+        x_full,
+    ):
         """Consumer `w` of a CTA pair after its last block. The consumer of the value dims
         this CTA stores (`w == rank`) weighs them and the peer's by each CTA's share of the
         merged softmax, adds and stores them; the other sends its own to the peer, with the
@@ -488,10 +697,15 @@ def _dsa_decode_ws_kernel(
             T.sync_threads(staged_ready + w, warpgroup)
             T.mbarrier_wait_parity(x_full[0], 0)
             T.call_extern(
-                "handle", "tileops::merge_frag128_halves", rO.data, T.address_of(QL[0, 0]),
-                T.address_of(QR[0, 0]), x, T.address_of(sWeight[0, 0]),
+                "handle",
+                "tileops::merge_frag128_halves",
+                rO.data,
+                T.address_of(QL[0, 0]),
+                T.address_of(QR[0, 0]),
+                x,
+                T.address_of(sWeight[0, 0]),
                 T.address_of(sWeight[1, 0]),
-            )  # fmt: skip
+            )
             for i, j in T.Parallel(block_h, half):
                 out[i, j] = rO[i, j]
             T.copy(out, stage)
@@ -506,17 +720,55 @@ def _dsa_decode_ws_kernel(
             T.sync_threads(staged_ready + w, warpgroup)
             if x < block_h:
                 T.call_extern(
-                    "handle", "tileops::send_partial2", T.address_of(sPeer[x, 0]),
-                    T.address_of(s_full[0]), peer, sOwn[0, x], sOwn[1, x],
-                )  # fmt: skip
+                    "handle",
+                    "tileops::send_partial2",
+                    T.address_of(sPeer[x, 0]),
+                    T.address_of(s_full[0]),
+                    peer,
+                    sOwn[0, x],
+                    sOwn[1, x],
+                )
             T.mbarrier_wait_parity(x_free[0], 0)
             T.call_extern(
-                "handle", "tileops::send_frag128_halves", rO.data, T.address_of(QL[0, 0]),
-                T.address_of(QR[0, 0]), x, T.address_of(x_full[0]), peer,
-            )  # fmt: skip
+                "handle",
+                "tileops::send_frag128_halves",
+                rO.data,
+                T.address_of(QL[0, 0]),
+                T.address_of(QR[0, 0]),
+                x,
+                T.address_of(x_full[0]),
+                peer,
+            )
 
     @T.macro
-    def pair0(pair, odd, pairs, done, QL, QR, QT, K0L, K0R, K0T, K1L, S0, S1, Bias, sM, q_free, k_ready, k_free, bias_ready, rP, rS, rO, rM, rL, cur, keep):  # fmt: skip
+    def pair0(
+        pair,
+        odd,
+        pairs,
+        done,
+        QL,
+        QR,
+        QT,
+        K0L,
+        K0R,
+        K0T,
+        K1L,
+        S0,
+        S1,
+        Bias,
+        sM,
+        q_free,
+        k_ready,
+        k_free,
+        bias_ready,
+        rP,
+        rS,
+        rO,
+        rM,
+        rL,
+        cur,
+        keep,
+    ):
         """Consumer 0's pair `pair` of `pairs`, with an odd block when `odd`."""
         phase = (done + pair) % 2
         # The first pair's scores are issued inside the loop: one call site keeps the
@@ -566,7 +818,35 @@ def _dsa_decode_ws_kernel(
             T.mbarrier_arrive(k_free[part_1l])
 
     @T.macro
-    def consumer0(O, Sinks, QL, QR, QT, K0L, K0R, K0T, K1L, S0, S1, X0, X1, Bias, sM, sL, sLive, q_full, q_free, live_ready, k_ready, k_free, bias_ready, cta, rank, own, pairing):  # fmt: skip
+    def consumer0(
+        O,
+        Sinks,
+        QL,
+        QR,
+        QT,
+        K0L,
+        K0R,
+        K0T,
+        K1L,
+        S0,
+        S1,
+        X0,
+        X1,
+        Bias,
+        sM,
+        sL,
+        sLive,
+        q_full,
+        q_free,
+        live_ready,
+        k_ready,
+        k_free,
+        bias_ready,
+        cta,
+        rank,
+        own,
+        pairing,
+    ):
         """Scores the even blocks; accumulates value dims [0, 256)."""
         T.set_max_nreg(consumer_regs, 1)
         rP = T.alloc_fragment([block_h, block_k], accum)
@@ -592,9 +872,31 @@ def _dsa_decode_ws_kernel(
             else:
                 taken = own
             fixed = (
-                T.ceildiv(taken, 2), done, QL, QR, QT, K0L, K0R, K0T, K1L, S0, S1, Bias, sM,
-                q_free, k_ready, k_free, bias_ready, rP, rS, rO, rM, rL, cur, keep,
-            )  # fmt: skip
+                T.ceildiv(taken, 2),
+                done,
+                QL,
+                QR,
+                QT,
+                K0L,
+                K0R,
+                K0T,
+                K1L,
+                S0,
+                S1,
+                Bias,
+                sM,
+                q_free,
+                k_ready,
+                k_free,
+                bias_ready,
+                rP,
+                rS,
+                rO,
+                rM,
+                rL,
+                cur,
+                keep,
+            )
             for pair in T.serial(T.ceildiv(taken, 2)):
                 pair0(pair, has_odd(pair, taken), *fixed)
             if persistent:
@@ -612,7 +914,44 @@ def _dsa_decode_ws_kernel(
                     store_staged(0, rO, rL, out, QL, O, b, s, h0)
 
     @T.macro
-    def pair1(pair, odd, odd_pairs, done, done_odd, k, pb, ps, ph0, O, QL, QR, QT, K0R, K1L, K1R, K1T, S0, S1, X0, X1, Bias, sM, q_free, k_ready, k_free, bias_ready, rP, rS, rO, out, rM, rL, prev, cur, keep):  # fmt: skip
+    def pair1(
+        pair,
+        odd,
+        odd_pairs,
+        done,
+        done_odd,
+        k,
+        pb,
+        ps,
+        ph0,
+        O,
+        QL,
+        QR,
+        QT,
+        K0R,
+        K1L,
+        K1R,
+        K1T,
+        S0,
+        S1,
+        X0,
+        X1,
+        Bias,
+        sM,
+        q_free,
+        k_ready,
+        k_free,
+        bias_ready,
+        rP,
+        rS,
+        rO,
+        out,
+        rM,
+        rL,
+        prev,
+        cur,
+        keep,
+    ):
         """Consumer 1's pair `pair`, with an odd block when `odd`; `odd_pairs` of the item's
         pairs have one."""
         phase = (done + pair) % 2
@@ -669,7 +1008,35 @@ def _dsa_decode_ws_kernel(
         T.mbarrier_arrive(k_free[part_0r])
 
     @T.macro
-    def consumer1(O, Sinks, QL, QR, QT, K0R, K1L, K1R, K1T, S0, S1, X0, X1, Bias, sM, sL, sLive, q_full, q_free, live_ready, k_ready, k_free, bias_ready, cta, rank, own, pairing):  # fmt: skip
+    def consumer1(
+        O,
+        Sinks,
+        QL,
+        QR,
+        QT,
+        K0R,
+        K1L,
+        K1R,
+        K1T,
+        S0,
+        S1,
+        X0,
+        X1,
+        Bias,
+        sM,
+        sL,
+        sLive,
+        q_full,
+        q_free,
+        live_ready,
+        k_ready,
+        k_free,
+        bias_ready,
+        cta,
+        rank,
+        own,
+        pairing,
+    ):
         """Scores the odd blocks; accumulates value dims [256, 512)."""
         T.set_max_nreg(consumer_regs, 1)
         rP = T.alloc_fragment([block_h, block_k], accum)
@@ -706,9 +1073,34 @@ def _dsa_decode_ws_kernel(
             if persistent and odd_pairs == 0:
                 T.mbarrier_arrive(q_free[0])
             fixed = (
-                O, QL, QR, QT, K0R, K1L, K1R, K1T, S0, S1, X0, X1, Bias, sM, q_free, k_ready,
-                k_free, bias_ready, rP, rS, rO, out, rM, rL, prev, cur, keep,
-            )  # fmt: skip
+                O,
+                QL,
+                QR,
+                QT,
+                K0R,
+                K1L,
+                K1R,
+                K1T,
+                S0,
+                S1,
+                X0,
+                X1,
+                Bias,
+                sM,
+                q_free,
+                k_ready,
+                k_free,
+                bias_ready,
+                rP,
+                rS,
+                rO,
+                out,
+                rM,
+                rL,
+                prev,
+                cur,
+                keep,
+            )
             for pair in T.serial(T.ceildiv(taken, 2)):
                 pair1(pair, has_odd(pair, taken), odd_pairs, done, done_odd, k, pb, ps, ph0, *fixed)
             if persistent:
@@ -792,22 +1184,91 @@ def _dsa_decode_ws_kernel(
         if tx >= consumer_threads:
             T.set_max_nreg(producer_regs, 0)
             producer(
-                Q, KV, Indices, QL, QR, QT, K0L, K0R, K0T, K1L, K1R, K1T, Bias, sLive,
-                q_full, q_free, live_ready, k_ready, k_free, bias_ready, cta, off, own,
+                Q,
+                KV,
+                Indices,
+                QL,
+                QR,
+                QT,
+                K0L,
+                K0R,
+                K0T,
+                K1L,
+                K1R,
+                K1T,
+                Bias,
+                sLive,
+                q_full,
+                q_free,
+                live_ready,
+                k_ready,
+                k_free,
+                bias_ready,
+                cta,
+                off,
+                own,
                 tx - consumer_threads,
-            )  # fmt: skip
+            )
         with T.ws(0):
             consumer0(
-                O, Sinks, QL, QR, QT, K0L, K0R, K0T, K1L, S0, S1, X0, X1, Bias, sM, sL,
-                sLive, q_full, q_free, live_ready, k_ready, k_free, bias_ready, cta, rank,
-                own, pairing,
-            )  # fmt: skip
+                O,
+                Sinks,
+                QL,
+                QR,
+                QT,
+                K0L,
+                K0R,
+                K0T,
+                K1L,
+                S0,
+                S1,
+                X0,
+                X1,
+                Bias,
+                sM,
+                sL,
+                sLive,
+                q_full,
+                q_free,
+                live_ready,
+                k_ready,
+                k_free,
+                bias_ready,
+                cta,
+                rank,
+                own,
+                pairing,
+            )
         with T.ws(1):
             consumer1(
-                O, Sinks, QL, QR, QT, K0R, K1L, K1R, K1T, S0, S1, X0, X1, Bias, sM, sL, sLive,
-                q_full, q_free, live_ready, k_ready, k_free, bias_ready, cta, rank, own,
+                O,
+                Sinks,
+                QL,
+                QR,
+                QT,
+                K0R,
+                K1L,
+                K1R,
+                K1T,
+                S0,
+                S1,
+                X0,
+                X1,
+                Bias,
+                sM,
+                sL,
+                sLive,
+                q_full,
+                q_free,
+                live_ready,
+                k_ready,
+                k_free,
+                bias_ready,
+                cta,
+                rank,
+                own,
                 pairing,
-            )  # fmt: skip
+            )
         if paired:
             # Neither CTA exits while the peer may still write into it.
             T.cluster_arrive()
@@ -955,17 +1416,35 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
         """The program ``forward`` launches and, past two CTAs an item, the combine; it reads no
         configuration."""
         self.kernel = kernel = _dsa_decode_ws_kernel(
-            self.batch, self.seq_len, self.seq_len_kv, self.heads, self.dim, self.tail_dim,
-            self.topk, self.kv_stride, self.q_start_index_s, self.kv_group, self.sm_scale,
-            self.dtype_str, self.is_causal, self.has_attn_sink and self.split <= 2, self.ctas,
-            self.skip, self.split,
-        )  # fmt: skip
+            self.batch,
+            self.seq_len,
+            self.seq_len_kv,
+            self.heads,
+            self.dim,
+            self.tail_dim,
+            self.topk,
+            self.kv_stride,
+            self.q_start_index_s,
+            self.kv_group,
+            self.sm_scale,
+            self.dtype_str,
+            self.is_causal,
+            self.has_attn_sink and self.split <= 2,
+            self.ctas,
+            self.skip,
+            self.split,
+        )
         if self.split <= 2:
             return kernel
         combine = dsa_paged_combine_kernel(
-            self.batch, self.seq_len, self.heads, self.split, sink=self.has_attn_sink,
-            dtype=self.dtype_str, sums=True,
-        )  # fmt: skip
+            self.batch,
+            self.seq_len,
+            self.heads,
+            self.split,
+            sink=self.has_attn_sink,
+            dtype=self.dtype_str,
+            sums=True,
+        )
         return CompiledProgram(kernel), CompiledProgram(combine)
 
     def forward(
@@ -990,9 +1469,10 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
             (self.split, tokens, self.heads, self.dim), dtype=torch.float32, device=q.device
         )
         stats = torch.empty(
-            (2, self.split, self.batch, self.heads, self.seq_len), dtype=torch.float32,
+            (2, self.split, self.batch, self.heads, self.seq_len),
+            dtype=torch.float32,
             device=q.device,
-        )  # fmt: skip
+        )
         sink = self._sinkless if attn_sink is None else attn_sink
         main, combine = self.program(self._compile)
         main(q, kv, indices, part, stats)

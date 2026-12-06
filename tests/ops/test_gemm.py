@@ -2027,9 +2027,15 @@ def test_gemm_bias_on_each_structure(
     workload = GEMMWorkload(m, n, k, dtype, trans_a, trans_b, bias=True)
     op = GEMMFwdOp(trans_a=trans_a, trans_b=trans_b, target=BUILTIN)
     call = GEMMCall(
-        m=m, n=n, k=k, dtype=dtype, trans_a=trans_a, trans_b=trans_b, has_bias=True,
+        m=m,
+        n=n,
+        k=k,
+        dtype=dtype,
+        trans_a=trans_a,
+        trans_b=trans_b,
+        has_bias=True,
         device=run_device(),
-    )  # fmt: skip
+    )
     op.kernel_for("gemm", lambda: call).config = config
     check(workload, op, *workload.gen_inputs())
 
@@ -2281,9 +2287,16 @@ def test_gemm_float32_output_on_each_structure(
     )
     op = GEMMFwdOp(trans_a=trans_a, trans_b=trans_b, out_dtype=torch.float32, target=BUILTIN)
     call = GEMMCall(
-        m=m, n=n, k=k, dtype=torch.bfloat16, trans_a=trans_a, trans_b=trans_b, has_bias=bias,
-        out_dtype=torch.float32, device=run_device(),
-    )  # fmt: skip
+        m=m,
+        n=n,
+        k=k,
+        dtype=torch.bfloat16,
+        trans_a=trans_a,
+        trans_b=trans_b,
+        has_bias=bias,
+        out_dtype=torch.float32,
+        device=run_device(),
+    )
     op.kernel_for("gemm", lambda: call).config = config
     check(workload, op, *workload.gen_inputs())
 
@@ -2297,9 +2310,14 @@ def test_gemm_coop2_swap_refuses_a_float32_output() -> None:
     workload = GEMMWorkload(1000, 1032, 1048, torch.bfloat16, True, False, out_dtype=torch.float32)
     op = GEMMFwdOp(trans_a=True, trans_b=False, out_dtype=torch.float32, target=BUILTIN)
     call = GEMMCall(
-        m=1000, n=1032, k=1048, dtype=torch.bfloat16, trans_a=True, out_dtype=torch.float32,
+        m=1000,
+        n=1032,
+        k=1048,
+        dtype=torch.bfloat16,
+        trans_a=True,
+        out_dtype=torch.float32,
         device=run_device(),
-    )  # fmt: skip
+    )
     op.kernel_for("gemm", lambda: call).config = {**_COOP2_SWAP, "group_size_m": 1}
     with pytest.raises(ValueError, match="coop2_swap"):
         op(*workload.gen_inputs())
@@ -2336,26 +2354,41 @@ def test_gemm_float32_output_on_pilot_model_rows(m: int, n: int) -> None:
             256, 4096, torch.float32, marks=pytest.mark.full, id="deepseek-v4-flash-router"
         ),
         pytest.param(
-            2 * 2 * 512, 4096, torch.float32, marks=pytest.mark.full,
+            2 * 2 * 512,
+            4096,
+            torch.float32,
+            marks=pytest.mark.full,
             id="deepseek-v4-flash-ratio-4-compressor",
         ),
         pytest.param(
-            2 * 2 * 128, 4096, torch.float32, marks=pytest.mark.full,
+            2 * 2 * 128,
+            4096,
+            torch.float32,
+            marks=pytest.mark.full,
             id="deepseek-v4-flash-indexer-compressor",
         ),
         pytest.param(
-            2 * 512, 4096, torch.float32, marks=pytest.mark.full,
+            2 * 512,
+            4096,
+            torch.float32,
+            marks=pytest.mark.full,
             id="deepseek-v4-flash-ratio-128-compressor",
         ),
         pytest.param(
             129280, 4096, torch.float32, marks=pytest.mark.full, id="deepseek-v4-flash-lm-head"
         ),
         pytest.param(
-            2 * 16 * 128 + 2 * 48 * 128 + 2 * 48, 5120, None, marks=pytest.mark.full,
+            2 * 16 * 128 + 2 * 48 * 128 + 2 * 48,
+            5120,
+            None,
+            marks=pytest.mark.full,
             id="qwen3.8-27b-deltanet-in",
         ),
         pytest.param(
-            (24 + 2 * 4 + 24) * 256, 5120, None, marks=pytest.mark.full,
+            (24 + 2 * 4 + 24) * 256,
+            5120,
+            None,
+            marks=pytest.mark.full,
             id="qwen3.8-27b-attention-qkv-gate",
         ),
         pytest.param(5120, 24 * 256, None, marks=pytest.mark.full, id="qwen3.8-27b-mixer-out"),
@@ -2363,7 +2396,7 @@ def test_gemm_float32_output_on_pilot_model_rows(m: int, n: int) -> None:
         pytest.param(5120, 17408, None, marks=pytest.mark.full, id="qwen3.8-27b-mlp-down"),
         pytest.param(248320, 5120, torch.float32, marks=pytest.mark.full, id="qwen3.8-27b-lm-head"),
     ],
-)  # fmt: skip
+)
 def test_gemm_graph_replay(n: int, k: int, out_dtype: torch.dtype | None) -> None:
     """A one-token bfloat16 NT projection of a decode step."""
     workload = GEMMWorkload(1, n, k, torch.bfloat16, trans_b=True, out_dtype=out_dtype)

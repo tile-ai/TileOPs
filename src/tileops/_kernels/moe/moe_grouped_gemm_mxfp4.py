@@ -646,8 +646,16 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 wgmma_slices(step, frags, a_desc, slot, 0, SUB_BLOCKS, 1, width)
             else:
                 wgmma_slices(step, frags, a_desc, slot, 0, acc_sets, acc_sets, width)
-            head = (A_scale, b_packed, scale_at, fold, token_slices, token_scales, frags_next,
-                    scales_next)  # fmt: skip
+            head = (
+                A_scale,
+                b_packed,
+                scale_at,
+                fold,
+                token_slices,
+                token_scales,
+                frags_next,
+                scales_next,
+            )
             tail = (wg_row0, g, m_start, tx, refs)
             if block + 1 < wg_blocks:
                 decode_step(*head, slot, kk, *tail, block + 1)
@@ -731,8 +739,17 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 refs,
             )
             for kk in T.unroll(scale_k, unroll_factor=k_unroll):
-                head = (A_scale, b_packed, scale_at, fold_steps, safe_steps, token_slices,
-                        token_scales, final, step)  # fmt: skip
+                head = (
+                    A_scale,
+                    b_packed,
+                    scale_at,
+                    fold_steps,
+                    safe_steps,
+                    token_slices,
+                    token_scales,
+                    final,
+                    step,
+                )
                 tail = (full, empty, kk, ring_index, a_desc, wg_row0, g, m_start, tx, refs, width)
                 # Even units read frags0 and decode into frags1; odd units the other way. A unit
                 # is a step of one block, else a block of two (a Python loop).
@@ -837,10 +854,18 @@ def _moe_grouped_gemm_mxfp4_kernel(
                     T.dec_max_nreg(producer_regs)
                     producer_tx = tx - math_threads
                     producer_warp = warp_uniform(producer_tx // 32)
-                    check_args = (table_desc if table_box else None,
-                                  token_desc if table_box else None, token_codes, source,
-                                  B_scale, ahead, ahead_tile, check_codes, check_full,
-                                  check_empty)  # fmt: skip
+                    check_args = (
+                        table_desc if table_box else None,
+                        token_desc if table_box else None,
+                        token_codes,
+                        source,
+                        B_scale,
+                        ahead,
+                        ahead_tile,
+                        check_codes,
+                        check_full,
+                        check_empty,
+                    )
                     if T.And(tables, producer_warp == 0):
                         copy_check(*check_args, pid, 0)
                     for wave in T.serial(waves):
@@ -1081,10 +1106,27 @@ def _moe_grouped_gemm_mxfp4_kernel(
                                 )
                             if not prefill:
                                 load_token_scales(token_at, token_scales, g, m_start, 0, tx)
-                            steps_args = (token_at, b_packed, scale_at, token_slices,
-                                          token_scales, final, step, frags0, scales0, frags1,
-                                          scales1, full, empty, ring_index, a_desc, wg_row0, g,
-                                          m_start, tx)  # fmt: skip
+                            steps_args = (
+                                token_at,
+                                b_packed,
+                                scale_at,
+                                token_slices,
+                                token_scales,
+                                final,
+                                step,
+                                frags0,
+                                scales0,
+                                frags1,
+                                scales1,
+                                full,
+                                empty,
+                                ring_index,
+                                a_desc,
+                                wg_row0,
+                                g,
+                                m_start,
+                                tx,
+                            )
                             if fast != 0:
                                 if prefill:
                                     for width in widths:
@@ -1654,9 +1696,23 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                             T.barrier_wait(decoded_full[0], 0)
                             fold = T.alloc_var("int32")
                             fold = flags[buf]
-                            steps_args = (buf, a_desc_lo, b_desc_lo, token_codes, codes,
-                                          token_words, tokens, step, final, full, empty,
-                                          decoded_full, decoded_empty, acc_row0, tx)  # fmt: skip
+                            steps_args = (
+                                buf,
+                                a_desc_lo,
+                                b_desc_lo,
+                                token_codes,
+                                codes,
+                                token_words,
+                                tokens,
+                                step,
+                                final,
+                                full,
+                                empty,
+                                decoded_full,
+                                decoded_empty,
+                                acc_row0,
+                                tx,
+                            )
                             # One loop a flag, so no step branches on it.
                             if fold != 0:
                                 task_steps(True, *steps_args)

@@ -195,8 +195,17 @@ class GQAVarlenFwdOp(Op):
         inputs = tuple(
             tensor.contiguous() if tensor is not None else None
             for tensor in (
-                q, k, v, cu_seqlens_q, cu_seqlens_kv, q_scale, k_scale, v_scale,
-                rope_cos, rope_sin, sinks,
+                q,
+                k,
+                v,
+                cu_seqlens_q,
+                cu_seqlens_kv,
+                q_scale,
+                k_scale,
+                v_scale,
+                rope_cos,
+                rope_sin,
+                sinks,
             )
-        )  # fmt: skip
+        )
         return self._get_kernel(inputs)(*inputs)

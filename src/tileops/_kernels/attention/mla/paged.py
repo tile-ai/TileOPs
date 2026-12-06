@@ -212,9 +212,16 @@ class _MLAPagedBase(Kernel, MLAPagedFwdInterface):
             1, dtype=torch.float32, device=torch.device("cuda", self.device_index)
         )
         self._args = (
-            heads, s_q, dim, dim_v, page_size, is_causal, sm_scale,
-            self.dtype_str, self.dtype_to_str(cache_dtype),
-        )  # fmt: skip
+            heads,
+            s_q,
+            dim,
+            dim_v,
+            page_size,
+            is_causal,
+            sm_scale,
+            self.dtype_str,
+            self.dtype_to_str(cache_dtype),
+        )
         self.init_config()
 
     def forward(

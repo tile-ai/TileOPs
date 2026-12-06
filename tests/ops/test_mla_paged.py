@@ -18,9 +18,18 @@ def _workload(
 ):
     width = width or max(-(-n // page_size) for n in lens)
     return MLAPagedWorkload(
-        heads, s_q, dim, dim_v, lens, page_size, width, len(lens) * width + 3, dtype,
-        cache_dtype, **kw,
-    )  # fmt: skip
+        heads,
+        s_q,
+        dim,
+        dim_v,
+        lens,
+        page_size,
+        width,
+        len(lens) * width + 3,
+        dtype,
+        cache_dtype,
+        **kw,
+    )
 
 
 @pytest.mark.parametrize(
@@ -153,9 +162,16 @@ def test_mla_paged_honors_the_parameters(
 ):
     """Non-causal attention and latent widths other than 512 + 64."""
     workload = _workload(
-        heads, s_q, lens, page_size, BF16, cache_dtype, dim=dim, dim_v=dim_v,
+        heads,
+        s_q,
+        lens,
+        page_size,
+        BF16,
+        cache_dtype,
+        dim=dim,
+        dim_v=dim_v,
         is_causal=is_causal,
-    )  # fmt: skip
+    )
     op = MLAPagedFwdOp(dim_v, is_causal=is_causal)
     check(workload, op, *workload.gen_inputs())
 

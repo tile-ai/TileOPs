@@ -210,8 +210,23 @@ def _bwd_ws_kernel(
                     dst[slot, i] = T.if_then_else(rows + i < end, src[h, rows + i], 0.0)
 
         @T.macro
-        def dq_writer(w, dq_s0, dq_s1, dq_acc, cu_q, cu_kv, order, kv_cum, q_cum, tile_s,
-                      tile_full, tile_empty, dq_full, dq_empty, tx):  # fmt: skip
+        def dq_writer(
+            w,
+            dq_s0,
+            dq_s1,
+            dq_acc,
+            cu_q,
+            cu_kv,
+            order,
+            kv_cum,
+            q_cum,
+            tile_s,
+            tile_full,
+            tile_empty,
+            dq_full,
+            dq_empty,
+            tx,
+        ):
             ti = T.alloc_var("int32", init=0)
             g = T.alloc_var("int32", init=0)
             run = T.alloc_var("int32", init=1)
@@ -274,10 +289,38 @@ def _bwd_ws_kernel(
 
         @T.macro
         def consumer(
-            w, k_s, v_s, q_s, do_s, lse_s, dl_s, p_s, ds_s, dq_s0, dq_s1, ep_s, cu_q, cu_kv,
-            order, kv_cum, tile_s, tile_full, tile_empty, kv_full, kv_empty, q_full, do_full,
-            q_empty, do_empty, ds_ready, ds_free, dq_full, dq_empty, dk, dv,
-        ):  # fmt: skip
+            w,
+            k_s,
+            v_s,
+            q_s,
+            do_s,
+            lse_s,
+            dl_s,
+            p_s,
+            ds_s,
+            dq_s0,
+            dq_s1,
+            ep_s,
+            cu_q,
+            cu_kv,
+            order,
+            kv_cum,
+            tile_s,
+            tile_full,
+            tile_empty,
+            kv_full,
+            kv_empty,
+            q_full,
+            do_full,
+            q_empty,
+            do_empty,
+            ds_ready,
+            ds_free,
+            dq_full,
+            dq_empty,
+            dk,
+            dv,
+        ):
             # FIXME(staged-rollout): the WGMMA accumulators are plain registers.
             #
             # Broken invariant: a consumer warpgroup's accumulator is a TileLang fragment.
@@ -595,27 +638,111 @@ def _bwd_ws_kernel(
                             tile_s[ti & 1] = -1
                         T.barrier_arrive(tile_full[ti & 1])
                     elif tx < 64:
-                        dq_writer(0, dq_s0, dq_s1, dq_acc, cu_q, cu_kv, order, kv_cum, q_cum,
-                                  tile_s, tile_full, tile_empty, dq_full, dq_empty, tx)  # fmt: skip
+                        dq_writer(
+                            0,
+                            dq_s0,
+                            dq_s1,
+                            dq_acc,
+                            cu_q,
+                            cu_kv,
+                            order,
+                            kv_cum,
+                            q_cum,
+                            tile_s,
+                            tile_full,
+                            tile_empty,
+                            dq_full,
+                            dq_empty,
+                            tx,
+                        )
                     elif tx < 96:
-                        dq_writer(1, dq_s0, dq_s1, dq_acc, cu_q, cu_kv, order, kv_cum, q_cum,
-                                  tile_s, tile_full, tile_empty, dq_full, dq_empty, tx)  # fmt: skip
+                        dq_writer(
+                            1,
+                            dq_s0,
+                            dq_s1,
+                            dq_acc,
+                            cu_q,
+                            cu_kv,
+                            order,
+                            kv_cum,
+                            q_cum,
+                            tile_s,
+                            tile_full,
+                            tile_empty,
+                            dq_full,
+                            dq_empty,
+                            tx,
+                        )
                 elif tx < 256:
                     T.inc_max_nreg(240)
                     consumer(
-                        0, k_s, v_s, q_s, do_s, lse_s, dl_s, p_s, ds_s, dq_s0, dq_s1, ep_s, cu_q,
-                        cu_kv, order, kv_cum, tile_s, tile_full, tile_empty, kv_full, kv_empty,
-                        q_full, do_full, q_empty, do_empty, ds_ready, ds_free, dq_full, dq_empty,
-                        dk, dv,
-                    )  # fmt: skip
+                        0,
+                        k_s,
+                        v_s,
+                        q_s,
+                        do_s,
+                        lse_s,
+                        dl_s,
+                        p_s,
+                        ds_s,
+                        dq_s0,
+                        dq_s1,
+                        ep_s,
+                        cu_q,
+                        cu_kv,
+                        order,
+                        kv_cum,
+                        tile_s,
+                        tile_full,
+                        tile_empty,
+                        kv_full,
+                        kv_empty,
+                        q_full,
+                        do_full,
+                        q_empty,
+                        do_empty,
+                        ds_ready,
+                        ds_free,
+                        dq_full,
+                        dq_empty,
+                        dk,
+                        dv,
+                    )
                 else:
                     T.inc_max_nreg(240)
                     consumer(
-                        1, k_s, v_s, q_s, do_s, lse_s, dl_s, p_s, ds_s, dq_s0, dq_s1, ep_s, cu_q,
-                        cu_kv, order, kv_cum, tile_s, tile_full, tile_empty, kv_full, kv_empty,
-                        q_full, do_full, q_empty, do_empty, ds_ready, ds_free, dq_full, dq_empty,
-                        dk, dv,
-                    )  # fmt: skip
+                        1,
+                        k_s,
+                        v_s,
+                        q_s,
+                        do_s,
+                        lse_s,
+                        dl_s,
+                        p_s,
+                        ds_s,
+                        dq_s0,
+                        dq_s1,
+                        ep_s,
+                        cu_q,
+                        cu_kv,
+                        order,
+                        kv_cum,
+                        tile_s,
+                        tile_full,
+                        tile_empty,
+                        kv_full,
+                        kv_empty,
+                        q_full,
+                        do_full,
+                        q_empty,
+                        do_empty,
+                        ds_ready,
+                        ds_free,
+                        dq_full,
+                        dq_empty,
+                        dk,
+                        dv,
+                    )
                 T.sync_threads()
                 if tx == 0:
                     T.call_extern("handle", "tileops::retire", T.access_ptr(sched[0], "rw"))

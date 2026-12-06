@@ -112,9 +112,17 @@ def _gqa_bwd_ws_kernel(
 
         @T.macro
         def dq_writer(
-            w, dq_s, dq_acc, head_cnt, tile_s, tile_full, tile_empty, dq_full, dq_empty,
+            w,
+            dq_s,
+            dq_acc,
+            head_cnt,
+            tile_s,
+            tile_full,
+            tile_empty,
+            dq_full,
+            dq_empty,
             tx,
-        ):  # fmt: skip
+        ):
             ti = T.alloc_var("int32", init=0)
             g = T.alloc_var("int32", init=0)
             run = T.alloc_var("int32", init=1)
@@ -241,10 +249,34 @@ def _gqa_bwd_ws_kernel(
 
         @T.macro
         def consumer(
-            w, k_s, v_s, q_s, do_s, lse_s, dl_s, ds_s, dq_s, tile_s, tile_full, tile_empty,
-            kv_full, kv_empty, q_full, do_full, q_empty, do_empty, ds_ready, dq_full, dq_empty, dk, dv,
-            dkv_g, dkv_cnt, last_s, tx,
-        ):  # fmt: skip
+            w,
+            k_s,
+            v_s,
+            q_s,
+            do_s,
+            lse_s,
+            dl_s,
+            ds_s,
+            dq_s,
+            tile_s,
+            tile_full,
+            tile_empty,
+            kv_full,
+            kv_empty,
+            q_full,
+            do_full,
+            q_empty,
+            do_empty,
+            ds_ready,
+            dq_full,
+            dq_empty,
+            dk,
+            dv,
+            dkv_g,
+            dkv_cnt,
+            last_s,
+            tx,
+        ):
             s = T.alloc_fragment([half_m, block_n], accum_dtype)
             dp = T.alloc_fragment([half_m, block_n], accum_dtype)
             p16 = T.alloc_fragment([half_m, block_n], dtype)
@@ -559,14 +591,30 @@ def _gqa_bwd_ws_kernel(
                         # Warp 1 + w adds warpgroup w's half of each dQ tile into global
                         # memory: one contiguous 16 KB bulk reduction.
                         dq_writer(
-                            0, dq_s, dq_acc, head_cnt, tile_s, tile_full, tile_empty,
-                            dq_full, dq_empty, tx,
-                        )  # fmt: skip
+                            0,
+                            dq_s,
+                            dq_acc,
+                            head_cnt,
+                            tile_s,
+                            tile_full,
+                            tile_empty,
+                            dq_full,
+                            dq_empty,
+                            tx,
+                        )
                     elif tx < 96:
                         dq_writer(
-                            1, dq_s, dq_acc, head_cnt, tile_s, tile_full, tile_empty,
-                            dq_full, dq_empty, tx,
-                        )  # fmt: skip
+                            1,
+                            dq_s,
+                            dq_acc,
+                            head_cnt,
+                            tile_s,
+                            tile_full,
+                            tile_empty,
+                            dq_full,
+                            dq_empty,
+                            tx,
+                        )
                     elif tx == 96:
                         # The thread that issues the bulk stores fills their source itself.
                         for i in T.serial(zero_bytes // 4):
@@ -576,17 +624,65 @@ def _gqa_bwd_ws_kernel(
                 elif tx < 256:
                     T.inc_max_nreg(240)
                     consumer(
-                        0, k_s, v_s, q_s, do_s, lse_s, dl_s, ds_s, dq_s, tile_s, tile_full, tile_empty,
-                        kv_full, kv_empty, q_full, do_full, q_empty, do_empty, ds_ready, dq_full, dq_empty, dk, dv,
-                        dkv_g, dkv_cnt, last_s, tx,
-                    )  # fmt: skip
+                        0,
+                        k_s,
+                        v_s,
+                        q_s,
+                        do_s,
+                        lse_s,
+                        dl_s,
+                        ds_s,
+                        dq_s,
+                        tile_s,
+                        tile_full,
+                        tile_empty,
+                        kv_full,
+                        kv_empty,
+                        q_full,
+                        do_full,
+                        q_empty,
+                        do_empty,
+                        ds_ready,
+                        dq_full,
+                        dq_empty,
+                        dk,
+                        dv,
+                        dkv_g,
+                        dkv_cnt,
+                        last_s,
+                        tx,
+                    )
                 else:
                     T.inc_max_nreg(240)
                     consumer(
-                        1, k_s, v_s, q_s, do_s, lse_s, dl_s, ds_s, dq_s, tile_s, tile_full, tile_empty,
-                        kv_full, kv_empty, q_full, do_full, q_empty, do_empty, ds_ready, dq_full, dq_empty, dk, dv,
-                        dkv_g, dkv_cnt, last_s, tx,
-                    )  # fmt: skip
+                        1,
+                        k_s,
+                        v_s,
+                        q_s,
+                        do_s,
+                        lse_s,
+                        dl_s,
+                        ds_s,
+                        dq_s,
+                        tile_s,
+                        tile_full,
+                        tile_empty,
+                        kv_full,
+                        kv_empty,
+                        q_full,
+                        do_full,
+                        q_empty,
+                        do_empty,
+                        ds_ready,
+                        dq_full,
+                        dq_empty,
+                        dk,
+                        dv,
+                        dkv_g,
+                        dkv_cnt,
+                        last_s,
+                        tx,
+                    )
                 T.sync_threads()
                 if tx == 0:
                     T.call_extern("handle", "tileops::retire", T.access_ptr(sched[0], "rw"))

@@ -207,10 +207,31 @@ def _make_tile_steps(
 
     @T.macro
     def scan_keys(
-        K, V, block_table, Q_shared, K_shared, V_shared, acc_s, acc_s_cast, K_tail, V_tail,
-        acc_tail, acc_tail_cast, acc_o, scores_max, scores_max_prev, scores_scale, scores_sum,
-        logsum, bid, kv_head, row0, kv_len, offset, loop_range,
-    ):  # fmt: skip
+        K,
+        V,
+        block_table,
+        Q_shared,
+        K_shared,
+        V_shared,
+        acc_s,
+        acc_s_cast,
+        K_tail,
+        V_tail,
+        acc_tail,
+        acc_tail_cast,
+        acc_o,
+        scores_max,
+        scores_max_prev,
+        scores_scale,
+        scores_sum,
+        logsum,
+        bid,
+        kv_head,
+        row0,
+        kv_len,
+        offset,
+        loop_range,
+    ):
         """Fold the *loop_range* key tiles from tile *offset* into the block's output and
         softmax statistics. The tile crossing the cache end, if the block reaches it, runs
         first."""
@@ -220,14 +241,38 @@ def _make_tile_steps(
         tail_end = T.min(visible_end(row0, kv_len), (offset + loop_range) * block_N)
         for t in T.serial(T.max(0, T.ceildiv(tail_end - tail_start, tail_n))):
             tail_tile(
-                K, V, block_table, Q_shared, K_tail, V_tail, acc_tail, acc_tail_cast, *stats,
-                bid, kv_head, row0, tail_start // tail_n + t, kv_len,
-            )  # fmt: skip
+                K,
+                V,
+                block_table,
+                Q_shared,
+                K_tail,
+                V_tail,
+                acc_tail,
+                acc_tail_cast,
+                *stats,
+                bid,
+                kv_head,
+                row0,
+                tail_start // tail_n + t,
+                kv_len,
+            )
         for k in T.Pipelined(full_range, num_stages=num_stages):
             full_tile(
-                K, V, block_table, Q_shared, K_shared, V_shared, acc_s, acc_s_cast, *stats,
-                bid, kv_head, row0, k + offset, kv_len,
-            )  # fmt: skip
+                K,
+                V,
+                block_table,
+                Q_shared,
+                K_shared,
+                V_shared,
+                acc_s,
+                acc_s_cast,
+                *stats,
+                bid,
+                kv_head,
+                row0,
+                k + offset,
+                kv_len,
+            )
 
     return load_q, scan_keys, visible_end
 
@@ -325,10 +370,31 @@ def gqa_decode_paged_kernel(
                 offset = 0
                 loop_range = T.ceildiv(visible_end(row0, kv_len), block_N)
             scan_keys(
-                K, V, block_table, Q_shared, K_shared, V_shared, acc_s, acc_s_cast, K_tail,
-                V_tail, acc_tail, acc_tail_cast, acc_o, scores_max, scores_max_prev,
-                scores_scale, scores_sum, logsum, bid, kv_head, row0, kv_len, offset, loop_range,
-            )  # fmt: skip
+                K,
+                V,
+                block_table,
+                Q_shared,
+                K_shared,
+                V_shared,
+                acc_s,
+                acc_s_cast,
+                K_tail,
+                V_tail,
+                acc_tail,
+                acc_tail_cast,
+                acc_o,
+                scores_max,
+                scores_max_prev,
+                scores_scale,
+                scores_sum,
+                logsum,
+                bid,
+                kv_head,
+                row0,
+                kv_len,
+                offset,
+                loop_range,
+            )
             if split:
                 for i, d in T.Parallel(block_M, dim):
                     acc_o[i, d] = T.if_then_else(logsum[i] == 0, 0, acc_o[i, d] / logsum[i])
