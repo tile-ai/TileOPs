@@ -26,6 +26,20 @@ from tileops._kernels.moe.call_spec import SharedExpertMLPCall, SharedExpertMLPF
 __all__ = ["SharedExpertMLPKernel"]
 
 
+def _child_gemm(cls: type, call: GEMMCall, config: "dict | None", **options: object) -> Kernel:
+    """*cls* built for *call*'s product with its transposed weight, at *config*."""
+    return cls(
+        m=call.m,
+        n=call.n,
+        k=call.k,
+        dtype=call.dtype,
+        trans_b=True,
+        config=config,
+        device_index=call.device_index,
+        **options,
+    )
+
+
 @target_cache(maxsize=16)
 def _silu_mul_fused_kernel(M: int, N: int, dtype_str: str):
     """Map ``gate_up[M, 2N]`` to ``silu(gate) * up[M, N]``."""
@@ -86,7 +100,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
     _PINNED_TEMPLATE = {"num_math_wgs": 2, "swizzle_group_m": 16}
 
     @staticmethod
-    def _dense_gemm(call: GEMMCall, config: "dict | None", device_index: "int | None") -> Kernel:
+    def _dense_gemm(call: GEMMCall, config: "dict | None") -> Kernel:
         """Build the SM90 dense GEMM kernel whose region holds *call*.
 
         Raises:
@@ -95,15 +109,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         candidates = (GEMMTMAKernel, GEMMCpAsyncKernel)
         for cls in candidates:
             if (cls.unavailable(call) or cls.refusal(call)) is None:
-                return cls(
-                    m=call.m,
-                    n=call.n,
-                    k=call.k,
-                    dtype=call.dtype,
-                    trans_b=True,
-                    config=config,
-                    device_index=device_index,
-                )
+                return _child_gemm(cls, call, config)
         reasons = "; ".join(
             f"{cls.__name__}: {cls.unavailable(call) or cls.refusal(call)}" for cls in candidates
         )
@@ -247,7 +253,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
                 )
                 activated = True
             else:
-                gate_up = self._dense_gemm(gate_up_call, gemm_config, device_index)
+                gate_up = self._dense_gemm(gate_up_call, gemm_config)
             small_m_config = (
                 small_m_splitk_config(
                     num_tokens,
@@ -260,52 +266,21 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
                 else None
             )
             if small_m_config is not None:
-                down = GEMMCpAsyncKernel(
-                    m=num_tokens,
-                    n=hidden_size,
-                    k=ffn_size,
-                    dtype=dtype,
-                    trans_b=True,
-                    config=small_m_config,
-                    device_index=device_index,
-                )
+                down = _child_gemm(GEMMCpAsyncKernel, down_call, small_m_config)
             else:
-                down = self._dense_gemm(down_call, gemm_config, device_index)
+                down = self._dense_gemm(down_call, gemm_config)
             gate_config = gate_up.config
             if (
                 isinstance(gate_up, GEMMTMAKernel)
                 and num_tokens == 32
                 and gate_config.get("split_k", 1) > 1
             ):
-                fused = GEMMTMAKernel(
-                    m=num_tokens,
-                    n=ffn_size * 2,
-                    k=hidden_size,
-                    dtype=dtype,
-                    trans_b=True,
-                    activation="silu_and_mul",
-                    config=gate_config,
-                    device_index=device_index,
+                fused = _child_gemm(
+                    GEMMTMAKernel, gate_up_call, gate_config, activation="silu_and_mul"
                 )
         else:
-            gate_up = GEMMCpAsyncKernel(
-                m=num_tokens,
-                n=ffn_size * 2,
-                k=hidden_size,
-                dtype=dtype,
-                trans_b=True,
-                config=gemm_config,
-                device_index=device_index,
-            )
-            down = GEMMCpAsyncKernel(
-                m=num_tokens,
-                n=hidden_size,
-                k=ffn_size,
-                dtype=dtype,
-                trans_b=True,
-                config=gemm_config,
-                device_index=device_index,
-            )
+            gate_up = _child_gemm(GEMMCpAsyncKernel, gate_up_call, gemm_config)
+            down = _child_gemm(GEMMCpAsyncKernel, down_call, gemm_config)
         return gate_up, down, fused, activated
 
     @property

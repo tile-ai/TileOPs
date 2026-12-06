@@ -7,10 +7,10 @@ from tileops._kernels.norm.batch_norm_bwd import (
 from tileops._kernels.norm.batch_norm_infer import BatchNormFwdInferKernel
 from tileops._kernels.norm.batch_norm_train import (
     BatchNormFwdTrainKernel,
-    BatchNormFwdTrainSplitKernel,
     BatchNormFwdTrainWholeKernel,
-    BatchNormFwdTrainWideKernel,
 )
+from tileops._kernels.norm.batch_norm_train_split import BatchNormFwdTrainSplitKernel
+from tileops._kernels.norm.batch_norm_train_wide import BatchNormFwdTrainWideKernel
 from tileops._kernels.norm.fused_add_norm import FusedAddLayerNormKernel, FusedAddRMSNormKernel
 from tileops._kernels.norm.fused_add_rms_norm_quant import (
     FusedAddRMSNormPerTokenQuantKernel,

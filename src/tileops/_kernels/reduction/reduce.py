@@ -26,6 +26,7 @@ from tileops._kernels.reduction._primitives import (
     down_rows_launcher,
     down_rows_splits,
     edge_axis_split,
+    edge_extents,
     extrema_combine,
     fold_rows_kernel,
     identity_for,
@@ -108,8 +109,7 @@ class ReduceKernelBase(Kernel):
     def edge_plan(cls, call: ReduceCall) -> tuple:
         """An edge-axis call's ``(lead, kept, trail)`` extents, rows-pass planner and its config."""
         k, j = edge_axis_split(len(call.shape), call.axes)
-        end = len(call.shape) - j
-        lead, kept, trail = (math.prod(call.shape[a:b]) for a, b in ((0, k), (k, end), (end, None)))
+        lead, kept, trail = edge_extents(call.shape, k, j)
         planner = cls._planner_for(call, trail)
         return lead, kept, trail, planner, planner.default_config()
 

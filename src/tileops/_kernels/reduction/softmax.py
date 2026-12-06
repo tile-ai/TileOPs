@@ -10,7 +10,6 @@ adds a cluster kernel for rows of 32768 elements or more on SM90. A row off the 
 loads ``-inf`` past its end.
 """
 
-import functools
 import math
 import operator
 from collections.abc import Callable
@@ -22,26 +21,23 @@ import torch
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import CompiledProgram, Kernel
+from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.reduction._primitives import (
-    AUTOTUNE_THREADS,
     DEFAULT_THREADS,
     FRAGMENT_ELEMS_PER_THREAD,
-    BlockConfigPlanner,
-    RowTiledAutotuneMixin,
     exp_shifted,
     exp_shifted_scaled,
     fold_max_sum,
     fold_max_sum_into,
     keeps_input_rows,
     restore_same_shape,
-    rows_for_axes,
 )
 from tileops._kernels.reduction._split_softmax import (
     SPLIT_BLOCKS_PER_SM,
+    SoftmaxFamilyKernelBase,
+    SoftmaxFamilyRowKernel,
     make_block_split_fold,
     softmax_split_partials_kernel,
-    split_seg_n,
 )
 from tileops._kernels.reduction.call_spec import SoftmaxCall, SoftmaxFwdInterface
 from tileops._kernels.streaming_load import load16, load16_evict_last
@@ -485,19 +481,10 @@ def _softmax_fused_split_kernel(
     return _func
 
 
-class _SoftmaxKernelBase(Kernel, SoftmaxFwdInterface):
+class _SoftmaxKernelBase(SoftmaxFamilyKernelBase, SoftmaxFwdInterface):
     """The softmax family: the policy every candidate's region and plan reads."""
 
-    supported_archs: list[int] = [80, 86, 89, 90]
-
-    def __init__(self, call: SoftmaxCall):
-        super().__init__(device_index=call.device_index)
-        self.call = call
-        self.dtype = call.dtype
-
-    def _rows(self, x: torch.Tensor) -> torch.Tensor:
-        """The rows of *x* along ``call.axis``."""
-        return rows_for_axes(x, (self.call.axis,))
+    _fragment_bound = True
 
     @classmethod
     def num_buffers(cls, call: SoftmaxCall) -> int:
@@ -518,20 +505,12 @@ class _SoftmaxKernelBase(Kernel, SoftmaxFwdInterface):
         reductions across threads, one fp32 for each of its default threads; where the two
         pass the budget, the rows are planned against the budget less that scratch.
         """
-        n_padded = align_up(call.n, ALIGNMENT)
-        elem_bytes = call.dtype.itemsize
-        num_buffers = cls.num_buffers(call)
-        block_m, tile_n = cls._plan_rows(n_padded, elem_bytes, call.smem_budget, num_buffers)
-        staged = block_m * n_padded * elem_bytes + DEFAULT_THREADS * 4
+        block_m, tile_n = super().row_plan(call)
+        staged = block_m * align_up(call.n, ALIGNMENT) * call.dtype.itemsize + DEFAULT_THREADS * 4
         if call.op_kind == "log_softmax" and tile_n == 0 and staged > call.smem_budget:
             budget = call.smem_budget - DEFAULT_THREADS * 4
-            return cls._plan_rows(n_padded, elem_bytes, budget, num_buffers)
+            return cls._plan_rows(cls.row_planner(call, budget), cls._fragment_bound)
         return block_m, tile_n
-
-    @classmethod
-    def split_seg_n(cls, call: SoftmaxCall) -> int:
-        """The segment width a split of the rows takes, or 0 when the untuned row grid fills."""
-        return split_seg_n(call.m, call.n, cls.row_plan(call)[0], call.sm_count)
 
     @classmethod
     def fused_split_threads(cls, call: SoftmaxCall) -> "int | None":
@@ -555,35 +534,6 @@ class _SoftmaxKernelBase(Kernel, SoftmaxFwdInterface):
                 return threads
             threads *= 2
         return None
-
-    @staticmethod
-    @functools.lru_cache(maxsize=256)  # lint: target-cache allow: memory budget is an argument
-    def _plan_rows(
-        n_padded: int, elem_bytes: int, smem_budget: int, num_buffers: int
-    ) -> "tuple[int, int]":
-        """One tile keeps the *smallest* block_m: each extra row hands every thread
-        another ``N_padded / threads`` registers until the fragment spills. Tiled rows
-        take the block_m with strictly the fewest tiles, since fewer tiles means fewer
-        global passes, and the smallest one on a tie, for occupancy."""
-        planner = BlockConfigPlanner(n_padded, elem_bytes, smem_budget, num_buffers=num_buffers)
-        threads = max(AUTOTUNE_THREADS)
-        best_bm = 1
-        best_tile_n = planner.tile_n_for(1, threads)
-        for bm in [2, 4, 8, 16]:
-            if not planner.layout_ok(bm, n_padded, DEFAULT_THREADS):
-                continue
-            try:
-                tn = planner.tile_n_for(bm, threads)
-            except ValueError:
-                continue
-            if tn == 0 and not planner.frag_fits(bm, n_padded, DEFAULT_THREADS):
-                continue
-            if best_tile_n == 0:
-                continue
-            if tn == 0 or ceil_div(n_padded, tn) < ceil_div(n_padded, best_tile_n):
-                best_bm = bm
-                best_tile_n = tn
-        return best_bm, best_tile_n
 
 
 class PlannedSoftmaxKernel(_SoftmaxKernelBase):
@@ -725,7 +675,7 @@ class SoftmaxStreamingKernel(_SoftmaxKernelBase):
         return restore_same_shape(y, self.call.shape, (self.call.axis,))
 
 
-class SoftmaxKernel(RowTiledAutotuneMixin, _SoftmaxKernelBase):
+class SoftmaxKernel(SoftmaxFamilyRowKernel, _SoftmaxKernelBase):
     """Softmax / log-softmax of rows one shared-memory tile holds, ``block_m`` rows a block.
 
     The general implementation: it runs where no specialised one applies. A softmax row
@@ -738,33 +688,11 @@ class SoftmaxKernel(RowTiledAutotuneMixin, _SoftmaxKernelBase):
     this kernel's business.
     """
 
-    general: bool = True
-    _MAX_TILE_N_CANDIDATES = 3
-
     @classmethod
     def refusal(cls, call: SoftmaxCall) -> "str | None":
         if cls.row_plan(call)[1] != 0:
             return "a row does not fit one tile"
         return super().refusal(call)
-
-    def __init__(self, call: SoftmaxCall):
-        super().__init__(call)
-        self.M = call.m
-        self.N = call.n
-        self.out_dtype_str = self.dtype_to_str(call.out_dtype)
-        self.N_padded = align_up(self.N, ALIGNMENT)
-        self._elem_bytes = call.dtype.itemsize
-        self._smem_budget = call.smem_budget
-        self._planner = BlockConfigPlanner(
-            self.N_padded, self._elem_bytes, self._smem_budget, num_buffers=self.num_buffers(call)
-        )
-        self._block_m, self._tile_n = self.row_plan(call)
-        self.kernel = self._build_row_kernel(self._tile_n)
-        self.init_config()
-
-    @property
-    def default_config(self) -> dict:
-        return {"block_m": self._block_m, "threads": DEFAULT_THREADS, "tile_n": self._tile_n}
 
     def _build_row_kernel(self, tile_n: int):
         # ``refusal`` admits one-tile rows only, so every candidate's tile_n is 0.
@@ -773,7 +701,7 @@ class SoftmaxKernel(RowTiledAutotuneMixin, _SoftmaxKernelBase):
             self.N,
             self.call.op_kind,
             self.dtype_str,
-            self.out_dtype_str,
+            self.dtype_to_str(self.call.out_dtype),
             keeps_input_rows(self.call),
         )
 
@@ -785,7 +713,3 @@ class SoftmaxKernel(RowTiledAutotuneMixin, _SoftmaxKernelBase):
         y = self.program(self._compile)(self._rows(x))
         y = y[:, : self.N] if y.shape[1] > self.N else y
         return restore_same_shape(y, self.call.shape, (self.call.axis,))
-
-    def _compile(self, cfg: dict):
-        """The program *cfg* tiles."""
-        return self._build_row_kernel(cfg["tile_n"])(cfg["block_m"], cfg["threads"])

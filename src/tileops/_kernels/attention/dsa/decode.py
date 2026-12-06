@@ -144,6 +144,19 @@ class DSADecodeKernelBase(Kernel, SparseMLADecodeFwdInterface):
         return self.program(self._compile)(q, kv, indices)
 
 
+# The build flags of both decode programs.
+_COMPILE_FLAGS = [
+    "--use_fast_math",
+    *CUDA_COMPILE_FLAGS,
+    "--ptxas-options=-v,--register-usage-level=10",
+]
+
+
+def _log2_scale(sm_scale: float | None, head_dim: int) -> float:
+    """The score scale in base 2, ``head_dim ** -0.5`` when *sm_scale* is ``None``."""
+    return ((1.0 / head_dim) ** 0.5 if sm_scale is None else sm_scale) * LOG2E
+
+
 def _make_softmax_step(sm_scale: float, accum_dtype: str, rows: int, block_i: int):
     """The online softmax step both decode programs take per top-k block: fold scores
     *acc_s* into the running max *m_i* and sum *sumexp*, turn *acc_s* into weights and rescale
@@ -186,7 +199,7 @@ def _dsa_decode_kernel(
     dtype: str,
 ) -> Callable:
     """Causal sparse MLA on SM90: a KV-gathering producer and two WGMMA consumer warpgroups."""
-    sm_scale = ((1.0 / (dim + tail_dim)) ** 0.5 if sm_scale is None else sm_scale) * LOG2E
+    sm_scale = _log2_scale(sm_scale, dim + tail_dim)
 
     head_kv = heads // kv_group
     indices_dtype = "int32"
@@ -194,11 +207,7 @@ def _dsa_decode_kernel(
 
     @tilelang.jit(
         out_idx=[-1],
-        compile_flags=[
-            "--use_fast_math",
-            *CUDA_COMPILE_FLAGS,
-            "--ptxas-options=-v,--register-usage-level=10",
-        ],
+        compile_flags=_COMPILE_FLAGS,
     )
     def _dsa_decode_fwd_func(block_i: int, threads: int):
         q_shape = (batch, seq_len, heads, dim + tail_dim)
@@ -569,7 +578,7 @@ def _dsa_decode_basic_kernel(
     """Causal sparse MLA on any architecture: ``_dsa_decode_kernel``'s online softmax over the
     gathered top-k KV rows, with one thread group, ``T.Pipelined`` stages and per-row
     ``T.copy`` gathers in place of warp specialization and WGMMA."""
-    sm_scale = ((1.0 / (dim + tail_dim)) ** 0.5 if sm_scale is None else sm_scale) * LOG2E
+    sm_scale = _log2_scale(sm_scale, dim + tail_dim)
 
     head_kv = heads // kv_group
     indices_dtype = "int32"
@@ -577,11 +586,7 @@ def _dsa_decode_basic_kernel(
 
     @tilelang.jit(
         out_idx=[-1],
-        compile_flags=[
-            "--use_fast_math",
-            *CUDA_COMPILE_FLAGS,
-            "--ptxas-options=-v,--register-usage-level=10",
-        ],
+        compile_flags=_COMPILE_FLAGS,
     )
     def _dsa_decode_basic_fwd_func(block_i: int, threads: int, num_stages: int, block_h: int):
         if topk % block_i != 0:

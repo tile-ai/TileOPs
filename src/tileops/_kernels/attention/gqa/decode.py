@@ -469,27 +469,10 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         full_tiles = max(1, call.seqlen_kv // 64)
         return (min(32, 1 << (full_tiles.bit_length() - 1)),)
 
-    @staticmethod
-    def construction_args(call: AttentionCall) -> dict:
-        """The constructor arguments of the contiguous decode kernels, batch 1 included."""
-        return dict(
-            batch=call.batch,
-            heads=call.heads,
-            heads_kv=call.heads_kv,
-            seq_len_kv=call.seqlen_kv,
-            dim=call.dim,
-            dtype=call.dtype,
-            sm_scale=call.sm_scale,
-            softcap=call.softcap,
-            has_sinks=call.has_sinks,
-            **call.rope_args,
-            device_index=call.device_index,
-        )
-
     @classmethod
     def entry_for(cls, call: AttentionCall) -> Entry:
         """The cache length is taken at runtime: what it compiles for is its split tier."""
-        args = cls.construction_args(call)
+        args = dict(**call.contiguous_args, seq_len_kv=call.seqlen_kv, **call.rope_args)
         identity = (*(v for k, v in args.items() if k != "seq_len_kv"), *cls.split_tier(call))
         return identity, lambda: cls(**args)
 

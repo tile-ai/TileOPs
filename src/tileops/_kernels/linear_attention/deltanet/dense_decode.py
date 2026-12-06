@@ -2,20 +2,21 @@
 
 import torch
 
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention.call_spec import (
     DeltaNetCall,
     DeltaNetFwdInterface,
-    build_entry,
+    StateInput,
     head_count_refusal,
     square_state_refusal,
+    unsupported_refusal,
 )
 from tileops._kernels.linear_attention.delta_decode import decode_launch, delta_decode_tl
 
 __all__ = ["DeltaNetDenseDecodeFwdKernel"]
 
 
-class DeltaNetDenseDecodeFwdKernel(Kernel, DeltaNetFwdInterface):
+class DeltaNetDenseDecodeFwdKernel(StateInput, Kernel, DeltaNetFwdInterface):
     """FP16/BF16 ungated decode with FP32 recurrent state.
 
     The shared delta-rule decode program is built with its gate left out, so no
@@ -31,12 +32,10 @@ class DeltaNetDenseDecodeFwdKernel(Kernel, DeltaNetFwdInterface):
 
         One 16-bit token over a 64- or 128-wide square float32 state.
         """
-        reason = head_count_refusal(call.heads) or square_state_refusal(call)
-        if reason is not None:
-            return reason
-        unsupported = [
-            name
-            for name, present in (
+        return (
+            head_count_refusal(call.heads)
+            or square_state_refusal(call)
+            or unsupported_refusal(
                 ("packed varlen", call.varlen),
                 ("T other than 1", call.seq_len != 1),
                 (
@@ -44,51 +43,23 @@ class DeltaNetDenseDecodeFwdKernel(Kernel, DeltaNetFwdInterface):
                     call.dtype not in (torch.float16, torch.bfloat16),
                 ),
             )
-            if present
-        ]
-        if unsupported:
-            return "does not support " + ", ".join(unsupported)
-        return super().refusal(call)
-
-    @classmethod
-    def entry_for(cls, call: DeltaNetCall) -> Entry:
-        return build_entry(
-            cls,
-            call,
-            batch=call.batch,
-            heads=call.heads,
-            dim=call.dim_k,
-            scale=call.scale,
-            dtype=call.dtype,
-            l2norm=call.l2norm,
-            has_initial_state=call.has_initial_state,
+            or super().refusal(call)
         )
 
-    def __init__(
-        self,
-        batch: int,
-        heads: int,
-        dim: int,
-        scale: float,
-        dtype: torch.dtype,
-        l2norm: bool,
-        has_initial_state: bool,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.heads = heads
-        self.dim = dim
-        self.scale = scale
-        self.dtype = dtype
-        self.has_initial_state = has_initial_state
-        self.l2norm = l2norm
+    def __init__(self, call: DeltaNetCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.heads = call.heads
+        self.dim = call.dim_k
+        self.scale = call.scale
+        self.dtype = call.dtype
+        self.has_initial_state = call.has_initial_state
+        self.l2norm = call.l2norm
         self.init_config()
         self.program(self._compile)
         device = self._build_device
         # The parameters an ungated build leaves unread are declared one element wide.
-        self._unread_gate = torch.empty(1, dtype=dtype, device=device)
+        self._unread_gate = torch.empty(1, dtype=self.dtype, device=device)
         self._unread = torch.empty(1, dtype=torch.float32, device=device)
 
     def _compile(self, cfg: dict):
@@ -128,9 +99,7 @@ class DeltaNetDenseDecodeFwdKernel(Kernel, DeltaNetFwdInterface):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         del cu_seqlens, cu_seqlens_cpu
         self._require_devices(q=q, k=k, v=v, beta=beta)
-        if self.has_initial_state and initial_state is None:
-            raise ValueError("the build reads initial_state, but the call passed none")
-        state = initial_state if self.has_initial_state else self._unread
+        state = self._state_in(initial_state)
         return self.program(self._compile)(
             q, k, v, self._unread_gate, beta, self._unread, self._unread, state
         )

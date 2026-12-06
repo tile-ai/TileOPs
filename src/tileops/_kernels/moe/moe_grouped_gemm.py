@@ -21,8 +21,7 @@ from tileops._kernels.gemm.persistent.template import GEMMTemplate
 from tileops._kernels.gemm.persistent.wrapper import TemplateKernel
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.moe.call_spec import MGroupedGEMMCall, MGroupedGEMMFwdInterface
-from tileops._kernels.moe.layout import aligned_group
-from tileops.manifest.primitives import moe_layout_metadata
+from tileops._kernels.moe.layout import aligned_group, layout_rows
 
 __all__ = ["MoEGroupedGEMMKernel", "MoEGroupedGEMMMMAKernel"]
 
@@ -257,17 +256,8 @@ def _moe_grouped_gemm_mma_kernel(
     return _moe_grouped_gemm_mma_func
 
 
-class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
-    """Adapt staged MoE grouped-GEMM calls to the shared GEMM template.
-
-    A contiguous layout's row count is a fact of the call, not of the entry, so the selector
-    picks its tile per launch and tuned mode times nothing there. A masked layout's rows are
-    fixed by the entry, and tuning publishes one config for them.
-    """
-
-    supported_archs: list[int] = [90]
-    # Where both run, a caller's replacement of this key wins over the MMA kernel.
-    preferred_over = frozenset({"grouped_gemm_mma"})
+class _MGroupedGEMMLayouts:
+    """The layouts, dtypes and extents both M-grouped GEMM kernels serve."""
 
     _TYPES: dict[tuple[str, str | None, str | None], GEMMType] = {
         ("contiguous", "tight", "physical_psum"): GEMMType.M_GROUPED_TIGHT_PSUM,
@@ -297,6 +287,19 @@ class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
         if call.n % n_step:
             return f"needs N a multiple of {n_step} here, got N = {call.n}"
         return None
+
+
+class MoEGroupedGEMMKernel(_MGroupedGEMMLayouts, TemplateKernel, MGroupedGEMMFwdInterface):
+    """Adapt staged MoE grouped-GEMM calls to the shared GEMM template.
+
+    A contiguous layout's row count is a fact of the call, not of the entry, so the selector
+    picks its tile per launch and tuned mode times nothing there. A masked layout's rows are
+    fixed by the entry, and tuning publishes one config for them.
+    """
+
+    supported_archs: list[int] = [90]
+    # Where both run, a caller's replacement of this key wins over the MMA kernel.
+    preferred_over = frozenset({"grouped_gemm_mma"})
 
     def __init__(self, call: MGroupedGEMMCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -339,13 +342,9 @@ class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
     def _tuning_call(self, device: "torch.device | str | None") -> tuple[tuple, dict]:
         """The call's rows split over the experts by ``moe_layout_metadata``."""
         call = self.call
-        masked = call.kind == "masked"
-        rows = call.num_groups * call.max_m if masked else call.m
-        lead = (call.num_groups, call.max_m) if masked else (rows,)
-        a = torch.randn(*lead, call.k, dtype=call.ab_dtype, device=device)
+        rows, layout = layout_rows(call, device)
+        a = torch.randn(*rows, call.k, dtype=call.ab_dtype, device=device)
         b = torch.randn(call.num_groups, call.n, call.k, dtype=call.ab_dtype, device=device)
-        metadata = moe_layout_metadata(call, rows, call.num_groups)
-        layout = torch.tensor(metadata, dtype=torch.int32, device=device)
         bias = None
         if call.has_bias:
             bias = torch.randn(call.num_groups, call.n, dtype=call.ab_dtype, device=device)
@@ -364,17 +363,13 @@ class MoEGroupedGEMMKernel(TemplateKernel, MGroupedGEMMFwdInterface):
         return self._launch(a, b, layout_metadata, out, bias=bias)
 
 
-class MoEGroupedGEMMMMAKernel(MoEGroupedGEMMKernel):
+class MoEGroupedGEMMMMAKernel(_MGroupedGEMMLayouts, Kernel, MGroupedGEMMFwdInterface):
     """The same grouped GEMM on MMA tiles, for GPUs without the SM90 template."""
 
     supported_archs: list[int] = [80, 86, 89]
-    preferred_over = frozenset()
-    # Its program is a TileLang builder of its tile parameters, which TileLang's tuner sweeps.
-    autotune = Kernel.autotune
 
     def __init__(self, call: MGroupedGEMMCall) -> None:
-        device_index = call.device_index
-        Kernel.__init__(self, device_index=device_index)
+        super().__init__(device_index=call.device_index)
         self.call = call
         self.kernel = _moe_grouped_gemm_mma_kernel(
             self._TYPES[(call.kind, call.packing, call.metadata_kind)].value,
@@ -410,9 +405,6 @@ class MoEGroupedGEMMMMAKernel(MoEGroupedGEMMKernel):
         from tilelang.utils.device import get_current_device
 
         call = self.call
-        masked = call.kind == "masked"
-        rows = call.num_groups * call.max_m if masked else call.m
-        lead = (call.num_groups, call.max_m) if masked else (rows,)
         cols = call.n if _activation(call) == "none" else call.n // 2
         # The kernel's own view of b and the bias: [G, n / 2, 2, ..] when interleaved.
         rows_b = (cols, 2) if call.activation in INTERLEAVED_ACTIVATIONS else (call.n,)
@@ -425,12 +417,12 @@ class MoEGroupedGEMMMMAKernel(MoEGroupedGEMMKernel):
                     f"({', '.join(names)}), got {len(params)}"
                 )
             device = get_current_device()
-            metadata = moe_layout_metadata(call, rows, call.num_groups)
+            rows, layout = layout_rows(call, device)
             tensors = [
-                torch.randn(*lead, call.k, dtype=call.ab_dtype, device=device),
+                torch.randn(*rows, call.k, dtype=call.ab_dtype, device=device),
                 torch.randn(call.num_groups, *rows_b, call.k, dtype=call.ab_dtype, device=device),
-                torch.tensor(metadata, dtype=torch.int32, device=device),
-                torch.empty(*lead, cols, dtype=call.cd_dtype, device=device),
+                layout,
+                torch.empty(*rows, cols, dtype=call.cd_dtype, device=device),
             ]
             if call.has_bias:
                 tensors.append(

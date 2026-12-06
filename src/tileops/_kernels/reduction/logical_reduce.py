@@ -21,12 +21,13 @@ import torch
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.reduction._primitives import (
     FP32_EXACT_INT_LIMIT,
     down_rows_launcher,
     down_rows_splits,
     edge_axis_split,
+    edge_extents,
     restore_reduced,
     rows_for_axes,
     tune_by_forward,
@@ -399,50 +400,19 @@ class _LogicalReduceKernelBase(Kernel):
     """What the logical reductions share: the call facts they are built from.
 
     Args:
-        shape: Shape of the input.
-        reduce_axes: Non-negative axis indices, ascending, that the reduction runs over.
-        op_kind: One of "any", "all", "count_nonzero".
-        dtype: Input data type.
-        keepdim: Whether a reduced axis stays as a length-1 axis.
-        device_index: CUDA device the input lives on.
+        call: The call this implementation serves.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    @classmethod
-    def entry_for(cls, call: LogicalReduceCall) -> Entry:
-        identity = (
-            call.shape,
-            call.axes,
-            call.op_kind,
-            call.dtype,
-            call.keepdim,
-            call.device_index,
-        )
-        return identity, lambda: cls(
-            call.shape,
-            call.axes,
-            call.op_kind,
-            call.dtype,
-            keepdim=call.keepdim,
-            device_index=call.device_index,
-        )
-
-    def __init__(
-        self,
-        shape: "tuple[int, ...]",
-        reduce_axes: "tuple[int, ...]",
-        op_kind: str,
-        dtype: torch.dtype,
-        keepdim: bool = False,
-        device_index: "int | None" = None,
-    ):
-        super().__init__(device_index=device_index)
-        self.shape = tuple(shape)
-        self.reduce_axes = tuple(reduce_axes)
-        self.op_kind = op_kind
-        self.dtype = dtype
-        self.keepdim = keepdim
+    def __init__(self, call: LogicalReduceCall):
+        super().__init__(device_index=call.device_index)
+        self.call = call
+        self.shape = call.shape
+        self.reduce_axes = call.axes
+        self.op_kind = call.op_kind
+        self.dtype = call.dtype
+        self.keepdim = call.keepdim
 
 
 class _EdgeLogicalReduceKernelBase(_LogicalReduceKernelBase):
@@ -455,12 +425,10 @@ class _EdgeLogicalReduceKernelBase(_LogicalReduceKernelBase):
             return "serves kept axes between a reduced prefix and suffix"
         return super().refusal(call)
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, call: LogicalReduceCall):
+        super().__init__(call)
         k, j = edge_axis_split(len(self.shape), self.reduce_axes)
-        self.lead = prod(self.shape[:k])
-        self.kept = prod(self.shape[k : len(self.shape) - j])
-        self.trail = prod(self.shape[len(self.shape) - j :])
+        self.lead, self.kept, self.trail = edge_extents(self.shape, k, j)
 
 
 class LogicalReduceKernel(
@@ -475,10 +443,10 @@ class LogicalReduceKernel(
 
     general: bool = True
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.N = prod(self.shape[a] for a in self.reduce_axes)
-        self.M = prod(self.shape) // self.N
+    def __init__(self, call: LogicalReduceCall):
+        super().__init__(call)
+        self.N = call.n
+        self.M = call.m
         self._scalar_dtype, self._components = _SCALAR_VIEWS.get(self.dtype, (self.dtype, 1))
         self.init_config()
 
@@ -613,8 +581,8 @@ class LogicalReduceEdgeFusedKernel(
             return f"fuses at least {least} kept positions on this board, got {kept}"
         return super().refusal(call)
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, call: LogicalReduceCall):
+        super().__init__(call)
         self.init_config()
 
     @property

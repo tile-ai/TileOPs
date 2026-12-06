@@ -22,6 +22,7 @@ from tileops._kernels.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     RING_DEPTH,
     allocate_partials,
+    ctx_splits_for,
     make_gqa_decode_bs1_combine,
     make_gqa_decode_bs1_split,
 )
@@ -172,23 +173,12 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
     _ROPE_PIPELINE_THREADS = 256
     _PLAIN_CTX_MIN = 640
     _TARGET_PARTIAL_CTAS = 128
-    _CTX_SPLIT_CANDIDATES = (1, 2, 4, 8, 16, 32, 64)
 
     def _dense_ctx_splits_for(self, real_seqlen_kv: int) -> int:
         block_n = self.config["block_N"]
         num_tiles = (real_seqlen_kv + block_n - 1) // block_n
-        split_capacity = max(
-            1,
-            min(self._CTX_SPLIT_CANDIDATES[-1], self._TARGET_PARTIAL_CTAS // self.heads_kv),
-        )
-        selected = 1
-        for ctx_splits in self._CTX_SPLIT_CANDIDATES:
-            if ctx_splits > split_capacity:
-                break
-            selected = ctx_splits
-            if ctx_splits >= num_tiles:
-                break
-        return selected
+        capacity = max(1, min(64, self._TARGET_PARTIAL_CTAS // self.heads_kv))
+        return ctx_splits_for(num_tiles, capacity, cover=True)
 
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
@@ -203,8 +193,7 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
     @classmethod
     def entry_for(cls, call: AttentionCall) -> Entry:
         """This program takes the cache length at runtime and tiers on nothing."""
-        args = GQADecodeKernel.construction_args(call)
-        del args["seq_len_kv"]
+        args = dict(**call.contiguous_args, **call.rope_args)
         return tuple(args.values()), lambda: cls(**args)
 
     def __init__(

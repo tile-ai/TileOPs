@@ -38,8 +38,9 @@ from tileops._kernels.attention.gqa.decode import (
 from tileops._kernels.attention.gqa.decode_bs1 import GQADecodeBs1Kernel
 from tileops._kernels.attention.gqa.decode_fp8 import GQADenseFP8DecodeKernel
 from tileops._kernels.attention.gqa.decode_ws import GQADecodeWSKernel
-from tileops._kernels.attention.gqa.dense import GQADensePersistentWSKernel, GQADenseWSKernel
+from tileops._kernels.attention.gqa.dense import GQADenseWSKernel
 from tileops._kernels.attention.gqa.dense_fp8 import GQADenseFP8Kernel
+from tileops._kernels.attention.gqa.dense_persistent import GQADensePersistentWSKernel
 from tileops._kernels.attention.gqa.dense_prefill import GQADensePrefillFwdKernel
 from tileops._kernels.attention.gqa.dense_sliding_window import (
     GQADenseSlidingWindowBandKernel,

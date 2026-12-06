@@ -1,5 +1,6 @@
 """SM90 DeltaNet prefill with its own dense partition orchestration."""
 
+import dataclasses
 import itertools
 import math
 from typing import Any
@@ -11,8 +12,9 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     DeltaNetCall,
     DeltaNetFwdInterface,
-    build_entry,
     head_count_refusal,
+    square_state_refusal,
+    unsupported_refusal,
 )
 from tileops._kernels.linear_attention.chunk_plan import (
     CHUNK_SIZE,
@@ -58,77 +60,44 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
         packed, with a row that is not a whole chunk, and with the Q/K L2 normalization
         taken in kernel.
         """
-        heads = head_count_refusal(call.heads)
-        if heads is not None:
-            return heads
-        unsupported = [
-            name
-            for name, present in (
+        return (
+            head_count_refusal(call.heads)
+            or square_state_refusal(call)
+            or unsupported_refusal(
                 ("a single token outside a packed call", call.seq_len == 1 and not call.varlen),
-                (
-                    "K/V dimensions other than matching 64 or 128",
-                    call.dim_k != call.dim_v or call.dim_k not in (64, 128),
-                ),
                 (
                     "dtype other than float16 or bfloat16",
                     call.dtype not in (torch.float16, torch.bfloat16),
                 ),
             )
-            if present
-        ]
-        if unsupported:
-            return "does not support " + ", ".join(unsupported)
-        return super().refusal(call)
+            or super().refusal(call)
+        )
 
     @classmethod
     def entry_for(cls, call: DeltaNetCall) -> Entry:
-        return build_entry(
-            cls,
-            call,
-            batch=call.batch,
-            heads=call.heads,
-            seq_len=call.seq_len,
-            num_sequences=call.num_sequences,
-            varlen=call.varlen,
-            dim=call.dim_k,
-            scale=call.scale,
-            dtype=call.dtype,
-            l2norm=call.l2norm,
-        )
+        """The initial state is a launch argument, so it is out of the identity."""
+        return dataclasses.replace(call, has_initial_state=False), lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        heads: int,
-        seq_len: int,
-        num_sequences: int,
-        varlen: bool,
-        dim: int,
-        scale: float,
-        dtype: torch.dtype,
-        l2norm: bool = False,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.heads = heads
-        self.seq_len = seq_len
-        self.num_sequences = num_sequences
+    def __init__(self, call: DeltaNetCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.heads = call.heads
+        self.seq_len = call.seq_len
+        self.num_sequences = call.num_sequences
         # A packed call reads the caller's int64 offsets and an equal-length one the
         # int32 offsets this kernel builds, so the two compile different programs.
-        self.varlen = varlen
-        self.dim = dim
-        self.scale = scale
-        self.dtype = dtype
+        self.varlen = call.varlen
+        self.dim = call.dim_k
+        self.scale = call.scale
+        self.dtype = call.dtype
         # Normalizing Q and K changes what every stage is built to read, so it belongs to
         # the build identity rather than to a launch argument.
-        self.l2norm = l2norm
+        self.l2norm = call.l2norm
         self.init_config()
         # A zero gate is the ungated delta rule; held across calls so no call pays a memset.
         device = self._build_device
         self.zero_gate = torch.zeros(
-            (1, batch * seq_len, heads), dtype=torch.float32, device=device
+            (1, self.batch * self.seq_len, self.heads), dtype=torch.float32, device=device
         )
 
     @staticmethod

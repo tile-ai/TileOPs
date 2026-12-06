@@ -6,7 +6,6 @@ on a filled grid, a split across blocks for a handful of long rows, and the gene
 kernel. A row off the 256-element alignment reads ``-inf`` past its end.
 """
 
-import functools
 from collections.abc import Callable
 
 import tilelang
@@ -15,23 +14,20 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import CompiledProgram, Kernel
+from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.reduction._primitives import (
-    AUTOTUNE_THREADS,
     DEFAULT_THREADS,
-    BlockConfigPlanner,
-    RowTiledAutotuneMixin,
     edge_axis_split,
     exp_shifted,
     restore_reduced,
-    rows_for_axes,
 )
 from tileops._kernels.reduction._split_softmax import (
+    SoftmaxFamilyKernelBase,
+    SoftmaxFamilyRowKernel,
     edge_split_partials_kernel,
     edge_split_view,
     make_block_split_fold,
     softmax_split_partials_kernel,
-    split_seg_n,
 )
 from tileops._kernels.reduction.call_spec import LogSumExpCall, LogSumExpFwdInterface
 from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
@@ -359,70 +355,12 @@ def _logsumexp_kernel_streaming(M: int, N: int, dtype: str, threads: int, cols_p
     return _func
 
 
-class _LogSumExpKernelBase(Kernel, LogSumExpFwdInterface):
+class _LogSumExpKernelBase(SoftmaxFamilyKernelBase, LogSumExpFwdInterface):
     """The logsumexp family: the policy the row candidates' regions and plans read."""
 
-    supported_archs: list[int] = [80, 86, 89, 90]
     # The tiled kernel's two reductions across threads, the tile's max and then its sum, each
     # take one fp32 per thread of shared memory besides the tile, at the untuned thread count.
     _TILED_WORKSPACE_BYTES = 2 * DEFAULT_THREADS * 4
-
-    def __init__(self, call: LogSumExpCall):
-        super().__init__(device_index=call.device_index)
-        self.call = call
-        self.dtype = call.dtype
-
-    def _rows(self, x: torch.Tensor) -> torch.Tensor:
-        """The rows of *x* along ``call.axes``."""
-        return rows_for_axes(x, self.call.axes)
-
-    @classmethod
-    def row_plan(cls, call: LogSumExpCall) -> "tuple[int, int]":
-        """The row kernel's untuned ``(block_m, tile_n)``; ``tile_n == 0`` is one tile."""
-        return cls._plan_rows(
-            align_up(call.n, ALIGNMENT),
-            call.dtype.itemsize,
-            call.smem_budget,
-            cls._TILED_WORKSPACE_BYTES,
-        )
-
-    @classmethod
-    def split_seg_n(cls, call: LogSumExpCall) -> int:
-        """The segment width a split of the permuted rows takes, or 0 where the untuned
-        row grid fills the device."""
-        return split_seg_n(call.m, call.n, cls.row_plan(call)[0], call.sm_count)
-
-    @staticmethod
-    @functools.lru_cache(maxsize=256)  # lint: target-cache allow: memory budget is an argument
-    def _plan_rows(
-        n_padded: int, elem_bytes: int, smem_budget: int, workspace_bytes: int
-    ) -> "tuple[int, int]":
-        """One tile takes the largest block_m that holds the row; tiled rows take the
-        block_m with strictly the fewest tiles, the smallest one on a tie."""
-        planner = BlockConfigPlanner(
-            n_padded,
-            elem_bytes,
-            smem_budget,
-            workspace_bytes=workspace_bytes,
-        )
-        threads = max(AUTOTUNE_THREADS)
-        best_bm = 1
-        best_tile_n = planner.tile_n_for(1, threads)
-        for bm in [2, 4, 8, 16]:
-            if not planner.layout_ok(bm, n_padded, DEFAULT_THREADS):
-                continue
-            try:
-                tn = planner.tile_n_for(bm, threads)
-            except ValueError:
-                continue
-            if (
-                tn == 0
-                or best_tile_n != 0
-                and ceil_div(n_padded, tn) < ceil_div(n_padded, best_tile_n)
-            ):
-                best_bm = bm
-                best_tile_n = tn
-        return best_bm, best_tile_n
 
 
 class LogSumExpEdgeSplitKernel(_LogSumExpKernelBase):
@@ -556,36 +494,12 @@ class LogSumExpSplitKernel(_LogSumExpKernelBase):
         return launch
 
 
-class LogSumExpKernel(RowTiledAutotuneMixin, _LogSumExpKernelBase):
+class LogSumExpKernel(SoftmaxFamilyRowKernel, _LogSumExpKernelBase):
     """LogSumExp of rows, ``block_m`` rows a block: the general implementation, serving any call no
     specialised one does. A row one shared tile holds reduces in one pass; a longer one tiles
     with a running max and rescaled sum. Tunes ``tile_n``, ``block_m`` and ``threads``.
     ``forward`` moves ``call.axes`` to rows and back itself.
     """
-
-    general: bool = True
-    _MAX_TILE_N_CANDIDATES = 3
-
-    def __init__(self, call: LogSumExpCall):
-        super().__init__(call)
-        self.M = call.m
-        self.N = call.n
-        self.N_padded = align_up(self.N, ALIGNMENT)
-        self._elem_bytes = call.dtype.itemsize
-        self._smem_budget = call.smem_budget
-        self._planner = BlockConfigPlanner(
-            self.N_padded,
-            self._elem_bytes,
-            self._smem_budget,
-            workspace_bytes=self._TILED_WORKSPACE_BYTES,
-        )
-        self._block_m, self._tile_n = self.row_plan(call)
-        self.kernel = self._build_row_kernel(self._tile_n)
-        self.init_config()
-
-    @property
-    def default_config(self) -> dict:
-        return {"block_m": self._block_m, "threads": DEFAULT_THREADS, "tile_n": self._tile_n}
 
     @property
     def autotune_configs(self) -> list[dict]:
@@ -608,7 +522,3 @@ class LogSumExpKernel(RowTiledAutotuneMixin, _LogSumExpKernelBase):
         """Reduce ``call.axes`` of the contiguous input *x*."""
         y = self.program(self._compile)(self._rows(x))
         return restore_reduced(y, self.call.shape, self.call.axes, self.call.keepdim)
-
-    def _compile(self, cfg: dict):
-        """The program *cfg* tiles."""
-        return self._build_row_kernel(cfg["tile_n"])(cfg["block_m"], cfg["threads"])

@@ -1,7 +1,7 @@
 import torch
 
 from tileops._kernels.attention.call_spec import AttentionCall, GQADenseFwdInterface
-from tileops._kernels.attention.gqa.dense_rope import make_dense_qk_rope_preprocessor
+from tileops._kernels.attention.gqa.dense_rope import dense_qk_rope_builder
 from tileops._kernels.attention.gqa.prefill_varlen import (
     _gqa_prefill_varlen_fwd_kernel,
     prefill_default_config,
@@ -115,7 +115,7 @@ class GQADensePrefillFwdKernel(Kernel, GQADenseFwdInterface):
             **({"has_sinks": True} if call.has_sinks else {}),
             **({"qk_dtype": self.dtype_to_str(self.qk_dtype)} if call.is_fp8 else {}),
         )
-        self.rope = make_dense_qk_rope_preprocessor(
+        self.rope = dense_qk_rope_builder(
             batch=call.batch,
             heads=call.heads,
             heads_kv=call.heads_kv,
@@ -209,5 +209,5 @@ class GQADensePrefillFwdKernel(Kernel, GQADenseFwdInterface):
 
     def _compile(self, cfg: dict) -> tuple:
         """The attention program for *cfg*, and the Q/K rotation ahead of it or ``None``."""
-        rope = self.rope.build() if self.rope is not None else None
+        rope = self.rope() if self.rope is not None else None
         return CompiledProgram(self.kernel(**cfg)), rope

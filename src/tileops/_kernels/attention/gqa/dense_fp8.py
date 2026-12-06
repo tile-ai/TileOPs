@@ -16,7 +16,7 @@ from tileops._kernels.attention.fp8_fa3_layouts import (
     fa3_qk_acc_column,
     fa3_qk_row_fragment,
 )
-from tileops._kernels.attention.gqa.dense_rope import make_dense_qk_rope_preprocessor
+from tileops._kernels.attention.gqa.dense_rope import dense_qk_rope_builder
 from tileops._kernels.attention.online_softmax import make_dense_sink_scale
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
@@ -873,21 +873,13 @@ class GQADenseFP8Kernel(Kernel, GQADenseFwdInterface):
     def entry_for(cls, call: AttentionCall) -> Entry:
         """Compiles exact extents, so both sequence lengths are in the identity."""
         args = dict(
-            batch=call.batch,
-            heads=call.heads,
-            heads_kv=call.heads_kv,
+            **call.contiguous_args,
             seq_len_q=call.max_seqlen_q,
             seq_len_kv=call.seqlen_kv,
-            dim=call.dim,
             is_causal=call.is_causal,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
-            dtype=call.dtype,
-            sm_scale=call.sm_scale,
-            softcap=call.softcap,
-            has_sinks=call.has_sinks,
             **call.rope_args,
-            device_index=call.device_index,
         )
         return tuple(args.values()), lambda: cls(**args)
 
@@ -930,7 +922,7 @@ class GQADenseFP8Kernel(Kernel, GQADenseFwdInterface):
         self.fuse_rope = fuse_rope
         self._validate_spec()
         self.sm_count = self.build_target.sm_count
-        self.rope = make_dense_qk_rope_preprocessor(
+        self.rope = dense_qk_rope_builder(
             fuse_rope=fuse_rope,
             batch=batch,
             heads=heads,
@@ -1031,5 +1023,5 @@ class GQADenseFP8Kernel(Kernel, GQADenseFwdInterface):
             overlap_softmax_pv,
             self.has_sinks,
         )()
-        rope = self.rope.build() if self.rope is not None else None
+        rope = self.rope() if self.rope is not None else None
         return CompiledProgram(attention), rope

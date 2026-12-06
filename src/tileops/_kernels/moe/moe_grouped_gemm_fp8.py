@@ -129,22 +129,13 @@ def _moe_grouped_gemm_fp8_kernel(
     def _moe_grouped_gemm_fp8_func(
         block_m: int, block_n: int, num_stages: int, num_sms: int, stage_scales: int
     ) -> Callable:
-        config = dict(
-            zip(
-                MoEGroupedGEMMFP8Kernel._CONFIG_KEYS,
-                (block_m, block_n, num_stages, num_sms, stage_scales),
-                strict=True,
-            )
-        )
-        reason = MoEGroupedGEMMFP8Kernel.config_refusal(
-            config,
+        MoEGroupedGEMMFP8Kernel._checked_config(
+            (block_m, block_n, num_stages, num_sms, stage_scales),
             sm_count=sm_count,
             smem_limit=smem_limit,
             alignment=alignment if contiguous and not tight else 0,
             scale_k=scale_k,
         )
-        if reason is not None:
-            raise ValueError(f"cannot build the FP8 grouped GEMM for {config}: {reason}")
         tasks = task_walk(
             num_groups=num_groups,
             block_m=block_m,

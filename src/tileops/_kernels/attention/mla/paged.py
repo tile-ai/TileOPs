@@ -267,7 +267,7 @@ class MLAPagedSeesawKernel(_MLAPagedBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.program(self._compile)
+        self.program(self._compile, 1)
 
     def num_splits(self, batch: int, width: int) -> int:
         """Runs a request's tiles are cut into: enough blocks to fill the SMs once.
@@ -297,28 +297,25 @@ class MLAPagedSeesawKernel(_MLAPagedBase):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Attend each request's query rows to its cache; see the interface for the contract."""
         batch = q.shape[0]
-        splits = self.num_splits(batch, block_table.shape[1])
-        if batch == 0 or splits == 1:
+        if batch == 0:
             return super().forward(q, kv_cache, block_table, cache_seqlens, kv_scale)
-        rows = self.s_q * self.heads
-        main, combine = self.program(self._compile_split, splits)
-        o_part, lse_part = main(
-            q.view(batch, rows, self.dim),
+        main, combine = self.program(self._compile, self.num_splits(batch, block_table.shape[1]))
+        out = main(
+            q.view(batch, self.s_q * self.heads, self.dim),
             kv_cache.view(-1, self.dim),
             block_table,
             cache_seqlens,
             self._unit if kv_scale is None else kv_scale,
         )
-        o, lse = combine(o_part, lse_part)
+        o, lse = out if combine is None else combine(*out)
         return o.view(batch, self.s_q, self.heads, self.dim_v), lse
 
-    def _compile(self, cfg: dict):
-        """The program over one run a request; the schedule reads no configuration."""
-        return _mla_seesaw_paged_kernel(*self._args, 1)
-
-    def _compile_split(self, cfg: dict, splits: int):
-        """The program over *splits* runs a request, and the merge of their runs."""
+    def _compile(self, cfg: dict, splits: int):
+        """The program over *splits* runs a request and, past one run, the merge of its runs;
+        the schedule reads no configuration."""
         main = _mla_seesaw_paged_kernel(*self._args, splits)
+        if splits == 1:
+            return CompiledProgram(main), None
         combine = _mla_seesaw_combine_kernel(
             self.heads, self.s_q, self.dim_v, splits, self.dtype_str, "float"
         )

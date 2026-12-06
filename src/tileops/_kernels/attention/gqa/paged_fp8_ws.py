@@ -1194,8 +1194,8 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
             return f"requires head dimension in {cls._DIMS}"
         if not call.whole_head_groups or call.heads // call.heads_kv not in cls._GROUPS:
             return f"requires a query group of {cls._GROUPS} heads"
-        if call.sm_scale is not None and call.sm_scale <= 0.0:
-            return "requires a positive scale"
+        if call.nonpositive_scale_refusal is not None:
+            return call.nonpositive_scale_refusal
         if call.page_size <= 0 or GQAPagedFwdWSKernel.block_n_for(call.page_size, call.dim) is None:
             return "requires a page size that is a multiple of 16 rows"
         if call.uses_sliding_window or call.has_sinks or call.fuse_rope:
@@ -1212,18 +1212,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         these call facts; the device index is in the identity, as the SM count is."""
         index = call.device_index
         args = dict(
-            batch=call.batch,
-            heads=call.heads,
-            heads_kv=call.heads_kv,
-            dim=call.dim,
-            page_size=call.page_size,
-            max_pages_per_req=call.max_pages_per_req,
-            is_causal=call.is_causal,
-            dtype=call.dtype,
-            query_dtype=call.query_dtype or call.dtype,
-            per_request_kv_scale=call.per_request_kv_scale,
-            sm_scale=call.sm_scale,
-            softcap=call.softcap,
+            **call.paged_args,
             tiling=cls.tiling_for(call),
         )
         return (*args.values(), index), lambda: cls(**args, device_index=index)

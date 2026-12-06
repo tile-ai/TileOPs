@@ -1,16 +1,18 @@
 """What the sampling kernels that walk a row a tile at a time share.
 
 The two masks that settle a row's maximum before masking it share their launch plan, their
-read of a row and their masked write; the two draws share the barrier that meets a split
+read of a row, their masked write and their kernel base; the two draws share the barrier that meets a split
 row's totals and the warp fold that picks the entry a draw lands on. ``vector_width`` sits
 here beside the macros that read it rather than on the call record, which holds no TileLang.
 """
 
 from types import SimpleNamespace
+from typing import ClassVar
 
 import tilelang.language as T
 
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.streaming_load import load16, load16_evict_first
 from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
@@ -19,6 +21,7 @@ from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 __all__ = [
     "INF_BITS",
     "QUIET_NAN",
+    "RowMaskKernel",
     "descent_plan",
     "descent_split",
     "gather_part_totals",
@@ -342,3 +345,28 @@ def mask_tiles(
         row_extremes=row_extremes,
         write_masked=write_masked,
     )
+
+
+class RowMaskKernel(Kernel):
+    """A mask that settles a row's maximum before masking it: the offset limit of its
+    ``_THREADS``-wide blocks, and its tiles held in registers and in shared memory."""
+
+    supported_archs: list[int] = [80, 86, 89, 90]
+    general: ClassVar[bool] = True
+
+    # The widest block, before the grid-filling shrink.
+    _THREADS: ClassVar[int]
+    # Vector loads a thread keeps in flight.
+    _PACE: ClassVar[int] = 8
+
+    @classmethod
+    def refusal(cls, call) -> str | None:
+        return offset_refusal(call, cls._THREADS) or super().refusal(call)
+
+    @property
+    def default_config(self) -> dict:
+        return {"reg_tiles": self._reg_tiles, "smem_tiles": self._smem_tiles, "pace": self._PACE}
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        return [self.default_config]

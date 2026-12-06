@@ -763,7 +763,7 @@ def test_fresh_output_accepts_disjoint_dlpack_storage():
 
 def test_storage_ownership_matches_enumerated_imported_bytes():
     """Imported storage ownership matches byte-set intersection on all small slices."""
-    from tileops._ops._signature_codegen import _extent, _overlaps
+    from tileops._ops._aliasing import _extent, _overlaps
 
     buffer = torch.zeros(4, dtype=torch.uint8)
     views = [

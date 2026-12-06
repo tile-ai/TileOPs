@@ -14,6 +14,7 @@ from tileops._kernels.convolution._common import (
     LaunchForward,
     UngroupedConv,
     conv_autotune_configs,
+    conv_num_stages,
     grid_refusal,
     launch,
     stage_output_tile,
@@ -959,22 +960,14 @@ class _GatheredConv2dKernel(GatheredConvKernel, Conv2dFwdInterface):
 
     @property
     def default_config(self) -> dict:
-        if self.build_target.arch == 90:
-            return {
-                "block_m": 64,
-                "block_n": 64,
-                "block_k": 64,
-                "num_stages": 3,
-                "threads": 128,
-                "enable_rasterization": False,
-            }
+        arch = self.build_target.arch
         return {
             "block_m": 64,
             "block_n": 64,
             "block_k": 64,
+            "num_stages": conv_num_stages(arch),
             "threads": 128,
-            "num_stages": 2,
-            "enable_rasterization": True,
+            "enable_rasterization": arch != 90,
         }
 
 

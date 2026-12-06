@@ -1,14 +1,12 @@
 """Kimi Delta Attention (KDA) decode over a caller-owned state: one token a sequence, or each
 sequence's tokens in turn when verifying drafts on a state pool."""
 
+import dataclasses
+
 import torch
 
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops._kernels.linear_attention.call_spec import (
-    KDACall,
-    KDAFwdInterface,
-    build_entry,
-)
+from tileops._kernels.linear_attention.call_spec import KDACall, KDAFwdInterface
 from tileops._kernels.linear_attention.channel_gate import raw_gate_arguments
 from tileops._kernels.linear_attention.delta_decode import decode_launch
 from tileops._kernels.linear_attention.kda.decode_program import decode_program
@@ -41,79 +39,44 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
 
     @classmethod
     def entry_for(cls, call: KDACall) -> Entry:
-        return build_entry(
-            cls,
+        """The program is built for ``sequences`` rows from either state; a packed call's
+        token count is runtime data, an equal-length one's is built in."""
+        identity = dataclasses.replace(
             call,
-            batch=call.sequences,
-            heads=call.heads,
-            value_heads=call.value_heads,
-            dim_k=call.dim_k,
-            dim_v=call.dim_v,
-            scale=call.scale,
-            l2norm=call.l2norm,
-            gate_in_kernel=call.gate_in_kernel,
-            has_dt_bias=call.has_dt_bias,
-            lower_bound=call.lower_bound,
-            state_v_first=call.state_v_first,
-            pooled=call.pooled,
-            rollback=call.rollback,
-            varlen=call.varlen,
-            # A packed call's token count is runtime data; an equal-length one's is built in.
-            tokens=1 if call.varlen else call.seq_len,
-            drafts=call.drafts,
-            dtype=call.dtype,
+            batch=0,
+            seq_len=0 if call.varlen else call.seq_len,
+            has_initial_state=False,
         )
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        heads: int,
-        value_heads: int,
-        dim_k: int,
-        dim_v: int,
-        scale: float,
-        l2norm: bool,
-        dtype: torch.dtype,
-        *,
-        device_index: int | None = None,
-        gate_in_kernel: bool = False,
-        has_dt_bias: bool = False,
-        lower_bound: float | None = None,
-        state_v_first: bool = False,
-        pooled: bool = False,
-        rollback: bool = False,
-        varlen: bool = False,
-        tokens: int = 1,
-        drafts: int = 0,
-    ) -> None:
+    def __init__(self, call: KDACall) -> None:
         """Hold the call facts the decode program is built from."""
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.heads = heads
-        self.value_heads = value_heads
-        self.dim_k = dim_k
-        self.dim_v = dim_v
-        self.scale = scale
-        self.l2norm = l2norm
-        self.gate_in_kernel = gate_in_kernel
-        self.has_dt_bias = has_dt_bias
-        self.lower_bound = lower_bound
-        self.state_v_first = state_v_first
-        self.pooled = pooled
-        self.rollback = rollback
-        self.varlen = varlen
-        self.tokens = tokens
-        self.drafts = drafts
-        self.dtype = dtype
-        if state_v_first:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.sequences
+        self.heads = call.heads
+        self.value_heads = call.value_heads
+        self.dim_k = call.dim_k
+        self.dim_v = call.dim_v
+        self.scale = call.scale
+        self.l2norm = call.l2norm
+        self.gate_in_kernel = call.gate_in_kernel
+        self.has_dt_bias = call.has_dt_bias
+        self.lower_bound = call.lower_bound
+        self.state_v_first = call.state_v_first
+        self.pooled = call.pooled
+        self.rollback = call.rollback
+        self.varlen = call.varlen
+        self.tokens = 1 if call.varlen else call.seq_len
+        self.drafts = call.drafts
+        self.dtype = call.dtype
+        sm_count = self.build_target.sm_count
+        if self.state_v_first:
             # The delta-rule decode's value-major block: whole rows, a lane group a row.
-            launch = decode_launch(batch, value_heads, dim_k, True, self.build_target.sm_count)
+            launch = decode_launch(self.batch, self.value_heads, self.dim_k, True, sm_count)
             self.threads = launch["threads"]
             self.value_tile = self.threads // launch["lane_group"]
         else:
-            self.value_tile = self._value_tile(
-                batch * value_heads, dim_v, self.build_target.sm_count
-            )
+            self.value_tile = self._value_tile(self.batch * self.value_heads, self.dim_v, sm_count)
             self.threads = 128 if self.value_tile <= 32 else 256
         self.program(self._compile)
         # A call without offsets hands the program this one-element placeholder for them.

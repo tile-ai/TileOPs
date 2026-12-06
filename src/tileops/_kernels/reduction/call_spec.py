@@ -14,7 +14,7 @@ import torch
 
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.reduction._primitives import edge_axis_split
+from tileops._kernels.reduction._primitives import edge_axis_split, edge_extents
 
 __all__ = [
     "ArgreduceCall",
@@ -69,7 +69,7 @@ class LogicalReduceCall(_AxesCall):
     def edge_kept(self) -> int:
         """The kept extent between a reduced prefix and suffix of axes, or 0 for other layouts."""
         k, j = edge_axis_split(len(self.shape), self.axes)
-        return math.prod(self.shape[k : len(self.shape) - j]) if k else 0
+        return edge_extents(self.shape, k, j)[1] if k else 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -97,6 +97,11 @@ class SoftmaxCall(CallSpec):
     def n(self) -> int:
         """Length of the normalized axis."""
         return self.shape[self.axis]
+
+    @property
+    def axes(self) -> tuple[int, ...]:
+        """The normalized axis, as the axes the rows run along."""
+        return (self.axis,)
 
     @property
     def m(self) -> int:

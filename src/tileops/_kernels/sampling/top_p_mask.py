@@ -16,15 +16,14 @@ from tileops._kernels.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
     VECTOR_ACCESS_BYTES,
 )
-from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sampling.call_spec import SamplingCall, TopPMaskFwdInterface
 from tileops._kernels.sampling.row_tiles import (
     INF_BITS,
     QUIET_NAN,
+    RowMaskKernel,
     load_vector,
     mask_plan,
     mask_tiles,
-    offset_refusal,
     vector_width,
 )
 from tileops._kernels.stream_counter import stream_counter
@@ -500,7 +499,7 @@ def _top_p_mask_kernel(
     return _top_p_mask_func
 
 
-class TopPMaskFwdKernel(Kernel, TopPMaskFwdInterface):
+class TopPMaskFwdKernel(RowMaskKernel, TopPMaskFwdInterface):
     """Mask every logit the row's nucleus leaves out, reading the row about once.
 
     The cut is the lowest value whose strictly-above probability weight is below
@@ -514,16 +513,11 @@ class TopPMaskFwdKernel(Kernel, TopPMaskFwdInterface):
         call: The call's shape, dtype and device facts.
     """
 
-    supported_archs: list[int] = [80, 86, 89, 90]
-    general: ClassVar[bool] = True
-
     # Keep the grid resident for split-row barriers; shrink blocks when tiles underfill it.
     _THREADS: ClassVar[int] = MAX_BLOCK_THREADS
     _MIN_THREADS: ClassVar[int] = 512
     # Cap register-held tiles to preserve occupancy; shared memory holds the rest.
     _REG_TILES: ClassVar[int] = 1
-    # Vector loads a thread keeps in flight.
-    _PACE: ClassVar[int] = 8
     # Bits a dtype's float32 key varies in. Widening bfloat16 to float32 leaves 16 zero low
     # bits and float16 leaves 13, so a search over those dtypes ends in fewer passes.
     _KEY_BITS: ClassVar[dict] = {torch.bfloat16: 16, torch.float16: 19, torch.float32: 32}
@@ -535,7 +529,7 @@ class TopPMaskFwdKernel(Kernel, TopPMaskFwdInterface):
     def refusal(cls, call: SamplingCall) -> str | None:
         if call.dtype not in cls._KEY_BITS:
             return f"searches float16, bfloat16 and float32 keys, not {call.dtype}"
-        return offset_refusal(call, cls._THREADS) or super().refusal(call)
+        return super().refusal(call)
 
     def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -590,14 +584,6 @@ class TopPMaskFwdKernel(Kernel, TopPMaskFwdInterface):
         )
         self._counters: dict = {}
         self.init_config()
-
-    @property
-    def default_config(self) -> dict:
-        return {"reg_tiles": self._reg_tiles, "smem_tiles": self._smem_tiles, "pace": self._PACE}
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        return [self.default_config]
 
     @property
     def autotune_supply_prog(self) -> Callable:

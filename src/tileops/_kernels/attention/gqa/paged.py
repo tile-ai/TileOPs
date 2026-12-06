@@ -803,21 +803,10 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         identity, because the kernel is compiled for its architecture."""
         index = call.device_index
         args = dict(
-            batch=call.batch,
-            heads=call.heads,
-            heads_kv=call.heads_kv,
-            dim=call.dim,
-            page_size=call.page_size,
-            max_pages_per_req=call.max_pages_per_req,
-            is_causal=call.is_causal,
+            **call.paged_args,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
-            dtype=call.dtype,
-            query_dtype=call.query_dtype or call.dtype,
             cache_dtype=call.cache_dtype or call.dtype,
-            per_request_kv_scale=call.per_request_kv_scale,
-            sm_scale=call.sm_scale,
-            softcap=call.softcap,
             # RoPE and a wide FP8 cache redo per-tile work on K; amortise it when the
             # packing averages at least 128 query/head rows per request.
             rows_fill_tile=(

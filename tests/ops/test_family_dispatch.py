@@ -232,7 +232,7 @@ def _deltanet_call(**facts: object) -> DeltaNetCall:
 @pytest.mark.parametrize(
     ("call", "reason"),
     [
-        pytest.param(_deltanet_call(dim_v=64), "K/V dimensions", id="dim-k-not-dim-v"),
+        pytest.param(_deltanet_call(dim_v=64), "K and V other than", id="dim-k-not-dim-v"),
         pytest.param(_deltanet_call(dtype=torch.float32), "dtype other than", id="fp32"),
     ],
 )

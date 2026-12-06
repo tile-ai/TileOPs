@@ -22,11 +22,10 @@ from tilelang import language as T
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, BLOCK_SHARED_BYTES_OPT_IN, LOG2E
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     GLAChunkBwdInterface,
     GLAChunkCall,
-    build_entry,
     head_count_refusal,
 )
 from tileops._kernels.linear_attention.gla.call_spec import PASS_CONFIGS
@@ -516,46 +515,20 @@ class GLAChunkBwdKernel(GLAChunkLaunches, Kernel, GLAChunkBwdInterface):
             f"{k} / {v} in {call.dtype}; the device gives {call.smem_budget}"
         )
 
-    @classmethod
-    def entry_for(cls, call: GLAChunkCall) -> Entry:
-        """``has_initial_state`` is a launch argument, so it is out of the identity."""
-        return build_entry(
-            cls,
-            call,
-            batch=call.batch,
-            seq_len=call.seq_len,
-            heads=call.heads,
-            dim_k=call.dim_k,
-            dim_v=call.dim_v,
-            chunk_size=call.chunk_size,
-            scale=call.scale,
-            dtype=call.dtype,
+    def __init__(self, call: GLAChunkCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.seq_len = call.seq_len
+        self.heads = call.heads
+        self.dim_k = call.dim_k
+        self.dim_v = call.dim_v
+        self.chunk_size = call.chunk_size
+        self.scale = call.scale
+        self.dtype = call.dtype
+        self.dtype_name = self.dtype_str
+        reason = self.region_refusal(
+            self.dim_k, self.dim_v, self.chunk_size, self.dtype, self.build_target.arch
         )
-
-    def __init__(
-        self,
-        batch: int,
-        seq_len: int,
-        heads: int,
-        dim_k: int,
-        dim_v: int,
-        chunk_size: int,
-        scale: float,
-        dtype: torch.dtype = torch.float32,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.seq_len = seq_len
-        self.heads = heads
-        self.dim_k = dim_k
-        self.dim_v = dim_v
-        self.chunk_size = chunk_size
-        self.scale = scale
-        self.dtype = dtype
-        self.dtype_name = self.dtype_to_str(dtype)
-        reason = self.region_refusal(dim_k, dim_v, chunk_size, dtype, self.build_target.arch)
         if reason:
             raise ValueError(f"{type(self).__name__} does not serve this call: {reason}")
         self.init_config()

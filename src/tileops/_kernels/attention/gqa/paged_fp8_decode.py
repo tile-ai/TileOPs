@@ -781,8 +781,8 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
             return f"requires head dimension in {cls._DIMS}"
         if not call.whole_head_groups:
             return "requires heads to be a multiple of heads_kv"
-        if call.sm_scale is not None and call.sm_scale <= 0.0:
-            return "requires a positive scale"
+        if call.nonpositive_scale_refusal is not None:
+            return call.nonpositive_scale_refusal
         if call.page_size <= 0 or cls.block_n_for(call.page_size) is None:
             return f"requires a page size that is a multiple or a divisor of {WGMMA_ROWS} rows"
         # Each page's TMA copy lands at a multiple of its bytes, and TMA needs 128-byte aligned
@@ -811,20 +811,9 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
         and the split count reads its multiprocessors."""
         index = call.device_index
         args = dict(
-            batch=call.batch,
-            heads=call.heads,
-            heads_kv=call.heads_kv,
-            dim=call.dim,
-            page_size=call.page_size,
-            max_pages_per_req=call.max_pages_per_req,
-            is_causal=call.is_causal,
+            **call.paged_args,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
-            dtype=call.dtype,
-            query_dtype=call.query_dtype or call.dtype,
-            per_request_kv_scale=call.per_request_kv_scale,
-            sm_scale=call.sm_scale,
-            softcap=call.softcap,
             block_m=cls.rows_for(call),
         )
         return (*args.values(), index), lambda: cls(**args, device_index=index)

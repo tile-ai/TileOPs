@@ -15,23 +15,31 @@ from typing import (
 )
 
 import torch
-from torch._subclasses.fake_tensor import FakeTensor
 
 from tileops._kernels.build_target import building_on, target_of
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._ops._aliasing import (
+    ResultCheck,
+    address,
+    aligned,
+    apart,
+    leaf_names,
+    overlap_checks,
+    overlaps_itself,
+    restored,
+)
 from tileops._ops._signature_codegen import (
     PARAM_NAMES_ATTRIBUTE,
     CheckError,
-    ResultCheck,
     SignatureCall,
-    _snapshot,
     in_tree,
     install_param_names,
     leaves,
     op_entry,
     param_state,
+    snapshot,
     tensorless_device,
 )
 from tileops._ops.compile_boundary import (
@@ -81,17 +89,6 @@ _OPEN_CALLS = _OpenCalls()
 _UNOBSERVED = object()
 
 
-def _address(t: object) -> "int | None":
-    """The address *t* starts at, or None for an absent value, a scalar, or a tensor whose
-    storage has no address: a fake one, or a wrapper refusing the read."""
-    if not isinstance(t, torch.Tensor) or isinstance(t, FakeTensor):
-        return None
-    try:
-        return t.data_ptr()
-    except RuntimeError:
-        return None
-
-
 def _slot_spec(t: object) -> object:
     """What a kernel builder is told of the input *t*: a ``TensorSpec`` for a tensor, a tuple of
     them for a tensor sequence, ``None`` for an absent input, and its type for a call-time
@@ -101,162 +98,6 @@ def _slot_spec(t: object) -> object:
     if isinstance(t, (list, tuple)):
         return tuple(map(TensorSpec.of, t))
     return TensorSpec.of(t) if isinstance(t, torch.Tensor) else type(t)
-
-
-def _element_span(t: torch.Tensor) -> int:
-    """The elements from the first element of *t*, which holds one, to its last, holes of a
-    strided layout included."""
-    return sum((n - 1) * s for n, s in zip(t.shape, t.stride(), strict=True)) + 1
-
-
-def _overlaps_itself(t: torch.Tensor) -> bool:
-    """Whether two elements of *t*, which holds one, share an address.
-
-    torch decides most layouts. One it cannot is disjoint when, its dimensions of more than
-    one element ordered by stride, each stride passes the farthest element the smaller ones
-    reach, and overlaps when it holds more elements than the addresses it spans; any other
-    is the caller's obligation, since deciding it reads every offset.
-    """
-    overlap = torch._debug_has_internal_overlap(t)
-    if overlap != 2:
-        return overlap == 1
-    reach = 0
-    for stride, size in sorted((s, n) for n, s in zip(t.shape, t.stride(), strict=True) if n > 1):
-        if stride <= reach:
-            return t.numel() > _element_span(t)
-        reach += (size - 1) * stride
-    return False
-
-
-def _byte_layout(t: torch.Tensor) -> tuple:
-    """``(dims, element bytes)`` of *t*: each dimension of more than one element as
-    ``(elements, stride in bytes)``."""
-    size = t.element_size()
-    dims = tuple((n, s * size) for n, s in zip(t.shape, t.stride(), strict=True) if n > 1)
-    return dims, size
-
-
-def _apart(a: int, first: tuple, b: int, second: tuple) -> bool:
-    """Whether tensors of byte layouts *first* and *second* (:func:`_byte_layout`) starting
-    at addresses *a* and *b* provably share no byte though their spans meet.
-
-    They do where some period ``p``, one of their strides, divides every stride of either at
-    least ``p``: each tensor's bytes then lie, modulo ``p``, on one arc from its start's
-    residue, as long as its strides below ``p``, which leave no other trace, span; two arcs
-    that do not meet hold no common byte. Column slices of one row-major buffer pass with the
-    row as ``p``.
-    """
-    (dims_a, size_a), (dims_b, size_b) = first, second
-    for p in sorted({s for _, s in (*dims_a, *dims_b) if s > 0}):
-        arcs = []
-        for dims, size in ((dims_a, size_a), (dims_b, size_b)):
-            if any(s >= p and s % p for _, s in dims):
-                break
-            arcs.append(sum((n - 1) * s for n, s in dims if s < p) + size)
-        else:
-            gap = (b - a) % p
-            if arcs[0] <= gap and arcs[1] <= p - gap:
-                return True
-    return False
-
-
-def _overlap_checks(
-    op_name: str, names: tuple, tensors: tuple, written: frozenset, overlaps: Mapping
-) -> tuple:
-    """The ``(position, other position, span, other span, layout, other layout, message)`` of
-    each pair of *tensors*, in slots *names*, that must share no byte: one of the two is in
-    *written*, neither names the other in its *overlaps* entry, and both hold elements on one
-    device off the meta device. A span is the bytes from a tensor's first element to the end of
-    its last; a layout is its :func:`_byte_layout`, which tells interleaved tensors apart.
-    """
-    if not written:
-        return ()
-    spans = [
-        0
-        if not isinstance(t, torch.Tensor) or t.is_meta or not t.numel()
-        else _element_span(t) * t.element_size()
-        for t in tensors
-    ]
-    checks = []
-    for i, name in enumerate(names):
-        if name not in written or not spans[i]:
-            continue
-        for j, other in enumerate(names):
-            # A pair of written slots is checked once, from the earlier one.
-            if j == i or not spans[j] or (other in written and j < i):
-                continue
-            if other in overlaps.get(name, ()) or name in overlaps.get(other, ()):
-                continue
-            if tensors[i].device == tensors[j].device:
-                message = f"{op_name}: {name} must not overlap {other} in memory"
-                layouts = (_byte_layout(tensors[i]), _byte_layout(tensors[j]))
-                checks.append((i, j, spans[i], spans[j], *layouts, message))
-    return tuple(checks)
-
-
-def _aligned(
-    op: "Op", plan: "_Plan", inputs: tuple, writes: "dict[str, torch.Tensor]", written: frozenset
-) -> "tuple[tuple, dict, tuple]":
-    """*inputs* and *writes* with each tensor at a position in ``plan.copied``, counting
-    *inputs* then *writes*, replaced by an aligned copy, and the ``(copy, caller's tensor)``
-    pairs to copy back.
-
-    A copy holds the caller's values, so an element the implementation leaves unwritten keeps
-    them. *written* names the inputs the implementation writes; every entry of *writes* is
-    written. A copy hides no overlap: the call has been checked to write no tensor sharing a
-    byte with another.
-    """
-    passed = leaves((*inputs, *writes.values()))
-    back = plan.staging.get(written)
-    if back is None:
-        names = _leaf_names((*type(op)._signature.sig.inputs, *writes), (*inputs, *writes.values()))
-        writing = written.union(writes) if writes else written
-        back = plan.staging[written] = tuple(i for i in plan.copied if names[i] in writing)
-    tensors = list(passed)
-    for i in plan.copied:
-        tensors[i] = passed[i].clone()
-    count = len(leaves(inputs))
-    if writes:
-        writes = dict(zip(writes, tensors[count:], strict=True))
-    back = tuple([(tensors[i], passed[i]) for i in back]) if back else ()
-    return _regrouped(inputs, tensors[:count]), writes, back
-
-
-def _leaf_names(names: tuple, slots: tuple) -> tuple:
-    """The slot name of each of :func:`leaves` of *slots*, whose names are *names*."""
-    return tuple(
-        name
-        for name, value in zip(names, slots, strict=True)
-        for _ in (value if isinstance(value, (list, tuple)) else (value,))
-    )
-
-
-def _regrouped(slots: tuple, flat: list) -> tuple:
-    """*slots* with their :func:`leaves` replaced, in order, by *flat*: a tensor sequence keeps
-    its list or tuple type."""
-    out, k = [], 0
-    for value in slots:
-        if isinstance(value, (list, tuple)):
-            out.append(type(value)(flat[k : k + len(value)]))
-            k += len(value)
-        else:
-            out.append(flat[k])
-            k += 1
-    return tuple(out)
-
-
-def _restored(result: object, back: tuple) -> object:
-    """*result* with each written copy in *back* replaced by the caller's tensor, in the
-    sequence type *result* has."""
-    callers = {id(copy): caller for copy, caller in back}
-    if not isinstance(result, (tuple, list)):
-        return callers.get(id(result), result)
-    items = [callers.get(id(t), t) for t in result]
-    kind = type(result)
-    if kind in (tuple, list):
-        return kind(items)
-    # A named tuple takes its fields one by one; a structseq takes one sequence.
-    return kind._make(items) if hasattr(kind, "_make") else kind(items)
 
 
 class _Plan:
@@ -295,7 +136,7 @@ class _Plan:
     ) -> None:
         """Hold what *signature*'s checks decided for *call*, without its metadata tensors;
         *copied* is the positions of the call tensors, inputs then writes, that do not start
-        on a 16-byte boundary; *overlaps* is what ``_overlap_checks`` returns for the call;
+        on a 16-byte boundary; *overlaps* is what ``overlap_checks`` returns for the call;
         *stages* is the op's stage mapping of a call that collected nothing."""
         sig = signature.sig
         order = list(sig.inputs)
@@ -1092,7 +933,7 @@ class Op(ABC):
         # decides it, so the plan, keyed by layout, checks it once.
         for name in sorted(call.written.union(writes)):
             written = tensors[name]
-            if isinstance(written, torch.Tensor) and written.numel() and _overlaps_itself(written):
+            if isinstance(written, torch.Tensor) and written.numel() and overlaps_itself(written):
                 raise CheckError(f"{type(self).__name__}: {name} must not overlap itself in memory")
         present = signature.states(tensors)
         slots = (*inputs, *writes.values())
@@ -1104,11 +945,11 @@ class Op(ABC):
             tuple(
                 i
                 for i, t in enumerate(passed)
-                if (address := _address(t)) is not None and address % VECTOR_ACCESS_BYTES
+                if (start := address(t)) is not None and start % VECTOR_ACCESS_BYTES
             ),
-            _overlap_checks(
+            overlap_checks(
                 type(self).__name__,
-                _leaf_names(tuple(tensors), slots),
+                leaf_names(tuple(tensors), slots),
                 passed,
                 call.written.union(writes),
                 self._declared_overlaps(),
@@ -1165,12 +1006,12 @@ class Op(ABC):
             if plan.overlaps:
                 if addresses is None:
                     # A call no observer read.
-                    addresses = list(map(_address, leaves((*inputs, *writes.values()))))
+                    addresses = list(map(address, leaves((*inputs, *writes.values()))))
                 for i, j, span, other, layout, other_layout, message in plan.overlaps:
                     a, b = addresses[i], addresses[j]
                     if a is None or b is None or not (a < b + other and b < a + span):
                         continue
-                    if not _apart(a, layout, b, other_layout):
+                    if not apart(a, layout, b, other_layout):
                         raise CheckError(message)
             signature = type(self)._signature
             values = signature.values.get(plan.call.branch_key)
@@ -1191,7 +1032,7 @@ class Op(ABC):
                 kernel_written = plan.call.written if written is None else written
                 back = ()
                 if plan.copied:
-                    inputs, writes, back = _aligned(self, plan, inputs, writes, kernel_written)
+                    inputs, writes, back = aligned(self, plan, inputs, writes, kernel_written)
                 builder = self._target_builder
                 if builder is _UNRESOLVED:
                     # Set before selecting, so a selection that fails halfway is undone too.
@@ -1213,7 +1054,7 @@ class Op(ABC):
                     result = self.forward(*args, **keywords, **writes, **(execution or {}))
                 plan.result_check(result, inputs, writes, self)
                 if back:
-                    result = _restored(result, back)
+                    result = restored(result, back)
                     for copy, caller in back:
                         caller.copy_(copy)
                 inputs = caller_inputs
@@ -1309,7 +1150,7 @@ class Op(ABC):
         # call-time scalar keys by its type, never its value. The builder keys too: a kernel
         # serves only the builder that built it.
         specs = tuple(map(_slot_spec, inputs))
-        signature = (device, *specs, _snapshot(params), builder)
+        signature = (device, *specs, snapshot(params), builder)
         built = self._target_kernels
         kernel = built.get(signature)
         if kernel is None:

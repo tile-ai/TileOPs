@@ -15,7 +15,12 @@ import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.kernel_base import CompiledProgram, Entry
-from tileops._kernels.norm.batch_norm import _BatchNormKernel, _TiledPath, _vector_elements
+from tileops._kernels.norm.batch_norm import (
+    _BatchNormKernel,
+    _SplitPath,
+    _TiledPath,
+    _vector_elements,
+)
 from tileops._kernels.norm.call_spec import (
     BatchNormBwdInterface,
     BatchNormCall,
@@ -502,6 +507,7 @@ class _BatchNormBwd(_BatchNormKernel, BatchNormBwdInterface):
     """Backward: the launch every candidate shares. ``_compile`` returns what runs on
     ``(grad_out, x, weight, mean, rstd, grad_weight, grad_bias)``."""
 
+    _held_tensors = 2
     # The weight a call without one reads; an instance runs on one device.
     _unit_weight: torch.Tensor | None = None
 
@@ -548,18 +554,11 @@ class BatchNormBwdWideKernel(_BatchNormBwd):
         device_index: CUDA device the kernel runs on; ``None`` is the current one.
     """
 
-    @classmethod
-    def refusal(cls, call: BatchNormCall) -> "str | None":
-        holder = cls._holder(call, 2)
-        if holder not in ("thread", "block"):
-            return f"a channel of this call is held by a {holder}, not a thread or a block"
-        return super().refusal(call)
+    _holders = ("thread", "block")
 
     @classmethod
     def entry_for(cls, call: BatchNormCall) -> Entry:
-        return cls._entry(
-            call, call.n, call.c, call.spatial, call.dtype, cls._block_launch(call, 2)
-        )
+        return cls._entry(call, call.n, call.c, call.spatial, call.dtype, cls._block_launch(call))
 
     def __init__(
         self,
@@ -581,7 +580,7 @@ class BatchNormBwdWideKernel(_BatchNormBwd):
         return self.kernel(*self.launch)
 
 
-class BatchNormBwdSplitKernel(_BatchNormBwd):
+class BatchNormBwdSplitKernel(_SplitPath, _BatchNormBwd):
     """Backward with a channel across several blocks: sum, merge, then map.
 
     Serves a channel whose two tensors one block does not hold and that is long enough,
@@ -597,12 +596,7 @@ class BatchNormBwdSplitKernel(_BatchNormBwd):
         device_index: CUDA device the kernel runs on; ``None`` is the current one.
     """
 
-    @classmethod
-    def refusal(cls, call: BatchNormCall) -> "str | None":
-        holder = cls._holder(call, 2)
-        if holder != "split":
-            return f"a channel of this call is held by a {holder}, not a split"
-        return super().refusal(call)
+    _holders = ("split",)
 
     @classmethod
     def entry_for(cls, call: BatchNormCall) -> Entry:
@@ -624,14 +618,6 @@ class BatchNormBwdSplitKernel(_BatchNormBwd):
         self.dtype = dtype
         self.stages = _batch_norm_bwd_split_kernel(N, C, S, self.dtype_str)
         self.init_config()
-
-    @property
-    def default_config(self) -> dict:
-        # The block width is the tiled path's untuned one.
-        return {
-            "splits": self.splits,
-            "threads": _TiledPath.for_length(self.L)[0]["threads"],
-        }
 
     def _compile(self, cfg: dict) -> Callable:
         """Sum, merge, then map under *cfg* -- three launches over an element-wide grid, run
@@ -668,7 +654,7 @@ class BatchNormBwdSplitKernel(_BatchNormBwd):
         return launch
 
 
-class BatchNormBwdKernel(_BatchNormBwd):
+class BatchNormBwdKernel(_TiledPath, _BatchNormBwd):
     """Backward with one channel per block, streamed through shared memory.
 
     The general implementation: it serves every shape the specialised ones do not.
@@ -701,11 +687,3 @@ class BatchNormBwdKernel(_BatchNormBwd):
         self.dtype = dtype
         self.kernel = _batch_norm_bwd_kernel(N, C, S, self.dtype_str)
         self.init_config()
-
-    @property
-    def default_config(self) -> dict:
-        return _TiledPath.for_length(self.L)[0]
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        return _TiledPath.for_length(self.L)

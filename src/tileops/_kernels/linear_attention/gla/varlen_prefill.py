@@ -5,6 +5,8 @@ A contiguous ``[batch, seq_len, heads, dim]`` tensor is the same bytes as a pack
 equal-length call with a ragged ``seq_len`` is a packed call and runs the same four passes.
 """
 
+import dataclasses
+
 import tilelang
 import tilelang.language as T
 import torch
@@ -13,7 +15,7 @@ from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops._kernels.linear_attention.call_spec import build_entry
+from tileops._kernels.linear_attention.call_spec import StateInput
 from tileops._kernels.linear_attention.chunk_plan import packed_offsets
 from tileops._kernels.linear_attention.gla.call_spec import (
     PASS_CONFIGS,
@@ -487,7 +489,7 @@ def gla_varlen_output_kernel(
     return _fn
 
 
-class _GLAVarlenPrefillKernel(Kernel, GLAFwdInterface):
+class _GLAVarlenPrefillKernel(StateInput, Kernel, GLAFwdInterface):
     """A GLA prefill that reads every call as packed sequences: the call's extents, the
     state walk's partitions, and the admission by shared memory.
 
@@ -538,59 +540,25 @@ class _GLAVarlenPrefillKernel(Kernel, GLAFwdInterface):
         )
 
     @classmethod
-    def _build_entry(cls, call: GLACall, **arguments: object) -> Entry:
-        """The entry of *call*, with the walk's partitions and the subclass's *arguments*."""
-        k_partitions, v_partitions = cls._partitions(call.dim_k, call.dim_v)
-        return build_entry(
-            cls,
-            call,
-            scale=call.scale,
-            dtype=call.dtype,
-            batch=call.batch,
-            seq_len=call.seq_len,
-            num_sequences=call.num_sequences,
-            heads=call.heads,
-            dim_k=call.dim_k,
-            dim_v=call.dim_v,
-            has_initial_state=call.has_initial_state,
-            k_partitions=k_partitions,
-            v_partitions=v_partitions,
-            **arguments,
-        )
-
-    @classmethod
     def entry_for(cls, call: GLACall) -> Entry:
-        return cls._build_entry(call)
+        """Every call is read as packed sequences, so a dense call and a packed one of the
+        same extents share one entry."""
+        return dataclasses.replace(call, varlen=False), lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        seq_len: int,
-        num_sequences: int,
-        heads: int,
-        dim_k: int,
-        dim_v: int,
-        k_partitions: int,
-        v_partitions: int,
-        scale: float,
-        dtype: torch.dtype,
-        has_initial_state: bool = False,
-        device_index: int | None = None,
-    ) -> None:
-        self.has_initial_state = has_initial_state
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.seq_len = seq_len
-        self.num_sequences = num_sequences
-        self.heads = heads
-        self.dim_k = dim_k
-        self.dim_v = dim_v
-        self.dtype = dtype
-        self.scale = scale
-        self.k_partitions = k_partitions
-        self.v_partitions = v_partitions
+    def __init__(self, call: GLACall) -> None:
+        self.has_initial_state = call.has_initial_state
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.seq_len = call.seq_len
+        self.num_sequences = call.num_sequences
+        self.heads = call.heads
+        self.dim_k = call.dim_k
+        self.dim_v = call.dim_v
+        self.dtype = call.dtype
+        self.scale = call.scale
+        self.k_partitions, self.v_partitions = self._partitions(call.dim_k, call.dim_v)
         self.program(self._programs)
-        self._unread_state = torch.empty(1, dtype=torch.float32, device=self._build_device)
+        self._unread = torch.empty(1, dtype=torch.float32, device=self._build_device)
 
     def _packed(
         self,
@@ -605,8 +573,7 @@ class _GLAVarlenPrefillKernel(Kernel, GLAFwdInterface):
         # wait, and an equal-length call's offsets cost one launch of ``batch + 1``.
         cu_seqlens = packed_offsets(self.batch, self.seq_len, cu_seqlens, q.device)
         packed = (1, self.batch * self.seq_len, self.heads, -1)
-        state = initial_state if self.has_initial_state else self._unread_state
-        return cu_seqlens, packed, state
+        return cu_seqlens, packed, self._state_in(initial_state)
 
 
 class GLAVarlenPrefillFwdKernel(_GLAVarlenPrefillKernel):

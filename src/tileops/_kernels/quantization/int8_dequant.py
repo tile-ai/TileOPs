@@ -291,7 +291,7 @@ class INT8DequantPerTensorFwdKernel(_INT8DequantKernel, INT8DequantPerTensorFwdI
         )
 
 
-class INT8DequantPerTensorSmallFwdKernel(INT8DequantPerTensorFwdKernel):
+class _RegisterStored:
     """The same conversion for a matrix of fewer than ``_MAX_CODES`` codes, stored from registers.
 
     A matrix that fills few blocks is bound by latency, and staging its output in shared
@@ -302,11 +302,16 @@ class INT8DequantPerTensorSmallFwdKernel(INT8DequantPerTensorFwdKernel):
 
     _STAGED: ClassVar[bool] = False
 
-    _THREADS: ClassVar[int] = 512
     _STEPS: ClassVar[int] = 1
     _TUNE_THREADS: ClassVar[tuple[int, ...]] = (128, 256, 512)
     _TUNE_STEPS: ClassVar[tuple[int, ...]] = (1, 2)
     _MAX_CODES: ClassVar[int | None] = 1 << 19
+
+
+class INT8DequantPerTensorSmallFwdKernel(_RegisterStored, INT8DequantPerTensorFwdKernel):
+    """Per-tensor conversion of a small matrix, stored from registers."""
+
+    _THREADS: ClassVar[int] = 512
 
 
 @target_cache(maxsize=32)
@@ -502,19 +507,7 @@ class INT8DequantPerBlockFwdKernel(_INT8DequantKernel, INT8DequantPerBlockFwdInt
         )
 
 
-class INT8DequantPerBlockSmallFwdKernel(INT8DequantPerBlockFwdKernel):
-    """The same conversion for a matrix of fewer than ``_MAX_CODES`` codes, stored from registers.
-
-    A matrix that fills few blocks is bound by latency, and staging its output in shared
-    memory adds a barrier and a copy to every block's path.
-    """
-
-    general: bool = False
-
-    _STAGED: ClassVar[bool] = False
+class INT8DequantPerBlockSmallFwdKernel(_RegisterStored, INT8DequantPerBlockFwdKernel):
+    """Per-block conversion of a small matrix, stored from registers."""
 
     _THREADS: ClassVar[int] = 128
-    _STEPS: ClassVar[int] = 1
-    _TUNE_THREADS: ClassVar[tuple[int, ...]] = (128, 256, 512)
-    _TUNE_STEPS: ClassVar[tuple[int, ...]] = (1, 2)
-    _MAX_CODES: ClassVar[int | None] = 1 << 19

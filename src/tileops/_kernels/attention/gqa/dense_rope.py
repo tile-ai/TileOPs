@@ -9,7 +9,7 @@ import torch
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.kernel_base import CompiledProgram
 
-__all__ = ["make_dense_qk_rope_preprocessor"]
+__all__ = ["dense_qk_rope_builder"]
 
 
 @target_cache(maxsize=32)
@@ -99,59 +99,7 @@ def _gqa_dense_rope_qk_kernel(
     return main
 
 
-class _DenseQKRoPEPreprocessor:
-    """The stage that rotates Dense Q and K once before an attention implementation consumes
-    them; the kernel that owns it compiles it with :meth:`build`."""
-
-    def __init__(
-        self,
-        batch: int,
-        heads: int,
-        heads_kv: int,
-        seq_len_q: int,
-        seq_len_kv: int,
-        dim: int,
-        max_position: int,
-        rotary_dim: int,
-        rope_layout: str,
-        dtype: str,
-        rope_dtype: str | None = None,
-        out_dtype: str | None = None,
-    ) -> None:
-        self.out_dtype = out_dtype
-        self.args = (
-            batch,
-            heads,
-            heads_kv,
-            seq_len_q,
-            seq_len_kv,
-            dim,
-            max_position,
-            rotary_dim,
-            rope_layout,
-            dtype,
-            rope_dtype,
-        )
-
-    def build(self) -> Callable:
-        """The rotation, launched as ``rotate(q, k, rope_cos, rope_sin) -> (q_rot, k_rot)``."""
-        program = CompiledProgram(_gqa_dense_rope_qk_kernel(*self.args, out_dtype=self.out_dtype))
-
-        def rotate(
-            q: torch.Tensor,
-            k: torch.Tensor,
-            rope_cos: torch.Tensor | None,
-            rope_sin: torch.Tensor | None,
-        ) -> tuple[torch.Tensor, torch.Tensor]:
-            if rope_cos is None or rope_sin is None:
-                raise ValueError("fused RoPE requires rope_cos and rope_sin")
-            q_rot, k_rot = program(q.reshape(-1), k.reshape(-1), rope_cos, rope_sin)
-            return q_rot.reshape_as(q), k_rot.reshape_as(k)
-
-        return rotate
-
-
-def make_dense_qk_rope_preprocessor(
+def dense_qk_rope_builder(
     *,
     fuse_rope: bool,
     batch: int,
@@ -166,11 +114,16 @@ def make_dense_qk_rope_preprocessor(
     dtype: str,
     rope_dtype: str | None = None,
     out_dtype: str | None = None,
-) -> _DenseQKRoPEPreprocessor | None:
-    """Build the shared Dense Q/K RoPE stage when requested."""
+) -> Callable[[], Callable] | None:
+    """The builder of the stage that rotates Dense Q and K once before attention, or ``None``
+    without fused RoPE.
+
+    The kernel that owns the stage calls the builder when it compiles; the build returns
+    ``rotate(q, k, rope_cos, rope_sin) -> (q_rot, k_rot)``.
+    """
     if not fuse_rope:
         return None
-    return _DenseQKRoPEPreprocessor(
+    args = (
         batch,
         heads,
         heads_kv,
@@ -182,5 +135,22 @@ def make_dense_qk_rope_preprocessor(
         rope_layout,
         dtype,
         rope_dtype,
-        out_dtype,
     )
+
+    def build() -> Callable:
+        program = CompiledProgram(_gqa_dense_rope_qk_kernel(*args, out_dtype=out_dtype))
+
+        def rotate(
+            q: torch.Tensor,
+            k: torch.Tensor,
+            rope_cos: torch.Tensor | None,
+            rope_sin: torch.Tensor | None,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            if rope_cos is None or rope_sin is None:
+                raise ValueError("fused RoPE requires rope_cos and rope_sin")
+            q_rot, k_rot = program(q.reshape(-1), k.reshape(-1), rope_cos, rope_sin)
+            return q_rot.reshape_as(q), k_rot.reshape_as(k)
+
+        return rotate
+
+    return build

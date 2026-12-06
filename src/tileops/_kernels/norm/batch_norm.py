@@ -26,7 +26,7 @@ def _vector_elements(dtype: torch.dtype) -> int:
 
 
 class _TiledPath:
-    """A channel per block, streamed through shared memory.
+    """A channel of ``self.L`` elements per block, streamed through shared memory.
 
     Chosen when no other path serves the shape. The training forward and the
     backward kernel both read this space: different prim_funcs, same reduction,
@@ -70,6 +70,26 @@ class _TiledPath:
             return [{"block_l": block_l, "threads": threads}]
         return [{"block_l": max_block_l, "threads": reduce_threads[0]}]
 
+    @property
+    def default_config(self) -> dict:
+        return self.for_length(self.L)[0]
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        return self.for_length(self.L)
+
+
+class _SplitPath:
+    """A channel across ``splits`` blocks: sum, merge, then map."""
+
+    @property
+    def default_config(self) -> dict:
+        # The untuned block width is the tiled path's untuned one.
+        return {
+            "splits": self.splits,
+            "threads": _TiledPath.for_length(self.L)[0]["threads"],
+        }
+
 
 class _BatchNormKernel(Kernel):
     """What the BatchNorm candidates share: the policy that decides what holds one channel."""
@@ -80,6 +100,19 @@ class _BatchNormKernel(Kernel):
     # `_block_launch` and `BatchNormFwdTrainWideKernel._trimmed_launch` size blocks by them.
     _HOLDING_BLOCK_THREADS = 256
     _BLOCK_MAX_THREADS = 1024
+    # Tensors a thread holds per channel element.
+    _held_tensors: int
+    # What may hold one channel of a call this kernel serves (see `_holder`); ``None`` serves any.
+    _holders: tuple[str, ...] | None = None
+
+    @classmethod
+    def refusal(cls, call: BatchNormCall) -> "str | None":
+        if cls._holders is not None:
+            holder = cls._holder(call)
+            if holder not in cls._holders:
+                held_by = " or ".join(f"a {h}" for h in cls._holders)
+                return f"a channel of this call is held by a {holder}, not {held_by}"
+        return super().refusal(call)
 
     @classmethod
     def _entry(cls, call: BatchNormCall, *args, **kwargs) -> Entry:
@@ -88,10 +121,10 @@ class _BatchNormKernel(Kernel):
         return (*args, *kwargs.values(), index), lambda: cls(*args, **kwargs, device_index=index)
 
     @classmethod
-    def _block_launch(cls, call: BatchNormCall, held_tensors: int) -> tuple[int, int] | None:
+    def _block_launch(cls, call: BatchNormCall) -> tuple[int, int] | None:
         """The ``(threads, num_per_thread)`` of a block holding one channel in registers.
 
-        ``None`` where the channel does not fit. A thread holds *held_tensors* elements per
+        ``None`` where the channel does not fit. A thread holds ``_held_tensors`` elements per
         channel element, and its vector never straddles two batch items.
         """
         # Elements one thread keeps, over every tensor it holds.
@@ -120,13 +153,13 @@ class _BatchNormKernel(Kernel):
             ):
                 threads *= 2
                 steps = -(-L // (threads * num_per_thread))
-            if steps * num_per_thread * held_tensors <= max_held:
+            if steps * num_per_thread * cls._held_tensors <= max_held:
                 return threads, num_per_thread
         return None
 
     @classmethod
-    def _holder(cls, call: BatchNormCall, held_tensors: int) -> str:
-        """What holds one channel of *held_tensors* tensors: the smallest of ``"thread"``,
+    def _holder(cls, call: BatchNormCall) -> str:
+        """What holds one channel of ``_held_tensors`` tensors: the smallest of ``"thread"``,
         ``"block"``, ``"split"`` (across blocks) and ``"tiled"`` that fits it."""
         # The longest channel of one element per batch item that one thread holds.
         thread_max_l = 32
@@ -135,7 +168,7 @@ class _BatchNormKernel(Kernel):
         split_min_l = 1 << 16
         if call.spatial <= 1 and call.n * call.spatial <= thread_max_l:
             return "thread"
-        if cls._block_launch(call, held_tensors) is not None:
+        if cls._block_launch(call) is not None:
             return "block"
         if call.c < split_max_c and call.n * call.spatial >= split_min_l:
             return "split"

@@ -88,6 +88,10 @@ class _ElementwiseKernel(Kernel):
     REGISTER_COPY_NUM_PER_THREAD: int = 4
     # Whether bool results are stored through an int8 buffer.
     _bool_via_int8: bool = False
+    # Extent of the row a broadcast block walks, or ``None`` where blocks are not
+    # cut from rows.
+    row_broadcast_inner: int | None = None
+    _one_wave_in_l2 = False
 
     @classmethod
     def refusal(cls, call) -> "str | None":
@@ -103,39 +107,6 @@ class _ElementwiseKernel(Kernel):
         """Threads the kernel's device holds at once."""
         target = self.build_target
         return target.sm_count * target.threads_per_sm
-
-
-class _StrategyKernel(_ElementwiseKernel):
-    """An elementwise family whose kernel body is picked by a named strategy.
-
-    A subclass overrides ``op_func`` with a static method implementing the pointwise
-    operation.
-    """
-
-    autotune_accepts_random_int_inputs: bool = True
-    # The result's dtype where it differs from the operands', such as ``torch.bool``.
-    OUTPUT_DTYPE = None
-    # Headers under ``tileops/csrc`` whose functions ``op_func`` calls.
-    CSRC_HEADERS: tuple[str, ...] = ()
-    # A cheaper form of ``op_func``, or ``None``: see ``GuardedOpFunc``.
-    fast_func = None
-    # A bool body's form over two 16-bit lanes, by dtype (``lane_compare``): see
-    # ``LaneMaskedOpFunc``.
-    lane_mask_func = None
-    # Extent of the row a broadcast block walks, or ``None`` where blocks are not
-    # cut from rows.
-    row_broadcast_inner: int | None = None
-    _one_wave_in_l2 = False
-
-    @staticmethod
-    def op_func(*operands):
-        raise NotImplementedError
-
-    def _int8_body(self):
-        """``op_func`` with its bool result stored as int8, with its two-lane form if any."""
-        body = store_bool_as_int8(self.op_func)
-        lanes = self.lane_mask_func(self.dtype_str) if self.lane_mask_func else None
-        return body if lanes is None else LaneMaskedOpFunc(body, lanes)
 
     @property
     def default_config(self) -> dict:
@@ -162,6 +133,35 @@ class _StrategyKernel(_ElementwiseKernel):
             self.MIN_NUM_PER_THREAD,
             self.REGISTER_COPY_NUM_PER_THREAD,
         )
+
+
+class _StrategyKernel(_ElementwiseKernel):
+    """An elementwise family whose kernel body is picked by a named strategy.
+
+    A subclass overrides ``op_func`` with a static method implementing the pointwise
+    operation.
+    """
+
+    autotune_accepts_random_int_inputs: bool = True
+    # The result's dtype where it differs from the operands', such as ``torch.bool``.
+    OUTPUT_DTYPE = None
+    # Headers under ``tileops/csrc`` whose functions ``op_func`` calls.
+    CSRC_HEADERS: tuple[str, ...] = ()
+    # A cheaper form of ``op_func``, or ``None``: see ``GuardedOpFunc``.
+    fast_func = None
+    # A bool body's form over two 16-bit lanes, by dtype (``lane_compare``): see
+    # ``LaneMaskedOpFunc``.
+    lane_mask_func = None
+
+    @staticmethod
+    def op_func(*operands):
+        raise NotImplementedError
+
+    def _int8_body(self):
+        """``op_func`` with its bool result stored as int8, with its two-lane form if any."""
+        body = store_bool_as_int8(self.op_func)
+        lanes = self.lane_mask_func(self.dtype_str) if self.lane_mask_func else None
+        return body if lanes is None else LaneMaskedOpFunc(body, lanes)
 
     def init_config(self, config=None) -> None:
         Kernel.init_config(self, config)
@@ -388,6 +388,7 @@ class FusedGatedKernel(_StrategyKernel, FusedGatedFwdInterface):
         super().__init__()
         self.M = M
         self.N = N
+        self.N_total = M * N
         self.dtype = dtype
         self.strategy = "explicit_parallel"
         self.output_dtype = dtype
@@ -409,15 +410,7 @@ class FusedGatedKernel(_StrategyKernel, FusedGatedFwdInterface):
 
     @property
     def default_config(self) -> dict:
-        cfg = default_launch_config(
-            strategy=self.strategy,
-            input_dtype=self.dtype,
-            output_dtype=self.output_dtype,
-            n_total=self.M * self.N,
-            bytes_per_thread=self.BYTES_PER_THREAD,
-            min_num_per_thread=self.MIN_NUM_PER_THREAD,
-            resident_threads=self._resident_threads(),
-        )
+        cfg = super().default_config
         # A grid under TARGET_BLOCKS waits on latency per block launched, so it doubles its
         # threads per block where that cuts the blocks a row takes. Below 16 blocks each
         # block's share of the row sets the latency instead.
@@ -609,6 +602,8 @@ class MultiInputElementwiseKernel(_ElementwiseKernel):
     # The only integer inputs are uint8 cond/mask tensors, which select results.
     autotune_accepts_random_int_inputs: bool = True
     _builder = None
+    # The flat program stages through fragments, as `register_copy` does.
+    strategy = "register_copy"
 
     @classmethod
     def entry_for(cls, call: ElementwiseCall) -> Entry:
@@ -628,28 +623,8 @@ class MultiInputElementwiseKernel(_ElementwiseKernel):
 
     @property
     def default_config(self):
-        # The flat program stages through fragments, as `register_copy` does.
-        cfg = default_launch_config(
-            strategy="register_copy",
-            input_dtype=self.dtype,
-            output_dtype=self.output_dtype,
-            n_total=self.N_total,
-            bytes_per_thread=self.BYTES_PER_THREAD,
-            min_num_per_thread=self.MIN_NUM_PER_THREAD,
-            register_copy_num_per_thread=self.REGISTER_COPY_NUM_PER_THREAD,
-            resident_threads=self._resident_threads(),
-        )
+        cfg = super().default_config
         return {"threads": cfg["threads"], "num_per_thread": cfg["num_per_thread"]}
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        return elementwise_autotune_configs(
-            self.dtype,
-            "register_copy",
-            self.BYTES_PER_THREAD,
-            self.MIN_NUM_PER_THREAD,
-            self.REGISTER_COPY_NUM_PER_THREAD,
-        )
 
     def init_config(self, config=None):
         Kernel.init_config(self, config)

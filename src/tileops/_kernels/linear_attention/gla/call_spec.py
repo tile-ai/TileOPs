@@ -9,7 +9,10 @@ import torch
 
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.linear_attention.call_spec import head_count_refusal
+from tileops._kernels.linear_attention.call_spec import (
+    head_count_refusal,
+    square_state_refusal,
+)
 
 __all__ = [
     "PASS_CONFIGS",
@@ -90,11 +93,9 @@ def dense_refusal(call: GLACall) -> str | None:
 
 def extents_refusal(call: GLACall) -> str | None:
     """Why the in-tree GLA kernels do not compile *call*'s head count, widths and dtype."""
-    reason = head_count_refusal(call.heads)
+    reason = head_count_refusal(call.heads) or square_state_refusal(call)
     if reason is not None:
         return reason
-    if call.dim_k != call.dim_v or call.dim_k not in (64, 128):
-        return f"requires K = V in (64, 128), got {call.dim_k} and {call.dim_v}"
     if call.dtype not in (torch.float16, torch.bfloat16):
         return f"requires float16 or bfloat16, got {call.dtype}"
     return None

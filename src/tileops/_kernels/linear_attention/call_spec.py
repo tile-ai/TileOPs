@@ -10,7 +10,7 @@ from abc import abstractmethod
 import torch
 
 from tileops._kernels.call_spec import CallSpec
-from tileops._kernels.kernel_base import Entry, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 
 __all__ = [
     "DeltaNetCall",
@@ -29,17 +29,11 @@ __all__ = [
     "GLADecodeFwdInterface",
     "KDACall",
     "KDAFwdInterface",
-    "build_entry",
+    "StateInput",
     "head_count_refusal",
     "square_state_refusal",
+    "unsupported_refusal",
 ]
-
-
-def build_entry(cls: type, call: CallSpec, **arguments: object) -> Entry:
-    """Build *cls* by keyword from *arguments* and the call's device index; the sorted
-    arguments are the entry's identity."""
-    arguments = dict(arguments, device_index=call.device_index)
-    return tuple(sorted(arguments.items(), key=lambda item: item[0])), lambda: cls(**arguments)
 
 
 def head_count_refusal(*counts: int) -> str | None:
@@ -54,11 +48,36 @@ def head_count_refusal(*counts: int) -> str | None:
 
 
 def square_state_refusal(call: CallSpec) -> str | None:
-    """Why no in-tree delta-rule kernel serves this state's width, or ``None``: each serves a
-    square state 64 or 128 wide."""
+    """Why no in-tree linear-attention kernel serves this state's width, or ``None``: each
+    serves a square state 64 or 128 wide."""
     if call.dim_k != call.dim_v or call.dim_k not in (64, 128):
         return "does not support K and V other than matching 64 or 128"
     return None
+
+
+def unsupported_refusal(*pairs: tuple[str, bool]) -> str | None:
+    """``"does not support "`` and the name of each ``(name, present)`` pair that is present,
+    or ``None`` when none is."""
+    unsupported = [name for name, present in pairs if present]
+    if unsupported:
+        return "does not support " + ", ".join(unsupported)
+    return None
+
+
+class StateInput:
+    """A kernel built to read ``initial_state`` exactly when ``has_initial_state``; a build
+    that reads none is handed the one-element float32 ``_unread`` its constructor makes."""
+
+    has_initial_state: bool
+    _unread: torch.Tensor
+
+    def _state_in(self, initial_state: torch.Tensor | None) -> torch.Tensor:
+        """The state the build's launches read: the caller's, or one they never read."""
+        if not self.has_initial_state:
+            return self._unread
+        if initial_state is None:
+            raise ValueError("the build reads initial_state, but the call passed none")
+        return initial_state
 
 
 @dataclasses.dataclass(frozen=True)
@@ -200,27 +219,18 @@ class KDACall(CallSpec):
         Every implementation asks this first, then refuses the lengths, widths and state
         layouts it does not serve.
         """
-        unsupported = [
-            name
-            for name, present in (
-                ("use_beta_sigmoid_in_kernel=True", self.beta_sigmoid),
-                ("allow_neg_eigval=True", self.allow_neg_eigval),
-            )
-            if present
-        ]
-        if unsupported:
-            return "does not support " + ", ".join(unsupported)
-        heads = head_count_refusal(self.heads, self.value_heads)
-        if heads is not None:
-            return heads
+        reason = unsupported_refusal(
+            ("use_beta_sigmoid_in_kernel=True", self.beta_sigmoid),
+            ("allow_neg_eigval=True", self.allow_neg_eigval),
+        ) or head_count_refusal(self.heads, self.value_heads)
+        if reason is not None:
+            return reason
         if self.value_heads % self.heads != 0:
             return f"requires HV a multiple of H, got {self.value_heads} and {self.heads}"
         # The chunk-local half stages the value tile in the buffers it sized for a
         # key tile, so the two widths have to agree, as they do in every model that
         # runs this recurrence.
-        if self.dim_k != self.dim_v or self.dim_k not in (64, 128):
-            return f"serves K equal to V at 64 or 128, got {self.dim_k} and {self.dim_v}"
-        return None
+        return square_state_refusal(self)
 
 
 class DeltaNetChunkFwdInterface(KernelInterface):

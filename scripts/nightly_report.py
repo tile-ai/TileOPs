@@ -958,8 +958,9 @@ def _ops_verified(
 
 
 def _kernel_count() -> int | None:
-    """Concrete ``Kernel`` classes in the ``__all__`` of ``tileops._kernels`` and its
-    subpackages, or None when they will not import."""
+    """Concrete ``Kernel`` classes in the ``__all__`` of the subpackages of
+    ``tileops._kernels`` and the modules directly under it, or None when they will not
+    import."""
     try:
         import importlib
         import inspect
@@ -978,10 +979,10 @@ def _kernel_count() -> int | None:
                 and not inspect.isabstract(attribute)
             }
 
-        # Packages only: a private module's own ``__all__`` is not an export.
-        found = exported(kernels_pkg)
+        # A module inside a subpackage is private; its own ``__all__`` is not an export.
+        found = set()
         for module in pkgutil.walk_packages(kernels_pkg.__path__, prefix="tileops._kernels."):
-            if not module.ispkg:
+            if not module.ispkg and module.name.count(".") > 2:
                 continue
             try:
                 found |= exported(importlib.import_module(module.name))

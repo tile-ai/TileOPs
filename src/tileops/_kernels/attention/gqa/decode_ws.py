@@ -457,12 +457,12 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
     @classmethod
     def entry_for(cls, call: AttentionCall) -> Entry:
         """The cache length is taken at runtime; the split count follows it per call."""
-        args = GQADecodeKernel.construction_args(call)
-        for rope_arg in call.rope_args:
-            args.pop(rope_arg)
         # One query position sees every key, so only several positions compile the mask.
-        args.update(seq_len_q=call.max_seqlen_q, is_causal=call.is_causal and call.max_seqlen_q > 1)
-        del args["seq_len_kv"]
+        args = dict(
+            **call.contiguous_args,
+            seq_len_q=call.max_seqlen_q,
+            is_causal=call.is_causal and call.max_seqlen_q > 1,
+        )
         return tuple(args.values()), lambda: cls(**args)
 
     def __init__(

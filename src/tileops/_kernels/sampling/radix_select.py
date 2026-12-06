@@ -8,17 +8,19 @@ each mask does with the threshold stays in its own file.
 
 import operator
 from types import SimpleNamespace
+from typing import ClassVar
 
 import tilelang.language as T
 import torch
 
 from tileops._kernels.constants import MAX_PORTABLE_CLUSTER_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.streaming_load import load16_evict_first
 from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
-__all__ = ["cluster_plan", "key_select", "row_refusal"]
+__all__ = ["ClusterSelectMaskKernel", "cluster_plan", "key_select", "row_refusal"]
 
 
 @T.macro
@@ -446,3 +448,33 @@ def key_select(vocab: int, dtype: str, threads: int, cluster: int, slots: int) -
         store_slot=store_slot,
         select_kth=select_kth,
     )
+
+
+class ClusterSelectMaskKernel(Kernel):
+    """A top-k mask on the radix select: built per call from ``_builder``, launched as
+    :func:`cluster_plan` spreads a row."""
+
+    supported_archs: list[int] = [80, 86, 89, 90]
+    general = True
+
+    # Block width for the supported cluster sizes.
+    _THREADS: ClassVar[int] = 1024
+    # Most 16-byte vectors a thread holds.
+    _MAX_SLOTS: ClassVar[int]
+    # The program factory of ``(batch, vocab, dtype)``.
+    _builder: ClassVar
+
+    @classmethod
+    def refusal(cls, call) -> str | None:
+        return row_refusal(call, cls._THREADS, cls._MAX_SLOTS) or super().refusal(call)
+
+    def __init__(self, call):
+        super().__init__(device_index=call.device_index)
+        self.call = call
+        self.dtype = call.dtype
+        self.kernel = self._builder(call.batch, call.vocab, self.dtype_str)
+        self.init_config()
+
+    @property
+    def default_config(self) -> dict:
+        return cluster_plan(self.call, self._THREADS, self._MAX_SLOTS)
