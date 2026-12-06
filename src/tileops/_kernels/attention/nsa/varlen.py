@@ -26,11 +26,11 @@ def _nsa_fwd_varlen_kernel(
     groups: int,
     selected_blocks: int,
     dtype: str,
-    accum_dtype: str,
 ) -> Callable:
     if scale is None:
         scale = (1.0 / dim) ** 0.5
     scale *= LOG2E
+    accum_dtype = "float32"
 
     @tilelang.jit(
         out_idx=[3],
@@ -57,11 +57,6 @@ def _nsa_fwd_varlen_kernel(
         block_s = block_size
         block_t = min(128, tilelang.math.next_power_of_2(dim))
 
-        nk = tilelang.cdiv(dim, block_t)
-        nv = tilelang.cdiv(dim, block_t)
-        if nk != 1:
-            raise ValueError("The key dimension can not be larger than 128")
-
         g = groups
         bs = block_s
         bk = bv = block_t
@@ -81,7 +76,7 @@ def _nsa_fwd_varlen_kernel(
             offsets: T.Tensor(offsets_shape, offsets_dtype),
             token_indices: T.Tensor(token_indices_shape, token_indices_dtype),
         ):
-            with T.Kernel(c_seq_len, nv, head_kv, threads=threads) as (bx, by, bz):
+            with T.Kernel(c_seq_len, 1, head_kv, threads=threads) as (bx, _, bz):
                 q_shared = T.alloc_shared([g, bk], dtype)
                 k_shared = T.alloc_shared([bs, bk], dtype)
                 v_shared = T.alloc_shared([bs, bv], dtype)
@@ -96,7 +91,7 @@ def _nsa_fwd_varlen_kernel(
                 scores_sum = T.alloc_fragment([g], accum_dtype)
                 logsum = T.alloc_fragment([g], accum_dtype)
 
-                i_c, i_v, i_bh = bx, by, bz
+                i_c, i_bh = bx, bz
                 _, i_h = i_bh // head_kv, i_bh % head_kv
 
                 i_n, i_t = token_indices[i_c, 0], token_indices[i_c, 1]
@@ -155,9 +150,7 @@ def _nsa_fwd_varlen_kernel(
                 for i, j in T.Parallel(g, bv):
                     acc_o[i, j] = T.if_then_else(logsum[i] == 0, 0, acc_o[i, j] / logsum[i])
                 T.copy(acc_o, o_shared)
-                T.copy(
-                    o_shared, o_slc[bos + i_t, i_h * g : (i_h + 1) * g, i_v * bv : (i_v + 1) * bv]
-                )
+                T.copy(o_shared, o_slc[bos + i_t, i_h * g : (i_h + 1) * g, :bv])
 
         return _nsa_fwd_varlen_main
 
@@ -176,7 +169,6 @@ def _nsa_fwd_varlen_tma_kernel(
     groups: int,
     selected_blocks: int,
     dtype: str,
-    accum_dtype: str,
 ) -> Callable:
     """One warp per (token, KV head) on SM90: tiles move by TMA, Q stays in registers.
 
@@ -186,6 +178,7 @@ def _nsa_fwd_varlen_tma_kernel(
     if scale is None:
         scale = (1.0 / dim) ** 0.5
     scale *= LOG2E
+    accum_dtype = "float32"
     head_kv = heads // groups
     g = groups
     bs = block_size
@@ -351,7 +344,6 @@ def _nsa_fwd_varlen_gather_kernel(
     selected_blocks: int,
     splits: int,
     dtype: str,
-    accum_dtype: str,
 ) -> Callable:
     """One CTA per (token, KV head, key split): selected rows gathered into a K/V tile.
 
@@ -361,6 +353,7 @@ def _nsa_fwd_varlen_gather_kernel(
     """
     groups = heads // heads_kv
     rows = align_up(groups, 16)
+    accum_dtype = "float32"
 
     @tilelang.jit(
         out_idx=[-1],
@@ -770,12 +763,8 @@ class NSAFwdVarlenKernel(Kernel, NSAFwdInterface):
             )
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: NSACall) -> Entry:
-        return call, lambda: cls(call)
-
     def __init__(self, call: NSACall) -> None:
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.batch = call.batch
         self.heads = call.heads
         self.c_seq_len = call.c_seq_len
@@ -825,7 +814,6 @@ class NSAFwdVarlenKernel(Kernel, NSAFwdInterface):
             self.groups,
             self.selected_blocks,
             self.dtype_str,
-            "float32",
         )(cfg["threads"])
 
 
@@ -857,7 +845,6 @@ class NSAFwdVarlenTMAKernel(NSAFwdVarlenKernel):
             self.groups,
             self.selected_blocks,
             self.dtype_str,
-            "float32",
         )(cfg["threads"])
 
 
@@ -1044,5 +1031,4 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
             self.selected_blocks,
             self.splits,
             self.dtype_str,
-            "float32",
         )(cfg["block_n"], cfg["num_stages"], cfg["threads"])

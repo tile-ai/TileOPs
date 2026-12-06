@@ -626,7 +626,7 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
         return super().refusal(call)
 
     def __init__(self, call: HyperConnectionPreCall):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.n = call.n
         self.c = call.c
         self.broadcast = call.broadcast

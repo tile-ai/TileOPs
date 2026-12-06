@@ -239,7 +239,7 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
     autotune_accepts_random_int_inputs: bool = True
 
     def __init__(self, call: SSDChunkStateCall) -> None:
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.batch = call.batch
         self.num_chunks = call.num_chunks
         self.chunk_len = call.chunk_len

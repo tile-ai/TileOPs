@@ -8,7 +8,7 @@ from tilelang import language as T
 from tileops._kernels.attention.call_spec import NSACall, NSATopKFwdInterface
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._utils import WARP_LANES
 
 
@@ -585,12 +585,8 @@ class NSATopKVarlenKernel(Kernel, NSATopKFwdInterface):
             and arch == 89
         )
 
-    @classmethod
-    def entry_for(cls, call: NSACall) -> Entry:
-        return call, lambda: cls(call)
-
     def __init__(self, call: NSACall) -> None:
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.seq_num = call.batch
         self.c_seq_len = call.c_seq_len
         self.heads = call.heads

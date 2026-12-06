@@ -40,7 +40,7 @@ class DSADecodeKernelBase(Kernel, SparseMLADecodeFwdInterface):
             self.kernel = self._build(
                 self.batch, self.seq_len, self.seq_len_kv, self.heads, self.dim, self.tail_dim,
                 self.topk, self.kv_stride, self.q_start_index_s, self.kv_group, self.sm_scale,
-                self.is_causal, self.dtype_str,
+                self.dtype_str,
             )  # fmt: skip
             self.init_config()
 
@@ -70,8 +70,7 @@ class DSADecodeKernelBase(Kernel, SparseMLADecodeFwdInterface):
     def shape_refusal(
         dim: int, tail_dim: int, heads: int, kv_group: int, is_causal: bool
     ) -> str | None:
-        """Why neither DSADecodeBasicKernel nor DSADecodeKernel serves this shape, or ``None``;
-        their builders ask too."""
+        """Why neither DSADecodeBasicKernel nor DSADecodeKernel serves this shape, or ``None``."""
         if not is_causal:
             return "requires the causal mask"
         pow2 = tilelang.math.next_power_of_2
@@ -175,13 +174,9 @@ def _dsa_decode_kernel(
     q_start_index_s: int,
     kv_group: int,
     sm_scale: float | None,
-    is_causal: bool,
     dtype: str,
 ) -> Callable:
     """Causal sparse MLA on SM90: a KV-gathering producer and two WGMMA consumer warpgroups."""
-    reason = DSADecodeKernelBase.shape_refusal(dim, tail_dim, heads, kv_group, is_causal)
-    if reason is not None:
-        raise ValueError(reason)
     sm_scale = ((1.0 / (dim + tail_dim)) ** 0.5 if sm_scale is None else sm_scale) * LOG2E
 
     head_kv = heads // kv_group
@@ -225,9 +220,6 @@ def _dsa_decode_kernel(
                 f"block_i={block_i} is not a multiple of the {producer_rows} rows one "
                 f"gather pass copies with threads={threads}"
             )
-        reason = DSADecodeKernel.gather_refusal(dim, tail_dim)
-        if reason is not None:
-            raise ValueError(reason)
 
         replicate_h = head_kv // 64 if head_kv > 64 else 1
 
@@ -460,15 +452,11 @@ def _dsa_decode_basic_kernel(
     q_start_index_s: int,
     kv_group: int,
     sm_scale: float | None,
-    is_causal: bool,
     dtype: str,
 ) -> Callable:
     """Causal sparse MLA on any architecture: ``_dsa_decode_kernel``'s online softmax over the
     gathered top-k KV rows, with one thread group, ``T.Pipelined`` stages and per-row
     ``T.copy`` gathers in place of warp specialization and WGMMA."""
-    reason = DSADecodeKernelBase.shape_refusal(dim, tail_dim, heads, kv_group, is_causal)
-    if reason is not None:
-        raise ValueError(reason)
     sm_scale = ((1.0 / (dim + tail_dim)) ** 0.5 if sm_scale is None else sm_scale) * LOG2E
 
     head_kv = heads // kv_group
@@ -732,10 +720,6 @@ class DSADecodeBasicKernel(DSADecodeKernelBase):
             for block_i, threads in itertools.product((32, 64), (128, 256))
         ]
 
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["block_i"], cfg["threads"], cfg["num_stages"], cfg["block_h"])
-
 
 class DSADecodeKernel(DSADecodeKernelBase):
     """Causal sparse MLA with SM90 WGMMA and manual warp specialization."""
@@ -745,7 +729,7 @@ class DSADecodeKernel(DSADecodeKernelBase):
 
     @staticmethod
     def gather_refusal(dim: int, tail_dim: int) -> str | None:
-        """Why the warp-specialized KV gather cannot copy these widths; its builder asks too."""
+        """Why the warp-specialized KV gather cannot copy these widths."""
         if dim % 128 != 0 or tail_dim != 64:
             return "requires dim a multiple of 128 and tail_dim 64"
         return None
@@ -776,7 +760,3 @@ class DSADecodeKernel(DSADecodeKernelBase):
 
     def autotune(self, warmup: int = 10, rep: int = 10) -> None:
         super().autotune(warmup=warmup, rep=rep)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["block_i"], cfg["threads"])

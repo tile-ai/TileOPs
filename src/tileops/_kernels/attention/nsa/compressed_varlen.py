@@ -171,12 +171,8 @@ class NSACompressedFwdVarlenKernel(Kernel, NSACompressedFwdInterface):
             return f"feeds each query group to a 16-row MMA, got {group} heads"
         return None
 
-    @classmethod
-    def entry_for(cls, call: NSACall) -> Entry:
-        return call, lambda: cls(call)
-
     def __init__(self, call: NSACall) -> None:
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.seq_num = call.batch
         self.c_seq_len = call.c_seq_len
         self.heads = call.heads

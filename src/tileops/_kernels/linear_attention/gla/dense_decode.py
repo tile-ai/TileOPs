@@ -199,7 +199,7 @@ class GLADenseDecodeFwdKernel(Kernel, GLAFwdInterface):
             self.heads,
             self.dim_k,
             self.dim_v,
-            self.dtype_to_str(self.dtype),
+            self.dtype_str,
             self.scale,
             self.has_initial_state,
             cfg["lane_group"],

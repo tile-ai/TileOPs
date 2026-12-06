@@ -462,14 +462,14 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
             args.pop(rope_arg)
         # One query position sees every key, so only several positions compile the mask.
         args.update(seq_len_q=call.max_seqlen_q, is_causal=call.is_causal and call.max_seqlen_q > 1)
-        return tuple(v for k, v in args.items() if k != "seq_len_kv"), lambda: cls(**args)
+        del args["seq_len_kv"]
+        return tuple(args.values()), lambda: cls(**args)
 
     def __init__(
         self,
         batch,
         heads,
         heads_kv,
-        seq_len_kv,
         dim,
         dtype=torch.float16,
         sm_scale: float | None = None,
@@ -481,8 +481,6 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
         device_index: int | None = None,
     ):
         super().__init__(device_index=device_index)
-        # The program takes the cache length per call.
-        del seq_len_kv
         check_head_groups(heads, heads_kv)
         if dim not in self._DIMS:
             raise ValueError(f"{type(self).__name__} requires head dimension in {self._DIMS}")

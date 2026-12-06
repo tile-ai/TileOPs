@@ -204,14 +204,14 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
     def entry_for(cls, call: AttentionCall) -> Entry:
         """This program takes the cache length at runtime and tiers on nothing."""
         args = GQADecodeKernel.construction_args(call)
-        return tuple(v for k, v in args.items() if k != "seq_len_kv"), lambda: cls(**args)
+        del args["seq_len_kv"]
+        return tuple(args.values()), lambda: cls(**args)
 
     def __init__(
         self,
         batch,
         heads,
         heads_kv,
-        seq_len_kv,
         dim,
         dtype="float16",
         sm_scale: float | None = None,
@@ -229,7 +229,6 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
         self.batch = batch
         self.heads = heads
         self.heads_kv = heads_kv
-        self.seqlen_kv = seq_len_kv
         self.dim = dim
         self.dtype = dtype
         self.sm_scale = dim**-0.5 if sm_scale is None else sm_scale

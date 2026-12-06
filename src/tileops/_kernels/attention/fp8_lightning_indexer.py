@@ -254,12 +254,8 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
             block_q, cls._BLOCK_N, stages, cls._THREADS, heads, index_dim, kv_group
         )
 
-    @classmethod
-    def entry_for(cls, call: FP8LightningIndexerCall) -> Entry:
-        return call, lambda: cls(call)
-
     def __init__(self, call: FP8LightningIndexerCall):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.dtype = torch.float8_e4m3fn
         self.batch = call.batch
         self.seq_len = call.seq_len

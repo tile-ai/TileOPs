@@ -463,7 +463,3 @@ class MLAVarlenPrefillFwdKernel(_MLAVarlenFwdBase):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         self._require_devices(q=q, k_nope=k_nope, k_pe=k_pe, v=v)
         return self.program(self._compile)(q, k_nope, k_pe, v, cu_seqlens)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["block_m"], cfg["block_n"], cfg["num_stages"], cfg["threads"])

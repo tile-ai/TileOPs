@@ -4,7 +4,7 @@ import torch
 
 from tileops._kernels.attention.call_spec import TopKSelectCall, TopKSelectFwdInterface
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 
 __all__ = ["TopKSelectCall", "TopKSelectFwdInterface", "TopKSelectKernel"]
 
@@ -935,12 +935,8 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
     # Keys a thread of the register kernel holds at most.
     _REGS_ITEMS = 16
 
-    @classmethod
-    def entry_for(cls, call: TopKSelectCall) -> Entry:
-        return call, lambda: cls(call)
-
     def __init__(self, call: TopKSelectCall):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.batch = call.batch
         self.seq_len = call.seq_len
         self.seq_len_kv = call.seq_len_kv
@@ -1064,7 +1060,3 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         offset: int | torch.Tensor = 0,
     ) -> torch.Tensor:
         return self.program(self._compile)(index_score, starts, ends, offset)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["BLOCK_SIZE"])

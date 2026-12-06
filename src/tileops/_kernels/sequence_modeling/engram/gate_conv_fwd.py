@@ -164,7 +164,7 @@ class EngramGateConvFwdKernel(Kernel, EngramGateConvFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     def __init__(self, call: EngramGateConvCall):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.d = call.d
         self.dtype = call.dtype
         self.d_padded = align_up(call.d, ALIGNMENT)

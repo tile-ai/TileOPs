@@ -150,7 +150,7 @@ class SSDDecodeKernel(Kernel, SSDDecodeFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     def __init__(self, call: SSDDecodeCall) -> None:
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.dtype = call.dtype
         self.kernel = _ssd_decode_kernel(
             call.batch,

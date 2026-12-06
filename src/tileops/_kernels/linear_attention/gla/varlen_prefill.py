@@ -664,7 +664,7 @@ class GLAVarlenPrefillFwdKernel(_GLAVarlenPrefillKernel):
     def _programs(self, cfg: dict) -> tuple:
         """The gate accumulation, state walk, causal product and output launches."""
         total = self.batch * self.seq_len
-        name = self.dtype_to_str(self.dtype)
+        name = self.dtype_str
         cumsum = gla_varlen_cumsum_kernel(total, self.num_sequences, self.heads, self.dim_k, name)(
             self._wide_threads
         )
