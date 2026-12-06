@@ -692,7 +692,7 @@ def _gqa_varlen_fp8_ws_kernel(
                 T.copy(ls, ls_shared)
                 # The previous item's bulk store has to have read the tile first.
                 if tx == lead:
-                    T.call_extern("handle", "tileops::fp8_bulk_store_wait_read")
+                    T.tma_store_wait()
                 T.sync_threads(barrier_id=3 + wg, arrive_count=128)
                 T.call_extern(
                     "handle",
@@ -750,7 +750,7 @@ def _gqa_varlen_fp8_ws_kernel(
                 T.barrier_wait(item_full[taken % 2], (taken // 2) % 2)
                 work = item_ring[taken % 2, 9]
             if tx == lead:
-                T.call_extern("handle", "tileops::fp8_bulk_store_wait")
+                T.tma_store_wait(read=False)
 
         @T.prim_func
         def main(

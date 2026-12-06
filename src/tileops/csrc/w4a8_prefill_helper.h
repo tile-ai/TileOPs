@@ -17,14 +17,9 @@
 #include <tl_templates/cuda/instruction/wgmma.h>
 #include <tl_templates/cuda/intrin.h>
 
-namespace tileops {
+#include "pack.h"
 
-__device__ __forceinline__ uint32_t w4a8_prmt(uint32_t a, uint32_t b,
-                                              uint32_t c) {
-  uint32_t d;
-  asm("prmt.b32 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(c));
-  return d;
-}
+namespace tileops {
 
 // Decodes one word against its row's 16-byte table t (t byte c = e4m3 value of
 // SM2 code c): the low 16 bits into lo, the high 16 bits into hi, four e4m3
@@ -33,13 +28,13 @@ __device__ __forceinline__ void w4a8_decode_word(uint32_t w, const uint4& t,
                                                  uint32_t& lo, uint32_t& hi) {
   uint32_t idx = w & 0x77777777u;
   uint32_t sel = ((w >> 1) & 0x44444444u) | 0x32103210u;
-  uint32_t p0 = w4a8_prmt(t.x, t.y, idx);
-  uint32_t n0 = w4a8_prmt(t.z, t.w, idx);
-  lo = w4a8_prmt(p0, n0, sel);
+  uint32_t p0 = prmt(t.x, t.y, idx);
+  uint32_t n0 = prmt(t.z, t.w, idx);
+  lo = prmt(p0, n0, sel);
   uint32_t idx1 = idx >> 16;
-  uint32_t p1 = w4a8_prmt(t.x, t.y, idx1);
-  uint32_t n1 = w4a8_prmt(t.z, t.w, idx1);
-  hi = w4a8_prmt(p1, n1, sel >> 16);
+  uint32_t p1 = prmt(t.x, t.y, idx1);
+  uint32_t n1 = prmt(t.z, t.w, idx1);
+  hi = prmt(p1, n1, sel >> 16);
 }
 
 // Decodes this thread's 64 weights of warpgroup wg's 64 x 128 tile into a[16]
@@ -82,12 +77,6 @@ __device__ __forceinline__ void w4a8_decode_mma(float* acc, uint32_t* a,
   }
   tl::warpgroup_commit_batch();
   tl::warpgroup_fence_operand(acc, N / 2);
-}
-
-// Keeps a's registers unchanged up to here; called once the WGMMA reading them
-// has retired.
-__device__ __forceinline__ void w4a8_keep16(uint32_t* a) {
-  tl::warpgroup_fence_operand(a, 16);
 }
 
 // Writes pass `pass` (PM tokens) of warpgroup wg's accumulator as bf16(acc * cs
@@ -144,14 +133,6 @@ __device__ __forceinline__ void w4a8_epilogue(float* acc, bfloat16_t* out_smem,
         "%4};\n" ::"r"(addr),
         "r"(r0), "r"(r1), "r"(r2), "r"(r3));
   }
-}
-
-template <class B>
-__device__ __forceinline__ void w4a8_expect_tx(B* bar, int bytes) {
-  asm volatile("mbarrier.expect_tx.relaxed.cta.shared::cta.b64 [%0], %1;" ::"r"(
-                   smem_ptr_to_uint(bar)),
-               "r"(bytes)
-               : "memory");
 }
 
 // TMA of the 2D box at (c0, c1) into smem_base + off of every CTA in `mask`,
@@ -217,7 +198,7 @@ __device__ __forceinline__ void w4a8_scale_rom_fill(const uint8_t* rom_c) {
         : "r"(p56), "r"(p78));
     uint4 o;
     o.x = A;
-    o.y = w4a8_prmt(B, 0u, 0x4210u);
+    o.y = prmt(B, 0u, 0x4210u);
     o.z = A ^ 0x80808080u;
     o.w = B ^ 0x80808080u;
     *reinterpret_cast<uint4*>(rom + i * 16) = o;

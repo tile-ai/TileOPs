@@ -41,7 +41,7 @@ def _pair(bf16: bool, split: int) -> bool:
     },
     compile_flags=[
         *CUDA_COMPILE_FLAGS,
-        *csrc_include("warp_uniform.h", "row_gather.h", "cluster_partials.h", "pair_merge.h"),
+        *csrc_include("row_gather.h", "cluster_partials.h", "pair_merge.h"),
     ],
 )
 def _dsa_paged_kernel(
@@ -322,12 +322,7 @@ def _dsa_paged_kernel(
                 T.mbarrier_wait_parity(k_landed[stage], (j // stages) % 2)
                 # Only after landing has the stage's previous phase completed.
                 if cluster == 2 and p == 0:
-                    T.call_extern(
-                        "handle",
-                        "tileops::expect_bytes",
-                        T.address_of(k_remote[stage]),
-                        rows_mine * dim * 2,
-                    )
+                    T.mbarrier_arrive_expect_tx(k_remote[stage], rows_mine * dim * 2)
                 if not bf16:
                     convert(KL, KR, sScales, k_remote, stage, held, outv, warp, lane, base, peer)
                 T.fence_proxy_async()
@@ -379,12 +374,8 @@ def _dsa_paged_kernel(
         the peer's by each CTA's share of the merged softmax, add and store them (rank w).
         `R` is the stage ring of those dims, free after the loop, where the peer's land."""
         if w == 0 and x == 0:
-            T.call_extern(
-                "handle", "tileops::expect_bytes", T.address_of(s_full[0]), block_h * 2 * 4
-            )
-            T.call_extern(
-                "handle", "tileops::expect_bytes", T.address_of(x_full[0]), block_h * half * 4
-            )
+            T.mbarrier_arrive_expect_tx(s_full[0], block_h * 2 * 4)
+            T.mbarrier_arrive_expect_tx(x_full[0], block_h * half * 4)
         if w == rank and x == 0:
             # This consumer reads the ring the peer sends into last; its last block is done.
             T.call_extern("handle", "tileops::arrive_peer", T.address_of(x_free[0]), peer)

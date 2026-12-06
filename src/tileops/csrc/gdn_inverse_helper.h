@@ -6,6 +6,8 @@
 #include <tl_templates/cuda/instruction/wgmma.h>
 #include <tl_templates/cuda/intrin.h>
 
+#include "pack.h"
+
 namespace tileops {
 
 // One warp group's per-chunk products for the gated delta rule's one-kernel
@@ -37,21 +39,6 @@ constexpr int kGdnAtomBytes = kGdnChunk * kGdnSwizzleRowBytes;
 __device__ __forceinline__ int gdn_swizzle(int row, int col) {
   return row * kGdnSwizzleRowBytes +
          ((((col >> 3) ^ (row & 7)) << 4) | ((col & 7) << 1));
-}
-
-__device__ __forceinline__ uint32_t gdn_pack_half(float lo, float hi) {
-  __half2 h = __floats2half2_rn(lo, hi);
-  return *reinterpret_cast<uint32_t*>(&h);
-}
-
-__device__ __forceinline__ uint32_t gdn_pack_out(float lo, float hi, half_t*) {
-  return gdn_pack_half(lo, hi);
-}
-
-__device__ __forceinline__ uint32_t gdn_pack_out(float lo, float hi,
-                                                 bfloat16_t*) {
-  __nv_bfloat162 h = __floats2bfloat162_rn(lo, hi);
-  return *reinterpret_cast<uint32_t*>(&h);
 }
 
 __device__ __forceinline__ float2 gdn_unpack_half(uint32_t x) {
@@ -116,7 +103,7 @@ __device__ __forceinline__ void gdn_mma16816(float* c, const uint32_t* a,
 // float16 pairs.
 __device__ __forceinline__ void gdn_pack16(const float* f, uint32_t* a) {
 #pragma unroll
-  for (int i = 0; i < 4; ++i) a[i] = gdn_pack_half(f[2 * i], f[2 * i + 1]);
+  for (int i = 0; i < 4; ++i) a[i] = pack_f32x2<half_t>(f[2 * i], f[2 * i + 1]);
 }
 
 // The B operand of a 16 x 16 block held as an A operand: its 8 x 8 tiles
@@ -192,8 +179,8 @@ __device__ __forceinline__ void gdn_store64(const float* acc, OutT* tile,
   char* base = reinterpret_cast<char*>(tile);
 #pragma unroll
   for (int j = 0; j < 8; ++j) {
-    uint32_t r0 = gdn_pack_out(acc[4 * j], acc[4 * j + 1], tile);
-    uint32_t r1 = gdn_pack_out(acc[4 * j + 2], acc[4 * j + 3], tile);
+    uint32_t r0 = pack_f32x2<OutT>(acc[4 * j], acc[4 * j + 1]);
+    uint32_t r1 = pack_f32x2<OutT>(acc[4 * j + 2], acc[4 * j + 3]);
     uint32_t addr = smem_ptr_to_uint(base + gdn_swizzle(row, j * 8));
     asm volatile(
         "stmatrix.sync.aligned.x2.m8n8.shared.b16 [%0], {%1, %2};\n" ::"r"(
@@ -309,8 +296,10 @@ __device__ __forceinline__ void gdn_chunk_inverse(const float* l,
 #pragma unroll
       for (int h = 0; h < 2; ++h) {
         int b = 2 * j + h;
-        uint32_t bu = gdn_transpose8(gdn_pack_half(l[4 * b], l[4 * b + 1]));
-        uint32_t bl = gdn_transpose8(gdn_pack_half(l[4 * b + 2], l[4 * b + 3]));
+        uint32_t bu =
+            gdn_transpose8(pack_f32x2<half_t>(l[4 * b], l[4 * b + 1]));
+        uint32_t bl =
+            gdn_transpose8(pack_f32x2<half_t>(l[4 * b + 2], l[4 * b + 3]));
         gdn_mma16816(n + 8 * j + 4 * h, ax, bu, bl);
       }
     }
@@ -500,8 +489,8 @@ __device__ __forceinline__ void gdn_chunk_tp(
     char* base = reinterpret_cast<char*>(p_out);
 #pragma unroll
     for (int j = 0; j < 8; ++j) {
-      uint32_t r0p = gdn_pack_out(pt[4 * j], pt[4 * j + 1], p_out);
-      uint32_t r1p = gdn_pack_out(pt[4 * j + 2], pt[4 * j + 3], p_out);
+      uint32_t r0p = pack_f32x2<InT>(pt[4 * j], pt[4 * j + 1]);
+      uint32_t r1p = pack_f32x2<InT>(pt[4 * j + 2], pt[4 * j + 3]);
       uint32_t addr = smem_ptr_to_uint(
           base + gdn_swizzle(8 * j + (lane & 7), 16 * warp + 8 * m));
       asm volatile(
@@ -515,43 +504,17 @@ __device__ __forceinline__ void gdn_chunk_tp(
   asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
 }
 
-__device__ __forceinline__ void gdn_chunk_tp_bf16(bfloat16_t* q, bfloat16_t* k,
-                                                  float* gate, float* beta,
-                                                  float scale, half_t* nb,
-                                                  half_t* xb, bfloat16_t* t_out,
-                                                  bfloat16_t* p_out, int tx,
-                                                  int barrier_id) {
-  gdn_chunk_tp<tl::DataType::kBFloat16>(
-      q, k, gate, beta, scale, 0, 0.0f, nullptr, nullptr, nullptr, nullptr,
-      nullptr, nb, xb, t_out, p_out, tx, barrier_id);
-}
-
-__device__ __forceinline__ void gdn_chunk_tp_fp16(
-    half_t* q, half_t* k, float* gate, float* beta, float scale, half_t* nb,
-    half_t* xb, half_t* t_out, half_t* p_out, int tx, int barrier_id) {
-  gdn_chunk_tp<tl::DataType::kFloat16>(
-      q, k, gate, beta, scale, 0, 0.0f, nullptr, nullptr, nullptr, nullptr,
-      nullptr, nb, xb, t_out, p_out, tx, barrier_id);
-}
-
-__device__ __forceinline__ void gdn_chunk_tp_l2_bf16(
-    bfloat16_t* q, bfloat16_t* k, float* gate, float* beta, float scale,
-    int l2norm, float eps, float* rq, float* rk, float* eg, float* egq,
-    float* grev, half_t* nb, half_t* xb, bfloat16_t* t_out, bfloat16_t* p_out,
-    int tx, int barrier_id) {
-  gdn_chunk_tp<tl::DataType::kBFloat16>(q, k, gate, beta, scale, l2norm, eps,
-                                        rq, rk, eg, egq, grev, nb, xb, t_out,
-                                        p_out, tx, barrier_id);
-}
-
-__device__ __forceinline__ void gdn_chunk_tp_l2_fp16(
-    half_t* q, half_t* k, float* gate, float* beta, float scale, int l2norm,
-    float eps, float* rq, float* rk, float* eg, float* egq, float* grev,
-    half_t* nb, half_t* xb, half_t* t_out, half_t* p_out, int tx,
-    int barrier_id) {
-  gdn_chunk_tp<tl::DataType::kFloat16>(q, k, gate, beta, scale, l2norm, eps, rq,
-                                       rk, eg, egq, grev, nb, xb, t_out, p_out,
-                                       tx, barrier_id);
+// gdn_chunk_tp without l2norm, which reads none of eps, rq, rk, eg, egq and
+// grev.
+template <tl::DataType DT, typename InT>
+__device__ __forceinline__ void gdn_chunk_tp(const InT* q, const InT* k,
+                                             const float* gate,
+                                             const float* beta, float scale,
+                                             half_t* nb, half_t* xb, InT* t_out,
+                                             InT* p_out, int tx,
+                                             int barrier_id) {
+  gdn_chunk_tp<DT>(q, k, gate, beta, scale, 0, 0.0f, nullptr, nullptr, nullptr,
+                   nullptr, nullptr, nb, xb, t_out, p_out, tx, barrier_id);
 }
 
 }  // namespace tileops

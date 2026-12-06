@@ -111,7 +111,7 @@ def _bwd_ws_kernel(
     key length rides in ``cu_seqlens_kv``), ``0`` for a packed call."""
     accum = "float32"
     scale_log2 = scale * LOG2E
-    tag = "bf16" if dtype == "bfloat16" else "fp16"
+    wgmma_dtype = "tl::DataType::kBFloat16" if dtype == "bfloat16" else "tl::DataType::kFloat16"
     hn = block_n // 2  # keys per consumer warpgroup
     c0, c1 = dq_split, dim_qk - dq_split  # dQ columns of consumer warpgroups 0 and 1
     tile = block_m * dim_qk
@@ -131,7 +131,7 @@ def _bwd_ws_kernel(
         },
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("tile_claim.h", "warp_uniform.h", "mla_bwd_wgmma.h"),
+            *csrc_include("tile_claim.h", "mla_bwd_wgmma.h"),
         ],
     )
     def _bwd_ws_func() -> Callable:
@@ -366,7 +366,7 @@ def _bwd_ws_kernel(
                         T.barrier_wait(q_full[slot], phase)
                         T.call_extern(
                             "handle",
-                            f"tileops::mla_bwd_s_{tag}",
+                            f"tileops::mla_wgmma_nt_x48<{wgmma_dtype}, 192, 64, 48>",
                             s.data,
                             T.address_of(q_s[slot, 0, 0]),
                             T.address_of(k_s[w, 0, 0]),
@@ -375,7 +375,7 @@ def _bwd_ws_kernel(
                         T.barrier_wait(do_full[slot], phase)
                         T.call_extern(
                             "handle",
-                            f"tileops::mla_bwd_dp_{tag}",
+                            f"tileops::mla_wgmma_nt_x48<{wgmma_dtype}, 128, 64, 48>",
                             dp.data,
                             T.address_of(do_s[slot, 0, 0]),
                             T.address_of(v_s[w, 0, 0]),
@@ -403,14 +403,14 @@ def _bwd_ws_kernel(
                             dp[r] = s[r] * (dp[r] - dl_s[slot, i])
                         T.call_extern(
                             "handle",
-                            f"tileops::mla_bwd_stsm_{tag}",
+                            "tileops::mla_bwd_stsm_64x48",
                             s.data,
                             T.address_of(p_s[w, 0, 0]),
                             T.get_thread_binding() - first,
                         )
                         T.call_extern(
                             "handle",
-                            f"tileops::mla_bwd_stsm_{tag}",
+                            "tileops::mla_bwd_stsm_64x48",
                             dp.data,
                             T.address_of(ds_s[w, 0, 0]),
                             T.get_thread_binding() - first,
@@ -420,7 +420,7 @@ def _bwd_ws_kernel(
                         T.barrier_arrive(ds_ready[w])
                         T.call_extern(
                             "handle",
-                            f"tileops::mla_bwd_dvt_{tag}",
+                            f"tileops::mla_wgmma_tn_x48<{wgmma_dtype}, 128>",
                             dvt.data,
                             T.address_of(do_s[slot, 0, 0]),
                             T.address_of(p_s[w, 0, 0]),
@@ -471,7 +471,7 @@ def _bwd_ws_kernel(
                         # dK runs while dQ is staged.
                         T.call_extern(
                             "handle",
-                            f"tileops::mla_bwd_dkt_{tag}",
+                            f"tileops::mla_wgmma_tn_x48<{wgmma_dtype}, 192>",
                             dkt.data,
                             T.address_of(q_s[slot, 0, 0]),
                             T.address_of(ds_s[w, 0, 0]),

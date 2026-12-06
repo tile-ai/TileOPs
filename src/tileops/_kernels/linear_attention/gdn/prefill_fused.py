@@ -37,6 +37,9 @@ __all__ = [
 # dispatcher reads it to route a call here.
 FUSED_PREFILL_DIM = 128
 
+# The tl::DataType the csrc WGMMA helpers take for each tile dtype.
+_WGMMA_DTYPE = {"bfloat16": "tl::DataType::kBFloat16", "float16": "tl::DataType::kFloat16"}
+
 
 class _ProductTile:
     """The tiles of a chunk's products record, which :func:`chunk_products_program` writes and
@@ -84,20 +87,15 @@ def form_chunk_products(
     """
     tiles = (T.address_of(q), T.address_of(k), T.address_of(gate), T.address_of(beta))
     exchange = (T.address_of(nb), T.address_of(xb), T.address_of(t_out), T.address_of(p_out))
+    function = f"tileops::gdn_chunk_tp<{_WGMMA_DTYPE[dtype]}>"
     if mode is None:
         return T.call_extern(
-            "handle",
-            "tileops::gdn_chunk_tp_" + ("bf16" if dtype == "bfloat16" else "fp16"),
-            *tiles,
-            T.float32(scale),
-            *exchange,
-            tx,
-            barrier_id,
+            "handle", function, *tiles, T.float32(scale), *exchange, tx, barrier_id
         )
     norms = (T.address_of(rq), T.address_of(rk), T.address_of(eg), T.address_of(egq))
     return T.call_extern(
         "handle",
-        "tileops::gdn_chunk_tp_l2_" + ("bf16" if dtype == "bfloat16" else "fp16"),
+        function,
         *tiles,
         T.float32(scale),
         mode,
@@ -199,7 +197,6 @@ def _build_fused_prefill_kernel(
     def inputs(x1, x2):
         return (None, None, x1, x2) if products else (x1, x2, None, None)
 
-    suffix = "bf16" if dtype == "bfloat16" else "fp16"
     # Value rows of S^T one state group holds.
     rows = dim // 2
     groups = 1 if products else 2
@@ -386,7 +383,7 @@ def _build_fused_prefill_kernel(
         else:
             T.call_extern(
                 "handle",
-                "tileops::gdn_copy_rows_" + suffix,
+                "tileops::gdn_copy_rows",
                 T.address_of(o_shared[0, 0]),
                 half,
                 T.address_of(o[0, left, bh, col0 + half * rows]),
@@ -467,7 +464,7 @@ def _build_fused_prefill_kernel(
                 T.barrier_wait(s_free, (i_s % 2) ^ 1)
                 T.call_extern(
                     "handle",
-                    "tileops::gdn_store_state_" + suffix,
+                    "tileops::gdn_store_state",
                     s_fragment.data,
                     T.address_of(s_shared[0, 0]),
                     tx,
@@ -492,7 +489,7 @@ def _build_fused_prefill_kernel(
                 T.barrier_wait(aux_ready[st], phase)
             T.call_extern(
                 "handle",
-                "tileops::gdn_form_x_" + suffix,
+                "tileops::gdn_form_x",
                 x_operand.data,
                 sk_fragment.data,
                 T.address_of(v_shared[ds, 0, 0]),
@@ -504,7 +501,7 @@ def _build_fused_prefill_kernel(
                 T.sync_threads(own_turn, state_threads)
             T.call_extern(
                 "handle",
-                "tileops::gdn_issue_xt_" + suffix,
+                f"tileops::gdn_issue_xt<{_WGMMA_DTYPE[dtype]}>",
                 vn_fragment.data,
                 x_operand.data,
                 T.address_of(t_shared[st, 0, 0]),
@@ -529,7 +526,7 @@ def _build_fused_prefill_kernel(
                 T.barrier_wait(vn_free, (i_s % 2) ^ 1)
                 T.call_extern(
                     "handle",
-                    "tileops::gdn_store64_" + suffix,
+                    "tileops::gdn_store64",
                     vn_fragment.data,
                     T.address_of(vn_shared[0, 0]),
                     tx,
@@ -553,7 +550,7 @@ def _build_fused_prefill_kernel(
                 T.barrier_wait(o_empty[group], (i_s % 2) ^ 1)
                 T.call_extern(
                     "handle",
-                    "tileops::gdn_store_ot_" + suffix,
+                    "tileops::gdn_store_ot",
                     o_fragment.data,
                     T.address_of(o_shared[0, 0]),
                     tile_row,
@@ -753,7 +750,7 @@ def _build_fused_prefill_kernel(
                     T.barrier_wait(o_empty[0], (i_s % 2) ^ 1)
                     T.call_extern(
                         "handle",
-                        "tileops::gdn_store_ot_" + suffix,
+                        "tileops::gdn_store_ot",
                         o_fragment.data,
                         T.address_of(o_shared[0, 0]),
                         0,

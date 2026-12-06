@@ -7,45 +7,6 @@
 
 namespace tileops {
 
-// Stores the 16 bytes at `src` into peer CTA `peer`'s shared memory at the
-// address `dst` names in this CTA, completing them on the peer's `bar`.
-__device__ __forceinline__ void send16(void* dst, void* bar, int peer,
-                                       const void* src) {
-  unsigned s = static_cast<unsigned>(__cvta_generic_to_shared(dst));
-  unsigned m = static_cast<unsigned>(__cvta_generic_to_shared(bar));
-  const unsigned* v = static_cast<const unsigned*>(src);
-  asm volatile(
-      "{\n\t.reg .b32 rs, rm;\n\t"
-      "mapa.shared::cluster.u32 rs, %0, %2;\n\t"
-      "mapa.shared::cluster.u32 rm, %1, %2;\n\t"
-      "st.async.shared::cluster.mbarrier::complete_tx::bytes.v4.b32 [rs], {%3, "
-      "%4, %5, %6}, "
-      "[rm];\n\t}" ::"r"(s),
-      "r"(m), "r"(peer), "r"(v[0]), "r"(v[1]), "r"(v[2]), "r"(v[3])
-      : "memory");
-}
-
-// Arrives once on peer CTA `peer`'s mbarrier at the address `bar` names here.
-__device__ __forceinline__ void arrive_peer(void* bar, int peer) {
-  unsigned m = static_cast<unsigned>(__cvta_generic_to_shared(bar));
-  asm volatile(
-      "{\n\t.reg .b32 rm;\n\t"
-      "mapa.shared::cluster.u32 rm, %0, %1;\n\t"
-      "mbarrier.arrive.release.cluster.shared::cluster.b64 _, [rm];\n\t}" ::"r"(
-          m),
-      "r"(peer)
-      : "memory");
-}
-
-// Arrives once on `bar`, expecting `bytes` of transactions from peers.
-__device__ __forceinline__ void expect_bytes(void* bar, unsigned bytes) {
-  unsigned m = static_cast<unsigned>(__cvta_generic_to_shared(bar));
-  asm volatile(
-      "mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(m),
-      "r"(bytes)
-      : "memory");
-}
-
 // Dequantizes 8 float8_e4m3 values at `src` by `scale` into 8 values of Out
 // (bfloat16 or half) at `dst`, rounding once to Out.
 template <typename Out = __nv_bfloat16>

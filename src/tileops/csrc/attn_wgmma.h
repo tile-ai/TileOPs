@@ -4,7 +4,7 @@
 #include <tl_templates/cuda/instruction/wgmma.h>
 #include <tl_templates/cuda/intrin.h>
 
-#include "warp_uniform.h"
+#include "pack.h"
 
 namespace tileops {
 
@@ -22,12 +22,6 @@ __device__ __forceinline__ uint64_t attn_desc_swizzled(T* p) {
   uint64_t v;
   asm volatile("mov.b64 %0, %1;" : "=l"(v) : "l"(d.desc_));
   return v;
-}
-
-// The descriptor of a 128-byte-swizzled tile: 8 rows 1024 bytes apart.
-template <int LeadingByteOffset, typename T>
-__device__ __forceinline__ uint64_t attn_desc(T* p) {
-  return attn_desc_swizzled<1, LeadingByteOffset, 64>(p);
 }
 
 // Shared tiles use the 128-byte swizzle `make_swizzled_layout` gives 16-bit
@@ -147,13 +141,8 @@ __device__ __forceinline__ void attn_store_p_64x128(T* p, const float* acc) {
 #pragma unroll
     for (int h = 0; h < 4; ++h) {
       const float* a = acc + (j + (h >> 1)) * 4 + (h & 1) * 2;
-      if constexpr (DT == tl::DataType::kBFloat16) {
-        __nv_bfloat162 v = __floats2bfloat162_rn(a[0], a[1]);
-        r[h] = reinterpret_cast<uint32_t&>(v);
-      } else {
-        __half2 v = __floats2half2_rn(a[0], a[1]);
-        r[h] = reinterpret_cast<uint32_t&>(v);
-      }
+      r[h] = pack_f32x2<std::conditional_t<DT == tl::DataType::kBFloat16,
+                                           bfloat16_t, half_t>>(a[0], a[1]);
     }
     asm volatile(
         "stmatrix.sync.aligned.x4.m8n8.shared.b16 [%0], {%1, %2, %3, %4};\n" ::

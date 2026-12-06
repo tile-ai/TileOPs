@@ -42,7 +42,7 @@ __all__ = ["GQAPagedFP8WSKernel"]
     },
     compile_flags=[
         *CUDA_COMPILE_FLAGS,
-        *csrc_include("fp8_paged_helper.h", "value_wait_anchor.h", "warp_uniform.h"),
+        *csrc_include("fp8_paged_helper.h", "value_wait_anchor.h"),
     ],
 )
 def _gqa_paged_fp8_ws_kernel(
@@ -706,9 +706,7 @@ def _gqa_paged_fp8_ws_kernel(
             for i in T.unroll(meta_count):
                 if q_fp8:
                     # Lane 0's value keeps the derived WGMMA descriptors in uniform registers.
-                    meta[i] = T.call_extern(
-                        "int32", "tileops::warp_uniform_int", item_slot[served % 2, i]
-                    )
+                    meta[i] = T.shfl_sync(item_slot[served % 2, i], 0)
                 else:
                     meta[i] = item_slot[served % 2, i]
             kv_head = meta[0]

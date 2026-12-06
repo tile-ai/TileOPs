@@ -401,7 +401,7 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
     },
     compile_flags=[
         *CUDA_COMPILE_FLAGS,
-        *csrc_include("lightning_indexer_helper.h", "warp_uniform.h"),
+        *csrc_include("lightning_indexer_helper.h"),
     ],
 )
 def _fp8_lightning_indexer_ws_kernel(

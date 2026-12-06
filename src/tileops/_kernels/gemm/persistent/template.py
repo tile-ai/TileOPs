@@ -634,8 +634,8 @@ def _make_prim_func(
         if native_wgmma:
             T.call_extern(
                 "handle",
-                f"tileops::dense_wgmma_{'bf16' if dtype == 'bfloat16' else 'fp16'}"
-                f"_64x{block_n}_k64",
+                "tileops::dense_wgmma_64xN_k64<tl::DataType::"
+                f"{'kBFloat16' if dtype == 'bfloat16' else 'kFloat16'}, {block_n}>",
                 C_l.access_ptr("rw"),
                 T.address_of(A_s[slot, 0, 0]),
                 T.address_of(B_s[slot, 0, 0]),

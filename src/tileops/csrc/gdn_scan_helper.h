@@ -7,6 +7,7 @@
 #include <tl_templates/cuda/intrin.h>
 
 #include "gdn_inverse_helper.h"
+#include "pack.h"
 
 namespace tileops {
 
@@ -64,8 +65,8 @@ __device__ __forceinline__ void gdn_form_x(InT* x, const float* sk,
       int col = ki * 16 + c + (p >> 1) * 8;
       float2 vv = gdn_unpack(r[p], x);
       float2 e = *reinterpret_cast<const float2*>(eg + col);
-      xr[4 * ki + p] = gdn_pack_out(vv.x - sk[8 * ki + 2 * p] * e.x,
-                                    vv.y - sk[8 * ki + 2 * p + 1] * e.y, x);
+      xr[4 * ki + p] = pack_f32x2<InT>(vv.x - sk[8 * ki + 2 * p] * e.x,
+                                       vv.y - sk[8 * ki + 2 * p + 1] * e.y);
     }
   }
 }
@@ -109,10 +110,10 @@ __device__ __forceinline__ void gdn_store_ot(const float* o, OutT* out,
   for (int j = 0; j < 8; j += 2) {
     int token = (j + (quad >> 1)) * 8 + (lane & 7);
     uint32_t addr = smem_ptr_to_uint(base + gdn_tile_offset(token, value));
-    uint32_t r0 = gdn_pack_out(o[4 * j], o[4 * j + 1], out);
-    uint32_t r1 = gdn_pack_out(o[4 * j + 2], o[4 * j + 3], out);
-    uint32_t r2 = gdn_pack_out(o[4 * j + 4], o[4 * j + 5], out);
-    uint32_t r3 = gdn_pack_out(o[4 * j + 6], o[4 * j + 7], out);
+    uint32_t r0 = pack_f32x2<OutT>(o[4 * j], o[4 * j + 1]);
+    uint32_t r1 = pack_f32x2<OutT>(o[4 * j + 2], o[4 * j + 3]);
+    uint32_t r2 = pack_f32x2<OutT>(o[4 * j + 4], o[4 * j + 5]);
+    uint32_t r3 = pack_f32x2<OutT>(o[4 * j + 6], o[4 * j + 7]);
     asm volatile(
         "stmatrix.sync.aligned.x4.trans.m8n8.shared.b16 [%0], {%1, %2, %3, "
         "%4};\n" ::"r"(addr),
@@ -151,70 +152,6 @@ __device__ __forceinline__ void gdn_store_state(const float* s, OutT* tile,
       s + 32,
       reinterpret_cast<OutT*>(reinterpret_cast<char*>(tile) + kGdnAtomBytes),
       tx);
-}
-
-__device__ __forceinline__ void gdn_store_state_bf16(float* s, bfloat16_t* tile,
-                                                     int tx) {
-  gdn_store_state(s, tile, tx);
-}
-
-__device__ __forceinline__ void gdn_store_state_fp16(float* s, half_t* tile,
-                                                     int tx) {
-  gdn_store_state(s, tile, tx);
-}
-
-__device__ __forceinline__ void gdn_store64_bf16(float* acc, bfloat16_t* tile,
-                                                 int tx) {
-  gdn_store64(acc, tile, tx);
-}
-
-__device__ __forceinline__ void gdn_store64_fp16(float* acc, half_t* tile,
-                                                 int tx) {
-  gdn_store64(acc, tile, tx);
-}
-
-__device__ __forceinline__ void gdn_form_x_bf16(bfloat16_t* x, float* sk,
-                                                bfloat16_t* v, int row0,
-                                                float* eg, int tx) {
-  gdn_form_x(x, sk, v, row0, eg, tx);
-}
-
-__device__ __forceinline__ void gdn_form_x_fp16(half_t* x, float* sk, half_t* v,
-                                                int row0, float* eg, int tx) {
-  gdn_form_x(x, sk, v, row0, eg, tx);
-}
-
-__device__ __forceinline__ void gdn_issue_xt_bf16(float* acc, bfloat16_t* x,
-                                                  bfloat16_t* t) {
-  gdn_issue_xt<tl::DataType::kBFloat16>(acc, x, t);
-}
-
-__device__ __forceinline__ void gdn_issue_xt_fp16(float* acc, half_t* x,
-                                                  half_t* t) {
-  gdn_issue_xt<tl::DataType::kFloat16>(acc, x, t);
-}
-
-__device__ __forceinline__ void gdn_store_ot_bf16(float* o, bfloat16_t* out,
-                                                  int row0, int tx) {
-  gdn_store_ot(o, out, row0, tx);
-}
-
-__device__ __forceinline__ void gdn_store_ot_fp16(float* o, half_t* out,
-                                                  int row0, int tx) {
-  gdn_store_ot(o, out, row0, tx);
-}
-
-__device__ __forceinline__ void gdn_copy_rows_bf16(bfloat16_t* tile, int half,
-                                                   bfloat16_t* out,
-                                                   int row_stride, int valid,
-                                                   int lane) {
-  gdn_copy_rows(tile, half, out, row_stride, valid, lane);
-}
-
-__device__ __forceinline__ void gdn_copy_rows_fp16(half_t* tile, int half,
-                                                   half_t* out, int row_stride,
-                                                   int valid, int lane) {
-  gdn_copy_rows(tile, half, out, row_stride, valid, lane);
 }
 
 }  // namespace tileops

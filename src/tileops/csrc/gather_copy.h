@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "l2_policy.h"
+
 namespace tileops {
 
 // Starts a cp.async of B bytes (4, 8 or 16) from global src to shared dst,
@@ -12,8 +14,7 @@ __device__ __forceinline__ void cp_async_evict_last(void* dst,
                                                     const void* src) {
   static_assert(B == 4 || B == 8 || B == 16, "cp.async moves 4, 8 or 16 bytes");
   unsigned shared = static_cast<unsigned>(__cvta_generic_to_shared(dst));
-  uint64_t policy;
-  asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(policy));
+  const uint64_t policy = l2_policy_evict_last();
   if constexpr (B == 16) {
     asm volatile(
         "cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, %2;" ::"r"(
@@ -37,8 +38,7 @@ __device__ __forceinline__ void load_vector_evict_last(void* dst,
                                                        const void* src) {
   static_assert(B == 4 || B == 8 || B == 16,
                 "a vector load moves 4, 8 or 16 bytes");
-  uint64_t policy;
-  asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(policy));
+  const uint64_t policy = l2_policy_evict_last();
   if constexpr (B == 16) {
     uint4& v = *static_cast<uint4*>(dst);
     asm volatile(

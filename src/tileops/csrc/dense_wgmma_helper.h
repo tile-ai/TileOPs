@@ -5,6 +5,8 @@
 #include <tl_templates/cuda/instruction/wgmma.h>
 #include <tl_templates/cuda/intrin.h>
 
+#include "pack.h"
+
 namespace tileops {
 
 // One 64-wide K step of a 64 x N output tile of a 16-bit NT GEMM, issued as one
@@ -36,28 +38,6 @@ __device__ __forceinline__ void dense_wgmma_64xN_k64(float* accumulator,
   tl::warpgroup_commit_batch();
   tl::warpgroup_fence_operand(accumulator, N / 2);
 }
-
-// The instantiations the coop2 kernel and the persistent template name, one per
-// dtype and width: dense_wgmma_{bf16,fp16}_64x<N>_k64.
-#define TILEOPS_DENSE_WGMMA_64XN_K64(TAG, T, AB, N)                       \
-  __device__ __forceinline__ void dense_wgmma_##TAG##_64x##N##_k64(       \
-      float* accumulator, T* a_smem, T* b_smem, int accumulate) {         \
-    dense_wgmma_64xN_k64<AB, N>(accumulator, a_smem, b_smem, accumulate); \
-  }
-#define TILEOPS_DENSE_WGMMA_64XN_K64_BOTH(N)                                 \
-  TILEOPS_DENSE_WGMMA_64XN_K64(bf16, bfloat16_t, tl::DataType::kBFloat16, N) \
-  TILEOPS_DENSE_WGMMA_64XN_K64(fp16, half_t, tl::DataType::kFloat16, N)
-
-TILEOPS_DENSE_WGMMA_64XN_K64_BOTH(144)
-TILEOPS_DENSE_WGMMA_64XN_K64_BOTH(160)
-TILEOPS_DENSE_WGMMA_64XN_K64_BOTH(176)
-TILEOPS_DENSE_WGMMA_64XN_K64_BOTH(192)
-TILEOPS_DENSE_WGMMA_64XN_K64_BOTH(224)
-TILEOPS_DENSE_WGMMA_64XN_K64_BOTH(240)
-TILEOPS_DENSE_WGMMA_64XN_K64_BOTH(256)
-
-#undef TILEOPS_DENSE_WGMMA_64XN_K64_BOTH
-#undef TILEOPS_DENSE_WGMMA_64XN_K64
 
 // One 64-wide K step of a 128 x N output tile, issued as one N-wide WGMMA per
 // 16 of K for each 64-row half (lo, hi); coop2_swap has no other path. A_MN /
@@ -154,17 +134,6 @@ __device__ __forceinline__ void dense_store_trans_64(const float* acc, T* smem,
   const int lane = threadIdx.x & 31;
   const int warp = (threadIdx.x >> 5) & 3;
   const uint32_t base = smem_ptr_to_uint(smem);
-  auto pack = [](float x, float y) {
-    uint32_t r;
-    if constexpr (std::is_same_v<T, bfloat16_t>) {
-      __nv_bfloat162 v = __floats2bfloat162_rn(x, y);
-      r = *reinterpret_cast<uint32_t*>(&v);
-    } else {
-      __half2 v = __floats2half2_rn(x, y);
-      r = *reinterpret_cast<uint32_t*>(&v);
-    }
-    return r;
-  };
 #pragma unroll
   for (int g = 0; g < Cols / 8; g += 2) {
     const int row = 8 * (g + (lane >> 4)) + (lane & 7);
@@ -173,8 +142,8 @@ __device__ __forceinline__ void dense_store_trans_64(const float* acc, T* smem,
     asm volatile(
         "stmatrix.sync.aligned.x4.trans.m8n8.shared.b16 [%0], {%1, %2, %3, "
         "%4};\n" ::"r"(base + row * 128 + unit * 16),
-        "r"(pack(v[0], v[1])), "r"(pack(v[2], v[3])), "r"(pack(v[4], v[5])),
-        "r"(pack(v[6], v[7])));
+        "r"(pack_f32x2<T>(v[0], v[1])), "r"(pack_f32x2<T>(v[2], v[3])),
+        "r"(pack_f32x2<T>(v[4], v[5])), "r"(pack_f32x2<T>(v[6], v[7])));
   }
 }
 
@@ -250,26 +219,6 @@ __device__ __forceinline__ void dense_wgmma_8bit_64xN(Acc* accumulator,
   }
   tl::warpgroup_commit_batch();
   tl::warpgroup_fence_operand(reinterpret_cast<Reg*>(accumulator), N / 2);
-}
-
-// The instantiation the per-tensor FP8 warp-specialized kernel names: one
-// 128-wide K step of the stage at a_smem and b_smem.
-__device__ __forceinline__ void dense_wgmma_fp8_64x176_k128(float* accumulator,
-                                                            fp8_e4_t* a_smem,
-                                                            fp8_e4_t* b_smem,
-                                                            int accumulate) {
-  dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32, 176,
-                        1>(accumulator, a_smem, b_smem, 0, accumulate);
-}
-
-// The INT8 instantiation, into an int32 accumulator.
-template <int N, int Atoms>
-__device__ __forceinline__ void dense_wgmma_s8_64xN(int* accumulator,
-                                                    signed char* a_ring,
-                                                    signed char* b_ring,
-                                                    int stage, int accumulate) {
-  dense_wgmma_8bit_64xN<tl::DataType::kInt8, tl::DataType::kInt32, N, Atoms>(
-      accumulator, a_ring, b_ring, stage, accumulate);
 }
 
 }  // namespace tileops

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 namespace tileops {
 
 // Stores one float from registers into peer CTA ``peer``'s ``slot``; the store
@@ -99,6 +101,66 @@ __device__ __forceinline__ void add_partials(float* acc, float const* landing,
     acc[i * 4 + 2] = acc[FIRST + i * 4 + 2] + v.z;
     acc[i * 4 + 3] = acc[FIRST + i * 4 + 3] + v.w;
   }
+}
+
+// Stores the 16 bytes at ``src`` into peer CTA ``peer``'s shared memory at the
+// address ``dst`` names in this CTA, completing them on the peer's ``bar``.
+__device__ __forceinline__ void send16(void* dst, void* bar, int peer,
+                                       const void* src) {
+  unsigned s = static_cast<unsigned>(__cvta_generic_to_shared(dst));
+  unsigned m = static_cast<unsigned>(__cvta_generic_to_shared(bar));
+  const unsigned* v = static_cast<const unsigned*>(src);
+  asm volatile(
+      "{\n\t.reg .b32 rs, rm;\n\t"
+      "mapa.shared::cluster.u32 rs, %0, %2;\n\t"
+      "mapa.shared::cluster.u32 rm, %1, %2;\n\t"
+      "st.async.shared::cluster.mbarrier::complete_tx::bytes.v4.b32 [rs], {%3, "
+      "%4, %5, %6}, "
+      "[rm];\n\t}" ::"r"(s),
+      "r"(m), "r"(peer), "r"(v[0]), "r"(v[1]), "r"(v[2]), "r"(v[3])
+      : "memory");
+}
+
+// Arrives once on peer CTA ``peer``'s mbarrier at the address ``bar`` names
+// here.
+__device__ __forceinline__ void arrive_peer(void* bar, int peer) {
+  unsigned m = static_cast<unsigned>(__cvta_generic_to_shared(bar));
+  asm volatile(
+      "{\n\t.reg .b32 rm;\n\t"
+      "mapa.shared::cluster.u32 rm, %0, %1;\n\t"
+      "mbarrier.arrive.release.cluster.shared::cluster.b64 _, [rm];\n\t}" ::"r"(
+          m),
+      "r"(peer)
+      : "memory");
+}
+
+// Stores one float to ``local``'s offset in the shared memory of CTA ``rank``
+// of this cluster. A cluster barrier orders it before the owner's reads.
+__device__ __forceinline__ void cluster_store_f32(void* local, unsigned rank,
+                                                  float value) {
+  unsigned remote;
+  asm volatile("mapa.shared::cluster.u32 %0, %1, %2;"
+               : "=r"(remote)
+               : "r"(static_cast<unsigned>(__cvta_generic_to_shared(local))),
+                 "r"(rank));
+  asm volatile("st.shared::cluster.f32 [%0], %1;" ::"r"(remote), "f"(value)
+               : "memory");
+}
+
+// Loads the 4 bytes at ``local``'s offset in the shared memory of CTA ``rank``
+// of this cluster.
+__device__ __forceinline__ uint32_t cluster_load_u32(const void* local,
+                                                     uint32_t rank) {
+  uint32_t remote, value;
+  asm volatile("mapa.shared::cluster.u32 %0, %1, %2;"
+               : "=r"(remote)
+               : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(local))),
+                 "r"(rank));
+  asm volatile("ld.shared::cluster.u32 %0, [%1];"
+               : "=r"(value)
+               : "r"(remote)
+               : "memory");
+  return value;
 }
 
 }  // namespace tileops

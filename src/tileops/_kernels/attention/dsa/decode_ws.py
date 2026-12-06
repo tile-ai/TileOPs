@@ -28,7 +28,7 @@ __all__ = ["DSADecodeWSKernel"]
     },
     compile_flags=[
         *CUDA_COMPILE_FLAGS,
-        *csrc_include("warp_uniform.h", "row_gather.h", "cluster_partials.h", "pair_merge.h"),
+        *csrc_include("cluster_partials.h", "pair_merge.h"),
     ],
 )
 def _dsa_decode_ws_kernel(
@@ -668,12 +668,8 @@ def _dsa_decode_ws_kernel(
         T.sync_threads(sums_ready, consumer_threads)
         if w == rank:
             if x == 0:
-                T.call_extern(
-                    "handle", "tileops::expect_bytes", T.address_of(s_full[0]), block_h * 2 * 4
-                )
-                T.call_extern(
-                    "handle", "tileops::expect_bytes", T.address_of(x_full[0]), block_h * half * 4
-                )
+                T.mbarrier_arrive_expect_tx(s_full[0], block_h * 2 * 4)
+                T.mbarrier_arrive_expect_tx(x_full[0], block_h * half * 4)
                 T.call_extern("handle", "tileops::arrive_peer", T.address_of(x_free[0]), peer)
             T.mbarrier_wait_parity(s_full[0], 0)
             for i in T.Parallel(block_h):
