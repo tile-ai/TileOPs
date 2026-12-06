@@ -172,7 +172,7 @@ class SSDChunkCumsumFwdKernel(Kernel, SSDChunkCumsumFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     def __init__(self, call: SSDChunkCumsumCall) -> None:
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.chunk_len = call.chunk_len
         self.n_heads = call.n_heads
         self.dtype = call.out_dtype

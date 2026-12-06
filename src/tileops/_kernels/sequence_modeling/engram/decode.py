@@ -261,7 +261,7 @@ class EngramDecodeKernel(Kernel, EngramDecodeFwdInterface):
         return super().refusal(call)
 
     def __init__(self, call: EngramDecodeCall):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.batch = call.batch
         self.d_mem = call.d_mem
         self.d = call.d

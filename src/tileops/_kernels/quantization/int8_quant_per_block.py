@@ -369,7 +369,7 @@ class INT8QuantPerBlockFwdKernel(_INT8QuantPerBlockFwdKernel):
 
     @property
     def default_config(self) -> dict:
-        # Calibrated lanes a block and adjacent vectors a lane stores at once.
+        # Lanes a block and adjacent vectors a lane stores at once.
         lanes, pack = 8, 2
         blocks = self.call.rows * -(-self.call.cols // QUANT_SCALE_BLOCK)
         per_sm = self.call.threads_per_sm
@@ -393,5 +393,4 @@ class INT8QuantPerBlockShiftedFwdKernel(_INT8QuantPerBlockFwdKernel):
 
     @property
     def default_config(self) -> dict:
-        # Calibrated launch for ragged rows.
         return {"threads": 256, "lanes": 8}

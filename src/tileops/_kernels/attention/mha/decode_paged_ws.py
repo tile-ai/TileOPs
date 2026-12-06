@@ -597,7 +597,3 @@ class MHADecodePagedWSKernel(Kernel, MHAPagedDecodeFwdInterface):
         return self.program(self._compile)(
             Q, K, V, real_seqlen_kv, block_table, glse, O_partial, arrived
         )
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["block_N"], cfg["num_split"], cfg["stages"], cfg["group"])

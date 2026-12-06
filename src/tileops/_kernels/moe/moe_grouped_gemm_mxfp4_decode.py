@@ -16,7 +16,7 @@ import torch
 from tilelang.transform import PassConfigKey
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     QUANT_SCALE_BLOCK,
     TMA_DTYPE_UINT8,
@@ -93,9 +93,8 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
             PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
         },
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
+            *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            "-DENABLE_BF16",
             *csrc_include("moe_grouped_gemm_mxfp4_decode_helper.h"),
         ],
     )

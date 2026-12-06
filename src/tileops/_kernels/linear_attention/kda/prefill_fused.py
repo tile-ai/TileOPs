@@ -139,7 +139,7 @@ class KDAFusedPrefillFwdKernel(Kernel, KDAFwdInterface):
             K,
             V,
             CHUNK_SIZE,
-            self.dtype_to_str(self.dtype),
+            self.dtype_str,
             self.scale,
             self.l2norm,
             total,

@@ -7,7 +7,7 @@ from tileops._kernels.attention.call_spec import (
     GatedPoolCompressFwdInterface,
 )
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 
 __all__ = ["GatedPoolCompressCall", "GatedPoolCompressFwdInterface", "GatedPoolCompressKernel"]
 
@@ -60,8 +60,8 @@ def _gated_pool_compress_kernel(
             tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
             tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
-            # Binds stay binds: TileLang 0.1.15's IfStmtBinding would inline them into one if a
-            # statement, which MergeIfStmt does not rejoin, putting window loads behind branches.
+            # Binds stay binds: IfStmtBinding would inline them into one if a statement, which
+            # MergeIfStmt does not rejoin, putting window loads behind branches.
             tilelang.PassConfigKey.TL_IF_STMT_BINDING_INLINE_REPLAYABLE_BINDS: False,
         },
     )
@@ -1051,12 +1051,8 @@ class GatedPoolCompressKernel(Kernel, GatedPoolCompressFwdInterface):
             return True, 2 if dim % 2 == 0 else 1
         return False, cls.WARP_VEC if dim % cls.WARP_VEC == 0 else 1
 
-    @classmethod
-    def entry_for(cls, call: GatedPoolCompressCall) -> Entry:
-        return call, lambda: cls(call)
-
     def __init__(self, call: GatedPoolCompressCall):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.ratio = call.ratio
         self.overlap = call.overlap
         self.dim = call.dim

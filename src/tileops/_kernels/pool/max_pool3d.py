@@ -176,8 +176,8 @@ def _max_pool3d_with_indices_kernel(call: MaxPoolCall, dtype: str):
         ):
             with T.Kernel(T.ceildiv(total, block_m), threads=threads) as tile:
                 # A float32 thread takes two adjacent outputs, reads every tap evict-last
-                # in L1 and L2 and stores both outputs and both indices as vectors.
-                # float16 and four outputs a thread are slower this way.
+                # in L1 and L2 and stores both outputs and both indices as vectors; float16
+                # runs slower this way.
                 if (
                     tile_full
                     and window_inside

@@ -292,7 +292,7 @@ class HyperConnectionHeadKernel(Kernel, HyperConnectionHeadFwdInterface):
         return super().refusal(call)
 
     def __init__(self, call: HyperConnectionHeadCall):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.n = call.n
         self.c = call.c
         self.rms_norm_eps = call.rms_norm_eps

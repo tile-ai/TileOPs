@@ -19,7 +19,6 @@ from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.norm._config import (
     block_sum,
-    read_first,
     row_padding,
     select_row_config_by_width,
 )
@@ -62,7 +61,7 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
                 warp_sums = T.alloc_shared([3, threads // WARP_LANES], accum_dtype)
                 start = p * piece
                 count = T.cast(T.min(piece, D - start), accum_dtype)
-                read_first(lead, 0, lambda j: T.cast(x[row, start + j], accum_dtype))
+                lead[0] = T.cast(x[row, start], accum_dtype)
                 for a in T.unroll(accesses):
                     col = start + (a * threads + tx) * vec
                     if col < D:

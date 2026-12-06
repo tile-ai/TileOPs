@@ -387,7 +387,7 @@ class SSDChunkScanFwdKernel(Kernel, SSDChunkScanFwdInterface):
     _gemm_k_step: ClassVar[int] = 16
 
     def __init__(self, call: SSDChunkScanCall) -> None:
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.d_state = call.d_state
         self.dtype = call.dtype
         self.arch = self.build_target.arch

@@ -244,7 +244,7 @@ class SSDStatePassingFwdKernel(Kernel, SSDStatePassingFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     def __init__(self, call: SSDStatePassingCall) -> None:
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.num_chunks = call.num_chunks
         self.d_state = call.d_state
         self.dtype = call.dtype

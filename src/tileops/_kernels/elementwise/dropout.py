@@ -8,10 +8,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.elementwise._dtype import FLOAT_DTYPES
 from tileops._kernels.elementwise.call_spec import DropoutCall, DropoutFwdInterface
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.sampling.philox import mix
+from tileops._kernels.philox import mix
 
 __all__ = ["DropoutKernel"]
 
@@ -75,10 +74,10 @@ def _make_dropout_kernel(N, dtype, p, threads, num_per_thread):
     high, low = threshold >> 16, threshold & 0xFFFF
 
     @tilelang.jit(out_idx=[1])
-    def kernel(threads_arg, npt_arg):
+    def kernel(threads, num_per_thread):
         # Philox blocks a thread draws, and how many of them hold the high halves.
-        blocks = npt_arg // 4
-        high_blocks = T.ceildiv(npt_arg // 2, 4)
+        blocks = num_per_thread // 4
+        high_blocks = T.ceildiv(num_per_thread // 2, 4)
 
         @T.prim_func
         def main(
@@ -87,44 +86,44 @@ def _make_dropout_kernel(N, dtype, p, threads, num_per_thread):
             seed: T.int64,
             offset: T.int64,
         ):
-            with T.Kernel(T.ceildiv(N, block_size), threads=threads_arg) as bx:
-                thread = bx * threads_arg + T.get_thread_binding()
-                base = thread * npt_arg
-                words = T.alloc_local((npt_arg,), "uint32")
+            with T.Kernel(T.ceildiv(N, block_size), threads=threads) as bx:
+                thread = bx * threads + T.get_thread_binding()
+                base = thread * num_per_thread
+                words = T.alloc_local((num_per_thread,), "uint32")
                 counter = T.alloc_local((4,), "uint32")
                 key = T.alloc_local((2,), "uint32")
                 bump = T.alloc_local((2,), "uint32")
                 for b in T.unroll(high_blocks):
                     _philox_block(words, counter, key, bump, seed, offset, thread, b)
-                kept = T.alloc_local((npt_arg,), "bool")
-                for j in T.unroll(npt_arg):
+                kept = T.alloc_local((num_per_thread,), "bool")
+                for j in T.unroll(num_per_thread):
                     kept[j] = _half(words[j // 2], j) >= T.uint32(high + (low > 0))
                 if low > 0:
                     tied = T.alloc_local((1,), "bool")
                     tied[0] = False
-                    for j in T.unroll(npt_arg):
+                    for j in T.unroll(num_per_thread):
                         tied[0] = tied[0] or _half(words[j // 2], j) == T.uint32(high)
                     if tied[0]:
                         for b in T.unroll(high_blocks, blocks):
                             _philox_block(words, counter, key, bump, seed, offset, thread, b)
-                        for j in T.unroll(npt_arg):
+                        for j in T.unroll(num_per_thread):
                             kept[j] = kept[j] or (
                                 _half(words[j // 2], j) == T.uint32(high)
-                                and _half(words[npt_arg // 2 + j // 2], j) >= T.uint32(low)
+                                and _half(words[num_per_thread // 2 + j // 2], j) >= T.uint32(low)
                             )
-                x_run = T.alloc_local((npt_arg,), dtype)
-                y_run = T.alloc_local((npt_arg,), dtype)
-                if base + npt_arg <= N:
-                    for j in T.vectorized(npt_arg):
+                x_run = T.alloc_local((num_per_thread,), dtype)
+                y_run = T.alloc_local((num_per_thread,), dtype)
+                if base + num_per_thread <= N:
+                    for j in T.vectorized(num_per_thread):
                         x_run[j] = x[base + j]
-                    for j in T.vectorized(npt_arg):
+                    for j in T.vectorized(num_per_thread):
                         x_run[j] = _scaled(x_run[j], scale, dtype)
-                    for j in T.unroll(npt_arg):
+                    for j in T.unroll(num_per_thread):
                         y_run[j] = T.if_then_else(kept[j], x_run[j], T.cast(0.0, dtype))
-                    for j in T.vectorized(npt_arg):
+                    for j in T.vectorized(num_per_thread):
                         y[base + j] = y_run[j]
                 else:
-                    for j in T.unroll(npt_arg):
+                    for j in T.unroll(num_per_thread):
                         if base + j < N:
                             y[base + j] = T.if_then_else(
                                 kept[j], _scaled(x[base + j], scale, dtype), T.cast(0.0, dtype)
@@ -146,8 +145,6 @@ class DropoutKernel(Kernel, DropoutFwdInterface):
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
-    # The kernel scales only floating-point elements.
-    SUPPORTED_DTYPES = FLOAT_DTYPES
 
     def __init__(self, call: DropoutCall):
         super().__init__()

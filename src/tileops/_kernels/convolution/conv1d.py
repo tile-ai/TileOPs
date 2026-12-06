@@ -19,11 +19,11 @@ from tileops._kernels.convolution._common import (
     conv_num_stages,
     grid_refusal,
     launch,
-    operand_refusal,
     stage_output_tile,
 )
 from tileops._kernels.convolution.call_spec import Conv1dCall, Conv1dFwdInterface
 from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.tiling import int32_index_refusal
 
 __all__ = [
     "Conv1dDirectKernel",
@@ -626,7 +626,7 @@ class Conv1dPointwiseKernel(Kernel, Conv1dFwdInterface):
             return "serves an ungrouped pointwise convolution: kernel 1, stride 1, no padding or dilation"
         return (
             super().refusal(call)
-            or operand_refusal(call.n * call.c_out * call.out_l)
+            or int32_index_refusal("N * C_out * L_out", call.n * call.c_out * call.out_l)
             or grid_refusal(z=call.n)
         )
 
@@ -754,7 +754,9 @@ class Conv1dDirectKernel(LaunchForward, Kernel, Conv1dFwdInterface):
             return "requires 16–64 even output channels and at least 2048 output positions"
         if call.dtype not in (torch.float16, torch.bfloat16):
             return "requires fp16 or bf16"
-        return super().refusal(call) or operand_refusal(call.c_out * call.out_l)
+        return super().refusal(call) or int32_index_refusal(
+            "C_out * L_out", call.c_out * call.out_l
+        )
 
     def __init__(self, call: Conv1dCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -840,7 +842,9 @@ class Conv1dUnitStrideKernel(Conv1dKernel):
     def refusal(cls, call: Conv1dCall) -> str | None:
         if call.stride_l != 1 or call.kernel_l <= 1 or call.c_in < 16:
             return "serves unit stride, a kernel wider than 1 and at least 16 input channels"
-        return super().refusal(call) or operand_refusal(call.n * call.c_out * call.out_l)
+        return super().refusal(call) or int32_index_refusal(
+            "N * C_out * L_out", call.n * call.c_out * call.out_l
+        )
 
     @property
     def default_config(self) -> dict:

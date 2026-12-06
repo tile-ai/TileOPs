@@ -45,12 +45,12 @@ from tileops._kernels.reduction._split_softmax import (
 )
 from tileops._kernels.reduction.call_spec import SoftmaxCall, SoftmaxFwdInterface
 from tileops._kernels.streaming_load import load16, load16_evict_last
-from tileops._kernels.tiling import ALIGNMENT, align_up
+from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
-from tileops.manifest.primitives import ceil_div
 
 __all__ = [
+    "PlannedSoftmaxKernel",
     "SoftmaxKernel",
     "SoftmaxSplitKernel",
     "SoftmaxStreamingKernel",
@@ -348,10 +348,9 @@ def _softmax_split_finalize_kernel(
 
     The statistics are folded across the block, and the row's scale -- a
     reciprocal for softmax, a log for log_softmax -- is taken once before the
-    block walks its segment. Both are what ``_softmax_kernel_single`` already
-    does: a per-thread serial fold costs ``num_segs`` dependent exponentials
-    in every lane, and a divide or a log left inside the element loop is paid
-    once per element.
+    block walks its segment, as in ``_softmax_kernel_single``: a per-thread
+    serial fold costs ``num_segs`` dependent exponentials in every lane, and a
+    divide or a log inside the element loop is paid once per element.
     """
     num_segs = ceil_div(N, seg_n)
     fold = make_block_split_fold(num_segs, threads)
@@ -587,7 +586,7 @@ class _SoftmaxKernelBase(Kernel, SoftmaxFwdInterface):
         return best_bm, best_tile_n
 
 
-class _PlannedSoftmaxKernel(_SoftmaxKernelBase):
+class PlannedSoftmaxKernel(_SoftmaxKernelBase):
     """A softmax program built whole from its call: nothing to tune.
 
     The rows are viewed as ``(m * cluster, n // cluster)``, one program row a CTA;
@@ -595,10 +594,6 @@ class _PlannedSoftmaxKernel(_SoftmaxKernelBase):
     """
 
     cluster = 1
-
-    @property
-    def default_config(self) -> dict:
-        return {}
 
     @property
     def autotune_configs(self) -> list[dict]:
@@ -611,10 +606,6 @@ class _PlannedSoftmaxKernel(_SoftmaxKernelBase):
         chunk = self.call.n // self.cluster
         y = self.program(self._compile)(rows.reshape(m * self.cluster, chunk))
         return restore_same_shape(y.reshape(m, self.call.n), self.call.shape, (self.call.axis,))
-
-    def _compile(self, cfg: dict):
-        """The program."""
-        return self.kernel()
 
 
 class SoftmaxSplitKernel(_SoftmaxKernelBase):

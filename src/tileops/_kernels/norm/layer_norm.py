@@ -13,6 +13,7 @@ from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
+    block_sum,
     make_centred_row_reduce,
     make_raw_sums_hold,
     make_read_leads,
@@ -81,7 +82,7 @@ def _layer_norm_kernel(M, N, eps, dtype, has_weight, has_bias, sm_count):
             + WARP_SHUFFLE_STAGES
             + (warps - 1).bit_length()
         )
-        read_leads = make_read_leads(block_m, M, N)
+        read_leads = make_read_leads(block_m, M)
         row_reduce = make_centred_row_reduce(block_m, N, N_padded, eps)
 
         def affine(normed, weight, bias, j):
@@ -155,13 +156,7 @@ def _layer_norm_kernel(M, N, eps, dtype, has_weight, has_bias, sm_count):
                                     width,
                                 )
                             )
-                        warp_reduce(sums, operator.add)
-                        if tx % WARP_LANES == 0:
-                            slots[warp] = sums[0]
-                        T.sync_threads()
-                        sums[0] = T.float32(0)
-                        for v in T.unroll(warps):
-                            sums[0] += slots[v]
+                        block_sum(sums, sums, slots, tx, warps)
                         centre = lead + sums[0] * (1.0 / N)
 
                         sums[1] = T.float32(0)

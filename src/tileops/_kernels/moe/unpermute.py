@@ -211,34 +211,18 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         Returns:
             output: [T, H] bf16/fp16 (``out`` if provided).
         """
-        assert inverse_indices.dtype == torch.int32
-        assert topk_weights.dtype == torch.float32
         self._require_devices(expert_output=expert_output, residual=residual)
-
-        dev = expert_output.device
         if out is None:
-            output = torch.empty((self.num_tokens, self.hidden_size), dtype=self.dtype, device=dev)
-        else:
-            if tuple(out.shape) != (self.num_tokens, self.hidden_size):
-                raise ValueError(
-                    f"out shape must be {(self.num_tokens, self.hidden_size)}, "
-                    f"got {tuple(out.shape)}"
-                )
-            if out.dtype != self.dtype:
-                raise ValueError(f"out dtype must be {self.dtype}, got {out.dtype}")
-            # A cross-device or non-contiguous ``out`` would scatter the store.
-            if out.device != dev:
-                raise ValueError(f"out device must be {dev}, got {out.device}")
-            if not out.is_contiguous():
-                raise ValueError("out must be contiguous")
-            output = out
+            out = torch.empty(
+                (self.num_tokens, self.hidden_size), dtype=self.dtype, device=expert_output.device
+            )
 
         inputs = (expert_output, inverse_indices, topk_weights)
         if self.has_residual:
             inputs += (residual,)
-        self.program(self._compile)(*inputs, output)
+        self.program(self._compile)(*inputs, out)
 
-        return output
+        return out
 
     def _compile(self, cfg: dict):
         """The program of config *cfg*."""

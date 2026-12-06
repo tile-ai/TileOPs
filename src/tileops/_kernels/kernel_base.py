@@ -227,10 +227,6 @@ class Kernel(ABC):
     kernel: Callable[[dict], Callable]
     # CUDA architectures where autotuning may compile and time candidates concurrently.
     _AUTOTUNE_PIPELINE_ARCHS: tuple[int, ...] = ()
-    _AUTOTUNE_PARAM_ALIASES = {
-        "threads_arg": "threads",
-        "npt_arg": "num_per_thread",
-    }
     # Sentinel for ``tune_jit_kernel(supply_prog=...)``: inherit the whole-kernel
     # supplier. Distinct from ``None``, which means "no supplier".
     _INHERIT_SUPPLY_PROG = object()
@@ -586,8 +582,7 @@ class Kernel(ABC):
     ) -> dict[str, Any]:
         """The JIT kwargs TileLang's autotuner binds before it applies each candidate.
 
-        *config* (``default_config`` when omitted), cut to *kernel*'s parameters, a key
-        reaching a parameter through ``_AUTOTUNE_PARAM_ALIASES`` included.
+        *config* (``default_config`` when omitted), cut to *kernel*'s parameters.
         """
         source = self.default_config if config is None else config
         if not source:
@@ -599,15 +594,7 @@ class Kernel(ABC):
         if parameters is None:
             return dict(source)
 
-        kwargs = {}
-        for name in parameters:
-            if name in source:
-                kwargs[name] = source[name]
-                continue
-            alias = self._AUTOTUNE_PARAM_ALIASES.get(name)
-            if alias is not None and alias in source:
-                kwargs[name] = source[alias]
-        return kwargs
+        return {name: source[name] for name in parameters if name in source}
 
     def _call_autotuned_kernel(
         self,
@@ -657,22 +644,6 @@ class Kernel(ABC):
             f"autotune_accepts_random_int_inputs = True where random values cannot "
             f"change what the candidates measure."
         )
-
-    def _param_name_aliases(self, jit_kernel: Callable) -> dict[str, str]:
-        """Map config key -> the builder parameter that carries it, for this builder.
-
-        TileLang binds a candidate config by parameter name and refuses a key naming
-        no parameter, so a builder taking ``threads_arg`` never sees ``threads``.
-        """
-        signature = getattr(jit_kernel, "signature", None)
-        parameters = getattr(signature, "parameters", None)
-        if not parameters:
-            return {}
-        return {
-            key: name
-            for name, key in self._AUTOTUNE_PARAM_ALIASES.items()
-            if name in parameters and key not in parameters
-        }
 
     def tuning_candidates(
         self, configs: Sequence[dict[str, Any]], untuned: dict[str, Any] | None = None
@@ -749,9 +720,6 @@ class Kernel(ABC):
         # seeds read as already tuned and the sweep is skipped.
         seeds = self._autotune_initial_kwargs(jit_kernel, seed_config)
         configs = self.tuning_candidates(configs, seed_config)
-        rename = self._param_name_aliases(jit_kernel)
-        if rename:
-            configs = [{rename.get(k, k): v for k, v in cfg.items()} for cfg in configs]
         autotune_kwargs: dict[str, Any] = dict(configs=configs, warmup=warmup, rep=rep)
         if (
             self._AUTOTUNE_PIPELINE_ARCHS
@@ -809,12 +777,7 @@ class Kernel(ABC):
         tuned_kernel = self.tune_jit_kernel(
             jit_kernel, self.autotune_configs, warmup=warmup, rep=rep, seed_config=seed_config
         )
-        config = self._tuned_config(
-            {
-                self._AUTOTUNE_PARAM_ALIASES.get(key, key): value
-                for key, value in tuned_kernel.config.items()
-            }
-        )
+        config = self._tuned_config(dict(tuned_kernel.config))
         self._publish_tuned(config, program=self._tuned_program(tuned_kernel))
 
     def _tuned_program(self, kernel: Any) -> tuple[Callable[..., Any], CompiledProgram] | None:

@@ -69,7 +69,7 @@ def _ada_layer_norm_kernel(M, N, eps, dtype, has_gate, use_cp_async):
             """*value*, an element of row ``i`` in fp32, less the mean, times rstd."""
             return (value - centre[i]) * rstd[i] + offset[i]
 
-        read_leads = make_read_leads(block_m, M, N)
+        read_leads = make_read_leads(block_m, M)
         compute_mean_rstd = make_centred_row_reduce(block_m, N, N_padded, eps)
 
         @T.macro

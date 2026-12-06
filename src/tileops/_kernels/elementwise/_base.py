@@ -9,7 +9,6 @@ import torch
 from tileops._kernels.elementwise._broadcast import (
     BroadcastPlan,
     broadcast_target,
-    coalesce_broadcast_dims,
     coalesce_broadcast_operands,
     expand_flat,
     flat,
@@ -300,9 +299,8 @@ class BinaryKernel(_StrategyKernel):
         super().__init__()
         self.a_shape = tuple(a_shape)
         self.b_shape = tuple(b_shape)
-        out_shape, coalesced_shape, a_strides, b_strides = coalesce_broadcast_dims(
-            self.a_shape,
-            self.b_shape,
+        out_shape, coalesced_shape, (a_strides, b_strides) = coalesce_broadcast_operands(
+            self.a_shape, self.b_shape
         )
         self.result_shape = tuple(torch.broadcast_shapes(self.a_shape, self.b_shape))
         self.N_total = math.prod(out_shape)
@@ -465,8 +463,6 @@ class Uint8StorageUnaryKernel(UnaryKernel):
     """Unary kernel that computes on uint8 but accepts and returns bool; it serves the bool
     calls of the key it is preferred over."""
 
-    SUPPORTED_DTYPES = (torch.uint8,)
-
     @classmethod
     def refusal(cls, call) -> "str | None":
         return _bool_operand_refusal(call)
@@ -486,8 +482,6 @@ class Uint8StorageUnaryKernel(UnaryKernel):
 class Uint8StorageBinaryKernel(BinaryKernel):
     """Binary kernel that computes on uint8 but accepts and returns bool; it serves the bool
     calls of the key it is preferred over."""
-
-    SUPPORTED_DTYPES = (torch.uint8,)
 
     @classmethod
     def refusal(cls, call) -> "str | None":
@@ -661,10 +655,6 @@ class MultiInputElementwiseKernel(_ElementwiseKernel):
         Kernel.init_config(self, config)
         self.program(self._compile)
 
-    def _compile(self, cfg: dict):
-        """The program ``_run`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["threads"], cfg["num_per_thread"])
-
     def _element(self, *values):
         """The output element from one element of each operand the call passes, in ``INPUTS``
         order: what the in-place program computes per element."""
@@ -724,7 +714,7 @@ class MultiInputElementwiseKernel(_ElementwiseKernel):
 
 class GeneratorKernel(Kernel):
     """A program that takes no input and writes one float tensor; a subclass sets
-    ``self.kernel`` and defines ``_compile``."""
+    ``self.kernel``."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
     SUPPORTED_DTYPES = FLOAT_DTYPES

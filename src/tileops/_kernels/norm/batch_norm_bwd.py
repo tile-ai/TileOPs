@@ -709,7 +709,3 @@ class BatchNormBwdKernel(_BatchNormBwd):
     @property
     def autotune_configs(self) -> list[dict]:
         return _TiledPath.for_length(self.L)
-
-    def _compile(self, cfg: dict):
-        """The program *cfg* tiles."""
-        return self.kernel(cfg["block_l"], cfg["threads"])

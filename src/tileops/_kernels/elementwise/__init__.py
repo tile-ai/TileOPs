@@ -6,7 +6,6 @@ they share are in ``_dtype``.
 """
 
 from tileops._kernels.elementwise._base import BinaryKernel, FusedGatedKernel, UnaryKernel
-from tileops._kernels.elementwise._broadcast import coalesce_broadcast_dims
 from tileops._kernels.elementwise.activations import (
     ELUFwdKernel,
     GELUAndMulFwdKernel,
@@ -210,5 +209,4 @@ __all__ = [
     "TruncFwdKernel",
     "UnaryKernel",
     "WhereFwdKernel",
-    "coalesce_broadcast_dims",
 ]

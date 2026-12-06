@@ -233,7 +233,6 @@ class FusedQKNormRoPEKernel(Kernel, FusedQKNormRoPEFwdInterface):
         eps: Added to the mean square.
         dtype: float16 or bfloat16, of qkv and the weights.
         cache_dtype: float16, bfloat16 or float32, of the cos/sin cache.
-        config: Optional ``{"threads"}`` override.
         device_index: The device the kernel runs on.
         zero_centered: Whether to scale by ``1 + weight``, formed in float32.
         mrope_ends: ``(3 * sections[1], 3 * sections[2])`` of interleaved multimodal sections,

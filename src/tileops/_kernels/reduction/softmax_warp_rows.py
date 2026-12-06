@@ -21,7 +21,7 @@ from tileops._kernels.reduction._primitives import (
     keeps_input_rows,
 )
 from tileops._kernels.reduction.call_spec import SoftmaxCall
-from tileops._kernels.reduction.softmax import _PlannedSoftmaxKernel
+from tileops._kernels.reduction.softmax import PlannedSoftmaxKernel
 from tileops._kernels.streaming_load import load16, load16_evict_last
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
@@ -94,7 +94,7 @@ def _softmax_warp_rows_kernel(M, N, op_kind, dtype, out_dtype, lanes, per_lane, 
     return build
 
 
-class SoftmaxWarpRowsKernel(_PlannedSoftmaxKernel):
+class SoftmaxWarpRowsKernel(PlannedSoftmaxKernel):
     """Softmax / log-softmax of rows of up to 2 KB, a group of a warp's lanes a row.
 
     A row of ``N`` elements is ``N`` over the 16-byte vector width vectors, at most 128.

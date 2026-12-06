@@ -7,6 +7,7 @@ from tileops._kernels.reduction.argreduce import (
     ArgreduceStridedKernel,
 )
 from tileops._kernels.reduction.cumulative import (
+    CumsumClusterScanKernel,
     CumulativeKernel,
     CumulativeParallelScanKernel,
     CumulativeRowScanKernel,
@@ -49,6 +50,7 @@ __all__: list[str] = [
     "ArgreduceSplitKernel",
     "ArgreduceStridedKernel",
     "CountNonzeroEdgeTwoPassKernel",
+    "CumsumClusterScanKernel",
     "CumulativeKernel",
     "CumulativeParallelScanKernel",
     "CumulativeRowScanKernel",

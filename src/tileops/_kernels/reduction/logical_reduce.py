@@ -37,9 +37,9 @@ from tileops._kernels.reduction.call_spec import (
     LogicalReduceFwdInterface,
 )
 from tileops._kernels.streaming_load import load16
+from tileops._kernels.tiling import ceil_div
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
-from tileops.manifest.primitives import ceil_div
 
 __all__ = [
     "CountNonzeroEdgeTwoPassKernel",

@@ -59,10 +59,7 @@ def _retune_built_kernels(op: Op, monkeypatch: pytest.MonkeyPatch) -> list[_Laun
 
         def build(*args, _builder=builder, _parameters=parameters, _record=record, **kwargs):
             program = _builder(*args, **kwargs)
-            # Name each argument by the config key it carries (``npt_arg`` -> ``num_per_thread``).
-            named = {**dict(zip(_parameters[: len(args)], args, strict=True)), **kwargs}
-            aliases = Kernel._AUTOTUNE_PARAM_ALIASES
-            arguments = {aliases.get(name, name): value for name, value in named.items()}
+            arguments = {**dict(zip(_parameters[: len(args)], args, strict=True)), **kwargs}
 
             def launch(*tensors, **options):
                 _record.launches.append(arguments)

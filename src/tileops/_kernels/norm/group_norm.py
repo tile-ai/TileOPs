@@ -714,7 +714,7 @@ def _staged_rows(M, D, eps, dtype, block_m, threads, num_groups, channels_per_gr
     # One channel owns the whole row exactly when a group holds one channel.
     row_constant_affine = affine and channels_per_group == 1
     row_reduce = make_corrected_row_reduce(block_m, D, D_padded, eps)
-    read_leads = make_read_leads(block_m, M, D)
+    read_leads = make_read_leads(block_m, M)
 
     @T.macro
     def body(x, weight, bias, y):

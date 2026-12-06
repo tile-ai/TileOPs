@@ -22,7 +22,6 @@ from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
     make_corrected_row_reduce,
-    read_first,
     rms_scale,
     select_row_config,
     select_row_configs,
@@ -110,17 +109,12 @@ def _fused_add_layer_norm_kernel(M, N, eps, dtype):
                 # Clamp padded rows to the last row.
                 for i in T.Parallel(block_m):
                     row = T.min(pid_m * block_m + i, M - 1)
-                    read_first(
-                        shift,
-                        i,
-                        lambda j, row=row: T.cast(
-                            T.cast(
-                                T.cast(x[row, T.min(j, N - 1)], "float32")
-                                + T.cast(residual[row, T.min(j, N - 1)], "float32"),
-                                dtype,
-                            ),
-                            "float32",
+                    shift[i] = T.cast(
+                        T.cast(
+                            T.cast(x[row, 0], "float32") + T.cast(residual[row, 0], "float32"),
+                            dtype,
                         ),
+                        "float32",
                     )
 
                 # Fused add in the storage dtype, as residual_out holds it, so the statistics

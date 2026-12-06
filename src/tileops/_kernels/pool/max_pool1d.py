@@ -164,9 +164,8 @@ def _windowed_builder(shape: _Shape, plan: _SignaturePlan):
         def scan(x, out, row, ol, idx):
             """Store output ``ol``'s maximum, reading each tap where it lies.
 
-            ``T.max`` drops NaN, so PyTorch's propagation is spelled two ways: a flag where no
-            tap is bounds-tested, a select per tap where one is. Both are kept because which is
-            cheaper follows the bounds test.
+            ``T.max`` drops NaN, so PyTorch's propagation is spelled the way cheaper under the
+            bounds test: a flag where no tap is bounds-tested, a select per tap where one is.
             """
             max_val = T.alloc_var(T.float32)
             max_val = T.cast(_NEG_INF, ACCUM_DTYPE)
@@ -295,7 +294,7 @@ def _windowed_indices_builder(shape: _Shape, plan: _SignaturePlan):
         ):
             with T.Kernel(T.ceildiv(total_output, block_ol), threads=threads) as bx:
                 # A thread takes adjacent outputs and stores them, and their indices, as
-                # vectors, as Inductor's kernel does.
+                # vectors.
                 if tail_free and block_ol % threads == 0:
                     tx = T.get_thread_binding()
                     vals = T.alloc_local([per_thread], dtype)

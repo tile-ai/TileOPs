@@ -677,27 +677,13 @@ class FusedTopKKernel(Kernel, FusedTopKFwdInterface):
             topk_weights: [T, K] float32 routing weights.
             topk_ids:     [T, K] int32 expert indices.
         """
-        assert gating_output.shape == (self.num_tokens, self.num_experts), (
-            f"Expected gating_output shape ({self.num_tokens}, {self.num_experts}), "
-            f"got {tuple(gating_output.shape)}"
-        )
         self._require_devices(gating_output=gating_output)
 
         if self.with_expert_ids:
             inputs = (gating_output, expert_ids)
         elif self.with_correction_bias:
-            assert correction_bias is not None, (
-                "correction_bias must be provided when with_correction_bias=True"
-            )
-            assert correction_bias.shape == (self.num_experts,), (
-                f"Expected correction_bias shape ({self.num_experts},), "
-                f"got {tuple(correction_bias.shape)}"
-            )
             inputs = (gating_output, correction_bias)
         else:
-            assert correction_bias is None, (
-                "correction_bias must be None when with_correction_bias=False"
-            )
             inputs = (gating_output,)
 
         dev = gating_output.device

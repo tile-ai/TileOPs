@@ -156,7 +156,7 @@ def key_select(vocab: int, dtype: str, threads: int, cluster: int, slots: int) -
     digits = bits // radix_bits
     # What the cluster reduces per pass: one count per digit value, plus the keys whose
     # digit is above the ones the pass counts, padded to whole warps. Why: the loops over a
-    # slab branch on the thread index, and TileLang 0.1.16 cannot sync inside a branch a warp
+    # slab branch on the thread index, and TileLang cannot sync inside a branch a warp
     # splits; the padding slots are zeroed and copied, never counted.
     slabs = -(-(bins + 1) // WARP_LANES) * WARP_LANES
     chunk = slots * threads * vec

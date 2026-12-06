@@ -41,10 +41,9 @@ from tileops._kernels.reduction.call_spec import (
     VarMeanFwdInterface,
     VectorNormFwdInterface,
 )
-from tileops._kernels.tiling import ALIGNMENT, align_up
+from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
-from tileops.manifest.primitives import ceil_div
 
 __all__ = [
     "EdgeReduceKernelBase",
@@ -119,16 +118,6 @@ class ReduceKernelBase(Kernel):
         """Whether the axes are a prefix plus a suffix around kept axes, reduced in place."""
         return edge_axis_split(len(call.shape), call.axes) != (0, 0)
 
-    def _check_arch(self) -> None:
-        """Reject construction for an architecture the call's device does not report."""
-        if self.call.arch not in self.supported_archs:
-            from tileops.backend import OpNotAvailableError
-
-            raise OpNotAvailableError(
-                f"{type(self).__name__} is built for architectures "
-                f"{sorted(self.supported_archs)}, but the call's device reports {self.call.arch}"
-            )
-
     def forward(self, x: torch.Tensor) -> object:
         """Reduce ``call.axes`` of *x*.
 
@@ -169,13 +158,6 @@ class RowReduceKernelBase(ReduceKernelBase):
         self._needs_tiling = self._planner.needs_tiling
         self.kernel = None if self._needs_tiling else self._untiled()
         self.init_config()
-        # A config may have block_m without tile_n.
-        if self._needs_tiling:
-            bm = self.config.get("block_m", 1)
-            threads = self.config.get("threads", DEFAULT_THREADS)
-            if "tile_n" not in self.config or self.config["tile_n"] == 0:
-                tile_n = self._planner.tiled_tile_n(bm, threads)
-                self.config = {**self.config, "tile_n": tile_n}
 
     def _untiled(self) -> object:
         """The program for rows one block pass holds."""
@@ -311,10 +293,6 @@ class ReduceFoldKernel(
     def _reduce_rows(self, x: torch.Tensor) -> torch.Tensor:
         return self.program(self._compile)(x)
 
-    def _compile(self, cfg: dict):
-        """The program at *cfg*'s thread count."""
-        return self.kernel(cfg["threads"])
-
 
 class ReduceKernel(RowReduceKernelBase, ReduceFwdInterface):
     """sum / mean / amax / amin of rows, through shared memory.
@@ -355,10 +333,6 @@ class ReduceProdKernel(ReduceKernelBase, ProdFwdInterface):
 
     def _reduce(self, x: torch.Tensor) -> torch.Tensor:
         return self.program(self._compile)(self._rows(x))
-
-    def _compile(self, cfg: dict):
-        """The program."""
-        return self.kernel()
 
 
 class WelfordReduceKernel(RowReduceKernelBase, VarianceFwdInterface, VarMeanFwdInterface):
@@ -585,17 +559,13 @@ def _tile_loader(M, N, block_m, tile_n, pad):
 
 
 @target_cache(maxsize=32)
-def _simple_reduce_kernel(M, N, op_kind, dtype, out_dtype=None):
+def _simple_reduce_kernel(M, N, op_kind, dtype, out_dtype):
     """Build a reduce of each row for sum/mean/amax/amin, the row held in one tile.
 
     A row that is not a multiple of ``ALIGNMENT`` is read element-wise, the identity
     standing in for the columns past its end. amax and amin are `_extrema_rows_kernel`'s.
-
-    ``out_dtype`` overrides the output element type, for a caller that keeps
-    fp32 partials across a second pass.
     """
     N_padded = align_up(N, ALIGNMENT)
-    out_dtype = out_dtype or dtype
     if op_kind in ("amax", "amin"):
         return _extrema_rows_kernel(M, N, op_kind, dtype, out_dtype, N_padded)
 
@@ -630,13 +600,12 @@ def _simple_reduce_kernel(M, N, op_kind, dtype, out_dtype=None):
 
 
 @target_cache(maxsize=32)
-def _simple_reduce_kernel_tiled(M, N, op_kind, dtype, tile_n, out_dtype=None):
+def _simple_reduce_kernel_tiled(M, N, op_kind, dtype, tile_n, out_dtype):
     """Tiled simple reduce for rows one tile does not hold.
 
     Iterates over N in chunks of ``tile_n`` columns, accumulating partial results.
     amax and amin are `_extrema_rows_kernel`'s.
     """
-    out_dtype = out_dtype or dtype
     if op_kind in ("amax", "amin"):
         return _extrema_rows_kernel(M, N, op_kind, dtype, out_dtype, tile_n)
     num_tiles = ceil_div(align_up(N, ALIGNMENT), tile_n)

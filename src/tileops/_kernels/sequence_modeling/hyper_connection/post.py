@@ -140,7 +140,7 @@ class HyperConnectionPostKernel(Kernel, HyperConnectionPostFwdInterface):
         return super().refusal(call)
 
     def __init__(self, call: HyperConnectionPostCall):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.n = call.n
         self.c = call.c
         self.mix_dtype = call.mix_dtype

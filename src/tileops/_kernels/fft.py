@@ -1597,10 +1597,6 @@ class FFTC2COneCTAKernel(_FFTC2CKernel):
         self.program(self._compile)(x_pair, *self._tables_on(x_pair.device), y_pair)
         return y_pair
 
-    def _compile(self, cfg: dict[str, Any]) -> Callable:
-        """The program ``_transform`` launches, compiled at *cfg*'s padding."""
-        return self.kernel(cfg["row"], cfg["grp"])
-
 
 class FFTC2CFourStepKernel(_FFTC2CKernel):
     """Four-step C2C FFT for the plans of two or three factors, one launch per factor."""

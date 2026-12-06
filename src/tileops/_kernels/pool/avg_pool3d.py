@@ -128,9 +128,8 @@ def _avg_pool3d_kernel(window: AvgPoolWindow, dtype: str):
                         total_val = T.alloc_var(T.float32)
                         total_val = T.cast(0.0, ACCUM_DTYPE)
                         if clamped_taps:
-                            # Every tap reads a clamped address, evict-last as Inductor's
-                            # loads are, and a select drops the outside ones: no load waits
-                            # on a predicate.
+                            # Every tap reads a clamped address, evict-last, and a select
+                            # drops the outside ones: no load waits on a predicate.
                             for kd in T.unroll(kernel_d):
                                 for kh in T.unroll(kernel_h):
                                     for kw in T.unroll(kernel_w):

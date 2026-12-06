@@ -462,10 +462,6 @@ class _CumulativeKernelBase(Kernel):
 
     def __init__(self, call: CumulativeCall):
         super().__init__(device_index=call.device_index)
-        if call.op_kind not in ("sum", "prod"):
-            raise ValueError(
-                f"Unsupported op_kind '{call.op_kind}'. Expected one of 'sum', 'prod'."
-            )
         self.M = call.m
         self.N = call.n
         self.op_kind = call.op_kind
@@ -785,7 +781,3 @@ class CumulativeKernel(_CumulativeKernelBase, CumsumFwdInterface, CumprodFwdInte
 
     def _scan_rows(self, x: torch.Tensor) -> torch.Tensor:
         return self.program(self._compile)(x)
-
-    def _compile(self, cfg: dict):
-        """The program *cfg* tiles."""
-        return self.kernel(cfg["block_m"], cfg["block_n"], cfg["threads"])

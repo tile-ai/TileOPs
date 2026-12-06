@@ -496,7 +496,7 @@ class GLAVarlenPrefillPartitionedFwdKernel(_GLAVarlenPrefillKernel):
     def _programs(self, cfg: dict) -> tuple:
         """The gate accumulation, partition walk, scan, causal product and output launches."""
         total = self.batch * self.seq_len
-        name = self.dtype_to_str(self.dtype)
+        name = self.dtype_str
         sequences, heads, dim_k, dim_v = self.num_sequences, self.heads, self.dim_k, self.dim_v
         partition_chunks = self.partition_chunks
         cumsum = gla_varlen_cumsum_kernel(total, sequences, heads, dim_k, name)(self._wide_threads)

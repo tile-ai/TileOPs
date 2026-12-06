@@ -139,7 +139,7 @@ class SSDChunkCouplingKernel(Kernel, SSDChunkCouplingFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     def __init__(self, call: SSDChunkCouplingCall) -> None:
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.chunk_len = call.chunk_len
         self.dtype = call.dtype
         self.kernel = _ssd_chunk_coupling_kernel(

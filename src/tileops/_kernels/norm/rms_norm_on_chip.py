@@ -227,10 +227,6 @@ class RMSNormOnChipKernel(Kernel, RMSNormFwdInterface):
         self.init_config()
 
     @property
-    def default_config(self) -> dict:
-        return {}
-
-    @property
     def autotune_configs(self) -> list[dict]:
         return [self.default_config]
 

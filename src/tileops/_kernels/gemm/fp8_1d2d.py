@@ -1284,10 +1284,6 @@ class _Block128Kernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         device_index: int | None,
     ) -> None:
         super().__init__(device_index=device_index)
-        if dtype != torch.float8_e4m3fn:
-            raise NotImplementedError(f"{type(self).__name__} takes float8_e4m3fn, got {dtype}")
-        if out_dtype != torch.bfloat16:
-            raise NotImplementedError(f"{type(self).__name__} writes bfloat16, got {out_dtype}")
         self.m = m
         self.n = n
         self.k = k
@@ -1308,8 +1304,6 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         dtype: Operand dtype; ``torch.float8_e4m3fn``.
         out_dtype: Output dtype; ``torch.bfloat16``.
         device_index: The device the kernel is built for.
-        shared_epilogue: Whether to stage the tile through shared memory and store
-            it with TMA. ``None`` takes the calibrated choice for this shape.
     """
 
     # Schedules per (m, n, k), by calibrated board (``tileops._utils.calibration_key``);
@@ -1420,7 +1414,6 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         dtype: torch.dtype,
         out_dtype: torch.dtype,
         device_index: int | None = None,
-        shared_epilogue: bool | None = None,
     ) -> None:
         super().__init__(m, n, k, dtype, out_dtype, device_index)
         self.sm_count = self.build_target.sm_count
@@ -1428,15 +1421,7 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         self._calibrated = self._FP8_1D2D_CONFIGS.get(calibration, {}).get((m, n, k))
         if self._calibrated is not None:
             self.sm_count = int(self._calibrated.get("sm_count", self.sm_count))
-        if shared_epilogue is None:
-            # Off a calibrated shape the packed global store serves every shape.
-            shared_epilogue = self._calibrated is not None and self._calibrated["shared_epilogue"]
-        self.shared_epilogue = bool(shared_epilogue)
-
-        refusal = self._shape_refusal(m, n, k, shared_epilogue=self.shared_epilogue)
-        if refusal is not None:
-            raise ValueError(f"{type(self).__name__} cannot serve m={m} n={n} k={k}: {refusal}")
-
+        self.shared_epilogue = self._calibrated_epilogue(m, n, k, calibration)
         self.kernel = _gemm_fp8_1d2d_kernel(
             m, n, k, sm_count=self.sm_count, shared_epilogue=self.shared_epilogue
         )

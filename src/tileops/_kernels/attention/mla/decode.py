@@ -635,10 +635,6 @@ class MLADecodeWSKernel(Kernel, MLADecodeFwdInterface):
             return f"the KV tail gather copies exactly 64 columns, got {call.pe_dim}"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: MLADecodeCall) -> Entry:
-        return call, lambda: cls(call)
-
     def __init__(self, call: MLADecodeCall):
         super().__init__(device_index=call.device_index)
         self.batch = call.batch

@@ -15,11 +15,11 @@ from tileops._kernels.convolution._common import (
     conv_num_stages,
     grid_refusal,
     launch,
-    operand_refusal,
     stage_output_tile,
 )
 from tileops._kernels.convolution.call_spec import Conv3dCall, Conv3dFwdInterface
 from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.tiling import int32_index_refusal
 
 __all__ = [
     "Conv3dKernel",
@@ -585,7 +585,7 @@ class GroupConv3dKernel(GroupedConv, _GatheredConv3dKernel):
             # output_spatial spans the batch.
             call.c_out * call.output_spatial,
         )
-        return operand_refusal(max(operands))
+        return int32_index_refusal("the largest operand", max(operands))
 
     def _build(self, call: Conv3dCall):
         return _conv3d_group_kernel(

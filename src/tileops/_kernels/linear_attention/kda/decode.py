@@ -126,7 +126,7 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
             self.value_heads,
             self.dim_k,
             self.dim_v,
-            self.dtype_to_str(self.dtype),
+            self.dtype_str,
             self.scale,
             self.l2norm,
             self.batch,

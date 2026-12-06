@@ -508,11 +508,7 @@ class MoEPermuteAlignKernel(Kernel, PermuteAlignFwdInterface):
             expert_ids:       [num_blocks] int32
             num_tokens_post_pad: [1] int32
         """
-        assert topk_ids.dtype == torch.int32, "topk_ids must be int32"
         self._require_devices(topk_ids=topk_ids)
-        assert topk_ids.numel() == self.numel, (
-            f"Expected numel={self.numel}, got {topk_ids.numel()}"
-        )
 
         flat = topk_ids.flatten().contiguous()
         max_padded, max_num_blocks = _padded_extents(self.numel, self.num_experts, self.block_size)

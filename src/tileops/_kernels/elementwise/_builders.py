@@ -112,14 +112,14 @@ def make_unary_direct(N, dtype, op_name, out_dtype):
     """One element a thread."""
 
     @tilelang.jit(out_idx=[1])
-    def kernel(threads_arg):
+    def kernel(threads):
         op_func = op_func_for(op_name)
 
         @T.prim_func
         def main(x: T.Tensor((N,), dtype), y: T.Tensor((N,), out_dtype)):
-            with T.Kernel(T.ceildiv(N, threads_arg), threads=threads_arg) as bx:
-                for i in T.Parallel(threads_arg):
-                    idx = bx * threads_arg + i
+            with T.Kernel(T.ceildiv(N, threads), threads=threads) as bx:
+                for i in T.Parallel(threads):
+                    idx = bx * threads + i
                     y[idx] = op_func(x[idx])
 
         return main
@@ -137,9 +137,9 @@ def make_unary_regcopy(N, dtype, op_name, out_dtype, headers, full_occupancy):
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
 
     @tilelang.jit(out_idx=[1], compile_flags=_compile_flags(headers))
-    def kernel(threads_arg, npt_arg):
+    def kernel(threads, num_per_thread):
         op_func = op_func_for(op_name)
-        block_size = threads_arg * npt_arg
+        block_size = threads * num_per_thread
 
         # A narrower result is stored from a thread's own contiguous run, in one
         # store; the fragment layout would split it into one store per vector.
@@ -148,45 +148,45 @@ def make_unary_regcopy(N, dtype, op_name, out_dtype, headers, full_occupancy):
         # The fragment copy hands a thread one vector in each block-wide chunk, and the
         # guarded loops walk it in that order, so a ragged last block, or a thread holding
         # part of a vector, runs the body per element.
-        whole = not ragged and npt_arg % vec == 0
+        whole = not ragged and num_per_thread % vec == 0
         fast = _fast_of(op_func) if whole and not contiguous else None
         # A body over two 16-bit lanes (``LaneMaskedOpFunc``) builds the run's bool bytes
         # four a word, from two lane masks.
-        lane_mask = lane_mask_of(op_func, npt_arg)
+        lane_mask = lane_mask_of(op_func, num_per_thread)
 
         @T.prim_func
         def main(x: T.Tensor((N,), dtype), y: T.Tensor((N,), out_dtype)):
-            with T.Kernel(T.ceildiv(N, block_size), threads=threads_arg) as bx:
+            with T.Kernel(T.ceildiv(N, block_size), threads=threads) as bx:
                 if contiguous:
-                    base = bx * block_size + T.get_thread_binding() * npt_arg
-                    x_run = T.alloc_local((npt_arg,), dtype)
-                    for v in T.vectorized(npt_arg):
+                    base = bx * block_size + T.get_thread_binding() * num_per_thread
+                    x_run = T.alloc_local((num_per_thread,), dtype)
+                    for v in T.vectorized(num_per_thread):
                         x_run[v] = x[base + v]
                     if lane_mask is not None:
-                        x_word = T.view(x_run, (npt_arg // 2,), "uint32")
-                        y_word = T.alloc_local((npt_arg // 4,), "uint32")
-                        for w in T.unroll(npt_arg // 4):
+                        x_word = T.view(x_run, (num_per_thread // 2,), "uint32")
+                        y_word = T.alloc_local((num_per_thread // 4,), "uint32")
+                        for w in T.unroll(num_per_thread // 4):
                             y_word[w] = T.call_extern(
                                 "uint32",
                                 "tileops::lane_mask_bytes",
                                 lane_mask(x_word[2 * w]),
                                 lane_mask(x_word[2 * w + 1]),
                             )
-                        y_run = T.view(y_word, (npt_arg,), out_dtype)
+                        y_run = T.view(y_word, (num_per_thread,), out_dtype)
                     else:
-                        y_run = T.alloc_local((npt_arg,), out_dtype)
-                        for v in T.unroll(npt_arg):
+                        y_run = T.alloc_local((num_per_thread,), out_dtype)
+                        for v in T.unroll(num_per_thread):
                             y_run[v] = op_func(x_run[v])
-                    for v in T.vectorized(npt_arg):
+                    for v in T.vectorized(num_per_thread):
                         y[base + v] = y_run[v]
                 else:
                     if fast is not None or full_occupancy:
-                        T.annotate_min_blocks_per_sm(_THREADS_AT_32_REGISTERS // threads_arg)
+                        T.annotate_min_blocks_per_sm(_THREADS_AT_32_REGISTERS // threads)
                     x_reg = T.alloc_fragment((block_size,), dtype)
                     y_reg = T.alloc_fragment((block_size,), out_dtype)
                     T.copy(x[bx * block_size : (bx + 1) * block_size], x_reg)
                     regcopy_body(
-                        (x,), (x_reg,), y_reg, y, bx, threads_arg, npt_arg, vec, op_func, fast
+                        (x,), (x_reg,), y_reg, y, bx, threads, num_per_thread, vec, op_func, fast
                     )
 
         return main
@@ -1078,28 +1078,6 @@ def make_binary_explicit(
 
         return kernel
 
-    if is_contiguous_same_shape(plan.coalesced_shape, plan.a_strides, plan.b_strides):
-
-        @tilelang.jit(out_idx=[2], compile_flags=_compile_flags(headers))
-        def kernel(threads, num_per_thread):
-            op_func = op_func_for(op_name)
-            block_size = threads * num_per_thread
-
-            @T.prim_func
-            def main(
-                a: T.Tensor((N_total,), dtype),
-                b: T.Tensor((N_total,), dtype),
-                y: T.Tensor((N_total,), out_dtype),
-            ):
-                with T.Kernel(T.ceildiv(N_total, block_size), threads=threads) as bx:
-                    for i, j in T.Parallel(threads, num_per_thread):
-                        idx = (bx * threads + i) * num_per_thread + j
-                        y[idx] = op_func(a[idx], b[idx])
-
-            return main
-
-        return kernel
-
     @tilelang.jit(out_idx=[2], compile_flags=_compile_flags(headers))
     def kernel(threads, num_per_thread):
         op_func = op_func_for(op_name)
@@ -1139,20 +1117,20 @@ def make_fused_gated_explicit(M, N, dtype, op_name, row_scaled):
     """
 
     @tilelang.jit(out_idx=[2 if row_scaled else 1], compile_flags=csrc_include("approx_math.h"))
-    def kernel(threads_arg, npt_arg):
+    def kernel(threads, num_per_thread):
         op_func = op_func_for(op_name)
-        block_N = threads_arg * npt_arg
+        block_N = threads * num_per_thread
         col_blocks = T.ceildiv(N, block_N)
 
         @T.macro
         def body(x, scale, y):
-            with T.Kernel(M * col_blocks, threads=threads_arg) as block:
+            with T.Kernel(M * col_blocks, threads=threads) as block:
                 by = block // col_blocks
                 bx = block % col_blocks
                 if scale is not None:
                     row_scale = scale[by]
-                for i, j in T.Parallel(threads_arg, npt_arg):
-                    col = (bx * threads_arg + i) * npt_arg + j
+                for i, j in T.Parallel(threads, num_per_thread):
+                    col = (bx * threads + i) * num_per_thread + j
                     gate = x[by, col]
                     value = x[by, N + col]
                     if scale is None:

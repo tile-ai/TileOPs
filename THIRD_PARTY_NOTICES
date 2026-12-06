@@ -4,6 +4,7 @@ TileOPs includes code adapted from the following project, distributed under its 
 Gated DeltaNet prefill kernels
 Files: src/tileops/_kernels/linear_attention/gdn/prefill_forward.py
        src/tileops/_kernels/linear_attention/gdn/prefill_prepare.py
+       src/tileops/_kernels/linear_attention/chunk_solve.py
 
 MIT License
 

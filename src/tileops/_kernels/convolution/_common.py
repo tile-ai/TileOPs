@@ -60,17 +60,6 @@ def grid_refusal(*, y: int = 1, z: int = 1) -> str | None:
     return None
 
 
-def operand_refusal(elements: int) -> str | None:
-    """Why a program with an operand of ``elements`` elements cannot build, or ``None``.
-
-    TileLang fails to build the programs that ask once an index into that operand passes
-    int32. Each caller passes the largest of the operands its program fails on.
-    """
-    if elements > 2**31 - 1:
-        return f"builds only for operands of at most 2**31 - 1 elements, and one holds {elements}"
-    return None
-
-
 def conv_num_stages(arch: int) -> int:
     """Pipeline depth the shared memory of architecture *arch* holds: three on SM90, two
     before."""

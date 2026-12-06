@@ -10,8 +10,8 @@ import torch
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.philox import draw, uniform_of
 from tileops._kernels.sampling.call_spec import ChainSpeculativeSamplingFwdInterface, SamplingCall
-from tileops._kernels.sampling.philox import draw, uniform_of
 from tileops._kernels.sampling.row_tiles import (
     descent_plan,
     descent_split,
@@ -374,9 +374,6 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
 
     @classmethod
     def refusal(cls, call: SamplingCall) -> str | None:
-        reason = super().refusal(call)
-        if reason is not None:
-            return reason
         elements = call.batch * (call.num_draft + 1) * call.vocab
         reason = int32_index_refusal("B * (N + 1) * V", elements)
         if reason is not None:
@@ -393,7 +390,7 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
         )
         if align_up(8 * leaves, 16) > budget:
             return f"folds a row into {leaves} shared float64 entries, past {budget // 8}"
-        return None
+        return super().refusal(call)
 
     def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -404,10 +401,6 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
             call.batch, call.num_draft, call.vocab, vec, threads, self._parts, self._PACE
         )
         self.init_config()
-
-    @property
-    def default_config(self) -> dict:
-        return {}
 
     def forward(
         self,
@@ -441,7 +434,3 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
             num_accepted,
         )
         return output_token_ids, num_accepted
-
-    def _compile(self, cfg: dict):
-        """The program, which takes no launch parameter from *cfg*."""
-        return self.kernel()

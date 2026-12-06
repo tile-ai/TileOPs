@@ -16,11 +16,11 @@ from tileops._kernels.convolution._common import (
     conv_autotune_configs,
     grid_refusal,
     launch,
-    operand_refusal,
     stage_output_tile,
 )
 from tileops._kernels.convolution.call_spec import Conv2dCall, Conv2dFwdInterface
 from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.tiling import int32_index_refusal
 from tileops._perf import tensor_core_roof
 from tileops._utils import WARP_LANES
 
@@ -1136,7 +1136,7 @@ class DepthwiseConv2dWarpKernel(LaunchForward, Kernel, Conv2dFwdInterface):
         return (
             super().refusal(call)
             or grid_refusal(y=call.c_out, z=call.n)
-            or operand_refusal(call.n * call.c_in * call.h * call.w)
+            or int32_index_refusal("N * C_in * H * W", call.n * call.c_in * call.h * call.w)
         )
 
     def __init__(self, call: Conv2dCall) -> None:
