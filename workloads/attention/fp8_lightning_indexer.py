@@ -183,8 +183,9 @@ class FP8LightningIndexerCall(CallWorkload, FP8LightningIndexerWorkload):
 
     def gen_inputs(self) -> tuple[torch.Tensor | None, ...]:
         index_q, index_k, weights, ks, ke, index_k_scale = CallWorkload.gen_inputs(self)
-        index_q = torch.randn(index_q.shape, device=index_q.device).to(self.index_dtype)
-        keys = torch.randn(index_k.shape, device=index_k.device)
+        device = index_q.device
+        index_q = self.randn(index_q.shape, "index_q", self.index_dtype, device=device)
+        keys = self.randn(index_k.shape, "index_k", torch.float32, device=device)
         if index_k_scale is not None:
             index_k_scale = keys.abs().amax(dim=-1).clamp(min=1e-4) / 448.0
             keys = keys / index_k_scale.unsqueeze(-1)

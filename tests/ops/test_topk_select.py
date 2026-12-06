@@ -122,13 +122,10 @@ def test_topk_select_top_k_above_the_keys(seq_len_kv: int, fill_value: int | Non
     ends = ends.expand(batch, seq_len).contiguous()
     starts = torch.zeros_like(ends)
     starts[1] = ends[1] // 3
-    out = TopKSelectFwdOp(top_k=topk, fill_value=fill_value)(scores, starts, ends)
     workload = TopKSelectWorkload(
         batch, seq_len, seq_len_kv, kv_group, topk, torch.float32, torch.int32, fill_value
     )
-    compare_outputs(
-        out, workload.ref_program(scores, starts, ends), workload.verification(scores, starts, ends)
-    )
+    check(workload, TopKSelectFwdOp(top_k=topk, fill_value=fill_value), scores, starts, ends)
 
 
 _KERNEL_ROWS = [
@@ -156,12 +153,10 @@ def test_topk_select_offsets_the_selected_positions(seq_len: int, per_batch: boo
     ends = ends.expand(batch, seq_len).contiguous()
     starts = torch.zeros_like(ends)
     offset = torch.tensor([128, 4096], dtype=torch.int32, device=run_device()) if per_batch else 128
-    out = TopKSelectFwdOp(top_k=topk, fill_value=-1)(scores, starts, ends, offset=offset)
     workload = TopKSelectWorkload(
         batch, seq_len, seq_len_kv, 1, topk, torch.float32, torch.int32, -1
     )
-    inputs = (scores, starts, ends, offset)
-    compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
+    check(workload, TopKSelectFwdOp(top_k=topk, fill_value=-1), scores, starts, ends, offset)
 
 
 @pytest.mark.smoke
@@ -197,11 +192,8 @@ def test_topk_select_threshold_bucket_past_staging() -> None:
     scores = (1.0 + perm / (1 << 18)).reshape(1, 1, seq_len_kv, 1)
     starts = torch.zeros(1, 1, dtype=torch.int32, device=run_device())
     ends = torch.full((1, 1), seq_len_kv, dtype=torch.int32, device=run_device())
-    out = TopKSelectFwdOp(top_k=topk)(scores, starts, ends)
     workload = TopKSelectWorkload(1, 1, seq_len_kv, 1, topk, torch.float32, torch.int32)
-    compare_outputs(
-        out, workload.ref_program(scores, starts, ends), workload.verification(scores, starts, ends)
-    )
+    check(workload, TopKSelectFwdOp(top_k=topk), scores, starts, ends)
 
 
 @pytest.mark.smoke
@@ -220,11 +212,8 @@ def test_topk_select_window_past_the_bin_cache() -> None:
     scores[0, 0, 70000 : 70000 + topk // 2, 0] += 8.0
     starts = torch.full((1, 1), 9000, dtype=torch.int32, device=run_device())
     ends = torch.full((1, 1), seq_len_kv - 3000, dtype=torch.int32, device=run_device())
-    out = TopKSelectFwdOp(top_k=topk)(scores, starts, ends)
     workload = TopKSelectWorkload(1, 1, seq_len_kv, 1, topk, torch.float32, torch.int32)
-    compare_outputs(
-        out, workload.ref_program(scores, starts, ends), workload.verification(scores, starts, ends)
-    )
+    check(workload, TopKSelectFwdOp(top_k=topk), scores, starts, ends)
 
 
 def _registers_case(case: str):

@@ -8,8 +8,10 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nightly_report import _table_cell, git_commit, testcase_fields, testcase_properties
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.nightly.parse import testcase_fields, testcase_properties
+from scripts.nightly.render import _table_cell
+from scripts.nightly.window import git_commit
 
 _PASS = "\u2705"
 _FAIL = "\u274c"

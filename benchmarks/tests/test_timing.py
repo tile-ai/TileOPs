@@ -605,8 +605,12 @@ def _time_on_fakes(
     samples = timing._bench_kernel(
         torch.device(device, 0),
         run,
+        args=(),
+        dry_run_ms=timing.DRY_RUN_MS,
+        repeat_ms=timing.REPEAT_MS,
         max_iters=repeats,
         min_iters=repeats,
+        count_copies=False,
         allow_events_fallback=True,
         reset=lambda: order.append("reset"),
         start_block=start_block,

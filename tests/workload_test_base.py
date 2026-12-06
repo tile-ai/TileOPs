@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import torch
 
-from workloads.numerics import Request, verify
+from workloads.numerics import Request, compare_outputs, verify
 from workloads.workload_base import FixtureBase, WorkloadBase
 
 # Canonical import hub: tests import fixture types from here, not workloads.
@@ -84,6 +84,15 @@ def check(workload: WorkloadBase, op, *inputs: torch.Tensor, runs=None) -> None:
     )
 
 
+def accepts(workload: WorkloadBase, inputs: tuple, got: Any) -> bool:
+    """Whether *workload*'s verification accepts *got* as its result on *inputs*."""
+    try:
+        compare_outputs(got, workload.ref_program(*inputs), workload.verification(*inputs))
+    except AssertionError:
+        return False
+    return True
+
+
 def op_preferring(op_cls, name: str, kernel_cls, *args, **kwargs):
     """*op_cls* built with *kernel_cls* registered as *name*; the registration does not outlive
     the construction."""
@@ -100,6 +109,24 @@ def op_preferring(op_cls, name: str, kernel_cls, *args, **kwargs):
 def smoke_first(cases: list) -> list:
     """*cases* with the smoke ones first, the order the tier check requires."""
     return sorted(cases, key=lambda case: case.marks[0].name != "smoke")
+
+
+def check_overlapping_streams(op, inputs, *, rounds: int = 1) -> None:
+    """Calls on two streams at once equal a serial call; the first round warms the allocator
+    pools."""
+    expected = op(*inputs)
+    streams = (torch.cuda.Stream(), torch.cuda.Stream())
+    for stream in streams:
+        stream.wait_stream(torch.cuda.current_stream())
+    for _ in range(rounds):
+        outputs = []
+        for _ in range(4):
+            for stream in streams:
+                with torch.cuda.stream(stream):
+                    outputs.append(op(*inputs))
+        torch.cuda.synchronize()
+    for output in outputs:
+        torch.testing.assert_close(output, expected)
 
 
 def check_strided_in_place(workload: WorkloadBase, op) -> None:

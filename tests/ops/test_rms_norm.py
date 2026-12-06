@@ -265,7 +265,7 @@ def test_rms_norm_zero_centered_without_weight() -> None:
     workload = RMSNormWorkload(5, 256, torch.bfloat16, zero_centered=True)
     x, _ = workload.gen_inputs()
     op = RMSNormFwdOp(normalized_shape=(256,), eps=1e-6, zero_centered=True)
-    compare_outputs(op(x), workload.ref_program(x, None), workload.verification(x))
+    check(workload, op, x, None)
 
 
 def _grouped_call(
@@ -359,7 +359,7 @@ def test_rms_norm_grouped_rounds_once() -> None:
 def _check_without_weight(workload: RMSNormWorkload, op: RMSNormFwdOp) -> None:
     """*op* scaling by one matches *workload*'s reference without a weight."""
     x, _ = workload.gen_inputs()
-    compare_outputs(op(x), workload.ref_program(x, None), workload.verification(x))
+    check(workload, op, x, None)
 
 
 def _check_served_by(

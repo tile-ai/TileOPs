@@ -4,6 +4,7 @@ import math
 
 import torch
 
+from tests.workload_test_base import check
 from workloads.numerics import compare_outputs
 from workloads.workload_base import manifest_call
 
@@ -35,18 +36,11 @@ def contiguous_call(op: str, layout: dict, sizes: list, dtype_case: dict | None 
     return manifest_call(op, dtype_case, layout=layout, E=len(sizes), sizes=sizes, **dims)
 
 
-def check_against_reference(out: torch.Tensor, workload, *inputs) -> None:
-    compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
-
-
 def check_manifest_row(op_type, workload_type, row: dict, dtype_case: dict | None = None) -> None:
     """A manifest row, with its generated valid counts, gives the reference in bfloat16."""
     fields = {key: value for key, value in row.items() if key not in ("label", "dtype_cases")}
     workload = workload_type(manifest_call(op_type.__name__, dtype_case, **fields))
-    inputs = workload.gen_inputs()
-    out = op_type(**workload.call.arguments())(*inputs)
-    assert out.dtype is torch.bfloat16
-    check_against_reference(out, workload, *inputs)
+    check(workload, op_type(**workload.call.arguments()), *workload.gen_inputs())
 
 
 def with_counts(workload, counts: list) -> tuple:
@@ -65,6 +59,10 @@ def run_into_guarded_out(op, workload, *inputs) -> torch.Tensor:
     got = op(*inputs, out=out)
     assert got is out
     assert bool((flat[-guard:] == SENTINEL).all()), "a store ran past the output"
+    # The workload's valid rows run a masked count past its slab into the next slab; the op
+    # clamps each count to its slab.
     reference_inputs = (*inputs[:-1], metadata.clamp(0, a.shape[1])) if a.ndim == 3 else inputs
-    check_against_reference(got, workload, *reference_inputs)
+    compare_outputs(
+        got, workload.ref_program(*reference_inputs), workload.verification(*reference_inputs)
+    )
     return got

@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph
+from tests.workload_test_base import check
 from tileops._ops.moe.fused_moe import FusedMoEFwdOp
 from tileops._ops.moe.fused_moe_shared_expert import FusedMoESharedExpertFwdOp
 from tileops._ops.moe.routed_expert import FusedMoEExpertsFwdOp, IndexedExpertMLPFwdOp
@@ -50,8 +51,7 @@ class TestFusedMoEExpertsFwdOp:
     )
     def test_the_staged_pipeline_matches_the_reference(self, dtype, activation):
         experts, workload, inputs = _experts_case(dtype, activation, T=128, E=4, K=2, H=256, F=128)
-        out = experts(*inputs)
-        compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
+        check(workload, experts, *inputs)
 
     @pytest.mark.parametrize(
         ("activation", "dtype", "some", "dims"),
@@ -96,8 +96,7 @@ class TestFusedMoEExpertsFwdOp:
     def test_expert_biases_match_the_reference(self, activation, dtype, some, dims):
         """``b_gate_up`` is added before the activation, ``b_down`` before the routing weight."""
         experts, workload, inputs = _experts_case(dtype, activation, some, **dims)
-        out = experts(*inputs)
-        compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
+        check(workload, experts, *inputs)
 
     @pytest.mark.in_tree_kernels
     @pytest.mark.smoke
@@ -108,8 +107,7 @@ class TestFusedMoEExpertsFwdOp:
             _, workload, inputs = _experts_case(
                 activation="gelu_and_mul", T=32, E=e, K=2, H=128, F=128
             )
-            out = experts(*inputs)
-            compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
+            check(workload, experts, *inputs)
 
     @pytest.mark.smoke
     def test_a_call_prices_the_experts_its_routing_reads(self):

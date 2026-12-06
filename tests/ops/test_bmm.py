@@ -787,14 +787,16 @@ def test_bmm_w8a16_graph_replay_into_batch_strided_views(
     batch: int, m: int, n: int, k: int
 ) -> None:
     """A replay reading ``activation`` and writing ``out`` as batch-strided views, as
-    DeepSeek-V4-Flash's decode step calls ``wo_a``, on fresh activations, weights and scales."""
+    DeepSeek-V4-Flash's decode step calls ``wo_a``, on new activations, weights and scales.
+    Every draw repeats, so the replay changes each input itself."""
     workload = BMMW8A16BatchStridedWorkload(batch, m, n, k)
     op = BMMW8A16FwdOp()
     a, weight, scale = workload.gen_inputs()
     out = torch.empty(m, batch, n, dtype=a.dtype, device=a.device).transpose(0, 1)
     graph = CapturedGraph((lambda *inputs: op(*inputs, out=out), (a, weight, scale)))
     assert graph.outputs[0] is out
-    fresh = workload.gen_inputs()
+    # The expected product is -4 times the captured one; no subset of stale inputs reproduces it.
+    fresh = (a * 2, (-weight.float()).to(weight.dtype), scale * 2)
     graph.renew(fresh)
     graph.replay()
     compare_outputs(out, workload.ref_program(*fresh), workload.verification(*fresh))

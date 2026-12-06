@@ -49,6 +49,24 @@ class WorkloadBase(ABC):
         seed = (WORKLOAD_SEED ^ crc32(f"{type(self).__name__}:{tag}".encode())) & 0xFFFFFFFF
         return torch.Generator(device=device).manual_seed(seed)
 
+    def randn(
+        self,
+        shape: tuple[int, ...],
+        tag: str,
+        dtype: torch.dtype,
+        *,
+        device: torch.device | str | None = None,
+    ) -> torch.Tensor:
+        """A standard normal draw of *shape* on *device*, the run device by default, from
+        ``rng(tag)``, cast to *dtype*.
+
+        Drawn in float32 whatever *dtype* is: a CPU draw at a 16-bit dtype gives other values.
+        """
+        device = run_device() if device is None else device
+        return torch.randn(
+            shape, dtype=torch.float32, device=device, generator=self.rng(tag, device=device)
+        ).to(dtype)
+
 
 def manifest_call(op: str, dtype_case: dict | None = None, **row) -> Call:
     """The manifest call of *op* that *row* describes, as a workload row would.

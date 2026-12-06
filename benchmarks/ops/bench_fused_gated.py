@@ -16,6 +16,7 @@ from benchmarks.baselines import (
     baseline_module,
     compiled_reference,
     flashinfer_op,
+    vllm_config,
 )
 from tileops.elementwise import (
     GELUAndMulFwdOp,
@@ -25,9 +26,8 @@ from tileops.elementwise import (
 
 def _vllm_silu_and_mul_with_clamp(x: torch.Tensor, limit: float):
     """vLLM's ``SiluAndMulWithClamp`` kernel, into an output allocated outside timing."""
-    config = baseline_module("vllm.config", VLLM_TAG)
     activation = baseline_module("vllm.model_executor.layers.activation", VLLM_TAG)
-    with config.set_current_vllm_config(config.VllmConfig()):
+    with vllm_config():
         layer = activation.SiluAndMulWithClamp(limit)
     out = x.new_empty(x.shape[0], x.shape[1] // 2)
 

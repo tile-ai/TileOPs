@@ -12,6 +12,7 @@ from benchmarks.baselines import (
     baseline_module,
     compiled_reference,
     private_inputs,
+    vllm_config,
     vllm_op,
 )
 from tileops.norm import FusedQKNormRoPEFwdOp
@@ -62,13 +63,12 @@ def _vllm_mrope(op, inputs):
     compiled as vLLM runs a model, then ``MRotaryEmbedding``'s Triton kernel on the case's cache;
     q and k go on to attention, so nothing is written back into qkv. vLLM's
     ``fused_qk_norm_rope`` reads one position a token."""
-    config = baseline_module("vllm.config", VLLM_TAG)
     layernorm = baseline_module("vllm.model_executor.layers.layernorm", VLLM_TAG)
     rotary = baseline_module("vllm.model_executor.layers.rotary_embedding", VLLM_TAG)
     qkv, q_weight, k_weight, cache, _ = inputs
     dim, rot = q_weight.shape[0], cache.shape[1]
     q_cols, kv_cols = op.num_heads * dim, op.num_kv_heads * dim
-    with config.set_current_vllm_config(config.VllmConfig()):
+    with vllm_config():
         q_norm, k_norm = (layernorm.GemmaRMSNorm(dim, eps=op.eps).to(qkv.device) for _ in range(2))
         rope = rotary.MRotaryEmbedding(
             dim,

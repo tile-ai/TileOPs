@@ -4,7 +4,7 @@
 Reads the TileOPs-nightly ``snapshots`` branch, newest commit first, and writes
 ``Perf-Tracker-<date>.md`` for the newest nightly, the ``Perf-Tracker.md`` index, and
 the Perf Tracker block of ``_Sidebar.md``. A row is behind by
-``nightly_report.row_behind``, the README badge's rule.
+``scripts.nightly.badge.row_behind``, the README badge's rule.
 """
 
 import argparse
@@ -16,14 +16,9 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nightly_report import (
-    BADGE_NOISE_MS,
-    BASELINE_RATIO_ALERT,
-    case_reading,
-    fastest_comparator,
-    row_behind,
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.nightly.badge import BADGE_NOISE_MS, case_reading, fastest_comparator, row_behind
+from scripts.nightly.history import BASELINE_RATIO_ALERT
 
 RUN_URL = "https://github.com/tile-ai/TileOPs/actions/runs/{}"
 COMMIT_URL = "https://github.com/tile-ai/TileOPs/commit/{}"

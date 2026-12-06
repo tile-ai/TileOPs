@@ -184,20 +184,22 @@ class DSAPagedCall(CallWorkload):
         if kv_cache.dtype != torch.uint8:
             return (q, kv_cache, *rest)
         device = kv_cache.device
-        gen = self.rng("cache", device=device)
-        q = torch.randn(q.shape, device=device, generator=gen).to(q.dtype)
+        q = self.randn(q.shape, "q", q.dtype, device=device)
         pages, page_size, _ = kv_cache.shape
         # Pages are quantized a chunk at a time to bound the float32 staging tensor.
         chunk = max(1, (1 << 26) // (page_size * _LATENT))
         for first in range(0, pages, chunk):
             rows = kv_cache[first : first + chunk]
-            latent = torch.randn(
-                (*rows.shape[:2], _LATENT // _GROUP, _GROUP), device=device, generator=gen
+            latent = self.randn(
+                (*rows.shape[:2], _LATENT // _GROUP, _GROUP),
+                f"latent-{first}",
+                torch.float32,
+                device=device,
             )
             # 448 is float8_e4m3fn's largest value; the floor keeps a zero group finite.
             scales = latent.abs().amax(-1).clamp_min(1e-4) / 448.0
             codes = (latent / scales[..., None]).to(torch.float8_e4m3fn)
-            rope = torch.randn((*rows.shape[:2], 64), device=device, generator=gen)
+            rope = self.randn((*rows.shape[:2], 64), f"rope-{first}", torch.float32, device=device)
             rows[..., :_LATENT] = codes.flatten(-2).view(torch.uint8)
             rows[..., _LATENT:_SCALES] = scales.view(torch.uint8)
             rows[..., _SCALES:] = rope.to(torch.bfloat16).view(torch.uint8)

@@ -6,7 +6,7 @@ import pytest
 import torch
 from fla.ops.gla import chunk_gla, fused_recurrent_gla
 
-from tests.tuning_stubs import check_sweep_fails_without_reading, check_sweep_keeps_lowest_reading
+from tests.tuning_stubs import sweep_tests
 from tests.workload_test_base import FixtureBase, check
 from tileops._kernels.linear_attention.gla import (
     GLAChunkBwdKernel,
@@ -28,6 +28,7 @@ from tileops.backend import _registry as registry
 from tileops.linear_attention import GLAChunkBwdOp, GLAChunkFwdOp, GLAFwdOp, GLARecurrentFwdOp
 from workloads.device import run_device, run_device_is_cuda
 from workloads.linear_attention.gla import (
+    GLAChunkwiseCall,
     GLADecodeWorkload,
     GLAFwdWorkload,
     chunkwise_verification,
@@ -40,6 +41,24 @@ from workloads.linear_attention.gla import (
     inference_verification,
 )
 from workloads.numerics import compare_outputs
+from workloads.workload_base import manifest_call
+
+
+def _chunkwise_call(op_cls, dtype, B, T, H, K, V, BC, scale, **params) -> GLAChunkwiseCall:
+    """A chunkwise workload at these sizes."""
+    call = manifest_call(
+        op_cls.__name__,
+        {"T": str(dtype).removeprefix("torch.")},
+        B=B,
+        S=T,
+        H=H,
+        DK=K,
+        DV=V,
+        chunk_size=BC,
+        scale=scale,
+        **params,
+    )
+    return GLAChunkwiseCall(call)
 
 
 class GLAChunkFwdFixture(FixtureBase):
@@ -145,11 +164,10 @@ def test_gla_fwd(
     v = torch.randn(B, T, H, V, device=run_device(), dtype=dtype) * 0.1
     g = -torch.rand(B, T, H, K, device=run_device(), dtype=dtype)
 
-    ref_o, ref_h = gla_fwd_chunked_torch(q, k, v, g, BC, scale=scale, with_chunk_states=True)
-
     # FLA's Triton kernels need CUDA.
     fla = run_device_is_cuda()
     if fla:
+        ref_o, _ = gla_fwd_chunked_torch(q, k, v, g, BC, scale=scale)
         fla_o, _ = chunk_gla(q.float(), k.float(), v.float(), g.float(), scale=scale)
         compare_outputs(fla_o.to(dtype), ref_o.to(dtype), chunkwise_verification(dtype))
 
@@ -159,15 +177,11 @@ def test_gla_fwd(
     )
     if tune:
         fwd_op.request_tune()
-    op_o, op_final_state, op_h = fwd_op(q, k, v, g)
-
-    compare_outputs(
-        (op_o, op_final_state, op_h),
-        (ref_o.to(op_o.dtype), ref_h[:, -1].float(), ref_h.float()),
-        chunkwise_verification(dtype),
-    )
+    workload = _chunkwise_call(GLAChunkFwdOp, dtype, B, T, H, K, V, BC, scale)
+    check(workload, fwd_op, q, k, v, g, None)
 
     if fla:
+        op_o, _, _ = fwd_op(q, k, v, g)
         compare_outputs(op_o, fla_o.to(op_o.dtype), chunkwise_verification(dtype))
 
 
@@ -183,11 +197,8 @@ def test_gla_fwd_carries_the_initial_state() -> None:
     v = torch.randn(B, T, H, V, device=run_device(), dtype=torch.bfloat16) * 0.1
     g = -torch.rand(B, T, H, K, device=run_device(), dtype=torch.bfloat16)
     state = torch.randn(B, H, K, V, device=run_device(), dtype=torch.float32) * 0.1
-    ref_o, ref_state = gla_fwd_chunked_torch(q, k, v, g, BC, scale=K**-0.5, initial_state=state)
-    o, final_state, _ = GLAChunkFwdOp(chunk_size=BC, scale=K**-0.5)(q, k, v, g, state)
-    compare_outputs(
-        (o, final_state), (ref_o.to(o.dtype), ref_state), chunkwise_verification(torch.bfloat16)
-    )
+    workload = _chunkwise_call(GLAChunkFwdOp, torch.bfloat16, B, T, H, K, V, BC, K**-0.5)
+    check(workload, GLAChunkFwdOp(chunk_size=BC, scale=K**-0.5), q, k, v, g, state)
 
 
 @pytest.mark.smoke
@@ -350,20 +361,12 @@ def test_gla_bwd(
 
     scale = K**-0.5
 
-    ref_dq, ref_dk, ref_dv, ref_dg = gla_autograd_bwd_torch(do, q, k, v, g, BC, scale=scale)
-    ref_grads = {"dq": ref_dq, "dk": ref_dk, "dv": ref_dv, "dg": ref_dg}
-
     # FLA's Triton kernels need CUDA.
     fla = run_device_is_cuda()
     if fla:
-        fla_dq, fla_dk, fla_dv, fla_dg = _fla_autograd_bwd(do, q, k, v, g, scale=scale)
-        fla_grads = {"dq": fla_dq, "dk": fla_dk, "dv": fla_dv, "dg": fla_dg}
-
-        compare_outputs(
-            tuple(fla_grads.values()),
-            tuple(ref_grads.values()),
-            chunkwise_verification(dtype, backward=True),
-        )
+        ref_grads = gla_autograd_bwd_torch(do, q, k, v, g, BC, scale=scale)
+        fla_grads = _fla_autograd_bwd(do, q, k, v, g, scale=scale)
+        compare_outputs(fla_grads, ref_grads, chunkwise_verification(dtype, backward=True))
 
     _, h = gla_fwd_chunked_torch(q, k, v, g, BC, scale=scale, with_chunk_states=True)
 
@@ -371,22 +374,12 @@ def test_gla_bwd(
     bwd_op = GLAChunkBwdOp(chunk_size=BC, scale=scale)
     if tune:
         bwd_op.request_tune()
-    op_dq, op_dk, op_dv, op_dg, no_dinitial_state = bwd_op(do, dht, q, k, v, g, h)
-    assert no_dinitial_state is None
-    op_grads = {"dq": op_dq, "dk": op_dk, "dv": op_dv, "dg": op_dg}
-
-    compare_outputs(
-        tuple(op_grads.values()),
-        tuple(ref_grads.values()),
-        chunkwise_verification(dtype, backward=True),
-    )
+    workload = _chunkwise_call(GLAChunkBwdOp, dtype, B, T, H, K, V, BC, scale)
+    check(workload, bwd_op, do, dht, q, k, v, g, h)
 
     if fla:
-        compare_outputs(
-            tuple(op_grads.values()),
-            tuple(fla_grads.values()),
-            chunkwise_verification(dtype, backward=True),
-        )
+        op_grads = bwd_op(do, dht, q, k, v, g, h)[:4]
+        compare_outputs(op_grads, fla_grads, chunkwise_verification(dtype, backward=True))
 
 
 @pytest.mark.smoke
@@ -428,11 +421,13 @@ def test_gla_chunk_fwd_feeds_bwd(dtype: torch.dtype) -> None:
     dfinal_state = torch.randn(B, H, K, V, device=device) * 0.1
 
     _o, _final_state, h = GLAChunkFwdOp(chunk_size=BC)(q, k, v, g, initial_state)
-    grads = GLAChunkBwdOp(chunk_size=BC, has_initial_state=True)(do, dfinal_state, q, k, v, g, h)
-    ref_grads = gla_autograd_bwd_torch(
-        do, q, k, v, g, BC, initial_state=initial_state, dht=dfinal_state, initial_grad=True
+    # The reference reads the initial state from h.
+    assert torch.equal(h[:, 0], initial_state)
+    workload = _chunkwise_call(
+        GLAChunkBwdOp, dtype, B, T, H, K, V, BC, None, has_initial_state=True
     )
-    compare_outputs(grads, ref_grads, chunkwise_verification(dtype, backward=True))
+    bwd_op = GLAChunkBwdOp(chunk_size=BC, has_initial_state=True)
+    check(workload, bwd_op, do, dfinal_state, q, k, v, g, h)
 
 
 def _transpose_view(tensor: torch.Tensor) -> torch.Tensor:
@@ -494,9 +489,8 @@ def test_gla_bwd_in_99_kb_of_shared_memory() -> None:
     g = -torch.rand(B, T, H, K, device=device)
     dht = torch.randn(B, H, K, V, device=device) * 0.1
     _, h = gla_fwd_chunked_torch(q, k, v, g, BC, scale=K**-0.5, with_chunk_states=True)
-    grads = GLAChunkBwdOp(chunk_size=BC, scale=K**-0.5)(do, dht, q, k, v, g, h)
-    ref_grads = gla_autograd_bwd_torch(do, q, k, v, g, BC, scale=K**-0.5, dht=dht)
-    compare_outputs(grads[:4], ref_grads, chunkwise_verification(torch.float32, backward=True))
+    workload = _chunkwise_call(GLAChunkBwdOp, torch.float32, B, T, H, K, V, BC, K**-0.5)
+    check(workload, GLAChunkBwdOp(chunk_size=BC, scale=K**-0.5), do, dht, q, k, v, g, h)
 
 
 @pytest.mark.sm89
@@ -1080,29 +1074,7 @@ _TUNING_LOOPS = [
 ]
 
 
-def _served_kernel(kernel_type: type, serve) -> tuple:
-    """The op *serve* returns, and the kernel it served its call with."""
-    op = serve()
-    (kernel,) = op.iter_kernels()
-    assert type(kernel) is kernel_type
-    return op, kernel
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(("kernel_type", "serve"), _TUNING_LOOPS)
-def test_a_linear_attention_sweep_keeps_the_lowest_busy_reading(
-    monkeypatch, kernel_type, serve
-) -> None:
-    """Every candidate is read by the tuner's reading, and the lowest reading is published."""
-    check_sweep_keeps_lowest_reading(monkeypatch, *_served_kernel(kernel_type, serve))
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(("kernel_type", "serve"), _TUNING_LOOPS)
-def test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken(
-    monkeypatch, kernel_type, serve
-) -> None:
-    """A loop skips a candidate that fails, but not a reading the collector failed to take."""
-    check_sweep_fails_without_reading(monkeypatch, *_served_kernel(kernel_type, serve))
+(
+    test_a_linear_attention_sweep_keeps_the_lowest_busy_reading,
+    test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken,
+) = sweep_tests(_TUNING_LOOPS)

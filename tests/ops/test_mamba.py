@@ -397,11 +397,11 @@ def test_ssd_chunk_state_fp16_tma_masks_packed_sequences():
     seq_idx[:, 416:] = 1
     op = SSDChunkStateFwdOp(target=BUILTIN)
     inputs = (x, bmat, dt, da, seq_idx)
-    out = op(*inputs)
-    compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
+    check(workload, op, *inputs)
     (kernel,) = op.iter_kernels()
     assert kernel._uses_tma_panels()
-    assert torch.count_nonzero(out[:, 0]) == 0
+    # check()'s atol admits a near-zero chunk; a chunk of sequence -1 is exactly zero.
+    assert torch.count_nonzero(op(*inputs)[:, 0]) == 0
 
 
 @SSDStatePassingFwdFixture

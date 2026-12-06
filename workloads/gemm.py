@@ -871,10 +871,12 @@ class BMMW8A16Workload(WorkloadBase):
 
     def gen_inputs(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         device = run_device()
-        activation = torch.randn(self.batch, self.m, self.k, device=device, dtype=torch.bfloat16)
-        weight = torch.randn(self.batch, self.n, self.k, device=device).to(torch.float8_e4m3fn)
+        activation = self.randn((self.batch, self.m, self.k), "activation", torch.bfloat16)
+        weight = self.randn((self.batch, self.n, self.k), "weight", torch.float8_e4m3fn)
         blocks = (self.batch, -(-self.n // 128), self.k // 128)
-        exponent = torch.randint(-12, -8, blocks, device=device)
+        exponent = torch.randint(
+            -12, -8, blocks, device=device, generator=self.rng("exponent", device=device)
+        )
         return activation, weight, torch.exp2(exponent.float())
 
     def ref_program(self, *inputs: torch.Tensor) -> torch.Tensor:

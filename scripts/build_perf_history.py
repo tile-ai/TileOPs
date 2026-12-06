@@ -18,9 +18,12 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import nightly_report as report
+from scripts.nightly.history import HISTORY_RETENTION_DAYS, history_window
+from scripts.nightly.parse import aggregate_bench_results, parse_bench_xml, parse_coverage_xml
+from scripts.nightly.sol import annotate_sol, load_gpu_profile
+from scripts.nightly.window import build_history_entry
 
 
 def _git(repo: Path, *args: str) -> str | None:
@@ -31,7 +34,7 @@ def _git(repo: Path, *args: str) -> str | None:
 
 def _clone(url: str, ref: str, dest: Path) -> bool:
     # One commit per run, so the clone is bounded by date and not by count.
-    since = datetime.now() - timedelta(days=report.HISTORY_RETENTION_DAYS + 1)
+    since = datetime.now() - timedelta(days=HISTORY_RETENTION_DAYS + 1)
     result = subprocess.run(
         [
             "git",
@@ -73,24 +76,24 @@ def _entry(repo: Path, sha: str, workdir: Path, exclude_run: str | None) -> dict
     bench_path = workdir / "bench_results.xml"
     bench_path.write_text(bench_text)
     try:
-        bench_ops = report.aggregate_bench_results(report.parse_bench_xml(str(bench_path)))
+        bench_ops = aggregate_bench_results(parse_bench_xml(str(bench_path)))
     except ET.ParseError:
         return None
     if not bench_ops:
         return None
 
-    profile = report.load_gpu_profile(meta["gpu"])
+    profile = load_gpu_profile(meta["gpu"])
     if profile:
-        report.annotate_sol(bench_ops, profile)
+        annotate_sol(bench_ops, profile)
 
     coverage = None
     coverage_text = _git(repo, "show", f"{sha}:coverage.xml")
     if coverage_text is not None:
         coverage_path = workdir / "coverage.xml"
         coverage_path.write_text(coverage_text)
-        coverage = report.parse_coverage_xml(str(coverage_path))
+        coverage = parse_coverage_xml(str(coverage_path))
 
-    return report.build_history_entry(bench_ops, meta, coverage)
+    return build_history_entry(bench_ops, meta, coverage)
 
 
 def main() -> int:
@@ -125,7 +128,7 @@ def main() -> int:
             if entry is not None:
                 entries.append(entry)
 
-    runs = report.history_window(entries)
+    runs = history_window(entries)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=2))
     if runs:
         print(f"History window: {len(runs)} runs, {runs[0]['date']} to {runs[-1]['date']}")

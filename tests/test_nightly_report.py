@@ -13,7 +13,29 @@ from xml.sax.saxutils import quoteattr
 
 import pytest
 
-from scripts import nightly_report as report
+from scripts.nightly.badge import badge_rows, badge_standing, baseline_badge, detect_baseline_alerts
+from scripts.nightly.history import (
+    _unverified_rows,
+    baseline_standing,
+    detect_improvements,
+    detect_new_ops,
+    detect_previous_run_shifts,
+    detect_regressions,
+    history_window,
+)
+from scripts.nightly.parse import (
+    _data_terms,
+    aggregate_bench_results,
+    aggregate_model_results,
+    aggregate_test_results,
+    collect_bench_failures,
+    count_bench_outcome,
+    parse_bench_xml,
+    parse_test_xml,
+)
+from scripts.nightly.render import _FAIL, generate_report
+from scripts.nightly.sol import _compute_sol, annotate_sol
+from scripts.nightly.window import _ops_verified, _window_caption, build_history_entry
 
 pytestmark = pytest.mark.smoke
 
@@ -51,8 +73,8 @@ def _history_reading(tmp_path, **properties: str) -> dict:
     """The history entry's tileops reading of the row ``_row_xml`` writes."""
     xml = tmp_path / "bench.xml"
     xml.write_text(_row_xml(**properties))
-    ops = report.aggregate_bench_results(report.parse_bench_xml(str(xml)))
-    return report.build_history_entry(ops, _RUN)["ops"][_OP][_KEY]["tileops"]
+    ops = aggregate_bench_results(parse_bench_xml(str(xml)))
+    return build_history_entry(ops, _RUN)["ops"][_OP][_KEY]["tileops"]
 
 
 def _bench_ops(busy_ms, p10=None, p90=None, **counts):
@@ -67,27 +89,27 @@ def _bench_ops(busy_ms, p10=None, p90=None, **counts):
 def test_history_reading_at_another_work_size_is_not_a_baseline():
     """A run whose FLOP count differs is a different workload, not a faster one."""
     runs = [_history_run(0.1, flops=5e9, bytes=1e6)]
-    assert report.detect_regressions(_bench_ops(0.4, flops=2e10, bytes=4e6), runs) == []
+    assert detect_regressions(_bench_ops(0.4, flops=2e10, bytes=4e6), runs) == []
 
 
 def test_history_reading_at_the_same_work_size_still_compares():
     """The same counts keep their history: this is where a regression shows."""
     runs = [_history_run(0.1, flops=5e9, bytes=1e6)]
-    (found,) = report.detect_regressions(_bench_ops(0.4, flops=5e9, bytes=1e6), runs)
+    (found,) = detect_regressions(_bench_ops(0.4, flops=5e9, bytes=1e6), runs)
     assert found["base_ms"] == 0.1
 
 
 def test_history_reading_of_another_dtype_at_equal_flops_is_not_a_baseline():
     """Half the bytes at the same FLOP count is a different row under one name."""
     runs = [_history_run(0.1, flops=5e9, bytes=1e6)]
-    assert report.detect_regressions(_bench_ops(0.4, flops=5e9, bytes=5e5), runs) == []
+    assert detect_regressions(_bench_ops(0.4, flops=5e9, bytes=5e5), runs) == []
 
 
 @pytest.mark.parametrize("history_flush, compares", [("zero-2x-l2", False), ("read-2x-l2", True)])
 def test_history_reading_after_another_l2_flush_is_not_a_baseline(history_flush, compares):
     """Another cache preparation is another starting state, not a slower op."""
     runs = [_history_run(0.1, l2_flush=history_flush)]
-    found = report.detect_regressions(_bench_ops(0.4, l2_flush="read-2x-l2"), runs)
+    found = detect_regressions(_bench_ops(0.4, l2_flush="read-2x-l2"), runs)
     assert len(found) == compares
 
 
@@ -100,61 +122,61 @@ def test_the_l2_flush_of_a_reading_reaches_the_history_entry(tmp_path):
 def test_sub_floor_change_with_percentiles_is_reported():
     """Once a spread is recorded, the noise gate replaces the fixed floor."""
     runs = [_history_run(0.010, p10=0.0099, p90=0.0101)]
-    (found,) = report.detect_improvements(_bench_ops(0.005, p10=0.0049, p90=0.0051), runs)
+    (found,) = detect_improvements(_bench_ops(0.005, p10=0.0049, p90=0.0051), runs)
     assert found["base_ms"] == 0.010
 
 
 def test_change_within_noise_spread_is_not_reported():
     """A 20% move inside 2.5x the row's p90-p10 spread is noise."""
     runs = [_history_run(0.0010, p10=0.0009, p90=0.0011)]
-    assert report.detect_regressions(_bench_ops(0.0012), runs) == []
+    assert detect_regressions(_bench_ops(0.0012), runs) == []
 
 
 def test_row_without_percentiles_keeps_the_absolute_floor():
     """Rows with no spread on either side gate on the fixed floor."""
     runs = [_history_run(0.010)]
-    assert report.detect_regressions(_bench_ops(0.015), runs) == []
+    assert detect_regressions(_bench_ops(0.015), runs) == []
 
 
 def test_regression_baseline_is_the_median_not_the_minimum():
     """One lucky fast night must not alarm every later night."""
     runs = [_history_run(0.10), _history_run(0.20), _history_run(0.21)]
-    assert report.detect_regressions(_bench_ops(0.21), runs) == []
+    assert detect_regressions(_bench_ops(0.21), runs) == []
 
 
 def test_improvement_baseline_stays_the_minimum():
     """An improvement is a new record, not a move against the typical night."""
     runs = [_history_run(0.10), _history_run(0.20), _history_run(0.21)]
-    assert report.detect_improvements(_bench_ops(0.15), runs) == []
-    (found,) = report.detect_improvements(_bench_ops(0.05), runs)
+    assert detect_improvements(_bench_ops(0.15), runs) == []
+    (found,) = detect_improvements(_bench_ops(0.05), runs)
     assert found["base_ms"] == 0.10
 
 
 def test_restored_row_shows_as_moved_since_previous_run():
     """A fix back to the old level is no new record; the previous-run lens reports it."""
     runs = [_history_run(0.066), _history_run(0.082)]
-    assert report.detect_improvements(_bench_ops(0.066), runs) == []
-    (found,) = report.detect_previous_run_shifts(_bench_ops(0.066), runs)
+    assert detect_improvements(_bench_ops(0.066), runs) == []
+    (found,) = detect_previous_run_shifts(_bench_ops(0.066), runs)
     assert found["base_ms"] == 0.082
 
 
 def test_non_positive_reading_is_not_a_measurement():
     """A zero on either side is rejected, not reported as a 100% move."""
-    assert report.detect_improvements(_bench_ops(0.0), [_history_run(0.10)]) == []
-    assert report.detect_regressions(_bench_ops(0.4), [_history_run(0.0)]) == []
+    assert detect_improvements(_bench_ops(0.0), [_history_run(0.10)]) == []
+    assert detect_regressions(_bench_ops(0.4), [_history_run(0.0)]) == []
 
 
 def test_renamed_row_keeps_its_history():
     """History under the row's prior display name still baselines it."""
     runs = [_history_run(0.1, name="test_foo_bench[old-bfloat16]", flops=5e9, bytes=1e6)]
-    (found,) = report.detect_regressions(_bench_ops(0.4, flops=5e9, bytes=1e6), runs)
+    (found,) = detect_regressions(_bench_ops(0.4, flops=5e9, bytes=1e6), runs)
     assert found["base_ms"] == 0.1
 
 
 def test_prior_name_of_another_dtype_is_not_a_rename():
     """fp16 and bf16 rows of one shape have equal counts; only the case id tells them apart."""
     runs = [_history_run(0.1, name="old-float16", flops=5e9, bytes=1e6)]
-    assert report.detect_regressions(_bench_ops(0.4, flops=5e9, bytes=1e6), runs) == []
+    assert detect_regressions(_bench_ops(0.4, flops=5e9, bytes=1e6), runs) == []
 
 
 def test_name_that_ever_shared_a_run_with_the_current_name_is_not_a_rename():
@@ -170,7 +192,7 @@ def test_name_that_ever_shared_a_run_with_the_current_name_is_not_a_rename():
         }
     }
     runs = [_history_run(0.10, name="test_foo_bench[other]", flops=5e9, bytes=1e6), shared_run]
-    assert report.detect_regressions(_bench_ops(0.40, flops=5e9, bytes=1e6), runs) == []
+    assert detect_regressions(_bench_ops(0.40, flops=5e9, bytes=1e6), runs) == []
 
 
 def test_variant_added_beside_its_sibling_is_not_a_rename():
@@ -185,7 +207,7 @@ def test_variant_added_beside_its_sibling_is_not_a_rename():
     bench_ops[_OP]["configs"].append(
         {"name": sibling, "tileops_device_busy_ms": 0.1, "tileops_flops": 5e9, "tileops_bytes": 1e6}
     )
-    assert [r["config"] for r in report.detect_regressions(bench_ops, runs)] == []
+    assert [r["config"] for r in detect_regressions(bench_ops, runs)] == []
 
 
 def _named_ops(*ops):
@@ -209,7 +231,7 @@ def _named_run(*ops):
 def test_an_op_the_window_never_measured_lists_every_row():
     """Unmeasured to measured is progress, with no 14-day best to beat."""
     bench = _named_ops(("OldOp", ["a"]), ("NewOp", ["x", "y"]))
-    found = report.detect_new_ops(bench, [_named_run(("OldOp", ["a"]))])
+    found = detect_new_ops(bench, [_named_run(("OldOp", ["a"]))])
     assert [(r["op"], r["config"]) for r in found] == [
         ("NewOp", "test_x_bench[x]"),
         ("NewOp", "test_x_bench[y]"),
@@ -218,14 +240,14 @@ def test_an_op_the_window_never_measured_lists_every_row():
 
 def test_a_new_row_of_a_measured_op_is_not_a_new_op():
     bench = _named_ops(("OldOp", ["a", "b"]))
-    assert report.detect_new_ops(bench, [_named_run(("OldOp", ["a"]))]) == []
+    assert detect_new_ops(bench, [_named_run(("OldOp", ["a"]))]) == []
 
 
 def test_a_renamed_op_reads_as_new():
     """Renames are not detected; the op reads as new for the night of its rename."""
     bench = _named_ops(("GLAFwdOp", ["a"]))
     runs = [_named_run(("GLAInferenceFwdOp", ["a"]))]
-    assert [r["op"] for r in report.detect_new_ops(bench, runs)] == ["GLAFwdOp"]
+    assert [r["op"] for r in detect_new_ops(bench, runs)] == ["GLAFwdOp"]
 
 
 def test_an_op_history_holds_only_without_a_positive_reading_is_new():
@@ -233,18 +255,18 @@ def test_an_op_history_holds_only_without_a_positive_reading_is_new():
     zero = {"ops": {"OldOp": {"x": {"tileops": {"device_busy_ms": 0.0}}}}}
     baseline_only = {"ops": {"OldOp": {"x": {"tileops": {}, "baselines": {"torch": 0.1}}}}}
     bench = _named_ops(("OldOp", ["x"]))
-    assert [r["op"] for r in report.detect_new_ops(bench, [zero, baseline_only])] == ["OldOp"]
+    assert [r["op"] for r in detect_new_ops(bench, [zero, baseline_only])] == ["OldOp"]
 
 
 def test_without_history_no_op_is_new():
     """With nothing to compare against, every op would read as new."""
-    assert report.detect_new_ops(_named_ops(("NewOp", ["x"])), []) == []
+    assert detect_new_ops(_named_ops(("NewOp", ["x"])), []) == []
 
 
 def test_a_new_op_row_without_a_positive_reading_is_not_listed():
     bench = _named_ops(("NewOp", ["x"]))
     bench["NewOp"]["configs"][0]["tileops_device_busy_ms"] = 0.0
-    assert report.detect_new_ops(bench, [_named_run(("OldOp", ["a"]))]) == []
+    assert detect_new_ops(bench, [_named_run(("OldOp", ["a"]))]) == []
 
 
 def test_history_is_keyed_by_case_id():
@@ -255,8 +277,8 @@ def test_history_is_keyed_by_case_id():
         "outcome": "passed",
         "tileops_device_busy_ms": 0.1,
     }
-    ops = report.aggregate_bench_results([row])
-    assert set(report.build_history_entry(ops, _RUN)["ops"][_OP]) == {"row-bfloat16"}
+    ops = aggregate_bench_results([row])
+    assert set(build_history_entry(ops, _RUN)["ops"][_OP]) == {"row-bfloat16"}
 
 
 def test_every_unchecked_tag_is_counted():
@@ -277,13 +299,13 @@ def test_every_unchecked_tag_is_counted():
         "torch_no_ratio": "True",
         "torch-compile_no_ratio": "True",
     }
-    ops = report.aggregate_bench_results([row])
-    assert len(report._unverified_rows(ops)) == 3
+    ops = aggregate_bench_results([row])
+    assert len(_unverified_rows(ops)) == 3
 
 
 def test_history_entry_records_the_percentiles():
     """The noise gate needs each run's spread persisted with its reading."""
-    entry = report.build_history_entry(_bench_ops(0.010, p10=0.0099, p90=0.0101), _RUN)
+    entry = build_history_entry(_bench_ops(0.010, p10=0.0099, p90=0.0101), _RUN)
     tileops = entry["ops"][_OP][_KEY]["tileops"]
     assert tileops["device_busy_p10_ms"] == 0.0099
     assert tileops["device_busy_p90_ms"] == 0.0101
@@ -297,8 +319,8 @@ def test_roofline_data_terms_reach_the_history_entry(tmp_path):
 
 
 def test_unreadable_data_terms_drop_the_terms_not_the_row():
-    assert report._data_terms("{'active_experts': 12}") == {}
-    assert report._data_terms("12") == {}
+    assert _data_terms("{'active_experts': 12}") == {}
+    assert _data_terms("12") == {}
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +353,7 @@ def _sol_row(**overrides):
 
 
 def test_sol_efficiency_is_one_at_the_effective_ceiling(profile):
-    sol = report._compute_sol(_sol_row(), profile)
+    sol = _compute_sol(_sol_row(), profile)
     assert sol["bound"] == "memory"
     assert sol["efficiency"] == pytest.approx(1.0)
     assert not sol["impossible"] and not sol["latency_bound"]
@@ -339,7 +361,7 @@ def test_sol_efficiency_is_one_at_the_effective_ceiling(profile):
 
 def test_sol_compute_bound_uses_the_declared_roof(profile):
     # 7e11 FLOPs on the bf16 tensor-core roof: sol_time = 1 ms; measured 2 ms.
-    sol = report._compute_sol(
+    sol = _compute_sol(
         _sol_row(
             tileops_flops=7e11,
             tileops_bytes=1e6,
@@ -353,30 +375,30 @@ def test_sol_compute_bound_uses_the_declared_roof(profile):
 
 
 def test_sol_rate_above_theoretical_is_impossible_not_fast(profile):
-    sol = report._compute_sol(_sol_row(tileops_device_busy_ms=0.5), profile)
+    sol = _compute_sol(_sol_row(tileops_device_busy_ms=0.5), profile)
     assert sol["impossible"] == ["bytes/s over HBM theoretical"]
 
 
 def test_sol_uncounted_copies_enter_the_denominator(profile):
-    sol = report._compute_sol(_sol_row(tileops_uncounted_copy_ms=1.0), profile)
+    sol = _compute_sol(_sol_row(tileops_uncounted_copy_ms=1.0), profile)
     assert sol["efficiency"] == pytest.approx(0.5)
 
 
 def test_sol_skips_rows_the_model_cannot_judge(profile):
-    assert report._compute_sol(_sol_row(tileops_timing="cuda-events"), profile) is None
+    assert _compute_sol(_sol_row(tileops_timing="cuda-events"), profile) is None
     no_timing = _sol_row()
     del no_timing["tileops_timing"]
-    assert report._compute_sol(no_timing, profile) is None
-    assert report._compute_sol(_sol_row(tileops_bytes=0), profile) is None
-    assert report._compute_sol(_sol_row(tileops_roof_key="tensor_core.fp8"), profile) is None
+    assert _compute_sol(no_timing, profile) is None
+    assert _compute_sol(_sol_row(tileops_bytes=0), profile) is None
+    assert _compute_sol(_sol_row(tileops_roof_key="tensor_core.fp8"), profile) is None
 
 
 def test_sol_latency_bound_needs_both_floors(profile):
     tiny = _sol_row(tileops_flops=1e3, tileops_bytes=1e3, tileops_device_busy_ms=0.004)
-    assert report._compute_sol(tiny, profile)["latency_bound"]
+    assert _compute_sol(tiny, profile)["latency_bound"]
     # A tiny lower bound with a large measured time is a slow kernel, not noise.
     slow = _sol_row(tileops_flops=1e3, tileops_bytes=1e3, tileops_device_busy_ms=0.5)
-    assert not report._compute_sol(slow, profile)["latency_bound"]
+    assert not _compute_sol(slow, profile)["latency_bound"]
 
 
 def test_annotate_sol_reports_anomalies_and_tags_rows(profile):
@@ -386,15 +408,15 @@ def test_annotate_sol_reports_anomalies_and_tags_rows(profile):
             "configs": [_sol_row(), _sol_row(name="impossible", tileops_device_busy_ms=0.5)],
         }
     }
-    anomalies = report.annotate_sol(bench_ops, profile)
+    anomalies = annotate_sol(bench_ops, profile)
     assert [a["level"] for a in anomalies] == ["FAIL"]
     assert bench_ops[_OP]["configs"][0]["sol"]["efficiency"] == pytest.approx(1.0)
 
 
 def test_history_entry_records_the_sol_reading(profile):
     bench_ops = {_OP: {"module": "m", "configs": [_sol_row()]}}
-    report.annotate_sol(bench_ops, profile)
-    entry = report.build_history_entry(bench_ops, _RUN)
+    annotate_sol(bench_ops, profile)
+    entry = build_history_entry(bench_ops, _RUN)
     tileops = entry["ops"][_OP][_KEY]["tileops"]
     assert tileops["roof_key"] == "cuda_core.fp32"
     assert tileops["sol"] == {"efficiency": 1.0, "bound": "memory", "latency_bound": False}
@@ -509,14 +531,14 @@ def test_the_window_is_ordered_by_date_whatever_the_file_order():
         {"date": _days_ago(1), "run_id": "3"},
         {"date": _days_ago(2), "run_id": "2"},
     ]
-    assert [r["run_id"] for r in report.history_window(newest_first)] == ["2", "3"]
+    assert [r["run_id"] for r in history_window(newest_first)] == ["2", "3"]
 
 
 def test_an_unread_window_does_not_read_as_an_empty_one():
     """A failed rebuild leaves every verdict unmade; an empty window does not."""
-    assert report._window_caption([], read=False) == "not read"
-    assert report._window_caption([], read=True) == "empty"
-    assert report._window_caption([{"date": "2026-09-05"}, {"date": "2026-09-18"}], read=True) == (
+    assert _window_caption([], read=False) == "not read"
+    assert _window_caption([], read=True) == "empty"
+    assert _window_caption([{"date": "2026-09-05"}, {"date": "2026-09-18"}], read=True) == (
         "2 runs, 2026-09-05 to 2026-09-18"
     )
 
@@ -546,7 +568,7 @@ def _report(**overrides):
         "improvements": [],
         "baseline_alerts": [],
     }
-    return report.generate_report(**{**args, **overrides})
+    return generate_report(**{**args, **overrides})
 
 
 def _summary_report(scale):
@@ -631,7 +653,7 @@ def test_unattributed_passes_and_failures_are_counted_and_failures_named():
     md = _report(test_results=[_result("passed", _OP), _result("passed", None), row])
 
     assert "(2/3 tests)" in md
-    assert report._FAIL in md
+    assert _FAIL in md
     assert row["nodeid"] in md
 
 
@@ -642,26 +664,28 @@ def test_ops_verified_unions_both_verifiers():
     tested = {"A": {"passed": 1, "failed": 0, "compared": 1}}
     benched = {"B": {"configs": [{"baseline_ratio": 0.9}]}}
 
-    assert report._ops_verified(tested, benched, implemented) == (2, 2)
-    assert report._ops_verified(tested, None, implemented) == (1, 2)
-    assert report._ops_verified(
-        tested, {"C": {"configs": [{"baseline_ratio": 0.9}]}}, implemented
-    ) == (1, 2)
+    assert _ops_verified(tested, benched, implemented) == (2, 2)
+    assert _ops_verified(tested, None, implemented) == (1, 2)
+    assert _ops_verified(tested, {"C": {"configs": [{"baseline_ratio": 0.9}]}}, implemented) == (
+        1,
+        2,
+    )
     # A name alone is not evidence: every test for this op failed.
-    assert report._ops_verified(
-        {"A": {"passed": 0, "failed": 3, "compared": 0}}, None, implemented
-    ) == (0, 2)
+    assert _ops_verified({"A": {"passed": 0, "failed": 3, "compared": 0}}, None, implemented) == (
+        0,
+        2,
+    )
     # Nor is a passing test that compared nothing, such as a constructor-rejection test.
     rejection_only = {"A": {"passed": 4, "failed": 0, "compared": 0}}
-    assert report._ops_verified(rejection_only, None, implemented) == (0, 2)
+    assert _ops_verified(rejection_only, None, implemented) == (0, 2)
     # Nor is a benchmark row with no baseline to compare against.
-    assert report._ops_verified(None, {"B": {"configs": [{}]}}, implemented) == (0, 2)
+    assert _ops_verified(None, {"B": {"configs": [{}]}}, implemented) == (0, 2)
     # A timed but noncomparable baseline leaves a populated dict and no ratio:
     # the conftest writes timing before deciding whether a tag may publish one.
     noncomparable = {"B": {"configs": [{"baselines": {"torch": {"latency_ms": 1.0}}}]}}
-    assert report._ops_verified(None, noncomparable, implemented) == (0, 2)
+    assert _ops_verified(None, noncomparable, implemented) == (0, 2)
     rated = {"B": {"configs": [{"baselines": {"torch": {"ratio": 0.9}}}]}}
-    assert report._ops_verified(None, rated, implemented) == (1, 2)
+    assert _ops_verified(None, rated, implemented) == (1, 2)
 
 
 def test_a_case_that_compared_nothing_is_not_evidence():
@@ -671,7 +695,7 @@ def test_a_case_that_compared_nothing_is_not_evidence():
         _result("passed", _OP, "rejects", compared=False),
         _result("failed", _OP, "breaks"),
     ]
-    aggregated = report.aggregate_test_results(results)
+    aggregated = aggregate_test_results(results)
 
     assert aggregated[_OP]["passed"] == 2
     assert aggregated[_OP]["compared"] == 1
@@ -688,11 +712,11 @@ def test_an_exclusion_reason_is_not_a_ratio(tmp_path):
         "</properties></testcase></testsuite>",
         encoding="utf-8",
     )
-    rows = report.parse_bench_xml(str(xml))
-    bench_ops = report.aggregate_bench_results(rows)
+    rows = parse_bench_xml(str(xml))
+    bench_ops = aggregate_bench_results(rows)
 
     assert "tileops_no" not in (rows[0].get("baselines") or {})
-    assert report.baseline_standing(bench_ops) == (0, 0)
+    assert baseline_standing(bench_ops) == (0, 0)
 
 
 @pytest.mark.parametrize("count, expected", [("0", False), ("1", True)])
@@ -702,7 +726,7 @@ def test_junit_uses_explicit_coverage_even_for_zero_error(tmp_path, count, expec
       <properties><property name="max_abs_err" value="0"/>
       <property name="checked_outputs" value="{count}"/></properties>
     </testcase></testsuite></testsuites>""")
-    assert report.parse_test_xml(str(xml))[0]["compared"] is expected
+    assert parse_test_xml(str(xml))[0]["compared"] is expected
 
 
 def test_a_row_from_0_99_is_level_and_below_it_is_behind():
@@ -717,8 +741,8 @@ def test_a_row_from_0_99_is_level_and_below_it_is_behind():
         }
     }
 
-    assert report.baseline_standing(bench_ops) == (1, 1)
-    assert [a["config"] for a in report.detect_baseline_alerts(bench_ops)] == ["behind"]
+    assert baseline_standing(bench_ops) == (1, 1)
+    assert [a["config"] for a in detect_baseline_alerts(bench_ops)] == ["behind"]
 
 
 @pytest.mark.parametrize(
@@ -731,7 +755,7 @@ def test_a_row_from_0_99_is_level_and_below_it_is_behind():
 )
 def test_badge_share_and_color(ahead, behind, message, color):
     """The share rounds down, so a row behind never reads full."""
-    badge = report.baseline_badge(ahead, behind)
+    badge = baseline_badge(ahead, behind)
     assert (badge["message"], badge["color"]) == (message, color)
 
 
@@ -765,8 +789,8 @@ def _bench_xml(tmp_path, name, cases, extra=None):
 def test_badge_judges_a_row_against_every_timed_comparator(
     tmp_path, tileops_ms, comparators, expected
 ):
-    rows = report.badge_rows(_bench_xml(tmp_path, "now.xml", [("t[a]", tileops_ms, comparators)]))
-    assert report.badge_standing(rows, None) == expected
+    rows = badge_rows(_bench_xml(tmp_path, "now.xml", [("t[a]", tileops_ms, comparators)]))
+    assert badge_standing(rows, None) == expected
 
 
 @pytest.mark.parametrize(
@@ -781,16 +805,16 @@ def test_badge_skips_only_a_comparator_the_benchmark_declares_noncomparable(
 ):
     extra = {"fp8_unverified": unverified, "fp8_no_ratio": "True"}
     xml = _bench_xml(tmp_path, "now.xml", [("t[a]", 1.0, {"torch": 2.0, "fp8": 0.5})], extra)
-    assert report.badge_standing(report.badge_rows(xml), None) == expected
+    assert badge_standing(badge_rows(xml), None) == expected
 
 
 def test_badge_counts_a_small_row_behind_only_when_it_was_behind_before(tmp_path):
     now = [("t[a]", 0.005, {"torch": 0.0049}), ("t[b]", 0.005, {"torch": 0.0049})]
     before = [("t[a]", 0.005, {"torch": 0.0049}), ("t[b]", 0.005, {"torch": 0.0051})]
-    rows = report.badge_rows(_bench_xml(tmp_path, "now.xml", now))
-    previous = report.badge_rows(_bench_xml(tmp_path, "before.xml", before))
-    assert report.badge_standing(rows, previous) == (1, 1)
-    assert report.badge_standing(rows, None) == (2, 0)
+    rows = badge_rows(_bench_xml(tmp_path, "now.xml", now))
+    previous = badge_rows(_bench_xml(tmp_path, "before.xml", before))
+    assert badge_standing(rows, previous) == (1, 1)
+    assert badge_standing(rows, None) == (2, 0)
 
 
 @pytest.mark.parametrize(
@@ -809,12 +833,12 @@ def test_an_unavailable_row_is_neither_a_skip_nor_a_failure(tmp_path, extra, out
         "</properties></testcase></testsuite>",
         encoding="utf-8",
     )
-    rows = report.parse_bench_xml(str(xml))
+    rows = parse_bench_xml(str(xml))
 
     assert rows[0]["outcome"] == outcome
-    assert report.count_bench_outcome(rows, "skipped") == 0
-    assert report.count_bench_outcome(rows, "unavailable") == (outcome == "unavailable")
-    assert len(report.collect_bench_failures(rows)) == (outcome == "failed")
+    assert count_bench_outcome(rows, "skipped") == 0
+    assert count_bench_outcome(rows, "unavailable") == (outcome == "unavailable")
+    assert len(collect_bench_failures(rows)) == (outcome == "failed")
 
 
 def _model_case(model: str, name: str, outcome: str) -> dict:
@@ -822,7 +846,7 @@ def _model_case(model: str, name: str, outcome: str) -> dict:
 
 
 def test_model_results_group_by_model_file():
-    models = report.aggregate_model_results(
+    models = aggregate_model_results(
         [
             _model_case("qwen3_8", "test_a", "passed"),
             _model_case("qwen3_8", "test_b", "failed"),
@@ -849,7 +873,7 @@ def test_a_model_is_named_by_its_test_module(nodeid, name):
     """A class test's classname ends in its class, and a collection error leaves the classname
     empty and puts the module in the name; both still name the model."""
     case = {"nodeid": nodeid, "name": name, "outcome": "failed"}
-    assert list(report.aggregate_model_results([case])) == ["qwen3_8"]
+    assert list(aggregate_model_results([case])) == ["qwen3_8"]
 
 
 def test_models_are_their_own_summary_row_and_section():

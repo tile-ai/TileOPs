@@ -82,20 +82,35 @@ _ON_PATH = {
 
 
 @pytest.mark.parametrize("S, V, D, index_dtype, dtype, params", _CASES)
-def test_embedding(S, V, D, index_dtype, dtype, params, request) -> None:
+def test_embedding(S, V, D, index_dtype, dtype, params) -> None:
     workload = _workload(S, V, D, index_dtype, dtype, **params)
     op = EmbeddingFwdOp(**workload.arguments())
-    on_path = _ON_PATH.get(request.node.callspec.id)
-    if on_path is not None:
-        call = EmbeddingCall(
-            dim=D,
-            dtype=getattr(torch, dtype),
-            index_dtype=getattr(torch, index_dtype),
-            device=torch.device(run_device()),
-        )
-        cfg = op.kernel_for("embedding", lambda: call).config
-        assert on_path(cfg, S, D), cfg
     check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "S, V, D, index_dtype, dtype, params",
+    # Smoke: reading a config allocates and launches nothing.
+    [
+        pytest.param(*case.values, marks=_SMOKE, id=case.id)
+        for case in _CASES
+        if case.id in _ON_PATH
+    ],
+)
+def test_embedding_cases_take_their_kernel_path(
+    S, V, D, index_dtype, dtype, params, request
+) -> None:
+    """Each named case selects its kernel path."""
+    op = EmbeddingFwdOp(**_workload(S, V, D, index_dtype, dtype, **params).arguments())
+    call = EmbeddingCall(
+        dim=D,
+        dtype=getattr(torch, dtype),
+        index_dtype=getattr(torch, index_dtype),
+        device=torch.device(run_device()),
+    )
+    cfg = op.kernel_for("embedding", lambda: call).config
+    assert _ON_PATH[request.node.callspec.id](cfg, S, D), cfg
 
 
 @pytest.mark.sm90

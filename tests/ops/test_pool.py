@@ -48,7 +48,6 @@ from workloads.pool import (
     AvgPoolWorkload,
     MaxPoolWorkload,
     MeanPoolingWorkload,
-    max_pool_ref,
     pool_verification,
 )
 
@@ -954,7 +953,8 @@ def test_avg_pool1d_register_pairs_runs_of_narrow_stores(case: str) -> None:
     rows = 3 if case == "paired" else 1
     shape = (1, rows, runs * run)
     counted = case != "paired"
-    x = torch.randn(*shape, device=run_device(), dtype=dtype)
+    workload = AvgPoolWorkload(1, kernel_l, stride_l, pad_l, False, counted, None, dtype)
+    (x,) = workload.gen_inputs(*shape)
     op = AvgPool1dFwdOp(
         kernel_size=kernel_l,
         stride=stride_l,
@@ -962,12 +962,10 @@ def test_avg_pool1d_register_pairs_runs_of_narrow_stores(case: str) -> None:
         count_include_pad=counted,
         target=BUILTIN,
     )
-    out = op(x)
+    check(workload, op, x)
     (kernel,) = op.iter_kernels()
     assert type(kernel) is AvgPool1dRegisterKernel
     assert {key: kernel.config[key] for key in launch} == launch
-    ref = F.avg_pool1d(x.float(), kernel_l, stride_l, pad_l, count_include_pad=counted).to(dtype)
-    compare_outputs(out, ref, pool_verification(maximum=False))
 
 
 @pytest.mark.in_tree_kernels
@@ -1044,17 +1042,16 @@ def test_avg_pool_negative_divisor_override_matches_torch(
     ndim: int,
     shape: tuple[int, ...],
 ) -> None:
-    x = torch.randn(*shape, device=run_device(), dtype=torch.float16).contiguous()
     pool_kwargs = {
         "kernel_size": (2,) * ndim,
         "stride": (2,) * ndim,
         "padding": (0,) * ndim,
         "divisor_override": -1,
     }
-    op = _AVG_POOL_OPS[ndim](**pool_kwargs)
-    out = op(x)
-    ref = getattr(F, f"avg_pool{ndim}d")(x.float(), **pool_kwargs).to(x.dtype)
-    compare_outputs(out, ref, pool_verification(maximum=False))
+    workload = AvgPoolWorkload(
+        ndim, **pool_kwargs, ceil_mode=False, count_include_pad=True, dtype=torch.float16
+    )
+    check(workload, _AVG_POOL_OPS[ndim](**pool_kwargs), *workload.gen_inputs(*shape))
 
 
 @pytest.mark.smoke
@@ -1346,8 +1343,7 @@ def test_warp_pool_odd_rectangle_and_nan(height, width, dtype):
     x = torch.randn(2, 3, height, width, device=run_device(), dtype=dtype)
     x[:, :, -1, -1] = float("nan")
     op = MaxPool2dFwdOp(3, stride=2, ceil_mode=True, target=BUILTIN)
-    expected = F.max_pool2d(x, 3, stride=2, ceil_mode=True)
-    torch.testing.assert_close(op(x), expected, rtol=0, atol=0, equal_nan=True)
+    check(MaxPoolWorkload(2, 3, 2, 0, 1, True, dtype), op, x)
     (kernel,) = op.iter_kernels()
     assert type(kernel) is MaxPool2dWarpKernel
 
@@ -1379,7 +1375,7 @@ def test_max_pool2d_65x65_bf16_default_config():
 
     x = torch.randn(1, 1, 65, 65, device=run_device(), dtype=torch.bfloat16)
     op = MaxPool2dFwdOp(3, stride=2, target=BUILTIN)
-    torch.testing.assert_close(op(x), F.max_pool2d(x, 3, stride=2), rtol=0, atol=0)
+    check(MaxPoolWorkload(2, 3, 2, 0, 1, False, torch.bfloat16), op, x)
     (kernel,) = op.iter_kernels()
     assert type(kernel) is MaxPool2dKernel
     assert kernel.config == {"block_m": 128, "threads": 128, "tile_h": 8, "tile_w": 1}
@@ -1684,15 +1680,15 @@ def test_max_pool_special_values(
     }
     x = input_builder()
     pool_kwargs = special_kwargs[ndim]
-    ref = max_pool_ref(ndim)(x, **pool_kwargs, return_indices=return_indices)
-    op = _max_pool_op_cls(ndim, return_indices)(**pool_kwargs)
-    if return_indices:
-        out, idx = op(x)
-        compare_outputs(out, ref[0], pool_verification(maximum=True))
-        compare_outputs(idx, ref[1], pool_verification(maximum=True))
-    else:
-        out = op(x)
-        compare_outputs(out, ref, pool_verification(maximum=True))
+    workload = MaxPoolWorkload(
+        ndim,
+        **pool_kwargs,
+        dilation=1,
+        ceil_mode=False,
+        dtype=x.dtype,
+        return_indices=return_indices,
+    )
+    check(workload, _max_pool_op_cls(ndim, return_indices)(**pool_kwargs), x)
 
 
 _MAX_POOL_COMPILE_CASES = [
@@ -1743,19 +1739,16 @@ def test_max_pool_compile_fullgraph(
         3: {"kernel_size": 3, "stride": 2, "padding": 1},
     }
     op = op_cls(**ctor_kwargs[ndim])
-    x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
-    compiled = torch.compile(op, fullgraph=True)
-    out = compiled(x)
-    ref = max_pool_ref(ndim)(
-        x,
+    workload = MaxPoolWorkload(
+        ndim,
         **ctor_kwargs[ndim],
+        dilation=1,
+        ceil_mode=False,
+        dtype=torch.float16,
         return_indices=return_indices,
     )
-    if return_indices:
-        compare_outputs(out[0], ref[0], pool_verification(maximum=True))
-        compare_outputs(out[1], ref[1], pool_verification(maximum=True))
-    else:
-        compare_outputs(out, ref, pool_verification(maximum=True))
+    (x,) = workload.gen_inputs(*x_shape)
+    check(workload, op, x, runs=torch.compile(op, fullgraph=True))
     assert_op_owns_graph_nodes(op, x)
 
 
@@ -1769,19 +1762,11 @@ def test_pool_compile_two_instances_one_frame() -> None:
     an int instance key becomes an unhashable SymInt on the second cold
     compile of the same class.
     """
-    x = torch.randn(2, 8, 32, device=run_device(), dtype=torch.float16)
-    a = MaxPool1dFwdOp(kernel_size=3, stride=2, padding=1)
-    b = MaxPool1dFwdOp(kernel_size=3, stride=1, padding=1)
-    compare_outputs(
-        torch.compile(a, fullgraph=True)(x),
-        F.max_pool1d(x, 3, 2, 1),
-        pool_verification(maximum=True),
-    )
-    compare_outputs(
-        torch.compile(b, fullgraph=True)(x),
-        F.max_pool1d(x, 3, 1, 1),
-        pool_verification(maximum=True),
-    )
+    workloads = [MaxPoolWorkload(1, 3, stride, 1, 1, False, torch.float16) for stride in (2, 1)]
+    ops = [MaxPool1dFwdOp(kernel_size=3, stride=w.stride, padding=1) for w in workloads]
+    (x,) = workloads[0].gen_inputs(2, 8, 32)
+    for workload, op in zip(workloads, ops, strict=True):
+        check(workload, op, x, runs=torch.compile(op, fullgraph=True))
 
 
 _AVG_POOL_COMPILE_CASES = [
@@ -2192,35 +2177,31 @@ def test_adaptive_pool_compile_fullgraph(
 ) -> None:
     op = op_cls(output_size=(4, 4))
     x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
-    out = torch.compile(op, fullgraph=True)(x)  # cold start: no eager warmup
+    # Cold start: no eager warmup.
+    compiled = torch.compile(op, fullgraph=True)
     if op_cls is AdaptiveAvgPool2dFwdOp:
         ref = F.adaptive_avg_pool2d(x, (4, 4))
-        compare_outputs(out, ref, pool_verification(maximum=False))
-    elif return_indices:
-        ref_out, ref_idx = F.adaptive_max_pool2d(x, (4, 4), return_indices=True)
-        compare_outputs(out[0], ref_out, pool_verification(maximum=True))
-        compare_outputs(out[1], ref_idx, pool_verification(maximum=True))
+        compare_outputs(compiled(x), ref, pool_verification(maximum=False))
     else:
-        ref = F.adaptive_max_pool2d(x, (4, 4))
-        compare_outputs(out, ref, pool_verification(maximum=True))
+        workload = AdaptiveMaxPool2dWorkload(
+            *x_shape, (4, 4), x.dtype, return_indices=return_indices
+        )
+        check(workload, op, x, runs=compiled)
     assert_op_owns_graph_nodes(op, x)
 
 
 @pytest.mark.smoke
 def test_adaptive_pool2d_accepts_chw() -> None:
     """A 3-D input keeps its rank on the way out; NCHW cases never exercise that."""
-    x = torch.randn(16, 11, 13, device=run_device(), dtype=torch.float16)
-    avg = AdaptiveAvgPool2dFwdOp(output_size=(5, 4))(x)
-    assert avg.shape == (16, 5, 4)
-    compare_outputs(
-        avg, F.adaptive_avg_pool2d(x.float(), (5, 4)).to(x.dtype), pool_verification(maximum=False)
+    args = (1, 16, 11, 13, (5, 4), torch.float16)
+    # One NCHW sample is a CHW input; the references keep its rank.
+    x = AdaptiveAvgPool2dWorkload(*args).gen_inputs()[0][0]
+    check(AdaptiveAvgPool2dWorkload(*args), AdaptiveAvgPool2dFwdOp(output_size=(5, 4)), x)
+    check(
+        AdaptiveMaxPool2dWorkload(*args, return_indices=True),
+        AdaptiveMaxPool2dIndicesFwdOp(output_size=(5, 4)),
+        x,
     )
-
-    val, idx = AdaptiveMaxPool2dIndicesFwdOp(output_size=(5, 4))(x)
-    ref_val, ref_idx = F.adaptive_max_pool2d(x.float(), (5, 4), return_indices=True)
-    assert val.shape == (16, 5, 4) and idx.shape == (16, 5, 4)
-    compare_outputs(val.float(), ref_val, pool_verification(maximum=True))
-    compare_outputs(idx, ref_idx, pool_verification(maximum=True))
 
 
 @pytest.mark.in_tree_kernels
@@ -2287,14 +2268,11 @@ def test_adaptive_pool2d_bin_products_past_int32(op_cls) -> None:
 @pytest.mark.smoke
 def test_adaptive_max_pool2d_indices_nan_window() -> None:
     """A NaN in the window wins, and the recorded index is the last one seen."""
-    x = torch.randn(1, 1, 4, 4, device=run_device(), dtype=torch.float16)
+    workload = AdaptiveMaxPool2dWorkload(1, 1, 4, 4, (1, 1), torch.float16, return_indices=True)
+    (x,) = workload.gen_inputs()
     x[0, 0, 1, 1] = float("nan")
     x[0, 0, 3, 3] = float("nan")
-
-    val, idx = AdaptiveMaxPool2dIndicesFwdOp(output_size=(1, 1))(x)
-    ref_val, ref_idx = F.adaptive_max_pool2d(x.float(), (1, 1), return_indices=True)
-    assert torch.isnan(val.float()).all()
-    compare_outputs(idx, ref_idx, pool_verification(maximum=True))
+    check(workload, AdaptiveMaxPool2dIndicesFwdOp(output_size=(1, 1)), x)
 
 
 @pytest.mark.smoke
@@ -2303,8 +2281,8 @@ def test_adaptive_max_pool2d_global_nan_plane() -> None:
     x = torch.randn(2, 64, 7, 7, device=run_device(), dtype=torch.float16)
     x[0, 3, 6, 6] = float("nan")
     x[1, 10, 0, 0] = float("nan")
-    out = AdaptiveMaxPool2dFwdOp(output_size=(1, 1))(x)
-    torch.testing.assert_close(out, F.adaptive_max_pool2d(x, (1, 1)), equal_nan=True)
+    workload = AdaptiveMaxPool2dWorkload(2, 64, 7, 7, (1, 1), torch.float16)
+    check(workload, AdaptiveMaxPool2dFwdOp(output_size=(1, 1)), x)
 
 
 @pytest.mark.smoke
@@ -2351,9 +2329,8 @@ def test_max_pool1d_windowed_taps_match_torch(
     2-byte element loads; the maxima match torch exactly, a NaN winning."""
     x = torch.randn(4, 8, l_in, device=run_device(), dtype=dtype)
     x.view(-1)[::313] = float("nan")
-    out = MaxPool1dFwdOp(kernel_size=kernel_l, stride=stride_l, padding=pad_l)(x)
-    expected = F.max_pool1d(x, kernel_l, stride_l, pad_l)
-    torch.testing.assert_close(out, expected, rtol=0, atol=0, equal_nan=True)
+    op = MaxPool1dFwdOp(kernel_size=kernel_l, stride=stride_l, padding=pad_l)
+    check(MaxPoolWorkload(1, kernel_l, stride_l, pad_l, 1, False, dtype), op, x)
 
 
 @pytest.mark.parametrize(
@@ -2371,13 +2348,13 @@ def test_max_pool1d_indices_windowed_taps_match_torch(
     """Windows no wider than their stride, 1024 outputs a row so that a block divides the
     output and each thread stores adjacent outputs as vectors, give torch's values and
     positions with the 4- and 2-byte element loads, the last NaN in a window winning."""
-    x = torch.randn(4, 8, l_in, device=run_device(), dtype=dtype)
+    workload = MaxPoolWorkload(1, kernel_l, stride_l, pad_l, 1, False, dtype, return_indices=True)
+    (x,) = workload.gen_inputs(4, 8, l_in)
     # Adjacent pairs put two NaNs in some windows.
     x.view(-1)[::313] = float("nan")
     x.view(-1)[1::313] = float("nan")
     op = MaxPool1dIndicesFwdOp(kernel_size=kernel_l, stride=stride_l, padding=pad_l)
-    expected = max_pool_ref(1)(x, kernel_l, stride_l, pad_l, return_indices=True)
-    compare_outputs(op(x), expected, pool_verification(maximum=True))
+    check(workload, op, x)
 
 
 @pytest.mark.parametrize(
@@ -2466,9 +2443,8 @@ def test_max_pool2d_windows_read_into_registers(
     x = storage[offset:].view(shape)
     if nan:
         x.view(-1)[::997] = float("nan")
-    out = MaxPool2dFwdOp(kernel_size=kernel, stride=stride, padding=padding)(x)
-    expected = F.max_pool2d(x, kernel, stride, padding)
-    torch.testing.assert_close(out, expected, rtol=0, atol=0, equal_nan=True)
+    op = MaxPool2dFwdOp(kernel_size=kernel, stride=stride, padding=padding)
+    check(MaxPoolWorkload(2, kernel, stride, padding, 1, False, dtype), op, x)
 
 
 @pytest.mark.parametrize(
@@ -2566,10 +2542,9 @@ def test_max_pool2d_indices_windows_read_into_registers(
     if fill == "nan":
         x.view(-1)[::97] = float("nan")
         x.view(-1)[1::97] = float("nan")
-    out, indices = MaxPool2dIndicesFwdOp(kernel_size=kernel, stride=stride, padding=padding)(x)
-    expected, expected_indices = F.max_pool2d(x, kernel, stride, padding, return_indices=True)
-    torch.testing.assert_close(out, expected, rtol=0, atol=0, equal_nan=True)
-    assert torch.equal(indices, expected_indices)
+    op = MaxPool2dIndicesFwdOp(kernel_size=kernel, stride=stride, padding=padding)
+    workload = MaxPoolWorkload(2, kernel, stride, padding, 1, False, dtype, return_indices=True)
+    check(workload, op, x)
 
 
 class MeanPoolingFixture(FixtureBase):

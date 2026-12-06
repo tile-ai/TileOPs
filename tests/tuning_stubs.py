@@ -75,3 +75,38 @@ def check_sweep_fails_without_reading(monkeypatch, op, kernel) -> None:
     with pytest.raises(cupti.CUPTIError, match="unavailable"):
         op.request_tune()
     assert not published
+
+
+def sweep_tests(cases: list) -> tuple:
+    """Sweep tests over `(kernel_type, serve)` cases; `serve()` returns a warmed op."""
+
+    def served(kernel_type: type, serve) -> tuple:
+        op = serve()
+        (kernel,) = op.iter_kernels()
+        assert type(kernel) is kernel_type
+        return op, kernel
+
+    def test_a_linear_attention_sweep_keeps_the_lowest_busy_reading(
+        monkeypatch, kernel_type, serve
+    ) -> None:
+        """Every candidate is read by the tuner's reading, and the lowest reading is published."""
+        check_sweep_keeps_lowest_reading(monkeypatch, *served(kernel_type, serve))
+
+    def test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken(
+        monkeypatch, kernel_type, serve
+    ) -> None:
+        """A loop skips a candidate that fails, but not a reading the collector failed to take."""
+        check_sweep_fails_without_reading(monkeypatch, *served(kernel_type, serve))
+
+    marks = (
+        pytest.mark.parametrize(("kernel_type", "serve"), cases),
+        pytest.mark.in_tree_kernels,
+        pytest.mark.smoke,
+    )
+    tests = (
+        test_a_linear_attention_sweep_keeps_the_lowest_busy_reading,
+        test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken,
+    )
+    for mark in marks:
+        tests = tuple(mark(test) for test in tests)
+    return tests

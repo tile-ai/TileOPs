@@ -237,15 +237,15 @@ _BLOCKERS: dict[torch.device, Any] = {}
 def _bench_kernel(
     device: torch.device,
     fn: Callable,
-    args: tuple[Any, ...] = (),
-    dry_run_ms: float = DRY_RUN_MS,
-    repeat_ms: float = REPEAT_MS,
-    max_iters: int = _MAX_ITERS,
-    min_iters: int = _MIN_ITERS,
-    count_copies: bool = False,
-    allow_events_fallback: bool | None = None,
-    reset: Callable[[], None] | None = None,
-    start_block: int | None = None,
+    args: tuple[Any, ...],
+    dry_run_ms: float,
+    repeat_ms: float,
+    max_iters: int,
+    min_iters: int,
+    count_copies: bool,
+    allow_events_fallback: bool | None,
+    reset: Callable[[], None] | None,
+    start_block: int | None,
 ) -> list[Sample]:
     allow_fallback = (
         events_fallback_allowed if allow_events_fallback is None else allow_events_fallback
