@@ -6,12 +6,14 @@ from tileops._kernels.constants import LOG2E
 
 __all__ = [
     "finite_max_floor",
+    "make_add_partial_sums",
     "make_apply_softcap",
     "make_dense_sink_scale",
     "make_online_softmax",
     "make_online_softmax_with_mask_guard",
     "make_rescale",
     "make_sink_scale",
+    "make_ws_online_softmax",
 ]
 
 
@@ -137,6 +139,55 @@ def make_online_softmax_with_mask_guard(scale, accum_dtype, block_rows, block_co
             logsum[i] = logsum[i] * scores_scale[i] + scores_sum[i]
 
     return online_softmax
+
+
+def make_ws_online_softmax(block_rows, block_cols, exp_scores=True):
+    """Create the lazy-rescale online softmax step of a warp-specialized consumer.
+
+    The macro folds a WGMMA score tile into the running maximum ``sm``, sets ``alpha`` to the
+    factor that rescales earlier tiles, and leaves the tile's probabilities in ``acc_s``; the
+    caller adds the row sums. ``item_scale`` converts raw scores to base-2 logits and may change
+    between work items. The maximum moves only when it grows by more than ``8 / item_scale``,
+    so most tiles skip the output rescale. ``exp_scores=False`` leaves the exponent to the
+    caller, for a kernel that subtracts a guarded maximum.
+    """
+
+    @T.macro
+    def ws_online_softmax(acc_s, sm, smp, alpha, red, item_scale):
+        T.copy(sm, smp)
+        # Per-thread partial maxima over the column groups, then one cross-thread reduce.
+        T.reduce_max(T.reshape(acc_s, [block_rows, block_cols // 8, 8]), red, dim=1, clear=True)
+        T.reduce_max(red, sm, dim=1, clear=False, batch=2)
+        for i in T.Parallel(block_rows):
+            sm[i] = T.if_then_else((sm[i] - smp[i]) * item_scale > 8.0, sm[i], smp[i])
+            alpha[i] = 1.0
+            if sm[i] != smp[i]:
+                alpha[i] = T.exp2(smp[i] * item_scale - sm[i] * item_scale)
+        if exp_scores:
+            for i, j in T.Parallel(block_rows, block_cols):
+                acc_s[i, j] = T.exp2(acc_s[i, j] * item_scale - sm[i] * item_scale)
+
+    return ws_online_softmax
+
+
+def make_add_partial_sums(block_rows, block_cols):
+    """Create a T.macro that adds a probability tile to per-thread partial row sums.
+
+    Column ``j`` of the ``[block_rows, 16]`` fragment ``lp`` sums score columns ``j``,
+    ``j + 16``, ..., which the WGMMA accumulator layout keeps in one thread, so no step
+    reduces across threads. A given ``alpha`` first rescales ``lp`` row by row.
+    """
+
+    @T.macro
+    def add_partial_sums(acc_s, lp, alpha=None):
+        if alpha is not None:
+            for i, j in T.Parallel(block_rows, 16):
+                lp[i, j] *= alpha[i]
+        for t in T.unroll(block_cols // 16):
+            for i, j in T.Parallel(block_rows, 16):
+                lp[i, j] += acc_s[i, j + t * 16]
+
+    return add_partial_sums
 
 
 def make_apply_softcap(score_scale, softcap, accum_dtype, block_rows, block_cols):

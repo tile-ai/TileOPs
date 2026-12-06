@@ -6,7 +6,6 @@ the likeliest still in L2.
 """
 
 import math
-import operator
 
 import tilelang
 import tilelang.language as T
@@ -15,10 +14,10 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry
+from tileops._kernels.norm._config import block_sum
 from tileops._kernels.norm.call_spec import LayerNormCall, RMSNormCall, whole_row_scale_refusal
 from tileops._kernels.norm.rms_norm import _RMSNormRowsKernel
 from tileops._kernels.tiling import ALIGNMENT, align_up
-from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
 
 __all__ = ["RMSNormStreamingKernel"]
@@ -70,13 +69,7 @@ def _rms_norm_streaming_kernel(M, N, eps, dtype, has_weight, ctas):
                         for j in T.unroll(accesses * vec):
                             v = T.cast(held[j], "float32")
                             acc[0] += v * v
-                    warp_reduce(acc, operator.add)
-                    if tx % WARP_LANES == 0:
-                        warp_sums[step % 2, tx // WARP_LANES] = acc[0]
-                    T.sync_threads()
-                    total[0] = T.cast(0, "float32")
-                    for w in T.unroll(warps):
-                        total[0] += warp_sums[step % 2, w]
+                    block_sum(acc, total, warp_sums, tx, warps, row=step % 2)
                     rrms = T.rsqrt(total[0] / float(N) + eps)
 
                     for t_back in T.serial(tiles):

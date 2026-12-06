@@ -35,7 +35,11 @@ from tileops._kernels.linear_attention.channel_gate import (
 )
 from tileops._kernels.linear_attention.chunk_inverse import inverse_program
 from tileops._kernels.linear_attention.chunk_plan import fp32_exponent_range
-from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS, step_size
+from tileops._kernels.linear_attention.prefill_common import (
+    L2NORM_EPS,
+    locate_chunk,
+    step_size,
+)
 from tileops._kernels.state_pool import state_row
 
 __all__ = [
@@ -514,10 +518,6 @@ def chunk_prepare_program(
                 ih = ihv // group
                 if not single:
                     tile_cum = T.alloc_shared([num_seqs + 1], "int32")
-                    lo = T.alloc_local([1], "int32")
-                    hi = T.alloc_local([1], "int32")
-                    seq = T.alloc_local([1], "int32")
-                    first = T.alloc_local([1], "int32")
 
                 qa_s = T.alloc_shared([BT, K], dtype)
                 ka_s = T.alloc_shared([BT, K], dtype)
@@ -566,11 +566,9 @@ def chunk_prepare_program(
                             dec[ic, ihv, j] = 1.0
                         # Uniform across the CTA: no thread may reach the body barriers.
                         T.call_extern("handle", "tileops::kda_empty_chunk_exit")
-                    tiling.decode(T.min(ic, live - 1), tile_cum, lo, hi, seq, first)
-                    bos = T.cast(cu_seqlens[seq[0]], "int32") + first[0]
-                    rows = T.if_then_else(
-                        ic < live, T.min(BT, T.cast(cu_seqlens[seq[0] + 1], "int32") - bos), 0
-                    )
+                    located = locate_chunk(tiling, T.min(ic, live - 1), cu_seqlens, tile_cum)
+                    bos = located[0]
+                    rows = T.if_then_else(ic < live, T.min(BT, located[1] - bos), 0)
 
                 if centred:
                     flag[0] = 0
@@ -1408,10 +1406,6 @@ def chunk_output_program(
         ):
             with T.Kernel(num_chunks, HV, threads=threads) as (ic, ihv):
                 tile_cum = T.alloc_shared([num_seqs + 1], "int32")
-                lo = T.alloc_local([1], "int32")
-                hi = T.alloc_local([1], "int32")
-                seq = T.alloc_local([1], "int32")
-                first = T.alloc_local([1], "int32")
                 qg_s = T.alloc_shared([BT, K], dtype)
                 h_s = T.alloc_shared([K, V], dtype)
                 a_s = T.alloc_shared([BT, BT], dtype)
@@ -1421,11 +1415,9 @@ def chunk_output_program(
                 tiling.cumsum_offsets(cu_seqlens, tile_cum)
                 # A CTA past the last real chunk decodes the last one and holds no row.
                 live = tile_cum[num_seqs]
-                tiling.decode(T.min(ic, live - 1), tile_cum, lo, hi, seq, first)
-                bos = T.cast(cu_seqlens[seq[0]], "int32") + first[0]
-                rows = T.if_then_else(
-                    ic < live, T.min(BT, T.cast(cu_seqlens[seq[0] + 1], "int32") - bos), 0
-                )
+                located = locate_chunk(tiling, T.min(ic, live - 1), cu_seqlens, tile_cum)
+                bos = located[0]
+                rows = T.if_then_else(ic < live, T.min(BT, located[1] - bos), 0)
                 chunk = T.min(ic, live - 1)
 
                 for i, j in T.Parallel(BT, K):

@@ -3,7 +3,16 @@
 import tilelang.language as T
 import torch
 
-__all__ = ["INV_QMAX", "SCALE_UP", "SMALL_SCALE", "abs_bits", "quantize", "widen"]
+__all__ = [
+    "INV_QMAX",
+    "SCALE_UP",
+    "SMALL_SCALE",
+    "abs_bits",
+    "fold_word_max",
+    "merge_word_max",
+    "quantize",
+    "widen",
+]
 
 # torch's ``amax / 127`` multiplies by this float32 reciprocal, since the divisor is a CPU
 # scalar; a kernel's scale is that product so that ``q`` divides by the reference's scale.
@@ -20,6 +29,23 @@ def abs_bits(value):
     """``|value|`` of a float32 as its int32 bit pattern, which orders as the magnitude does
     and puts a NaN above every number."""
     return T.reinterpret(T.abs(value), "int32")
+
+
+@T.macro
+def fold_word_max(acc, bits, per_word: int):
+    """Fold the element magnitudes of a 32-bit word, *bits*, into ``acc[0]``: per 16-bit half
+    where the word holds two elements."""
+    if per_word == 2:
+        acc[0] = T.call_extern("uint32", "__vmaxu2", acc[0], bits)
+    else:
+        acc[0] = T.max(acc[0], bits)
+
+
+@T.macro
+def merge_word_max(acc, per_word: int):
+    """Leave in ``acc[0]`` the larger of its two 16-bit halves where a word holds two elements."""
+    if per_word == 2:
+        acc[0] = T.max(acc[0] & T.uint32(0xFFFF), acc[0] >> T.uint32(16))
 
 
 def quantize(value, scale, rcp, clamp: bool = False):

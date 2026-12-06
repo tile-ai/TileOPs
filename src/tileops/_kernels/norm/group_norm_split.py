@@ -8,7 +8,6 @@ the device.
 
 import functools
 import math
-import operator
 from collections.abc import Callable
 
 import tilelang
@@ -19,36 +18,16 @@ from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.norm._config import (
+    block_sum,
     read_first,
     row_padding,
     select_row_config_by_width,
 )
 from tileops._kernels.norm.call_spec import GroupNormCall, GroupNormFwdInterface
 from tileops._kernels.norm.group_norm import GroupNormKernel
-from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
 
 __all__ = ["GroupNormSplitKernel"]
-
-
-def _block_sum(threads):
-    """A macro ``(value, sums, slots, phase, tx, total)`` summing ``value[:sums]`` across a block
-    of *threads* into ``total``, through the shared rows of *slots* from *phase* on."""
-    warps = threads // WARP_LANES
-
-    @T.macro
-    def block_sum(value, sums, slots, phase, tx, total):
-        warp_reduce(value, operator.add, sums)
-        if tx % WARP_LANES == 0:
-            for s in T.unroll(sums):
-                slots[phase + s, tx // WARP_LANES] = value[s]
-        T.sync_threads()
-        for s in T.unroll(sums):
-            total[s] = T.cast(0, "float32")
-            for w in T.unroll(warps):
-                total[s] += slots[phase + s, w]
-
-    return block_sum
 
 
 @target_cache(maxsize=32)
@@ -65,7 +44,7 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
     def stats(threads, accesses):
         piece = threads * accesses * vec
         pieces = -(-D // piece)
-        block_sum = _block_sum(threads)
+        warps = threads // WARP_LANES
 
         @T.prim_func
         def main(
@@ -94,7 +73,7 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
                     if start + (a * threads + tx) * vec < D:
                         for i in T.unroll(vec):
                             value[0] += T.cast(held[a * vec + i], accum_dtype) - lead[0]
-                block_sum(value, 1, warp_sums, 0, tx, total)
+                block_sum(value, total, warp_sums, tx, warps, 1, row=0)
                 ref = lead[0] + total[0] / count
                 value[0] = T.cast(0, accum_dtype)
                 value[1] = T.cast(0, accum_dtype)
@@ -104,7 +83,7 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
                             d = T.cast(held[a * vec + i], accum_dtype) - ref
                             value[0] += d
                             value[1] += d * (d * (1.0 / D))
-                block_sum(value, 2, warp_sums, 1, tx, total)
+                block_sum(value, total, warp_sums, tx, warps, 2, row=1)
                 if tx == 0:
                     piece_ref[row, p] = ref
                     piece_centre[row, p] = total[0] / count
@@ -116,7 +95,7 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
     @tilelang.jit
     def merge(threads, piece):
         pieces = -(-D // piece)
-        block_sum = _block_sum(threads)
+        warps = threads // WARP_LANES
 
         @T.prim_func
         def main(
@@ -141,7 +120,7 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
                     q = k * threads + tx
                     if q < pieces:
                         value[0] += piece_ref[row, q] - piece_ref[row, 0]
-                block_sum(value, 1, warp_sums, 0, tx, total)
+                block_sum(value, total, warp_sums, tx, warps, 1, row=0)
                 ref = piece_ref[row, 0] + total[0] * (1.0 / pieces)
                 # Chan's merge: the row mean weights each piece by its length, and the
                 # spread of the piece means about it joins the pieces' own.
@@ -151,7 +130,7 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
                     if q < pieces:
                         length = T.cast(T.min(piece, D - q * piece), accum_dtype)
                         value[0] += length * ((piece_ref[row, q] - ref) + piece_centre[row, q])
-                block_sum(value, 1, warp_sums, 1, tx, total)
+                block_sum(value, total, warp_sums, tx, warps, 1, row=1)
                 centre = total[0] * (1.0 / D)
                 value[0] = T.cast(0, accum_dtype)
                 for k in T.serial(T.ceildiv(pieces, threads)):
@@ -160,7 +139,7 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
                         length = T.cast(T.min(piece, D - q * piece), accum_dtype)
                         d = (piece_ref[row, q] - ref) + piece_centre[row, q] - centre
                         value[0] += piece_m2[row, q] + (length * (1.0 / D)) * d * d
-                block_sum(value, 1, warp_sums, 2, tx, total)
+                block_sum(value, total, warp_sums, tx, warps, 1, row=2)
                 rstd[0] = T.rsqrt(total[0] + eps)
                 if tx == 0:
                     row_ref[row] = ref

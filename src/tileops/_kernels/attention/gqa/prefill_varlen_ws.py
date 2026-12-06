@@ -9,8 +9,10 @@ from tileops._csrc import csrc_include
 from tileops._kernels.attention.call_spec import ATTENTION_DTYPES
 from tileops._kernels.attention.online_softmax import (
     finite_max_floor,
+    make_add_partial_sums,
     make_apply_softcap,
     make_sink_scale,
+    make_ws_online_softmax,
 )
 from tileops._kernels.attention.varlen import VarlenKernel
 from tileops._kernels.attention.varlen_rope import make_varlen_query_rope
@@ -290,16 +292,7 @@ def _gqa_prefill_varlen_ws_kernel(
             buf.access_ptr("r", offset=offset),
         )
 
-    @T.macro
-    def add_partial_sums(acc_s, lp, alpha=None):
-        """lp (first times alpha a row) plus a tile's probabilities: column j of lp sums score
-        columns j, j + 16, ..., which the WGMMA accumulator layout keeps in one thread."""
-        if alpha is not None:
-            for i, j in T.Parallel(half, 16):
-                lp[i, j] *= alpha[i]
-        for t in T.unroll(block_n // 16):
-            for i, j in T.Parallel(half, 16):
-                lp[i, j] += acc_s[i, j + t * 16]
+    add_partial_sums = make_add_partial_sums(half, block_n)
 
     @T.macro
     def scale_out(acc_o, acc_e, alpha):
@@ -348,27 +341,14 @@ def _gqa_prefill_varlen_ws_kernel(
                 visible = visible & (key0 + j <= position(row, qpos, i) + offset + window_right)
             acc_s[i, j] = T.if_then_else(visible, acc_s[i, j], -T.infinity(accum))
 
-    @T.macro
-    def row_max(acc_s, red, sm):
-        """sm = max(sm, row max): per-thread partials over the 16 column groups, then one
-        cross-thread reduce."""
-        T.reduce_max(T.reshape(acc_s, [half, block_n // 8, 8]), red, dim=1, clear=True)
-        T.reduce_max(red, sm, dim=1, clear=False, batch=2)
+    ws_online_softmax = make_ws_online_softmax(half, block_n)
 
     @T.macro
     def softmax_step(acc_s, sm, smp, alpha, ss, red):
         """Fold one score tile into the running max, rescale factor, and row sums."""
         if use_softcap:
             apply_softcap(acc_s)
-        T.copy(sm, smp)
-        row_max(acc_s, red, sm)
-        for i in T.Parallel(half):
-            sm[i] = T.if_then_else((sm[i] - smp[i]) * scale > 8.0, sm[i], smp[i])
-            alpha[i] = 1.0
-            if sm[i] != smp[i]:
-                alpha[i] = T.exp2(smp[i] * scale - sm[i] * scale)
-        for i, j in T.Parallel(half, block_n):
-            acc_s[i, j] = T.exp2(acc_s[i, j] * scale - sm[i] * scale)
+        ws_online_softmax(acc_s, sm, smp, alpha, red, scale)
         if shared_p:
             add_partial_sums(acc_s, ss, alpha)
         else:

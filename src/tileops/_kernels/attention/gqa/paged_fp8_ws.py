@@ -12,7 +12,11 @@ from tileops._kernels.attention.call_spec import (
     GQAPagedFwdInterface,
 )
 from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
-from tileops._kernels.attention.online_softmax import make_apply_softcap
+from tileops._kernels.attention.online_softmax import (
+    make_add_partial_sums,
+    make_apply_softcap,
+    make_ws_online_softmax,
+)
 from tileops._kernels.attention.ws_schedule import claim_work
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
@@ -129,31 +133,18 @@ def _gqa_paged_fp8_ws_kernel(
         for i, j in T.Parallel(half, block_n):
             acc_s[i, j] *= qk_descale
 
+    ws_online_softmax = make_ws_online_softmax(half, block_n)
+
     @T.macro
     def softmax_step(acc_s, sm, smp, alpha, ss, red, item_scale, row_sums=True):
         """Fold one score tile into the running max, rescale factor, and row sums."""
         if use_softcap:
             apply_softcap(acc_s)
-        T.copy(sm, smp)
-        T.reduce_max(T.reshape(acc_s, [half, block_n // 8, 8]), red, dim=1, clear=True)
-        T.reduce_max(red, sm, dim=1, clear=False, batch=2)
-        for i in T.Parallel(half):
-            sm[i] = T.if_then_else((sm[i] - smp[i]) * item_scale > 8.0, sm[i], smp[i])
-            alpha[i] = 1.0
-            if sm[i] != smp[i]:
-                alpha[i] = T.exp2(smp[i] * item_scale - sm[i] * item_scale)
-        for i, j in T.Parallel(half, block_n):
-            acc_s[i, j] = T.exp2(acc_s[i, j] * item_scale - sm[i] * item_scale)
+        ws_online_softmax(acc_s, sm, smp, alpha, red, item_scale)
         if row_sums:
             T.reduce_sum(acc_s, ss, dim=1, batch=2)
 
-    @T.macro
-    def add_partial_sums(acc_s, lp):
-        """Add a tile's probabilities to lp: column j sums score columns j, j + 16, ...,
-        which one thread holds."""
-        for t in T.unroll(block_n // 16):
-            for i, j in T.Parallel(half, 16):
-                lp[i, j] += acc_s[i, j + t * 16]
+    add_partial_sums = make_add_partial_sums(half, block_n)
 
     @T.macro
     def kv_step(

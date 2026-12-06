@@ -12,7 +12,11 @@ from tilelang.layout import make_swizzled_layout
 from tileops._csrc import csrc_include
 from tileops._kernels.attention.call_spec import AttentionCall, GQADenseFwdInterface
 from tileops._kernels.attention.gqa.dense_rope import make_dense_qk_rope_preprocessor
-from tileops._kernels.attention.online_softmax import make_apply_softcap, make_dense_sink_scale
+from tileops._kernels.attention.online_softmax import (
+    make_add_partial_sums,
+    make_apply_softcap,
+    make_dense_sink_scale,
+)
 from tileops._kernels.build_target import (
     CUDA_COMPILE_FLAGS,
     chain_cuda_postproc,
@@ -676,17 +680,7 @@ def _gqa_dense_ws_persistent_kernel(
         B, H, block_M, block_N, is_causal, num_ctas, seq_len_q, seq_len_kv, 1
     )
 
-    @T.macro
-    def add_partial_sums(acc_s, lp):
-        """Add a tile's probabilities to each thread's partial row sums.
-
-        The first 16 columns of ``lp`` hold them: column j sums the score columns j, j + 16,
-        ..., which the WGMMA accumulator layout keeps in one thread, so no step reduces across
-        threads.
-        """
-        for t in T.unroll(block_N // 16):
-            for i, j in T.Parallel(half, 16):
-                lp[i, j] += acc_s[i, j + t * 16]
+    add_partial_sums = make_add_partial_sums(half, block_N)
 
     @T.macro
     def kv_step(
@@ -729,9 +723,7 @@ def _gqa_dense_ws_persistent_kernel(
         for i, j in T.Parallel(half, block_N):
             acc_s[i, j] = T.exp2(acc_s[i, j] * scale - sm[i] * scale)
         if not use_ones:
-            for i, j in T.Parallel(half, 16):
-                lp[i, j] *= alpha[i]
-            add_partial_sums(acc_s, lp)
+            add_partial_sums(acc_s, lp, alpha)
         # A post-processing pass stores a few probabilities here, keeping their exponentials
         # ahead of the wait below; ptxas otherwise hoists the wait above all of them.
         T.call_extern(

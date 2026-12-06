@@ -21,7 +21,6 @@ from tileops._kernels.gemm.common import (
     CONSUMER_BAR_WG0,
     CONSUMER_BAR_WG1,
     GEMMOutputMixin,
-    grouped_rows,
     narrow_grid,
     narrow_grid_tile,
     native_acc_layout,
@@ -44,7 +43,7 @@ from tileops._kernels.gemm.heuristics import (
     two_row_gemv_wins,
 )
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops._kernels.tiling import align_up
+from tileops._kernels.tiling import align_up, grouped_tile_id
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
 from tileops.trace import is_traced, trace
@@ -1073,14 +1072,14 @@ def _gemm_coop2_swap_kernel(
         @T.macro
         def run_tile(flat_id, mt, nt, run):
             first, row0, blocks, per_row, col0, width, narrow = run
-            grouped_rows(
+            grouped_tile_id(
                 flat_id - first,
                 mt,
                 nt,
-                rows=blocks,
-                cols=per_row,
-                row0=row0,
                 group_size_m=group_size_m,
+                num_pid_m=blocks,
+                num_pid_n=per_row,
+                row0=row0,
             )
             nt[0] = col0 + nt[0] * width
             nt[1] = narrow
@@ -1099,8 +1098,8 @@ def _gemm_coop2_swap_kernel(
             if narrow_n:
                 mixed_tile(flat_id, mt, nt, segs)
             else:
-                grouped_rows(
-                    flat_id, mt, nt, rows=rows, cols=cols, row0=0, group_size_m=group_size_m
+                grouped_tile_id(
+                    flat_id, mt, nt, group_size_m=group_size_m, num_pid_m=rows, num_pid_n=cols
                 )
                 nt[0] = nt[0] * block_n
 

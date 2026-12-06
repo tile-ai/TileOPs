@@ -2,7 +2,27 @@
 
 import tilelang.language as T
 
-__all__ = ["inverse_program"]
+__all__ = ["inverse_program", "substitute_diagonal"]
+
+
+@T.macro
+def substitute_diagonal(lane, block_size, chunk_size, x, coefficient, inverse, column, dtype):
+    """Column ``lane % block_size`` of the inverse of diagonal block ``lane // block_size``,
+    by forward substitution in float32 registers *x*, stored to ``inverse[:, column]``.
+
+    ``coefficient(base, row, prior)`` is the block's strictly lower entry at *row*, *prior*,
+    already negated, for the block whose first row is *base*.
+    """
+    if lane < chunk_size:
+        base = lane // block_size * block_size
+        for row in T.unroll(block_size):
+            value = T.alloc_var("float32")
+            value = T.if_then_else(row == lane % block_size, T.float32(1.0), T.float32(0.0))
+            for prior in T.unroll(row):
+                value += coefficient(base, row, prior) * x[prior]
+            x[row] = value
+            inverse[base + row, column] = T.cast(value, dtype)
+    T.sync_threads()
 
 
 def inverse_program(*, chunk_size, block_size, threads, dtype, output_offset=0, seeded=False):
@@ -20,22 +40,16 @@ def inverse_program(*, chunk_size, block_size, threads, dtype, output_offset=0, 
     def diagonal(coeff, inverse):
         x = T.alloc_local([block_size], "float32")
         lane = T.get_thread_binding()
-        if lane < chunk_size:
-            block = lane // block_size
-            col = lane % block_size
-            for row in T.unroll(block_size):
-                value = T.alloc_var("float32")
-                value = T.if_then_else(row == col, T.float32(1.0), T.float32(0.0))
-                for prior in T.unroll(row):
-                    value += (
-                        T.cast(
-                            coeff[block * block_size + row, block * block_size + prior], "float32"
-                        )
-                        * x[prior]
-                    )
-                x[row] = value
-                inverse[block * block_size + row, lane + output_offset] = T.cast(value, dtype)
-        T.sync_threads()
+        substitute_diagonal(
+            lane,
+            block_size,
+            chunk_size,
+            x,
+            lambda base, row, prior: T.cast(coeff[base + row, base + prior], "float32"),
+            inverse,
+            lane + output_offset,
+            dtype,
+        )
 
     levels = (chunk_size // block_size - 1).bit_length()
 

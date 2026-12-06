@@ -10,7 +10,7 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
-from tileops._kernels.norm._config import rms_scale
+from tileops._kernels.norm._config import block_sum, rms_scale
 from tileops._kernels.norm.call_spec import RMSNormCall, RMSNormFwdInterface
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
@@ -62,14 +62,10 @@ def _rms_norm_grouped_kernel(n, group, eps, dtype, zero_centered, has_weight):
                 for i in T.unroll(steps * vec):
                     value = T.cast(held[i], "float32")
                     total[0] += value * value
-                warp_reduce(total, operator.add)
                 if warps > 1:
-                    if tx % WARP_LANES == 0:
-                        partial[tx // WARP_LANES] = total[0]
-                    T.sync_threads()
-                    total[0] = T.float32(0)
-                    for w in T.unroll(warps):
-                        total[0] += partial[w]
+                    block_sum(total, total, partial, tx, warps)
+                else:
+                    warp_reduce(total, operator.add)
                 inv = T.rsqrt(total[0] / T.float32(group) + T.float32(eps))
                 for k in T.unroll(steps):
                     col = (k * threads + tx) * vec
