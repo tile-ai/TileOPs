@@ -16,7 +16,7 @@ from tileops._kernels.attention.online_softmax import (
 )
 from tileops._kernels.attention.varlen import VarlenKernel
 from tileops._kernels.attention.varlen_rope import make_varlen_query_rope
-from tileops._kernels.attention.ws_schedule import claim_work
+from tileops._kernels.attention.ws_schedule import claim_work, release_work, stop_consumers
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
@@ -1018,14 +1018,8 @@ def _gqa_prefill_varlen_ws_kernel(
             claim_work(Sched, lane, work)
 
         # Stop the consumers, then leave the counters zeroed for the next launch.
-        T.mbarrier_wait_parity(qfree[loaded % 2], ((loaded // 2) % 2) ^ 1)
-        item_slot[loaded % 2, meta_count] = -1
-        T.mbarrier_arrive(q_bar[loaded % 2])
-        if lane == 0:
-            finished = T.atomic_add(Sched[1], 1, return_prev=True)
-            if finished == num_ctas - 1:
-                Sched[0] = 0
-                Sched[1] = 0
+        stop_consumers(qfree, q_bar, item_slot, loaded, 2, meta_count)
+        release_work(Sched, lane, num_ctas)
 
     @T.macro
     def producer(
