@@ -37,6 +37,11 @@ def _blank(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)
 
 
+def code_text(source: str) -> str:
+    """*source* with comments, string and character literals and preprocessor lines blanked."""
+    return _TOKEN.sub(lambda match: _blank(match.group()), source)
+
+
 def findings(path: Path) -> list[str]:
     """Return one ``path:line: message`` per violation in the header at *path*."""
     source = path.read_text(encoding="utf-8")
@@ -45,18 +50,12 @@ def findings(path: Path) -> list[str]:
     def report(offset: int, message: str) -> None:
         out.append(f"{relative(path)}:{source.count(chr(10), 0, offset) + 1}: {message}")
 
-    code_parts = []
-    last = 0
     for match in _TOKEN.finditer(source):
-        code_parts.append(source[last : match.start()])
         if match.lastgroup == "directive":
             define = _DEFINE.match(match.group().strip())
             if define and not define.group(1).startswith("TILEOPS_"):
                 report(match.start(), f"macro {define.group(1)} lacks the TILEOPS_ prefix")
-        code_parts.append(_blank(match.group()))
-        last = match.end()
-    code_parts.append(source[last:])
-    code = "".join(code_parts)
+    code = code_text(source)
 
     # A macro body expands into code, so it is held to the same names as code.
     directives = "".join(
