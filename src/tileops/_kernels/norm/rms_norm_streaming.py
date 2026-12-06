@@ -13,9 +13,8 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Entry
 from tileops._kernels.norm._config import block_sum
-from tileops._kernels.norm.call_spec import LayerNormCall, RMSNormCall, whole_row_scale_refusal
+from tileops._kernels.norm.call_spec import RMSNormCall
 from tileops._kernels.norm.rms_norm import _RMSNormRowsKernel
 from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._utils import WARP_LANES
@@ -102,18 +101,11 @@ class RMSNormStreamingKernel(_RMSNormRowsKernel):
 
     @classmethod
     def refusal(cls, call: RMSNormCall) -> "str | None":
-        if (reason := whole_row_scale_refusal(call)) is not None:
-            return reason
         element_bytes = call.dtype.itemsize
         budget = call.smem_budget
         if align_up(call.n, ALIGNMENT) * element_bytes <= budget:
             return f"a row of {call.n} elements fits the {budget}-byte shared memory of a block"
         return super().refusal(call)
-
-    @classmethod
-    def entry_for(cls, call: LayerNormCall) -> Entry:
-        identity = (call.n, call.eps, call.dtype)
-        return identity, lambda: cls(*identity)
 
     @property
     def default_config(self) -> dict:

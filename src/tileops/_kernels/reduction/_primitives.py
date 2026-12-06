@@ -27,10 +27,9 @@ from tileops._kernels.constants import (
 )
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.streaming_load import load16
-from tileops._kernels.tiling import ALIGNMENT, align_up
+from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
-from tileops.manifest.primitives import ceil_div
 
 __all__ = [
     "AUTOTUNE_THREADS",
@@ -760,10 +759,8 @@ class _LeadingAxisReducePolicy:
     """Launch heuristics for reductions down contiguous leading axes.
 
     The column tile ``threads * cols_per_thread`` is what a block reads from
-    one row, and 512 columns is flat across the shapes this serves; how that
-    tile is divided is not. Sixty-four lanes reading eight columns each leaves
-    a block too narrow to cover the read's latency, and costs several times
-    what 256 lanes reading two costs at the same tile, split count and grid.
+    one row. It is divided over many lanes reading few columns each: a block
+    of few lanes is too narrow to cover the read's latency.
     """
 
     cols_per_thread: int = 2

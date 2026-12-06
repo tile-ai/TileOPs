@@ -27,9 +27,8 @@ from tileops._kernels.reduction._primitives import (
 )
 from tileops._kernels.reduction.call_spec import ArgreduceCall, ArgreduceFwdInterface
 from tileops._kernels.streaming_load import load16
-from tileops._kernels.tiling import align_up
+from tileops._kernels.tiling import align_up, ceil_div
 from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
-from tileops.manifest.primitives import ceil_div
 
 __all__ = ["ArgreduceKernel", "ArgreduceSplitKernel", "ArgreduceStridedKernel"]
 
@@ -545,15 +544,6 @@ class _ArgreduceKernelBase(Kernel, ArgreduceFwdInterface):
 
     def __init__(self, call: ArgreduceCall):
         super().__init__(device_index=call.device_index)
-        if call.op_kind not in ("argmax", "argmin"):
-            raise ValueError(
-                f"Unsupported op_kind '{call.op_kind}'. Expected one of ['argmax', 'argmin']."
-            )
-        if call.n <= 0:
-            raise ValueError(
-                "Reduction dimension is empty (N=0). "
-                "argmax/argmin over an empty dimension is undefined."
-            )
         self.M = call.m
         self.N = call.n
         self.op_kind = call.op_kind
@@ -594,9 +584,6 @@ class _ArgreduceKernelBase(Kernel, ArgreduceFwdInterface):
         """
         self._require_devices(x=x)
         in_shape = tuple(x.shape)
-        if self.M == 0:
-            empty = torch.empty((0,), dtype=torch.int64, device=x.device)
-            return restore_reduced(empty, in_shape, self.reduce_axes, self.keepdim)
         y = self._argreduce_rows(rows_for_axes(x, self.reduce_axes))
         return restore_reduced(y, in_shape, self.reduce_axes, self.keepdim)
 
@@ -677,22 +664,14 @@ class ArgreduceKernel(_ArgreduceKernelBase):
     def _argreduce_rows(self, x: torch.Tensor) -> torch.Tensor:
         return self.program(self._compile)(x)
 
-    def _compile(self, cfg: dict):
-        """The program *cfg* launches."""
-        if self._cta:
-            return self.kernel(cfg["threads"])
-        return self.kernel(cfg["block_m"], cfg["threads"])
-
 
 class ArgreduceSplitKernel(_ArgreduceKernelBase):
     """Argmax/argmin of a few long rows, each split across blocks and merged in a second launch.
 
     Splitting trades one block's serial scan for a second pass over the partials. It wins
     while the row is long enough for the scan to dominate that pass and the rows alone
-    leave the device underused. The surface this approximates is not monotonic — 4 rows of
-    8192 want the split while 16 do not — so the region is deliberately the conservative
-    one: it declines a win on a few mid-sized shapes rather than taking a loss on short
-    ones, which is where ``dim=None`` and small tensors land. The blocks per row are tuned.
+    leave the device underused. The region declines a win on some mid-sized shapes rather
+    than take a loss on short ones. The blocks per row are tuned.
     """
 
     @classmethod
@@ -786,7 +765,3 @@ class ArgreduceStridedKernel(_ArgreduceKernelBase):
         self._require_devices(x=x)
         y = self.program(self._compile)(x.reshape(-1))
         return restore_reduced(y, tuple(x.shape), self.reduce_axes, self.keepdim)
-
-    def _compile(self, cfg: dict):
-        """The program *cfg* launches."""
-        return self.kernel(cfg["block_m"], cfg["threads"])

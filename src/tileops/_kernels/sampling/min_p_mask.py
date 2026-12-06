@@ -116,10 +116,7 @@ class MinPMaskFwdKernel(Kernel, MinPMaskFwdInterface):
 
     @classmethod
     def refusal(cls, call: SamplingCall) -> str | None:
-        reason = super().refusal(call)
-        if reason is not None:
-            return reason
-        return offset_refusal(call, cls._THREADS)
+        return offset_refusal(call, cls._THREADS) or super().refusal(call)
 
     def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -154,7 +151,3 @@ class MinPMaskFwdKernel(Kernel, MinPMaskFwdInterface):
         masked = torch.empty_like(logits)
         self.program(self._compile)(logits.view(-1), min_p, partial, masked.view(-1))
         return masked
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(cfg["reg_tiles"], cfg["smem_tiles"], cfg["pace"])

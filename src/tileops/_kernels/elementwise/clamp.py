@@ -62,8 +62,8 @@ def _make_clamp_tensor_kernel(N, dtype, has_min, has_max):
     if has_min and has_max:
 
         @tilelang.jit(out_idx=[3])
-        def kernel(threads_arg, npt_arg):
-            block_size = threads_arg * npt_arg
+        def kernel(threads, num_per_thread):
+            block_size = threads * num_per_thread
 
             @T.prim_func
             def main(
@@ -72,15 +72,15 @@ def _make_clamp_tensor_kernel(N, dtype, has_min, has_max):
                 hi: T.Tensor((N,), dtype),
                 y: T.Tensor((N,), dtype),
             ):
-                with T.Kernel(T.ceildiv(N, block_size), threads=threads_arg) as bx:
+                with T.Kernel(T.ceildiv(N, block_size), threads=threads) as bx:
                     x_reg = T.alloc_fragment((block_size,), dtype)
                     lo_reg = T.alloc_fragment((block_size,), dtype)
                     hi_reg = T.alloc_fragment((block_size,), dtype)
                     T.copy(x[bx * block_size : (bx + 1) * block_size], x_reg)
                     T.copy(lo[bx * block_size : (bx + 1) * block_size], lo_reg)
                     T.copy(hi[bx * block_size : (bx + 1) * block_size], hi_reg)
-                    for i, j in T.Parallel(threads_arg, npt_arg):
-                        k = i * npt_arg + j
+                    for i, j in T.Parallel(threads, num_per_thread):
+                        k = i * num_per_thread + j
                         x_reg[k] = _clamp(x_reg[k], lo_reg[k], hi_reg[k])
                     T.copy(x_reg, y[bx * block_size : (bx + 1) * block_size])
 
@@ -89,8 +89,8 @@ def _make_clamp_tensor_kernel(N, dtype, has_min, has_max):
         return kernel
 
     @tilelang.jit(out_idx=[2])
-    def kernel(threads_arg, npt_arg):
-        block_size = threads_arg * npt_arg
+    def kernel(threads, num_per_thread):
+        block_size = threads * num_per_thread
 
         @T.prim_func
         def main(
@@ -98,13 +98,13 @@ def _make_clamp_tensor_kernel(N, dtype, has_min, has_max):
             bound: T.Tensor((N,), dtype),
             y: T.Tensor((N,), dtype),
         ):
-            with T.Kernel(T.ceildiv(N, block_size), threads=threads_arg) as bx:
+            with T.Kernel(T.ceildiv(N, block_size), threads=threads) as bx:
                 x_reg = T.alloc_fragment((block_size,), dtype)
                 bound_reg = T.alloc_fragment((block_size,), dtype)
                 T.copy(x[bx * block_size : (bx + 1) * block_size], x_reg)
                 T.copy(bound[bx * block_size : (bx + 1) * block_size], bound_reg)
-                for i, j in T.Parallel(threads_arg, npt_arg):
-                    k = i * npt_arg + j
+                for i, j in T.Parallel(threads, num_per_thread):
+                    k = i * num_per_thread + j
                     b = bound_reg[k]
                     x_reg[k] = _clamp(x_reg[k], b, None) if has_min else _clamp(x_reg[k], None, b)
                 T.copy(x_reg, y[bx * block_size : (bx + 1) * block_size])

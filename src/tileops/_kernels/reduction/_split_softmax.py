@@ -16,8 +16,7 @@ from tileops._kernels.reduction._primitives import (
     DEFAULT_THREADS,
     FRAGMENT_ELEMS_PER_THREAD,
 )
-from tileops._kernels.tiling import ALIGNMENT, align_up
-from tileops.manifest.primitives import ceil_div
+from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 
 __all__ = [
     "SPLIT_BLOCKS_PER_SM",

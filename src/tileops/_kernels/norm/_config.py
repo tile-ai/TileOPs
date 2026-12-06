@@ -26,7 +26,6 @@ __all__ = [
     "make_raw_sums_hold",
     "make_read_leads",
     "pairwise_sum",
-    "read_first",
     "rms_scale",
     "row_padding",
     "select_row_config",
@@ -193,26 +192,13 @@ def block_sum(value, total, slots, tx, warps: int, count: int = 1, row=None):
                 total[s] += slots[row + s, w]
 
 
-@T.macro
-def read_first(dst, index, element):
-    """``dst[index] = element(0)``: a row's, channel's or piece's first element, where
-    ``element(j)`` is the expression reading column *j*."""
-    dst[index] = element(0)
-
-
-def make_read_leads(block_m, rows, n):
-    """Read each row's first element, through `read_first`."""
+def make_read_leads(block_m, rows):
+    """Read each row's first element."""
 
     @T.macro
     def read_leads(x, pid_m, shift):
         for i in T.Parallel(block_m):
-            read_first(
-                shift,
-                i,
-                lambda j, i=i: T.cast(
-                    x[T.min(pid_m * block_m + i, rows - 1), T.min(j, n - 1)], "float32"
-                ),
-            )
+            shift[i] = T.cast(x[T.min(pid_m * block_m + i, rows - 1), 0], "float32")
 
     return read_leads
 

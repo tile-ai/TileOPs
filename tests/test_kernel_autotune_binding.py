@@ -50,10 +50,6 @@ class _FakeJit:
         return _FakePrimFunc()
 
 
-class _FakeAliasedJit:
-    signature = inspect.signature(lambda threads_arg, npt_arg: None)
-
-
 class _TunedKernel:
     config = {"block_m": 64, "threads": 128}
 
@@ -120,18 +116,6 @@ def test_autotune_group_seed_is_filtered_to_jit_signature():
     )
 
     assert captured == {"block_m": 1, "threads": 128}
-
-
-def test_autotune_initial_kwargs_support_common_jit_param_aliases():
-    kernel = _KernelWithRequiredTunables()
-
-    captured = kernel._call_autotuned_kernel(
-        lambda **kwargs: kwargs,
-        _FakeAliasedJit(),
-        {"threads": 128, "num_per_thread": 4},
-    )
-
-    assert captured == {"threads_arg": 128, "npt_arg": 4}
 
 
 class _KernelMissingItsDefault(_KernelWithRequiredTunables):

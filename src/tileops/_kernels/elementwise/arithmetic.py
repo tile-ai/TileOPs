@@ -533,8 +533,8 @@ def _make_lerp_tensor_kernel(N, dtype):
     """
 
     @tilelang.jit(out_idx=[3])
-    def kernel(threads_arg, npt_arg):
-        block_size = threads_arg * npt_arg
+    def kernel(threads, num_per_thread):
+        block_size = threads * num_per_thread
 
         @T.prim_func
         def main(
@@ -543,15 +543,15 @@ def _make_lerp_tensor_kernel(N, dtype):
             w: T.Tensor((N,), dtype),
             out: T.Tensor((N,), dtype),
         ):
-            with T.Kernel(T.ceildiv(N, block_size), threads=threads_arg) as bx:
+            with T.Kernel(T.ceildiv(N, block_size), threads=threads) as bx:
                 a_reg = T.alloc_fragment((block_size,), dtype)
                 b_reg = T.alloc_fragment((block_size,), dtype)
                 w_reg = T.alloc_fragment((block_size,), dtype)
                 T.copy(a[bx * block_size : (bx + 1) * block_size], a_reg)
                 T.copy(b[bx * block_size : (bx + 1) * block_size], b_reg)
                 T.copy(w[bx * block_size : (bx + 1) * block_size], w_reg)
-                for i, j in T.Parallel(threads_arg, npt_arg):
-                    k = i * npt_arg + j
+                for i, j in T.Parallel(threads, num_per_thread):
+                    k = i * num_per_thread + j
                     start = T.cast(a_reg[k], "float32")
                     end = T.cast(b_reg[k], "float32")
                     weight = T.cast(w_reg[k], "float32")

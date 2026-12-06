@@ -23,10 +23,10 @@ def _make_sinusoidal_kernel(seq_len, d_model, dtype):
     width = cols * 2
 
     @tilelang.jit(out_idx=[0])
-    def kernel(threads_arg):
+    def kernel(threads):
         @T.prim_func
         def main(out: T.Tensor((seq_len, d_model), dtype)):
-            with T.Kernel(T.ceildiv(half, cols), T.ceildiv(seq_len, rows), threads=threads_arg) as (
+            with T.Kernel(T.ceildiv(half, cols), T.ceildiv(seq_len, rows), threads=threads) as (
                 bc,
                 br,
             ):
@@ -73,16 +73,12 @@ class SinusoidalFwdKernel(GeneratorKernel, SinusoidalFwdInterface):
         self.seq_len = call.seq_len
         self.d_model = call.d_model
         self.dtype = call.dtype
-        self.output_dtype = call.dtype
         self.kernel = _make_sinusoidal_kernel(call.seq_len, call.d_model, self.dtype_str)
         self.init_config()
 
     @property
     def default_config(self):
         return {"threads": 256}
-
-    def _compile(self, cfg: dict):
-        return self.kernel(cfg["threads"])
 
     def forward(self):
         """Return the encoding in the shape the interface publishes."""

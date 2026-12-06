@@ -23,7 +23,6 @@ from tileops._kernels.norm._config import (
     fold_chains,
     make_raw_sums_hold,
     pairwise_sum,
-    read_first,
 )
 from tileops._kernels.norm.batch_norm import _BatchNormKernel, _TiledPath, _vector_elements
 from tileops._kernels.norm.call_spec import (
@@ -66,7 +65,7 @@ def _fill_absent(x: torch.Tensor, channels: int, *tensors: torch.Tensor | None) 
 @T.macro
 def read_channel_lead(x, c, lead):
     """``lead[0]``: channel *c*'s first element in fp32."""
-    read_first(lead, 0, lambda j: T.cast(x[0, c, j], "float32"))
+    lead[0] = T.cast(x[0, c, 0], "float32")
 
 
 @T.macro
@@ -545,9 +544,7 @@ def _batch_norm_fwd_train_split_kernel(
                     # The piece's first element.
                     lead = T.alloc_local([1], accum_dtype)
                     first = T.min(start, L - 1)
-                    read_first(
-                        lead, 0, lambda j: T.cast(x[first // S, bc, first % S + j], accum_dtype)
-                    )
+                    lead[0] = T.cast(x[first // S, bc, first % S], accum_dtype)
                     # Each thread's Welford/Chan statistics less a reference that moves to its
                     # running mean after every step. A fixed reduction tree: the running statistics
                     # must not depend on a merge order.
@@ -1815,7 +1812,3 @@ class BatchNormFwdTrainKernel(_BatchNormFwdTrain):
     @property
     def autotune_configs(self) -> list[dict]:
         return _TiledPath.for_length(self.L)
-
-    def _compile(self, cfg: dict):
-        """The program *cfg* tiles."""
-        return self.kernel(cfg["block_l"], cfg["threads"])

@@ -24,14 +24,6 @@ def expand_flat(t, shape):
     return t.contiguous().reshape(-1)
 
 
-def coalesce_broadcast_dims(a_shape, b_shape):
-    """Coalesce N-dim broadcast into minimal effective dimensions."""
-    out_shape, coalesced_shape, (a_strides, b_strides) = coalesce_broadcast_operands(
-        a_shape, b_shape
-    )
-    return out_shape, coalesced_shape, a_strides, b_strides
-
-
 def coalesce_broadcast_operands(*shapes):
     """Coalesce the broadcast of any number of operand shapes into minimal dimensions.
 

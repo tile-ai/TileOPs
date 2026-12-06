@@ -20,14 +20,14 @@ def _make_alibi_kernel(seq_len, num_heads, dtype):
     S2 = seq_len * seq_len
 
     @tilelang.jit(out_idx=[0])
-    def kernel(threads_arg, npt_arg):
-        block_size = threads_arg * npt_arg
+    def kernel(threads, num_per_thread):
+        block_size = threads * num_per_thread
 
         @T.prim_func
         def main(out: T.Tensor((N_total,), dtype)):
-            with T.Kernel(T.ceildiv(N_total, block_size), threads=threads_arg) as bx:
-                for i, j in T.Parallel(threads_arg, npt_arg):
-                    flat = (bx * threads_arg + i) * npt_arg + j
+            with T.Kernel(T.ceildiv(N_total, block_size), threads=threads) as bx:
+                for i, j in T.Parallel(threads, num_per_thread):
+                    flat = (bx * threads + i) * num_per_thread + j
                     if flat < N_total:
                         h = flat // S2
                         rem = flat % S2
@@ -60,16 +60,12 @@ class AlibiFwdKernel(GeneratorKernel, AlibiFwdInterface):
         self.seq_len = call.seq_len
         self.num_heads = call.num_heads
         self.dtype = call.dtype
-        self.output_dtype = call.dtype
         self.kernel = _make_alibi_kernel(call.seq_len, call.num_heads, self.dtype_str)
         self.init_config()
 
     @property
     def default_config(self):
         return {"threads": 256, "num_per_thread": 4 if self.dtype == torch.float32 else 8}
-
-    def _compile(self, cfg: dict):
-        return self.kernel(cfg["threads"], cfg["num_per_thread"])
 
     def forward(self):
         """Return the bias in the shape the interface publishes."""

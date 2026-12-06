@@ -26,7 +26,7 @@ from tileops._kernels.reduction._primitives import (
     fold_max_sum_into,
 )
 from tileops._kernels.reduction.call_spec import SoftmaxCall
-from tileops._kernels.reduction.softmax import _PlannedSoftmaxKernel
+from tileops._kernels.reduction.softmax import PlannedSoftmaxKernel
 from tileops._kernels.streaming_load import load16
 from tileops._kernels.tiling import align_up
 from tileops._kernels.warp_reduce import warp_reduce
@@ -59,10 +59,9 @@ def _softmax_on_chip_kernel(
     # The output's exponent is raised by this many before the exp2 and the result scaled
     # back by a multiply, which keeps a subnormal probability.
     exp_bias = 64
-    # A 16-bit row takes its warp's maximum before its terms, so the warp's sums add without
-    # a rescaling, which runs faster on SM90 for every 16-bit plan. An fp32 row folds the
-    # warp's (max, sum) pairs after its terms: the maximum taken first runs slower for two
-    # of its plans.
+    # Each width takes the order that runs faster for it. A 16-bit row takes its warp's
+    # maximum before its terms, so the warp's sums add without a rescaling; an fp32 row
+    # folds the warp's (max, sum) pairs after its terms.
     max_first = getattr(torch, dtype).itemsize == 2
 
     @tilelang.jit(
@@ -224,7 +223,7 @@ def _softmax_on_chip_kernel(
     return build
 
 
-class SoftmaxOnChipKernel(_PlannedSoftmaxKernel):
+class SoftmaxOnChipKernel(PlannedSoftmaxKernel):
     """Softmax / log-softmax reading each row once from registers and shared memory.
 
     A row is split across the smallest power-of-two cluster of two to eight CTAs whose
@@ -498,7 +497,7 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
     return build
 
 
-class SoftmaxClusterSplitKernel(_PlannedSoftmaxKernel):
+class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
     """Softmax of long rows, each split across a thread-block cluster in registers.
 
     Serves same-dtype softmax calls on SM90 under two plans. A handful of long rows, the

@@ -39,8 +39,8 @@ def _make_masked_fill_kernel(N, dtype, fill_value):
     fragment."""
 
     @tilelang.jit(out_idx=[2])
-    def kernel(threads_arg, npt_arg):
-        block_size = threads_arg * npt_arg
+    def kernel(threads, num_per_thread):
+        block_size = threads * num_per_thread
 
         @T.prim_func
         def main(
@@ -48,13 +48,13 @@ def _make_masked_fill_kernel(N, dtype, fill_value):
             mask: T.Tensor((N,), "uint8"),
             out: T.Tensor((N,), dtype),
         ):
-            with T.Kernel(T.ceildiv(N, block_size), threads=threads_arg) as bx:
+            with T.Kernel(T.ceildiv(N, block_size), threads=threads) as bx:
                 m_reg = T.alloc_fragment((block_size,), "uint8")
                 x_reg = T.alloc_fragment((block_size,), dtype)
                 T.copy(mask[bx * block_size : (bx + 1) * block_size], m_reg)
                 T.copy(x[bx * block_size : (bx + 1) * block_size], x_reg)
-                for i, j in T.Parallel(threads_arg, npt_arg):
-                    k = i * npt_arg + j
+                for i, j in T.Parallel(threads, num_per_thread):
+                    k = i * num_per_thread + j
                     x_reg[k] = select(m_reg[k], T.cast(fill_value, dtype), x_reg[k])
                 T.copy(x_reg, out[bx * block_size : (bx + 1) * block_size])
 
@@ -100,8 +100,8 @@ def _make_masked_fill_tensor_value_kernel(N, dtype):
     and read once before the element loop."""
 
     @tilelang.jit(out_idx=[3])
-    def kernel(threads_arg, npt_arg):
-        block_size = threads_arg * npt_arg
+    def kernel(threads, num_per_thread):
+        block_size = threads * num_per_thread
 
         @T.prim_func
         def main(
@@ -110,14 +110,14 @@ def _make_masked_fill_tensor_value_kernel(N, dtype):
             value: T.Tensor((1,), dtype),
             out: T.Tensor((N,), dtype),
         ):
-            with T.Kernel(T.ceildiv(N, block_size), threads=threads_arg) as bx:
+            with T.Kernel(T.ceildiv(N, block_size), threads=threads) as bx:
                 m_reg = T.alloc_fragment((block_size,), "uint8")
                 x_reg = T.alloc_fragment((block_size,), dtype)
                 T.copy(mask[bx * block_size : (bx + 1) * block_size], m_reg)
                 T.copy(x[bx * block_size : (bx + 1) * block_size], x_reg)
                 fv = value[0]
-                for i, j in T.Parallel(threads_arg, npt_arg):
-                    k = i * npt_arg + j
+                for i, j in T.Parallel(threads, num_per_thread):
+                    k = i * num_per_thread + j
                     x_reg[k] = select(m_reg[k], fv, x_reg[k])
                 T.copy(x_reg, out[bx * block_size : (bx + 1) * block_size])
 

@@ -142,10 +142,7 @@ class TopKMaskFwdKernel(Kernel, TopKMaskFwdInterface):
 
     @classmethod
     def refusal(cls, call: SamplingCall) -> str | None:
-        reason = super().refusal(call)
-        if reason is not None:
-            return reason
-        return row_refusal(call, cls._THREADS, cls._MAX_SLOTS)
+        return row_refusal(call, cls._THREADS, cls._MAX_SLOTS) or super().refusal(call)
 
     def __init__(self, call: SamplingCall):
         super().__init__(device_index=call.device_index)

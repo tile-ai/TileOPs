@@ -286,7 +286,3 @@ class BatchNormFwdInferKernel(
         x_ncs = x.view(x.shape[0], x.shape[1], -1)
         y = self.program(self._compile)(x_ncs, weight, bias, running_mean, running_var)
         return y.view(x.shape)
-
-    def _compile(self, cfg: dict):
-        """The program *cfg* tiles."""
-        return self.kernel(cfg["threads"], cfg["num_per_thread"], cfg["steps"])

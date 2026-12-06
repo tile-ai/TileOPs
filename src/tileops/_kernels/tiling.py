@@ -2,7 +2,14 @@
 
 import tilelang.language as T
 
-__all__ = ["ALIGNMENT", "align_up", "grouped_tile_id", "int32_index_refusal", "one_wave_divisor"]
+__all__ = [
+    "ALIGNMENT",
+    "align_up",
+    "ceil_div",
+    "grouped_tile_id",
+    "int32_index_refusal",
+    "one_wave_divisor",
+]
 
 # Element count a row is padded to before ``T.copy`` moves it through shared
 # memory: 256 elements, i.e. 512 bytes for fp16/bf16 and 1024 for fp32.
@@ -14,6 +21,13 @@ def align_up(n: int, alignment: int) -> int:
     if alignment <= 0:
         raise ValueError(f"alignment must be positive, got {alignment}")
     return ((n + alignment - 1) // alignment) * alignment
+
+
+def ceil_div(a: int, b: int) -> int:
+    """*a* / *b* rounded up, for a positive *b*."""
+    if b <= 0:
+        raise ValueError(f"ceil_div needs a positive divisor, got {b}")
+    return -(-a // b)
 
 
 def one_wave_divisor(count: int, blocks: int, num_sms: int) -> int:

@@ -251,7 +251,3 @@ class MeanPoolingFwdKernel(Kernel, MeanPoolingFwdInterface):
             x.view(call.batch_size, call.seq_len, call.heads * call.dim), cu_seqlens, chunk_indices
         )
         return pooled.view(call.batch_size, call.chunks_per_batch, call.heads, call.dim)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["bwidth"], cfg["threads"])

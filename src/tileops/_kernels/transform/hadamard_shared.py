@@ -333,10 +333,6 @@ class HadamardMultiPassKernel(HadamardKernel):
         self.kernel = None
         self.init_config()
 
-    @property
-    def default_config(self) -> dict[str, Any]:
-        return {}
-
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.numel() == 0:
             return torch.empty_like(x)

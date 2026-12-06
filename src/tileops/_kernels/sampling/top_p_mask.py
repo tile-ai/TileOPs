@@ -533,12 +533,9 @@ class TopPMaskFwdKernel(Kernel, TopPMaskFwdInterface):
 
     @classmethod
     def refusal(cls, call: SamplingCall) -> str | None:
-        reason = super().refusal(call)
-        if reason is not None:
-            return reason
         if call.dtype not in cls._KEY_BITS:
             return f"searches float16, bfloat16 and float32 keys, not {call.dtype}"
-        return offset_refusal(call, cls._THREADS)
+        return offset_refusal(call, cls._THREADS) or super().refusal(call)
 
     def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -654,7 +651,3 @@ class TopPMaskFwdKernel(Kernel, TopPMaskFwdInterface):
             ),
         )
         return masked
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(cfg["reg_tiles"], cfg["smem_tiles"], cfg["pace"])

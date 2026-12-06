@@ -11,8 +11,8 @@ from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import SHARED_BUFFER_ALIGN_BYTES
 from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.philox import draw, uniform_of
 from tileops._kernels.sampling.call_spec import SamplingCall, SamplingFromProbsFwdInterface
-from tileops._kernels.sampling.philox import draw, uniform_of
 from tileops._kernels.sampling.row_tiles import (
     descent_plan,
     descent_split,
@@ -274,9 +274,6 @@ class SamplingFromProbsFwdKernel(Kernel, SamplingFromProbsFwdInterface):
 
     @classmethod
     def refusal(cls, call: SamplingCall) -> str | None:
-        reason = super().refusal(call)
-        if reason is not None:
-            return reason
         reason = int32_index_refusal("B * V", call.batch * call.vocab)
         if reason is not None:
             return reason
@@ -290,7 +287,7 @@ class SamplingFromProbsFwdKernel(Kernel, SamplingFromProbsFwdInterface):
                 f"folds a row into {leaves} shared float64 entries, which take {held} bytes "
                 f"of the {budget} a block has left"
             )
-        return None
+        return super().refusal(call)
 
     def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -314,7 +311,3 @@ class SamplingFromProbsFwdKernel(Kernel, SamplingFromProbsFwdInterface):
         samples = torch.empty(self.call.batch, dtype=torch.int32, device=probs.device)
         self.program(self._compile)(probs.view(-1), seed, offset, partial, samples)
         return samples
-
-    def _compile(self, cfg: dict):
-        """The program, which takes no launch parameter from *cfg*."""
-        return self.kernel()

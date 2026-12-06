@@ -1177,7 +1177,7 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         head_units = call.rotary_half // vec + copied // vec
         tokens = x.shape[0] if packed else x.shape[0] * x.shape[1]
         # One head a thread where the units fill at most half the resident threads, as in
-        # `_RoPEPositionsKernel.forward`. A dense call whose every unit already moves two
+        # `_RoPEPositionsKernel._shape`. A dense call whose every unit already moves two
         # full-width vectors (a rotated low and high half, no copied columns) also takes one
         # head once its units outnumber the resident threads: a second head then only
         # lengthens each thread's wait on its loads. Up to that count, two heads halve the

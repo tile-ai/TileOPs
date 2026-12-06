@@ -18,8 +18,8 @@ __all__ = ["EmbeddingKernel"]
 
 
 def _residency_timed(arch: int) -> bool:
-    """Whether the launch shapes its CTAs by SM residency on *arch*: only on the
-    architectures that rule was timed on."""
+    """Whether the launch shapes its CTAs by SM residency on *arch*: an architecture with a
+    known CTA limit before sm_100, the ones the rule is fitted to."""
     return arch in SM_RESIDENT_BLOCKS and arch < 100
 
 

@@ -34,10 +34,9 @@ from tileops._kernels.reduction._split_softmax import (
     split_seg_n,
 )
 from tileops._kernels.reduction.call_spec import LogSumExpCall, LogSumExpFwdInterface
-from tileops._kernels.tiling import ALIGNMENT, align_up
+from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
-from tileops.manifest.primitives import ceil_div
 
 __all__ = [
     "LogSumExpEdgeSplitKernel",
@@ -515,10 +514,6 @@ class LogSumExpStreamingKernel(_LogSumExpKernelBase):
         """Reduce ``call.axes`` of the contiguous input *x*."""
         y = self.program(self._compile)(self._rows(x))
         return restore_reduced(y, self.call.shape, self.call.axes, self.call.keepdim)
-
-    def _compile(self, cfg: dict):
-        """The program."""
-        return self.kernel()
 
 
 class LogSumExpSplitKernel(_LogSumExpKernelBase):

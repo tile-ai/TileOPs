@@ -90,9 +90,7 @@ class BitwiseNotFwdKernel(UnaryKernel, UnaryElementwiseFwdInterface):
     Uses XOR with ``-1`` (all-ones) because ``T.bitwise_not`` fails on
     vectorized ``int4`` CUDA types.
 
-    Takes the base class's looping strategy: one element per thread reads four bytes
-    where the dtype allows sixteen, which costs most of the read bandwidth. A bool
-    input is still coerced to the scalar path, by the dtype rule in ``UnaryKernel``.
+    A bool input takes the scalar path, by the dtype rule in ``UnaryKernel``.
     """
 
     SUPPORTED_DTYPES = BITWISE_DTYPES

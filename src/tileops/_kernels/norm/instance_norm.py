@@ -23,7 +23,6 @@ from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry
 from tileops._kernels.norm._config import (
     make_corrected_row_reduce,
-    read_first,
     row_padding,
     select_row_config_by_width,
 )
@@ -335,13 +334,7 @@ def _instance_norm_train_kernel(
                 # with the row's spread rather than its offset; a row past the last sample
                 # reads the last one.
                 for i in T.Parallel(block_m):
-                    read_first(
-                        shift,
-                        i,
-                        lambda j, i=i: T.cast(
-                            x[T.min(s * block_m + i, N - 1), c, T.min(j, D - 1)], accum_dtype
-                        ),
-                    )
+                    shift[i] = T.cast(x[T.min(s * block_m + i, N - 1), c, 0], accum_dtype)
                 if register_direct:
                     for i, j in T.Parallel(block_m, D_padded):
                         if guarded:
