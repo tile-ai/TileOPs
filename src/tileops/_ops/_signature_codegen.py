@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-from torch._guards import detect_fake_mode
 from torch.fx.experimental.symbolic_shapes import sym_and, sym_or
 
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
@@ -129,15 +128,15 @@ def _ite(test, body, orelse):
     return torch.sym_ite(test, body(), orelse())
 
 
-def _eq(a, b):
+def eq(a, b):
     if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)):
         if len(a) != len(b):
             return False
-        return _and(True, *(lambda x=x, y=y: _eq(x, y) for x, y in zip(a, b, strict=True)))
+        return _and(True, *(lambda x=x, y=y: eq(x, y) for x, y in zip(a, b, strict=True)))
     return a == b
 
 
-def _require(value, message: str) -> None:
+def require(value, message: str) -> None:
     if isinstance(value, torch.SymBool):
         torch._check(value, lambda: message)
     elif not value:
@@ -148,10 +147,10 @@ def _solve(size, axis, message: str):
     """The integer `v` with `axis(v) == size`, for an affine `axis` whose slope must be positive."""
     lo = axis(0)
     step = axis(1) - lo
-    _require(step > 0, message)
-    _require((size - lo) % step == 0, message)
+    require(step > 0, message)
+    require((size - lo) % step == 0, message)
     value = (size - lo) // step
-    _require(value >= 0, message)
+    require(value >= 0, message)
     return value
 
 
@@ -286,8 +285,8 @@ _GLOBALS = {
     "_or": _or,
     "_not": _not,
     "_ite": _ite,
-    "_eq": _eq,
-    "_require": _require,
+    "_eq": eq,
+    "_require": require,
     "_solve": _solve,
     "_dname": _dname,
     "_dnames": _dnames,
@@ -1265,7 +1264,7 @@ class _SignaturePlan:
             {
                 "_SCALARS": _SCALARS,
                 "_NUMBERS": (bool, int, float),
-                "_snapshot": _snapshot,
+                "_snapshot": snapshot,
                 "_now_device": _now_device,
             },
         )
@@ -1506,204 +1505,6 @@ def leaves(slots) -> tuple:
     return tuple(out)
 
 
-class ResultCheck:
-    """What one checked call's implementation must return, settled once from the call.
-
-    Each output slot is checked on its own: an absent one is None, a buffered one is the `out`
-    passed, one aliasing an input the call writes is that input; each returned tensor then has
-    its predicted shape, dtype, device and layout, and a fresh one shares no storage with a
-    tensor passed or held or with an output before it.
-    """
-
-    # What one output slot must hold.
-    _ABSENT, _OUT, _ALIAS, _FRESH = 0, 1, 2, 3
-
-    __slots__ = ("name", "slots", "multiple", "device", "single")
-
-    def __init__(self, sig: Signature, call: SignatureCall):
-        """Settle the slots of *sig*'s outputs at the effect branch *call* took."""
-        self.name, self.device = sig.name, call.device
-        self.multiple = len(sig.outputs) > 1
-        order = list(sig.inputs)
-        slots = []
-        for name, decl in sig.outputs.items():
-            if name not in call.tensors:
-                slots.append((name, self._ABSENT, None, None, None, False))
-                continue
-            shape, dtype = call.tensors[name]
-            if decl.buffer and call.has_out:
-                kind, source = self._OUT, None
-            elif decl.alias in call.written:
-                # The aliased input by its position among the inputs.
-                kind, source = self._ALIAS, order.index(decl.alias)
-            else:
-                kind, source = self._FRESH, None
-            slots.append((name, kind, source, shape, getattr(torch, dtype), decl.contiguous))
-        self.slots = tuple(slots)
-        # The one fresh output of a call that returns nothing else, the common case:
-        # `(name, shape, dtype, contiguous)`.
-        fresh = len(slots) == 1 and slots[0][1] == self._FRESH
-        self.single = (slots[0][0], *slots[0][3:]) if fresh else None
-
-    def __call__(self, result, inputs: tuple, writes: dict, op) -> None:
-        """Check *result*, what the implementation returned for *inputs* in signature order
-        and *writes*, the caller's buffers by name, on *op*.
-
-        No fresh output may alias an input or an earlier output, empty ones included, as the
-        dispatcher requires of an operator, whether or not the call goes through it.
-
-        Raises:
-            CheckError: A slot holds anything other than what the call predicts for it.
-            RuntimeError: A fresh output aliases an input or another output.
-        """
-        single = self.single
-        if single is not None and not writes and type(result) is torch.Tensor:
-            slot, shape, dtype, contiguous = single
-            if (
-                result.shape == shape
-                and result.dtype is dtype
-                and (self.device is None or result.device == self.device)
-                and (not contiguous or result.is_contiguous())
-                and self._apart(slot, result, inputs)
-            ):
-                return
-        self._check(result, inputs, writes, op)
-        _check_no_alias(self.name, self._fresh(result), (*leaves(inputs), *writes.values()))
-
-    def _apart(self, slot: str, result: torch.Tensor, inputs: tuple) -> bool:
-        """Whether the storage check of *result*, the one fresh output, is settled: True once
-        it shares no storage with and aliases no input, False when an input is not a plain
-        tensor and the full check must run.
-
-        An empty tensor has no bytes to compare, so its aliasing is asked of torch.
-
-        Raises:
-            CheckError: *result* shares storage with an input.
-            RuntimeError: *result* aliases an input.
-        """
-        empty = result.numel() == 0 or result.is_meta
-        if not empty:
-            device = result.device
-            storage = result.untyped_storage()
-            start = storage.data_ptr()
-            end = start + storage.nbytes()
-        aliased = empty
-        for t in leaves(inputs):
-            if t is None or isinstance(t, (bool, int, float)):
-                continue
-            if type(t) is not torch.Tensor:
-                return False
-            if t.numel() == 0 or t.is_meta:
-                aliased = True
-            elif not empty and t.device == device:
-                storage = t.untyped_storage()
-                other = storage.data_ptr()
-                if start < other + storage.nbytes() and other < end:
-                    raise CheckError(
-                        f"{self.name}: {slot} shares storage with a tensor it does not "
-                        f"declare as its alias"
-                    )
-        if aliased:
-            _check_no_alias(self.name, (result,), leaves(inputs))
-        return True
-
-    def _fresh(self, result) -> tuple:
-        """The tensors *result*, which this check accepted, holds in its fresh slots."""
-        if not self.slots:
-            return ()
-        items = tuple(result) if self.multiple else (result,)
-        return tuple(
-            item for item, slot in zip(items, self.slots, strict=True) if slot[1] == self._FRESH
-        )
-
-    def _check(self, result, inputs: tuple, writes: dict, op) -> None:
-        name, slots = self.name, self.slots
-        if not slots:
-            _require(result is None, f"{name}: forward returns a value but declares no output")
-            return
-        if self.multiple:
-            items = tuple(result) if isinstance(result, (tuple, list)) else (result,)
-            if len(items) != len(slots):
-                raise CheckError(f"{name}: forward returns {len(items)} outputs")
-        else:
-            items = (result,)
-        # Storage a fresh output may not share: every tensor passed or held, and each output
-        # before it. Gathered at the first fresh output.
-        taken = None
-        returned = []
-        for item, (slot, kind, source, shape, dtype, contiguous) in zip(items, slots, strict=True):
-            if kind == self._ABSENT:
-                if item is not None:
-                    raise CheckError(f"{name}: {slot} is returned where it is absent")
-                continue
-            if kind == self._OUT and item is not writes["out"]:
-                raise CheckError(f"{name}: {slot} must be the `out` it was given")
-            if kind == self._ALIAS and item is not inputs[source]:
-                alias = list(type(op)._signature.sig.inputs)[source]
-                raise CheckError(f"{name}: {slot} must be the input {alias}")
-            if not isinstance(item, torch.Tensor):
-                raise CheckError(f"{name}: {slot} is not a tensor")
-            got = item.shape
-            if got != shape:
-                same = _eq(tuple(got), shape)
-                if same is not True:
-                    # A symbolic comparison goes to torch._check; a plain False fails here.
-                    _require(same, f"{name}: {slot} has shape {tuple(got)}")
-            if item.dtype is not dtype:
-                raise CheckError(f"{name}: {slot} has dtype {item.dtype}")
-            if self.device is not None and item.device != self.device:
-                raise CheckError(f"{name}: {slot} is not on the call device")
-            if contiguous and not item.is_contiguous():
-                raise CheckError(f"{name}: {slot} must be contiguous")
-            if kind == self._FRESH:
-                if taken is None:
-                    passed = (*leaves(inputs), *writes.values())
-                    taken = [t for t in passed if isinstance(t, torch.Tensor)]
-                    traced = _traced((*taken, *items))
-                    # Each storage extent read once, the outputs' added as they pass.
-                    extents = [] if traced else [_extent(t) for t in (*taken, *returned)]
-                if not traced:
-                    extent = _extent(item)
-                    if _overlaps(extent, extents):
-                        raise CheckError(
-                            f"{name}: {slot} shares storage with a tensor it does not declare "
-                            f"as its alias"
-                        )
-                    extents.append(extent)
-            elif taken is not None and not traced:
-                extents.append(_extent(item))
-            returned.append(item)
-
-
-def _traced(tensors: tuple) -> bool:
-    """Whether *tensors* may be fake, so they carry no storage to compare.
-
-    Plain tensors outside compilation are real, so only a call holding another tensor type
-    asks for the fake mode.
-    """
-    return torch.compiler.is_compiling() or (
-        not all(type(t) is torch.Tensor for t in tensors if t is not None)
-        and detect_fake_mode() is not None
-    )
-
-
-def _extent(t: torch.Tensor | None) -> tuple | None:
-    """``(device, first byte, end byte)`` of *t*'s storage, or None when it holds no bytes."""
-    if t is None or t.numel() == 0 or t.is_meta:
-        return None
-    storage = t.untyped_storage()
-    start = storage.data_ptr()
-    return (t.device, start, start + storage.nbytes())
-
-
-def _overlaps(extent: tuple | None, others: list) -> bool:
-    """Whether *extent* shares a byte with any of the extents *others*."""
-    if extent is None:
-        return False
-    device, start, end = extent
-    return any(o is not None and o[0] == device and start < o[2] and o[1] < end for o in others)
-
-
 def _construction_check(plan: _SignaturePlan):
     """`_check_construction`: parameter values against their `type`, then what the
     construction point decides; it returns the index values solved."""
@@ -1749,24 +1550,24 @@ def param_state(op, sig: Signature) -> tuple:
     A container, an ADT value or another object's fields are copied into tuples, so editing
     a param in place after the snapshot leaves it unequal to the param.
     """
-    return tuple(_snapshot(getattr(op, name, None)) for name in sig.params)
+    return tuple(snapshot(getattr(op, name, None)) for name in sig.params)
 
 
 # Param values a snapshot keeps as they are, beside their type.
 _SCALARS = frozenset({type(None), bool, int, float, str})
 
 
-def _snapshot(value):
+def snapshot(value):
     if type(value) in _SCALARS:
         return (type(value), value)
     if isinstance(value, torch.Tensor):
         return (torch.Tensor, tuple(value.shape), value.stride(), value.dtype, value.device)
     if isinstance(value, (list, tuple)):
-        return (type(value), tuple(_snapshot(v) for v in value))
+        return (type(value), tuple(snapshot(v) for v in value))
     if isinstance(value, dict):
-        return (dict, tuple((k, _snapshot(v)) for k, v in value.items()))
+        return (dict, tuple((k, snapshot(v)) for k, v in value.items()))
     if isinstance(value, ADTValue):
-        return (ADTValue, value.adt, value.kind, _snapshot(value.fields))
+        return (ADTValue, value.adt, value.kind, snapshot(value.fields))
     if isinstance(value, (type, enum.Enum)):
         return value
     slots = [
@@ -1778,35 +1579,13 @@ def _snapshot(value):
     if hasattr(value, "__dict__") or slots:
         fields = {n: getattr(value, n, None) for n in slots}
         fields.update(getattr(value, "__dict__", {}))
-        return (type(value), _snapshot(fields))
+        return (type(value), snapshot(fields))
     return value
 
 
 def _slot_names(slots) -> tuple:
     """A class's ``__slots__`` as names: one string names one slot."""
     return (slots,) if isinstance(slots, str) else tuple(slots)
-
-
-def _check_no_alias(name: str, results: tuple, inputs: tuple) -> None:
-    """Reject aliases of inputs or earlier outputs, including empty tensors.
-
-    Raises:
-        RuntimeError: A result aliases an input or another output.
-    """
-    taken = [(t, t.numel() == 0) for t in inputs if isinstance(t, torch.Tensor)]
-    for r in results:
-        if isinstance(r, torch.Tensor):
-            empty = r.numel() == 0
-            for t, t_empty in taken:
-                # A nonempty pair is the result check's: it compares storage extents.
-                if r is t or (
-                    (empty or t_empty)
-                    and (torch._C._is_alias_of(r, t) or torch._C._is_alias_of(t, r))
-                ):
-                    raise RuntimeError(
-                        f"{name}: an output may not alias an input or another output"
-                    )
-            taken.append((r, empty))
 
 
 # ---------------------------------------------------------------- installation

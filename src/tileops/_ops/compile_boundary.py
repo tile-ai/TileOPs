@@ -34,14 +34,18 @@ import sys
 import uuid
 import weakref
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 import torch
 from torch._guards import TracingContext, detect_fake_mode
 
 from tileops._ops._naming import operator_name
-from tileops._ops._signature_codegen import CheckError, _require, _SignaturePlan, in_tree, install
+from tileops._ops._signature_codegen import CheckError, in_tree, install, require
 from tileops.manifest._signature import member_of
 from tileops.manifest._values import ADTValue
+
+if TYPE_CHECKING:
+    from tileops._ops._signature_codegen import _SignaturePlan
 
 _OP_REGISTRY: weakref.WeakValueDictionary[str, object] = weakref.WeakValueDictionary()
 _ORDINALS: dict[str, itertools.count[int]] = {}
@@ -388,7 +392,7 @@ class _CompileBoundary:
         mutated argument passed. Any other call enters the operator of its effect branch.
         """
         if writes:
-            _require(
+            require(
                 all(isinstance(v, torch.Tensor) for v in writes.values()),
                 f"{self.plan.sig.name}: 'out' is not a tensor",
             )

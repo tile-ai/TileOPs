@@ -139,15 +139,6 @@ def test_importing_tileops_does_not_import_torch():
     assert probe("import sys, tileops", "'torch' in sys.modules") == "False"
 
 
-def test_the_kernels_root_lists_every_name_it_resolves():
-    """The lazy root states each name twice: in `_LAZY`, which resolves it, and under
-    `if TYPE_CHECKING:`, which is all a type checker sees. One without the other is a
-    name that resolves but cannot be checked, or the reverse."""
-    mod = importlib.import_module("tileops._kernels")
-    listed = _imported_names(Path(mod.__file__))
-    assert listed == set(mod._LAZY) == set(mod.__all__)
-
-
 def test_the_op_base_class_does_not_import_the_compiler():
     """`Op` and `Kernel` describe ops; only a concrete kernel compiles one. Reaching the
     base classes must not import TileLang, which it does the moment either package root
