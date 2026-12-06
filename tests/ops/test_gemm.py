@@ -2922,9 +2922,8 @@ def test_gemm_four_row_tiles_run_ping_pong_tiles_where_they_fill_the_waves_bette
 @pytest.mark.parametrize(
     ("m", "n", "k", "out_dtype", "tile"),
     [
-        pytest.param(
-            1936, 288, 4096, torch.float32, (128, 64, 1), marks=pytest.mark.smoke, id="n288"
-        ),
+        # A bfloat16 output: at float32, N = 288 takes the cluster_k = 2 pair tile.
+        pytest.param(1936, 288, 4096, None, (128, 64, 1), marks=pytest.mark.smoke, id="n288"),
         pytest.param(720, 160, 4096, None, (128, 64, 4), marks=pytest.mark.full, id="split-k"),
         pytest.param(129, 2888, 2048, None, (64, 128, 1), marks=pytest.mark.full, id="along-n"),
         pytest.param(464, 320, 4096, None, (64, 128, 4), marks=pytest.mark.full, id="half-filled"),
