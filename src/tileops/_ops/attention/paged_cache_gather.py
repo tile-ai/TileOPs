@@ -16,6 +16,7 @@ from tileops._kernels.attention.paged_cache_gather import (
     PagedKVCacheGatherShortKernel,
 )
 from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._ops._staging import write_back
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -115,9 +116,7 @@ class PagedKVCacheGatherFwdOp(Op):
             kv_cache,
             block_table.contiguous(),
             cu_seqlens.contiguous(),
-            seq_starts.contiguous() if seq_starts is not None else None,
-            kv_scale.contiguous() if kv_scale is not None else None,
+            None if seq_starts is None else seq_starts.contiguous(),
+            None if kv_scale is None else kv_scale.contiguous(),
         )
-        if output is not out:
-            out.copy_(output)
-        return out
+        return write_back(out, output)

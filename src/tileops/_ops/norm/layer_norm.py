@@ -48,7 +48,7 @@ class LayerNormFwdOp(_LayerNormFamilyOp):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             normalized_shape: Trailing-axis shape over which the statistics run.

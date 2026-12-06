@@ -2,10 +2,7 @@ from tileops._kernels.moe.call_spec import (
     FusedTopKCall,
     FusedTopKFwdInterface,
     IndexedExpertCall,
-    IndexedExpertDownFwdInterface,
-    IndexedExpertGateUpFwdInterface,
-    IndexedRouteStatsFwdInterface,
-    IndexedWeightedReduceFwdInterface,
+    IndexedExpertMLPFwdInterface,
     MGroupedGEMMCall,
     MGroupedGEMMFP8Call,
     MGroupedGEMMFP8FwdInterface,
@@ -23,10 +20,7 @@ from tileops._kernels.moe.call_spec import (
 )
 from tileops._kernels.moe.fused_topk import FusedTopKKernel
 from tileops._kernels.moe.indexed_expert_gemm import (
-    IndexedExpertDownKernel,
-    IndexedExpertGateUpKernel,
-    IndexedRouteStatsKernel,
-    IndexedWeightedReduceKernel,
+    IndexedExpertMLPKernel,
 )
 from tileops._kernels.moe.moe_grouped_gemm import MoEGroupedGEMMKernel, MoEGroupedGEMMMMAKernel
 from tileops._kernels.moe.moe_grouped_gemm_fp8 import MoEGroupedGEMMFP8Kernel
@@ -46,14 +40,8 @@ __all__ = [
     "FusedTopKFwdInterface",
     "FusedTopKKernel",
     "IndexedExpertCall",
-    "IndexedExpertDownFwdInterface",
-    "IndexedExpertDownKernel",
-    "IndexedExpertGateUpFwdInterface",
-    "IndexedExpertGateUpKernel",
-    "IndexedRouteStatsFwdInterface",
-    "IndexedRouteStatsKernel",
-    "IndexedWeightedReduceFwdInterface",
-    "IndexedWeightedReduceKernel",
+    "IndexedExpertMLPFwdInterface",
+    "IndexedExpertMLPKernel",
     "MGroupedGEMMCall",
     "MGroupedGEMMFP8Call",
     "MGroupedGEMMFP8FwdInterface",

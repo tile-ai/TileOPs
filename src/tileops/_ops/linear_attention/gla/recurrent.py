@@ -10,6 +10,7 @@ from tileops._kernels.linear_attention import (
     GLADecodeFwdInterface,
     GLADecodeKernel,
 )
+from tileops._ops._scale import attention_scale
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -26,10 +27,6 @@ class GLARecurrentFwdOp(Op):
     Layout: BHD (batch, head, dim).
     Supports float32, float16, and bfloat16 with fp32 accumulation.
     The read-only tensor inputs may be non-contiguous.
-
-    An fp32 call whose key dimension is a multiple of 16 runs the fp32 kernel, one block a
-    head that streams the state in key tiles; other calls run one block a
-    ``(batch, head, value slice)``. Neither uses tensor cores.
     """
 
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
@@ -84,7 +81,7 @@ class GLARecurrentFwdOp(Op):
                 heads=heads,
                 dim_k=dim_k,
                 dim_v=v.shape[2],
-                scale=self.scale if self.scale is not None else dim_k**-0.5,
+                scale=attention_scale(dim_k, self.scale),
                 dtype=q.dtype,
                 device=q.device,
             ),

@@ -15,11 +15,8 @@ from tileops._kernels.attention.call_spec import (
     GQAPagedFwdInterface,
 )
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._ops.attention.gqa.parameters import (
-    attention_scale,
-    attention_window,
-    score_softcap,
-)
+from tileops._ops._scale import attention_scale
+from tileops._ops.attention.gqa.parameters import attention_window, score_softcap
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -238,10 +235,10 @@ class GQAPagedFwdOp(Op):
             cache_seqlens,
             block_table,
             cu_seqlens_q,
-            *(t.contiguous() if t is not None else None for t in (q_scale, k_scale, v_scale)),
-            rope_cos.contiguous() if rope_cos is not None else None,
-            rope_sin.contiguous() if rope_sin is not None else None,
-            sinks.contiguous() if sinks is not None else None,
+            *(None if t is None else t.contiguous() for t in (q_scale, k_scale, v_scale)),
+            None if rope_cos is None else rope_cos.contiguous(),
+            None if rope_sin is None else rope_sin.contiguous(),
+            None if sinks is None else sinks.contiguous(),
         )
         return self.kernel_for(
             "gqa_paged", lambda: self._paged_call(q, k_cache, block_table, k_scale, rope_cos, sinks)

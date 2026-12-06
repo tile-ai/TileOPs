@@ -84,7 +84,7 @@ class _ConvFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             stride: Stride, an int or one value per spatial axis (default 1).
@@ -101,6 +101,29 @@ class _ConvFwdOp(Op):
         self.dilation = dilation
         self.groups = groups
         super().__init__(target=target)
+
+    def _geometry(
+        self, size: tuple[int, ...], kernel: tuple[int, ...]
+    ) -> tuple[tuple[int, ...], ...]:
+        """Stride, padding before, padding after, dilation and output extent, one value per
+        spatial axis of an input of spatial extents *size* under a *kernel*-sized window."""
+        rank = len(kernel)
+        stride = per_axis_values(self.stride, rank)
+        dilation = per_axis_values(self.dilation, rank)
+        padding, padding_end = _padding(self.padding, kernel, dilation)
+        out = tuple(
+            _out_dim(*axis)
+            for axis in zip(size, kernel, stride, padding, padding_end, dilation, strict=True)
+        )
+        return stride, padding, padding_end, dilation, out
+
+    @staticmethod
+    def _contiguous(
+        input: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """The operands as a kernel takes them: contiguous, in the manifest's
+        ``signature.inputs`` order, with a bias this call did not pass left ``None``."""
+        return input.contiguous(), weight.contiguous(), None if bias is None else bias.contiguous()
 
 
 class Conv1dFwdOp(_ConvFwdOp):
@@ -137,15 +160,9 @@ class Conv1dFwdOp(_ConvFwdOp):
         """
         n, c_in, l_in = input.shape
         c_out, c_in_g, kernel_l = weight.shape
-        (stride,) = per_axis_values(self.stride, 1)
-        (dilation,) = per_axis_values(self.dilation, 1)
-        (pad_left,), (pad_right,) = _padding(self.padding, (kernel_l,), (dilation,))
-        # A kernel is handed contiguous tensors, in the manifest's ``signature.inputs`` order;
-        # a bias this call did not pass is ``None`` there.
-        input = input.contiguous()
-        weight = weight.contiguous()
-        if bias is not None:
-            bias = bias.contiguous()
+        geometry = self._geometry((l_in,), (kernel_l,))
+        (stride,), (pad_left,), (pad_right,), (dilation,), (out_l,) = geometry
+        input, weight, bias = self._contiguous(input, weight, bias)
         kernel = self.kernel_for(
             "conv1d",
             lambda: Conv1dCall(
@@ -160,7 +177,7 @@ class Conv1dFwdOp(_ConvFwdOp):
                 pad_right=pad_right,
                 dilation_l=dilation,
                 groups=self.groups,
-                out_l=_out_dim(l_in, kernel_l, stride, pad_left, pad_right, dilation),
+                out_l=out_l,
                 dtype=input.dtype,
                 has_bias=bias is not None,
                 device=input.device,
@@ -203,13 +220,10 @@ class Conv2dFwdOp(_ConvFwdOp):
         """
         n, c_in, h, w = input.shape
         c_out, c_in_g, kernel_h, kernel_w = weight.shape
-        stride = per_axis_values(self.stride, 2)
-        dilation = per_axis_values(self.dilation, 2)
-        padding, padding_end = _padding(self.padding, (kernel_h, kernel_w), dilation)
-        input = input.contiguous()
-        weight = weight.contiguous()
-        if bias is not None:
-            bias = bias.contiguous()
+        stride, padding, padding_end, dilation, (out_h, out_w) = self._geometry(
+            (h, w), (kernel_h, kernel_w)
+        )
+        input, weight, bias = self._contiguous(input, weight, bias)
         kernel = self.kernel_for(
             "conv2d",
             lambda: Conv2dCall(
@@ -226,8 +240,8 @@ class Conv2dFwdOp(_ConvFwdOp):
                 padding_end=None if padding_end == padding else padding_end,
                 dilation=dilation,
                 groups=self.groups,
-                out_h=_out_dim(h, kernel_h, stride[0], padding[0], padding_end[0], dilation[0]),
-                out_w=_out_dim(w, kernel_w, stride[1], padding[1], padding_end[1], dilation[1]),
+                out_h=out_h,
+                out_w=out_w,
                 dtype=input.dtype,
                 has_bias=bias is not None,
                 device=input.device,
@@ -269,18 +283,10 @@ class Conv3dFwdOp(_ConvFwdOp):
         """
         n, c_in, d, h, w = input.shape
         c_out, c_in_g, kernel_d, kernel_h, kernel_w = weight.shape
-        kernel = (kernel_d, kernel_h, kernel_w)
-        stride = per_axis_values(self.stride, 3)
-        dilation = per_axis_values(self.dilation, 3)
-        padding, padding_end = _padding(self.padding, kernel, dilation)
-        out_d, out_h, out_w = (
-            _out_dim(*axis)
-            for axis in zip((d, h, w), kernel, stride, padding, padding_end, dilation, strict=True)
+        stride, padding, padding_end, dilation, (out_d, out_h, out_w) = self._geometry(
+            (d, h, w), (kernel_d, kernel_h, kernel_w)
         )
-        input = input.contiguous()
-        weight = weight.contiguous()
-        if bias is not None:
-            bias = bias.contiguous()
+        input, weight, bias = self._contiguous(input, weight, bias)
         kernel = self.kernel_for(
             "conv3d",
             lambda: Conv3dCall(

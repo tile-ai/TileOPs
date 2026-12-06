@@ -35,7 +35,7 @@ from tileops._kernels.norm.call_spec import (
     InstanceNormInferFwdInterface,
     InstanceNormTrainFwdInterface,
 )
-from tileops._ops.norm.affine import affine_or_constant
+from tileops._ops._staging import write_back
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -85,7 +85,7 @@ class InstanceNormFwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             use_input_stats: Whether each instance is normalized by its own statistics
@@ -132,8 +132,8 @@ class InstanceNormFwdOp(Op):
                 running_var.fill_(math.nan)
             return torch.empty_like(input)
         input = input.contiguous()
-        # Read before the affine parameters below are filled in.
-        has_weight, has_bias = weight is not None, bias is not None
+        weight = None if weight is None else weight.contiguous()
+        bias = None if bias is None else bias.contiguous()
 
         def call() -> BatchNormCall:
             return BatchNormCall(
@@ -145,14 +145,12 @@ class InstanceNormFwdOp(Op):
                 eps=self.eps,
                 momentum=self.momentum,
                 input_dtype_params=True,
-                has_weight=has_weight,
-                has_bias=has_bias,
+                has_weight=weight is not None,
+                has_bias=bias is not None,
             )
 
         if not self.use_input_stats or tracks:
             interface = "instance_norm_train" if self.use_input_stats else "instance_norm_infer"
-            weight = None if weight is None else weight.contiguous()
-            bias = None if bias is None else bias.contiguous()
             # The training kernel writes the running statistics in place, so a strided
             # buffer is served through a contiguous copy that is written back.
             stats = tuple(stat.contiguous() for stat in (running_mean, running_var))
@@ -160,11 +158,7 @@ class InstanceNormFwdOp(Op):
             y = kernel(input, *stats, weight, bias)
             if self.use_input_stats:
                 for caller, used in zip((running_mean, running_var), stats, strict=True):
-                    if used is not caller:
-                        caller.copy_(used)
+                    write_back(caller, used)
             return y
-        if weight is not None or bias is not None:
-            weight = affine_or_constant(weight, (channels,), 1.0, input.dtype, input.device)
-            bias = affine_or_constant(bias, (channels,), 0.0, input.dtype, input.device)
         kernel = self.kernel_for("instance_norm", call)
         return kernel(input, running_mean, running_var, weight, bias)

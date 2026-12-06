@@ -19,7 +19,6 @@ import torch
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.norm import GroupNormKernel, GroupNormNoAffineKernel, GroupNormSplitKernel
 from tileops._kernels.norm.call_spec import GroupNormCall, GroupNormFwdInterface
-from tileops._ops.norm.affine import affine_or_constant
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -60,7 +59,7 @@ class GroupNormFwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             num_groups: Number of groups; it divides the channel count.
@@ -88,22 +87,19 @@ class GroupNormFwdOp(Op):
         Returns:
             Normalized tensor of the same shape as *input*.
         """
-        channels = input.shape[1]
-        affine = weight is not None or bias is not None
-        if affine:
-            weight = affine_or_constant(weight, (channels,), 1.0, input.dtype, input.device)
-            bias = affine_or_constant(bias, (channels,), 0.0, input.dtype, input.device)
         input = input.contiguous()
+        weight = None if weight is None else weight.contiguous()
+        bias = None if bias is None else bias.contiguous()
         kernel = self.kernel_for(
             "group_norm",
             lambda: GroupNormCall(
                 device=input.device,
-                c=channels,
+                c=input.shape[1],
                 spatial=math.prod(input.shape[2:]),
                 num_groups=self.num_groups,
                 eps=self.eps,
                 dtype=input.dtype,
-                passes_affine=affine,
+                passes_affine=weight is not None or bias is not None,
             ),
         )
         # The affine kernel derives each element's channel from its position

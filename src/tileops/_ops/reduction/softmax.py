@@ -63,7 +63,7 @@ class _SoftmaxBaseOp(Op):
         dtype: torch.dtype | None = None,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             dim: The axis to normalize along. ``None`` takes torch's implicit axis (``0``
@@ -166,7 +166,7 @@ class LogSumExpFwdOp(_ReduceOpBase):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             dim: Axes to reduce: an ``int`` or a non-empty sequence of them.

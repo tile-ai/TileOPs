@@ -208,8 +208,10 @@ class BatchNormInferFwdInterface(KernelInterface):
             x: ``(n, c, *spatial)`` in ``call.dtype``.
             running_mean: ``float32`` ``(c,)``.
             running_var: ``float32`` ``(c,)``.
-            weight: ``float32`` ``(c,)`` scale.
-            bias: ``float32`` ``(c,)`` shift.
+            weight: ``float32`` ``(c,)`` scale, or ``None`` for one where
+                ``call.has_weight`` is false.
+            bias: ``float32`` ``(c,)`` shift, or ``None`` for zero where
+                ``call.has_bias`` is false.
 
         Returns:
             A new ``(n, c, *spatial)`` output in ``call.dtype``.
@@ -271,8 +273,9 @@ class InstanceNormFwdInterface(KernelInterface):
             running_mean: ``None``; the interface reads no running statistics.
             running_var: ``None``.
             weight: ``(c,)`` scale in ``call.dtype``, passed exactly when
-                ``call.passes_affine``.
-            bias: ``(c,)`` shift in ``call.dtype``, passed exactly when ``weight`` is.
+                ``call.has_weight``; an absent one is one.
+            bias: ``(c,)`` shift in ``call.dtype``, passed exactly when ``call.has_bias``;
+                an absent one is zero.
 
         Returns:
             A new ``(n, c, *spatial)`` output in ``call.dtype``.
@@ -552,8 +555,9 @@ class GroupNormFwdInterface(KernelInterface):
 
         Args:
             x: ``(n, call.c, *spatial)`` whose trailing axes hold ``call.spatial`` elements.
-            weight: ``(call.c,)`` scale, passed exactly when ``call.passes_affine``.
-            bias: ``(call.c,)`` shift, passed exactly when ``weight`` is.
+            weight: ``(call.c,)`` scale, or ``None`` for one; ``call.passes_affine`` says
+                whether ``weight`` or ``bias`` is passed.
+            bias: ``(call.c,)`` shift, or ``None`` for zero.
 
         Returns:
             A new output shaped like *x*.

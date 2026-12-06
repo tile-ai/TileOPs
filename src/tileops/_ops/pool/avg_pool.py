@@ -41,7 +41,7 @@ class _AvgPoolFwdOpBase(_WindowPoolFwdOpBase):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             kernel_size: Window extent, an int or one per spatial axis.
@@ -103,7 +103,7 @@ class AvgPool1dFwdOp(_AvgPoolFwdOpBase):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             kernel_size: Window extent, an int or a one-element tuple.

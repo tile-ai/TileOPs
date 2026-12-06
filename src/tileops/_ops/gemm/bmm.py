@@ -118,7 +118,7 @@ class BMMFP8FwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             out_dtype: Output tensor dtype (``torch.float16`` or ``torch.bfloat16``).

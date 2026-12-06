@@ -113,7 +113,7 @@ class _GQADenseFwdOpBase(Op):
 
     def _run_dense(self, *tensors: torch.Tensor | None):
         """Run the kernel serving the nine tensor slots, each made contiguous."""
-        inputs = tuple(tensor.contiguous() if tensor is not None else None for tensor in tensors)
+        inputs = tuple(None if tensor is None else tensor.contiguous() for tensor in tensors)
         if self._zero_query:
             inputs = (torch.zeros_like(inputs[0]), *inputs[1:])
         return self.kernel_for("gqa_dense", lambda: self._dense_call(inputs))(*inputs)

@@ -65,7 +65,6 @@ class SSDStatePassingFwdOp(Op):
 
         states = states.contiguous()
         dA_chunk_cumsum = dA_chunk_cumsum.contiguous()
-        if initial_states is not None:
-            initial_states = initial_states.contiguous()
+        initial_states = None if initial_states is None else initial_states.contiguous()
 
         return kernel(states, dA_chunk_cumsum, initial_states)
