@@ -5,6 +5,7 @@ import math
 import pytest
 import torch
 
+from tests.ops.reduction_helpers import check_reduction
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.reduction.vector_norm import VectorNormFwdOp
 from workloads.device import run_device
@@ -19,10 +20,9 @@ def _make_op(op_kind: str, dim=-1, keepdim: bool = False) -> VectorNormFwdOp:
 
 
 def _check(op_kind: str, x: torch.Tensor, dim=-1, keepdim: bool = False) -> None:
-    y = _make_op(op_kind, dim, keepdim)(x)
-    ref = torch.linalg.vector_norm(x.float(), _ORD_MAP[op_kind], dim, keepdim).to(x.dtype)
-    assert y.shape == ref.shape, f"shape {y.shape} vs ref {ref.shape}"
-    compare_outputs(y, ref, vector_norm_verification(x.dtype))
+    op = _make_op(op_kind, dim, keepdim)
+    params = dict(ord=_ORD_MAP[op_kind], dim=dim, keepdim=keepdim)
+    check_reduction(op, x, vector_norm_verification(x.dtype), **params)
 
 
 def _row_cases() -> list:

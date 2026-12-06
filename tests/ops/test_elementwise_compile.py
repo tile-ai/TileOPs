@@ -5,6 +5,7 @@ import torch
 
 import tileops._ops.elementwise as elementwise_mod
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
+from tests.run_device import requires_run_device
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise import (
     AbsFwdOp,
@@ -67,7 +68,7 @@ from tileops._ops.elementwise import (
     WhereFwdOp,
 )
 from tileops.elementwise import DropoutFwdOp
-from workloads.device import run_device, run_device_available
+from workloads.device import run_device
 from workloads.elementwise import (
     AbsCompileCase,
     AddBroadcastWorkload,
@@ -595,7 +596,7 @@ def test_masked_fill_scalar_compile_broadcast():
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="the run device is not available")
+@requires_run_device
 @pytest.mark.parametrize("rounding_mode", ["trunc", "floor"])
 def test_div_rounding_mode_compile(rounding_mode: str) -> None:
     """torch.compile path matches torch.div for trunc and floor rounding modes."""

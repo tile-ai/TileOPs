@@ -1,6 +1,5 @@
 """A malformed entry is reported, never raised on."""
 
-import importlib.util
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -8,10 +7,9 @@ from typing import Any
 import pytest
 import yaml
 
-pytestmark = pytest.mark.smoke
+from scripts import validate_manifest as validator
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-VALIDATOR = REPO_ROOT / "scripts" / "validate_manifest.py"
+pytestmark = pytest.mark.smoke
 
 # The shapes a broken entry takes; the real manifest exercises none of them.
 MALFORMED: tuple[tuple[str, dict[str, Any]], ...] = (
@@ -141,15 +139,6 @@ MALFORMED: tuple[tuple[str, dict[str, Any]], ...] = (
 
 
 @pytest.fixture(scope="module")
-def validator():
-    spec = importlib.util.spec_from_file_location("validate_manifest_malformed", VALIDATOR)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture(scope="module")
 def written():
     """Each fixture on disk, at a path that does not vary between runs."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -164,13 +153,13 @@ def _write(path: Path, mapping) -> Path:
 @pytest.mark.parametrize(
     "fixture_name", [name for name, _ in MALFORMED], ids=[f"all-{name}" for name, _ in MALFORMED]
 )
-def test_reports_rather_than_raises(validator, written, fixture_name):
+def test_reports_rather_than_raises(written, fixture_name):
     """The default levels run every check a single level runs."""
     errors, warnings = validator.validate_manifest(manifest_path=written[fixture_name])
     assert isinstance(errors, list) and isinstance(warnings, list)
 
 
-def test_a_broken_field_does_not_hide_the_others(validator, written):
+def test_a_broken_field_does_not_hide_the_others(written):
     """An entry with a bad roofline and a bad signature reports both."""
     errors, _ = validator.validate_manifest(manifest_path=written["wrong_types"])
     assert len(errors) > 1, errors

@@ -7,7 +7,7 @@ the benchmark contract and the CLI scoping. The run over the real manifest is th
 `validate-manifest` job.
 """
 
-import importlib.util
+import importlib.machinery
 import sys
 import textwrap
 import types
@@ -16,19 +16,11 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts import validate_manifest as validator
+
 pytestmark = [pytest.mark.smoke, pytest.mark.structural]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-VALIDATOR_SCRIPT = REPO_ROOT / "scripts" / "validate_manifest.py"
-
-
-@pytest.fixture(scope="module")
-def validator():
-    """scripts/validate_manifest.py, imported as a module."""
-    spec = importlib.util.spec_from_file_location("validate_manifest", VALIDATOR_SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def _entry(**extra) -> dict:
@@ -44,7 +36,7 @@ def _entry(**extra) -> dict:
     }
 
 
-def _parity(validator, monkeypatch, cls, entry) -> list[str]:
+def _parity(monkeypatch, cls, entry) -> list[str]:
     """The class parity errors of *entry* against *cls*, installed as ``tileops.probe``."""
     monkeypatch.setitem(sys.modules, "tileops.probe", types.SimpleNamespace(ProbeFwdOp=cls))
     errors, prefix = validator._parity_errors("ProbeFwdOp", entry), "[signature] ProbeFwdOp: "
@@ -61,12 +53,12 @@ def _write_manifest(tmp_path: Path, ops: dict) -> Path:
 class TestSchema:
     """Top-level fields and the key format."""
 
-    def test_a_well_formed_entry_passes(self, validator, tmp_path):
+    def test_a_well_formed_entry_passes(self, tmp_path):
         path = _write_manifest(tmp_path, {"ProbeFwdOp": _entry()})
         errors, _ = validator.validate_manifest(manifest_path=path, repo_root=tmp_path)
         assert errors == [], errors
 
-    def test_missing_unknown_and_mistyped_fields_are_reported(self, validator):
+    def test_missing_unknown_and_mistyped_fields_are_reported(self):
         entry = _entry(status="done", surprise=1, workloads={})
         del entry["roofline"]
         errors = validator._schema_errors("ProbeFwdOp", entry, {"ProbeFwdOp"})
@@ -77,20 +69,20 @@ class TestSchema:
             "[schema] ProbeFwdOp: status must be 'implemented' or 'spec-only'",
         ], errors
 
-    def test_a_non_mapping_entry_is_reported(self, validator, tmp_path):
+    def test_a_non_mapping_entry_is_reported(self, tmp_path):
         path = _write_manifest(tmp_path, {"ProbeFwdOp": ["not", "an", "entry"]})
         errors, _ = validator.validate_manifest(manifest_path=path, repo_root=tmp_path)
         assert errors == ["[schema] ProbeFwdOp: entry must be a mapping"], errors
 
-    def test_variant_words_precede_the_direction_suffix(self, validator):
+    def test_variant_words_precede_the_direction_suffix(self):
         errors = validator._key_format_errors("GroupNormFwdOpNoAffine", ())
         assert any("NoAffine" in e and "precede" in e for e in errors), errors
 
-    def test_the_direction_suffix_is_required_beside_a_sibling(self, validator):
+    def test_the_direction_suffix_is_required_beside_a_sibling(self):
         errors = validator._key_format_errors("SoftmaxOp", {"SoftmaxOp", "SoftmaxFwdOp"})
         assert any("direction suffix" in e and "SoftmaxFwdOp" in e for e in errors), errors
 
-    def test_a_key_that_is_no_string_is_reported(self, validator):
+    def test_a_key_that_is_no_string_is_reported(self):
         entry = {"family": "probe"}
         assert validator._schema_errors(1, entry, {1: entry}) == [
             "[schema] 1: the key is not an op class name `<Name>FwdOp`"
@@ -100,11 +92,11 @@ class TestSchema:
 class TestFamily:
     """`family` names a tileops module that exports an implemented entry's class."""
 
-    def test_an_unknown_module_is_reported(self, validator):
+    def test_an_unknown_module_is_reported(self):
         errors = validator._family_errors("ProbeFwdOp", {"family": "missing"})
         assert errors == ["[schema] ProbeFwdOp: family 'missing' is not a tileops module"]
 
-    def test_an_implemented_key_is_an_exported_class(self, validator, monkeypatch):
+    def test_an_implemented_key_is_an_exported_class(self, monkeypatch):
         def DemoFwdOp():
             pass
 
@@ -118,7 +110,7 @@ class TestFamily:
         )
 
 
-def test_the_schema_level_leaves_the_signature_unchecked(validator, tmp_path):
+def test_the_schema_level_leaves_the_signature_unchecked(tmp_path):
     entry = _entry()
     entry["signature"]["outputs"]["output"]["shape"] = "[M, Q]"
     path = _write_manifest(tmp_path, {"ProbeFwdOp": entry})
@@ -130,7 +122,7 @@ def test_the_schema_level_leaves_the_signature_unchecked(validator, tmp_path):
     assert errors == [], errors
 
 
-def test_schema_does_not_import_reference_packages(validator, monkeypatch, tmp_path):
+def test_schema_does_not_import_reference_packages(monkeypatch, tmp_path):
     ref = "uninstalled_baseline.ops.forward"
     path = _write_manifest(tmp_path, {"ProbeFwdOp": _entry(ref_api=ref)})
     original = validator.importlib.import_module
@@ -154,7 +146,7 @@ def test_schema_does_not_import_reference_packages(validator, monkeypatch, tmp_p
         ("broken_baseline.forward", "missing_transitive_dependency"),
     ],
 )
-def test_refs_resolve_and_report_failures(validator, monkeypatch, tmp_path, ref, diagnostic):
+def test_refs_resolve_and_report_failures(monkeypatch, tmp_path, ref, diagnostic):
     original = validator.importlib.import_module
 
     def import_module(name):
@@ -176,21 +168,21 @@ class TestComposition:
     """`composition`: uniquely named stages, each naming an entry or a `kernel_types` key."""
 
     @staticmethod
-    def _errors(validator, stages, kind="composite"):
+    def _errors(stages, kind="composite"):
         composition = {"kind": kind, "stages": stages}
         return validator._composition_errors("ProbeFwdOp", composition, {"AFwdOp"})
 
-    def test_a_valid_composition_passes(self, validator):
+    def test_a_valid_composition_passes(self):
         stages = [{"name": "own", "kernel": "own"}, {"name": "a", "op": "AFwdOp", "optional": True}]
-        assert self._errors(validator, stages) == []
+        assert self._errors(stages) == []
 
-    def test_each_malformed_stage_is_reported(self, validator):
+    def test_each_malformed_stage_is_reported(self):
         stages = [
             {"name": "a", "op": "MissingFwdOp"},
             {"name": "a", "kernel": "own", "op": "AFwdOp"},
             {"name": "b", "kernel": "own", "optional": "yes", "variants": []},
         ]
-        assert self._errors(validator, stages, kind="pipeline") == [
+        assert self._errors(stages, kind="pipeline") == [
             "[schema] ProbeFwdOp: composition.kind must be one of ['composite'], got 'pipeline'",
             "[schema] ProbeFwdOp: composition.stages[0].op 'MissingFwdOp' is not a manifest entry",
             "[schema] ProbeFwdOp: composition.stages[1].name 'a' is declared twice",
@@ -200,7 +192,7 @@ class TestComposition:
         ]
 
 
-def test_an_entry_is_held_to_its_constructor_and_forward(validator, monkeypatch):
+def test_an_entry_is_held_to_its_constructor_and_forward(monkeypatch):
     """`__init__` takes `signature.params` then the policy suffix; `forward` the inputs."""
 
     class ProbeFwdOp:
@@ -223,7 +215,7 @@ def test_an_entry_is_held_to_its_constructor_and_forward(validator, monkeypatch)
         },
     }
     policy = "is not a signature or execution-policy parameter"
-    assert _parity(validator, monkeypatch, ProbeFwdOp, entry) == [
+    assert _parity(monkeypatch, ProbeFwdOp, entry) == [
         "__init__ must end its policy parameters with *, target=None",
         f"__init__ parameter 'tune' {policy}",
         f"__init__ parameter 'surprise' {policy}",
@@ -263,9 +255,7 @@ def _min_slot_forward(self, x, min=0, min__number=None):
         ),
     ],
 )
-def test_a_union_input_keeps_its_default_and_its_slot_names(
-    validator, monkeypatch, forward, expected
-):
+def test_a_union_input_keeps_its_default_and_its_slot_names(monkeypatch, forward, expected):
     """A non-None `default` is matched in value and type; an execution parameter never takes
     the name of one of the input's operator slots."""
 
@@ -290,7 +280,7 @@ def test_a_union_input_keeps_its_default_and_its_slot_names(
             },
         },
     }
-    assert _parity(validator, monkeypatch, ProbeFwdOp, entry) == expected
+    assert _parity(monkeypatch, ProbeFwdOp, entry) == expected
 
 
 def _kw_only_probe(forward):
@@ -372,10 +362,10 @@ _BOTH_MISPLACED = [
         ),
     ],
 )
-def test_a_kw_only_input_follows_out_keyword_only(validator, monkeypatch, forward, expected):
+def test_a_kw_only_input_follows_out_keyword_only(monkeypatch, forward, expected):
     """`forward` takes the positional inputs, then after `*` `out`, then each `kw_only` input."""
     cls, entry = _kw_only_probe(forward)
-    assert _parity(validator, monkeypatch, cls, entry) == expected
+    assert _parity(monkeypatch, cls, entry) == expected
 
 
 def _required_out(self, x, *, out):
@@ -393,9 +383,7 @@ def _required_out_defaulted(self, x, *, out=None):
         pytest.param(_required_out_defaulted, ["forward 'out' must have no default"], id="default"),
     ],
 )
-def test_a_required_out_input_is_keyword_only_without_default(
-    validator, monkeypatch, forward, expected
-):
+def test_a_required_out_input_is_keyword_only_without_default(monkeypatch, forward, expected):
     """An op that cannot allocate its output takes `out` as a required write-only input."""
     cls, entry = _kw_only_probe(forward)
     entry["signature"]["inputs"] = {
@@ -403,7 +391,7 @@ def test_a_required_out_input_is_keyword_only_without_default(
         "out": {"dtype": "T", "shape": "[M]", "mutated": True, "write_only": True, "kw_only": True},
     }
     entry["signature"]["outputs"] = {"y": {"dtype": "T", "shape": "[M]", "alias": "out"}}
-    assert _parity(validator, monkeypatch, cls, entry) == expected
+    assert _parity(monkeypatch, cls, entry) == expected
 
 
 @pytest.mark.parametrize(
@@ -438,7 +426,7 @@ def test_a_required_out_input_is_keyword_only_without_default(
         ),
     ],
 )
-def test_a_kw_only_input_is_last(validator, inputs, expected):
+def test_a_kw_only_input_is_last(inputs, expected):
     entry = _entry()
     entry["signature"]["inputs"] = {
         n: {"dtype": "T", "shape": "[M]", **d} for n, d in inputs.items()
@@ -447,7 +435,7 @@ def test_a_kw_only_input_is_last(validator, inputs, expected):
     assert errors == [f"[schema] ProbeFwdOp: {e}" for e in expected], errors
 
 
-def test_a_composition_is_held_to_the_class_declarations(validator, monkeypatch):
+def test_a_composition_is_held_to_the_class_declarations(monkeypatch):
     """`op` stages are `delegate_types` and `kernel` stages `kernel_types`, each in order."""
 
     class ProbeFwdOp:
@@ -467,16 +455,16 @@ def test_a_composition_is_held_to_the_class_declarations(validator, monkeypatch)
         {"name": "second", "op": "BFwdOp", "optional": True},
     ]
     entry["composition"] = {"kind": "composite", "stages": stages}
-    assert _parity(validator, monkeypatch, ProbeFwdOp, entry) == []
+    assert _parity(monkeypatch, ProbeFwdOp, entry) == []
     entry["composition"]["stages"] = [stages[2], stages[1]]
-    assert _parity(validator, monkeypatch, ProbeFwdOp, entry) == [
+    assert _parity(monkeypatch, ProbeFwdOp, entry) == [
         "composition op stages [('second', 'BFwdOp'), ('first', 'AFwdOp')] "
         "are not delegate_types [('first', 'AFwdOp'), ('second', 'BFwdOp')]",
         "composition kernel stages [] are not kernel_types ['own']",
     ]
 
 
-def test_an_entry_decides_whether_its_class_names_compile_operators(validator, monkeypatch):
+def test_an_entry_decides_whether_its_class_names_compile_operators(monkeypatch):
     """`compile_op_names` is non-empty exactly for a call-time tensor input and no composition."""
 
     class ProbeFwdOp:
@@ -489,14 +477,14 @@ def test_an_entry_decides_whether_its_class_names_compile_operators(validator, m
             pass
 
     entry = {"family": "probe", "signature": {"inputs": {"x": {"dtype": "T", "shape": "[M]"}}}}
-    assert _parity(validator, monkeypatch, ProbeFwdOp, entry) == [
+    assert _parity(monkeypatch, ProbeFwdOp, entry) == [
         "compile_op_names must be non-empty: the entry has a call-time tensor input and no "
         "composition"
     ]
     ProbeFwdOp.compile_op_names = ("tileops::probe_fwd",)
-    assert _parity(validator, monkeypatch, ProbeFwdOp, entry) == []
+    assert _parity(monkeypatch, ProbeFwdOp, entry) == []
     entry["composition"] = {"kind": "composite", "stages": []}
-    assert _parity(validator, monkeypatch, ProbeFwdOp, entry) == [
+    assert _parity(monkeypatch, ProbeFwdOp, entry) == [
         "compile_op_names must be empty: the entry has no call-time tensor input or has a "
         "composition"
     ]
@@ -545,7 +533,7 @@ class TestBench:
             ("def broken(\n", ["syntax error"]),
         ],
     )
-    def test_the_contract_is_read_off_the_source(self, validator, tmp_path, text, expected):
+    def test_the_contract_is_read_off_the_source(self, tmp_path, text, expected):
         bench_file = tmp_path / "bench_probe.py"
         bench_file.write_text(textwrap.dedent(text))
         errors = validator.check_benchmark("probe", str(bench_file), REPO_ROOT)
@@ -557,14 +545,14 @@ class TestBench:
 class TestCheckOp:
     """--check-op scopes the entry checks to one op."""
 
-    def test_an_unknown_op_is_reported(self, validator, tmp_path):
+    def test_an_unknown_op_is_reported(self, tmp_path):
         path = _write_manifest(tmp_path, {"ProbeFwdOp": _entry()})
         errors, _ = validator.validate_manifest(
             manifest_path=path, repo_root=tmp_path, check_op="MissingFwdOp"
         )
         assert errors == ["--check-op: op 'MissingFwdOp' not found in manifest"], errors
 
-    def test_other_ops_are_not_checked(self, validator, tmp_path):
+    def test_other_ops_are_not_checked(self, tmp_path):
         path = _write_manifest(
             tmp_path, {"ProbeFwdOp": _entry(), "BrokenFwdOp": _entry(status="done")}
         )
@@ -573,7 +561,7 @@ class TestCheckOp:
         )
         assert errors == [], errors
 
-    def test_a_non_mapping_manifest_root_is_reported(self, validator, tmp_path):
+    def test_a_non_mapping_manifest_root_is_reported(self, tmp_path):
         path = tmp_path / "ops_manifest.yaml"
         path.write_text(yaml.safe_dump(["ProbeFwdOp"]))
         errors, _ = validator.validate_manifest(manifest_path=path, repo_root=tmp_path)

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import torch
 
-from workloads.models.checkpoint import read_tensors
+from workloads.models.checkpoint import random_weights, read_tensors
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
 __all__ = [
@@ -98,12 +98,7 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
     key_dim, value_dim = hk * c["linear_key_head_dim"], hv * c["linear_value_head_dim"]
     conv_dim, width = 2 * key_dim + value_dim, c["linear_conv_kernel_dim"]
 
-    def randn(*shape: int, std: float = 1.0, mean: float = 0.0) -> torch.Tensor:
-        return (torch.randn(shape, generator=g) * std + mean).to(torch.bfloat16)
-
-    def linear(out_features: int, in_features: int) -> torch.Tensor:
-        return randn(out_features, in_features, std=in_features**-0.5)
-
+    randn, linear = random_weights(g)
     t = {
         f"{_PREFIX}embed_tokens.weight": randn(c["vocab_size"], hidden),
         f"{_PREFIX}norm.weight": randn(hidden, std=0.1),

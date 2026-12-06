@@ -1,18 +1,10 @@
 """Verdict logic of scripts/validate_roofline_bytes.py (roofline.md §4.5)."""
 
-import importlib.util
-from pathlib import Path
-
 import pytest
 
-pytestmark = pytest.mark.smoke
+from scripts import validate_roofline_bytes as audit
 
-_SPEC = importlib.util.spec_from_file_location(
-    "validate_roofline_bytes",
-    Path(__file__).resolve().parents[1] / "scripts" / "validate_roofline_bytes.py",
-)
-audit = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(audit)
+pytestmark = pytest.mark.smoke
 
 # SiLUFwdOp, x_shape=[2048, 14336] fp16: reads land just above the formula's read half;
 # writes fall short because L2 still holds them when the kernel ends.

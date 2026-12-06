@@ -344,11 +344,7 @@ class QwenAtten:
             raise ValueError("activations and QwenAtten cache must be on the same device")
         h, hkv, d = cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim
         qkv_rows = (h + 2 * hkv) * d
-        if tokens == 1:
-            qkv, rest = ops.gemm(x, self.proj).split([qkv_rows, self.proj.shape[0] - qkv_rows], -1)
-        else:
-            qkv = ops.gemm(x, self.proj[:qkv_rows])
-            rest = ops.gemm(x, self.proj[qkv_rows:])
+        qkv, rest = qwen3_8_layers.project_qkv(ops.gemm, x, self.proj, qkv_rows)
         gate, qk = rest.split([h * d, rest.shape[-1] - h * d], dim=-1)
         # The fused kernel may still refuse the call; it writes only this call's qkv, so it
         # runs before the indexer writes its cache.

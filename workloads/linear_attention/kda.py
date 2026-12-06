@@ -1,4 +1,3 @@
-import itertools
 from dataclasses import dataclass
 
 import torch
@@ -6,16 +5,16 @@ import torch.nn.functional as F
 
 from workloads.device import run_device
 from workloads.linear_attention.common import (
+    GatedDeltaCall,
     in_call_order,
+    key_chunks,
     longest_first,
-    on_drafts,
-    on_state_pool,
     sequences,
-    small,
     step_sizes,
 )
 from workloads.numerics import Custom, assert_close, assert_normalized_error, zeroed_input
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.sequence_metadata import make_cu_seqlens
+from workloads.workload_base import WorkloadBase
 
 __all__ = ["KDAFwdCall", "KDAFwdWorkload", "kda_ref"]
 
@@ -69,8 +68,7 @@ class KDAFwdWorkload(WorkloadBase):
         )
         if not packed:
             return q, k, v, g, beta, initial_state
-        offsets = [0, *itertools.accumulate(self.sequence_lengths)]
-        cu_seqlens = torch.tensor(offsets, device=device, dtype=torch.int64)
+        cu_seqlens = make_cu_seqlens(self.sequence_lengths, dtype=torch.int64)
         return q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens.cpu()
 
     def ref_program(
@@ -84,70 +82,23 @@ class KDAFwdWorkload(WorkloadBase):
         return kda_verification(inputs)
 
 
-class KDAFwdCall(CallWorkload):
+def _decay_parameters(a_log: torch.Tensor, dt_bias: torch.Tensor | None) -> tuple:
+    """Log decay rates in ``[1, 16]`` shaped like *a_log*; *dt_bias* around zero, as a trained
+    layer holds it."""
+    a_log = torch.empty_like(a_log).uniform_(1.0, 16.0).log()
+    return a_log, None if dt_bias is None else torch.randn_like(dt_bias) * 0.1
+
+
+class KDAFwdCall(GatedDeltaCall):
     """A manifest call sharing the focused workload's FP64 recurrence and verification."""
 
-    def gen_inputs(self):
-        q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias, *serving = (
-            super().gen_inputs()
-        )
-        raw_gate = self.call.indices["use_gate_in_kernel"]
-        if raw_gate:
-            # Log decay rates in [1, 16]; dt_bias around zero, as a trained layer holds it.
-            a_log = torch.empty_like(a_log).uniform_(1.0, 16.0).log()
-            dt_bias = None if dt_bias is None else torch.randn_like(dt_bias) * 0.1
-        return (
-            small(q),
-            small(k),
-            small(v),
-            g if raw_gate else _channel_log_gates(g),
-            beta if self.call.indices["use_beta_sigmoid_in_kernel"] else step_sizes(beta),
-            small(initial_state, 0.01),
-            cu_seqlens,
-            cu_seqlens_cpu,
-            a_log,
-            dt_bias,
-            *serving,
-        )
+    extra_flags = ("lower_bound",)
+    gates = staticmethod(_channel_log_gates)
+    decay_parameters = staticmethod(_decay_parameters)
 
-    def ref_program(
-        self,
-        q,
-        k,
-        v,
-        g,
-        beta,
-        initial_state,
-        cu_seqlens,
-        cu_seqlens_cpu,
-        a_log,
-        dt_bias,
-        state_indices=None,
-        num_accepted_tokens=None,
-    ):
-        p = self.call.indices
-        flags = dict(
-            scale=p["scale"],
-            raw_gate=p["use_gate_in_kernel"],
-            lower_bound=p["lower_bound"],
-            beta_sigmoid=p["use_beta_sigmoid_in_kernel"],
-            allow_neg_eigval=p["allow_neg_eigval"],
-            l2norm=p["use_qk_l2norm_in_kernel"],
-            state_v_first=p["state_v_first"],
-        )
-        if num_accepted_tokens is not None:
-            return on_drafts(
-                lambda *step: kda_ref(*step, None, None, a_log, dt_bias, **flags),
-                q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, state_indices,
-                num_accepted_tokens,
-            )  # fmt: skip
-        return on_state_pool(
-            lambda state: kda_ref(
-                q, k, v, g, beta, state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias, **flags
-            ),
-            initial_state,
-            state_indices,
-        )
+    @staticmethod
+    def reference(*inputs, **flags):
+        return kda_ref(*inputs, **flags)
 
     def verification(self, *inputs):
         return kda_verification(inputs)
@@ -179,7 +130,6 @@ def kda_ref(
     token ends on the state it started from."""
     dtype = torch.float64
     scale = q.shape[-1] ** -0.5 if scale is None else scale
-    group = v.shape[2] // q.shape[2]
     rows, starts, lengths = sequences(q, cu_seqlens, cu_seqlens_cpu)
     g = g.to(dtype)
     if raw_gate:
@@ -202,23 +152,11 @@ def kda_ref(
         q, v, rows, starts, lengths, initial_state, state_v_first, dtype
     )
     output = torch.zeros_like(v)
-    offset = torch.arange(chunk, device=q.device)
     inclusive = torch.ones(chunk, chunk, dtype=torch.bool, device=q.device).tril()
     strict = inclusive.tril(-1)
-    running = len(order)
-    for first in range(0, longest, chunk):
-        while lengths[order[running - 1]] <= first:
-            running -= 1
-        r = row[:running, None]
-        valid = first + offset < length[:running, None]
-        t = (start[:running, None] + first + offset).clamp(max=q.shape[1] - 1)
-        mask = valid.to(dtype)[..., None]
-        # [running, chunk, value heads, K]; value head h reads the key head its group shares.
-        q_c = q[r, t].to(dtype).repeat_interleave(group, dim=2)
-        k_c = k[r, t].to(dtype).repeat_interleave(group, dim=2)
-        if l2norm:
-            q_c = q_c * torch.rsqrt(q_c.square().sum(-1, keepdim=True) + 1e-6)
-            k_c = k_c * torch.rsqrt(k_c.square().sum(-1, keepdim=True) + 1e-6)
+    for running, r, t, valid, mask, q_c, k_c in key_chunks(
+        q, k, v, lengths, order, row, start, length, chunk=chunk, dtype=dtype, l2norm=l2norm
+    ):
         # [running, value heads, chunk, ...]. Padding carries no key, value, step or decay.
         q_c = (q_c * scale).transpose(1, 2)
         k_c = (k_c * mask[..., None]).transpose(1, 2)

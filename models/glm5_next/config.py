@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 
+from models.hf_config import check_model_type, refuse, text_config
+
 __all__ = ["Glm5NextConfig", "Glm5NextMultimodalConfig", "Glm5NextVisionConfig"]
 
 LINEAR_ATTENTION = "linear_attention"
@@ -105,12 +107,7 @@ class Glm5NextConfig:
         forget-gate bound (``safe_gate`` false and no ``gate_lower_bound``).
         """
         quant = config.get("quantization_config")
-        model_type = config.get("model_type")
-        if model_type == "glm5_next":
-            config = config["text_config"]
-            model_type = config.get("model_type")
-        if model_type != "glm5_next_text":
-            raise ValueError(f"model_type {model_type!r} is not glm5_next or glm5_next_text")
+        config = text_config(config, "glm5_next")
         linear = config["linear_attn_config"]
         # As transformers resolves it: ``gate_lower_bound``, else the text config's
         # ``linear_lower_bound`` (-5 by default), and -5 for a None bound under ``safe_gate``.
@@ -173,8 +170,7 @@ class Glm5NextConfig:
             ),
             "gate_lower_bound": lower_bound is None,
         }
-        if any(refused.values()):
-            raise ValueError(f"unsupported config: {[k for k, v in refused.items() if v]}")
+        refuse(refused)
         eos = config["eos_token_id"]
         return cls(
             vocab_size=config["vocab_size"],
@@ -259,16 +255,14 @@ class Glm5NextVisionConfig:
         """Read a ``glm5_next_vision`` config. Raises ``ValueError`` on another model type and
         on any setting this encoder does not compute: an activation other than SiLU, no
         attention and MLP biases, and RoPE other than axial."""
-        if config.get("model_type") != "glm5_next_vision":
-            raise ValueError(f"model_type {config.get('model_type')!r} is not glm5_next_vision")
+        check_model_type(config, "glm5_next_vision")
         rope = config.get("rope_parameters") or {}
         refused = {
             "hidden_act": config.get("hidden_act", "silu") != "silu",
             "attention_bias": config.get("attention_bias", True) is not True,
             "rope_parameters": rope.get("rope_type", "axial") != "axial",
         }
-        if any(refused.values()):
-            raise ValueError(f"unsupported vision config: {[k for k, v in refused.items() if v]}")
+        refuse(refused, "vision config")
         return cls(
             depth=config["depth"],
             hidden_size=config["hidden_size"],
@@ -313,8 +307,7 @@ class Glm5NextMultimodalConfig:
     def from_hf(cls, config: dict) -> Glm5NextMultimodalConfig:
         """Read a ``glm5_next`` config with its ``text_config`` and ``vision_config``, refusing
         what :meth:`Glm5NextConfig.from_hf` and :meth:`Glm5NextVisionConfig.from_hf` refuse."""
-        if config.get("model_type") != "glm5_next":
-            raise ValueError(f"model_type {config.get('model_type')!r} is not glm5_next")
+        check_model_type(config, "glm5_next")
         return cls(
             text=Glm5NextConfig.from_hf(config),
             vision=Glm5NextVisionConfig.from_hf(config["vision_config"]),

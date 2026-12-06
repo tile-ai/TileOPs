@@ -3,7 +3,11 @@ from einops import einsum
 
 from workloads.device import run_device
 from workloads.numerics import Custom, Exact, NegativeControl, reference_tolerance, zeroed_input
-from workloads.sequence_metadata import prepare_chunk_offsets, prepare_token_indices
+from workloads.sequence_metadata import (
+    make_cu_seqlens,
+    prepare_chunk_offsets,
+    prepare_token_indices,
+)
 from workloads.workload_base import CallWorkload, WorkloadBase
 
 __all__ = [
@@ -30,8 +34,7 @@ def _packed_offsets(
                 f"seq_lens must hold {seq_num} lengths summing to {c_seq_len}, "
                 f"got {len(seq_lens)} summing to {sum(seq_lens)}"
             )
-        bounds = torch.tensor([0, *seq_lens], dtype=torch.long).cumsum(0)
-        return bounds.to(run_device())
+        return make_cu_seqlens(seq_lens, dtype=torch.long)
     splits = torch.arange(min_split, c_seq_len)
     return (
         torch.cat(

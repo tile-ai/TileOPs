@@ -39,7 +39,7 @@ LIBRARIES = frozenset(
 )
 
 
-def findings(source: str) -> list[tuple[int, str]]:
+def source_findings(source: str) -> list[tuple[int, str]]:
     """``(line, package)`` of every import of a baseline library in *source*."""
     out = []
     for node in ast.walk(ast.parse(source)):
@@ -53,19 +53,19 @@ def findings(source: str) -> list[tuple[int, str]]:
     return sorted(out)
 
 
-def file_findings(path: Path) -> list[str]:
+def findings(path: Path) -> list[str]:
     rel = relative(path)
     if not rel.startswith(tuple(f"{d}/" for d in SCANNED)) or rel in EXEMPT:
         return []
     return [
         f"{rel}:{line}: imports baseline library {package} — resolve it through "
         "benchmarks.baselines (baseline_module, optional_baseline or a *_op resolver)"
-        for line, package in findings(path.read_text())
+        for line, package in source_findings(path.read_text())
     ]
 
 
 def main(argv: list[str]) -> int:
-    return lint_files(argv, __doc__, SCANNED, (".py",), file_findings)
+    return lint_files(argv, __doc__, SCANNED, (".py",), findings)
 
 
 if __name__ == "__main__":

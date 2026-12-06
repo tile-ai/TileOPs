@@ -1,18 +1,13 @@
 """Tests for scripts/gpu_smoke_report.py."""
 
-import importlib
-
 import pytest
+
+from scripts import gpu_smoke_report as smoke_report
 
 pytestmark = pytest.mark.smoke
 
 
-@pytest.fixture(scope="module")
-def smoke_report():
-    return importlib.import_module("scripts.gpu_smoke_report")
-
-
-def test_a_teardown_error_after_a_skip_is_a_failure(smoke_report, tmp_path):
+def test_a_teardown_error_after_a_skip_is_a_failure(tmp_path):
     """JUnit writes both elements for such a case; reading it as skipped hides the error."""
     xml = tmp_path / "smoke.xml"
     xml.write_text(
@@ -25,7 +20,7 @@ def test_a_teardown_error_after_a_skip_is_a_failure(smoke_report, tmp_path):
     assert "| - | test_a | teardown leaked |" in smoke_report.generate_report([result], "smoke")
 
 
-def test_an_empty_failure_message_reports_the_first_text_line(smoke_report, tmp_path):
+def test_an_empty_failure_message_reports_the_first_text_line(tmp_path):
     xml = tmp_path / "smoke.xml"
     xml.write_text(
         '<testsuite><testcase classname="tests.ops.test_x" name="test_a">'

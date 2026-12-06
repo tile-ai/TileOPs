@@ -14,6 +14,7 @@ import pytest
 import torch
 
 from tests.misaligned import misaligned
+from tests.ops.reduction_helpers import check_reduction, reduction_input
 from tileops._ops.reduction import (
     AllFwdOp,
     AmaxFwdOp,
@@ -66,32 +67,22 @@ def _build(name: str, **kwargs):
 
 
 def _input(name: str, shape: tuple, dtype: torch.dtype) -> torch.Tensor:
-    """Gaussian values; ``{-1, 0, 1}`` for a logical reduction, so it sees both truths."""
-    if name in _LOGICAL:
-        return torch.randint(-1, 2, shape, device=run_device()).to(dtype)
-    return torch.randn(*shape, dtype=dtype, device=run_device())
+    return reduction_input(shape, dtype, "ternary" if name in _LOGICAL else "normal")
 
 
 def _check(name: str, x: torch.Tensor, dim, keepdim: bool = False) -> None:
-    """*name* over *dim* on *x* against the reduction oracle, shape, dtype and values."""
+    """*name* over *dim* on *x* against the reduction oracle."""
     op_cls, extra = _OPS[name]
-    y = _build(name, dim=dim, keepdim=keepdim)(x)
-    # torch.amax and torch.logsumexp take no dim=None.
-    axes = list(range(x.ndim)) if dim is None else dim
-    ref = reduction_reference(
-        op_cls.__name__, x, dict(extra, dim=axes, keepdim=keepdim, correction=None)
-    )
     if name == "logsumexp":
         verification = LogSumExpCase(tuple(x.shape), x.dtype).verification(x)
     elif op_cls is VectorNormFwdOp:
         verification = vector_norm_verification(x.dtype)
     else:
         verification = None
-    pairs = zip(y, ref, strict=True) if isinstance(ref, tuple) else [(y, ref)]
-    for got, want in pairs:
-        assert got.shape == want.shape, f"{name}: shape {got.shape} vs ref {want.shape}"
-        assert got.dtype == want.dtype, f"{name}: dtype {got.dtype} vs ref {want.dtype}"
-        compare_outputs(got, want, verification or reduction_verification(want.dtype))
+    # torch.amax and torch.logsumexp take no dim=None.
+    axes = list(range(x.ndim)) if dim is None else dim
+    params = dict(extra, dim=axes, keepdim=keepdim, correction=None)
+    check_reduction(_build(name, dim=dim, keepdim=keepdim), x, verification, **params)
 
 
 def _multidim_cases() -> list:

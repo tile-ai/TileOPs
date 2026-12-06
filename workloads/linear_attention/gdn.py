@@ -4,14 +4,12 @@ import torch
 
 from workloads.device import run_device
 from workloads.linear_attention.common import (
+    GatedDeltaCall,
     in_call_order,
+    key_chunks,
     log_gates,
     longest_first,
-    on_drafts,
-    on_state_pool,
     sequences,
-    small,
-    step_sizes,
 )
 from workloads.numerics import (
     Custom,
@@ -20,7 +18,8 @@ from workloads.numerics import (
     assert_rounded,
     zeroed_input,
 )
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.sequence_metadata import make_cu_seqlens
+from workloads.workload_base import WorkloadBase
 
 __all__ = ["GDNFwdCall", "GDNFwdWorkload"]
 
@@ -63,18 +62,6 @@ class GDNFwdWorkload(WorkloadBase):
     def __post_init__(self) -> None:
         self.value_heads = self.heads if self.value_heads is None else self.value_heads
 
-    @property
-    def _spans(self) -> tuple[tuple[int, int], ...]:
-        """The ``(start, end)`` token span of every sequence in the call."""
-        lengths = (
-            (self.seq_len,) * self.batch if self.sequence_lengths is None else self.sequence_lengths
-        )
-        spans, start = [], 0
-        for length in lengths:
-            spans.append((start, start + length))
-            start += length
-        return tuple(spans)
-
     def gen_inputs(self) -> tuple[torch.Tensor | None, ...]:
         packed = self.sequence_lengths is not None
         rows = (1, sum(self.sequence_lengths)) if packed else (self.batch, self.seq_len)
@@ -94,7 +81,7 @@ class GDNFwdWorkload(WorkloadBase):
         )
         initial_state = (
             torch.randn(
-                len(self._spans),
+                len(self.sequence_lengths) if packed else self.batch,
                 self.value_heads,
                 self.dim,
                 self.dim,
@@ -105,13 +92,7 @@ class GDNFwdWorkload(WorkloadBase):
             if self.has_initial_state
             else None
         )
-        offsets = (
-            torch.tensor(
-                [0, *(end for _, end in self._spans)], dtype=torch.int64, device=run_device()
-            )
-            if packed
-            else None
-        )
+        offsets = make_cu_seqlens(self.sequence_lengths, dtype=torch.int64) if packed else None
         if self.raw_gate:
             a_log, dt_bias = _decay_parameters(
                 *(torch.empty(self.value_heads, device=run_device()) for _ in range(2))
@@ -174,67 +155,15 @@ class GDNFwdWorkload(WorkloadBase):
         )
 
 
-class GDNFwdCall(CallWorkload):
+class GDNFwdCall(GatedDeltaCall):
     """A manifest call sharing the focused workload's FP32 recurrence and verification."""
 
-    def gen_inputs(self):
-        q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias, *serving = (
-            super().gen_inputs()
-        )
-        raw_gate = self.call.indices["use_gate_in_kernel"]
-        if raw_gate:
-            a_log, dt_bias = _decay_parameters(a_log, dt_bias)
-        return (
-            small(q),
-            small(k),
-            small(v),
-            g if raw_gate else log_gates(g),
-            beta if self.call.indices["use_beta_sigmoid_in_kernel"] else step_sizes(beta),
-            small(initial_state, 0.01),
-            cu_seqlens,
-            cu_seqlens_cpu,
-            a_log,
-            dt_bias,
-            *serving,
-        )
+    gates = staticmethod(log_gates)
+    decay_parameters = staticmethod(_decay_parameters)
 
-    def ref_program(
-        self,
-        q,
-        k,
-        v,
-        g,
-        beta,
-        initial_state,
-        cu_seqlens,
-        cu_seqlens_cpu,
-        a_log,
-        dt_bias,
-        state_indices=None,
-        num_accepted_tokens=None,
-    ):
-        p = self.call.indices
-        flags = dict(
-            scale=p["scale"],
-            raw_gate=p["use_gate_in_kernel"],
-            beta_sigmoid=p["use_beta_sigmoid_in_kernel"],
-            allow_neg_eigval=p["allow_neg_eigval"],
-            l2norm=p["use_qk_l2norm_in_kernel"],
-            state_v_first=p["state_v_first"],
-        )
-        if num_accepted_tokens is not None:
-            return on_drafts(
-                lambda *step: gdn_ref(*step, None, None, a_log, dt_bias, **flags),
-                q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, state_indices,
-                num_accepted_tokens,
-            )  # fmt: skip
-        return on_state_pool(
-            lambda state: gdn_ref(
-                q, k, v, g, beta, state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias, **flags
-            ),
-            initial_state,
-            state_indices,
-        )
+    @staticmethod
+    def reference(*inputs, **flags):
+        return gdn_ref(*inputs, **flags)
 
     def verification(self, *inputs):
         p = self.call.indices
@@ -267,7 +196,6 @@ def gdn_ref(
     """``(o, final_state)`` of the gated delta rule over the sequences the call's offsets
     bound: an FP32 step per token for a decode call, else exact FP64 chunks."""
     scale = q.shape[-1] ** -0.5 if scale is None else scale
-    group = v.shape[2] // q.shape[2]
     rows, starts, lengths = sequences(q, cu_seqlens, cu_seqlens_cpu)
     if raw_gate:
         g = -torch.exp(a_log) * torch.nn.functional.softplus(g.float() + dt_bias)
@@ -279,23 +207,11 @@ def gdn_ref(
         q, v, rows, starts, lengths, initial_state, state_v_first, dtype
     )
     output = torch.empty_like(v)
-    offset = torch.arange(chunk, device=q.device)
     inclusive = torch.ones(chunk, chunk, dtype=torch.bool, device=q.device).tril()
     strict = inclusive.tril(-1)
-    running = len(order)
-    for first in range(0, longest, chunk):
-        while lengths[order[running - 1]] <= first:
-            running -= 1
-        r = row[:running, None]
-        valid = first + offset < length[:running, None]
-        t = (start[:running, None] + first + offset).clamp(max=q.shape[1] - 1)
-        mask = valid.to(dtype)[..., None]
-        # [running, chunk, value heads, ...]; value head h reads the key head its group shares.
-        q_c = q[r, t].to(dtype).repeat_interleave(group, dim=2)
-        k_c = k[r, t].to(dtype).repeat_interleave(group, dim=2)
-        if l2norm:
-            q_c = q_c * torch.rsqrt(q_c.square().sum(-1, keepdim=True) + 1e-6)
-            k_c = k_c * torch.rsqrt(k_c.square().sum(-1, keepdim=True) + 1e-6)
+    for running, r, t, valid, mask, q_c, k_c in key_chunks(
+        q, k, v, lengths, order, row, start, length, chunk=chunk, dtype=dtype, l2norm=l2norm
+    ):
         live = state[:running]
         if chunk == 1:
             q_t, k_t = q_c[:, 0] * scale, k_c[:, 0]

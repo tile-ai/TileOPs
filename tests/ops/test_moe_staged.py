@@ -14,6 +14,7 @@ from tests.ops.gemm_template_helpers import (
     record_specs,
     skip_off_a_132_sm_h200,
 )
+from tests.run_device import requires_run_device
 from tests.workload_test_base import check
 from tileops._kernels.gemm.persistent.heuristics import GEMMType
 from tileops._kernels.kernel_base import Kernel
@@ -39,7 +40,7 @@ from tileops.backend import BUILTIN
 from tileops.backend import _registry as registry
 from tileops.backend._registry import register_kernel_type
 from tileops.gemm import GEMMFwdOp
-from workloads.device import run_device, run_device_available
+from workloads.device import run_device
 from workloads.moe import (
     MoEExpertMLPWorkload,
     MoEGroupedGEMMWorkload,
@@ -168,7 +169,7 @@ def registered_candidate():
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="candidate test uses CUDA calls")
+@requires_run_device
 def test_injected_candidate_uses_common_selection_and_call_spec_cache(registered_candidate) -> None:
     device = torch.device(run_device())
     ends = torch.tensor([1], dtype=torch.int32, device=device)
@@ -206,7 +207,7 @@ def test_expert_mlp_installs_a_registered_implementation_in_both_gemms(
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+@requires_run_device
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_staged_tight_pre_post_round_trip(dtype: torch.dtype) -> None:
     """The tensor-only staged boundary preserves every routed contribution."""
@@ -245,7 +246,7 @@ def test_staged_tight_pre_post_round_trip(dtype: torch.dtype) -> None:
     assert scaled.eval_roofline() == (1024 + tokens * hidden, 1600)
 
 
-@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+@requires_run_device
 @pytest.mark.parametrize(
     "tokens,top_k,experts,hidden",
     [
@@ -289,7 +290,7 @@ def test_staged_tight_optimized_shapes_round_trip(
     compare_outputs(output.float(), expected, post_permute_verification())
 
 
-@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+@requires_run_device
 @pytest.mark.parametrize(
     "tokens,some",
     [
@@ -351,7 +352,7 @@ def test_pre_permute_with_scales_check_rejects_one_wrong_route(output: int) -> N
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+@requires_run_device
 def test_aligned_pre_permute_carries_scales_and_weights_and_zeroes_padding() -> None:
     """An aligned layout's rows hold their token's scales and route's weight; its padding rows
     hold zero scales and weights."""
@@ -423,7 +424,7 @@ def test_moe_pre_permute_graph_replay() -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+@requires_run_device
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_staged_aligned_per_row_pre_post_round_trip(dtype: torch.dtype) -> None:
     tokens, top_k, experts, hidden, alignment = 4, 2, 4, 64, 4
@@ -1425,7 +1426,7 @@ def test_grouped_gemm_accepts_out_ending_where_an_input_starts(_architecture):
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+@requires_run_device
 def test_post_permute_more_tokens_than_sms_at_gpt_oss_hidden_size() -> None:
     """With more tokens than SMs at gpt-oss's H = 2880, the unpermute kernel compiles with a
     launch width that divides the row."""
@@ -1450,7 +1451,7 @@ def test_post_permute_more_tokens_than_sms_at_gpt_oss_hidden_size() -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+@requires_run_device
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_post_permute_adds_the_residual_to_the_scaled_reduction(dtype: torch.dtype) -> None:
     """The routing scale multiplies the reduction, the residual is added once, and the result
@@ -1470,7 +1471,7 @@ def test_post_permute_adds_the_residual_to_the_scaled_reduction(dtype: torch.dty
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(not run_device_available(), reason="staged kernels require CUDA")
+@requires_run_device
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_post_permute_adds_the_residual_before_the_cast(dtype: torch.dtype) -> None:
     """Routes of 1 and eps / 2 against a residual of -1 leave eps / 2: rounding the reduction

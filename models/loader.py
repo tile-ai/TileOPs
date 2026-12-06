@@ -12,7 +12,7 @@ import torch
 
 from models.causal_lm import CausalLM
 
-__all__ = ["read_checkpoint"]
+__all__ = ["load_outside", "read_checkpoint"]
 
 
 def read_checkpoint(
@@ -96,3 +96,14 @@ def read_checkpoint(
                 except KeyError as missing_name:
                     raise ValueError(f"layer {layer_id}: missing tensor {missing_name}") from None
     return tensors
+
+
+def load_outside(
+    model: CausalLM, t: dict[str, torch.Tensor], prefix: str = "model.language_model."
+) -> None:
+    """Fill the embedding, the final norm and the LM head from their tensors.
+
+    The embedding and final-norm tensors are named under the text decoder's ``prefix``."""
+    model.embed = t.pop(f"{prefix}embed_tokens.weight")
+    model.norm = t.pop(f"{prefix}norm.weight")
+    model.lm_head = t.pop("lm_head.weight")

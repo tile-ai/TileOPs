@@ -35,7 +35,7 @@ class GEMMFwdOp:
 def _problems(tmp_path: Path, source: str) -> list[str]:
     path = tmp_path / "probe.py"
     path.write_text(source, encoding="utf-8")
-    return lint.check_file(path)
+    return lint.findings(path)
 
 
 def test_a_documented_op_is_left_alone(tmp_path: Path) -> None:

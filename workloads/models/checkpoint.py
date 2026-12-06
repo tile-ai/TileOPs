@@ -1,11 +1,13 @@
 """Hugging Face checkpoint directories for the models' tests and references."""
 
 import json
+import math
+from collections.abc import Callable
 from pathlib import Path
 
 import torch
 
-__all__ = ["dequant_blocks", "read_tensors", "write_checkpoint"]
+__all__ = ["dequant_blocks", "random_weights", "read_tensors", "write_checkpoint"]
 
 
 def write_checkpoint(path: Path, config: dict, tensors: dict[str, torch.Tensor]) -> None:
@@ -52,3 +54,24 @@ def dequant_blocks(codes: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     block ``scale``."""
     rows = scale.float().repeat_interleave(128, 0)[: codes.shape[0]]
     return (codes.float().unflatten(-1, (-1, 128)) * rows.unsqueeze(-1)).flatten(-2)
+
+
+def random_weights(
+    g: torch.Generator,
+) -> tuple[Callable[..., torch.Tensor], Callable[..., torch.Tensor]]:
+    """``randn`` and ``linear`` drawing from ``g``.
+
+    ``randn(*shape, std=1.0, mean=0.0, dtype=torch.bfloat16)`` is ``N(mean, std)`` in
+    ``dtype``; ``linear(out_features, *in_shape)`` is a bfloat16 weight scaled by
+    ``fan_in ** -0.5``.
+    """
+
+    def randn(
+        *shape: int, std: float = 1.0, mean: float = 0.0, dtype: torch.dtype = torch.bfloat16
+    ) -> torch.Tensor:
+        return (torch.randn(shape, generator=g) * std + mean).to(dtype)
+
+    def linear(out_features: int, *in_shape: int) -> torch.Tensor:
+        return randn(out_features, *in_shape, std=math.prod(in_shape) ** -0.5)
+
+    return randn, linear

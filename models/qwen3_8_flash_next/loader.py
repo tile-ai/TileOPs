@@ -6,7 +6,11 @@ Checkpoint file reading and full decoder-layer dispatch belong to model assembly
 
 import torch
 
-from models.qwen3_8.loader import GATED_DELTA_NET_TENSORS, load_gated_delta_net
+from models.qwen3_8.loader import (
+    GATED_DELTA_NET_TENSORS,
+    load_gated_delta_net,
+    stack_gated_attention,
+)
 from models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, MoE, QwenAtten
 
 __all__ = ["load_gated_residual", "load_gdn", "load_moe", "load_ple", "load_qwen_atten"]
@@ -80,16 +84,13 @@ def load_qwen_atten(component: QwenAtten, t: dict[str, torch.Tensor]) -> None:
         | {f"indexer.{n}.weight" for n in ("index_qk_proj", "q_layernorm", "k_layernorm")},
     )
     cfg = component.cfg
-    # Each head's q_proj rows are its query, then its output gate.
-    q, gate = t.pop("q_proj.weight").view(cfg.num_attention_heads, 2, cfg.head_dim, -1).unbind(1)
-    component.proj = torch.cat(
-        [
-            q.flatten(0, 1),
-            t.pop("k_proj.weight"),
-            t.pop("v_proj.weight"),
-            gate.flatten(0, 1),
-            t.pop("indexer.index_qk_proj.weight"),
-        ]
+    component.proj = stack_gated_attention(
+        t.pop("q_proj.weight"),
+        t.pop("k_proj.weight"),
+        t.pop("v_proj.weight"),
+        cfg.num_attention_heads,
+        cfg.head_dim,
+        t.pop("indexer.index_qk_proj.weight"),
     )
     component.o_proj = t.pop("o_proj.weight")
     component.q_norm = t.pop("q_norm.weight")
