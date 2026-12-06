@@ -583,16 +583,12 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         """Return expert input, layout metadata, inverse indices, expert scales and expert
         weights."""
-        assert local_expert_ids.dtype == torch.int32
         self._require_devices(
             hidden_states=hidden_states,
             local_expert_ids=local_expert_ids,
             hidden_scales=hidden_scales,
             topk_weights=topk_weights,
         )
-        assert local_expert_ids.numel() == self.numel
-        assert (hidden_scales is not None) == bool(self.scale_groups)
-        assert (topk_weights is not None) == self.has_weights
 
         device = hidden_states.device
         flat_ids = local_expert_ids.flatten().contiguous()

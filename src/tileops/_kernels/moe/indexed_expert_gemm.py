@@ -272,12 +272,6 @@ class IndexedRouteStatsKernel(Kernel, IndexedRouteStatsFwdInterface):
         return {"threads": 128}
 
     def forward(self, expert_ids: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-        expected = (self.num_tokens, self.top_k)
-        if tuple(expert_ids.shape) != expected or expert_ids.dtype is not torch.int32:
-            raise ValueError(f"expert_ids must be {expected} int32")
-        size = route_metadata_size(self.num_experts, self.num_tokens, self.top_k)
-        if tuple(out.shape) != (size,) or out.dtype is not torch.int32:
-            raise ValueError(f"out must be ({size},) int32")
         self.program(self._compile)(expert_ids, out)
         return out
 
@@ -378,39 +372,10 @@ class IndexedExpertGEMMTemplate(Kernel):
         route_metadata: torch.Tensor | None = None,
         out: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        expected_a = (
-            (self.num_tokens, self.top_k, self.k) if self.route_input else (self.num_tokens, self.k)
-        )
-        expected_weight_n = 2 * self.n if self.activation != "none" else self.n
-        if tuple(a.shape) != expected_a:
-            raise ValueError(f"a must have shape {expected_a}")
-        if tuple(weights.shape) != (self.num_experts, expected_weight_n, self.k):
-            raise ValueError(
-                f"weights must have shape {(self.num_experts, expected_weight_n, self.k)}"
-            )
-        if expert_ids.shape != (self.num_tokens, self.top_k) or expert_ids.dtype is not torch.int32:
-            raise ValueError("expert_ids must be [num_tokens, top_k] int32")
-        if a.dtype is not self.dtype or weights.dtype is not self.dtype:
-            raise TypeError("a and weights must match the template dtype")
         if route_metadata is None:
-            if self.dispatch_mode == "grouped":
-                raise ValueError("route_metadata is required for grouped dispatch")
             route_metadata = expert_ids.reshape(-1)[:1]
-        expected_metadata = (
-            route_metadata_size(self.num_experts, self.num_tokens, self.top_k)
-            if self.dispatch_mode == "grouped"
-            else 1
-        )
-        if (
-            tuple(route_metadata.shape) != (expected_metadata,)
-            or route_metadata.dtype is not torch.int32
-        ):
-            raise ValueError(f"route_metadata must be ({expected_metadata},) int32")
-        expected_out = (self.num_tokens, self.top_k, self.n)
         if out is None:
-            out = a.new_empty(expected_out)
-        if tuple(out.shape) != expected_out or out.dtype is not self.dtype:
-            raise ValueError(f"out must be {expected_out} with dtype {self.dtype}")
+            out = a.new_empty((self.num_tokens, self.top_k, self.n))
         self.program(self._compile)(a, weights, expert_ids, route_metadata, out)
         return out
 
@@ -463,16 +428,6 @@ class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
         topk_weights: torch.Tensor,
         output: torch.Tensor,
     ) -> torch.Tensor:
-        if tuple(expert_output.shape) != (self.num_tokens, self.top_k, self.hidden_size):
-            raise ValueError("expert_output has the wrong shape")
-        if tuple(topk_weights.shape) != (self.num_tokens, self.top_k):
-            raise ValueError("topk_weights has the wrong shape")
-        if tuple(output.shape) != (self.num_tokens, self.hidden_size):
-            raise ValueError("output has the wrong shape")
-        if expert_output.dtype is not self.dtype or output.dtype is not self.dtype:
-            raise TypeError("expert_output and output must match the kernel dtype")
-        if topk_weights.dtype is not torch.float32:
-            raise TypeError("topk_weights must be float32")
         self.program(self._compile)(expert_output, topk_weights, output)
         return output
 

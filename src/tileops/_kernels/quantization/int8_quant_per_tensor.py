@@ -326,7 +326,3 @@ class INT8QuantPerTensorFwdKernel(Kernel, INT8QuantPerTensorFwdInterface):
         scale = torch.empty(1, dtype=torch.float32, device=x.device)
         self.program(self._compile)(x.view(-1), partial, q.view(-1), scale)
         return q, scale
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(cfg["reg_tiles"], cfg["smem_tiles"], cfg["batch"])

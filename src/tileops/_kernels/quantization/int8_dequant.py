@@ -51,7 +51,7 @@ class _INT8DequantKernel(Kernel):
     # ``q`` is data: random codes run the same instructions as real ones.
     autotune_accepts_random_int_inputs: bool = True
 
-    # Calibrated default launch; autotuning uses the candidate ranges below.
+    # The default launch, then the candidates autotuning searches.
     _THREADS: ClassVar[int] = 64
     _STEPS: ClassVar[int] = 4
     _TUNE_THREADS: ClassVar[tuple[int, ...]] = (32, 64, 128)
@@ -106,10 +106,6 @@ class _INT8DequantKernel(Kernel):
         self._require_devices(q=q, scale=scale)
         x = self.program(self._compile)(q.view(-1), scale.view(-1))
         return x.view(q.shape)
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(cfg["threads"], cfg["steps"])
 
 
 @target_cache(maxsize=32)

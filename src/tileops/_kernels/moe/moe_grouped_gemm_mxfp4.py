@@ -17,7 +17,7 @@ import torch
 from tilelang.transform import PassConfigKey
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     QUANT_SCALE_BLOCK,
     SETMAXNREG_GRANULARITY,
@@ -289,9 +289,8 @@ def _moe_grouped_gemm_mxfp4_kernel(
             PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
+            *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            "-DENABLE_BF16",
             *csrc_include("moe_grouped_gemm_mxfp4_helper.h"),
         ],
     )
@@ -1199,9 +1198,8 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
             PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
+            *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            "-DENABLE_BF16",
             *csrc_include("moe_grouped_gemm_mxfp4_helper.h"),
         ],
     )

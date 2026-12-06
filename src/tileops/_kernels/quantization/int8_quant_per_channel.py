@@ -454,7 +454,7 @@ class INT8QuantPerChannelFwdKernel(_INT8QuantPerRowKernel, INT8QuantPerChannelFw
         elif self.cols < wide_row and self.rows < self._sm_count:
             vpt = 2
         else:
-            # Calibrated vector count balances per-row parallelism and register pressure.
+            # Four vectors a thread balance per-row parallelism and register pressure.
             vpt = 4
         threads = align_up(-(-self._span // vpt), WARP_LANES)
         # Blocks wider than this take MAX_BLOCK_THREADS, which avoids spilling at the two-CTA
@@ -478,10 +478,6 @@ class INT8QuantPerChannelFwdKernel(_INT8QuantPerRowKernel, INT8QuantPerChannelFw
         scale = torch.empty(w.shape[0], dtype=torch.float32, device=w.device)
         self.program(self._compile)(w.view(-1), q.view(-1), scale)
         return q, scale
-
-    def _compile(self, c: dict):
-        """The program of config *c*."""
-        return self.kernel(c["threads"], c["vpt"], c["pair"], c["evict_first"], c["min_blocks"])
 
 
 class SmoothQuantFwdKernel(_INT8QuantPerRowKernel, SmoothQuantFwdInterface):
@@ -536,9 +532,3 @@ class SmoothQuantFwdKernel(_INT8QuantPerRowKernel, SmoothQuantFwdInterface):
         scale = torch.empty(x.shape[0], dtype=torch.float32, device=x.device)
         self.program(self._compile)(x.view(-1), smooth, q.view(-1), scale)
         return q, scale
-
-    def _compile(self, c: dict):
-        """The program of config *c*."""
-        return self.kernel(
-            c["threads"], c["vpt"], c["pair"], c["evict_first"], c["min_blocks"], c["ctas"]
-        )

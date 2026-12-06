@@ -8,7 +8,7 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
     TMA_DTYPE_UINT8,
@@ -258,9 +258,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
     @tilelang.jit(
         out_idx=[-1],
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
+            *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            "-DENABLE_BF16",
             *csrc_include("w4a8_prefill_helper.h"),
         ],
     )
@@ -860,7 +859,7 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
             return f"requires k a multiple of {W4A8_LAYOUT.tile_k}, got {call.k}"
         if call.n % W4A8_LAYOUT.unit_rows:
             return f"requires n a multiple of {W4A8_LAYOUT.unit_rows}, got {call.n}"
-        return None
+        return super().refusal(call)
 
     @classmethod
     def entry_for(cls, call: GEMMW4A8Call) -> Entry:

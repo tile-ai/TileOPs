@@ -1,6 +1,5 @@
 import itertools
 import math
-from collections.abc import Callable
 
 import tilelang
 import tilelang.language as T
@@ -292,9 +291,3 @@ class GroupedGEMMKernel(Kernel, GroupedGEMMFwdInterface):
         batch_offsets: torch.Tensor,
     ) -> torch.Tensor:
         return self.program(self._compile)(a, b, batch_sizes, batch_offsets)
-
-    def _compile(self, cfg: dict) -> Callable:
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(
-            cfg["block_m"], cfg["block_n"], cfg["block_k"], cfg["num_stages"], cfg["threads"]
-        )

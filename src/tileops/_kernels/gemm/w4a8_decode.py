@@ -944,7 +944,7 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
             _select_config(call.m, call.n, call.k, call.smem_budget, call.sm_count)
         except ValueError as exc:
             return str(exc)
-        return None
+        return super().refusal(call)
 
     @classmethod
     def entry_for(cls, call: GEMMW4A8Call) -> Entry:

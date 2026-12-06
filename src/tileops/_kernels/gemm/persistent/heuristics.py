@@ -520,22 +520,18 @@ class _LayoutFeatures:
     num_stages: int
 
 
-def _align(x: int, a: int) -> int:
-    return (x + a - 1) // a * a
-
-
 def _num_stages(
     desc: GEMMDesc, layout: _Layout, epilogue_stage_n: int = 0, epilogue_buffers: int = 1
 ) -> int:
     cd_bytes = 4 if desc.cd_dtype == "float32" else 2
     c_width = epilogue_stage_n or (layout.block_n // 2 if desc.fused else layout.block_n)
-    smem_cd = epilogue_buffers * _align(
+    smem_cd = epilogue_buffers * align_up(
         layout.block_m * c_width * cd_bytes, SHARED_BUFFER_ALIGN_BYTES
     )
     prefix_ints = desc.num_groups + 2
     if desc.gemm_type is GEMMType.M_GROUPED_TIGHT_PER_ROW:
         prefix_ints += desc.num_groups
-    smem_prefix = _align(prefix_ints * 4, 128)
+    smem_prefix = align_up(prefix_ints * 4, 128)
     policy = desc.policy
     # A biased tile stages its block_n bias values once per math warp-group; GroupedGEMMSpec's
     # num_math_threads of 128 or 256 makes that two at most.

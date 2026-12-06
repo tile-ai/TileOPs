@@ -19,6 +19,8 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm.call_spec import GEMMINT8W8A8Call, GEMMINT8W8A8FwdInterface
 from tileops._kernels.gemm.common import (
+    CONSUMER_BAR_WG0,
+    CONSUMER_BAR_WG1,
     GEMMOutputMixin,
     narrow_grid,
     narrow_grid_tile,
@@ -284,8 +286,8 @@ def _gemm_int8_ws_kernel(
         sa_shape, sb_shape, bias_shape = _epilogue_shapes(m, n, per_token, per_channel, has_bias)
         stage_store = m >= block_m
         store_rows = block_m if stage_store else 1
-        # The consumer's epilogue staging barrier; ids below 8 belong to TileLang.
-        bar = 8
+        # The consumer's epilogue staging barrier.
+        bar = CONSUMER_BAR_WG0
         # These widths run one WGMMA of their own width through dense_wgmma_s8_64xN.
         native_n = block_n if block_n in (96, 160) else 0
 
@@ -513,9 +515,8 @@ def _gemm_int8_pingpong_kernel(
         consumer_waves = -(-max_waves // 2)
         k_iters = -(-k // block_k)
         sa_shape, sb_shape, bias_shape = _epilogue_shapes(m, n, per_token, per_channel, has_bias)
-        # One named barrier per consumer for its epilogue staging; ids below 8 belong to
-        # TileLang.
-        bar_0, bar_1 = 8, 9
+        # One named barrier per consumer for its epilogue staging.
+        bar_0, bar_1 = CONSUMER_BAR_WG0, CONSUMER_BAR_WG1
         native = block_n != 128
         vec_n = _vector_width(block_n)
 
