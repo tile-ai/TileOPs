@@ -35,9 +35,8 @@ for _path in (REPO_ROOT, REPO_ROOT / "src", REPO_ROOT / "scripts"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from nightly_report import case_id, testcase_properties  # noqa: E402
-
 from benchmarks.outcomes import UNAVAILABLE_PROPERTY  # noqa: E402
+from scripts.nightly.parse import case_id, testcase_properties  # noqa: E402
 from tileops.manifest import (  # noqa: E402  # noqa: E402
     entry_plan,
     instantiate,

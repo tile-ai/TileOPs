@@ -18,7 +18,7 @@ from models.glm5_next.layers import (
     SwiGLU,
 )
 from models.glm5_next.vision import VisionEncoder
-from models.loader import load_outside, read_checkpoint
+from models.loader import load_outside, outside_names, read_checkpoint
 
 if TYPE_CHECKING:
     from models.glm5_next.model import Glm5NextForCausalLM, Glm5NextForConditionalGeneration
@@ -59,7 +59,7 @@ def _read(model: Glm5NextForCausalLM, path: Path, *, vision: bool) -> dict[str, 
         path,
         prefix=_PREFIX,
         skipped=() if vision else (_VISION,),
-        outside=(f"{_PREFIX}embed_tokens.weight", f"{_PREFIX}norm.weight", "lm_head.weight"),
+        outside=outside_names(_PREFIX),
         load_layer=lambda i, t: load_layer(model.layers[i], t),
         kept=(_VISION,) if vision else (),
         mtp=(

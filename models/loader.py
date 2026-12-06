@@ -12,7 +12,7 @@ import torch
 
 from models.causal_lm import CausalLM
 
-__all__ = ["load_outside", "read_checkpoint"]
+__all__ = ["load_outside", "outside_names", "read_checkpoint"]
 
 
 def read_checkpoint(
@@ -96,6 +96,11 @@ def read_checkpoint(
                 except KeyError as missing_name:
                     raise ValueError(f"layer {layer_id}: missing tensor {missing_name}") from None
     return tensors
+
+
+def outside_names(prefix: str) -> tuple[str, ...]:
+    """Tensor names `load_outside` reads; decoder names carry `prefix`."""
+    return (f"{prefix}embed_tokens.weight", f"{prefix}norm.weight", "lm_head.weight")
 
 
 def load_outside(

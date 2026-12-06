@@ -852,12 +852,7 @@ class FusedQKNormRoPEWorkload(WorkloadBase):
         device = run_device()
         width = (self.num_heads + 2 * self.num_kv_heads) * self.dim
         tokens = len(self.positions[-1]) if self.mrope_section is not None else len(self.positions)
-        qkv = torch.randn(
-            (tokens, width),
-            dtype=torch.float32,
-            device=device,
-            generator=self.rng("qkv", device=device),
-        ).to(self.dtype)
+        qkv = self.randn((tokens, width), "qkv", self.dtype)
         weights = torch.rand(
             (2, self.dim),
             dtype=torch.float32,

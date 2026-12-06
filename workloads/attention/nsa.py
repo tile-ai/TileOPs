@@ -107,11 +107,9 @@ class NSAFwdWorkload(WorkloadBase):
             cu_seqlens_k = _packed_offsets(self.kv_lens, self.batch, sum(self.kv_lens), 16)
             n_keys = sum(self.kv_lens)
 
-        def _shuffled(rows: int, n_head: int) -> torch.Tensor:
+        def _shuffled(rows: int, n_head: int, tag: str) -> torch.Tensor:
             if self.varied_dims:
-                return torch.randn((rows, n_head, self.dim), device=run_device(), generator=g).to(
-                    self.dtype
-                )
+                return self.randn((rows, n_head, self.dim), tag, self.dtype)
             perm = torch.randperm(rows, device=run_device(), generator=g)
             return (
                 torch.linspace(0, 1, steps=rows, dtype=self.dtype, device=run_device())[perm]
@@ -120,8 +118,8 @@ class NSAFwdWorkload(WorkloadBase):
                 .clone()
             )
 
-        q = _shuffled(self.c_seq_len, self.heads)
-        k, v = _shuffled(n_keys, self.head_kv), _shuffled(n_keys, self.head_kv)
+        q = _shuffled(self.c_seq_len, self.heads, "q")
+        k, v = _shuffled(n_keys, self.head_kv, "k"), _shuffled(n_keys, self.head_kv, "v")
 
         token_indices = prepare_token_indices(cu_seqlens)
         # A request's queries are the last of its keys.

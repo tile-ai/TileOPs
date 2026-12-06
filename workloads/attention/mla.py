@@ -145,8 +145,8 @@ class MLAPagedWorkload(WorkloadBase):
     def gen_inputs(self):
         device = run_device()
         batch = len(self.cache_lens)
-        q = torch.randn(batch, self.s_q, self.heads, self.dim, device=device).to(self.dtype)
-        kv_cache = torch.randn(self.num_pages, self.page_size, self.dim, device=device)
+        q = self.randn((batch, self.s_q, self.heads, self.dim), "q", self.dtype)
+        kv_cache = self.randn((self.num_pages, self.page_size, self.dim), "kv_cache", torch.float32)
         if self.block_table is None:
             if batch * self.width > self.num_pages:
                 raise ValueError(f"{batch} x {self.width} pages from a pool of {self.num_pages}")

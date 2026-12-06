@@ -149,9 +149,12 @@ class FP8LightningIndexQueryWorkload(WorkloadBase):
     def gen_inputs(self) -> tuple:
         device = run_device()
         shape = (self.seqlen, self.heads, self.head_dim)
-        q = (torch.randn(shape, device=device) * self.magnitude).to(torch.bfloat16)
-        weights = torch.randn(self.seqlen, self.heads, device=device).to(self.weights_dtype)
-        angles = 2 * math.pi * torch.rand(self.table, self.rotary_half, device=device)
+        q = (self.randn(shape, "q", torch.float32) * self.magnitude).to(torch.bfloat16)
+        weights = self.randn((self.seqlen, self.heads), "weights", self.weights_dtype)
+        angles = torch.rand(
+            self.table, self.rotary_half, device=device, generator=self.rng("angles", device=device)
+        )
+        angles = 2 * math.pi * angles
         offsets = (
             torch.tensor([self.offset], dtype=torch.int32, device=device)
             if self.offset_tensor

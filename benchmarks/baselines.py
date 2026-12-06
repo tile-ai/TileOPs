@@ -52,6 +52,7 @@ __all__ = [
     "private_float32_logits",
     "private_inputs",
     "quack_op",
+    "vllm_config",
     "vllm_op",
     "vllm_state_lines",
 ]
@@ -337,7 +338,7 @@ def flashinfer_paged_kv(
 
 def fla_op(name: str) -> Callable:
     """Return the ``fla`` entry point *name*, dots allowed for submodules."""
-    return _resolve("fla", name, "fla")
+    return _resolve("fla", name, FLA_TAG)
 
 
 def vllm_op(name: str, module: str = "_custom_ops") -> Callable:
@@ -358,7 +359,13 @@ def vllm_op(name: str, module: str = "_custom_ops") -> Callable:
             "before anything that imports flag_gems (benchmarks/conftest.py does), or "
             "resolve flag_gems through flaggems_op"
         )
-    return _resolve(f"vllm.{module}", name, "vllm")
+    return _resolve(f"vllm.{module}", name, VLLM_TAG)
+
+
+def vllm_config() -> Any:
+    """vLLM's default config, current while a vLLM layer is built."""
+    config = baseline_module("vllm.config", VLLM_TAG)
+    return config.set_current_vllm_config(config.VllmConfig())
 
 
 def backward_of(output: torch.Tensor) -> Any:

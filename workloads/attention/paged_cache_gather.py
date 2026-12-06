@@ -34,9 +34,7 @@ class PagedKVCacheGatherWorkload(WorkloadBase):
     def gen_inputs(self):
         device = run_device()
         shape = (self.num_pages, self.page_size, *self.row_shape)
-        cache = torch.randn(
-            shape, dtype=torch.float32, device=device, generator=self.rng("cache", device=device)
-        ).to(self.dtype)
+        cache = self.randn(shape, "cache", self.dtype)
         dst = torch.full(
             (sum(self.seq_lens), *self.row_shape),
             float("nan"),

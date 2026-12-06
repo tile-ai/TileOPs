@@ -40,16 +40,7 @@ class MergeAttentionStatesWorkload(WorkloadBase):
                 device=device,
                 generator=self.rng(f"v_{name}", device=device),
             )
-            s = (
-                torch.randn(
-                    (self.tokens, self.heads),
-                    dtype=torch.float32,
-                    device=device,
-                    generator=self.rng(f"s_{name}", device=device),
-                )
-                * 4
-                + 5
-            )
+            s = self.randn((self.tokens, self.heads), f"s_{name}", torch.float32) * 4 + 5
             inputs.extend((v, s))
         if self.edge_states and self.tokens * self.heads >= 5:
             va, sa, vb, sb = inputs

@@ -42,7 +42,7 @@ class SSDChunkCumsumFwdWorkload(WorkloadBase):
             A,
             self.num_chunks,
             self.chunk_len,
-            dt_bias=dt_bias if self.has_dt_bias else None,
+            dt_bias=dt_bias,
             dt_softplus=self.dt_softplus,
             dt_min=self.dt_min,
             dt_max=self.dt_max,

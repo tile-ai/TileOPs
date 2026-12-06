@@ -171,8 +171,8 @@ def flaggems_pool_fn(
     return None
 
 
-def pool_baseline(op_name: str, workload) -> tuple:
-    """Return (tag, callable) for op_name's baseline.
+def pool_baseline(op_name: str, case: bench.Case) -> tuple:
+    """Return (tag, callable) for op_name's baseline on *case*.
 
     An op this table does not name, and a case the selected library cannot express,
     take the torch reference; the tag says so in the report. A selected library that
@@ -181,9 +181,10 @@ def pool_baseline(op_name: str, workload) -> tuple:
     """
     selected = _BASELINE.get(op_name)
     if selected is None:
-        return "torch-ref", getattr(workload, "torch_program", workload.ref_program)
+        return "torch-ref", case.torch
 
     choice, kind, ndim = selected
+    workload = case.workload
     kernel = per_axis_values(workload.kernel_size, ndim)
     stride = kernel if workload.stride is None else per_axis_values(workload.stride, ndim)
     kwargs = dict(
@@ -199,7 +200,7 @@ def pool_baseline(op_name: str, workload) -> tuple:
         kind, kernel, stride, per_axis_values(workload.padding, ndim), workload.ceil_mode, **kwargs
     )
     if fn is None:
-        return "torch-ref", getattr(workload, "torch_program", workload.ref_program)
+        return "torch-ref", case.torch
     return choice, fn
 
 
@@ -213,7 +214,7 @@ def _bench(op_cls: type, case: bench.Case) -> None:
     op = op_cls(**case.arguments)
     op.request_tune()
 
-    _tag, _baseline_fn = pool_baseline(op_cls.__name__, case.workload)
+    _tag, _baseline_fn = pool_baseline(op_cls.__name__, case)
     # torch stays alongside the library baseline: it is what the nightly's ratio alert and
     # its history were measured against, and both numbers belong in the same row.
     compiled = compiled_reference(case.torch)

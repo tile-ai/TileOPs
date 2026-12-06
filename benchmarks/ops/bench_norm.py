@@ -20,6 +20,7 @@ from benchmarks.baselines import (
     flashinfer_op,
     private_inputs,
     quack_op,
+    vllm_config,
     vllm_op,
 )
 from tileops.norm import (
@@ -49,9 +50,8 @@ def _vllm_rms_norm(x: torch.Tensor, eps: float):
 def _vllm_gemma_rms_norm(weight: torch.Tensor, eps: float):
     """vLLM's ``GemmaRMSNorm`` holding *weight*, compiled as vLLM runs a model: its C kernels
     take no float32 ``1 + weight``, so the layer runs its native form."""
-    config = baseline_module("vllm.config", VLLM_TAG)
     layernorm = baseline_module("vllm.model_executor.layers.layernorm", VLLM_TAG)
-    with config.set_current_vllm_config(config.VllmConfig()):
+    with vllm_config():
         layer = layernorm.GemmaRMSNorm(weight.numel(), eps=eps).to(weight.device)
     layer.weight = torch.nn.Parameter(weight.reshape(-1).clone(), requires_grad=False)
     return compiled_reference(layer.forward_native)
@@ -179,7 +179,7 @@ def test_rms_norm_gated_bench(case) -> None:
     x, _, bias, z = case.inputs
     one_group = p["group_size"] in (None, x.shape[-1])
     vllm_rmsnorm = baseline_module(
-        "vllm.third_party.flash_linear_attention.ops.layernorm_guard", "vllm"
+        "vllm.third_party.flash_linear_attention.ops.layernorm_guard", VLLM_TAG
     ).rmsnorm_fn
 
     def vllm_fn(x, weight, bias, z):

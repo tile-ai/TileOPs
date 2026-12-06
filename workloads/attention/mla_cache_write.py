@@ -5,10 +5,11 @@ from dataclasses import dataclass
 
 import torch
 
+from workloads.attention.paged_cache_write import PagedCacheWriteWorkload
 from workloads.device import run_device
 from workloads.numerics import Custom, Exact
 from workloads.rope import rotate_pairs
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.workload_base import CallWorkload
 
 __all__ = [
     "MLAKVCacheWriteCall",
@@ -48,7 +49,7 @@ def _float32_outward(value: torch.Tensor, direction: float) -> torch.Tensor:
 
 
 @dataclass(eq=False)
-class MLAKVCacheWriteWorkload(WorkloadBase):
+class MLAKVCacheWriteWorkload(PagedCacheWriteWorkload):
     """New latent rows scattered into a paged cache by slot, the cache's other rows left alone.
 
     ``slots[n]`` is the cache row token ``n`` writes, or ``-1`` for a token that writes
@@ -70,54 +71,15 @@ class MLAKVCacheWriteWorkload(WorkloadBase):
     slots: list[int] | None = None
     positions: list[int] | None = None
 
-    def __post_init__(self) -> None:
-        self.cache_dtype = self.dtype if self.cache_dtype is None else self.cache_dtype
-
-    @property
-    def physical_tokens(self) -> int:
-        return self.num_pages * self.page_size
-
-    @property
-    def quantized(self) -> bool:
-        return self.cache_dtype == torch.float8_e4m3fn
-
-    def _metadata(self, values: list[int] | None, name: str, high: int, distinct: bool):
-        device = run_device()
-        if values is not None:
-            if len(values) != self.tokens:
-                raise ValueError(f"{name} holds {len(values)} rows for {self.tokens} tokens")
-            return torch.tensor(values, dtype=torch.int64, device=device)
-        if distinct:
-            if self.tokens > high:
-                raise ValueError(
-                    f"{self.tokens} tokens need {self.tokens} distinct slots but the cache "
-                    f"holds {high} rows"
-                )
-            drawn = torch.randperm(high, generator=self.rng(name))[: self.tokens]
-        else:
-            drawn = torch.randint(0, high, (self.tokens,), generator=self.rng(name))
-        return drawn.to(device=device, dtype=torch.int64)
-
     def gen_inputs(self):
         device = run_device()
-        kv_c = torch.randn(
-            (self.tokens, self.latent_dim),
-            dtype=torch.float32,
-            device=device,
-            generator=self.rng("kv_c", device=device),
-        ).to(self.dtype)
-        k_pe = torch.randn(
-            (self.tokens, self.rope_dim),
-            dtype=torch.float32,
-            device=device,
-            generator=self.rng("k_pe", device=device),
-        ).to(self.dtype)
-        kv_cache = torch.randn(
+        kv_c = self.randn((self.tokens, self.latent_dim), "kv_c", self.dtype)
+        k_pe = self.randn((self.tokens, self.rope_dim), "k_pe", self.dtype)
+        kv_cache = self.randn(
             (self.num_pages, self.page_size, self.latent_dim + self.rope_dim),
-            dtype=torch.float32,
-            device=device,
-            generator=self.rng("kv_cache", device=device),
-        ).to(self.cache_dtype)
+            "kv_cache",
+            self.cache_dtype,
+        )
         slots = self._metadata(self.slots, "slots", self.physical_tokens, distinct=True)
         # A non-unit divisor: a kernel that drops it stores something the reference does not.
         kv_scale = (

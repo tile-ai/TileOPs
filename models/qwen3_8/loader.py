@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from models.loader import load_outside, read_checkpoint
+from models.loader import load_outside, outside_names, read_checkpoint
 from models.qwen3_8.layers import DecoderLayer, GatedDeltaNet
 
 if TYPE_CHECKING:
@@ -47,7 +47,7 @@ def load_weights(model: Qwen3_8ForCausalLM, path: Path) -> None:
         path,
         prefix=_PREFIX,
         skipped=("model.visual.", "mtp."),
-        outside=(f"{_PREFIX}embed_tokens.weight", f"{_PREFIX}norm.weight", "lm_head.weight"),
+        outside=outside_names(_PREFIX),
         load_layer=lambda i, t: load_layer(model.layers[i], t),
     )
     load_outside(model, tensors, _PREFIX)

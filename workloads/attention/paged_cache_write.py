@@ -9,6 +9,7 @@ from workloads.numerics import Exact
 from workloads.workload_base import CallWorkload, WorkloadBase
 
 __all__ = [
+    "PagedCacheWriteWorkload",
     "PagedKVCacheWriteCall",
     "PagedKVCacheWriteWorkload",
     "paged_cache_write_result",
@@ -21,8 +22,45 @@ def paged_cache_write_result(subject, *inputs):
     return inputs[2], inputs[3]
 
 
+class PagedCacheWriteWorkload(WorkloadBase):
+    """New rows scattered by slot into a cache of ``num_pages`` pages of ``page_size`` rows.
+
+    A subclass declares ``tokens``, ``page_size``, ``num_pages``, ``dtype`` and
+    ``cache_dtype``; an omitted ``cache_dtype`` is ``dtype``.
+    """
+
+    def __post_init__(self) -> None:
+        self.cache_dtype = self.dtype if self.cache_dtype is None else self.cache_dtype
+
+    @property
+    def physical_tokens(self) -> int:
+        return self.num_pages * self.page_size
+
+    @property
+    def quantized(self) -> bool:
+        return self.cache_dtype == torch.float8_e4m3fn
+
+    def _metadata(self, values: list[int] | None, name: str, high: int, distinct: bool):
+        """The given int64 row indices, or rows drawn below `high` (distinct if `distinct`)."""
+        device = run_device()
+        if values is not None:
+            if len(values) != self.tokens:
+                raise ValueError(f"{name} holds {len(values)} rows for {self.tokens} tokens")
+            return torch.tensor(values, dtype=torch.int64, device=device)
+        if distinct:
+            if self.tokens > high:
+                raise ValueError(
+                    f"{self.tokens} tokens need {self.tokens} distinct slots but the cache "
+                    f"holds {high} rows"
+                )
+            drawn = torch.randperm(high, generator=self.rng(name))[: self.tokens]
+        else:
+            drawn = torch.randint(0, high, (self.tokens,), generator=self.rng(name))
+        return drawn.to(device=device, dtype=torch.int64)
+
+
 @dataclass(eq=False)
-class PagedKVCacheWriteWorkload(WorkloadBase):
+class PagedKVCacheWriteWorkload(PagedCacheWriteWorkload):
     """New rows scattered into a paged cache by slot, the pool's other rows left alone.
 
     ``slots[n]`` is the pool row token ``n`` writes, or ``-1`` for a token that writes
@@ -38,55 +76,18 @@ class PagedKVCacheWriteWorkload(WorkloadBase):
     cache_dtype: torch.dtype | None = None
     slots: list[int] | None = None
 
-    def __post_init__(self) -> None:
-        self.cache_dtype = self.dtype if self.cache_dtype is None else self.cache_dtype
-
-    @property
-    def physical_tokens(self) -> int:
-        return self.num_pages * self.page_size
-
-    @property
-    def quantized(self) -> bool:
-        return self.cache_dtype == torch.float8_e4m3fn
-
     def gen_inputs(self):
         if self.quantized and self.tokens > 0 and self.physical_tokens <= 0:
             raise ValueError("a quantized cache needs at least one row")
         device = run_device()
         row = (self.heads_kv, self.dim)
-        k = torch.randn(
-            (self.tokens, *row),
-            dtype=torch.float32,
-            device=device,
-            generator=self.rng("k", device=device),
-        ).to(self.dtype)
-        v = torch.randn(
-            (self.tokens, *row),
-            dtype=torch.float32,
-            device=device,
-            generator=self.rng("v", device=device),
-        ).to(self.dtype)
-        pool = torch.randn(
-            (self.num_pages, self.page_size, *row),
-            dtype=torch.float32,
-            device=device,
-            generator=self.rng("pages", device=device),
-        )
+        k = self.randn((self.tokens, *row), "k", self.dtype)
+        v = self.randn((self.tokens, *row), "v", self.dtype)
+        pool = self.randn((self.num_pages, self.page_size, *row), "pages", torch.float32)
         # The two pools differ, so a kernel writing one row to both cannot pass.
         k_cache = pool.to(self.cache_dtype)
         v_cache = (-pool).to(self.cache_dtype)
-        if self.slots is None:
-            if self.tokens > self.physical_tokens:
-                raise ValueError(
-                    f"{self.tokens} tokens need {self.tokens} distinct slots but the pool "
-                    f"holds {self.physical_tokens} rows"
-                )
-            drawn = torch.randperm(self.physical_tokens, generator=self.rng("slots"))[: self.tokens]
-            slots = drawn.to(device=device, dtype=torch.int64)
-        else:
-            if len(self.slots) != self.tokens:
-                raise ValueError(f"slots holds {len(self.slots)} rows for {self.tokens} tokens")
-            slots = torch.tensor(self.slots, dtype=torch.int64, device=device)
+        slots = self._metadata(self.slots, "slots", self.physical_tokens, distinct=True)
         if self.quantized:
             # Distinct, non-unit divisors: a kernel that drops one, or swaps the two,
             # stores something the reference does not.
