@@ -93,3 +93,45 @@ def launch_plan(dim, element, sequences, budget, arch, *, staged_bytes=0, walk=F
         if fits(_scan_bytes(dim, value_tile, element, sequences)):
             return lean, value_tile
     return None
+
+
+def host_lengths(batch, seq_len, cu_seqlens, cu_seqlens_cpu):
+    """Each sequence's length as the host knows it, or ``None`` for packed offsets that live on
+    the device only."""
+    if cu_seqlens is None:
+        return (seq_len,) * batch
+    if cu_seqlens_cpu is None:
+        return None
+    return tuple(int(length) for length in (cu_seqlens_cpu[1:] - cu_seqlens_cpu[:-1]))
+
+
+def partitions_fit_heads(heads, num_chunks):
+    """Whether a call over *heads* heads and *num_chunks* chunks has few enough heads for its
+    split sequences to fill idle SMs."""
+    return heads <= 40 or (heads <= 64 and num_chunks >= 128)
+
+
+def split_sequences(sequence_lengths, width):
+    """Where sequences of *sequence_lengths* split into partitions of *width* chunks.
+
+    Every split lands on a chunk boundary, so only a sequence's last partition is short.
+
+    Returns:
+        ``(raw_offsets, offsets, sequence_of, first_of, last)`` lists: the sequences' packed
+        offsets, the partitions' packed offsets, each partition's sequence, each sequence's
+        first partition followed by the partition count, and whether each partition is its
+        sequence's last.
+    """
+    raw_offsets = [0]
+    for length in sequence_lengths:
+        raw_offsets.append(raw_offsets[-1] + length)
+    offsets, sequence_of, first_of, last = [], [], [0], []
+    for sequence, (start, end) in enumerate(zip(raw_offsets, raw_offsets[1:], strict=False)):
+        for offset in range(start, end, width * CHUNK_SIZE):
+            offsets.append(offset)
+            sequence_of.append(sequence)
+            last.append(False)
+        last[-1] = True
+        first_of.append(len(offsets))
+    offsets.append(raw_offsets[-1])
+    return raw_offsets, offsets, sequence_of, first_of, last

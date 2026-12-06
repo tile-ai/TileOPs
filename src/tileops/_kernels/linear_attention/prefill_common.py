@@ -1,4 +1,4 @@
-"""Gated DeltaNet (GDN) private helpers shared by the prefill stages."""
+"""Program helpers the GDN, DeltaNet and KDA kernels share."""
 
 import math
 

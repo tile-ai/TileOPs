@@ -63,6 +63,16 @@ _SQRT_2_OVER_PI = 0.7978845608028654
 _GELU_TANH_COEFF = 0.044715
 
 
+def _gelu_tanh(x_f32):
+    """torch's tanh-approximate GELU of a float32 *x_f32*, through ``tanhf``."""
+    sqrt_2_over_pi = T.cast(_SQRT_2_OVER_PI, "float32")
+    coeff = T.cast(_GELU_TANH_COEFF, "float32")
+    half = T.cast(0.5, "float32")
+    one = T.cast(1.0, "float32")
+    inner = sqrt_2_over_pi * (x_f32 + coeff * x_f32 * x_f32 * x_f32)
+    return half * x_f32 * (one + T.tanh(inner))
+
+
 def _approx_exp2(exponent):
     """exp2 of a float32 *exponent* without ``exp2f``'s subnormal guard (``approx_math.h``)."""
     return T.call_extern("float32", "tileops::approx_exp2", exponent)
@@ -137,13 +147,7 @@ class GELUTanhFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 
     @staticmethod
     def op_func(x):
-        sqrt_2_over_pi = T.cast(_SQRT_2_OVER_PI, "float32")
-        coeff = T.cast(_GELU_TANH_COEFF, "float32")
-        half = T.cast(0.5, "float32")
-        one = T.cast(1.0, "float32")
-        x_f32 = T.cast(x, "float32")
-        inner = sqrt_2_over_pi * (x_f32 + coeff * x_f32 * x_f32 * x_f32)
-        return half * x_f32 * (one + T.tanh(inner))
+        return _gelu_tanh(T.cast(x, "float32"))
 
 
 class SiLUFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
@@ -151,11 +155,11 @@ class SiLUFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 
     CSRC_HEADERS = ("approx_math.h",)
 
-    def __init__(self, N_total, dtype, config=None):
+    def __init__(self, N_total, dtype):
         # The float32 body's IEEE divide costs more than its loads; more blocks hide it.
         if dtype == torch.float32:
             self.MIN_NUM_PER_THREAD = 2
-        super().__init__(N_total, dtype, config=config)
+        super().__init__(N_total, dtype)
 
     @staticmethod
     def op_func(x):
@@ -384,10 +388,10 @@ class SoftplusFwdKernel(MultiInputElementwiseKernel, SoftplusFwdInterface):
     def entry_for(cls, call: SoftplusCall) -> Entry:
         return call, lambda: cls(call.n_total, call.dtype, call.beta, call.threshold)
 
-    def __init__(self, N_total, dtype, beta=1.0, threshold=20.0, config=None):
+    def __init__(self, N_total, dtype, beta=1.0, threshold=20.0):
         self.beta = beta
         self.threshold = threshold
-        super().__init__(N_total, dtype, config=config)
+        super().__init__(N_total, dtype)
 
     _builder = staticmethod(_make_softplus_kernel)
 
@@ -418,10 +422,10 @@ class SiLUAndMulFwdKernel(FusedGatedKernel, SiLUAndMulFwdInterface):
             row_scaled=call.has_scale,
         )
 
-    def __init__(self, M, N, dtype, config=None, *, swiglu_limit=0.0, row_scaled=False):
+    def __init__(self, M, N, dtype, *, swiglu_limit=0.0, row_scaled=False):
         self.swiglu_limit = swiglu_limit
         self.row_scaled = row_scaled
-        super().__init__(M, N, dtype, config=config)
+        super().__init__(M, N, dtype)
 
     def _get_effective_op_func(self):
         limit = self.swiglu_limit
@@ -494,18 +498,14 @@ class GELUTanhAndMulFwdKernel(FusedGatedKernel):
         reference's steps and zeros.
         """
         x_f32 = T.cast(x, "float32")
+        if x.dtype == "float32":
+            return _gelu_tanh(x_f32)
         one = T.cast(1.0, "float32")
-        if x.dtype != "float32":
-            # -2 * log2(e) * inner = x * (scale + scale * coeff * x^2)
-            scale = -2.0 * LOG2E * _SQRT_2_OVER_PI
-            cubic = T.cast(scale * _GELU_TANH_COEFF, "float32")
-            exponent = x_f32 * (T.cast(scale, "float32") + cubic * x_f32 * x_f32)
-            den = one + _approx_exp2(exponent)
-            rcp = T.call_extern("float32", "tileops::approx_rcp", den)
-            one_plus_tanh = (T.cast(2.0, "float32") * rcp - one) + one
-        else:
-            sqrt_2_over_pi = T.cast(_SQRT_2_OVER_PI, "float32")
-            coeff = T.cast(_GELU_TANH_COEFF, "float32")
-            inner = sqrt_2_over_pi * (x_f32 + coeff * x_f32 * x_f32 * x_f32)
-            one_plus_tanh = one + T.tanh(inner)
+        # -2 * log2(e) * inner = x * (scale + scale * coeff * x^2)
+        scale = -2.0 * LOG2E * _SQRT_2_OVER_PI
+        cubic = T.cast(scale * _GELU_TANH_COEFF, "float32")
+        exponent = x_f32 * (T.cast(scale, "float32") + cubic * x_f32 * x_f32)
+        den = one + _approx_exp2(exponent)
+        rcp = T.call_extern("float32", "tileops::approx_rcp", den)
+        one_plus_tanh = (T.cast(2.0, "float32") * rcp - one) + one
         return T.cast(0.5, "float32") * x_f32 * one_plus_tanh

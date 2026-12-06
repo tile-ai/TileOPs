@@ -17,7 +17,7 @@ from tileops._kernels.attention.call_spec import (
     check_head_groups,
 )
 from tileops._kernels.attention.gqa.decode import GQADecodeKernel
-from tileops._kernels.attention.gqa.decode_bs1_common import (
+from tileops._kernels.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     allocate_partials,
     balanced_split,
@@ -474,7 +474,6 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
         dtype=torch.float16,
         sm_scale: float | None = None,
         softcap: float = 0.0,
-        config: dict | None = None,
         *,
         seq_len_q: int = 1,
         is_causal: bool = False,
@@ -490,7 +489,7 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
         self.batch = batch
         self.seq_len_q = seq_len_q
         self.heads = heads
-        self.groups = heads_kv
+        self.heads_kv = heads_kv
         self.dim = dim
         self.dtype = dtype
         self.sm_scale = sm_scale
@@ -510,7 +509,7 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
             has_sinks,
             is_causal,
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -533,8 +532,8 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
         cover at least two thirds of the SMs with at most 64 KV tiles per CTA.
         """
         c = self.config
-        row_tiles = -(-(self.seq_len_q * self.heads // self.groups) // c["block_m"])
-        units = self.batch * self.groups * row_tiles
+        row_tiles = -(-(self.seq_len_q * self.heads // self.heads_kv) // c["block_m"])
+        units = self.batch * self.heads_kv * row_tiles
         tiles = -(-seqlen_kv // c["block_n"])
         slots = self._sm_count * max(1, self._smem_budget // self._shared_bytes())
         limit = max(1, min(slots // units, tiles // 4))

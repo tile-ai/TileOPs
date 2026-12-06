@@ -41,11 +41,8 @@ from tileops._kernels.gemm import (
     W4A16RepackFwdInterface,
     W4A16RepackKernel,
 )
-from tileops._kernels.gemm.w4a8_repack import W4A8_LAYOUT
-from tileops._kernels.gemm.w4a16 import W4A16_LAYOUT
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._ops.op_base import Op
-from tileops._perf.profile import tensor_core_roof
 from tileops.backend import Target
 
 __all__ = ["GEMMFP8FwdOp", "GEMMFwdOp", "GEMMINT8W8A8FwdOp", "GEMMW4A8FwdOp", "GEMMW4A16FwdOp"]
@@ -289,6 +286,8 @@ class GEMMINT8W8A8FwdOp(Op):
     ``out_dtype``, where the two order the float32 multiplies differently.
     """
 
+    contraction_dtype_from = "a"
+
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "gemm_int8_w8a8": GEMMINT8W8A8Kernel,
         "gemm_int8_w8a8_pingpong": GEMMINT8W8A8PingPongKernel,
@@ -361,9 +360,6 @@ class GEMMINT8W8A8FwdOp(Op):
         )
         return kernel(a, b, a_scale, b_scale, bias)
 
-    def roof_key(self) -> str:
-        return tensor_core_roof(torch.int8)
-
 
 class GEMMW4A16FwdOp(Op):
     """Dense W4A16 NT GEMM with group-wise affine weight dequantization.
@@ -431,11 +427,6 @@ class GEMMW4A16FwdOp(Op):
         """
         _check_packed(packed_weight)
         n, packed_k = packed_weight.shape
-        if packed_k % (W4A16_LAYOUT.mma_step_k // 2):
-            raise ValueError(
-                f"repack needs K/2={packed_k} to be a multiple of {W4A16_LAYOUT.mma_step_k // 2}, the"
-                " packed width of one MMA K step"
-            )
         packed_weight = packed_weight.contiguous()
         return self.kernel_for(
             "w4a16_repack",
@@ -514,6 +505,8 @@ class GEMMW4A8FwdOp(Op):
     value when one is selected. One instance must not run on two streams at once.
     """
 
+    contraction_dtype_from = "activation"
+
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "gemm_w4a8_decode": GEMMW4A8DecodeKernel,
         "gemm_w4a8_prefill": GEMMW4A8PrefillKernel,
@@ -556,13 +549,6 @@ class GEMMW4A8FwdOp(Op):
         """
         _check_packed(packed_weight)
         n, k = packed_weight.shape[0], 2 * packed_weight.shape[1]
-        if n <= 0 or k <= 0:
-            raise ValueError(f"repack needs positive N and K, got N={n}, K={k}")
-        if n % W4A8_LAYOUT.unit_rows or k % W4A8_LAYOUT.tile_k:
-            raise ValueError(
-                f"repack needs N={n} to be a multiple of {W4A8_LAYOUT.unit_rows} and K={k} of"
-                f" {W4A8_LAYOUT.tile_k}, the extents of one packed unit"
-            )
         packed_weight = packed_weight.contiguous()
         return self.kernel_for(
             "w4a8_repack", lambda: W4A8RepackCall(n=n, k=k, device=packed_weight.device)
@@ -615,6 +601,3 @@ class GEMMW4A8FwdOp(Op):
                 m=m, n=n, k=k, group_size=self.group_size, device=activation.device
             ),
         )(*inputs)
-
-    def roof_key(self) -> str:
-        return tensor_core_roof(torch.float8_e4m3fn)

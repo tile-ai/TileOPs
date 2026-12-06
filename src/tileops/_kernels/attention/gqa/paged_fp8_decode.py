@@ -20,10 +20,11 @@ from tileops._kernels.attention.call_spec import (
     AttentionCall,
     GQAPagedFwdInterface,
 )
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS, WGMMA_ROWS
 from tileops._kernels.grouped_tiling import GroupTiling
 from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.tiling import align_up
 
 __all__ = ["GQAPagedFP8DecodeKernel"]
 
@@ -94,7 +95,7 @@ def _gqa_paged_fp8_decode_kernel(
             # them, while the copies of one role land beside the reads of another.
             tilelang.PassConfigKey.TL_DISABLE_SHARED_MEMORY_REUSE: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("fp8_paged_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("fp8_paged_helper.h")],
     )
     def _func(
         block_m: int,
@@ -657,7 +658,7 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
     def rows_for(cls, call: AttentionCall) -> int:
         """Rows a tile holds: the packed rows a request averages, in steps of eight."""
         rows = -(-call.max_seqlen_q * (call.heads // call.heads_kv) // max(1, call.batch))
-        return max(8, -(-rows // 8) * 8)
+        return max(8, align_up(rows, 8))
 
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
@@ -737,7 +738,6 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
         sm_scale: float | None = None,
         softcap: float = 0.0,
         block_m: int = WGMMA_ROWS,
-        config: dict | None = None,
         device_index: int | None = None,
     ) -> None:
         super().__init__(device_index=device_index)
@@ -775,7 +775,7 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
             self.dtype_to_str(self.query_dtype),
             per_request_kv_scale,
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -806,7 +806,7 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
         """
 
         def kb(nbytes: int) -> int:
-            return -(-nbytes // 1024) * 1024
+            return align_up(nbytes, 1024)
 
         tile = block_n * dim
         buffers = [4 * (batch + 1), stages * tile, stages * tile, _value_stages(block_m) * tile * 2]

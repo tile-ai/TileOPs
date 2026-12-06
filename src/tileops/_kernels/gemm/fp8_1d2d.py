@@ -19,7 +19,7 @@ from tilelang.cuda.intrinsics.macro.wgmma_macro_generator import (
 )
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     BLOCK_SHARED_BYTES_OPT_IN,
     SHARED_BUFFER_ALIGN_BYTES,
@@ -31,6 +31,7 @@ from tileops._kernels.constants import (
     TMA_SWIZZLE_NONE,
 )
 from tileops._kernels.gemm.call_spec import GEMMFP8Call, GEMMFP8FwdInterface
+from tileops._kernels.gemm.common import FP8NoBiasMixin
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 
@@ -543,7 +544,7 @@ def _gemm_fp8_block128_wave_kernel(
         pass_configs={
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("fp8_1d2d_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("fp8_1d2d_helper.h")],
     )
     def _gemm_fp8_block128_wave_func(
         block_n: int = 128,
@@ -1258,7 +1259,7 @@ def _gemm_fp8_block128_wave_kernel(
     return _gemm_fp8_block128_wave_func
 
 
-class _Block128Kernel(Kernel, GEMMFP8FwdInterface):
+class _Block128Kernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
     """What both block128 programs share: FP8 operands, a bfloat16 output and no bias."""
 
     supported_archs = [90]
@@ -1293,22 +1294,6 @@ class _Block128Kernel(Kernel, GEMMFP8FwdInterface):
         self.dtype = dtype
         self.out_dtype = out_dtype
 
-    def forward(
-        self,
-        a: torch.Tensor,
-        b: torch.Tensor,
-        scale_a: torch.Tensor,
-        scale_b: torch.Tensor,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        if bias is not None:
-            raise ValueError(f"{type(self).__name__} has no bias epilogue")
-        return self.program(self._compile)(a, b, scale_a, scale_b)
-
-    def _compile(self, cfg: dict) -> Callable:
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
-
 
 class GEMMFP81D2DFwdKernel(_Block128Kernel):
     """FP8 NT GEMM for 1D2D scales, bfloat16 output, no bias.
@@ -1322,7 +1307,6 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         k: Contraction dim.
         dtype: Operand dtype; ``torch.float8_e4m3fn``.
         out_dtype: Output dtype; ``torch.bfloat16``.
-        config: Kernel config override; unset keys take their default.
         device_index: The device the kernel is built for.
         shared_epilogue: Whether to stage the tile through shared memory and store
             it with TMA. ``None`` takes the calibrated choice for this shape.
@@ -1435,7 +1419,6 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         k: int,
         dtype: torch.dtype,
         out_dtype: torch.dtype,
-        config: dict | None = None,
         device_index: int | None = None,
         shared_epilogue: bool | None = None,
     ) -> None:
@@ -1457,7 +1440,7 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         self.kernel = _gemm_fp8_1d2d_kernel(
             m, n, k, sm_count=self.sm_count, shared_epilogue=self.shared_epilogue
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -1537,7 +1520,6 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         k: Contraction dim.
         dtype: Operand dtype; ``torch.float8_e4m3fn``.
         out_dtype: Output dtype; ``torch.bfloat16``.
-        config: Kernel config override; unset keys take their default.
         device_index: The device the kernel is built for.
         scale_b_per_row: Whether ``scale_b`` is per 1x128 block rather than per 128x128.
     """
@@ -1756,7 +1738,6 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         k: int,
         dtype: torch.dtype,
         out_dtype: torch.dtype,
-        config: dict | None = None,
         device_index: int | None = None,
         scale_b_per_row: bool = False,
     ) -> None:
@@ -1771,7 +1752,7 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         self.kernel = _gemm_fp8_block128_wave_kernel(
             m, n, k, sm_count=self.sm_count, scale_b_per_row=scale_b_per_row
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

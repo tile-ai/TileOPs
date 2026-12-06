@@ -12,24 +12,21 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops._kernels.linear_attention.call_spec import build_entry
-from tileops._kernels.linear_attention.chunk_plan import packed_offsets
+from tileops._kernels.kernel_base import CompiledProgram, Entry
 from tileops._kernels.linear_attention.gla.call_spec import (
     PASS_CONFIGS,
     GLACall,
-    GLAFwdInterface,
     extents_refusal,
 )
 from tileops._kernels.linear_attention.gla.varlen_prefill import (
     CHUNK_TOKENS,
+    _GLAVarlenPrefillKernel,
     contract_chunk,
     gla_varlen_causal_kernel,
     gla_varlen_cumsum_kernel,
     stage_chunk_operands,
 )
 from tileops._kernels.linear_attention.v_tile import GEMM_MIN_N
-from tileops._kernels.tiling import align_up
 
 __all__ = ["GLAVarlenPrefillPartitionedFwdKernel"]
 
@@ -442,7 +439,7 @@ def gla_varlen_partitioned_output_kernel(
     return _fn
 
 
-class GLAVarlenPrefillPartitionedFwdKernel(Kernel, GLAFwdInterface):
+class GLAVarlenPrefillPartitionedFwdKernel(_GLAVarlenPrefillKernel):
     """Packed prefill whose state walk is partitioned, for the calls where that pays.
 
     Each chunk-parallel launch covers ``total_tokens // 64 + num_sequences`` chunks, the most
@@ -450,7 +447,6 @@ class GLAVarlenPrefillPartitionedFwdKernel(Kernel, GLAFwdInterface):
     The state walk is laid out the same way over partitions of ``partition_chunks`` chunks.
     """
 
-    supported_archs = [80, 89, 90]
     preferred_over = frozenset({"gla_varlen_prefill"})
 
     # Threads per block. The causal product's GEMM tiles a 16-wide operand, which more than
@@ -509,16 +505,7 @@ class GLAVarlenPrefillPartitionedFwdKernel(Kernel, GLAFwdInterface):
             per_sequence_blocks = call.num_sequences * call.heads * (call.dim_k // GEMM_MIN_N) * 2
             if per_sequence_blocks <= cls._blocks_per_sm * call.sm_count:
                 return "the device holds every block of the per-sequence walk resident"
-        reason = super().refusal(call)
-        if reason is not None or not call.smem_budget:
-            return reason
-        need = cls._shared_bytes(call.dim_k, call.dim_v, call.dtype.itemsize, call.num_sequences)
-        if need <= call.smem_budget:
-            return None
-        return (
-            f"needs {need} bytes of shared memory per block for {call.num_sequences} sequences "
-            f"at head dim {call.dim_k}; the device gives {call.smem_budget}"
-        )
+        return cls._budget_refusal(call)
 
     @classmethod
     def _partitions(cls, dim_k: int, dim_v: int) -> tuple[int, int]:
@@ -528,12 +515,9 @@ class GLAVarlenPrefillPartitionedFwdKernel(Kernel, GLAFwdInterface):
     @classmethod
     def _shared_bytes(cls, dim_k: int, dim_v: int, elem: int, num_sequences: int) -> int:
         """Shared memory of the largest program, the partition walk, as TileLang compiles it:
-        its prefetch stages and the tail's own tiles, and the int32 offsets of the sequences,
-        which it places apart from them in 16-byte steps."""
-        k_partitions, v_partitions = cls._partitions(dim_k, dim_v)
-        k, v = dim_k // k_partitions, dim_v // v_partitions
-        stage = CHUNK_TOKENS * ((k + v) * elem + k * 4)
-        return (cls._state_stages + 1) * stage + align_up(4 * (num_sequences + 1), 16)
+        its prefetch stages and the tail's own tiles, and the sequence offsets."""
+        stage = cls._stage_bytes(dim_k, dim_v, elem)
+        return (cls._state_stages + 1) * stage + cls._offsets_bytes(num_sequences)
 
     @classmethod
     def entry_for(cls, call: GLACall) -> Entry:
@@ -547,54 +531,12 @@ class GLAVarlenPrefillPartitionedFwdKernel(Kernel, GLAFwdInterface):
             if chunks // length * slices * call.heads >= target:
                 partition_chunks = length
                 break
-        return build_entry(
-            cls,
-            call,
-            scale=call.scale,
-            dtype=call.dtype,
-            batch=call.batch,
-            seq_len=call.seq_len,
-            num_sequences=call.num_sequences,
-            heads=call.heads,
-            dim_k=call.dim_k,
-            dim_v=call.dim_v,
-            has_initial_state=call.has_initial_state,
-            k_partitions=k_partitions,
-            v_partitions=v_partitions,
-            partition_chunks=partition_chunks,
-        )
+        return cls._build_entry(call, partition_chunks=partition_chunks)
 
-    def __init__(
-        self,
-        batch: int,
-        seq_len: int,
-        num_sequences: int,
-        heads: int,
-        dim_k: int,
-        dim_v: int,
-        k_partitions: int,
-        v_partitions: int,
-        partition_chunks: int,
-        scale: float,
-        dtype: torch.dtype,
-        has_initial_state: bool = False,
-        device_index: int | None = None,
-    ) -> None:
-        self.has_initial_state = has_initial_state
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.seq_len = seq_len
-        self.num_sequences = num_sequences
-        self.heads = heads
-        self.dim_k = dim_k
-        self.dim_v = dim_v
-        self.dtype = dtype
-        self.scale = scale
-        self.k_partitions = k_partitions
-        self.v_partitions = v_partitions
+    def __init__(self, *, partition_chunks: int, **arguments: object) -> None:
+        # Set first: the base constructor builds the launches, which read it.
         self.partition_chunks = partition_chunks
-        self.program(self._programs)
-        self._unread_state = torch.empty(1, dtype=torch.float32, device=self._build_device)
+        super().__init__(**arguments)
 
     def _programs(self, cfg: dict) -> tuple:
         """The gate accumulation, partition walk, scan, causal product and output launches."""
@@ -647,11 +589,7 @@ class GLAVarlenPrefillPartitionedFwdKernel(Kernel, GLAFwdInterface):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         # The offsets are read on the device, so the host copy is never needed.
         del cu_seqlens_cpu
-        # Built per call rather than held: a tensor reused on another stream is read
-        # before its own write unless that stream waits.
-        cu_seqlens = packed_offsets(self.batch, self.seq_len, cu_seqlens, q.device)
-        packed = (1, self.batch * self.seq_len, self.heads, -1)
-        state = initial_state if self.has_initial_state else self._unread_state
+        cu_seqlens, packed, state = self._packed(q, initial_state, cu_seqlens)
         cumsum_fn, local_fn, scan_fn, causal_fn, output_fn = self.program(self._programs)
         gate = cumsum_fn(g.view(packed), cu_seqlens)
         chunk_state, chunk_reach, summary_state, summary_reach = local_fn(

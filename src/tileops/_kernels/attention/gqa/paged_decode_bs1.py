@@ -13,14 +13,14 @@ from tileops._kernels.attention.call_spec import (
     GQAPagedFwdInterface,
     check_head_groups,
 )
-from tileops._kernels.attention.gqa.decode_bs1_common import (
+from tileops._kernels.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     RING_DEPTH,
     allocate_partials,
     make_gqa_decode_bs1_combine,
     make_gqa_decode_bs1_split,
 )
-from tileops._kernels.attention.gqa.paged_decode import gqa_decode_paged_block_ns
+from tileops._kernels.attention.mha.decode_paged import gqa_decode_paged_block_ns
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
@@ -185,34 +185,33 @@ class GQADecodePagedBs1Kernel(Kernel, GQAPagedFwdInterface):
         self,
         batch,
         heads,
-        groups,
+        heads_kv,
         seqlen_kv,
         dim,
         page_size,
         max_pages_per_req,
         dtype="float16",
         sm_scale: float | None = None,
-        config: dict | None = None,
         device_index: int | None = None,
     ):
         super().__init__(device_index=device_index)
         self.batch = batch
         self.heads = heads
-        self.groups = groups
+        self.heads_kv = heads_kv
         self.seqlen_kv = seqlen_kv
         self.dim = dim
         self.page_size = page_size
         self.max_pages_per_req = max_pages_per_req
         self.dtype = dtype
         self.sm_scale = dim**-0.5 if sm_scale is None else sm_scale
-        check_head_groups(self.heads, self.groups)
+        check_head_groups(self.heads, self.heads_kv)
         if self.seqlen_kv <= 0:
             raise ValueError("seqlen_kv must be positive")
         if self.page_size <= 0 or self.seqlen_kv % self.page_size != 0:
             raise ValueError("page_size must be positive and divide seqlen_kv")
         if self.max_pages_per_req <= 0:
             raise ValueError("max_pages_per_req must be positive")
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -258,7 +257,7 @@ class GQADecodePagedBs1Kernel(Kernel, GQAPagedFwdInterface):
         return _gqa_decode_paged_bs1_ctx_kernel(
             self.batch,
             self.heads,
-            self.groups,
+            self.heads_kv,
             self.seqlen_kv,
             self.dim,
             self.page_size,

@@ -1,4 +1,5 @@
 import dataclasses
+import functools
 import itertools
 import math
 from collections.abc import Callable
@@ -9,7 +10,7 @@ import torch
 
 from tileops._kernels.constants import STATIC_SHARED_BYTES, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.pool.call_spec import AdaptivePool2dCall, AvgPoolCall, MaxPoolCall
+from tileops._kernels.pool.call_spec import AvgPoolCall, MaxPoolCall
 from tileops._kernels.tiling import align_up
 
 # Every pool kernel reduces its windows in fp32 and casts back at the store: a narrow
@@ -298,27 +299,46 @@ def max_adaptive_bin_extent(size_in: int, size_out: int) -> int:
     return max(end - start for start, end in extents)
 
 
-class AvgPoolKernelBase(Kernel):
-    """What the average-pool kernels share: construction from the call and the launch.
+class _PoolKernelBase(Kernel):
+    """What every pool kernel built from its call shares: construction and the dtype gate.
 
-    A subclass names ``_build``, which takes the call's :class:`AvgPoolWindow` and the
-    dtype's TileLang name.
+    A subclass names ``_build``, which takes ``_build_input(call)`` and the dtype's TileLang
+    name.
     """
 
     supported_archs: ClassVar[list[int]] = [80, 86, 89, 90]
     _build: ClassVar[Callable[..., Any]]
+    # The dtypes the program takes, in the order a refusal names them; empty takes any.
+    _dtypes: ClassVar[tuple[torch.dtype, ...]] = ()
 
-    def __init__(self, call: AvgPoolCall, config: dict | None = None) -> None:
+    def __init__(self, call: Any) -> None:
         super().__init__(device_index=call.device_index)
+        if self._dtypes and call.dtype not in self._dtypes:
+            *rest, last = (self.dtype_to_str(dtype) for dtype in self._dtypes)
+            named = f"{', '.join(rest)}{',' if len(rest) > 1 else ''} and {last}"
+            raise ValueError(f"{type(self).__name__} supports {named}, got {call.dtype}")
         self.call = call
         self.dtype = call.dtype
-        self.window = AvgPoolWindow.of(call)
-        self.kernel = self._build(self.window, self.dtype_str)
-        self.init_config(config)
+        self.kernel = self._build(self._build_input(call), self.dtype_str)
+        self.init_config()
 
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
+    def _build_input(self, call: Any) -> Any:
+        """What ``_build`` takes before the dtype: the call without its device."""
+        return without_device(call)
+
+
+class AvgPoolKernelBase(_PoolKernelBase):
+    """What the average-pool kernels share: construction from the call's window and the launch.
+
+    ``_build`` takes the call's :class:`AvgPoolWindow`.
+    """
+
+    @functools.cached_property
+    def window(self) -> AvgPoolWindow:
+        return AvgPoolWindow.of(self.call)
+
+    def _build_input(self, call: AvgPoolCall) -> AvgPoolWindow:
+        return self.window
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         self._require_devices(x=x)
@@ -327,26 +347,11 @@ class AvgPoolKernelBase(Kernel):
         return out.view(self.call.n, self.call.c_in, *window.out)
 
 
-class AdaptivePool2dKernelBase(Kernel):
+class AdaptivePool2dKernelBase(_PoolKernelBase):
     """What the adaptive 2D pool kernels share: the dtype gate, the config space and the
-    launch.
+    launch."""
 
-    A subclass names ``_build``, which takes the call and the dtype's TileLang name.
-    """
-
-    supported_archs: ClassVar[list[int]] = [80, 86, 89, 90]
-    _build: ClassVar[Callable[..., Any]]
-
-    def __init__(self, call: AdaptivePool2dCall, config: dict | None = None) -> None:
-        super().__init__(device_index=call.device_index)
-        if call.dtype not in {torch.float16, torch.bfloat16}:
-            raise ValueError(
-                f"{type(self).__name__} supports float16 and bfloat16, got {call.dtype}"
-            )
-        self.call = call
-        self.dtype = call.dtype
-        self.kernel = self._build(without_device(call), self.dtype_str)
-        self.init_config(config)
+    _dtypes = (torch.float16, torch.bfloat16)
 
     @property
     def default_config(self) -> dict:
@@ -358,10 +363,6 @@ class AdaptivePool2dKernelBase(Kernel):
             {"block_m": block_m, "threads": threads}
             for block_m, threads in itertools.product([128, 256, 512], [128, 256, 512])
         ]
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
 
     def forward(self, x: torch.Tensor) -> Any:
         """Pool ``x``, ``[N, C, H, W]`` or unbatched ``[C, H, W]``; outputs follow its rank."""
@@ -375,27 +376,15 @@ class AdaptivePool2dKernelBase(Kernel):
         return x.reshape(self.call.n * self.call.c_in, self.call.h_in, self.call.w_in)
 
 
-class MaxPoolKernelBase(Kernel):
-    """What the max-pool kernels share: construction from the call, the config space and
-    the launch.
+class MaxPoolKernelBase(_PoolKernelBase):
+    """What the max-pool kernels share: the dtype gate, the config space and the launch."""
 
-    A subclass names ``_build``, which takes the call and the dtype's TileLang name.
-    """
+    _dtypes = (torch.float16, torch.bfloat16, torch.float32)
 
-    supported_archs: ClassVar[list[int]] = [80, 86, 89, 90]
-    _build: ClassVar[Callable[..., Any]]
-
-    def __init__(self, call: MaxPoolCall, config: dict | None = None) -> None:
-        super().__init__(device_index=call.device_index)
-        if call.dtype not in {torch.float16, torch.bfloat16, torch.float32}:
-            raise ValueError(
-                f"{type(self).__name__} supports float16, bfloat16, and float32, got {call.dtype}"
-            )
-        self.call = call
-        self.dtype = call.dtype
-        self.out = max_pool_out(call)
-        self.kernel = self._build(without_device(call), self.dtype_str)
-        self.init_config(config)
+    @functools.cached_property
+    def out(self) -> tuple[int, ...]:
+        """The output extent of each spatial axis."""
+        return max_pool_out(self.call)
 
     @property
     def default_config(self) -> dict:
@@ -408,10 +397,6 @@ class MaxPoolKernelBase(Kernel):
             for block_m, threads in itertools.product([256, 512, 1024, 2048], [128, 256, 512])
             if threads <= block_m
         ]
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
 
     def forward(self, x: torch.Tensor) -> Any:
         self._require_devices(x=x)

@@ -9,7 +9,6 @@ import torch
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import (
-    BLOCK_SHARED_BYTES_OPT_IN,
     SHARED_BUFFER_ALIGN_BYTES,
     VECTOR_ACCESS_BYTES,
 )
@@ -24,6 +23,7 @@ from tileops._kernels.quantization.int8_codes import (
     widen,
 )
 from tileops._kernels.streaming_load import load16, load16_evict_first
+from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
 
@@ -282,27 +282,16 @@ class INT8QuantPerTensorFwdKernel(Kernel, INT8QuantPerTensorFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    # Keep one CTA per SM resident for the barrier; shrink blocks for small inputs.
+    # Keep one CTA per SM resident for the barrier; small inputs shrink the block from this.
     _THREADS: ClassVar[int] = 512
-    _MIN_THREADS: ClassVar[int] = 128
-    # Cap register tiles at spill-free limits, using shared memory first.
-    # Float16 conversion needs more registers than bfloat16/float32.
-    _REG_TILES: ClassVar[dict[torch.dtype, int]] = {
-        torch.float16: 8,
-        torch.bfloat16: 16,
-        torch.float32: 16,
-    }
-    # Vector loads a thread keeps in flight.
-    _BATCH: ClassVar[int] = 8
 
     @classmethod
     def refusal(cls, call: QuantizeCall) -> str | None:
-        reason = super().refusal(call)
         # Offsets are int32 and run up to one tile past M * K.
         largest_tile = cls._THREADS * VECTOR_ACCESS_BYTES
-        if reason is None and call.rows * call.cols > 2**31 - 1 - largest_tile:
-            return f"indexes elements with int32, and M * K = {call.rows * call.cols}"
-        return reason
+        return super().refusal(call) or int32_index_refusal(
+            "M * K", call.rows * call.cols, largest_tile
+        )
 
     def __init__(self, call: QuantizeCall, config: dict | None = None) -> None:
         super().__init__(device_index=call.device_index)
@@ -310,20 +299,26 @@ class INT8QuantPerTensorFwdKernel(Kernel, INT8QuantPerTensorFwdInterface):
         self.numel = call.rows * call.cols
         vec = VECTOR_ACCESS_BYTES // call.dtype.itemsize
         threads = self._THREADS
-        while threads > self._MIN_THREADS and self.numel // (threads * vec) < call.sm_count // 4:
+        min_threads = 128
+        while threads > min_threads and self.numel // (threads * vec) < call.sm_count // 4:
             threads //= 2
         self._grid = max(1, min(call.sm_count, self.numel // (threads * vec)))
         # The reduction scratch takes one aligned shared buffer of the budget.
-        smem_bytes = BLOCK_SHARED_BYTES_OPT_IN[call.arch] - SHARED_BUFFER_ALIGN_BYTES
+        smem_bytes = call.smem_budget - SHARED_BUFFER_ALIGN_BYTES
         self._smem_tiles = smem_bytes // (threads * VECTOR_ACCESS_BYTES)
         whole_tiles = self.numel // (threads * vec) // self._grid
-        self._reg_tiles = min(max(whole_tiles - self._smem_tiles, 0), self._REG_TILES[self.dtype])
+        # Cap register tiles at spill-free limits, using shared memory first; float16
+        # conversion needs more registers than bfloat16 and float32.
+        reg_tiles = {torch.float16: 8, torch.bfloat16: 16, torch.float32: 16}[self.dtype]
+        self._reg_tiles = min(max(whole_tiles - self._smem_tiles, 0), reg_tiles)
         self.kernel = _int8_quant_per_tensor_kernel(self.numel, self.dtype_str, self._grid, threads)
         self.init_config(config)
 
     @property
     def default_config(self) -> dict:
-        return {"reg_tiles": self._reg_tiles, "smem_tiles": self._smem_tiles, "batch": self._BATCH}
+        # Vector loads a thread keeps in flight.
+        batch = 8
+        return {"reg_tiles": self._reg_tiles, "smem_tiles": self._smem_tiles, "batch": batch}
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         partial = torch.empty(self._grid, dtype=torch.int32, device=x.device)

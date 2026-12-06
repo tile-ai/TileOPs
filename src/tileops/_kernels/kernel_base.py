@@ -347,6 +347,10 @@ class Kernel(ABC):
         # long as the function or module defining it.
         return (id(build.__code__), *facts)
 
+    def _compile(self, config: dict[str, Any]) -> Any:
+        """The program ``self.kernel`` compiles for *config*."""
+        return self.kernel(**config)
+
     def program(self, build: Callable[..., Any], *facts: Hashable) -> Any:
         """The program *build* compiles for *facts* under the generation this launch runs.
 

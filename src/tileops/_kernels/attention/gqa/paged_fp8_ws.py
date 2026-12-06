@@ -11,13 +11,15 @@ from tileops._kernels.attention.call_spec import (
     AttentionCall,
     GQAPagedFwdInterface,
 )
-from tileops._kernels.attention.gqa.paged_ws import claim_work
+from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 from tileops._kernels.attention.online_softmax import make_apply_softcap
+from tileops._kernels.attention.ws_schedule import claim_work
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.stream_counter import stream_counter
+from tileops._kernels.tiling import align_up
 
 __all__ = ["GQAPagedFP8WSKernel"]
 
@@ -858,15 +860,6 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
     # Bytes the partials of split requests' key-tile runs may take.
     _SPLIT_WORKSPACE: int = 64 << 20
 
-    @staticmethod
-    def block_n_for(page_size: int) -> int | None:
-        """The widest key tile up to 128 rows that is part of one page or a run of whole
-        pages, a multiple of the 16 rows one WGMMA step reduces over; ``None`` when none is."""
-        for block_n in (128, 112, 96, 80, 64, 48, 32, 16):
-            if page_size % block_n == 0 or block_n % page_size == 0 and page_size % 16 == 0:
-                return block_n
-        return None
-
     @classmethod
     def shared_bytes(
         cls,
@@ -888,7 +881,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         """
 
         def padded(nbytes: int) -> int:
-            return -(-nbytes // 16) * 16
+            return align_up(nbytes, 16)
 
         q = 2 * cls._TILE_ROWS * dim * (1 if q_fp8 else 2)
         stored = 2 * stages * block_n * dim
@@ -904,11 +897,11 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
             + padded(cls._TILE_ROWS // 2 * 8)
             + padded(4 * stages)
         )
-        flags = -(-small // 1024) * 1024
+        flags = align_up(small, 1024)
         # The barriers are static shared memory, which the build reserves as one kilobyte.
         barriers = 1024
         # A WGMMA operand starts on a kilobyte, so the ones may follow up to one of padding.
-        ones = (-(-cls._ROW_SUM_COLS * block_n * 2 // 1024) * 1024 + 1024) if row_sums else 0
+        ones = (align_up(cls._ROW_SUM_COLS * block_n * 2, 1024) + 1024) if row_sums else 0
         return q + stored + converted + merge + flags + barriers + ones
 
     @classmethod
@@ -916,7 +909,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         """The key tile, the stored and converted ring depths, and whether an FP8 query's row
         sums skip the per-tile reduction: the page's tile at the deepest ring that fits, else
         the tile halved down to 64 rows."""
-        block_n = cls.block_n_for(call.page_size)
+        block_n = GQAPagedFwdWSKernel.block_n_for(call.page_size, call.dim)
         if block_n is None:
             return None
         q_fp8 = call.query_dtype == torch.float8_e4m3fn
@@ -954,7 +947,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
             return f"requires a query group of {cls._GROUPS} heads"
         if call.sm_scale is not None and call.sm_scale <= 0.0:
             return "requires a positive scale"
-        if call.page_size <= 0 or cls.block_n_for(call.page_size) is None:
+        if call.page_size <= 0 or GQAPagedFwdWSKernel.block_n_for(call.page_size, call.dim) is None:
             return "requires a page size that is a multiple of 16 rows"
         if call.uses_sliding_window or call.has_sinks or call.fuse_rope:
             return "does not serve windows, sinks or RoPE"
@@ -1001,7 +994,6 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         sm_scale: float | None = None,
         softcap: float = 0.0,
         tiling: "tuple[int, int, int, bool]" = (128, 2, 2, False),
-        config: dict | None = None,
         device_index: int | None = None,
     ) -> None:
         super().__init__(device_index=device_index)
@@ -1034,7 +1026,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         device = torch.device("cuda", self.device_index)
         self._unit_q_scale = torch.ones((batch, heads_kv), dtype=torch.float32, device=device)
         self._counters: dict = {}
-        self.init_config(config)
+        self.init_config()
 
     @property
     def kernel(self):

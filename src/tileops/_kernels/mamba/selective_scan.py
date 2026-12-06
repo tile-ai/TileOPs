@@ -21,7 +21,7 @@ import torch
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES
 from tileops._kernels.elementwise._division import approx_fdiv
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba.call_spec import SelectiveScanCall, SelectiveScanFwdInterface
 from tileops._utils import WARP_LANES
 
@@ -453,14 +453,21 @@ class _SelectiveScanKernel(Kernel, SelectiveScanFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
     _builder = None
 
-    @classmethod
-    def entry_for(cls, call: SelectiveScanCall) -> Entry:
-        args = (
+    def __init__(self, call: SelectiveScanCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.dim, self.seqlen, self.dstate, self.groups, self.dtype = (
             call.dim,
             call.seqlen,
             call.dstate,
             call.groups,
             call.dtype,
+        )
+        self.kernel = type(self)._builder(
+            call.dim,
+            call.seqlen,
+            call.dstate,
+            call.groups,
+            self.dtype_str,
             call.has_skip,
             call.has_gate,
             call.has_bias,
@@ -468,51 +475,7 @@ class _SelectiveScanKernel(Kernel, SelectiveScanFwdInterface):
             call.has_init,
             call.softplus,
         )
-        index = call.device_index
-        return (*args, index), lambda: cls(*args, device_index=index)
-
-    def __init__(
-        self,
-        dim: int,
-        seqlen: int,
-        dstate: int,
-        groups: int,
-        dtype: torch.dtype,
-        has_skip: bool,
-        has_gate: bool,
-        has_bias: bool,
-        has_seq_idx: bool,
-        has_init: bool,
-        softplus: bool,
-        config: dict | None = None,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.dim, self.seqlen, self.dstate, self.groups, self.dtype = (
-            dim,
-            seqlen,
-            dstate,
-            groups,
-            dtype,
-        )
-        self.kernel = type(self)._builder(
-            dim,
-            seqlen,
-            dstate,
-            groups,
-            self.dtype_str,
-            has_skip,
-            has_gate,
-            has_bias,
-            has_seq_idx,
-            has_init,
-            softplus,
-        )
-        self.init_config(config)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
+        self.init_config()
 
     def forward(
         self,
@@ -560,19 +523,7 @@ class SelectiveScanChunkKernel(_SelectiveScanKernel):
     holding steps ``[l * items, (l + 1) * items)`` of each.
 
     Args:
-        dim: Channels, ``D``.
-        seqlen: Steps, ``S``.
-        dstate: States a channel, ``N``.
-        groups: Groups of channels sharing B and C, ``G``.
-        dtype: float16, bfloat16 or float32.
-        has_skip: Whether ``D_in * u`` is added.
-        has_gate: Whether the output is gated by ``silu(z)``.
-        has_bias: Whether ``delta_bias`` is added to ``delta``.
-        has_seq_idx: Whether ``seq_idx`` restarts the state.
-        has_init: Whether the state starts from ``initial_states``.
-        softplus: Whether ``dt`` is the softplus of ``delta + delta_bias``.
-        config: Optional ``{"warps", "items"}`` override.
-        device_index: The device the kernel runs on.
+        call: The scan it runs; its config is ``{"warps", "items"}``.
     """
 
     general = True
@@ -597,8 +548,7 @@ class SelectiveScanStepKernel(_SelectiveScanKernel):
     registers and sum ``y`` with a shuffle.
 
     Args:
-        Those of :class:`SelectiveScanChunkKernel`, with ``config`` an optional
-        ``{"threads", "states"}`` override.
+        call: The scan it runs; its config is ``{"threads", "states"}``.
     """
 
     preferred_over = frozenset({"selective_scan_chunk"})

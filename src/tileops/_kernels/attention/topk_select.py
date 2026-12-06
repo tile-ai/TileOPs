@@ -1,13 +1,10 @@
-import dataclasses
-from abc import abstractmethod
-
 import tilelang
 import tilelang.language as T
 import torch
 
+from tileops._kernels.attention.call_spec import TopKSelectCall, TopKSelectFwdInterface
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import Entry, Kernel
 
 __all__ = ["TopKSelectCall", "TopKSelectFwdInterface", "TopKSelectKernel"]
 
@@ -41,61 +38,6 @@ def warp_sum(value):
     return T.call_extern(  # lint: extern-target allow: one redux.sync, not five shuffles
         "int32", "__reduce_add_sync", T.Cast(T.uint32, 0xFFFFFFFF), value
     )
-
-
-@dataclasses.dataclass(frozen=True)
-class TopKSelectCall(CallSpec):
-    """One windowed top-k selection over a $[B \\times S \\times S\\_kv \\times G]$ score tensor."""
-
-    batch: int = 0
-    seq_len: int = 0
-    seq_len_kv: int = 0
-    kv_group: int = 0
-    topk: int = 0
-    fill_value: int | None = None
-    offset_tensor: bool = False
-    dtype: torch.dtype | None = None
-    out_dtype: torch.dtype | None = None
-
-
-class TopKSelectFwdInterface(KernelInterface):
-    """The highest-scoring key positions of each query row's own window."""
-
-    request = TopKSelectCall
-
-    @abstractmethod
-    def forward(
-        self,
-        index_score: torch.Tensor,
-        starts: torch.Tensor,
-        ends: torch.Tensor,
-        offset: int | torch.Tensor = 0,
-    ) -> torch.Tensor:
-        """Select each row's top ``call.topk`` keys; nothing is written in place.
-
-        Row ``(b, s, g)`` selects from ``index_score[b, s, starts[b, s]:ends[b, s], g]``. The
-        positions come back in no particular order along the ``topk`` axis, and a window
-        holding fewer than ``call.topk`` positions fills the rest with ``call.fill_value``,
-        ``call.seq_len_kv`` when that is ``None``. Each selected position comes back plus
-        ``offset``, a filled slot does not. ``call.topk`` may exceed ``call.seq_len_kv``.
-        Nothing is written in place, and the output aliases no input.
-
-        Args:
-            index_score: The scores,
-                ``(call.batch, call.seq_len, call.seq_len_kv, call.kv_group)`` in
-                ``call.dtype`` on ``call.device``, contiguous in that axis order.
-            starts: The first key of each window, ``int32``
-                ``(call.batch, call.seq_len)`` on ``call.device``, contiguous.
-            ends: One past the last key of each window, in the same shape, dtype, device
-                and layout.
-            offset: Added to each selected position: an ``int``, or, when
-                ``call.offset_tensor``, an ``int32`` ``(call.batch,)`` tensor on
-                ``call.device`` holding each batch row's.
-
-        Returns:
-            A new contiguous ``(call.batch, call.seq_len, call.kv_group, call.topk)`` tensor
-            in ``call.out_dtype`` on ``call.device``.
-        """
 
 
 def shifted(position, offset, offsets, batch_row):
@@ -987,22 +929,7 @@ def _topk_select_regs_kernel(
 
 
 class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
-    """Per-row top-k index selection over an $[B \\times S \\times S\\_kv \\times G]$ score tensor.
-
-    Args:
-        batch: Batch size.
-        seq_len: Query sequence length.
-        seq_len_kv: Key/value sequence length.
-        kv_group: Number of key/value groups.
-        topk: Number of indices selected per row.
-        fill_value: Index written to the slots a short window leaves unselected;
-            ``None`` writes ``seq_len_kv``.
-        dtype: Torch dtype of the input scores.
-        out_dtype: Torch dtype of the emitted indices.
-        config: Optional dict with "BLOCK_SIZE".
-        offset_tensor: Whether each call passes its offsets as a per-batch tensor rather
-            than one ``int``.
-    """
+    """Per-row top-k index selection over an $[B \\times S \\times S\\_kv \\times G]$ score tensor."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
     # Keys a thread of the register kernel holds at most.
@@ -1010,48 +937,25 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
 
     @classmethod
     def entry_for(cls, call: TopKSelectCall) -> Entry:
-        return call, lambda: cls(
-            call.batch,
-            call.seq_len,
-            call.seq_len_kv,
-            call.kv_group,
-            call.topk,
-            call.fill_value,
-            call.dtype,
-            call.out_dtype,
-            offset_tensor=call.offset_tensor,
-        )
+        return call, lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        seq_len: int,
-        seq_len_kv: int,
-        kv_group: int,
-        topk: int,
-        fill_value: int | None,
-        dtype: torch.dtype,
-        out_dtype: torch.dtype,
-        config: dict | None = None,
-        *,
-        offset_tensor: bool = False,
-    ):
+    def __init__(self, call: TopKSelectCall):
         super().__init__()
-        self.batch = batch
-        self.seq_len = seq_len
-        self.seq_len_kv = seq_len_kv
-        self.kv_group = kv_group
-        self.topk = topk
-        self.fill_value = fill_value
-        self.offset_tensor = offset_tensor
-        self.dtype = dtype
-        self.out_dtype = out_dtype
+        self.batch = call.batch
+        self.seq_len = call.seq_len
+        self.seq_len_kv = call.seq_len_kv
+        self.kv_group = call.kv_group
+        self.topk = call.topk
+        self.fill_value = call.fill_value
+        self.offset_tensor = call.offset_tensor
+        self.dtype = call.dtype
+        self.out_dtype = call.out_dtype
         self.out_dtype_str = self.dtype_to_str(self.out_dtype)
 
         # A call of too few rows to fill every SM twice takes one row's time, so a row that
         # fits a 1024-thread block's registers is selected from them after one read.
-        self.few_rows = batch * seq_len * kv_group < 2 * self.build_target.sm_count
-        self.regs = self.few_rows and topk < seq_len_kv <= self._REGS_ITEMS * 1024
+        self.few_rows = self.batch * self.seq_len * self.kv_group < 2 * self.build_target.sm_count
+        self.regs = self.few_rows and self.topk < self.seq_len_kv <= self._REGS_ITEMS * 1024
         if self.regs:
             self.kernel = _topk_select_regs_kernel(
                 self.batch,
@@ -1070,7 +974,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
             # such block whatever its cache, and SM90 two at 97 KB each. A row of fewer keys
             # needs only their bins and stages at most all of them, so a smaller block fits
             # more of them an SM.
-            width = max(1024, 1 << max(0, seq_len_kv - 1).bit_length())
+            width = max(1024, 1 << max(0, self.seq_len_kv - 1).bit_length())
             self.kernel = _topk_select_kernel(
                 self.batch,
                 self.seq_len,
@@ -1085,7 +989,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                 min(2048, width),
             )
         self._supply_prog = self._make_supply_prog()
-        self.init_config(config)
+        self.init_config()
 
     def _make_supply_prog(self):
         from tilelang.utils.device import get_current_device

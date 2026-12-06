@@ -3,11 +3,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.fp8_lightning_index_query import (
+from tileops._kernels.attention.call_spec import (
     FP8LightningIndexQueryCall,
     FP8LightningIndexQueryFwdInterface,
-    FP8LightningIndexQueryKernel,
 )
+from tileops._kernels.attention.fp8_lightning_index_query import FP8LightningIndexQueryKernel
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target

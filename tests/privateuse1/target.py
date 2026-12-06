@@ -20,11 +20,11 @@ from tileops.backend import (
     register_device_facts,
     register_kernel_builder,
 )
-from tileops.manifest import load_adts, load_manifest
+from tileops.manifest import Call, entry_plan, load_adts, load_manifest
 from tileops.manifest._kinds import split_union
-from tileops.manifest._plan import EntryPlan, entry_plan
+from tileops.manifest._plan import EntryPlan
 from tileops.manifest._values import ADTValue, convert
-from tileops.manifest._workload import Call, TensorSpec, call_from_tensors
+from tileops.manifest._workload import TensorSpec, call_from_tensors
 from workloads.calls import call_workload
 
 TARGET = DEVICE_TYPE

@@ -16,14 +16,14 @@ import tilelang.language as T
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
-from tileops._kernels.linear_attention.gdn.prefill_common import L2NORM_EPS
-from tileops._kernels.linear_attention.kda.chunk_programs import (
+from tileops._kernels.linear_attention.channel_gate import raw_gate_gram
+from tileops._kernels.linear_attention.chunk_inverse import inverse_program
+from tileops._kernels.linear_attention.chunk_programs import (
     REFERENCE_BLOCK,
     centred_bounds,
     centred_row_bound,
 )
-from tileops._kernels.linear_attention.kda.gate import raw_gate_gram
-from tileops._kernels.linear_attention.kda.inverse import inverse_program
+from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS
 from tileops._kernels.state_pool import state_row
 
 __all__ = ["fused_chunk_program"]

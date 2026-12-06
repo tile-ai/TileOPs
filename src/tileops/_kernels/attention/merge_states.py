@@ -117,7 +117,7 @@ class MergeAttentionStatesKernel(Kernel, MergeAttentionStatesFwdInterface):
             call.dim, call.dtype, call.lse_base, device_index=index
         )
 
-    def __init__(self, dim, dtype, lse_base="e", config=None, device_index=None):
+    def __init__(self, dim, dtype, lse_base="e", device_index=None):
         super().__init__(device_index=device_index)
         self.dtype = dtype
         self.dim = dim
@@ -127,7 +127,7 @@ class MergeAttentionStatesKernel(Kernel, MergeAttentionStatesFwdInterface):
         self._vector = lanes if dim and dim % lanes == 0 else 1
         self._cols = tilelang.next_power_of_2(max(1, dim))
         self._sm_count = self.build_target.sm_count
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self):

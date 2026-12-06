@@ -2,19 +2,16 @@
 
 Off-diagonal products are exactly rounded FP32 fused multiply-add chains of the
 boundary-referenced factors, which preserve cancellation residuals. The stable inverse
-uses the blockwise scheme of kda/inverse.py and is multiplied into the WY vectors in one launch.
+uses the blockwise scheme of ``chunk_inverse`` and is multiplied into the WY vectors in one launch.
 """
 
 import tilelang
 import tilelang.language as T
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
-from tileops._kernels.linear_attention.chunk_plan import CHUNK_SIZE
-from tileops._kernels.linear_attention.gdn.prefill_common import L2NORM_EPS, step_size
-from tileops._kernels.linear_attention.kda.chunk_programs import REFERENCE_BLOCK
-from tileops._kernels.linear_attention.kda.gate import (
+from tileops._kernels.linear_attention.channel_gate import (
     DIAGONAL_COLUMNS,
     DIAGONAL_LANES,
     diagonal_row_gram,
@@ -23,6 +20,9 @@ from tileops._kernels.linear_attention.kda.gate import (
     log_decay,
     scaled_query,
 )
+from tileops._kernels.linear_attention.chunk_plan import CHUNK_SIZE
+from tileops._kernels.linear_attention.chunk_programs import REFERENCE_BLOCK
+from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS, step_size
 
 
 @T.macro
@@ -63,7 +63,7 @@ def _gate_program(tokens, seqs, HV, K, dtype, has_bias, bound, grid_chunks=None,
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
         @T.macro
@@ -169,7 +169,7 @@ def _norm_program(tokens, H, K, dtype, scale):
     @tilelang.jit(
         out_idx=[-2, -1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
         @T.prim_func
@@ -238,7 +238,7 @@ def _staged_norm_program(rows, K, dtype, scale, rows_per_cta):
     @tilelang.jit(
         out_idx=[-2, -1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
         @T.prim_func
@@ -343,7 +343,7 @@ def _diagonal_reduce_program(
     @tilelang.jit(
         out_idx=[-2, -1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
         @T.macro
@@ -473,7 +473,7 @@ def _diagonal_program(
     @tilelang.jit(
         out_idx=[-2, -1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
         buffers, row_gram = diagonal_row_gram(K, dtype, qscale)
@@ -584,7 +584,7 @@ def _offdiagonal_program(
     @tilelang.jit(
         out_idx=[],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
         @T.macro
@@ -762,7 +762,7 @@ def _inverse_wy_program(
     """The stable inverse, the stored intra-chunk attention and the WY vectors of every chunk.
 
     It reads both FP32 Gram matrices and forms the inverse in shared memory with the
-    blockwise scheme of kda/inverse.py: forward substitution of the four diagonal blocks,
+    blockwise scheme of ``chunk_inverse``: forward substitution of the four diagonal blocks,
     then two doubling levels of BF16 products, each elementwise pass folded into the store
     of the product before it. Its levels add the identity to the coefficient tile; only the
     SM90 referenced chunk preparation (``seeded=True``) seeds each product with the inverse,
@@ -792,7 +792,7 @@ def _inverse_wy_program(
     @tilelang.jit(
         out_idx=[-6, -5, -4, -3, -2, -1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
         @T.prim_func

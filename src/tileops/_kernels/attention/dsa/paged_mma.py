@@ -6,7 +6,8 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.attention.dsa.paged import DSAPagedKernelBase, _dsa_paged_combine_kernel
+from tileops._kernels.attention.dsa.combine import dsa_paged_combine_kernel
+from tileops._kernels.attention.dsa.paged import DSAPagedKernelBase
 from tileops._kernels.attention.online_softmax import (
     make_online_softmax_with_mask_guard,
     make_rescale,
@@ -163,7 +164,7 @@ class DSAPagedMMAKernel(DSAPagedKernelBase):
         )
         combine = (
             CompiledProgram(
-                _dsa_paged_combine_kernel(
+                dsa_paged_combine_kernel(
                     call.batch, call.seq_len, call.heads, split, target="sm_89"
                 )
             )

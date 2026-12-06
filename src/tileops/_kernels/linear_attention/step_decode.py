@@ -37,11 +37,11 @@ class StepDecodeKernel(Kernel):
     def refusal(cls, call: GLADecodeCall | DeltaNetDecodeCall) -> str | None:
         return head_count_refusal(call.heads) or super().refusal(call)
 
-    def __init__(self, call: GLADecodeCall | DeltaNetDecodeCall, config: dict | None = None):
+    def __init__(self, call: GLADecodeCall | DeltaNetDecodeCall):
         super().__init__(device_index=call.device_index)
         self.call = call
         self.dtype = call.dtype
-        self.init_config(config)
+        self.init_config()
         self.program(self._compile)
 
     def autotune(self, warmup: int = 10, rep: int = 20) -> None:

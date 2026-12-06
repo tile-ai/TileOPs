@@ -3746,6 +3746,7 @@ def test_w4a8_repack_kernel_matches_the_reference(n: int, k: int) -> None:
     assert torch.equal(actual, repack_w4a8_weight(packed))
 
 
+@pytest.mark.sm90
 @pytest.mark.smoke
 @pytest.mark.parametrize(
     "n, k", [pytest.param(24, 128, id="n24"), pytest.param(16, 192, id="k192")]
@@ -3789,6 +3790,7 @@ def test_gemm_w4a8_refuses_a_group_other_than_128() -> None:
     assert not op._entries_built("gemm_w4a8")
 
 
+@pytest.mark.sm90
 @pytest.mark.smoke
 @pytest.mark.parametrize("n, k", [(0, 128), (16, 0)])
 def test_gemm_w4a8_repack_refuses_an_empty_axis(n: int, k: int) -> None:

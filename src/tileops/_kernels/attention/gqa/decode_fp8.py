@@ -9,7 +9,7 @@ from tileops._kernels.attention.call_spec import (
     GQADenseFwdInterface,
     check_head_groups,
 )
-from tileops._kernels.attention.gqa.decode_bs1_common import (
+from tileops._kernels.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     allocate_partials,
     balanced_split,
@@ -274,7 +274,6 @@ class GQADenseFP8DecodeKernel(Kernel, GQADenseFwdInterface):
         dtype: torch.dtype,
         sm_scale: float | None = None,
         softcap: float = 0.0,
-        config: dict | None = None,
         *,
         has_sinks: bool = False,
         device_index: int | None = None,
@@ -289,7 +288,7 @@ class GQADenseFP8DecodeKernel(Kernel, GQADenseFwdInterface):
         self.sm_scale = dim**-0.5 if sm_scale is None else sm_scale
         self.softcap = softcap
         check_head_groups(heads, heads_kv)
-        self.init_config(config)
+        self.init_config()
         if heads // heads_kv > self.config["block_m"]:
             raise ValueError("block_m must cover every query head sharing one KV head")
 

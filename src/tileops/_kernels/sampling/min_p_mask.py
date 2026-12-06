@@ -9,7 +9,6 @@ import torch
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import (
-    BLOCK_SHARED_BYTES_OPT_IN,
     SHARED_BUFFER_ALIGN_BYTES,
     VECTOR_ACCESS_BYTES,
 )
@@ -102,7 +101,6 @@ class MinPMaskFwdKernel(Kernel, MinPMaskFwdInterface):
 
     Args:
         call: The call's shape, dtype and device facts.
-        config: Optional dict with ``reg_tiles``, ``smem_tiles`` and ``pace``.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -123,7 +121,7 @@ class MinPMaskFwdKernel(Kernel, MinPMaskFwdInterface):
             return reason
         return offset_refusal(call, cls._THREADS)
 
-    def __init__(self, call: SamplingCall, config: dict | None = None) -> None:
+    def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
         self.call = call
         self.dtype = call.dtype
@@ -132,13 +130,13 @@ class MinPMaskFwdKernel(Kernel, MinPMaskFwdInterface):
             vectors, call.batch, call.sm_count, self._THREADS, self._MIN_THREADS
         )
         # The two reduction scratch buffers take one alignment of the budget each.
-        smem_bytes = BLOCK_SHARED_BYTES_OPT_IN[call.arch] - 2 * SHARED_BUFFER_ALIGN_BYTES
+        smem_bytes = call.smem_budget - 2 * SHARED_BUFFER_ALIGN_BYTES
         self._smem_tiles = smem_bytes // (threads * VECTOR_ACCESS_BYTES)
         self._reg_tiles = min(self._REG_TILES, max(1, chunk // 2))
         self.kernel = _min_p_mask_kernel(
             call.batch, call.vocab, self.dtype_str, threads, self._parts
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

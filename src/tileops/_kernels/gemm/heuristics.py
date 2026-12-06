@@ -11,10 +11,13 @@ import math
 from dataclasses import asdict, dataclass
 
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, QUANT_SCALE_BLOCK, WGMMA_ROWS
+from tileops._kernels.gemm.common import narrow_grid
+from tileops._kernels.tiling import align_up
 
 __all__ = [
     "COOP2_SWAP_STAGING",
     "FP8_MIN_SLICE_K_TILES",
+    "STATIC_SMEM_BYTES",
     "SWAP_AB_MPAD",
     "best_config",
     "fp8_ws_config",
@@ -49,7 +52,7 @@ _BASIC_WIDTHS = (64, 128, 192, 256)
 
 # The static mbarriers sit before the 1024-aligned dynamic shared buffer, so they take its
 # first KiB.
-_STATIC_SMEM_BYTES = 1024
+STATIC_SMEM_BYTES = 1024
 
 
 def stream_width(m: int) -> tuple[int, bool]:
@@ -59,7 +62,7 @@ def stream_width(m: int) -> tuple[int, bool]:
     the helper's WGMMA over K steps of whole 64-element chunks, and its accumulator reaches
     the transposed output through a second, untransposed shared tile.
     """
-    width = -(-m // 8) * 8
+    width = align_up(m, 8)
     return width, 256 % width != 0
 
 
@@ -71,7 +74,7 @@ def _ring_budget(staging: int, block_n: int) -> int:
     ``block_n`` wide. Selection does not know whether a call has a bias, so every ring
     leaves room for that row.
     """
-    return BLOCK_SHARED_BYTES_OPT_IN[90] - _STATIC_SMEM_BYTES - staging - 2 * block_n
+    return BLOCK_SHARED_BYTES_OPT_IN[90] - STATIC_SMEM_BYTES - staging - 2 * block_n
 
 
 @dataclass(frozen=True)
@@ -248,7 +251,7 @@ def _enumerate(
             if bn % sn or sn % 8 or (sn < 32 and not exposed):
                 continue
             staging = 2 * 64 * sn * out_bytes
-            ns = (BLOCK_SHARED_BYTES_OPT_IN[90] - _STATIC_SMEM_BYTES - staging) // ring
+            ns = (BLOCK_SHARED_BYTES_OPT_IN[90] - STATIC_SMEM_BYTES - staging) // ring
             if not deep:
                 ns = min(ns_cap["coop2"], ns)
             if ns < 3:
@@ -384,7 +387,7 @@ def _enumerate(
         # basic tiles.
         mpad, helper_width = stream_width(m)
         staging = mpad * 64 * out_bytes * (2 if helper_width else 1)
-        ring = BLOCK_SHARED_BYTES_OPT_IN[90] - _STATIC_SMEM_BYTES - staging
+        ring = BLOCK_SHARED_BYTES_OPT_IN[90] - STATIC_SMEM_BYTES - staging
         ns = ring // ((64 + mpad) * 128 * 2)
         if ns >= 6:
             blocks = math.ceil(math.ceil(n / 64) / sm_count)
@@ -1073,7 +1076,7 @@ def fp8_ws_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) -> 
     k_iters = -(-k // block_k)
     block_n = 128 if m <= 8 or -(-m // 128) * -(-n // 128) >= sm_count else 64
     if not block_scaled and block_n == 128 and _waved_columns(192) < _waved_columns(128):
-        narrow = _waves(176) == _waves(192) and -(-n // 176) * 176 <= -(-n // 192) * 192
+        narrow = _waves(176) == _waves(192) and align_up(n, 176) <= align_up(n, 192)
         block_n = 176 if narrow else 192
     deepest = _fp8_ws_stages(2 * half_m, block_n)
     if not block_scaled or m <= 8:
@@ -1147,12 +1150,11 @@ def _pingpong_busiest(wide: int, narrow: int, block_n: int, narrow_n: int, sm_co
     ``w``-th tile and runs that tile's epilogue.
     """
     total = wide + narrow
-    cta = consumer = 0
+    consumer = 0
     for p in range(min(sm_count, total)):
         widths = [block_n if t < wide else narrow_n for t in range(p, total, sm_count)]
-        cta = max(cta, sum(widths))
         consumer = max(consumer, sum(widths[0::2]), sum(widths[1::2]))
-    return cta, consumer
+    return _busiest_cta(wide, narrow, block_n, narrow_n, sm_count), consumer
 
 
 def int8_pingpong_grid(m: int, n: int, sm_count: int, group_size_m: int) -> dict:
@@ -1174,14 +1176,13 @@ def int8_pingpong_grid(m: int, n: int, sm_count: int, group_size_m: int) -> dict
     wide_n = 192
     # Every width of whole 32-column store boxes below the wide tile.
     narrow_widths = tuple(range(wide_n - 32, 0, -32))
-    cols = -(-n // wide_n)
     narrow = {"narrow_n": 0, "narrow_rows": 0, "narrow_cols": 0} | _narrow_tiles(
         m, n, wide_n, narrow_widths, group_size_m, sm_count
     )
-    narrow_n, narrow_rows, narrow_cols = narrow.values()
-    tail_cols = -(-(n - narrow_cols * narrow_n) // wide_n)
-    wide_tiles = (rows - narrow_rows) * cols + narrow_rows * tail_cols
-    wide_load = _pingpong_busiest(wide_tiles, narrow_rows * narrow_cols, wide_n, narrow_n, sm_count)
+    grid = narrow_grid(m, n, wide_n, *narrow.values())
+    wide_load = _pingpong_busiest(
+        grid.wide_tiles, grid.total_tiles - grid.wide_tiles, wide_n, grid.narrow_n, sm_count
+    )
     if wide_load > uniform_load:
         return uniform
     return {"block_n": wide_n, **narrow}

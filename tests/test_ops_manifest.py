@@ -45,19 +45,19 @@ def manifest_from(monkeypatch):
 
 
 def test_a_missing_entry_is_none_and_a_broken_manifest_raises(manifest_from, tmp_path):
-    from tileops.manifest import _try_load_entry
+    from tileops._ops._signature_codegen import _manifest_entry
 
     good = tmp_path / "probe.yaml"
     good.write_text("ProbeFwdOp:\n  family: probe\n")
     manifest_from(good)
-    assert _try_load_entry("ProbeFwdOp") == {"family": "probe"}
-    assert _try_load_entry("MissingFwdOp") is None
+    assert _manifest_entry("ProbeFwdOp") == {"family": "probe"}
+    assert _manifest_entry("MissingFwdOp") is None
 
     broken = tmp_path / "broken.yaml"
     broken.write_text("ProbeFwdOp: [unclosed\n")
     manifest_from(broken)
     with pytest.raises(yaml.YAMLError, match="broken.yaml"):
-        _try_load_entry("MissingFwdOp")
+        _manifest_entry("MissingFwdOp")
 
 
 @pytest.mark.parametrize(

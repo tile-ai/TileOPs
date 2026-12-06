@@ -5,7 +5,7 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     LOG2E,
     NAMED_BARRIERS,
@@ -15,7 +15,8 @@ from tileops._kernels.constants import (
     WGMMA_ROWS,
 )
 from tileops._kernels.grouped_tiling import GroupTiling
-from tileops._kernels.linear_attention.gdn.prefill_common import (
+from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.linear_attention.prefill_common import (
     L2NORM_EPS,
     softplus,
     step_size,
@@ -113,8 +114,7 @@ def gate_factors(gate, last, valid, step):
         tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
     },
     compile_flags=[
-        *CUDA_COMPILE_FLAGS,
-        "-DENABLE_BF16",
+        *CUDA_BF16_COMPILE_FLAGS,
         *csrc_include("gdn_inverse_helper.h", "gdn_scan_helper.h"),
     ],
 )
@@ -127,7 +127,6 @@ def _build_fused_prefill_kernel(
     beta_dtype: str | None,
     seqlen_dtype: str,
     use_initial_state: bool,
-    is_cp: bool,
     state_v_first: bool,
     beta_sigmoid: bool,
     allow_neg_eigval: bool,
@@ -183,8 +182,6 @@ def _build_fused_prefill_kernel(
     def inputs(x1, x2):
         return (None, None, x1, x2) if products else (x1, x2, None, None)
 
-    # A partitioned walk starts from corrected states, one a partition, not from the pool.
-    assert not (pooled and is_cp), "a pooled build walks whole sequences"
     suffix = "bf16" if dtype == "bfloat16" else "fp16"
     # Value rows of S^T one state group holds.
     rows = dim // 2
@@ -544,9 +541,9 @@ def _build_fused_prefill_kernel(
             seq_start = cu_seqlens[bb]
             seq_end = cu_seqlens[bb + 1]
             raw_idx = T.alloc_var("int32")
-            raw_idx = cp_seq_map[bb] if is_cp else bb
+            raw_idx = bb
             store_state = T.alloc_var("bool")
-            store_state = (raw_cu_seqlens[raw_idx + 1] == seq_end) if is_cp else True
+            store_state = True
             num_iters = T.alloc_var("int32")
             num_iters = T.ceildiv(seq_end - seq_start, chunk)
             tile = None
@@ -880,7 +877,7 @@ def _build_fused_prefill_kernel(
         tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
         tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
     },
-    compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", *csrc_include("gdn_inverse_helper.h")],
+    compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("gdn_inverse_helper.h")],
 )
 def _build_chunk_products_kernel(
     heads: int,
@@ -1099,7 +1096,7 @@ def _build_chunk_products_kernel(
     return gdn_chunk_products_kernel
 
 
-def _check_inputs(q, k, v, g, b, cu_seqlens, initial_state, cp_seq_map, raw_cu_seqlens):
+def _check_inputs(q, k, v, g, b, cu_seqlens, initial_state):
     """Raise ValueError for a call the kernel does not serve."""
     if q.dim() != 4 or k.shape != q.shape or v.dim() != 4 or q.shape[0] != 1:
         raise ValueError(
@@ -1122,14 +1119,6 @@ def _check_inputs(q, k, v, g, b, cu_seqlens, initial_state, cp_seq_map, raw_cu_s
             raise ValueError("every tensor must be on q's CUDA device")
     if cu_seqlens.dtype not in (torch.int32, torch.int64) or cu_seqlens.dim() != 1:
         raise ValueError("cu_seqlens must be a 1-D int32 or int64 tensor")
-    if (cp_seq_map is None) != (raw_cu_seqlens is None):
-        raise ValueError("cp_seq_map and raw_cu_seqlens come together")
-    if cp_seq_map is not None:
-        for name, tensor in (("cp_seq_map", cp_seq_map), ("raw_cu_seqlens", raw_cu_seqlens)):
-            if tensor.dtype != cu_seqlens.dtype or tensor.device != q.device:
-                raise ValueError(f"{name} must match cu_seqlens's dtype and device")
-        if cp_seq_map.shape != (cu_seqlens.shape[0] - 1,):
-            raise ValueError("cp_seq_map holds one entry a row of cu_seqlens")
     if initial_state is not None:
         rows = cu_seqlens.shape[0] - 1
         expected = (rows, heads, FUSED_PREFILL_DIM, FUSED_PREFILL_DIM)
@@ -1148,7 +1137,6 @@ def fused_gdr_prefill_program(
     beta_dtype: torch.dtype | None,
     seqlen_dtype: torch.dtype,
     use_initial_state: bool,
-    is_cp: bool,
     state_v_first: bool = False,
     beta_sigmoid: bool = False,
     allow_neg_eigval: bool = False,
@@ -1165,12 +1153,11 @@ def fused_gdr_prefill_program(
         heads,
         key_heads,
         float(scale),
-        str(dtype).removeprefix("torch."),
-        None if gate_dtype is None else str(gate_dtype).removeprefix("torch."),
-        None if beta_dtype is None else str(beta_dtype).removeprefix("torch."),
-        str(seqlen_dtype).removeprefix("torch."),
+        Kernel.dtype_to_str(dtype),
+        None if gate_dtype is None else Kernel.dtype_to_str(gate_dtype),
+        None if beta_dtype is None else Kernel.dtype_to_str(beta_dtype),
+        Kernel.dtype_to_str(seqlen_dtype),
         use_initial_state,
-        is_cp,
         state_v_first,
         beta_sigmoid,
         allow_neg_eigval,
@@ -1204,10 +1191,10 @@ def chunk_products_program(
         key_heads,
         num_sequences,
         float(scale),
-        str(dtype).removeprefix("torch."),
-        str(gate_dtype).removeprefix("torch."),
-        str(beta_dtype).removeprefix("torch."),
-        str(seqlen_dtype).removeprefix("torch."),
+        Kernel.dtype_to_str(dtype),
+        Kernel.dtype_to_str(gate_dtype),
+        Kernel.dtype_to_str(beta_dtype),
+        Kernel.dtype_to_str(seqlen_dtype),
         gate_in_kernel,
         beta_sigmoid,
         allow_neg_eigval,
@@ -1226,8 +1213,6 @@ def fused_gdr_prefill(
     b: torch.Tensor,
     cu_seqlens: torch.Tensor,
     initial_state: torch.Tensor | None = None,
-    cp_seq_map: torch.Tensor | None = None,
-    raw_cu_seqlens: torch.Tensor | None = None,
     state_indices: torch.Tensor | None = None,
     products=None,
     gate_parameters: tuple = (),
@@ -1246,8 +1231,6 @@ def fused_gdr_prefill(
         cu_seqlens: Offsets of the rows each CTA walks: from 0, non-decreasing, ending at
             ``num_tokens``. Their values stay on the device and are not checked.
         initial_state: ``[rows, heads, 128, 128]`` float32 starting state, or ``None``.
-        cp_seq_map: The sequence each row belongs to where sequences are partitioned.
-        raw_cu_seqlens: The sequences' offsets where they are partitioned.
         state_indices: ``int32`` ``[rows]`` slots, where *initial_state* is a state pool: row
             ``r`` starts from ``initial_state[state_indices[r]]`` and ends in it.
         products: What :func:`chunk_products_program` built for these tensors, where
@@ -1262,18 +1245,15 @@ def fused_gdr_prefill(
     Raises:
         ValueError: A shape, dtype, layout or device the kernel does not serve.
     """
-    _check_inputs(
-        q, k, v, g, b, cu_seqlens, None if state_indices is not None else initial_state,
-        cp_seq_map, raw_cu_seqlens,
-    )  # fmt: skip
+    _check_inputs(q, k, v, g, b, cu_seqlens, None if state_indices is not None else initial_state)
     if initial_state is not None:
         initial_state = initial_state.contiguous()
     dim = k.shape[3]
     heads = v.shape[2]
     rows = cu_seqlens.shape[0] - 1
-    if cp_seq_map is None:
-        cp_seq_map = cu_seqlens[:-1]
-        raw_cu_seqlens = cu_seqlens
+    # The program still takes a row-to-sequence map and the sequences' offsets but no longer
+    # reads them; every row is a whole sequence.
+    cp_seq_map, raw_cu_seqlens = cu_seqlens[:-1], cu_seqlens
     o = torch.empty(v.shape, dtype=v.dtype, device=v.device)
     if products is not None:
         tiles = GroupTiling(rows, WGMMA_ROWS).tile_upper_bound(q.shape[1])
@@ -1294,8 +1274,6 @@ def fused_gdr_prefill(
         return o, initial_state
     if initial_state is None:
         initial_state = torch.empty((rows, heads, dim, dim), dtype=torch.float32, device=k.device)
-    final_state = torch.empty(
-        (raw_cu_seqlens.shape[0] - 1, heads, dim, dim), dtype=torch.float32, device=k.device
-    )
+    final_state = torch.empty((rows, heads, dim, dim), dtype=torch.float32, device=k.device)
     program(q, k, v, g, b, initial_state, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, final_state)
     return o, final_state

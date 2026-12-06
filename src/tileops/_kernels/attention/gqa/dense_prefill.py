@@ -1,7 +1,7 @@
 import torch
 
 from tileops._kernels.attention.call_spec import AttentionCall, GQADenseFwdInterface
-from tileops._kernels.attention.gqa.dense import make_dense_qk_rope_preprocessor
+from tileops._kernels.attention.gqa.dense_rope import make_dense_qk_rope_preprocessor
 from tileops._kernels.attention.gqa.prefill_varlen import (
     _gqa_prefill_varlen_fwd_kernel,
     prefill_default_config,

@@ -23,61 +23,21 @@ from tileops._kernels.attention.online_softmax import (
     make_rescale,
     make_sink_scale,
 )
-from tileops._kernels.attention.varlen import VarlenKernel
+from tileops._kernels.attention.varlen import (
+    VarlenKernel,
+    aligned_bytes,
+    stages_score_tile,
+    varlen_key_tiles,
+    varlen_visible,
+)
 from tileops._kernels.attention.varlen_rope import make_varlen_query_rope
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     LOG2E,
-    SHARED_BUFFER_ALIGN_BYTES,
-    WARPGROUP_THREADS,
-    WGMMA_ROWS,
 )
 from tileops._kernels.grouped_tiling import GroupTiling
 
 __all__ = ["GQAPrefillVarlenFwdKernel"]
-
-
-def stages_score_tile(block_m: int, threads: int) -> bool:
-    """Whether the score tile goes through shared memory: TileLang finds no register
-    layout for it when a warpgroup holds fewer than ``WGMMA_ROWS`` rows."""
-    warpgroups = threads // WARPGROUP_THREADS
-    return block_m // warpgroups < WGMMA_ROWS
-
-
-def varlen_key_tiles(q_row, rows, kv_len, offset, block_n, is_causal, window_left, window_right):
-    """The first key tile a query tile of *rows* rows from position *q_row* scans, and how many.
-
-    A request's queries are aligned to the end of its keys by *offset*; key tiles wholly left
-    of the window are skipped, not masked.
-    """
-    if is_causal:
-        stop = T.max(0, T.ceildiv(T.min(kv_len, offset + q_row + rows), block_n))
-    elif window_right >= 0:
-        stop = T.max(0, T.ceildiv(T.min(kv_len, offset + q_row + rows + window_right), block_n))
-    else:
-        stop = T.ceildiv(kv_len, block_n)
-    if window_left < 0:
-        return 0, stop
-    first = T.max(0, offset + q_row - window_left) // block_n
-    return first, T.max(0, stop - first)
-
-
-def varlen_visible(q_pos, kv_pos, q_len, kv_len, offset, is_causal, window_left, window_right):
-    """Whether query *q_pos* of a request sees its key *kv_pos* under the mask and window."""
-    valid = (q_pos < q_len) & (kv_pos < kv_len)
-    if is_causal:
-        valid = valid & (kv_pos <= q_pos + offset)
-    elif window_right >= 0:
-        valid = valid & (kv_pos <= q_pos + offset + window_right)
-    if window_left >= 0:
-        valid = valid & (kv_pos >= q_pos + offset - window_left)
-    return valid
-
-
-def _aligned_bytes(buffers: list[int]) -> int:
-    """Shared memory *buffers* take, each rounded up to TileLang's allocation alignment."""
-    align = SHARED_BUFFER_ALIGN_BYTES
-    return sum(-(-size // align) * align for size in buffers)
 
 
 def _narrow_config(dim: int) -> dict:
@@ -116,7 +76,7 @@ def _gqa_prefill_varlen_fwd_kernel(
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _gqa_prefill_varlen_fwd_func(
         block_m: int, block_n: int, num_stages: int, threads: int
@@ -352,7 +312,7 @@ def prefill_default_config(*, batch: int, dim: int, element: int, budget: int):
         buffers = [block_m * dim * element, tile, tile, 4 * (batch + 1)]
         if stages_score_tile(block_m, config["threads"]):
             buffers += [block_m * block_n * element, 4 * config["threads"], 4 * config["threads"]]
-        return _aligned_bytes(buffers)
+        return aligned_bytes(buffers)
 
     narrow = _narrow_config(dim)
     candidates = [narrow, {**narrow, "block_m": 32}, {**narrow, "block_m": 32, "block_n": 16}]

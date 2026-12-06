@@ -38,9 +38,13 @@ for _path in (REPO_ROOT, REPO_ROOT / "src", REPO_ROOT / "scripts"):
 from nightly_report import case_id, testcase_properties  # noqa: E402
 
 from benchmarks.outcomes import UNAVAILABLE_PROPERTY  # noqa: E402
-from tileops.manifest import load_adts, load_manifest  # noqa: E402
-from tileops.manifest._plan import entry_plan  # noqa: E402
-from tileops.manifest._workload import bench_calls, instantiate  # noqa: E402
+from tileops.manifest import (  # noqa: E402  # noqa: E402
+    entry_plan,
+    instantiate,
+    load_adts,
+    load_manifest,
+)
+from tileops.manifest._workload import bench_calls  # noqa: E402
 
 EXIT_OK = 0
 EXIT_GAP = 1

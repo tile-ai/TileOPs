@@ -4,10 +4,13 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.convolution._common import (
     NO_WARP_SPECIALIZATION,
     SWIZZLE_PANEL,
+    GatheredConvKernel,
+    GroupedConv,
+    UngroupedConv,
     conv_autotune_configs,
     conv_num_stages,
     grid_refusal,
@@ -58,7 +61,7 @@ def _conv3d_kernel(
     # the gathered data loads.
     @tilelang.jit(
         out_idx=[2],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
         pass_configs={"tl.enable_async_copy": False, **NO_WARP_SPECIALIZATION},
     )
     def _conv3d_func(
@@ -188,7 +191,7 @@ def _conv3d_group_kernel(
 
     @tilelang.jit(
         out_idx=[2],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
         pass_configs={"tl.enable_async_copy": False, **NO_WARP_SPECIALIZATION},
     )
     def _conv3d_group_func(
@@ -343,7 +346,7 @@ def _conv3d_ndhwc_kernel(
     # more, which cp.async takes inside the pipelined K loop.
     @tilelang.jit(
         out_idx=[4],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _conv3d_ndhwc_func(
         block_m: int,
@@ -536,16 +539,10 @@ def _geometry(call: Conv3dCall) -> tuple[int, ...]:
     )
 
 
-class _GatheredConv3dKernel(Kernel, Conv3dFwdInterface):
+class _GatheredConv3dKernel(GatheredConvKernel, Conv3dFwdInterface):
     """An implicit GEMM that gathers its input tile from NCDHW; a subclass builds it."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
-
-    def __init__(self, call: Conv3dCall, config: dict | None = None) -> None:
-        super().__init__(device_index=call.device_index)
-        self.dtype = call.dtype
-        self.kernel = self._build(call)
-        self.init_config(config)
 
     @property
     def default_config(self) -> dict:
@@ -567,50 +564,28 @@ class _GatheredConv3dKernel(Kernel, Conv3dFwdInterface):
             threads=[128],
         )
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        weight: torch.Tensor,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        return launch(self, x, weight, bias=bias)
 
-
-class Conv3dKernel(_GatheredConv3dKernel):
+class Conv3dKernel(UngroupedConv, _GatheredConv3dKernel):
     """Dense Conv3d over the full kernel volume; serves every ungrouped call."""
 
     general = True
-
-    @classmethod
-    def refusal(cls, call: Conv3dCall) -> str | None:
-        if call.groups != 1:
-            return "serves ungrouped convolution"
-        return super().refusal(call) or grid_refusal(z=call.n)
 
     def _build(self, call: Conv3dCall):
         return _conv3d_kernel(*_geometry(call), call.has_bias, self.dtype_str)
 
 
-class GroupConv3dKernel(_GatheredConv3dKernel):
+class GroupConv3dKernel(GroupedConv, _GatheredConv3dKernel):
     """Grouped Conv3d: one implicit GEMM per group over that group's channels."""
 
     @classmethod
-    def refusal(cls, call: Conv3dCall) -> str | None:
-        if call.groups <= 1:
-            return "serves grouped convolution"
-        if call.c_in % call.groups or call.c_out % call.groups:
-            return "requires input and output channels divisible by groups"
+    def _operand_refusal(cls, call: Conv3dCall) -> str | None:
         operands = (
             call.n * call.c_in * call.d * call.h * call.w,
             call.c_out * call.c_in_g * call.kernel_volume,
             # output_spatial spans the batch.
             call.c_out * call.output_spatial,
         )
-        return (
-            super().refusal(call)
-            or operand_refusal(max(operands))
-            or grid_refusal(z=call.n * call.groups)
-        )
+        return operand_refusal(max(operands))
 
     def _build(self, call: Conv3dCall):
         return _conv3d_group_kernel(
@@ -661,14 +636,14 @@ class Conv3dNdhwcKernel(Kernel, Conv3dFwdInterface):
         m_tiles = -(-call.output_spatial // min(cls.block_m_candidates))
         return super().refusal(call) or grid_refusal(y=m_tiles, z=max(call.n, call.c_out))
 
-    def __init__(self, call: Conv3dCall, config: dict | None = None) -> None:
+    def __init__(self, call: Conv3dCall) -> None:
         super().__init__(device_index=call.device_index)
         self.call = call
         self.dtype = call.dtype
         self.kernel = _conv3d_ndhwc_kernel(
             *_geometry(call), call.has_bias, self._OUT_PAD_COLS, self.dtype_str
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

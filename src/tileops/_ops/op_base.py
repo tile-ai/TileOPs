@@ -30,12 +30,15 @@ from tileops._ops._signature_codegen import (
     in_tree,
     install_param_names,
     leaves,
-    maybe_install_signature,
     op_entry,
     param_state,
     tensorless_device,
 )
-from tileops._ops.compile_boundary import instance_key, register_instance
+from tileops._ops.compile_boundary import (
+    instance_key,
+    maybe_install_signature,
+    register_instance,
+)
 from tileops._perf.profile import tensor_core_roof
 from tileops._utils.device import current_device, device_context
 from tileops.backend import (

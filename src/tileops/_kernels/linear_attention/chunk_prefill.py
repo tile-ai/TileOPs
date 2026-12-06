@@ -4,7 +4,9 @@ solve, the chunk preparation and the scan, planned to the device's shared memory
 import torch
 
 from tileops._kernels.build_target import building_on
-from tileops._kernels.kernel_base import CompiledProgram
+from tileops._kernels.kernel_base import CompiledProgram, Kernel
+from tileops._kernels.linear_attention import chunk_programs, prepare_split
+from tileops._kernels.linear_attention.channel_gate import raw_gate_arguments
 from tileops._kernels.linear_attention.chunk_plan import (
     CHUNK_SIZE,
     fp32_exponent_range,
@@ -12,9 +14,11 @@ from tileops._kernels.linear_attention.chunk_plan import (
     packed_offsets,
     scan_value_tile,
 )
-
-# The GDN and KDA packages export the kernels that run this driver, so the program
-# builders it takes from them are imported where they are called.
+from tileops._kernels.linear_attention.chunk_solve import (
+    prefill_blocksolve_A_bthd,
+    prefill_blocksolve_A_bthd_tl,
+    prefill_chunk_local_cumsum_bthd_tl,
+)
 
 
 def split_prepare_enabled(call):
@@ -62,7 +66,7 @@ def chunk_refusal(call, sequences, *, staged=0, walk=False):
     return None
 
 
-def chunk_programs(
+def launch_programs(
     config, call, gate_mode, num_sequences, initial_state, offsets_dtype, split_output=False
 ):
     """The programs one chunked prefill launch runs: the gate cumsum, the block solve, the
@@ -70,13 +74,8 @@ def chunk_programs(
 
     A ``Kernel.program`` build: *config* is unread, and the rest are the launch's facts.
     """
-    from tileops._kernels.linear_attention.gdn.prefill_prepare import (
-        prefill_blocksolve_A_bthd_tl,
-        prefill_chunk_local_cumsum_bthd_tl,
-    )
-
     total = call.batch * call.seq_len
-    dtype = str(call.dtype).removeprefix("torch.")
+    dtype = Kernel.dtype_to_str(call.dtype)
     gate = solve = None
     if gate_mode == "head":
         # Accumulates a head gate within each chunk.
@@ -85,7 +84,6 @@ def chunk_programs(
                 total,
                 call.num_sequences,
                 call.value_heads,
-                CHUNK_SIZE,
                 dtype,
                 "int64",
                 call.gate_in_kernel,
@@ -99,10 +97,9 @@ def chunk_programs(
                 num_sequences,
                 call.value_heads,
                 call.heads,
-                CHUNK_SIZE,
                 call.dim_k,
                 dtype,
-                str(offsets_dtype).removeprefix("torch."),
+                Kernel.dtype_to_str(offsets_dtype),
                 use_gate=gate_mode == "head",
                 l2norm=call.l2norm,
                 beta_sigmoid=call.beta_sigmoid,
@@ -122,11 +119,6 @@ def chunk_programs(
 
 def build_programs(call, num_sequences, *, gate_mode, initial_state, dense, split_output):
     """The chunk preparation and the scan of one chunked prefill launch."""
-    from tileops._kernels.linear_attention.kda.chunk_programs import (
-        chunk_prepare_program,
-        chunk_scan_program,
-    )
-
     total = call.batch * call.seq_len
     plan = launch_plan(
         call.dim_k,
@@ -148,13 +140,11 @@ def build_programs(call, num_sequences, *, gate_mode, initial_state, dense, spli
         value_heads=call.value_heads,
         dim=call.dim_k,
     )
-    dtype = str(call.dtype).removeprefix("torch.")
-    prepare_factory = chunk_prepare_program
+    dtype = Kernel.dtype_to_str(call.dtype)
+    prepare_factory = chunk_programs.chunk_prepare_program
     split_options = {}
     if gate_mode == "channel" and split_prepare_enabled(call):
-        from tileops._kernels.linear_attention.kda.prepare_split import split_prepare_program
-
-        prepare_factory = split_prepare_program
+        prepare_factory = prepare_split.split_prepare_program
         if dense:
             # Equal-length sequences have a known chunk count; packed ones bound it.
             split_options["grid_chunks"] = call.batch * -(-call.seq_len // CHUNK_SIZE)
@@ -196,10 +186,8 @@ def build_programs(call, num_sequences, *, gate_mode, initial_state, dense, spli
         and value_tile == 32
         and not call.state_v_first
     ):
-        from tileops._kernels.linear_attention.kda.chunk_programs import chunk_state_program
-
         # The 32-column walk benefits from staging complete chunks separately from its tail.
-        scan = chunk_state_program(
+        scan = chunk_programs.chunk_state_program(
             call.value_heads,
             call.dim_k,
             call.dim_v,
@@ -213,7 +201,7 @@ def build_programs(call, num_sequences, *, gate_mode, initial_state, dense, spli
             initial_state=initial_state,
         )
         return prepare, CompiledProgram(scan)
-    scan = chunk_scan_program(
+    scan = chunk_programs.chunk_scan_program(
         call.value_heads,
         call.dim_k,
         call.dim_v,
@@ -239,11 +227,6 @@ def _split_scan(call, num_sequences, total, dtype, initial_state):
     the walk saves a launch and a round trip through global memory but lengthens the walk's
     serial chain, so the walk takes them only when its CTAs cover enough of the SMs.
     """
-    from tileops._kernels.linear_attention.kda.chunk_programs import (
-        chunk_output_program,
-        chunk_state_program,
-    )
-
     value_tile = next(
         (
             width
@@ -320,11 +303,13 @@ def _split_scan(call, num_sequences, total, dtype, initial_state):
         """The walk in the interleaved order, for packed calls of equal lengths."""
         if not interleaved_walk:
             with building_on(call.device):
-                walk_program = chunk_state_program(*walk_options, **walk_flags)
+                walk_program = chunk_programs.chunk_state_program(*walk_options, **walk_flags)
             interleaved_walk.append(CompiledProgram(walk_program))
         return interleaved_walk[0]
 
-    state_scan = chunk_state_program(*walk_options, **walk_flags, sequence_major=sequence_major)
+    state_scan = chunk_programs.chunk_state_program(
+        *walk_options, **walk_flags, sequence_major=sequence_major
+    )
     state_scan = CompiledProgram(state_scan)
     # A pooled walk takes the slots after the offsets and returns no state.
     if with_output:
@@ -337,7 +322,7 @@ def _split_scan(call, num_sequences, total, dtype, initial_state):
 
         return walk
     output = CompiledProgram(
-        chunk_output_program(
+        chunk_programs.chunk_output_program(
             call.value_heads, call.dim_k, call.dim_v, CHUNK_SIZE, dtype, total, num_sequences
         )
     )
@@ -373,7 +358,7 @@ def run_chunk_prefill(
     # state buffer it is handed need not be filled.
     initial_state = state is not None or gate_mode != "channel"
     programs = kernel.program(
-        chunk_programs, call, gate_mode, num_sequences, initial_state, offsets.dtype, split_output
+        launch_programs, call, gate_mode, num_sequences, initial_state, offsets.dtype, split_output
     )
     gate_program, solve, prepare, scan = programs
     if gate_mode == "channel":
@@ -394,18 +379,10 @@ def run_chunk_prefill(
             device=q.device,
         )
     if gate_mode == "channel":
-        from tileops._kernels.linear_attention.kda.gate import raw_gate_arguments
-
         gate_params = raw_gate_arguments(call.gate_in_kernel, a_log, dt_bias)
         prepared = prepare(q, k, v, gate, beta, offsets, *gate_params)
     else:
-        from tileops._kernels.linear_attention.gdn.prefill_prepare import (
-            prefill_blocksolve_A_bthd,
-        )
-
-        inverse, _ = prefill_blocksolve_A_bthd(
-            solve, k, gate, beta, offsets, CHUNK_SIZE, l2norm=call.l2norm
-        )
+        inverse, _ = prefill_blocksolve_A_bthd(solve, k, gate, beta, offsets, l2norm=call.l2norm)
         prepared = prepare(q, k, v, gate, beta, offsets, inverse)
     # Only the state walk reads a pool; the other scans take no slots.
     walk = {"host_offsets": host_offsets} if gate_mode == "channel" or split_output else {}

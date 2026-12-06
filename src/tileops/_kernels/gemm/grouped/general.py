@@ -176,13 +176,6 @@ def _grouped_gemm_kernel(batch_sum, batch_count, N, K, transpose_a, transpose_b,
 class GroupedGEMMKernel(Kernel, GroupedGEMMFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
     general: bool = True
-    # (block_m, block_n, block_k) by layout (transpose_a, transpose_b); two stages, 128 threads.
-    _DEFAULT_TILES = {
-        (False, True): (64, 256, 64),
-        (False, False): (128, 128, 32),
-        (True, False): (32, 128, 128),
-        (True, True): (64, 256, 64),
-    }
 
     @classmethod
     def entry_for(cls, call: GroupedGEMMCall) -> Entry:
@@ -197,7 +190,6 @@ class GroupedGEMMKernel(Kernel, GroupedGEMMFwdInterface):
         dtype,
         transpose_a: bool = False,
         transpose_b: bool = True,
-        config: dict | None = None,
         *,
         device_index: int | None = None,
     ):
@@ -220,7 +212,7 @@ class GroupedGEMMKernel(Kernel, GroupedGEMMFwdInterface):
             self.dtype_str,
         )
 
-        self.init_config(config)
+        self.init_config()
 
     @property
     def autotune_supply_prog(self):
@@ -267,7 +259,14 @@ class GroupedGEMMKernel(Kernel, GroupedGEMMFwdInterface):
 
     @property
     def default_config(self) -> dict:
-        block_m, block_n, block_k = self._DEFAULT_TILES[(self.transpose_a, self.transpose_b)]
+        # (block_m, block_n, block_k) by layout (transpose_a, transpose_b).
+        tiles = {
+            (False, True): (64, 256, 64),
+            (False, False): (128, 128, 32),
+            (True, False): (32, 128, 128),
+            (True, True): (64, 256, 64),
+        }
+        block_m, block_n, block_k = tiles[(self.transpose_a, self.transpose_b)]
         return {
             "block_m": block_m,
             "block_n": block_n,

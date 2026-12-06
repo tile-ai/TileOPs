@@ -1,6 +1,8 @@
 """What the 1d, 2d and 3d convolution kernels share."""
 
 import itertools
+from abc import abstractmethod
+from typing import Any
 
 import tilelang
 import tilelang.language as T
@@ -134,7 +136,84 @@ def launch(
     A program built without bias has no bias parameter, so *bias* is passed only when set.
     """
     # A config's keys are the builder's parameter names, as autotune binds them.
-    program = kernel.program(lambda config: kernel.kernel(**config))
+    program = kernel.program(kernel._compile)
     if bias is None:
         return program(*tensors)
     return program(*tensors, bias)
+
+
+class LaunchForward:
+    """A ``forward`` that runs the program on the operands as the op passes them."""
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return launch(self, x, weight, bias=bias)
+
+
+class UngroupedConv:
+    """Refuses a grouped call; the program launches one block row per image along grid z."""
+
+    @classmethod
+    def refusal(cls, call: Any) -> str | None:
+        if call.groups != 1:
+            return "serves ungrouped convolution"
+        return super().refusal(call) or grid_refusal(z=call.n)
+
+
+class GroupedConv:
+    """Refuses an ungrouped call and channels the groups do not divide."""
+
+    @classmethod
+    def _grid_z(cls, call: Any) -> int:
+        """Blocks the program launches along grid z: one per image and group."""
+        return call.n * call.groups
+
+    @classmethod
+    def _operand_refusal(cls, call: Any) -> str | None:
+        """Why an operand of *call* is too large for the program to build, or ``None``."""
+        return None
+
+    @classmethod
+    def refusal(cls, call: Any) -> str | None:
+        if call.groups <= 1:
+            return "serves grouped convolution"
+        if call.c_in % call.groups or call.c_out % call.groups:
+            return "requires input and output channels divisible by groups"
+        return (
+            super().refusal(call) or cls._operand_refusal(call) or grid_refusal(z=cls._grid_z(call))
+        )
+
+
+class DepthwiseConv:
+    """Refuses a group with more than one input or output channel; placed before a grouped
+    kernel, whose limits still apply."""
+
+    @classmethod
+    def refusal(cls, call: Any) -> str | None:
+        if call.c_in_g != 1 or call.c_out_g != 1:
+            return "serves one input and one output channel per group"
+        return super().refusal(call)
+
+    @classmethod
+    def _grid_z(cls, call: Any) -> int:
+        """One block row per image, not per group."""
+        return call.n
+
+
+class GatheredConvKernel(LaunchForward, Kernel):
+    """An implicit GEMM that gathers its input tile from the op's layout; a subclass builds it."""
+
+    def __init__(self, call: Any) -> None:
+        super().__init__(device_index=call.device_index)
+        self.call = call
+        self.dtype = call.dtype
+        self.kernel = self._build(call)
+        self.init_config()
+
+    @abstractmethod
+    def _build(self, call: Any) -> Any:
+        """The builder of *call*'s program."""

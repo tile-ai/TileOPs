@@ -12,9 +12,10 @@ from tileops._kernels.linear_attention.call_spec import (
     GDNFwdInterface,
     build_entry,
     head_count_refusal,
+    square_state_refusal,
 )
 from tileops._kernels.linear_attention.delta_decode import decode_launch, delta_decode_tl
-from tileops._kernels.linear_attention.gdn.prefill_common import L2NORM_EPS
+from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS
 
 __all__ = ["GDNColumnDecodeKernel", "GDNDenseDecodeFwdKernel"]
 
@@ -40,17 +41,13 @@ class GDNDenseDecodeFwdKernel(Kernel, GDNFwdInterface):
         operator fixes; with ``num_accepted_tokens``, each sequence's tokens in turn,
         equal-length or packed, a slot a token.
         """
-        heads = head_count_refusal(call.heads, call.value_heads)
-        if heads is not None:
-            return heads
+        reason = head_count_refusal(call.heads, call.value_heads) or square_state_refusal(call)
+        if reason is not None:
+            return reason
         unsupported = [
             name
             for name, present in (
                 ("packed varlen", call.varlen and not call.rollback),
-                (
-                    "K and V other than matching 64 or 128",
-                    call.dim_k != call.dim_v or call.dim_k not in (64, 128),
-                ),
                 ("T other than 1", call.seq_len != 1 and not call.rollback),
             )
             if present

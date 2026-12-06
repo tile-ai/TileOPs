@@ -9,7 +9,7 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS, VECTOR_ACCESS_BYTES
 from tileops._kernels.indexing.call_spec import MaskedScatterCall, MaskedScatterFwdInterface
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["MaskedScatterKernel", "mask_runs"]
@@ -196,18 +196,11 @@ class MaskedScatterKernel(Kernel, MaskedScatterFwdInterface):
     where it is false.
     """
 
-    @classmethod
-    def entry_for(cls, call: MaskedScatterCall) -> Entry:
-        index = call.device_index
-        return (call.run_len, call.dtype, index), lambda: cls(
-            call.run_len, call.dtype, device_index=index
-        )
-
-    def __init__(self, run_len, dtype, config=None, device_index=None):
-        super().__init__(device_index=device_index)
-        self.run_len, self.dtype = run_len, dtype
-        self.kernel = _masked_scatter_kernel(run_len, self.dtype_str)
-        self.init_config(config)
+    def __init__(self, call: MaskedScatterCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.run_len, self.dtype = call.run_len, call.dtype
+        self.kernel = _masked_scatter_kernel(call.run_len, self.dtype_str)
+        self.init_config()
 
     @property
     def default_config(self):

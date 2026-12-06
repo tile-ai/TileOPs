@@ -44,6 +44,7 @@ class _AlphaScaledBinaryOp(BinaryOp):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: AlphaScaledBinaryFwdInterface
     }
+    _call_type = AlphaScaledCall
 
     def __init__(
         self,
@@ -60,15 +61,6 @@ class _AlphaScaledBinaryOp(BinaryOp):
         """
         self.alpha = alpha
         super().__init__(target=target)
-
-    def _call_spec(self, input: torch.Tensor, other: torch.Tensor) -> AlphaScaledCall:
-        return AlphaScaledCall(
-            device=input.device,
-            a_shape=tuple(input.shape),
-            b_shape=tuple(other.shape),
-            dtype=input.dtype,
-            alpha=self.alpha,
-        )
 
 
 class AddFwdOp(_AlphaScaledBinaryOp):
@@ -100,6 +92,7 @@ class DivFwdOp(BinaryOp):
         "div_trunc": DivTruncFwdKernel,
         "floor_divide": FloorDivideFwdKernel,
     }
+    _call_type = DivCall
 
     def __init__(
         self,
@@ -116,15 +109,6 @@ class DivFwdOp(BinaryOp):
         """
         self.rounding_mode = rounding_mode
         super().__init__(target=target)
-
-    def _call_spec(self, input: torch.Tensor, other: torch.Tensor) -> DivCall:
-        return DivCall(
-            device=input.device,
-            a_shape=tuple(input.shape),
-            b_shape=tuple(other.shape),
-            dtype=input.dtype,
-            rounding_mode=self.rounding_mode,
-        )
 
 
 class RemainderFwdOp(BinaryOp):

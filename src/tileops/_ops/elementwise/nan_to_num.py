@@ -3,8 +3,6 @@
 from collections.abc import Mapping
 from typing import ClassVar
 
-import torch
-
 from tileops._kernels.elementwise import NanToNumFwdKernel
 from tileops._kernels.elementwise.call_spec import NanToNumCall, NanToNumFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
@@ -17,6 +15,7 @@ class NanToNumFwdOp(UnaryOp):
 
     kernel_types = {"nan_to_num": NanToNumFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: NanToNumFwdInterface}
+    _call_type = NanToNumCall
 
     def __init__(
         self,
@@ -44,13 +43,3 @@ class NanToNumFwdOp(UnaryOp):
         self.posinf = posinf
         self.neginf = neginf
         super().__init__(target=target)
-
-    def _call_spec(self, input: torch.Tensor) -> NanToNumCall:
-        return NanToNumCall(
-            device=input.device,
-            n_total=input.numel(),
-            dtype=input.dtype,
-            nan=self.nan,
-            posinf=self.posinf,
-            neginf=self.neginf,
-        )

@@ -1,4 +1,4 @@
-"""Stable blockwise inversion of the KDA unit-lower triangular system."""
+"""Stable blockwise inversion of the unit-lower triangular system each chunk solves."""
 
 import tilelang.language as T
 

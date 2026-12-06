@@ -14,8 +14,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba.call_spec import SSDChunkStateCall, SSDChunkStateFwdInterface
+from tileops._kernels.tiling import align_up
 
 __all__ = ["SSDChunkStateFwdKernel"]
 
@@ -237,9 +238,19 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
     # length.
     autotune_accepts_random_int_inputs: bool = True
 
-    @classmethod
-    def entry_for(cls, call: SSDChunkStateCall) -> Entry:
-        return call, lambda: cls(
+    def __init__(self, call: SSDChunkStateCall) -> None:
+        super().__init__()
+        self.batch = call.batch
+        self.num_chunks = call.num_chunks
+        self.chunk_len = call.chunk_len
+        self.n_heads = call.n_heads
+        self.d_head = call.d_head
+        self.d_state = call.d_state
+        self.n_groups = call.n_groups
+        self.dtype = call.dtype
+        self.dt_dtype = call.dt_dtype or call.dtype
+        self.has_seq_idx = call.has_seq_idx
+        self.kernel = _ssd_chunk_state_fwd_kernel(
             call.batch,
             call.num_chunks,
             call.chunk_len,
@@ -247,49 +258,11 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
             call.d_head,
             call.d_state,
             call.n_groups,
-            call.dtype,
-            has_seq_idx=call.has_seq_idx,
-            dt_dtype=call.dt_dtype,
-        )
-
-    def __init__(
-        self,
-        batch: int,
-        num_chunks: int,
-        chunk_len: int,
-        n_heads: int,
-        d_head: int,
-        d_state: int,
-        n_groups: int,
-        dtype: torch.dtype,
-        has_seq_idx: bool = False,
-        config: dict | None = None,
-        dt_dtype: torch.dtype | None = None,
-    ) -> None:
-        super().__init__()
-        self.batch = batch
-        self.num_chunks = num_chunks
-        self.chunk_len = chunk_len
-        self.n_heads = n_heads
-        self.d_head = d_head
-        self.d_state = d_state
-        self.n_groups = n_groups
-        self.dtype = dtype
-        self.dt_dtype = dt_dtype or dtype
-        self.has_seq_idx = has_seq_idx
-        self.kernel = _ssd_chunk_state_fwd_kernel(
-            batch,
-            num_chunks,
-            chunk_len,
-            n_heads,
-            d_head,
-            d_state,
-            n_groups,
-            has_seq_idx,
+            call.has_seq_idx,
             self.dtype_str,
             self.dtype_to_str(self.dt_dtype),
         )
-        self.init_config(config)
+        self.init_config()
 
     def _uses_tma_panels(self) -> bool:
         return (
@@ -337,7 +310,7 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
         # that is not a whole number of them rounds up, and the tail is masked.
         n_step = 16
         return {
-            "block_n": min(128, -(-self.d_state // n_step) * n_step),
+            "block_n": min(128, align_up(self.d_state, n_step)),
             "block_p": 64,
             "block_l": 32,
             "threads": 128,
@@ -369,8 +342,11 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
         Bmat: torch.Tensor,
         dt: torch.Tensor,
         dA_cumsum: torch.Tensor,
-        seq_idx: torch.Tensor,
+        seq_idx: torch.Tensor | None,
     ) -> torch.Tensor:
+        if seq_idx is None:
+            # Fills the slot of a program built without the seq_idx branch; never read.
+            seq_idx = x.new_empty(x.shape[0], x.shape[1], dtype=torch.int32)
         return self.program(self._compile)(x, Bmat, dt, dA_cumsum, seq_idx)
 
     def _compile(self, cfg: dict):

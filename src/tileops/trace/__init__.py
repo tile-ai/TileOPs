@@ -17,6 +17,7 @@ and ``tilelang.compile`` / ``tilelang.jit.compile`` stay the originals.
 
 from tileops.trace._api import trace
 from tileops.trace._decode import FlowEdge, Instant, Slice, compute_flows, decode
+from tileops.trace._passes import is_traced
 from tileops.trace._record import MAX_EVENTS_DEFAULT, EventKind
 from tileops.trace._ui import export_timeline_html
 
@@ -29,5 +30,6 @@ __all__ = [
     "compute_flows",
     "decode",
     "export_timeline_html",
+    "is_traced",
     "trace",
 ]

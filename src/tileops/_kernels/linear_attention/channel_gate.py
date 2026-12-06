@@ -2,7 +2,7 @@
 
 import tilelang.language as T
 
-from tileops._kernels.linear_attention.gdn.prefill_common import softplus
+from tileops._kernels.linear_attention.prefill_common import softplus
 
 
 def raw_gate_arguments(gate_in_kernel, a_log, dt_bias):

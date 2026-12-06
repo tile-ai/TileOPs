@@ -170,7 +170,7 @@ class BatchNormTrainFwdInterface(KernelInterface):
         tensor is passed exactly where ``call`` says it is.
 
         Args:
-            x: ``(n, c, spatial)`` in ``call.dtype``.
+            x: ``(n, c, *spatial)`` in ``call.dtype``.
             running_mean: ``float32`` ``(c,)``, updated in place with ``call.momentum``;
                 ``None`` where ``call.has_running_stats`` is false.
             running_var: ``float32`` ``(c,)``, updated in place with the unbiased variance;
@@ -181,7 +181,7 @@ class BatchNormTrainFwdInterface(KernelInterface):
                 ``call.has_bias`` is false.
 
         Returns:
-            ``(y, mean, rstd)``: a new ``(n, c, spatial)`` output in ``call.dtype``, and the
+            ``(y, mean, rstd)``: a new ``(n, c, *spatial)`` output in ``call.dtype``, and the
             new ``float32`` ``(c,)`` batch mean and reciprocal standard deviation.
         """
 
@@ -205,14 +205,14 @@ class BatchNormInferFwdInterface(KernelInterface):
         Every tensor is contiguous on ``call.device``.
 
         Args:
-            x: ``(n, c, spatial)`` in ``call.dtype``.
+            x: ``(n, c, *spatial)`` in ``call.dtype``.
             running_mean: ``float32`` ``(c,)``.
             running_var: ``float32`` ``(c,)``.
             weight: ``float32`` ``(c,)`` scale.
             bias: ``float32`` ``(c,)`` shift.
 
         Returns:
-            A new ``(n, c, spatial)`` output in ``call.dtype``.
+            A new ``(n, c, *spatial)`` output in ``call.dtype``.
         """
 
 
@@ -226,7 +226,7 @@ class BatchNormBwdInterface(KernelInterface):
         self,
         grad_out: torch.Tensor,
         x: torch.Tensor,
-        weight: torch.Tensor,
+        weight: torch.Tensor | None,
         mean: torch.Tensor,
         rstd: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -235,14 +235,14 @@ class BatchNormBwdInterface(KernelInterface):
         Every tensor is contiguous on ``call.device``.
 
         Args:
-            grad_out: ``(n, c, spatial)`` in ``call.dtype``.
-            x: The forward's input, ``(n, c, spatial)`` in ``call.dtype``.
-            weight: ``float32`` ``(c,)`` scale.
+            grad_out: ``(n, c, *spatial)`` in ``call.dtype``.
+            x: The forward's input, ``(n, c, *spatial)`` in ``call.dtype``.
+            weight: ``float32`` ``(c,)`` scale, or ``None`` for a unit scale.
             mean: ``float32`` ``(c,)`` batch mean the forward computed.
             rstd: ``float32`` ``(c,)`` reciprocal standard deviation the forward computed.
 
         Returns:
-            New ``(grad_x, grad_weight, grad_bias)``: ``(n, c, spatial)`` in ``call.dtype``,
+            New ``(grad_x, grad_weight, grad_bias)``: ``(n, c, *spatial)`` in ``call.dtype``,
             then two ``float32`` ``(c,)``.
         """
 
@@ -261,12 +261,13 @@ class InstanceNormFwdInterface(KernelInterface):
         weight: torch.Tensor | None = None,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Normalize each row of *x* by its own statistics; nothing is written in place.
+        """Normalize each channel of each instance of *x* by its own statistics; nothing is
+        written in place.
 
         Every tensor is contiguous on ``call.device``.
 
         Args:
-            x: ``(n * c, spatial)`` in ``call.dtype``; row ``m`` is channel ``m % c``.
+            x: ``(n, c, *spatial)`` in ``call.dtype``.
             running_mean: ``None``; the interface reads no running statistics.
             running_var: ``None``.
             weight: ``(c,)`` scale in ``call.dtype``, passed exactly when
@@ -274,7 +275,7 @@ class InstanceNormFwdInterface(KernelInterface):
             bias: ``(c,)`` shift in ``call.dtype``, passed exactly when ``weight`` is.
 
         Returns:
-            A new ``(n * c, spatial)`` output in ``call.dtype``.
+            A new ``(n, c, *spatial)`` output in ``call.dtype``.
         """
 
 
@@ -297,7 +298,7 @@ class InstanceNormTrainFwdInterface(KernelInterface):
         Every tensor is contiguous on ``call.device``, and none aliases another.
 
         Args:
-            x: ``(n, c, spatial)`` in ``call.dtype``.
+            x: ``(n, c, *spatial)`` in ``call.dtype``.
             running_mean: ``(c,)``; moves to the batch mean of the instance means with
                 ``call.momentum``.
             running_var: ``(c,)``; the same with the unbiased instance variances.
@@ -305,7 +306,7 @@ class InstanceNormTrainFwdInterface(KernelInterface):
             bias: ``(c,)`` shift in ``call.dtype``, passed exactly when ``call.has_bias``.
 
         Returns:
-            A new ``(n, c, spatial)`` output in ``call.dtype``.
+            A new ``(n, c, *spatial)`` output in ``call.dtype``.
         """
 
 
@@ -328,14 +329,14 @@ class InstanceNormInferFwdInterface(KernelInterface):
         Every tensor is contiguous on ``call.device``.
 
         Args:
-            x: ``(n, c, spatial)`` in ``call.dtype``.
+            x: ``(n, c, *spatial)`` in ``call.dtype``.
             running_mean: ``(c,)``, read rounded to ``call.dtype``.
             running_var: ``(c,)``, read rounded to ``call.dtype``.
             weight: ``(c,)`` scale in ``call.dtype``, passed exactly when ``call.has_weight``.
             bias: ``(c,)`` shift in ``call.dtype``, passed exactly when ``call.has_bias``.
 
         Returns:
-            A new ``(n, c, spatial)`` output in ``call.dtype``.
+            A new ``(n, c, *spatial)`` output in ``call.dtype``.
         """
 
 

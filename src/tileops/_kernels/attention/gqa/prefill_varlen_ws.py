@@ -7,7 +7,6 @@ from tilelang.layout import make_swizzled_layout
 
 from tileops._csrc import csrc_include
 from tileops._kernels.attention.call_spec import ATTENTION_DTYPES
-from tileops._kernels.attention.gqa.paged_ws import claim_work
 from tileops._kernels.attention.online_softmax import (
     finite_max_floor,
     make_apply_softcap,
@@ -15,10 +14,12 @@ from tileops._kernels.attention.online_softmax import (
 )
 from tileops._kernels.attention.varlen import VarlenKernel
 from tileops._kernels.attention.varlen_rope import make_varlen_query_rope
+from tileops._kernels.attention.ws_schedule import claim_work
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
 from tileops._kernels.stream_counter import stream_counter
+from tileops._kernels.tiling import align_up
 
 __all__ = ["GQAPrefillVarlenWSFwdKernel", "GQAVarlenPackedWSFwdKernel"]
 
@@ -37,8 +38,8 @@ _BOX = 64
 def _head_parts(dim: int) -> tuple[int, int]:
     """Channels of a head's two shared tiles: whole boxes, then an edge of the rest rounded up
     to 16, the K step of a 16-bit WGMMA. A head under one box is one part."""
-    width = dim // _BOX * _BOX or -(-dim // 16) * 16
-    return width, -(-(dim - width) // 16) * 16 if dim > width else 0
+    width = dim // _BOX * _BOX or align_up(dim, 16)
+    return width, align_up(dim - width, 16) if dim > width else 0
 
 
 def _three_consumer_head(dim: int) -> bool:

@@ -14,7 +14,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import MAX_BLOCK_THREADS, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import PostPermuteCall, PostPermuteFwdInterface
@@ -41,7 +41,7 @@ def _make_unpermute_kernel(
     """
     numel = num_tokens * top_k
 
-    @tilelang.jit(out_idx=[], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _unpermute():
         @T.macro
         def reduce_tokens(expert_output, inverse_indices, topk_weights, residual, output):
@@ -119,7 +119,8 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         has_residual: Whether each call passes a residual added to the scaled reduction
             before the cast.
         dtype: Data type of expert output and final output (bf16 or fp16).
-        sm_count: Device SM count used to choose the low-token launch width.
+        device_index: The device this kernel is built for, whose SM count chooses the
+            low-token launch width.
 
     Example:
         ```python linenums="1"
@@ -153,7 +154,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
             call.has_residual,
             call.input_dtype,
         )
-        return (*args, index), lambda: cls(*args, sm_count=call.sm_count, device_index=index)
+        return (*args, index), lambda: cls(*args, device_index=index)
 
     def __init__(
         self,
@@ -165,7 +166,6 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         has_residual: bool = False,
         dtype: torch.dtype = torch.bfloat16,
         *,
-        sm_count: int | None = None,
         device_index: int | None = None,
     ):
         super().__init__(device_index=device_index)
@@ -174,9 +174,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         self.hidden_size = hidden_size
         self.materialized_rows = materialized_rows
         self.dtype = dtype
-        self.sm_count = self.build_target.sm_count if sm_count is None else sm_count
-        if self.sm_count <= 0:
-            raise ValueError("sm_count must be positive")
+        self.sm_count = self.build_target.sm_count
         self.scaling = scaling
         self.has_residual = has_residual
         self.init_config()

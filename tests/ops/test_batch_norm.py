@@ -10,8 +10,8 @@ import torch
 
 from tests.tuning_stubs import Stub, lowest_in_the_middle, unavailable
 from tests.workload_test_base import FixtureBase, check, smoke_first
-from tileops._kernels.norm import batch_norm as batch_norm_kernels
-from tileops._kernels.norm.batch_norm import (
+from tileops._kernels.norm import batch_norm_train as batch_norm_kernels
+from tileops._kernels.norm.batch_norm_train import (
     BatchNormFwdTrainKernel,
     BatchNormFwdTrainSplitKernel,
     BatchNormFwdTrainWholeKernel,

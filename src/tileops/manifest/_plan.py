@@ -19,8 +19,8 @@ from typing import Any
 from tileops.manifest._dtype_rules import DTYPE_BITS
 from tileops.manifest._expr import (
     KindEnv,
+    ReplaceCalls,
     SignatureError,
-    Unpresent,
     argument_errors,
     callee,
     fold,
@@ -86,18 +86,13 @@ _RESERVED = "out"
 # ---------------------------------------------------------------- the plan
 
 
-class _Unbytes(ast.NodeTransformer):
-    """Replace `bytes(t)` by a constant: it reads `t`'s size, not its value."""
-
-    def visit_Call(self, node):
-        if callee(node.func) == "bytes":
-            return ast.Constant(0)
-        return self.generic_visit(node)
+# `bytes(t)` reads `t`'s size, not its value.
+_UNBYTES = ReplaceCalls(("bytes",), 0)
 
 
 def _formula_reads(node: ast.expr) -> set[str]:
     """What an inline roofline expression reads besides tensor sizes and presence."""
-    return names(Unpresent().visit(_Unbytes().visit(copy.deepcopy(node))))
+    return value_names(_UNBYTES.visit(copy.deepcopy(node)))
 
 
 def parse_call(text: object) -> ast.Call | None:
@@ -249,7 +244,7 @@ def roofline_plan(
             continue
         errors += [
             f"roofline.{key}: {e}"
-            for e in language_errors(_Unbytes().visit(copy.deepcopy(node)), False)
+            for e in language_errors(_UNBYTES.visit(copy.deepcopy(node)), False)
         ]
         plan[key] = node
         if sig is None:

@@ -151,24 +151,20 @@ class InstanceNormFwdOp(Op):
 
         if not self.use_input_stats or tracks:
             interface = "instance_norm_train" if self.use_input_stats else "instance_norm_infer"
-            view = input.view(batch, channels, spatial)
             weight = None if weight is None else weight.contiguous()
             bias = None if bias is None else bias.contiguous()
             # The training kernel writes the running statistics in place, so a strided
             # buffer is served through a contiguous copy that is written back.
             stats = tuple(stat.contiguous() for stat in (running_mean, running_var))
             kernel = self.kernel_for(interface, call)
-            y = kernel(view, *stats, weight, bias)
+            y = kernel(input, *stats, weight, bias)
             if self.use_input_stats:
                 for caller, used in zip((running_mean, running_var), stats, strict=True):
                     if used is not caller:
                         caller.copy_(used)
-            return y.view(input.shape)
+            return y
         if weight is not None or bias is not None:
             weight = affine_or_constant(weight, (channels,), 1.0, input.dtype, input.device)
             bias = affine_or_constant(bias, (channels,), 0.0, input.dtype, input.device)
-        # Row m of the (N*C, spatial_size) view is channel m % C throughout, so the affine
-        # kernel applies the per-channel affine itself.
-        rows = input.view(batch * channels, spatial)
         kernel = self.kernel_for("instance_norm", call)
-        return kernel(rows, running_mean, running_var, weight, bias).view(input.shape)
+        return kernel(input, running_mean, running_var, weight, bias)

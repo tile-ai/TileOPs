@@ -6,7 +6,6 @@ import tilelang.language as T
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.elementwise._base import GeneratorKernel
 from tileops._kernels.elementwise.call_spec import SinusoidalCall, SinusoidalFwdInterface
-from tileops._kernels.kernel_base import Entry
 
 __all__ = [
     "SinusoidalFwdKernel",
@@ -66,25 +65,17 @@ class SinusoidalFwdKernel(GeneratorKernel, SinusoidalFwdInterface):
     PE(pos, 2i+1) = cos(pos / 10000^(2i/d_model))
 
     Args:
-        seq_len: Sequence length.
-        d_model: Model dimension (must be even).
-        dtype: Torch dtype.
-        config: Optional config dict.
+        call: The call this implementation serves; ``call.d_model`` is even.
     """
 
-    @classmethod
-    def entry_for(cls, call: SinusoidalCall) -> Entry:
-        index = call.device_index
-        return call, lambda: cls(call.seq_len, call.d_model, call.dtype, device_index=index)
-
-    def __init__(self, seq_len, d_model, dtype, config=None, device_index=None):
-        super().__init__(device_index=device_index)
-        self.seq_len = seq_len
-        self.d_model = d_model
-        self.dtype = dtype
-        self.output_dtype = dtype
-        self.kernel = _make_sinusoidal_kernel(seq_len, d_model, self.dtype_str)
-        self.init_config(config)
+    def __init__(self, call: SinusoidalCall):
+        super().__init__(device_index=call.device_index)
+        self.seq_len = call.seq_len
+        self.d_model = call.d_model
+        self.dtype = call.dtype
+        self.output_dtype = call.dtype
+        self.kernel = _make_sinusoidal_kernel(call.seq_len, call.d_model, self.dtype_str)
+        self.init_config()
 
     @property
     def default_config(self):

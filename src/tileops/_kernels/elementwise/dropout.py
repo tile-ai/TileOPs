@@ -10,7 +10,7 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.elementwise._dtype import FLOAT_DTYPES
 from tileops._kernels.elementwise.call_spec import DropoutCall, DropoutFwdInterface
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sampling.philox import mix
 
 __all__ = ["DropoutKernel"]
@@ -139,38 +139,25 @@ class DropoutKernel(Kernel, DropoutFwdInterface):
     """Inverted dropout with a Philox4x32-10 mask, one independent draw per element.
 
     Args:
-        N_total: Total number of elements (flattened).
-        dtype: Torch dtype for input (float16, bfloat16, float32).
-        p: Drop probability in [0, 1].
-        config: Optional dict with "threads" and "num_per_thread"; ``num_per_thread`` is a
-            multiple of 4 and at most ``MAX_DRAWS_PER_STREAM``.
+        call: The call this implementation serves.
 
     Raises:
-        ValueError: If ``p`` is outside [0, 1] or ``num_per_thread`` is not such a count.
+        ValueError: If ``call.p`` is outside [0, 1].
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
     # The kernel scales only floating-point elements.
     SUPPORTED_DTYPES = FLOAT_DTYPES
 
-    @classmethod
-    def entry_for(cls, call: DropoutCall) -> Entry:
-        return call, lambda: cls(call.count, call.dtype, p=call.p)
-
-    def __init__(self, N_total, dtype, p=0.5, config=None):
+    def __init__(self, call: DropoutCall):
         super().__init__()
+        p = call.p
         if not (0.0 <= p <= 1.0):
             raise ValueError(f"Dropout probability must be in [0, 1], got {p}")
-        self.N_total = N_total
-        self.dtype = dtype
+        self.N_total = call.count
+        self.dtype = call.dtype
         self.p = p
-        self.init_config(config)
-        npt = self.config["num_per_thread"]
-        if npt <= 0 or npt % 4 or npt > self.MAX_DRAWS_PER_STREAM:
-            raise ValueError(
-                "num_per_thread must be a positive multiple of 4 and at most "
-                f"{self.MAX_DRAWS_PER_STREAM}, got {npt}"
-            )
+        self.init_config()
         self.kernel = self._build_kernel(self.config)
 
     def _build_kernel(self, cfg: dict):
@@ -193,4 +180,6 @@ class DropoutKernel(Kernel, DropoutFwdInterface):
         return {"threads": 256, "num_per_thread": npt}
 
     def forward(self, x, seed, offset):
-        return self.program(self._compile)(x, seed, offset)
+        """Drop elements of *x*, of any shape, with the Philox stream at *seed* and *offset*."""
+        flat = x.contiguous().reshape(-1)
+        return self.program(self._compile)(flat, seed, offset).reshape(x.shape)

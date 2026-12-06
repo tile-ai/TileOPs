@@ -14,8 +14,7 @@ User-facing API follows `torch.nn.functional.batch_norm`:
 Forward returns ``(output, save_mean, save_invstd)`` as
 ``torch.ops.aten.native_batch_norm`` does; without training the last two are ``None``.
 
-Input tensors accept any shape ``(N, C, *spatial)``; the kernels take its contiguous
-``(N, C, S)`` view, with S the product of the spatial axes.
+Input tensors accept any shape ``(N, C, *spatial)``.
 """
 
 import math
@@ -25,7 +24,7 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm.batch_norm import (
+from tileops._kernels.norm import (
     BatchNormBwdKernel,
     BatchNormBwdSplitKernel,
     BatchNormBwdWideKernel,
@@ -144,7 +143,7 @@ class BatchNormFwdOp(Op):
             return torch.empty_like(input), nan, nan.clone()
         batch, channels = input.shape[0], input.shape[1]
         spatial = math.prod(input.shape[2:])
-        x_ncs = input.contiguous().view(batch, channels, spatial)
+        input = input.contiguous()
         # The inference program reads a weight and a bias, so an absent one is filled
         # before the call records what is passed.
         if not self.training:
@@ -168,7 +167,7 @@ class BatchNormFwdOp(Op):
         if not self.training:
             kernel = self.kernel_for("batch_norm_fwd_infer", call)
             stats = (running_mean.contiguous(), running_var.contiguous())
-            return kernel(x_ncs, *stats, weight, bias).view(input.shape), None, None
+            return kernel(input, *stats, weight, bias), None, None
 
         # The kernel writes the running statistics it is handed: a contiguous copy is written
         # back to the caller's tensor.
@@ -178,12 +177,12 @@ class BatchNormFwdOp(Op):
         bias = None if bias is None else bias.contiguous()
         kernel = self.kernel_for("batch_norm_fwd_train", call)
 
-        y, save_mean, save_invstd = kernel(x_ncs, *handed, weight, bias)
+        y, save_mean, save_invstd = kernel(input, *handed, weight, bias)
         if running_mean is not None:
             for original, written in zip(stats, handed, strict=True):
                 if written is not original:
                     original.copy_(written)
-        return y.view(input.shape), save_mean, save_invstd
+        return y, save_mean, save_invstd
 
 
 class BatchNormBwdOp(Op):
@@ -218,8 +217,6 @@ class BatchNormBwdOp(Op):
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the
                 in-tree kernels, or ``None`` to decide from the input device.
         """
-        # The unit scale a call without weight hands the kernel, by (channels, device).
-        self._unit_weights: dict[tuple[int, torch.device], torch.Tensor] = {}
         super().__init__(target=target)
 
     def forward(
@@ -254,17 +251,7 @@ class BatchNormBwdOp(Op):
             return torch.empty_like(input), zeros, zeros.clone()
         batch = doutput.shape[0]
         spatial = math.prod(doutput.shape[2:])
-        grad_out_ncs = doutput.contiguous().view(batch, channels, spatial)
-        x_ncs = input.contiguous().view(batch, channels, spatial)
-        if weight is None:
-            key = (channels, input.device)
-            weight = self._unit_weights.get(key)
-            if weight is None:
-                weight = self._unit_weights[key] = torch.ones(
-                    channels, dtype=torch.float32, device=input.device
-                )
-        else:
-            weight = weight.contiguous()
+        weight = None if weight is None else weight.contiguous()
         save_mean = save_mean.contiguous()
         save_invstd = save_invstd.contiguous()
         kernel = self.kernel_for(
@@ -273,5 +260,4 @@ class BatchNormBwdOp(Op):
                 device=input.device, n=batch, c=channels, spatial=spatial, dtype=input.dtype
             ),
         )
-        dinput, dweight, dbias = kernel(grad_out_ncs, x_ncs, weight, save_mean, save_invstd)
-        return dinput.view(input.shape), dweight, dbias
+        return kernel(doutput.contiguous(), input.contiguous(), weight, save_mean, save_invstd)

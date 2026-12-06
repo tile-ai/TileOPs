@@ -33,13 +33,8 @@ from tileops._kernels.gemm.call_spec import (
     W4A16RepackCall,
     W4A16RepackFwdInterface,
 )
-from tileops._kernels.gemm.dense import (
-    GEMMCpAsyncKernel,
-    GEMMFP8BlockScaleKernel,
-    GEMMFP8TensorScaleKernel,
-    GEMMTMAKernel,
-    GemvKernel,
-)
+from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
+from tileops._kernels.gemm.fp8 import GEMMFP8BlockScaleKernel, GEMMFP8TensorScaleKernel
 from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
 from tileops._kernels.gemm.fp8_swap_ab import GEMMFP8SwapABKernel
 from tileops._kernels.gemm.gated import GEMMSiLUAndMulKernel

@@ -10,7 +10,7 @@ from tileops._kernels.linear_attention.call_spec import (
 from tileops._kernels.linear_attention.chunk_plan import CHUNK_SIZE, packed_offsets
 from tileops._kernels.linear_attention.chunk_prefill import referenced_form
 from tileops._kernels.linear_attention.kda.fused_program import fused_chunk_program
-from tileops._kernels.linear_attention.kda.prefill import KDAChunkPrefillFwdKernel
+from tileops._kernels.linear_attention.kda.prefill import KDAChunkPrefillFwdKernel, prefill_refusal
 
 __all__ = ["KDAFusedPrefillFwdKernel"]
 
@@ -29,13 +29,9 @@ class KDAFusedPrefillFwdKernel(Kernel, KDAFwdInterface):
     @classmethod
     def refusal(cls, call: KDACall) -> str | None:
         """Why this kernel does not serve *call*, or ``None`` when it does."""
-        if call.rollback:
-            return "keeps one state a sequence; num_accepted_tokens is not served"
-        chunked = call.chunk_refusal
-        if chunked is not None:
-            return chunked
-        if call.seq_len < 2:
-            return "serves a sequence of at least two tokens"
+        reason = prefill_refusal(call)
+        if reason is not None:
+            return reason
         if call.gate_in_kernel:
             return "raw gates use chunk-parallel preparation"
         # This CTA prepares each of its sequence's chunks on the walk's serial chain, which the
@@ -62,8 +58,6 @@ class KDAFusedPrefillFwdKernel(Kernel, KDAFwdInterface):
 
     @classmethod
     def entry_for(cls, call: KDACall) -> Entry:
-        index = call.device_index
-        compact = call.arch == 89 and call.dim_k == 128
         identity = (
             call.batch,
             call.seq_len,
@@ -75,40 +69,23 @@ class KDAFusedPrefillFwdKernel(Kernel, KDAFwdInterface):
             call.scale,
             call.l2norm,
             call.dtype,
-            index,
-            compact,
+            call.device_index,
+            call.arch == 89 and call.dim_k == 128,
             call.state_v_first,
             call.pooled,
         )
-        return identity, lambda: cls(
-            scale=call.scale,
-            l2norm=call.l2norm,
-            dtype=call.dtype,
-            device_index=index,
-            compact=compact,
-            state_v_first=call.state_v_first,
-            pooled=call.pooled,
-        )
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        scale: float,
-        l2norm: bool,
-        dtype: torch.dtype,
-        *,
-        device_index: int | None = None,
-        compact: bool = False,
-        state_v_first: bool = False,
-        pooled: bool = False,
-    ) -> None:
+    def __init__(self, call: KDACall) -> None:
         """Hold the call facts the fused program is built from."""
-        super().__init__(device_index=device_index)
-        self.compact = compact
-        self.scale = scale
-        self.l2norm = l2norm
-        self.dtype = dtype
-        self.state_v_first = state_v_first
-        self.pooled = pooled
+        super().__init__(device_index=call.device_index)
+        # A compact 128-wide SM89 CTA fills one SM's shared memory.
+        self.compact = call.arch == 89 and call.dim_k == 128
+        self.scale = call.scale
+        self.l2norm = call.l2norm
+        self.dtype = call.dtype
+        self.state_v_first = call.state_v_first
+        self.pooled = call.pooled
 
     def forward(
         self,

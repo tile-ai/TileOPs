@@ -4,10 +4,15 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.convolution._common import (
     NO_WARP_SPECIALIZATION,
     SWIZZLE_PANEL,
+    DepthwiseConv,
+    GatheredConvKernel,
+    GroupedConv,
+    LaunchForward,
+    UngroupedConv,
     conv_autotune_configs,
     grid_refusal,
     launch,
@@ -42,7 +47,7 @@ def _conv2d_1x1_kernel(
     accum_dtype = "float"
     hw = h * w
 
-    @tilelang.jit(out_idx=[2], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[2], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _conv2d_1x1_func(
         block_m: int,
         block_n: int,
@@ -131,7 +136,7 @@ def _conv2d_kernel(
     # the gathered data loads.
     @tilelang.jit(
         out_idx=[2],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
         pass_configs={"tl.enable_async_copy": False, **NO_WARP_SPECIALIZATION},
     )
     def _conv2d_func(
@@ -251,7 +256,7 @@ def _conv2d_group_kernel(
 
     @tilelang.jit(
         out_idx=[2],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
         pass_configs={"tl.enable_async_copy": False, **NO_WARP_SPECIALIZATION},
     )
     def _conv2d_group_func(
@@ -388,7 +393,7 @@ def _conv2d_depthwise_kernel(
     accum_dtype = "float"
     out_hw = out_h * out_w
 
-    @tilelang.jit(out_idx=[2], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[2], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _conv2d_depthwise_func(
         block_m: int,
         block_n: int,
@@ -488,7 +493,7 @@ def _conv2d_symmetric_kernel(
 
     @tilelang.jit(
         out_idx=[4],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
         pass_configs={"tl.enable_async_copy": False},
     )
     def _conv2d_symmetric_func(
@@ -572,7 +577,7 @@ def _conv2d_symmetric_kernel(
         if k_blocks % split_k:
             raise ValueError(f"split_k={split_k} must divide the {k_blocks} k blocks")
         k_split = k_blocks // split_k
-        partial_dtype = str(_PARTIAL_DTYPE).removeprefix("torch.")
+        partial_dtype = Kernel.dtype_to_str(_PARTIAL_DTYPE)
         # The partial sum runs one channel of one image per block row, four outputs a thread.
         sum_threads = 128
         sum_block = 4 * sum_threads
@@ -722,27 +727,6 @@ def _geometry(call: Conv2dCall) -> tuple[int, ...]:
     )
 
 
-def _gathered_gemm_default_config(arch: int) -> dict:
-    """The tile ``Conv2dKernel`` and ``GroupConv2dKernel`` launch with before tuning."""
-    if arch == 90:
-        return {
-            "block_m": 64,
-            "block_n": 64,
-            "block_k": 64,
-            "num_stages": 3,
-            "threads": 128,
-            "enable_rasterization": False,
-        }
-    return {
-        "block_m": 64,
-        "block_n": 64,
-        "block_k": 64,
-        "threads": 128,
-        "num_stages": 2,
-        "enable_rasterization": True,
-    }
-
-
 class Conv2dSymmetricKernel(Kernel, Conv2dFwdInterface):
     """Dense Conv2d staged through an NHWC implicit GEMM, for a window, stride, padding and
     dilation equal on both axes and input channels a multiple of 32."""
@@ -771,7 +755,7 @@ class Conv2dSymmetricKernel(Kernel, Conv2dFwdInterface):
         m_tiles = -(-(call.n * call.out_hw) // min(cls.block_m_candidates))
         return super().refusal(call) or grid_refusal(y=m_tiles)
 
-    def __init__(self, call: Conv2dCall, config: dict | None = None) -> None:
+    def __init__(self, call: Conv2dCall) -> None:
         super().__init__(device_index=call.device_index)
         self.n, self.c_in, self.h, self.w, self.c_out = (
             call.n,
@@ -799,7 +783,7 @@ class Conv2dSymmetricKernel(Kernel, Conv2dFwdInterface):
             call.has_bias,
             self.dtype_str,
         )
-        self.init_config(config)
+        self.init_config()
 
     @staticmethod
     def tile_stays_in_one_image(n: int, out_hw: int, block_m: int) -> bool:
@@ -968,27 +952,39 @@ class Conv2dSymmetricKernel(Kernel, Conv2dFwdInterface):
         return launch(self, x, weight, x_nhwc, weight_krsc, partial, bias=bias)
 
 
-class Conv2dKernel(Kernel, Conv2dFwdInterface):
-    """Dense Conv2d over the full kernel window; serves every ungrouped call."""
+class _GatheredConv2dKernel(GatheredConvKernel, Conv2dFwdInterface):
+    """An implicit GEMM that gathers its input tile from NCHW; a subclass builds it."""
 
-    general = True
     supported_archs: list[int] = [80, 86, 89, 90]
-
-    @classmethod
-    def refusal(cls, call: Conv2dCall) -> str | None:
-        if call.groups != 1:
-            return "serves ungrouped convolution"
-        return super().refusal(call) or grid_refusal(z=call.n)
-
-    def __init__(self, call: Conv2dCall, config: dict | None = None) -> None:
-        super().__init__(device_index=call.device_index)
-        self.dtype = call.dtype
-        self.kernel = _conv2d_kernel(*_geometry(call), call.has_bias, self.dtype_str)
-        self.init_config(config)
 
     @property
     def default_config(self) -> dict:
-        return _gathered_gemm_default_config(self.build_target.arch)
+        if self.build_target.arch == 90:
+            return {
+                "block_m": 64,
+                "block_n": 64,
+                "block_k": 64,
+                "num_stages": 3,
+                "threads": 128,
+                "enable_rasterization": False,
+            }
+        return {
+            "block_m": 64,
+            "block_n": 64,
+            "block_k": 64,
+            "threads": 128,
+            "num_stages": 2,
+            "enable_rasterization": True,
+        }
+
+
+class Conv2dKernel(UngroupedConv, _GatheredConv2dKernel):
+    """Dense Conv2d over the full kernel window; serves every ungrouped call."""
+
+    general = True
+
+    def _build(self, call: Conv2dCall):
+        return _conv2d_kernel(*_geometry(call), call.has_bias, self.dtype_str)
 
     @property
     def autotune_configs(self) -> list[dict]:
@@ -999,39 +995,9 @@ class Conv2dKernel(Kernel, Conv2dFwdInterface):
             block_k=[64, 128],
         )
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        weight: torch.Tensor,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        return launch(self, x, weight, bias=bias)
 
-
-class GroupConv2dKernel(Kernel, Conv2dFwdInterface):
+class GroupConv2dKernel(GroupedConv, _GatheredConv2dKernel):
     """Grouped Conv2d: one implicit GEMM per group over that group's channels."""
-
-    supported_archs: list[int] = [80, 86, 89, 90]
-
-    @classmethod
-    def _grid_z(cls, call: Conv2dCall) -> int:
-        """Blocks the program launches along grid z: one per image and group."""
-        return call.n * call.groups
-
-    @classmethod
-    def refusal(cls, call: Conv2dCall) -> str | None:
-        if call.groups <= 1:
-            return "serves grouped convolution"
-        if call.c_in % call.groups or call.c_out % call.groups:
-            return "requires input and output channels divisible by groups"
-        return super().refusal(call) or grid_refusal(z=cls._grid_z(call))
-
-    def __init__(self, call: Conv2dCall, config: dict | None = None) -> None:
-        super().__init__(device_index=call.device_index)
-        self.dtype = call.dtype
-        self.out_hw = call.out_hw
-        self.kernel = self._build(call)
-        self.init_config(config)
 
     def _build(self, call: Conv2dCall):
         return _conv2d_group_kernel(
@@ -1044,38 +1010,15 @@ class GroupConv2dKernel(Kernel, Conv2dFwdInterface):
         )
 
     @property
-    def default_config(self) -> dict:
-        return _gathered_gemm_default_config(self.build_target.arch)
-
-    @property
     def autotune_configs(self) -> list[dict]:
         return conv_autotune_configs(self.dtype, self.build_target.smem_budget, threads=[128])
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        weight: torch.Tensor,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        return launch(self, x, weight, bias=bias)
 
-
-class DepthwiseConv2dKernel(GroupConv2dKernel):
+class DepthwiseConv2dKernel(DepthwiseConv, GroupConv2dKernel):
     """Depthwise Conv2d: one input and one output channel per group, accumulated directly
     over the window instead of through an implicit GEMM."""
 
     preferred_over = frozenset({"group_conv2d"})
-
-    @classmethod
-    def refusal(cls, call: Conv2dCall) -> str | None:
-        if call.c_in_g != 1 or call.c_out_g != 1:
-            return "serves one input and one output channel per group"
-        return super().refusal(call)
-
-    @classmethod
-    def _grid_z(cls, call: Conv2dCall) -> int:
-        """One block row per image, not per group."""
-        return call.n
 
     def _build(self, call: Conv2dCall):
         return _conv2d_depthwise_kernel(*_geometry(call), call.has_bias, self.dtype_str)
@@ -1087,7 +1030,7 @@ class DepthwiseConv2dKernel(GroupConv2dKernel):
             "block_m": 1,
             "block_n": 128,
             "threads": 128,
-            "enable_rasterization": not (self.build_target.arch == 90 and self.out_hw >= 4096),
+            "enable_rasterization": not (self.build_target.arch == 90 and self.call.out_hw >= 4096),
         }
 
     @property
@@ -1170,7 +1113,7 @@ def _conv2d_depthwise_warp_kernel(
     return build
 
 
-class DepthwiseConv2dWarpKernel(Kernel, Conv2dFwdInterface):
+class DepthwiseConv2dWarpKernel(LaunchForward, Kernel, Conv2dFwdInterface):
     """Reuse overlapping 3-by-3 depthwise windows across registers and warp lanes."""
 
     supported_archs = [90]
@@ -1204,14 +1147,6 @@ class DepthwiseConv2dWarpKernel(Kernel, Conv2dFwdInterface):
         )
         self.init_config()
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        weight: torch.Tensor,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        return launch(self, x, weight, bias=bias)
-
 
 class Conv2d1x1Kernel(Kernel, Conv2dFwdInterface):
     """Dense 1x1 Conv2d, which lowers to a pointwise GEMM over the channel axis.
@@ -1238,7 +1173,7 @@ class Conv2d1x1Kernel(Kernel, Conv2dFwdInterface):
             return "serves an ungrouped 1x1 convolution: stride 1, no padding or dilation"
         return super().refusal(call) or grid_refusal(z=call.n)
 
-    def __init__(self, call: Conv2dCall, config: dict | None = None) -> None:
+    def __init__(self, call: Conv2dCall) -> None:
         super().__init__(device_index=call.device_index)
         self.c_in = call.c_in
         self.c_out = call.c_out
@@ -1246,7 +1181,7 @@ class Conv2d1x1Kernel(Kernel, Conv2dFwdInterface):
         self.kernel = _conv2d_1x1_kernel(
             call.n, call.c_in, call.h, call.w, call.c_out, call.has_bias, self.dtype_str
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

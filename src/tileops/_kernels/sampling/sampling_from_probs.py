@@ -9,21 +9,19 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
-    BLOCK_SHARED_BYTES_OPT_IN,
-    SHARED_BUFFER_ALIGN_BYTES,
-)
+from tileops._kernels.constants import SHARED_BUFFER_ALIGN_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sampling.call_spec import SamplingCall, SamplingFromProbsFwdInterface
 from tileops._kernels.sampling.philox import draw, uniform_of
 from tileops._kernels.sampling.row_tiles import (
+    descent_plan,
+    descent_split,
     gather_part_totals,
     load_vector,
     pick_entry,
-    row_split,
     vector_width,
 )
-from tileops._kernels.tiling import align_up
+from tileops._kernels.tiling import align_up, int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
 
@@ -42,16 +40,9 @@ def _sampling_from_probs_kernel(
     any is folded. Warp folds are float32 over groups ``vocab`` and ``threads`` fix; every sum
     above them is float64.
     """
-    full = vocab // vec
-    row_tiles = -(-full // threads)
-    chunk = -(-row_tiles // parts)
-    warps = threads // WARP_LANES
+    full, chunk, warps, leaves, leaf_span, part_span = descent_plan(vocab, vec, threads, parts)
     grid = batch * parts
-    # Entries of ``seg``, and how many of them one lane of a descent walks.
-    leaves = chunk * warps
-    leaf_span = -(-leaves // WARP_LANES)
     rounds = -(-chunk // pace)
-    part_span = -(-parts // WARP_LANES)
 
     @tilelang.jit(compile_flags=csrc_include("streaming_load.h"))
     def _sampling_from_probs_func():
@@ -261,7 +252,6 @@ class SamplingFromProbsFwdKernel(Kernel, SamplingFromProbsFwdInterface):
 
     Args:
         call: The call's shape, dtype and device facts.
-        config: Unused; the launch follows from the call.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -280,21 +270,20 @@ class SamplingFromProbsFwdKernel(Kernel, SamplingFromProbsFwdInterface):
         seed draws.
         """
         vec = vector_width(vocab, itemsize)
-        row_tiles = max(1, -(-(vocab // vec) // cls._THREADS))
-        parts = row_split(row_tiles, batch, sm_count)
-        return vec, parts, -(-row_tiles // parts) * (cls._THREADS // WARP_LANES)
+        return vec, *descent_split(vocab, vec, cls._THREADS, batch, sm_count)
 
     @classmethod
     def refusal(cls, call: SamplingCall) -> str | None:
         reason = super().refusal(call)
         if reason is not None:
             return reason
-        if call.batch * call.vocab > 2**31 - 1:
-            return f"indexes elements with int32, and B * V = {call.batch * call.vocab}"
+        reason = int32_index_refusal("B * V", call.batch * call.vocab)
+        if reason is not None:
+            return reason
         _vec, parts, leaves = cls._plan(call.vocab, call.dtype.itemsize, call.batch, call.sm_count)
         # ``seg``, one float64 entry per (slot, warp) of a block's chunk, against the budget
         # less one alignment for each of the descent's six other buffers.
-        budget = BLOCK_SHARED_BYTES_OPT_IN[call.arch] - 6 * SHARED_BUFFER_ALIGN_BYTES
+        budget = call.smem_budget - 6 * SHARED_BUFFER_ALIGN_BYTES
         held = align_up(8 * leaves, SHARED_BUFFER_ALIGN_BYTES)
         if held > budget:
             return (
@@ -303,7 +292,7 @@ class SamplingFromProbsFwdKernel(Kernel, SamplingFromProbsFwdInterface):
             )
         return None
 
-    def __init__(self, call: SamplingCall, config: dict | None = None) -> None:
+    def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
         self.call = call
         self.dtype = call.dtype
@@ -313,7 +302,7 @@ class SamplingFromProbsFwdKernel(Kernel, SamplingFromProbsFwdInterface):
         self.kernel = _sampling_from_probs_kernel(
             call.batch, call.vocab, vec, self._THREADS, self._parts, self._PACE
         )
-        self.init_config(config)
+        self.init_config()
 
     def forward(
         self, probs: torch.Tensor, seed: torch.Tensor, offset: torch.Tensor

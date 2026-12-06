@@ -12,12 +12,12 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.attention.call_spec import MLAVarlenCall, MLAVarlenFwdInterface
-from tileops._kernels.attention.gqa.prefill_varlen import _aligned_bytes, stages_score_tile
 from tileops._kernels.attention.online_softmax import (
     make_online_softmax_with_mask_guard,
     make_rescale,
 )
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.attention.varlen import aligned_bytes, stages_score_tile
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     LOG2E,
 )
@@ -49,7 +49,7 @@ def _mla_varlen_fwd_kernel(
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _mla_varlen_fwd_func(block_m: int, block_n: int, num_stages: int, threads: int) -> Callable:
         total_q = T.dynamic("total_q")
@@ -283,7 +283,6 @@ class _MLAVarlenFwdBase(Kernel, MLAVarlenFwdInterface):
         is_causal: bool,
         dtype: torch.dtype,
         sm_scale: float | None = None,
-        config: dict | None = None,
         *,
         device_index: int | None = None,
     ) -> None:
@@ -298,8 +297,6 @@ class _MLAVarlenFwdBase(Kernel, MLAVarlenFwdInterface):
             is_causal: Whether a query row reads only keys at or before its position.
             dtype: Input and output dtype.
             sm_scale: Score scale, or ``None`` for ``(dim_nope + dim_pe) ** -0.5``.
-            config: ``MLAVarlenPrefillFwdKernel``'s tile sizes and pipeline depth, or ``None``
-                for the default; the warp-specialized schedule's geometry is fixed and reads none.
             device_index: CUDA device the program is built for.
         """
         super().__init__(device_index=device_index)
@@ -311,7 +308,7 @@ class _MLAVarlenFwdBase(Kernel, MLAVarlenFwdInterface):
         self.is_causal = is_causal
         self.dtype = dtype
         self.sm_scale = sm_scale
-        self.init_config(config)
+        self.init_config()
 
 
 class MLAVarlenPrefillFwdKernel(_MLAVarlenFwdBase):
@@ -413,7 +410,7 @@ class MLAVarlenPrefillFwdKernel(_MLAVarlenFwdBase):
         ]
         if stages_score_tile(block_m, config["threads"]):
             buffers.append(block_m * block_n * itemsize)
-        return _aligned_bytes(buffers)
+        return aligned_bytes(buffers)
 
     @property
     def default_config(self) -> dict:

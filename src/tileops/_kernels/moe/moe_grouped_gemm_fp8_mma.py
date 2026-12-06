@@ -1,6 +1,7 @@
 """Block-scaled FP8 grouped GEMM on masked slabs or aligned SM89 MMA rows."""
 
 import itertools
+from collections.abc import Mapping
 
 import tilelang
 import tilelang.language as T
@@ -112,6 +113,26 @@ class MoEGroupedGEMMFP8MMAKernel(MoEGroupedGEMMFP8Kernel):
     supported_archs: list[int] = [89]
     _BLOCK_M = (32, 64)
     _BLOCK_N = (64, 128)
+    _CONFIG_KEYS = ("block_m", "block_n")
+
+    @classmethod
+    def config_refusal(
+        cls, config: Mapping[str, object], *, alignment: int = 0, **_: object
+    ) -> str | None:
+        """Why the builder cannot instantiate *config*, or ``None`` when it can.
+
+        The grid is one block per tile, so the device facts the persistent kernels check do
+        not bound it; *alignment* is an aligned layout's alignment, which ``block_m`` divides.
+        """
+        if set(config) != set(cls._CONFIG_KEYS):
+            return f"FP8 MMA takes the keys {list(cls._CONFIG_KEYS)}, got {sorted(config)}"
+        if not all(type(value) is int for value in config.values()):
+            return "FP8 MMA tile sizes must be integers"
+        if config["block_m"] not in cls._BLOCK_M or config["block_n"] not in cls._BLOCK_N:
+            return f"FP8 MMA needs block_m in {cls._BLOCK_M}, block_n in {cls._BLOCK_N}"
+        if alignment % config["block_m"]:
+            return "FP8 MMA block_m must divide the aligned layout's alignment"
+        return None
 
     @classmethod
     def refusal(cls, call: MGroupedGEMMFP8Call) -> str | None:
@@ -133,30 +154,18 @@ class MoEGroupedGEMMFP8MMAKernel(MoEGroupedGEMMFP8Kernel):
         self.kernel = _moe_grouped_gemm_fp8_mma_kernel(call.num_groups, call.max_m, call.n, call.k)
         self.init_config()
 
+    def _refusal_inputs(self) -> dict:
+        return {"alignment": self.alignment}
+
     @property
     def default_config(self) -> dict:
         return {"block_m": 32, "block_n": 64}
 
     @property
     def autotune_configs(self) -> list[dict]:
-        return [
-            {"block_m": m, "block_n": n}
-            for m, n in itertools.product(self._BLOCK_M, self._BLOCK_N)
-            if self.alignment % m == 0
-        ]
-
-    def _check_config(self, config: dict) -> None:
-        if not all(type(value) is int for value in config.values()):
-            raise ValueError("FP8 MMA tile sizes must be integers")
-        if config["block_m"] not in self._BLOCK_M or config["block_n"] not in self._BLOCK_N:
-            raise ValueError(
-                f"FP8 MMA needs block_m in {self._BLOCK_M}, block_n in {self._BLOCK_N}"
-            )
-        if self.alignment % config["block_m"]:
-            raise ValueError("FP8 MMA block_m must divide the aligned layout's alignment")
-
-    def init_config(self, config: dict | None = None) -> None:
-        if config is not None and not set(config) <= {"block_m", "block_n"}:
-            raise ValueError("FP8 MMA takes only block_m and block_n")
-        Kernel.init_config(self, config)
-        self._check_config(self.config)
+        return self._legal(
+            [
+                {"block_m": m, "block_n": n}
+                for m, n in itertools.product(self._BLOCK_M, self._BLOCK_N)
+            ]
+        )

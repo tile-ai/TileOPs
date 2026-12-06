@@ -29,7 +29,7 @@ from tvm import DataType
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, MAX_GRID_YZ_BLOCKS
 from tileops._kernels.elementwise._division import approx_fdiv
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba.call_spec import (
     CausalConv1dCall,
     CausalConv1dFwdInterface,
@@ -434,20 +434,7 @@ class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
     wider projection need no copy.
 
     Args:
-        dim: Channels, ``D``.
-        width: Kernel width ``W``, 2 to 4.
-        dtype: float16 or bfloat16.
-        has_bias: Whether a bias is added.
-        has_init: Whether ``has_initial_state`` is read; without it every sequence starts
-            from zeros.
-        silu: Whether SiLU follows the convolution.
-        pooled: Whether each sequence's state is the pool row its slot names.
-        dilation: Tokens between adjacent filter taps.
-        state_len: Token columns of a state, at least ``(W - 1) * dilation``.
-        weight_dtype: Dtype of the weight and the bias; float32 over 16-bit activations.
-        x_stride: Elements between two tokens of ``x``, at least ``dim``.
-        config: Optional ``{"vec", "warps", "seg", "steps", "stages"}`` override.
-        device_index: The device the kernel runs on.
+        call: The convolution; ``CausalConv1dCall`` states its fields.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -468,44 +455,16 @@ class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
             return f"a block stages {need} bytes of tokens, past the {call.smem_budget} a block has"
         return None
 
-    @classmethod
-    def entry_for(cls, call: CausalConv1dCall) -> Entry:
-        args = (call.dim, call.width, call.dtype, call.has_bias, call.has_init, call.silu)
-        index = call.device_index
-        extra = {
-            "pooled": call.pooled,
-            "dilation": call.dilation,
-            "state_len": call.state_len,
-            "weight_dtype": call.weight_dtype,
-            "x_stride": call.x_stride,
-        }
-        return (*args, *extra.values(), index), lambda: cls(*args, device_index=index, **extra)
-
-    def __init__(
-        self,
-        dim: int,
-        width: int,
-        dtype: torch.dtype,
-        has_bias: bool,
-        has_init: bool,
-        silu: bool,
-        config: dict | None = None,
-        device_index: int | None = None,
-        *,
-        pooled: bool = False,
-        dilation: int,
-        state_len: int,
-        weight_dtype: torch.dtype,
-        x_stride: int,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.dim, self.width, self.dtype = dim, width, dtype
-        self.pooled, self.dilation, self.x_stride = pooled, dilation, x_stride
+    def __init__(self, call: CausalConv1dCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.dim, self.width, self.dtype = call.dim, call.width, call.dtype
+        self.pooled, self.dilation, self.x_stride = call.pooled, call.dilation, call.x_stride
         self.kernel = _causal_conv1d_kernel(
-            dim, width, self.dtype_str, self.dtype_to_str(weight_dtype), dilation, state_len,
-            has_bias, has_init, silu, pooled, x_stride,
+            call.dim, call.width, self.dtype_str, self.dtype_to_str(call.weight_dtype),
+            call.dilation, call.state_len, call.has_bias, call.has_init, call.silu, call.pooled,
+            call.x_stride,
         )  # fmt: skip
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -697,18 +656,7 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
     as they were, before the block writes the rows back.
 
     Args:
-        dim: Channels, ``D``.
-        width: Kernel width ``W``, 2 to 4.
-        dilation: Tokens between adjacent filter taps.
-        state_len: Columns of a state, ``L``.
-        dtype: float16 or bfloat16.
-        weight_dtype: The weight's and the bias's dtype, the activations' or float32.
-        has_bias: Whether a bias is added.
-        silu: Whether SiLU follows the convolution.
-        pooled: Whether each sequence's state is the pool row its slot names.
-        varlen: Whether ``query_start_loc`` packs several tokens a sequence.
-        rollback: Whether ``num_accepted_tokens`` names each sequence's history column.
-        device_index: The device the kernel runs on.
+        call: The decode step; ``CausalConv1dUpdateCall`` states its fields.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -731,37 +679,19 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
             return f"a block stages {need} bytes of state, past the {call.smem_budget} a block has"
         return _state_refusal(call) or super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: CausalConv1dUpdateCall) -> Entry:
-        args = (
-            call.dim, call.width, call.dilation, call.state_len, call.dtype, call.weight_dtype,
-            call.has_bias, call.silu, call.pooled, call.varlen, call.rollback,
-        )  # fmt: skip
-        index = call.device_index
-        return (*args, index), lambda: cls(*args, device_index=index)
-
-    def __init__(
-        self,
-        dim: int,
-        width: int,
-        dilation: int,
-        state_len: int,
-        dtype: torch.dtype,
-        weight_dtype: torch.dtype,
-        has_bias: bool,
-        silu: bool,
-        pooled: bool,
-        varlen: bool,
-        rollback: bool,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.dim, self.dtype, self.pooled, self.varlen = dim, dtype, pooled, varlen
-        self.rollback = rollback
-        weight_name = str(DataType(str(weight_dtype).removeprefix("torch.")))
+    def __init__(self, call: CausalConv1dUpdateCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.dim, self.dtype, self.pooled, self.varlen = (
+            call.dim,
+            call.dtype,
+            call.pooled,
+            call.varlen,
+        )
+        self.rollback = call.rollback
         self.kernel = _causal_conv1d_update_kernel(
-            dim, width, dilation, state_len, self.dtype_str, weight_name, has_bias, silu, pooled,
-            varlen, rollback,
+            call.dim, call.width, call.dilation, call.state_len, self.dtype_str,
+            self.dtype_to_str(call.weight_dtype), call.has_bias, call.silu, call.pooled,
+            call.varlen, call.rollback,
         )  # fmt: skip
 
         self.init_config()
@@ -772,10 +702,6 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
     def default_config(self) -> dict:
         threads, vec = _update_block(self.dim)
         return {"threads": threads, "vec": vec}
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
 
     def forward(
         self,
@@ -915,16 +841,7 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
     128-byte L2 line, which ``CausalConv1dUpdateKernel`` does not stage.
 
     Args:
-        dim: Channels, ``D``.
-        width: Kernel width ``W``, 2 to 4.
-        dtype: float16 or bfloat16.
-        has_bias: Whether a bias is added.
-        silu: Whether SiLU follows the convolution.
-        pooled: Whether each sequence's state is the pool row its slot names.
-        dilation: Tokens between adjacent filter taps.
-        state_len: Token columns of a state, at least ``(W - 1) * dilation``.
-        weight_dtype: Dtype of the weight and the bias; float32 over 16-bit activations.
-        device_index: The device the kernel runs on.
+        call: The decode step; ``CausalConv1dUpdateCall`` states its fields.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -938,38 +855,14 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
             return "the kernel shifts the state by one token; num_accepted_tokens is not served"
         return _state_refusal(call) or super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: CausalConv1dUpdateCall) -> Entry:
-        args = (call.dim, call.width, call.dtype, call.has_bias, call.silu)
-        index = call.device_index
-        extra = {
-            "pooled": call.pooled,
-            "dilation": call.dilation,
-            "state_len": call.state_len,
-            "weight_dtype": call.weight_dtype,
-        }
-        return (*args, *extra.values(), index), lambda: cls(*args, device_index=index, **extra)
-
-    def __init__(
-        self,
-        dim: int,
-        width: int,
-        dtype: torch.dtype,
-        has_bias: bool,
-        silu: bool,
-        device_index: int | None = None,
-        *,
-        pooled: bool = False,
-        dilation: int,
-        state_len: int,
-        weight_dtype: torch.dtype,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.dtype = dtype
-        self.pooled = pooled
+    def __init__(self, call: CausalConv1dUpdateCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.dtype = call.dtype
+        self.pooled = call.pooled
         self.kernel = _causal_conv1d_update_register_kernel(
-            dim, width, self.dtype_str, self.dtype_to_str(weight_dtype), dilation, state_len,
-            has_bias, silu, _vector(dim, dtype), pooled,
+            call.dim, call.width, self.dtype_str, self.dtype_to_str(call.weight_dtype),
+            call.dilation, call.state_len, call.has_bias, call.silu, _vector(call.dim, call.dtype),
+            call.pooled,
         )  # fmt: skip
         self.init_config()
         # The slots an unpooled build leaves unread are declared one element wide.
@@ -978,10 +871,6 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
     @property
     def default_config(self) -> dict:
         return {"threads": 128}
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
 
     def forward(
         self,

@@ -173,52 +173,22 @@ class NSACompressedFwdVarlenKernel(Kernel, NSACompressedFwdInterface):
 
     @classmethod
     def entry_for(cls, call: NSACall) -> Entry:
-        return call, lambda: cls(
-            seq_num=call.batch,
-            c_seq_len=call.c_seq_len,
-            heads=call.heads,
-            dim_k=call.dim,
-            dim_v=call.dim_v,
-            chunk_num=call.chunk_num,
-            group=call.heads // call.heads_kv,
-            scale=call.scale,
-            bc=cls._BC,
-            bs=call.block_size,
-            dtype=call.dtype,
-            accum_dtype=torch.float32,
-        )
+        return call, lambda: cls(call)
 
-    def __init__(
-        self,
-        seq_num: int,
-        c_seq_len: int,
-        heads: int,
-        dim_k: int,
-        dim_v: int,
-        chunk_num: int,
-        group: int,
-        scale: float,
-        bc: int,
-        bs: int,
-        dtype: torch.dtype,
-        accum_dtype: torch.dtype,
-        config: dict | None = None,
-    ) -> None:
+    def __init__(self, call: NSACall) -> None:
         super().__init__()
-        self.seq_num = seq_num
-        self.c_seq_len = c_seq_len
-        self.heads = heads
-        self.dim_k = dim_k
-        self.dim_v = dim_v
-        self.chunk_num = chunk_num
-        self.group = group
-        self.scale = scale
-        self.bc = bc
-        self.bs = bs
-        self.dtype = dtype
-        self.accum_dtype = accum_dtype
-        self.accum_dtype_str = self.dtype_to_str(self.accum_dtype)
-        self.init_config(config)
+        self.seq_num = call.batch
+        self.c_seq_len = call.c_seq_len
+        self.heads = call.heads
+        self.dim_k = call.dim
+        self.dim_v = call.dim_v
+        self.chunk_num = call.chunk_num
+        self.group = call.heads // call.heads_kv
+        self.scale = call.scale
+        self.bc = self._BC
+        self.bs = call.block_size
+        self.dtype = call.dtype
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -260,7 +230,7 @@ class NSACompressedFwdVarlenKernel(Kernel, NSACompressedFwdInterface):
             self.bc,
             self.bs,
             self.dtype_str,
-            self.accum_dtype_str,
+            "float32",
         )(cfg["threads"])
 
 
@@ -553,6 +523,7 @@ class NSACompressedFwdVarlenTMAKernel(NSACompressedFwdVarlenKernel):
     _HALF = 64
     # Keys one n=16 QK WGMMA scores; a chunk block is two of them.
     _KEY_HALF = 16
+    _BC = 2 * _KEY_HALF
 
     @classmethod
     def refusal(cls, call: NSACall) -> str | None:
@@ -578,25 +549,11 @@ class NSACompressedFwdVarlenTMAKernel(NSACompressedFwdVarlenKernel):
         most = max(1, call.sm_count * ctas_per_sm // call.heads_kv)
         per_worker = -(-n_tiles // most)
         workers = -(-n_tiles // per_worker)
-        return call, lambda: cls(
-            seq_num=call.batch,
-            c_seq_len=call.c_seq_len,
-            heads=call.heads,
-            dim_k=call.dim,
-            dim_v=call.dim_v,
-            chunk_num=call.chunk_num,
-            group=group,
-            scale=call.scale,
-            bc=2 * cls._KEY_HALF,
-            bs=call.block_size,
-            dtype=call.dtype,
-            accum_dtype=torch.float32,
-            workers=workers,
-        )
+        return call, lambda: cls(call, workers=workers)
 
-    def __init__(self, *args, workers: int, **kwargs) -> None:
+    def __init__(self, call: NSACall, *, workers: int) -> None:
         self.workers = workers
-        super().__init__(*args, **kwargs)
+        super().__init__(call)
 
     @property
     def default_config(self) -> dict:
@@ -623,5 +580,5 @@ class NSACompressedFwdVarlenTMAKernel(NSACompressedFwdVarlenKernel):
             self._TILE_ROWS,
             self._HALF,
             self.dtype_str,
-            self.accum_dtype_str,
+            "float32",
         )(cfg["threads"])

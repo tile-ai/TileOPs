@@ -512,7 +512,6 @@ class TopPMaskFwdKernel(Kernel, TopPMaskFwdInterface):
 
     Args:
         call: The call's shape, dtype and device facts.
-        config: Optional dict with ``reg_tiles``, ``smem_tiles`` and ``pace``.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -541,7 +540,7 @@ class TopPMaskFwdKernel(Kernel, TopPMaskFwdInterface):
             return f"searches float16, bfloat16 and float32 keys, not {call.dtype}"
         return offset_refusal(call, cls._THREADS)
 
-    def __init__(self, call: SamplingCall, config: dict | None = None) -> None:
+    def __init__(self, call: SamplingCall) -> None:
         super().__init__(device_index=call.device_index)
         self.call = call
         self.dtype = call.dtype
@@ -593,7 +592,7 @@ class TopPMaskFwdKernel(Kernel, TopPMaskFwdInterface):
             tuple(widths),
         )
         self._counters: dict = {}
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

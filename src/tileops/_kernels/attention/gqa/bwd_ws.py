@@ -11,7 +11,7 @@ from tileops._kernels.attention.call_spec import (
     GQABwdInterface,
 )
 from tileops._kernels.attention.gqa.bwd import _GQABwdBase
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.tiling import one_wave_divisor
@@ -68,8 +68,7 @@ def _gqa_bwd_ws_kernel(
             tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            "-DENABLE_BF16",
+            *CUDA_BF16_COMPILE_FLAGS,
             *csrc_include("tile_claim.h", "wgmma_rows.h", "bulk_zero.h", "dq_landing.h"),
         ],
     )

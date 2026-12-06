@@ -7,21 +7,19 @@ import tilelang
 import torch
 from tilelang import language as T
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
-from tileops._kernels.kernel_base import CompiledProgram, Entry
-from tileops._kernels.linear_attention.call_spec import build_entry
+from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.linear_attention.gla.call_spec import (
     PASS_CONFIGS,
     GLACall,
-    GLAFwdInterface,
     dense_refusal,
 )
-from tileops._kernels.linear_attention.gla.chunk_fwd import (
-    GLAChunkedFwdKernel,
+from tileops._kernels.linear_attention.gla.dense_prefill_subchunk import (
+    _GLADensePrefillKernel,
+    gla_fwd_a_kernel,
     gla_precompute_g_kernel,
 )
-from tileops._kernels.linear_attention.gla.dense_prefill_subchunk import gla_fwd_a_kernel
 
 
 @target_cache(maxsize=32)
@@ -255,7 +253,7 @@ def _gla_fwd_partitioned_replay_kernel(
     @tilelang.jit(
         out_idx=[-2, -1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _replay_func(threads=512):
         qk_shape = [batch, seq_len, heads, dim_k]
@@ -385,7 +383,7 @@ class _PartitionFit(NamedTuple):
     min_ctas: int
 
 
-class GLADensePrefillPartitionedKernel(GLAChunkedFwdKernel, GLAFwdInterface):
+class GLADensePrefillPartitionedKernel(_GLADensePrefillKernel):
     """GLA prefill with parallel partition summaries and fused output replay."""
 
     supported_archs = [90]
@@ -410,51 +408,6 @@ class GLADensePrefillPartitionedKernel(GLAChunkedFwdKernel, GLAFwdInterface):
             return f"partitions into fewer than {fit.min_ctas} blocks"
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: GLACall) -> Entry:
-        return build_entry(
-            cls,
-            call,
-            scale=call.scale,
-            dtype=call.dtype,
-            batch=call.batch,
-            seq_len=call.seq_len,
-            heads=call.heads,
-            dim_k=call.dim_k,
-            dim_v=call.dim_v,
-            has_initial_state=call.has_initial_state,
-        )
-
-    def __init__(
-        self,
-        batch: int,
-        seq_len: int,
-        heads: int,
-        dim_k: int,
-        dim_v: int,
-        scale: float,
-        dtype: torch.dtype,
-        has_initial_state: bool = False,
-        device_index: int | None = None,
-    ) -> None:
-        self.has_initial_state = has_initial_state
-        if seq_len % (64 * 16):
-            raise ValueError("partitioned GLA requires T divisible by 1024")
-        if dim_k not in (64, 128) or dim_v not in (64, 128):
-            raise ValueError("partitioned GLA requires K,V in {64,128}")
-        super().__init__(
-            batch=batch,
-            seq_len=seq_len,
-            heads=heads,
-            dim_k=dim_k,
-            dim_v=dim_v,
-            chunk_size=64,
-            scale=scale,
-            dtype=dtype,
-            device_index=device_index,
-        )
-        self._unread_state = torch.empty(1, dtype=torch.float32, device=self._build_device)
-
     @property
     def default_config(self) -> dict:
         return {
@@ -467,22 +420,17 @@ class GLADensePrefillPartitionedKernel(GLAChunkedFwdKernel, GLAFwdInterface):
             "scan_threads": 128,
         }
 
-    @property
-    def autotune_configs(self) -> None:
-        # The inherited search space names the chunked kernel's launch keys, none of which
-        # this schedule builds from, so every candidate would fail to build.
-        return None
-
     def _programs(self, cfg: dict) -> tuple:
         """The gate, summary, scan, attention and replay launches *cfg* states."""
         partition_chunks = cfg["partition_chunks"]
+        c = self.chunk_size
         gate_dtype = "float16"
         g_fn = gla_precompute_g_kernel(
             self.batch,
             self.seq_len,
             self.heads,
             self.dim_k,
-            64,
+            c,
             self.dtype_name,
             gate_dtype,
         )(cfg["g_threads"])
@@ -492,7 +440,7 @@ class GLADensePrefillPartitionedKernel(GLAChunkedFwdKernel, GLAFwdInterface):
             self.heads,
             self.dim_k,
             self.dim_v,
-            64,
+            c,
             partition_chunks,
             self.dtype_name,
             gate_dtype,
@@ -502,7 +450,7 @@ class GLADensePrefillPartitionedKernel(GLAChunkedFwdKernel, GLAFwdInterface):
         scan_fn = _gla_fwd_h0_scan_kernel(
             self.batch,
             self.heads,
-            self.seq_len // (64 * partition_chunks),
+            self.seq_len // (c * partition_chunks),
             self.dim_k,
             self.dim_v,
             has_initial_state=self.has_initial_state,
@@ -512,7 +460,7 @@ class GLADensePrefillPartitionedKernel(GLAChunkedFwdKernel, GLAFwdInterface):
             self.seq_len,
             self.heads,
             self.dim_k,
-            64,
+            c,
             self.scale,
             self.dtype_name,
             gate_dtype,
@@ -523,7 +471,7 @@ class GLADensePrefillPartitionedKernel(GLAChunkedFwdKernel, GLAFwdInterface):
             self.heads,
             self.dim_k,
             self.dim_v,
-            64,
+            c,
             partition_chunks,
             self.scale,
             self.dtype_name,
@@ -541,12 +489,9 @@ class GLADensePrefillPartitionedKernel(GLAChunkedFwdKernel, GLAFwdInterface):
         cu_seqlens: torch.Tensor | None = None,
         cu_seqlens_cpu: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if cu_seqlens is not None or cu_seqlens_cpu is not None:
-            raise ValueError("the in-tree GLA dense-prefill kernel does not support packed varlen")
-        state = initial_state if self.has_initial_state else self._unread_state
         g_fn, summary_fn, scan_fn, a_fn, replay_fn = self.program(self._programs)
         gate = g_fn(g)
         summaries, log_decays = summary_fn(k, v, gate)
-        partition_states = scan_fn(summaries, log_decays, state)
+        partition_states = scan_fn(summaries, log_decays, self._state_in(initial_state))
         a = a_fn(q, k, gate)
         return replay_fn(q, k, v, gate, partition_states, a)

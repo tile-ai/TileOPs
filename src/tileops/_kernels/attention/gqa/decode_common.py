@@ -5,12 +5,10 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.attention.online_softmax import (
-    make_apply_softcap,
-    make_dense_split_sink_merge,
-)
+from tileops._kernels.attention.online_softmax import make_apply_softcap
 from tileops._kernels.attention.varlen_rope import rope_channel_pair
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS
+from tileops._kernels.constants import LOG2E
 
 COMPILE_FLAGS = ["--use_fast_math", *CUDA_COMPILE_FLAGS]
 
@@ -62,6 +60,27 @@ def rope_partner(rope_layout: str, rotary_dim: int, j):
         T.if_then_else(j % 2 == 0, j + 1, j - 1),
         T.if_then_else(j % 2 == 0, -1.0, 1.0),
     )
+
+
+def make_dense_split_sink_merge(accum_dtype):
+    """Seed a split softmax denominator with one zero-value sink.
+
+    Partial LSEs and the maximum use base-2 logits; the sink uses natural logits.
+    Consumers add their rescaled partial masses and keep the denominator separate
+    from the maximum, preserving sink weight when absolute logits are large.
+    """
+
+    @T.macro
+    def sink_merge(sink, maximum, denominator):
+        sink_logit = sink * LOG2E
+        maximum[0] = T.max(maximum[0], sink_logit)
+        denominator[0] = T.if_then_else(
+            sink_logit == T.infinity(accum_dtype),
+            1.0,
+            T.exp2(sink_logit - maximum[0]),
+        )
+
+    return sink_merge
 
 
 def make_gqa_decode_bs1_split(

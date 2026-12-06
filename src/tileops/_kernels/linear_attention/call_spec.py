@@ -31,6 +31,7 @@ __all__ = [
     "KDAFwdInterface",
     "build_entry",
     "head_count_refusal",
+    "square_state_refusal",
 ]
 
 
@@ -49,6 +50,14 @@ def head_count_refusal(*counts: int) -> str | None:
     for count in counts:
         if count != 1 and count % 2:
             return f"requires an even head count or a single head, got {count}"
+    return None
+
+
+def square_state_refusal(call: CallSpec) -> str | None:
+    """Why no in-tree delta-rule kernel serves this state's width, or ``None``: each serves a
+    square state 64 or 128 wide."""
+    if call.dim_k != call.dim_v or call.dim_k not in (64, 128):
+        return "does not support K and V other than matching 64 or 128"
     return None
 
 

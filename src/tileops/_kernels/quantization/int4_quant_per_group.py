@@ -12,7 +12,7 @@ from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.quantization.call_spec import INT4QuantPerGroupFwdInterface, QuantizeCall
 from tileops._kernels.streaming_load import load16, load16_evict_first
-from tileops._kernels.tiling import align_up
+from tileops._kernels.tiling import align_up, int32_index_refusal
 from tileops._utils import WARP_LANES
 
 __all__ = ["INT4QuantPerGroupFwdKernel", "INT4QuantPerGroupRowFwdKernel"]
@@ -179,10 +179,7 @@ class _INT4QuantPerGroupFwdKernel(Kernel, INT4QuantPerGroupFwdInterface):
 
     @classmethod
     def refusal(cls, call: QuantizeCall) -> str | None:
-        reason = super().refusal(call)
-        if reason is None and call.rows * call.cols > 2**31 - 1:
-            return f"indexes elements with int32, and N * K = {call.rows * call.cols}"
-        return reason
+        return super().refusal(call) or int32_index_refusal("N * K", call.rows * call.cols)
 
     def __init__(self, call: QuantizeCall, config: dict | None = None) -> None:
         super().__init__(device_index=call.device_index)
@@ -212,10 +209,6 @@ class _INT4QuantPerGroupFwdKernel(Kernel, INT4QuantPerGroupFwdInterface):
         self.program(self._compile)(w.view(-1), packed.view(-1).view(torch.uint32), params)
         return packed, params
 
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)
-
 
 class INT4QuantPerGroupFwdKernel(_INT4QuantPerGroupFwdKernel):
     """Quantize each group of ``w`` against its own range, adjacent lanes of a warp to a group.
@@ -229,12 +222,6 @@ class INT4QuantPerGroupFwdKernel(_INT4QuantPerGroupFwdKernel):
     """
 
     _PER_CTA = False
-
-    _THREADS: ClassVar[int] = 512
-    _WIDE_THREADS: ClassVar[int] = 256
-    # An input of at least this many bytes loads with the default L2 policy on
-    # ``_WIDE_THREADS``-thread CTAs; a smaller one loads evict-first on ``_THREADS``.
-    _DEFAULT_LOAD_BYTES: ClassVar[int] = 176 << 20
 
     @classmethod
     def refusal(cls, call: QuantizeCall) -> str | None:
@@ -252,9 +239,11 @@ class INT4QuantPerGroupFwdKernel(_INT4QuantPerGroupFwdKernel):
             return {"threads": 256, "cpt": 1, "evict_first": True, "min_blocks": 1}
         if self.four_lanes:
             return {"threads": 128, "cpt": 1, "evict_first": False, "min_blocks": 1}
-        wide = self.call.rows * self.call.cols * 2 >= self._DEFAULT_LOAD_BYTES
+        # An input of at least 176 MiB loads with the default L2 policy on 256-thread CTAs; a
+        # smaller one loads evict-first on 512.
+        wide = self.call.rows * self.call.cols * 2 >= 176 << 20
         return {
-            "threads": self._WIDE_THREADS if wide else self._THREADS,
+            "threads": 256 if wide else 512,
             "cpt": 1,
             "evict_first": not wide,
             "min_blocks": 1,
@@ -280,10 +269,6 @@ class INT4QuantPerGroupRowFwdKernel(_INT4QuantPerGroupFwdKernel):
     # the program does not spill.
     _MAX_CPT: ClassVar[int] = 4
     _MAX_THREADS: ClassVar[int] = 512
-    # The chunks a thread holds and the registers it takes, from which the CTAs an SM
-    # holds at once follow.
-    _CPT: ClassVar[int] = 2
-    _REGISTERS: ClassVar[int] = 64
 
     @classmethod
     def refusal(cls, call: QuantizeCall) -> str | None:
@@ -294,13 +279,16 @@ class INT4QuantPerGroupRowFwdKernel(_INT4QuantPerGroupFwdKernel):
 
     @property
     def default_config(self) -> dict:
+        # The chunks a thread holds and the registers it takes, from which the CTAs an SM
+        # holds at once follow.
+        default_cpt, thread_registers = 2, 64
         lanes = self.call.group_size // self._CHUNK
-        cpt = max(self._CPT, -(-lanes // self._MAX_THREADS))
+        cpt = max(default_cpt, -(-lanes // self._MAX_THREADS))
         threads = align_up(-(-lanes // cpt), WARP_LANES)
         registers = self.call.regs_per_sm
         return {
             "threads": threads,
             "cpt": cpt,
             "evict_first": True,
-            "min_blocks": max(1, registers * self._CPT // (threads * self._REGISTERS * cpt)),
+            "min_blocks": max(1, registers * default_cpt // (threads * thread_registers * cpt)),
         }

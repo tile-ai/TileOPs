@@ -1,71 +1,15 @@
-import dataclasses
-from abc import abstractmethod
-
 import tilelang
 import tilelang.language as T
 import torch
 
+from tileops._kernels.attention.call_spec import (
+    GatedPoolCompressCall,
+    GatedPoolCompressFwdInterface,
+)
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import Entry, Kernel
 
 __all__ = ["GatedPoolCompressCall", "GatedPoolCompressFwdInterface", "GatedPoolCompressKernel"]
-
-
-@dataclasses.dataclass(frozen=True)
-class GatedPoolCompressCall(CallSpec):
-    """One gated pooling of packed tokens into an entry every ``ratio`` positions."""
-
-    ratio: int = 0
-    overlap: bool = False
-    dim: int = 0
-    dtype: torch.dtype | None = None
-
-
-class GatedPoolCompressFwdInterface(KernelInterface):
-    """The softmax-gated sum of every window of ``ratio`` positions, and the state it leaves."""
-
-    request = GatedPoolCompressCall
-
-    @abstractmethod
-    def forward(
-        self,
-        kv: torch.Tensor,
-        score: torch.Tensor,
-        ape: torch.Tensor,
-        kv_state: torch.Tensor,
-        score_state: torch.Tensor,
-        cu_seqlens: torch.Tensor,
-        start_pos: torch.Tensor,
-        state_slots: torch.Tensor,
-    ) -> "tuple[torch.Tensor, torch.Tensor]":
-        """Pool the windows the packed tokens close and write their state rows in place.
-
-        Request ``i`` holds tokens ``cu_seqlens[i]:cu_seqlens[i + 1]`` at positions from
-        ``start_pos[i]``. The token at position ``p`` with ``(p + 1) % call.ratio == 0``
-        closes a window: per channel, the softmax over the window's positions of
-        ``score + ape`` in float32, the weights and their products with ``kv`` rounded to
-        ``call.dtype``, summed in float32 and rounded to bfloat16. With ``call.overlap`` the
-        window also takes the first ``call.dim`` channels of the previous window's
-        positions, its own giving the last ``call.dim``. Positions before ``start_pos[i]``
-        come from the ring of slot ``state_slots[i]``, row ``p % (c * ratio)``; the call
-        writes the rows of the request's last ``c * ratio`` positions.
-
-        Args:
-            kv: ``(T_q, c * call.dim)`` in ``call.dtype``, its channels contiguous and its
-                rows any stride apart.
-            score: As ``kv``.
-            ape: ``(call.ratio, c * call.dim)`` in ``call.dtype``, contiguous.
-            kv_state: ``(NS, c * call.ratio, c * call.dim)`` float32, contiguous; written.
-            score_state: As ``kv_state``, holding ``score + ape``; written.
-            cu_seqlens: ``(N + 1,)`` int32 packed offsets.
-            start_pos: ``(N,)`` int32 first position of each request.
-            state_slots: ``(N,)`` int32 state slot of each request.
-
-        Returns:
-            ``entries`` ``(T_q, call.dim)`` bfloat16, defined at the closing tokens, and
-            ``valid`` ``(T_q,)`` bool, true at them.
-        """
 
 
 @target_cache(maxsize=32)
@@ -1072,14 +1016,7 @@ def _gated_pool_compress_kernel(
 
 
 class GatedPoolCompressKernel(Kernel, GatedPoolCompressFwdInterface):
-    """Gated pooling of packed tokens into an entry every ``ratio`` positions, with its ring.
-
-    Args:
-        ratio: Positions a window pools.
-        overlap: Whether a window also pools the previous window's first ``dim`` channels.
-        dim: Channels of an entry.
-        dtype: Torch dtype of ``kv``, ``score`` and ``ape``.
-    """
+    """Gated pooling of packed tokens into an entry every ``ratio`` positions, with its ring."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
@@ -1116,23 +1053,14 @@ class GatedPoolCompressKernel(Kernel, GatedPoolCompressFwdInterface):
 
     @classmethod
     def entry_for(cls, call: GatedPoolCompressCall) -> Entry:
-        return call, lambda: cls(call.ratio, call.overlap, call.dim, call.dtype)
+        return call, lambda: cls(call)
 
-    def __init__(
-        self,
-        ratio: int,
-        overlap: bool,
-        dim: int,
-        dtype: torch.dtype,
-    ):
+    def __init__(self, call: GatedPoolCompressCall):
         super().__init__()
-        self.ratio = ratio
-        self.overlap = overlap
-        self.dim = dim
-        self.dtype = dtype
-        self.kernel = _gated_pool_compress_kernel(
-            ratio, overlap, dim, self.dtype_str, False, self.LONG_WARPS, None, None
-        )
+        self.ratio = call.ratio
+        self.overlap = call.overlap
+        self.dim = call.dim
+        self.dtype = call.dtype
         self.init_config()
 
     def forward(

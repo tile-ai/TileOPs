@@ -105,11 +105,11 @@ class RMSNormGroupedKernel(Kernel, RMSNormFwdInterface):
         identity = (call.n, call.group_size, call.eps, call.dtype, call.zero_centered)
         return identity, lambda: cls(*identity)
 
-    def __init__(self, n, group, eps, dtype, zero_centered, config=None):
+    def __init__(self, n, group, eps, dtype, zero_centered):
         super().__init__()
         self.n, self.group, self.eps = n, group, eps
         self.dtype, self.zero_centered = dtype, zero_centered
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

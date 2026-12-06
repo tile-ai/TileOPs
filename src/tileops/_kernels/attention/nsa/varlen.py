@@ -11,6 +11,7 @@ from tileops._kernels.attention.online_softmax import make_online_softmax, make_
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E, MAX_GRID_YZ_BLOCKS
 from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.tiling import align_up
 
 
 @target_cache(maxsize=32)
@@ -359,7 +360,7 @@ def _nsa_fwd_varlen_gather_kernel(
     selection does not reach load as zeros: a non-finite value would survive a zero weight.
     """
     groups = heads // heads_kv
-    rows = -(-groups // 16) * 16
+    rows = align_up(groups, 16)
 
     @tilelang.jit(
         out_idx=[-1],
@@ -771,50 +772,22 @@ class NSAFwdVarlenKernel(Kernel, NSAFwdInterface):
 
     @classmethod
     def entry_for(cls, call: NSACall) -> Entry:
-        return call, lambda: cls(
-            batch=call.batch,
-            heads=call.heads,
-            c_seq_len=call.c_seq_len,
-            dim=call.dim,
-            is_causal=call.is_causal,
-            scale=call.scale,
-            block_size=call.block_size,
-            groups=call.heads // call.heads_kv,
-            selected_blocks=call.selected_blocks,
-            dtype=call.dtype,
-            accum_dtype=torch.float32,
-        )
+        return call, lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        heads: int,
-        c_seq_len: int,
-        dim: int,
-        is_causal: bool,
-        scale: float,
-        block_size: int,
-        groups: int,
-        selected_blocks: int,
-        dtype: torch.dtype,
-        accum_dtype: torch.dtype,
-        config: dict | None = None,
-    ) -> None:
+    def __init__(self, call: NSACall) -> None:
         super().__init__()
-        self.batch = batch
-        self.heads = heads
-        self.c_seq_len = c_seq_len
-        self.dim = dim
-        self.is_causal = is_causal
-        self.scale = scale
-        self.block_size = block_size
-        self.groups = groups
-        self.selected_blocks = selected_blocks
-        self.dtype = dtype
-        self.accum_dtype = accum_dtype
-        self.accum_dtype_str = self.dtype_to_str(self.accum_dtype)
+        self.batch = call.batch
+        self.heads = call.heads
+        self.c_seq_len = call.c_seq_len
+        self.dim = call.dim
+        self.is_causal = call.is_causal
+        self.scale = call.scale
+        self.block_size = call.block_size
+        self.groups = call.heads // call.heads_kv
+        self.selected_blocks = call.selected_blocks
+        self.dtype = call.dtype
 
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -852,7 +825,7 @@ class NSAFwdVarlenKernel(Kernel, NSAFwdInterface):
             self.groups,
             self.selected_blocks,
             self.dtype_str,
-            self.accum_dtype_str,
+            "float32",
         )(cfg["threads"])
 
 
@@ -884,7 +857,7 @@ class NSAFwdVarlenTMAKernel(NSAFwdVarlenKernel):
             self.groups,
             self.selected_blocks,
             self.dtype_str,
-            self.accum_dtype_str,
+            "float32",
         )(cfg["threads"])
 
 
@@ -932,7 +905,7 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
         step width trading rows per CTA against CTAs per SM; a tie keeps the wider step.
         """
         element = torch.finfo(call.dtype).bits // 8
-        rows = -(-(call.heads // call.heads_kv) // 16) * 16
+        rows = align_up(call.heads // call.heads_kv, 16)
         best, best_rows = None, 0
         for block_n in (64, 32, 16):
             # Two warps split a step's keys for the scores and the value dims for P V; two
@@ -973,7 +946,6 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
             selected_blocks=call.selected_blocks,
             splits=splits,
             dtype=call.dtype,
-            accum_dtype=torch.float32,
         )
         # The request count and the per-request lengths are dynamic in the program; the
         # token count reaches the entry only through the split count.
@@ -992,7 +964,6 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
         selected_blocks: int,
         splits: int,
         dtype: torch.dtype,
-        accum_dtype: torch.dtype,
         config: dict,
     ) -> None:
         super().__init__()
@@ -1007,8 +978,6 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
         self.selected_blocks = selected_blocks
         self.splits = splits
         self.dtype = dtype
-        self.accum_dtype = accum_dtype
-        self.accum_dtype_str = self.dtype_to_str(self.accum_dtype)
         self._config = config
         self.init_config(config)
 
@@ -1064,5 +1033,5 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
             self.selected_blocks,
             self.splits,
             self.dtype_str,
-            self.accum_dtype_str,
+            "float32",
         )(cfg["block_n"], cfg["num_stages"], cfg["threads"])

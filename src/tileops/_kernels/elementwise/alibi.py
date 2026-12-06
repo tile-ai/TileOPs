@@ -7,7 +7,6 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.elementwise._base import GeneratorKernel
 from tileops._kernels.elementwise.call_spec import AlibiCall, AlibiFwdInterface
-from tileops._kernels.kernel_base import Entry
 
 __all__ = [
     "AlibiFwdKernel",
@@ -53,25 +52,17 @@ class AlibiFwdKernel(GeneratorKernel, AlibiFwdInterface):
     """ALiBi position encoding: bias[h, i, j] = -slope_h * |i - j|, slope_h = 2^(-8*(h+1)/H).
 
     Args:
-        seq_len: Sequence length.
-        num_heads: Number of attention heads.
-        dtype: Torch dtype.
-        config: Optional config dict.
+        call: The call this implementation serves.
     """
 
-    @classmethod
-    def entry_for(cls, call: AlibiCall) -> Entry:
-        index = call.device_index
-        return call, lambda: cls(call.seq_len, call.num_heads, call.dtype, device_index=index)
-
-    def __init__(self, seq_len, num_heads, dtype, config=None, device_index=None):
-        super().__init__(device_index=device_index)
-        self.seq_len = seq_len
-        self.num_heads = num_heads
-        self.dtype = dtype
-        self.output_dtype = dtype
-        self.kernel = _make_alibi_kernel(seq_len, num_heads, self.dtype_str)
-        self.init_config(config)
+    def __init__(self, call: AlibiCall):
+        super().__init__(device_index=call.device_index)
+        self.seq_len = call.seq_len
+        self.num_heads = call.num_heads
+        self.dtype = call.dtype
+        self.output_dtype = call.dtype
+        self.kernel = _make_alibi_kernel(call.seq_len, call.num_heads, self.dtype_str)
+        self.init_config()
 
     @property
     def default_config(self):

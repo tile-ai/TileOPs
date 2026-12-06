@@ -4,28 +4,18 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import FP8_E4M3_MAX
-from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.quantization.call_spec import FP8QuantCall, FP8QuantFwdInterface
 from tileops._kernels.quantization.group_quant import (
-    LAUNCH_CONFIG,
+    _GroupQuantKernel,
     exponent_scale,
     float32_constant,
     launch_regime,
-    launch_shape,
-    pow2_ceil_exponent,
     register_refusal,
     store_groups,
-    write_in_place,
+    ue8m0_scale_exponent,
 )
 
 __all__ = ["FP8QuantKernel"]
-
-
-def ue8m0_scale_exponent(amax):
-    """The biased exponent of the power-of-two e4m3 scale of a group whose floored float32
-    absolute maximum is *amax*: ``amax`` times the float32 nearest ``1 / 448``, rounded up to a
-    power of two of at least ``2 ** -126``, as ``act_quant`` rounds it."""
-    return T.max(pow2_ceil_exponent(amax * float32_constant(1 / FP8_E4M3_MAX)), T.uint32(1))
 
 
 def _load_groups(block_m: int, group_size: int, predicated: bool):
@@ -234,24 +224,16 @@ def _fp8_fake_quant_kernel(
     return _fp8_fake_quant_fwd_func
 
 
-class FP8QuantKernel(Kernel, FP8QuantFwdInterface):
+class FP8QuantKernel(_GroupQuantKernel, FP8QuantFwdInterface):
     """Per-group fp8 quantization; one program per regime serves any number of groups.
     Fake quantization in place writes evenly spaced rows where they lie and any other layout
     through a contiguous copy.
 
     Args:
-        k: Columns of the last axis.
-        group_size: Elements per group; divides ``k``.
-        eps: Floor of each group's absolute maximum.
-        dtype: Torch dtype of the tensor being quantized.
-        use_ue8m0: Round each scale up to a power of two.
-        scale_dtype: ``torch.float32``, or ``torch.float8_e8m0fnu`` under ``use_ue8m0``.
-        inplace: Overwrite the input with its fake-quantized values.
+        call: The call record.
         config: Optional dict with the threads and 16-byte vectors a thread of the lane
             layout runs and loads in each launch regime, ``LAUNCH_CONFIG``'s keys.
     """
-
-    supported_archs: list[int] = [89, 90]
 
     @classmethod
     def refusal(cls, call: FP8QuantCall) -> str | None:
@@ -262,83 +244,45 @@ class FP8QuantKernel(Kernel, FP8QuantFwdInterface):
             return reason
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: FP8QuantCall) -> Entry:
-        return call, lambda: cls(
-            call.k,
-            call.group_size,
-            call.eps,
-            call.dtype,
-            bool(call.use_ue8m0),
-            call.scale_dtype,
-            call.inplace,
-        )
+    def __init__(self, call: FP8QuantCall, config: dict | None = None):
+        super().__init__(call, config)
+        self.use_ue8m0 = bool(call.use_ue8m0)
+        self.e8m0 = call.scale_dtype == torch.float8_e8m0fnu
 
-    def __init__(
-        self,
-        k: int,
-        group_size: int,
-        eps: float,
-        dtype: torch.dtype,
-        use_ue8m0: bool = False,
-        scale_dtype: torch.dtype = torch.float32,
-        inplace: bool = False,
-        config: dict | None = None,
-    ):
-        super().__init__()
-        self.k = k
-        self.group_size = group_size
-        self.eps = eps
-        self.dtype = dtype
-        self.use_ue8m0 = use_ue8m0
-        self.scale_dtype = scale_dtype
-        self.e8m0 = scale_dtype == torch.float8_e8m0fnu
-        self.inplace = inplace
-        self.init_config(config)
-
-    @property
-    def default_config(self) -> dict:
-        return dict(LAUNCH_CONFIG)
+    @staticmethod
+    def _groups(call: FP8QuantCall) -> tuple[int, int]:
+        return call.k, call.group_size
 
     def forward(
         self, input_tensor: torch.Tensor, out_q: torch.Tensor | None
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         regime = launch_regime(input_tensor)
-        if self.inplace:
-            write_in_place(
-                input_tensor,
-                self.k,
-                self.group_size,
-                lambda rows, row_groups, row_stride: self.program(
-                    self._compile_fake, regime, row_groups, row_stride
-                )(rows),
-            )
+        if self.call.inplace:
+            self._fake_quantize(input_tensor, regime)
             return None, None
-        groups = input_tensor.numel() // self.group_size
+        groups = input_tensor.numel() // self.group
         q = torch.empty_like(input_tensor, dtype=torch.float8_e4m3fn) if out_q is None else out_q
         scale = torch.empty(
-            (*input_tensor.shape[:-1], self.k // self.group_size),
-            dtype=self.scale_dtype,
+            (*input_tensor.shape[:-1], self.width // self.group),
+            dtype=self.call.scale_dtype,
             device=input_tensor.device,
         )
         self.program(self._compile, regime)(
-            input_tensor.view(groups, self.group_size),
+            input_tensor.view(groups, self.group),
             (scale.view(torch.uint8) if self.e8m0 else scale).view(groups),
-            q.view(groups, self.group_size),
+            q.view(groups, self.group),
         )
         return q, scale
 
     def _compile(self, cfg: dict, regime: str):
         """The program of config *cfg* for a launch in *regime*."""
-        threads, block_m = launch_shape(cfg, regime, self.group_size, self.dtype.itemsize)
+        threads, block_m = self._launch_shape(cfg, regime)
         return _fp8_quant_kernel(
-            self.group_size, self.dtype_str, threads, self.eps, self.use_ue8m0, self.e8m0
+            self.group, self.dtype_str, threads, self.call.eps, self.use_ue8m0, self.e8m0
         )(block_m)
 
     def _compile_fake(self, cfg: dict, regime: str, row_groups: int, row_stride: int):
-        """The in-place program of config *cfg* in *regime* over rows of *row_groups* groups,
-        *row_stride* elements apart."""
-        threads, block_m = launch_shape(cfg, regime, self.group_size, self.dtype.itemsize)
+        threads, block_m = self._launch_shape(cfg, regime)
         return _fp8_fake_quant_kernel(
-            self.group_size, self.dtype_str, threads, self.eps, row_groups, row_stride
+            self.group, self.dtype_str, threads, self.call.eps, row_groups, row_stride
         )(block_m)

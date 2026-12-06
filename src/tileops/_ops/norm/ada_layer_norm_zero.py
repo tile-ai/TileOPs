@@ -5,14 +5,14 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.norm import AdaLayerNormZeroHeldKernel, AdaLayerNormZeroKernel
-from tileops._kernels.norm.call_spec import AdaLayerNormZeroFwdInterface, LayerNormCall
-from tileops._ops.op_base import Op
+from tileops._kernels.norm.call_spec import AdaLayerNormZeroFwdInterface
+from tileops._ops.norm._layer_norm_base import _LayerNormFamilyOp
 from tileops.backend import Target
 
 __all__ = ["AdaLayerNormZeroFwdOp"]
 
 
-class AdaLayerNormZeroFwdOp(Op):
+class AdaLayerNormZeroFwdOp(_LayerNormFamilyOp):
     """Adaptive Layer Normalization-Zero (AdaLN-Zero) operator.
 
     Applies layer normalization with per-token adaptive scale, shift, and
@@ -78,18 +78,4 @@ class AdaLayerNormZeroFwdOp(Op):
         Raises:
             ValueError: Dtypes or shapes disagree. Raised by the generated signature checks.
         """
-        x = x.contiguous()
-        scale = scale.contiguous()
-        shift = shift.contiguous()
-        gate = gate.contiguous()
-        kernel = self.kernel_for(
-            "ada_layer_norm",
-            lambda: LayerNormCall(
-                device=x.device,
-                n=x.shape[-1],
-                eps=self.eps,
-                dtype=x.dtype,
-                rows=x.numel() // x.shape[-1],
-            ),
-        )
-        return kernel(x, scale, shift, gate)
+        return self._launch(x.shape[-1], x, scale, shift, gate)

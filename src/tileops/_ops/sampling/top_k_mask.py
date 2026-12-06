@@ -6,13 +6,13 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sampling import SamplingCall, TopKMaskFwdInterface, TopKMaskFwdKernel
-from tileops._ops.op_base import Op
+from tileops._kernels.sampling import TopKMaskFwdInterface, TopKMaskFwdKernel
+from tileops._ops.sampling._base import _RowSamplingOp
 
 __all__ = ["TopKMaskFwdOp"]
 
 
-class TopKMaskFwdOp(Op):
+class TopKMaskFwdOp(_RowSamplingOp):
     """Top-k logit filter: keeps the ``top_k[b]`` largest logits of row ``b``, the rest ``-inf``.
 
     It returns the filtered logits for sampling, where ``TopKSelectFwdOp`` and
@@ -43,13 +43,4 @@ class TopKMaskFwdOp(Op):
         Returns:
             ``[B, V]`` logits of ``logits``' dtype, ``-inf`` where masked.
         """
-        logits = logits.contiguous()
-        top_k = top_k.contiguous()
-        batch, vocab = logits.shape
-        kernel = self.kernel_for(
-            "top_k_mask_fwd",
-            lambda: SamplingCall(
-                device=logits.device, batch=batch, vocab=vocab, dtype=logits.dtype
-            ),
-        )
-        return kernel(logits, top_k)
+        return self._launch(logits, top_k)

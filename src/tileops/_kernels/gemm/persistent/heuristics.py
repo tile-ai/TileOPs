@@ -14,6 +14,7 @@ from tileops._kernels.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
     WGMMA_ROWS,
 )
+from tileops._kernels.tiling import align_up
 
 __all__ = [
     "ACTIVATIONS",
@@ -996,6 +997,6 @@ def dense_block_n(rows: int, cols: int, fused: bool, sm_count: int) -> int:
 
     def fill(width: int) -> float:
         tiles = -(-rows // 128) * -(-cols // (width // 2 if fused else width))
-        return tiles / (-(-tiles // sm_count) * sm_count)
+        return tiles / align_up(tiles, sm_count)
 
     return max((192, 224, 256), key=lambda width: (fill(width), width))

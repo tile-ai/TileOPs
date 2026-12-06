@@ -7,16 +7,15 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.sampling import (
-    SamplingCall,
     SamplingFromProbsFwdInterface,
     SamplingFromProbsFwdKernel,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.sampling._base import _RowSamplingOp
 
 __all__ = ["SamplingFromProbsFwdOp"]
 
 
-class SamplingFromProbsFwdOp(Op):
+class SamplingFromProbsFwdOp(_RowSamplingOp):
     """Categorical draw: one index per row, with probability proportional to ``probs[b]``.
 
     The row need not sum to 1: the draw is scaled by the row's total. A zero-weight token is
@@ -51,12 +50,4 @@ class SamplingFromProbsFwdOp(Op):
         Returns:
             ``[B]`` int32 drawn indices.
         """
-        probs = probs.contiguous()
-        seed = seed.contiguous()
-        offset = offset.contiguous()
-        batch, vocab = probs.shape
-        kernel = self.kernel_for(
-            "sampling_from_probs",
-            lambda: SamplingCall(device=probs.device, batch=batch, vocab=vocab, dtype=probs.dtype),
-        )
-        return kernel(probs, seed, offset)
+        return self._launch(probs, seed, offset)

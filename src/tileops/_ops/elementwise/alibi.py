@@ -8,12 +8,11 @@ import torch
 from tileops._kernels.elementwise import AlibiFwdKernel
 from tileops._kernels.elementwise.call_spec import AlibiCall, AlibiFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops._signature_codegen import tensorless_device
-from tileops._ops.op_base import Op
+from tileops._ops.elementwise._base import _GeneratorOp
 from tileops.backend import Target
 
 
-class AlibiFwdOp(Op):
+class AlibiFwdOp(_GeneratorOp):
     """ALiBi position encoding: bias[h, i, j] = -slope_h * |i - j|.
 
     Generates the full (num_heads, seq_len, seq_len) bias tensor.
@@ -29,6 +28,8 @@ class AlibiFwdOp(Op):
 
     kernel_types = {"alibi": AlibiFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"alibi": AlibiFwdInterface}
+
+    _call_type = AlibiCall
 
     def __init__(
         self,
@@ -64,14 +65,4 @@ class AlibiFwdOp(Op):
             A new tensor in ``out_dtype``,
             $[\\text{num\\_heads} \\times \\text{seq\\_len} \\times \\text{seq\\_len}]$.
         """
-        kernel = self.kernel_for(
-            "alibi",
-            lambda: AlibiCall(
-                device=tensorless_device(self),
-                seq_len=self.seq_len,
-                num_heads=self.num_heads,
-                dtype=self.out_dtype,
-            ),
-        )
-        out = kernel()
-        return out if out.dtype == self.out_dtype else out.to(self.out_dtype)
+        return self._generate(seq_len=self.seq_len, num_heads=self.num_heads)

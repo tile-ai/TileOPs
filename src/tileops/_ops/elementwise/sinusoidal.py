@@ -8,12 +8,11 @@ import torch
 from tileops._kernels.elementwise import SinusoidalFwdKernel
 from tileops._kernels.elementwise.call_spec import SinusoidalCall, SinusoidalFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops._signature_codegen import tensorless_device
-from tileops._ops.op_base import Op
+from tileops._ops.elementwise._base import _GeneratorOp
 from tileops.backend import Target
 
 
-class SinusoidalFwdOp(Op):
+class SinusoidalFwdOp(_GeneratorOp):
     """Sinusoidal positional encoding from "Attention Is All You Need".
 
     Generates the full (seq_len, d_model) encoding tensor.
@@ -31,6 +30,8 @@ class SinusoidalFwdOp(Op):
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "sinusoidal": SinusoidalFwdInterface
     }
+
+    _call_type = SinusoidalCall
 
     def __init__(
         self,
@@ -65,14 +66,4 @@ class SinusoidalFwdOp(Op):
         Returns:
             A new tensor $[\\text{seq\\_len} \\times \\text{d\\_model}]$ in ``out_dtype``.
         """
-        kernel = self.kernel_for(
-            "sinusoidal",
-            lambda: SinusoidalCall(
-                device=tensorless_device(self),
-                seq_len=self.seq_len,
-                d_model=self.d_model,
-                dtype=self.out_dtype,
-            ),
-        )
-        out = kernel()
-        return out if out.dtype == self.out_dtype else out.to(self.out_dtype)
+        return self._generate(seq_len=self.seq_len, d_model=self.d_model)

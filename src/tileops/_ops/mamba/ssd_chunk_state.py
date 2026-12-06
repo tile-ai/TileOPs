@@ -83,11 +83,7 @@ class SSDChunkStateFwdOp(Op):
         dt = dt.contiguous()
         dA_cumsum = dA_cumsum.contiguous()
 
-        if seq_idx is None:
-            # The kernel built for this call has no seq_idx branch, so this
-            # buffer only fills the argument slot and is never read.
-            seq_idx = x.new_empty(batch, seq_len, dtype=torch.int32)
-        else:
+        if seq_idx is not None:
             seq_idx = seq_idx.contiguous()
 
         return kernel(x, B, dt, dA_cumsum, seq_idx)

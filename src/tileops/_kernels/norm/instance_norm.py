@@ -47,7 +47,22 @@ __all__ = [
 ]
 
 
-class InstanceNormKernel(GroupNormKernel, InstanceNormFwdInterface):
+class _RunningStatsSlots:
+    """The five inputs ``InstanceNormFwdOp`` passes, for a GroupNorm kernel that reads neither
+    running statistic."""
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        running_mean: torch.Tensor | None = None,
+        running_var: torch.Tensor | None = None,
+        weight: torch.Tensor | None = None,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return super().forward(x, weight, bias)
+
+
+class InstanceNormKernel(_RunningStatsSlots, GroupNormKernel, InstanceNormFwdInterface):
     """InstanceNorm forward kernel with a per-channel affine.
 
     GroupNorm's kernel with ``num_groups=C`` and ``channels_per_group=1``. The running
@@ -60,18 +75,10 @@ class InstanceNormKernel(GroupNormKernel, InstanceNormFwdInterface):
         identity = (call.spatial, call.eps, call.dtype, call.c)
         return identity, lambda: cls(*identity, channels_per_group=1)
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        running_mean: torch.Tensor | None = None,
-        running_var: torch.Tensor | None = None,
-        weight: torch.Tensor | None = None,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        return super().forward(x, weight, bias)
 
-
-class InstanceNormNoAffineKernel(GroupNormNoAffineKernel, InstanceNormFwdInterface):
+class InstanceNormNoAffineKernel(
+    _RunningStatsSlots, GroupNormNoAffineKernel, InstanceNormFwdInterface
+):
     """InstanceNorm forward kernel without affine scale/shift.
 
     GroupNorm's no-affine kernel with ``G = C``. The running statistics and the affine
@@ -82,16 +89,6 @@ class InstanceNormNoAffineKernel(GroupNormNoAffineKernel, InstanceNormFwdInterfa
     def entry_for(cls, call: BatchNormCall) -> Entry:
         identity = (call.spatial, call.eps, call.dtype)
         return identity, lambda: cls(*identity)
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        running_mean: torch.Tensor | None = None,
-        running_var: torch.Tensor | None = None,
-        weight: torch.Tensor | None = None,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        return super().forward(x, weight, bias)
 
 
 def _divides_first(n, dtype):
@@ -453,17 +450,6 @@ class _InstanceNormTrainKernel(GroupNormNoAffineKernel, InstanceNormTrainFwdInte
     channel and ``block_m`` of its samples. ``running_mean[c]`` and ``running_var[c]`` move as in ``torch.nn.functional.instance_norm``: the batch mean of
     each instance's ``momentum`` update, unbiased variance, rounded to the input's dtype.
     An absent ``weight`` or ``bias`` is an identity the program applies itself.
-
-    Args:
-        N: Batch size.
-        C: Number of channels.
-        D: Elements per instance, ``prod(spatial)``; above one.
-        eps: Epsilon for numerical stability.
-        momentum: Weight of an instance's statistics in its update.
-        dtype: Data type (float32, float16, or bfloat16).
-        has_weight: Whether ``weight`` is passed.
-        has_bias: Whether ``bias`` is passed.
-        config: Optional tile config dict.
     """
 
     # Threads a block of several rows may take.
@@ -505,27 +491,18 @@ class _InstanceNormTrainKernel(GroupNormNoAffineKernel, InstanceNormTrainFwdInte
             call.has_weight,
             call.has_bias,
         )
-        return identity, lambda: cls(*identity)
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        N: int,
-        C: int,
-        D: int,
-        eps: float,
-        momentum: float,
-        dtype: torch.dtype,
-        has_weight: bool,
-        has_bias: bool,
-        config: dict | None = None,
-    ):
-        self.N = N
-        self.C = C
-        self.momentum = momentum
-        self.has_weight = has_weight
-        self.has_bias = has_bias
-        self.block_m = self._block_m(N, D, dtype)
-        super().__init__(D, eps, dtype, config=config)
+    def __init__(self, call: BatchNormCall):
+        """Build for *call*'s batch, channels, instance length (``prod(spatial)``, above one),
+        eps, momentum, dtype and affine presence; it reads no other field."""
+        self.N = call.n
+        self.C = call.c
+        self.momentum = call.momentum
+        self.has_weight = call.has_weight
+        self.has_bias = call.has_bias
+        self.block_m = self._block_m(call.n, call.spatial, call.dtype)
+        super().__init__(call.spatial, call.eps, call.dtype)
 
     @property
     def default_config(self) -> dict:
@@ -554,10 +531,10 @@ class _InstanceNormTrainKernel(GroupNormNoAffineKernel, InstanceNormTrainFwdInte
             placeholder = torch.empty(self.C, dtype=x.dtype, device=x.device)
             weight = placeholder if weight is None else weight
             bias = placeholder if bias is None else bias
-        warp_vec = self._warp_row_vector()
         shape = x.shape
-        if warp_vec is not None:
-            x = x.reshape(-1, self.D)
+        x = x.view(self.N, self.C, self.D)
+        if self._warp_row_vector() is not None:
+            x = x.view(-1, self.D)
         splits = -(-self.N // self.block_m)
         partial = torch.empty((splits, 4, self.C), dtype=torch.float32, device=x.device)
         program = self.program(self._compile_normalize)
@@ -592,14 +569,14 @@ class _InstanceNormTrainKernel(GroupNormNoAffineKernel, InstanceNormTrainFwdInte
         """Normalize *x* by its instance statistics and update the running ones in place.
 
         Args:
-            x: Input of shape ``(N, C, D)``, contiguous, on a CUDA device.
+            x: Input of shape ``(N, C, *spatial)``, contiguous, on a CUDA device.
             running_mean: ``float32`` running mean of shape $[C]$, contiguous; updated.
             running_var: ``float32`` running variance of shape $[C]$, contiguous; updated.
             weight: Affine scale of shape $[C]$, or ``None``, as built.
             bias: Affine shift of shape $[C]$, or ``None``, as built.
 
         Returns:
-            Tensor of shape ``(N, C, D)``.
+            Tensor shaped like *x*.
         """
         return self._normalize(x, running_mean, running_var, weight, bias)[0]
 
@@ -630,8 +607,8 @@ class InstanceNormFwdTrainKernel(_InstanceNormTrainKernel):
         # The region replaces GroupNormNoAffineKernel's: an instance-norm call is no group-norm one.
         return None
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, call: BatchNormCall):
+        super().__init__(call)
         self.program(self._compile_stats)
 
     def _compile_stats(self, cfg: dict):

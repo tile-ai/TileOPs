@@ -11,12 +11,12 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import WARPGROUP_THREADS
 from tileops._kernels.elementwise._division import quartered_fdiv
 from tileops._kernels.elementwise._erf import erf
 from tileops._kernels.elementwise.activations import _silu
-from tileops._kernels.gemm.dense import wgmma_acc_layout
+from tileops._kernels.gemm.common import wgmma_acc_layout
 from tileops._kernels.gemm.persistent.heuristics import (
     ACTIVATIONS,
     CONFIG_KEYS,
@@ -1086,7 +1086,7 @@ def _grouped_gemm_kernel(spec: GroupedGEMMSpec):
         headers.append("approx_math.h")
     if spec.vector_row_store:
         headers.append("streaming_load.h")  # copy16
-    compile_flags = [*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"]
+    compile_flags = [*CUDA_BF16_COMPILE_FLAGS]
     if headers:
         compile_flags += csrc_include(*headers)
 

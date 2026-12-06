@@ -11,9 +11,8 @@ read as declared.
 """
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from math import prod
-from typing import ClassVar
 
 import tilelang
 import tilelang.language as T
@@ -476,12 +475,12 @@ class LogicalReduceKernel(
 
     general: bool = True
 
-    def __init__(self, *args, config: dict | None = None, **kwargs):
+    def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.N = prod(self.shape[a] for a in self.reduce_axes)
         self.M = prod(self.shape) // self.N
         self._scalar_dtype, self._components = _SCALAR_VIEWS.get(self.dtype, (self.dtype, 1))
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -604,21 +603,19 @@ class LogicalReduceEdgeFusedKernel(
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"logical_reduce_edge_two_pass"})
 
-    # The pass runs one block per kept column and has no other parallelism: the fewest
-    # kept columns that fill the device, per calibrated board; none elsewhere.
-    _FUSED_MIN_KEPT: ClassVar[Mapping[str, int]] = {"h200": 32}
-
     @classmethod
     def refusal(cls, call: LogicalReduceCall) -> "str | None":
         kept = call.edge_kept
-        least = cls._FUSED_MIN_KEPT.get(call.calibration, math.inf)
+        # The pass runs one block per kept column and has no other parallelism: the fewest
+        # kept columns that fill the device, per calibrated board; none elsewhere.
+        least = {"h200": 32}.get(call.calibration, math.inf)
         if 0 < kept < least:
             return f"fuses at least {least} kept positions on this board, got {kept}"
         return super().refusal(call)
 
-    def __init__(self, *args, config: dict | None = None, **kwargs):
+    def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

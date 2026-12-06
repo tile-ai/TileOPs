@@ -4,7 +4,8 @@
 import torch
 
 from tileops._kernels.gemm.call_spec import GEMMCall, GEMMFwdInterface
-from tileops._kernels.gemm.dense import GEMMTMAKernel, _tma_misalignment
+from tileops._kernels.gemm.common import tma_misalignment
+from tileops._kernels.gemm.dense import GEMMTMAKernel
 from tileops._kernels.gemm.persistent.heuristics import GEMMType, dense_block_n
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
 from tileops._kernels.gemm.persistent.wrapper import TemplateKernel
@@ -40,7 +41,7 @@ class GEMMSiLUAndMulKernel(TemplateKernel, GEMMFwdInterface):
         min_rows = 2048
         if call.m < min_rows:
             return f"the unfused GEMM and activation pass are faster below {min_rows} rows"
-        misaligned = _tma_misalignment(call.m, call.n, call.k, call.dtype, False, True)
+        misaligned = tma_misalignment(call.m, call.n, call.k, call.dtype, False, True)
         if misaligned:
             return misaligned
         plain = GEMMTMAKernel.selected_config(call.m, call.n, call.k, False, True, call.dtype, call)

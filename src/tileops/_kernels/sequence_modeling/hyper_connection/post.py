@@ -9,7 +9,7 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
     HyperConnectionPostCall,
     HyperConnectionPostFwdInterface,
@@ -119,11 +119,7 @@ class HyperConnectionPostKernel(Kernel, HyperConnectionPostFwdInterface):
     thread several runs, a small one a single run over more CTAs.
 
     Args:
-        n: Residual streams.
-        c: Columns of a stream.
-        mix_dtype: Torch dtype of ``post_layer_mix`` and ``comb_res_mix``.
-        config: Optional dict with the lanes of a CTA and the runs a thread holds in each
-            launch regime, ``default_config``'s keys.
+        call: The mix; ``HyperConnectionPostCall`` states its fields.
     """
 
     supported_archs: list[int] = [80, 89, 90]
@@ -143,19 +139,15 @@ class HyperConnectionPostKernel(Kernel, HyperConnectionPostFwdInterface):
             )
         return super().refusal(call)
 
-    @classmethod
-    def entry_for(cls, call: HyperConnectionPostCall) -> Entry:
-        return call, lambda: cls(call.n, call.c, call.mix_dtype)
-
-    def __init__(self, n: int, c: int, mix_dtype: torch.dtype, config: dict | None = None):
+    def __init__(self, call: HyperConnectionPostCall):
         super().__init__()
-        self.n = n
-        self.c = c
-        self.mix_dtype = mix_dtype
+        self.n = call.n
+        self.c = call.c
+        self.mix_dtype = call.mix_dtype
         # Elements of the 16-byte bfloat16 vector a run spans, or the widest power of two
         # dividing c.
-        self.vector = math.gcd(c, VECTOR_ACCESS_BYTES // 2)
-        self.init_config(config)
+        self.vector = math.gcd(call.c, VECTOR_ACCESS_BYTES // 2)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:

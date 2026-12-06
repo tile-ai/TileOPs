@@ -26,7 +26,7 @@ from tileops._kernels.constants import (
     MAX_GRID_YZ_BLOCKS,
     VECTOR_ACCESS_BYTES,
 )
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._utils import WARP_LANES
 
 __all__ = [
@@ -552,46 +552,12 @@ class _RoPEPositionsKernel(Kernel):
     supported_archs: list[int] = [80, 86, 89, 90]
     _NEOX: bool
 
-    @classmethod
-    def entry_for(cls, call: RoPECall) -> Entry:
-        return call, lambda: cls(
-            call.query_heads,
-            call.key_heads,
-            call.head_size,
-            call.rotary_dim,
-            call.max_position,
-            call.dtype,
-            position_dtype=call.position_dtype,
-            offset_dtype=call.offset_dtype,
-            row_strides=call.row_strides,
-            **cls._device_terms(call),
-        )
-
-    @classmethod
-    def _device_terms(cls, call: RoPECall) -> dict:
-        """The constructor's keyword arguments that come from *call*'s device facts."""
-        return {
-            "resident_threads": call.sm_count * call.threads_per_sm,
-            "sm_count": call.sm_count,
-        }
-
-    def __init__(
-        self,
-        query_heads: int,
-        key_heads: int,
-        head_size: int,
-        rotary_dim: int,
-        max_position: int,
-        dtype: torch.dtype,
-        config: dict | None = None,
-        *,
-        position_dtype: torch.dtype = torch.int64,
-        offset_dtype: torch.dtype | None = None,
-        row_strides: tuple[int, int] | None = None,
-        resident_threads: int = 0,
-        sm_count: int = 0,
-    ):
-        super().__init__()
+    def __init__(self, call: RoPECall) -> None:
+        super().__init__(device_index=call.device_index)
+        query_heads, key_heads, head_size = call.query_heads, call.key_heads, call.head_size
+        rotary_dim, max_position, dtype = call.rotary_dim, call.max_position, call.dtype
+        position_dtype, offset_dtype = call.position_dtype, call.offset_dtype
+        row_strides = call.row_strides
         if rotary_dim <= 0 or rotary_dim % 2 != 0 or rotary_dim > head_size:
             raise ValueError("rotary_dim must be positive, even, and <= head_size")
         if query_heads <= 0 or key_heads < 0:
@@ -618,8 +584,9 @@ class _RoPEPositionsKernel(Kernel):
             copying = 0
         heads, head_units = query_heads + key_heads, rotating + copying
         self._token_units = heads * head_units
-        self._resident_threads = resident_threads
-        self._sm_count = sm_count
+        target = self.build_target
+        self._resident_threads = target.sm_count * target.threads_per_sm
+        self._sm_count = target.sm_count
         # The parts a wide program can split a token into: whole heads within one block, and
         # no more parts than the grid's second dimension holds.
         self._wide_parts = [
@@ -643,7 +610,7 @@ class _RoPEPositionsKernel(Kernel):
             self.inplace,
             *(row_strides or (0, 0)),
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -745,23 +712,15 @@ class _RoPEStagedRowsKernel(_RoPEPositionsKernel):
             )
         return super().refusal(call)
 
-    @classmethod
-    def _device_terms(cls, call: RoPECall) -> dict:
-        row = cls._row_bytes(call)
-        share = -(-call.smem_per_sm // call.threads_per_sm // VECTOR_ACCESS_BYTES)
+    def __init__(self, call: RoPECall) -> None:
+        super().__init__(call)
+        target = self.build_target
+        row = self._row_bytes(call)
+        share = -(-target.smem_per_sm // target.threads_per_sm // VECTOR_ACCESS_BYTES)
         warp_bytes = share * VECTOR_ACCESS_BYTES * WARP_LANES
-        threads = min(MAX_BLOCK_THREADS, -(-row // warp_bytes) * WARP_LANES)
-        per_sm = min(call.threads_per_sm // threads, call.smem_per_sm // row)
-        return {
-            **super()._device_terms(call),
-            "staged_threads": threads,
-            "wave_rows": call.sm_count * per_sm,
-        }
-
-    def __init__(self, *args, staged_threads: int, wave_rows: int, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._staged_threads = staged_threads
-        self._wave_rows = wave_rows
+        self._staged_threads = min(MAX_BLOCK_THREADS, -(-row // warp_bytes) * WARP_LANES)
+        per_sm = min(target.threads_per_sm // self._staged_threads, target.smem_per_sm // row)
+        self._wave_rows = target.sm_count * per_sm
 
     def _shape(self, tokens: int) -> int | None:
         """``None`` for a call whose rows (a query row and a key row a token) outnumber one
@@ -1184,51 +1143,11 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    @classmethod
-    def entry_for(cls, call: RoPECosSinCall) -> Entry:
-        return call, lambda: cls(
-            call.heads,
-            call.head_dim,
-            call.rotary_half,
-            call.dtype,
-            call.cos_dtype,
-            call.sin_dtype,
-            interleaved=call.interleaved,
-            inplace=call.inplace,
-            seqlens_dtype=call.seqlens_dtype,
-            offset_dtype=call.offset_dtype,
-            resident_threads=call.sm_count * call.threads_per_sm,
-        )
-
-    def __init__(
-        self,
-        heads: int,
-        head_dim: int,
-        rotary_half: int,
-        dtype: torch.dtype,
-        cos_dtype: torch.dtype,
-        sin_dtype: torch.dtype,
-        config: dict | None = None,
-        *,
-        interleaved: bool = False,
-        inplace: bool = False,
-        seqlens_dtype: torch.dtype | None = None,
-        offset_dtype: torch.dtype | None = None,
-        resident_threads: int = 0,
-    ):
-        super().__init__()
-        self.heads = heads
-        self.head_dim = head_dim
-        self.rotary_half = rotary_half
-        self.dtype = dtype
-        self.cos_dtype = cos_dtype
-        self.sin_dtype = sin_dtype
-        self.interleaved = interleaved
-        self.inplace = inplace
-        self.seqlens_dtype = seqlens_dtype
-        self.offset_dtype = offset_dtype
-        self._resident_threads = resident_threads
-        self.init_config(config)
+    def __init__(self, call: RoPECosSinCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.call = call
+        self.dtype = call.dtype
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -1243,7 +1162,8 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         cu_seqlens: torch.Tensor | None,
         seqlen_offsets: int | torch.Tensor,
     ) -> torch.Tensor:
-        y = x if self.inplace else torch.empty(x.shape, dtype=x.dtype, device=x.device)
+        call = self.call
+        y = x if call.inplace else torch.empty(x.shape, dtype=x.dtype, device=x.device)
         packed = cu_seqlens is not None
         # Dense x is (b, s, h, c); packed x is (t, h, c), addressed as b = 0, i = t.
         x_strides = (0, *x.stride()) if packed else x.stride()
@@ -1252,9 +1172,9 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         lanes = VECTOR_ACCESS_BYTES // self.dtype.itemsize
         vec = 1
         if unit_columns:
-            vec = math.gcd(lanes, self.rotary_half, self.head_dim, *x_strides[:3], *y_strides[:3])
-        copied = 0 if self.inplace else self.head_dim - 2 * self.rotary_half
-        head_units = self.rotary_half // vec + copied // vec
+            vec = math.gcd(lanes, call.rotary_half, call.head_dim, *x_strides[:3], *y_strides[:3])
+        copied = 0 if call.inplace else call.head_dim - 2 * call.rotary_half
+        head_units = call.rotary_half // vec + copied // vec
         tokens = x.shape[0] if packed else x.shape[0] * x.shape[1]
         # One head a thread where the units fill at most half the resident threads, as in
         # `_RoPEPositionsKernel.forward`. A dense call whose every unit already moves two
@@ -1263,9 +1183,10 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         # lengthens each thread's wait on its loads. Up to that count, two heads halve the
         # grid the resident blocks must hold. A packed thread's search for its sequence is
         # shared by its heads, so packed calls keep two.
-        units = tokens * self.heads * head_units
+        units = tokens * call.heads * head_units
         full = not packed and vec == lanes and copied == 0
-        resident = self._resident_threads
+        target = self.build_target
+        resident = target.sm_count * target.threads_per_sm
         wide = 2 * units <= resident or (full and units > resident)
         # Strides known at compile time shorten a one-head thread's address arithmetic, most of
         # its instructions.
@@ -1310,17 +1231,18 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
     def _compile(self, cfg: dict, vec: int, unit_columns: bool, wide: bool, contiguous: bool):
         """The program ``forward`` launches for *vec*-wide vectors, compiled from *cfg*;
         *wide* gives each thread one head and *contiguous* derives its strides from the call."""
+        call = self.call
         kernel = _rope_cos_sin_kernel(
-            self.heads,
-            self.head_dim,
-            self.rotary_half,
-            self.interleaved,
-            self.inplace,
+            call.heads,
+            call.head_dim,
+            call.rotary_half,
+            call.interleaved,
+            call.inplace,
             self.dtype_str,
-            self.dtype_to_str(self.cos_dtype),
-            self.dtype_to_str(self.sin_dtype),
-            None if self.seqlens_dtype is None else self.dtype_to_str(self.seqlens_dtype),
-            None if self.offset_dtype is None else self.dtype_to_str(self.offset_dtype),
+            self.dtype_to_str(call.cos_dtype),
+            self.dtype_to_str(call.sin_dtype),
+            None if call.seqlens_dtype is None else self.dtype_to_str(call.seqlens_dtype),
+            None if call.offset_dtype is None else self.dtype_to_str(call.offset_dtype),
             vec,
             unit_columns,
             contiguous,

@@ -11,9 +11,8 @@ import torch
 
 from tests.manifest_calls import implemented_ops, smallest_call
 from tileops.backend import registered_targets
-from tileops.manifest import load_adts, load_manifest, load_workloads
+from tileops.manifest import entry_plan, load_adts, load_manifest, load_workloads
 from tileops.manifest._expr import names, parse
-from tileops.manifest._plan import entry_plan
 from tileops.manifest._values import ADTValue
 from workloads.device import run_device
 

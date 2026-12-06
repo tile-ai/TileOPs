@@ -126,7 +126,7 @@ class ClampTensorFwdKernel(MultiInputElementwiseKernel, ClampTensorFwdInterface)
     def entry_for(cls, call: ClampTensorCall) -> Entry:
         return call, lambda: cls(call.n_total, call.dtype, call.has_min, call.has_max)
 
-    def __init__(self, N_total, dtype, has_min, has_max, config=None):
+    def __init__(self, N_total, dtype, has_min, has_max):
         if not (has_min or has_max):
             raise ValueError("ClampTensorFwdKernel requires has_min or has_max to be True")
         self.has_min = bool(has_min)
@@ -136,7 +136,7 @@ class ClampTensorFwdKernel(MultiInputElementwiseKernel, ClampTensorFwdInterface)
             *((("lo", "tile"),) if self.has_min else ()),
             *((("hi", "tile"),) if self.has_max else ()),
         )
-        super().__init__(N_total, dtype, config=config)
+        super().__init__(N_total, dtype)
 
     _builder = staticmethod(_make_clamp_tensor_kernel)
 

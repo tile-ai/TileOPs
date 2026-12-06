@@ -8,21 +8,16 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.moe import (
-    MGroupedGEMMFP8Call,
     MGroupedGEMMFP8FwdInterface,
     MoEGroupedGEMMFP8Kernel,
     MoEGroupedGEMMFP8MMAKernel,
 )
-from tileops._ops.moe.contracts import ContiguousLayoutSpec, MaskedLayoutSpec, layout_call_fields
-from tileops._ops.moe.staged import MoELayoutRowsRoofline
-from tileops._ops.op_base import Op
-from tileops._perf.profile import tensor_core_roof
-from tileops.backend import Target
+from tileops._ops.moe._scaled_grouped_gemm import _ScaledGroupedGEMMOp
 
 __all__ = ["MoEGroupedGEMMFP8FwdOp"]
 
 
-class MoEGroupedGEMMFP8FwdOp(MoELayoutRowsRoofline, Op):
+class MoEGroupedGEMMFP8FwdOp(_ScaledGroupedGEMMOp):
     """Block-scaled FP8 GEMM per expert over its rows: ``out[rows of g] = a[rows of g] @ b[g]^T``.
 
     ``b`` is ``[E, N, K]`` and ``a`` holds the expert rows, both ``float8_e4m3fn``. ``a_scale``
@@ -51,27 +46,6 @@ class MoEGroupedGEMMFP8FwdOp(MoELayoutRowsRoofline, Op):
         "grouped_gemm_fp8": MGroupedGEMMFP8FwdInterface
     }
 
-    def __init__(
-        self,
-        layout: ContiguousLayoutSpec | MaskedLayoutSpec,
-        *,
-        target: Target = None,
-    ) -> None:
-        """Fix the expert layout.
-
-        Args:
-            layout: The masked slab capacity ``max_m`` each expert's rows are padded to, or
-                the packing and metadata of contiguous expert rows.
-            target: Which set of kernels serves this op — a target name, ``BUILTIN``
-                for the in-tree kernels, or ``None`` to decide from the input device.
-        """
-        self.layout = layout
-        super().__init__(target=target)
-
-    def roof_key(self) -> str:
-        """FLOPs are FP8 matmul contractions; priced on tensor cores."""
-        return tensor_core_roof(torch.float8_e4m3fn)
-
     def forward(
         self,
         a: torch.Tensor,
@@ -99,20 +73,18 @@ class MoEGroupedGEMMFP8FwdOp(MoELayoutRowsRoofline, Op):
             ``a``'s shape with ``N`` columns in ``bfloat16``; the rows no expert owns are
             undefined.
         """
-        a_scale, b_scale = a_scale.contiguous(), b_scale.contiguous()
+        return self._run(a, a_scale, b, b_scale, layout_metadata, out)
+
+    def _grouped_call(
+        self, a: torch.Tensor, a_scale: torch.Tensor, b: torch.Tensor, b_scale: torch.Tensor
+    ) -> dict[str, object]:
         num_experts, n, k = b.shape
-        kernel = self.kernel_for(
-            "grouped_gemm_fp8",
-            lambda: MGroupedGEMMFP8Call(
-                device=a.device,
-                **layout_call_fields(self.layout),
-                ab_dtype=a.dtype,
-                num_groups=num_experts,
-                m=a.numel() // k,
-                n=n,
-                k=k,
-                a_scale_shape=tuple(a_scale.shape),
-                b_scale_shape=tuple(b_scale.shape),
-            ),
-        )
-        return kernel(a, a_scale, b, b_scale, layout_metadata, out=out)
+        return {
+            "ab_dtype": a.dtype,
+            "num_groups": num_experts,
+            "m": a.numel() // k,
+            "n": n,
+            "k": k,
+            "a_scale_shape": tuple(a_scale.shape),
+            "b_scale_shape": tuple(b_scale.shape),
+        }

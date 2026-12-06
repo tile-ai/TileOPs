@@ -123,13 +123,6 @@ class _Fingerprint:
     or a ``hash()``, so the same supplier gives the same digest in every process.
     """
 
-    # Attributes ``Kernel`` sets for its device, its published generation (config and
-    # programs) and each launch's generation; none decides the inputs, and the config is what
-    # tuning writes.
-    _UNKEYED_ATTRIBUTES = frozenset(
-        {"device_index", "_generation", "_pinned", "_tune_pending", "_tune_requested"}
-    )
-
     def __init__(self) -> None:
         self._digest = hashlib.sha256()
         self._modules: set[str] = set()
@@ -328,8 +321,12 @@ class _Fingerprint:
             for name in (slots,) if isinstance(slots, str) else slots:
                 if hasattr(obj, name):
                     attributes.setdefault(name, getattr(obj, name))
+        # Attributes ``Kernel`` sets for its device, its published generation (config and
+        # programs) and each launch's generation; none decides the inputs, and the config is
+        # what tuning writes.
+        unkeyed = {"device_index", "_generation", "_pinned", "_tune_pending", "_tune_requested"}
         for name in sorted(attributes):
-            if isinstance(obj, Kernel) and name in self._UNKEYED_ATTRIBUTES:
+            if isinstance(obj, Kernel) and name in unkeyed:
                 continue
             self._add("attribute", name)
             self.value(attributes[name])
@@ -512,13 +509,11 @@ class _TuningRun:
     failures: list[BaseException] = dataclasses.field(default_factory=list)
 
 
-# The outcomes of a candidate TileLang skips.
-_SKIPPED = frozenset({"compile_error", "benchmark_error", "timeout"})
-
-
 def _warn_outcomes(configs: list[dict], record: _TuningRun) -> None:
     """Warn, from the tuning thread, for each candidate *record*'s outcomes mark skipped."""
-    skipped = [outcome for outcome in record.outcomes if outcome["status"] in _SKIPPED]
+    # The outcomes of a candidate TileLang skips.
+    skipped_outcomes = {"compile_error", "benchmark_error", "timeout"}
+    skipped = [outcome for outcome in record.outcomes if outcome["status"] in skipped_outcomes]
     for outcome in sorted(skipped, key=lambda outcome: outcome["index"]):
         config = configs[outcome["index"]]
         reason = record.errors.get(_candidate_key(config))

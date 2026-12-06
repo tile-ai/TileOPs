@@ -10,7 +10,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, SM90_REGISTERS
 from tileops._kernels.gemm.call_spec import (
     BMMCall,
@@ -20,6 +20,7 @@ from tileops._kernels.gemm.call_spec import (
     BMMFP8TransposeFwdInterface,
     BMMFwdInterface,
 )
+from tileops._kernels.gemm.common import GEMMOutputMixin, declared_strides
 from tileops._kernels.gemm.persistent.heuristics import GEMMType, legal_configs
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
 from tileops._kernels.gemm.persistent.wrapper import TemplateKernel
@@ -60,7 +61,7 @@ def _bmm_kernel(batch: int, m: int, n: int, k: int, dtype: str = "float16") -> C
     @tilelang.jit(
         out_idx=[],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _bmm_func(
         block_m: int = 128,
@@ -190,7 +191,7 @@ def _bmm_fp8_kernel(
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: False,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _bmm_fp8_func(
         block_m: int = 128,
@@ -296,7 +297,7 @@ def _bmm_fp8_persistent_kernel(
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _bmm_fp8_persistent_func(
         block_m: int = 128,
@@ -637,9 +638,10 @@ def _bmm_fp8_transpose_kernel(batch: int, rows: int, cols: int, dtype: str) -> C
     return _bmm_fp8_transpose_func
 
 
-def _declared_strides(t: torch.Tensor) -> tuple:
-    """The strides a program declares for *t*: none where it is contiguous, else its own."""
-    return () if t.is_contiguous() else t.stride()
+def _bmm_entry(cls: type, call: BMMCall) -> Entry:
+    """The entry for a kernel built from the call; the device index is in the identity."""
+    identity = (call.batch, call.m, call.n, call.k, call.dtype, call.device_index)
+    return identity, lambda: cls(call)
 
 
 class BMMKernel(Kernel, BMMFwdInterface):
@@ -666,38 +668,20 @@ class BMMKernel(Kernel, BMMFwdInterface):
     @classmethod
     def entry_for(cls, call: BMMCall) -> Entry:
         """Build the shape-specialized classic BMM fallback."""
-        index = call.device_index
-        identity = (call.batch, call.m, call.n, call.k, call.dtype, index)
-        return identity, lambda: cls(
-            call.batch,
-            call.m,
-            call.n,
-            call.k,
-            call.dtype,
-            device_index=index,
-        )
+        return _bmm_entry(cls, call)
 
-    def __init__(
-        self,
-        batch: int,
-        m: int,
-        n: int,
-        k: int,
-        dtype: torch.dtype,
-        config: dict | None = None,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        reason = self._k_refusal(k)
+    def __init__(self, call: BMMCall) -> None:
+        super().__init__(device_index=call.device_index)
+        reason = self._k_refusal(call.k)
         if reason is not None:
             raise ValueError(f"BMMKernel {reason}")
-        self.batch = batch
-        self.m = m
-        self.n = n
-        self.k = k
-        self.dtype = dtype
-        self.kernel = _bmm_kernel(batch, m, n, k, self.dtype_str)
-        self.init_config(config)
+        self.batch = call.batch
+        self.m = call.m
+        self.n = call.n
+        self.k = call.k
+        self.dtype = call.dtype
+        self.kernel = _bmm_kernel(call.batch, call.m, call.n, call.k, self.dtype_str)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -742,7 +726,7 @@ class BMMKernel(Kernel, BMMFwdInterface):
     ) -> torch.Tensor:
         if out is None:
             out = torch.empty(self.batch, self.m, self.n, dtype=self.dtype, device=a.device)
-        self.program(self._compile, _declared_strides(a), _declared_strides(out))(a, b, out)
+        self.program(self._compile, declared_strides(a), declared_strides(out))(a, b, out)
         return out
 
     def _compile(self, cfg: dict, a_strides: tuple, c_strides: tuple) -> Callable:
@@ -803,24 +787,12 @@ class BMMPersistentKernel(TemplateKernel, BMMFwdInterface):
     @classmethod
     def entry_for(cls, call: BMMCall) -> Entry:
         """Build the persistent template specialization for this BMM call."""
-        index = call.device_index
-        identity = (call.batch, call.m, call.n, call.k, call.dtype, index)
-        return identity, lambda: cls(
-            call.batch, call.m, call.n, call.k, call.dtype, device_index=index
-        )
+        return _bmm_entry(cls, call)
 
-    def __init__(
-        self,
-        batch: int,
-        m: int,
-        n: int,
-        k: int,
-        dtype: torch.dtype,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.batch, self.m, self.n, self.k, self.dtype = batch, m, n, k, dtype
+    def __init__(self, call: BMMCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.batch, self.m, self.n, self.k = call.batch, call.m, call.n, call.k
+        self.dtype = call.dtype
         self.init_config()
         self.program(self._template)
 
@@ -882,7 +854,6 @@ class BMMPingPongKernel(BMMPersistentKernel):
     """
 
     preferred_over = frozenset({"bmm_persistent"})
-    _PINGPONG_BANDS = {"h200": _PingPongBand(max_waves=2, min_k=384, max_k=1024)}
     # Two staging chunks used in turn keep six ring stages; staging the whole tile leaves five.
     _TEMPLATE_CONFIG = {"block_m": 128, "block_n": 128, "pingpong": True, "epilogue_buffers": 2}
 
@@ -911,7 +882,8 @@ class BMMPingPongKernel(BMMPersistentKernel):
 
     @classmethod
     def refusal(cls, call: BMMCall) -> str | None:
-        band = cls._PINGPONG_BANDS.get(call.calibration)
+        bands = {"h200": _PingPongBand(max_waves=2, min_k=384, max_k=1024)}
+        band = bands.get(call.calibration)
         persistent = cls._PERSISTENT_BANDS.get(call.calibration)
         if band is None or persistent is None:
             return "has no ping-pong band for this board"
@@ -936,7 +908,7 @@ class BMMPingPongKernel(BMMPersistentKernel):
         return self._full_wave_grid(tiles, self.build_target.sm_count)
 
 
-class _BMMFP8Kernel(Kernel, BMMFP8FwdInterface):
+class _BMMFP8Kernel(GEMMOutputMixin, Kernel, BMMFP8FwdInterface):
     """What the three batched FP8 programs share: the shape, the scales and the epilogue.
 
     Each subclass compiles one program in :meth:`_build_program` and states the config
@@ -961,35 +933,23 @@ class _BMMFP8Kernel(Kernel, BMMFP8FwdInterface):
     @classmethod
     def entry_for(cls, call: BMMFP8Call) -> Entry:
         """The device index is in the identity: the grid is sized from its SM count."""
-        index = call.device_index
         arguments = (call.batch, call.m, call.n, call.k, call.dtype, call.out_dtype)
-        return (*arguments, index), lambda: cls(*arguments, device_index=index)
+        return (*arguments, call.device_index), lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        m: int,
-        n: int,
-        k: int,
-        dtype: torch.dtype,
-        out_dtype: torch.dtype,
-        config: dict | None = None,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        reason = self._operand_refusal(k, dtype)
+    def __init__(self, call: BMMFP8Call) -> None:
+        super().__init__(device_index=call.device_index)
+        reason = self._operand_refusal(call.k, call.dtype)
         if reason is not None:
             raise ValueError(f"{type(self).__name__} {reason}")
-        self.batch = batch
-        self.m = m
-        self.n = n
-        self.k = k
-        self.dtype = dtype
-        self.out_dtype = out_dtype
+        self.batch = call.batch
+        self.m = call.m
+        self.n = call.n
+        self.k = call.k
+        self.dtype = call.dtype
+        self.out_dtype = call.out_dtype
         self.sm_count = self.build_target.sm_count
         self._build_program()
-        self.init_config(config)
+        self.init_config()
 
     def _build_program(self) -> None:
         """Compile this class's program into ``self.kernel``."""
@@ -1052,10 +1012,6 @@ class _BMMFP8Kernel(Kernel, BMMFP8FwdInterface):
                         )
         return configs
 
-    @property
-    def out_dtype_str(self) -> str:
-        return self.dtype_to_str(self.out_dtype)
-
     def forward(
         self,
         a: torch.Tensor,
@@ -1064,10 +1020,6 @@ class _BMMFP8Kernel(Kernel, BMMFP8FwdInterface):
         scale_b: torch.Tensor,
     ) -> torch.Tensor:
         return self.program(self._compile)(a, b, scale_a, scale_b)
-
-    def _compile(self, cfg: dict) -> Callable:
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)
 
 
 class BMMFP8WSKernel(_BMMFP8Kernel):
@@ -1240,7 +1192,7 @@ class BMMFP8Kernel(_BMMFP8Kernel):
             return self._sm90_tile_grid(self.m, self.n, self.k, whole_tiles=False)
         # A narrower sweep under the pre-SM90 per-block shared-memory limit; the copy
         # path zero-pads the K tail, so no candidate is filtered on k.
-        budget = BLOCK_SHARED_BYTES_OPT_IN[arch]
+        budget = self.build_target.smem_budget
         return [
             {
                 "block_m": block_m,
@@ -1268,56 +1220,30 @@ class BMMFP8TransposeKernel(Kernel, BMMFP8TransposeFwdInterface):
     ``src.transpose(-2, -1).contiguous()``.
     """
 
-    # Square staging tile and the lanes that fill it. The thread count stays fixed during
-    # autotune so a BMM tune does not spend most of its time on the copy kernel. TILE must
-    # appear among the candidates.
-    TILE: int = 64
-    THREADS: int = 128
-    TILE_CANDIDATES: tuple[int, ...] = (32, 64, 128)
-    THREAD_CANDIDATES: tuple[int, ...] = (128,)
-
     @classmethod
     def entry_for(cls, call: BMMFP8TransposeCall) -> Entry:
-        index = call.device_index
-        arguments = (call.batch, call.rows, call.cols, call.dtype)
-        return (*arguments, index), lambda: cls(*arguments, device_index=index)
+        identity = (call.batch, call.rows, call.cols, call.dtype, call.device_index)
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        batch: int,
-        rows: int,
-        cols: int,
-        dtype: torch.dtype,
-        config: dict | None = None,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        """Build the transpose for one shape and dtype.
-
-        Args:
-            batch: Leading axis, untouched.
-            rows: Extent of the source's second axis.
-            cols: Extent of the source's third axis.
-            dtype: Element dtype; ``torch.float8_e4m3fn`` is what the FP8 BMM passes.
-            config: Optional tile override.
-            device_index: CUDA device the kernel is built for.
-        """
-        super().__init__(device_index=device_index)
-        self.dtype = dtype
-        self.kernel = _bmm_fp8_transpose_kernel(batch, rows, cols, self.dtype_str)
-        self.init_config(config)
+    def __init__(self, call: BMMFP8TransposeCall) -> None:
+        """Build the transpose for one shape and dtype: ``rows`` and ``cols`` are the source's
+        second and third axes, ``batch`` its leading one, left untouched."""
+        super().__init__(device_index=call.device_index)
+        self.dtype = call.dtype
+        self.kernel = _bmm_fp8_transpose_kernel(call.batch, call.rows, call.cols, self.dtype_str)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
-        return {"block": self.TILE, "threads": self.THREADS}
+        # Square staging tile and the lanes that fill it.
+        return {"block": 64, "threads": 128}
 
     @property
     def autotune_configs(self) -> list[dict]:
-        return [
-            {"block": block, "threads": threads}
-            for block in self.TILE_CANDIDATES
-            for threads in self.THREAD_CANDIDATES
-        ]
+        # The thread count stays the default's, so a BMM tune does not spend most of its time
+        # on the copy kernel.
+        threads = self.default_config["threads"]
+        return [{"block": block, "threads": threads} for block in (32, 64, 128)]
 
     def forward(self, src: torch.Tensor) -> torch.Tensor:
         """Return ``src`` with its last two axes swapped, contiguous.
@@ -1329,7 +1255,3 @@ class BMMFP8TransposeKernel(Kernel, BMMFP8TransposeFwdInterface):
             A new contiguous $[B \\times cols \\times rows]$ tensor.
         """
         return self.program(self._compile)(src)
-
-    def _compile(self, cfg: dict) -> Callable:
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)

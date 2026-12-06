@@ -3,11 +3,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.topk_select import (
-    TopKSelectCall,
-    TopKSelectFwdInterface,
-    TopKSelectKernel,
-)
+from tileops._kernels.attention.call_spec import TopKSelectCall, TopKSelectFwdInterface
+from tileops._kernels.attention.topk_select import TopKSelectKernel
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target

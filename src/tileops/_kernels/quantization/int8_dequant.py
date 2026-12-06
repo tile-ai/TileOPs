@@ -1,5 +1,6 @@
 """INT8 dequantize kernels."""
 
+from abc import abstractmethod
 from typing import ClassVar
 
 import tilelang
@@ -20,6 +21,7 @@ from tileops._kernels.quantization.call_spec import (
     INT8DequantPerChannelFwdInterface,
     INT8DequantPerTensorFwdInterface,
 )
+from tileops._kernels.tiling import int32_index_refusal
 
 __all__ = [
     "INT8DequantPerBlockFwdKernel",
@@ -66,9 +68,31 @@ class _INT8DequantKernel(Kernel):
         # The last block's indices run up to one block past M * K; the widest block holds
         # 16-bit codes, VECTOR_ACCESS_BYTES // 2 per thread per step.
         largest_block = max(cls._TUNE_THREADS) * max(cls._TUNE_STEPS) * VECTOR_ACCESS_BYTES // 2
-        if reason is None and codes > torch.iinfo(torch.int32).max - largest_block:
-            return f"indexes elements with int32, and M * K = {codes}"
-        return reason
+        return reason or int32_index_refusal("M * K", codes, largest_block)
+
+    @classmethod
+    def entry_for(cls, call: DequantizeCall) -> Entry:
+        return (call.m, call.k, call.out_dtype, call.device_index), lambda: cls(call)
+
+    def __init__(self, call: DequantizeCall, config: dict | None = None):
+        super().__init__(device_index=call.device_index)
+        self.call = call
+        self.dtype = call.out_dtype
+        self.kernel = self._builder(call)
+        self.init_config(config)
+
+    @abstractmethod
+    def _builder(self, call: DequantizeCall):
+        """The jit builder of *call*'s program, taking ``threads`` and ``steps``."""
+
+    def _resident_facts(self) -> tuple[int, int, int]:
+        """Codes a thread converts a step, one 16-byte vector of ``x``, and the threads and
+        blocks an SM holds."""
+        return (
+            VECTOR_ACCESS_BYTES // self.dtype.itemsize,
+            self.build_target.threads_per_sm,
+            SM_RESIDENT_BLOCKS[self.build_target.arch],
+        )
 
     @property
     def default_config(self) -> dict:
@@ -149,54 +173,26 @@ class INT8DequantPerChannelFwdKernel(_INT8DequantKernel, INT8DequantPerChannelFw
     """``x = (q.float() * scale[:, None]).to(out_dtype)`` for one scale per row of ``q``.
 
     Args:
-        m: Rows of ``q``.
-        k: Columns of ``q``.
-        out_dtype: Torch dtype of ``x``.
+        call: The call record.
         config: Optional dict with "threads" and "steps".
-        device_index: The device the kernel is built for.
     """
 
-    # Launch configs by output element width; two steps overlap two loads per thread.
-    _CONFIGS: ClassVar[dict[int, dict]] = {
-        2: {"threads": 128, "steps": 2},
-        4: {"threads": 512, "steps": 2},
-    }
-    # Below _SMALL_N codes, blocks of 1024 codes spread the matrix over more SMs.
-    _SMALL_CONFIGS: ClassVar[dict[int, dict]] = {
-        2: {"threads": 128, "steps": 1},
-        4: {"threads": 128, "steps": 2},
-    }
-    _SMALL_N: ClassVar[int] = 1 << 17
     _TUNE_THREADS: ClassVar[tuple[int, ...]] = (128, 256, 512)
     _TUNE_STEPS: ClassVar[tuple[int, ...]] = (1, 2, 4)
 
-    @classmethod
-    def entry_for(cls, call: DequantizeCall) -> Entry:
-        index = call.device_index
-        identity = (call.m, call.k, call.out_dtype, index)
-        return identity, lambda: cls(*identity[:3], device_index=index)
-
-    def __init__(
-        self,
-        m: int,
-        k: int,
-        out_dtype: torch.dtype,
-        config: dict | None = None,
-        device_index: int | None = None,
-    ):
-        super().__init__(device_index=device_index)
-        self.m = m
-        self.k = k
-        self.dtype = out_dtype
+    def _builder(self, call: DequantizeCall):
         # Codes per thread per step: one 16-byte vector of ``x``.
-        npt = VECTOR_ACCESS_BYTES // out_dtype.itemsize
-        self.kernel = _int8_dequant_per_channel_kernel(m, k, self.dtype_str, npt)
-        self.init_config(config)
+        npt = VECTOR_ACCESS_BYTES // self.dtype.itemsize
+        return _int8_dequant_per_channel_kernel(call.m, call.k, self.dtype_str, npt)
 
     @property
     def default_config(self) -> dict:
-        small = self.m * self.k < self._SMALL_N
-        return dict((self._SMALL_CONFIGS if small else self._CONFIGS)[self.dtype.itemsize])
+        # Launch configs by output element width; two steps overlap two loads per thread.
+        configs = {2: {"threads": 128, "steps": 2}, 4: {"threads": 512, "steps": 2}}
+        # Below this many codes, blocks of 1024 codes spread the matrix over more SMs.
+        if self.call.m * self.call.k < 1 << 17:
+            configs = {2: {"threads": 128, "steps": 1}, 4: {"threads": 128, "steps": 2}}
+        return dict(configs[self.dtype.itemsize])
 
 
 @target_cache(maxsize=32)
@@ -281,37 +277,22 @@ class INT8DequantPerTensorFwdKernel(_INT8DequantKernel, INT8DequantPerTensorFwdI
     each block's output staged in shared memory and written with one bulk copy.
 
     Args:
-        n: Codes in ``q``, ``M * K``.
-        out_dtype: Torch dtype of ``x``.
+        call: The call record.
         config: Optional dict with "threads" and "steps".
-        device_index: The device the kernel is built for.
     """
 
     _STAGED: ClassVar[bool] = True
 
     @classmethod
     def entry_for(cls, call: DequantizeCall) -> Entry:
-        index = call.device_index
-        identity = (call.m * call.k, call.out_dtype, index)
-        return identity, lambda: cls(*identity[:2], device_index=index)
+        # The program reads only the code count, so every shape of it shares one entry.
+        return (call.m * call.k, call.out_dtype, call.device_index), lambda: cls(call)
 
-    def __init__(
-        self,
-        n: int,
-        out_dtype: torch.dtype,
-        config: dict | None = None,
-        device_index: int | None = None,
-    ):
-        super().__init__(device_index=device_index)
-        self.dtype = out_dtype
-        # Codes per thread per step: one 16-byte vector of ``x``.
-        vec = VECTOR_ACCESS_BYTES // out_dtype.itemsize
-        resident_threads = self.build_target.threads_per_sm
-        resident_blocks = SM_RESIDENT_BLOCKS[self.build_target.arch]
-        self.kernel = _int8_dequant_per_tensor_kernel(
-            n, self.dtype_str, vec, self._STAGED, resident_threads, resident_blocks
+    def _builder(self, call: DequantizeCall):
+        vec, resident_threads, resident_blocks = self._resident_facts()
+        return _int8_dequant_per_tensor_kernel(
+            call.m * call.k, self.dtype_str, vec, self._STAGED, resident_threads, resident_blocks
         )
-        self.init_config(config)
 
 
 class INT8DequantPerTensorSmallFwdKernel(INT8DequantPerTensorFwdKernel):
@@ -512,39 +493,17 @@ class INT8DequantPerBlockFwdKernel(_INT8DequantKernel, INT8DequantPerBlockFwdInt
     per-tensor kernel's schedule.
 
     Args:
-        m: Rows of ``q``.
-        k: Columns of ``q``.
-        out_dtype: Torch dtype of ``x``.
+        call: The call record.
         config: Optional dict with "threads" and "steps".
-        device_index: The device the kernel is built for.
     """
 
     _STAGED: ClassVar[bool] = True
 
-    @classmethod
-    def entry_for(cls, call: DequantizeCall) -> Entry:
-        index = call.device_index
-        identity = (call.m, call.k, call.out_dtype, index)
-        return identity, lambda: cls(*identity[:3], device_index=index)
-
-    def __init__(
-        self,
-        m: int,
-        k: int,
-        out_dtype: torch.dtype,
-        config: dict | None = None,
-        device_index: int | None = None,
-    ):
-        super().__init__(device_index=device_index)
-        self.dtype = out_dtype
-        # Codes per thread per step: one 16-byte vector of ``x``.
-        vec = VECTOR_ACCESS_BYTES // out_dtype.itemsize
-        resident_threads = self.build_target.threads_per_sm
-        resident_blocks = SM_RESIDENT_BLOCKS[self.build_target.arch]
-        self.kernel = _int8_dequant_per_block_kernel(
-            m, k, self.dtype_str, vec, self._STAGED, resident_threads, resident_blocks
+    def _builder(self, call: DequantizeCall):
+        vec, resident_threads, resident_blocks = self._resident_facts()
+        return _int8_dequant_per_block_kernel(
+            call.m, call.k, self.dtype_str, vec, self._STAGED, resident_threads, resident_blocks
         )
-        self.init_config(config)
 
 
 class INT8DequantPerBlockSmallFwdKernel(INT8DequantPerBlockFwdKernel):

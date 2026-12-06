@@ -11,12 +11,13 @@ import tilelang.language as T
 import torch
 import torch.nn.functional as F
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
+from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.sequence_modeling.engram.call_spec import (
     EngramDecodeCall,
     EngramDecodeFwdInterface,
 )
+from tileops._kernels.sequence_modeling.engram.padding import pad_channels, trim_channels
 from tileops._kernels.tiling import ALIGNMENT, align_up
 
 __all__ = ["EngramDecodeKernel", "EngramDecodeSplitKernel"]
@@ -47,7 +48,7 @@ def _engram_project_kernel(batch, d_mem, d_padded, max_conv_len, dtype):
 
     @tilelang.jit(
         out_idx=[],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _func(block_m: int, block_n: int, block_k: int, threads: int, num_stages: int):
         @T.macro
@@ -139,7 +140,7 @@ def _engram_step_kernel(batch, d, d_padded, max_conv_len, conv_kernel_size, dila
 
     @tilelang.jit(
         out_idx=[],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _func(threads: int):
         @T.prim_func
@@ -239,14 +240,7 @@ class EngramDecodeKernel(Kernel, EngramDecodeFwdInterface):
     ``d``, one thread block per batch row.
 
     Args:
-        batch: batch size.
-        d_mem: memory embedding dimension.
-        d: model hidden dimension.
-        max_conv_len: max conv cache capacity (compile-time).
-        conv_kernel_size: number of conv taps.
-        dilation: dilation factor.
-        eps: RMSNorm epsilon.
-        dtype: data type.
+        call: The decode step; ``EngramDecodeCall`` states its fields.
     """
 
     @staticmethod
@@ -261,63 +255,37 @@ class EngramDecodeKernel(Kernel, EngramDecodeFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     @classmethod
-    def entry_for(cls, call: EngramDecodeCall) -> Entry:
-        return call, lambda: cls(
+    def refusal(cls, call: EngramDecodeCall) -> str | None:
+        if call.max_conv_len < call.dilation * (call.conv_kernel_size - 1):
+            return "the convolution must have enough history for every tap"
+        return super().refusal(call)
+
+    def __init__(self, call: EngramDecodeCall):
+        super().__init__()
+        self.batch = call.batch
+        self.d_mem = call.d_mem
+        self.d = call.d
+        self.max_conv_len = call.max_conv_len
+        self.dtype = call.dtype
+        self.d_padded = align_up(call.d, ALIGNMENT)
+        self.step_jit = _engram_step_kernel(
             call.batch,
-            call.d_mem,
             call.d,
+            self.d_padded,
             call.max_conv_len,
             call.conv_kernel_size,
             call.dilation,
             call.eps,
-            call.dtype,
-        )
-
-    def __init__(
-        self,
-        batch: int,
-        d_mem: int,
-        d: int,
-        max_conv_len: int,
-        conv_kernel_size: int,
-        dilation: int,
-        eps: float,
-        dtype: torch.dtype,
-        config: dict | None = None,
-    ):
-        super().__init__()
-        self.batch = batch
-        self.d_mem = d_mem
-        self.d = d
-        self.max_conv_len = max_conv_len
-        self.dtype = dtype
-        self.d_padded = align_up(d, ALIGNMENT)
-
-        min_cache = dilation * (conv_kernel_size - 1)
-        if max_conv_len < min_cache:
-            raise ValueError(
-                f"max_conv_len ({max_conv_len}) must be >= "
-                f"dilation * (conv_kernel_size - 1) = {min_cache}"
-            )
-
-        self.step_jit = _engram_step_kernel(
-            batch,
-            d,
-            self.d_padded,
-            max_conv_len,
-            conv_kernel_size,
-            dilation,
-            eps,
             self.dtype_str,
         )
         self.kernel = _engram_project_kernel(
-            batch,
-            d_mem,
+            call.batch,
+            call.d_mem,
             self.d_padded,
-            max_conv_len,
+            call.max_conv_len,
             self.dtype_str,
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -389,15 +357,9 @@ class EngramDecodeKernel(Kernel, EngramDecodeFwdInterface):
         """Run one fused decode step, applying and trimming the alignment padding the
         prim_func requires."""
         conv_state = _left_pad_history(conv_state, self.max_conv_len)
-        pad = self.d_padded - self.d
-        if pad:
-            h_t = F.pad(h_t, (0, pad))
-            conv_state = F.pad(conv_state, (0, pad))
-            W_K = F.pad(W_K, (0, pad))
-            W_V = F.pad(W_V, (0, pad))
-            rms_w_h = F.pad(rms_w_h, (0, pad))
-            rms_w_v = F.pad(rms_w_v, (0, pad))
-            conv_w = F.pad(conv_w, (0, pad))
+        h_t, conv_state, W_K, W_V, rms_w_h, rms_w_v, conv_w = pad_channels(
+            self.d_padded - self.d, h_t, conv_state, W_K, W_V, rms_w_h, rms_w_v, conv_w
+        )
         project, step = self.program(self._compile)
         kv = torch.empty((2, self.batch, self.d_padded), dtype=torch.float32, device=e_t.device)
         y_t = torch.empty((self.batch, self.d_padded), dtype=e_t.dtype, device=e_t.device)
@@ -406,9 +368,7 @@ class EngramDecodeKernel(Kernel, EngramDecodeFwdInterface):
         )
         project(e_t, W_K, W_V, conv_state, kv, new_conv_state)
         step(h_t, kv, conv_state, rms_w_h, rms_w_v, conv_w, y_t, new_conv_state)
-        if pad:
-            return y_t[:, : self.d], new_conv_state[:, :, : self.d]
-        return y_t, new_conv_state
+        return trim_channels(self.d, y_t, new_conv_state)
 
     def _compile(self, cfg: dict) -> tuple[CompiledProgram, CompiledProgram]:
         """The projection and step programs ``forward`` launches, compiled from *cfg*."""

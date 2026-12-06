@@ -15,21 +15,20 @@ from tileops._kernels.pool import (
     AvgPool3dKernel,
     AvgPoolCall,
 )
-from tileops._ops._spatial import per_axis_values
-from tileops._ops.op_base import Op
+from tileops._ops.pool._window_pool import _WindowPoolFwdOpBase
 from tileops.backend import Target
 
 __all__ = ["AvgPool1dFwdOp", "AvgPool2dFwdOp", "AvgPool3dFwdOp"]
 
 
-class _AvgPoolFwdOpBase(Op):
+class _AvgPoolFwdOpBase(_WindowPoolFwdOpBase):
     """Generic average-pooling forward, parametrized by class-attribute ``ndim``.
 
     Concrete subclasses set ``ndim``, ``kernel_types`` and ``interfaces``; the signature's
     checks, shape inference and roofline are generated per concrete class.
     """
 
-    ndim: ClassVar[int]
+    _call_type = AvgPoolCall
 
     def __init__(
         self,
@@ -74,27 +73,14 @@ class _AvgPoolFwdOpBase(Op):
             A new tensor of the pooled averages, $[N \\times C]$ followed by the ``ndim``
             pooled extents, in the dtype of ``input``.
         """
-        input = input.contiguous()
-        n, c_in, *in_dims = input.shape
+        return self._pool(input)
 
-        def call() -> AvgPoolCall:
-            nd = self.ndim
-            window = per_axis_values(self.kernel_size, nd)
-            return AvgPoolCall(
-                n=n,
-                c_in=c_in,
-                size=tuple(in_dims),
-                window=window,
-                stride=window if self.stride is None else per_axis_values(self.stride, nd),
-                pad=per_axis_values(self.padding, nd),
-                ceil_mode=self.ceil_mode,
-                count_include_pad=self.count_include_pad,
-                divisor_override=self.divisor_override,
-                dtype=input.dtype,
-                device=input.device,
-            )
-
-        return self.kernel_for("avg_pool", call)(input)
+    def _window_fields(self, ndim: int) -> dict[str, object]:
+        return {
+            "ceil_mode": self.ceil_mode,
+            "count_include_pad": self.count_include_pad,
+            "divisor_override": self.divisor_override,
+        }
 
 
 class AvgPool1dFwdOp(_AvgPoolFwdOpBase):

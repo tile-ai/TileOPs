@@ -8,10 +8,8 @@ __all__ = [
     "finite_max_floor",
     "make_apply_softcap",
     "make_dense_sink_scale",
-    "make_dense_split_sink_merge",
     "make_online_softmax",
     "make_online_softmax_with_mask_guard",
-    "make_online_softmax_with_score_scale",
     "make_rescale",
     "make_sink_scale",
 ]
@@ -89,27 +87,6 @@ def make_dense_sink_scale(scale, block_rows, head_of=None):
     return sink_scale
 
 
-def make_dense_split_sink_merge(accum_dtype):
-    """Seed a split softmax denominator with one zero-value sink.
-
-    Partial LSEs and the maximum use base-2 logits; the sink uses natural logits.
-    Consumers add their rescaled partial masses and keep the denominator separate
-    from the maximum, preserving sink weight when absolute logits are large.
-    """
-
-    @T.macro
-    def sink_merge(sink, maximum, denominator):
-        sink_logit = sink * LOG2E
-        maximum[0] = T.max(maximum[0], sink_logit)
-        denominator[0] = T.if_then_else(
-            sink_logit == T.infinity(accum_dtype),
-            1.0,
-            T.exp2(sink_logit - maximum[0]),
-        )
-
-    return sink_merge
-
-
 def make_online_softmax(scale, accum_dtype, block_rows, block_cols):
     """Create the online softmax update step as a T.macro.
 
@@ -126,35 +103,6 @@ def make_online_softmax(scale, accum_dtype, block_rows, block_cols):
             scores_scale[i] = T.exp2(scores_max_prev[i] * scale - scores_max[i] * scale)
         for i, j in T.Parallel(block_rows, block_cols):
             acc_s[i, j] = T.exp2(acc_s[i, j] * scale - scores_max[i] * scale)
-        T.reduce_sum(acc_s, scores_sum, dim=1)
-        for i in T.Parallel(block_rows):
-            logsum[i] = logsum[i] * scores_scale[i] + scores_sum[i]
-
-    return online_softmax
-
-
-def make_online_softmax_with_score_scale(scale, accum_dtype, block_rows, block_cols):
-    """Create an online softmax macro that fuses a positive score scale.
-
-    ``scores_max`` stores the max of the actual scaled logits for the most
-    recent tile, not the raw QK max. This keeps the rescale factor valid even
-    when ``score_scale`` changes between KV tiles.
-    """
-
-    @T.macro
-    def online_softmax(
-        acc_s, scores_max, scores_max_prev, scores_scale, scores_sum, logsum, score_scale
-    ):
-        score_scale_softmax = score_scale * scale
-        T.copy(scores_max, scores_max_prev)
-        T.fill(scores_max, -T.infinity(accum_dtype))
-        T.reduce_max(acc_s, scores_max, dim=1, clear=False)
-        for i in T.Parallel(block_rows):
-            scores_max[i] *= score_scale
-        for i in T.Parallel(block_rows):
-            scores_scale[i] = T.exp2(scores_max_prev[i] * scale - scores_max[i] * scale)
-        for i, j in T.Parallel(block_rows, block_cols):
-            acc_s[i, j] = T.exp2(acc_s[i, j] * score_scale_softmax - scores_max[i] * scale)
         T.reduce_sum(acc_s, scores_sum, dim=1)
         for i in T.Parallel(block_rows):
             logsum[i] = logsum[i] * scores_scale[i] + scores_sum[i]

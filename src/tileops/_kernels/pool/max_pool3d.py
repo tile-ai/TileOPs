@@ -3,7 +3,7 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.pool.call_spec import (
     MaxPool3dFwdInterface,
     MaxPool3dIndicesFwdInterface,
@@ -30,7 +30,7 @@ def _max_pool3d_kernel(call: MaxPoolCall, dtype: str):
     total = rows * out_d * out_h * out_w
     window_inside = all(axes_inside(call, out))
 
-    @tilelang.jit(out_idx=[1], compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"])
+    @tilelang.jit(out_idx=[1], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _max_pool3d_func(block_m: int, threads: int):
         tile_full = total % block_m == 0
 
@@ -93,7 +93,7 @@ def _max_pool3d_with_indices_kernel(call: MaxPoolCall, dtype: str):
     window_inside = all(axes_inside(call, out))
 
     # Only the float32 vector path reads through the csrc header, so only it includes it.
-    flags = [*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"]
+    flags = list(CUDA_BF16_COMPILE_FLAGS)
     if dtype == "float32":
         flags += csrc_include("streaming_load.h")
 

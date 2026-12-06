@@ -20,20 +20,20 @@ import tilelang
 import torch
 from tilelang import language as T
 
-from tileops._kernels.autotune import candidate_busy_ms, tune_launch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, BLOCK_SHARED_BYTES_OPT_IN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     GLAChunkBwdInterface,
     GLAChunkCall,
+    build_entry,
     head_count_refusal,
 )
 from tileops._kernels.linear_attention.gla.call_spec import PASS_CONFIGS
 from tileops._kernels.linear_attention.gla.chunk_fwd import (
+    GLAChunkLaunches,
     chunk_gate_cumsum,
     gla_state_walk_kernel,
-    state_walk_plan,
 )
 
 __all__ = ["GLAChunkBwdKernel"]
@@ -485,7 +485,7 @@ def _gla_bwd_chunk_kernel(
     return _chunk_func
 
 
-class GLAChunkBwdKernel(Kernel, GLAChunkBwdInterface):
+class GLAChunkBwdKernel(GLAChunkLaunches, Kernel, GLAChunkBwdInterface):
     """GLA backward kernel: a chunk-parallel state-gradient update, a walk of the state
     gradient with no matmul on its chain, and a chunk-parallel pass for dq, dk, dv and dg."""
 
@@ -519,19 +519,18 @@ class GLAChunkBwdKernel(Kernel, GLAChunkBwdInterface):
     @classmethod
     def entry_for(cls, call: GLAChunkCall) -> Entry:
         """``has_initial_state`` is a launch argument, so it is out of the identity."""
-        index = call.device_index
-        identity = (
-            call.batch,
-            call.seq_len,
-            call.heads,
-            call.dim_k,
-            call.dim_v,
-            call.chunk_size,
-            call.scale,
-            call.dtype,
-            index,
+        return build_entry(
+            cls,
+            call,
+            batch=call.batch,
+            seq_len=call.seq_len,
+            heads=call.heads,
+            dim_k=call.dim_k,
+            dim_v=call.dim_v,
+            chunk_size=call.chunk_size,
+            scale=call.scale,
+            dtype=call.dtype,
         )
-        return identity, lambda: cls(*identity[:-1], device_index=index)
 
     def __init__(
         self,
@@ -543,7 +542,6 @@ class GLAChunkBwdKernel(Kernel, GLAChunkBwdInterface):
         chunk_size: int,
         scale: float,
         dtype: torch.dtype = torch.float32,
-        config: dict | None = None,
         *,
         device_index: int | None = None,
     ) -> None:
@@ -556,11 +554,11 @@ class GLAChunkBwdKernel(Kernel, GLAChunkBwdInterface):
         self.chunk_size = chunk_size
         self.scale = scale
         self.dtype = dtype
-        self.dtype_name = str(dtype).split(".")[-1]
+        self.dtype_name = self.dtype_to_str(dtype)
         reason = self.region_refusal(dim_k, dim_v, chunk_size, dtype, self.build_target.arch)
         if reason:
             raise ValueError(f"{type(self).__name__} does not serve this call: {reason}")
-        self.init_config(config)
+        self.init_config()
         self.program(self._programs)
 
     @staticmethod
@@ -662,19 +660,6 @@ class GLAChunkBwdKernel(Kernel, GLAChunkBwdInterface):
             and cls._shared_bytes(c, k, v, elem, late) > budget
         )
 
-    @property
-    def default_config(self) -> dict:
-        """One warp group for the chunk-parallel passes and the walk's prefetch depth."""
-        return {"threads": 128, "num_stages": 16}
-
-    @property
-    def autotune_configs(self) -> list[dict]:
-        return [
-            {"threads": threads, "num_stages": stages}
-            for threads in (128, 256)
-            for stages in (4, 8, 16, 32)
-        ]
-
     def _programs(self, cfg: dict) -> tuple:
         """The update, walk and chunk passes *cfg* states."""
         shape = (self.batch, self.seq_len, self.heads, self.dim_k, self.dim_v, self.chunk_size)
@@ -686,15 +671,7 @@ class GLAChunkBwdKernel(Kernel, GLAChunkBwdInterface):
         compact = self._compact(
             self.chunk_size, self.dim_k, self.dim_v, self.dtype.itemsize, target.smem_budget
         )
-        rows, stages, walk_threads = state_walk_plan(
-            self.batch,
-            self.heads,
-            self.dim_k,
-            self.dim_v,
-            cfg["num_stages"],
-            target.smem_budget,
-            target.sm_count,
-        )
+        rows, stages, walk_threads = self._walk_plan(cfg)
         return (
             CompiledProgram(_gla_bwd_update_kernel(*shape, self.scale, self.dtype_name)(threads)),
             CompiledProgram(
@@ -705,29 +682,16 @@ class GLAChunkBwdKernel(Kernel, GLAChunkBwdInterface):
             ),
         )
 
-    def autotune(self, warmup: int = 10, rep: int = 10) -> None:
-        """Custom autotuning for multi-kernel backward pass."""
+    def _tuning_launch(
+        self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.Tensor
+    ) -> Callable[[], object]:
         B, T, H, K, V = (self.batch, self.seq_len, self.heads, self.dim_k, self.dim_v)
-        BT = self.chunk_size
-        NT = T // BT
-        dtype_torch = self.dtype
-
-        q = torch.randn(B, T, H, K, device=self._build_device, dtype=dtype_torch) * 0.1
-        k = torch.randn(B, T, H, K, device=self._build_device, dtype=dtype_torch) * 0.1
-        v = torch.randn(B, T, H, V, device=self._build_device, dtype=dtype_torch) * 0.1
-        g = -torch.rand(B, T, H, K, device=self._build_device, dtype=dtype_torch).abs()
-        h = torch.randn(B, NT + 1, H, K, V, device=self._build_device, dtype=torch.float32) * 0.01
-        do = torch.randn(B, T, H, V, device=self._build_device, dtype=dtype_torch) * 0.1
-        dht = torch.zeros(B, H, K, V, dtype=torch.float32, device=self._build_device)
-
-        tune_launch(
-            self,
-            lambda: self.forward(q, k, v, g, h, do, dht),
-            warmup,
-            rep,
-            candidate_busy_ms,
-            lambda config: self._publish(config, self._programs),
-        )
+        device = self._build_device
+        num_chunks = T // self.chunk_size
+        h = torch.randn(B, num_chunks + 1, H, K, V, device=device, dtype=torch.float32) * 0.01
+        do = torch.randn(B, T, H, V, device=device, dtype=self.dtype) * 0.1
+        dht = torch.zeros(B, H, K, V, dtype=torch.float32, device=device)
+        return lambda: self.forward(q, k, v, g, h, do, dht)
 
     def forward(
         self,

@@ -19,8 +19,8 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
+from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     DeltaNetChunkCall,
     DeltaNetChunkFwdInterface,
@@ -35,15 +35,17 @@ from tileops._kernels.linear_attention.deltanet.autotune import (
     tune_delta_rule_fwd,
     tune_program,
 )
-from tileops._kernels.linear_attention.deltanet.chunk_bwd import (
-    chunk_entry,
-    extent_refusal,
-    walk_block_v_options,
-    walk_threads,
-    walk_tl,
-)
 from tileops._kernels.linear_attention.deltanet.fused_prepare_compute_w_u import (
     fused_prepare_compute_w_u_tl,
+)
+from tileops._kernels.linear_attention.deltanet.walk import (
+    extent_refusal,
+    walk_block_v,
+    walk_block_v_options,
+    walk_shared_bytes,
+    walk_stage_options,
+    walk_threads,
+    walk_tl,
 )
 from tileops._kernels.linear_attention.v_tile import min_gemm_n, resolve_block_v, wgmma_capable
 
@@ -80,7 +82,7 @@ def _h_recurrence_tl(
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _func(num_stages, threads=128):
         if min_gemm_n(threads) > BV:
@@ -180,7 +182,7 @@ def _output_o_tl(
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _func(threads=128):
         @T.macro
@@ -286,7 +288,7 @@ class DeltaNetChunkFwdKernel(Kernel, DeltaNetChunkFwdInterface):
         """Shared memory the most demanding of the three programs needs at least, the state
         pass's over its narrowest V tile."""
         if walk:
-            state = cls._walk_shared_bytes(k, walk_block_v_options(v)[0], elem, 1)
+            state = walk_shared_bytes(k, walk_block_v_options(v)[0], elem, 1)
         else:
             width = min((resolve_block_v(v, b) for b in h_block_v_candidates(v)), default=v)
             state = cls._state_live_bytes(c, k, width, elem)
@@ -338,12 +340,6 @@ class DeltaNetChunkFwdKernel(Kernel, DeltaNetChunkFwdInterface):
         return (stages * (2 * c * k + c * width) + (k + c) * width) * elem
 
     @staticmethod
-    def _walk_shared_bytes(k: int, width: int, elem: int, stages: int) -> int:
-        """Shared memory of the state walk over a V tile: the chunk operator and the FP32 k^T u
-        tile per stage, then the state tile the matmul reads."""
-        return stages * (k * k * elem + k * width * 4) + k * width * elem
-
-    @staticmethod
     def _output_live_bytes(c: int, k: int, v: int, elem: int, walk: bool) -> int:
         """Lower bound on the output pass's shared memory: q with the state, q with k, then
         attn with v_new; fed by the walk, w with q, the state and v_new first."""
@@ -363,43 +359,28 @@ class DeltaNetChunkFwdKernel(Kernel, DeltaNetChunkFwdInterface):
 
     supported_archs: list[int] = [80, 89, 90]
 
-    @classmethod
-    def entry_for(cls, call: DeltaNetChunkCall) -> Entry:
-        return chunk_entry(cls, call)
-
-    def __init__(
-        self,
-        batch: int,
-        head: int,
-        seq_len: int,
-        chunk_size: int,
-        dim_k: int,
-        dim_v: int,
-        dtype: str = "float32",
-        config: dict | None = None,
-        device_index: int | None = None,
-    ):
-        super().__init__(device_index=device_index)
-        self.batch = batch
-        self.head = head
-        self.seq_len = seq_len
-        self.chunk_size = chunk_size
-        self.dim_k = dim_k
-        self.dim_v = dim_v
-        self.dtype = dtype
+    def __init__(self, call: DeltaNetChunkCall):
+        super().__init__(device_index=call.device_index)
+        self.batch = call.batch
+        self.head = call.heads
+        self.seq_len = call.seq_len
+        self.chunk_size = call.chunk_size
+        self.dim_k = call.dim_k
+        self.dim_v = call.dim_v
+        self.dtype = call.dtype
         budget = self.build_target.smem_budget
-        elem = getattr(torch, self.dtype_str).itemsize
-        self._walk = self._walks(chunk_size, dim_k, dim_v, elem, budget)
+        c, k, v, elem = call.chunk_size, call.dim_k, call.dim_v, call.dtype.itemsize
+        self._walk = self._walks(c, k, v, elem, budget)
         self.wgmma = wgmma_capable(self.build_target.arch, elem)
         self._fused_late_v, self._o_late_loads = self._late_loads_for(
-            budget, chunk_size, dim_k, dim_v, elem, self._walk
+            budget, c, k, v, elem, self._walk
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
         budget = self.build_target.smem_budget
-        elem = getattr(torch, self.dtype_str).itemsize
+        elem = self.dtype.itemsize
         if self._walk:
             return self._walk_default_config_for(
                 budget,
@@ -447,24 +428,14 @@ class DeltaNetChunkFwdKernel(Kernel, DeltaNetChunkFwdInterface):
         chunk_size: int,
         wgmma: bool,
     ) -> dict:
-        """The state walk's config at *budget* bytes of shared memory per block.
-
-        The narrowest value tile whose CTAs fit one wave, among widths whose one stage fits
-        *budget*; ``refusal`` vets the narrowest.
-        """
-        widths = [
-            b
-            for b in walk_block_v_options(dim_v)
-            if cls._walk_shared_bytes(dim_k, b, elem, 1) <= budget
-        ] or walk_block_v_options(dim_v)[:1]
-        block_v = next((b for b in widths if heads * (dim_v // b) <= sm_count), widths[-1])
-        two = cls._walk_shared_bytes(dim_k, block_v, elem, 2) <= budget
+        """The state walk's config at *budget* bytes of shared memory per block."""
+        block_v = walk_block_v(budget, sm_count, heads, dim_k, dim_v, elem)
         fused_configs, output_configs = chunk_gemm_configs(
             chunk_size, dim_v, dim_k, wgmma, walk=True
         )
         return {
             "fused_threads": max(config["threads"] for config in fused_configs),
-            "h_num_stages": 2 if two else 1,
+            "h_num_stages": max(walk_stage_options(budget, dim_k, block_v, elem)),
             "h_threads": walk_threads(block_v, dim_k, wgmma),
             "h_block_v": block_v,
             "o_threads": max(config["threads"] for config in output_configs),
@@ -473,12 +444,11 @@ class DeltaNetChunkFwdKernel(Kernel, DeltaNetChunkFwdInterface):
     def _walk_configs(self) -> list[dict]:
         """The state walk's candidates: every width, at one stage and, where they fit, two."""
         budget = self.build_target.smem_budget
-        elem = getattr(torch, self.dtype_str).itemsize
+        elem = self.dtype.itemsize
         return [
             {"block_v": b, "num_stages": stages, "threads": walk_threads(b, self.dim_k, self.wgmma)}
             for b in walk_block_v_options(self.dim_v)
-            for stages in (1, 2)
-            if stages == 1 or self._walk_shared_bytes(self.dim_k, b, elem, 2) <= budget
+            for stages in walk_stage_options(budget, self.dim_k, b, elem)
         ]
 
     @property

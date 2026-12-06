@@ -17,6 +17,7 @@ from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.quantization.call_spec import FP8QuantPerBlockFwdInterface, QuantizeCall
 from tileops._kernels.quantization.int8_codes import SMALL_SCALE, widen
 from tileops._kernels.streaming_load import load16, load16_evict_first
+from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
 from tileops._utils import WARP_LANES
 
@@ -186,19 +187,12 @@ class _FP8QuantPerBlockFwdKernel(Kernel, FP8QuantPerBlockFwdInterface):
 
     _aligned: ClassVar[bool]
 
-    # 16-byte vectors per thread; threads = tile bytes / (16 * _SLOTS).
-    _SLOTS: ClassVar[int] = 8
     # Register cap controls CTA residency; None leaves allocation to the compiler.
     _REGISTERS: ClassVar[int | None] = 64
-    # Use evict-first loads below this fraction of L2 capacity.
-    _EVICT_FIRST_L2_SHARE: ClassVar[float] = 0.5
 
     @classmethod
     def refusal(cls, call: QuantizeCall) -> str | None:
-        reason = super().refusal(call)
-        if reason is None and call.rows * call.cols > 2**31 - 1:
-            return f"indexes elements with int32, and N * K = {call.rows * call.cols}"
-        return reason
+        return super().refusal(call) or int32_index_refusal("N * K", call.rows * call.cols)
 
     def __init__(self, call: QuantizeCall, config: dict | None = None) -> None:
         super().__init__(device_index=call.device_index)
@@ -212,16 +206,17 @@ class _FP8QuantPerBlockFwdKernel(Kernel, FP8QuantPerBlockFwdInterface):
     @property
     def default_config(self) -> dict:
         itemsize = self.call.dtype.itemsize
-        threads = (
-            QUANT_SCALE_BLOCK * QUANT_SCALE_BLOCK * itemsize // (VECTOR_ACCESS_BYTES * self._SLOTS)
-        )
+        # Eight 16-byte vectors a thread.
+        slots = 8
+        threads = QUANT_SCALE_BLOCK * QUANT_SCALE_BLOCK * itemsize // (VECTOR_ACCESS_BYTES * slots)
         cap = self._REGISTERS
         min_blocks = None if cap is None else self.call.regs_per_sm // (threads * cap)
         size = self.call.rows * self.call.cols * itemsize
         return {
             "threads": threads,
             "min_blocks": min_blocks,
-            "evict_first": size < self._EVICT_FIRST_L2_SHARE * self.call.l2_bytes,
+            # Evict-first loads below half the L2 capacity.
+            "evict_first": size < 0.5 * self.call.l2_bytes,
         }
 
     def forward(self, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -235,10 +230,6 @@ class _FP8QuantPerBlockFwdKernel(Kernel, FP8QuantPerBlockFwdInterface):
         )
         self.program(self._compile)(w.view(-1), q.view(-1), scale.view(-1))
         return q, scale
-
-    def _compile(self, cfg: dict):
-        """The program of config *cfg*."""
-        return self.kernel(**cfg)
 
 
 class FP8QuantPerBlockFwdKernel(_FP8QuantPerBlockFwdKernel):

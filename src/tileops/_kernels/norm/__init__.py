@@ -1,22 +1,17 @@
 from tileops._kernels.norm.ada_layer_norm import AdaLayerNormKernel, AdaLayerNormZeroKernel
-from tileops._kernels.norm.batch_norm import (
+from tileops._kernels.norm.batch_norm_bwd import (
     BatchNormBwdKernel,
     BatchNormBwdSplitKernel,
     BatchNormBwdWideKernel,
-    BatchNormFwdInferKernel,
+)
+from tileops._kernels.norm.batch_norm_infer import BatchNormFwdInferKernel
+from tileops._kernels.norm.batch_norm_train import (
     BatchNormFwdTrainKernel,
     BatchNormFwdTrainSplitKernel,
     BatchNormFwdTrainWholeKernel,
     BatchNormFwdTrainWideKernel,
 )
-from tileops._kernels.norm.fused_add_norm import (
-    AdaLayerNormHeldKernel,
-    AdaLayerNormZeroHeldKernel,
-    FusedAddLayerNormHeldKernel,
-    FusedAddLayerNormKernel,
-    FusedAddRMSNormKernel,
-    LayerNormHeldKernel,
-)
+from tileops._kernels.norm.fused_add_norm import FusedAddLayerNormKernel, FusedAddRMSNormKernel
 from tileops._kernels.norm.fused_add_rms_norm_quant import (
     FusedAddRMSNormPerTokenQuantKernel,
     FusedAddRMSNormPerTokenQuantStreamKernel,
@@ -31,6 +26,12 @@ from tileops._kernels.norm.instance_norm import (
     InstanceNormNoAffineKernel,
 )
 from tileops._kernels.norm.layer_norm import LayerNormKernel
+from tileops._kernels.norm.layer_norm_held import (
+    AdaLayerNormHeldKernel,
+    AdaLayerNormZeroHeldKernel,
+    FusedAddLayerNormHeldKernel,
+    LayerNormHeldKernel,
+)
 from tileops._kernels.norm.layer_norm_warp_row import LayerNormWarpRowKernel
 from tileops._kernels.norm.rms_norm import (
     RMSNormKernel,

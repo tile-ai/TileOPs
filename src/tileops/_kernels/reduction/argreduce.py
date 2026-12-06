@@ -536,7 +536,6 @@ class _ArgreduceKernelBase(Kernel, ArgreduceFwdInterface):
 
     Args:
         call: The call this implementation serves.
-        config: Optional kernel configuration dict.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90, 100]
@@ -544,7 +543,7 @@ class _ArgreduceKernelBase(Kernel, ArgreduceFwdInterface):
     # stride and its merge of the slots assume it.
     _NUM_ACCUMULATORS = 4
 
-    def __init__(self, call: ArgreduceCall, config: dict | None = None):
+    def __init__(self, call: ArgreduceCall):
         super().__init__(device_index=call.device_index)
         if call.op_kind not in ("argmax", "argmin"):
             raise ValueError(
@@ -562,7 +561,7 @@ class _ArgreduceKernelBase(Kernel, ArgreduceFwdInterface):
         self.reduce_axes = call.axes
         self.keepdim = call.keepdim
         self.kernel = self._program(call)
-        self.init_config(config)
+        self.init_config()
 
     def _program(self, call: ArgreduceCall) -> object:
         """The jit factory this implementation launches."""

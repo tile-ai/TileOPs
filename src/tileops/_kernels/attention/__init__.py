@@ -1,29 +1,29 @@
 from tileops._kernels.attention.call_spec import (
     DSADecodeCall,
     DSAPagedCall,
+    FP8LightningIndexerCall,
+    FP8LightningIndexerFwdInterface,
+    FP8LightningIndexQueryCall,
+    FP8LightningIndexQueryFwdInterface,
+    GatedPoolCompressCall,
+    GatedPoolCompressFwdInterface,
     MLADecodeCall,
     MLAVarlenCall,
+    PagedKVCacheGatherCall,
+    PagedKVCacheGatherFwdInterface,
+    TopKSelectCall,
+    TopKSelectFwdInterface,
 )
 from tileops._kernels.attention.dsa.decode import DSADecodeBasicKernel, DSADecodeKernel
 from tileops._kernels.attention.dsa.decode_ws import DSADecodeWSKernel
 from tileops._kernels.attention.dsa.paged import DSAPagedClusterKernel, DSAPagedWSKernel
 from tileops._kernels.attention.dsa.paged_mma import DSAPagedMMAKernel
-from tileops._kernels.attention.fp8_lightning_index_query import (
-    FP8LightningIndexQueryCall,
-    FP8LightningIndexQueryFwdInterface,
-    FP8LightningIndexQueryKernel,
-)
+from tileops._kernels.attention.fp8_lightning_index_query import FP8LightningIndexQueryKernel
 from tileops._kernels.attention.fp8_lightning_indexer import (
-    FP8LightningIndexerCall,
-    FP8LightningIndexerFwdInterface,
     FP8LightningIndexerKernel,
     FP8LightningIndexerWSKernel,
 )
-from tileops._kernels.attention.gated_pool_compress import (
-    GatedPoolCompressCall,
-    GatedPoolCompressFwdInterface,
-    GatedPoolCompressKernel,
-)
+from tileops._kernels.attention.gated_pool_compress import GatedPoolCompressKernel
 from tileops._kernels.attention.gqa.bwd import (
     GQABwdMMAKernel,
     GQABwdPreprocessKernel,
@@ -38,16 +38,14 @@ from tileops._kernels.attention.gqa.decode import (
 from tileops._kernels.attention.gqa.decode_bs1 import GQADecodeBs1Kernel
 from tileops._kernels.attention.gqa.decode_fp8 import GQADenseFP8DecodeKernel
 from tileops._kernels.attention.gqa.decode_ws import GQADecodeWSKernel
-from tileops._kernels.attention.gqa.dense import (
-    GQADensePersistentWSKernel,
-    GQADenseSlidingWindowBandKernel,
-    GQADenseSlidingWindowKernel,
-    GQADenseWSKernel,
-)
+from tileops._kernels.attention.gqa.dense import GQADensePersistentWSKernel, GQADenseWSKernel
 from tileops._kernels.attention.gqa.dense_fp8 import GQADenseFP8Kernel
 from tileops._kernels.attention.gqa.dense_prefill import GQADensePrefillFwdKernel
+from tileops._kernels.attention.gqa.dense_sliding_window import (
+    GQADenseSlidingWindowBandKernel,
+    GQADenseSlidingWindowKernel,
+)
 from tileops._kernels.attention.gqa.paged import GQAPagedFwdKernel
-from tileops._kernels.attention.gqa.paged_decode import MHADecodePagedKernel
 from tileops._kernels.attention.gqa.paged_decode_bs1 import GQADecodePagedBs1Kernel
 from tileops._kernels.attention.gqa.paged_fp8_decode import GQAPagedFP8DecodeKernel
 from tileops._kernels.attention.gqa.paged_fp8_ws import GQAPagedFP8WSKernel
@@ -65,6 +63,7 @@ from tileops._kernels.attention.gqa.varlen_fp8 import (
     GQAVarlenFP8WSFwdKernel,
 )
 from tileops._kernels.attention.merge_states import MergeAttentionStatesKernel
+from tileops._kernels.attention.mha.decode_paged import MHADecodePagedKernel
 from tileops._kernels.attention.mha.decode_paged_ws import MHADecodePagedWSKernel
 from tileops._kernels.attention.mla.bwd import MLADenseBwdKernel, MLAVarlenBwdKernel
 from tileops._kernels.attention.mla.bwd_ws import MLADenseBwdWSKernel, MLAVarlenBwdWSKernel
@@ -88,18 +87,12 @@ from tileops._kernels.attention.nsa.varlen import (
     NSAFwdVarlenTMAKernel,
 )
 from tileops._kernels.attention.paged_cache_gather import (
-    PagedKVCacheGatherCall,
-    PagedKVCacheGatherFwdInterface,
     PagedKVCacheGatherKernel,
     PagedKVCacheGatherRowsKernel,
     PagedKVCacheGatherShortKernel,
 )
 from tileops._kernels.attention.paged_cache_write import PagedKVCacheWriteKernel
-from tileops._kernels.attention.topk_select import (
-    TopKSelectCall,
-    TopKSelectFwdInterface,
-    TopKSelectKernel,
-)
+from tileops._kernels.attention.topk_select import TopKSelectKernel
 from tileops._kernels.attention.varlen_rope import VarlenKeyRoPE
 
 __all__ = [

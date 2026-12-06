@@ -22,7 +22,7 @@ from tileops._kernels.attention.call_spec import (
     MLAVarlenBwdInterface,
 )
 from tileops._kernels.attention.mla.bwd import _delta_kernel, _MLABwdBase, packed_dense_call
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.tiling import one_wave_divisor
@@ -130,8 +130,7 @@ def _bwd_ws_kernel(
             tilelang.PassConfigKey.TL_DISABLE_DATA_RACE_CHECK: True,
         },
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            "-DENABLE_BF16",
+            *CUDA_BF16_COMPILE_FLAGS,
             *csrc_include("tile_claim.h", "warp_uniform.h", "mla_bwd_wgmma.h"),
         ],
     )

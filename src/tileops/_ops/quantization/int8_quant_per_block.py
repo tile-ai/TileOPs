@@ -10,14 +10,13 @@ from tileops._kernels.quantization import (
     INT8QuantPerBlockFwdInterface,
     INT8QuantPerBlockFwdKernel,
     INT8QuantPerBlockShiftedFwdKernel,
-    QuantizeCall,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.quantization._base import _QuantizeOp
 
 __all__ = ["INT8QuantPerTokenGroupFwdOp"]
 
 
-class INT8QuantPerTokenGroupFwdOp(Op):
+class INT8QuantPerTokenGroupFwdOp(_QuantizeOp):
     """Symmetric INT8 quantization with one scale per 128 contiguous elements along K.
 
     Each row of ``x`` is split into blocks of 128 elements along ``K``; the last block of a
@@ -51,9 +50,4 @@ class INT8QuantPerTokenGroupFwdOp(Op):
             ``q`` $[M \\times K]$ in ``int8`` and ``scale`` $[M \\times \\lceil K / 128 \\rceil]$ in
                 ``float32``.
         """
-        x = x.contiguous()
-        kernel = self.kernel_for(
-            "int8_quant_per_block_fwd",
-            lambda: QuantizeCall(device=x.device, rows=x.shape[0], cols=x.shape[1], dtype=x.dtype),
-        )
-        return kernel(x)
+        return self._launch(x)

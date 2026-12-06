@@ -1,5 +1,6 @@
 """SM90 DeltaNet prefill with its own dense partition orchestration."""
 
+import itertools
 import math
 from typing import Any
 
@@ -10,7 +11,18 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     DeltaNetCall,
     DeltaNetFwdInterface,
+    build_entry,
     head_count_refusal,
+)
+from tileops._kernels.linear_attention.chunk_plan import (
+    CHUNK_SIZE,
+    host_lengths,
+    partitions_fit_heads,
+    split_sequences,
+)
+from tileops._kernels.linear_attention.chunk_solve import (
+    prefill_blocksolve_A_bthd,
+    prefill_blocksolve_A_bthd_tl,
 )
 from tileops._kernels.linear_attention.deltanet.partition_scan import (
     partition_scan,
@@ -28,12 +40,7 @@ from tileops._kernels.linear_attention.gdn.prefill_forward import (
     fused_gdr_fwd,
     fused_gdr_fwd_program,
 )
-from tileops._kernels.linear_attention.gdn.prefill_prepare import (
-    fused_gdr_h,
-    fused_gdr_h_program,
-    prefill_blocksolve_A_bthd,
-    prefill_blocksolve_A_bthd_tl,
-)
+from tileops._kernels.linear_attention.gdn.prefill_prepare import fused_gdr_h, fused_gdr_h_program
 
 __all__ = ["DeltaNetDensePrefillFwdKernel"]
 
@@ -75,8 +82,9 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
 
     @classmethod
     def entry_for(cls, call: DeltaNetCall) -> Entry:
-        index = call.device_index
-        arguments = dict(
+        return build_entry(
+            cls,
+            call,
             batch=call.batch,
             heads=call.heads,
             seq_len=call.seq_len,
@@ -86,9 +94,7 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
             scale=call.scale,
             dtype=call.dtype,
             l2norm=call.l2norm,
-            device_index=index,
         )
-        return tuple(sorted(arguments.items(), key=lambda item: item[0])), lambda: cls(**arguments)
 
     def __init__(
         self,
@@ -101,7 +107,6 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
         scale: float,
         dtype: torch.dtype,
         l2norm: bool = False,
-        config: dict[str, Any] | None = None,
         *,
         device_index: int | None = None,
     ) -> None:
@@ -119,11 +124,7 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
         # Normalizing Q and K changes what every stage is built to read, so it belongs to
         # the build identity rather than to a launch argument.
         self.l2norm = l2norm
-        self.init_config(config)
-        if self.config["max_local_chunks"] < 4:
-            raise ValueError(
-                f"max_local_chunks must be at least 4, got {self.config['max_local_chunks']}"
-            )
+        self.init_config()
         # A zero gate is the ungated delta rule; held across calls so no call pays a memset.
         device = self._build_device
         self.zero_gate = torch.zeros(
@@ -156,39 +157,27 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
         device = (
             torch.device("cuda", device_index) if device_index is not None else torch.device("cuda")
         )
-        raw_offsets = [0]
-        for length in sequence_lengths:
-            raw_offsets.append(raw_offsets[-1] + length)
-        raw_cu = torch.tensor(raw_offsets, dtype=torch.int32, device=device)
-        if not use_partition:
-            return raw_cu, None, None, None, None, None
 
-        cp_offsets = []
-        cp_to_raw = []
-        raw_to_cp = [0]
-        final_partition_mask = []
-        partition_tokens = max_local_chunks * 64
-        for raw_idx, (start, end) in enumerate(zip(raw_offsets, raw_offsets[1:], strict=False)):
-            for offset in range(start, end, partition_tokens):
-                cp_offsets.append(offset)
-                cp_to_raw.append(raw_idx)
-                final_partition_mask.append(False)
-            final_partition_mask[-1] = True
-            raw_to_cp.append(len(cp_offsets))
-        cp_offsets.append(raw_offsets[-1])
+        def tensor(values):
+            return torch.tensor(values, dtype=torch.int32, device=device)
+
+        if not use_partition:
+            raw_offsets = [0, *itertools.accumulate(sequence_lengths)]
+            return tensor(raw_offsets), None, None, None, None, None
+        raw_offsets, offsets, sequence_of, first_of, last = split_sequences(
+            sequence_lengths, max_local_chunks
+        )
         replay = [
-            0 if final else (end - start) // 64
-            for start, end, final in zip(
-                cp_offsets, cp_offsets[1:], final_partition_mask, strict=False
-            )
+            0 if final else (end - start) // CHUNK_SIZE
+            for start, end, final in zip(offsets, offsets[1:], last, strict=False)
         ]
         return (
-            raw_cu,
-            torch.tensor(cp_offsets, dtype=torch.int32, device=device),
-            torch.tensor(cp_to_raw, dtype=torch.int32, device=device),
-            torch.tensor(raw_to_cp, dtype=torch.int32, device=device),
-            torch.tensor(replay, dtype=torch.int32, device=device),
-            torch.tensor([[count] * heads for count in replay], dtype=torch.int32, device=device),
+            tensor(raw_offsets),
+            tensor(offsets),
+            tensor(sequence_of),
+            tensor(first_of),
+            tensor(replay),
+            tensor([[count] * heads for count in replay]),
         )
 
     @staticmethod
@@ -219,13 +208,11 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
         if sequence_lengths is None or any(length <= 0 for length in sequence_lengths):
             return None
         max_local_chunks = self.config["max_local_chunks"]
-        num_chunks = -(-num_tokens // 64)
+        num_chunks = -(-num_tokens // CHUNK_SIZE)
         # Splitting pays once the longest sequence spans two partitions; below that the
         # partition pass costs more than the chunks it takes off the walk.
-        longest = -(-max(sequence_lengths) // 64)
-        use_partition = longest >= 2 * max_local_chunks and (
-            heads <= 40 or (heads <= 64 and num_chunks >= 128)
-        )
+        longest = -(-max(sequence_lengths) // CHUNK_SIZE)
+        use_partition = longest >= 2 * max_local_chunks and partitions_fit_heads(heads, num_chunks)
         if not use_partition:
             return None
         return self._partition_metadata(
@@ -296,7 +283,6 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
             self.num_sequences,
             heads,
             heads,
-            64,
             dim,
             self.dtype_to_str(dtype),
             self.dtype_to_str(offsets_dtype),
@@ -352,8 +338,8 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
 
     @property
     def default_config(self) -> dict[str, Any]:
-        # A partition holds at most this many 64-token chunks; a longer sequence is split.
-        num_chunks = -(-self.batch * self.seq_len // 64)
+        # A partition holds at most this many chunks; a longer sequence is split.
+        num_chunks = -(-self.batch * self.seq_len // CHUNK_SIZE)
         return {
             "max_local_chunks": self._local_chunks(
                 num_chunks, self.heads, self.build_target.sm_count
@@ -375,19 +361,14 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
         q_flat, k_flat, v_flat, beta_flat = (
             tensor.reshape(1, batch * seq_len, *tensor.shape[2:]) for tensor in (q, k, v, beta)
         )
-        lengths: tuple[int, ...] | None
+        lengths = host_lengths(batch, seq_len, cu_seqlens, cu_seqlens_cpu)
         if cu_seqlens is None:
             # An equal-length call is a packed call whose offsets step by the row length:
             # the bytes are the same, so one set of kernels serves both. The offsets are
             # shape-derived and come from the cache rather than a per-call launch.
-            lengths = (seq_len,) * batch
             cu_seqlens = self._partition_metadata(
                 lengths, heads, self.config["max_local_chunks"], False, q.device.index
             )[0]
-        elif cu_seqlens_cpu is not None:
-            lengths = tuple(int(length) for length in (cu_seqlens_cpu[1:] - cu_seqlens_cpu[:-1]))
-        else:
-            lengths = None
         split = self._partitions(k_flat.shape[1], heads, lengths, q.device.index)
         programs = self.program(
             self._programs,
@@ -398,7 +379,7 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
         )
         solve_program, states_program, _, forward_program = programs
         inverse, k_rnorm = prefill_blocksolve_A_bthd(
-            solve_program, k_flat, self.zero_gate, beta_flat, cu_seqlens, 64, l2norm=self.l2norm
+            solve_program, k_flat, self.zero_gate, beta_flat, cu_seqlens, l2norm=self.l2norm
         )
         if dim == 128 and split is not None:
             # Partitions of a 128-wide state would take this file's programs to 64 state

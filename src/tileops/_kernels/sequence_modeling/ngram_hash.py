@@ -9,7 +9,7 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.call_spec import CallSpec
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import Kernel, KernelInterface
 
 __all__ = ["NGramHashCall", "NGramHashFwdInterface", "NGramHashKernel"]
 
@@ -182,10 +182,11 @@ def _ngram_context_kernel(width, row_stride, col_stride, order, packed, slotted,
 class NGramHashKernel(Kernel, NGramHashFwdInterface):
     """Hash all tokens before committing any context row."""
 
-    @classmethod
-    def entry_for(cls, call: NGramHashCall) -> Entry:
+    def __init__(self, call: NGramHashCall):
+        super().__init__(device_index=call.device_index)
+        self.heads = call.heads
         # Token counts and context pool size are runtime tensor dimensions.
-        args = (
+        shared = (
             call.width,
             call.row_stride,
             call.col_stride,
@@ -193,32 +194,10 @@ class NGramHashKernel(Kernel, NGramHashFwdInterface):
             call.packed,
             call.slotted,
             call.rollback,
-            call.heads,
-            call.eos,
         )
-        device_index = call.device_index
-        return (*args, device_index), lambda: cls(*args, device_index=device_index)
-
-    def __init__(
-        self,
-        width,
-        row_stride,
-        col_stride,
-        order,
-        packed,
-        slotted,
-        rollback,
-        heads,
-        eos,
-        *,
-        device_index,
-    ):
-        super().__init__(device_index=device_index)
-        self.heads = heads
-        shared = (width, row_stride, col_stride, order, packed, slotted, rollback)
-        self.kernel = _ngram_hash_kernel(*shared, heads, eos)
+        self.kernel = _ngram_hash_kernel(*shared, call.heads, call.eos)
         self.context_kernel = _ngram_context_kernel(*shared)
-        self.init_config(None)
+        self.init_config()
 
     @property
     def default_config(self):

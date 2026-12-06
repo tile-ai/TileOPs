@@ -8,21 +8,25 @@ butterflies and scaling, ``FP4QuantKernel``'s block scales and e2m1 rounding, an
 ``FP8QuantKernel``'s power-of-two scales.
 """
 
-import dataclasses
 import functools
-from abc import abstractmethod
 from typing import Any
 
 import tilelang
 import tilelang.language as T
 import torch
 
+from tileops._kernels.attention.call_spec import (
+    FP8LightningIndexQueryCall,
+    FP8LightningIndexQueryFwdInterface,
+)
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
-from tileops._kernels.quantization.fp4_quant import e2m1_scale_exponent, e2m1_value
-from tileops._kernels.quantization.fp8_quant import ue8m0_scale_exponent
-from tileops._kernels.quantization.group_quant import exponent_scale
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.quantization.group_quant import (
+    e2m1_scale_exponent,
+    e2m1_value,
+    exponent_scale,
+    ue8m0_scale_exponent,
+)
 from tileops._kernels.transform.hadamard_register import (
     butterflies,
     first_bits,
@@ -35,59 +39,8 @@ from tileops._kernels.transform.hadamard_register import (
 from tileops._kernels.warp_reduce import warp_reduce
 
 __all__ = [
-    "FP8LightningIndexQueryCall",
-    "FP8LightningIndexQueryFwdInterface",
     "FP8LightningIndexQueryKernel",
 ]
-
-
-@dataclasses.dataclass(frozen=True)
-class FP8LightningIndexQueryCall(CallSpec):
-    """Heads, head width, rotary half width, the weights' dtype and whether the table offset
-    is a tensor; the token count and the table's rows are dynamic in every kernel."""
-
-    heads: int = 0
-    head_dim: int = 0
-    rotary_half: int = 0
-    weights_dtype: torch.dtype = torch.bfloat16
-    offset_tensor: bool = False
-
-
-class FP8LightningIndexQueryFwdInterface(KernelInterface):
-    """The FP8 queries and folded head weights of the lightning indexer."""
-
-    request = FP8LightningIndexQueryCall
-
-    @abstractmethod
-    def forward(
-        self,
-        q: torch.Tensor,
-        weights: torch.Tensor,
-        cos: torch.Tensor,
-        sin: torch.Tensor,
-        seqlen_offsets: int | torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize each head row of *q*; nothing is written in place.
-
-        Token ``s`` reads table row ``s + seqlen_offsets``. A head row rotates its trailing
-        ``2 * call.rotary_half`` columns by adjacent pairs, takes the Hadamard transform scaled
-        by ``1 / sqrt(call.head_dim)``, is fake-quantized to e2m1 per 32 columns under
-        power-of-two scales, and is quantized to e4m3 under its power-of-two scale, whose
-        product with the row's weight is its folded weight.
-
-        Args:
-            q: bfloat16 ``(S, call.heads, call.head_dim)``, contiguous.
-            weights: ``call.weights_dtype`` ``(S, call.heads)``, contiguous.
-            cos: float32 ``(P, call.rotary_half)``, contiguous.
-            sin: float32 ``(P, call.rotary_half)``, contiguous.
-            seqlen_offsets: An int from 0 to ``P - S``, or int32 ``(1,)`` where
-                ``call.offset_tensor``, a token whose row falls outside the tables reading
-                its nearest row.
-
-        Returns:
-            New contiguous ``(index_q, index_weights)``: float8_e4m3fn shaped as *q* and
-            float32 shaped as *weights*.
-        """
 
 
 @target_cache(maxsize=32)
@@ -257,18 +210,7 @@ def _index_query_kernel(
 
 
 class FP8LightningIndexQueryKernel(Kernel, FP8LightningIndexQueryFwdInterface):
-    """Head rows of 32 to 512 columns, each in four lanes' registers from load to store.
-
-    Args:
-        heads: Heads a token.
-        head_dim: Columns of a head row, a power of two from 32 to 512.
-        rotary_half: Half the rotated trailing columns of a row.
-        weights_dtype: bfloat16 or float32.
-        offset_tensor: Whether the table offset is an int32 tensor rather than an int.
-        config: Optional ``{"slots", "ctas_per_sm"}`` override.
-        sm_count: SMs of the device; the grid is that many times ``ctas_per_sm``.
-        device_index: The device the kernel runs on.
-    """
+    """Head rows of 32 to 512 columns, each in four lanes' registers from load to store."""
 
     supported_archs: list[int] = [89, 90]
 
@@ -281,45 +223,26 @@ class FP8LightningIndexQueryKernel(Kernel, FP8LightningIndexQueryFwdInterface):
     @classmethod
     def entry_for(cls, call: FP8LightningIndexQueryCall) -> Entry:
         index = call.device_index
-        sms = call.sm_count
-        return (call, index), lambda: cls(
-            call.heads,
-            call.head_dim,
-            call.rotary_half,
-            call.weights_dtype,
-            call.offset_tensor,
-            sm_count=sms,
-            device_index=index,
-        )
+        return (call, index), lambda: cls(call)
 
-    def __init__(
-        self,
-        heads: int,
-        head_dim: int,
-        rotary_half: int,
-        weights_dtype: torch.dtype,
-        offset_tensor: bool,
-        config: dict[str, Any] | None = None,
-        *,
-        sm_count: int,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.heads = heads
-        self.head_dim = head_dim
-        self.rotary_half = rotary_half
-        self.weights_dtype = weights_dtype
-        self.offset_tensor = offset_tensor
-        self.sm_count = sm_count
+    def __init__(self, call: FP8LightningIndexQueryCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.heads = call.heads
+        self.head_dim = call.head_dim
+        self.rotary_half = call.rotary_half
+        self.weights_dtype = call.weights_dtype
+        self.offset_tensor = call.offset_tensor
+        # The grid is ``ctas_per_sm`` times the SM count.
+        self.sm_count = self.build_target.sm_count
         self.kernel = functools.partial(
             self._program,
-            heads,
-            head_dim.bit_length() - 1,
-            rotary_half,
-            self.dtype_to_str(weights_dtype),
-            offset_tensor,
+            self.heads,
+            self.head_dim.bit_length() - 1,
+            self.rotary_half,
+            self.dtype_to_str(self.weights_dtype),
+            self.offset_tensor,
         )
-        self.init_config(config)
+        self.init_config()
 
     def _program(
         self,

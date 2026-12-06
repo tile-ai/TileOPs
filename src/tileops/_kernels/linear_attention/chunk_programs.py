@@ -1,4 +1,4 @@
-"""The TileLang programs the chunked Kimi Delta Attention (KDA) forward runs.
+"""The TileLang programs the chunked GDN, DeltaNet and KDA prefill runs.
 
 ``chunk_prepare`` is chunk-local: nothing in it carries state from one chunk to
 the next, so one CTA takes one (chunk, value head) and the launch covers the
@@ -24,18 +24,18 @@ import tilelang.language as T
 import torch
 
 from tileops._csrc import csrc_include
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
-from tileops._kernels.linear_attention.chunk_plan import fp32_exponent_range
-from tileops._kernels.linear_attention.gdn.prefill_common import L2NORM_EPS, step_size
-from tileops._kernels.linear_attention.kda.gate import (
+from tileops._kernels.linear_attention.channel_gate import (
     DIAGONAL_LANES,
     diagonal_row_gram,
     raw_gate_gram,
     raw_gate_prefix,
 )
-from tileops._kernels.linear_attention.kda.inverse import inverse_program
+from tileops._kernels.linear_attention.chunk_inverse import inverse_program
+from tileops._kernels.linear_attention.chunk_plan import fp32_exponent_range
+from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS, step_size
 from tileops._kernels.state_pool import state_row
 
 __all__ = [
@@ -179,8 +179,7 @@ def chunk_prepare_program(
         out_idx=[-6, -5, -4, -3, -2, -1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
         compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            "-DENABLE_BF16",
+            *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
             *(csrc_include("kda_prefill_helper.h") if centred and not single else []),
         ],
@@ -1087,7 +1086,7 @@ def chunk_state_program(
     @tilelang.jit(
         out_idx=list(range(-outputs - (0 if pooled else 1), 0)),
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
         # Built here so the jit builder closes over scalars only.
@@ -1392,7 +1391,7 @@ def chunk_output_program(
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16", "--use_fast_math"],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
         # Built here so the jit builder closes over scalars only.

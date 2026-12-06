@@ -319,7 +319,6 @@ class MLAKVCacheWriteKernel(Kernel, MLAKVCacheWriteFwdInterface):
         rope_layout: str | None = None,
         cos_sin_dtype: torch.dtype | None = None,
         max_position: int = 0,
-        config: dict | None = None,
         device_index: int | None = None,
     ):
         """Build the program for one cache geometry and RoPE form.
@@ -335,7 +334,6 @@ class MLAKVCacheWriteKernel(Kernel, MLAKVCacheWriteFwdInterface):
                 written, or None to copy it.
             cos_sin_dtype: Torch dtype of ``cos_sin_cache`` when rotating.
             max_position: Rows of ``cos_sin_cache`` when rotating.
-            config: Rows per block and thread count, or None for ``default_config``.
             device_index: The device the program is built for, or None for the current one.
         """
         super().__init__(device_index=device_index)
@@ -356,7 +354,7 @@ class MLAKVCacheWriteKernel(Kernel, MLAKVCacheWriteFwdInterface):
             max_position,
             self.dtype_to_str(cos_sin_dtype) if cos_sin_dtype is not None else "float32",
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self):
@@ -427,7 +425,3 @@ class MLAKVCacheWriteKernel(Kernel, MLAKVCacheWriteFwdInterface):
         if self.rope_layout is not None:
             args += [positions, cos_sin_cache]
         self.program(self._compile)(*args)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(**cfg)

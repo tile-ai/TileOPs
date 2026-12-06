@@ -9,22 +9,17 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.moe import (
-    MGroupedGEMMMXFP4Call,
     MGroupedGEMMMXFP4FwdInterface,
     MoEGroupedGEMMMXFP4DecodeKernel,
     MoEGroupedGEMMMXFP4Kernel,
     MoEGroupedGEMMMXFP4SharedDecodeKernel,
 )
-from tileops._ops.moe.contracts import ContiguousLayoutSpec, MaskedLayoutSpec, layout_call_fields
-from tileops._ops.moe.staged import MoELayoutRowsRoofline
-from tileops._ops.op_base import Op
-from tileops._perf.profile import tensor_core_roof
-from tileops.backend import Target
+from tileops._ops.moe._scaled_grouped_gemm import _ScaledGroupedGEMMOp
 
 __all__ = ["MoEGroupedGEMMMXFP4FwdOp"]
 
 
-class MoEGroupedGEMMMXFP4FwdOp(MoELayoutRowsRoofline, Op):
+class MoEGroupedGEMMMXFP4FwdOp(_ScaledGroupedGEMMOp):
     """MXFP4 GEMM per expert over its rows: ``out[rows of g] = a[rows of g] @ b[g]^T``.
 
     ``a`` holds the expert rows in ``float8_e4m3fn`` with one scale per row and 128 columns
@@ -69,27 +64,6 @@ class MoEGroupedGEMMMXFP4FwdOp(MoELayoutRowsRoofline, Op):
         "grouped_gemm_mxfp4": MGroupedGEMMMXFP4FwdInterface
     }
 
-    def __init__(
-        self,
-        layout: ContiguousLayoutSpec | MaskedLayoutSpec,
-        *,
-        target: Target = None,
-    ) -> None:
-        """Fix the expert layout.
-
-        Args:
-            layout: The masked slab capacity ``max_m`` each expert's rows are padded to, or
-                the packing and metadata of contiguous expert rows.
-            target: Which set of kernels serves this op — a target name, ``BUILTIN``
-                for the in-tree kernels, or ``None`` to decide from the input device.
-        """
-        self.layout = layout
-        super().__init__(target=target)
-
-    def roof_key(self) -> str:
-        """FLOPs are contractions on fp8 operands; priced on tensor cores."""
-        return tensor_core_roof(torch.float8_e4m3fn)
-
     def forward(
         self,
         a: torch.Tensor,
@@ -117,18 +91,17 @@ class MoEGroupedGEMMMXFP4FwdOp(MoELayoutRowsRoofline, Op):
             ``a``'s shape with ``N`` columns in ``bfloat16``; the rows no expert owns are
             undefined.
         """
+        return self._run(a, a_scale, b, b_scale, layout_metadata, out)
+
+    def _grouped_call(
+        self, a: torch.Tensor, a_scale: torch.Tensor, b: torch.Tensor, b_scale: torch.Tensor
+    ) -> dict[str, object]:
         num_experts, n, _ = b.shape
         k = a.shape[-1]
-        kernel = self.kernel_for(
-            "grouped_gemm_mxfp4",
-            lambda: MGroupedGEMMMXFP4Call(
-                device=a.device,
-                **layout_call_fields(self.layout),
-                scale_dtype=a_scale.dtype,
-                num_groups=num_experts,
-                m=math.prod(a.shape[:-1]),
-                n=n,
-                k=k,
-            ),
-        )
-        return kernel(a, a_scale, b, b_scale, layout_metadata, out=out)
+        return {
+            "scale_dtype": a_scale.dtype,
+            "num_groups": num_experts,
+            "m": math.prod(a.shape[:-1]),
+            "n": n,
+            "k": k,
+        }

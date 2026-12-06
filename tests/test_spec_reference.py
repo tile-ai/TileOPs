@@ -21,9 +21,8 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from tests.roofline_binder import signature_class
 from tileops._ops._signature_codegen import leaves
-from tileops.manifest import load_adts, load_manifest
-from tileops.manifest._plan import entry_plan
-from tileops.manifest._workload import TensorSpec, instantiate
+from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest
+from tileops.manifest._workload import TensorSpec
 from workloads import mamba, moe, sampling
 from workloads.attention.gated_pool_compress import gated_pool_compress
 from workloads.attention.merge_states import MergeAttentionStatesWorkload

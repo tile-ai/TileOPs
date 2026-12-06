@@ -290,7 +290,6 @@ class FusedQKNormRoPEKernel(Kernel, FusedQKNormRoPEFwdInterface):
         eps: float,
         dtype: torch.dtype,
         cache_dtype: torch.dtype,
-        config: dict | None = None,
         device_index: int | None = None,
         *,
         zero_centered: bool = False,
@@ -307,13 +306,13 @@ class FusedQKNormRoPEKernel(Kernel, FusedQKNormRoPEFwdInterface):
             interleaved,
             eps,
             self.dtype_str,
-            str(cache_dtype).removeprefix("torch."),
+            self.dtype_to_str(cache_dtype),
             self.vec,
             zero_centered,
             mrope_ends is not None,
             *(mrope_ends or (0, 0)),
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -335,7 +334,3 @@ class FusedQKNormRoPEKernel(Kernel, FusedQKNormRoPEFwdInterface):
             cos_sin_cache,
             positions,
         )
-
-    def _compile(self, cfg: dict):
-        """The program, launched with *cfg*'s threads."""
-        return self.kernel(**cfg)

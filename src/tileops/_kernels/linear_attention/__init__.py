@@ -52,6 +52,7 @@ from tileops._kernels.linear_attention.gla import (
     GLAChunkFwdKernel,
     GLADensePrefillSubchunkKernel,
 )
+from tileops._kernels.linear_attention.gla.call_spec import GLACall, GLAFwdInterface
 from tileops._kernels.linear_attention.gla.recurrent import GLADecodeFP32Kernel, GLADecodeKernel
 from tileops._kernels.linear_attention.kda import (
     KDAChunkPrefillFwdKernel,
@@ -83,6 +84,7 @@ __all__ = [
     "GDNDensePrefillFwdKernel",
     "GDNFwdInterface",
     "GDNSplitPrefillFwdKernel",
+    "GLACall",
     "GLAChunkBwdInterface",
     "GLAChunkBwdKernel",
     "GLAChunkCall",
@@ -93,6 +95,7 @@ __all__ = [
     "GLADecodeFwdInterface",
     "GLADecodeKernel",
     "GLADensePrefillSubchunkKernel",
+    "GLAFwdInterface",
     "KDACall",
     "KDAChunkPrefillFwdKernel",
     "KDAFusedPrefillFwdKernel",

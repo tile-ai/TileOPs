@@ -11,16 +11,16 @@ computes:
 import tilelang
 import tilelang.language as T
 import torch
-import torch.nn.functional as F
 
-from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sequence_modeling.engram.call_spec import (
     CONV_KERNEL_SIZE,
     EngramGateConvBwdInterface,
     EngramGateConvCall,
 )
 from tileops._kernels.sequence_modeling.engram.gate_conv_fwd import causal_conv
+from tileops._kernels.sequence_modeling.engram.padding import pad_channels, trim_channels
 from tileops._kernels.tiling import ALIGNMENT, align_up
 
 __all__ = ["EngramGateConvBwdKernel"]
@@ -36,7 +36,7 @@ def _engram_gate_conv_bwd_kernel(M, seq_len, d, dtype, run_len):
 
     @tilelang.jit(
         out_idx=[12, 13, 14, 15, 16, 17, 18, 19],
-        compile_flags=[*CUDA_COMPILE_FLAGS, "-DENABLE_BF16"],
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
     def _func(threads):
         @T.macro
@@ -283,31 +283,19 @@ class EngramGateConvBwdKernel(Kernel, EngramGateConvBwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    @classmethod
-    def entry_for(cls, call: EngramGateConvCall) -> Entry:
-        return call, lambda: cls(call.m, call.seq_len, call.d, call.dtype, sm_count=call.sm_count)
-
-    def __init__(
-        self,
-        M: int,
-        seq_len: int,
-        d: int,
-        dtype: torch.dtype,
-        sm_count: int,
-        config: dict | None = None,
-    ):
+    def __init__(self, call: EngramGateConvCall):
         super().__init__()
-        self.d = d
-        self.dtype = dtype
-        self.d_padded = align_up(d, ALIGNMENT)
+        self.d = call.d
+        self.dtype = call.dtype
+        self.d_padded = align_up(call.d, ALIGNMENT)
         self.kernel = _engram_gate_conv_bwd_kernel(
-            M,
-            seq_len,
-            d,
+            call.m,
+            call.seq_len,
+            call.d,
             self.dtype_str,
-            self._run_len(M * seq_len, sm_count),
+            self._run_len(call.m * call.seq_len, call.sm_count),
         )
-        self.init_config(config)
+        self.init_config()
 
     @staticmethod
     def _run_len(tokens: int, sm_count: int) -> int:
@@ -332,10 +320,6 @@ class EngramGateConvBwdKernel(Kernel, EngramGateConvBwdInterface):
     def autotune_configs(self) -> list[dict]:
         return [{"threads": t} for t in [128, 256, 512]]
 
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(cfg["threads"])
-
     def forward(
         self,
         dY: torch.Tensor,
@@ -352,25 +336,10 @@ class EngramGateConvBwdKernel(Kernel, EngramGateConvBwdInterface):
         rrms_v: torch.Tensor,
     ) -> tuple[torch.Tensor, ...]:
         """Run the fused gate + conv backward pass; outputs are trimmed to ``d``."""
-        pad = self.d_padded - self.d
-        if pad:
-            dY = F.pad(dY, (0, pad))
-            H = F.pad(H, (0, pad))
-            k = F.pad(k, (0, pad))
-            v = F.pad(v, (0, pad))
-            vhat = F.pad(vhat, (0, pad))
-            rms_w_h = F.pad(rms_w_h, (0, pad))
-            rms_w_v = F.pad(rms_w_v, (0, pad))
-            conv_w = F.pad(conv_w, (0, pad))
+        dY, H, k, v, vhat, rms_w_h, rms_w_v, conv_w = pad_channels(
+            self.d_padded - self.d, dY, H, k, v, vhat, rms_w_h, rms_w_v, conv_w
+        )
         results = self.program(self._compile)(
             dY, H, k, v, rms_w_h, rms_w_v, conv_w, vhat, alpha, rrms_h, rrms_k, rrms_v
         )
-        dH, dk, dv, drms_w_h, drms_w_v, dconv_w = results[:6]
-        if pad:
-            dH = dH[:, :, : self.d]
-            dk = dk[:, :, : self.d]
-            dv = dv[:, :, : self.d]
-            drms_w_h = drms_w_h[: self.d]
-            drms_w_v = drms_w_v[: self.d]
-            dconv_w = dconv_w[:, : self.d]
-        return dH, dk, dv, drms_w_h, drms_w_v, dconv_w
+        return trim_channels(self.d, *results[:6])

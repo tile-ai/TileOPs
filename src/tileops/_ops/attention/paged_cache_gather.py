@@ -6,9 +6,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.paged_cache_gather import (
+from tileops._kernels.attention.call_spec import (
     PagedKVCacheGatherCall,
     PagedKVCacheGatherFwdInterface,
+)
+from tileops._kernels.attention.paged_cache_gather import (
     PagedKVCacheGatherKernel,
     PagedKVCacheGatherRowsKernel,
     PagedKVCacheGatherShortKernel,

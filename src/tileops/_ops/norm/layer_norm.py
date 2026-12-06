@@ -8,14 +8,14 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.norm import LayerNormHeldKernel, LayerNormKernel, LayerNormWarpRowKernel
-from tileops._kernels.norm.call_spec import LayerNormCall, LayerNormFwdInterface
-from tileops._ops.op_base import Op
+from tileops._kernels.norm.call_spec import LayerNormFwdInterface
+from tileops._ops.norm._layer_norm_base import _LayerNormFamilyOp
 from tileops.backend import Target
 
 __all__ = ["LayerNormFwdOp"]
 
 
-class LayerNormFwdOp(Op):
+class LayerNormFwdOp(_LayerNormFamilyOp):
     """Layer Normalization operator.
 
     Computes layer normalization over the trailing ``normalized_shape`` axes:
@@ -76,17 +76,4 @@ class LayerNormFwdOp(Op):
         Returns:
             Normalized tensor of the same shape as *input*.
         """
-        input = input.contiguous()
-        weight = None if weight is None else weight.contiguous()
-        bias = None if bias is None else bias.contiguous()
-        n = math.prod(self.normalized_shape)
-        return self.kernel_for(
-            "layer_norm",
-            lambda: LayerNormCall(
-                device=input.device,
-                n=n,
-                eps=self.eps,
-                dtype=input.dtype,
-                rows=input.numel() // n,
-            ),
-        )(input, weight, bias)
+        return self._launch(math.prod(self.normalized_shape), input, weight, bias)

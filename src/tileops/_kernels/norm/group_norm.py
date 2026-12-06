@@ -41,40 +41,26 @@ __all__ = [
 
 
 class _RowNormKernel(Kernel):
-    """The row tiling and config space both GroupNorm kernels share; whether a row is read into
+    """The row tiling, config space and launch both GroupNorm kernels share; whether a row is read into
     register fragments decides both the reduction and the block widths offered.
 
     Args:
         D: Row length = (C / G) * spatial_size.
         eps: Epsilon for numerical stability.
         dtype: Data type (float32, float16, or bfloat16).
-        config: Optional tile config dict.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
+    # Whether the program applies the per-channel affine, ``weight[c]`` and ``bias[c]``.
+    _affine = True
 
-    # Columns one thread carries, for a row held in register fragments. Below the
-    # floor it has too few accesses in flight to cover the row's latency; above
-    # the ceiling the two fp32 fragments outgrow what it can hold.
-    _ELEMENTS_PER_THREAD_BAND = (16, 64)
-
-    # A padded row takes one width rather than a band: every column a thread
-    # carries there also pays the per-element bounds guard.
-    _GUARDED_ELEMENTS_PER_THREAD = 16
-
-    def __init__(
-        self,
-        D: int,
-        eps: float,
-        dtype: torch.dtype,
-        config: dict | None = None,
-    ):
+    def __init__(self, D: int, eps: float, dtype: torch.dtype):
         super().__init__()
         self.D = D
         self.eps = eps
         self.dtype = dtype
         self.D_padded = row_padding(D, dtype.itemsize)
-        self.init_config(config)
+        self.init_config()
 
     @classmethod
     def _holds_row_in_registers(cls, D: int, D_padded: int) -> bool:
@@ -97,9 +83,14 @@ class _RowNormKernel(Kernel):
         if not cls._holds_row_in_registers(D, D_padded):
             return widths
         if D_padded != D:
-            low = high = cls._GUARDED_ELEMENTS_PER_THREAD
+            # A padded row takes one width rather than a band: every column a thread
+            # carries there also pays the per-element bounds guard.
+            low = high = 16
         else:
-            low, high = cls._ELEMENTS_PER_THREAD_BAND
+            # Columns one thread carries. Below the floor it has too few accesses in flight
+            # to cover the row's latency; above the ceiling the two fp32 fragments outgrow
+            # what it can hold.
+            low, high = 16, 64
         banded = tuple(t for t in widths if D_padded % t == 0 and low <= D_padded // t <= high)
         return banded or widths
 
@@ -146,6 +137,64 @@ class _RowNormKernel(Kernel):
                 self.D_padded, self.dtype, widths=self._row_widths, block_ms=(1,)
             )
         return select_row_configs(self.D_padded, self.dtype, widths=self._row_widths)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        weight: torch.Tensor | None = None,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Normalize ``D``-long rows, applying the per-channel affine where ``_affine``.
+
+        Flattening to ``(M, D)`` rows happens here.
+
+        Args:
+            x: Input of shape ``(N, C, *spatial)``, contiguous, on a CUDA device.
+            weight: Affine scale of shape $[C]$ on the same device; ``None`` without an affine.
+            bias: Affine shift of shape $[C]$ on the same device; ``None`` without an affine.
+
+        Returns:
+            Tensor shaped like *x*.
+
+        Raises:
+            ValueError: An input is not on a CUDA device, or the affine pair does not match
+                ``_affine``.
+        """
+        if self._affine:
+            self._require_devices(x=x, weight=weight, bias=bias)
+            if weight is None or bias is None:
+                raise ValueError(
+                    f"{type(self).__name__} applies a per-channel affine; weight and bias are "
+                    "required. GroupNormNoAffineKernel serves the affine-free call."
+                )
+        else:
+            self._require_devices(x=x)
+            if weight is not None or bias is not None:
+                raise ValueError(
+                    f"{type(self).__name__} has no affine; GroupNormKernel serves the affine call."
+                )
+
+        original_shape = x.shape
+        rows = x.reshape(-1, self.D)
+        operands = (rows, weight, bias) if self._affine else (rows,)
+        y = self.program(self._compile, rows.shape[0])(*operands)
+        return y.reshape(original_shape)
+
+    def _compile(self, cfg: dict, m: int):
+        """The program for *m* rows."""
+        # The program reads the group layout only to apply the affine.
+        layout = (self.num_groups, self.channels_per_group) if self._affine else (1, 1)
+        self.kernel = kernel = _group_norm_kernel(
+            m,
+            self.D,
+            self.eps,
+            self.dtype_str,
+            *layout,
+            self._warp_row_vector(),
+            self._held_row_vector(),
+            self._affine,
+        )
+        return kernel(cfg["block_m"], cfg["threads"])
 
 
 # fp32's largest finite value.
@@ -782,7 +831,6 @@ class GroupNormKernel(_RowNormKernel, GroupNormFwdInterface):
         dtype: Data type (float32, float16, or bfloat16).
         num_groups: Number of groups G.
         channels_per_group: C / G.
-        config: Optional tile config dict.
     """
 
     @classmethod
@@ -804,7 +852,6 @@ class GroupNormKernel(_RowNormKernel, GroupNormFwdInterface):
         dtype: torch.dtype,
         num_groups: int,
         channels_per_group: int,
-        config: dict | None = None,
     ):
         """Build for a row length, dtype and group layout.
 
@@ -812,60 +859,11 @@ class GroupNormKernel(_RowNormKernel, GroupNormFwdInterface):
         """
         self.num_groups = num_groups
         self.channels_per_group = channels_per_group
-        super().__init__(D, eps, dtype, config=config)
+        super().__init__(D, eps, dtype)
 
     def _warp_row_vector(self) -> int | None:
         # The warp-a-row body applies one channel's affine to the whole row.
         return super()._warp_row_vector() if self.channels_per_group == 1 else None
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        weight: torch.Tensor | None = None,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Normalize ``D``-long rows and apply the per-channel affine.
-
-        Flattening to ``(M, D)`` rows happens here.
-
-        Args:
-            x: Input of shape ``(N, C, *spatial)``, contiguous, on a CUDA device.
-            weight: Affine scale of shape $[C]$ on the same device.
-            bias: Affine shift of shape $[C]$ on the same device.
-
-        Returns:
-            Tensor shaped like *x*.
-
-        Raises:
-            ValueError: An input is not on a CUDA device, or the affine pair is missing.
-        """
-        self._require_devices(x=x, weight=weight, bias=bias)
-        if weight is None or bias is None:
-            raise ValueError(
-                f"{type(self).__name__} applies a per-channel affine; weight and bias are "
-                "required. GroupNormNoAffineKernel serves the affine-free call."
-            )
-
-        original_shape = x.shape
-        rows = x.reshape(-1, self.D)
-
-        y = self.program(self._compile, rows.shape[0])(rows, weight, bias)
-        return y.reshape(original_shape)
-
-    def _compile(self, cfg: dict, m: int):
-        """The program for *m* rows."""
-        self.kernel = kernel = _group_norm_kernel(
-            m,
-            self.D,
-            self.eps,
-            self.dtype_str,
-            self.num_groups,
-            self.channels_per_group,
-            self._warp_row_vector(),
-            self._held_row_vector(),
-            True,
-        )
-        return kernel(cfg["block_m"], cfg["threads"])
 
 
 class GroupNormNoAffineKernel(_RowNormKernel, GroupNormFwdInterface):
@@ -875,8 +873,9 @@ class GroupNormNoAffineKernel(_RowNormKernel, GroupNormFwdInterface):
         D: Row length = (C / G) * spatial_size.
         eps: Epsilon for numerical stability.
         dtype: Data type (float32, float16, or bfloat16).
-        config: Optional tile config dict.
     """
+
+    _affine = False
 
     @classmethod
     def refusal(cls, call: GroupNormCall) -> "str | None":
@@ -888,51 +887,3 @@ class GroupNormNoAffineKernel(_RowNormKernel, GroupNormFwdInterface):
     def entry_for(cls, call: GroupNormCall) -> Entry:
         identity = (call.c // call.num_groups * call.spatial, call.eps, call.dtype)
         return identity, lambda: cls(*identity)
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        weight: torch.Tensor | None = None,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Normalize ``D``-long rows without an affine.
-
-        Flattening to ``(M, D)`` rows happens here.
-
-        Args:
-            x: Input of shape ``(N, C, *spatial)``, contiguous, on a CUDA device.
-            weight: The op's empty affine slot; this kernel has no affine.
-            bias: The op's empty affine slot; this kernel has no affine.
-
-        Returns:
-            Tensor shaped like *x*.
-
-        Raises:
-            ValueError: *x* is not on a CUDA device, or an affine tensor was passed.
-        """
-        self._require_devices(x=x)
-        if weight is not None or bias is not None:
-            raise ValueError(
-                f"{type(self).__name__} has no affine; GroupNormKernel serves the affine call."
-            )
-
-        original_shape = x.shape
-        rows = x.reshape(-1, self.D)
-
-        y = self.program(self._compile, rows.shape[0])(rows)
-        return y.reshape(original_shape)
-
-    def _compile(self, cfg: dict, m: int):
-        """The program for *m* rows."""
-        self.kernel = kernel = _group_norm_kernel(
-            m,
-            self.D,
-            self.eps,
-            self.dtype_str,
-            1,
-            1,
-            self._warp_row_vector(),
-            self._held_row_vector(),
-            False,
-        )
-        return kernel(cfg["block_m"], cfg["threads"])

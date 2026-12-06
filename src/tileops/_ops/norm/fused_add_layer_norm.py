@@ -5,14 +5,14 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.norm import FusedAddLayerNormHeldKernel, FusedAddLayerNormKernel
-from tileops._kernels.norm.call_spec import FusedAddLayerNormFwdInterface, LayerNormCall
-from tileops._ops.op_base import Op
+from tileops._kernels.norm.call_spec import FusedAddLayerNormFwdInterface
+from tileops._ops.norm._layer_norm_base import _LayerNormFamilyOp
 from tileops.backend import Target
 
 __all__ = ["FusedAddLayerNormFwdOp"]
 
 
-class FusedAddLayerNormFwdOp(Op):
+class FusedAddLayerNormFwdOp(_LayerNormFamilyOp):
     """Fused residual addition and Layer Normalization operator.
 
     Computes the residual sum followed by layer normalization in a single
@@ -81,17 +81,5 @@ class FusedAddLayerNormFwdOp(Op):
         Raises:
             ValueError: Dtypes or shapes disagree. Raised by the generated signature checks.
         """
-        n = x.shape[-1]
-        # Handed over as the manifest declares it; the layout a kernel wants is its own business.
-        x = x.contiguous()
-        residual = residual.contiguous()
-        weight = weight.contiguous()
-        bias = bias.contiguous()
-        kernel = self.kernel_for(
-            "fused_add_layer_norm",
-            lambda: LayerNormCall(
-                device=x.device, n=n, eps=self.eps, dtype=x.dtype, rows=x.numel() // n
-            ),
-        )
-        y, residual_out = kernel(x, residual, weight, bias)
+        y, residual_out = self._launch(x.shape[-1], x, residual, weight, bias)
         return y, residual_out

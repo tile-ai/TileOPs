@@ -1,8 +1,9 @@
-"""Shared construction contract for packed variable-length attention kernels."""
+"""Shared construction contract and tile helpers for packed variable-length attention kernels."""
 
 from collections.abc import Callable
 from typing import Any
 
+import tilelang.language as T
 import torch
 
 from tileops._kernels.attention.call_spec import (
@@ -11,9 +12,60 @@ from tileops._kernels.attention.call_spec import (
     check_head_groups,
 )
 from tileops._kernels.attention.varlen_rope import VarlenKeyRoPE
+from tileops._kernels.constants import SHARED_BUFFER_ALIGN_BYTES, WARPGROUP_THREADS, WGMMA_ROWS
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.tiling import align_up
 
-__all__ = ["VarlenKernel"]
+__all__ = [
+    "VarlenKernel",
+    "aligned_bytes",
+    "stages_score_tile",
+    "varlen_key_tiles",
+    "varlen_visible",
+]
+
+
+def stages_score_tile(block_m: int, threads: int) -> bool:
+    """Whether the score tile goes through shared memory: TileLang finds no register
+    layout for it when a warpgroup holds fewer than ``WGMMA_ROWS`` rows."""
+    warpgroups = threads // WARPGROUP_THREADS
+    return block_m // warpgroups < WGMMA_ROWS
+
+
+def varlen_key_tiles(q_row, rows, kv_len, offset, block_n, is_causal, window_left, window_right):
+    """The first key tile a query tile of *rows* rows from position *q_row* scans, and how many.
+
+    A request's queries are aligned to the end of its keys by *offset*; key tiles wholly left
+    of the window are skipped, not masked.
+    """
+    if is_causal:
+        stop = T.max(0, T.ceildiv(T.min(kv_len, offset + q_row + rows), block_n))
+    elif window_right >= 0:
+        stop = T.max(0, T.ceildiv(T.min(kv_len, offset + q_row + rows + window_right), block_n))
+    else:
+        stop = T.ceildiv(kv_len, block_n)
+    if window_left < 0:
+        return 0, stop
+    first = T.max(0, offset + q_row - window_left) // block_n
+    return first, T.max(0, stop - first)
+
+
+def varlen_visible(q_pos, kv_pos, q_len, kv_len, offset, is_causal, window_left, window_right):
+    """Whether query *q_pos* of a request sees its key *kv_pos* under the mask and window."""
+    valid = (q_pos < q_len) & (kv_pos < kv_len)
+    if is_causal:
+        valid = valid & (kv_pos <= q_pos + offset)
+    elif window_right >= 0:
+        valid = valid & (kv_pos <= q_pos + offset + window_right)
+    if window_left >= 0:
+        valid = valid & (kv_pos >= q_pos + offset - window_left)
+    return valid
+
+
+def aligned_bytes(buffers: list[int]) -> int:
+    """Shared memory *buffers* take, each rounded up to TileLang's allocation alignment."""
+    align = SHARED_BUFFER_ALIGN_BYTES
+    return sum(align_up(size, align) for size in buffers)
 
 
 class VarlenKernel(Kernel, GQAVarlenFwdInterface):

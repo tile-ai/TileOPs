@@ -14,8 +14,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba.call_spec import SSDChunkScanCall, SSDChunkScanFwdInterface
+from tileops._kernels.tiling import align_up
 
 __all__ = ["SSDChunkScanFwdKernel"]
 
@@ -385,9 +386,12 @@ class SSDChunkScanFwdKernel(Kernel, SSDChunkScanFwdInterface):
     # steps; default_config and autotune_configs both round d_state up to it.
     _gemm_k_step: ClassVar[int] = 16
 
-    @classmethod
-    def entry_for(cls, call: SSDChunkScanCall) -> Entry:
-        return call, lambda: cls(
+    def __init__(self, call: SSDChunkScanCall) -> None:
+        super().__init__()
+        self.d_state = call.d_state
+        self.dtype = call.dtype
+        self.arch = self.build_target.arch
+        self.kernel = _ssd_chunk_scan_fwd_kernel(
             call.batch,
             call.num_chunks,
             call.chunk_len,
@@ -395,39 +399,12 @@ class SSDChunkScanFwdKernel(Kernel, SSDChunkScanFwdInterface):
             call.d_head,
             call.d_state,
             call.n_groups,
-            call.dtype,
-        )
-
-    def __init__(
-        self,
-        batch: int,
-        num_chunks: int,
-        chunk_len: int,
-        n_heads: int,
-        d_head: int,
-        d_state: int,
-        n_groups: int,
-        dtype: torch.dtype,
-        config: dict | None = None,
-    ) -> None:
-        super().__init__()
-        self.d_state = d_state
-        self.dtype = dtype
-        self.arch = self.build_target.arch
-        self.kernel = _ssd_chunk_scan_fwd_kernel(
-            batch,
-            num_chunks,
-            chunk_len,
-            n_heads,
-            d_head,
-            d_state,
-            n_groups,
             self.dtype_str,
             # The diagonal micro-blocks write quadrants of an MMA operand fragment, whose loop
             # layout TileLang infers only for the SM90 fragment.
             self.arch == 90,
         )
-        self.init_config(config)
+        self.init_config()
 
     @property
     def default_config(self) -> dict:
@@ -436,7 +413,7 @@ class SSDChunkScanFwdKernel(Kernel, SSDChunkScanFwdInterface):
         return {
             "block_l": 64,
             "block_p": 64,
-            "block_n": min(64, -(-self.d_state // self._gemm_k_step) * self._gemm_k_step),
+            "block_n": min(64, align_up(self.d_state, self._gemm_k_step)),
             "block_s": 64,
             "threads": 128,
             # Two stages reduce shared-memory buffering for Hopper's short scan loops.
@@ -446,7 +423,7 @@ class SSDChunkScanFwdKernel(Kernel, SSDChunkScanFwdInterface):
     @property
     def autotune_configs(self) -> list[dict]:
         # Varies block_s and threads around the default, plus a block_n sweep.
-        block_n = min(128, -(-self.d_state // self._gemm_k_step) * self._gemm_k_step)
+        block_n = min(128, align_up(self.d_state, self._gemm_k_step))
         configs = (
             [
                 {
@@ -499,14 +476,3 @@ class SSDChunkScanFwdKernel(Kernel, SSDChunkScanFwdInterface):
         dt: torch.Tensor,
     ) -> torch.Tensor:
         return self.program(self._compile)(x, cb, dA_cumsum, C, prev_states, dt)
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        return self.kernel(
-            cfg["block_l"],
-            cfg["block_p"],
-            cfg["block_n"],
-            cfg["block_s"],
-            cfg["threads"],
-            cfg["num_stages"],
-        )
