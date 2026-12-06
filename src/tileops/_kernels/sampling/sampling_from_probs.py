@@ -18,7 +18,7 @@ from tileops._kernels.sampling.row_tiles import (
     descent_split,
     gather_part_totals,
     load_vector,
-    pick_entry,
+    locate,
     vector_width,
 )
 from tileops._kernels.tiling import align_up, int32_index_refusal
@@ -61,51 +61,6 @@ def _sampling_from_probs_kernel(
             dst[0] = src[slot, 0]
             for c in T.serial(1, vec):
                 dst[0] = dst[0] + src[slot, c]
-
-        @T.macro
-        def locate(src, n, span, frac, base, lane, pick, edge, acc, idx):
-            """Leave in ``pick[0]`` the entry of ``src[0:n]`` the draw lands on and in ``edge[0]`` how
-            much of the draw point is left inside it: the first entry whose inclusive prefix passes
-            ``frac * total + base``, else the last entry carrying weight (a point rounded past the
-            total). Lane ``l`` of warp 0 sums ``src[l * span : (l + 1) * span)``.
-            """
-            tx = T.get_thread_binding()
-            if tx < WARP_LANES:
-                acc[0] = T.cast(0, "float64")
-                for i in T.serial(span):
-                    if tx * span + i < n:
-                        acc[0] = acc[0] + src[tx * span + i]
-                lane[tx] = acc[0]
-            T.sync_threads()
-            if tx == 0:
-                acc[0] = T.cast(0, "float64")
-                for l in T.serial(WARP_LANES):
-                    edge[l + 1] = acc[0]
-                    acc[0] = acc[0] + lane[l]
-                edge[0] = acc[0]
-            T.sync_threads()
-            if tx < WARP_LANES:
-                acc[0] = edge[tx + 1]
-                acc[1] = frac * edge[0] + base
-                idx[0] = n
-                idx[1] = -1
-                for i in T.serial(span):
-                    if tx * span + i < n:
-                        if (idx[0] == n) & (acc[0] + src[tx * span + i] > acc[1]):
-                            idx[0] = tx * span + i
-                        if src[tx * span + i] > T.cast(0, "float64"):
-                            idx[1] = tx * span + i
-                        acc[0] = acc[0] + src[tx * span + i]
-                pick_entry(idx, pick, n)
-            T.sync_threads()
-            if tx == 0:
-                acc[1] = frac * edge[0] + base
-                acc[0] = edge[pick[0] // span + 1]
-                for i in T.serial(span):
-                    if (pick[0] // span) * span + i < pick[0]:
-                        acc[0] = acc[0] + src[(pick[0] // span) * span + i]
-                edge[0] = acc[1] - acc[0]
-            T.sync_threads()
 
         @T.prim_func
         def _sampling_from_probs_main(
@@ -181,8 +136,12 @@ def _sampling_from_probs_kernel(
                         lane,
                         pick,
                         edge,
+                        edge,
+                        edge,
                         acc,
                         idx,
+                        shift=1,
+                        clamp=False,
                     )
                     if tx == 0:
                         owner[0] = pick[0]
@@ -191,7 +150,22 @@ def _sampling_from_probs_kernel(
                 T.sync_threads()
 
                 if owner[0] == bx % parts:
-                    locate(seg, leaves, leaf_span, aim[1], aim[0], lane, pick, edge, acc, idx)
+                    locate(
+                        seg,
+                        leaves,
+                        leaf_span,
+                        aim[1],
+                        aim[0],
+                        lane,
+                        pick,
+                        edge,
+                        edge,
+                        edge,
+                        acc,
+                        idx,
+                        shift=1,
+                        clamp=False,
+                    )
                     aim[0] = edge[0]
                     if tx == 0:
                         owner[1] = (
@@ -215,8 +189,12 @@ def _sampling_from_probs_kernel(
                         lane,
                         pick,
                         edge,
+                        edge,
+                        edge,
                         acc,
                         idx,
+                        shift=1,
+                        clamp=False,
                     )
                     if tx == 0:
                         # The chosen lane's weights, walked in index order: the token is the

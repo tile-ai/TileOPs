@@ -10,6 +10,7 @@ from tileops._kernels.fft._passes import (
     _dft,
     _dft_group,
     _each,
+    _first_pass16,
     _four_pass_rows,
     _gather16,
     _perm,
@@ -409,13 +410,7 @@ def _build_three_pass(n: int, real_dtype: str) -> Any:
                 T.sync_threads()
 
                 # pass 1: read x[n1*(n/16) + tx], DFT16 over n1, twiddle W_n^(tx*k1), to S1[k1][tx]
-                _read_pairs(x_pair, reg, bb, tx, n // 16, 16)
-                _dft(reg, 0, 16)
-                for v in T.vectorized(2):
-                    st[v] = wlut[tx, v]
-                _twiddle_rotor(reg, cw, 0, 16, st[0], st[1])
-                _write_perm16(s_re, s_im, reg, tx, row)
-                T.sync_threads()
+                _first_pass16(x_pair, reg, st, cw, s_re, s_im, bb, tx, n // 16, wlut, tx, tx, row)
 
                 # pass 2: k1 = tx // r3, m2 = tx % r3; DFT16 over m1; twiddle W_(n/16)^(m2*k1')
                 k1 = tx // r3
@@ -518,13 +513,7 @@ def _build_four_pass(n: int, real_dtype: str) -> Any:
                 T.sync_threads()
 
                 # pass 1: read x[k*(n/16) + tx], DFT16 over n1, twiddle W_n^(tx*k1), to S1[k1][tx]
-                _read_pairs(x_pair, reg, bb, tx, n // 16, 16)
-                _dft(reg, 0, 16)
-                for v in T.vectorized(2):
-                    st[v] = wlut[tx, v]
-                _twiddle_rotor(reg, cw, 0, 16, st[0], st[1])
-                _write_perm16(s_re, s_im, reg, tx, row1)
-                T.sync_threads()
+                _first_pass16(x_pair, reg, st, cw, s_re, s_im, bb, tx, n // 16, wlut, tx, tx, row1)
 
                 # pass 2: k1 = tx // a2, m2 = tx % a2; DFT16 over m1; twiddle W_(n/16)^(m2*k1)
                 k1 = tx // a2
