@@ -670,9 +670,17 @@ def _fa3_gqa_paged(workload):
     descale_shape = (workload.batch, workload.heads_kv)
 
     def baseline_fn(
-        q, k_pages, v_pages, page_table, cache_seqlens, cu_seqlens_q, q_scale, k_scale, v_scale,
+        q,
+        k_pages,
+        v_pages,
+        page_table,
+        cache_seqlens,
+        cu_seqlens_q,
+        q_scale,
+        k_scale,
+        v_scale,
         *_unused,
-    ):  # fmt: skip
+    ):
         descales = {}
         if q_scale is not None:
             descales = dict(

@@ -37,7 +37,7 @@ _CASES = (
         {"padding_idx": -1, "sparse": True},
         marks=_SMOKE,
         id="fp16-row-tail",
-    ),  # fmt: skip
+    ),
     pytest.param([500], 129, 6, "int64", "int64", {}, marks=_SMOKE, id="int64-table"),
     # 12-byte rows: 4-byte vectors.
     pytest.param([2, 9], 40, 3, "int32", "int32", {}, marks=_SMOKE, id="int32-table"),

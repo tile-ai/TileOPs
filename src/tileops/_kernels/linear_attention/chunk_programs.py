@@ -744,9 +744,18 @@ def chunk_prepare_program(
                                 r == 0, lanes % (BC // 2), BC - 1 - lanes % (BC // 2)
                             )
                             diagonal_row(
-                                qa_s, ka_s, gc_s, base, row, T.get_thread_binding() % DIAGONAL_LANES, regs,
-                                store_diagonal, dg, base, row,
-                            )  # fmt: skip
+                                qa_s,
+                                ka_s,
+                                gc_s,
+                                base,
+                                row,
+                                T.get_thread_binding() % DIAGONAL_LANES,
+                                regs,
+                                store_diagonal,
+                                dg,
+                                base,
+                                row,
+                            )
                         T.sync_threads()
                         for i, j in T.Parallel(BT, BT):
                             same = (i // BC == j // BC) & (j % BC <= i % BC)

@@ -56,9 +56,25 @@ class _FactorRow:
 
 
 def form_chunk_products(
-    q, k, gate, beta, nb, xb, t_out, p_out, scale, tx, barrier_id, dtype,
-    mode=None, rq=None, rk=None, eg=None, egq=None, grev=None,
-):  # fmt: skip
+    q,
+    k,
+    gate,
+    beta,
+    nb,
+    xb,
+    t_out,
+    p_out,
+    scale,
+    tx,
+    barrier_id,
+    dtype,
+    mode=None,
+    rq=None,
+    rk=None,
+    eg=None,
+    egq=None,
+    grev=None,
+):
     """The ``gdn_chunk_tp`` call forming one chunk's T and P by one warp group.
 
     Each tile or vector is given by its first element. With *mode*, Q and K are normalized:
@@ -219,9 +235,21 @@ def _build_fused_prefill_kernel(
 
     @T.macro
     def produce_gates(
-        i_s, left, ds, seq_end, bh, g, b, g_shared, b_shared, eg_shared, grev_shared,
-        glast_shared, data_ready, ptx,
-    ):  # fmt: skip
+        i_s,
+        left,
+        ds,
+        seq_end,
+        bh,
+        g,
+        b,
+        g_shared,
+        b_shared,
+        eg_shared,
+        grev_shared,
+        glast_shared,
+        data_ready,
+        ptx,
+    ):
         gate = T.cast(g[0, T.min(left + ptx, seq_end - 1), bh], accum_dtype)
         last = T.cast(g[0, T.min(left + chunk, seq_end) - 1, bh], accum_dtype)
         factors = gate_factors(
@@ -325,9 +353,21 @@ def _build_fused_prefill_kernel(
                 T.barrier_arrive(data_ready[ds])
         if not products:
             produce_gates(
-                i_s, left, ds, seq_end, bh, g, b, g_shared, b_shared, eg_shared, grev_shared,
-                glast_shared, data_ready, ptx,
-            )  # fmt: skip
+                i_s,
+                left,
+                ds,
+                seq_end,
+                bh,
+                g,
+                b,
+                g_shared,
+                b_shared,
+                eg_shared,
+                grev_shared,
+                glast_shared,
+                data_ready,
+                ptx,
+            )
 
     @T.macro
     def store_output(i_s, seq_start, seq_end, bh, col0, o, o_shared, o_full, o_empty, half, lane):

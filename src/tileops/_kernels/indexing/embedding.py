@@ -70,9 +70,11 @@ def _embedding_kernel(dim, dtype, index_dtype):
             # vector is copied element by element.
             if width >= 4:
                 T.call_extern(  # lint: extern-target allow: fn is land or store, bound above
-                    "handle", fn, pointer(dst, dst_row, dst_col, "w"),
+                    "handle",
+                    fn,
+                    pointer(dst, dst_row, dst_col, "w"),
                     pointer(src, src_row, src_col, "r"),
-                )  # fmt: skip
+                )
             else:
                 for i in T.vectorized(vec):
                     dst[dst_row, dst_col + i] = src[src_row, src_col + i]

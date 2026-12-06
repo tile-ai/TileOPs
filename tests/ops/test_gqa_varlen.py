@@ -395,25 +395,52 @@ _SOFTCAP = {"sm_scale": 0.125, "softcap": 5.0}
             *_RAGGED, True, {}, "gqa_varlen_ws", 64, marks=pytest.mark.smoke, id="causal-ragged-64"
         ),
         pytest.param(
-            *_RAGGED, True, {}, "gqa_varlen_ws", 128, marks=pytest.mark.smoke,
+            *_RAGGED,
+            True,
+            {},
+            "gqa_varlen_ws",
+            128,
+            marks=pytest.mark.smoke,
             id="causal-ragged-128",
         ),
         pytest.param(
-            *_EMPTY_KV, False, _SOFTCAP, "gqa_varlen_ws", 64, marks=pytest.mark.full,
+            *_EMPTY_KV,
+            False,
+            _SOFTCAP,
+            "gqa_varlen_ws",
+            64,
+            marks=pytest.mark.full,
             id="bidirectional-softcap-empty-kv-64",
         ),
         pytest.param(
-            *_EMPTY_KV, False, _SOFTCAP, "gqa_varlen_ws", 128, marks=pytest.mark.full,
+            *_EMPTY_KV,
+            False,
+            _SOFTCAP,
+            "gqa_varlen_ws",
+            128,
+            marks=pytest.mark.full,
             id="bidirectional-softcap-empty-kv-128",
         ),
         # No KV at all: TMA needs an extent, so the general kernel serves.
         pytest.param(
-            [4, 128], [0, 0], True, {}, "gqa_varlen", 128, marks=pytest.mark.full,
+            [4, 128],
+            [0, 0],
+            True,
+            {},
+            "gqa_varlen",
+            128,
+            marks=pytest.mark.full,
             id="all-kv-empty-128",
         ),
         # More requests than the warp-specialized kernel's shared prefix holds.
         pytest.param(
-            [1] * 449, [1] * 449, True, {}, "gqa_varlen", 128, marks=pytest.mark.full,
+            [1] * 449,
+            [1] * 449,
+            True,
+            {},
+            "gqa_varlen",
+            128,
+            marks=pytest.mark.full,
             id="batch-449-128",
         ),
         # Narrow calls of ranked (64) and unranked (65) requests, on the four-stage program
@@ -426,11 +453,17 @@ _SOFTCAP = {"sm_scale": 0.125, "softcap": 5.0}
         ),
         # A rotated width of 10 rotates an odd number of pairs per half.
         pytest.param(
-            [256, 130], [300, 130], True, {"pos_encoding_mode": "rope", "rotary_dim": 10},
-            "gqa_varlen_ws", 128, marks=pytest.mark.full, id="rope-odd-half-128",
+            [256, 130],
+            [300, 130],
+            True,
+            {"pos_encoding_mode": "rope", "rotary_dim": 10},
+            "gqa_varlen_ws",
+            128,
+            marks=pytest.mark.full,
+            id="rope-odd-half-128",
         ),
     ],
-)  # fmt: skip
+)
 def test_varlen_ws_dims_serve_ragged_requests_on_sm90(
     q_lens: list[int], kv_lens: list[int], is_causal: bool, options: dict, key: str, dim: int
 ) -> None:
@@ -744,9 +777,19 @@ def test_varlen_ws_runs_three_consumer_warpgroups_on_long_requests_on_sm90(
     wr = options.pop("window_size_right", -1)
     has_sinks = options.pop("has_sinks", False)
     workload = GQAVarlenFwdWorkload(
-        len(q_lens), q_lens, kv_lens, heads, heads_kv, dim, is_causal, wl, wr, dtype,
-        has_sinks=has_sinks, **options,
-    )  # fmt: skip
+        len(q_lens),
+        q_lens,
+        kv_lens,
+        heads,
+        heads_kv,
+        dim,
+        is_causal,
+        wl,
+        wr,
+        dtype,
+        has_sinks=has_sinks,
+        **options,
+    )
     op = GQAVarlenFwdOp(is_causal=is_causal, window_size_left=wl, window_size_right=wr, **options)
     inputs = workload.gen_inputs()
     check(workload, op, *inputs)
@@ -919,9 +962,20 @@ def test_varlen_rope_rotates_at_per_request_positions(
 ) -> None:
     """Query token i of a request sits at kv_len - q_len + i, key token j at j."""
     workload = GQAVarlenFwdWorkload(
-        len(q_lens), q_lens, kv_lens, 8, 2, dim, True, window_size_left, -1, torch.float16,
-        pos_encoding_mode="rope", rotary_dim=rotary_dim, rope_layout=rope_layout,
-    )  # fmt: skip
+        len(q_lens),
+        q_lens,
+        kv_lens,
+        8,
+        2,
+        dim,
+        True,
+        window_size_left,
+        -1,
+        torch.float16,
+        pos_encoding_mode="rope",
+        rotary_dim=rotary_dim,
+        rope_layout=rope_layout,
+    )
     op = GQAVarlenFwdOp(
         is_causal=True,
         window_size_left=window_size_left,
@@ -1239,18 +1293,33 @@ def test_varlen_one_op_selects_packed_programs_by_call() -> None:
     ],
 )
 def test_varlen_packs_short_requests_on_sm90(
-    q_lens: list[int], kv_lens: list[int], heads: int, heads_kv: int, dim: int,
-    dtype: torch.dtype, options: dict,
-) -> None:  # fmt: skip
+    q_lens: list[int],
+    kv_lens: list[int],
+    heads: int,
+    heads_kv: int,
+    dim: int,
+    dtype: torch.dtype,
+    options: dict,
+) -> None:
     """Calls of short requests: decodes, verifications and a prefill chunk among them."""
     options = options.copy()
     is_causal = options.pop("is_causal", True)
     wl = options.pop("window_size_left", -1)
     has_sinks = options.pop("has_sinks", False)
     workload = GQAVarlenFwdWorkload(
-        len(q_lens), q_lens, kv_lens, heads, heads_kv, dim, is_causal, wl, -1, dtype,
-        has_sinks=has_sinks, **options,
-    )  # fmt: skip
+        len(q_lens),
+        q_lens,
+        kv_lens,
+        heads,
+        heads_kv,
+        dim,
+        is_causal,
+        wl,
+        -1,
+        dtype,
+        has_sinks=has_sinks,
+        **options,
+    )
     op = GQAVarlenFwdOp(is_causal=is_causal, window_size_left=wl, **options)
     check(workload, op, *workload.gen_inputs())
 

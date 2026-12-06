@@ -164,9 +164,17 @@ def test_kda_decode_keeps_a_state_near_the_fp32_limit_finite(state_v_first: bool
     output and state in either layout, as the reference does."""
     flags = {"use_qk_l2norm_in_kernel": True, "state_v_first": state_v_first}
     call = manifest_call(
-        "KDAFwdOp", {"T": "bfloat16"}, some=["initial_state"], B=4, S=1, H=4, HV=4, K=128,
-        V=128, **flags,
-    )  # fmt: skip
+        "KDAFwdOp",
+        {"T": "bfloat16"},
+        some=["initial_state"],
+        B=4,
+        S=1,
+        H=4,
+        HV=4,
+        K=128,
+        V=128,
+        **flags,
+    )
     workload = KDAFwdCall(call)
     q, k, v, g, beta, state, *rest = workload.gen_inputs()
     q.fill_(1.0)
@@ -183,9 +191,17 @@ def test_kda_value_major_decode_keeps_a_scaled_output_finite_without_l2norm() ->
     """Without l2norm, a 1e37 state whose sum over the raw query row passes the FP32 limit,
     while the scaled sum does not, gives a finite output, as the reference does."""
     call = manifest_call(
-        "KDAFwdOp", {"T": "bfloat16"}, some=["initial_state"], B=4, S=1, H=4, HV=4, K=128,
-        V=128, state_v_first=True,
-    )  # fmt: skip
+        "KDAFwdOp",
+        {"T": "bfloat16"},
+        some=["initial_state"],
+        B=4,
+        S=1,
+        H=4,
+        HV=4,
+        K=128,
+        V=128,
+        state_v_first=True,
+    )
     workload = KDAFwdCall(call)
     q, k, v, g, beta, state, *rest = workload.gen_inputs()
     q.fill_(1.0)
@@ -235,10 +251,21 @@ def test_kda_prefill_refuses_what_no_kernel_serves() -> None:
     """A value axis wider than the key axis: the chunk-local half stages a value tile in
     buffers sized for a key tile."""
     call = KDACall(
-        batch=1, seq_len=256, sequences=1, heads=4, value_heads=4, dim_k=64, dim_v=128,
-        dtype=torch.bfloat16, scale=128**-0.5, sm_count=132, arch=90, calibration=None,
-        smem_budget=0, device=torch.device(*Kernel.devices),
-    )  # fmt: skip
+        batch=1,
+        seq_len=256,
+        sequences=1,
+        heads=4,
+        value_heads=4,
+        dim_k=64,
+        dim_v=128,
+        dtype=torch.bfloat16,
+        scale=128**-0.5,
+        sm_count=132,
+        arch=90,
+        calibration=None,
+        smem_budget=0,
+        device=torch.device(*Kernel.devices),
+    )
     with pytest.raises(ValueError, match="K equal to V"):
         KDAFwdOp().key_for("kda", call)
 
@@ -269,9 +296,17 @@ def test_kda_sm90_chunk_prefill_splits_the_preparation_of_raw_and_fp16_gates(
     flags = {"use_qk_l2norm_in_kernel": True, "use_gate_in_kernel": raw}
     name = "bfloat16" if dtype == torch.bfloat16 else "float16"
     call = manifest_call(
-        "KDAFwdOp", {"T": name}, some=["A_log", "dt_bias"] if raw else [], B=1, S=256, H=4,
-        HV=4, K=128, V=128, **flags,
-    )  # fmt: skip
+        "KDAFwdOp",
+        {"T": name},
+        some=["A_log", "dt_bias"] if raw else [],
+        B=1,
+        S=256,
+        H=4,
+        HV=4,
+        K=128,
+        V=128,
+        **flags,
+    )
     workload = KDAFwdCall(call)
     check(workload, KDAFwdOp(**flags), *workload.gen_inputs())
     assert bool(built) == split
@@ -943,9 +978,17 @@ def test_kda_raw_gate_decode_updates_its_slots_of_a_state_pool() -> None:
     torch.manual_seed(42)
     flags = {"state_v_first": True, "use_gate_in_kernel": True, "lower_bound": -5.0}
     workload = _pooled(
-        torch.bfloat16, some=("A_log", "dt_bias"), B=3, S=1, H=2, HV=4, K=128, V=128, P=8,
+        torch.bfloat16,
+        some=("A_log", "dt_bias"),
+        B=3,
+        S=1,
+        H=2,
+        HV=4,
+        K=128,
+        V=128,
+        P=8,
         **flags,
-    )  # fmt: skip
+    )
     check(workload, KDAFwdOp(**flags), *workload.gen_inputs())
 
 
@@ -954,9 +997,17 @@ def test_kda_decode_steps_a_value_major_state() -> None:
     """A value-major step in batch order."""
     torch.manual_seed(42)
     call = manifest_call(
-        "KDAFwdOp", {"T": "bfloat16"}, some=["initial_state"], B=3, S=1, H=2, HV=4, K=128,
-        V=128, state_v_first=True,
-    )  # fmt: skip
+        "KDAFwdOp",
+        {"T": "bfloat16"},
+        some=["initial_state"],
+        B=3,
+        S=1,
+        H=2,
+        HV=4,
+        K=128,
+        V=128,
+        state_v_first=True,
+    )
     workload = KDAFwdCall(call)
     check(workload, KDAFwdOp(state_v_first=True), *workload.gen_inputs())
 
@@ -1036,9 +1087,18 @@ def test_kda_draft_verification_graph_replay() -> None:
     torch.manual_seed(42)
     flags = {"use_qk_l2norm_in_kernel": True, "use_gate_in_kernel": True, "lower_bound": -5.0}
     workload = _pooled(
-        torch.bfloat16, some=("num_accepted_tokens", "A_log", "dt_bias"), B=2, S=2, H=2, HV=4,
-        K=128, V=128, P=8, L=2, **flags,
-    )  # fmt: skip
+        torch.bfloat16,
+        some=("num_accepted_tokens", "A_log", "dt_bias"),
+        B=2,
+        S=2,
+        H=2,
+        HV=4,
+        K=128,
+        V=128,
+        P=8,
+        L=2,
+        **flags,
+    )
     fresh = list(workload.gen_inputs())
     # The sequences trade their slot rows, and each resumes from its second draft.
     fresh[10] = fresh[10].flip(0).contiguous()
@@ -1134,31 +1194,49 @@ _EVEN = [100, 70, 120, 66]
     ("state_v_first", "dtype", "chunked"),
     [
         pytest.param(
-            False, torch.bfloat16, False,
-            marks=[pytest.mark.sm89, pytest.mark.smoke], id="uneven-chunks-sm89-key-major",
+            False,
+            torch.bfloat16,
+            False,
+            marks=[pytest.mark.sm89, pytest.mark.smoke],
+            id="uneven-chunks-sm89-key-major",
         ),
         pytest.param(
-            False, torch.bfloat16, True,
-            marks=[pytest.mark.sm90, pytest.mark.smoke], id="uneven-chunks-sm90-key-major",
+            False,
+            torch.bfloat16,
+            True,
+            marks=[pytest.mark.sm90, pytest.mark.smoke],
+            id="uneven-chunks-sm90-key-major",
         ),
         pytest.param(
-            False, torch.float16, False,
-            marks=[pytest.mark.sm90, pytest.mark.smoke], id="uneven-chunks-fp16-sm90-key-major",
+            False,
+            torch.float16,
+            False,
+            marks=[pytest.mark.sm90, pytest.mark.smoke],
+            id="uneven-chunks-fp16-sm90-key-major",
         ),
         pytest.param(
-            True, torch.bfloat16, False,
-            marks=[pytest.mark.sm89, pytest.mark.full], id="uneven-chunks-sm89-value-major",
+            True,
+            torch.bfloat16,
+            False,
+            marks=[pytest.mark.sm89, pytest.mark.full],
+            id="uneven-chunks-sm89-value-major",
         ),
         pytest.param(
-            True, torch.bfloat16, True,
-            marks=[pytest.mark.sm90, pytest.mark.full], id="uneven-chunks-sm90-value-major",
+            True,
+            torch.bfloat16,
+            True,
+            marks=[pytest.mark.sm90, pytest.mark.full],
+            id="uneven-chunks-sm90-value-major",
         ),
         pytest.param(
-            True, torch.float16, False,
-            marks=[pytest.mark.sm90, pytest.mark.full], id="uneven-chunks-fp16-sm90-value-major",
+            True,
+            torch.float16,
+            False,
+            marks=[pytest.mark.sm90, pytest.mark.full],
+            id="uneven-chunks-fp16-sm90-value-major",
         ),
     ],
-)  # fmt: skip
+)
 def test_kda_prefill_updates_its_slots_of_a_state_pool(
     state_v_first: bool,
     dtype: torch.dtype,
@@ -1174,9 +1252,18 @@ def test_kda_prefill_updates_its_slots_of_a_state_pool(
     flags = {"state_v_first": state_v_first, "use_qk_l2norm_in_kernel": True}
     heads = _one_wave_heads(len(_UNEVEN)) if dtype == torch.float16 else _FUSED_HEADS
     workload = _pooled(
-        dtype, some=("cu_seqlens", "cu_seqlens_cpu"), B=1, S=sum(_UNEVEN), seq_lens=_UNEVEN,
-        H=4, HV=heads, K=128, V=128, P=12, **flags,
-    )  # fmt: skip
+        dtype,
+        some=("cu_seqlens", "cu_seqlens_cpu"),
+        B=1,
+        S=sum(_UNEVEN),
+        seq_lens=_UNEVEN,
+        H=4,
+        HV=heads,
+        K=128,
+        V=128,
+        P=12,
+        **flags,
+    )
     check(workload, KDAFwdOp(**flags), *workload.gen_inputs())
     assert bool(chunk_prefill_runs) == chunked
 
@@ -1198,9 +1285,18 @@ def test_kda_raw_gate_prefill_updates_its_slots_of_a_value_major_pool() -> None:
     torch.manual_seed(42)
     flags = {"state_v_first": True, "use_gate_in_kernel": True, "lower_bound": -5.0}
     workload = _pooled(
-        torch.bfloat16, some=("cu_seqlens", "cu_seqlens_cpu", "A_log", "dt_bias"), B=1,
-        S=sum(_UNEVEN), seq_lens=_UNEVEN, H=4, HV=_FUSED_HEADS, K=128, V=128, P=12, **flags,
-    )  # fmt: skip
+        torch.bfloat16,
+        some=("cu_seqlens", "cu_seqlens_cpu", "A_log", "dt_bias"),
+        B=1,
+        S=sum(_UNEVEN),
+        seq_lens=_UNEVEN,
+        H=4,
+        HV=_FUSED_HEADS,
+        K=128,
+        V=128,
+        P=12,
+        **flags,
+    )
     check(workload, KDAFwdOp(**flags), *workload.gen_inputs())
 
 
@@ -1391,9 +1487,17 @@ def test_kda_fused_prefill_walks_a_value_major_state(arch) -> None:
     torch.manual_seed(42)
     heads = _FUSED_HEADS if arch == "sm89" else _one_wave_heads(4)
     call = manifest_call(
-        "KDAFwdOp", {"T": "float16"}, some=["initial_state"], B=4, S=64, H=4, HV=heads, K=128,
-        V=128, state_v_first=True,
-    )  # fmt: skip
+        "KDAFwdOp",
+        {"T": "float16"},
+        some=["initial_state"],
+        B=4,
+        S=64,
+        H=4,
+        HV=heads,
+        K=128,
+        V=128,
+        state_v_first=True,
+    )
     workload = KDAFwdCall(call)
     check(workload, KDAFwdOp(state_v_first=True), *workload.gen_inputs())
 
@@ -1418,9 +1522,18 @@ def test_kda_long_prefill_walks_a_value_major_pool() -> None:
     length = 6144
     flags = {"state_v_first": True, "use_qk_l2norm_in_kernel": True}
     call = manifest_call(
-        "KDAFwdOp", {"T": "bfloat16"}, some=["initial_state", "state_indices"], B=sequences,
-        S=length, H=heads, HV=heads, K=128, V=128, P=2 * sequences, **flags,
-    )  # fmt: skip
+        "KDAFwdOp",
+        {"T": "bfloat16"},
+        some=["initial_state", "state_indices"],
+        B=sequences,
+        S=length,
+        H=heads,
+        HV=heads,
+        K=128,
+        V=128,
+        P=2 * sequences,
+        **flags,
+    )
     workload = KDAFwdCall(call)
     inputs = list(workload.gen_inputs())
     g = inputs[3].clone()
@@ -1437,9 +1550,18 @@ def test_kda_refuses_a_packed_token_over_an_empty_sequence() -> None:
     state a row, so the op refuses the call instead of pairing a slot with the wrong token."""
     torch.manual_seed(42)
     workload = _pooled(
-        torch.bfloat16, some=("cu_seqlens",), B=1, S=1, seq_lens=[0, 1], H=2, HV=4, K=128,
-        V=128, P=8, state_v_first=True,
-    )  # fmt: skip
+        torch.bfloat16,
+        some=("cu_seqlens",),
+        B=1,
+        S=1,
+        seq_lens=[0, 1],
+        H=2,
+        HV=4,
+        K=128,
+        V=128,
+        P=8,
+        state_v_first=True,
+    )
     inputs = workload.gen_inputs()
     with pytest.raises(OpNotAvailableError, match="one token a sequence"):
         KDAFwdOp(state_v_first=True)(*inputs[:10], state_indices=inputs[10])

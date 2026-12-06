@@ -147,29 +147,73 @@ def test_causal_conv1d_update(batch, dim, width, dtype, some, activation) -> Non
 _SERVED_PREFILL = (
     # Float32 filters over bf16 activations, as in the GLM-5.3-Flash KDA convolution.
     pytest.param(
-        [1024] * 4, 2048, 4, 1, 3, None, "bfloat16", "float32", ["has_initial_state"],
-        marks=_SMOKE, id="glm-fp32-filters",
+        [1024] * 4,
+        2048,
+        4,
+        1,
+        3,
+        None,
+        "bfloat16",
+        "float32",
+        ["has_initial_state"],
+        marks=_SMOKE,
+        id="glm-fp32-filters",
     ),
     pytest.param(
-        [100, 900], 8192, 3, 2, 4, None, "float16", "float16", ["has_initial_state"],
-        marks=_SMOKE, id="dilated-width-3",
+        [100, 900],
+        8192,
+        3,
+        2,
+        4,
+        None,
+        "float16",
+        "float16",
+        ["has_initial_state"],
+        marks=_SMOKE,
+        id="dilated-width-3",
     ),
     # A short initialized sequence whose head crosses a chunk boundary; a state wider than the
     # span keeps its columns past it.
     pytest.param(
-        [1, 77, 5, 0, 2, 161], 136, 4, 3, 12, 8, "float16", "float32",
-        ["bias", "has_initial_state", "cache_indices"], marks=_FULL,
+        [1, 77, 5, 0, 2, 161],
+        136,
+        4,
+        3,
+        12,
+        8,
+        "float16",
+        "float32",
+        ["bias", "has_initial_state", "cache_indices"],
+        marks=_FULL,
         id="dilated-head-past-chunk-end",
     ),
     pytest.param(
-        [0, 2, 7, 0, 1, 70], 264, 4, 3, 9, None, "bfloat16", "bfloat16",
-        ["bias", "has_initial_state"], marks=_FULL, id="dilated-short-and-empty",
+        [0, 2, 7, 0, 1, 70],
+        264,
+        4,
+        3,
+        9,
+        None,
+        "bfloat16",
+        "bfloat16",
+        ["bias", "has_initial_state"],
+        marks=_FULL,
+        id="dilated-short-and-empty",
     ),
     pytest.param(
-        [5, 3, 2, 0, 90], 40, 2, 4, 4, None, "bfloat16", "bfloat16", ["bias"], marks=_FULL,
+        [5, 3, 2, 0, 90],
+        40,
+        2,
+        4,
+        4,
+        None,
+        "bfloat16",
+        "bfloat16",
+        ["bias"],
+        marks=_FULL,
         id="dilated-width-2",
     ),
-)  # fmt: skip
+)
 
 
 @pytest.mark.parametrize(
@@ -199,21 +243,39 @@ def test_causal_conv1d_dilation_and_float32_filters(
 _SERVED_DECODE = (
     # Float32 filters and bias over bfloat16 activations, on a state pool.
     pytest.param(
-        64, 24576, 4, 1, 3, 256, "bfloat16", "float32", ["bias", "conv_state_indices"],
-        marks=_SMOKE, id="glm-fp32-filters-pool",
+        64,
+        24576,
+        4,
+        1,
+        3,
+        256,
+        "bfloat16",
+        "float32",
+        ["bias", "conv_state_indices"],
+        marks=_SMOKE,
+        id="glm-fp32-filters-pool",
     ),
     pytest.param(
         3, 8192, 4, 3, 9, None, "float16", "float16", [], marks=_SMOKE, id="dilated-no-pool"
     ),
     # A state wider than the span is advanced in its first span columns, the rest untouched.
     pytest.param(
-        64, 10240, 4, 3, 12, 256, "bfloat16", "float32", ["conv_state_indices"], marks=_FULL,
+        64,
+        10240,
+        4,
+        3,
+        12,
+        256,
+        "bfloat16",
+        "float32",
+        ["conv_state_indices"],
+        marks=_FULL,
         id="dilated-fp32-wide-state",
     ),
     pytest.param(
         2, 7, 2, 4, 4, None, "float16", "float32", [], marks=_FULL, id="width-2-dilation-4"
     ),
-)  # fmt: skip
+)
 
 
 @pytest.mark.parametrize(
@@ -320,14 +382,19 @@ def _x_layout(x: torch.Tensor, layout: str, row: int) -> tuple[torch.Tensor, tor
     "seq_lens, dim, layout, row, some",
     [
         pytest.param(
-            [1000, 3, 30], 10240, "columns", 16480, ["has_initial_state", "cache_indices"],
-            marks=_SMOKE, id="qwen3.8-27b-projection",
+            [1000, 3, 30],
+            10240,
+            "columns",
+            16480,
+            ["has_initial_state", "cache_indices"],
+            marks=_SMOKE,
+            id="qwen3.8-27b-projection",
         ),
         pytest.param([70, 1, 62], 256, "columns", 262, _BOTH, marks=_FULL, id="vec-2-stride"),
         pytest.param([70, 1, 62], 256, "every-other", 512, _BOTH, marks=_FULL, id="every-other"),
         pytest.param([70, 1, 62], 256, "expanded", 0, _BOTH, marks=_FULL, id="expanded"),
     ],
-)  # fmt: skip
+)
 def test_prefill_reads_strided_tokens(seq_lens, dim, layout, row, some) -> None:
     """x as the leading columns of wider rows is read where it lies, and in any other layout
     from a packed copy: outputs and final states match the reference, and the storage x lies
@@ -471,18 +538,39 @@ def test_causal_conv1d_graph_replay(op_type, workload_type, weight, row) -> None
 
 _ROLLBACK = (
     pytest.param(
-        [4, 1, 0, 3, 2], 264, 4, 1, "bfloat16", "bfloat16", ["bias"], marks=_SMOKE,
+        [4, 1, 0, 3, 2],
+        264,
+        4,
+        1,
+        "bfloat16",
+        "bfloat16",
+        ["bias"],
+        marks=_SMOKE,
         id="ragged-with-an-empty-sequence",
     ),
     pytest.param(
-        [2, 4, 1], 100, 4, 3, "float16", "float32", [], marks=_SMOKE,
+        [2, 4, 1],
+        100,
+        4,
+        3,
+        "float16",
+        "float32",
+        [],
+        marks=_SMOKE,
         id="dilated-float32-weight",
     ),
     pytest.param(
-        [2, 3, 1], 301, 3, 2, "bfloat16", "float32", [], marks=_FULL,
+        [2, 3, 1],
+        301,
+        3,
+        2,
+        "bfloat16",
+        "float32",
+        [],
+        marks=_FULL,
         id="odd-channels-one-a-thread",
     ),
-)  # fmt: skip
+)
 
 
 @pytest.mark.parametrize("seq_lens, dim, width, dilation, dtype, weight_dtype, some", _ROLLBACK)
@@ -607,10 +695,18 @@ def test_causal_conv1d_prefill_refuses_a_ring_past_shared_memory() -> None:
     refuses a ring past the budget before a build and names the budget."""
     (in_tree,) = Kernel.devices
     call = CausalConv1dCall(
-        arch=89, sm_count=142, smem_budget=101376, dim=256, width=4, dtype=torch.bfloat16,
-        weight_dtype=torch.bfloat16, state_len=210, dilation=70, x_stride=256,
+        arch=89,
+        sm_count=142,
+        smem_budget=101376,
+        dim=256,
+        width=4,
+        dtype=torch.bfloat16,
+        weight_dtype=torch.bfloat16,
+        state_len=210,
+        dilation=70,
+        x_stride=256,
         device=torch.device(in_tree),
-    )  # fmt: skip
+    )
     with pytest.raises(OpNotAvailableError, match="bytes of tokens, past the 101376"):
         CausalConv1dFwdOp(dilation=70).key_for("causal_conv1d", call)
 
@@ -622,9 +718,14 @@ def test_causal_conv1d_prefill_refuses_tokens_closer_than_a_row() -> None:
     among them, is refused before a build: the program would read overlapping rows."""
     (in_tree,) = Kernel.devices
     call = CausalConv1dCall(
-        dim=256, width=4, dtype=torch.bfloat16, weight_dtype=torch.bfloat16, state_len=3,
-        x_stride=0, device=torch.device(in_tree),
-    )  # fmt: skip
+        dim=256,
+        width=4,
+        dtype=torch.bfloat16,
+        weight_dtype=torch.bfloat16,
+        state_len=3,
+        x_stride=0,
+        device=torch.device(in_tree),
+    )
     with pytest.raises(OpNotAvailableError, match="0 elements apart, closer than its 256"):
         CausalConv1dFwdOp().key_for("causal_conv1d", call)
 
@@ -646,10 +747,17 @@ def test_causal_conv1d_prefill_keeps_a_thread_to_its_register_share(dim, dilatio
     op = None
     for seq_lens in runs:
         call = manifest_call(
-            "CausalConv1dFwdOp", {"T": "float16", "Tw": "float16"}, D=dim, W=4, L=3 * dilation,
-            Tt=sum(seq_lens), seq_lens=seq_lens, dilation=dilation, some=["has_initial_state"],
+            "CausalConv1dFwdOp",
+            {"T": "float16", "Tw": "float16"},
+            D=dim,
+            W=4,
+            L=3 * dilation,
+            Tt=sum(seq_lens),
+            seq_lens=seq_lens,
+            dilation=dilation,
+            some=["has_initial_state"],
             bias=None,
-        )  # fmt: skip
+        )
         workload = CausalConv1dFwdCall(call)
         op = op or CausalConv1dFwdOp(**call.arguments())
         check(
@@ -674,10 +782,19 @@ def test_causal_conv1d_update_refuses_a_state_past_shared_memory() -> None:
     enough state outgrows: dispatch refuses the call before a build and names the budget."""
     (in_tree,) = Kernel.devices
     call = CausalConv1dUpdateCall(
-        arch=90, sm_count=132, smem_budget=232448, dim=256, width=4, dtype=torch.bfloat16,
-        weight_dtype=torch.bfloat16, state_len=480, pooled=True, varlen=True, rollback=True,
+        arch=90,
+        sm_count=132,
+        smem_budget=232448,
+        dim=256,
+        width=4,
+        dtype=torch.bfloat16,
+        weight_dtype=torch.bfloat16,
+        state_len=480,
+        pooled=True,
+        varlen=True,
+        rollback=True,
         device=torch.device(in_tree),
-    )  # fmt: skip
+    )
     with pytest.raises(OpNotAvailableError, match="bytes of state, past the 232448"):
         CausalConv1dUpdateFwdOp().key_for("causal_conv1d_update", call)
 
@@ -689,9 +806,17 @@ def test_causal_conv1d_update_stages_rows_of_one_cache_line() -> None:
     them through shared memory."""
     (in_tree,) = Kernel.devices
     spec = CausalConv1dUpdateCall(
-        arch=90, sm_count=132, smem_budget=232448, dim=256, width=4, dtype=torch.bfloat16,
-        weight_dtype=torch.bfloat16, state_len=64, pooled=True, device=torch.device(in_tree),
-    )  # fmt: skip
+        arch=90,
+        sm_count=132,
+        smem_budget=232448,
+        dim=256,
+        width=4,
+        dtype=torch.bfloat16,
+        weight_dtype=torch.bfloat16,
+        state_len=64,
+        pooled=True,
+        device=torch.device(in_tree),
+    )
     assert CausalConv1dUpdateFwdOp().key_for("causal_conv1d_update", spec) == (
         "causal_conv1d_update"
     )
@@ -699,13 +824,24 @@ def test_causal_conv1d_update_stages_rows_of_one_cache_line() -> None:
 
 _LONG_STATE = (
     # One column past a 128-byte row: width 2, two channels a thread, no bias, no activation.
-    pytest.param(2, 6, 2, 1, 65, "float16", "float16", [], None, marks=_SMOKE, id="fp16-width-2-plain"),
+    pytest.param(
+        2, 6, 2, 1, 65, "float16", "float16", [], None, marks=_SMOKE, id="fp16-width-2-plain"
+    ),
     # A state exactly its span; eight channels a thread take two 16-byte bias loads.
     pytest.param(
-        3, 8, 4, 152, 456, "bfloat16", "float32", ["bias"], "silu", marks=_SMOKE,
+        3,
+        8,
+        4,
+        152,
+        456,
+        "bfloat16",
+        "float32",
+        ["bias"],
+        "silu",
+        marks=_SMOKE,
         id="span-fp32-filters",
     ),
-)  # fmt: skip
+)
 
 
 @pytest.mark.in_tree_kernels
@@ -720,11 +856,19 @@ def test_causal_conv1d_update_holds_a_long_state_in_registers(
     (W - 1) * dilation columns."""
     (in_tree,) = Kernel.devices
     spec = CausalConv1dUpdateCall(
-        arch=90, sm_count=132, smem_budget=232448, dim=dim, width=width,
-        dtype=getattr(torch, dtype), weight_dtype=getattr(torch, weight_dtype),
-        state_len=state_len, dilation=dilation, has_bias="bias" in some,
-        silu=activation is not None, device=torch.device(in_tree),
-    )  # fmt: skip
+        arch=90,
+        sm_count=132,
+        smem_budget=232448,
+        dim=dim,
+        width=width,
+        dtype=getattr(torch, dtype),
+        weight_dtype=getattr(torch, weight_dtype),
+        state_len=state_len,
+        dilation=dilation,
+        has_bias="bias" in some,
+        silu=activation is not None,
+        device=torch.device(in_tree),
+    )
     op = CausalConv1dUpdateFwdOp(activation=activation, dilation=dilation)
     assert op.key_for("causal_conv1d_update", spec) == "causal_conv1d_update_register"
     call = manifest_call(

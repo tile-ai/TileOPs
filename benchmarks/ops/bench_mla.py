@@ -85,9 +85,16 @@ def _flashmla_paged(inputs, op):
 
     def run(q, kv_cache, block_table, cache_seqlens, kv_scale):
         out, lse = flash_mla(
-            q, cache, block_table, cache_seqlens, op.kv_lora_rank, metadata, None,
-            softmax_scale=op.sm_scale, causal=op.is_causal,
-        )  # fmt: skip
+            q,
+            cache,
+            block_table,
+            cache_seqlens,
+            op.kv_lora_rank,
+            metadata,
+            None,
+            softmax_scale=op.sm_scale,
+            causal=op.is_causal,
+        )
         return out, lse
 
     return run
@@ -107,9 +114,19 @@ def _flashinfer_paged(inputs, op):
     wrapper = flashinfer_op("mla.BatchMLAPagedAttentionWrapper")(flashinfer_workspace(q.device))
     scale = dim**-0.5 if op.sm_scale is None else op.sm_scale
     wrapper.plan(
-        torch.arange(batch + 1, dtype=torch.int32, device=q.device) * s_q, indptr, indices,
-        lens, heads, dim_v, dim - dim_v, page, op.is_causal, scale, q.dtype, kv_cache.dtype,
-    )  # fmt: skip
+        torch.arange(batch + 1, dtype=torch.int32, device=q.device) * s_q,
+        indptr,
+        indices,
+        lens,
+        heads,
+        dim_v,
+        dim - dim_v,
+        page,
+        op.is_causal,
+        scale,
+        q.dtype,
+        kv_cache.dtype,
+    )
     q_nope = q[..., :dim_v].reshape(batch * s_q, heads, dim_v).contiguous()
     q_pe = q[..., dim_v:].reshape(batch * s_q, heads, dim - dim_v).contiguous()
     extra = {}
@@ -118,9 +135,14 @@ def _flashinfer_paged(inputs, op):
 
     def run(q, kv_cache, block_table, cache_seqlens, kv_scale):
         out, lse = wrapper.run(
-            q_nope, q_pe, kv_cache[..., :dim_v], kv_cache[..., dim_v:],
-            return_lse=True, return_lse_base_on_e=True, **extra,
-        )  # fmt: skip
+            q_nope,
+            q_pe,
+            kv_cache[..., :dim_v],
+            kv_cache[..., dim_v:],
+            return_lse=True,
+            return_lse_base_on_e=True,
+            **extra,
+        )
         # FlashInfer returns the log-sum-exp token-major; the op's is head-major.
         return out.view(batch, s_q, heads, dim_v), lse.view(batch, s_q, heads).transpose(1, 2)
 

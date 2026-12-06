@@ -157,9 +157,28 @@ def _gqa_dense_ws_kernel(
 
     @T.macro
     def kv_step(
-        wg, k, masked, Qs, Ks, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm, smp,
-        alpha, ss, logsum, row_limit, my_bar, nxt_bar,
-    ):  # fmt: skip
+        wg,
+        k,
+        masked,
+        Qs,
+        Ks,
+        Vs,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        acc_s,
+        pcast,
+        acc_o,
+        sm,
+        smp,
+        alpha,
+        ss,
+        logsum,
+        row_limit,
+        my_bar,
+        nxt_bar,
+    ):
         """Key step k: under the issue turn, QK of key tile k and PV of tile k - 1; then the
         softmax of tile k. With ``masked`` it masks the keys past ``row_limit`` (causal) or
         past the keys."""
@@ -205,9 +224,25 @@ def _gqa_dense_ws_kernel(
 
     @T.macro
     def consume(
-        wg, Qs, Ks, Vs, Os, O, q_bar, kready, kfree, vready, vfree, Sinks, Lse, q0, eff,
-        causal_offset, by, bz,
-    ):  # fmt: skip
+        wg,
+        Qs,
+        Ks,
+        Vs,
+        Os,
+        O,
+        q_bar,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        Sinks,
+        Lse,
+        q0,
+        eff,
+        causal_offset,
+        by,
+        bz,
+    ):
         """Consumer warpgroup ``wg``: query rows ``q0 + 64 wg`` onward; the two groups pass the
         MMA issue turn between them."""
         T.set_max_nreg(240, 1)
@@ -263,14 +298,52 @@ def _gqa_dense_ws_kernel(
             nu = T.alloc_var("int32", init=T.max(1, T.floordiv(seq_len_kv, block_N)))
         for k in T.serial(1, nu):
             kv_step(
-                wg, k, False, Qs, Ks, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm,
-                smp, alpha, ss, logsum, row_limit, my_bar, nxt_bar,
-            )  # fmt: skip
+                wg,
+                k,
+                False,
+                Qs,
+                Ks,
+                Vs,
+                kready,
+                kfree,
+                vready,
+                vfree,
+                acc_s,
+                pcast,
+                acc_o,
+                sm,
+                smp,
+                alpha,
+                ss,
+                logsum,
+                row_limit,
+                my_bar,
+                nxt_bar,
+            )
         for k in T.serial(nu, eff):
             kv_step(
-                wg, k, True, Qs, Ks, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm,
-                smp, alpha, ss, logsum, row_limit, my_bar, nxt_bar,
-            )  # fmt: skip
+                wg,
+                k,
+                True,
+                Qs,
+                Ks,
+                Vs,
+                kready,
+                kfree,
+                vready,
+                vfree,
+                acc_s,
+                pcast,
+                acc_o,
+                sm,
+                smp,
+                alpha,
+                ss,
+                logsum,
+                row_limit,
+                my_bar,
+                nxt_bar,
+            )
 
         svp = (eff - 1) % nsV
         for i, j in T.Parallel(half, D):
@@ -365,14 +438,46 @@ def _gqa_dense_ws_kernel(
 
             with T.ws(0):
                 consume(
-                    0, Qs, Ks, Vs, Os, O, q_bar, kready, kfree, vready, vfree, Sinks, Lse, q0, eff,
-                    causal_offset, by, bz,
-                )  # fmt: skip
+                    0,
+                    Qs,
+                    Ks,
+                    Vs,
+                    Os,
+                    O,
+                    q_bar,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    Sinks,
+                    Lse,
+                    q0,
+                    eff,
+                    causal_offset,
+                    by,
+                    bz,
+                )
             with T.ws(1):
                 consume(
-                    1, Qs, Ks, Vs, Os, O, q_bar, kready, kfree, vready, vfree, Sinks, Lse, q0, eff,
-                    causal_offset, by, bz,
-                )  # fmt: skip
+                    1,
+                    Qs,
+                    Ks,
+                    Vs,
+                    Os,
+                    O,
+                    q_bar,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    Sinks,
+                    Lse,
+                    q0,
+                    eff,
+                    causal_offset,
+                    by,
+                    bz,
+                )
 
     if has_sinks:
 
@@ -684,9 +789,32 @@ def _gqa_dense_ws_persistent_kernel(
 
     @T.macro
     def kv_step(
-        wg, qs, k, masked, Qs, Ks, Vs, kready, kfree, vready, vfree, ones, acc_s, pcast, acc_o,
-        acc_l, lp, sm, smp, alpha, limit, my_bar, nxt_bar, g, anchor,
-    ):  # fmt: skip
+        wg,
+        qs,
+        k,
+        masked,
+        Qs,
+        Ks,
+        Vs,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        ones,
+        acc_s,
+        pcast,
+        acc_o,
+        acc_l,
+        lp,
+        sm,
+        smp,
+        alpha,
+        limit,
+        my_bar,
+        nxt_bar,
+        g,
+        anchor,
+    ):
         """Key step k: under the issue turn, QK of key tile k and PV of tile k - 1; then the
         softmax of tile k. The output's rescale waits for that PV and stays out of the turn."""
         sk = (g + k) % nsK
@@ -740,9 +868,25 @@ def _gqa_dense_ws_persistent_kernel(
 
     @T.macro
     def consume(
-        wg, Qs, Ks, Vs, Os, O, q_bar, q_free, kready, kfree, vready, vfree, Sinks, meta, ones,
-        anchor, tiles_of_cta, causal_offset,
-    ):  # fmt: skip
+        wg,
+        Qs,
+        Ks,
+        Vs,
+        Os,
+        O,
+        q_bar,
+        q_free,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        Sinks,
+        meta,
+        ones,
+        anchor,
+        tiles_of_cta,
+        causal_offset,
+    ):
         """One 64-row consumer warpgroup over its CTA's tiles; the groups pass the MMA issue turn
         in a ring, and the running KV step ``g`` carries the ring stages and parities across tiles."""
         T.set_max_nreg(consumer_regs, 1)
@@ -826,14 +970,60 @@ def _gqa_dense_ws_persistent_kernel(
                 nu = T.alloc_var("int32", init=T.max(1, T.floordiv(seq_len_kv, block_N)))
             for k in T.serial(1, nu):
                 kv_step(
-                    wg, qs, k, False, Qs, Ks, Vs, kready, kfree, vready, vfree, ones, acc_s,
-                    pcast, acc_o, acc_l, lp, sm, smp, alpha, limit, my_bar, nxt_bar, g, anchor,
-                )  # fmt: skip
+                    wg,
+                    qs,
+                    k,
+                    False,
+                    Qs,
+                    Ks,
+                    Vs,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    ones,
+                    acc_s,
+                    pcast,
+                    acc_o,
+                    acc_l,
+                    lp,
+                    sm,
+                    smp,
+                    alpha,
+                    limit,
+                    my_bar,
+                    nxt_bar,
+                    g,
+                    anchor,
+                )
             for k in T.serial(nu, eff):
                 kv_step(
-                    wg, qs, k, True, Qs, Ks, Vs, kready, kfree, vready, vfree, ones, acc_s,
-                    pcast, acc_o, acc_l, lp, sm, smp, alpha, limit, my_bar, nxt_bar, g, anchor,
-                )  # fmt: skip
+                    wg,
+                    qs,
+                    k,
+                    True,
+                    Qs,
+                    Ks,
+                    Vs,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    ones,
+                    acc_s,
+                    pcast,
+                    acc_o,
+                    acc_l,
+                    lp,
+                    sm,
+                    smp,
+                    alpha,
+                    limit,
+                    my_bar,
+                    nxt_bar,
+                    g,
+                    anchor,
+                )
 
             svp = (g + eff - 1) % nsV
             T.mbarrier_wait_parity(vready[svp], ((g + eff - 1) // nsV) % 2)
@@ -957,12 +1147,25 @@ def _gqa_dense_ws_persistent_kernel(
                         T.mbarrier_arrive(vready[sv])
                     g += eff
 
-            # fmt: off
             state = (
-                Qs, Ks, Vs, Os, O, q_bar, q_free, kready, kfree, vready, vfree, Sinks, meta, ones,
-                anchor, tiles_of_cta, causal_offset,
+                Qs,
+                Ks,
+                Vs,
+                Os,
+                O,
+                q_bar,
+                q_free,
+                kready,
+                kfree,
+                vready,
+                vfree,
+                Sinks,
+                meta,
+                ones,
+                anchor,
+                tiles_of_cta,
+                causal_offset,
             )
-            # fmt: on
             with T.ws(0):
                 consume(0, *state)
             with T.ws(1):
@@ -1072,11 +1275,30 @@ def _gqa_dense_persistent_d128_kernel(
         """A TMA map of ``X [B, rows, heads, D]`` in boxes of 64 columns by ``box_rows`` rows,
         swizzled 128B."""
         return T.create_tma_descriptor(
-            tma_dtype, 4, X.data, D, rows, heads, B,
-            T.int64(2), T.int64(heads * D * 2), T.int64(D * 2), T.cast(rows, "int64") * (heads * D * 2),
-            panel, box_rows, 1, 1, 1, 1, 1, 1,
-            TMA_INTERLEAVE_NONE, TMA_SWIZZLE_128B, TMA_L2_PROMOTION_128B, TMA_OOB_FILL_NONE,
-        )  # fmt: skip
+            tma_dtype,
+            4,
+            X.data,
+            D,
+            rows,
+            heads,
+            B,
+            T.int64(2),
+            T.int64(heads * D * 2),
+            T.int64(D * 2),
+            T.cast(rows, "int64") * (heads * D * 2),
+            panel,
+            box_rows,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            TMA_INTERLEAVE_NONE,
+            TMA_SWIZZLE_128B,
+            TMA_L2_PROMOTION_128B,
+            TMA_OOB_FILL_NONE,
+        )
 
     # Descriptors live in their own lexical allocation scope so that each issue rebuilds them
     # from constants instead of carrying them across iterations in general-purpose registers.
@@ -1104,11 +1326,23 @@ def _gqa_dense_persistent_d128_kernel(
             for ki in T.unroll(D // k_step if steps is None else steps):
                 k_off = ki % per_panel * k_step * elem_bytes
                 T.ptx_wgmma_ss(
-                    "float32", f"m64n{n}k16", True, True, mma_dtype, mma_dtype, "fp32",
-                    desc_q.data, (ki // per_panel * q_panel_elems * elem_bytes + k_off) >> 4,
-                    desc_k.data, (ki // per_panel * kv_panel_elems * elem_bytes + k_off) >> 4,
-                    acc_s.data, 0, T.Select(ki > 0, 1, 0), 1, 1,
-                )  # fmt: skip
+                    "float32",
+                    f"m64n{n}k16",
+                    True,
+                    True,
+                    mma_dtype,
+                    mma_dtype,
+                    "fp32",
+                    desc_q.data,
+                    (ki // per_panel * q_panel_elems * elem_bytes + k_off) >> 4,
+                    desc_k.data,
+                    (ki // per_panel * kv_panel_elems * elem_bytes + k_off) >> 4,
+                    acc_s.data,
+                    0,
+                    T.Select(ki > 0, 1, 0),
+                    1,
+                    1,
+                )
             T.warpgroup_commit_batch()
             T.warpgroup_fence_operand(acc_s, num_regs=n // 2)
 
@@ -1129,10 +1363,22 @@ def _gqa_dense_persistent_d128_kernel(
             T.warpgroup_arrive()
             for ki in T.unroll(block_N // k_step):
                 T.ptx_wgmma_rs(
-                    "float32", "m64n128k16", False, mma_dtype, mma_dtype, "fp32",
-                    pcast.data, ki * 8, desc_v.data, (ki * k_step * panel * elem_bytes) >> 4,
-                    acc_o.data, 0, T.Select(ki > 0, 1, T.Select(clear, 0, 1)), 1, 1,
-                )  # fmt: skip
+                    "float32",
+                    "m64n128k16",
+                    False,
+                    mma_dtype,
+                    mma_dtype,
+                    "fp32",
+                    pcast.data,
+                    ki * 8,
+                    desc_v.data,
+                    (ki * k_step * panel * elem_bytes) >> 4,
+                    acc_o.data,
+                    0,
+                    T.Select(ki > 0, 1, T.Select(clear, 0, 1)),
+                    1,
+                    1,
+                )
             T.warpgroup_commit_batch()
             T.warpgroup_fence_operand(acc_o, num_regs=64)
             T.warpgroup_fence_operand(pcast, num_regs=32)
@@ -1189,9 +1435,33 @@ def _gqa_dense_persistent_d128_kernel(
 
     @T.macro
     def kv_step(
-        wg, k, k0, masked, g, qs, lane, my_bar, nxt_bar, smem, aux, kready, kfree, vready,
-        vfree, acc_s, acc_o, pcast, lp, sm, smp, mx, alpha, limit, n=128, qk_n=128,
-    ):  # fmt: skip
+        wg,
+        k,
+        k0,
+        masked,
+        g,
+        qs,
+        lane,
+        my_bar,
+        nxt_bar,
+        smem,
+        aux,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        acc_s,
+        acc_o,
+        pcast,
+        lp,
+        sm,
+        smp,
+        mx,
+        alpha,
+        limit,
+        n=128,
+        qk_n=128,
+    ):
         """Key step k of a part starting at key tile k0: QK of key tile k and PV of tile
         k - 1 under the issue turn, then the softmax of tile k; the output rescale waits for
         that PV. With ``n`` 64 the softmax covers only the first 64 keys of tile k, and the
@@ -1237,9 +1507,23 @@ def _gqa_dense_persistent_d128_kernel(
 
     @T.macro
     def consume(
-        wg, tx, smem, meta, aux, q_bar, q_free, kready, kfree, vready, vfree, O, Sinks, Lse,
-        tiles_of_cta, causal_offset,
-    ):  # fmt: skip
+        wg,
+        tx,
+        smem,
+        meta,
+        aux,
+        q_bar,
+        q_free,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        O,
+        Sinks,
+        Lse,
+        tiles_of_cta,
+        causal_offset,
+    ):
         """One 64-row consumer warpgroup over its CTA's tiles. A tile's first QK is issued in
         the turn of the previous tile's last PV, so it runs during that tile's epilogue."""
         T.set_max_nreg(240, 1)
@@ -1289,9 +1573,14 @@ def _gqa_dense_persistent_d128_kernel(
             # Key tiles below nu need no mask; eff counts the part's key steps from k0.
             if is_causal:
                 softmax(
-                    acc_s, k0, q0 + r0 + causal_offset < (k0 + 1) * block_N - 1, lane, limit,
-                    sm, mx,
-                )  # fmt: skip
+                    acc_s,
+                    k0,
+                    q0 + r0 + causal_offset < (k0 + 1) * block_N - 1,
+                    lane,
+                    limit,
+                    sm,
+                    mx,
+                )
                 nu = T.alloc_var(
                     "int32",
                     init=T.max(k0 + 1, T.min(k0 + eff, (q0 + r0 + causal_offset + 1) // block_N)),
@@ -1307,17 +1596,62 @@ def _gqa_dense_persistent_d128_kernel(
             to_16bit(acc_s, pcast)
             for k in T.serial(k0 + 1, nu):
                 kv_step(
-                    wg, k, k0, False, g, qs, lane, my_bar, nxt_bar, smem, aux, kready, kfree,
-                    vready, vfree, acc_s, acc_o, pcast, lp, sm, smp, mx, alpha, limit,
-                )  # fmt: skip
+                    wg,
+                    k,
+                    k0,
+                    False,
+                    g,
+                    qs,
+                    lane,
+                    my_bar,
+                    nxt_bar,
+                    smem,
+                    aux,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    acc_s,
+                    acc_o,
+                    pcast,
+                    lp,
+                    sm,
+                    smp,
+                    mx,
+                    alpha,
+                    limit,
+                )
             if wg == 0 and diag_aligned:
                 # The diagonal key tile at 64 keys, unless it is the tile's first key step.
                 for k in T.serial(nu, k0 + eff):
                     kv_step(
-                        wg, k, k0, True, g, qs, lane, my_bar, nxt_bar, smem, aux, kready, kfree,
-                        vready, vfree, acc_s, acc_o, pcast, lp, sm, smp, mx, alpha, limit,
-                        block_N // 2, block_N // 2,
-                    )  # fmt: skip
+                        wg,
+                        k,
+                        k0,
+                        True,
+                        g,
+                        qs,
+                        lane,
+                        my_bar,
+                        nxt_bar,
+                        smem,
+                        aux,
+                        kready,
+                        kfree,
+                        vready,
+                        vfree,
+                        acc_s,
+                        acc_o,
+                        pcast,
+                        lp,
+                        sm,
+                        smp,
+                        mx,
+                        alpha,
+                        limit,
+                        block_N // 2,
+                        block_N // 2,
+                    )
             else:
                 # When the group's last needed key falls in the lower half of the last key tile,
                 # that step masks and exponentiates only the lower 64 keys: the upper ones are
@@ -1331,15 +1665,59 @@ def _gqa_dense_persistent_d128_kernel(
                 narrow = T.alloc_var("bool", init=(eff > 1) & (last_keys <= block_N // 2))
                 for k in T.serial(nu, k0 + eff - T.cast(narrow, "int32")):
                     kv_step(
-                        wg, k, k0, True, g, qs, lane, my_bar, nxt_bar, smem, aux, kready, kfree,
-                        vready, vfree, acc_s, acc_o, pcast, lp, sm, smp, mx, alpha, limit,
-                    )  # fmt: skip
+                        wg,
+                        k,
+                        k0,
+                        True,
+                        g,
+                        qs,
+                        lane,
+                        my_bar,
+                        nxt_bar,
+                        smem,
+                        aux,
+                        kready,
+                        kfree,
+                        vready,
+                        vfree,
+                        acc_s,
+                        acc_o,
+                        pcast,
+                        lp,
+                        sm,
+                        smp,
+                        mx,
+                        alpha,
+                        limit,
+                    )
                 if narrow:
                     kv_step(
-                        wg, k0 + eff - 1, k0, True, g, qs, lane, my_bar, nxt_bar, smem, aux, kready,
-                        kfree, vready, vfree, acc_s, acc_o, pcast, lp, sm, smp, mx, alpha, limit,
+                        wg,
+                        k0 + eff - 1,
+                        k0,
+                        True,
+                        g,
+                        qs,
+                        lane,
+                        my_bar,
+                        nxt_bar,
+                        smem,
+                        aux,
+                        kready,
+                        kfree,
+                        vready,
+                        vfree,
+                        acc_s,
+                        acc_o,
+                        pcast,
+                        lp,
+                        sm,
+                        smp,
+                        mx,
+                        alpha,
+                        limit,
                         block_N // 2,
-                    )  # fmt: skip
+                    )
 
             svl = (g + eff - 1) % 2
             # As in the key step, the second group's turn follows the first group's stage waits.
@@ -1413,11 +1791,18 @@ def _gqa_dense_persistent_d128_kernel(
                     row = (lane // 32) * 16 + lane % 16
                     col = i * 16 + (lane % 32) // 16 * 8
                     T.call_intrin(
-                        "handle", stmatrix, 0, 4,
+                        "handle",
+                        stmatrix,
+                        0,
+                        4,
                         T.access_ptr(
-                            smem[0], "w",
-                            offset=o_at + wg * o_group_elems + (col // panel) * q_panel_elems
-                            + row * panel + (((col % panel) // 8) ^ (row % 8)) * 8,
+                            smem[0],
+                            "w",
+                            offset=o_at
+                            + wg * o_group_elems
+                            + (col // panel) * q_panel_elems
+                            + row * panel
+                            + (((col % panel) // 8) ^ (row % 8)) * 8,
                             extent=8,
                         ),
                         T.call_intrin("uint32", pack, pcast[i * 8], pcast[i * 8 + 1]),
@@ -1425,7 +1810,7 @@ def _gqa_dense_persistent_d128_kernel(
                         T.call_intrin("uint32", pack, pcast[i * 8 + 4], pcast[i * 8 + 5]),
                         T.call_intrin("uint32", pack, pcast[i * 8 + 6], pcast[i * 8 + 7]),
                         "m8n8",
-                    )  # fmt: skip
+                    )
                 if with_lse and lane % 4 == 0:
                     for r in T.unroll(2):
                         aux[256 + wg * half + (lane // 32) * 16 + r * 8 + (lane % 32) // 4] = (
@@ -1444,13 +1829,22 @@ def _gqa_dense_persistent_d128_kernel(
                     if T.shuffle_elect(128):
                         for p in T.unroll(D // panel):
                             T.call_intrin(
-                                "handle", tma_store, tma_map(O, seq_len_q, H, half),
+                                "handle",
+                                tma_store,
+                                tma_map(O, seq_len_q, H, half),
                                 T.access_ptr(
-                                    smem[0], "r", offset=o_at + wg * o_group_elems + p * q_panel_elems,
+                                    smem[0],
+                                    "r",
+                                    offset=o_at + wg * o_group_elems + p * q_panel_elems,
                                     extent=q_panel_elems,
                                 ),
-                                p * panel, q0 + r0, head, batch, 0, 0,
-                            )  # fmt: skip
+                                p * panel,
+                                q0 + r0,
+                                head,
+                                batch,
+                                0,
+                                0,
+                            )
                         T.tma_store_arrive()
             g += eff
             for r in T.unroll(2):
@@ -1502,21 +1896,44 @@ def _gqa_dense_persistent_d128_kernel(
             for wg in T.unroll(2):
                 for p in T.unroll(D // panel):
                     T.tma_load(
-                        tma_map(Q, seq_len_q, H, half), q_bar[qs],
+                        tma_map(Q, seq_len_q, H, half),
+                        q_bar[qs],
                         T.access_ptr(
-                            smem[0], "w",
-                            offset=q_at + qs * q_slot_elems + wg * q_group_elems + p * q_panel_elems,
+                            smem[0],
+                            "w",
+                            offset=q_at
+                            + qs * q_slot_elems
+                            + wg * q_group_elems
+                            + p * q_panel_elems,
                             extent=q_panel_elems,
                         ),
-                        p * panel, q0 + wg * half, by, bz, 1,
-                    )  # fmt: skip
+                        p * panel,
+                        q0 + wg * half,
+                        by,
+                        bz,
+                        1,
+                    )
             T.mbarrier_arrive(q_bar[qs])
 
     @T.macro
     def load(
-        Q, X, x_at, ready, free, with_q, smem, meta, q_bar, q_free, tx, cta, tiles_of_cta,
-        num_tiles, num_q_tiles, causal_offset,
-    ):  # fmt: skip
+        Q,
+        X,
+        x_at,
+        ready,
+        free,
+        with_q,
+        smem,
+        meta,
+        q_bar,
+        q_free,
+        tx,
+        cta,
+        tiles_of_cta,
+        num_tiles,
+        num_q_tiles,
+        causal_offset,
+    ):
         """One producer warp: each work item's key (or value) tiles through the two-stage
         ring at ``x_at``; with ``with_q`` also the queries."""
         if with_q:
@@ -1536,13 +1953,20 @@ def _gqa_dense_persistent_d128_kernel(
                     T.mbarrier_expect_tx(ready[sk], kv_stage_elems * elem_bytes)
                     for p in T.unroll(D // panel):
                         T.tma_load(
-                            tma_map(X, seq_len_kv, Hkv, block_N), ready[sk],
+                            tma_map(X, seq_len_kv, Hkv, block_N),
+                            ready[sk],
                             T.access_ptr(
-                                smem[0], "w", offset=x_at + sk * kv_stage_elems + p * kv_panel_elems,
+                                smem[0],
+                                "w",
+                                offset=x_at + sk * kv_stage_elems + p * kv_panel_elems,
                                 extent=kv_panel_elems,
                             ),
-                            p * panel, (k0 + k) * block_N, cv, bz, 2,
-                        )  # fmt: skip
+                            p * panel,
+                            (k0 + k) * block_N,
+                            cv,
+                            bz,
+                            2,
+                        )
                     T.mbarrier_arrive(ready[sk])
                 # The next tile's query loads with the third key tile, or the item's last if it
                 # has fewer: its slot's last tile has then finished (the first key tile's slot
@@ -1550,9 +1974,18 @@ def _gqa_dense_persistent_d128_kernel(
                 # tile's end.
                 if with_q and k == T.min(2, eff - 1) and it + 1 < tiles_of_cta:
                     load_query(
-                        Q, smem, meta, q_bar, q_free, tx, cta, it + 1, num_tiles, num_q_tiles,
+                        Q,
+                        smem,
+                        meta,
+                        q_bar,
+                        q_free,
+                        tx,
+                        cta,
+                        it + 1,
+                        num_tiles,
+                        num_q_tiles,
                         causal_offset,
-                    )  # fmt: skip
+                    )
             g += eff
 
     @T.macro
@@ -1580,25 +2013,81 @@ def _gqa_dense_persistent_d128_kernel(
                 T.set_max_nreg(24, 0)
             if tx >= 256 and tx < 288:
                 load(
-                    Q, K, k_at, kready, kfree, True, smem, meta, q_bar, q_free, tx, cta,
-                    tiles_of_cta, num_tiles, num_q_tiles, causal_offset,
-                )  # fmt: skip
+                    Q,
+                    K,
+                    k_at,
+                    kready,
+                    kfree,
+                    True,
+                    smem,
+                    meta,
+                    q_bar,
+                    q_free,
+                    tx,
+                    cta,
+                    tiles_of_cta,
+                    num_tiles,
+                    num_q_tiles,
+                    causal_offset,
+                )
             # Values come from their own warp: a key load never queues behind a value-stage wait.
             if tx >= 288 and tx < 320:
                 load(
-                    Q, V, v_at, vready, vfree, False, smem, meta, q_bar, q_free, tx, cta,
-                    tiles_of_cta, num_tiles, num_q_tiles, causal_offset,
-                )  # fmt: skip
+                    Q,
+                    V,
+                    v_at,
+                    vready,
+                    vfree,
+                    False,
+                    smem,
+                    meta,
+                    q_bar,
+                    q_free,
+                    tx,
+                    cta,
+                    tiles_of_cta,
+                    num_tiles,
+                    num_q_tiles,
+                    causal_offset,
+                )
             if tx < 128:
                 consume(
-                    0, tx, smem, meta, aux, q_bar, q_free, kready, kfree, vready, vfree, O,
-                    Sinks, Lse, tiles_of_cta, causal_offset,
-                )  # fmt: skip
+                    0,
+                    tx,
+                    smem,
+                    meta,
+                    aux,
+                    q_bar,
+                    q_free,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    O,
+                    Sinks,
+                    Lse,
+                    tiles_of_cta,
+                    causal_offset,
+                )
             if tx >= 128 and tx < 256:
                 consume(
-                    1, tx, smem, meta, aux, q_bar, q_free, kready, kfree, vready, vfree, O,
-                    Sinks, Lse, tiles_of_cta, causal_offset,
-                )  # fmt: skip
+                    1,
+                    tx,
+                    smem,
+                    meta,
+                    aux,
+                    q_bar,
+                    q_free,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    O,
+                    Sinks,
+                    Lse,
+                    tiles_of_cta,
+                    causal_offset,
+                )
 
     if split:
 

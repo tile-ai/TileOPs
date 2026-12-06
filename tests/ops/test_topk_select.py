@@ -34,7 +34,7 @@ class TopKSelectFixture(FixtureBase):
                     "int32",
                     False,
                     marks=pytest.mark.nightly,
-                ),  # fmt: skip
+                ),
                 pytest.param(
                     1,
                     32 * 1024,
@@ -45,7 +45,7 @@ class TopKSelectFixture(FixtureBase):
                     "int32",
                     False,
                     marks=pytest.mark.nightly,
-                ),  # fmt: skip
+                ),
             ],
         ),
     ]

@@ -82,9 +82,32 @@ def _mla_varlen_ws_kernel(
 
     @T.macro
     def kv_step(
-        qn_tile, qp_tile, KNs, KPs, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o,
-        sm, smp, alpha, ss, red, logsum, my_bar, nxt_bar, k, n, row, seq_len, tail: bool,
-    ):  # fmt: skip
+        qn_tile,
+        qp_tile,
+        KNs,
+        KPs,
+        Vs,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        acc_s,
+        pcast,
+        acc_o,
+        sm,
+        smp,
+        alpha,
+        ss,
+        red,
+        logsum,
+        my_bar,
+        nxt_bar,
+        k,
+        n,
+        row,
+        seq_len,
+        tail: bool,
+    ):
         """QK of KV tile k overlapped with PV of tile k - 1; n counts tiles across work items."""
         sk = n % stages
         svp = (n - 1) % stages
@@ -147,9 +170,33 @@ def _mla_varlen_ws_kernel(
 
     @T.macro
     def producer(
-        Q, KN, KP, V, CuQ, Sched, QNs, QPs, KNs, KPs, Vs, item_slot, q_bar, qfree, kready,
-        kfree, vready, vfree, total, tile_cum, lo, hi, request, q_row, meta, lane,
-    ):  # fmt: skip
+        Q,
+        KN,
+        KP,
+        V,
+        CuQ,
+        Sched,
+        QNs,
+        QPs,
+        KNs,
+        KPs,
+        Vs,
+        item_slot,
+        q_bar,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        total,
+        tile_cum,
+        lo,
+        hi,
+        request,
+        q_row,
+        meta,
+        lane,
+    ):
         """Claim work items until none remain; load each one's Q, then its KV tiles."""
         issued = T.alloc_var("int32", init=0)
         loaded = T.alloc_var("int32", init=0)
@@ -227,9 +274,23 @@ def _mla_varlen_ws_kernel(
 
     @T.macro
     def consumer(
-        wg: int, QNs, QPs, KNs, KPs, Vs, O, LSE, item_slot, q_bar, qfree, kready, kfree,
-        vready, vfree, meta,
-    ):  # fmt: skip
+        wg: int,
+        QNs,
+        QPs,
+        KNs,
+        KPs,
+        Vs,
+        O,
+        LSE,
+        item_slot,
+        q_bar,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        meta,
+    ):
         """Consumer warpgroup *wg*: rows ``q0 + wg*64`` onward of each claimed query tile."""
         T.set_max_nreg(240, 1)
         my_bar = 1 + wg
@@ -302,14 +363,38 @@ def _mla_varlen_ws_kernel(
             step = (KNs, KPs, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm, smp)
             for k in T.serial(1, full):
                 kv_step(
-                    QNs[served % q_slots, wg, :, :], QPs[served % q_slots, wg, :, :], *step, alpha, ss, red,
-                    logsum, my_bar, nxt_bar, k, done + k, row, seq_len, False,
-                )  # fmt: skip
+                    QNs[served % q_slots, wg, :, :],
+                    QPs[served % q_slots, wg, :, :],
+                    *step,
+                    alpha,
+                    ss,
+                    red,
+                    logsum,
+                    my_bar,
+                    nxt_bar,
+                    k,
+                    done + k,
+                    row,
+                    seq_len,
+                    False,
+                )
             for k in T.serial(full, eff):
                 kv_step(
-                    QNs[served % q_slots, wg, :, :], QPs[served % q_slots, wg, :, :], *step, alpha, ss, red,
-                    logsum, my_bar, nxt_bar, k, done + k, row, seq_len, True,
-                )  # fmt: skip
+                    QNs[served % q_slots, wg, :, :],
+                    QPs[served % q_slots, wg, :, :],
+                    *step,
+                    alpha,
+                    ss,
+                    red,
+                    logsum,
+                    my_bar,
+                    nxt_bar,
+                    k,
+                    done + k,
+                    row,
+                    seq_len,
+                    True,
+                )
             # Every QK is done, so the producer may reload Q.
             T.mbarrier_arrive(qfree[served % q_slots])
 
@@ -389,12 +474,50 @@ def _mla_varlen_ws_kernel(
                 T.set_max_nreg(24, 0)  # the producer only issues TMA
             if tx >= consumers and tx < consumers + 32:
                 producer(
-                    Q, KN, KP, V, CuQ, Sched, QNs, QPs, KNs, KPs, Vs, item_slot, q_bar, qfree,
-                    kready, kfree, vready, vfree, tile_cum[batch] * heads, tile_cum, lo, hi,
-                    request, q_row, meta, tx - consumers,
-                )  # fmt: skip
-            args = (QNs, QPs, KNs, KPs, Vs, O, LSE, item_slot, q_bar, qfree, kready, kfree,
-                    vready, vfree, meta)  # fmt: skip
+                    Q,
+                    KN,
+                    KP,
+                    V,
+                    CuQ,
+                    Sched,
+                    QNs,
+                    QPs,
+                    KNs,
+                    KPs,
+                    Vs,
+                    item_slot,
+                    q_bar,
+                    qfree,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    tile_cum[batch] * heads,
+                    tile_cum,
+                    lo,
+                    hi,
+                    request,
+                    q_row,
+                    meta,
+                    tx - consumers,
+                )
+            args = (
+                QNs,
+                QPs,
+                KNs,
+                KPs,
+                Vs,
+                O,
+                LSE,
+                item_slot,
+                q_bar,
+                qfree,
+                kready,
+                kfree,
+                vready,
+                vfree,
+                meta,
+            )
             with T.ws(0):
                 consumer(0, *args)
             with T.ws(1):

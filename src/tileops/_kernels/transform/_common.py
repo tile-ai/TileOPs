@@ -75,10 +75,22 @@ def first_bits(xa, hb, acc, slots: int, mma_dtype: str):
         for half in T.unroll(2):
             T.evaluate(
                 T.ptx_mma(
-                    "float32", "m16n8k16", "row", "col", mma_dtype, mma_dtype, "fp32",
-                    xa.data, s * slot_size, hb.data, half * 4, acc.data, s * 8 + half * 4, False,
+                    "float32",
+                    "m16n8k16",
+                    "row",
+                    "col",
+                    mma_dtype,
+                    mma_dtype,
+                    "fp32",
+                    xa.data,
+                    s * slot_size,
+                    hb.data,
+                    half * 4,
+                    acc.data,
+                    s * 8 + half * 4,
+                    False,
                 )
-            )  # fmt: skip
+            )
 
 
 @T.macro

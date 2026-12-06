@@ -224,16 +224,24 @@ def audit_one(op_name: str, entry: dict, out_dir: Path) -> list[dict]:
             "ncu",
             "--nvtx",
             f"--nvtx-include={NVTX_RANGE}/",
-            "--metrics", METRICS,
-            "--cache-control", "all",
-            "--target-processes", "all",
+            "--metrics",
+            METRICS,
+            "--cache-control",
+            "all",
+            "--target-processes",
+            "all",
             "--csv",
-            "--log-file", str(csv_path),
-            sys.executable, __file__,
-            "--child", op_name,
-            "--row", json.dumps(row),
-            "--dtype", dtype_str,
-        ]  # fmt: skip
+            "--log-file",
+            str(csv_path),
+            sys.executable,
+            __file__,
+            "--child",
+            op_name,
+            "--row",
+            json.dumps(row),
+            "--dtype",
+            dtype_str,
+        ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
         base = {"op": op_name, "workload": label, "dtype": dtype_str}
         if proc.returncode != 0:
@@ -295,10 +303,16 @@ def check_counters() -> int:
         "torch.cuda.synchronize()"
     )
     cmd = [
-        "ncu", "--nvtx", f"--nvtx-include={NVTX_RANGE}/",
-        "--metrics", "dram__bytes_read.sum", "--csv",
-        sys.executable, "-c", probe,
-    ]  # fmt: skip
+        "ncu",
+        "--nvtx",
+        f"--nvtx-include={NVTX_RANGE}/",
+        "--metrics",
+        "dram__bytes_read.sum",
+        "--csv",
+        sys.executable,
+        "-c",
+        probe,
+    ]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as exc:

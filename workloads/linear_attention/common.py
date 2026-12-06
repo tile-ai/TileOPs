@@ -281,9 +281,17 @@ class GatedDeltaCall(CallWorkload):
         if num_accepted_tokens is not None:
             return on_drafts(
                 lambda *step: reference(*step, None, None, a_log, dt_bias, **flags),
-                q, k, v, g, beta, initial_state, cu_seqlens, cu_seqlens_cpu, state_indices,
+                q,
+                k,
+                v,
+                g,
+                beta,
+                initial_state,
+                cu_seqlens,
+                cu_seqlens_cpu,
+                state_indices,
                 num_accepted_tokens,
-            )  # fmt: skip
+            )
         return on_state_pool(
             lambda state: reference(
                 q, k, v, g, beta, state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias, **flags

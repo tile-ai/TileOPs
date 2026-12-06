@@ -188,9 +188,13 @@ class HadamardSharedRowsKernel(HadamardKernel):
     def __init__(self, call: HadamardTransformCall) -> None:
         super().__init__(call)
         self.kernel = functools.partial(
-            _hadamard_shared_rows_kernel, self.n, self.base_order, self.dtype_str, self.dtype_str,
+            _hadamard_shared_rows_kernel,
+            self.n,
+            self.base_order,
+            self.dtype_str,
+            self.dtype_str,
             1.0 / math.sqrt(self.n),
-        )  # fmt: skip
+        )
         self.init_config()
 
     @property
@@ -309,9 +313,13 @@ class HadamardMultiPassKernel(HadamardKernel):
         last = len(stages) - 1 if base_order == 1 else -1
         chunk_out = (self.dtype_str, scale) if base_order == 1 and not stages else ("float32", 1.0)
         self._chunk = _hadamard_shared_rows_kernel(
-            chunk, 1, self.dtype_str, *chunk_out, _rows_per_cta(chunk),
+            chunk,
+            1,
+            self.dtype_str,
+            *chunk_out,
+            _rows_per_cta(chunk),
             _shared_rows_threads(chunk, _rows_per_cta(chunk)),
-        )  # fmt: skip
+        )
         # (program, writes its input in place): every bit pass but a last one that rounds.
         self._passes = [
             (

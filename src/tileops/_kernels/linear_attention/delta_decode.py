@@ -210,10 +210,34 @@ def delta_decode_tl(
 
         @T.macro
         def advance(
-            q, k, v, g, beta, A_log, dt_bias, state, final_state, o, slots, batch_idx, t, tt,
-            row, col, qk_head_idx, head_idx, value_idx, value_lane, k_rank, k_begin, tx,
-            k_shared, q_shared, staged, state_local,
-        ):  # fmt: skip
+            q,
+            k,
+            v,
+            g,
+            beta,
+            A_log,
+            dt_bias,
+            state,
+            final_state,
+            o,
+            slots,
+            batch_idx,
+            t,
+            tt,
+            row,
+            col,
+            qk_head_idx,
+            head_idx,
+            value_idx,
+            value_lane,
+            k_rank,
+            k_begin,
+            tx,
+            k_shared,
+            q_shared,
+            staged,
+            state_local,
+        ):
             # Advance sequence batch_idx's state tile by its token t, at (row, col) of the
             # token tensors: read the tile from its row of state, or from state_local where a
             # rollback build keeps it across the tokens; write it to its row of final_state,
@@ -339,9 +363,27 @@ def delta_decode_tl(
 
         @T.macro
         def stage_chunk(
-            q, k, v, g, beta, A_log, dt_bias, first, length, c, batch_idx, qk_head_idx, head_idx,
-            value_tile, tx, k_rows, q_rows, v_rows, decays, steps_staged,
-        ):  # fmt: skip
+            q,
+            k,
+            v,
+            g,
+            beta,
+            A_log,
+            dt_bias,
+            first,
+            length,
+            c,
+            batch_idx,
+            qk_head_idx,
+            head_idx,
+            value_tile,
+            tx,
+            k_rows,
+            q_rows,
+            v_rows,
+            decays,
+            steps_staged,
+        ):
             # Stage tokens c * chunk onward of the sequence: its query and key rows, normalized
             # and the query scaled, this block's values, and the decays and step sizes.
             row = 0 if varlen else batch_idx
@@ -434,9 +476,17 @@ def delta_decode_tl(
                     staged = None
                 state_local = T.alloc_local([k_chunk], "float32")
                 tile = (
-                    head_idx, value_idx, value_lane, k_rank, k_begin, tx, k_shared, q_shared,
-                    staged, state_local,
-                )  # fmt: skip
+                    head_idx,
+                    value_idx,
+                    value_lane,
+                    k_rank,
+                    k_begin,
+                    tx,
+                    k_shared,
+                    q_shared,
+                    staged,
+                    state_local,
+                )
 
                 if rollback:
                     T.annotate_min_blocks_per_sm(resident_blocks)
@@ -461,22 +511,69 @@ def delta_decode_tl(
                         # The previous chunk's tokens read the rows the next one overwrites.
                         T.sync_threads()
                         stage_chunk(
-                            q, k, v, g, beta, A_log, dt_bias, first, length, c, batch_idx,
-                            qk_head_idx, head_idx, value_tile, tx, k_shared, q_shared, *staged,
-                        )  # fmt: skip
+                            q,
+                            k,
+                            v,
+                            g,
+                            beta,
+                            A_log,
+                            dt_bias,
+                            first,
+                            length,
+                            c,
+                            batch_idx,
+                            qk_head_idx,
+                            head_idx,
+                            value_tile,
+                            tx,
+                            k_shared,
+                            q_shared,
+                            *staged,
+                        )
                         for tt in T.serial(chunk):
                             t = c * chunk + tt
                             if t < length:
                                 advance(
-                                    q, k, v, g, beta, A_log, dt_bias, state, state, o, slots,
-                                    batch_idx, t, tt, 0 if varlen else batch_idx, first + t,
-                                    qk_head_idx, *tile,
-                                )  # fmt: skip
+                                    q,
+                                    k,
+                                    v,
+                                    g,
+                                    beta,
+                                    A_log,
+                                    dt_bias,
+                                    state,
+                                    state,
+                                    o,
+                                    slots,
+                                    batch_idx,
+                                    t,
+                                    tt,
+                                    0 if varlen else batch_idx,
+                                    first + t,
+                                    qk_head_idx,
+                                    *tile,
+                                )
                 else:
                     advance(
-                        q, k, v, g, beta, A_log, dt_bias, state, final_state, o, slots, batch_idx,
-                        None, None, batch_idx, 0, qk_head_idx, *tile,
-                    )  # fmt: skip
+                        q,
+                        k,
+                        v,
+                        g,
+                        beta,
+                        A_log,
+                        dt_bias,
+                        state,
+                        final_state,
+                        o,
+                        slots,
+                        batch_idx,
+                        None,
+                        None,
+                        batch_idx,
+                        0,
+                        qk_head_idx,
+                        *tile,
+                    )
 
         if rollback:
 

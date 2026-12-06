@@ -574,14 +574,28 @@ def _bmm_fp8_persistent_ws_kernel(
                     io = (scale_a, scale_b, c)
                     if tx < 256:
                         consumer(
-                            0, A_smem_top, C_local_wg0, C_local_cast_wg0, C_shared_wg0, ps0,
-                            gi_cons_0, ring, io,
-                        )  # fmt: skip
+                            0,
+                            A_smem_top,
+                            C_local_wg0,
+                            C_local_cast_wg0,
+                            C_shared_wg0,
+                            ps0,
+                            gi_cons_0,
+                            ring,
+                            io,
+                        )
                     else:
                         consumer(
-                            1, A_smem_bot, C_local_wg1, C_local_cast_wg1, C_shared_wg1, ps1,
-                            gi_cons_1, ring, io,
-                        )  # fmt: skip
+                            1,
+                            A_smem_bot,
+                            C_local_wg1,
+                            C_local_cast_wg1,
+                            C_shared_wg1,
+                            ps1,
+                            gi_cons_1,
+                            ring,
+                            io,
+                        )
 
         return _bmm_fp8_persistent_ws_main
 

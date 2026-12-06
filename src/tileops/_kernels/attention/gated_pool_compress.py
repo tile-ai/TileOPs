@@ -801,9 +801,19 @@ def _gated_pool_compress_kernel(
                         # ROW_WARPS warps load all the rows: neither waits on the other's loads.
                         if LONG:
                             load_rows(
-                                l_wkv, l_wsc, 0, kv, score, ape, l_base, l_first, l_count, l_w0,
-                                warp, col,
-                            )  # fmt: skip
+                                l_wkv,
+                                l_wsc,
+                                0,
+                                kv,
+                                score,
+                                ape,
+                                l_base,
+                                l_first,
+                                l_count,
+                                l_w0,
+                                warp,
+                                col,
+                            )
                             for w in T.serial(C):
                                 l_p = l_first + (ratio - 1 - l_first % ratio) % ratio + w * ratio
                                 if l_p < l_first + l_count and l_p < l_first + SPAN - 1:
@@ -858,9 +868,19 @@ def _gated_pool_compress_kernel(
                                 )
                         else:
                             load_rows(
-                                l_wkv, l_wsc, 0, kv, score, ape, l_base, l_first, l_count, l_w0,
-                                warp, col,
-                            )  # fmt: skip
+                                l_wkv,
+                                l_wsc,
+                                0,
+                                kv,
+                                score,
+                                ape,
+                                l_base,
+                                l_first,
+                                l_count,
+                                l_w0,
+                                warp,
+                                col,
+                            )
                         # The valid flags of the request's tokens no window block owns, its CHUNKS
                         # blocks in turn: those before the first window block's own positions,
                         # and those after the last closing position. A window block owns the
@@ -886,9 +906,19 @@ def _gated_pool_compress_kernel(
                         for k in T.serial(N_WRITE):
                             if k > 0 and (LONG or warp >= C):
                                 load_rows(
-                                    l_wkv, l_wsc, k, kv, score, ape, l_base, l_first, l_count, l_w0,
-                                    warp, col,
-                                )  # fmt: skip
+                                    l_wkv,
+                                    l_wsc,
+                                    k,
+                                    kv,
+                                    score,
+                                    ape,
+                                    l_base,
+                                    l_first,
+                                    l_count,
+                                    l_w0,
+                                    warp,
+                                    col,
+                                )
                             if LONG or warp >= C:
                                 for r in T.unroll(WRITE_ROWS):
                                     q = row_of(l_w0, k, r, warp)

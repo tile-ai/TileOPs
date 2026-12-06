@@ -185,6 +185,12 @@ repos:
         language: pygrep
         files: ^(src/tileops|workloads|benchmarks|tests)/.*\.py$
 
+      - id: no-formatter-suppression
+        name: Code is formatted by ruff; no fmt skip/off/on markers
+        entry: '#\s*fmt:\s*(skip|off|on)\b'
+        language: pygrep
+        types: [python]
+
   - repo: https://github.com/pre-commit/mirrors-clang-format
     rev: v23.1.1
     hooks:

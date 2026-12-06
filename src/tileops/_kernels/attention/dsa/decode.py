@@ -38,10 +38,19 @@ class DSADecodeKernelBase(Kernel, SparseMLADecodeFwdInterface):
         self.is_causal = call.is_causal
         if self._build is not None:
             self.kernel = self._build(
-                self.batch, self.seq_len, self.seq_len_kv, self.heads, self.dim, self.tail_dim,
-                self.topk, self.kv_stride, self.q_start_index_s, self.kv_group, self.sm_scale,
+                self.batch,
+                self.seq_len,
+                self.seq_len_kv,
+                self.heads,
+                self.dim,
+                self.tail_dim,
+                self.topk,
+                self.kv_stride,
+                self.q_start_index_s,
+                self.kv_group,
+                self.sm_scale,
                 self.dtype_str,
-            )  # fmt: skip
+            )
             self.init_config()
 
     @classmethod
@@ -227,7 +236,31 @@ def _dsa_decode_kernel(
         softmax_step = _make_softmax_step(sm_scale, accum_dtype, h_per_block, block_i)
 
         @T.macro
-        def score_block(q_l, q_r, q_tail, kv_l, kv_r, k_tail, is_kv_valid, acc_s, s_shared, acc_o_l, sumexp, sumexp_i, alpha_shared, alpha_local, m_i, m_i_prev, bar_k_ready, bar_k_free, bar_s_ready, bar_s_free, phase, wait_s_free, s_free_parity):  # fmt: skip
+        def score_block(
+            q_l,
+            q_r,
+            q_tail,
+            kv_l,
+            kv_r,
+            k_tail,
+            is_kv_valid,
+            acc_s,
+            s_shared,
+            acc_o_l,
+            sumexp,
+            sumexp_i,
+            alpha_shared,
+            alpha_local,
+            m_i,
+            m_i_prev,
+            bar_k_ready,
+            bar_k_free,
+            bar_s_ready,
+            bar_s_free,
+            phase,
+            wait_s_free,
+            s_free_parity,
+        ):
             """Consumer 0's step over one KV buffer: score it, fold it into the online softmax,
             hand the weights and the rescale to consumer 1, and accumulate the left value half."""
             T.barrier_wait(bar_k_ready[0], phase)
@@ -254,7 +287,24 @@ def _dsa_decode_kernel(
             T.barrier_arrive(bar_k_free[0])
 
         @T.macro
-        def gather_block(kv, indices, kv_l, kv_r, k_tail, is_kv_valid, indices_local, bar_k_ready, bar_k_free, b_i, s_i, g_i, block, phase, max_kv_i, tx):  # fmt: skip
+        def gather_block(
+            kv,
+            indices,
+            kv_l,
+            kv_r,
+            k_tail,
+            is_kv_valid,
+            indices_local,
+            bar_k_ready,
+            bar_k_free,
+            b_i,
+            s_i,
+            g_i,
+            block,
+            phase,
+            max_kv_i,
+            tx,
+        ):
             """The producer's fill of one KV buffer with top-k block `block`: each thread copies
             8 columns of row (tx - 256) // 8 of every pass."""
             T.barrier_wait(bar_k_free[0], phase ^ 1)
@@ -368,19 +418,55 @@ def _dsa_decode_kernel(
 
                     for i_i in T.serial(T.ceildiv(n_i, 2)):
                         score_block(
-                            q_shared_l, q_shared_r, q_tail_shared, kv_shared_0_l, kv_shared_0_r,
-                            k_tail_shared_0, is_kv_valid_0, acc_s, s_shared, acc_o_l, sumexp,
-                            sumexp_i, alpha_shared, alpha_local, m_i, m_i_prev, bar_k_0_ready,
-                            bar_k_0_free, bar_s_scale_and_s_ready, bar_s_scale_and_s_free,
-                            i_i & 1, i_i != 0, 1,
-                        )  # fmt: skip
+                            q_shared_l,
+                            q_shared_r,
+                            q_tail_shared,
+                            kv_shared_0_l,
+                            kv_shared_0_r,
+                            k_tail_shared_0,
+                            is_kv_valid_0,
+                            acc_s,
+                            s_shared,
+                            acc_o_l,
+                            sumexp,
+                            sumexp_i,
+                            alpha_shared,
+                            alpha_local,
+                            m_i,
+                            m_i_prev,
+                            bar_k_0_ready,
+                            bar_k_0_free,
+                            bar_s_scale_and_s_ready,
+                            bar_s_scale_and_s_free,
+                            i_i & 1,
+                            i_i != 0,
+                            1,
+                        )
                         score_block(
-                            q_shared_l, q_shared_r, q_tail_shared, kv_shared_1_l, kv_shared_1_r,
-                            k_tail_shared_1, is_kv_valid_1, acc_s, s_shared, acc_o_l, sumexp,
-                            sumexp_i, alpha_shared, alpha_local, m_i, m_i_prev, bar_k_1_ready,
-                            bar_k_1_free, bar_s_scale_and_s_ready, bar_s_scale_and_s_free,
-                            i_i & 1, True, 0,
-                        )  # fmt: skip
+                            q_shared_l,
+                            q_shared_r,
+                            q_tail_shared,
+                            kv_shared_1_l,
+                            kv_shared_1_r,
+                            k_tail_shared_1,
+                            is_kv_valid_1,
+                            acc_s,
+                            s_shared,
+                            acc_o_l,
+                            sumexp,
+                            sumexp_i,
+                            alpha_shared,
+                            alpha_local,
+                            m_i,
+                            m_i_prev,
+                            bar_k_1_ready,
+                            bar_k_1_free,
+                            bar_s_scale_and_s_ready,
+                            bar_s_scale_and_s_free,
+                            i_i & 1,
+                            True,
+                            0,
+                        )
 
                     # Only a row with no valid key sums to 0; its acc_o is 0, and so is its output.
                     for h_i in T.Parallel(h_per_block):
@@ -424,15 +510,41 @@ def _dsa_decode_kernel(
                     T.set_max_nreg(80, 0)
                     for i_i in T.serial(T.ceildiv(n_i, 2)):
                         gather_block(
-                            kv, indices, kv_shared_0_l, kv_shared_0_r, k_tail_shared_0,
-                            is_kv_valid_0, indices_local, bar_k_0_ready, bar_k_0_free, b_i, s_i,
-                            g_i, i_i * 2, i_i & 1, max_kv_i, tx,
-                        )  # fmt: skip
+                            kv,
+                            indices,
+                            kv_shared_0_l,
+                            kv_shared_0_r,
+                            k_tail_shared_0,
+                            is_kv_valid_0,
+                            indices_local,
+                            bar_k_0_ready,
+                            bar_k_0_free,
+                            b_i,
+                            s_i,
+                            g_i,
+                            i_i * 2,
+                            i_i & 1,
+                            max_kv_i,
+                            tx,
+                        )
                         gather_block(
-                            kv, indices, kv_shared_1_l, kv_shared_1_r, k_tail_shared_1,
-                            is_kv_valid_1, indices_local, bar_k_1_ready, bar_k_1_free, b_i, s_i,
-                            g_i, i_i * 2 + 1, i_i & 1, max_kv_i, tx,
-                        )  # fmt: skip
+                            kv,
+                            indices,
+                            kv_shared_1_l,
+                            kv_shared_1_r,
+                            k_tail_shared_1,
+                            is_kv_valid_1,
+                            indices_local,
+                            bar_k_1_ready,
+                            bar_k_1_free,
+                            b_i,
+                            s_i,
+                            g_i,
+                            i_i * 2 + 1,
+                            i_i & 1,
+                            max_kv_i,
+                            tx,
+                        )
 
         return _dsa_decode_fwd_main
 

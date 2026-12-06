@@ -45,10 +45,31 @@ __all__ = ["GQAPagedFwdWSKernel"]
     ],
 )
 def _gqa_paged_ws_kernel(
-    batch, heads, heads_kv, dim, page_size, max_pages_per_req, is_causal, sm_scale, softcap,
-    dtype, block_n, stages, num_ctas, window_left, window_right, has_sinks, split_small,
-    split_min_tiles, rope_cols=0, rope_rows=0, *, flat, tile_heads, q_stride,
-):  # fmt: skip
+    batch,
+    heads,
+    heads_kv,
+    dim,
+    page_size,
+    max_pages_per_req,
+    is_causal,
+    sm_scale,
+    softcap,
+    dtype,
+    block_n,
+    stages,
+    num_ctas,
+    window_left,
+    window_right,
+    has_sinks,
+    split_small,
+    split_min_tiles,
+    rope_cols=0,
+    rope_rows=0,
+    *,
+    flat,
+    tile_heads,
+    q_stride,
+):
     """A persistent CTA per SM: a TMA producer warp claims work, consumer warpgroups run it.
 
     A work item is a tile of one head group's query rows: *tile_heads* query heads of one KV
@@ -144,9 +165,33 @@ def _gqa_paged_ws_kernel(
 
     @T.macro
     def kv_step(
-        q_tile, Ks, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm, smp, alpha, ss,
-        red, logsum, my_bar, nxt_bar, k, n, q0, wg, align, kv_len, tail: bool, anchor,
-    ):  # fmt: skip
+        q_tile,
+        Ks,
+        Vs,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        acc_s,
+        pcast,
+        acc_o,
+        sm,
+        smp,
+        alpha,
+        ss,
+        red,
+        logsum,
+        my_bar,
+        nxt_bar,
+        k,
+        n,
+        q0,
+        wg,
+        align,
+        kv_len,
+        tail: bool,
+        anchor,
+    ):
         """QK of key tile k overlapped with PV of tile k - 1; n counts tiles across items."""
         sk = n % stages
         svp = (n - 1) % stages
@@ -328,9 +373,34 @@ def _gqa_paged_ws_kernel(
 
     @T.macro
     def producer(
-        Q, K, V, KR, CuQ, cache_seqlens, page_table, Sched, Qs, Ks, Vs, item_slot, q_bar, qfree,
-        kready, kfree, vready, vfree, vcut, total, tile_cum, lo, hi, request, q_row, meta, lane,
-    ):  # fmt: skip
+        Q,
+        K,
+        V,
+        KR,
+        CuQ,
+        cache_seqlens,
+        page_table,
+        Sched,
+        Qs,
+        Ks,
+        Vs,
+        item_slot,
+        q_bar,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        vcut,
+        total,
+        tile_cum,
+        lo,
+        hi,
+        request,
+        q_row,
+        meta,
+        lane,
+    ):
         """Claim work items until none remain; load each one's Q, then its key tiles."""
         issued = T.alloc_var("int32", init=0)
         loaded = T.alloc_var("int32", init=0)
@@ -403,9 +473,35 @@ def _gqa_paged_ws_kernel(
 
     @T.macro
     def split_item(
-        wg: int, Q, Qs, Ks, Vs, O, qfree, kready, kfree, vready, vfree, mrg, acc_s, pcast,
-        acc_o, sm, smp, alpha, ss, red, logsum, slot, group_id, q_start, q_len, kv_len, eff, done,
-    ):  # fmt: skip
+        wg: int,
+        Q,
+        Qs,
+        Ks,
+        Vs,
+        O,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        mrg,
+        acc_s,
+        pcast,
+        acc_o,
+        sm,
+        smp,
+        alpha,
+        ss,
+        red,
+        logsum,
+        slot,
+        group_id,
+        q_start,
+        q_len,
+        kv_len,
+        eff,
+        done,
+    ):
         """Both warpgroups attend one request's rows, at most 64: warpgroup *wg* scans key
         tiles wg, wg + 2, ... and arrives on the others' barriers so that their phases stay
         shared; warpgroup 1 hands its normalized half to warpgroup 0, which merges.
@@ -422,7 +518,7 @@ def _gqa_paged_ws_kernel(
                     i < rows,
                     Q[q_start + r // tile_heads, group_id * tile_heads + r % tile_heads, d],
                     T.cast(0, dtype),
-                )  # fmt: skip
+                )
             # The key products read the rows through the async proxy.
             T.fence_proxy_async()
         T.sync_threads(3, consumers)
@@ -432,9 +528,13 @@ def _gqa_paged_ws_kernel(
             T.mbarrier_wait_parity(kready[s], phase)
             if k % 2 == wg:
                 T.wgmma_gemm(
-                    Qs[slot, 0, :, :], Ks[s, :, :], acc_s, transpose_B=True, policy=policy,
+                    Qs[slot, 0, :, :],
+                    Ks[s, :, :],
+                    acc_s,
+                    transpose_B=True,
+                    policy=policy,
                     clear_accum=True,
-                )  # fmt: skip
+                )
                 T.wait_wgmma(0)
                 T.mbarrier_arrive(kfree[s])
                 key0 = k * block_n
@@ -489,9 +589,24 @@ def _gqa_paged_ws_kernel(
 
     @T.macro
     def consumer(
-        wg: int, Q, Qs, Ks, Vs, O, Sinks, item_slot, q_bar, qfree, kready, kfree, vready, vfree,
-        meta, mrg, anchor,
-    ):  # fmt: skip
+        wg: int,
+        Q,
+        Qs,
+        Ks,
+        Vs,
+        O,
+        Sinks,
+        item_slot,
+        q_bar,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        meta,
+        mrg,
+        anchor,
+    ):
         """Consumer warpgroup *wg*: rows ``wg*64`` onward of each claimed item's tile."""
         # 64512 registers: 240 a thread for two consumer warpgroups, 160 for three.
         T.set_max_nreg(240 if wgs == 2 else 160, 1)
@@ -541,19 +656,48 @@ def _gqa_paged_ws_kernel(
                     split = 1
             if split == 1:
                 split_item(
-                    wg, Q, Qs, Ks, Vs, O, qfree, kready, kfree, vready, vfree, mrg, acc_s,
-                    pcast, acc_o, sm, smp, alpha, ss, red, logsum, served % q_slots, group_id,
-                    q_start, q_len, kv_len, eff, done,
-                )  # fmt: skip
+                    wg,
+                    Q,
+                    Qs,
+                    Ks,
+                    Vs,
+                    O,
+                    qfree,
+                    kready,
+                    kfree,
+                    vready,
+                    vfree,
+                    mrg,
+                    acc_s,
+                    pcast,
+                    acc_o,
+                    sm,
+                    smp,
+                    alpha,
+                    ss,
+                    red,
+                    logsum,
+                    served % q_slots,
+                    group_id,
+                    q_start,
+                    q_len,
+                    kv_len,
+                    eff,
+                    done,
+                )
             else:
                 # Key tile 0: QK and softmax only.
                 s0 = done % stages
                 T.sync_threads(my_bar, turn)
                 T.mbarrier_wait_parity(kready[s0], (done // stages) % 2)
                 T.wgmma_gemm(
-                    Qs[served % q_slots, wg, :, :], Ks[s0, :, :], acc_s, transpose_B=True,
-                    policy=policy, clear_accum=True,
-                )  # fmt: skip
+                    Qs[served % q_slots, wg, :, :],
+                    Ks[s0, :, :],
+                    acc_s,
+                    transpose_B=True,
+                    policy=policy,
+                    clear_accum=True,
+                )
                 T.named_barrier_arrive(nxt_bar, turn)
                 T.wait_wgmma(0)
                 T.mbarrier_arrive(kfree[s0])
@@ -601,19 +745,61 @@ def _gqa_paged_ws_kernel(
                 if has_window:
                     for k in T.serial(1, T.max(1, first_full)):
                         kv_step(
-                            Qs[served % q_slots, wg, :, :], *step, alpha, ss, red, logsum, my_bar, nxt_bar,
-                            k + first_tile, done + k, q0, wg, align, kv_len, True, anchor,
-                        )  # fmt: skip
+                            Qs[served % q_slots, wg, :, :],
+                            *step,
+                            alpha,
+                            ss,
+                            red,
+                            logsum,
+                            my_bar,
+                            nxt_bar,
+                            k + first_tile,
+                            done + k,
+                            q0,
+                            wg,
+                            align,
+                            kv_len,
+                            True,
+                            anchor,
+                        )
                 for k in T.serial(T.max(1, first_full) if has_window else 1, T.max(1, full)):
                     kv_step(
-                        Qs[served % q_slots, wg, :, :], *step, alpha, ss, red, logsum, my_bar, nxt_bar,
-                        k + first_tile, done + k, q0, wg, align, kv_len, False, anchor,
-                    )  # fmt: skip
+                        Qs[served % q_slots, wg, :, :],
+                        *step,
+                        alpha,
+                        ss,
+                        red,
+                        logsum,
+                        my_bar,
+                        nxt_bar,
+                        k + first_tile,
+                        done + k,
+                        q0,
+                        wg,
+                        align,
+                        kv_len,
+                        False,
+                        anchor,
+                    )
                 for k in T.serial(T.max(1, full), eff):
                     kv_step(
-                        Qs[served % q_slots, wg, :, :], *step, alpha, ss, red, logsum, my_bar, nxt_bar,
-                        k + first_tile, done + k, q0, wg, align, kv_len, True, anchor,
-                    )  # fmt: skip
+                        Qs[served % q_slots, wg, :, :],
+                        *step,
+                        alpha,
+                        ss,
+                        red,
+                        logsum,
+                        my_bar,
+                        nxt_bar,
+                        k + first_tile,
+                        done + k,
+                        q0,
+                        wg,
+                        align,
+                        kv_len,
+                        True,
+                        anchor,
+                    )
                 # Every QK is done, so the producer may reload Q.
                 T.mbarrier_arrive(qfree[served % q_slots])
 
@@ -704,10 +890,34 @@ def _gqa_paged_ws_kernel(
             T.set_max_nreg(24, 0)  # the producer only issues TMA
         if tx >= consumers and tx < consumers + 32:
             producer(
-                Q, K, V, KR, CuQ, cache_seqlens, page_table, Sched, Qs, Ks, Vs, item_slot, q_bar,
-                qfree, kready, kfree, vready, vfree, vcut, tile_cum[batch] * head_groups,
-                tile_cum, lo, hi, request, q_row, meta, tx - consumers,
-            )  # fmt: skip
+                Q,
+                K,
+                V,
+                KR,
+                CuQ,
+                cache_seqlens,
+                page_table,
+                Sched,
+                Qs,
+                Ks,
+                Vs,
+                item_slot,
+                q_bar,
+                qfree,
+                kready,
+                kfree,
+                vready,
+                vfree,
+                vcut,
+                tile_cum[batch] * head_groups,
+                tile_cum,
+                lo,
+                hi,
+                request,
+                q_row,
+                meta,
+                tx - consumers,
+            )
         args = (
             Q,
             Qs,

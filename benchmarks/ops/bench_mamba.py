@@ -363,9 +363,16 @@ def test_causal_conv1d_update_bench(case) -> None:
 
     def run() -> tuple[torch.Tensor, torch.Tensor]:
         causal_conv1d_update(
-            x, lines, weight, bias, activation=op.activation, conv_state_indices=indices,
-            num_accepted_tokens=accepted, out=out, **varlen,
-        )  # fmt: skip
+            x,
+            lines,
+            weight,
+            bias,
+            activation=op.activation,
+            conv_state_indices=indices,
+            num_accepted_tokens=accepted,
+            out=out,
+            **varlen,
+        )
         return out, lines[1:]
 
     # vLLM's causal_conv1d_update multiplies a float32 weight in float32, as the reference does.

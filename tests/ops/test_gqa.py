@@ -711,22 +711,31 @@ def _group_case(heads, heads_kv, dim, dtype, tier, id):
     [
         _group_case(72, 1, 64, torch.bfloat16, pytest.mark.smoke, "group-over-a-block-64-dtype0"),
         _group_case(72, 1, 256, torch.float16, pytest.mark.smoke, "group-over-a-block-256-dtype1"),
+        _group_case(72, 1, 256, torch.bfloat16, pytest.mark.smoke, "group-over-a-block-256-dtype2"),
         _group_case(
-            72, 1, 256, torch.bfloat16, pytest.mark.smoke, "group-over-a-block-256-dtype2"
+            71, 1, 64, torch.bfloat16, pytest.mark.full, "group-over-a-block-odd-64-dtype0"
         ),
-        _group_case(71, 1, 64, torch.bfloat16, pytest.mark.full, "group-over-a-block-odd-64-dtype0"),
         _group_case(
             71, 1, 256, torch.float16, pytest.mark.full, "group-over-a-block-odd-256-dtype1"
         ),
         _group_case(
-            142, 2, 64, torch.bfloat16, pytest.mark.full, "group-over-a-block-two-kv-heads-64-dtype0"
+            142,
+            2,
+            64,
+            torch.bfloat16,
+            pytest.mark.full,
+            "group-over-a-block-two-kv-heads-64-dtype0",
         ),
         _group_case(
-            142, 2, 256, torch.float16, pytest.mark.full,
+            142,
+            2,
+            256,
+            torch.float16,
+            pytest.mark.full,
             "group-over-a-block-two-kv-heads-256-dtype1",
         ),
     ],
-)  # fmt: skip
+)
 def test_gqa_dense_decode_covers_a_group_wider_than_one_head_block(
     heads: int, heads_kv: int, dim: int, dtype: torch.dtype
 ) -> None:
@@ -1421,32 +1430,80 @@ class GQABwdFixture(FixtureBase):
                     1, 1024, 8, 8, 64, False, torch.float16, False, marks=pytest.mark.full
                 ),
                 pytest.param(
-                    1, 256, 4, 4, 128, True, torch.float16, False, marks=pytest.mark.full,
+                    1,
+                    256,
+                    4,
+                    4,
+                    128,
+                    True,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
                     id="1-256-4-4-128-True-dtype5-False",
                 ),
                 pytest.param(
-                    2, 1024, 32, 8, 128, True, torch.float16, False, marks=pytest.mark.full,
+                    2,
+                    1024,
+                    32,
+                    8,
+                    128,
+                    True,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
                     id="2-1024-32-8-128-True-dtype6-False",
                 ),
                 pytest.param(
-                    4, 512, 32, 16, 128, True, torch.bfloat16, False, marks=pytest.mark.full,
+                    4,
+                    512,
+                    32,
+                    16,
+                    128,
+                    True,
+                    torch.bfloat16,
+                    False,
+                    marks=pytest.mark.full,
                     id="4-512-32-16-128-True-dtype7-False",
                 ),
                 pytest.param(
-                    4, 2048, 64, 4, 128, False, torch.float16, False, marks=pytest.mark.full,
+                    4,
+                    2048,
+                    64,
+                    4,
+                    128,
+                    False,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
                     id="4-2048-64-4-128-False-dtype8-False",
                 ),
                 pytest.param(
-                    16, 2048, 16, 16, 128, False, torch.float16, False, marks=pytest.mark.full,
+                    16,
+                    2048,
+                    16,
+                    16,
+                    128,
+                    False,
+                    torch.float16,
+                    False,
+                    marks=pytest.mark.full,
                     id="16-2048-16-16-128-False-dtype9-False",
                 ),
                 pytest.param(
-                    4, 4096, 16, 16, 128, False, torch.bfloat16, True, marks=pytest.mark.full,
+                    4,
+                    4096,
+                    16,
+                    16,
+                    128,
+                    False,
+                    torch.bfloat16,
+                    True,
+                    marks=pytest.mark.full,
                     id="4-4096-16-16-128-False-dtype10-True",
                 ),
             ],
         ),
-    ]  # fmt: skip
+    ]
 
 
 @GQABwdFixture

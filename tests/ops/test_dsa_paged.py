@@ -236,9 +236,14 @@ def test_dsa_paged_kernels_refuse_a_cache_of_another_dtype() -> None:
     """The op's signature admits uint8 and bfloat16 caches; each in-tree kernel refuses any
     other dtype on its own."""
     call = DSAPagedKernelCall(
-        batch=2, seq_len=1, heads=64, topk=128, page_size=64,
-        cache_dtype=torch.float8_e4m3fn, device=torch.device(run_device()),
-    )  # fmt: skip
+        batch=2,
+        seq_len=1,
+        heads=64,
+        topk=128,
+        page_size=64,
+        cache_dtype=torch.float8_e4m3fn,
+        device=torch.device(run_device()),
+    )
     with pytest.raises(OpNotAvailableError, match="reads uint8 FP8 rows or bfloat16 rows only"):
         DSAPagedFwdOp().key_for("dsa_paged", call)
 

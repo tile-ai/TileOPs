@@ -174,9 +174,14 @@ def test_hyper_connection_pre_fits_its_projection_ring_to_shared_memory() -> Non
 
     def call(smem_budget):
         return PreCallSpec(
-            arch=90, sm_count=132, smem_budget=smem_budget, n=4, c=4096, **_DSV4,
+            arch=90,
+            sm_count=132,
+            smem_budget=smem_budget,
+            n=4,
+            c=4096,
+            **_DSV4,
             device=torch.device(in_tree),
-        )  # fmt: skip
+        )
 
     op = HyperConnectionPreFwdOp(**_DSV4)
     op.key_for("hyper_connection_pre", call(160 * 1024))

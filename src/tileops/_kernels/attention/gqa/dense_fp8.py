@@ -323,9 +323,17 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
 
         @T.macro
         def transform_v(
-            v_vt_smem_0, v_vt_smem_1, v_tc_smem_0, v_tc_smem_1, v_raw_full, v_full_0, v_full_1,
-            v_empty_0, v_empty_1, step,
-        ):  # fmt: skip
+            v_vt_smem_0,
+            v_vt_smem_1,
+            v_tc_smem_0,
+            v_tc_smem_1,
+            v_raw_full,
+            v_full_0,
+            v_full_1,
+            v_empty_0,
+            v_empty_1,
+            step,
+        ):
             """Transpose the loaded V tile of ``step`` into its WGMMA operand and publish it."""
             wait_v_empty(v_empty_0, v_empty_1, step)
             if step % 2 == 0:
@@ -351,11 +359,38 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
 
         @T.macro
         def consume(
-            wg, q, k_descale, q_descale, v_descale, sinks, output, q_shared, o_shared, ss_shared,
-            ls_shared, p_regs, acc_s, acc_o, sm, smp, ss, ssum, ls, k_smem_0, k_smem_1,
-            v_tc_smem_0, v_tc_smem_1, k_full, k_empty, v_full_0, v_full_1, v_empty_0, v_empty_1,
-            q_full, bx,
-        ):  # fmt: skip
+            wg,
+            q,
+            k_descale,
+            q_descale,
+            v_descale,
+            sinks,
+            output,
+            q_shared,
+            o_shared,
+            ss_shared,
+            ls_shared,
+            p_regs,
+            acc_s,
+            acc_o,
+            sm,
+            smp,
+            ss,
+            ssum,
+            ls,
+            k_smem_0,
+            k_smem_1,
+            v_tc_smem_0,
+            v_tc_smem_1,
+            k_full,
+            k_empty,
+            v_full_0,
+            v_full_1,
+            v_empty_0,
+            v_empty_1,
+            q_full,
+            bx,
+        ):
             """Compute warpgroup ``wg``: the 64 query rows ``64 wg`` onward of each tile. With
             ``overlap_softmax_pv`` the two groups pass the turn to issue between them."""
             my_bar = 8 + wg
@@ -590,9 +625,17 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         for n_idx in T.Pipelined(loop_range, num_stages=0):
                             if n_idx > 0:
                                 transform_v(
-                                    v_vt_smem_0, v_vt_smem_1, v_tc_smem_0, v_tc_smem_1,
-                                    v_raw_full, v_full_0, v_full_1, v_empty_0, v_empty_1, gi_vp,
-                                )  # fmt: skip
+                                    v_vt_smem_0,
+                                    v_vt_smem_1,
+                                    v_tc_smem_0,
+                                    v_tc_smem_1,
+                                    v_raw_full,
+                                    v_full_0,
+                                    v_full_1,
+                                    v_empty_0,
+                                    v_empty_1,
+                                    gi_vp,
+                                )
                                 gi_vp = gi_vp + 1
                             if overlap_softmax_pv and not use_out_of_place_v:
                                 # Aliased V cannot be overwritten until the preceding PV completes.
@@ -665,26 +708,88 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                             T.barrier_arrive(k_full[gi_kp % k_stages])
                             gi_kp = gi_kp + 1
                         transform_v(
-                            v_vt_smem_0, v_vt_smem_1, v_tc_smem_0, v_tc_smem_1, v_raw_full,
-                            v_full_0, v_full_1, v_empty_0, v_empty_1, gi_vp,
-                        )  # fmt: skip
+                            v_vt_smem_0,
+                            v_vt_smem_1,
+                            v_tc_smem_0,
+                            v_tc_smem_1,
+                            v_raw_full,
+                            v_full_0,
+                            v_full_1,
+                            v_empty_0,
+                            v_empty_1,
+                            gi_vp,
+                        )
                         gi_vp = gi_vp + 1
                         if groups == 8 and defer_row_sum:
                             T.sync_threads(barrier_id=5, arrive_count=384)
                 elif tx < 256:
                     consume(
-                        0, q, k_descale, q_descale, v_descale, sinks, output, q_shared_1,
-                        o_shared_1, ss_shared_1, ls_shared_1, p_regs_1, acc_s_1, acc_o_1, sm_1,
-                        smp_1, ss_1, ssum_1, ls_1, k_smem_0, k_smem_1, v_tc_smem_0, v_tc_smem_1,
-                        k_full, k_empty, v_full_0, v_full_1, v_empty_0, v_empty_1, q_full_1, bx,
-                    )  # fmt: skip
+                        0,
+                        q,
+                        k_descale,
+                        q_descale,
+                        v_descale,
+                        sinks,
+                        output,
+                        q_shared_1,
+                        o_shared_1,
+                        ss_shared_1,
+                        ls_shared_1,
+                        p_regs_1,
+                        acc_s_1,
+                        acc_o_1,
+                        sm_1,
+                        smp_1,
+                        ss_1,
+                        ssum_1,
+                        ls_1,
+                        k_smem_0,
+                        k_smem_1,
+                        v_tc_smem_0,
+                        v_tc_smem_1,
+                        k_full,
+                        k_empty,
+                        v_full_0,
+                        v_full_1,
+                        v_empty_0,
+                        v_empty_1,
+                        q_full_1,
+                        bx,
+                    )
                 else:
                     consume(
-                        1, q, k_descale, q_descale, v_descale, sinks, output, q_shared_2,
-                        o_shared_2, ss_shared_2, ls_shared_2, p_regs_2, acc_s_2, acc_o_2, sm_2,
-                        smp_2, ss_2, ssum_2, ls_2, k_smem_0, k_smem_1, v_tc_smem_0, v_tc_smem_1,
-                        k_full, k_empty, v_full_0, v_full_1, v_empty_0, v_empty_1, q_full_2, bx,
-                    )  # fmt: skip
+                        1,
+                        q,
+                        k_descale,
+                        q_descale,
+                        v_descale,
+                        sinks,
+                        output,
+                        q_shared_2,
+                        o_shared_2,
+                        ss_shared_2,
+                        ls_shared_2,
+                        p_regs_2,
+                        acc_s_2,
+                        acc_o_2,
+                        sm_2,
+                        smp_2,
+                        ss_2,
+                        ssum_2,
+                        ls_2,
+                        k_smem_0,
+                        k_smem_1,
+                        v_tc_smem_0,
+                        v_tc_smem_1,
+                        k_full,
+                        k_empty,
+                        v_full_0,
+                        v_full_1,
+                        v_empty_0,
+                        v_empty_1,
+                        q_full_2,
+                        bx,
+                    )
 
         return main
 

@@ -287,10 +287,23 @@ def _gemm_fp8_stream_kernel(
                                 T.warpgroup_arrive()
                                 for kk in T.unroll(block_k // 32):
                                     T.ptx_wgmma_ss(
-                                        "float32", f"m64n{mpad}k32", True, True, "e4m3", "e4m3",
-                                        "fp32", desc_b.data, kk * 2, desc_a.data, kk * 2,
-                                        part.data, 0, T.Select(kk > 0, 1, 0), 1, 1,
-                                    )  # fmt: skip
+                                        "float32",
+                                        f"m64n{mpad}k32",
+                                        True,
+                                        True,
+                                        "e4m3",
+                                        "e4m3",
+                                        "fp32",
+                                        desc_b.data,
+                                        kk * 2,
+                                        desc_a.data,
+                                        kk * 2,
+                                        part.data,
+                                        0,
+                                        T.Select(kk > 0, 1, 0),
+                                        1,
+                                        1,
+                                    )
                                 T.warpgroup_commit_batch()
                             if block_scaled:
                                 # Read the step's scales while its WGMMAs run.

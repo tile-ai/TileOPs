@@ -59,19 +59,38 @@ def _draft_verification(case) -> dict:
 
     def vllm_recurrent():
         o, _ = recurrent(
-            q, k, v, g, beta, scale=scale, initial_state=lines, inplace_final_state=True,
-            cu_seqlens=cu, ssm_state_indices=line_of, num_accepted_tokens=accepted,
+            q,
+            k,
+            v,
+            g,
+            beta,
+            scale=scale,
+            initial_state=lines,
+            inplace_final_state=True,
+            cu_seqlens=cu,
+            ssm_state_indices=line_of,
+            num_accepted_tokens=accepted,
             use_qk_l2norm_in_kernel=l2norm,
-        )  # fmt: skip
+        )
         return o, lines[1:]
 
     def vllm_gated():
         o, _ = gated(
-            A_log=rates, a=raw_gate, b=step, dt_bias=biases, q=q, k=k, v=v, scale=scale,
-            initial_state=lines, inplace_final_state=True, cu_seqlens=cu,
-            ssm_state_indices=line_of, num_accepted_tokens=accepted,
+            A_log=rates,
+            a=raw_gate,
+            b=step,
+            dt_bias=biases,
+            q=q,
+            k=k,
+            v=v,
+            scale=scale,
+            initial_state=lines,
+            inplace_final_state=True,
+            cu_seqlens=cu,
+            ssm_state_indices=line_of,
+            num_accepted_tokens=accepted,
             use_qk_l2norm_in_kernel=l2norm,
-        )  # fmt: skip
+        )
         return o, lines[1:]
 
     implementations[VLLM_TAG] = bench.Implementation(run=vllm_recurrent, args=(), reset=reset_lines)
@@ -93,9 +112,19 @@ def _draft_verification(case) -> dict:
 
     def flashinfer_mtp():
         mtp(
-            *shaped, states, first, rates, gate, biases, logit, scale=scale, output=out,
-            ssm_state_indices=token_slots, disable_state_update=False, use_qk_l2norm=l2norm,
-        )  # fmt: skip
+            *shaped,
+            states,
+            first,
+            rates,
+            gate,
+            biases,
+            logit,
+            scale=scale,
+            output=out,
+            ssm_state_indices=token_slots,
+            disable_state_update=False,
+            use_qk_l2norm=l2norm,
+        )
         return out.reshape(v.shape), states
 
     implementations[FLASHINFER_TAG] = bench.Implementation(
@@ -284,10 +313,17 @@ def test_gdn_fwd_bench(case) -> None:
 
                 def run():
                     packed(
-                        mixed_qkv=mixed, a=raw_gate.contiguous(), b=step, A_log=rates,
-                        dt_bias=biases, scale=scale, initial_state=lines, out=out,
-                        ssm_state_indices=line_of, use_qk_l2norm_in_kernel=l2norm,
-                    )  # fmt: skip
+                        mixed_qkv=mixed,
+                        a=raw_gate.contiguous(),
+                        b=step,
+                        A_log=rates,
+                        dt_bias=biases,
+                        scale=scale,
+                        initial_state=lines,
+                        out=out,
+                        ssm_state_indices=line_of,
+                        use_qk_l2norm_in_kernel=l2norm,
+                    )
                     return out, lines[1:]
 
                 vllm = bench.Implementation(run=run, args=(), reset=reset)
@@ -298,9 +334,17 @@ def test_gdn_fwd_bench(case) -> None:
 
                 def run():
                     o, final = chunk(
-                        q, k, v, g, beta, scale=scale, initial_state=lines[line_of],
-                        output_final_state=True, cu_seqlens=cu, use_qk_l2norm_in_kernel=l2norm,
-                    )  # fmt: skip
+                        q,
+                        k,
+                        v,
+                        g,
+                        beta,
+                        scale=scale,
+                        initial_state=lines[line_of],
+                        output_final_state=True,
+                        cu_seqlens=cu,
+                        use_qk_l2norm_in_kernel=l2norm,
+                    )
                     lines[line_of] = final
                     return o, lines[1:]
 

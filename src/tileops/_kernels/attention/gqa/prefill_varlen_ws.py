@@ -68,11 +68,33 @@ def _three_consumer_head(dim: int) -> bool:
     ],
 )
 def _gqa_prefill_varlen_ws_kernel(
-    batch, heads, heads_kv, dim, is_causal, sm_scale, softcap, dtype, block_m, block_n, stages,
-    ranked_max_batch, num_ctas, fuse_rope=False, max_position=1, rotary_dim=0, rope_layout="neox", rope_dtype="",
-    window_left=-1, window_right=-1, has_sinks=False, pack=False, chunked=False,
-    wide=True, tail_n=0, tail_p=1,
-):  # fmt: skip
+    batch,
+    heads,
+    heads_kv,
+    dim,
+    is_causal,
+    sm_scale,
+    softcap,
+    dtype,
+    block_m,
+    block_n,
+    stages,
+    ranked_max_batch,
+    num_ctas,
+    fuse_rope=False,
+    max_position=1,
+    rotary_dim=0,
+    rope_layout="neox",
+    rope_dtype="",
+    window_left=-1,
+    window_right=-1,
+    has_sinks=False,
+    pack=False,
+    chunked=False,
+    wide=True,
+    tail_n=0,
+    tail_p=1,
+):
     """A persistent CTA per SM: a TMA producer warp claims work, consumer warpgroups of 64 query
     rows each run it, ``block_m // 64`` of them.
 
@@ -215,7 +237,7 @@ def _gqa_prefill_varlen_ws_kernel(
             dtype,
             tile_axes=2,
             rows_per_position=groups,
-        )  # fmt: skip
+        )
         if fuse_rope and not vector_rope and packs
         else None
     )
@@ -678,9 +700,23 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def locate_packed(
-        work, CuQ, CuKV, tile_cum, lo, hi, request, q_row, meta, order=None, chunk=0, slots=None,
-        tail_base=0, tail_nt=0, item_index=None, tails=True,
-    ):  # fmt: skip
+        work,
+        CuQ,
+        CuKV,
+        tile_cum,
+        lo,
+        hi,
+        request,
+        q_row,
+        meta,
+        order=None,
+        chunk=0,
+        slots=None,
+        tail_base=0,
+        tail_nt=0,
+        item_index=None,
+        tails=True,
+    ):
         """Fill meta (head, q_start, kv_start, q_len, kv_len, q0, eff[, packed][, first]) for
         work item *work*: a request's items run from its last tile back, heads innermost."""
         if tail_split and tails:
@@ -817,9 +853,38 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def claim_items(
-        Q, K, V, CuQ, CuKV, Sched, Qs, Ks, Vs, item_slot, q_bar, qfree, kready, kfree, vready, vfree, tile_cum, lo, hi, request, q_row, meta, lane, order, chunk, slots, tail_base, tail_nt, claims,
-        tails: bool, edges=None,
-    ):  # fmt: skip
+        Q,
+        K,
+        V,
+        CuQ,
+        CuKV,
+        Sched,
+        Qs,
+        Ks,
+        Vs,
+        item_slot,
+        q_bar,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        tile_cum,
+        lo,
+        hi,
+        request,
+        q_row,
+        meta,
+        lane,
+        order,
+        chunk,
+        slots,
+        tail_base,
+        tail_nt,
+        claims,
+        tails: bool,
+        edges=None,
+    ):
         """Claim work items until none remain; load each one's Q, then its KV tiles. With
         *tails*, the claims of a split tail map to their parts."""
         issued = T.alloc_var("int32", init=0)
@@ -829,9 +894,22 @@ def _gqa_prefill_varlen_ws_kernel(
         while work[0] < claims:
             if packs:
                 locate_packed(
-                    work[0], CuQ, CuKV, tile_cum, lo, hi, request, q_row, meta, order, chunk,
-                    slots, tail_base, tail_nt, tails=tails,
-                )  # fmt: skip
+                    work[0],
+                    CuQ,
+                    CuKV,
+                    tile_cum,
+                    lo,
+                    hi,
+                    request,
+                    q_row,
+                    meta,
+                    order,
+                    chunk,
+                    slots,
+                    tail_base,
+                    tail_nt,
+                    tails=tails,
+                )
             else:
                 locate(work[0], CuQ, CuKV, tile_cum, lo, hi, request, q_row, meta, order)
             # A void tail part (its item too short to split) loads nothing.
@@ -950,10 +1028,36 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def producer(
-        Q, K, V, CuQ, CuKV, Sched, Qs, Ks, Vs, item_slot, q_bar, qfree, kready, kfree, vready,
-        vfree, total, tile_cum, lo, hi, request, q_row, meta, lane, order=None, chunk=0,
-        slots=None, tail_base=0, edges=None,
-    ):  # fmt: skip
+        Q,
+        K,
+        V,
+        CuQ,
+        CuKV,
+        Sched,
+        Qs,
+        Ks,
+        Vs,
+        item_slot,
+        q_bar,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        total,
+        tile_cum,
+        lo,
+        hi,
+        request,
+        q_row,
+        meta,
+        lane,
+        order=None,
+        chunk=0,
+        slots=None,
+        tail_base=0,
+        edges=None,
+    ):
         """Decide the split tail, then claim and load work items until none remain."""
         claims = T.alloc_var("int32", init=total)
         tail_nt = T.alloc_var("int32", init=0)
@@ -968,15 +1072,56 @@ def _gqa_prefill_varlen_ws_kernel(
             )
             if nt0 > 0:
                 locate_packed(
-                    0, CuQ, CuKV, tile_cum, lo, hi, request, q_row, meta, order, chunk, slots,
-                    tail_base, 0, total - 1 - (total - narrow - nt0),
-                )  # fmt: skip
+                    0,
+                    CuQ,
+                    CuKV,
+                    tile_cum,
+                    lo,
+                    hi,
+                    request,
+                    q_row,
+                    meta,
+                    order,
+                    chunk,
+                    slots,
+                    tail_base,
+                    0,
+                    total - 1 - (total - narrow - nt0),
+                )
                 if meta[6] >= tail_min:
                     tail_nt = nt0
             claims = total + tail_nt * (tail_p - 1)
         claim = (
-            Q, K, V, CuQ, CuKV, Sched, Qs, Ks, Vs, item_slot, q_bar, qfree, kready, kfree, vready, vfree, tile_cum, lo, hi, request, q_row, meta, lane, order, chunk, slots, tail_base, tail_nt, claims,
-        )  # fmt: skip
+            Q,
+            K,
+            V,
+            CuQ,
+            CuKV,
+            Sched,
+            Qs,
+            Ks,
+            Vs,
+            item_slot,
+            q_bar,
+            qfree,
+            kready,
+            kfree,
+            vready,
+            vfree,
+            tile_cum,
+            lo,
+            hi,
+            request,
+            q_row,
+            meta,
+            lane,
+            order,
+            chunk,
+            slots,
+            tail_base,
+            tail_nt,
+            claims,
+        )
         if tail_split:
             # A call with no split tail claims without the tail mapping.
             if tail_nt > 0:
@@ -988,9 +1133,26 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def consumer(
-        wg: int, Qs, Ks, Vs, Os, O, item_slot, q_bar, qfree, kready, kfree, vready, vfree, meta,
-        Sinks, rope_cos=None, rope_sin=None, edges=None, Ps=None,
-    ):  # fmt: skip
+        wg: int,
+        Qs,
+        Ks,
+        Vs,
+        Os,
+        O,
+        item_slot,
+        q_bar,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        meta,
+        Sinks,
+        rope_cos=None,
+        rope_sin=None,
+        edges=None,
+        Ps=None,
+    ):
         """Consumer warpgroup *wg*: rows ``q0 + wg*64`` onward of each claimed query tile."""
         T.set_max_nreg(consumer_regs, 1)
         my_bar = 1 + wg
@@ -1051,9 +1213,17 @@ def _gqa_prefill_varlen_ws_kernel(
                 # first WGMMA fences.
                 if vector_rope:
                     rotate_half_tile(
-                        Qs, rope_cos, rope_sin, causal_offset + row, served % 2, wg,
-                        rope_xa, rope_xb, rope_ca, rope_sa,
-                    )  # fmt: skip
+                        Qs,
+                        rope_cos,
+                        rope_sin,
+                        causal_offset + row,
+                        served % 2,
+                        wg,
+                        rope_xa,
+                        rope_xb,
+                        rope_ca,
+                        rope_sa,
+                    )
                 else:
                     rotate_query_tile(Qs, rope_cos, rope_sin, causal_offset + row, served % 2, wg)
             if (wg == wgs - 1) & (served == 0):
@@ -1172,24 +1342,62 @@ def _gqa_prefill_varlen_ws_kernel(
                 # instruction cache.
                 for k in T.serial(1, eff):
                     kv_step(
-                        Qs[served % 2, wg, :, :], *step, alpha, ss, red, logsum, my_bar, nxt_bar,
-                        first + k, done + k, row, causal_offset, kv_len,
-                        (k < T.max(1, first_full)) | (k >= T.max(1, full)), descs=descs,
+                        Qs[served % 2, wg, :, :],
+                        *step,
+                        alpha,
+                        ss,
+                        red,
+                        logsum,
+                        my_bar,
+                        nxt_bar,
+                        first + k,
+                        done + k,
+                        row,
+                        causal_offset,
+                        kv_len,
+                        (k < T.max(1, first_full)) | (k >= T.max(1, full)),
+                        descs=descs,
                         edges=step_edges,
-                    )  # fmt: skip
+                    )
             else:
                 for k in T.serial(1, T.max(1, full)):
                     kv_step(
-                        Qs[served % 2, wg, :, :], *step, alpha, ss, red, logsum, my_bar, nxt_bar, first + k,
-                        done + k, row, causal_offset, kv_len, False, descs=descs,
+                        Qs[served % 2, wg, :, :],
+                        *step,
+                        alpha,
+                        ss,
+                        red,
+                        logsum,
+                        my_bar,
+                        nxt_bar,
+                        first + k,
+                        done + k,
+                        row,
+                        causal_offset,
+                        kv_len,
+                        False,
+                        descs=descs,
                         edges=step_edges,
-                    )  # fmt: skip
+                    )
                 for k in T.serial(T.max(1, full), eff):
                     kv_step(
-                        Qs[served % 2, wg, :, :], *step, alpha, ss, red, logsum, my_bar, nxt_bar, first + k,
-                        done + k, row, causal_offset, kv_len, True, descs=descs,
+                        Qs[served % 2, wg, :, :],
+                        *step,
+                        alpha,
+                        ss,
+                        red,
+                        logsum,
+                        my_bar,
+                        nxt_bar,
+                        first + k,
+                        done + k,
+                        row,
+                        causal_offset,
+                        kv_len,
+                        True,
+                        descs=descs,
                         edges=step_edges,
-                    )  # fmt: skip
+                    )
             # Every QK is done, so the producer may reload Q.
             T.mbarrier_arrive(qfree[served % 2])
 
@@ -1247,10 +1455,36 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def scan(
-        wg: int, slot, Qs, Ks, Vs, qfree, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm,
-        smp, alpha, ss, red, logsum, done, eff, first, q_len, kv_len, causal_offset, row,
-        first_q, last_q, qpos,
-    ):  # fmt: skip
+        wg: int,
+        slot,
+        Qs,
+        Ks,
+        Vs,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        acc_s,
+        pcast,
+        acc_o,
+        sm,
+        smp,
+        alpha,
+        ss,
+        red,
+        logsum,
+        done,
+        eff,
+        first,
+        q_len,
+        kv_len,
+        causal_offset,
+        row,
+        first_q,
+        last_q,
+        qpos,
+    ):
         """The warpgroup's scan of an item's key tiles, through the last product. Its rows'
         positions run from *first_q* to *last_q*."""
         my_bar = 1 + wg
@@ -1342,22 +1576,64 @@ def _gqa_prefill_varlen_ws_kernel(
         if has_window:
             for k in T.serial(1, T.max(1, first_full)):
                 kv_step(
-                    Qs[slot, wg, :, :], *step, alpha, ss, red, logsum, my_bar, nxt_bar,
-                    first + k, done + k, row, causal_offset, kv_len, True, qpos, descs=descs,
-                )  # fmt: skip
+                    Qs[slot, wg, :, :],
+                    *step,
+                    alpha,
+                    ss,
+                    red,
+                    logsum,
+                    my_bar,
+                    nxt_bar,
+                    first + k,
+                    done + k,
+                    row,
+                    causal_offset,
+                    kv_len,
+                    True,
+                    qpos,
+                    descs=descs,
+                )
         start = T.max(1, first_full) if has_window else 1
         # Unmasked tiles run without the mask branch; an idle warpgroup 1 scans only eff tiles.
         stop = T.min(eff, T.max(1, full))
         for k in T.serial(start, stop):
             kv_step(
-                Qs[slot, wg, :, :], *step, alpha, ss, red, logsum, my_bar, nxt_bar,
-                first + k, done + k, row, causal_offset, kv_len, False, qpos, descs=descs,
-            )  # fmt: skip
+                Qs[slot, wg, :, :],
+                *step,
+                alpha,
+                ss,
+                red,
+                logsum,
+                my_bar,
+                nxt_bar,
+                first + k,
+                done + k,
+                row,
+                causal_offset,
+                kv_len,
+                False,
+                qpos,
+                descs=descs,
+            )
         for k in T.serial(stop, eff):
             kv_step(
-                Qs[slot, wg, :, :], *step, alpha, ss, red, logsum, my_bar, nxt_bar,
-                first + k, done + k, row, causal_offset, kv_len, True, qpos, descs=descs,
-            )  # fmt: skip
+                Qs[slot, wg, :, :],
+                *step,
+                alpha,
+                ss,
+                red,
+                logsum,
+                my_bar,
+                nxt_bar,
+                first + k,
+                done + k,
+                row,
+                causal_offset,
+                kv_len,
+                True,
+                qpos,
+                descs=descs,
+            )
         # Every QK is done, so the producer may reload Q.
         T.mbarrier_arrive(qfree[slot])
 
@@ -1371,9 +1647,21 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def finish_part(
-        wg: int, slot, item_slot, Part, Stat, Merge, acc_o, sm, logsum, fa, fb, meta, first_q,
+        wg: int,
+        slot,
+        item_slot,
+        Part,
+        Stat,
+        Merge,
+        acc_o,
+        sm,
+        logsum,
+        fa,
+        fb,
+        meta,
+        first_q,
         q_len,
-    ):  # fmt: skip
+    ):
         """Publish partial statistics; the last arrival merges and resets the counter.
 
         Only warpgroups containing valid query rows participate.
@@ -1460,8 +1748,53 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def consumer_item(
-        wg: int, Qs, Ks, Vs, Os, O, item_slot, qfree, kready, kfree, vready, vfree, meta, Sinks, rope_cos, rope_sin, Part, Stat, Merge, acc_s, pcast, acc_o, sm, smp, alpha, ss, red, logsum, rope_xa, rope_xb, rope_ca, rope_sa, done, served, head, q_start, q_len, kv_len, causal_offset, q0, row, eff, first, slot, packed, qpos,
-    ):  # fmt: skip
+        wg: int,
+        Qs,
+        Ks,
+        Vs,
+        Os,
+        O,
+        item_slot,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        meta,
+        Sinks,
+        rope_cos,
+        rope_sin,
+        Part,
+        Stat,
+        Merge,
+        acc_s,
+        pcast,
+        acc_o,
+        sm,
+        smp,
+        alpha,
+        ss,
+        red,
+        logsum,
+        rope_xa,
+        rope_xb,
+        rope_ca,
+        rope_sa,
+        done,
+        served,
+        head,
+        q_start,
+        q_len,
+        kv_len,
+        causal_offset,
+        q0,
+        row,
+        eff,
+        first,
+        slot,
+        packed,
+        qpos,
+    ):
         """Warpgroup *wg*'s work on one claimed item: its scan, then its merge or store.
         *packed* and *qpos* are compile-time for a known item kind."""
         # Request-relative query bounds of this warpgroup.
@@ -1480,9 +1813,18 @@ def _gqa_prefill_varlen_ws_kernel(
             # first WGMMA fences.
             if vector_rope:
                 rotate_half_tile(
-                    Qs, rope_cos, rope_sin, causal_offset + first_q, slot, wg,
-                    rope_xa, rope_xb, rope_ca, rope_sa, packed,
-                )  # fmt: skip
+                    Qs,
+                    rope_cos,
+                    rope_sin,
+                    causal_offset + first_q,
+                    slot,
+                    wg,
+                    rope_xa,
+                    rope_xb,
+                    rope_ca,
+                    rope_sa,
+                    packed,
+                )
             elif packed:
                 rotate_packed_tile(Qs, rope_cos, rope_sin, causal_offset + first_q, slot, wg)
             else:
@@ -1494,10 +1836,36 @@ def _gqa_prefill_varlen_ws_kernel(
         # the first key tile only and passes on the rest.
         idle = (wg == 1) & packed & (q_len * groups <= half)
         scan(
-            wg, slot, Qs, Ks, Vs, qfree, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm,
-            smp, alpha, ss, red, logsum, done, T.if_then_else(idle, 1, eff),
-            first, q_len, kv_len, causal_offset, row, first_q, last_q, qpos,
-        )  # fmt: skip
+            wg,
+            slot,
+            Qs,
+            Ks,
+            Vs,
+            qfree,
+            kready,
+            kfree,
+            vready,
+            vfree,
+            acc_s,
+            pcast,
+            acc_o,
+            sm,
+            smp,
+            alpha,
+            ss,
+            red,
+            logsum,
+            done,
+            T.if_then_else(idle, 1, eff),
+            first,
+            q_len,
+            kv_len,
+            causal_offset,
+            row,
+            first_q,
+            last_q,
+            qpos,
+        )
         # The product turns of the key tiles it skips, released without computing.
         for k in T.serial(1, T.if_then_else(idle, eff, 1)):
             n = done + k
@@ -1512,9 +1880,21 @@ def _gqa_prefill_varlen_ws_kernel(
             if meta[parts_at] > 1:
                 # Only the part that finishes a warpgroup's rows last stores them.
                 finish_part(
-                    wg, slot, item_slot, Part, Stat, Merge, acc_o, sm, logsum, alpha, ss,
-                    meta, first_q, q_len,
-                )  # fmt: skip
+                    wg,
+                    slot,
+                    item_slot,
+                    Part,
+                    Stat,
+                    Merge,
+                    acc_o,
+                    sm,
+                    logsum,
+                    alpha,
+                    ss,
+                    meta,
+                    first_q,
+                    q_len,
+                )
                 if (first_q < q_len) & (item_slot[slot, meta_count + 1 + wg] == meta[parts_at] - 1):
                     store(*out)
             else:
@@ -1524,9 +1904,27 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def packed_consumer(
-        wg: int, Qs, Ks, Vs, Os, O, item_slot, q_bar, qfree, kready, kfree, vready, vfree,
-        meta, Sinks, rope_cos=None, rope_sin=None, Part=None, Stat=None, Merge=None,
-    ):  # fmt: skip
+        wg: int,
+        Qs,
+        Ks,
+        Vs,
+        Os,
+        O,
+        item_slot,
+        q_bar,
+        qfree,
+        kready,
+        kfree,
+        vready,
+        vfree,
+        meta,
+        Sinks,
+        rope_cos=None,
+        rope_sin=None,
+        Part=None,
+        Stat=None,
+        Merge=None,
+    ):
         """Consumer warpgroup *wg*: its 64 rows of each claimed tile."""
         T.set_max_nreg(consumer_regs, 1)
         acc_s = T.alloc_fragment([half, block_n], accum)
@@ -1568,8 +1966,48 @@ def _gqa_prefill_varlen_ws_kernel(
             slot = served % 2
             packed = meta[packed_at] == 1
             item = (
-                wg, Qs, Ks, Vs, Os, O, item_slot, qfree, kready, kfree, vready, vfree, meta, Sinks, rope_cos, rope_sin, Part, Stat, Merge, acc_s, pcast, acc_o, sm, smp, alpha, ss, red, logsum, *rope_regs, done, served, head, q_start, q_len, kv_len, causal_offset, q0, row, eff, first, slot,
-            )  # fmt: skip
+                wg,
+                Qs,
+                Ks,
+                Vs,
+                Os,
+                O,
+                item_slot,
+                qfree,
+                kready,
+                kfree,
+                vready,
+                vfree,
+                meta,
+                Sinks,
+                rope_cos,
+                rope_sin,
+                Part,
+                Stat,
+                Merge,
+                acc_s,
+                pcast,
+                acc_o,
+                sm,
+                smp,
+                alpha,
+                ss,
+                red,
+                logsum,
+                *rope_regs,
+                done,
+                served,
+                head,
+                q_start,
+                q_len,
+                kv_len,
+                causal_offset,
+                q0,
+                row,
+                eff,
+                first,
+                slot,
+            )
             if wide:
                 # Each item kind runs its own copy of the item code.
                 if packed:
@@ -1585,9 +2023,22 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def launch(
-        Q, K, V, CuQ, CuKV, O, Sched, Sinks, rope_cos=None, rope_sin=None, Part=None, Stat=None,
-        Merge=None, chunk=0, tail_base=0,
-    ):  # fmt: skip
+        Q,
+        K,
+        V,
+        CuQ,
+        CuKV,
+        O,
+        Sched,
+        Sinks,
+        rope_cos=None,
+        rope_sin=None,
+        Part=None,
+        Stat=None,
+        Merge=None,
+        chunk=0,
+        tail_base=0,
+    ):
         """One persistent CTA: the TMA producer warp, then the consumer warpgroups."""
         Qs = T.alloc_shared([2, wgs, half, width], dtype)
         Ks = T.alloc_shared([stages, block_n, width], dtype)
@@ -1655,10 +2106,36 @@ def _gqa_prefill_varlen_ws_kernel(
         if tx >= consumers and tx < consumers + 32:
             total_items = tile_cum[batch] if packs else tile_cum[batch] * heads
             producer(
-                Q, K, V, CuQ, CuKV, Sched, Qs, Ks, Vs, item_slot, q_bar, qfree, kready, kfree,
-                vready, vfree, total_items, tile_cum, lo, hi, request, q_row, meta,
-                tx - consumers, order, chunk, keys, tail_base, edges,
-            )  # fmt: skip
+                Q,
+                K,
+                V,
+                CuQ,
+                CuKV,
+                Sched,
+                Qs,
+                Ks,
+                Vs,
+                item_slot,
+                q_bar,
+                qfree,
+                kready,
+                kfree,
+                vready,
+                vfree,
+                total_items,
+                tile_cum,
+                lo,
+                hi,
+                request,
+                q_row,
+                meta,
+                tx - consumers,
+                order,
+                chunk,
+                keys,
+                tail_base,
+                edges,
+            )
         args = (
             Qs,
             Ks,
@@ -1710,9 +2187,22 @@ def _gqa_prefill_varlen_ws_kernel(
             ):
                 with T.Kernel(num_ctas, threads=[128, wgs + 1]):
                     launch(
-                        Q, K, V, CuQ, CuKV, O, Sched, Sinks, RopeCos, RopeSin, Part, Stat,
-                        Merge, chunk, tail_base,
-                    )  # fmt: skip
+                        Q,
+                        K,
+                        V,
+                        CuQ,
+                        CuKV,
+                        O,
+                        Sched,
+                        Sinks,
+                        RopeCos,
+                        RopeSin,
+                        Part,
+                        Stat,
+                        Merge,
+                        chunk,
+                        tail_base,
+                    )
 
             return main
 

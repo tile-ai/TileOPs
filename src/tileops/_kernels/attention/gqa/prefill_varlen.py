@@ -119,9 +119,18 @@ def _gqa_prefill_varlen_fwd_kernel(
 
         @T.macro
         def attend(
-            q, k, v, cu_seqlens_q, cu_seqlens_kv, output, sinks, q_tile, by,
-            rope_cos=None, rope_sin=None,
-        ):  # fmt: skip
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_kv,
+            output,
+            sinks,
+            q_tile,
+            by,
+            rope_cos=None,
+            rope_sin=None,
+        ):
             """The scan, with the query tile rotated in place when the tables are passed."""
             q_shared = T.alloc_shared([block_m, dim], dtype)
             k_shared = T.alloc_shared([block_n, dim], dtype)
@@ -177,9 +186,15 @@ def _gqa_prefill_varlen_fwd_kernel(
                 T.fill(scores_max, -T.infinity(accum_dtype))
 
                 k_first, loop_range = varlen_key_tiles(
-                    q_row[0], block_m, kv_len, causal_offset, block_n,
-                    is_causal, window_size_left, window_size_right,
-                )  # fmt: skip
+                    q_row[0],
+                    block_m,
+                    kv_len,
+                    causal_offset,
+                    block_n,
+                    is_causal,
+                    window_size_left,
+                    window_size_right,
+                )
                 for k_idx in T.Pipelined(loop_range, num_stages=num_stages):
                     tile_start = (k_first + k_idx) * block_n
                     tile_end = tile_start + block_n
@@ -208,9 +223,15 @@ def _gqa_prefill_varlen_fwd_kernel(
                         q_pos = q_row[0] + i
                         kv_pos = tile_start + j
                         valid = varlen_visible(
-                            q_pos, kv_pos, q_len, kv_len, causal_offset,
-                            is_causal, window_size_left, window_size_right,
-                        )  # fmt: skip
+                            q_pos,
+                            kv_pos,
+                            q_len,
+                            kv_len,
+                            causal_offset,
+                            is_causal,
+                            window_size_left,
+                            window_size_right,
+                        )
                         acc_s[i, j] = T.if_then_else(valid, 0, -T.infinity(acc_s.dtype))
                     T.gemm(
                         q_shared,
@@ -278,9 +299,18 @@ def _gqa_prefill_varlen_fwd_kernel(
             ) -> None:
                 with T.Kernel(num_q_tiles, heads, threads=threads) as (q_tile, by):
                     attend(
-                        q, k, v, cu_seqlens_q, cu_seqlens_kv, output, sinks, q_tile, by,
-                        rope_cos, rope_sin,
-                    )  # fmt: skip
+                        q,
+                        k,
+                        v,
+                        cu_seqlens_q,
+                        cu_seqlens_kv,
+                        output,
+                        sinks,
+                        q_tile,
+                        by,
+                        rope_cos,
+                        rope_sin,
+                    )
 
             return _gqa_prefill_varlen_rope_fwd_main
 

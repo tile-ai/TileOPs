@@ -178,9 +178,17 @@ def _nsa_varlen(p, t):
         raise ValueError("k and v must agree")
     group, selected = q.shape[1] // k.shape[1], t["block_indices"].shape[-1]
     workload = NSAFwdWorkload(
-        0, q.shape[1], q.shape[0], q.shape[-1], p["is_causal"], p["sm_scale"],
-        p["block_size"], group, selected, q.dtype,
-    )  # fmt: skip
+        0,
+        q.shape[1],
+        q.shape[0],
+        q.shape[-1],
+        p["is_causal"],
+        p["sm_scale"],
+        p["block_size"],
+        group,
+        selected,
+        q.dtype,
+    )
     # The selection meets q's device; the offsets are read on the host.
     picks = (t[n].to(q.device) for n in ("block_indices", "block_counts"))
     names = ("cu_seqlens", "token_indices", "cu_seqlens_k")
@@ -415,9 +423,14 @@ def _causal_conv1d_update(p, t):
     names = ("conv_state_indices", "num_accepted_tokens", "query_start_loc")
     silu = p["activation"] is not None
     output = mamba.causal_conv1d_update_ref(
-        t["x"], t["weight"], t["conv_state"], t["bias"], silu, *(t[n] for n in names),
+        t["x"],
+        t["weight"],
+        t["conv_state"],
+        t["bias"],
+        silu,
+        *(t[n] for n in names),
         p["dilation"],
-    )  # fmt: skip
+    )
     return {"output": output}
 
 

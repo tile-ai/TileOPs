@@ -699,9 +699,16 @@ class CausalConv1dFwdCall(CallWorkload):
         arguments = self.call.arguments()
         silu = arguments.get("activation", "silu") is not None
         output = causal_conv1d_ref(
-            x, weight, conv_state, cu_seqlens, bias, has_initial_state, silu, cache_indices,
+            x,
+            weight,
+            conv_state,
+            cu_seqlens,
+            bias,
+            has_initial_state,
+            silu,
+            cache_indices,
             arguments.get("dilation", 1),
-        )  # fmt: skip
+        )
         return output, conv_state
 
 
@@ -725,9 +732,16 @@ class CausalConv1dUpdateFwdCall(CallWorkload):
         arguments = self.call.arguments()
         silu = arguments.get("activation", "silu") is not None
         output = causal_conv1d_update_ref(
-            x, weight, conv_state, bias, silu, conv_state_indices, num_accepted_tokens,
-            query_start_loc, arguments.get("dilation", 1),
-        )  # fmt: skip
+            x,
+            weight,
+            conv_state,
+            bias,
+            silu,
+            conv_state_indices,
+            num_accepted_tokens,
+            query_start_loc,
+            arguments.get("dilation", 1),
+        )
         return output, conv_state
 
 

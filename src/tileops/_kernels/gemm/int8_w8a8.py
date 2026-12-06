@@ -822,18 +822,44 @@ def _gemm_int8_pingpong_kernel(
                     if tx < 256:
                         T.inc_max_nreg(240)
                         consumer(
-                            0, acc_top_0, acc_bot_0, sa_top_0, sa_bot_0, sb_s_0, bias_s_0,
-                            c_smem_0, prev_0, bar_0, ring, io, pid, mt, nt,
-                        )  # fmt: skip
+                            0,
+                            acc_top_0,
+                            acc_bot_0,
+                            sa_top_0,
+                            sa_bot_0,
+                            sb_s_0,
+                            bias_s_0,
+                            c_smem_0,
+                            prev_0,
+                            bar_0,
+                            ring,
+                            io,
+                            pid,
+                            mt,
+                            nt,
+                        )
                     else:
                         T.inc_max_nreg(240)
                         # The first consumer's first tile goes first.
                         if pid < total_tiles:
                             T.barrier_arrive(turn[0])
                         consumer(
-                            1, acc_top_1, acc_bot_1, sa_top_1, sa_bot_1, sb_s_1, bias_s_1,
-                            c_smem_1, prev_1, bar_1, ring, io, pid, mt, nt,
-                        )  # fmt: skip
+                            1,
+                            acc_top_1,
+                            acc_bot_1,
+                            sa_top_1,
+                            sa_bot_1,
+                            sb_s_1,
+                            bias_s_1,
+                            c_smem_1,
+                            prev_1,
+                            bar_1,
+                            ring,
+                            io,
+                            pid,
+                            mt,
+                            nt,
+                        )
 
         return _gemm_int8_pingpong_main
 

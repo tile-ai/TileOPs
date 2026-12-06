@@ -268,9 +268,18 @@ def test_dsa_decode_ignores_keys_past_the_causal_limit(
     """
     seq_len, seq_len_kv, topk, q_start = 33, 1024, 256, 256
     workload = DSADecodeWorkload(
-        1, heads, seq_len, seq_len_kv, dim, dim_tail, topk, stride_kv, heads_kv, q_start,
+        1,
+        heads,
+        seq_len,
+        seq_len_kv,
+        dim,
+        dim_tail,
+        topk,
+        stride_kv,
+        heads_kv,
+        q_start,
         dtype=dtype,
-    )  # fmt: skip
+    )
     op = DSADenseFwdOp(dim_tail, stride_kv, q_start)
     q, kv, _ = workload.gen_inputs()
     generator = torch.Generator().manual_seed(0)
@@ -343,9 +352,19 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
     it as without a sink."""
     heads = 64
     workload = DSADecodeWorkload(
-        batch, heads, seq_len, seq_len_kv, 512, 0, topk, 1, 1, 0, is_causal=False,
+        batch,
+        heads,
+        seq_len,
+        seq_len_kv,
+        512,
+        0,
+        topk,
+        1,
+        1,
+        0,
+        is_causal=False,
         dtype=torch.bfloat16,
-    )  # fmt: skip
+    )
     q, kv, _ = workload.gen_inputs()
     generator = torch.Generator().manual_seed(0)
     rows = [torch.randperm(seq_len_kv, generator=generator)[:topk] for _ in range(batch * seq_len)]
@@ -369,7 +388,7 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
         ),
         pytest.param(128, 128, marks=pytest.mark.full, id="deepseek-v4-flash-window"),
     ],
-)  # fmt: skip
+)
 def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
     """DeepSeek-V4-Flash's decode attention of a token over a layer's window and compressed
     keys, index-only with a sink, at max_seq_len 4096. The sink is no input of the
@@ -416,9 +435,19 @@ def test_dsa_decode_skips_dead_tails(batch, seq_len, seq_len_kv, heads, topk, is
     # Every causal row sees fewer than topk keys.
     q_start = topk // 2 if is_causal else 0
     workload = DSADecodeWorkload(
-        batch, heads, seq_len, seq_len_kv, 512, 0, topk, 1, 1, q_start, is_causal=is_causal,
+        batch,
+        heads,
+        seq_len,
+        seq_len_kv,
+        512,
+        0,
+        topk,
+        1,
+        1,
+        q_start,
+        is_causal=is_causal,
         dtype=torch.bfloat16,
-    )  # fmt: skip
+    )
     q, kv, _ = workload.gen_inputs()
     generator = torch.Generator().manual_seed(0)
     rows = batch * seq_len
