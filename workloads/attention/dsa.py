@@ -158,8 +158,6 @@ class DSADecodeCall(CallWorkload, DSADecodeWorkload):
             dtype=getattr(torch, indices["T"]),
         )
 
-    gen_inputs = CallWorkload.gen_inputs
-
 
 # The FlashMLA DeepSeek-V3.2 FP8 cache row: 512 float8_e4m3fn latent values, one float32
 # scale per 128 of them, then 64 bfloat16 rope values. The cache writer, the row reader

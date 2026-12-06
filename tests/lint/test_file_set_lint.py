@@ -4,6 +4,7 @@ from pathlib import Path
 
 import file_set_lint as lint
 import pytest
+from common import files, relative
 
 pytestmark = pytest.mark.smoke
 
@@ -123,3 +124,67 @@ def test_every_allowlisted_path_is_in_the_tree() -> None:
     repo_root = Path(__file__).resolve().parents[2]
 
     assert [p for p in lint.ALLOWED if not (repo_root / p).is_file()] == []
+
+
+_ADAPTED = "src/tileops/_kernels/adapted.py"
+# Concatenated so this file carries no copyright header of its own.
+_THIRD_PARTY = "# Copy" + "right (c) 2026 The Qwen team, Alibaba Group.\nx = 1\n"
+
+
+def _source(tmp_path: Path, text: str, notices: str, path: str = _ADAPTED) -> list[str]:
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text(text)
+    (tmp_path / lint.NOTICES).write_text(notices)
+    return lint.notice_findings(path, tmp_path)
+
+
+def test_a_third_party_source_missing_from_the_notices_is_reported(tmp_path: Path) -> None:
+    (found,) = _source(tmp_path, _THIRD_PARTY, "Files: src/tileops/_kernels/other.py\n")
+
+    assert found.startswith(f"{_ADAPTED}:1: third-party copyright header")
+
+
+@pytest.mark.parametrize(
+    "notices",
+    [f"Files: {_ADAPTED}.bak\n", f"Files: old/{_ADAPTED}\n"],
+    ids=["suffixed", "other-directory"],
+)
+def test_a_path_containing_the_source_path_does_not_list_it(tmp_path: Path, notices: str) -> None:
+    assert _source(tmp_path, _THIRD_PARTY, notices)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "# SPDX-File" + "CopyrightText: Copyright (c) 2024 NVIDIA CORPORATION\n",
+        "# Copy" + "right (c) 2024 Tile-AI and NVIDIA Corporation\n",
+        "// Copy" + "right (c) 2024 Tile-AI, Other Lab\n",
+    ],
+    ids=["spdx", "co-held", "co-held-comma"],
+)
+def test_a_header_naming_another_holder_needs_a_notice(tmp_path: Path, header: str) -> None:
+    assert _source(tmp_path, header, "")
+
+
+NOTICED = [
+    pytest.param(_THIRD_PARTY, f"Files: {_ADAPTED}\n", id="listed"),
+    pytest.param("# Copy" + "right (c) Tile-AI. All rights reserved.\n", "", id="own-copyright"),
+    pytest.param("x = 1\n", "", id="no-header"),
+    pytest.param(f"{_THIRD_PARTY}", f"Files: {_ADAPTED}\n       other.py\n", id="line-end"),
+    pytest.param("# SPDX-File" + "CopyrightText: 2025 TileOPs\n", "", id="own-spdx"),
+]
+
+
+@pytest.mark.parametrize("text, notices", NOTICED)
+def test_a_listed_or_own_source_is_left_alone(tmp_path: Path, text: str, notices: str) -> None:
+    assert _source(tmp_path, text, notices) == []
+
+
+def test_a_file_that_is_not_source_is_left_alone(tmp_path: Path) -> None:
+    assert _source(tmp_path, _THIRD_PARTY, "", path="docs/adapted.md") == []
+
+
+def test_every_third_party_source_in_the_tree_is_listed() -> None:
+    trees = ("src", "benchmarks", "workloads", "models", "scripts", "tests")
+    sources = [relative(p) for p in files([], trees, lint._SOURCE_SUFFIXES)]
+    assert sources and [e for p in sources for e in lint.notice_findings(p)] == []

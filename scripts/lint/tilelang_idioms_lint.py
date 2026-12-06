@@ -22,6 +22,14 @@
   ``_EXTERN_TARGETS``, or that does not resolve to strings bound in the same file. Call the
   ``T.*`` intrinsic that emits it; a function no intrinsic emits joins ``_EXTERN_TARGETS``
   with its reason.
+- Outside ``tileops._kernels.build_target``, a list or tuple holding both
+  ``*CUDA_COMPILE_FLAGS`` and ``"-DENABLE_BF16"``; that is ``CUDA_BF16_COMPILE_FLAGS``.
+- ``self.dtype_to_str(self.dtype)`` in a kernel class in ``src/tileops/_kernels/`` outside
+  ``Kernel`` itself; that is ``self.dtype_str``.
+- In ``src/tileops/_kernels/``, a class whose first base is ``Kernel`` overriding
+  ``_compile``, ``entry_for`` or ``default_config`` with the kind (sync or async),
+  decorators, parameter names and defaults, and body of ``Kernel``'s own, docstrings and
+  annotations aside; the override changes nothing.
 
 Exempt: an extern call carrying ``lint: extern-target allow: <reason>`` on its first line.
 ``T.Buffer`` is ruff's ``TID251``. Default scan: ``src/tileops/``, ``tests/``,
@@ -29,6 +37,7 @@ Exempt: an extern call carrying ``lint: extern-target allow: <reason>`` on its f
 """
 
 import ast
+import functools
 import io
 import re
 import symtable
@@ -38,7 +47,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from comment_lines import allowed_lines
-from common import REPO_ROOT, lint_files
+from common import REPO_ROOT, is_kernel_class, lint_files
 
 SCANNED = ("src/tileops", "tests", "benchmarks", "workloads")
 
@@ -77,6 +86,13 @@ _UNKEYED_JIT = (
     "module- or class-level JIT object not wrapped by @target_cache — its own cache is keyed "
     "by the arguments alone, so another target reuses its programs"
 )
+
+_BUILD_TARGET_MODULE = _TARGET_CACHE_MODULE
+_BF16_FLAGS = "*CUDA_COMPILE_FLAGS with -DENABLE_BF16 spells CUDA_BF16_COMPILE_FLAGS — use that"
+_KERNEL_BASE = ("src", "tileops", "_kernels", "kernel_base.py")
+_DTYPE_STR = "self.dtype_to_str(self.dtype) is self.dtype_str — use that"
+# Kernel methods a subclass copies without changing anything.
+_INHERITED = ("_compile", "entry_for", "default_config")
 
 # The CUDA functions a kernel may name in T.call_extern: no T.* intrinsic emits them.
 _EXTERN_TARGETS = {
@@ -654,6 +670,112 @@ def _extern_targets(path: Path, text: str, tree: ast.Module) -> list[str]:
     return out
 
 
+def _bf16_flag_lists(path: Path, tree: ast.Module) -> list[str]:
+    """Lists and tuples extending ``CUDA_COMPILE_FLAGS`` with the BF16 define by hand."""
+    if _in_trees(path, (_BUILD_TARGET_MODULE,)):
+        return []
+    # Every name this file binds to CUDA_COMPILE_FLAGS, so an alias reads as the constant.
+    names = {"CUDA_COMPILE_FLAGS"} | {
+        a.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for a in node.names
+        if a.name == "CUDA_COMPILE_FLAGS" and a.asname
+    }
+
+    def standard(elt: ast.AST) -> bool:
+        if not isinstance(elt, ast.Starred):
+            return False
+        value = elt.value
+        return (isinstance(value, ast.Name) and value.id in names) or (
+            isinstance(value, ast.Attribute) and value.attr == "CUDA_COMPILE_FLAGS"
+        )
+
+    return [
+        f"{path}:{node.lineno}: {_BF16_FLAGS}"
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.List, ast.Tuple))
+        and any(standard(e) for e in node.elts)
+        and any(isinstance(e, ast.Constant) and e.value == "-DENABLE_BF16" for e in node.elts)
+    ]
+
+
+def _dtype_str_spellings(path: Path, tree: ast.Module) -> list[str]:
+    """``self.dtype_to_str(self.dtype)`` calls in kernel classes other than ``Kernel``."""
+    if not _in_trees(path, _TARGET_KEYED_TREES) or _in_trees(path, (_KERNEL_BASE,)):
+        return []
+    lines = {
+        node.lineno
+        for cls in ast.walk(tree)
+        if isinstance(cls, ast.ClassDef) and is_kernel_class(cls)
+        for node in ast.walk(cls)
+        if isinstance(node, ast.Call) and ast.unparse(node) == "self.dtype_to_str(self.dtype)"
+    }
+    return [f"{path}:{line}: {_DTYPE_STR}" for line in sorted(lines)]
+
+
+def _method_shape(func: _Func) -> str:
+    """*func*'s kind, decorators, signature and body, without its docstring or annotations."""
+    body = func.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+        body = body[1:]
+    args = func.args
+    signature = [
+        [p.arg for p in args.posonlyargs],
+        [p.arg for p in args.args],
+        args.vararg and args.vararg.arg,
+        [p.arg for p in args.kwonlyargs],
+        args.kwarg and args.kwarg.arg,
+        [ast.dump(d) if d else None for d in (*args.defaults, *args.kw_defaults)],
+    ]
+    return repr(
+        (
+            type(func).__name__,
+            [ast.dump(d) for d in func.decorator_list],
+            signature,
+            [ast.dump(stmt) for stmt in body],
+        )
+    )
+
+
+@functools.cache
+def _kernel_base_shapes() -> dict[str, str]:
+    """The shape of each method in ``_INHERITED`` as ``Kernel`` defines it."""
+    tree = ast.parse((REPO_ROOT / Path(*_KERNEL_BASE)).read_text(encoding="utf-8"))
+    kernel = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Kernel")
+    return {
+        node.name: _method_shape(node)
+        for node in kernel.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in _INHERITED
+    }
+
+
+def _unchanged_overrides(path: Path, tree: ast.Module) -> list[str]:
+    """Methods of a direct ``Kernel`` subclass that repeat ``Kernel``'s own definition."""
+    if not _in_trees(path, _TARGET_KEYED_TREES) or _in_trees(path, (_KERNEL_BASE,)):
+        return []
+    out = []
+    for cls in ast.walk(tree):
+        if not (
+            isinstance(cls, ast.ClassDef)
+            and cls.bases
+            and isinstance(cls.bases[0], ast.Name)
+            and cls.bases[0].id == "Kernel"
+        ):
+            continue
+        for node in cls.body:
+            if (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name in _INHERITED
+                and _method_shape(node) == _kernel_base_shapes().get(node.name)
+            ):
+                out.append(
+                    f"{path}:{node.lineno}: {cls.name}.{node.name} repeats Kernel.{node.name} "
+                    "— delete the override"
+                )
+    return out
+
+
 def findings(path: Path) -> list[str]:
     """Violations in one file, each rendered as ``path:line: message``."""
     if not path.is_file():
@@ -679,6 +801,9 @@ def findings(path: Path) -> list[str]:
     out += _environment_uses(path, tree)
     out += _tilelang_autotune_uses(path, tree)
     out += _unkeyed_caches(path, tree, text)
+    out += _bf16_flag_lists(path, tree)
+    out += _dtype_str_spellings(path, tree)
+    out += _unchanged_overrides(path, tree)
 
     aliases, bare = _tilelang_names(tree)
     out += _value_selecting_boolops(path, tree, aliases, bare)

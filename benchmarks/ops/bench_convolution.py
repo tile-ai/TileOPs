@@ -12,8 +12,13 @@ import torch
 
 from benchmarks import api as bench
 from benchmarks._cases import static_weight as bind_static_weight
-from benchmarks.baselines import FLAGGEMS_TAG, TORCH_COMPILE_TAG, compiled_reference, flaggems_op
-from tileops._ops._spatial import per_axis_values
+from benchmarks.baselines import (
+    FLAGGEMS_TAG,
+    TORCH_COMPILE_TAG,
+    compiled_reference,
+    flaggems_op,
+    per_axis_values,
+)
 from tileops.convolution import Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp
 
 

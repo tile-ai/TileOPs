@@ -16,7 +16,7 @@ import importlib
 import importlib.abc
 import importlib.util
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from itertools import accumulate
 from typing import Any
 
@@ -48,6 +48,7 @@ __all__ = [
     "flaggems_op",
     "flashinfer_op",
     "optional_baseline",
+    "per_axis_values",
     "private_float32_logits",
     "private_inputs",
     "quack_op",
@@ -259,6 +260,12 @@ def flaggems_op(name: str) -> Callable:
 def flaggems_dims(dim) -> list:
     """Wrap a manifest row's ``dim`` into the list flag_gems' reductions take."""
     return list(dim) if isinstance(dim, (list, tuple)) else [dim]
+
+
+def per_axis_values(value: int | Sequence[int], ndim: int) -> tuple[int, ...]:
+    """A convolution or pooling parameter as one value per spatial axis, as the manifest
+    reads it, for a library that takes the axes spelled out."""
+    return (value,) * ndim if isinstance(value, int) else tuple(value)
 
 
 def flaggems_group_norm(n: int, c: int, hxw: int, groups: int, eps: float) -> Callable:

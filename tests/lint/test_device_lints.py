@@ -1,4 +1,5 @@
-"""The device lints: no CUDA literal or availability gate, and no torch.cuda on the shared path."""
+"""The device lints: no CUDA literal or availability gate, no torch.cuda on the shared path, and
+no kernel constructor dropping the call's device."""
 
 import re
 
@@ -62,6 +63,68 @@ def test_only_the_shared_path_is_scanned(tmp_path) -> None:
     assert device_api_lint.findings(kernel) == []
 
 
+DROPPED_DEVICE = [
+    pytest.param(
+        "class K(Kernel):\n    def __init__(self, call):\n        super().__init__()\n",
+        id="call-positional",
+    ),
+    pytest.param(
+        "class K(_SoftmaxKernelBase):\n    def __init__(self, call):\n        super().__init__()\n",
+        id="kernel-base-class",
+    ),
+]
+
+KEPT_DEVICE = [
+    pytest.param(
+        "class K(Kernel):\n    def __init__(self, call):\n"
+        "        super().__init__(device_index=call.device_index)\n",
+        id="forwarded",
+    ),
+    # A constructor without a call record has no call device to forward.
+    pytest.param(
+        "class K(Kernel):\n    def __init__(self, m, n):\n        super().__init__()\n",
+        id="no-call",
+    ),
+    # An exception that carries a call is not a kernel.
+    pytest.param(
+        "class CallError(ValueError):\n    def __init__(self, call):\n        super().__init__()\n",
+        id="not-a-kernel",
+    ),
+    pytest.param(
+        "class K(Kernel):\n    def build(self, call):\n        super().__init__()\n",
+        id="not-init",
+    ),
+    pytest.param(
+        "class K(Kernel):\n    def __init__(self, call):\n"
+        "        super().__init__()  # lint: device-api allow: host-only kernel\n",
+        id="marked",
+    ),
+]
+
+
+@pytest.mark.parametrize("source", DROPPED_DEVICE)
+def test_a_call_constructor_dropping_the_device_is_flagged(source: str) -> None:
+    assert len(device_api_lint.dropped_device_lines(source)) == 1
+
+
+@pytest.mark.parametrize("source", KEPT_DEVICE)
+def test_a_forwarded_or_callless_constructor_passes(source: str) -> None:
+    assert device_api_lint.dropped_device_lines(source) == []
+
+
+def test_the_dropped_device_rule_reads_kernels_only(tmp_path, monkeypatch) -> None:
+    source = DROPPED_DEVICE[0].values[0]
+    for rel in ("src/tileops/_kernels/k.py", "src/tileops/_ops/o.py"):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+    monkeypatch.setattr(device_api_lint, "relative", lambda p: p.relative_to(tmp_path).as_posix())
+
+    (found,) = device_api_lint.findings(tmp_path / "src/tileops/_kernels/k.py")
+    assert found.startswith("src/tileops/_kernels/k.py:3: ")
+    assert device_api_lint.findings(tmp_path / "src/tileops/_ops/o.py") == []
+
+
 @pytest.mark.parametrize(
     "source",
     ["from torch.cuda import synchronize\n", "from torch import cuda\n", "import torch.cuda\n"],
@@ -82,7 +145,8 @@ def test_the_hook_runs_on_every_scanned_file() -> None:
         if hook["id"] == "device-api-lint"
     ]
     pattern = re.compile(hook["files"])
-    scanned = [p for path in device_api_lint.SCANNED for p in _files(REPO_ROOT / path)]
+    trees = (*device_api_lint.SCANNED, device_api_lint.KERNELS)
+    scanned = [p for path in trees for p in _files(REPO_ROOT / path)]
     assert scanned and [p for p in scanned if not pattern.search(p)] == []
 
 

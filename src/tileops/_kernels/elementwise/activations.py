@@ -78,7 +78,7 @@ def _approx_exp2(exponent):
     return T.call_extern("float32", "tileops::approx_exp2", exponent)
 
 
-def _silu(x, float16_divide):
+def silu(x, float16_divide):
     """x / (1 + exp2(-x * log2 e)), in fp32: :func:`_wide_silu` of *x* widened."""
     return _wide_silu(T.cast(x, "float32"), str(x.dtype), float16_divide)
 
@@ -165,7 +165,7 @@ class SiLUFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
     def op_func(x):
         # float16 divides with ``approx_fdiv``: its zero past a divisor of ``2**126`` is
         # the float16 result there.
-        return _silu(x, approx_fdiv)
+        return silu(x, approx_fdiv)
 
 
 class SigmoidFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
@@ -461,7 +461,7 @@ class SiLUAndMulFwdKernel(FusedGatedKernel, SiLUAndMulFwdInterface):
         # float16 divides with ``quartered_fdiv`` too: the product with an infinite value
         # needs the activation's sign past a divisor of ``2**126``, where ``approx_fdiv``
         # returns zero.
-        return _silu(x, quartered_fdiv)
+        return silu(x, quartered_fdiv)
 
 
 class GELUAndMulFwdKernel(FusedGatedKernel):

@@ -11,9 +11,9 @@ from benchmarks.baselines import (
     TORCH_COMPILE_TAG,
     baseline_module,
     compiled_reference,
+    per_axis_values,
 )
 from benchmarks.cudnn_resample import cudnn_pool_fn
-from tileops._ops._spatial import per_axis_values
 from tileops.pool import (
     AdaptiveAvgPool2dFwdOp,
     AdaptiveMaxPool2dFwdOp,

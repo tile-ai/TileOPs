@@ -1,5 +1,5 @@
-"""What every lint here shares: the repository root, the files a run reads, the
-allow-marker spelling and the report.
+"""What the lints here share: the repository root, the files a run reads, the
+allow-marker spelling, the report, and how a kernel class is recognized.
 
 A lint that takes files reads the ones named on its command line, or its default trees when
 none is named. Each finding is one ``path:line: message`` line on stdout, and a run with any
@@ -8,6 +8,7 @@ finding exits 1. A lint that honours an allow marker spells it
 """
 
 import argparse
+import ast
 import re
 import sys
 from collections.abc import Callable, Iterable
@@ -20,6 +21,15 @@ def use_source_tree() -> None:
     """Import ``tileops`` from ``src/``: a hook runs where the package is not installed."""
     if str(REPO_ROOT / "src") not in sys.path:
         sys.path.insert(0, str(REPO_ROOT / "src"))
+
+
+# A kernel class names a direct base ``Kernel``, ``<Name>Kernel`` or ``<Name>KernelBase``.
+_KERNEL_BASE = re.compile(r"Kernel(?:Base)?$")
+
+
+def is_kernel_class(cls: ast.ClassDef) -> bool:
+    """Whether *cls* has a direct base named as a kernel or a kernel base class."""
+    return any(_KERNEL_BASE.search(ast.unparse(b).rsplit(".", 1)[-1]) for b in cls.bases)
 
 
 def allow_marker(rule: str) -> re.Pattern[str]:

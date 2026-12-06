@@ -1033,8 +1033,6 @@ class FusedAddRMSNormPerTokenQuantCall(CallWorkload, FusedAddRMSNormPerTokenQuan
             p["scale_ub"],
         )
 
-    gen_inputs = CallWorkload.gen_inputs
-
 
 def rms_norm_gated(
     x, weight, bias, z, eps, group_size, norm_before_gate, activation, exact_gate=True

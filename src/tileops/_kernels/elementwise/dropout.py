@@ -147,7 +147,7 @@ class DropoutKernel(Kernel, DropoutFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     def __init__(self, call: DropoutCall):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         p = call.p
         if not (0.0 <= p <= 1.0):
             raise ValueError(f"Dropout probability must be in [0, 1], got {p}")

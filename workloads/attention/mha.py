@@ -105,5 +105,3 @@ class MHADecodePagedCall(CallWorkload, MHADecodePagedWorkload):
             params["is_causal"],
             getattr(torch, indices["T"]),
         )
-
-    gen_inputs = CallWorkload.gen_inputs

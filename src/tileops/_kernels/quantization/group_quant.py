@@ -231,7 +231,7 @@ class _GroupQuantKernel(Kernel):
     supported_archs: list[int] = [89, 90]
 
     def __init__(self, call, config: dict | None = None):
-        super().__init__()
+        super().__init__(device_index=call.device_index)
         self.call = call
         self.dtype = call.dtype
         self.width, self.group = self._groups(call)
