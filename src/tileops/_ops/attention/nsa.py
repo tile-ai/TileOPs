@@ -18,6 +18,7 @@ from tileops._kernels.attention.call_spec import (
     NSATopKFwdInterface,
 )
 from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._ops._scale import attention_scale
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -119,7 +120,7 @@ class NSATopKVarlenFwdOp(Op):
                 chunk_num=k_cmp.shape[0],
                 selected_blocks=self.selected_block_num,
                 block_size=self.block_size,
-                scale=dim**-0.5 if self.sm_scale is None else self.sm_scale,
+                scale=attention_scale(dim, self.sm_scale),
                 dtype=q.dtype,
                 device=q.device,
             ),
@@ -245,7 +246,7 @@ class NSAVarlenFwdOp(Op):
                 dim=dim,
                 selected_blocks=block_indices.shape[2],
                 block_size=self.block_size,
-                scale=dim**-0.5 if self.sm_scale is None else self.sm_scale,
+                scale=attention_scale(dim, self.sm_scale),
                 is_causal=self.is_causal,
                 dtype=q.dtype,
                 separate_keys=cu_seqlens_k is not None,
@@ -345,7 +346,7 @@ class NSACompressedVarlenFwdOp(Op):
                 dim_v=dim_v,
                 chunk_num=chunk_num,
                 block_size=self.block_size,
-                scale=dim_k**-0.5 if self.sm_scale is None else self.sm_scale,
+                scale=attention_scale(dim_k, self.sm_scale),
                 dtype=q.dtype,
                 device=q.device,
             ),

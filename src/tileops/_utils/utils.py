@@ -3,13 +3,6 @@ from typing import NamedTuple
 
 import torch
 
-# Lanes in a CUDA warp. Identical on every supported architecture (SM80-SM90)
-# and baked into TIR at build time (loop bounds, shuffle widths), so it is a
-# constant rather than a per-device query like the properties below.
-WARP_LANES: int = 32
-# Butterfly shuffle steps that reduce one warp: log2(WARP_LANES).
-WARP_SHUFFLE_STAGES: int = WARP_LANES.bit_length() - 1
-
 
 def calibration_key(device_name: str) -> "str | None":
     """The key of the calibrated board *device_name* belongs to, or ``None``.

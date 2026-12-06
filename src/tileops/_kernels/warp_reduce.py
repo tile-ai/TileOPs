@@ -2,7 +2,7 @@
 
 import tilelang.language as T
 
-from tileops._utils import WARP_LANES
+from tileops._kernels.constants import WARP_LANES
 
 __all__ = ["warp_reduce"]
 

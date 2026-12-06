@@ -1,7 +1,3 @@
-def attention_scale(dim: int, sm_scale: float | None) -> float:
-    return dim**-0.5 if sm_scale is None else sm_scale
-
-
 def score_softcap(softcap: float | None) -> float:
     if softcap is None:
         return 0.0

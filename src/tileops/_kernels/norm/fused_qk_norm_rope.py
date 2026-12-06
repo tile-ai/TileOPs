@@ -23,12 +23,11 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import rms_scale
 from tileops._kernels.norm.call_spec import FusedQKNormRoPECall, FusedQKNormRoPEFwdInterface
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = ["FusedQKNormRoPEKernel"]
 

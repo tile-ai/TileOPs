@@ -102,7 +102,7 @@ class CountNonzeroFwdOp(_LogicalReduceOpBase):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             dim: Axes to reduce: an ``int``, a sequence of them, or ``None`` for all.

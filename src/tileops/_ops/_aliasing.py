@@ -224,6 +224,23 @@ class ResultCheck:
         fresh = len(slots) == 1 and slots[0][1] == self._FRESH
         self.single = (slots[0][0], *slots[0][3:]) if fresh else None
 
+    def empty_result(self, inputs: tuple, writes: dict) -> object:
+        """What ``forward`` returns for a call that writes nothing: each slot as the call
+        predicts it, a fresh output as a new tensor of the checked shape and dtype on the call
+        device; *inputs* are in signature order, *writes* the caller's buffers by name.
+        """
+        values = []
+        for _, kind, source, shape, dtype, _ in self.slots:
+            if kind == self._ABSENT:
+                values.append(None)
+            elif kind == self._OUT:
+                values.append(writes["out"])
+            elif kind == self._ALIAS:
+                values.append(inputs[source])
+            else:
+                values.append(torch.empty(shape, dtype=dtype, device=self.device))
+        return None if not values else values[0] if len(values) == 1 else tuple(values)
+
     def __call__(self, result, inputs: tuple, writes: dict, op) -> None:
         """Check *result*, what the implementation returned for *inputs* in signature order
         and *writes*, the caller's buffers by name, on *op*.

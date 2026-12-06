@@ -16,6 +16,7 @@ from tileops._kernels.constants import (
     TMA_L2_PROMOTION_128B,
     TMA_OOB_FILL_NONE,
     TMA_SWIZZLE_128B,
+    WARP_LANES,
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
@@ -24,7 +25,6 @@ from tileops._kernels.gemm.w4a8_decode import GEMMW4A8DecodeKernel
 from tileops._kernels.gemm.w4a8_repack import GROUP_SIZE, W4A8_LAYOUT
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
-from tileops._utils import WARP_LANES
 
 __all__ = ["GEMMW4A8PrefillKernel"]
 

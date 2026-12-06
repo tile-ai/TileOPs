@@ -17,10 +17,10 @@ from tileops._kernels.constants import (
     MAX_GRID_YZ_BLOCKS,
     SM_RESIDENT_BLOCKS,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
 )
 from tileops._kernels.pool.call_spec import AvgPool1dFwdInterface, AvgPoolCall
 from tileops._kernels.pool.common import ACCUM_DTYPE, AvgPoolKernelBase, AvgPoolWindow
-from tileops._utils import WARP_LANES
 
 __all__ = ["AvgPool1dRegisterKernel"]
 

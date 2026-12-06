@@ -5,6 +5,8 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.call_spec import CallSpec
+from tileops._ops._scale import attention_scale
+from tileops._ops._staging import write_back
 from tileops._ops.op_base import Op
 
 
@@ -41,7 +43,7 @@ class _GatedDeltaRuleFwdOp(Op):
         if not self._reads_strided_tokens:
             tokens = tuple(tensor.contiguous() for tensor in tokens)
         inputs = tokens + tuple(
-            tensor.contiguous() if tensor is not None else None
+            None if tensor is None else tensor.contiguous()
             for tensor in (
                 initial_state,
                 cu_seqlens,
@@ -67,7 +69,7 @@ class _GatedDeltaRuleFwdOp(Op):
                 dim_k=dim_k,
                 dim_v=dim_v,
                 dtype=q.dtype,
-                scale=self.scale if self.scale is not None else dim_k**-0.5,
+                scale=attention_scale(dim_k, self.scale),
                 has_initial_state=initial_state is not None,
                 varlen=cu_seqlens is not None,
                 state_v_first=self.state_v_first,
@@ -81,8 +83,7 @@ class _GatedDeltaRuleFwdOp(Op):
                 device=q.device,
             ),
         )(*inputs)
-        if state_indices is not None and final_state is not initial_state:
+        if state_indices is not None:
             # A strided pool was advanced as a contiguous copy; the call updates the caller's.
-            initial_state.copy_(final_state)
-            final_state = initial_state
+            final_state = write_back(initial_state, final_state)
         return o, final_state

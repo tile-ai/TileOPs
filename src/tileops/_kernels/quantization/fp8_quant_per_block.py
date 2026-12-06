@@ -12,6 +12,7 @@ from tileops._kernels.constants import (
     FP8_E4M3_MAX,
     QUANT_SCALE_BLOCK,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
 )
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.quantization.call_spec import FP8QuantPerBlockFwdInterface, QuantizeCall
@@ -24,7 +25,6 @@ from tileops._kernels.quantization.int8_codes import (
 from tileops._kernels.streaming_load import load16, load16_evict_first
 from tileops._kernels.tiling import int32_index_refusal
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = ["FP8QuantPerBlockFwdKernel", "FP8QuantPerBlockUnalignedFwdKernel"]
 

@@ -98,14 +98,42 @@ class _RotaryEmbeddingOp(Op):
         _GPTJ: RoPENonNeoxFwdInterface,
     }
 
-    head_size: int
-    rotary_dim: int
-    is_neox_style: bool
-    dtype: torch.dtype
     # Rewrite the rotary columns of query and key; only RoPEFwdOp takes it as a parameter.
     inplace: bool = False
 
-    def _start(self, target: Target) -> None:
+    def __init__(
+        self,
+        head_size: int,
+        rotary_dim: int,
+        max_position_embeddings: int,
+        base: float,
+        is_neox_style: bool,
+        dtype: torch.dtype,
+        *,
+        validate_inputs: bool = False,
+        target: Target = None,
+    ) -> None:
+        """Assign the parameters every RoPE op takes and build the op. A subclass assigns its
+        own parameters before calling this, since building checks them.
+
+        Args:
+            head_size: Columns per head.
+            rotary_dim: Leading columns of each head that rotate; even, at most head_size.
+            max_position_embeddings: The cos/sin cache's context length.
+            base: Frequency base.
+            is_neox_style: Rotate halves (NeoX) rather than adjacent pairs (GPT-J).
+            dtype: The cos/sin cache's dtype.
+            validate_inputs: Check on the CPU that every position lies in the cache before
+                the kernels run.
+            target: Which set of kernels serves this op.
+        """
+        self.head_size = head_size
+        self.rotary_dim = rotary_dim
+        self.max_position_embeddings = max_position_embeddings
+        self.base = base
+        self.is_neox_style = is_neox_style
+        self.dtype = dtype
+        self.validate_inputs = validate_inputs
         self._freq_cache: dict[tuple, tuple] = {}
         super().__init__(target=target)
 
@@ -271,16 +299,18 @@ class RoPEFwdOp(_RotaryEmbeddingOp):
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
-        self.head_size = head_size
-        self.rotary_dim = rotary_dim
-        self.max_position_embeddings = max_position_embeddings
-        self.base = base
-        self.is_neox_style = is_neox_style
-        self.dtype = dtype
         self.init_cache = init_cache
         self.inplace = inplace
-        self.validate_inputs = validate_inputs
-        self._start(target)
+        super().__init__(
+            head_size,
+            rotary_dim,
+            max_position_embeddings,
+            base,
+            is_neox_style,
+            dtype,
+            validate_inputs=validate_inputs,
+            target=target,
+        )
 
 
 class RoPELlama31FwdOp(_RotaryEmbeddingOp):
@@ -330,18 +360,20 @@ class RoPELlama31FwdOp(_RotaryEmbeddingOp):
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
-        self.head_size = head_size
-        self.rotary_dim = rotary_dim
-        self.max_position_embeddings = max_position_embeddings
-        self.base = base
-        self.is_neox_style = is_neox_style
-        self.dtype = dtype
         self.scaling_factor = scaling_factor
         self.low_freq_factor = low_freq_factor
         self.high_freq_factor = high_freq_factor
         self.orig_max_position = orig_max_position
-        self.validate_inputs = validate_inputs
-        self._start(target)
+        super().__init__(
+            head_size,
+            rotary_dim,
+            max_position_embeddings,
+            base,
+            is_neox_style,
+            dtype,
+            validate_inputs=validate_inputs,
+            target=target,
+        )
 
     def _inv_freq(self) -> torch.Tensor:
         inv_freqs = super()._inv_freq()
@@ -419,21 +451,23 @@ class YaRNFwdOp(_RotaryEmbeddingOp):
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
-        self.head_size = head_size
-        self.rotary_dim = rotary_dim
-        self.max_position_embeddings = max_position_embeddings
-        self.base = base
-        self.is_neox_style = is_neox_style
         self.scaling_factor = scaling_factor
-        self.dtype = dtype
         self.extrapolation_factor = extrapolation_factor
         self.attn_factor = attn_factor
         self.beta_fast = beta_fast
         self.beta_slow = beta_slow
         self.apply_yarn_scaling = apply_yarn_scaling
         self.truncate = truncate
-        self.validate_inputs = validate_inputs
-        self._start(target)
+        super().__init__(
+            head_size,
+            rotary_dim,
+            max_position_embeddings,
+            base,
+            is_neox_style,
+            dtype,
+            validate_inputs=validate_inputs,
+            target=target,
+        )
 
     def _cache_rows(self) -> int:
         return math.ceil(self.max_position_embeddings * self.scaling_factor)
@@ -519,17 +553,19 @@ class LongRoPEFwdOp(_RotaryEmbeddingOp):
         """
         if rescale_factors is not None and any(f == 0 or math.isnan(f) for f in rescale_factors):
             raise ValueError("rescale_factors must be nonzero and not NaN")
-        self.head_size = head_size
-        self.rotary_dim = rotary_dim
-        self.max_position_embeddings = max_position_embeddings
         self.original_max_position_embeddings = original_max_position_embeddings
-        self.base = base
-        self.is_neox_style = is_neox_style
-        self.dtype = dtype
         self.rescale_factors = rescale_factors
         self.mscale = mscale
-        self.validate_inputs = validate_inputs
-        self._start(target)
+        super().__init__(
+            head_size,
+            rotary_dim,
+            max_position_embeddings,
+            base,
+            is_neox_style,
+            dtype,
+            validate_inputs=validate_inputs,
+            target=target,
+        )
 
     def _inv_freq(self) -> torch.Tensor:
         inv_freq = super()._inv_freq()

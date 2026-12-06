@@ -21,14 +21,14 @@ from tileops._kernels.linear_attention.gla.varlen_prefill import GLAVarlenPrefil
 from tileops._kernels.linear_attention.gla.varlen_prefill_partitioned import (
     GLAVarlenPrefillPartitionedFwdKernel,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.linear_attention._state_fwd import StateFwdBase
 from tileops._perf.profile import tensor_core_roof
 from tileops.backend import Target
 
 __all__ = ["GLAFwdOp"]
 
 
-class GLAFwdOp(Op):
+class GLAFwdOp(StateFwdBase):
     """Gated Linear Attention (GLA) for inference, with caller-owned FP32 state.
 
     Q, K, V and the log-space, per-key gate G use FP16/BF16 BTHD layout. One call is
@@ -99,24 +99,7 @@ class GLAFwdOp(Op):
             the dtype of ``q``. ``final_state`` is the ``float32`` state after the last
             token, $[N \\times H \\times K \\times V]$. $N = B$ unless ``cu_seqlens`` is given.
         """
-        inputs = tuple(
-            tensor.contiguous() if tensor is not None else None
-            for tensor in (q, k, v, g, initial_state, cu_seqlens, cu_seqlens_cpu)
-        )
-        batch, seq_len, heads, dim_k = q.shape
-        return self.kernel_for(
-            "gla",
-            lambda: GLACall(
-                batch=batch,
-                seq_len=seq_len,
-                heads=heads,
-                dim_k=dim_k,
-                dim_v=v.shape[-1],
-                dtype=q.dtype,
-                scale=self.scale if self.scale is not None else dim_k**-0.5,
-                varlen=cu_seqlens is not None,
-                has_initial_state=initial_state is not None,
-                num_sequences=batch if cu_seqlens is None else cu_seqlens.shape[0] - 1,
-                device=q.device,
-            ),
-        )(*inputs)
+        return self._run(q, k, v, g, initial_state, cu_seqlens, cu_seqlens_cpu)
+
+    def _call(self, **facts: object) -> GLACall:
+        return GLACall(**facts)

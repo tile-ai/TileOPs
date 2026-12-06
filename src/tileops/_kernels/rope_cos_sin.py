@@ -17,10 +17,10 @@ from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import (
     MAX_GRID_YZ_BLOCKS,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
 )
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.rope_positions import _rotate_pair
-from tileops._utils import WARP_LANES
 
 __all__ = [
     "RoPECosSinCall",

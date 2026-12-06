@@ -15,7 +15,7 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.reduction._primitives import (
     AUTOTUNE_THREADS,
@@ -44,7 +44,6 @@ from tileops._kernels.reduction.call_spec import (
 )
 from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = [
     "EdgeReduceKernelBase",

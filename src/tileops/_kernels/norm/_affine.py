@@ -1,4 +1,4 @@
-"""Helpers shared by the normalization Op family."""
+"""The constant an absent affine tensor stands for, for a program that reads both."""
 
 from collections.abc import Sequence
 
@@ -17,5 +17,5 @@ def affine_or_constant(
     """*tensor*, or the constant an absent affine tensor stands for: ones for a scale,
     zeros for a shift. Multiplying by one and adding zero leave every value unchanged."""
     if tensor is not None:
-        return tensor.contiguous()
+        return tensor
     return torch.full(tuple(shape), value, dtype=dtype, device=device)

@@ -13,6 +13,7 @@ import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.kernel_base import Entry
+from tileops._kernels.norm._affine import affine_or_constant
 from tileops._kernels.norm.batch_norm import _BatchNormKernel, _vector_elements
 from tileops._kernels.norm.call_spec import (
     BatchNormCall,
@@ -210,6 +211,7 @@ class BatchNormFwdInferKernel(
         super().__init__(device_index=device_index)
         self.total = N * C * S
         self.dtype = dtype
+        self.input_dtype_params = input_dtype_params
         self.kernel = _batch_norm_fwd_infer_kernel(
             N, C, S, self.dtype_str, eps, input_dtype_params, has_weight, has_bias
         )
@@ -264,7 +266,8 @@ class BatchNormFwdInferKernel(
     ) -> torch.Tensor:
         """Run inference forward pass on a contiguous ``(N, C, *spatial)`` input.
 
-        An absent ``weight`` or ``bias`` is passed as a placeholder the program never reads.
+        An absent ``weight`` or ``bias`` is ones or zeros for the float32 program, which reads
+        both, and a placeholder the input-dtype program never reads.
 
         Returns:
             The normalized output, shaped like *x*.
@@ -279,7 +282,10 @@ class BatchNormFwdInferKernel(
             running_mean=running_mean,
             running_var=running_var,
         )
-        if weight is None or bias is None:
+        if not self.input_dtype_params:
+            weight = affine_or_constant(weight, x.shape[1:2], 1.0, torch.float32, x.device)
+            bias = affine_or_constant(bias, x.shape[1:2], 0.0, torch.float32, x.device)
+        elif weight is None or bias is None:
             placeholder = torch.empty(x.shape[1], dtype=x.dtype, device=x.device)
             weight = placeholder if weight is None else weight
             bias = placeholder if bias is None else bias

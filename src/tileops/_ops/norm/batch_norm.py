@@ -40,7 +40,7 @@ from tileops._kernels.norm.call_spec import (
     BatchNormInferFwdInterface,
     BatchNormTrainFwdInterface,
 )
-from tileops._ops.norm.affine import affine_or_constant
+from tileops._ops._staging import write_back
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -93,7 +93,7 @@ class BatchNormFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             training: Whether the batch statistics come from this call's input, which is
@@ -144,11 +144,8 @@ class BatchNormFwdOp(Op):
         batch, channels = input.shape[0], input.shape[1]
         spatial = math.prod(input.shape[2:])
         input = input.contiguous()
-        # The inference program reads a weight and a bias, so an absent one is filled
-        # before the call records what is passed.
-        if not self.training:
-            weight = affine_or_constant(weight, (channels,), 1.0, torch.float32, input.device)
-            bias = affine_or_constant(bias, (channels,), 0.0, torch.float32, input.device)
+        weight = None if weight is None else weight.contiguous()
+        bias = None if bias is None else bias.contiguous()
 
         def call() -> BatchNormCall:
             return BatchNormCall(
@@ -173,15 +170,12 @@ class BatchNormFwdOp(Op):
         # back to the caller's tensor.
         stats = (running_mean, running_var)
         handed = stats if running_mean is None else tuple(stat.contiguous() for stat in stats)
-        weight = None if weight is None else weight.contiguous()
-        bias = None if bias is None else bias.contiguous()
         kernel = self.kernel_for("batch_norm_fwd_train", call)
 
         y, save_mean, save_invstd = kernel(input, *handed, weight, bias)
         if running_mean is not None:
             for original, written in zip(stats, handed, strict=True):
-                if written is not original:
-                    original.copy_(written)
+                write_back(original, written)
         return y, save_mean, save_invstd
 
 
@@ -211,7 +205,7 @@ class BatchNormBwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the

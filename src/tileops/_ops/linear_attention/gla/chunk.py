@@ -11,6 +11,7 @@ from tileops._kernels.linear_attention import (
     GLAChunkFwdInterface,
     GLAChunkFwdKernel,
 )
+from tileops._ops._scale import attention_scale
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -27,7 +28,7 @@ def _chunk_call(op, q: torch.Tensor, v: torch.Tensor, has_initial_state: bool) -
         dim_k=dim_k,
         dim_v=v.shape[3],
         chunk_size=op.chunk_size,
-        scale=op.scale if op.scale is not None else dim_k**-0.5,
+        scale=attention_scale(dim_k, op.scale),
         dtype=q.dtype,
         has_initial_state=has_initial_state,
         device=q.device,

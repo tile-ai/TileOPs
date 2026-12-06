@@ -39,6 +39,7 @@ from tileops.manifest._signature import (
     REQUIRED,
     TENSOR_MEMBERS,
     Signature,
+    Tensor,
     call_scalar_lets,
     complete_point,
     discriminant_axes,
@@ -78,6 +79,7 @@ __all__ = [
     "bench_calls",
     "call_from_tensors",
     "check_workloads",
+    "equal_inputs",
     "instantiate",
 ]
 
@@ -394,7 +396,7 @@ def _point(sig: Signature, scope: dict, some: set[str]) -> dict:
     for t in sig.inputs.values():
         if len(t.members) > 1:
             point[f"member({t.name})"] = _member_of(t, scope, some)
-    if any(t.buffer for t in sig.outputs.values()):
+    if sig.has_out:
         point["present(out)"] = False
     return complete_point(sig, point)
 
@@ -657,10 +659,8 @@ def instantiate(
                 for local in _elements(t.name, b.sequences[t.name], scope)
             )
             continue
-        shape = _shape(b.shapes[t.name], scope, where)
-        dtype = _dtype_value(b.dtypes[t.name], scope)
-        specs[t.name] = TensorSpec(shape, dtype, generated.get(t.name), t.cpu)
-    scalars = {t: scope[t] for t in sig.inputs if t in scope and specs[t] is None}
+        specs[t.name] = _tensor_spec(t, b, scope, generated.get(t.name))
+    scalars = _scalars(sig, scope, specs)
     for t, calls in b.requires.items() if metadata else ():
         for call, text in zip(calls, sig.inputs[t].requires, strict=False):
             args = [
@@ -772,21 +772,32 @@ def call_from_tensors(plan: EntryPlan, known: dict, inputs: dict) -> Call:
     _apply(steps, nodes, shapes, scope, b.lets, sequences)
     specs = {t: inputs.get(t) for t in sig.inputs}
     for t in sig.outputs.values():
-        specs[t.name] = (
-            TensorSpec(
-                _shape(b.shapes[t.name], scope, f"tensor {t.name!r} shape"),
-                _dtype_value(b.dtypes[t.name], scope),
-                None,
-                t.cpu,
-            )
-            if t.name in b.shapes
-            else None
-        )
+        specs[t.name] = _tensor_spec(t, b, scope) if t.name in b.shapes else None
     params = {p: scope[p] for p in sig.params}
-    scalars = {t: scope[t] for t in sig.inputs if t in scope and specs[t] is None}
     return Call(
-        "", params, specs, _indices(sig, b, scope), sig, sig.written(point, present), scalars
+        "",
+        params,
+        specs,
+        _indices(sig, b, scope),
+        sig,
+        sig.written(point, present),
+        _scalars(sig, scope, specs),
     )
+
+
+def _tensor_spec(t: Tensor, b: PlanBranch, scope: dict, values: list | None = None) -> TensorSpec:
+    """The spec of tensor *t*, its shape and dtype from branch *b* as *scope* binds them."""
+    return TensorSpec(
+        _shape(b.shapes[t.name], scope, f"tensor {t.name!r} shape"),
+        _dtype_value(b.dtypes[t.name], scope),
+        values,
+        t.cpu,
+    )
+
+
+def _scalars(sig: Signature, scope: dict, specs: dict) -> dict:
+    """Each call-time input the call passes as a scalar or None, by the value *scope* binds."""
+    return {t: scope[t] for t in sig.inputs if t in scope and specs[t] is None}
 
 
 def _indices(sig: Signature, b: PlanBranch, scope: dict) -> dict:
@@ -795,7 +806,7 @@ def _indices(sig: Signature, b: PlanBranch, scope: dict) -> dict:
     They are the parameters, the indices other than a generator's value sequences, and the
     `let`s.
     """
-    values = {n for n, k in sig.forall.items() if k == "Seq[Int]"}
+    values = sig.value_lists
     return {
         n: v
         for n, v in scope.items()
@@ -925,12 +936,7 @@ def _declaration_errors(sig: Signature) -> list[str]:
                 ]
             contents = {n: _nested(r) for n, r in generated.items() if r is not None}
             # A `Maybe` parameter is read as its payload; where it is absent is checked per point.
-            payloads = {
-                n: k.item
-                for n, k in env.kinds.items()
-                if n in sig.params and k and k.tag == "Maybe"
-            }
-            local = env.narrowed(contents | payloads) if field == "requires" else env
+            local = env.narrowed(contents | sig.maybe_payloads(env)) if field == "requires" else env
             found += call_errors(call, table, local, where)
             errors += found
             if not found:
@@ -1059,7 +1065,7 @@ def bench_calls(plan: EntryPlan, rows: list[dict], nightly: bool) -> list[tuple[
         p for p in sig.params if sig.kind(p).payload().tag == "DType"
     }
     # Generator value sequences shape the metadata, not the indices a call holds.
-    sequences = [n for n, kind in sig.forall.items() if kind == "Seq[Int]"]
+    sequences = sig.value_lists
 
     def key(row: dict, case: dict) -> tuple[bool, tuple]:
         """Whether the call is a float16 call, and the call with every float16 bfloat16.

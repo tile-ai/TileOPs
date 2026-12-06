@@ -59,7 +59,7 @@ class AlibiFwdOp(_GeneratorOp):
         super().__init__(target=target)
 
     def forward(self) -> torch.Tensor:
-        """Generate the tensor, in ``out_dtype`` whatever storage the kernel computes in.
+        """Generate the tensor in ``out_dtype``.
 
         Returns:
             A new tensor in ``out_dtype``,

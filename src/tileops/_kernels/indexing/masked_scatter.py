@@ -7,10 +7,14 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import (
+    MAX_GRID_YZ_BLOCKS,
+    VECTOR_ACCESS_BYTES,
+    WARP_LANES,
+    WARP_SHUFFLE_STAGES,
+)
 from tileops._kernels.indexing.call_spec import MaskedScatterCall, MaskedScatterFwdInterface
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["MaskedScatterKernel", "mask_runs"]
 

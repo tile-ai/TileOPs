@@ -68,7 +68,7 @@ def _transform(primfunc, max_events: int, num_groups: int, lead_fn):
 
     The CTA dimension is the launch grid's size and a CTA's row its hardware block
     index. ``lead_fn`` maps a gid to the thread that writes its markers. Returns the new
-    ``PrimFunc`` and the CTA count.
+    ``PrimFunc``.
     """
     # Header words per slot: word[0] = count, word[1] = reserved. Events follow.
     header_words = 2
@@ -170,7 +170,7 @@ def _transform(primfunc, max_events: int, num_groups: int, lead_fn):
         buffer_map=new_bmap,
         attrs=primfunc.attrs,
     )
-    return lowered, num_cta
+    return lowered
 
 
 def lower(primfunc, max_events: int = MAX_EVENTS_DEFAULT):
@@ -190,17 +190,15 @@ def lower(primfunc, max_events: int = MAX_EVENTS_DEFAULT):
     def lead_fn(gid: int) -> int:
         return state.group_id_to_lead.get(gid, 0)
 
-    lowered, num_cta = _transform(primfunc, max_events, num_groups, lead_fn)
+    lowered = _transform(primfunc, max_events, num_groups, lead_fn)
 
     host_maps = {
         "id_to_name": dict(state.id_to_name),
         "group_id_to_name": dict(state.group_id_to_name),
-        "group_id_to_lead": dict(state.group_id_to_lead),
         "lane_id_to_name": dict(state.lane_id_to_name),
         "flows": list(state.declared_flows),
         "max_events": max_events,
         "num_groups": num_groups,
-        "num_cta": num_cta,
     }
 
     meta_id = _NEXT_META_ID

@@ -15,12 +15,11 @@ import tilelang
 import tilelang.language as T
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E
+from tileops._kernels.constants import LOG2E, WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops._kernels.linear_attention.channel_gate import log_decay
 from tileops._kernels.linear_attention.delta_decode import key_of
 from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS
 from tileops._kernels.state_pool import state_row
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["decode_program"]
 

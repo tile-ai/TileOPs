@@ -53,14 +53,15 @@ def register_detector(target: str, detect: DetectFn) -> None:
     Raises:
         BackendError: *target* already has a detector.
     """
-    with _LOCK:
-        existing = DETECTORS.get(target)
-        if existing is not None:
-            raise BackendError(
-                f"target {target!r} already has detector {describe(existing)}; "
-                f"{describe(detect)} cannot replace it."
-            )
-        DETECTORS[target] = detect
+    _claim(
+        DETECTORS,
+        target,
+        detect,
+        lambda existing: (
+            f"target {target!r} already has detector {describe(existing)}; "
+            f"{describe(detect)} cannot replace it."
+        ),
+    )
 
 
 def register_kernel_builder(op: str, target: str, build_kernel: BuildKernel) -> None:
@@ -86,15 +87,16 @@ def register_kernel_builder(op: str, target: str, build_kernel: BuildKernel) -> 
             f"{describe(build_kernel)} registers a kernel builder for op {op!r}, which this "
             f"TileOPs does not have; an op is named by its manifest key, e.g. 'RMSNormFwdOp'."
         )
-    with _LOCK:
-        existing = BUILDERS.get((op, target))
-        if existing is not None:
-            raise BackendError(
-                f"{(op, target)} is already registered to {describe(existing)}; "
-                f"{describe(build_kernel)} cannot take it. A target belongs to one "
-                f"distribution; two packages claiming it is a misinstall."
-            )
-        BUILDERS[(op, target)] = build_kernel
+    _claim(
+        BUILDERS,
+        (op, target),
+        build_kernel,
+        lambda existing: (
+            f"{(op, target)} is already registered to {describe(existing)}; "
+            f"{describe(build_kernel)} cannot take it. A target belongs to one "
+            f"distribution; two packages claiming it is a misinstall."
+        ),
+    )
 
 
 def register_kernel_type(op: str, key: str, kernel_type: type) -> None:
@@ -116,14 +118,15 @@ def register_kernel_type(op: str, key: str, kernel_type: type) -> None:
         BackendError: *key* is already registered for *op*.
     """
     with _LOCK:
-        added = REGISTERED_KERNEL_TYPES.setdefault(op, {})
-        existing = added.get(key)
-        if existing is not None:
-            raise BackendError(
+        _claim(
+            REGISTERED_KERNEL_TYPES.setdefault(op, {}),
+            key,
+            kernel_type,
+            lambda existing: (
                 f"{op} already has implementation {key!r} ({describe(existing)}); "
                 f"{describe(kernel_type)} cannot take it."
-            )
-        added[key] = kernel_type
+            ),
+        )
 
 
 def register_device_facts(device_type: str, read: ReadDeviceFacts) -> None:
@@ -146,14 +149,24 @@ def register_device_facts(device_type: str, read: ReadDeviceFacts) -> None:
         raise BackendError(
             f"{describe(read)} cannot register device facts for cuda; TileOPs reads them itself"
         )
+    _claim(
+        DEVICE_FACTS,
+        device_type,
+        read,
+        lambda existing: (
+            f"device type {device_type!r} already reports its facts through "
+            f"{describe(existing)}; {describe(read)} cannot replace it."
+        ),
+    )
+
+
+def _claim(table: dict, key: object, value: object, conflict: Callable[[object], str]) -> None:
+    """Set *table*[*key*] to *value*, or raise `BackendError` with *conflict* of the holder."""
     with _LOCK:
-        existing = DEVICE_FACTS.get(device_type)
+        existing = table.get(key)
         if existing is not None:
-            raise BackendError(
-                f"device type {device_type!r} already reports its facts through "
-                f"{describe(existing)}; {describe(read)} cannot replace it."
-            )
-        DEVICE_FACTS[device_type] = read
+            raise BackendError(conflict(existing))
+        table[key] = value
 
 
 def describe(fn: Callable) -> str:

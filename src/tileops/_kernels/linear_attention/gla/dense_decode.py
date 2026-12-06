@@ -13,7 +13,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E
+from tileops._kernels.constants import LOG2E, WARP_LANES
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention.call_spec import StateInput
 from tileops._kernels.linear_attention.gla.call_spec import (
@@ -21,7 +21,6 @@ from tileops._kernels.linear_attention.gla.call_spec import (
     GLAFwdInterface,
     dense_refusal,
 )
-from tileops._utils import WARP_LANES
 
 __all__ = ["GLADenseDecodeFwdKernel"]
 

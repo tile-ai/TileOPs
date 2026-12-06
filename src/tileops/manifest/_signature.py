@@ -216,6 +216,27 @@ class Signature:
         """The call-time inputs with a scalar member."""
         return {t for t, d in self.inputs.items() if d.scalars}
 
+    @property
+    def value_lists(self) -> tuple[str, ...]:
+        """The `Seq[Int]` indices, in `forall` order: generator value lists, not call indices."""
+        return tuple(n for n, k in self.forall.items() if k == "Seq[Int]")
+
+    @property
+    def has_out(self) -> bool:
+        """Whether an output takes an `out` buffer."""
+        return any(t.buffer for t in self.outputs.values())
+
+    @property
+    def maybe_params(self) -> frozenset[str]:
+        """The parameters of a `Maybe` type."""
+        return frozenset(p for p in self.params if self.kind(p).tag == "Maybe")
+
+    def maybe_payloads(self, env: KindEnv) -> dict[str, Kind]:
+        """Each `Maybe` parameter's payload kind, as `env` holds the parameter's kind."""
+        return {
+            n: k.item for n, k in env.kinds.items() if n in self.params and k and k.tag == "Maybe"
+        }
+
     def written(self, point: dict[str, object], present: set[str]) -> frozenset[str]:
         """The inputs a call at `point` writes: `mutated` where its condition holds, `write_only`."""
         return frozenset(
@@ -356,10 +377,8 @@ def read_signature(name: str, entry: dict, adts: dict) -> tuple[Signature, list[
         raise SignatureError("`signature` must be a mapping")
     problems, sections = [], {}
     for key in ("forall", "params", "inputs", "outputs", "types", "let"):
-        section = {} if sig.get(key) is None else sig[key]
-        if not isinstance(section, dict):
-            problems.append(f"`{key}` must be a mapping")
-            section = {}
+        # `signature_schema_errors` reports a section that is not a mapping.
+        section = sig[key] if isinstance(sig.get(key), dict) else {}
         bad = sorted((k for k in section if not _identifier(k)), key=repr)
         if bad:
             problems.append(f"`{key}` names {[repr(k) for k in bad]}, which are not identifiers")
@@ -465,9 +484,8 @@ def kind_env(
         base,
         adt_fields(sig.adts),
         frozenset(sig.types),
-        frozenset({*sig.inputs, *sig.outputs})
-        | ({"out"} if any(t.buffer for t in sig.outputs.values()) else set()),
-        frozenset(p for p in sig.params if sig.kind(p).tag == "Maybe"),
+        frozenset({*sig.inputs, *sig.outputs}) | ({"out"} if sig.has_out else set()),
+        sig.maybe_params,
         tags=tags,
     )
     errors: list[str] = []
@@ -607,7 +625,7 @@ def discriminant_axes(sig: Signature) -> dict[str, tuple[str | None, list]]:
     for t in sig.inputs.values():
         if len(t.members) > 1:
             axes[t.name] = (f"member({t.name})", list(t.members))
-    if any(t.buffer for t in sig.outputs.values()):
+    if sig.has_out:
         axes["out"] = ("present(out)", [False, True])
     return axes
 

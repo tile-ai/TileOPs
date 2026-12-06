@@ -12,7 +12,7 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import WARPGROUP_THREADS
+from tileops._kernels.constants import WARP_LANES, WARPGROUP_THREADS
 from tileops._kernels.elementwise._division import quartered_fdiv
 from tileops._kernels.elementwise._erf import erf
 from tileops._kernels.elementwise.activations import silu
@@ -35,7 +35,6 @@ from tileops._kernels.gemm.persistent.heuristics import (
     spec_from_config,
 )
 from tileops._kernels.kernel_base import Kernel
-from tileops._utils import WARP_LANES
 
 __all__ = ["GEMMTemplate"]
 

@@ -5,20 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import ClassVar
 
-import torch
 from torch import Tensor
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.moe import (
     IndexedExpertCall,
-    IndexedExpertDownFwdInterface,
-    IndexedExpertDownKernel,
-    IndexedExpertGateUpFwdInterface,
-    IndexedExpertGateUpKernel,
-    IndexedRouteStatsFwdInterface,
-    IndexedRouteStatsKernel,
-    IndexedWeightedReduceFwdInterface,
-    IndexedWeightedReduceKernel,
+    IndexedExpertMLPFwdInterface,
+    IndexedExpertMLPKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -37,16 +30,10 @@ class IndexedExpertMLPFwdOp(Op):
     contraction_dtype_from = "D"
 
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "route_stats": IndexedRouteStatsKernel,
-        "expert_gate_up": IndexedExpertGateUpKernel,
-        "expert_down": IndexedExpertDownKernel,
-        "weighted_reduce": IndexedWeightedReduceKernel,
+        "indexed_expert_mlp": IndexedExpertMLPKernel
     }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
-        "route_stats": IndexedRouteStatsFwdInterface,
-        "expert_gate_up": IndexedExpertGateUpFwdInterface,
-        "expert_down": IndexedExpertDownFwdInterface,
-        "weighted_reduce": IndexedWeightedReduceFwdInterface,
+        "indexed_expert_mlp": IndexedExpertMLPFwdInterface
     }
 
     def __init__(
@@ -99,9 +86,8 @@ class IndexedExpertMLPFwdOp(Op):
         """
         tokens, top_k = topk_ids.shape
         experts, ffn2, hidden = w_gate_up.shape
-        # The spec also sizes the route metadata and the intermediate rows.
-        call = self.call_spec(
-            "expert_gate_up",
+        kernel = self.kernel_for(
+            "indexed_expert_mlp",
             lambda: IndexedExpertCall(
                 num_tokens=tokens,
                 top_k=top_k,
@@ -113,17 +99,4 @@ class IndexedExpertMLPFwdOp(Op):
                 device=hidden_states.device,
             ),
         )
-        metadata = None
-        if call.grouped_dispatch:
-            size = IndexedRouteStatsFwdInterface.output_size(call)
-            metadata = torch.empty(size, dtype=torch.int32, device=topk_ids.device)
-            self.kernel_for("route_stats", lambda: call)(topk_ids, metadata)
-        hidden_rows = hidden_states.new_empty(tokens, top_k, call.ffn_size)
-        route_output = hidden_states.new_empty(tokens, top_k, hidden)
-        gate_up = self.kernel_for("expert_gate_up", lambda: call)
-        gate_up(hidden_states, w_gate_up, topk_ids, metadata, out=hidden_rows)
-        down = self.kernel_for("expert_down", lambda: call)
-        down(hidden_rows, w_down, topk_ids, metadata, out=route_output)
-        output = hidden_states.new_empty(tokens, hidden) if out is None else out
-        self.kernel_for("weighted_reduce", lambda: call)(route_output, topk_weights, output)
-        return output
+        return kernel(hidden_states, w_gate_up, w_down, topk_weights, topk_ids, out)

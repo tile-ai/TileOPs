@@ -16,8 +16,9 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.norm._affine import affine_or_constant
 from tileops._kernels.norm._config import (
     NARROW_ROW,
     make_corrected_row_reduce,
@@ -31,7 +32,6 @@ from tileops._kernels.norm._config import (
 from tileops._kernels.norm.call_spec import GroupNormCall, GroupNormFwdInterface
 from tileops._kernels.streaming_load import load16
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = [
     "GroupNormKernel",
@@ -150,23 +150,27 @@ class _RowNormKernel(Kernel):
 
         Args:
             x: Input of shape ``(N, C, *spatial)``, contiguous, on a CUDA device.
-            weight: Affine scale of shape $[C]$ on the same device; ``None`` without an affine.
-            bias: Affine shift of shape $[C]$ on the same device; ``None`` without an affine.
+            weight: Affine scale of shape $[C]$ on the same device, or ``None`` for ones;
+                ``None`` with ``bias`` without an affine.
+            bias: Affine shift of shape $[C]$ on the same device, or ``None`` for zeros.
 
         Returns:
             Tensor shaped like *x*.
 
         Raises:
-            ValueError: An input is not on a CUDA device, or the affine pair does not match
-                ``_affine``.
+            ValueError: An input is not on a CUDA device, or whether an affine tensor is
+                passed does not match ``_affine``.
         """
         if self._affine:
             self._require_devices(x=x, weight=weight, bias=bias)
-            if weight is None or bias is None:
+            if weight is None and bias is None:
                 raise ValueError(
-                    f"{type(self).__name__} applies a per-channel affine; weight and bias are "
+                    f"{type(self).__name__} applies a per-channel affine; weight or bias is "
                     "required. GroupNormNoAffineKernel serves the affine-free call."
                 )
+            # The program reads both, so an absent one is its identity.
+            weight = affine_or_constant(weight, x.shape[1:2], 1.0, x.dtype, x.device)
+            bias = affine_or_constant(bias, x.shape[1:2], 0.0, x.dtype, x.device)
         else:
             self._require_devices(x=x)
             if weight is not None or bias is not None:

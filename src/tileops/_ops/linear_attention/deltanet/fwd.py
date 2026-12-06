@@ -13,13 +13,13 @@ from tileops._kernels.linear_attention import (
     DeltaNetDensePrefillFwdKernel,
     DeltaNetFwdInterface,
 )
-from tileops._ops.op_base import Op
+from tileops._ops.linear_attention._state_fwd import StateFwdBase
 from tileops.backend import Target
 
 __all__ = ["DeltaNetFwdOp"]
 
 
-class DeltaNetFwdOp(Op):
+class DeltaNetFwdOp(StateFwdBase):
     """Inference forward for the ungated delta rule.
 
     The input layout is ``[B, T, H, D]``. One call covers equal-length
@@ -103,25 +103,7 @@ class DeltaNetFwdOp(Op):
             the dtype of ``q``. ``final_state`` is the ``float32`` state after the last
             token, $[N \\times H \\times K \\times V]$. $N = B$ unless ``cu_seqlens`` is given.
         """
-        inputs = tuple(
-            tensor.contiguous() if tensor is not None else None
-            for tensor in (q, k, v, beta, initial_state, cu_seqlens, cu_seqlens_cpu)
-        )
-        batch, seq_len, heads, dim_k = q.shape
-        return self.kernel_for(
-            "deltanet",
-            lambda: DeltaNetCall(
-                batch=batch,
-                seq_len=seq_len,
-                heads=heads,
-                dim_k=dim_k,
-                dim_v=v.shape[-1],
-                dtype=q.dtype,
-                scale=self.scale if self.scale is not None else dim_k**-0.5,
-                l2norm=self.use_qk_l2norm_in_kernel,
-                varlen=cu_seqlens is not None,
-                has_initial_state=initial_state is not None,
-                num_sequences=batch if cu_seqlens is None else cu_seqlens.numel() - 1,
-                device=q.device,
-            ),
-        )(*inputs)
+        return self._run(q, k, v, beta, initial_state, cu_seqlens, cu_seqlens_cpu)
+
+    def _call(self, **facts: object) -> DeltaNetCall:
+        return DeltaNetCall(l2norm=self.use_qk_l2norm_in_kernel, **facts)

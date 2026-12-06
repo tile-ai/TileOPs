@@ -9,19 +9,11 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import (
     IndexedExpertCall,
-    IndexedExpertDownFwdInterface,
-    IndexedExpertGateUpFwdInterface,
-    IndexedRouteStatsFwdInterface,
-    IndexedWeightedReduceFwdInterface,
+    IndexedExpertMLPFwdInterface,
     route_metadata_size,
 )
 
-__all__ = [
-    "IndexedExpertDownKernel",
-    "IndexedExpertGateUpKernel",
-    "IndexedRouteStatsKernel",
-    "IndexedWeightedReduceKernel",
-]
+__all__ = ["IndexedExpertMLPKernel"]
 
 
 @target_cache(maxsize=32)
@@ -240,209 +232,128 @@ def _weighted_reduce(
     return _kernel
 
 
-class IndexedRouteStatsKernel(Kernel, IndexedRouteStatsFwdInterface):
-    """Describe same-expert route groups on device."""
+class IndexedExpertMLPKernel(Kernel, IndexedExpertMLPFwdInterface):
+    """The route statistics, the gate/up and down GEMMs and the weighted reduction, one
+    program each, over intermediate buffers this kernel allocates.
+
+    The GEMMs compute expert-selected rows directly from ``topk_ids``. Several tokens run
+    the route statistics first, and each GEMM block computes one bounded group of an
+    expert's routes from that metadata; a single token skips the statistics.
+    """
 
     supported_archs = [80, 86, 89, 90]
 
     @classmethod
     def entry_for(cls, call: IndexedExpertCall) -> Entry:
-        """One build per route extents and device."""
-        index = call.device_index
-        args = (call.num_tokens, call.top_k, call.num_experts)
-        return (*args, index), lambda: cls(*args, device_index=index)
+        """One build per route extents, projection widths, dtype, scale and device."""
+        identity = (
+            call.num_tokens,
+            call.top_k,
+            call.num_experts,
+            call.hidden_size,
+            call.ffn_size,
+            call.dtype,
+            call.routed_scaling_factor,
+            call.device_index,
+        )
+        return identity, lambda: cls(call)
 
-    def __init__(
-        self,
-        num_tokens: int,
-        top_k: int,
-        num_experts: int,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.num_tokens = num_tokens
-        self.top_k = top_k
-        self.num_experts = num_experts
-        self.kernel = _route_stats(num_tokens, top_k, num_experts)
+    def __init__(self, call: IndexedExpertCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.num_tokens = call.num_tokens
+        self.top_k = call.top_k
+        self.num_experts = call.num_experts
+        self.hidden_size = call.hidden_size
+        self.ffn_size = call.ffn_size
+        self.dtype = call.dtype
+        self.scaling = float(call.routed_scaling_factor)
+        self.grouped = call.grouped_dispatch
         self.init_config()
 
-    @property
-    def default_config(self) -> dict:
-        return {"threads": 128}
-
-    def forward(self, expert_ids: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-        self.program(self._compile)(expert_ids, out)
-        return out
-
-
-class IndexedExpertGEMMTemplate(Kernel):
-    """Compute expert-selected rows directly from ``expert_ids``.
-
-    ``a`` is ``[T,K]`` or ``[T,top_k,K]``; weights are ``[E,N,K]`` or
-    ``[E,2N,K]`` for a gated activation; output is ``[T,top_k,N]``.
-    """
-
-    supported_archs = [80, 86, 89, 90]
-
-    def __init__(
-        self,
-        num_tokens: int,
-        num_experts: int,
-        top_k: int,
-        n: int,
-        k: int,
-        dtype: torch.dtype,
-        *,
-        activation: str = "none",
-        route_input: bool = False,
-        dispatch_mode: str = "direct",
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        if activation not in ("none", "silu_and_mul"):
-            raise ValueError("activation must be 'none' or 'silu_and_mul'")
-        if dispatch_mode not in ("direct", "grouped"):
-            raise ValueError("dispatch_mode must be 'direct' or 'grouped'")
-        self.num_tokens = num_tokens
-        self.num_experts = num_experts
-        self.top_k = top_k
-        self.n = n
-        self.k = k
-        self.dtype = dtype
-        self.activation = activation
-        self.route_input = route_input
-        self.dispatch_mode = dispatch_mode
-        self.kernel = _indexed_expert_gemm(
-            num_tokens,
-            top_k,
-            num_experts,
-            n,
-            k,
-            self.dtype_str,
-            activation,
-            route_input,
-            dispatch_mode,
-        )
-        self.init_config()
-
-    @classmethod
-    def _entry(cls, call: IndexedExpertCall, n: int, k: int, **kwargs) -> Entry:
-        """One build per route extents, projection widths ``n`` and ``k``, dtype and device;
-        ``grouped_dispatch`` decides whether the program reads route metadata."""
-        index = call.device_index
-        args = (call.num_tokens, call.num_experts, call.top_k, n, k, call.dtype)
-        dispatch_mode = "grouped" if call.grouped_dispatch else "direct"
-        return (*args, call.grouped_dispatch, index), lambda: cls(
-            *args, dispatch_mode=dispatch_mode, device_index=index, **kwargs
-        )
-
-    @property
-    def default_config(self) -> dict:
-        block_n = (
-            128 if self.route_input and (self.num_tokens == 1 or self.num_tokens >= 16) else 64
-        )
+    def _gemm_config(self, route_input: bool, gated: bool) -> dict:
+        """Tile, threads and stages of one GEMM: the gate/up GEMM reads token rows with the
+        gated activation, the down GEMM one row per route."""
+        tokens = self.num_tokens
+        block_n = 128 if route_input and (tokens == 1 or tokens >= 16) else 64
         block_k = 128
-        num_stages = 3 if 1 < self.num_tokens < 16 else 2
-        if self.route_input and (
-            self.num_tokens == 1 or (self.dispatch_mode == "grouped" and 4 <= self.num_tokens <= 8)
-        ):
+        num_stages = 3 if 1 < tokens < 16 else 2
+        if route_input and (tokens == 1 or (self.grouped and 4 <= tokens <= 8)):
             block_k = 256
             num_stages = 2
         # A stage holds the 16-row A tile and the weight tile. Where the stages do not fit a
         # block's shared memory, take fewer, then a narrower K step.
-        rows = 16 + (2 if self.activation != "none" else 1) * block_n
+        rows = 16 + (2 if gated else 1) * block_n
         limit = self.build_target.smem_budget
         while num_stages > 1 and num_stages * rows * block_k * self.dtype.itemsize > limit:
             num_stages -= 1
         while block_k > 64 and num_stages * rows * block_k * self.dtype.itemsize > limit:
             block_k //= 2
-        return {
-            "block_n": block_n,
-            "block_k": block_k,
-            "threads": 128,
-            "num_stages": num_stages,
-        }
-
-    def forward(
-        self,
-        a: torch.Tensor,
-        weights: torch.Tensor,
-        expert_ids: torch.Tensor,
-        route_metadata: torch.Tensor | None = None,
-        out: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        if route_metadata is None:
-            route_metadata = expert_ids.reshape(-1)[:1]
-        if out is None:
-            out = a.new_empty((self.num_tokens, self.top_k, self.n))
-        self.program(self._compile)(a, weights, expert_ids, route_metadata, out)
-        return out
-
-
-class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
-    """Apply routing weights and reduce route-major expert output to tokens."""
-
-    supported_archs = [80, 86, 89, 90]
-
-    @classmethod
-    def entry_for(cls, call: IndexedExpertCall) -> Entry:
-        """One build per token count, route width, hidden width, scale, dtype and device."""
-        index = call.device_index
-        args = (
-            call.num_tokens,
-            call.top_k,
-            call.hidden_size,
-            call.dtype,
-            call.routed_scaling_factor,
-        )
-        return (*args, index), lambda: cls(*args, device_index=index)
-
-    def __init__(
-        self,
-        num_tokens: int,
-        top_k: int,
-        hidden_size: int,
-        dtype: torch.dtype,
-        scaling: float,
-        *,
-        device_index: int | None = None,
-    ) -> None:
-        super().__init__(device_index=device_index)
-        self.num_tokens = num_tokens
-        self.top_k = top_k
-        self.hidden_size = hidden_size
-        self.dtype = dtype
-        self.kernel = _weighted_reduce(
-            num_tokens, top_k, hidden_size, self.dtype_str, float(scaling)
-        )
-        self.init_config()
+        return {"block_n": block_n, "block_k": block_k, "threads": 128, "num_stages": num_stages}
 
     @property
     def default_config(self) -> dict:
-        return {"threads": 256}
+        gate_up = self._gemm_config(route_input=False, gated=True)
+        down = self._gemm_config(route_input=True, gated=False)
+        return {
+            "route_threads": 128,
+            **{f"gate_up_{key}": value for key, value in gate_up.items()},
+            **{f"down_{key}": value for key, value in down.items()},
+            "reduce_threads": 256,
+        }
+
+    def _route_stats_program(self, config: dict):
+        return _route_stats(self.num_tokens, self.top_k, self.num_experts)(config["route_threads"])
+
+    def _gemm_program(self, config: dict, stage: str):
+        """The gate/up or the down GEMM's program, as *stage* names it."""
+        gate_up = stage == "gate_up"
+        n, k = (self.ffn_size, self.hidden_size) if gate_up else (self.hidden_size, self.ffn_size)
+        builder = _indexed_expert_gemm(
+            self.num_tokens,
+            self.top_k,
+            self.num_experts,
+            n,
+            k,
+            self.dtype_str,
+            "silu_and_mul" if gate_up else "none",
+            not gate_up,
+            "grouped" if self.grouped else "direct",
+        )
+        prefix = f"{stage}_"
+        return builder(
+            **{key[len(prefix) :]: value for key, value in config.items() if key.startswith(prefix)}
+        )
+
+    def _reduce_program(self, config: dict):
+        builder = _weighted_reduce(
+            self.num_tokens, self.top_k, self.hidden_size, self.dtype_str, self.scaling
+        )
+        return builder(config["reduce_threads"])
 
     def forward(
         self,
-        expert_output: torch.Tensor,
+        hidden_states: torch.Tensor,
+        w_gate_up: torch.Tensor,
+        w_down: torch.Tensor,
         topk_weights: torch.Tensor,
-        output: torch.Tensor,
+        topk_ids: torch.Tensor,
+        out: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        self.program(self._compile)(expert_output, topk_weights, output)
+        if self.grouped:
+            size = route_metadata_size(self.num_experts, self.num_tokens, self.top_k)
+            metadata = torch.empty(size, dtype=torch.int32, device=topk_ids.device)
+            self.program(self._route_stats_program)(topk_ids, metadata)
+        else:
+            # The direct program declares a one-element metadata it never reads.
+            metadata = topk_ids.reshape(-1)[:1]
+        hidden_rows = hidden_states.new_empty(self.num_tokens, self.top_k, self.ffn_size)
+        route_output = hidden_states.new_empty(self.num_tokens, self.top_k, self.hidden_size)
+        self.program(self._gemm_program, "gate_up")(
+            hidden_states, w_gate_up, topk_ids, metadata, hidden_rows
+        )
+        self.program(self._gemm_program, "down")(
+            hidden_rows, w_down, topk_ids, metadata, route_output
+        )
+        output = hidden_states.new_empty(self.num_tokens, self.hidden_size) if out is None else out
+        self.program(self._reduce_program)(route_output, topk_weights, output)
         return output
-
-
-class IndexedExpertGateUpKernel(IndexedExpertGEMMTemplate, IndexedExpertGateUpFwdInterface):
-    """The gate/up projection on the indexed template, with SiLU fused into the epilogue."""
-
-    @classmethod
-    def entry_for(cls, call: IndexedExpertCall) -> Entry:
-        return cls._entry(call, call.ffn_size, call.hidden_size, activation="silu_and_mul")
-
-
-class IndexedExpertDownKernel(IndexedExpertGEMMTemplate, IndexedExpertDownFwdInterface):
-    """The down projection on the indexed template, reading one row per route."""
-
-    @classmethod
-    def entry_for(cls, call: IndexedExpertCall) -> Entry:
-        return cls._entry(call, call.hidden_size, call.ffn_size, route_input=True)

@@ -20,10 +20,7 @@ __all__ = [
     "FusedTopKCall",
     "FusedTopKFwdInterface",
     "IndexedExpertCall",
-    "IndexedExpertDownFwdInterface",
-    "IndexedExpertGateUpFwdInterface",
-    "IndexedRouteStatsFwdInterface",
-    "IndexedWeightedReduceFwdInterface",
+    "IndexedExpertMLPFwdInterface",
     "MGroupedGEMMCall",
     "MGroupedGEMMFP8Call",
     "MGroupedGEMMFP8FwdInterface",
@@ -87,7 +84,7 @@ class SharedExpertMLPCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class IndexedExpertCall(CallSpec):
-    """One route-major expert MLP call, shared by its four kernel interfaces."""
+    """One route-major expert MLP call."""
 
     num_tokens: int = 0
     top_k: int = 0
@@ -514,130 +511,40 @@ class PostPermuteFwdInterface(KernelInterface):
         """
 
 
-class IndexedRouteStatsFwdInterface(KernelInterface):
-    """The same-expert route groups of one multi-token call, described on device."""
-
-    request = IndexedExpertCall
-
-    @classmethod
-    def output_size(cls, call: "IndexedExpertCall") -> int:
-        """How many ``int32`` elements *out* holds.
-
-        Per-expert route counts, then each route's rank within its expert, then up to
-        ``call.num_tokens`` routes listed per expert. The op allocates *out* from this,
-        so every implementation writes the same layout.
-        """
-        return route_metadata_size(call.num_experts, call.num_tokens, call.top_k)
-
-    @abstractmethod
-    def forward(self, expert_ids: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-        """Count each expert's routes and list them, so a GEMM block computes a whole group.
-
-        Reached only when ``call.grouped_dispatch``. *out* is written in place and returned.
-
-        Args:
-            expert_ids: Contiguous ``int32`` ``(call.num_tokens, call.top_k)``, each in
-                ``[0, call.num_experts)``, on ``call.device``.
-            out: A contiguous ``int32`` buffer of ``output_size(call)`` elements on
-                ``call.device``.
-
-        Returns:
-            *out*, holding the per-expert route counts, each route's rank within its expert,
-            and each expert's route list, in the layout the two GEMM interfaces read.
-        """
-
-
-class IndexedExpertGateUpFwdInterface(KernelInterface):
-    """The gate/up projection of each route, with the gated activation fused."""
+class IndexedExpertMLPFwdInterface(KernelInterface):
+    """The route-major expert MLP: each route a row of its expert's gate/up and down GEMMs,
+    each token's routes weighted and summed into one row."""
 
     request = IndexedExpertCall
 
     @abstractmethod
     def forward(
         self,
-        a: torch.Tensor,
-        weights: torch.Tensor,
-        expert_ids: torch.Tensor,
-        route_metadata: torch.Tensor | None = None,
+        hidden_states: torch.Tensor,
+        w_gate_up: torch.Tensor,
+        w_down: torch.Tensor,
+        topk_weights: torch.Tensor,
+        topk_ids: torch.Tensor,
         out: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Project each token onto its routed experts and apply ``silu(gate) * up``.
+        """Apply ``silu(gate) * up`` and the down projection to each route, then reduce the
+        route axis scaled by ``call.routed_scaling_factor``.
 
-        One route is one row of its expert's GEMM. Accumulation is float32.
+        Both GEMMs accumulate in float32; the reduction sums in float32 and casts to
+        ``call.dtype`` on the store. Every tensor is contiguous on ``call.device``.
 
         Args:
-            a: Contiguous ``(call.num_tokens, call.hidden_size)`` in ``call.dtype`` on
-                ``call.device``.
-            weights: Contiguous ``(call.num_experts, 2 * call.ffn_size, call.hidden_size)`` in
+            hidden_states: ``(call.num_tokens, call.hidden_size)`` in ``call.dtype``.
+            w_gate_up: ``(call.num_experts, 2 * call.ffn_size, call.hidden_size)`` in
                 ``call.dtype``, the gate rows then the up rows.
-            expert_ids: Contiguous ``int32`` ``(call.num_tokens, call.top_k)``.
-            route_metadata: What :class:`IndexedRouteStatsFwdInterface` wrote, passed exactly
-                when ``call.grouped_dispatch``.
-            out: An optional ``(call.num_tokens, call.top_k, call.ffn_size)`` buffer in
-                ``call.dtype``, written in place and returned; ``None`` allocates one.
+            w_down: ``(call.num_experts, call.hidden_size, call.ffn_size)`` in ``call.dtype``.
+            topk_weights: ``float32`` ``(call.num_tokens, call.top_k)``.
+            topk_ids: ``int32`` ``(call.num_tokens, call.top_k)``, each in
+                ``[0, call.num_experts)``.
+            out: An optional ``(call.num_tokens, call.hidden_size)`` buffer in ``call.dtype``,
+                written in place and returned; it may be ``hidden_states`` but not
+                ``topk_weights``. ``None`` allocates one.
 
         Returns:
-            ``(call.num_tokens, call.top_k, call.ffn_size)`` in ``call.dtype``.
-        """
-
-
-class IndexedExpertDownFwdInterface(KernelInterface):
-    """The down projection of each route's activated hidden row."""
-
-    request = IndexedExpertCall
-
-    @abstractmethod
-    def forward(
-        self,
-        a: torch.Tensor,
-        weights: torch.Tensor,
-        expert_ids: torch.Tensor,
-        route_metadata: torch.Tensor | None = None,
-        out: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Contract each route's row with its expert's down projection.
-
-        The route axis is already materialized, so *a* carries one row per route rather than
-        one per token. Accumulation is float32.
-
-        Args:
-            a: Contiguous ``(call.num_tokens, call.top_k, call.ffn_size)`` in ``call.dtype`` on
-                ``call.device``.
-            weights: Contiguous ``(call.num_experts, call.hidden_size, call.ffn_size)`` in
-                ``call.dtype``.
-            expert_ids: Contiguous ``int32`` ``(call.num_tokens, call.top_k)``.
-            route_metadata: What :class:`IndexedRouteStatsFwdInterface` wrote, passed exactly
-                when ``call.grouped_dispatch``.
-            out: An optional ``(call.num_tokens, call.top_k, call.hidden_size)`` buffer in
-                ``call.dtype``, written in place and returned; ``None`` allocates one.
-
-        Returns:
-            ``(call.num_tokens, call.top_k, call.hidden_size)`` in ``call.dtype``.
-        """
-
-
-class IndexedWeightedReduceFwdInterface(KernelInterface):
-    """Each token's routes weighted and summed into one row."""
-
-    request = IndexedExpertCall
-
-    @abstractmethod
-    def forward(
-        self, expert_output: torch.Tensor, topk_weights: torch.Tensor, output: torch.Tensor
-    ) -> torch.Tensor:
-        """Reduce the route axis, scaled by ``call.routed_scaling_factor``.
-
-        The sum accumulates in float32 and is cast to ``call.dtype`` on the store. *output* is
-        written in place and returned; it must not overlap *expert_output* or
-        *topk_weights*, which the reduction reads while it writes.
-
-        Args:
-            expert_output: Contiguous ``(call.num_tokens, call.top_k, call.hidden_size)`` in
-                ``call.dtype`` on ``call.device``.
-            topk_weights: Contiguous ``float32`` ``(call.num_tokens, call.top_k)``.
-            output: A contiguous ``(call.num_tokens, call.hidden_size)`` buffer in
-                ``call.dtype``.
-
-        Returns:
-            *output*.
+            ``(call.num_tokens, call.hidden_size)`` in ``call.dtype``.
         """

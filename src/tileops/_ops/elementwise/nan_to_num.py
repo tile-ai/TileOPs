@@ -25,7 +25,7 @@ class NanToNumFwdOp(UnaryOp):
         neginf: float | None = None,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             nan: Replacement for NaN (default 0.0).

@@ -83,7 +83,6 @@ class SSDChunkStateFwdOp(Op):
         dt = dt.contiguous()
         dA_cumsum = dA_cumsum.contiguous()
 
-        if seq_idx is not None:
-            seq_idx = seq_idx.contiguous()
+        seq_idx = None if seq_idx is None else seq_idx.contiguous()
 
         return kernel(x, B, dt, dA_cumsum, seq_idx)

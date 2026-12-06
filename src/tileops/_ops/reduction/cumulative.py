@@ -41,7 +41,7 @@ class CumulativeOp(Op):
         dtype: torch.dtype | None = None,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             dim: The axis to scan, required as in torch. Negative values count from the
@@ -90,13 +90,6 @@ class CumsumFwdOp(CumulativeOp):
     """Cumulative sum operator: ``output = cumsum(input, dim)``.
 
     Output has the shape of ``input``, and its dtype or ``dtype`` when one is passed.
-    Alignment padding is handled inside the kernel via masked loads.
-
-    A row one thread block can stage in shared memory takes the whole-row scan, unless it
-    moves at least 64 KiB and there are no more rows than 4 KiB parts of one row; those
-    rows and the other rows with ``M < 128 and N > 8192`` are cut into segments, scanned
-    in two launches that spread a few rows over the SMs; every other shape takes the
-    tiled scan.
 
     Example:
         ```python linenums="1"

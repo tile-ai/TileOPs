@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import ClassVar
 
 import torch
@@ -149,10 +149,6 @@ class GQAVarlenFwdOp(Op):
             device=q.device,
         )
 
-    def _get_kernel(self, inputs: tuple[torch.Tensor | None, ...]) -> Callable[..., torch.Tensor]:
-        """Return the ``gqa_varlen`` kernel for *inputs*."""
-        return self.kernel_for("gqa_varlen", lambda: self._varlen_call(inputs))
-
     def forward(
         self,
         q: torch.Tensor,
@@ -193,7 +189,7 @@ class GQAVarlenFwdOp(Op):
             else in the dtype of ``q``.
         """
         inputs = tuple(
-            tensor.contiguous() if tensor is not None else None
+            None if tensor is None else tensor.contiguous()
             for tensor in (
                 q,
                 k,
@@ -208,4 +204,4 @@ class GQAVarlenFwdOp(Op):
                 sinks,
             )
         )
-        return self._get_kernel(inputs)(*inputs)
+        return self.kernel_for("gqa_varlen", lambda: self._varlen_call(inputs))(*inputs)

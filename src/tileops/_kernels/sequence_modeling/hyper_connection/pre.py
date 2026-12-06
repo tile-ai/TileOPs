@@ -25,6 +25,7 @@ from tileops._kernels.build_target import (
 )
 from tileops._kernels.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
+    WARP_LANES,
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
@@ -34,7 +35,6 @@ from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
     HyperConnectionPreFwdInterface,
 )
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = ["HyperConnectionPreKernel"]
 

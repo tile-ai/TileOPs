@@ -36,7 +36,7 @@ class _AdaptivePool2dFwdOpBase(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             output_size: Output ``(H_out, W_out)``, or one int for both; a ``None`` extent

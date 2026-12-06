@@ -89,6 +89,13 @@ _OPEN_CALLS = _OpenCalls()
 _UNOBSERVED = object()
 
 
+def _put_bounded(table: dict, key: object, value: object, limit: int) -> None:
+    """Set *table*[*key*], first evicting the oldest entry when *table* holds *limit*."""
+    if len(table) >= limit:
+        table.pop(next(iter(table), None), None)
+    table[key] = value
+
+
 def _slot_spec(t: object) -> object:
     """What a kernel builder is told of the input *t*: a ``TensorSpec`` for a tensor, a tuple of
     them for a tensor sequence, ``None`` for an absent input, and its type for a call-time
@@ -346,8 +353,7 @@ class Op(ABC):
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = MappingProxyType({})
 
     # The places this op calls a kernel, each named and mapped to its kernel interface. An
-    # interface's implementations are the keys whose registered class inherits it, in-tree or
-    # added through ``tileops.backend._registry.register_kernel_type``.
+    # interface's implementations are the keys whose registered class inherits it.
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = MappingProxyType({})
 
     # The ops this op holds as sub-ops, by stage name in stage order: the sub-op counterpart of
@@ -712,9 +718,8 @@ class Op(ABC):
                 f"returning the call spec, not {type(call).__name__}; the call's plan holds "
                 f"what it returns"
             )
-        calls = _OPEN_CALLS.stack
-        frame = calls[-1] if calls else None
-        if frame is None or frame.op is not self or frame.plan is None or frame.plan.scalar:
+        frame = self._planning_frame()
+        if frame is None:
             return self._entry(interface, call())
         request = self._planned_request(frame, interface, call)
         entries = self._entries_by_call
@@ -736,11 +741,19 @@ class Op(ABC):
         For a ``forward`` that reads the spec's facts itself, such as a buffer size, before
         passing the spec to ``kernel_for``.
         """
+        frame = self._planning_frame()
+        if frame is None:
+            return call()
+        return self._planned_request(frame, interface, call).spec
+
+    def _planning_frame(self) -> "_Frame | None":
+        """The innermost open call's frame when it is this op's and its plan holds kernel
+        requests, else None."""
         calls = _OPEN_CALLS.stack
         frame = calls[-1] if calls else None
         if frame is None or frame.op is not self or frame.plan is None or frame.plan.scalar:
-            return call()
-        return self._planned_request(frame, interface, call).spec
+            return None
+        return frame
 
     def _entry(self, interface: str, call: CallSpec) -> object:
         """The entry the op's table holds for *call* under *interface*, built on a miss."""
@@ -761,9 +774,7 @@ class Op(ABC):
         if entry is None or call.stated_device_facts:
             entry = self._get_or_build_entry(interface, call)
             # Bound dispatch memoization independently of compiled-entry reuse.
-            if len(dispatched) >= self._MAX_DISPATCHED_CALLS:
-                dispatched.pop(next(iter(dispatched)), None)
-            dispatched[(interface, call)] = entry
+            _put_bounded(dispatched, (interface, call), entry, self._MAX_DISPATCHED_CALLS)
         return entry
 
     @staticmethod
@@ -959,10 +970,7 @@ class Op(ABC):
             self._empty_stages(),
         )
         if key is not None:
-            plans = self._plans
-            if len(plans) >= self._MAX_PLANS:
-                plans.pop(next(iter(plans), None), None)
-            plans[key] = plan
+            _put_bounded(self._plans, key, plan, self._MAX_PLANS)
         return plan
 
     def _execute(
@@ -1026,7 +1034,7 @@ class Op(ABC):
                 # its result is built here, so no result check runs. A named target must exist.
                 if self._target_builder is _UNRESOLVED and self.target is not None:
                     select_target(self.target, None)
-                result = self._empty_result(plan.call, inputs, writes)
+                result = plan.result_check.empty_result(inputs, writes)
             else:
                 caller_inputs = inputs
                 kernel_written = plan.call.written if written is None else written
@@ -1097,19 +1105,18 @@ class Op(ABC):
                 )
             staged.append((stage, record))
         metadata = {name: inputs[i] for name, i in plan.metadata} if plan.metadata else {}
-        record = _CallRecord(plan.call, metadata, tuple(staged), plan.stages)
-        self._last_call = record
-        if calls:
-            calls[-1].children.append((self, record))
+        self._publish(_CallRecord(plan.call, metadata, tuple(staged), plan.stages), calls)
 
     def _complete_unplanned(self, call: object) -> None:
         """Keep *call*, which completed with no plan and no sub-op call, as the last one: an
         eager call on meta tensors, which completes in its operator's fake."""
         # Its own copy of the indices, as a plan keeps: the op's later edits must not reach it.
         held = dataclasses.replace(call, indices=copy.deepcopy(call.indices))
-        record = _CallRecord(held, call.metadata, (), self._empty_stages())
+        self._publish(_CallRecord(held, call.metadata, (), self._empty_stages()), _OPEN_CALLS.stack)
+
+    def _publish(self, record: _CallRecord, calls: list) -> None:
+        """Keep *record* as the last call, and report it to the innermost of *calls*."""
         self._last_call = record
-        calls = _OPEN_CALLS.stack
         if calls:
             calls[-1].children.append((self, record))
 
@@ -1500,30 +1507,6 @@ class Op(ABC):
                     return False
                 written = True
         return written
-
-    def _empty_result(
-        self, call: object, inputs: tuple, writes: "dict[str, torch.Tensor]"
-    ) -> object:
-        """What ``forward`` returns for a call that writes nothing, computed from the signature.
-
-        An absent output is ``None``, a buffered one is the ``out`` passed, one aliasing a
-        written input is that input, and every other one is a new tensor of the checked shape
-        and dtype on the call device.
-        """
-        sig = type(self)._signature.sig
-        named = dict(zip(sig.inputs, inputs, strict=True))
-        values = []
-        for name, decl in sig.outputs.items():
-            if name not in call.tensors:
-                values.append(None)
-            elif decl.alias in call.written:
-                values.append(named[decl.alias])
-            elif decl.buffer and call.has_out:
-                values.append(writes["out"])
-            else:
-                shape, dtype = call.tensors[name]
-                values.append(torch.empty(shape, dtype=getattr(torch, dtype), device=call.device))
-        return None if not values else values[0] if len(values) == 1 else tuple(values)
 
     def _reset_binding(self) -> None:
         """Reset the binding group to what ``__init__`` built, when the call that bound the

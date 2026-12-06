@@ -35,7 +35,7 @@ def _chunk_call(chunk_size: int, q: torch.Tensor, v: torch.Tensor) -> DeltaNetCh
 class DeltaNetChunkFwdOp(Op):
     """DeltaNet forward operator (ungated).
 
-    Pipeline: prepare_wy_repr(k, beta) -> (Aw, Au) -> deltanet_fwd(q, k, v, beta, Aw, Au) -> o.
+    Returns the output with the chunk states and WY factors ``DeltaNetChunkBwdOp`` reads.
 
     Layout: BHSD (batch, head, seq_len, dim).
 
@@ -99,8 +99,8 @@ class DeltaNetChunkFwdOp(Op):
 class DeltaNetChunkBwdOp(Op):
     """DeltaNet backward operator (ungated).
 
-    Pipeline: prepare_wy_repr -> fwd (to get Aw, Au) -> bwd kernel -> (dq, dk, dv, dbeta).
-
+    Computes ``(dq, dk, dv, dbeta)`` from the output gradient and what
+    ``DeltaNetChunkFwdOp`` returns.
     """
 
     contraction_dtype_from = "q"
