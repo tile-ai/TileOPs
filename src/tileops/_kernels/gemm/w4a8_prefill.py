@@ -317,24 +317,16 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 seg[3] = -1
                 seg[4] = 0
 
-        # Stage and phase of pipeline step i, a counter that starts at zero. A stage count that
-        # is not a power of two divides unsigned, which skips the sign fixups of a signed division.
-        pow2_stages = num_stages & (num_stages - 1) == 0
-
+        # Stage and phase of pipeline step i, a counter that starts at zero. Unsigned division
+        # skips the sign fixups a signed one needs for a stage count that is not a power of two.
         def stage_slot(i):
-            if pow2_stages:
-                return i % num_stages
             return T.Cast("int32", T.Cast("uint32", i) % T.uint32(num_stages))
 
         def stage_phase(i):
-            if pow2_stages:
-                return (i // num_stages) & 1
             return T.Cast("int32", (T.Cast("uint32", i) // T.uint32(num_stages)) & T.uint32(1))
 
         def prev_slot(i):
             # Stage of step i - 1.
-            if pow2_stages:
-                return (i + num_stages - 1) % num_stages
             slot = stage_slot(i)
             return T.if_then_else(slot == 0, num_stages - 1, slot - 1)
 
