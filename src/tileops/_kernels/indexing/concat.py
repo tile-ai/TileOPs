@@ -576,7 +576,8 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         shape[self.dim] = sum(t.shape[self.dim] for t in tensors)
         out = torch.empty(shape, dtype=self.dtype, device=tensors[0].device)
         rows = math.prod(shape[: self.dim])
-        last_dim = self.dim % len(shape) == len(shape) - 1
+        # A 1-D concat joins token counts, so only a later dimension compiles widths in.
+        last_dim = len(shape) > 1 and self.dim % len(shape) == len(shape) - 1
         widths = [math.prod(t.shape[self.dim :]) // self.vec for t in tensors]
         flat = out.view(rows, sum(widths), self.vec)
         views = [t.view(rows, w, self.vec) for t, w in zip(tensors, widths, strict=True)]
@@ -670,7 +671,9 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                     # The CTAs an SM holds at once: the thread limit's count, or fewer where a
                     # thread's data alone takes its share of the register file at that count,
                     # since ptxas then allocates at least one step of registers more. An
-                    # estimate calibrated with _CROWDED, not the compiled program's registers.
+                    # estimate calibrated with _CROWDED, not the compiled program's registers:
+                    # it counts the largest input's data, while the compiled-width program,
+                    # which reads every input before its first write, holds all of them.
                     held = max(
                         p * self.vec * self.dtypes[j].itemsize // 4
                         for j, p in zip(group, per, strict=True)
@@ -721,13 +724,16 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                     count = ctas(per)
                     return count <= target.sm_count * slots(per) and count > _CROWDED * wave
 
+                # A device whose profile holds these facts chooses by the busiest SM.
+                facts = (target.threads_per_sm, target.hbm_rate, target.hbm_latency)
+                modeled = all(facts) and bool(target.cta_interval)
                 # The counts c1's doublings pass: double every input's vectors a thread while
-                # the launch has more CTAs than SMs and doubling removes CTAs, up to eight
-                # vectors where the launch at eight has no more CTAs than the thread limit
-                # admits on the device at once, else up to 16 bytes past that count.
+                # the launch has more CTAs than SMs and doubling removes CTAs, up to 16 bytes
+                # past the CTAs the thread limit admits on the device at once. A modeled device
+                # doubles up to eight vectors where the launch at eight is within that count.
                 per = [1] * len(group)
                 passed = [per]
-                reach = ctas([8] * len(group)) <= wave
+                reach = modeled and ctas([8] * len(group)) <= wave
                 while (now := ctas(per)) > target.sm_count:
                     grown = [
                         min(2 * p, most[j] if now > wave and not reach else 8)
@@ -739,8 +745,7 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                     passed.append(per)
                 # Of those, the count whose busiest SM finishes first; the most vectors on a tie.
                 # A device without these facts keeps the last count passed.
-                facts = (target.threads_per_sm, target.hbm_rate, target.hbm_latency)
-                if all(facts) and target.cta_interval:
+                if modeled:
                     kept = [p for p in passed if not crowded(p)] or passed
                     per = min(reversed(kept), key=busiest)
                 per_thread = tuple(per)

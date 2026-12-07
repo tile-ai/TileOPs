@@ -286,6 +286,8 @@ def test_concat_widen_dispatch(rows, widths, program, monkeypatch) -> None:
         ),
         # Along dim 0 the widths hold the token count: the launch keeps them at runtime.
         pytest.param([[4, 5120], [2, 5120]], 0, [None], marks=_SMOKE, id="dim-0"),
+        # A 1-D concat joins token counts: its only dimension keeps runtime widths too.
+        pytest.param([[37], [41]], -1, [None], marks=_SMOKE, id="1-d"),
         # Five inputs take two launches; the second starts at the fifth input's column.
         pytest.param(
             [[4, 128]] * 5,
@@ -358,6 +360,28 @@ def test_concat_rows_thread_capacity(extra, per_thread, monkeypatch) -> None:
     launches = _checked_launches(call, monkeypatch)
     expected = ("_compile", ((per_thread,) * 2,))
     assert launches and all((name, facts[1:]) == expected for name, facts in launches), launches
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_concat_rows_without_profile_facts(monkeypatch) -> None:
+    """Two float16 inputs of 4096 columns joined along dim 1, past one resident wave of
+    one-vector CTAs and within it at eight, on a device whose profile holds no DRAM latency or
+    CTA start interval: every launch keeps one 16-byte vector a thread."""
+    target = ConcatKernel.build_target
+
+    def unprofiled(self):
+        return target.func(self)._replace(hbm_latency=0.0, cta_interval=0.0)
+
+    monkeypatch.setattr(ConcatKernel, "build_target", property(unprofiled))
+    props = torch.cuda.get_device_properties(run_device())
+    capacity = props.multi_processor_count * (props.max_threads_per_multi_processor // _THREADS)
+    # Eight CTAs a row at one vector a thread and two at eight.
+    rows = capacity // 2 - 1
+    call = manifest_call("ConcatFwdOp", {"D": [_FP16] * 2}, S=[[rows, 4096]] * 2, dim=1)
+    launches = _checked_launches(call, monkeypatch)
+    seen = [facts[1] for name, facts in launches if name == "_compile"]
+    assert seen == [(1, 1)], launches
 
 
 @pytest.mark.in_tree_kernels

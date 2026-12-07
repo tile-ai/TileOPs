@@ -89,7 +89,8 @@ __device__ __forceinline__ void load16_evict_last(void* dst, const void* src) {
 
 // load16_evict_last where pred holds; dst holds zeros where it does not. The
 // predicate guards the PTX load instruction.
-__device__ __forceinline__ void load16_evict_last_if(void* dst, const void* src, bool pred) {
+__device__ __forceinline__ void load16_evict_last_if(void* dst, const void* src,
+                                                     bool pred) {
   uint64_t policy;
   asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(policy));
   uint4 v = make_uint4(0, 0, 0, 0);
