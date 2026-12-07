@@ -3589,6 +3589,7 @@ def test_gemm_w4a16_repack_feeds_forward() -> None:
     )
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 def test_gemm_w4a16_repack_refuses_a_partial_k_step() -> None:
     with pytest.raises(ValueError, match="multiple of 64"):
