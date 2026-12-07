@@ -94,7 +94,7 @@ def _run_at(tmp_path: Path, path: str, source: str) -> subprocess.CompletedProce
         ("T.call_extern('handle', 'tileops::no_such_helper<64>', x)\n", "no header under"),
         ("T.call_extern('handle', f'tileops::no_such_{n}', x)\n", "no header under"),
         # A declared name under a namespace the headers do not declare it in.
-        ("T.call_extern('handle', 'tileops::bogus::load16', x)\n", "no header under"),
+        ("T.call_extern('handle', 'tileops::bogus::copy16', x)\n", "no header under"),
         ("T.call_extern('handle', f'tileops::bogus::load{n}', x)\n", "no header under"),
         # A declared name is no prefix pass without an f-string field after it.
         ("T.call_extern('handle', 'tileops::load', x)\n", "no header under"),
@@ -136,7 +136,7 @@ def test_rejected(tmp_path, source, expected):
         # No T.* intrinsic emits __fdividef, and a tileops:: helper is ours.
         "y = T.call_extern('float32', '__fdividef', a, b)\n",
         "T.call_extern('handle', f'tileops::fp8_wave_wgmma_64x{n}', x)\n",
-        "T.call_extern('handle', 'tileops::' + 'load16', x)\n",
+        "T.call_extern('handle', 'tileops::' + 'copy16', x)\n",
         "T.call_extern('handle', f'tileops::dense_wgmma_64xN_k64<tl::DataType::{t}, {n}>', x)\n",
         # A function a nested namespace of tileops declares, named through it.
         "T.call_extern('handle', 'tileops::fp8_gqa_detail::permute_output_fp8', x)\n",
