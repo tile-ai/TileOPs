@@ -29,11 +29,14 @@ def _lane(at, i):
 def load16(dst, slot, src, at):
     """Read into *dst* with the default cache policy; *dst* may hold another element type,
     *slot* counting its own elements."""
-    ratio = DataType(dst.dtype).bits // DataType(src.dtype).bits
-    if ratio != 1:
+    if dst.dtype != src.dtype:
         # The bytes land unconverted: *dst* is read as *src*'s element type.
-        slot = (*slot[:-1], slot[-1] * ratio) if isinstance(slot, tuple) else slot * ratio
-        dst = T.view(dst, (*dst.shape[:-1], dst.shape[-1] * ratio), src.dtype)
+        dst_bits, src_bits = DataType(dst.dtype).bits, DataType(src.dtype).bits
+        assert dst.shape[-1] * dst_bits % src_bits == 0, "dst rows hold whole src elements"
+        last = slot[-1] if isinstance(slot, tuple) else slot
+        last = last * dst_bits // src_bits
+        slot = (*slot[:-1], last) if isinstance(slot, tuple) else last
+        dst = T.view(dst, (*dst.shape[:-1], dst.shape[-1] * dst_bits // src_bits), src.dtype)
     for i in T.vectorized(128 // DataType(src.dtype).bits):
         dst[_lane(slot, i)] = src[_lane(at, i)]
 

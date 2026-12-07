@@ -318,10 +318,9 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
     # max * log2(e) inside one FFMA; a wider type's maximum can overflow that product, and
     # its terms subtract the maximum first.
     fold = dtype == "float16"
-    # The load index of a view of 2**31 elements or more folds into one iterator over the
-    # whole view, whose extent overflows TileLang's int32 constant; such a view loads at an
-    # int64 access_ptr offset instead.
-    by_offset = M * N >= 2**31
+    # A view of 2**31 elements or more indexes its rows in int64: the int32 product of row
+    # and row length would overflow.
+    wide_index = M * N >= 2**31
 
     @tilelang.jit(
         out_idx=[1],
@@ -390,7 +389,7 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
 
                 for v in T.unroll(vectors):
                     if whole or v * threads + tx < chunk_vectors:
-                        row = T.cast(cta, "int64") if by_offset else cta
+                        row = T.cast(cta, "int64") if wide_index else cta
                         load16(raw, v * vec, x, (row, (v * threads + tx) * vec))
                 for v in T.unroll(vectors):
                     for i in T.unroll(vec):
