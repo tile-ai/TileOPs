@@ -1,19 +1,87 @@
-"""Fill constructed components from HF tensors already placed on their devices.
+"""Load an HF text checkpoint, or fill components from tensors already on their devices.
 
 Each helper consumes a component-local dictionary, rejecting missing or unused keys.
-Checkpoint file reading and full decoder-layer dispatch belong to model assembly.
 """
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import torch
 
+from models.loader import read_checkpoint
 from models.qwen3_8.loader import (
     GATED_DELTA_NET_TENSORS,
     load_gated_delta_net,
     stack_gated_attention,
 )
-from models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, MoE, QwenAtten
+from models.qwen3_8_flash_next.layers import (
+    PLE,
+    DecoderLayer,
+    GatedDeltaNet,
+    GatedResidual,
+    MoE,
+    QwenAtten,
+)
 
-__all__ = ["load_gated_residual", "load_gdn", "load_moe", "load_ple", "load_qwen_atten"]
+if TYPE_CHECKING:
+    from models.qwen3_8_flash_next.model import Qwen3_8FlashNextForCausalLM
+
+__all__ = [
+    "load_gated_residual",
+    "load_gdn",
+    "load_layer",
+    "load_moe",
+    "load_outside",
+    "load_ple",
+    "load_qwen_atten",
+    "load_weights",
+]
+
+_PREFIX = "model.language_model."
+
+
+def _take(t: dict[str, torch.Tensor], prefix: str) -> dict[str, torch.Tensor]:
+    return {n.removeprefix(prefix): t.pop(n) for n in list(t) if n.startswith(prefix)}
+
+
+def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
+    """Consume exactly the HF weights of one decoder layer."""
+    if layer.ple is not None:
+        load_ple(layer.ple, _take(t, "ple."))
+    if isinstance(layer.mixer, GatedDeltaNet):
+        load_gdn(layer.mixer, _take(t, "linear_attn."))
+    else:
+        load_qwen_atten(layer.mixer, _take(t, "self_attn."))
+    load_moe(layer.mlp, _take(t, "mlp."))
+    load_gated_residual(layer.attn_residual, _take(t, "attn_hyper_connection."))
+    load_gated_residual(layer.mlp_residual, _take(t, "mlp_hyper_connection."))
+    if t:
+        raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)}")
+
+
+def load_outside(model: Qwen3_8FlashNextForCausalLM, t: dict[str, torch.Tensor]) -> None:
+    """Consume embedding, final gated residual mixer and untied LM head."""
+    model.embed = t.pop(_PREFIX + "embed_tokens.weight")
+    model.lm_head = t.pop("lm_head.weight")
+    load_gated_residual(model.final_mixer, _take(t, _PREFIX + "hyper_connection_mixer."))
+    if t:
+        raise ValueError(f"unused outside tensors {sorted(t)}")
+
+
+def load_weights(model: Qwen3_8FlashNextForCausalLM, path: Path) -> None:
+    """Read a sharded HF text checkpoint, leaving vision and MTP weights unread."""
+    t = read_checkpoint(
+        model,
+        path,
+        prefix=_PREFIX,
+        skipped=("model.visual.", "mtp."),
+        outside=(_PREFIX + "embed_tokens.weight", "lm_head.weight"),
+        kept=(_PREFIX + "hyper_connection_mixer.",),
+        load_layer=lambda i, tensors: load_layer(model.layers[i], tensors),
+    )
+    load_outside(model, t)
 
 
 def _check_keys(t: dict[str, torch.Tensor], expected: set[str]) -> None:

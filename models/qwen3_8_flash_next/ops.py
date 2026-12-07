@@ -4,7 +4,7 @@ import torch
 
 from models.qwen3_8.ops import GatedDeltaNetOps
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from tileops.attention import NSAVarlenFwdOp, TopKSelectFwdOp
+from tileops.attention import NSAVarlenFwdOp, ReLUIndexScoresFwdOp, TopKSelectFwdOp
 from tileops.elementwise import (
     AbsFwdOp,
     AddFwdOp,
@@ -12,7 +12,6 @@ from tileops.elementwise import (
     DivFwdOp,
     MulFwdOp,
     NegFwdOp,
-    ReLUFwdOp,
     SigmoidFwdOp,
     SignFwdOp,
     SiLUFwdOp,
@@ -23,7 +22,7 @@ from tileops.indexing import EmbeddingFwdOp
 from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
 from tileops.moe import FusedMoESharedExpertFwdOp
 from tileops.norm import FusedQKNormRoPEFwdOp, RMSNormFwdOp
-from tileops.reduction import MeanFwdOp, SumFwdOp
+from tileops.reduction import ArgmaxFwdOp, MeanFwdOp, SumFwdOp
 from tileops.sequence_modeling import NGramHashFwdOp
 
 __all__ = ["ModelOps"]
@@ -35,6 +34,7 @@ class ModelOps(GatedDeltaNetOps):
     def __init__(self, cfg: Qwen3_8FlashNextConfig):
         super().__init__(cfg.rms_norm_eps, cfg.linear_value_head_dim, cfg.output_gate_type)
         self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
+        self.argmax = ArgmaxFwdOp(dim=-1)
         self.moe = FusedMoESharedExpertFwdOp(
             top_k=cfg.num_experts_per_tok,
             scoring_func="softmax",
@@ -42,11 +42,11 @@ class ModelOps(GatedDeltaNetOps):
         )
         self.add, self.mul, self.div = AddFwdOp(), MulFwdOp(), DivFwdOp()
         self.silu, self.sigmoid = SiLUFwdOp(), SigmoidFwdOp()
-        self.relu, self.neg = ReLUFwdOp(), NegFwdOp()
+        self.neg = NegFwdOp()
         self.abs, self.clamp = AbsFwdOp(), ClampFwdOp()
         self.sqrt, self.sign = SqrtFwdOp(), SignFwdOp()
         self.sum_last = SumFwdOp(dim=-1, keepdim=True)
-        self.sum_heads = SumFwdOp(dim=1)
+        self.index_scores = ReLUIndexScoresFwdOp()
         self.mean = MeanFwdOp(dim=1)
         self.pool = MeanFwdOp(dim=1, dtype=torch.float32)
         self.group_norm = RMSNormFwdOp(
@@ -72,7 +72,7 @@ class ModelOps(GatedDeltaNetOps):
             fill_value=-1,
         )
         self.attention = NSAVarlenFwdOp(block_size=cfg.indexer_compress_ratio)
-        self.hash = NGramHashFwdOp(cfg.eos_token_id)
+        self.hash = NGramHashFwdOp(cfg.ple_eos_token_id)
         self.embedding = EmbeddingFwdOp()
         # HF rounds the convolution before applying SiLU; keep these as separate ops.
         self.conv = CausalConv1dFwdOp(None, dilation=cfg.ngram_size)
