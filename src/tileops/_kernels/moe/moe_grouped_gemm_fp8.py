@@ -371,11 +371,12 @@ def _moe_grouped_gemm_fp8_kernel(
                                     for r in T.unroll(block_m // 32):
                                         row = r * 32 + producer_tx
                                         a_row = T.meta_var(tasks.clamp_row(m_start + row))
-                                        T.call_extern(
-                                            "handle",
-                                            "tileops::moe_fp8_cp_async_f32",
-                                            T.address_of(a_scale_shared[slot, row]),
-                                            T.address_of(A_scale[*rows_index(g, a_row), kk]),
+                                        T.ptx_cp_async(
+                                            T.access_ptr(a_scale_shared[slot, row], "w", 1),
+                                            T.access_ptr(
+                                                A_scale[*rows_index(g, a_row), kk], "r", 1
+                                            ),
+                                            1,
                                         )
                                     if producer_tx < sub_blocks:
                                         b_row = T.meta_var(
@@ -385,17 +386,12 @@ def _moe_grouped_gemm_fp8_kernel(
                                                 last_scale_b_row,
                                             )
                                         )
-                                        T.call_extern(
-                                            "handle",
-                                            "tileops::moe_fp8_cp_async_f32",
-                                            T.address_of(b_scale_shared[slot, producer_tx]),
-                                            T.address_of(B_scale[g, b_row, kk]),
+                                        T.ptx_cp_async(
+                                            T.access_ptr(b_scale_shared[slot, producer_tx], "w", 1),
+                                            T.access_ptr(B_scale[g, b_row, kk], "r", 1),
+                                            1,
                                         )
-                                    T.call_extern(
-                                        "handle",
-                                        "tileops::moe_fp8_cp_async_arrive",
-                                        T.address_of(full[slot]),
-                                    )
+                                    T.cp_async_barrier_noinc(full[slot])
                                 else:
                                     # The full-barrier release covers the B-scale stores.
                                     if producer_tx == 0:
