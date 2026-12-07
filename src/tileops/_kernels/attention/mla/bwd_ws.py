@@ -22,6 +22,7 @@ from tileops._kernels.attention.call_spec import (
     MLAVarlenBwdInterface,
 )
 from tileops._kernels.attention.mla.bwd import _delta_kernel, _MLABwdBase, packed_dense_call
+from tileops._kernels.attention.ws_schedule import claim_work, release_work
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
@@ -131,7 +132,7 @@ def _bwd_ws_kernel(
         },
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("tile_claim.h", "mla_bwd_wgmma.h"),
+            *csrc_include("mla_bwd_wgmma.h"),
         ],
     )
     def _bwd_ws_func() -> Callable:
@@ -581,6 +582,7 @@ def _bwd_ws_kernel(
                     T.dec_max_nreg(24)
                     if tx < 32:
                         tcur = T.alloc_var("int32", init=bid)
+                        claimed = T.alloc_local([1], "int32")
                         ti = T.alloc_var("int32", init=0)
                         g = T.alloc_var("int32", init=0)
                         dec = T.alloc_local([3], "int32")
@@ -628,9 +630,8 @@ def _bwd_ws_kernel(
                                 stat_rows(delta, dl_s, slot, b, h, n, rows, q_start + len_q, tx)
                                 T.barrier_arrive(do_full[slot])
                                 g = g + 1
-                            tcur = T.call_extern(
-                                "int32", "tileops::claim_tile", T.access_ptr(sched[0], "rw")
-                            )
+                            claim_work(sched, tx, claimed)
+                            tcur = claimed[0] + num_ctas
                             ti = ti + 1
                         # A negative tile tells every role the list is done.
                         T.barrier_wait(tile_empty[ti & 1], ((ti >> 1) + 1) & 1)
@@ -744,8 +745,7 @@ def _bwd_ws_kernel(
                         dv,
                     )
                 T.sync_threads()
-                if tx == 0:
-                    T.call_extern("handle", "tileops::retire", T.access_ptr(sched[0], "rw"))
+                release_work(sched, tx, num_ctas)
 
         return _bwd_ws_main
 
