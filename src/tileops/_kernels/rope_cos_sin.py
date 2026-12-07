@@ -106,6 +106,7 @@ def _rope_cos_sin_kernel(
     vec: int,
     unit_columns: bool,
     contiguous: bool,
+    in_table: bool,
 ) -> object:
     """The rotation of ``x`` into ``y``, both flat views addressed at runtime strides.
 
@@ -113,7 +114,8 @@ def _rope_cos_sin_kernel(
     (``i`` the sequence position dense, the token packed), ``y``'s likewise with ``p*``. Every
     stride but the column's is passed divided by ``vec`` so TileLang proves each unit's start
     vector-aligned. Where ``unit_columns`` the column strides are 1, otherwise ``vec`` is 1;
-    where ``contiguous`` the strides follow from ``heads``, ``head_dim`` and the token count. In
+    where ``contiguous`` the strides follow from ``heads``, ``head_dim`` and the token count; where
+    ``in_table`` every row the call names lies in the tables, which no clamp then checks. In
     place, ``y`` is ``x`` and the copied columns are not touched.
 
     A unit is ``vec`` columns of the rotary low half and the ``vec`` facing them in the high half
@@ -271,7 +273,7 @@ def _rope_cos_sin_kernel(
                             seen = s + T.Cast("int64", sought[1] if warp_search else offsets[b])
                         else:
                             seen = s + offset
-                        row = T.max(0, T.min(seen, T.Cast("int64", rows) - 1))
+                        row = seen if in_table else T.max(0, T.min(seen, T.Cast("int64", rows) - 1))
                         if interleaved and not adjacent:
                             # Pairs slot * vec / 2 on, then rotary_half / 2 past them.
                             for half in T.unroll(2):
@@ -505,7 +507,15 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         # Strides known at compile time shorten a one-head thread's address arithmetic, most of
         # its instructions.
         contiguous = wide and x.is_contiguous()
-        program = self.program(self._compile, vec, unit_columns, wide, contiguous)
+        # A dense call whose int offset puts rows 0 .. S - 1 + offset inside the tables needs no
+        # clamp; that check costs each one-head thread most of the work ahead of its table loads.
+        in_table = (
+            not packed
+            and not isinstance(seqlen_offsets, torch.Tensor)
+            and seqlen_offsets >= 0
+            and x.shape[1] + seqlen_offsets <= cos.shape[0]
+        )
+        program = self.program(self._compile, vec, unit_columns, wide, contiguous, in_table)
         launch_tokens = x.shape[0] if packed else x.shape[1]
         # The offsets are a tensor argument, or an int scalar after the tensors.
         offsets_tensor = isinstance(seqlen_offsets, torch.Tensor)
@@ -542,9 +552,12 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
             program(*tensors, *scalars, *sizes, *strides)
         return y
 
-    def _compile(self, cfg: dict, vec: int, unit_columns: bool, wide: bool, contiguous: bool):
+    def _compile(
+        self, cfg: dict, vec: int, unit_columns: bool, wide: bool, contiguous: bool, in_table: bool
+    ):
         """The program ``forward`` launches for *vec*-wide vectors, compiled from *cfg*;
-        *wide* gives each thread one head and *contiguous* derives its strides from the call."""
+        *wide* gives each thread one head, *contiguous* derives its strides from the call and
+        *in_table* drops the clamp of the table row."""
         call = self.call
         kernel = _rope_cos_sin_kernel(
             call.heads,
@@ -560,5 +573,6 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
             vec,
             unit_columns,
             contiguous,
+            in_table,
         )
         return kernel(cfg["threads"], 1 if wide else cfg["heads"])
