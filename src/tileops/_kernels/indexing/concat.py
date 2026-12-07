@@ -13,7 +13,7 @@ from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS, VECTOR_ACCESS_BYTES
 from tileops._kernels.indexing.call_spec import ConcatCall, ConcatFwdInterface
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops._kernels.streaming_load import load16_evict_last
+from tileops._kernels.streaming_load import load16_evict_last, load16_evict_last_if
 
 __all__ = ["ConcatKernel"]
 
@@ -23,6 +23,12 @@ _SLOTS = 4
 # The threads of a CTA: small CTAs spread a decode row's few hundred vectors over the SMs, and
 # 128 divides every architecture's per-SM thread limit.
 _THREADS = 128
+# The registers a thread is allocated in: 256 a warp on SM80 and SM90.
+_REGISTER_STEP = 8
+# Calibrated together with `slots()`'s data-register residency against off-benchmark calls,
+# not a measured hardware limit: a launch held at once past this share of the thread slots is
+# not taken.
+_CROWDED = 7 / 8
 # The float32 elements of one 16-byte vector: an output vector of the widening program, and the
 # width of the output view `ConcatKernel.forward` passes it.
 _LANES = VECTOR_ACCESS_BYTES // 4
@@ -37,18 +43,26 @@ _WIDEN_PER_THREAD = 2
 
 
 @target_cache(maxsize=64)
-def _concat_kernel(vec, dtypes, out_dtype, per_thread):
+def _concat_kernel(vec, dtypes, out_dtype, per_thread, widths=None, index="int64"):
     """One launch: up to ``_SLOTS`` inputs copied into the output viewed as ``[rows, total, vec]``.
 
     Input ``k``, viewed as ``[rows, cols_k, vec]``, lands at the vectors from ``base`` plus the
     widths of the inputs before it. Each thread copies ``per_thread[k]`` of its vectors, one
-    CTA width apart. Rows, widths and ``base`` are dynamic.
+    CTA width apart. Rows are dynamic. Without *widths*, the widths and ``base`` are dynamic
+    arguments; with *widths* = ``(cols, total, base)`` they are compiled in, and every CTA runs
+    every input's copy predicated on the column tile being that input's. That program takes the
+    output and inputs flat, with the row count as an argument, and computes each element offset
+    in *index*.
     """
     n = len(dtypes)
     assert n <= _SLOTS, f"a launch copies at most {_SLOTS} inputs, got {n}"
     rows = T.dynamic("rows", "int64")
-    total = T.dynamic("total", "int64")
-    cols = [T.dynamic(f"cols{k}", "int64") for k in range(n)]
+    if widths is None:
+        total = T.dynamic("total", "int64")
+        cols = [T.dynamic(f"cols{k}", "int64") for k in range(n)]
+        fixed_base = 0
+    else:
+        cols, total, fixed_base = list(widths[0]), widths[1], widths[2]
     # Input k owns the column tiles from first[k] to first[k + 1], so a CTA's input is a
     # compare of its tile index, the same for every thread of the CTA.
     first, offset = [0], [0]
@@ -97,6 +111,53 @@ def _concat_kernel(vec, dtypes, out_dtype, per_thread):
                         value = conv[0] if vec == 1 else conv[0:vec]
                         store(out[r, base + offset[k] + c, 0:vec], T.reinterpret(value, word))
 
+    read_bits = [vec * DataType(d).bits for d in dtypes]
+    loads = {32: T.ldg32, 64: T.ldg64}
+
+    def flat_slot(k):
+        return T.Tensor((T.dynamic(f"length{k}", index),), dtypes[k]) if k < n else None
+
+    @T.macro
+    def read_predicated(held, x, k, t, r):
+        lane = (t - first[k]) * _THREADS * per_thread[k] + T.get_thread_binding()
+        # Element offsets are held in locals of the index type: TileLang widens an index
+        # expression on a dynamic row to 64 bits, not a value read from a local.
+        at = T.alloc_local((per_thread[k],), index)
+        for u in T.unroll(per_thread[k]):
+            c = lane + u * _THREADS
+            at[u] = (T.cast(r, index) * cols[k] + T.cast(c, index)) * vec
+            mine = t >= first[k] and t < first[k + 1] and c < cols[k]
+            if whole[k]:
+                # Evict-last: the read lines stay in L2 while the output's lines go first.
+                load16_evict_last_if(held, (u, 0), x, (at[u],), mine)
+            elif read_bits[k] in loads:
+                # TileLang reads `x[at[u] + v]` one element at a time: it cannot tell that an
+                # offset held in a local is a multiple of the vector.
+                raw = loads[read_bits[k]](x[at[u] : at[u] + vec], mine)
+                held[u, 0:vec] = T.reinterpret(raw, f"{dtypes[k]}x{vec}")
+            elif mine:
+                for v in T.vectorized(vec):
+                    held[u, v] = x[at[u] + v]
+
+    @T.macro
+    def write_predicated(out, held, k, t, r):
+        conv = T.alloc_local((vec,), out_dtype)
+        at = T.alloc_local((per_thread[k],), index)
+        lane = (t - first[k]) * _THREADS * per_thread[k] + T.get_thread_binding()
+        for u in T.unroll(per_thread[k]):
+            c = lane + u * _THREADS
+            at[u] = (T.cast(r, index) * total + T.cast(c + fixed_base + offset[k], index)) * vec
+            mine = t >= first[k] and t < first[k + 1] and c < cols[k]
+            for v in T.vectorized(vec):
+                conv[v] = T.cast(held[u, v], out_dtype)
+            if store is None:
+                if mine:
+                    for v in T.vectorized(vec):
+                        out[at[u] + v] = conv[v]
+            else:
+                value = conv[0] if vec == 1 else conv[0:vec]
+                store(out[at[u] : at[u] + vec], T.reinterpret(value, word), mine)
+
     @T.prim_func
     def concat(
         out: T.Tensor((rows, total, vec), out_dtype),  # type: ignore
@@ -117,8 +178,35 @@ def _concat_kernel(vec, dtypes, out_dtype, per_thread):
             if n > 3:
                 copy(out, x3, 3, t, r, base)
 
+    @T.prim_func
+    def concat_fixed(
+        out: T.Tensor((T.dynamic("length", index),), out_dtype),  # type: ignore
+        count: T.int32,  # type: ignore
+        x0: flat_slot(0),  # type: ignore
+        x1: flat_slot(1) = None,  # type: ignore
+        x2: flat_slot(2) = None,  # type: ignore
+        x3: flat_slot(3) = None,  # type: ignore
+    ):
+        with T.Kernel(first[n], count, threads=_THREADS) as (t, r):
+            # Every input's reads issue before the first write, as in `copy`.
+            held = [T.alloc_local((per_thread[k], vec), dtypes[k]) for k in range(n)]
+            read_predicated(held[0], x0, 0, t, r)
+            if n > 1:
+                read_predicated(held[1], x1, 1, t, r)
+            if n > 2:
+                read_predicated(held[2], x2, 2, t, r)
+            if n > 3:
+                read_predicated(held[3], x3, 3, t, r)
+            write_predicated(out, held[0], 0, t, r)
+            if n > 1:
+                write_predicated(out, held[1], 1, t, r)
+            if n > 2:
+                write_predicated(out, held[2], 2, t, r)
+            if n > 3:
+                write_predicated(out, held[3], 3, t, r)
+
     return tilelang.compile(
-        concat,
+        concat if widths is None else concat_fixed,
         out_idx=[],
         compile_flags=csrc_include("streaming_load.h"),
         # Every access is inside its tensor by the `c < cols[k]` guard; the checks TileLang
@@ -146,7 +234,7 @@ def _row_of(position, mul, shr):
 
 
 @target_cache(maxsize=64)
-def _concat_flat_kernel(vec, dtype, n, per_thread, resident):
+def _concat_flat_kernel(vec, dtype, n, per_thread, resident, widths=None):
     """One launch of ``n`` same-dtype inputs over the flat output, viewed as ``rows * total``
     16-byte vectors cut into runs of ``_THREADS * per_thread``, one a CTA, so a warp's stores
     fill whole lines. A vector's row is its position times ``mul``, high word, shifted by
@@ -155,10 +243,17 @@ def _concat_flat_kernel(vec, dtype, n, per_thread, resident):
     Without *resident*, each input's load of a vector issues into its own registers. With it,
     for one or two inputs, a vector is one load from the address its column compare picks, and
     nvcc holds the program to *resident* CTAs an SM.
+
+    With *widths* = ``(cols, total)``, those are compiled in: the program takes no ``mul``,
+    ``shr`` or widths, and a vector's row is its position divided by the constant ``total``.
+    Rows stay dynamic.
     """
     rows = T.dynamic("rows", "int32")
-    total = T.dynamic("total", "int32")
-    cols = [T.dynamic(f"cols{k}", "int32") for k in range(n)]
+    if widths is None:
+        total = T.dynamic("total", "int32")
+        cols = [T.dynamic(f"cols{k}", "int32") for k in range(n)]
+    else:
+        cols, total = list(widths[0]), widths[1]
     offset = [0]
     for k in range(n):
         offset.append(offset[k] + cols[k])
@@ -181,6 +276,65 @@ def _concat_flat_kernel(vec, dtype, n, per_thread, resident):
             for v in T.vectorized(vec):
                 value[v] = held[u, v]
 
+    @T.macro
+    def copy(out, x0, x1, x2, x3, bx, mul, shr):
+        row = T.alloc_local((per_thread,), "int32")
+        col = T.alloc_local((per_thread,), "int32")
+        for u in T.unroll(per_thread):
+            g = (bx * per_thread + u) * _THREADS + T.get_thread_binding()
+            row[u] = _row_of(g, mul, shr) if widths is None else g // total
+            col[u] = g - row[u] * total
+        # Every read of the thread issues before its first write.
+        if resident is not None:
+            # The address pick below reads input 1 for every column past input 0.
+            assert n <= 2, f"the held program copies one or two inputs, got {n}"
+            T.annotate_min_blocks_per_sm(resident)
+            held = T.alloc_local((per_thread, vec), dtype)
+            for u in T.unroll(per_thread):
+                if row[u] < rows:
+                    T.call_extern(
+                        "handle",
+                        "tileops::load16_evict_last",
+                        T.address_of(held[u, 0]),
+                        T.address_of(x0[row[u], col[u], 0])
+                        if n == 1
+                        else T.if_then_else(
+                            col[u] < offset[1],
+                            T.address_of(x0[row[u], col[u], 0]),
+                            T.address_of(x1[row[u], col[u] - offset[1], 0]),
+                        ),
+                    )
+            for u in T.unroll(per_thread):
+                if row[u] < rows:
+                    T.stg128(out[row[u], col[u], 0:vec], T.reinterpret(held[u, 0:vec], "uint32x4"))
+        else:
+            # One register array an input: the loads of a vector's inputs, of which one
+            # reads, write different registers and issue together.
+            held0 = T.alloc_local((per_thread, vec), dtype)
+            held1 = T.alloc_local((per_thread, vec), dtype)
+            held2 = T.alloc_local((per_thread, vec), dtype)
+            held3 = T.alloc_local((per_thread, vec), dtype)
+            value = T.alloc_local((vec,), dtype)
+            for u in T.unroll(per_thread):
+                if row[u] < rows:
+                    load(x0, 0, held0, u, row[u], col[u])
+                    if n > 1:
+                        load(x1, 1, held1, u, row[u], col[u])
+                    if n > 2:
+                        load(x2, 2, held2, u, row[u], col[u])
+                    if n > 3:
+                        load(x3, 3, held3, u, row[u], col[u])
+            for u in T.unroll(per_thread):
+                if row[u] < rows:
+                    pick(0, held0, value, u, col[u])
+                    if n > 1:
+                        pick(1, held1, value, u, col[u])
+                    if n > 2:
+                        pick(2, held2, value, u, col[u])
+                    if n > 3:
+                        pick(3, held3, value, u, col[u])
+                    T.stg128(out[row[u], col[u], 0:vec], T.reinterpret(value[0:vec], "uint32x4"))
+
     @T.prim_func
     def concat(
         out: T.Tensor((rows, total, vec), dtype),  # type: ignore
@@ -192,69 +346,21 @@ def _concat_flat_kernel(vec, dtype, n, per_thread, resident):
         x3: slot(3) = None,  # type: ignore
     ):
         with T.Kernel(T.ceildiv(rows * total, _THREADS * per_thread), threads=_THREADS) as bx:
-            row = T.alloc_local((per_thread,), "int32")
-            col = T.alloc_local((per_thread,), "int32")
-            for u in T.unroll(per_thread):
-                g = (bx * per_thread + u) * _THREADS + T.get_thread_binding()
-                row[u] = _row_of(g, mul, shr)
-                col[u] = g - row[u] * total
-            # Every read of the thread issues before its first write.
-            if resident is not None:
-                # The address pick below reads input 1 for every column past input 0.
-                assert n <= 2, f"the held program copies one or two inputs, got {n}"
-                T.annotate_min_blocks_per_sm(resident)
-                held = T.alloc_local((per_thread, vec), dtype)
-                for u in T.unroll(per_thread):
-                    if row[u] < rows:
-                        T.call_extern(
-                            "handle",
-                            "tileops::load16_evict_last",
-                            T.address_of(held[u, 0]),
-                            T.address_of(x0[row[u], col[u], 0])
-                            if n == 1
-                            else T.if_then_else(
-                                col[u] < offset[1],
-                                T.address_of(x0[row[u], col[u], 0]),
-                                T.address_of(x1[row[u], col[u] - offset[1], 0]),
-                            ),
-                        )
-                for u in T.unroll(per_thread):
-                    if row[u] < rows:
-                        T.stg128(
-                            out[row[u], col[u], 0:vec], T.reinterpret(held[u, 0:vec], "uint32x4")
-                        )
-            else:
-                # One register array an input: the loads of a vector's inputs, of which one
-                # reads, write different registers and issue together.
-                held0 = T.alloc_local((per_thread, vec), dtype)
-                held1 = T.alloc_local((per_thread, vec), dtype)
-                held2 = T.alloc_local((per_thread, vec), dtype)
-                held3 = T.alloc_local((per_thread, vec), dtype)
-                value = T.alloc_local((vec,), dtype)
-                for u in T.unroll(per_thread):
-                    if row[u] < rows:
-                        load(x0, 0, held0, u, row[u], col[u])
-                        if n > 1:
-                            load(x1, 1, held1, u, row[u], col[u])
-                        if n > 2:
-                            load(x2, 2, held2, u, row[u], col[u])
-                        if n > 3:
-                            load(x3, 3, held3, u, row[u], col[u])
-                for u in T.unroll(per_thread):
-                    if row[u] < rows:
-                        pick(0, held0, value, u, col[u])
-                        if n > 1:
-                            pick(1, held1, value, u, col[u])
-                        if n > 2:
-                            pick(2, held2, value, u, col[u])
-                        if n > 3:
-                            pick(3, held3, value, u, col[u])
-                        T.stg128(
-                            out[row[u], col[u], 0:vec], T.reinterpret(value[0:vec], "uint32x4")
-                        )
+            copy(out, x0, x1, x2, x3, bx, mul, shr)
+
+    @T.prim_func
+    def concat_fixed(
+        out: T.Tensor((rows, total, vec), dtype),  # type: ignore
+        x0: slot(0),  # type: ignore
+        x1: slot(1) = None,  # type: ignore
+        x2: slot(2) = None,  # type: ignore
+        x3: slot(3) = None,  # type: ignore
+    ):
+        with T.Kernel(T.ceildiv(rows * total, _THREADS * per_thread), threads=_THREADS) as bx:
+            copy(out, x0, x1, x2, x3, bx, 0, 0)
 
     return tilelang.compile(
-        concat,
+        concat if widths is None else concat_fixed,
         out_idx=[],
         compile_flags=csrc_include("streaming_load.h"),
         # Every access is inside its tensor by the row and column compares.
@@ -432,9 +538,18 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         self.dim, self.vec, self.dtypes, self.dtype = dim, vec, dtypes, out_dtype
         self.init_config()
 
-    def _compile(self, cfg: dict, dtypes: tuple[str, ...], per_thread: tuple[int, ...]):
-        """The program of a launch whose inputs have *dtypes* and *per_thread* vectors."""
-        return _concat_kernel(self.vec, dtypes, self.dtype_str, per_thread)
+    def _compile(
+        self,
+        cfg: dict,
+        dtypes: tuple[str, ...],
+        per_thread: tuple[int, ...],
+        widths: tuple[tuple[int, ...], int, int] | None = None,
+        index: str = "int64",
+    ):
+        """The program of a launch whose inputs have *dtypes* and *per_thread* vectors; with
+        *widths* = ``(cols, total, base)``, those are compiled in, and element offsets are
+        computed in *index*."""
+        return _concat_kernel(self.vec, dtypes, self.dtype_str, per_thread, widths, index)
 
     def _compile_widen(self, cfg: dict, f16: tuple[bool, ...], evict_last: bool):
         """The program of one launch of 16-bit inputs widened into float32.
@@ -444,15 +559,25 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         """
         return _concat_widen_kernel(f16, evict_last)
 
-    def _compile_flat(self, cfg: dict, inputs: int, per_thread: int, resident: int | None):
-        """The program of one launch of *inputs* inputs over the flat output."""
-        return _concat_flat_kernel(self.vec, self.dtype_str, inputs, per_thread, resident)
+    def _compile_flat(
+        self,
+        cfg: dict,
+        inputs: int,
+        per_thread: int,
+        resident: int | None,
+        widths: tuple[tuple[int, ...], int] | None = None,
+    ):
+        """The program of one launch of *inputs* inputs over the flat output; with *widths* =
+        ``(cols, total)``, those are compiled in."""
+        return _concat_flat_kernel(self.vec, self.dtype_str, inputs, per_thread, resident, widths)
 
     def forward(self, tensors: list[torch.Tensor]) -> torch.Tensor:
         shape = list(tensors[0].shape)
         shape[self.dim] = sum(t.shape[self.dim] for t in tensors)
         out = torch.empty(shape, dtype=self.dtype, device=tensors[0].device)
         rows = math.prod(shape[: self.dim])
+        # A 1-D concat joins token counts, so only a later dimension compiles widths in.
+        last_dim = len(shape) > 1 and self.dim % len(shape) == len(shape) - 1
         widths = [math.prod(t.shape[self.dim :]) // self.vec for t in tensors]
         flat = out.view(rows, sum(widths), self.vec)
         views = [t.view(rows, w, self.vec) for t, w in zip(tensors, widths, strict=True)]
@@ -518,9 +643,17 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
             runs = [-(-rows * total // (_THREADS * p)) for p in (per_thread, 2 * per_thread)]
             if len(present) <= 2 and runs[0] > wave >= runs[1]:
                 per_thread, resident = 2 * per_thread, resident_ctas
-            self.program(self._compile_flat, len(present), per_thread, resident)(
-                flat, *_row_divisor(total), *(views[j] for j in present)
-            )
+            if last_dim:
+                # Along the last dimension the widths are fixed by the model's layers: compiled
+                # in, a vector's row and input take constant divides and compares.
+                fixed = (tuple(widths[j] for j in present), total)
+                self.program(self._compile_flat, len(present), per_thread, resident, fixed)(
+                    flat, *(views[j] for j in present)
+                )
+            else:
+                self.program(self._compile_flat, len(present), per_thread, resident)(
+                    flat, *_row_divisor(total), *(views[j] for j in present)
+                )
             return out
         # A launch covers at most MAX_GRID_YZ_BLOCKS rows, the grid's y extent.
         for first in range(0, rows, MAX_GRID_YZ_BLOCKS):
@@ -534,22 +667,104 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                         for j, p in zip(group, per, strict=True)
                     )
 
-                # Double every input's vectors a thread while the launch has more CTAs than SMs
-                # and doubling removes CTAs: up to 16 bytes in flight past one resident wave, up
-                # to eight vectors (32 registers of data) within one.
+                def slots(per: list[int], group=group) -> int:
+                    # The CTAs an SM holds at once: the thread limit's count, or fewer where a
+                    # thread's data alone takes its share of the register file at that count,
+                    # since ptxas then allocates at least one step of registers more. An
+                    # estimate calibrated with _CROWDED, not the compiled program's registers:
+                    # it counts the largest input's data, while the compiled-width program,
+                    # which reads every input before its first write, holds all of them.
+                    held = max(
+                        p * self.vec * self.dtypes[j].itemsize // 4
+                        for j, p in zip(group, per, strict=True)
+                    )
+                    # The registers a thread gets at the thread limit's count of CTAs.
+                    share = target.regs_per_sm // target.threads_per_sm
+                    if held < share:
+                        return resident_ctas
+                    return target.regs_per_sm // ((share + _REGISTER_STEP) * _THREADS)
+
+                def busiest(per: list[int], group=group, rows: int = last - first) -> float:
+                    # Seconds of the SM that receives the most: its bytes read and written at
+                    # its share of HBM, or its bytes read at the rate its reads in flight
+                    # sustain (Little's law), whichever is longer, plus the starts of its CTAs.
+                    sizes = []  # (bytes read, bytes read and written) of each CTA of a row
+                    for j, p in zip(group, per, strict=True):
+                        read = self.vec * self.dtypes[j].itemsize
+                        moved = read + self.vec * self.dtype.itemsize
+                        full, tail = divmod(widths[j], _THREADS * p)
+                        sizes += [(_THREADS * p * read, _THREADS * p * moved)] * full
+                        sizes += [(tail * read, tail * moved)] * (tail > 0)
+                    count, big = rows * len(sizes), max(sizes, key=lambda size: size[1])
+                    on_sm = -(-count // target.sm_count)
+                    held = slots(per)
+                    if count <= target.sm_count * held:
+                        # Held at once: an SM may receive only the largest CTAs.
+                        read, moved = on_sm * big[0], on_sm * big[1]
+                    else:
+                        # Finished slots take further CTAs: an even share and one CTA more.
+                        read = rows * sum(size[0] for size in sizes) / target.sm_count + big[0]
+                        moved = rows * sum(size[1] for size in sizes) / target.sm_count + big[1]
+                    reads = (
+                        min(held, on_sm)
+                        * _THREADS
+                        * max(
+                            p * self.vec * self.dtypes[j].itemsize
+                            for j, p in zip(group, per, strict=True)
+                        )
+                    )
+                    seconds = max(
+                        moved * target.sm_count / target.hbm_rate,
+                        read * target.hbm_latency / reads,
+                    )
+                    return seconds + on_sm * target.cta_interval
+
+                def crowded(per: list[int]) -> bool:
+                    # Held at once past _CROWDED of every SM's thread slots.
+                    count = ctas(per)
+                    return count <= target.sm_count * slots(per) and count > _CROWDED * wave
+
+                # A device whose profile holds these facts chooses by the busiest SM.
+                facts = (target.threads_per_sm, target.hbm_rate, target.hbm_latency)
+                modeled = all(facts) and bool(target.cta_interval)
+                # The counts c1's doublings pass: double every input's vectors a thread while
+                # the launch has more CTAs than SMs and doubling removes CTAs, up to 16 bytes
+                # past the CTAs the thread limit admits on the device at once. A modeled device
+                # doubles up to eight vectors where the launch at eight is within that count.
                 per = [1] * len(group)
+                passed = [per]
+                reach = modeled and ctas([8] * len(group)) <= wave
                 while (now := ctas(per)) > target.sm_count:
                     grown = [
-                        min(2 * p, most[j] if now > wave else 8)
+                        min(2 * p, most[j] if now > wave and not reach else 8)
                         for j, p in zip(group, per, strict=True)
                     ]
                     if ctas(grown) >= now:
                         break
                     per = grown
+                    passed.append(per)
+                # Of those, the count whose busiest SM finishes first; the most vectors on a tie.
+                # A device without these facts keeps the last count passed.
+                if modeled:
+                    kept = [p for p in passed if not crowded(p)] or passed
+                    per = min(reversed(kept), key=busiest)
                 per_thread = tuple(per)
-                self.program(self._compile, kinds, per_thread)(
-                    flat[first:last],
-                    sum(widths[: group[0]]),
-                    *(views[j][first:last] for j in group),
-                )
+                base = sum(widths[: group[0]])
+                if last_dim:
+                    # Along the last dimension the widths are fixed by the model's layers:
+                    # compiled in, they leave the CTA's input to a compare of its tile.
+                    fixed = (tuple(widths[j] for j in group), total, base)
+                    # Element offsets in int32 while the launch's output holds fewer elements.
+                    index = "int32" if flat[first:last].numel() < 2**31 else "int64"
+                    self.program(self._compile, kinds, per_thread, fixed, index)(
+                        flat[first:last].view(-1),
+                        last - first,
+                        *(views[j][first:last].view(-1) for j in group),
+                    )
+                else:
+                    # Along an earlier dimension the widths hold the token count: runtime sizes,
+                    # so serving builds no program a step.
+                    self.program(self._compile, kinds, per_thread)(
+                        flat[first:last], base, *(views[j][first:last] for j in group)
+                    )
         return out

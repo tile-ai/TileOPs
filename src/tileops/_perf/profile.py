@@ -20,7 +20,14 @@ def _coerce_numeric_strings(obj, key=None):
     float syntax. Only the values of the keys below convert, so a string field such as
     ``compute_capability`` stays a string.
     """
-    numeric_keys = ("theoretical", "calibration", "calibration_sustained", "calibration_burst")
+    numeric_keys = (
+        "theoretical",
+        "calibration",
+        "calibration_sustained",
+        "calibration_burst",
+        "latency",
+        "cta_interval",
+    )
     if isinstance(obj, dict):
         return {k: _coerce_numeric_strings(v, key=k) for k, v in obj.items()}
     if isinstance(obj, str) and key in numeric_keys:

@@ -17,6 +17,11 @@ hbm:
   theoretical: 4800e9        # bytes/s, spec sheet
   calibration: 0.9380        # = max(calibration_mixes)
   calibration_mixes: {copy: 0.8183, triad: 0.8427, read: 0.9380, write: 0.8926}
+  # The DRAM round trip at low load, by Little's law: a persistent copy kernel, one CTA of
+  # 128 threads an SM, each thread loading one 16-byte vector before storing it, so every
+  # SM holds 2 KB of reads in flight; 512 MiB each way, best of 6 CUDA-event runs,
+  # clocks unlocked. Moves 1.021 TB/s read + write: 2 KB / (1.021e12 / 2 / 132) B/s.
+  latency: 0.53e-6           # s
 
 # From benchmarks/hardware/launch/launch_latency.py: the busy time one more dependent
 # kernel launch adds to a program. One-block kernels chained one to five deep, timed as
@@ -24,6 +29,10 @@ hbm:
 # calls); the median of 20 steps over 5 runs, steps 0.83-1.06 us, clocks unlocked.
 launch:
   latency: 0.928e-6          # s
+  # The time between CTA starts on one SM: an empty 128-thread kernel over grids of 64, 256,
+  # 1024 and 4096 CTAs an SM, best of 6 CUDA-event runs, clocks unlocked; the per-CTA time
+  # an SM falls to 85.2 ns at 1024 and 82.0 ns at 4096 CTAs an SM.
+  cta_interval: 82e-9        # s
 
 cuda_core:
   fp32:

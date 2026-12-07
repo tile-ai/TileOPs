@@ -40,16 +40,22 @@ class CudaFacts(NamedTuple):
     tensor_core_rates: "tuple[tuple[str, float], ...]"
     hbm_rate: float
     launch_latency: float
+    # The profile's DRAM round trip at low load and the time between CTA starts on one SM,
+    # in seconds; zero for a device without them.
+    hbm_latency: float
+    cta_interval: float
 
 
-def _profile_rates(device_name: str) -> "tuple[tuple[tuple[str, float], ...], float, float]":
-    """The ``tensor_core_rates``, ``hbm_rate`` and ``launch_latency`` of *device_name*'s GPU
-    profile; empty and zero without one."""
+def _profile_rates(
+    device_name: str,
+) -> "tuple[tuple[tuple[str, float], ...], float, float, float, float]":
+    """The ``tensor_core_rates``, ``hbm_rate``, ``launch_latency``, ``hbm_latency`` and
+    ``cta_interval`` of *device_name*'s GPU profile; empty and zero without one."""
     from tileops._perf import find_profile
 
     profile = find_profile(device_name)
     if profile is None:
-        return (), 0.0, 0.0
+        return (), 0.0, 0.0, 0.0, 0.0
     rates = tuple(
         sorted(
             (dtype, float(section["effective"]))
@@ -58,8 +64,11 @@ def _profile_rates(device_name: str) -> "tuple[tuple[tuple[str, float], ...], fl
         )
     )
     hbm = float((profile.get("hbm") or {}).get("effective", 0.0))
-    latency = float((profile.get("launch") or {}).get("latency", 0.0))
-    return rates, hbm, latency
+    launch = profile.get("launch") or {}
+    latency = float(launch.get("latency", 0.0))
+    hbm_latency = float((profile.get("hbm") or {}).get("latency", 0.0))
+    cta_interval = float(launch.get("cta_interval", 0.0))
+    return rates, hbm, latency, hbm_latency, cta_interval
 
 
 # Cached per device index, never process-wide: one process may drive several cards, and
@@ -70,7 +79,7 @@ def _device_facts(index: int) -> CudaFacts:
     major, minor = torch.cuda.get_device_capability(index)
     props = torch.cuda.get_device_properties(index)
     name = torch.cuda.get_device_name(index)
-    tensor_core_rates, hbm_rate, launch_latency = _profile_rates(name)
+    tensor_core_rates, hbm_rate, launch_latency, hbm_latency, cta_interval = _profile_rates(name)
     return CudaFacts(
         arch=major * 10 + minor,
         calibration=calibration_key(name),
@@ -83,6 +92,8 @@ def _device_facts(index: int) -> CudaFacts:
         tensor_core_rates=tensor_core_rates,
         hbm_rate=hbm_rate,
         launch_latency=launch_latency,
+        hbm_latency=hbm_latency,
+        cta_interval=cta_interval,
     )
 
 

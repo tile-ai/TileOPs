@@ -12,6 +12,7 @@ __all__ = [
     "load16",
     "load16_evict_first",
     "load16_evict_last",
+    "load16_evict_last_if",
     "load_evict_first",
     "load_evict_last",
 ]
@@ -36,6 +37,19 @@ def load16_evict_last(dst, slot, src, at):
     """Read into local *dst*, evict-last in L2."""
     T.call_extern(
         "handle", "tileops::load16_evict_last", T.address_of(dst[slot]), T.address_of(src[at])
+    )
+
+
+@T.macro
+def load16_evict_last_if(dst, slot, src, at, pred):
+    """Read into local *dst*, evict-last in L2, where *pred* holds, else zeros; the predicate
+    guards the PTX load instruction."""
+    T.call_extern(
+        "handle",
+        "tileops::load16_evict_last_if",
+        T.address_of(dst[slot]),
+        T.address_of(src[at]),
+        pred,
     )
 
 
