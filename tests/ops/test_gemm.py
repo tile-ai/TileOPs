@@ -597,6 +597,10 @@ class GEMMW4A8Fixture(FixtureBase):
                 pytest.param(33, 16, 128, marks=pytest.mark.full, id="full-w4a8-m33-n16-k128"),
                 pytest.param(80, 80, 384, marks=pytest.mark.full, id="full-w4a8-m80-n80-k384"),
                 pytest.param(96, 96, 640, marks=pytest.mark.full, id="full-w4a8-m96-n96-k640"),
+                # A 6-stage CTA past twice its stage count: wraps the slot and flips the phase.
+                pytest.param(
+                    128, 16896, 3712, marks=pytest.mark.full, id="full-w4a8-m128-six-stage-wrap"
+                ),
                 pytest.param(64, 112, 384, marks=pytest.mark.full, id="full-w4a8-m64-n112-k384"),
                 # N a multiple of 64 but not of 128.
                 pytest.param(64, 192, 384, marks=pytest.mark.full, id="full-w4a8-m64-n192-k384"),

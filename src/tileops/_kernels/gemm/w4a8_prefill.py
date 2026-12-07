@@ -317,6 +317,28 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 seg[3] = -1
                 seg[4] = 0
 
+        # Stage and phase of pipeline step i, a counter that starts at zero. A stage count that
+        # is not a power of two divides unsigned, which skips the sign fixups of a signed division.
+        # A power-of-two count keeps the signed form: unsigned measured up to 7% slower there.
+        pow2_stages = num_stages & (num_stages - 1) == 0
+
+        def stage_slot(i):
+            if pow2_stages:
+                return i % num_stages
+            return T.Cast("int32", T.Cast("uint32", i) % T.uint32(num_stages))
+
+        def stage_phase(i):
+            if pow2_stages:
+                return (i // num_stages) & 1
+            return T.Cast("int32", (T.Cast("uint32", i) // T.uint32(num_stages)) & T.uint32(1))
+
+        def prev_slot(i):
+            # Stage of step i - 1.
+            if pow2_stages:
+                return (i + num_stages - 1) % num_stages
+            slot = stage_slot(i)
+            return T.if_then_else(slot == 0, num_stages - 1, slot - 1)
+
         @T.macro
         def release_stage(empty, ci):
             # Frees the stage step ci - 1 read, across the cluster when the activation is shared.
@@ -324,10 +346,10 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 T.call_extern(
                     "handle",
                     arrive_cluster,
-                    T.address_of(empty[(ci + num_stages - 1) % num_stages]),
+                    T.address_of(empty[prev_slot(ci)]),
                 )
             else:
-                T.barrier_arrive(empty[(ci + num_stages - 1) % num_stages])
+                T.barrier_arrive(empty[prev_slot(ci)])
 
         @T.macro
         def count_partials(take, flag_s, cnt, wsi, parts, tx):
@@ -352,8 +374,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         @T.macro
         def k_step(kk, a_cur, a_prev, ops, ci, kfirst):
             acc, a_s, w_s, tab_s, full, empty, wg, tx, hs = ops
-            slot = ci % num_stages
-            T.barrier_wait(full[slot], (ci // num_stages) & 1)
+            slot = stage_slot(ci)
+            T.barrier_wait(full[slot], stage_phase(ci))
             # The helper writes registers, but only reads shared weights, tables
             # and activations. The activation pointer spans the ring because its
             # stage offset is passed separately.
@@ -457,8 +479,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                             m0 = mt[0] * block_m
                             rb0 = (nt[0] * cluster + rank) * LAYOUT.consumer_warpgroups
                             for kk in T.serial(seg[1], seg[2]):
-                                slot = p_idx % num_stages
-                                T.barrier_wait(empty[slot], ((p_idx // num_stages) & 1) ^ 1)
+                                slot = stage_slot(p_idx)
+                                T.barrier_wait(empty[slot], stage_phase(p_idx) ^ 1)
                                 # Queue packed weights first; publish the stage only after
                                 # both weight and activation requests have been issued.
                                 if ragged:
@@ -570,10 +592,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                 for kq in T.serial((seg[2] - seg[1] + depth - 1) // depth):
                                     for d in T.unroll(depth, explicit=True):
                                         if seg[1] + depth * kq + d < seg[2]:
-                                            slot = p_idx % num_stages
-                                            T.barrier_wait(
-                                                empty[slot], ((p_idx // num_stages) & 1) ^ 1
-                                            )
+                                            slot = stage_slot(p_idx)
+                                            T.barrier_wait(empty[slot], stage_phase(p_idx) ^ 1)
                                             T.call_extern(
                                                 "handle",
                                                 "tileops::w4a8_ring_tables",
@@ -599,8 +619,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                             p_idx = p_idx + 1
                             else:
                                 for kk in T.serial(seg[1], seg[2]):
-                                    slot = p_idx % num_stages
-                                    T.barrier_wait(empty[slot], ((p_idx // num_stages) & 1) ^ 1)
+                                    slot = stage_slot(p_idx)
+                                    T.barrier_wait(empty[slot], stage_phase(p_idx) ^ 1)
                                     T.call_extern(
                                         "handle",
                                         "tileops::w4a8_ring_tables",
