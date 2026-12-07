@@ -200,12 +200,16 @@ def _rope_cos_sin_kernel(
                 sn = T.alloc_local([vec], sin_dtype)
                 units = tokens * token_items
                 item = T.Cast("int64", bx) * threads + T.get_thread_binding()
-                token = item // token_items
-                group = T.Cast("int32", item % token_items) // head_units
-                slot = T.Cast("int32", item % token_items) % head_units
-                # Whole blocks of a token's units make the grid exact; programs of several heads a
-                # thread keep the check.
-                if (per_thread == 1 and token_items % threads == 0) or item < units:
+                # Whole blocks of a token's units make the grid exact. Otherwise a one-head thread
+                # past the units loads the last unit and stores nothing, so its loads wait on no
+                # check; programs of several heads a thread keep the check ahead of the loads.
+                exact = per_thread == 1 and token_items % threads == 0
+                clamped = per_thread == 1 and not exact
+                at = T.min(item, units - 1) if clamped else item
+                token = at // token_items
+                group = T.Cast("int32", at % token_items) // head_units
+                slot = T.Cast("int32", at % token_items) % head_units
+                if exact or clamped or item < units:
                     # Packed x has no sequence stride, so its address needs no search.
                     if seqlens_dtype is not None:
                         x_token = token * qs
@@ -293,10 +297,11 @@ def _rope_cos_sin_kernel(
                                     c = T.Cast("float32", cs[p])
                                     sv = T.Cast("float32", sn[p])
                                     _rotate_pair(v, a, v, e, c, sv)
-                                for j in T.vectorized(vec):
-                                    y[y_at + (low + j) * pc] = v[2 * k * vec + j]
-                                for j in T.vectorized(vec):
-                                    y[y_at + (high + j) * pc] = v[(2 * k + 1) * vec + j]
+                                if not clamped or item < units:
+                                    for j in T.vectorized(vec):
+                                        y[y_at + (low + j) * pc] = v[2 * k * vec + j]
+                                    for j in T.vectorized(vec):
+                                        y[y_at + (high + j) * pc] = v[(2 * k + 1) * vec + j]
                     elif not inplace:
                         kept = rotary + (slot - rot_units) * vec
                         for k in T.unroll(per_thread):
@@ -305,8 +310,9 @@ def _rope_cos_sin_kernel(
                                 y_at = (y_token + (k * groups + group) * ph) * vec
                                 for j in T.vectorized(vec):
                                     v[j] = x[x_at + (kept + j) * qc]
-                                for j in T.vectorized(vec):
-                                    y[y_at + (kept + j) * pc] = v[j]
+                                if not clamped or item < units:
+                                    for j in T.vectorized(vec):
+                                        y[y_at + (kept + j) * pc] = v[j]
 
         # One entry point per form of cu_seqlens and seqlen_offsets. In place, the rotation writes
         # through x, so x is not read as read-only data (ld.global.nc) while it is written.
