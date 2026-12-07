@@ -493,14 +493,14 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         head_units = call.rotary_half // vec + copied // vec
         tokens = x.shape[0] if packed else x.shape[0] * x.shape[1]
         # One head a thread where the units fill at most half the resident threads, as in
-        # `_RoPEPositionsKernel._shape`. A dense call whose every unit already moves two
-        # full-width vectors (a rotated low and high half, no copied columns) also takes one
-        # head once its units outnumber the resident threads: a second head then only
-        # lengthens each thread's wait on its loads. Up to that count, two heads halve the
-        # grid the resident blocks must hold. A packed thread's search for its sequence is
-        # shared by its heads, so packed calls keep two.
+        # `_RoPEPositionsKernel._shape`. A call whose every unit already moves two full-width
+        # vectors (a rotated low and high half, no copied columns), dense or packed, also takes
+        # one head once its units outnumber the resident threads: a second head then only
+        # lengthens each thread's wait on its loads, more than a packed thread's search for its
+        # sequence saves by serving two heads. Up to that count, two heads halve the grid the
+        # resident blocks must hold.
         units = tokens * call.heads * head_units
-        full = not packed and vec == lanes and copied == 0
+        full = vec == lanes and copied == 0
         target = self.build_target
         resident = target.sm_count * target.threads_per_sm
         wide = 2 * units <= resident or (full and units > resident)
