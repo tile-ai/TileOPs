@@ -85,8 +85,6 @@ def _top_p_mask_kernel(
     sign_bit = 31
 
     headers = ("streaming_load.h",)
-    if parts > 1:
-        headers += ("row_barrier.h",)
     if fixed:
         headers += ("fixed_add.h",)
 
@@ -137,6 +135,30 @@ def _top_p_mask_kernel(
                             bins[T.cast((key - base[0]) >> step[0], "int32"), lane],
                             T.exp2((value - row_max[0]) * T.float32(LOG2E)),
                         )
+
+        @T.macro
+        def row_barrier(counter, leader):
+            """Meet the ``parts`` blocks that share ``counter``, as cooperative groups' grid
+            barrier meets a whole grid.
+
+            Every block adds 1, except the ``leader``, which adds 2^31 - (parts - 1), so the
+            counter's top bit flips once all have arrived and its low bits return to where
+            they were. A counter left with zero low bits therefore serves every later barrier
+            and launch. Every one of the blocks must be resident, as a cooperative launch
+            keeps them.
+            """
+            tx = T.get_thread_binding()
+            T.sync_threads()
+            if tx == 0:
+                before = T.atomic_add(
+                    counter,
+                    T.if_then_else(leader, T.int32(2**31 - (parts - 1)), T.int32(1)),
+                    memory_order="release",
+                    return_prev=True,
+                )
+                while (before ^ T.atomic_load(counter, memory_order="acquire")) >= 0:
+                    T.evaluate(0)
+            T.sync_threads()
 
         @T.macro
         def clear_bins(bins, width: int):
@@ -359,13 +381,7 @@ def _top_p_mask_kernel(
                                     )
                         # The maximum's grid barrier makes the launch cooperative, so every block
                         # this barrier waits for is resident.
-                        T.call_extern(
-                            "handle",
-                            "tileops::row_barrier",
-                            T.address_of(arrived[line]),
-                            parts,
-                            bx % parts == 0,
-                        )
+                        row_barrier(arrived[line], bx % parts == 0)
                         # The row's totals load while the block clears its copies for the next
                         # pass; the barrier after them orders the clear before the next add.
                         if tx < search_bins:
