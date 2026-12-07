@@ -18,7 +18,7 @@ def claim_work(Sched, lane, work):
 def release_work(Sched, lane, num_ctas):
     """Record this CTA's completion; the last CTA resets the scheduler for the next launch."""
     if lane == 0:
-        finished = T.atomic_add(Sched[1], 1, return_prev=True)
+        finished = T.atomic_add(Sched[1], 1, memory_order="acq_rel", return_prev=True)
         if finished == num_ctas - 1:
             Sched[0] = 0
             Sched[1] = 0

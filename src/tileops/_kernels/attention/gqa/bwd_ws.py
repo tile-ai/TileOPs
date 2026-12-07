@@ -11,7 +11,7 @@ from tileops._kernels.attention.call_spec import (
     GQABwdInterface,
 )
 from tileops._kernels.attention.gqa.bwd import _GQABwdBase
-from tileops._kernels.attention.ws_schedule import claim_work
+from tileops._kernels.attention.ws_schedule import claim_work, release_work
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
@@ -686,12 +686,7 @@ def _gqa_bwd_ws_kernel(
                         tx,
                     )
                 T.sync_threads()
-                # The last CTA out zeroes the counters, so every launch finds them zeroed.
-                if tx == 0:
-                    retired = T.atomic_add(sched[1], 1, memory_order="acq_rel", return_prev=True)
-                    if retired == ctas - 1:
-                        sched[0] = 0
-                        sched[1] = 0
+                release_work(sched, tx, ctas)
 
         return _gqa_bwd_ws_main
 

@@ -22,7 +22,7 @@ from tileops._kernels.attention.call_spec import (
     MLAVarlenBwdInterface,
 )
 from tileops._kernels.attention.mla.bwd import _delta_kernel, _MLABwdBase, packed_dense_call
-from tileops._kernels.attention.ws_schedule import claim_work
+from tileops._kernels.attention.ws_schedule import claim_work, release_work
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
@@ -745,12 +745,7 @@ def _bwd_ws_kernel(
                         dv,
                     )
                 T.sync_threads()
-                # The last CTA out zeroes the counters, so every launch finds them zeroed.
-                if tx == 0:
-                    retired = T.atomic_add(sched[1], 1, memory_order="acq_rel", return_prev=True)
-                    if retired == num_ctas - 1:
-                        sched[0] = 0
-                        sched[1] = 0
+                release_work(sched, tx, num_ctas)
 
         return _bwd_ws_main
 
