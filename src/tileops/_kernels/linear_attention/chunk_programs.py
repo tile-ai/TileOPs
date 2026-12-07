@@ -23,7 +23,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.grouped_tiling import GroupTiling
@@ -185,7 +184,6 @@ def chunk_prepare_program(
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            *(csrc_include("kda_prefill_helper.h") if centred and not single else []),
         ],
     )
     def build():
@@ -565,7 +563,7 @@ def chunk_prepare_program(
                         for j in T.Parallel(K):
                             dec[ic, ihv, j] = 1.0
                         # Uniform across the CTA: no thread may reach the body barriers.
-                        T.call_extern("handle", "tileops::kda_empty_chunk_exit")
+                        T.evaluate(T.thread_return())
                     located = locate_chunk(tiling, T.min(ic, live - 1), cu_seqlens, tile_cum)
                     bos = located[0]
                     rows = T.if_then_else(ic < live, T.min(BT, located[1] - bos), 0)
