@@ -11,6 +11,7 @@ from tileops._kernels.attention.call_spec import (
     GQABwdInterface,
 )
 from tileops._kernels.attention.gqa.bwd import _GQABwdBase
+from tileops._kernels.attention.ws_schedule import claim_work
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
@@ -69,7 +70,7 @@ def _gqa_bwd_ws_kernel(
         },
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("tile_claim.h", "wgmma_rows.h", "bulk_zero.h", "dq_landing.h"),
+            *csrc_include("wgmma_rows.h", "bulk_zero.h", "dq_landing.h"),
         ],
     )
     def _gqa_bwd_ws_func() -> Callable:
@@ -157,6 +158,7 @@ def _gqa_bwd_ws_kernel(
                         # Every addition into this head from this key block has landed.
                         if tx == 32 * (w + 1):
                             T.tma_store_wait(0, read=False)
+                            # T.atomic_add drops release order unless return_prev turns red into atom.
                             T.call_extern(
                                 "handle",
                                 "tileops::count_landed_head",
@@ -518,6 +520,7 @@ def _gqa_bwd_ws_kernel(
                         if tx == 0:
                             tile_s[2] = sched[2]
                         tcur = T.alloc_var("int32", init=bid)
+                        claimed = T.alloc_local([1], "int32")
                         ti = T.alloc_var("int32", init=0)
                         g = T.alloc_var("int32", init=0)
                         while tcur < n_tiles:
@@ -575,9 +578,8 @@ def _gqa_bwd_ws_kernel(
                                     )
                                     T.barrier_arrive(do_full[slot])
                                     g = g + 1
-                            tcur = T.call_extern(
-                                "int32", "tileops::claim_tile", T.access_ptr(sched[0], "rw")
-                            )
+                            claim_work(sched, tx, claimed)
+                            tcur = claimed[0] + ctas
                             ti = ti + 1
                         # An out-of-range tile tells every role the list is done.
                         T.barrier_wait(tile_empty[ti & 1], ((ti >> 1) + 1) & 1)
@@ -684,8 +686,12 @@ def _gqa_bwd_ws_kernel(
                         tx,
                     )
                 T.sync_threads()
+                # The last CTA out zeroes the counters, so every launch finds them zeroed.
                 if tx == 0:
-                    T.call_extern("handle", "tileops::retire", T.access_ptr(sched[0], "rw"))
+                    retired = T.atomic_add(sched[1], 1, memory_order="acq_rel", return_prev=True)
+                    if retired == ctas - 1:
+                        sched[0] = 0
+                        sched[1] = 0
 
         return _gqa_bwd_ws_main
 
@@ -709,7 +715,7 @@ def _gqa_bwd_ws_post_kernel(
     # Both dQ writers of every key block count each head once.
     need = 2 * (seq_len // block_m)
 
-    @tilelang.jit(compile_flags=csrc_include("dq_landing.h"))
+    @tilelang.jit
     def _gqa_bwd_ws_post_func() -> Callable:
         @T.prim_func
         def _gqa_bwd_ws_post(
@@ -729,8 +735,9 @@ def _gqa_bwd_ws_post_kernel(
                 par = sched[2]
                 tx = T.get_thread_binding()
                 if tx == 0:
-                    landed[0] = T.call_extern(
-                        "int32", "tileops::head_landed", T.access_ptr(head_cnt[bh], "r"), need
+                    # The accumulator reads that follow see every counted addition.
+                    landed[0] = T.if_then_else(
+                        T.atomic_load(head_cnt[bh], memory_order="acquire") == need, 1, 0
                     )
                 T.sync_threads()
                 # A head the backward still adds into waits for the whole grid.
@@ -743,16 +750,17 @@ def _gqa_bwd_ws_post_kernel(
                     j = w * half_d + (r % 8) * 8 + (lane % 4) * 2 + e % 2
                     out_s[i, j] = dq_acc[par, bh, m, w, r, lane * 4 + e]
                 T.copy(out_s, dq[b, m * block_n : (m + 1) * block_n, h, :])
+                # The head's last landing CTA returns both of its counts to zero; the last
+                # head to finish flips the accumulator parity and zeroes the head count.
                 if tx == 0:
-                    T.call_extern(
-                        "handle",
-                        "tileops::count_read_block",
-                        T.access_ptr(conv_cnt[bh], "rw"),
-                        T.access_ptr(head_cnt[bh], "rw"),
-                        seq_len // block_n,
-                        T.access_ptr(sched[0], "rw"),
-                        batch * heads,
-                    )
+                    read = T.atomic_add(conv_cnt[bh], 1, return_prev=True)
+                    if read == seq_len // block_n - 1:
+                        head_cnt[bh] = 0
+                        conv_cnt[bh] = 0
+                        done = T.atomic_add(sched[3], 1, return_prev=True)
+                        if done == batch * heads - 1:
+                            sched[3] = 0
+                            sched[2] = sched[2] ^ 1
 
         return _gqa_bwd_ws_post
 
