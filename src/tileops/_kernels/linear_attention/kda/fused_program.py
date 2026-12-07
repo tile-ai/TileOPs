@@ -181,6 +181,7 @@ def fused_chunk_program(
 
         @T.macro
         def prefetch_row(x, row, head, column):
+            # TileLang exposes no prefetch.global.L2 primitive.
             T.call_extern(
                 "handle", "tileops::prefetch_l2", T.access_ptr(x[0, row, head, column], "r")
             )

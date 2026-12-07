@@ -551,6 +551,7 @@ def _make_prim_func(
                             run_col = col0 + chunk_col + run * store_run
                             for i, v in T.Parallel(wg_rows, store_run // ROW_STORE_VECTOR):
                                 if i < rows and run_col + v * ROW_STORE_VECTOR < c_cols:
+                                    # A T.vectorized copy here checks and stores each lane apart.
                                     T.call_extern(
                                         "handle",
                                         "tileops::copy16",

@@ -1105,6 +1105,7 @@ def _gemm_w4a16_kernel(
                     split_registers()
                     tx = T.get_thread_binding()
                     if tx == 0:
+                        # Also holds landing live from the start; T.alloc_barrier would not.
                         T.call_extern(
                             "handle",
                             f"tileops::w4a16_pair_init<{wg_regs}>",
@@ -1118,6 +1119,7 @@ def _gemm_w4a16_kernel(
                     slice_body(bz, tensors, buf, m_start, n_start)
                     wg = tx // 128
                     if wg == bz:
+                        # T.mbarrier_wait_parity takes only a T.alloc_barrier barrier.
                         T.call_extern(
                             "handle", "tileops::w4a16_pair_wait", T.address_of(received[0])
                         )
@@ -1271,6 +1273,7 @@ def _gemm_w4a16_kernel(
             partial of them and stages them; the other CTA sends its partial to the peer."""
             if (tx - 128) // 128 == wg:
                 if bz == wg:
+                    # T.mbarrier_wait_parity takes only a T.alloc_barrier barrier.
                     T.call_extern("handle", "tileops::w4a16_pair_wait", T.address_of(received[0]))
                     T.call_extern(
                         "handle",
@@ -1334,6 +1337,7 @@ def _gemm_w4a16_kernel(
                     tx = T.get_thread_binding()
                     if pair:
                         if tx == 0:
+                            # Also holds landing live from the start; T.alloc_barrier would not.
                             T.call_extern(
                                 "handle",
                                 f"tileops::w4a16_pair_init<{wg_regs}>",
