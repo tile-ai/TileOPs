@@ -26,10 +26,8 @@ from tileops._kernels.gemm.common import (
     narrow_grid_tile,
     native_acc_layout,
     store_tile,
-    wgmma_step,
     ws_load_stage,
     ws_mma_drain,
-    ws_mma_step,
 )
 from tileops._kernels.gemm.heuristics import int8_pingpong_grid, int8_w8a8_config
 from tileops._kernels.kernel_base import Entry, Kernel
@@ -65,18 +63,34 @@ def _row_scale_layout(rows: int, first_thread: int):
 
 
 @T.macro
-def _native_wgmma(acc, a_smem, b_smem, slot, ki, width):
-    """A ``width``-wide WGMMA over ring slot *slot*, the ring's stage stride in the helper."""
-    T.call_extern(
-        "handle",
-        "tileops::dense_wgmma_8bit_64xN<tl::DataType::kInt8, tl::DataType::kInt32, "
-        f"{width}, {a_smem.shape[2] // 128}>",
-        acc.data,
-        T.address_of(a_smem[0, 0, 0]),
-        T.address_of(b_smem[0, 0, 0]),
-        slot,
-        ki > 0,
-    )
+def _mma_step(a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, native_n: int = 0):
+    """Issue the WGMMA for ``slot``, then release ``prev`` after ``wait_wgmma(1)``; a nonzero
+    ``native_n`` uses the native-width helper."""
+    T.barrier_wait(ab_full[slot], phase)
+    if native_n:
+        T.call_extern(
+            "handle",
+            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kInt8, tl::DataType::kInt32, "
+            f"{native_n}, {a_smem.shape[2] // 128}>",
+            acc.data,
+            T.address_of(a_smem[0, 0, 0]),
+            T.address_of(b_smem[0, 0, 0]),
+            slot,
+            ki > 0,
+        )
+    else:
+        T.wgmma_gemm(
+            a_smem[slot, :, :],
+            b_smem[slot, :, :],
+            acc,
+            transpose_B=True,
+            policy=T.GemmWarpPolicy.FullRow,
+            clear_accum=(ki == 0),
+        )
+    if ki > 0:
+        T.wait_wgmma(1)
+        T.barrier_arrive(ab_empty[prev[0]])
+    prev[0] = slot
 
 
 @T.macro
@@ -316,7 +330,7 @@ def _gemm_int8_ws_kernel(
                             )
                             for ki in T.Pipelined(k_iters, num_stages=0):
                                 slot = gi_cons % num_stages
-                                ws_mma_step(
+                                _mma_step(
                                     a_smem,
                                     b_smem,
                                     ab_full,
@@ -326,7 +340,6 @@ def _gemm_int8_ws_kernel(
                                     slot,
                                     (gi_cons // num_stages) & 1,
                                     ki,
-                                    native=_native_wgmma,
                                     native_n=native_n,
                                 )
                                 gi_cons = gi_cons + 1
@@ -429,7 +442,14 @@ def _gemm_int8_pingpong_kernel(
                     ki > 0,
                 )
             else:
-                wgmma_step(a_ring, b_ring, slot, acc, ki, None, False, True)
+                T.wgmma_gemm(
+                    a_ring[slot, :, :],
+                    b_ring[slot, :, :],
+                    acc,
+                    transpose_B=True,
+                    policy=T.GemmWarpPolicy.FullRow,
+                    clear_accum=(ki == 0),
+                )
 
         @T.macro
         def store_half(c, acc, sa_f, sb_s, bias_s, c_smem, row0, n_start, bar, width):
@@ -464,28 +484,6 @@ def _gemm_int8_pingpong_kernel(
                     body(*args, block_n)
             else:
                 body(*args, block_n)
-
-        @T.macro
-        def load(a, b, a_top, a_bot, b_smem, ab_full, slot, ki, m_start, n_start, width):
-            """The producer's K step ``ki`` of a tile ``width`` columns wide."""
-            ws_load_stage(
-                a,
-                b,
-                a_top,
-                a_bot,
-                b_smem,
-                ab_full,
-                slot,
-                ki,
-                m_start,
-                n_start,
-                top_rows=half_m,
-                bot_rows=half_m,
-                half_m=half_m,
-                block_n=width,
-                block_k=block_k,
-            )
-            T.barrier_arrive(ab_full[slot])
 
         @T.macro
         def store_tile(
@@ -691,20 +689,65 @@ def _gemm_int8_pingpong_kernel(
                             for ki in T.Pipelined(k_iters, num_stages=0):
                                 slot = gi_prod % num_stages
                                 T.barrier_wait(ab_empty[slot], ((gi_prod // num_stages) & 1) ^ 1)
-                                by_width(
-                                    load,
-                                    nt,
-                                    a,
-                                    b,
-                                    a_top,
-                                    a_bot,
-                                    b_smem,
-                                    ab_full,
-                                    slot,
-                                    ki,
-                                    m_start,
-                                    n_start,
-                                )
+                                # Each width is a compile-time int of the TMA boxes.
+                                if narrow_n:
+                                    if nt[1] == 1:
+                                        ws_load_stage(
+                                            a,
+                                            b,
+                                            a_top,
+                                            a_bot,
+                                            b_smem,
+                                            ab_full,
+                                            slot,
+                                            ki,
+                                            m_start,
+                                            n_start,
+                                            top_rows=half_m,
+                                            bot_rows=half_m,
+                                            half_m=half_m,
+                                            block_n=narrow_n,
+                                            block_k=block_k,
+                                        )
+                                        T.barrier_arrive(ab_full[slot])
+                                    else:
+                                        ws_load_stage(
+                                            a,
+                                            b,
+                                            a_top,
+                                            a_bot,
+                                            b_smem,
+                                            ab_full,
+                                            slot,
+                                            ki,
+                                            m_start,
+                                            n_start,
+                                            top_rows=half_m,
+                                            bot_rows=half_m,
+                                            half_m=half_m,
+                                            block_n=block_n,
+                                            block_k=block_k,
+                                        )
+                                        T.barrier_arrive(ab_full[slot])
+                                else:
+                                    ws_load_stage(
+                                        a,
+                                        b,
+                                        a_top,
+                                        a_bot,
+                                        b_smem,
+                                        ab_full,
+                                        slot,
+                                        ki,
+                                        m_start,
+                                        n_start,
+                                        top_rows=half_m,
+                                        bot_rows=half_m,
+                                        half_m=half_m,
+                                        block_n=block_n,
+                                        block_k=block_k,
+                                    )
+                                    T.barrier_arrive(ab_full[slot])
                                 gi_prod = gi_prod + 1
                 else:
                     ring = (a_top, a_bot, b_smem, ab_full, ab_empty, turn)

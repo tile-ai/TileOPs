@@ -18,7 +18,7 @@ from tileops._kernels.attention.gqa.paged_rope_prepare import _gqa_paged_rope_pr
 from tileops._kernels.attention.online_softmax import (
     make_apply_softcap,
     make_sink_scale,
-    make_ws_online_softmax,
+    make_ws_lazy_max,
 )
 from tileops._kernels.attention.ws_schedule import claim_work, release_work, stop_consumers
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
@@ -150,14 +150,14 @@ def _gqa_paged_ws_kernel(
                 hidden = hidden | (key0 + j > position(q0, wg * half + i) + align + window_right)
             acc_s[i, j] = T.if_then_else(hidden, -T.infinity(accum), acc_s[i, j])
 
-    ws_online_softmax = make_ws_online_softmax(half, block_n, exp_scores=False)
+    ws_lazy_max = make_ws_lazy_max(half, block_n)
 
     @T.macro
     def softmax_step(acc_s, sm, smp, alpha, ss, red):
         """Fold one score tile into the running max, rescale factor, and row sums."""
         if use_softcap:
             apply_softcap(acc_s)
-        ws_online_softmax(acc_s, sm, smp, alpha, red, scale)
+        ws_lazy_max(acc_s, sm, smp, alpha, red, scale)
         for i, j in T.Parallel(half, block_n):
             maximum = T.if_then_else(sm[i] == -T.infinity(accum), 0, sm[i]) if has_window else sm[i]
             acc_s[i, j] = T.exp2(acc_s[i, j] * scale - maximum * scale)

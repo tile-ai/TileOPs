@@ -32,11 +32,77 @@ from tileops._kernels.linear_attention.gla.call_spec import PASS_CONFIGS
 from tileops._kernels.linear_attention.gla.chunk_fwd import (
     GLAChunkLaunches,
     chunk_gate_cumsum,
-    gla_chunk_update_kernel,
     gla_state_walk_kernel,
 )
 
 __all__ = ["GLAChunkBwdKernel"]
+
+
+@target_cache(maxsize=32)
+def _gla_bwd_update_kernel(
+    batch: int,
+    seq_len: int,
+    heads: int,
+    dim_k: int,
+    dim_v: int,
+    chunk_size: int,
+    scale: float,
+    dtype: str,
+) -> Callable:
+    """Each chunk's contribution to the state gradient, every chunk in parallel.
+
+    One block a (batch, head, chunk) takes the gate cumsum g, writes its last row g_last, and
+    writes W = scale * (q * exp(g))^T do, so that the gradient of the state the chunk is handed
+    is exp(g_last) * D + W for the gradient D of the state it leaves.
+    """
+    accum_dtype = "float32"
+    num_chunks = seq_len // chunk_size
+
+    @tilelang.jit(
+        out_idx=[-2, -1],
+        pass_configs=PASS_CONFIGS,
+    )
+    def _update_func(threads=128):
+        @T.prim_func
+        def _main(
+            q: T.Tensor([batch, seq_len, heads, dim_k], dtype),
+            do: T.Tensor([batch, seq_len, heads, dim_v], dtype),
+            g: T.Tensor([batch, seq_len, heads, dim_k], dtype),
+            update: T.Tensor([batch, num_chunks, heads, dim_k, dim_v], accum_dtype),
+            g_last: T.Tensor([batch, num_chunks, heads, dim_k], accum_dtype),
+        ):
+            with T.Kernel(batch * heads * num_chunks, threads=threads) as bx:
+                i_b = bx // (heads * num_chunks)
+                i_h = (bx // num_chunks) % heads
+                i_c = bx % num_chunks
+                start = i_c * chunk_size
+
+                g_s = T.alloc_shared([chunk_size, dim_k], dtype)
+                g_cumsum_s = T.alloc_shared([chunk_size, dim_k], accum_dtype)
+                do_s = T.alloc_shared([chunk_size, dim_v], dtype)
+                q_gated_s = T.alloc_shared([chunk_size, dim_k], dtype)
+
+                T.copy(g[i_b, start : start + chunk_size, i_h, :], g_s, disable_tma=True)
+                T.copy(do[i_b, start : start + chunk_size, i_h, :], do_s, disable_tma=True)
+                chunk_gate_cumsum(g_s, g_cumsum_s, chunk_size, dim_k, threads, dtype)
+
+                for i_t, i_k in T.Parallel(chunk_size, dim_k):
+                    q_gated_s[i_t, i_k] = T.cast(
+                        T.cast(q[i_b, start + i_t, i_h, i_k], accum_dtype)
+                        * T.exp2(g_cumsum_s[i_t, i_k] * LOG2E),
+                        dtype,
+                    )
+                acc = T.alloc_fragment([dim_k, dim_v], accum_dtype)
+                T.clear(acc)
+                T.gemm(q_gated_s, do_s, acc, transpose_A=True)
+                for i_k, i_v in T.Parallel(dim_k, dim_v):
+                    update[i_b, i_c, i_h, i_k, i_v] = acc[i_k, i_v] * scale
+                for i_k in T.Parallel(dim_k):
+                    g_last[i_b, i_c, i_h, i_k] = g_cumsum_s[chunk_size - 1, i_k]
+
+        return _main
+
+    return _update_func
 
 
 @T.macro
@@ -580,11 +646,7 @@ class GLAChunkBwdKernel(GLAChunkLaunches, Kernel, GLAChunkBwdInterface):
         )
         rows, stages, walk_threads = self._walk_plan(cfg)
         return (
-            CompiledProgram(
-                gla_chunk_update_kernel(*shape, self.dtype_name, backward=True, scale=self.scale)(
-                    threads
-                )
-            ),
+            CompiledProgram(_gla_bwd_update_kernel(*shape, self.scale, self.dtype_name)(threads)),
             CompiledProgram(
                 gla_state_walk_kernel(*shape, rows, True, reverse=True)(stages, walk_threads)
             ),

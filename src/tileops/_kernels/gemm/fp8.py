@@ -21,7 +21,6 @@ from tileops._kernels.gemm.common import (
     tma_misalignment,
     ws_load_stage,
     ws_mma_drain,
-    ws_mma_step,
 )
 from tileops._kernels.gemm.heuristics import fp8_ws_config
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
@@ -510,18 +509,36 @@ def _fp8_ws_scaled_step(
 
 
 @T.macro
-def _native_wgmma(acc, a_smem, b_smem, slot, ki, width):
-    """A ``width``-wide WGMMA over ring slot *slot* through ``dense_wgmma_helper.h``."""
-    T.call_extern(
-        "handle",
-        "tileops::dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32, "
-        f"{width}, 1>",
-        acc.data,
-        T.address_of(a_smem[slot, 0, 0]),
-        T.address_of(b_smem[slot, 0, 0]),
-        0,
-        ki > 0,
-    )
+def _fp8_ws_plain_step(
+    a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, native_n: int = 0
+):
+    """Issue the WGMMA for ``slot``, then release ``prev`` after ``wait_wgmma(1)``; a nonzero
+    ``native_n`` uses the native-width helper."""
+    T.barrier_wait(ab_full[slot], phase)
+    if native_n:
+        T.call_extern(
+            "handle",
+            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32, "
+            f"{native_n}, 1>",
+            acc.data,
+            T.address_of(a_smem[slot, 0, 0]),
+            T.address_of(b_smem[slot, 0, 0]),
+            0,
+            ki > 0,
+        )
+    else:
+        T.wgmma_gemm(
+            a_smem[slot, :, :],
+            b_smem[slot, :, :],
+            acc,
+            transpose_B=True,
+            policy=T.GemmWarpPolicy.FullRow,
+            clear_accum=(ki == 0),
+        )
+    if ki > 0:
+        T.wait_wgmma(1)
+        T.barrier_arrive(ab_empty[prev[0]])
+    prev[0] = slot
 
 
 @T.macro
@@ -671,7 +688,7 @@ def _gemm_fp8_ws_kernel(
                     else:
                         for ki in T.Pipelined(k_iters, num_stages=0):
                             slot = gi % num_stages
-                            ws_mma_step(
+                            _fp8_ws_plain_step(
                                 a_smem,
                                 b_smem,
                                 ab_full,
@@ -681,7 +698,6 @@ def _gemm_fp8_ws_kernel(
                                 slot,
                                 (gi // num_stages) & 1,
                                 ki,
-                                native=_native_wgmma,
                                 native_n=native_n,
                             )
                             gi = gi + 1
@@ -979,7 +995,7 @@ def _gemm_fp8_ws_splitk_kernel(
                     )
             else:
                 for ki in T.Pipelined(k_iters, num_stages=0):
-                    ws_mma_step(
+                    _fp8_ws_plain_step(
                         a_smem,
                         b_smem,
                         ab_full,
