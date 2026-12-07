@@ -18,7 +18,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
@@ -139,7 +138,7 @@ def _logical_fold_kernel(
     # no zero for all.
     pad = (lane_ones if words else 1) if op_kind == "all" else 0
 
-    @tilelang.jit(out_idx=[1], compile_flags=csrc_include("streaming_load.h"))
+    @tilelang.jit(out_idx=[1])
     def _func(threads):
         def _fold_term(held, e):
             """What element (or word) *e* of a lane's vector adds to its accumulator."""

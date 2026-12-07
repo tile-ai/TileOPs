@@ -984,7 +984,7 @@ def _down_rows_vector_kernel(
     vec = VECTOR_ACCESS_BYTES // getattr(torch, in_dtype).itemsize
     init_acc, combine, finish = _down_rows_ops(op_kind, divisor, out_dtype, epilogue)
 
-    @tilelang.jit(out_idx=[1], compile_flags=csrc_include("streaming_load.h", "nan_extrema.h"))
+    @tilelang.jit(out_idx=[1], compile_flags=csrc_include("nan_extrema.h"))
     def _func():
         @T.prim_func
         def main(x: T.Tensor[(A, B), in_dtype], out: T.Tensor[(B,), out_dtype]):
@@ -1065,7 +1065,7 @@ def _down_rows_cluster_kernel(
 
     @tilelang.jit(
         out_idx=[1],
-        compile_flags=csrc_include("streaming_load.h", "cluster_partials.h", "nan_extrema.h"),
+        compile_flags=csrc_include("cluster_partials.h", "nan_extrema.h"),
     )
     def _func():
         @T.prim_func
@@ -1257,7 +1257,7 @@ def fold_rows_kernel(
     slot_dtype = "int32" if op_kind == "inf" else "float32"
     identity = identity_for(op_kind)
 
-    @tilelang.jit(out_idx=[1], compile_flags=csrc_include("streaming_load.h", "nan_extrema.h"))
+    @tilelang.jit(out_idx=[1], compile_flags=csrc_include("nan_extrema.h"))
     def _func(threads: int):
         step = threads * vec
         steps = n // step

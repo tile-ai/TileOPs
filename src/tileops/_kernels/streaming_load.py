@@ -1,4 +1,5 @@
-"""TileLang wrappers over ``csrc/streaming_load.h``; a caller's program pre-includes the header.
+"""16-byte and single-element global reads. The cache-hinted ones wrap ``csrc/streaming_load.h``,
+which a caller's program pre-includes; ``load16`` and ``cp_async16`` are TileLang alone.
 
 Each ``*16`` wrapper moves the 16-byte vector of *src* at *at* to *dst* at *slot*. The
 single-element reads are plain functions returning an expression, so a caller's macro binds
@@ -6,6 +7,7 @@ no local for them and its CUDA is the same as a call written in place.
 """
 
 import tilelang.language as T
+from tvm import DataType
 
 __all__ = [
     "cp_async16",
@@ -18,10 +20,22 @@ __all__ = [
 ]
 
 
+def _lane(at, i):
+    """Index *at*, a scalar or a tuple, moved *i* elements along its last axis."""
+    return (*at[:-1], at[-1] + i) if isinstance(at, tuple) else at + i
+
+
 @T.macro
 def load16(dst, slot, src, at):
-    """Read into local *dst* with the default cache policy."""
-    T.call_extern("handle", "tileops::load16", T.address_of(dst[slot]), T.address_of(src[at]))
+    """Read into *dst* with the default cache policy; *dst* may hold another element type,
+    *slot* counting its own elements."""
+    ratio = DataType(dst.dtype).bits // DataType(src.dtype).bits
+    if ratio != 1:
+        # The bytes land unconverted: *dst* is read as *src*'s element type.
+        slot = (*slot[:-1], slot[-1] * ratio) if isinstance(slot, tuple) else slot * ratio
+        dst = T.view(dst, (*dst.shape[:-1], dst.shape[-1] * ratio), src.dtype)
+    for i in T.vectorized(128 // DataType(src.dtype).bits):
+        dst[_lane(slot, i)] = src[_lane(at, i)]
 
 
 @T.macro
@@ -56,7 +70,8 @@ def load16_evict_last_if(dst, slot, src, at, pred):
 @T.macro
 def cp_async16(dst, slot, src, at):
     """Start a ``cp.async`` into shared *dst*; the caller commits and waits for the group."""
-    T.call_extern("handle", "tileops::cp_async16", T.address_of(dst[slot]), T.address_of(src[at]))
+    lanes = 128 // DataType(src.dtype).bits
+    T.ptx_cp_async(T.access_ptr(dst[slot], "w", lanes), T.access_ptr(src[at], "r", lanes), lanes)
 
 
 def load_evict_first(src, at):

@@ -71,7 +71,7 @@ def _softmax_on_chip_kernel(
 
     @tilelang.jit(
         out_idx=[1],
-        compile_flags=csrc_include("cluster_partials.h", "approx_math.h", "streaming_load.h"),
+        compile_flags=csrc_include("cluster_partials.h", "approx_math.h"),
     )
     def build():
         def term(value, peak):
@@ -325,7 +325,7 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
 
     @tilelang.jit(
         out_idx=[1],
-        compile_flags=csrc_include("cluster_partials.h", "approx_math.h", "streaming_load.h"),
+        compile_flags=csrc_include("cluster_partials.h", "approx_math.h"),
     )
     def build():
         def warp_max(value):
@@ -390,18 +390,8 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
 
                 for v in T.unroll(vectors):
                     if whole or v * threads + tx < chunk_vectors:
-                        if by_offset:
-                            T.call_extern(
-                                "handle",
-                                "tileops::load16",
-                                T.address_of(raw[v * vec]),
-                                x.access_ptr(
-                                    "r",
-                                    offset=T.cast(cta, "int64") * chunk + (v * threads + tx) * vec,
-                                ),
-                            )
-                        else:
-                            load16(raw, v * vec, x, (cta, (v * threads + tx) * vec))
+                        row = T.cast(cta, "int64") if by_offset else cta
+                        load16(raw, v * vec, x, (row, (v * threads + tx) * vec))
                 for v in T.unroll(vectors):
                     for i in T.unroll(vec):
                         vals[v * vec + i] = T.if_then_else(

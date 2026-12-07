@@ -104,14 +104,6 @@ __device__ __forceinline__ void load16_evict_last_if(void* dst, const void* src,
   __builtin_memcpy(dst, &v, 16);
 }
 
-// Starts a 16-byte cp.async from global src to shared dst. The caller commits
-// and waits for the group.
-__device__ __forceinline__ void cp_async16(void* dst, const void* src) {
-  unsigned shared = static_cast<unsigned>(__cvta_generic_to_shared(dst));
-  asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(shared),
-               "l"(src));
-}
-
 // Loads 16 bytes of read-only global memory into dst through the non-coherent
 // path (ld.global.nc), with no cache hint. Not volatile: the source is
 // read-only for the kernel.
@@ -120,12 +112,6 @@ __device__ __forceinline__ void load16_nc(void* dst, const void* src) {
   asm("ld.global.nc.v4.u32 {%0, %1, %2, %3}, [%4];"
       : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
       : "l"(src));
-  __builtin_memcpy(dst, &v, 16);
-}
-
-// Loads 16 bytes of global memory into dst with the default cache policy.
-__device__ __forceinline__ void load16(void* dst, const void* src) {
-  uint4 v = *reinterpret_cast<const uint4*>(src);
   __builtin_memcpy(dst, &v, 16);
 }
 
