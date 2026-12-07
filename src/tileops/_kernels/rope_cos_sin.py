@@ -171,16 +171,18 @@ def _rope_cos_sin_kernel(
             found[0] = found[0] + skip * step
             found[1] = T.min(step, found[1] - skip * step)
 
+        # TileLang orders scalar parameters by name: z_extent, which no thread reads before its x
+        # loads, sorts after the scalars that are, so those share the first constant-cache line.
         @T.macro
-        def rotate(x, y, cos_table, sin_table, cu_seqlens, offsets, offset, tokens, extent, q):
+        def rotate(x, y, cos_table, sin_table, cu_seqlens, offsets, offset, tokens, z_extent, q):
             # Packed, one grid row; dense, a grid row a sequence.
             with T.Kernel(
                 T.Cast("int32", T.ceildiv(tokens * token_items, threads)),
-                1 if seqlens_dtype is not None else T.Cast("int32", extent),
+                1 if seqlens_dtype is not None else T.Cast("int32", z_extent),
                 threads=threads,
             ) as (bx, by):
-                # Dense, tokens is S and extent B: grid row by is sequence b, so no thread divides
-                # by a runtime extent. Packed, tokens is Tt and extent the steps of the search for
+                # Dense, tokens is S and z_extent B: grid row by is sequence b, so no thread divides
+                # by a runtime extent. Packed, tokens is Tt and z_extent the steps of the search for
                 # a token's sequence. cu_seqlens and offsets are read only where the call has them.
                 if contiguous:
                     head = head_dim // vec
@@ -235,7 +237,7 @@ def _rope_cos_sin_kernel(
                             # The first level stands outside the loop, so a search of one level
                             # (at most WARP_LANES sequences) runs no loop.
                             search_level(cu_seqlens, offsets, found, sought, lane, token)
-                            for _ in T.serial((T.Cast("int32", extent) - 1) // level_steps):
+                            for _ in T.serial((T.Cast("int32", z_extent) - 1) // level_steps):
                                 search_level(cu_seqlens, offsets, found, sought, lane, token)
                             s = token - sought[0]
                         elif seqlens_dtype is not None:
@@ -243,7 +245,7 @@ def _rope_cos_sin_kernel(
                             # sequence's start equals the next one's, which wins.
                             found[0] = 0
                             found[1] = cu_seqlens.shape[0] - 2
-                            for _ in T.serial(extent):
+                            for _ in T.serial(z_extent):
                                 if found[0] < found[1]:
                                     mid = found[0] + (found[1] - found[0] + 1) // 2
                                     if cu_seqlens[mid] <= token:
@@ -306,7 +308,8 @@ def _rope_cos_sin_kernel(
                                 for j in T.vectorized(vec):
                                     y[y_at + (kept + j) * pc] = v[j]
 
-        # One entry point per form of cu_seqlens and seqlen_offsets.
+        # One entry point per form of cu_seqlens and seqlen_offsets. In place, the rotation writes
+        # through x, so x is not read as read-only data (ld.global.nc) while it is written.
         if seqlens_dtype is not None and offset_dtype is not None:
 
             @T.prim_func
@@ -318,7 +321,7 @@ def _rope_cos_sin_kernel(
                 offsets: T.Tensor((T.dynamic("batch", "int64"),), offset_dtype),
                 y: T.Tensor((out_span,), dtype),
                 tokens: T.int64,
-                extent: T.int64,
+                z_extent: T.int64,
                 qb: T.int64,
                 qs: T.int64,
                 qh: T.int64,
@@ -329,7 +332,18 @@ def _rope_cos_sin_kernel(
                 pc: T.int64,
             ):
                 q = (qb, qs, qh, qc, pb, ps, ph, pc)
-                rotate(x, y, cos_table, sin_table, cu_seqlens, offsets, 0, tokens, extent, q)
+                rotate(
+                    x,
+                    x if inplace else y,
+                    cos_table,
+                    sin_table,
+                    cu_seqlens,
+                    offsets,
+                    0,
+                    tokens,
+                    z_extent,
+                    q,
+                )
 
         elif seqlens_dtype is not None:
 
@@ -342,7 +356,7 @@ def _rope_cos_sin_kernel(
                 y: T.Tensor((out_span,), dtype),
                 offset: T.int64,
                 tokens: T.int64,
-                extent: T.int64,
+                z_extent: T.int64,
                 qb: T.int64,
                 qs: T.int64,
                 qh: T.int64,
@@ -353,7 +367,18 @@ def _rope_cos_sin_kernel(
                 pc: T.int64,
             ):
                 q = (qb, qs, qh, qc, pb, ps, ph, pc)
-                rotate(x, y, cos_table, sin_table, cu_seqlens, x, offset, tokens, extent, q)
+                rotate(
+                    x,
+                    x if inplace else y,
+                    cos_table,
+                    sin_table,
+                    cu_seqlens,
+                    x,
+                    offset,
+                    tokens,
+                    z_extent,
+                    q,
+                )
 
         elif offset_dtype is not None:
 
@@ -365,7 +390,7 @@ def _rope_cos_sin_kernel(
                 offsets: T.Tensor((T.dynamic("batch", "int64"),), offset_dtype),
                 y: T.Tensor((out_span,), dtype),
                 tokens: T.int64,
-                extent: T.int64,
+                z_extent: T.int64,
                 qb: T.int64,
                 qs: T.int64,
                 qh: T.int64,
@@ -376,7 +401,9 @@ def _rope_cos_sin_kernel(
                 pc: T.int64,
             ):
                 q = (qb, qs, qh, qc, pb, ps, ph, pc)
-                rotate(x, y, cos_table, sin_table, x, offsets, 0, tokens, extent, q)
+                rotate(
+                    x, x if inplace else y, cos_table, sin_table, x, offsets, 0, tokens, z_extent, q
+                )
 
         else:
 
@@ -388,7 +415,7 @@ def _rope_cos_sin_kernel(
                 y: T.Tensor((out_span,), dtype),
                 offset: T.int64,
                 tokens: T.int64,
-                extent: T.int64,
+                z_extent: T.int64,
                 qb: T.int64,
                 qs: T.int64,
                 qh: T.int64,
@@ -399,7 +426,9 @@ def _rope_cos_sin_kernel(
                 pc: T.int64,
             ):
                 q = (qb, qs, qh, qc, pb, ps, ph, pc)
-                rotate(x, y, cos_table, sin_table, x, x, offset, tokens, extent, q)
+                rotate(
+                    x, x if inplace else y, cos_table, sin_table, x, x, offset, tokens, z_extent, q
+                )
 
         return main
 
