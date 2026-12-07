@@ -357,7 +357,7 @@ def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budg
     vec = VECTOR_ACCESS_BYTES // elem_bytes
     body = _row_body(N, N_padded, elem_bytes)
 
-    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("streaming_load.h", "bf16_widen.h"))
+    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("bf16_widen.h"))
     def _func(block_m, threads):
         if body == "held_row":
             widths = _held_widths(N, elem_bytes)
@@ -648,7 +648,7 @@ def _rms_norm_paired_kernel(
     # and the SM holds fewer of the short rows.
     blocks = resident_ctas if threads_per_sm // threads >= resident_ctas else 1
 
-    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("streaming_load.h", "bf16_widen.h"))
+    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("bf16_widen.h"))
     def build():
         return _held_row(
             M,

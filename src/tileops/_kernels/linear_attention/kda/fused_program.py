@@ -181,6 +181,7 @@ def fused_chunk_program(
 
         @T.macro
         def prefetch_row(x, row, head, column):
+            # T.prefetch_l2 passes address_of, which strips const from q, k, g and v.
             T.call_extern(
                 "handle", "tileops::prefetch_l2", T.access_ptr(x[0, row, head, column], "r")
             )

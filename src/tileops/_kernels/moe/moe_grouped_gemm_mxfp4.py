@@ -517,7 +517,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
                     buf = check_index % 2
                     T.barrier_wait(check_empty[buf], (check_index // 2 & 1) ^ 1)
                     if T.shuffle_elect(32):
-                        # C++: arrive.expect_tx and the 1-D bulk copy on it.
+                        # A bulk copy of a runtime byte count; T.tma_copy takes static extents.
                         T.call_extern(
                             "handle",
                             "tileops::mxfp4_bulk_load",

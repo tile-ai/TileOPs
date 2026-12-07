@@ -14,7 +14,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel
@@ -29,7 +28,6 @@ from tileops._kernels.norm._config import (
     widths_for_row,
 )
 from tileops._kernels.norm.call_spec import GroupNormCall, GroupNormFwdInterface
-from tileops._kernels.streaming_load import load16
 from tileops._kernels.warp_reduce import warp_reduce
 
 __all__ = [
@@ -396,7 +394,7 @@ def make_thread_stats(vec, per_thread, full, stride, vectors, dtype, active=None
 
 def make_warp_row_norm(n, dtype, eps, vec, affine):
     """Create ``(held_n, reduce_row, write_row)`` normalizing a row of *n* elements one warp
-    holds (`make_thread_stats`); the caller's program pre-includes ``streaming_load.h``."""
+    holds (`make_thread_stats`)."""
     # Fewer lanes, at least 16, where they hold the row evenly and so fewer elements each.
     lanes = WARP_LANES
     if (n // vec) % WARP_LANES:
@@ -425,9 +423,7 @@ def make_warp_row_norm(n, dtype, eps, vec, affine):
         lane = T.get_thread_binding() % WARP_LANES
         partner = T.alloc_local((3,), "float32")
         for k in T.unroll(per_lane):
-            if lanes == WARP_LANES and vectors % WARP_LANES == 0:
-                load16(held, k * vec, x, (row, (k * WARP_LANES + lane) * vec))
-            elif _held(k, lane):
+            if (lanes == WARP_LANES and vectors % WARP_LANES == 0) or _held(k, lane):
                 for c in T.vectorized(vec):
                     held[k * vec + c] = x[row, (k * lanes + lane) * vec + c]
             else:
@@ -804,7 +800,7 @@ def _group_norm_kernel(
             element's channel, after ``x``.
     """
 
-    @tilelang.jit(out_idx=[3 if affine else 1], compile_flags=csrc_include("streaming_load.h"))
+    @tilelang.jit(out_idx=[3 if affine else 1])
     def _func(block_m, threads):
         if warp_vec is not None:
             return _warp_rows(M, D, eps, dtype, warp_vec, threads, num_groups, affine)

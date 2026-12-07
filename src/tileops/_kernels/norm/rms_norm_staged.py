@@ -9,7 +9,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.norm.call_spec import LayerNormCall
@@ -32,7 +31,7 @@ def _rms_norm_staged_kernel(M, N, eps, dtype, has_weight):
     steps = N // (_THREADS * vec)
     warps = _THREADS // WARP_LANES
 
-    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("streaming_load.h"))
+    @tilelang.jit(out_idx=[2])
     def build():
         @T.macro
         def normalize(weight, y, tile, sums, piece, scale, total, tx, row, g, pending):

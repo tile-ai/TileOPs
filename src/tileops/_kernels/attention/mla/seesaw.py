@@ -346,6 +346,7 @@ def _mla_seesaw_program(
     @T.macro
     def prefetch_rows(base, row0, count, width: int):
         """Ask L2 for ``count`` rows of ``width`` 16-bit columns, from row ``row0``."""
+        # TileLang has no cp.async.bulk.prefetch.L2 primitive.
         T.evaluate(
             T.call_extern(
                 "handle",
@@ -368,6 +369,7 @@ def _mla_seesaw_program(
             piece = min(block_n, page_size)
             for j in T.unroll(pages_per_tile):
                 k0 = tile_row(Table, b, t, j * piece)
+                # TileLang has no cp.async.bulk.prefetch.L2 primitive.
                 T.evaluate(
                     T.call_extern(
                         "handle",
@@ -385,6 +387,7 @@ def _mla_seesaw_program(
                 hi = T.min(t * block_n + block_n, page * page_size + page_size)
                 if lo < hi:
                     k0 = tile_row(Table, b, t, lo - t * block_n)
+                    # TileLang has no cp.async.bulk.prefetch.L2 primitive.
                     T.evaluate(
                         T.call_extern(
                             "handle",

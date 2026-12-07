@@ -12,7 +12,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import (
     SM_RESIDENT_BLOCKS,
@@ -242,7 +241,7 @@ def _argreduce_output_kernel(
     elem_bytes = getattr(torch, dtype).itemsize
     vec = VECTOR_ACCESS_BYTES // elem_bytes
 
-    @tilelang.jit(out_idx=[1], compile_flags=csrc_include("streaming_load.h"))
+    @tilelang.jit(out_idx=[1])
     def _func(block_m: int, threads: int):
         ops = _make_pair_ops(N)
         key_of = _ordering_key(op_kind)
@@ -326,7 +325,7 @@ def _argreduce_cta_kernel(M: int, N: int, op_kind: str, dtype: str, num_accumula
     """
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
 
-    @tilelang.jit(out_idx=[1], compile_flags=csrc_include("streaming_load.h"))
+    @tilelang.jit(out_idx=[1])
     def _func(threads: int):
         num_warps = threads // WARP_LANES
         iterations = (N + threads * num_accumulators - 1) // (threads * num_accumulators)

@@ -139,6 +139,7 @@ def _dsa_paged_kernel(
         for i in T.unroll(warp_rows * 2):
             r = base + p // 32 * warp_rows + i // 2
             row = Rows[stage, r]
+            # csrc copy: T.ptx_cp_async drops the 256-byte L2 fetch hint.
             if i % 2 == 0:
                 T.call_extern(
                     "handle",
@@ -177,6 +178,7 @@ def _dsa_paged_kernel(
         for i in T.unroll(dim // 16 // row_threads):
             c = p % row_threads + row_threads * i
             col = (2 + c % 16 // 8) * atom + (c % 8 ^ r % 8) * vec
+            # csrc copy: T.ptx_cp_async drops the 256-byte L2 fetch hint.
             if c < 16:
                 T.call_extern(
                     "handle",

@@ -12,6 +12,7 @@ from typing import ClassVar
 
 import tilelang.language as T
 import torch
+import tvm.tirx as tirx
 
 from tileops._kernels.constants import (
     MAX_PORTABLE_CLUSTER_BLOCKS,
@@ -260,12 +261,7 @@ def key_select(vocab: int, dtype: str, threads: int, cluster: int, slots: int) -
         """Write the values of slot ``j``, held in ``word``, to ``dst`` at chunk ``at``."""
         if aligned:
             if element(j, 0, 0) < out_of_row:
-                T.call_extern(
-                    "handle",
-                    "tileops::store16",
-                    T.address_of(dst[at + element(j, 0, 0)]),
-                    T.address_of(word[0]),
-                )
+                T.stg128(dst[at + element(j, 0, 0)], T.BufferLoad(word, [tirx.Ramp(0, 1, words)]))
         else:
             for c in T.unroll(words):
                 for h in T.unroll(per_word):

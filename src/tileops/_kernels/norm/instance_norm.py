@@ -17,7 +17,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry
@@ -270,7 +269,7 @@ def _instance_norm_train_kernel(
     D_padded = row_padding(D, getattr(torch, dtype).itemsize)
     unbiased = D / (D - 1)
 
-    @tilelang.jit(out_idx=[6], compile_flags=csrc_include("streaming_load.h"))
+    @tilelang.jit(out_idx=[6])
     def _func(threads):
         if warp_vec is not None:
             return _instance_norm_train_warp_rows(

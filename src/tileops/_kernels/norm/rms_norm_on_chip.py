@@ -48,7 +48,7 @@ def _rms_norm_on_chip_kernel(M, N, eps, dtype, has_weight, cluster, held_vectors
     own = warps
     clustered = cluster > 1
 
-    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("cluster_partials.h", "streaming_load.h"))
+    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("cluster_partials.h"))
     def build():
         def normalize(value, rrms, scale):
             """*value* scaled by the row's reciprocal RMS and, where there is one, the weight."""

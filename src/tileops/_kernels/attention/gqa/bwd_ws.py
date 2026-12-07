@@ -179,6 +179,7 @@ def _gqa_bwd_ws_kernel(
                 T.barrier_arrive(tile_empty[ti & 1])
                 end = T.alloc_var("int64")
                 end = T.if_then_else(t >= n_tiles, share, T.min(share, done + zero_quota))
+                # Evict-first bulk stores of byte chunks no T.tma_copy region of dq_acc names.
                 T.call_extern(
                     "handle",
                     "tileops::bulk_zero_chunks",

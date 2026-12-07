@@ -157,25 +157,4 @@ __device__ __forceinline__ void moe_fp8_store_rows_bf16_swizzled(
   }
 }
 
-// One float copied from global to shared memory by cp.async, so the issuing
-// thread does not wait for the load.
-__device__ __forceinline__ void moe_fp8_cp_async_f32(void* smem_dst,
-                                                     void const* gmem_src) {
-  uint32_t dst = smem_ptr_to_uint(smem_dst);
-  asm volatile("cp.async.ca.shared.global [%0], [%1], 4;"
-               :
-               : "r"(dst), "l"(gmem_src)
-               : "memory");
-}
-
-// Arrive on ``barrier`` once every cp.async this thread issued has landed. The
-// arrival does not raise the pending count, so the barrier's count includes it.
-__device__ __forceinline__ void moe_fp8_cp_async_arrive(void* barrier) {
-  uint32_t bar = smem_ptr_to_uint(barrier);
-  asm volatile("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];"
-               :
-               : "r"(bar)
-               : "memory");
-}
-
 }  // namespace tileops
