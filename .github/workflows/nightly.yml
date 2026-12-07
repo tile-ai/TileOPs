@@ -156,7 +156,10 @@ jobs:
             --warn-after "${BENCH_WARN_SECONDS}" \
             --total-budget 36000 \
             --dump-dir bench_stack_dumps \
-            --pytest-arg=--tileops-nightly | tee tileops_benchmarks.log
+            --pytest-arg=--tileops-nightly \
+            --pytest-arg=--capture=fd \
+            --pytest-arg=--override-ini=junit_logging=out-err \
+            --pytest-arg=--override-ini=junit_log_passing_tests=true | tee tileops_benchmarks.log
 
           if [ -f profile_run.log ]; then
             { echo; echo "===== profile_run.log summary ====="; cat profile_run.log; } >> tileops_benchmarks.log
@@ -283,7 +286,11 @@ jobs:
           # Coverage reflects the full/nightly tiers only. Smoke-only cases run in
           # gpu-smoke.yml and their code reads as untested here.
           # tests/models runs in the model-test job.
-          python3 -m pytest tests/ --ignore=tests/models -m "full or nightly" -v --tb=short --timeout=900 --timeout-method=thread --junit-xml=test_results.xml --cov=tileops --cov-branch --cov-report=html:htmlcov --cov-report=xml:coverage.xml | tee tileops_op_test.log
+          # Retain captured case stdout/stderr in JUnit, including passing tests.
+          python3 -m pytest tests/ --ignore=tests/models -m "full or nightly" -v --tb=short --timeout=900 --timeout-method=thread --junit-xml=test_results.xml --cov=tileops --cov-branch --cov-report=html:htmlcov --cov-report=xml:coverage.xml \
+            --capture=fd \
+            -o junit_logging=out-err \
+            -o junit_log_passing_tests=true | tee tileops_op_test.log
         shell: bash
 
       - name: Upload op test artifacts
