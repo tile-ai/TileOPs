@@ -140,19 +140,17 @@ def _dsa_paged_kernel(
             r = base + p // 32 * warp_rows + i // 2
             row = Rows[stage, r]
             if i % 2 == 0:
-                T.call_extern(
-                    "handle",
-                    "tileops::cp_async16_l2_256",
-                    T.access_ptr(KL[stage, r, lane * vec], "w"),
-                    T.access_ptr(Rows16[T.max(row, 0), lane * vec], "r"),
+                T.ptx_cp_async(
+                    T.access_ptr(KL[stage, r, lane * vec], "w", vec),
+                    T.access_ptr(Rows16[T.max(row, 0), lane * vec], "r", vec),
+                    vec,
                     row >= 0,
                 )
             else:
-                T.call_extern(
-                    "handle",
-                    "tileops::cp_async16_l2_256",
-                    T.access_ptr(KR[stage, r, lane * vec], "w"),
-                    T.access_ptr(Rows16[T.max(row, 0), half + lane * vec], "r"),
+                T.ptx_cp_async(
+                    T.access_ptr(KR[stage, r, lane * vec], "w", vec),
+                    T.access_ptr(Rows16[T.max(row, 0), half + lane * vec], "r", vec),
+                    vec,
                     row >= 0,
                 )
         if rope > 0:
@@ -178,19 +176,17 @@ def _dsa_paged_kernel(
             c = p % row_threads + row_threads * i
             col = (2 + c % 16 // 8) * atom + (c % 8 ^ r % 8) * vec
             if c < 16:
-                T.call_extern(
-                    "handle",
-                    "tileops::cp_async16_l2_256",
-                    T.access_ptr(KL[stage, r, col], "w"),
-                    T.access_ptr(Rows16[T.max(row, 0), c * vec], "r"),
+                T.ptx_cp_async(
+                    T.access_ptr(KL[stage, r, col], "w", vec),
+                    T.access_ptr(Rows16[T.max(row, 0), c * vec], "r", vec),
+                    vec,
                     row >= 0,
                 )
             else:
-                T.call_extern(
-                    "handle",
-                    "tileops::cp_async16_l2_256",
-                    T.access_ptr(KR[stage, r, col], "w"),
-                    T.access_ptr(Rows16[T.max(row, 0), c * vec], "r"),
+                T.ptx_cp_async(
+                    T.access_ptr(KR[stage, r, col], "w", vec),
+                    T.access_ptr(Rows16[T.max(row, 0), c * vec], "r", vec),
+                    vec,
                     row >= 0,
                 )
         if p >= block_k and p < block_k + rows_mine:
