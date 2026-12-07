@@ -171,7 +171,7 @@ class _GeneratorOp(Op):
     _call_type: ClassVar[type]
 
     def _generate(self, **extents: int) -> torch.Tensor:
-        """The tensor of *extents*, in ``out_dtype`` whatever storage the kernel computes in."""
+        """The tensor of *extents*, in ``out_dtype``."""
         (interface,) = self.interfaces
         kernel = self.kernel_for(
             interface,
@@ -179,8 +179,7 @@ class _GeneratorOp(Op):
                 device=tensorless_device(self), dtype=self.out_dtype, **extents
             ),
         )
-        out = kernel()
-        return out if out.dtype == self.out_dtype else out.to(self.out_dtype)
+        return kernel()
 
 
 # Intermediate (private) base classes shared by leaf op modules
@@ -241,7 +240,7 @@ class _ParamFreeActivationOp(_UnaryActivationMixin, UnaryOp):
         inplace: bool = False,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             inplace: When True, write the result into ``input`` and return ``input``.

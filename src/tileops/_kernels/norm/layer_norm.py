@@ -10,7 +10,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops._kernels.norm._config import (
     block_sum,
     make_centred_row_reduce,
@@ -24,7 +24,6 @@ from tileops._kernels.norm.call_spec import LayerNormCall, LayerNormFwdInterface
 from tileops._kernels.norm.layer_norm_held import LayerNormHeldKernel, _LayerNormKernelBase
 from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["LayerNormKernel"]
 

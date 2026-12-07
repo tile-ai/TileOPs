@@ -13,7 +13,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.reduction._primitives import (
     DEFAULT_THREADS,
@@ -32,7 +32,6 @@ from tileops._kernels.reduction._split_softmax import (
 from tileops._kernels.reduction.call_spec import LogSumExpCall, LogSumExpFwdInterface
 from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 
 __all__ = [
     "LogSumExpEdgeSplitKernel",

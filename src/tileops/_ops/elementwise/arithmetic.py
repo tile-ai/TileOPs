@@ -52,7 +52,7 @@ class _AlphaScaledBinaryOp(BinaryOp):
         alpha: int | float = 1,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             alpha: Multiplier on ``other`` (default 1).
@@ -100,7 +100,7 @@ class DivFwdOp(BinaryOp):
         rounding_mode: str | None = None,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             rounding_mode: ``None``, ``"trunc"`` or ``"floor"``.

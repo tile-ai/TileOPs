@@ -108,7 +108,7 @@ class GEMMFwdOp(Op):
         activation: str | None = None,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             trans_a: Whether ``a`` is stored transposed ($[K \\times M]$).
@@ -209,7 +209,7 @@ class GEMMFP8FwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             out_dtype: Output dtype, ``torch.bfloat16`` or ``torch.float16``.
@@ -392,7 +392,7 @@ class GEMMW4A16FwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             group_size: Weights per dequantization group along K (default 128).
@@ -523,7 +523,7 @@ class GEMMW4A8FwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes are taken from the first call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             group_size: Weights per group scale along K (default 128).

@@ -10,6 +10,7 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, BuildTarget, 
 from tileops._kernels.constants import (
     MAX_BLOCK_THREADS,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
@@ -46,7 +47,6 @@ from tileops._kernels.gemm.heuristics import (
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES
 from tileops.trace import is_traced, trace
 
 __all__ = [

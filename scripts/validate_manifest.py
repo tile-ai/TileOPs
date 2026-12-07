@@ -501,9 +501,16 @@ def validate_manifest(
             all_errors.extend(_ref_api_errors(op_name, entry["ref_api"], resolve=True))
         if not levels & {"schema", "signature"}:
             continue
-        if "schema" in levels:
-            all_errors.extend(_schema_errors(op_name, entry, ops))
         signature_errors, signature_warnings = _check_signature(op_name, entry, adts)
+        if "schema" in levels:
+            # The signature level already reports a message the parse raised, such as a
+            # section that is not a mapping.
+            reported = set(signature_errors) if "signature" in levels else set()
+            all_errors.extend(
+                e
+                for e in _schema_errors(op_name, entry, ops)
+                if e.removeprefix("[schema] ") not in reported
+            )
         sig = None if signature_errors else parse_signature(op_name, entry, adts)
         implemented = entry.get("status") == "implemented"
         if "schema" in levels:

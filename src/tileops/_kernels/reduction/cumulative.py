@@ -11,9 +11,10 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import (
-    SHARED_BANK_SPAN_BYTES,
     STATIC_SHARED_BYTES,
     VECTOR_ACCESS_BYTES,
+    WARP_LANES,
+    WARP_SHUFFLE_STAGES,
 )
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.reduction._primitives import (
@@ -27,7 +28,6 @@ from tileops._kernels.reduction.call_spec import (
 )
 from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._kernels.warp_reduce import warp_reduce
-from tileops._utils import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = [
     "CumsumClusterScanKernel",
@@ -66,14 +66,16 @@ def _fold_warp_parts(values, extent, value, other, parts, tx, identity, combine:
 
 def _row_scan_pad(chunk: int, elem_bytes: int) -> int:
     """The padding, in elements, after each staged chunk: the candidate whose lane stride
-    ``(chunk + pad) * elem_bytes`` shares least with ``SHARED_BANK_SPAN_BYTES``.
+    ``(chunk + pad) * elem_bytes`` shares least with the shared-memory bank span.
     """
+    # Address range the shared-memory banks cover before repeating: 32 banks of 4 bytes.
+    bank_span_bytes = 128
     # One or two vector accesses: a whole access keeps a chunk 16-byte aligned, which the
     # shared access needs to stay 128-bit.
     candidates = [k * VECTOR_ACCESS_BYTES // elem_bytes for k in (1, 2)]
     return min(
         candidates,
-        key=lambda pad: (math.gcd((chunk + pad) * elem_bytes, SHARED_BANK_SPAN_BYTES), pad),
+        key=lambda pad: (math.gcd((chunk + pad) * elem_bytes, bank_span_bytes), pad),
     )
 
 

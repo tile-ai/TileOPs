@@ -9,6 +9,7 @@ import pytest
 import torch
 import yaml
 
+from tileops.manifest import entry_plan
 from tileops.manifest._dtype_rules import DTYPE_BITS, FLOAT8_DTYPES
 from tileops.manifest._expr import parse
 from tileops.manifest._plan import check_adts, check_entry, roofline_plan, signature_schema_errors
@@ -26,6 +27,12 @@ _ENTRIES = _CASES["entries"]
 @pytest.mark.parametrize("name", sorted(_ENTRIES))
 def test_accepts_case(name):
     assert check_entry(name, _ENTRIES[name], _ADTS) == ([], [])
+
+
+def test_entry_plan_refuses_a_section_that_is_not_a_mapping():
+    """The public parse runs without the schema check, so it refuses the section itself."""
+    with pytest.raises(ValueError, match="`params` must be a mapping"):
+        entry_plan("ListParamsFwdOp", {"signature": {"params": []}}, _ADTS)
 
 
 def _edit(name, *changes):

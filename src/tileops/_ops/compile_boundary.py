@@ -462,11 +462,7 @@ class _CompileBoundary:
                 formal.append("*")
             formal.append(p.name if p.default is inspect.Parameter.empty else f"{p.name}=_d{i}")
         inputs = "".join(f"{n}, " for n in self.plan.sig.inputs)
-        writes = (
-            "{'out': out} if out is not None else {}"
-            if any(t.buffer for t in self.plan.sig.outputs.values())
-            else "{}"
-        )
+        writes = "{'out': out} if out is not None else {}" if self.plan.sig.has_out else "{}"
         execution = ", ".join(f"{n!r}: {n}" for n, _ in self.execution)
         source = (
             f"def _call_boundary(self, {', '.join(formal)}):\n"

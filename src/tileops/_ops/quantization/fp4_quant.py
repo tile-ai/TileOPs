@@ -43,7 +43,7 @@ class FP4QuantPerGroupFwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes are taken from the first call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             block_size: Columns per block, each under one scale; divides the last axis.

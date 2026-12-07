@@ -5,11 +5,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
-    MAX_GRID_X_BLOCKS,
-    MAX_GRID_YZ_BLOCKS,
-    STATIC_SHARED_BYTES,
-)
+from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS, STATIC_SHARED_BYTES
 from tileops._kernels.pool.call_spec import AvgPool1dFwdInterface, AvgPoolCall
 from tileops._kernels.pool.common import (
     ACCUM_DTYPE,
@@ -173,7 +169,9 @@ def _avg_pool1d_kernel(window: AvgPoolWindow, dtype: str):
 
         x_shape = (T.int64(rows), T.int64(l_in)) if wide else (rows, l_in)
         out_shape = (T.int64(rows), T.int64(out_l)) if wide else (rows, out_l)
-        chunk = min(rows, MAX_GRID_X_BLOCKS // blocks_per_row)
+        # Blocks a grid may hold along x.
+        max_grid_x_blocks = 2**31 - 1
+        chunk = min(rows, max_grid_x_blocks // blocks_per_row)
         chunks = -(-rows // chunk)
         # A row past the first chunk can pass 2**31 - 1, which int32 wraps negative.
         row_dtype = "int64" if chunks > 1 else "int32"

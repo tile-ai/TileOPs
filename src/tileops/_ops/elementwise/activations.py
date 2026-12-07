@@ -72,7 +72,7 @@ class GELUFwdOp(UnaryOp):
         approximate: str = "none",
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             approximate: ``'none'`` (default) evaluates the erf form; ``'tanh'`` the
@@ -143,7 +143,7 @@ class LeakyReLUFwdOp(_UnaryActivationMixin, UnaryOp):
         inplace: bool = False,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             negative_slope: Slope for negative inputs (default 0.01).
@@ -170,7 +170,7 @@ class ELUFwdOp(_UnaryActivationMixin, UnaryOp):
         inplace: bool = False,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             alpha: Scale for the negative part (default 1.0).
@@ -200,7 +200,7 @@ class HardtanhFwdOp(_UnaryActivationMixin, UnaryOp):
         inplace: bool = False,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             min_val: Lower bound (default -1.0).
@@ -229,7 +229,7 @@ class SoftplusFwdOp(UnaryOp):
         threshold: float = 20.0,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             beta: Scaling factor (default 1.0).
@@ -261,7 +261,7 @@ class SiLUAndMulFwdOp(FusedGatedOp):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             swiglu_limit: A positive bound the gate and value are clamped to; a non-positive
@@ -320,7 +320,7 @@ class GELUAndMulFwdOp(FusedGatedOp):
         approximate: str = "none",
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from the first call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             approximate: ``'none'`` (default) evaluates the erf form of GELU; ``'tanh'`` the
