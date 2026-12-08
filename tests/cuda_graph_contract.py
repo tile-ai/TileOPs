@@ -48,6 +48,7 @@ QUALIFIED_OPS = frozenset(
         "PagedKVCacheGatherFwdOp",
         "PagedKVCacheWriteFwdOp",
         "ReLUFwdOp",
+        "ReLUIndexScoresFwdOp",
         "RMSNormFwdOp",
         "RMSNormGatedFwdOp",
         "RoPECosSinFwdOp",
