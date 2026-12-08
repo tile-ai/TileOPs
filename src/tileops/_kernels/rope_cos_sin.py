@@ -107,16 +107,18 @@ def _rope_cos_sin_kernel(
     unit_columns: bool,
     contiguous: bool,
     in_table: bool,
+    index: str,
 ) -> object:
-    """The rotation of ``x`` into ``y``, both flat views addressed at runtime strides.
+    """The rotation of ``x`` into ``y``, both flat views of ``vec``-element vectors addressed at
+    runtime strides.
 
     Element ``(b, i, h, c)`` of ``x`` sits at ``(b * qb + i * qs + h * qh) * vec + c * qc``
     (``i`` the sequence position dense, the token packed), ``y``'s likewise with ``p*``. Every
-    stride but the column's is passed divided by ``vec`` so TileLang proves each unit's start
-    vector-aligned. Where ``unit_columns`` the column strides are 1, otherwise ``vec`` is 1;
-    where ``contiguous`` the strides follow from ``heads``, ``head_dim`` and the token count; where
-    ``in_table`` every row the call names lies in the tables, which no clamp then checks. In
-    place, ``y`` is ``x`` and the copied columns are not touched.
+    stride but the column's is passed divided by ``vec``, in vectors. Where ``unit_columns`` the
+    column strides are 1, otherwise ``vec`` is 1; where ``contiguous`` the strides follow from
+    ``heads``, ``head_dim`` and the token count; where ``in_table`` every row the call names lies
+    in the tables, which no clamp then checks. Offsets, sizes and strides are *index* integers.
+    In place, ``y`` is ``x`` and the copied columns are not touched.
 
     A unit is ``vec`` columns of the rotary low half and the ``vec`` facing them in the high half
     (NeoX, or the adjacent pairs inside each vector, interleaved), or one ``vec``-column vector
@@ -131,14 +133,18 @@ def _rope_cos_sin_kernel(
     adjacent = interleaved and vec == 1
     head_units = rot_units + (0 if inplace else (head_dim - rotary) // vec)
 
+    def vectors(columns, stride):
+        # The vectors *columns* columns at *stride* span; a vector of several has unit strides.
+        return columns // vec if vec > 1 else columns * stride
+
     # TileLang proves no flat-index access in bounds, and its inserted check would split every
     # vector; `item < units` guards each thread of a grid that exceeds the units.
     @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True})
     def kernel(threads, per_thread):
-        # A flat view, a table or the sequences may number 2^31 or more.
-        rows = T.dynamic("rows", "int64")
-        span = T.dynamic("span", "int64")
-        out_span = T.dynamic("out_span", "int64")
+        rows = T.dynamic("rows", index)
+        span = T.dynamic("span", index)
+        out_span = T.dynamic("out_span", index)
+        size = T.int32 if index == "int32" else T.int64
         table_shape = (rows, rotary_half)
         # Thread g of a token takes heads g, g + groups, ...: one warp access covers
         # neighbouring heads.
@@ -200,8 +206,11 @@ def _rope_cos_sin_kernel(
                 v = T.alloc_local([2 * vec * per_thread], dtype)
                 cs = T.alloc_local([vec], cos_dtype)
                 sn = T.alloc_local([vec], sin_dtype)
+                # Vector offsets are held in locals: TileLang widens an index expression on a
+                # dynamic size to 64 bits, not a value read from a local.
+                off = T.alloc_local([3], index)
                 units = tokens * token_items
-                item = T.Cast("int64", bx) * threads + T.get_thread_binding()
+                item = T.Cast(index, bx) * threads + T.get_thread_binding()
                 # Whole blocks of a token's units make the grid exact. Otherwise a one-head thread
                 # past the units loads the last unit and stores nothing, so its loads wait on no
                 # check; programs of several heads a thread keep the check ahead of the loads.
@@ -217,8 +226,8 @@ def _rope_cos_sin_kernel(
                         x_token = token * qs
                         y_token = token * ps
                     else:
-                        x_token = T.Cast("int64", by) * qb + token * qs
-                        y_token = T.Cast("int64", by) * pb + token * ps
+                        x_token = T.Cast(index, by) * qb + token * qs
+                        y_token = T.Cast(index, by) * pb + token * ps
                     if slot < rot_units:
                         low = slot * (2 if adjacent else vec)
                         high = low + (1 if adjacent else rotary_half)
@@ -226,11 +235,13 @@ def _rope_cos_sin_kernel(
                         # in flight while the row is found and its slots are read.
                         for k in T.unroll(per_thread):
                             if k * groups + group < heads:
-                                x_at = (x_token + (k * groups + group) * qh) * vec
+                                off[0] = x_token + (k * groups + group) * qh + vectors(low, qc)
                                 for j in T.vectorized(vec):
-                                    v[2 * k * vec + j] = x[x_at + (low + j) * qc]
+                                    v[2 * k * vec + j] = x[off[0], j]
                                 for j in T.vectorized(vec):
-                                    v[(2 * k + 1) * vec + j] = x[x_at + (high + j) * qc]
+                                    v[(2 * k + 1) * vec + j] = x[
+                                        off[0] + vectors(high - low, qc), j
+                                    ]
                         if warp_search:
                             # The last sequence starting at or before the token wins, as below.
                             # A lane past the candidates probes a later sequence, which starts
@@ -273,7 +284,10 @@ def _rope_cos_sin_kernel(
                             seen = s + T.Cast("int64", sought[1] if warp_search else offsets[b])
                         else:
                             seen = s + offset
-                        row = seen if in_table else T.max(0, T.min(seen, T.Cast("int64", rows) - 1))
+                        if not in_table:
+                            seen = T.max(0, T.min(seen, T.Cast("int64", rows) - 1))
+                        off[2] = T.Cast(index, seen)
+                        row = off[2]
                         if interleaved and not adjacent:
                             # Pairs slot * vec / 2 on, then rotary_half / 2 past them.
                             for half in T.unroll(2):
@@ -292,7 +306,7 @@ def _rope_cos_sin_kernel(
                                 sn[j] = sin_table[row, slot * vec + j]
                         for k in T.unroll(per_thread):
                             if k * groups + group < heads:
-                                y_at = (y_token + (k * groups + group) * ph) * vec
+                                off[1] = y_token + (k * groups + group) * ph + vectors(low, pc)
                                 for p in T.unroll(vec):
                                     a = 2 * k * vec + (2 * p if interleaved else p)
                                     e = a + (1 if interleaved else vec)
@@ -301,20 +315,22 @@ def _rope_cos_sin_kernel(
                                     _rotate_pair(v, a, v, e, c, sv)
                                 if not clamped or item < units:
                                     for j in T.vectorized(vec):
-                                        y[y_at + (low + j) * pc] = v[2 * k * vec + j]
+                                        y[off[1], j] = v[2 * k * vec + j]
                                     for j in T.vectorized(vec):
-                                        y[y_at + (high + j) * pc] = v[(2 * k + 1) * vec + j]
+                                        y[off[1] + vectors(high - low, pc), j] = v[
+                                            (2 * k + 1) * vec + j
+                                        ]
                     elif not inplace:
                         kept = rotary + (slot - rot_units) * vec
                         for k in T.unroll(per_thread):
                             if k * groups + group < heads:
-                                x_at = (x_token + (k * groups + group) * qh) * vec
-                                y_at = (y_token + (k * groups + group) * ph) * vec
+                                off[0] = x_token + (k * groups + group) * qh + vectors(kept, qc)
+                                off[1] = y_token + (k * groups + group) * ph + vectors(kept, pc)
                                 for j in T.vectorized(vec):
-                                    v[j] = x[x_at + (kept + j) * qc]
+                                    v[j] = x[off[0], j]
                                 if not clamped or item < units:
                                     for j in T.vectorized(vec):
-                                        y[y_at + (kept + j) * pc] = v[j]
+                                        y[off[1], j] = v[j]
 
         # One entry point per form of cu_seqlens and seqlen_offsets. In place, the rotation writes
         # through x, so x is not read as read-only data (ld.global.nc) while it is written.
@@ -322,22 +338,22 @@ def _rope_cos_sin_kernel(
 
             @T.prim_func
             def main(
-                x: T.Tensor((span,), dtype),
+                x: T.Tensor((span, vec), dtype),
                 cos_table: T.Tensor(table_shape, cos_dtype),
                 sin_table: T.Tensor(table_shape, sin_dtype),
-                cu_seqlens: T.Tensor((T.dynamic("bounds", "int64"),), seqlens_dtype),
-                offsets: T.Tensor((T.dynamic("batch", "int64"),), offset_dtype),
-                y: T.Tensor((out_span,), dtype),
-                tokens: T.int64,
-                z_extent: T.int64,
-                qb: T.int64,
-                qs: T.int64,
-                qh: T.int64,
-                qc: T.int64,
-                pb: T.int64,
-                ps: T.int64,
-                ph: T.int64,
-                pc: T.int64,
+                cu_seqlens: T.Tensor((T.dynamic("bounds", index),), seqlens_dtype),
+                offsets: T.Tensor((T.dynamic("batch", index),), offset_dtype),
+                y: T.Tensor((out_span, vec), dtype),
+                tokens: size,
+                z_extent: size,
+                qb: size,
+                qs: size,
+                qh: size,
+                qc: size,
+                pb: size,
+                ps: size,
+                ph: size,
+                pc: size,
             ):
                 q = (qb, qs, qh, qc, pb, ps, ph, pc)
                 rotate(
@@ -357,22 +373,22 @@ def _rope_cos_sin_kernel(
 
             @T.prim_func
             def main(
-                x: T.Tensor((span,), dtype),
+                x: T.Tensor((span, vec), dtype),
                 cos_table: T.Tensor(table_shape, cos_dtype),
                 sin_table: T.Tensor(table_shape, sin_dtype),
-                cu_seqlens: T.Tensor((T.dynamic("bounds", "int64"),), seqlens_dtype),
-                y: T.Tensor((out_span,), dtype),
-                offset: T.int64,
-                tokens: T.int64,
-                z_extent: T.int64,
-                qb: T.int64,
-                qs: T.int64,
-                qh: T.int64,
-                qc: T.int64,
-                pb: T.int64,
-                ps: T.int64,
-                ph: T.int64,
-                pc: T.int64,
+                cu_seqlens: T.Tensor((T.dynamic("bounds", index),), seqlens_dtype),
+                y: T.Tensor((out_span, vec), dtype),
+                offset: size,
+                tokens: size,
+                z_extent: size,
+                qb: size,
+                qs: size,
+                qh: size,
+                qc: size,
+                pb: size,
+                ps: size,
+                ph: size,
+                pc: size,
             ):
                 q = (qb, qs, qh, qc, pb, ps, ph, pc)
                 rotate(
@@ -392,21 +408,21 @@ def _rope_cos_sin_kernel(
 
             @T.prim_func
             def main(
-                x: T.Tensor((span,), dtype),
+                x: T.Tensor((span, vec), dtype),
                 cos_table: T.Tensor(table_shape, cos_dtype),
                 sin_table: T.Tensor(table_shape, sin_dtype),
-                offsets: T.Tensor((T.dynamic("batch", "int64"),), offset_dtype),
-                y: T.Tensor((out_span,), dtype),
-                tokens: T.int64,
-                z_extent: T.int64,
-                qb: T.int64,
-                qs: T.int64,
-                qh: T.int64,
-                qc: T.int64,
-                pb: T.int64,
-                ps: T.int64,
-                ph: T.int64,
-                pc: T.int64,
+                offsets: T.Tensor((T.dynamic("batch", index),), offset_dtype),
+                y: T.Tensor((out_span, vec), dtype),
+                tokens: size,
+                z_extent: size,
+                qb: size,
+                qs: size,
+                qh: size,
+                qc: size,
+                pb: size,
+                ps: size,
+                ph: size,
+                pc: size,
             ):
                 q = (qb, qs, qh, qc, pb, ps, ph, pc)
                 rotate(
@@ -417,21 +433,21 @@ def _rope_cos_sin_kernel(
 
             @T.prim_func
             def main(
-                x: T.Tensor((span,), dtype),
+                x: T.Tensor((span, vec), dtype),
                 cos_table: T.Tensor(table_shape, cos_dtype),
                 sin_table: T.Tensor(table_shape, sin_dtype),
-                y: T.Tensor((out_span,), dtype),
-                offset: T.int64,
-                tokens: T.int64,
-                z_extent: T.int64,
-                qb: T.int64,
-                qs: T.int64,
-                qh: T.int64,
-                qc: T.int64,
-                pb: T.int64,
-                ps: T.int64,
-                ph: T.int64,
-                pc: T.int64,
+                y: T.Tensor((out_span, vec), dtype),
+                offset: size,
+                tokens: size,
+                z_extent: size,
+                qb: size,
+                qs: size,
+                qh: size,
+                qc: size,
+                pb: size,
+                ps: size,
+                ph: size,
+                pc: size,
             ):
                 q = (qb, qs, qh, qc, pb, ps, ph, pc)
                 rotate(
@@ -515,7 +531,13 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
             and seqlen_offsets >= 0
             and x.shape[1] + seqlen_offsets <= cos.shape[0]
         )
-        program = self.program(self._compile, vec, unit_columns, wide, contiguous, in_table)
+        # A program whose strides are compiled in computes element offsets in int32 while every
+        # view and table holds fewer than 2**31 elements and the grid's threads, the units
+        # rounded up to a whole block, number fewer too.
+        sizes = (_flat(x).numel(), _flat(y).numel(), cos.numel(), sin.numel())
+        narrow = contiguous and max(*sizes, units + self.config["threads"]) < 2**31
+        index = "int32" if narrow else "int64"
+        program = self.program(self._compile, vec, unit_columns, wide, contiguous, in_table, index)
         launch_tokens = x.shape[0] if packed else x.shape[1]
         # The offsets are a tensor argument, or an int scalar after the tensors.
         offsets_tensor = isinstance(seqlen_offsets, torch.Tensor)
@@ -542,22 +564,29 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
                 for b in range(0, x.shape[0], rows)
             ]
         for x_part, y_part, offsets, sizes in launches:
-            tensors = [_flat(x_part), cos, sin]
+            tensors = [_flat(x_part).view(-1, vec), cos, sin]
             if packed:
                 tensors.append(cu_seqlens)
             if offsets_tensor:
                 tensors.append(offsets)
-            tensors.append(_flat(y_part))
+            tensors.append(_flat(y_part).view(-1, vec))
             scalars = [] if offsets_tensor else [offsets]
             program(*tensors, *scalars, *sizes, *strides)
         return y
 
     def _compile(
-        self, cfg: dict, vec: int, unit_columns: bool, wide: bool, contiguous: bool, in_table: bool
+        self,
+        cfg: dict,
+        vec: int,
+        unit_columns: bool,
+        wide: bool,
+        contiguous: bool,
+        in_table: bool,
+        index: str,
     ):
         """The program ``forward`` launches for *vec*-wide vectors, compiled from *cfg*;
-        *wide* gives each thread one head, *contiguous* derives its strides from the call and
-        *in_table* drops the clamp of the table row."""
+        *wide* gives each thread one head, *contiguous* derives its strides from the call,
+        *in_table* drops the clamp of the table row and *index* types its element offsets."""
         call = self.call
         kernel = _rope_cos_sin_kernel(
             call.heads,
@@ -574,5 +603,6 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
             unit_columns,
             contiguous,
             in_table,
+            index,
         )
         return kernel(cfg["threads"], 1 if wide else cfg["heads"])
