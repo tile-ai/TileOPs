@@ -220,6 +220,7 @@ def _dsa_paged_kernel(
 
         A row's fp8 bytes sit in the row itself, so its warp reads them all before writing.
         """
+        held8 = T.view(held, [2, rows_per_warp, chunk], "float8_e4m3fn")
         for n in T.unroll(passes):
             for i in T.unroll(rows_per_warp):
                 r = base + (warp * passes + n) * rows_per_warp + i
@@ -232,13 +233,11 @@ def _dsa_paged_kernel(
             for i in T.unroll(rows_per_warp):
                 r = base + (warp * passes + n) * rows_per_warp + i
                 for h in T.unroll(2):
-                    T.call_extern(
-                        "handle",
-                        "tileops::dequant8",
-                        T.address_of(outv[h, 0]),
-                        T.address_of(held[h, i, 0]),
-                        sScales[stage, r, 2 * h + lane // 16],
-                    )
+                    for v in T.vectorized(chunk):
+                        outv[h, v] = (
+                            T.cast(held8[h, i, v], "float32")
+                            * sScales[stage, r, 2 * h + lane // 16]
+                        )
                 for v in T.vectorized(chunk):
                     KL[stage, r, lane * chunk + v] = outv[0, v]
                 for v in T.vectorized(chunk):
