@@ -501,11 +501,9 @@ class GEMMW4A8FwdOp(Op):
 
     ``forward`` reads the weight in the order ``repack`` returns, which has the shape and
     dtype of the row-major packing, so passing the row-major weight gives wrong results
-    rather than an error. ``repack`` given the group scales also stores their decode tables
-    with the weight; ``forward`` then gives undefined results when its group scales are not
-    those. M must be positive, N a positive multiple of 16 and K a positive multiple of 128.
-    The in-tree kernels serve ``group_size = 128`` only and refuse any other value when one
-    is selected. One instance must not run on two streams at once.
+    rather than an error. M must be positive, N a positive multiple of 16 and K a positive
+    multiple of 128. The in-tree kernels serve ``group_size = 128`` only and refuse any other
+    value when one is selected. One instance must not run on two streams at once.
     """
 
     contraction_dtype_from = "activation"
@@ -625,10 +623,6 @@ class GEMMW4A8FwdOp(Op):
         return self.kernel_for(
             "gemm_w4a8",
             lambda: GEMMW4A8Call(
-                m=m,
-                n=n,
-                k=k,
-                group_size=self.group_size,
-                device=activation.device,
+                m=m, n=n, k=k, group_size=self.group_size, device=activation.device
             ),
         )(*inputs)

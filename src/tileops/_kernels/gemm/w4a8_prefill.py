@@ -929,7 +929,8 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
         self.n = n
         self.k = k
         self.init_config()
-        self.program(self._compile, False)
+        # A weight repacked with its group scales holds the tables.
+        self.program(self._compile, True)
 
     @property
     def default_config(self) -> dict:
