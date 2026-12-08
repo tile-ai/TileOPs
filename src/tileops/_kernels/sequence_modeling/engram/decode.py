@@ -333,7 +333,8 @@ class EngramDecodeKernel(Kernel, EngramDecodeFwdInterface):
         )
         step = self.tune_jit_kernel(
             self.step_jit,
-            [{"threads": threads} for threads in (128, 256, 512)],
+            # A (1, d_padded) fragment has a layout only when threads divides d_padded.
+            [{"threads": t} for t in (128, 256, 512) if self.d_padded % t == 0],
             warmup=warmup,
             rep=rep,
             seed_config={"threads": self.default_config["step_threads"]},
