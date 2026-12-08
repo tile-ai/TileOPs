@@ -280,12 +280,16 @@ def _rope_cos_sin_kernel(
                             seen = s + T.min(
                                 sought[1] if warp_search else offsets[b], T.Cast("int64", rows) - 1
                             )
+                        elif offset_dtype is not None and index == "int32" and not warp_search:
+                            # An offset past the table first drops to its last row, so the int32
+                            # sum cannot wrap.
+                            seen = s + T.min(offsets[b], rows - 1)
                         elif offset_dtype is not None:
                             seen = s + T.Cast("int64", sought[1] if warp_search else offsets[b])
                         else:
                             seen = s + offset
                         if not in_table:
-                            seen = T.max(0, T.min(seen, T.Cast("int64", rows) - 1))
+                            seen = T.max(0, T.min(seen, T.Cast(seen.dtype, rows) - 1))
                         off[2] = T.Cast(index, seen)
                         row = off[2]
                         if interleaved and not adjacent:
