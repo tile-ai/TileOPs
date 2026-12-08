@@ -318,7 +318,8 @@ class EngramGateConvBwdKernel(Kernel, EngramGateConvBwdInterface):
 
     @property
     def autotune_configs(self) -> list[dict]:
-        return [{"threads": t} for t in [128, 256, 512]]
+        # A (1, d_padded) fragment has a layout only when threads divides d_padded.
+        return [{"threads": t} for t in [128, 256, 512] if self.d_padded % t == 0]
 
     def forward(
         self,
