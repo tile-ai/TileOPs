@@ -52,6 +52,8 @@ __all__ = [
     "PagedKVCacheGatherFwdInterface",
     "PagedKVCacheWriteCall",
     "PagedKVCacheWriteFwdInterface",
+    "ReLUIndexScoresCall",
+    "ReLUIndexScoresFwdInterface",
     "SparseMLADecodeFwdInterface",
     "TopKSelectCall",
     "TopKSelectFwdInterface",
@@ -1182,6 +1184,36 @@ class MLAKVCacheWriteFwdInterface(KernelInterface):
 
         Returns:
             ``None``; the cache is mutated and no other tensor is touched.
+        """
+
+
+@dataclasses.dataclass(frozen=True)
+class ReLUIndexScoresCall(CallSpec):
+    """Unquantized rectified head scores over one key head."""
+
+    batch: int = 0
+    queries: int = 0
+    heads: int = 0
+    dim: int = 0
+    keys: int = 0
+
+
+class ReLUIndexScoresFwdInterface(KernelInterface):
+    """BF16 dot products accumulated in FP32, rectified and summed across heads."""
+
+    request = ReLUIndexScoresCall
+
+    @abstractmethod
+    def forward(
+        self, q: torch.Tensor, k: torch.Tensor, starts: torch.Tensor, ends: torch.Tensor
+    ) -> torch.Tensor:
+        """Return fresh FP32 [B, S, N] scores; inputs are read-only and contiguous.
+
+        All tensors are on call.device. q is BF16 [B, S, H, D], k BF16 [B, N, D],
+        starts/ends int32 [B, S]. For each key inside [starts[b,s], ends[b,s]),
+        sum relu(dot(q[b,s,h], k[b,n])) over h. Every other slot is -inf, including
+        all slots of an empty or inverted window. B/S/H/D/N are respectively the
+        call's batch/queries/heads/dim/keys. No input is mutated or aliased.
         """
 
 

@@ -70,6 +70,7 @@ __all__ = [
     "paged_kv_cache_gather_roofline",
     "paged_kv_cache_write_roofline",
     "pool_roofline",
+    "relu_index_scores_roofline",
     "rope_cos_sin_roofline",
     "rope_positions_roofline",
     "routed_active_experts",
@@ -1011,6 +1012,23 @@ def dsa_decode_roofline(call: CallView) -> tuple[int, int]:
 def _window_scores(starts: list, ends: list) -> int:
     """Keys the windows ``[starts[s], ends[s])`` cover, summed over the windows."""
     return sum(max(0, e - s) for s, e in zip(starts, ends, strict=True))
+
+
+def relu_index_scores_roofline(call: CallView) -> tuple[int, int]:
+    """Windowed dot products, ReLU and head sum; distinct operands and all output slots."""
+    c = call.indices
+    pairs, queries, keys = 0, 0, 0
+    for starts, ends in zip(
+        call.metadata_values("starts"), call.metadata_values("ends"), strict=True
+    ):
+        windows = [(s, e - 1) for s, e in zip(starts, ends, strict=True) if e > s]
+        pairs += sum(e - s + 1 for s, e in windows)
+        queries += len(windows)
+        keys += _covered_positions(windows)
+    flops = pairs * (2 * c["D"] * c["H"] + c["H"] + c["H"] - 1)
+    moved = call.bytes("starts") + call.bytes("ends") + call.bytes("scores")
+    moved += 2 * c["D"] * (queries * c["H"] + keys)
+    return flops, moved
 
 
 def lightning_indexer_scored_keys(call: CallView) -> int:

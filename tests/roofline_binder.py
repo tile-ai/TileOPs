@@ -201,6 +201,26 @@ def _lightning_indexer_unread(op_name: str, call) -> dict[str, int]:
     return unread
 
 
+def _relu_index_scores_unread(op_name: str, call) -> dict[str, int]:
+    """Recount the queried rows and union of visible keys separately for each batch."""
+    if op_name != "ReLUIndexScoresFwdOp":
+        return {}
+    busy, seen = 0, 0
+    for starts, ends in zip(
+        call.metadata_values("starts"), call.metadata_values("ends"), strict=True
+    ):
+        covered = set()
+        for lo, hi in zip(starts, ends, strict=True):
+            busy += hi > lo
+            covered.update(range(lo, hi))
+        seen += len(covered)
+    c = call.indices
+    return {
+        "q": _unread(call, "q", busy, c["B"] * c["S"]),
+        "k": _unread(call, "k", seen, c["B"] * c["N"]),
+    }
+
+
 def _unused_slab_rows(op_name: str, call) -> dict[str, int]:
     """Bytes of each row-shaped tensor in a masked slab's rows past its expert's count."""
     if op_name not in _SLAB_ROWS:
@@ -247,6 +267,7 @@ def manifest_cases(op_name: str):
                 | _unseen_attention_rows(op_name, call)
                 | _nsa_compressed_unread(op_name, call)
                 | _lightning_indexer_unread(op_name, call)
+                | _relu_index_scores_unread(op_name, call)
             )
             reads = sum(
                 (

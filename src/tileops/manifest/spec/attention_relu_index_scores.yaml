@@ -1,0 +1,30 @@
+ReLUIndexScoresFwdOp:
+  family: attention
+  status: implemented
+  # Qwen4ExpTextQSAIndexer.forward's scoring expression before its sqrt(D) division
+  # and top-k. Window bounds generalize its complete-block prefix; values outside
+  # the window are -inf. Keys have already been pooled, normalized and rotated.
+  ref_api: transformers.models.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextQSAIndexer.forward
+  signature:
+    forall: {B: Dim, S: Dim, H: Dim, D: Dim, N: Dim, live_keys: Dim}
+    params: {}
+    inputs:
+      q: {dtype: bfloat16, shape: "[B, S, H, D]"}
+      k: {dtype: bfloat16, shape: "[B, N, D]"}
+      starts: {dtype: int32, shape: "[B, S]", values: "full((B, S), 0)", requires: ["in_range(0, N + 1)"]}
+      ends: {dtype: int32, shape: "[B, S]", values: "full((B, S), live_keys)", requires: ["in_range(0, N + 1)"]}
+    outputs:
+      scores: {dtype: float32, shape: "[B, S, N]"}
+    shape_rules:
+    - "H > 0 and D > 0"
+  workloads:
+  - {B: 1, S: 1, H: 4, D: 128, N: 128, live_keys: 128, label: decode-512}
+  - {B: 1, S: 1, H: 4, D: 128, N: 1024, live_keys: 1024, label: decode-4096}
+  - {B: 1, S: 1, H: 4, D: 128, N: 8192, live_keys: 8192, label: decode-32768}
+  - {B: 1, S: 512, H: 4, D: 128, N: 128, live_keys: 128, label: prefill-512}
+  - {B: 1, S: 2048, H: 4, D: 128, N: 512, live_keys: 512, label: prefill-2048}
+  - {B: 1, S: 4096, H: 4, D: 128, N: 1024, live_keys: 1024, label: prefill-4096}
+  - {B: 1, S: 1, H: 4, D: 128, N: 1032, live_keys: 128, label: decode-short-window}
+  - {B: 1, S: 1, H: 4, D: 128, N: 65536, live_keys: 128, label: decode-large-capacity}
+  roofline:
+    func: tileops._perf.formulas.relu_index_scores_roofline

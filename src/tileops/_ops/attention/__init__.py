@@ -23,6 +23,7 @@ from tileops._ops.attention.nsa import (
 )
 from tileops._ops.attention.paged_cache_gather import PagedKVCacheGatherFwdOp
 from tileops._ops.attention.paged_cache_write import PagedKVCacheWriteFwdOp
+from tileops._ops.attention.relu_index_scores import ReLUIndexScoresFwdOp
 from tileops._ops.attention.topk_select import TopKSelectFwdOp
 
 __all__ = [
@@ -49,5 +50,6 @@ __all__ = [
     "NSAVarlenFwdOp",
     "PagedKVCacheGatherFwdOp",
     "PagedKVCacheWriteFwdOp",
+    "ReLUIndexScoresFwdOp",
     "TopKSelectFwdOp",
 ]

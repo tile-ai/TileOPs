@@ -41,6 +41,7 @@ from tileops._ops.attention.nsa import (
     NSATopKVarlenFwdOp,
     NSAVarlenFwdOp,
 )
+from tileops._ops.attention.relu_index_scores import ReLUIndexScoresFwdOp
 from tileops._ops.attention.topk_select import TopKSelectFwdOp
 from tileops._ops.fft import FFTC2CFwdOp
 from tileops._ops.gemm.bmm import BMMFP8FwdOp, BMMFwdOp, BMMW8A16FwdOp
@@ -153,6 +154,7 @@ from workloads.attention.mla import (
     MLAVarlenWorkload,
 )
 from workloads.attention.nsa import NSACompressedFwdWorkload, NSAFwdWorkload, NSATopKWorkload
+from workloads.attention.relu_index_scores import ReLUIndexScoresWorkload
 from workloads.device import run_device
 from workloads.quantization.int8_dequant import (
     INT8DequantPerBlockWorkload,
@@ -265,6 +267,9 @@ def _attention_cases():
         case = FP8LightningIndexerWorkload(1, 2048, 8, 64, 4096, 1)
         return FP8LightningIndexerFwdOp(), case.gen_inputs()
 
+    def relu_index_scores():
+        return ReLUIndexScoresFwdOp(), ReLUIndexScoresWorkload(1, 3, 4, 128, 67).gen_inputs()
+
     def fp8_lightning_index_query():
         case = FP8LightningIndexQueryWorkload(4, 8, 128, 32, 16, 3, True)
         return FP8LightningIndexQueryFwdOp(), case.gen_inputs()
@@ -315,6 +320,7 @@ def _attention_cases():
         ("dsa-decode", DSADenseFwdOp, dsa_decode),
         ("dsa-paged", DSAPagedFwdOp, dsa_paged),
         ("fp8-lightning-indexer", FP8LightningIndexerFwdOp, fp8_lightning_indexer),
+        ("relu-index-scores", ReLUIndexScoresFwdOp, relu_index_scores),
         ("fp8-lightning-index-query", FP8LightningIndexQueryFwdOp, fp8_lightning_index_query),
         # Picks the same set every time, but the atomic increments that claim the slots
         # decide which index lands where.

@@ -27,6 +27,7 @@ from workloads.attention.mla_cache_write import MLAKVCacheWriteCall
 from workloads.attention.nsa import NSACompressedFwdCall, NSAFwdCall, NSATopKCall
 from workloads.attention.paged_cache_gather import PagedKVCacheGatherCall
 from workloads.attention.paged_cache_write import PagedKVCacheWriteCall
+from workloads.attention.relu_index_scores import ReLUIndexScoresCall
 from workloads.attention.topk_select import TopKSelectCall
 
 
@@ -56,6 +57,7 @@ def _gqa_varlen_workload(call: Any) -> Any:
 
 
 WORKLOADS = {
+    "ReLUIndexScoresFwdOp": ReLUIndexScoresCall,
     "PagedKVCacheGatherFwdOp": PagedKVCacheGatherCall,
     "MergeAttentionStatesFwdOp": MergeAttentionStatesCall,
     "GQADenseBwdOp": GQABwdCall,

@@ -11,6 +11,8 @@ from tileops._kernels.attention.call_spec import (
     MLAVarlenCall,
     PagedKVCacheGatherCall,
     PagedKVCacheGatherFwdInterface,
+    ReLUIndexScoresCall,
+    ReLUIndexScoresFwdInterface,
     TopKSelectCall,
     TopKSelectFwdInterface,
 )
@@ -93,6 +95,7 @@ from tileops._kernels.attention.paged_cache_gather import (
     PagedKVCacheGatherShortKernel,
 )
 from tileops._kernels.attention.paged_cache_write import PagedKVCacheWriteKernel
+from tileops._kernels.attention.relu_index_scores import ReLUIndexScoresKernel
 from tileops._kernels.attention.topk_select import TopKSelectKernel
 from tileops._kernels.attention.varlen_rope import VarlenKeyRoPE
 
@@ -171,6 +174,9 @@ __all__ = [
     "PagedKVCacheGatherRowsKernel",
     "PagedKVCacheGatherShortKernel",
     "PagedKVCacheWriteKernel",
+    "ReLUIndexScoresCall",
+    "ReLUIndexScoresFwdInterface",
+    "ReLUIndexScoresKernel",
     "TopKSelectCall",
     "TopKSelectFwdInterface",
     "TopKSelectKernel",
