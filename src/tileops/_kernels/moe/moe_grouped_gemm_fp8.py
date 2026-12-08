@@ -123,7 +123,7 @@ def _moe_grouped_gemm_fp8_kernel(
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            *csrc_include("moe_grouped_gemm_fp8_helper.h", "tma_store.h"),
+            *csrc_include("moe_grouped_gemm_fp8_helper.h"),
         ],
     )
     def _moe_grouped_gemm_fp8_func(

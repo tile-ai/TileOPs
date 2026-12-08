@@ -913,15 +913,14 @@ def _gqa_varlen_fp8_ws_kernel(
                                     TMA_L2_PROMOTION_128B,
                                     TMA_OOB_FILL_NONE,
                                 )
-                                T.call_extern(
-                                    "handle",
-                                    "tileops::fp8_tma_load_4d_ptx",
+                                T.tma_load(
                                     v_desc,
                                     v_raw_full[issued % stages],
                                     T.access_ptr(v_smem[issued % stages, 0, 0], "w"),
                                     0,
                                     head_kv,
                                     kv_start + (first + n_idx) * block_n,
+                                    0,
                                     0,
                                 )
                             T.barrier_arrive(v_raw_full[issued % stages])
