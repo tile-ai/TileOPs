@@ -20,7 +20,7 @@ from tileops._kernels.constants import (
 from tileops._kernels.gemm.call_spec import GEMMW4A8Call, GEMMW4A8FwdInterface
 from tileops._kernels.gemm.common import tma_2d
 from tileops._kernels.gemm.w4a8_decode import GEMMW4A8DecodeKernel
-from tileops._kernels.gemm.w4a8_repack import GROUP_SIZE, W4A8_LAYOUT
+from tileops._kernels.gemm.w4a8_repack import GROUP_SIZE, W4A8_LAYOUT, stored_scale_tables
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 
@@ -38,8 +38,8 @@ class W4A8PrefillLayout:
     # Row width of the 2D view of the packed weight the TMA reads: the widest TMA box row
     # (boxDim <= 256), and a divisor of the 1024 bytes of a tile's 16 rows.
     tma_row_bytes: int = 256
-    # A row's table for one K step: the e4m3 value of each of the 16 SM2 codes.
-    table_bytes: int = 16
+    # A row's table for one K step, as the repack writes it.
+    table_bytes: int = W4A8_LAYOUT.table_bytes
     # Token rows of one activation TMA box: half the largest token tile, so a 2-CTA cluster
     # multicasts one box from each CTA.
     act_box_tokens: int = 128
@@ -61,6 +61,8 @@ class W4A8PrefillLayout:
 
 
 LAYOUT = W4A8PrefillLayout()
+# An n-tile's TMA box of tables must stay inside the rows the repack pads its tables to.
+assert LAYOUT.block_n == W4A8_LAYOUT.table_rows, "the repack pads tables to the prefill n-tile"
 
 
 def _balanced_wave(workers: int, sms: int) -> bool:
@@ -171,6 +173,8 @@ def _check_config(n: int, config: dict, shared_limit: int) -> None:
         raise ValueError("num_stages must be at least 2 and group_m at least 1")
     if cluster not in (1, 2):
         raise ValueError(f"cluster must be 1 or 2, got {cluster}")
+    if config["sliced"] and not config["prepacked"]:
+        raise ValueError("a sliced tile loads the repack's tables, so sliced needs prepacked")
     if cluster > 1 and (
         block_m != cluster * LAYOUT.act_box_tokens or n % (cluster * LAYOUT.block_n)
     ):
@@ -243,6 +247,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
     # deep enough to hide their load behind the decode.
     depth = 4
     odd_k = kg % 2 == 1
+    n_rows = W4A8_LAYOUT.table_row_count(n)
     clamp = "true" if ragged else "false"
     # One producer warpgroup: the TMA warp, then the table warps.
     threads = WARPGROUP_THREADS + LAYOUT.consumer_threads
@@ -267,6 +272,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         group_m: int,
         stream_k: int,
         cluster: int,
+        sliced: bool,
+        prepacked: bool,
         epilogue_tokens: int,
         epilogue_buffers: int,
     ):
@@ -288,13 +295,20 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         # tile's pitch; only the live accumulator prefix moves.
         active_tokens = min(block_m, -(-m // 8) * 8)
         active_regs = active_tokens // 2
-        mma = f"tileops::w4a8_decode_mma<{active_tokens}>"
+        # A program whose table warps build the tables takes one unread table.
+        table_shape = (kg, n_rows, LAYOUT.table_bytes) if prepacked else (1, 1, LAYOUT.table_bytes)
+        # Tiles whose table warps build the tables keep the selector constant, so they run
+        # the program of a weight without tables.
+        mma = (
+            f"tileops::w4a8_decode_mma<{active_tokens}, {cluster}>"
+            if sliced
+            else f"tileops::w4a8_decode_mma_whole<{active_tokens}, {str(prepacked).lower()}>"
+        )
         epilogue = (
             f"tileops::w4a8_epilogue<{block_m}, {epilogue_tokens}, {active_regs}>"
             if active_tokens < block_m
             else f"tileops::w4a8_epilogue<{block_m}, {epilogue_tokens}>"
         )
-        arrive_cluster = f"tileops::w4a8_arrive_cluster<{cluster}>"
 
         def tile_coords(tid, mt, nt):
             # Tile id -> (M tile, n-tile of the worker): ids run over group_m M tiles first,
@@ -343,11 +357,14 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         def release_stage(empty, ci):
             # Frees the stage step ci - 1 read, across the cluster when the activation is shared.
             if cluster > 1:
-                T.call_extern(
-                    "handle",
-                    arrive_cluster,
-                    T.address_of(empty[prev_slot(ci)]),
-                )
+                # Warp c of each consumer warpgroup frees the stage in cluster CTA c.
+                if (T.get_thread_binding() // WARP_LANES) % 4 < cluster:
+                    T.call_extern(
+                        "handle",
+                        "tileops::w4a8_arrive_remote",
+                        T.address_of(empty[prev_slot(ci)]),
+                        (T.get_thread_binding() // WARP_LANES) % 4,
+                    )
             else:
                 T.barrier_arrive(empty[prev_slot(ci)])
 
@@ -391,13 +408,22 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 slot * (block_m * step_k),
                 T.if_then_else(kk == kfirst, 1, 0),
                 hs[0] if ragged else W4A8_LAYOUT.tile_bytes // 2,
+                *(
+                    (
+                        T.address_of(empty[prev_slot(ci)]),
+                        T.if_then_else(kk > kfirst, 1, 0),
+                    )
+                    if sliced
+                    else ()
+                ),
             )
-            # Leaves this step's WGMMAs in flight and retires the previous step's, which read
-            # a_prev and the previous stage.
-            T.wait_wgmma(1)
-            T.warpgroup_fence_operand(a_prev, num_regs=16)
-            if kk > kfirst and tx % WARP_LANES == 0:
-                release_stage(empty, ci)
+            if not sliced:
+                # Leaves this step's WGMMAs in flight and retires the previous step's, which
+                # read a_prev and the previous stage.
+                T.wait_wgmma(1)
+                T.warpgroup_fence_operand(a_prev, num_regs=16)
+                if kk > kfirst and tx % WARP_LANES == 0:
+                    release_stage(empty, ci)
 
         @T.prim_func
         def _gemm_w4a8_prefill_main(
@@ -406,6 +432,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
             gscale: T.Tensor((n, kg), "float8_e4m3"),  # type: ignore
             cscale: T.Tensor((n,), "float32"),  # type: ignore
             ascale: T.Tensor((m,), "float32"),  # type: ignore
+            tables: T.Tensor(table_shape, "uint8"),  # type: ignore
             ws: T.Tensor((plan["workspace_floats"],), "float32"),  # type: ignore
             cnt: T.Tensor((partial_tiles,), "int32"),  # type: ignore
             segments: T.Tensor((workers, max(1, max_segs), 4), "int32"),  # type: ignore
@@ -447,10 +474,26 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 # The A fragment w4a8_decode_mma writes: 16 words of e4m3 weights per thread.
                 a0 = T.alloc_local((16,), "uint32")
                 a1 = T.alloc_local((16,), "uint32")
-                # The TMA lane and every table lane arrive once per stage.
-                full = T.alloc_barrier([1 + WARP_LANES * table_warps] * num_stages)
-                # Every consumer warp of every CTA in the cluster arrives once per stage.
-                empty = T.alloc_barrier([consumers // WARP_LANES * cluster] * num_stages)
+                # The whole-step issue order decodes a step into a1 while the previous step's
+                # WGMMAs read a0; the sliced order retires each slice's registers in place.
+                ax = a0 if sliced else a1
+                # The TMA lane, and every table lane when the tables are built, arrive once per
+                # stage.
+                full = T.alloc_barrier(
+                    [1 if prepacked else 1 + WARP_LANES * table_warps] * num_stages
+                )
+                # Every consumer warp arrives once per stage; in a cluster, one warp of each
+                # consumer warpgroup of every CTA.
+                empty = T.alloc_barrier(
+                    [
+                        (
+                            consumers // WARP_LANES
+                            if cluster == 1
+                            else LAYOUT.consumer_warpgroups * cluster
+                        )
+                    ]
+                    * num_stages
+                )
                 ring = T.alloc_local((depth * 2,), "uint32")
                 p_idx = T.alloc_var("int32", init=0)
                 c_idx = T.alloc_var("int32", init=0)
@@ -467,7 +510,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 act_desc = tma_2d(
                     TMA_DTYPE_UINT8, act.data, k, m, k, step_k, sub_m, swizzle=TMA_SWIZZLE_128B
                 )
-                T.call_extern("handle", "tileops::w4a8_scale_rom_fill", T.address_of(rom_s[0]))
+                if not prepacked:
+                    T.call_extern("handle", "tileops::w4a8_scale_rom_fill", T.address_of(rom_s[0]))
                 T.sync_threads()
                 if tx < WARPGROUP_THREADS:
                     T.dec_max_nreg(producer_reg)
@@ -478,6 +522,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                             tile_coords(seg[0], mt, nt)
                             m0 = mt[0] * block_m
                             rb0 = (nt[0] * cluster + rank) * LAYOUT.consumer_warpgroups
+                            n0 = rb0 * W4A8_LAYOUT.tile_rows
                             for kk in T.serial(seg[1], seg[2]):
                                 slot = stage_slot(p_idx)
                                 T.barrier_wait(empty[slot], stage_phase(p_idx) ^ 1)
@@ -536,6 +581,12 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                         w_s[slot, :, :, :],
                                         barrier=full[slot],
                                     )
+                                if prepacked:
+                                    T.tma_copy(
+                                        tables[kk, n0 : n0 + block_n, 0 : LAYOUT.table_bytes],
+                                        tab_s[slot, :, :],
+                                        barrier=full[slot],
+                                    )
                                 if cluster > 1:
                                     if tx == 0:
                                         # This CTA's barrier counts the whole tile: its own box
@@ -565,7 +616,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                 if tx == 0:
                                     T.barrier_arrive(full[slot])
                                 p_idx = p_idx + 1
-                    elif tx < WARP_LANES + WARP_LANES * table_warps:
+                    elif not prepacked and tx < WARP_LANES + WARP_LANES * table_warps:
                         # Table warps: each lane builds the tables of rows row0 and row0 + 32
                         # from the raw scale bytes, prefetched `depth` K steps ahead.
                         row0 = (tx // WARP_LANES - 1) * (block_n // table_warps) + tx % WARP_LANES
@@ -688,37 +739,37 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                 if nk == kg:
                                     # A whole tile runs a compile-time trip count.
                                     for kp in T.serial(kg // 2):
-                                        k_step(2 * kp, a0, a1, ops, c_idx, 0)
+                                        k_step(2 * kp, a0, ax, ops, c_idx, 0)
                                         c_idx = c_idx + 1
-                                        k_step(2 * kp + 1, a1, a0, ops, c_idx, 0)
+                                        k_step(2 * kp + 1, ax, a0, ops, c_idx, 0)
                                         c_idx = c_idx + 1
                                 # A stream-K segment has even length; a branch around a single
                                 # WGMMA makes ptxas serialize every WGMMA.
                                 for kp in T.serial(T.if_then_else(nk == kg, 0, nk // 2)):
-                                    k_step(seg[1] + 2 * kp, a0, a1, ops, c_idx, seg[1])
+                                    k_step(seg[1] + 2 * kp, a0, ax, ops, c_idx, seg[1])
                                     c_idx = c_idx + 1
-                                    k_step(seg[1] + 2 * kp + 1, a1, a0, ops, c_idx, seg[1])
+                                    k_step(seg[1] + 2 * kp + 1, ax, a0, ops, c_idx, seg[1])
                                     c_idx = c_idx + 1
                             else:
                                 # Step 0 runs ahead of the pairs: straight-line for a whole tile,
                                 # a 0/1-trip loop for a segment (odd only when it starts at 0).
                                 if nk == kg:
-                                    k_step(0, a1, a0, ops, c_idx, 0)
+                                    k_step(0, ax, a0, ops, c_idx, 0)
                                     c_idx = c_idx + 1
                                     for kp in T.serial(kg // 2):
-                                        k_step(2 * kp + 1, a0, a1, ops, c_idx, 0)
+                                        k_step(2 * kp + 1, a0, ax, ops, c_idx, 0)
                                         c_idx = c_idx + 1
-                                        k_step(2 * kp + 2, a1, a0, ops, c_idx, 0)
+                                        k_step(2 * kp + 2, ax, a0, ops, c_idx, 0)
                                         c_idx = c_idx + 1
                                 if sk_tiles > 0:
                                     for kt in T.serial(T.if_then_else(nk == kg, 0, nk % 2)):
-                                        k_step(seg[1] + kt, a1, a0, ops, c_idx, seg[1])
+                                        k_step(seg[1] + kt, ax, a0, ops, c_idx, seg[1])
                                         c_idx = c_idx + 1
                                     for kp in T.serial(T.if_then_else(nk == kg, 0, nk // 2)):
-                                        k_step(seg[1] + nk % 2 + 2 * kp, a0, a1, ops, c_idx, seg[1])
+                                        k_step(seg[1] + nk % 2 + 2 * kp, a0, ax, ops, c_idx, seg[1])
                                         c_idx = c_idx + 1
                                         k_step(
-                                            seg[1] + nk % 2 + 2 * kp + 1, a1, a0, ops, c_idx, seg[1]
+                                            seg[1] + nk % 2 + 2 * kp + 1, ax, a0, ops, c_idx, seg[1]
                                         )
                                         c_idx = c_idx + 1
                             T.wait_wgmma(0)
@@ -878,7 +929,8 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
         self.n = n
         self.k = k
         self.init_config()
-        self.program(self._compile)
+        # A weight repacked with its group scales holds the tables.
+        self.program(self._compile, True)
 
     @property
     def default_config(self) -> dict:
@@ -959,12 +1011,28 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
                 stream_k = 2
             else:
                 stream_k = 1 if 2 <= waves <= 4 and 0 < tail <= workers // 2 else 0
+        # When the weight holds the repack's tables, the tiles load them by TMA, or table warps
+        # build them from the scale bytes. A measured dispatch table: the three conditions are
+        # fitted to timings of both table sources over the bench_gemm W4A8 rows. Per-tile
+        # bytes, DRAM bytes and issue slots did not predict the faster source.
+        all_tiles = -(-m // block_m) * -(-n // LAYOUT.block_n)
+        prepacked = not (
+            (block_m >= 192 and m % block_m)
+            or (stream_k and base_workers > 4 * all_tiles)
+            or (block_m == 64 and all_tiles > base_workers)
+        )
         return {
             "block_m": block_m,
             "num_stages": num_stages,
             "group_m": group_m,
             "stream_k": stream_k,
             "cluster": cluster,
+            # One WGMMA group per K32 slice hides the decode behind the tensor queue; a
+            # 64-token or narrower WGMMA is too short to cover the per-slice wait and commit,
+            # so those tiles issue a whole K step at once, and so do tiles whose table warps
+            # build the tables.
+            "sliced": prepacked and block_m > 64,
+            "prepacked": prepacked,
             "epilogue_tokens": epilogue_tokens,
             "epilogue_buffers": epilogue_buffers,
         }
@@ -977,22 +1045,31 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
         weight_channel_scale: torch.Tensor,
         activation_scale: torch.Tensor,
     ) -> torch.Tensor:
-        program, workspace = self.program(self._compile)
+        # A weight the repack stored no tables with, or a copy of one, runs the program whose
+        # table warps build them.
+        stored = stored_scale_tables(packed_weight)
+        program, no_tables, workspace = self.program(self._compile, stored is not None)
+        tables = stored if no_tables is None else no_tables
         return program(
             activation,
             packed_weight.view(_weight_view(self.n, self.k)),
             weight_group_scale,
             weight_channel_scale,
             activation_scale,
+            tables,
             *workspace,
         )
 
-    def _compile(self, cfg: dict) -> tuple:
-        """The prefill program compiled from *cfg*, and the schedule and workspace *cfg*
-        sizes for it: partial sums, per-tile counters, segments and contributor counts, which
-        the kernel holds."""
+    def _compile(self, cfg: dict, stored: bool) -> tuple:
+        """The prefill program compiled from *cfg* for a weight that holds the repack's tables
+        when *stored*; the tables argument of a program whose table warps build the tables, or
+        None when it loads the repack's; and the schedule and workspace *cfg* sizes for it:
+        partial sums, per-tile counters, segments and contributor counts, which the kernel
+        holds."""
         m, n, k, target = self.m, self.n, self.k, self.build_target
         _check_config(n, cfg, target.smem_budget)
+        if not stored:
+            cfg = {**cfg, "prepacked": False, "sliced": False}
         workers = _worker_count(
             m, n, k, target.sm_count, cfg["block_m"], cfg["cluster"], cfg["stream_k"]
         )
@@ -1019,4 +1096,12 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
             ),
         )
         program = _gemm_w4a8_prefill_kernel(m, n, k, workers)(**cfg)
-        return CompiledProgram(program), workspace
+        no_tables = (
+            None
+            if cfg["prepacked"]
+            else self._workspace(
+                ("no_tables",),
+                lambda: torch.zeros(1, 1, LAYOUT.table_bytes, dtype=torch.uint8, device=device),
+            )
+        )
+        return CompiledProgram(program), no_tables, workspace

@@ -364,7 +364,8 @@ class GEMMW4A8FwdInterface(KernelInterface):
         output element ``(m, n)`` is ``bfloat16(acc * weight_channel_scale[n] *
         activation_scale[m])``. *packed_weight* is in the order
         :class:`W4A8RepackFwdInterface` produces, which has the same shape and dtype as the
-        row-major packing and cannot be told from it at runtime.
+        row-major packing and cannot be told from it at runtime. Its storage may also hold
+        the decode tables the repack derived from the group scales.
 
         Args:
             activation: ``(call.m, call.k)`` ``float8_e4m3fn``.
@@ -384,16 +385,21 @@ class W4A8RepackFwdInterface(KernelInterface):
     request = W4A8RepackCall
 
     @abstractmethod
-    def forward(self, packed_weight: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, packed_weight: torch.Tensor, weight_group_scale: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """Reorder and re-encode the nibbles of a row-major packed weight; nothing is in place.
 
-        The order and nibble code are the ones this backend's W4A8 GEMMs decode, so the
-        three are replaced together.
+        The order, nibble code and table layout are the ones this backend's W4A8 GEMMs decode,
+        so the four are replaced together.
 
         Args:
             packed_weight: ``(call.n, call.k // 2)`` ``uint8`` on ``call.device``,
                 contiguous, two signed two's-complement INT4 per byte with even K in the
                 low nibble.
+            weight_group_scale: ``(call.n, call.k // 128)`` ``float8_e4m3fn`` on
+                ``call.device``, contiguous, or None. When given, the storage of the result
+                also holds the decode tables of these scales, after the weight bytes.
 
         Returns:
             A new ``(call.n, call.k // 2)`` ``uint8`` tensor holding the same weights.

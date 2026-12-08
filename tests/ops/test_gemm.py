@@ -24,6 +24,7 @@ from tileops._kernels.gemm.heuristics import (
     int8_pingpong_grid,
 )
 from tileops._kernels.gemm.w4a8_decode import _select_config as select_w4a8_decode_config
+from tileops._kernels.gemm.w4a8_repack import stored_scale_tables
 from tileops._kernels.gemm.w4a16 import (
     _cross_tile_wgmma,
     _drained_ring,
@@ -3623,10 +3624,12 @@ def test_gemm_w4a16_refuses_an_empty_contraction_before_building() -> None:
 
 
 def _repacked(op: GEMMW4A8FwdOp):
-    """The op as a caller runs it on a row-major weight: ``repack``, then ``forward``."""
+    """The op as a caller runs it on a row-major weight: ``repack`` with the group scales,
+    then ``forward``."""
 
-    def run(activation, packed_weight, *scales):
-        return op(activation, op.repack(packed_weight), *scales)
+    def run(activation, packed_weight, group_scale, *scales):
+        weight = op.repack(packed_weight, weight_group_scale=group_scale)
+        return op(activation, weight, group_scale, *scales)
 
     return run
 
@@ -3792,7 +3795,7 @@ def test_gemm_w4a8_reuses_prefill_state_with_changed_inputs(
         references = tuple(workload.ref_program(*args) for args in logical_inputs)
         evidence = tuple(workload.verification(*args) for args in logical_inputs)
         activation = raw[0].clone()
-        inputs = (activation, op.repack(raw[1]), *raw[2:])
+        inputs = (activation, op.repack(raw[1], weight_group_scale=raw[2]), *raw[2:])
         compare_outputs(op(*inputs), references[0], evidence[0])
         torch.cuda.synchronize()
         if run_mode == "graph":
@@ -3831,14 +3834,98 @@ def test_gemm_w4a8_request_tune_keeps_results() -> None:
     ],
 )
 def test_w4a8_repack_kernel_matches_the_reference(n: int, k: int) -> None:
-    """The op's repack and the tensor-expression repack agree bit for bit."""
+    """The op's repack and the tensor-expression repack agree bit for bit, weight and tables."""
     packed = torch.randint(0, 256, (n, k // 2), dtype=torch.uint8, device="cuda")
+    scale_bytes = torch.randint(0, 256, (n, k // 128), dtype=torch.uint8, device="cuda")
+    group_scale = scale_bytes.view(torch.float8_e4m3fn)
 
-    actual = GEMMW4A8FwdOp(target=BUILTIN).repack(packed)
+    actual = GEMMW4A8FwdOp(target=BUILTIN).repack(packed, weight_group_scale=group_scale)
 
     assert actual.dtype == torch.uint8
     assert actual.shape == packed.shape
     assert torch.equal(actual, repack_w4a8_weight(packed))
+    assert torch.equal(stored_scale_tables(actual), _w4a8_scale_tables(group_scale))
+
+
+def _w4a8_scale_tables(group_scale: torch.Tensor) -> torch.Tensor:
+    """The decode tables of ``[N, K/128]`` float8_e4m3fn group scales, ``[K/128, N', 16]``
+    ``uint8`` with N' the multiple of 128 at or above N.
+
+    Table ``(g, r)`` holds, at byte ``c``, the float8_e4m3fn value of SM2 code ``c`` times
+    scale ``(r, g)``, nearest even and saturated to 448: codes ``0..6`` are ``1..7``, code
+    ``7`` is ``+0``, and code ``8 + j`` is the sign-flipped byte of ``j + 1``. Rows past N
+    repeat row ``N - 1``.
+    """
+    n = group_scale.shape[0]
+    index = torch.arange(-(-n // 128) * 128, device=group_scale.device).clamp(max=n - 1)
+    scale = group_scale[index].float().T
+    q = torch.arange(1, 9, device=group_scale.device, dtype=torch.float32)
+    # The products are exact in FP32, so one rounding to float8_e4m3fn remains.
+    m = (scale[..., None] * q).clamp(-448, 448).to(torch.float8_e4m3fn).view(torch.uint8)
+    return torch.cat((m[..., :7], torch.zeros_like(m[..., :1]), m ^ 0x80), dim=-1)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_w4a8_repack_tables_match_the_reference_for_every_scale_byte() -> None:
+    """Every one of the 256 scale bytes, NaNs, zeros and saturating scales included, gets the
+    reference table bit for bit; the rows past N repeat the last row."""
+    n, k = 272, 128
+    scale_bytes = (torch.arange(n, dtype=torch.int32, device="cuda") % 256).to(torch.uint8)
+    group_scale = scale_bytes[:, None].view(torch.float8_e4m3fn)
+    packed = torch.zeros((n, k // 2), dtype=torch.uint8, device="cuda")
+
+    weight = GEMMW4A8FwdOp(target=BUILTIN).repack(packed, weight_group_scale=group_scale)
+    tables = stored_scale_tables(weight)
+
+    assert tables.shape == (1, 384, 16)
+    assert torch.equal(tables, _w4a8_scale_tables(group_scale))
+    assert torch.equal(tables[0, n:], tables[0, n - 1 : n].expand(384 - n, 16))
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_w4a8_repack_stores_tables_only_with_the_group_scales() -> None:
+    """A repack without group scales stores no tables, and a copy of a weight drops them."""
+    packed = torch.randint(0, 256, (256, 256), dtype=torch.uint8, device="cuda")
+    group_scale = torch.ones((256, 4), device="cuda").to(torch.float8_e4m3fn)
+    op = GEMMW4A8FwdOp(target=BUILTIN)
+
+    plain = op.repack(packed)
+    with_tables = op.repack(packed, weight_group_scale=group_scale)
+
+    assert stored_scale_tables(plain) is None
+    assert stored_scale_tables(with_tables) is not None
+    assert stored_scale_tables(with_tables.clone()) is None
+    assert torch.equal(plain, with_tables)
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "m, n, k",
+    [
+        # A full 256-token tile in a 2-CTA cluster loads the tables by TMA, one WGMMA group
+        # per K32 slice.
+        pytest.param(256, 256, 1024, marks=pytest.mark.smoke, id="sliced"),
+        # A 48-token tile loads them by TMA and issues a whole K step at once.
+        pytest.param(48, 256, 1024, marks=pytest.mark.smoke, id="whole-step"),
+    ],
+)
+def test_gemm_w4a8_gives_the_same_result_with_and_without_tables(m: int, n: int, k: int) -> None:
+    """A prefill tile that loads the repack's tables gives the output, bit for bit, of the
+    same weight without tables, whose table warps build them."""
+    workload = GEMMW4A8MixedSignWorkload(m, n, k, 128)
+    activation, packed, group_scale, *scales = workload.gen_inputs()
+    op = GEMMW4A8FwdOp(target=BUILTIN)
+    weight = op.repack(packed, weight_group_scale=group_scale)
+
+    with_tables = op(activation, weight, group_scale, *scales)
+    without = op(activation, op.repack(packed), group_scale, *scales)
+
+    assert torch.equal(with_tables, without)
 
 
 @pytest.mark.sm90
@@ -3849,6 +3936,15 @@ def test_w4a8_repack_kernel_matches_the_reference(n: int, k: int) -> None:
 def test_gemm_w4a8_repack_refuses_a_partial_unit(n: int, k: int) -> None:
     with pytest.raises(ValueError, match="multiple of"):
         GEMMW4A8FwdOp().repack(torch.zeros((n, k // 2), dtype=torch.uint8, device=run_device()))
+
+
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_gemm_w4a8_repack_refuses_group_scales_of_another_shape() -> None:
+    packed = torch.zeros((16, 64), dtype=torch.uint8, device=run_device())
+    scales = torch.ones((8, 1), device=run_device()).to(torch.float8_e4m3fn)
+    with pytest.raises(ValueError, match="group scales"):
+        GEMMW4A8FwdOp().repack(packed, weight_group_scale=scales)
 
 
 @pytest.mark.parametrize(

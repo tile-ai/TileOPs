@@ -87,9 +87,11 @@ def static_weight(fn: Callable, case) -> Implementation:
 
 
 def _prepacked_weight(op, case) -> Implementation:
-    """The op called on its own repack of the case's row-major weight, made once, untimed."""
-    activation, packed_weight, *scales = case.inputs
-    return Implementation(run=op, args=(activation, op.repack(packed_weight), *scales))
+    """The op called on its own repack of the case's row-major weight and group scales, made
+    once, untimed."""
+    activation, packed_weight, group_scale, *scales = case.inputs
+    weight = op.repack(packed_weight, weight_group_scale=group_scale)
+    return Implementation(run=op, args=(activation, weight, group_scale, *scales))
 
 
 def _deltanet_bwd_inputs(workload: DeltaNetChunkwiseCall) -> tuple:
