@@ -230,6 +230,7 @@ def _gemm_fp8_1d2d_kernel(
                                 scales[2] = one_scale_b[slot, 0]
                             else:
                                 scales[2] = one_scale_b[0, kk]
+                            # T.wgmma_gemm re-offsets both descriptors from the ring base, adding R2UR moves.
                             T.call_extern(
                                 "handle",
                                 wgmma_helper,
@@ -701,6 +702,7 @@ def _gemm_fp8_block128_wave_kernel(
         @T.macro
         def wave_wgmma(partial, a_wave, b_smem, slot, consumer_wg):
             """Issue one 128-row wave's WGMMA over a K block into ``partial``."""
+            # T.wgmma_gemm offsets A by threadIdx.x, so its descriptors leave uniform registers.
             T.call_extern(
                 "handle",
                 f"tileops::fp8_wave_wgmma_64xN<{block_n}>",

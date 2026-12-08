@@ -4,7 +4,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.attention.call_spec import (
     PagedKVCacheGatherCall,
     PagedKVCacheGatherFwdInterface,
@@ -117,7 +116,7 @@ def _paged_cache_gather_rows_kernel(
             # cost two 64-bit compares per vector.
             tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, *csrc_include("row_gather.h")],
+        compile_flags=list(CUDA_COMPILE_FLAGS),
     )
     def _func(block_rows, threads, loads):
         total = T.dynamic("total")
@@ -168,18 +167,10 @@ def _paged_cache_gather_rows_kernel(
                         row = bx * block_rows + v // lanes
                         if v < vectors and row < total:
                             if quantized:
-                                wide = T.alloc_local((vec,), out_dtype)
-                                T.call_extern(
-                                    "handle",
-                                    "tileops::dequant8<__half>"
-                                    if out_dtype == "float16"
-                                    else "tileops::dequant8<__nv_bfloat16>",
-                                    T.address_of(wide[0]),
-                                    T.address_of(held[s, 0]),
-                                    Scale[0],
-                                )
                                 for i in T.vectorized(vec):
-                                    Dst[row, v % lanes * vec + i] = wide[i]
+                                    Dst[row, v % lanes * vec + i] = (
+                                        T.cast(held[s, i], "float32") * Scale[0]
+                                    )
                             else:
                                 for i in T.vectorized(vec):
                                     Dst[row, v % lanes * vec + i] = held[s, i]

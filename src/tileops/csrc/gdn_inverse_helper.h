@@ -3,6 +3,7 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <tl_templates/cuda/common.h>
+#include <tl_templates/cuda/instruction/mma.h>
 #include <tl_templates/cuda/instruction/wgmma.h>
 #include <tl_templates/cuda/intrin.h>
 
@@ -87,18 +88,6 @@ __device__ __forceinline__ uint32_t gdn_transpose8(uint32_t x) {
   return y;
 }
 
-// c (16 x 8) += a (16 x 16, A layout) b (16 x 8, B layout), float16 in, float32
-// out.
-__device__ __forceinline__ void gdn_mma16816(float* c, const uint32_t* a,
-                                             uint32_t b0, uint32_t b1) {
-  asm volatile(
-      "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, "
-      "{%4, %5, %6, %7}, "
-      "{%8, %9}, {%0, %1, %2, %3};\n"
-      : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
-      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
-}
-
 // A 16 x 16 block's eight accumulator floats as an A operand: four packed
 // float16 pairs.
 __device__ __forceinline__ void gdn_pack16(const float* f, uint32_t* a) {
@@ -116,8 +105,11 @@ __device__ __forceinline__ void gdn_as_b16(const uint32_t* a, uint32_t* b) {
 // acc (16 x 16) += a b, a an A operand and b a B operand.
 __device__ __forceinline__ void gdn_mma16(float* acc, const uint32_t* a,
                                           const uint32_t* b) {
-  gdn_mma16816(acc, a, b[0], b[1]);
-  gdn_mma16816(acc + 4, a, b[2], b[3]);
+  tl::mma_sync<tl::DataType::kFloat16, tl::DataType::kFloat16,
+               tl::DataType::kFloat32, 16, 8, 16, false, true>(acc, a, b);
+  tl::mma_sync<tl::DataType::kFloat16, tl::DataType::kFloat16,
+               tl::DataType::kFloat32, 16, 8, 16, false, true>(acc + 4, a,
+                                                               b + 2);
 }
 
 __device__ __forceinline__ void gdn_add_identity16(float* f, int lane) {
@@ -300,7 +292,10 @@ __device__ __forceinline__ void gdn_chunk_inverse(const float* l,
             gdn_transpose8(pack_f32x2<half_t>(l[4 * b], l[4 * b + 1]));
         uint32_t bl =
             gdn_transpose8(pack_f32x2<half_t>(l[4 * b + 2], l[4 * b + 3]));
-        gdn_mma16816(n + 8 * j + 4 * h, ax, bu, bl);
+        uint32_t const bo[2] = {bu, bl};
+        tl::mma_sync<tl::DataType::kFloat16, tl::DataType::kFloat16,
+                     tl::DataType::kFloat32, 16, 8, 16, false, true>(
+            n + 8 * j + 4 * h, ax, bo);
       }
     }
     gdn_pack16(n + 8 * j, an + 4 * j);

@@ -102,11 +102,6 @@ __device__ __forceinline__ void w4a8_epilogue(float* acc, bfloat16_t* out_smem,
   int const q = lane >> 3, rr = lane & 7;
   int const n8 = wg * 8 + w * 2 + (q & 1);
   constexpr int kChunks = PM / 8;
-  auto bf16x2_bits = [](float lo, float hi) {
-    __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
-    __nv_bfloat162_raw const raw = v;
-    return uint32_t(raw.x) | (uint32_t(raw.y) << 16);
-  };
 #pragma unroll
   for (int ii = 0; ii < kChunks; ii += 2) {
     int const i = pass * (PM / 8) + ii;
@@ -115,15 +110,19 @@ __device__ __forceinline__ void w4a8_epilogue(float* acc, bfloat16_t* out_smem,
     if (i * 4 < ActiveRegs) {
       float const a0 = act_scale[min(ii * 8 + 2 * c, lm)];
       float const a1 = act_scale[min(ii * 8 + 2 * c + 1, lm)];
-      r0 = bf16x2_bits(acc[i * 4 + 0] * cs0 * a0, acc[i * 4 + 1] * cs0 * a1);
-      r1 = bf16x2_bits(acc[i * 4 + 2] * cs1 * a0, acc[i * 4 + 3] * cs1 * a1);
+      r0 = pack_f32x2<bfloat16_t>(acc[i * 4 + 0] * cs0 * a0,
+                                  acc[i * 4 + 1] * cs0 * a1);
+      r1 = pack_f32x2<bfloat16_t>(acc[i * 4 + 2] * cs1 * a0,
+                                  acc[i * 4 + 3] * cs1 * a1);
     }
     uint32_t r2 = 0, r3 = 0;
     if (i * 4 + 4 < ActiveRegs) {
       float const b0 = act_scale[min(ii * 8 + 8 + 2 * c, lm)];
       float const b1 = act_scale[min(ii * 8 + 8 + 2 * c + 1, lm)];
-      r2 = bf16x2_bits(acc[i * 4 + 4] * cs0 * b0, acc[i * 4 + 5] * cs0 * b1);
-      r3 = bf16x2_bits(acc[i * 4 + 6] * cs1 * b0, acc[i * 4 + 7] * cs1 * b1);
+      r2 = pack_f32x2<bfloat16_t>(acc[i * 4 + 4] * cs0 * b0,
+                                  acc[i * 4 + 5] * cs0 * b1);
+      r3 = pack_f32x2<bfloat16_t>(acc[i * 4 + 6] * cs1 * b0,
+                                  acc[i * 4 + 7] * cs1 * b1);
     }
     int const m = ii * 8 + (q >> 1) * 8 + rr;
     uint32_t addr =
