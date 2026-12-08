@@ -23,18 +23,41 @@ namespace tileops {
 
 // Decodes one word against its row's 16-byte table t (t byte c = e4m3 value of
 // SM2 code c): the low 16 bits into lo, the high 16 bits into hi, four e4m3
-// values each.
+// values each. Selector nibble i is i + 4 * (bit 3 of code i). With Imm the
+// selector is a shift-and-add with immediates, which compiles to LEA.HI, so no
+// selector constant occupies a register.
+template <bool Imm>
 __device__ __forceinline__ void w4a8_decode_word(uint32_t w, const uint4& t,
                                                  uint32_t& lo, uint32_t& hi) {
   uint32_t idx = w & 0x77777777u;
-  uint32_t sel = ((w >> 1) & 0x44444444u) | 0x32103210u;
+  uint32_t sel_lo, sel_hi;
+  if constexpr (Imm) {
+    uint32_t neg = w & 0x88888888u;
+    sel_lo = (neg >> 1) + 0x32103210u;
+    sel_hi = (neg >> 17) + 0x3210u;
+  } else {
+    uint32_t sel = ((w >> 1) & 0x44444444u) | 0x32103210u;
+    sel_lo = sel;
+    sel_hi = sel >> 16;
+  }
   uint32_t p0 = prmt(t.x, t.y, idx);
   uint32_t n0 = prmt(t.z, t.w, idx);
-  lo = prmt(p0, n0, sel);
+  lo = prmt(p0, n0, sel_lo);
   uint32_t idx1 = idx >> 16;
   uint32_t p1 = prmt(t.x, t.y, idx1);
   uint32_t n1 = prmt(t.z, t.w, idx1);
-  hi = prmt(p1, n1, sel >> 16);
+  hi = prmt(p1, n1, sel_hi);
+}
+
+// Arrives once on bar in cluster CTA cta.
+template <class B>
+__device__ __forceinline__ void w4a8_arrive_remote(B* bar, int cta) {
+  uint32_t r;
+  asm volatile("mapa.shared::cluster.u32 %0, %1, %2;"
+               : "=r"(r)
+               : "r"(smem_ptr_to_uint(bar)), "r"(cta));
+  asm volatile("mbarrier.arrive.shared::cluster.b64 _, [%0];" ::"r"(r)
+               : "memory");
 }
 
 // Decodes this thread's 64 weights of warpgroup wg's 64 x 128 tile into a[16]
@@ -43,26 +66,78 @@ __device__ __forceinline__ void w4a8_decode_word(uint32_t w, const uint4& t,
 // first. w_block is the tile, half_stride the byte distance of its second 64-K
 // half (2048, or W * 512 for a compact last block of W 16-row units); tab the
 // stage's 128 tables.
-template <int N>
+template <int N, int Cluster, class B>
 __device__ __forceinline__ void w4a8_decode_mma(float* acc, uint32_t* a,
                                                 const uint8_t* w_block,
                                                 const uint8_t* tab, int wg,
                                                 fp8_e4_t* b_base, int b_off,
-                                                int first, int half_stride) {
+                                                int first, int half_stride,
+                                                B* release_bar, int release) {
   int const t = static_cast<int>(threadIdx.x) & 127;
   int const r0 = (t >> 5) * 16 + ((t & 31) >> 2);
   uint4 t0 = *reinterpret_cast<const uint4*>(tab + (wg * 64 + r0) * 16);
   uint4 t1 = *reinterpret_cast<const uint4*>(tab + (wg * 64 + r0 + 8) * 16);
   uint4 h0 = *reinterpret_cast<const uint4*>(w_block + t * 16);
   uint4 h1 = *reinterpret_cast<const uint4*>(w_block + half_stride + t * 16);
-  w4a8_decode_word(h0.x, t0, a[0], a[2]);
-  w4a8_decode_word(h0.y, t1, a[1], a[3]);
-  w4a8_decode_word(h0.z, t0, a[4], a[6]);
-  w4a8_decode_word(h0.w, t1, a[5], a[7]);
-  w4a8_decode_word(h1.x, t0, a[8], a[10]);
-  w4a8_decode_word(h1.y, t1, a[9], a[11]);
-  w4a8_decode_word(h1.z, t0, a[12], a[14]);
-  w4a8_decode_word(h1.w, t1, a[13], a[15]);
+  tl::GmmaDescriptor desc_b;
+  tl::initialize_wgmma_descriptor<1, 1, 64>(desc_b, b_base + b_off);
+  // One WGMMA group per K32 slice. Slice ki's registers were last read by slice
+  // ki of the previous step, four groups back: waiting for at most three groups
+  // in flight retires it, and leaves the rest of the tensor queue full while
+  // this slice decodes.
+#pragma unroll
+  for (int ki = 0; ki < 4; ++ki) {
+    uint32_t const wx = ki == 0 ? h0.x : ki == 1 ? h0.z : ki == 2 ? h1.x : h1.z;
+    uint32_t const wy = ki == 0 ? h0.y : ki == 1 ? h0.w : ki == 2 ? h1.y : h1.w;
+    tl::warpgroup_wait<3>();
+    if (ki == 3 && release && (threadIdx.x & 31) == 0) {
+      // The wait just retired the previous step's last group: its stage is
+      // free.
+      int const warp = (threadIdx.x >> 5) & 3;
+      if (Cluster == 1) {
+        asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(
+                         smem_ptr_to_uint(release_bar))
+                     : "memory");
+      } else if (warp < Cluster) {
+        // Warp c of each consumer warpgroup frees the stage in cluster CTA c.
+        w4a8_arrive_remote(release_bar, warp);
+      }
+    }
+    tl::warpgroup_fence_operand(a + 4 * ki, 4);
+    w4a8_decode_word<true>(wx, t0, a[4 * ki + 0], a[4 * ki + 2]);
+    w4a8_decode_word<true>(wy, t1, a[4 * ki + 1], a[4 * ki + 3]);
+    tl::warpgroup_fence_operand(a + 4 * ki, 4);
+    tl::warpgroup_fence_operand(acc, N / 2);
+    tl::warpgroup_arrive();
+    tl::wgmma_rs<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat8_e4m3,
+                 tl::DataType::kFloat32, 64, N, 32, false, false, 1, 1>(
+        a + 4 * ki, uint64_t(desc_b + ((ki * 32) >> 4)),
+        reinterpret_cast<uint32_t*>(acc), (ki > 0) || !first);
+    tl::warpgroup_commit_batch();
+    tl::warpgroup_fence_operand(acc, N / 2);
+  }
+}
+
+// One WGMMA group per K step: the whole step's operand registers decoded first.
+// Imm picks the selector form of w4a8_decode_word.
+template <int N, bool Imm>
+__device__ __forceinline__ void w4a8_decode_mma_whole(
+    float* acc, uint32_t* a, const uint8_t* w_block, const uint8_t* tab, int wg,
+    fp8_e4_t* b_base, int b_off, int first, int half_stride) {
+  int const t = static_cast<int>(threadIdx.x) & 127;
+  int const r0 = (t >> 5) * 16 + ((t & 31) >> 2);
+  uint4 t0 = *reinterpret_cast<const uint4*>(tab + (wg * 64 + r0) * 16);
+  uint4 t1 = *reinterpret_cast<const uint4*>(tab + (wg * 64 + r0 + 8) * 16);
+  uint4 h0 = *reinterpret_cast<const uint4*>(w_block + t * 16);
+  uint4 h1 = *reinterpret_cast<const uint4*>(w_block + half_stride + t * 16);
+  w4a8_decode_word<Imm>(h0.x, t0, a[0], a[2]);
+  w4a8_decode_word<Imm>(h0.y, t1, a[1], a[3]);
+  w4a8_decode_word<Imm>(h0.z, t0, a[4], a[6]);
+  w4a8_decode_word<Imm>(h0.w, t1, a[5], a[7]);
+  w4a8_decode_word<Imm>(h1.x, t0, a[8], a[10]);
+  w4a8_decode_word<Imm>(h1.y, t1, a[9], a[11]);
+  w4a8_decode_word<Imm>(h1.z, t0, a[12], a[14]);
+  w4a8_decode_word<Imm>(h1.w, t1, a[13], a[15]);
   tl::GmmaDescriptor desc_b;
   tl::initialize_wgmma_descriptor<1, 1, 64>(desc_b, b_base + b_off);
   tl::warpgroup_fence_operand(a, 16);
@@ -153,55 +228,44 @@ __device__ __forceinline__ void w4a8_tma_multicast_2d(const CUtensorMap& desc,
       : "memory");
 }
 
-// Arrives once on bar in each of the cluster's Cluster CTAs, with .release.cta
-// semantics (a .release.cluster arrive adds a cluster-scope fence per call).
-template <int Cluster, class B>
-__device__ __forceinline__ void w4a8_arrive_cluster(B* bar) {
-  uint32_t const a = smem_ptr_to_uint(bar);
-#pragma unroll
-  for (int cta = 0; cta < Cluster; ++cta) {
-    uint32_t r;
-    asm volatile("mapa.shared::cluster.u32 %0, %1, %2;"
-                 : "=r"(r)
-                 : "r"(a), "r"(cta));
-    asm volatile("mbarrier.arrive.shared::cluster.b64 _, [%0];" ::"r"(r)
-                 : "memory");
-  }
+// Writes the table of e4m3 scale byte s (below 256) at dst: byte c = e4m3 value
+// of SM2 code c times the scale, rounded to nearest even and saturated to 448:
+// (m1..m4) (m5, m6, m7, 0) (-m1..-m4) (-m5..-m8), m_j = e4m3(j * s).
+__device__ __forceinline__ void w4a8_store_table(uint8_t* dst, uint32_t s) {
+  uint32_t sh2;
+  asm("{\n .reg .b16 b;\n cvt.u16.u32 b, %1;\n cvt.rn.f16x2.e4m3x2 %0, b;\n}"
+      : "=r"(sh2)
+      : "r"(s));
+  sh2 = (sh2 & 0xFFFFu) | (sh2 << 16);
+  const uint32_t k12 = 0x40003C00u, k34 = 0x44004200u, k56 = 0x46004500u,
+                 k78 = 0x48004700u;
+  uint32_t p12, p34, p56, p78, A, B;
+  asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(p12) : "r"(sh2), "r"(k12));
+  asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(p34) : "r"(sh2), "r"(k34));
+  asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(p56) : "r"(sh2), "r"(k56));
+  asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(p78) : "r"(sh2), "r"(k78));
+  asm("{\n .reg .b16 l, h;\n cvt.rn.satfinite.e4m3x2.f16x2 l, %1;\n"
+      " cvt.rn.satfinite.e4m3x2.f16x2 h, %2;\n mov.b32 %0, {l, h};\n}"
+      : "=r"(A)
+      : "r"(p12), "r"(p34));
+  asm("{\n .reg .b16 l, h;\n cvt.rn.satfinite.e4m3x2.f16x2 l, %1;\n"
+      " cvt.rn.satfinite.e4m3x2.f16x2 h, %2;\n mov.b32 %0, {l, h};\n}"
+      : "=r"(B)
+      : "r"(p56), "r"(p78));
+  uint4 o;
+  o.x = A;
+  o.y = prmt(B, 0u, 0x4210u);
+  o.z = A ^ 0x80808080u;
+  o.w = B ^ 0x80808080u;
+  *reinterpret_cast<uint4*>(dst) = o;
 }
 
-// rom[s * 16 + c] = e4m3 value of SM2 code c times the e4m3 scale with byte s,
-// rounded to nearest even and saturated to 448, for every finite s of either
-// sign: (m1..m4) (m5, m6, m7, 0) (-m1..-m4) (-m5..-m8), m_j = e4m3(j * s).
-// Every thread of the block takes part.
+// rom[s * 16 + c] = the table of scale byte s, for every s. Every thread of the
+// block takes part.
 __device__ __forceinline__ void w4a8_scale_rom_fill(const uint8_t* rom_c) {
   uint8_t* rom = const_cast<uint8_t*>(rom_c);
   for (int i = threadIdx.x; i < 256; i += blockDim.x) {
-    uint32_t sh2;
-    asm("{\n .reg .b16 b;\n cvt.u16.u32 b, %1;\n cvt.rn.f16x2.e4m3x2 %0, b;\n}"
-        : "=r"(sh2)
-        : "r"(static_cast<uint32_t>(i)));
-    sh2 = (sh2 & 0xFFFFu) | (sh2 << 16);
-    const uint32_t k12 = 0x40003C00u, k34 = 0x44004200u, k56 = 0x46004500u,
-                   k78 = 0x48004700u;
-    uint32_t p12, p34, p56, p78, A, B;
-    asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(p12) : "r"(sh2), "r"(k12));
-    asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(p34) : "r"(sh2), "r"(k34));
-    asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(p56) : "r"(sh2), "r"(k56));
-    asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(p78) : "r"(sh2), "r"(k78));
-    asm("{\n .reg .b16 l, h;\n cvt.rn.satfinite.e4m3x2.f16x2 l, %1;\n"
-        " cvt.rn.satfinite.e4m3x2.f16x2 h, %2;\n mov.b32 %0, {l, h};\n}"
-        : "=r"(A)
-        : "r"(p12), "r"(p34));
-    asm("{\n .reg .b16 l, h;\n cvt.rn.satfinite.e4m3x2.f16x2 l, %1;\n"
-        " cvt.rn.satfinite.e4m3x2.f16x2 h, %2;\n mov.b32 %0, {l, h};\n}"
-        : "=r"(B)
-        : "r"(p56), "r"(p78));
-    uint4 o;
-    o.x = A;
-    o.y = prmt(B, 0u, 0x4210u);
-    o.z = A ^ 0x80808080u;
-    o.w = B ^ 0x80808080u;
-    *reinterpret_cast<uint4*>(rom + i * 16) = o;
+    w4a8_store_table(rom + i * 16, static_cast<uint32_t>(i));
   }
 }
 

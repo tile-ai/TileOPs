@@ -7,12 +7,13 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.build_target import target_cache
+from tileops._csrc import csrc_include
+from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import WARP_MMA_ROWS, WGMMA_ROWS
 from tileops._kernels.gemm.call_spec import W4A8RepackCall, W4A8RepackFwdInterface
 from tileops._kernels.kernel_base import Entry, Kernel
 
-__all__ = ["GROUP_SIZE", "W4A8_LAYOUT", "W4A8RepackKernel"]
+__all__ = ["GROUP_SIZE", "W4A8_LAYOUT", "W4A8RepackKernel", "stored_scale_tables"]
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,15 @@ class W4A8Layout:
     unit_k: int = 64
     tile_rows: int = WGMMA_ROWS
     tile_k: int = 128
+    # A row's scale table for one tile_k step: the e4m3 value of each of the 16 SM2 codes.
+    table_bytes: int = 16
+    # Table rows are padded to the prefill's n-tile, two row blocks, so its TMA boxes stay
+    # in bounds.
+    table_rows: int = 2 * WGMMA_ROWS
+
+    def table_row_count(self, n: int) -> int:
+        """Rows of the scale tables of an N-row weight."""
+        return -(-n // self.table_rows) * self.table_rows
 
     @property
     def tile_bytes(self) -> int:
@@ -110,9 +120,66 @@ def _w4a8_repack_kernel(n: int, k: int) -> Callable:
     return build
 
 
+def stored_scale_tables(weight: torch.Tensor) -> "torch.Tensor | None":
+    """The ``[K/128, table_row_count(N), 16]`` decode tables stored after the bytes of a
+    ``[N, K/2]`` prepacked weight, or None when its storage holds no tables.
+
+    The repack stores them in the weight's own storage, so a view of the whole weight keeps
+    them and a copy drops them.
+    """
+    if weight.dtype != torch.uint8 or weight.dim() != 2 or not weight.is_contiguous():
+        return None
+    n, k = weight.shape[0], 2 * weight.shape[1]
+    if k % W4A8_LAYOUT.tile_k or weight.storage_offset():
+        return None
+    kg, n_rows = k // W4A8_LAYOUT.tile_k, W4A8_LAYOUT.table_row_count(n)
+    row = W4A8_LAYOUT.table_bytes
+    if weight.untyped_storage().nbytes() != weight.numel() + kg * n_rows * row:
+        return None
+    return weight.as_strided((kg, n_rows, row), (n_rows * row, row, 1), weight.numel())
+
+
+@target_cache(maxsize=32)
+def _w4a8_table_kernel(n: int, kg: int, n_rows: int) -> Callable:
+    """Writes tables[g, r] = the 16-byte decode table of scale gscale[min(r, n - 1), g]."""
+    # A CTA writes `groups` K groups of 128 rows; a warp stores 32 consecutive rows' tables
+    # (512 contiguous bytes) per group.
+    rows, groups = W4A8_LAYOUT.table_rows, 16
+    threads = 256
+    per_thread = groups * rows // threads
+
+    @tilelang.jit(
+        out_idx=[],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("w4a8_prefill_helper.h")],
+    )
+    def _table_func():
+        @T.prim_func
+        def _w4a8_tables(
+            gscale: T.Tensor((n, kg), "uint8"),  # type: ignore
+            tables: T.Tensor((kg, n_rows, W4A8_LAYOUT.table_bytes), "uint8"),  # type: ignore
+        ) -> None:
+            with T.Kernel(n_rows // rows, T.ceildiv(kg, groups), threads=threads) as (bx, by):
+                tx = T.get_thread_binding()
+                r = bx * rows + tx % rows
+                for j in T.unroll(per_thread):
+                    g = by * groups + tx // rows * per_thread + j
+                    if g < kg:
+                        T.call_extern(
+                            "handle",
+                            "tileops::w4a8_store_table",
+                            T.address_of(tables[g, r, 0]),
+                            T.Cast("uint32", gscale[T.min(r, n - 1), g]),
+                        )
+
+        return _w4a8_tables
+
+    return _table_func()
+
+
 class W4A8RepackKernel(Kernel, W4A8RepackFwdInterface):
-    """Move each weight into its tensor-core fragment slot and re-encode its nibble; ``n`` is
-    a multiple of 16 and ``k`` of 128."""
+    """Move each weight into its tensor-core fragment slot and re-encode its nibble, and write
+    each group scale's decode table when the scales are given; ``n`` is a multiple of 16 and
+    ``k`` of 128."""
 
     # `packed_weight` is a uint8 payload, not an extent.
     autotune_accepts_random_int_inputs: bool = True
@@ -143,14 +210,33 @@ class W4A8RepackKernel(Kernel, W4A8RepackFwdInterface):
         self.kernel = _w4a8_repack_kernel(call.n, call.k)
         self.init_config()
 
-    def forward(self, packed_weight: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, packed_weight: torch.Tensor, weight_group_scale: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """Reorder and re-encode a ``[N, K/2]`` row-major packed weight.
 
         Args:
             packed_weight: Row-major packed weights, ``[N, K/2]``, ``torch.uint8``.
+            weight_group_scale: Group scales, ``[N, K/128]``, ``torch.float8_e4m3fn``, or None.
+                When given, the result's storage also holds their decode tables, which
+                :func:`stored_scale_tables` returns.
 
         Returns:
             A ``[N, K/2]`` ``torch.uint8`` tensor in the order the W4A8 GEMMs read.
         """
-        words = self.program(self._compile)(packed_weight)
-        return words.view(torch.uint8).reshape(packed_weight.shape)
+        words = self.program(self._compile)(packed_weight).view(torch.uint8)
+        if weight_group_scale is None:
+            return words.reshape(packed_weight.shape)
+        n, kg = self.n, self.k // W4A8_LAYOUT.tile_k
+        n_rows = W4A8_LAYOUT.table_row_count(n)
+        storage = torch.empty(
+            words.numel() + kg * n_rows * W4A8_LAYOUT.table_bytes,
+            dtype=torch.uint8,
+            device=packed_weight.device,
+        )
+        weight = storage[: words.numel()].view(packed_weight.shape)
+        weight.view(-1).copy_(words.view(-1))
+        _w4a8_table_kernel(n, kg, n_rows)(
+            weight_group_scale.view(torch.uint8), stored_scale_tables(weight)
+        )
+        return weight

@@ -41,6 +41,7 @@ from tileops._kernels.gemm import (
     W4A16RepackFwdInterface,
     W4A16RepackKernel,
 )
+from tileops._kernels.gemm.w4a8_repack import GROUP_SIZE as W4A8_TABLE_GROUP
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -500,9 +501,11 @@ class GEMMW4A8FwdOp(Op):
 
     ``forward`` reads the weight in the order ``repack`` returns, which has the shape and
     dtype of the row-major packing, so passing the row-major weight gives wrong results
-    rather than an error. M must be positive, N a positive multiple of 16 and K a positive
-    multiple of 128. The in-tree kernels serve ``group_size = 128`` only and refuse any other
-    value when one is selected. One instance must not run on two streams at once.
+    rather than an error. ``repack`` given the group scales also stores their decode tables
+    with the weight; ``forward`` then gives undefined results when its group scales are not
+    those. M must be positive, N a positive multiple of 16 and K a positive multiple of 128.
+    The in-tree kernels serve ``group_size = 128`` only and refuse any other value when one
+    is selected. One instance must not run on two streams at once.
     """
 
     contraction_dtype_from = "activation"
@@ -533,26 +536,46 @@ class GEMMW4A8FwdOp(Op):
         self.group_size = group_size
         super().__init__(target=target)
 
-    def repack(self, packed_weight: torch.Tensor) -> torch.Tensor:
+    def repack(
+        self, packed_weight: torch.Tensor, *, weight_group_scale: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """Put a row-major packed weight into the order ``forward`` reads.
 
         Args:
             packed_weight: Row-major packed weights, $[N \\times K/2]$, ``torch.uint8``: two
                 signed two's-complement INT4 per byte, even $K$ in the low nibble.
+            weight_group_scale: Group scales, $[N \\times K/\\text{group\\_size}]$,
+                ``torch.float8_e4m3fn``, or None. When given, the prepacked weight's storage
+                also holds their decode tables, 16 bytes per row and 128-K step: 0.125 bytes
+                per weight, a quarter of the INT4 weight. Prefill tiles then load the tables
+                instead of building them from the scales each call.
 
         Returns:
-            A prepacked tensor with the same shape and dtype.
+            A prepacked tensor with the same shape and dtype. A copy of it holds no tables.
 
         Raises:
             ValueError: The input is not a rank-2 uint8 tensor with N a positive multiple of 16 and
-                K a positive multiple of 128.
+                K a positive multiple of 128, or the group scales are given and are not
+                $[N \\times K/128]$ ``torch.float8_e4m3fn`` with ``group_size`` 128.
         """
         _check_packed(packed_weight)
         n, k = packed_weight.shape[0], 2 * packed_weight.shape[1]
+        scales = () if weight_group_scale is None else (weight_group_scale.contiguous(),)
+        if scales and (
+            self.group_size != W4A8_TABLE_GROUP
+            or weight_group_scale.dtype != torch.float8_e4m3fn
+            or tuple(weight_group_scale.shape) != (n, k // W4A8_TABLE_GROUP)
+        ):
+            raise ValueError(
+                f"repack writes tables of float8_e4m3fn group scales of shape "
+                f"{(n, k // W4A8_TABLE_GROUP)} with group_size {W4A8_TABLE_GROUP}, got "
+                f"{weight_group_scale.dtype} {tuple(weight_group_scale.shape)} with group_size "
+                f"{self.group_size}"
+            )
         packed_weight = packed_weight.contiguous()
         return self.kernel_for(
             "w4a8_repack", lambda: W4A8RepackCall(n=n, k=k, device=packed_weight.device)
-        )(packed_weight)
+        )(packed_weight, *scales)
 
     def forward(
         self,
@@ -569,7 +592,10 @@ class GEMMW4A8FwdOp(Op):
             packed_weight: Weights, $[N \\times K/2]$, ``torch.uint8``, in the order
                 ``repack`` returns.
             weight_group_scale: Group scales, $[N \\times K/\\text{group\\_size}]$,
-                ``torch.float8_e4m3fn``.
+                ``torch.float8_e4m3fn``. When ``repack`` stored decode tables with the
+                weight, these must be the scales it was given: prefill tiles that load the
+                tables read them in place of these scales, so other scales give undefined
+                results.
             weight_channel_scale: Channel scales, $[N]$, ``torch.float32``.
             activation_scale: Token scales, $[M]$, ``torch.float32``.
 
@@ -579,7 +605,8 @@ class GEMMW4A8FwdOp(Op):
         Example:
             ```python linenums="1"
             op = GEMMW4A8FwdOp()
-            prepacked = op.repack(packed_weight)  # once, at load time
+            # once, at load time
+            prepacked = op.repack(packed_weight, weight_group_scale=group_scale)
             d = op(activation, prepacked, group_scale, channel_scale, token_scale)
             flops, nbytes = op.eval_roofline()    # valid after the forward
             ```
@@ -598,6 +625,10 @@ class GEMMW4A8FwdOp(Op):
         return self.kernel_for(
             "gemm_w4a8",
             lambda: GEMMW4A8Call(
-                m=m, n=n, k=k, group_size=self.group_size, device=activation.device
+                m=m,
+                n=n,
+                k=k,
+                group_size=self.group_size,
+                device=activation.device,
             ),
         )(*inputs)
