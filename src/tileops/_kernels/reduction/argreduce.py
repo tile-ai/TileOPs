@@ -318,10 +318,8 @@ def _argreduce_output_kernel(
 def _argreduce_cta_kernel(M: int, N: int, op_kind: str, dtype: str, num_accumulators: int):
     """Build the block-per-row kernel used for long rows.
 
-    Rows within the per-thread register budget use 16-byte vector loads when
-    evenly divisible, or a fragment otherwise. Larger rows use scalar streaming.
-    Vector runs have ascending indices; fragment reductions require explicit
-    index comparisons to preserve first-index tie breaking.
+    Rows within the per-thread register budget that split evenly into 16-byte
+    vectors per thread use vector loads; all other rows use scalar streaming.
     """
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
 
@@ -345,7 +343,6 @@ def _argreduce_cta_kernel(M: int, N: int, op_kind: str, dtype: str, num_accumula
                 tx = T.get_thread_binding()
                 warp_keys = T.alloc_shared((num_warps,), "int32")
                 warp_indices = T.alloc_shared((num_warps,), "int32")
-                row_frag = T.alloc_fragment((1, N if held and not vector_run else 1), dtype)
                 run = T.alloc_local((chunks * vec if vector_run else 1,), dtype)
                 # ``num_accumulators`` slots either way, so both paths share the block reduction below.
                 keys = T.alloc_local((num_accumulators,), "int32")
@@ -365,12 +362,6 @@ def _argreduce_cta_kernel(M: int, N: int, op_kind: str, dtype: str, num_accumula
                             ops.advance(
                                 keys, indices, 0, candidate[0], (c * threads + tx) * vec + v
                             )
-                elif held:
-                    T.copy(x[row : row + 1, :], row_frag)
-                    # The fragment order is unstated, so this merge compares indices.
-                    for _, column in T.Parallel(1, N):
-                        candidate[0] = key_of(row_frag[0, column])
-                        ops.update(keys, indices, 0, candidate[0], column)
                 else:
                     for iteration in T.serial(iterations):
                         for accumulator in T.serial(num_accumulators):
@@ -596,8 +587,8 @@ class _ArgreduceKernelBase(Kernel, ArgreduceFwdInterface):
 class ArgreduceKernel(_ArgreduceKernelBase):
     """Streaming argmax/argmin of contiguous rows, each held by one warp or one block.
 
-    A row of 4096 or more takes a whole block, so it fits in fragments; a shorter one
-    takes a warp's lanes, ``block_m`` rows a block. Rows are the reduced axes moved last.
+    A row of 4096 or more takes a whole block; a shorter one takes a warp's lanes,
+    ``block_m`` rows a block. Rows are the reduced axes moved last.
     """
 
     general = True
@@ -619,7 +610,7 @@ class ArgreduceKernel(_ArgreduceKernelBase):
     @property
     def default_config(self) -> dict:
         if self._cta:
-            # Default to the fragment's width, at least 256 threads. Use eight 16-byte vectors
+            # Default to the register budget's width, at least 256 threads. Use eight 16-byte vectors
             # per thread only when that makes the launch resident in one wave, which the
             # default does not, and at least doubles the resident rows.
             wanted = ceil_div(self.N, FRAGMENT_ELEMS_PER_THREAD)

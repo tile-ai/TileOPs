@@ -30,6 +30,9 @@ def _row_cases() -> list:
         cases += [
             pytest.param(k, 2048, 4096, torch.bfloat16, marks=pytest.mark.full),
             pytest.param(k, 128, 300, torch.float16, marks=pytest.mark.full),
+            # Block-per-row rows within the register budget that are not whole vectors.
+            pytest.param(k, 4, 4097, torch.float32, marks=pytest.mark.full),
+            pytest.param(k, 4, 32000, torch.bfloat16, marks=pytest.mark.full),
         ]
     return cases
 
