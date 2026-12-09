@@ -277,7 +277,17 @@ def _rope_cos_sin_kernel(
                         else:
                             b = by
                             s = token
-                        if offset_dtype == "int64":
+                        if offset_dtype == "int64" and index == "int32" and seqlens_dtype is None:
+                            # Held within [-tokens, rows - 1], an offset reaches the same rows
+                            # and its sum with a position stays in int32.
+                            seen = s + T.Cast(
+                                "int32",
+                                T.max(
+                                    T.min(offsets[b], T.Cast("int64", rows) - 1),
+                                    -T.Cast("int64", tokens),
+                                ),
+                            )
+                        elif offset_dtype == "int64":
                             # An offset past the table first drops to its last row, so the sum
                             # cannot wrap.
                             seen = s + T.min(
