@@ -181,7 +181,7 @@ def _rope_cos_sin_kernel(
             found[1] = T.min(step, found[1] - skip * step)
 
         # TileLang orders scalar parameters by name: z_extent, which no thread reads before its x
-        # loads, sorts after the scalars that are, so those share the first constant-cache line.
+        # loads, sorts after the scalars that are, which then load as one aligned pair.
         @T.macro
         def rotate(x, y, cos_table, sin_table, cu_seqlens, offsets, offset, tokens, z_extent, q):
             # Packed, one grid row; dense, a grid row a sequence.
@@ -207,9 +207,15 @@ def _rope_cos_sin_kernel(
                 v = T.alloc_local([2 * vec * per_thread], dtype)
                 cs = T.alloc_local([vec], cos_dtype)
                 sn = T.alloc_local([vec], sin_dtype)
-                # Vector offsets are held in locals: TileLang widens an index expression on a
-                # dynamic size to 64 bits, not a value read from a local.
-                off = T.alloc_local([3], index)
+                # FIXME(staged-rollout): an int32 program's vector offsets pass through locals.
+                #
+                # Broken invariant: an access indexes its buffer with the offset expression.
+                # Why: TileLang widens an index expression on a dynamic size to 64 bits, which
+                #      an int32 program then computes in 64-bit arithmetic; a value read from a
+                #      local keeps the local's type.
+                # Cleanup: index directly once TileLang keeps an int32 index expression in int32.
+                # An int64 program indexes with the expressions themselves.
+                off = T.alloc_local([3], index) if index == "int32" else {}
                 units = tokens * token_items
                 item = T.Cast(index, bx) * threads + T.get_thread_binding()
                 # Whole blocks of a token's units make the grid exact. Otherwise a one-head thread
@@ -548,8 +554,12 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         contiguous = wide and x.is_contiguous()
         # A dense call whose int offset puts rows 0 .. S - 1 + offset inside the tables needs no
         # clamp; that check costs each one-head thread most of the work ahead of its table loads.
+        # It shortens the kernel where the units fit in one wave of resident threads, so one
+        # thread's chain ahead of its table loads is the kernel's time; over more waves the
+        # other resident warps' loads cover it.
         in_table = (
-            not packed
+            units <= resident
+            and not packed
             and not isinstance(seqlen_offsets, torch.Tensor)
             and seqlen_offsets >= 0
             and x.shape[1] + seqlen_offsets <= cos.shape[0]
@@ -558,9 +568,11 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         # view and table holds fewer than 2**31 elements and the grid's threads, the units
         # rounded up to a whole block, number fewer too. A dense row, a position plus an offset
         # held below the table's length, then stays below 2**31 as well; packed rows sum in int64.
+        # Like the dropped clamp, int32 offsets shorten a one-wave kernel only.
         sizes = (_flat(x).numel(), _flat(y).numel(), cos.numel(), sin.numel())
         narrow = (
-            contiguous
+            units <= resident
+            and contiguous
             and max(*sizes, units + self.config["threads"]) < 2**31
             and (packed or x.shape[1] + cos.shape[0] <= 2**31)
         )
