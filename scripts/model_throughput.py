@@ -630,6 +630,20 @@ _MODELS = {
 }
 
 
+def _hold_device(device: torch.device) -> None:
+    """Create this process's context on *device*, waiting up to five minutes while another
+    process holds the card. The card is Exclusive_Process, so the context keeps it for the run."""
+    deadline = time.monotonic() + 300
+    while True:
+        try:
+            torch.zeros(1, device=device)
+            return
+        except torch.AcceleratorError as e:
+            if "busy or unavailable" not in str(e) or time.monotonic() > deadline:
+                raise
+            time.sleep(5)
+
+
 def main() -> int:
     """Time each model and write ``{model: result}`` to ``--output`` before the runs and after
     each one; a model not yet timed reads ``{"error": "the run did not finish"}``, so a run killed
@@ -645,6 +659,7 @@ def main() -> int:
     device = indexed_device("cuda")
     results = {name: {"error": "the run did not finish"} for name in selected}
     output.write_text(json.dumps(results, indent=2) + "\n")
+    _hold_device(device)
     for name in selected:
         run = _MODELS[name]
         try:
