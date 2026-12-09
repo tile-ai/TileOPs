@@ -1050,6 +1050,14 @@ _OFFSETS = _dense(2, 19, 3, 128, 64, P=32, some=["seqlen_offsets"])
             marks=_FULL,
             id="packed-int32-extremes",
         ),
+        # A position plus an offset capped at the last of 2**31 - 1 rows passes 2**31.
+        pytest.param(
+            _dense(1, 4, 1, 8, 1, P=2**31 - 1, some=["seqlen_offsets"]),
+            {"O": "int32", "C": "float16", "Cs": "float16"},
+            [2**31 - 2],
+            marks=_FULL,
+            id="row-past-int32",
+        ),
     ],
 )
 def test_rope_cos_sin_unchecked_row_outside_the_tables_reads_its_nearest_row(

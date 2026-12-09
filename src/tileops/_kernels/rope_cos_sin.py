@@ -91,6 +91,11 @@ class RoPECosSinFwdInterface(KernelInterface):
         """
 
 
+def _vectors(columns, stride, vec: int):
+    """The vectors *columns* columns at *stride* span; a vector of several has unit strides."""
+    return columns // vec if vec > 1 else columns * stride
+
+
 @target_cache(maxsize=32)
 def _rope_cos_sin_kernel(
     heads: int,
@@ -132,10 +137,6 @@ def _rope_cos_sin_kernel(
     # One column a vector holds no pair: the unit is then one adjacent pair.
     adjacent = interleaved and vec == 1
     head_units = rot_units + (0 if inplace else (head_dim - rotary) // vec)
-
-    def vectors(columns, stride):
-        # The vectors *columns* columns at *stride* span; a vector of several has unit strides.
-        return columns // vec if vec > 1 else columns * stride
 
     # TileLang proves no flat-index access in bounds, and its inserted check would split every
     # vector; `item < units` guards each thread of a grid that exceeds the units.
@@ -235,12 +236,14 @@ def _rope_cos_sin_kernel(
                         # in flight while the row is found and its slots are read.
                         for k in T.unroll(per_thread):
                             if k * groups + group < heads:
-                                off[0] = x_token + (k * groups + group) * qh + vectors(low, qc)
+                                off[0] = (
+                                    x_token + (k * groups + group) * qh + _vectors(low, qc, vec)
+                                )
                                 for j in T.vectorized(vec):
                                     v[2 * k * vec + j] = x[off[0], j]
                                 for j in T.vectorized(vec):
                                     v[(2 * k + 1) * vec + j] = x[
-                                        off[0] + vectors(high - low, qc), j
+                                        off[0] + _vectors(high - low, qc, vec), j
                                     ]
                         if warp_search:
                             # The last sequence starting at or before the token wins, as below.
@@ -310,7 +313,9 @@ def _rope_cos_sin_kernel(
                                 sn[j] = sin_table[row, slot * vec + j]
                         for k in T.unroll(per_thread):
                             if k * groups + group < heads:
-                                off[1] = y_token + (k * groups + group) * ph + vectors(low, pc)
+                                off[1] = (
+                                    y_token + (k * groups + group) * ph + _vectors(low, pc, vec)
+                                )
                                 for p in T.unroll(vec):
                                     a = 2 * k * vec + (2 * p if interleaved else p)
                                     e = a + (1 if interleaved else vec)
@@ -321,15 +326,19 @@ def _rope_cos_sin_kernel(
                                     for j in T.vectorized(vec):
                                         y[off[1], j] = v[2 * k * vec + j]
                                     for j in T.vectorized(vec):
-                                        y[off[1] + vectors(high - low, pc), j] = v[
+                                        y[off[1] + _vectors(high - low, pc, vec), j] = v[
                                             (2 * k + 1) * vec + j
                                         ]
                     elif not inplace:
                         kept = rotary + (slot - rot_units) * vec
                         for k in T.unroll(per_thread):
                             if k * groups + group < heads:
-                                off[0] = x_token + (k * groups + group) * qh + vectors(kept, qc)
-                                off[1] = y_token + (k * groups + group) * ph + vectors(kept, pc)
+                                off[0] = (
+                                    x_token + (k * groups + group) * qh + _vectors(kept, qc, vec)
+                                )
+                                off[1] = (
+                                    y_token + (k * groups + group) * ph + _vectors(kept, pc, vec)
+                                )
                                 for j in T.vectorized(vec):
                                     v[j] = x[off[0], j]
                                 if not clamped or item < units:
@@ -537,9 +546,14 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         )
         # A program whose strides are compiled in computes element offsets in int32 while every
         # view and table holds fewer than 2**31 elements and the grid's threads, the units
-        # rounded up to a whole block, number fewer too.
+        # rounded up to a whole block, number fewer too. A dense row, a position plus an offset
+        # held below the table's length, then stays below 2**31 as well; packed rows sum in int64.
         sizes = (_flat(x).numel(), _flat(y).numel(), cos.numel(), sin.numel())
-        narrow = contiguous and max(*sizes, units + self.config["threads"]) < 2**31
+        narrow = (
+            contiguous
+            and max(*sizes, units + self.config["threads"]) < 2**31
+            and (packed or x.shape[1] + cos.shape[0] <= 2**31)
+        )
         index = "int32" if narrow else "int64"
         program = self.program(self._compile, vec, unit_columns, wide, contiguous, in_table, index)
         launch_tokens = x.shape[0] if packed else x.shape[1]
