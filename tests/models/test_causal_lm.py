@@ -80,6 +80,8 @@ def test_generate_takes_the_argmax_until_eos():
     assert model.generate([1, 2, 3], 12, eos_token_id=[-1, 1]) == [4, 5, 6, 7, 0, 1]
     model.config.eos_token_id = 6
     assert model.generate([1, 2, 3], 12) == [4, 5, 6], "config.eos_token_id stops it"
+    model.config.eos_token_id = (0, 6)
+    assert model.generate([1, 2, 3], 12) == [4, 5, 6], "the second configured EOS stops it"
 
 
 def test_generate_stops_when_the_sequence_fills_max_seq_len():

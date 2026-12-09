@@ -21,6 +21,7 @@ from models.qwen3_8_flash_next.loader import (
     load_qwen_atten,
 )
 from models.qwen3_8_flash_next.ops import ModelOps
+from tests.models.conftest import Recorded
 from workloads.device import run_device
 from workloads.models.qwen3_8_flash_next import (
     gdn_torch_paths,
@@ -166,13 +167,21 @@ def test_final_residual_mixer_matches_hf_without_injection():
     check_within_rounding([actual], [expected], [rounded], "final residual mixer")
 
 
-@pytest.mark.parametrize("chunks", [(19,), (1, 2, 6, 1, 9)], ids=["prefill", "chunk-and-decode"])
+@pytest.mark.parametrize(
+    ("chunks", "eos"),
+    [((19,), 248044), ((1, 2, 6, 1, 9), 248044), ((1, 2, 6, 1, 9), (248044, 248046))],
+    ids=["prefill", "chunk-and-decode", "multiple-eos"],
+)
 @torch.no_grad()
-def test_ple_outputs_and_history_match_hf(chunks):
-    cfg = Qwen3_8FlashNextConfig()
+def test_ple_outputs_and_history_match_hf(chunks, eos):
+    cfg = replace(Qwen3_8FlashNextConfig(), eos_token_id=eos)
     case = make_case("ple", asdict(cfg), sum(chunks), run_device())
     ops, component = ModelOps(cfg), PLE(cfg, case.x.device)
     load_ple(component, case.rounded.state_dict())
+    assert torch.all(component.context == cfg.ple_eos_token_id)
+    if isinstance(eos, tuple):
+        # The other generation EOS is an ordinary token for HF n-gram segmentation.
+        case.tokens[5] = eos[1]
     ref_cache, bf_cache = case.cache(), case.cache()
     actual, position = [], 0
     for i, count in enumerate(chunks):
@@ -198,7 +207,7 @@ def test_ple_outputs_and_history_match_hf(chunks):
         [torch.cat(actual)], [full_expected], [full_rounded], "PLE chunk equivalence"
     )
     component.reset()
-    assert torch.all(component.context == cfg.eos_token_id)
+    assert torch.all(component.context == cfg.ple_eos_token_id)
     assert torch.count_nonzero(component.conv_state) == 0
     reset_output = component(ops, case.x, case.tokens, Step.build(0, case.x.shape[0], case.cos_sin))
     check_within_rounding([reset_output], [full_expected], [full_rounded], "PLE reset")
@@ -217,9 +226,22 @@ def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
     hook = case.rounded.indexer.register_forward_hook(
         lambda module, args, output: selected.append(output)
     )
-    position = 0
+    position, scored_until = 0, 0
+
+    def record_scores(scores, q, k, starts, ends):
+        nonlocal scored_until
+        expected = torch.arange(scored_until, scored_until + q.shape[1], device=q.device)
+        expected = ((expected + 1) // cfg.indexer_compress_ratio).to(torch.int32)
+        assert torch.equal(ends[0], expected)
+        assert torch.count_nonzero(starts) == 0
+        future = torch.arange(k.shape[1], device=k.device) >= ends[..., None]
+        assert torch.isneginf(scores.masked_select(future)).all()
+        scored_until += q.shape[1]
+
+    ops.index_scores = Recorded(ops.index_scores, record_scores)
     try:
         for i, count in enumerate(chunks):
+            scored_until = position
             x = case.x[position : position + count]
             out, blocks = component(ops, x, Step.build(position, count, case.cos_sin))
             actual.append(out)
@@ -230,6 +252,8 @@ def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
                 f"QwenAtten output of chunk {i}",
             )
             end = position + count
+            if end >= cfg.indexer_compress_ratio:
+                assert scored_until == end
             mask = selection_mask(blocks, position, end, cfg.indexer_compress_ratio)
             assert torch.equal(mask, selected[-1][0, 0] == 0)
             check_within_rounding(
@@ -261,6 +285,7 @@ def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
     assert torch.count_nonzero(component.indexer.block_keys) == 0
     assert torch.count_nonzero(component.keys) == 0
     assert torch.count_nonzero(component.values) == 0
+    scored_until = 0
     full, _ = component(ops, case.x, Step.build(0, case.x.shape[0], case.cos_sin))
     truth = case.attention_call(case.reference, case.x.float(), 0, case.cache())
     bf16 = case.attention_call(case.rounded, case.x, 0, case.cache())
@@ -340,7 +365,7 @@ def test_ple_refuses_misaligned_token_ids_before_mutating_history():
     load_ple(component, case.rounded.state_dict())
     with pytest.raises(ValueError, match="input_ids"):
         component(ops, case.x, case.tokens[:2], Step.build(0, 3, case.cos_sin))
-    assert torch.all(component.context == cfg.eos_token_id)
+    assert torch.all(component.context == cfg.ple_eos_token_id)
     assert torch.count_nonzero(component.conv_state) == 0
 
 

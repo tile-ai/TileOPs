@@ -15,7 +15,15 @@ from models.qwen3_8.layers import Step
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.ops import ModelOps
 
-__all__ = ["PLE", "GatedDeltaNet", "GatedResidual", "MoE", "QwenAtten", "QwenAttenIndexer"]
+__all__ = [
+    "PLE",
+    "DecoderLayer",
+    "GatedDeltaNet",
+    "GatedResidual",
+    "MoE",
+    "QwenAtten",
+    "QwenAttenIndexer",
+]
 
 
 def _check_tokens(x: torch.Tensor, width: int) -> None:
@@ -150,7 +158,7 @@ class PLE:
         self.conv_weight: torch.Tensor
         self.context = torch.full(
             (1, cfg.ngram_size - 1),
-            cfg.eos_token_id,
+            cfg.ple_eos_token_id,
             dtype=torch.int64,
             device=device,
         )
@@ -164,7 +172,7 @@ class PLE:
         self.gate_divisor = torch.tensor(cfg.hidden_size**0.5, dtype=torch.float32, device=device)
 
     def reset(self) -> None:
-        self.context.fill_(self.cfg.eos_token_id)
+        self.context.fill_(self.cfg.ple_eos_token_id)
         self.conv_state.zero_()
 
     def __call__(
@@ -238,6 +246,43 @@ class QwenAttenIndexer:
         self.raw_keys.zero_()
         self.block_keys.zero_()
 
+    def decode(self, ops: ModelOps, qk: torch.Tensor, step: Step) -> torch.Tensor:
+        """One token at the device-resident position, including a newly completed block.
+
+        Score complete blocks within device-resident bounds, keeping cache/output shapes
+        fixed. Cache writes, rotary lookups and score windows follow ``step.positions``
+        during graph replay.
+        """
+        cfg = self.cfg
+        ratio, dim = cfg.indexer_compress_ratio, cfg.indexer_head_dim
+        position = step.positions[0]
+        visible = position + 1
+        ends = torch.div(visible, ratio, rounding_mode="floor").to(torch.int32)
+        q, raw = qk.split((cfg.indexer_n_heads * dim, dim), dim=-1)
+        q = ops.index_norm(q.reshape(1, cfg.indexer_n_heads, dim), self.q_norm)
+        q = ops.rotary(q, step.cos_sin.index_select(0, position))
+        self.raw_keys.index_copy_(0, position, raw)
+        topk = cfg.indexer_budget // ratio
+        selected = torch.full((1, topk + 1), -1, dtype=torch.int32, device=qk.device)
+        count = self.block_keys.shape[0]
+        if count:
+            block = (ends.long() - 1).clamp_min(0)
+            rows = block * ratio + torch.arange(ratio, device=qk.device)
+            pooled = ops.pool(self.raw_keys.index_select(0, rows).view(1, ratio, dim))
+            pooled = ops.index_norm(pooled.to(qk.dtype), self.k_norm)
+            key = ops.rotary(
+                pooled.unsqueeze(1), step.cos_sin.index_select(0, block * ratio)
+            ).squeeze(1)
+            old = self.block_keys.index_select(0, block)
+            key = torch.where((visible % ratio == 0).view(1, 1), key, old)
+            self.block_keys.index_copy_(0, block, key)
+            starts = torch.zeros((1, 1), dtype=torch.int32, device=qk.device)
+            scores = ops.index_scores(q[None], self.block_keys[None], starts, ends[None])
+            logits = ops.div(scores, self.score_divisor)
+            selected[:, :topk] = ops.topk(logits[..., None], starts, ends[None]).view(1, topk)
+        selected[:, -1] = torch.where(visible % ratio != 0, ends, -1)
+        return selected
+
     def __call__(self, ops: ModelOps, qk: torch.Tensor, step: Step) -> torch.Tensor:
         """Select blocks for the projected queries and key, ``qk`` [T, (heads + 1) * dim]."""
         cfg = self.cfg
@@ -262,17 +307,17 @@ class QwenAttenIndexer:
         topk = cfg.indexer_budget // ratio
         selected = torch.full((tokens, topk + 1), -1, dtype=torch.int32, device=qk.device)
         if count:
-            # Bounds each float32 score tensor to 4 * score_chunk * heads bytes per block.
+            # Bounds each float32 score tensor to 4 * score_chunk bytes per block.
             score_chunk = 256
             starts = torch.zeros((1, min(tokens, score_chunk)), dtype=torch.int32, device=qk.device)
             for offset in range(0, tokens, score_chunk):
                 stop = min(offset + score_chunk, tokens)
-                dot = ops.gemm_f32(q[offset:stop].flatten(0, 1), self.block_keys[:count])
-                dot = dot.view(stop - offset, cfg.indexer_n_heads, count)
-                logits = ops.div(ops.sum_heads(ops.relu(dot)), self.score_divisor)
-                chosen = ops.topk(
-                    logits[None, :, :, None], starts[:, : stop - offset], ends[None, offset:stop]
+                first_key, last_key = starts[:, : stop - offset], ends[None, offset:stop]
+                scores = ops.index_scores(
+                    q[None, offset:stop], self.block_keys[None, :count], first_key, last_key
                 )
+                logits = ops.div(scores, self.score_divisor)
+                chosen = ops.topk(logits[..., None], first_key, last_key)
                 selected[offset:stop, :topk] = chosen.view(stop - offset, topk)
         selected[:, -1] = torch.where(visible % ratio != 0, ends, -1)
         return selected
@@ -313,6 +358,10 @@ class QwenAtten:
             dtype=torch.int32,
             device=device,
         )
+        # An empty-query second request accounts for the unused KV capacity, so packed
+        # offsets end at the tensor's full row count during graph replay.
+        self.decode_cu_seqlens = torch.tensor([0, 1, 1], dtype=torch.int32, device=device)
+        self.kv_capacity = torch.tensor([max_seq_len], dtype=torch.int32, device=device)
 
     def reset(self) -> None:
         self.indexer.reset()
@@ -349,22 +398,66 @@ class QwenAtten:
         # The fused kernel may still refuse the call; it writes only this call's qkv, so it
         # runs before the indexer writes its cache.
         ops.qk_norm_rope(qkv, self.q_norm, self.k_norm, step.cos_sin, step.positions[0])
-        blocks = self.indexer(ops, qk, step)
+        decode = tokens == 1 and start > 0
+        blocks = self.indexer.decode(ops, qk, step) if decode else self.indexer(ops, qk, step)
         q, k, v = qkv.split([h * d, hkv * d, hkv * d], dim=-1)
-        self.keys[start:end].copy_(k.view(tokens, hkv, d))
-        self.values[start:end].copy_(v.view(tokens, hkv, d))
+        if decode:
+            self.keys.index_copy_(0, step.positions[0], k.view(tokens, hkv, d))
+            self.values.index_copy_(0, step.positions[0], v.view(tokens, hkv, d))
+        else:
+            self.keys[start:end].copy_(k.view(tokens, hkv, d))
+            self.values[start:end].copy_(v.view(tokens, hkv, d))
         # NSA's invalid id lies beyond the sequence; -1 is the indexer's fill convention.
         ratio = cfg.indexer_compress_ratio
-        padded = torch.where(blocks < 0, (end + ratio - 1) // ratio, blocks)
+        extent = self.max_seq_len if decode else end
+        padded = torch.where(blocks < 0, (extent + ratio - 1) // ratio, blocks)
+        cu_q = self.decode_cu_seqlens if decode else step.cu_seqlens
+        cu_k = torch.cat((step.cu_seqlens_k, self.kv_capacity)) if decode else step.cu_seqlens_k
         attended = ops.attention(
             q.view(tokens, h, d),
-            self.keys[:end],
-            self.values[:end],
+            self.keys[:extent],
+            self.values[:extent],
             padded.unsqueeze(1).expand(-1, hkv, -1),
             self.counts[:tokens],
-            step.cu_seqlens,
+            cu_q,
             self.token_indices[:tokens],
-            cu_seqlens_k=step.cu_seqlens_k,
+            cu_seqlens_k=cu_k,
         )
         gated = ops.mul(attended.flatten(1), ops.sigmoid(gate))
         return ops.gemm(gated, self.o_proj), blocks
+
+
+class DecoderLayer:
+    """PLE, when configured, then gated attention and gated MoE residual updates."""
+
+    def __init__(
+        self, cfg: Qwen3_8FlashNextConfig, layer_id: int, max_seq_len: int, device: torch.device
+    ):
+        self.layer_id = layer_id
+        self.ple = PLE(cfg, device) if layer_id + 1 in cfg.ple_layer_ids else None
+        self.mixer = (
+            GatedDeltaNet(cfg, device)
+            if cfg.layer_types[layer_id] == "linear_attention"
+            else QwenAtten(cfg, max_seq_len, device)
+        )
+        self.attn_residual = GatedResidual(cfg)
+        self.mlp_residual = GatedResidual(cfg)
+        self.mlp = MoE(cfg)
+
+    def reset(self) -> None:
+        self.mixer.reset()
+        if self.ple is not None:
+            self.ple.reset()
+
+    def __call__(
+        self, ops: ModelOps, h: torch.Tensor, ids: torch.Tensor, step: Step
+    ) -> torch.Tensor:
+        if self.ple is not None:
+            h = ops.add(h, self.ple(ops, h, ids[0], step))
+        x, injection = self.attn_residual.mix(ops, h)
+        branch = self.mixer(ops, x, step)
+        if isinstance(self.mixer, QwenAtten):
+            branch = branch[0]
+        h = self.attn_residual.combine(ops, h, branch, injection)
+        x, injection = self.mlp_residual.mix(ops, h)
+        return self.mlp_residual.combine(ops, h, self.mlp(ops, x), injection)

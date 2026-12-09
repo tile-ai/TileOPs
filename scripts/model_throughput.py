@@ -14,7 +14,10 @@ derived tensors: DeepSeek-V4-Flash's key indices, which its prefill seconds leav
 and GLM-5.3-Flash's pool counts and tail indices. GLM-5.3-Flash's vision encoder is a row of its
 own, timed on one square image of each of ``IMAGE_TOKENS`` merged tokens.
 
-Qwen3.8-Flash-Next's rows each time one component at the published widths with a reduced PLE
+Qwen3.8-Flash-Next's text-model row runs all 48 layers one at a time, with all 512 experts and
+the full PLE table. Weights are generated directly in bf16 on the device, outside the timed
+calls. As with the other layer-by-layer rows, transfer and whole-model scheduling costs are
+not part of the result. Its component rows each time one component at the published widths with a reduced PLE
 vocabulary: each prefill and each run of ``DECODE_STEPS`` decode steps replays a CUDA graph,
 timed on the device by CUDA events, after an untimed reset and, for decode, the prefill of its
 context.
@@ -51,6 +54,7 @@ from models.qwen3_8.layers import Step as QwenStep
 from models.qwen3_8_flash_next import loader as flash_next_loader
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, MoE, QwenAtten
+from models.qwen3_8_flash_next.model import Qwen3_8FlashNextForCausalLM
 from models.qwen3_8_flash_next.ops import ModelOps as FlashNextOps
 from workloads.models import deepseek_v4_flash as deepseek_reference
 from workloads.models import glm5_next as glm_reference
@@ -140,7 +144,7 @@ def _decode_after_prefill(
 
 
 def _outside_seconds(
-    model: DeepseekV4FlashForCausalLM | Glm5NextForCausalLM,
+    model: DeepseekV4FlashForCausalLM | Glm5NextForCausalLM | Qwen3_8FlashNextForCausalLM,
     build_step: Callable[[int], object],
     prompt: torch.Tensor,
     tokens: Sequence[torch.Tensor],
@@ -273,18 +277,62 @@ def glm_layer_by_layer(
     ``model.forward``'s. Each prefill length runs through every layer on its own streams. A KDA
     layer's state carries from call to call, so every prefill resets the layer first.
     """
-    ops, total = model.ops, prompt.shape[1]
+    return _stream_layers(
+        model,
+        weights_of,
+        prompt,
+        tokens,
+        lengths,
+        glm_loader.load_layer,
+        lambda layer, h, ids, step: layer(model.ops, h, step),
+    )
+
+
+def flash_next_layer_by_layer(
+    model: Qwen3_8FlashNextForCausalLM,
+    weights_of: Callable[[int], dict[str, torch.Tensor]],
+    prompt: torch.Tensor,
+    tokens: Sequence[torch.Tensor],
+    lengths: Sequence[int],
+) -> tuple[dict[int, float], float, dict[int, torch.Tensor], list[torch.Tensor]]:
+    """Time every text layer, including PLE, then release its weights and request state."""
+    return _stream_layers(
+        model,
+        weights_of,
+        prompt,
+        tokens,
+        lengths,
+        flash_next_loader.load_layer,
+        lambda layer, h, ids, step: layer(model.ops, h, ids, step),
+    )
+
+
+def _stream_layers(
+    model: Glm5NextForCausalLM | Qwen3_8FlashNextForCausalLM,
+    weights_of: Callable[[int], dict[str, torch.Tensor]],
+    prompt: torch.Tensor,
+    tokens: Sequence[torch.Tensor],
+    lengths: Sequence[int],
+    load_layer: Callable,
+    run: Callable,
+) -> tuple[dict[int, float], float, dict[int, torch.Tensor], list[torch.Tensor]]:
+    """Load, reset, time and release each layer; decode follows the longest prefill.
+
+    Each prefill length carries its own streams. Weight generation/loading stays outside
+    timings, which sum layer compute and the embedding/final mixer/head.
+    """
+    total = prompt.shape[1]
     prefill, decode = _outside_seconds(model, lambda n: model._step(0, n), prompt, tokens, lengths)
     prefill_steps = {n: model._step(0, n) for n in lengths}
-    decode_steps = [model._step(total + t, 1) for t in range(len(tokens))]
+    decode_steps = [model._step(total + i, 1) for i in range(len(tokens))]
     streams = {n: model.streams(prompt[:, :n]) for n in lengths}
     hd = [model.streams(token) for token in tokens]
     for i, layer in enumerate(model.layers):
-        glm_loader.load_layer(layer, weights_of(i))
+        load_layer(layer, weights_of(i))
 
         def prefill_layer(n: int, h: torch.Tensor, layer=layer) -> torch.Tensor:
             layer.reset()
-            return layer(ops, h, prefill_steps[n])
+            return run(layer, h, prompt[:, :n], prefill_steps[n])
 
         for n in lengths:
             call = functools.partial(prefill_layer, n, streams[n])
@@ -295,15 +343,43 @@ def glm_layer_by_layer(
         streams[total], hd, seconds = _decode_after_prefill(
             functools.partial(prefill_layer, total, streams[total]),
             lambda layer=layer, hd=hd: [
-                layer(ops, x, step) for x, step in zip(hd, decode_steps, strict=True)
+                run(layer, x, ids, step)
+                for x, ids, step in zip(hd, tokens, decode_steps, strict=True)
             ],
         )
         decode += seconds / len(tokens)
         model.layers[i] = None
         del prefill_layer, layer
+    return (
+        prefill,
+        decode,
+        {n: model.logits(h) for n, h in streams.items()},
+        [model.logits(x) for x in hd],
+    )
 
-    prefill_logits = {n: model.logits(h) for n, h in streams.items()}
-    return prefill, decode, prefill_logits, [model.logits(x) for x in hd]
+
+def _flash_next_model(device: torch.device) -> dict:
+    """All 48 text layers, 512 experts and the complete PLE table, one layer at a time."""
+    published = flash_next_reference.QWEN3_8_FLASH_NEXT_CONFIG
+    cfg = Qwen3_8FlashNextConfig.from_hf(published)
+    total = max(PREFILL_LENGTHS)
+    model = Qwen3_8FlashNextForCausalLM(cfg, device=device, max_seq_len=total + DECODE_STEPS)
+    flash_next_loader.load_outside(model, flash_next_reference.random_outside(published, 0, device))
+    g = torch.Generator().manual_seed(0)
+    ids = torch.randint(cfg.vocab_size, (1, total + DECODE_STEPS), generator=g).to(device)
+    prefill, decode, prefill_logits, decode_logits = flash_next_layer_by_layer(
+        model,
+        lambda i: flash_next_reference.random_layer(published, i, i + 1, device),
+        ids[:, :total],
+        ids[:, total:].split(1, dim=1),
+        PREFILL_LENGTHS,
+    )
+    _check_finite([*prefill_logits.values(), *decode_logits])
+    return {
+        "run": "layer by layer",
+        "prefill_tokens_per_s": {str(n): n / s for n, s in prefill.items()},
+        "decode_tokens_per_s": {str(total): 1 / decode},
+    }
 
 
 def _glm5_next(device: torch.device) -> dict:
@@ -546,6 +622,7 @@ _MODELS = {
     "qwen3_8": _qwen3_8,
     "glm5_next": _glm5_next,
     "glm5_next/vision": _glm5_next_vision,
+    "qwen3_8_flash_next": _flash_next_model,
     **{
         f"qwen3_8_flash_next/{kind}": functools.partial(_flash_next, kind)
         for kind in ("residual", "final", "ple", "qwen_atten", "gdn", "moe")
