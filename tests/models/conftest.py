@@ -1,12 +1,14 @@
 """Fixtures and helpers the model tests share."""
 
 import collections
+import contextlib
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 import torch
 
+from models.causal_lm import SideStreams
 from workloads.device import run_device
 from workloads.models.rounding import check_argmax_within_rounding
 
@@ -69,3 +71,20 @@ def check_generate_takes_the_hf_argmax(
             check_argmax_within_rounding(
                 token, exact(step, pos)[0], rounded(step, pos)[0], f"position {pos}"
             )
+
+
+def delay_side_streams(monkeypatch) -> None:
+    """Queue a sleep at the head of every side-stream block of the graphs captured from here
+    on, so the current stream, reading a block's result without waiting for it, reads it
+    unfinished. The sleep must outlast, at the fastest clock the test runs at, the longest
+    stretch of current-stream work between a fork and a join of one of the model's blocks."""
+    on = SideStreams.on
+
+    @contextlib.contextmanager
+    def delayed_on(self, i):
+        with on(self, i) as ops:
+            if self._mark is not None:
+                torch.cuda._sleep(400_000)
+            yield ops
+
+    monkeypatch.setattr(SideStreams, "on", delayed_on)

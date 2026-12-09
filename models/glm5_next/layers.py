@@ -179,6 +179,13 @@ class KimiDeltaAttention:
         h, d, k = self.heads, self.dim, self.head_dim
         proj = ops.gemm(x, self.in_proj)
         mixed, f_a, g_a, b = proj.split([3 * d, k, k, h], dim=-1)
+        side = ops.side
+        side.fork(step.decode or step.incremental)
+        with side.on(0) as ops0:
+            g = ops0.gemm(f_a.contiguous(), self.f_b_proj)
+            beta = ops0.sigmoid(b.contiguous())
+        with side.on(1) as ops1:
+            gate = ops1.gemm(g_a.contiguous(), self.g_b_proj)
         rollback = {}
         if step.incremental:
             mixed = ops.conv_verify(
@@ -197,8 +204,7 @@ class KimiDeltaAttention:
                 mixed, self.conv_weight, self.conv_state, step.cu_seqlens, None, self.has_state
             )
         q, key, v = mixed.split([d, d, d], dim=-1)
-        g = ops.gemm(f_a.contiguous(), self.f_b_proj)
-        beta = ops.sigmoid(b.contiguous())
+        side.join(0)
         o, _ = ops.kda(
             q.view(1, tokens, h, k),
             key.view(1, tokens, h, k),
@@ -210,7 +216,7 @@ class KimiDeltaAttention:
             dt_bias=self.dt_bias,
             **({"state_indices": self.slot} | rollback),
         )
-        gate = ops.gemm(g_a.contiguous(), self.g_b_proj)
+        side.join(1)
         o = ops.gated_norm(o.view(tokens, d), self.norm, None, gate)
         return ops.gemm(o, self.o_proj)
 
@@ -368,14 +374,24 @@ class SparseAttention:
 
     def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
         tokens, h = x.shape[0], self.heads
-        weights = self.indexer.pool(ops, x, step)
+        side, parallel = ops.side, step.decode or step.incremental
+        side.fork(parallel)
+        with side.on(1) as ops1:
+            weights = self.indexer.pool(ops1, x, step)
         q_low, kv = self.wq_a_kv(ops, x).split([self.q_rank, self.kv_rank], dim=-1)
+        side.fork(parallel)
+        with side.on(2) as ops2:
+            self.cache.index_copy_(0, step.positions, ops2.norm(kv.contiguous(), self.kv_norm))
         q_resid = ops.norm(q_low.contiguous(), self.q_norm)
-        self.cache.index_copy_(0, step.positions, ops.norm(kv.contiguous(), self.kv_norm))
+        side.fork(parallel)
+        with side.on(0) as ops0:
+            q = self.wq_b(ops0, q_resid).view(tokens, h, self.nope_dim)
+            q_latent = torch.empty(tokens, h, self.kv_rank, dtype=x.dtype, device=x.device)
+            ops0.bmm(q.transpose(0, 1), self.w_uk, out=q_latent.transpose(0, 1))
+        side.join(1)
         indices = self.indexer(ops, q_resid, weights, step)
-        q = self.wq_b(ops, q_resid).view(tokens, h, self.nope_dim)
-        q_latent = torch.empty(tokens, h, self.kv_rank, dtype=x.dtype, device=x.device)
-        ops.bmm(q.transpose(0, 1), self.w_uk, out=q_latent.transpose(0, 1))
+        side.join(0)
+        side.join(2)
         latent = ops.attention(
             q_latent.view(1, tokens, h, self.kv_rank),
             self.cache.view(1, -1, 1, self.kv_rank),
@@ -396,9 +412,7 @@ class SwiGLU:
         self.gate_up: FP8Linear
         self.down: FP8Linear
 
-    def __call__(
-        self, ops: ModelOps, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
-    ) -> torch.Tensor:
+    def __call__(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
         return self.down(ops, ops.swiglu(self.gate_up(ops, x)))
 
 
@@ -424,12 +438,19 @@ class MoE:
 
     def __call__(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
         codes, scales, _ = ops.act_quant(x)
-        shared = self.shared(ops, (codes, scales))
+        side = ops.side
+        side.fork(True)
+        with side.on(0) as ops0:
+            shared = ops0.swiglu(self.shared.gate_up(ops0, (codes, scales)))
         weights, ids = ops.route(ops.gemm_f32(x, self.gate), self.bias)
         a, metadata, inverse, a_scale, _ = ops.permute(codes, ids, hidden_scales=scales)
-        hidden = ops.swiglu(ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata))
-        a, a_scale, _ = ops.act_quant(hidden)
+        gate_up = ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata)
+        side.fork(True)
+        with side.on(0) as ops0:
+            shared = self.shared.down(ops0, shared)
+        a, a_scale, _ = ops.act_quant(ops.swiglu(gate_up))
         out = ops.expert_gemm(a, a_scale, self.w2, self.w2_scale, metadata)
+        side.join(0)
         return ops.unpermute(out, weights, inverse, residual=shared)
 
 

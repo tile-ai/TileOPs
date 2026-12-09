@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import torch
 
+from models.causal_lm import SideStreams
 from models.glm5_next.config import Glm5NextConfig, Glm5NextVisionConfig
 from tileops.attention import (
     DSADenseFwdOp,
@@ -39,10 +40,12 @@ class ModelOps:
     float32 block scales (DeepGEMM's ``per_token_cast_to_fp8``): per row and 128 columns, the
     scale is the group's absolute maximum, floored at 1e-4, over 448. The mHC post mix is
     doubled, and the attention scale is ``qk_head_dim ** -0.5`` of the expanded heads, whose
-    query-key products the absorbed latent ones equal.
+    query-key products the absorbed latent ones equal. ``side`` holds the ``side_streams``
+    streams on ``device`` on which a call captured in a CUDA graph runs its independent work,
+    each with a ``ModelOps`` of its own, which has no side streams.
     """
 
-    def __init__(self, cfg: Glm5NextConfig) -> None:
+    def __init__(self, cfg: Glm5NextConfig, device: torch.device, side_streams: int = 3) -> None:
         eps = cfg.rms_norm_eps
         self.embedding = EmbeddingFwdOp()
         self.norms = {
@@ -102,6 +105,8 @@ class ModelOps:
         self.unpermute = MoEPostPermuteFwdOp(layout)
         self.swiglu = SiLUAndMulFwdOp(swiglu_limit=cfg.swiglu_limit)
         self.argmax = ArgmaxFwdOp(dim=-1)
+        side_ops = [ModelOps(cfg, device, side_streams=0) for _ in range(side_streams)]
+        self.side = SideStreams(device, side_ops)
 
     def norm(self, x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
         """RMS-normalize the last axis of ``x``, scaled by ``weight``."""

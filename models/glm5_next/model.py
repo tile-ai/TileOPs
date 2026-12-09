@@ -49,7 +49,7 @@ class Glm5NextForCausalLM(CausalLM):
                 f"the model drafts with one MTP layer, the config has "
                 f"{config.num_nextn_predict_layers}"
             )
-        self.ops = ModelOps(config)
+        self.ops = ModelOps(config, self.device)
         drafts = self.DRAFTS if mtp else 1
         self.layers = [
             DecoderLayer(config, i, self.max_seq_len, self.device, drafts)
