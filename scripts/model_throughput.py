@@ -17,10 +17,10 @@ own, timed on one square image of each of ``IMAGE_TOKENS`` merged tokens.
 Qwen3.8-Flash-Next's text-model row runs all 48 layers one at a time, with all 512 experts and
 the full PLE table. Weights are generated directly in bf16 on the device, outside the timed
 calls. As with the other layer-by-layer rows, transfer and whole-model scheduling costs are
-not part of the result. Its component rows each time one component at the published widths with a reduced PLE
-vocabulary: each prefill and each run of ``DECODE_STEPS`` decode steps replays a CUDA graph,
-timed on the device by CUDA events, after an untimed reset and, for decode, the prefill of its
-context.
+not part of the result. Its component rows each time one component at the published widths
+with a reduced PLE vocabulary: each prefill and each run of ``DECODE_STEPS`` decode steps
+replays a CUDA graph, timed on the device by CUDA events, after an untimed reset and, for
+decode, the prefill of its context.
 
 Usage: ``python scripts/model_throughput.py --output model_throughput.json``.
 Select a row with ``--models qwen3_8_flash_next/qwen_atten``; omit it to run every nightly row.

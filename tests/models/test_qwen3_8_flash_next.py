@@ -83,7 +83,6 @@ def test_config_reads_the_published_text_config(eos, expected):
     assert cfg.ple_eos_token_id == 248044
     assert cfg.num_hidden_layers == 48 and cfg.layer_types.count("linear_attention") == 36
     assert cfg.ple_layer_ids == (2,) and (cfg.num_experts, cfg.num_experts_per_tok) == (512, 10)
-    assert cfg.ngram_vocab_size_base == 20000000
 
 
 @pytest.mark.parametrize(

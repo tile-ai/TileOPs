@@ -73,10 +73,8 @@ class _ConfigSpace:
 
 
 W4A16_LAYOUT = W4A16Layout()
-# Fits by calibrated board. Every board ranks with the one fit; a board without an
-# entry is warned.
+# The cost model's fit, calibrated on H200; every board ranks with it.
 _CALIBRATION = _Calibration()
-_CALIBRATIONS = {"h200": _CALIBRATION}
 # One space for the enumeration, the cost model, the builder's register split and the
 # kernel's stream-K reduce, so the configs ranked are the configs built.
 _CONFIG_SPACE = _ConfigSpace()
@@ -365,7 +363,7 @@ def _smem_bytes(
 @target_cache(maxsize=8)
 def _warn_off_calibration_board(calibration: str | None, device: torch.device | None) -> None:
     """Warn once per device that the tile ranking is running off its fit."""
-    if calibration not in _CALIBRATIONS:
+    if calibration != "h200":
         warnings.warn(
             f"{torch.cuda.get_device_name(device)} is not a board the W4A16 tile "
             "cost model was fitted on, so `default_config` ranks tiles by coefficients "

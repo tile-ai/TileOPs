@@ -353,8 +353,10 @@ def test_concat_rows_thread_capacity(extra, per_thread, monkeypatch) -> None:
     """Two bfloat16 inputs joined along dim 0, each row eight CTAs of 16-byte vectors at one
     vector a thread, with *extra* rows past half the CTAs the thread limit admits on the device;
     every launch copies *per_thread* vectors a thread."""
-    props = torch.cuda.get_device_properties(run_device())
-    capacity = props.multi_processor_count * (props.max_threads_per_multi_processor // _THREADS)
+    device = device_facts(torch.device(run_device()).index)
+    if not (device.hbm_latency and device.cta_interval):
+        pytest.skip("the device profile holds no DRAM latency or CTA start interval")
+    capacity = device.sm_count * (device.threads_per_sm // _THREADS)
     rows = capacity // 2 + extra
     call = manifest_call("ConcatFwdOp", {"D": [_BF16] * 2}, S=[[rows, 8192]] * 2, dim=0)
     launches = _checked_launches(call, monkeypatch)

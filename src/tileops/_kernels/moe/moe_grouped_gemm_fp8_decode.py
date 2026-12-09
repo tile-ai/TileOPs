@@ -1,11 +1,4 @@
-"""Block-scaled FP8 grouped GEMM for decode-sized calls on SM90: few rows of ``a`` in all.
-
-One CTA computes one weight tile of one expert against a group of up to eight of the expert's
-rows, so a decode step's experts stream over every SM in one wave instead of running each row
-in a 64-row tile. The weight tile is the WGMMA's M operand and the rows its N operand; each
-128-wide K step is contracted from the raw e4m3 values and promoted as the general kernel's
-step is.
-"""
+"""Block-scaled FP8 grouped GEMM for decode-sized calls on SM90: few rows of ``a`` in all."""
 
 import dataclasses
 from collections.abc import Callable

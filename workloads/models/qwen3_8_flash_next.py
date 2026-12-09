@@ -297,8 +297,6 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
                 "num_hidden_layers",
                 "layer_types",
                 "ple_layer_ids",
-                "heads_per_ngram",
-                "ngram_vocab_size_base",
             }
         },
         eos_token_id=eos if isinstance(eos, int) else list(eos),

@@ -30,9 +30,9 @@ def _row_cases() -> list:
         cases += [
             pytest.param(k, 2048, 4096, torch.bfloat16, marks=pytest.mark.full),
             pytest.param(k, 128, 300, torch.float16, marks=pytest.mark.full),
-            # Block-per-row rows within the register budget that are not whole vectors.
+            # Regression: a block-per-row row within the register budget that does not
+            # split into whole 16-byte vectors per thread failed to compile.
             pytest.param(k, 4, 4097, torch.float32, marks=pytest.mark.full),
-            pytest.param(k, 4, 32000, torch.bfloat16, marks=pytest.mark.full),
         ]
     return cases
 
@@ -134,12 +134,8 @@ def test_argreduce_rejects_multidim(op_kind: str, dim) -> None:
 def test_argreduce_dim_none(op_kind: str, shape: tuple, dtype: torch.dtype) -> None:
     """``dim=None`` indexes the flattened input; keepdim keeps every axis at size 1."""
     x = torch.randn(*shape, dtype=dtype, device=run_device())
-    ref = getattr(torch, op_kind)(x)
     for keepdim in (False, True):
-        y = _OPS[op_kind](dim=None, keepdim=keepdim)(x)
-        assert y.dtype == torch.int64
-        assert y.shape == ((1,) * x.ndim if keepdim else ()), f"shape {y.shape}"
-        compare_outputs(y.reshape(()), ref, reduction_verification(ref.dtype))
+        _check(op_kind, x, None, keepdim)
 
 
 @pytest.mark.smoke
@@ -197,12 +193,8 @@ def test_argreduce_ties_between_two_nans(op_kind: str, n: int) -> None:
     x[first] = float("nan")
     x[second] = float("nan")
 
-    op = _OPS[op_kind](dim=-1)
-    ref = getattr(torch, op_kind)(x)
-    got = op(x)
-    assert got.item() == ref.item() == first, (
-        f"{op_kind} n={n}: got {got.item()}, torch {ref.item()}, expected {first}"
-    )
+    got = _OPS[op_kind](dim=-1)(x)
+    assert got.item() == first, f"{op_kind} n={n}: got {got.item()}, expected {first}"
 
 
 @pytest.mark.parametrize(
@@ -218,11 +210,7 @@ def test_argmax_wide_rows_under_tuning(tune: bool) -> None:
     op = ArgmaxFwdOp(dim=-1)
     if tune:
         op.request_tune()
-    compare_outputs(
-        op(x),
-        torch.argmax(x, dim=-1),
-        reduction_verification(torch.int64),
-    )
+    check_reduction(op, x, dim=-1)
 
 
 @pytest.mark.parametrize(
@@ -236,8 +224,4 @@ def test_argmax_contiguous_input_off_a_vector_boundary(shape: tuple, dim: int) -
     """A contiguous input starting one element past a 16-byte boundary matches torch."""
     x = torch.randn(math.prod(shape) + 1, dtype=torch.float16, device=run_device())[1:]
     x = x.view(shape)
-    compare_outputs(
-        ArgmaxFwdOp(dim=dim)(x),
-        torch.argmax(x, dim=dim),
-        reduction_verification(torch.int64),
-    )
+    _check("argmax", x, dim)

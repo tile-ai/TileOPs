@@ -567,6 +567,24 @@ def repack_w4a8_weight(packed: torch.Tensor) -> torch.Tensor:
     return torch.cat(parts).reshape(n, k // 2)
 
 
+def w4a8_scale_tables(group_scale: torch.Tensor) -> torch.Tensor:
+    """The decode tables of ``[N, K/128]`` float8_e4m3fn group scales, ``[K/128, N', 16]``
+    ``uint8`` with N' the multiple of 128 at or above N.
+
+    Table ``(g, r)`` holds, at byte ``c``, the float8_e4m3fn value of SM2 code ``c`` times
+    scale ``(r, g)``, nearest even and saturated to 448: codes ``0..6`` are ``1..7``, code
+    ``7`` is ``+0``, and code ``8 + j`` is the sign-flipped byte of ``j + 1``. Rows past N
+    repeat row ``N - 1``.
+    """
+    n = group_scale.shape[0]
+    index = torch.arange(-(-n // 128) * 128, device=group_scale.device).clamp(max=n - 1)
+    scale = group_scale[index].float().T
+    q = torch.arange(1, 9, device=group_scale.device, dtype=torch.float32)
+    # The products are exact in FP32, so one rounding to float8_e4m3fn remains.
+    m = (scale[..., None] * q).clamp(-448, 448).to(torch.float8_e4m3fn).view(torch.uint8)
+    return torch.cat((m[..., :7], torch.zeros_like(m[..., :1]), m ^ 0x80), dim=-1)
+
+
 def _w4a8_weight(packed: torch.Tensor, group_scale: torch.Tensor, group_size: int) -> torch.Tensor:
     """The FP32 value of each INT4 weight times its group scale, rounded to float8_e4m3fn."""
     weight = unpack_signed_int4(packed).float() * group_scale.float().repeat_interleave(

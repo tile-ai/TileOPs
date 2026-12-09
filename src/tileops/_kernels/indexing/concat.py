@@ -23,12 +23,6 @@ _SLOTS = 4
 # The threads of a CTA: small CTAs spread a decode row's few hundred vectors over the SMs, and
 # 128 divides every architecture's per-SM thread limit.
 _THREADS = 128
-# The registers a thread is allocated in: 256 a warp on SM80 and SM90.
-_REGISTER_STEP = 8
-# Calibrated together with `slots()`'s data-register residency against off-benchmark calls,
-# not a measured hardware limit: a launch held at once past this share of the thread slots is
-# not taken.
-_CROWDED = 7 / 8
 # The float32 elements of one 16-byte vector: an output vector of the widening program, and the
 # width of the output view `ConcatKernel.forward` passes it.
 _LANES = VECTOR_ACCESS_BYTES // 4
@@ -120,8 +114,12 @@ def _concat_kernel(vec, dtypes, out_dtype, per_thread, widths=None, index="int64
     @T.macro
     def read_predicated(held, x, k, t, r):
         lane = (t - first[k]) * _THREADS * per_thread[k] + T.get_thread_binding()
-        # Element offsets are held in locals of the index type: TileLang widens an index
-        # expression on a dynamic row to 64 bits, not a value read from a local.
+        # FIXME(staged-rollout): an int32 program's element offsets pass through locals.
+        #
+        # Broken invariant: an access indexes its buffer with the offset expression.
+        # Why: TileLang widens an index expression on a dynamic row to 64 bits; a value read
+        #      from a local keeps the local's type.
+        # Cleanup: index directly once TileLang keeps an int32 index expression in int32.
         at = T.alloc_local((per_thread[k],), index)
         for u in T.unroll(per_thread[k]):
             c = lane + u * _THREADS
@@ -142,6 +140,7 @@ def _concat_kernel(vec, dtypes, out_dtype, per_thread, widths=None, index="int64
     @T.macro
     def write_predicated(out, held, k, t, r):
         conv = T.alloc_local((vec,), out_dtype)
+        # Offsets in locals, as in `read_predicated`.
         at = T.alloc_local((per_thread[k],), index)
         lane = (t - first[k]) * _THREADS * per_thread[k] + T.get_thread_binding()
         for u in T.unroll(per_thread[k]):
@@ -671,7 +670,7 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                     # The CTAs an SM holds at once: the thread limit's count, or fewer where a
                     # thread's data alone takes its share of the register file at that count,
                     # since ptxas then allocates at least one step of registers more. An
-                    # estimate calibrated with _CROWDED, not the compiled program's registers:
+                    # estimate calibrated with `crowded`, not the compiled program's registers:
                     # it counts the largest input's data, while the compiled-width program,
                     # which reads every input before its first write, holds all of them.
                     held = max(
@@ -682,7 +681,8 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                     share = target.regs_per_sm // target.threads_per_sm
                     if held < share:
                         return resident_ctas
-                    return target.regs_per_sm // ((share + _REGISTER_STEP) * _THREADS)
+                    # ptxas allocates registers in steps of 8 a thread, 256 a warp.
+                    return target.regs_per_sm // ((share + 8) * _THREADS)
 
                 def busiest(per: list[int], group=group, rows: int = last - first) -> float:
                     # Seconds of the SM that receives the most: its bytes read and written at
@@ -720,9 +720,10 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                     return seconds + on_sm * target.cta_interval
 
                 def crowded(per: list[int]) -> bool:
-                    # Held at once past _CROWDED of every SM's thread slots.
+                    # Held at once past 7/8 of every SM's thread slots. The share is calibrated
+                    # with `slots()` against off-benchmark calls, not a hardware limit.
                     count = ctas(per)
-                    return count <= target.sm_count * slots(per) and count > _CROWDED * wave
+                    return count <= target.sm_count * slots(per) and count > 7 / 8 * wave
 
                 # A device whose profile holds these facts chooses by the busiest SM.
                 facts = (target.threads_per_sm, target.hbm_rate, target.hbm_latency)

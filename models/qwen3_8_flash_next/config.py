@@ -48,9 +48,6 @@ class Qwen3_8FlashNextConfig:
     num_hidden_layers: int = 48
     layer_types: tuple[str, ...] = (("linear_attention",) * 3 + ("full_attention",)) * 12
     ple_layer_ids: tuple[int, ...] = (2,)
-    heads_per_ngram: int = 8
-    ngram_vocab_size_base: int = 20000000
-    make_ngram_vocab_size_divisible_by: int = 128
     rope_theta: float = 10000000
     mrope_section: tuple[int, ...] = (11, 11, 10)
 
