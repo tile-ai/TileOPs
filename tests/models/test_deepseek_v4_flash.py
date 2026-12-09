@@ -6,7 +6,6 @@ checkpoint's formats, is loaded by both. The rounded reference is the official m
 attention probabilities rounded to bfloat16, as its TileLang kernel rounds them.
 """
 
-import contextlib
 import json
 import time
 
@@ -16,8 +15,8 @@ import torch
 from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from models.deepseek_v4_flash.layers import Step
 from models.deepseek_v4_flash.loader import load_outside, load_weights
-from models.deepseek_v4_flash.ops import RoPETable, SideStreams
-from tests.models.conftest import Recorded
+from models.deepseek_v4_flash.ops import RoPETable
+from tests.models.conftest import Recorded, delay_side_streams
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
 from workloads.models.deepseek_v4_flash import (
@@ -420,25 +419,6 @@ def test_a_call_after_position_0_runs_one_token(checkpoint):
     mine.draft(ids[:, 3:4], 2)
 
 
-def _delay_side_streams(monkeypatch) -> None:
-    """Queue a sleep at the head of every side-stream block of the graphs captured from here on,
-    so the current stream, reading a block's result without waiting for it, reads it
-    unfinished. The sleep must outlast, at the fastest clock the test runs at, the longest
-    stretch of current-stream work between a fork and a join of one of its blocks: from the
-    attention's first fork, through both query projections and the indexer's selection, to
-    its last joins."""
-    on = SideStreams.on
-
-    @contextlib.contextmanager
-    def delayed_on(self, i):
-        with on(self, i) as ops:
-            if self._mark is not None:
-                torch.cuda._sleep(400_000)
-            yield ops
-
-    monkeypatch.setattr(SideStreams, "on", delayed_on)
-
-
 @pytest.mark.sm90
 @pytest.mark.parametrize(
     ("delayed", "mtp"),
@@ -456,7 +436,9 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
     replayed steps also keep the streams it reads: the draft after every call equals the eager
     model's bitwise."""
     if delayed:
-        _delay_side_streams(monkeypatch)
+        # The longest stretch runs from the attention's first fork, through both query
+        # projections and the indexer's selection, to its last joins.
+        delay_side_streams(monkeypatch)
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     eager, graph = (
