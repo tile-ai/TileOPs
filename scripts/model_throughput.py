@@ -633,6 +633,8 @@ _MODELS = {
 def _hold_device(device: torch.device) -> None:
     """Create this process's context on *device*, waiting up to five minutes while another
     process holds the card. The card is Exclusive_Process, so the context keeps it for the run."""
+    # An outside process holds the card for seconds; five minutes still leaves the step's
+    # 40-minute budget to the models.
     deadline = time.monotonic() + 300
     while True:
         try:
@@ -659,7 +661,13 @@ def main() -> int:
     device = indexed_device("cuda")
     results = {name: {"error": "the run did not finish"} for name in selected}
     output.write_text(json.dumps(results, indent=2) + "\n")
-    _hold_device(device)
+    try:
+        _hold_device(device)
+    except Exception as e:
+        traceback.print_exc()
+        results = {name: {"error": f"{type(e).__name__}: {e}"} for name in selected}
+        output.write_text(json.dumps(results, indent=2) + "\n")
+        return 1
     for name in selected:
         run = _MODELS[name]
         try:
