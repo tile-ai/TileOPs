@@ -1107,11 +1107,13 @@ def test_rope_cos_sin_int64_offset_at_its_maximum_reads_the_last_row(row) -> Non
     [
         pytest.param(2**63 - 1, marks=_SMOKE, id="max"),
         pytest.param(-(2**63), marks=_FULL, id="min"),
+        # P - S + 1: the last token alone reads past the tables, so its row P is clamped to P - 1.
+        pytest.param(1, marks=_FULL, id="one-past"),
     ],
 )
 def test_rope_cos_sin_kernel_int_offset_at_its_extremes_reads_the_end_rows(extreme) -> None:
-    """The op takes an int offset in [0, P - S]; the kernel clamps any other to the rows it
-    reaches, so an int64 extreme reads the rows P - 1 or -S read, without a wrapping sum."""
+    """The op takes an int offset in [0, P - S]; the kernel clamps the row of any other to the
+    nearest table row, and an int64 extreme reaches those rows without a wrapping sum."""
     row = _dense(1, 37, 4, 72, 36)
     call = manifest_call("RoPECosSinFwdOp", {"T": "float16", **_F32_TABLES}, **row)
     workload = RoPECosSinCall(call)
@@ -1119,10 +1121,10 @@ def test_rope_cos_sin_kernel_int_offset_at_its_extremes_reads_the_end_rows(extre
     op = RoPECosSinFwdOp(**workload.arguments())
     op(x, cos, sin, cu_seqlens, seqlen_offsets)
     (kernel,) = op.iter_kernels()
-    nearest = cos.shape[0] - 1 if extreme > 0 else -x.shape[1]
-    want = kernel.forward(x, cos, sin, cu_seqlens, nearest)
-    got = kernel.forward(x, cos, sin, cu_seqlens, extreme)
-    torch.testing.assert_close(got, want, rtol=0, atol=0)
+    inputs = (x, cos, sin, cu_seqlens, extreme)
+    got = kernel.forward(*inputs)
+    result = compare_outputs(got, workload.ref_program(*inputs), workload.verification(*inputs))
+    assert result.checked_outputs
 
 
 @pytest.mark.smoke
