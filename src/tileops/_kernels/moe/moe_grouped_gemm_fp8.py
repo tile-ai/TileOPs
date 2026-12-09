@@ -4,6 +4,7 @@ Supports masked slabs and contiguous expert rows. A scales cover 1x128 blocks;
 B scales cover 128x128 blocks. Accumulation is float32 and output is bfloat16.
 """
 
+import dataclasses
 import itertools
 import math
 from collections.abc import Callable, Mapping
@@ -28,7 +29,7 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import MGroupedGEMMFP8Call, MGroupedGEMMFP8FwdInterface
 from tileops._kernels.moe.grouped_tasks import (
     CURSOR,
@@ -37,12 +38,24 @@ from tileops._kernels.moe.grouped_tasks import (
     warp_uniform,
 )
 
-__all__ = ["MoEGroupedGEMMFP8Kernel"]
+__all__ = ["MoEGroupedGEMMFP8Kernel", "fp8_tuning_operands"]
 
 
 def _b_scale_sub_blocks(block_n: int) -> int:
     """Number of column sub-blocks aligned to the 128-column scale grid."""
     return block_n // math.gcd(QUANT_SCALE_BLOCK, block_n)
+
+
+def fp8_tuning_operands(call: MGroupedGEMMFP8Call, scale_k: int, rows: tuple, device) -> list:
+    """Random ``a``, ``a_scale``, ``b`` and ``b_scale`` of *call* for rows of shape ``rows``,
+    to tune on."""
+    fp8 = torch.float8_e4m3fn
+    return [
+        torch.randn(*rows, call.k, device=device).to(fp8),
+        torch.rand(*rows, scale_k, device=device) + 0.5,
+        torch.randn(call.num_groups, call.n, call.k, device=device).to(fp8),
+        torch.rand(call.num_groups, call.n // QUANT_SCALE_BLOCK, scale_k, device=device) + 0.5,
+    ]
 
 
 # K steps whose A scales one TMA box carries: 16 bytes of a scale row, TMA's narrowest box.
@@ -611,6 +624,12 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
         return cls._smem_refusal(smem, smem_limit)
 
     @classmethod
+    def entry_for(cls, call: MGroupedGEMMFP8Call) -> Entry:
+        """One entry for the calls of every row count, built from the first: the program takes
+        the rows as a dynamic extent, and the first call's count sizes the tuning rows."""
+        return dataclasses.replace(call, m=0), lambda: cls(call)
+
+    @classmethod
     def refusal(cls, call: MGroupedGEMMFP8Call) -> str | None:
         """The layout, dtype, extents and scale grids the kernel instantiates."""
         if call.ab_dtype is not torch.float8_e4m3fn:
@@ -727,11 +746,4 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
         return self._legal(configs)
 
     def _tuning_operands(self, rows: tuple, device) -> list:
-        call, fp8 = self.call, torch.float8_e4m3fn
-        return [
-            torch.randn(*rows, call.k, device=device).to(fp8),
-            torch.rand(*rows, self.scale_k, device=device) + 0.5,
-            torch.randn(call.num_groups, call.n, call.k, device=device).to(fp8),
-            torch.rand(call.num_groups, call.n // QUANT_SCALE_BLOCK, self.scale_k, device=device)
-            + 0.5,
-        ]
+        return fp8_tuning_operands(self.call, self.scale_k, rows, device)
