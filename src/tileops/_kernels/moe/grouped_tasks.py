@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import tilelang
 import tilelang.language as T
 import torch
+from tilelang import tvm
 
 from tileops._kernels.constants import TMA_INTERLEAVE_NONE, TMA_OOB_FILL_NONE
 from tileops._kernels.gemm.common import tma_2d
@@ -213,14 +214,16 @@ def task_walk(
         short_tile = T.meta_var(cursor[cur.rows] - tile[0] * block_m < block_m) if tight else False
         if not contiguous:
             if store_box:
-                T.call_extern(
+                T.call_intrin(
                     "handle",
-                    "tileops::tma_store_3d_issue",
+                    tvm.ir.Op.get("tl.tma_store"),
                     output_desc,
-                    T.address_of(shared_c[tx * block_m * box_cols]),
+                    T.access_ptr(shared_c[tx * block_m * box_cols], "r"),
                     n_start + tx * box_cols,
                     m_start,
                     g,
+                    0,
+                    0,
                 )
                 T.tma_store_arrive()
         elif short_tile:
@@ -237,13 +240,15 @@ def task_walk(
             )
         else:
             if store_box:
-                T.call_extern(
+                T.call_intrin(
                     "handle",
-                    "tileops::tma_store_2d_issue",
+                    tvm.ir.Op.get("tl.tma_store"),
                     output_desc,
-                    T.address_of(shared_c[tx * block_m * box_cols]),
+                    T.access_ptr(shared_c[tx * block_m * box_cols], "r"),
                     n_start + tx * box_cols,
                     m_start,
+                    0,
+                    0,
                 )
                 T.tma_store_arrive()
 

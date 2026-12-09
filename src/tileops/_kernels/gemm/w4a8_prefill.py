@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import tilelang
 import tilelang.language as T
 import torch
+from tilelang import tvm
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
@@ -592,16 +593,16 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                         # This CTA's barrier counts the whole tile: its own box
                                         # and the boxes the other CTAs multicast to it.
                                         T.mbarrier_expect_tx(full[slot], block_m * step_k)
-                                        T.call_extern(
+                                        T.call_intrin(
                                             "handle",
-                                            "tileops::w4a8_tma_multicast_2d",
+                                            tvm.ir.Op.get("tl.tma_load_multicast"),
                                             act_desc,
-                                            T.address_of(full[slot]),
-                                            T.address_of(a_s[0, 0, 0]),
-                                            (slot * nsub + rank) * (sub_m * step_k),
+                                            full[slot],
+                                            T.access_ptr(a_s[slot * nsub + rank, 0, 0], "w"),
                                             (1 << cluster) - 1,
                                             kk * step_k,
                                             m0 + rank * sub_m,
+                                            0,
                                         )
                                 else:
                                     for sb in T.unroll(nsub, explicit=True):

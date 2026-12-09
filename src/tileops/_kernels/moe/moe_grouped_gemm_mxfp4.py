@@ -291,7 +291,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            *csrc_include("moe_grouped_gemm_mxfp4_helper.h", "tma_store.h"),
+            *csrc_include("moe_grouped_gemm_mxfp4_helper.h"),
         ],
     )
     def _moe_grouped_gemm_mxfp4_func(
@@ -1233,7 +1233,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            *csrc_include("moe_grouped_gemm_mxfp4_helper.h", "tma_store.h"),
+            *csrc_include("moe_grouped_gemm_mxfp4_helper.h"),
         ],
     )
     def _moe_grouped_gemm_mxfp4_shared_decode_func(

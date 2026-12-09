@@ -14,6 +14,7 @@ from collections.abc import Callable
 import tilelang
 import tilelang.language as T
 import torch
+from tilelang import tvm
 from tilelang.cuda.intrinsics.macro.wgmma_macro_generator import (
     TensorCoreIntrinEmitter as WgmmaEmitter,
 )
@@ -140,7 +141,7 @@ def _gemm_fp8_1d2d_kernel(
             "-O3",
             "--use_fast_math",
             "-DENABLE_BF16",
-            *csrc_include("dense_wgmma_helper.h", "fp8_1d2d_helper.h", "tma_store.h"),
+            *csrc_include("dense_wgmma_helper.h", "fp8_1d2d_helper.h"),
         ],
     )
     def kernel_func(
@@ -274,13 +275,15 @@ def _gemm_fp8_1d2d_kernel(
                             output_desc = tma_2d(
                                 TMA_DTYPE_BFLOAT16, c.data, n, m, n * 2, block_n, block_m
                             )
-                            T.call_extern(
+                            T.call_intrin(
                                 "handle",
-                                "tileops::tma_store_2d_issue",
+                                tvm.ir.Op.get("tl.tma_store"),
                                 output_desc,
-                                T.address_of(shared_c[0, 0]),
+                                T.access_ptr(shared_c[0, 0], "r"),
                                 n_start,
                                 m_start,
+                                0,
+                                0,
                             )
                             T.tma_store_arrive()
                     else:
@@ -526,7 +529,7 @@ def _gemm_fp8_block128_wave_kernel(
         },
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("fp8_1d2d_helper.h", "cluster_partials.h", "tma_store.h"),
+            *csrc_include("fp8_1d2d_helper.h", "cluster_partials.h"),
         ],
     )
     def _gemm_fp8_block128_wave_func(
@@ -1208,13 +1211,15 @@ def _gemm_fp8_block128_wave_kernel(
                                 c_half = tma_2d(
                                     TMA_DTYPE_BFLOAT16, c.data, n, m, n * 2, block_n, half_m
                                 )
-                                T.call_extern(
+                                T.call_intrin(
                                     "handle",
-                                    "tileops::tma_store_2d_issue",
+                                    tvm.ir.Op.get("tl.tma_store"),
                                     c_half,
-                                    T.address_of(c_smem0[rank * half_m, 0]),
+                                    T.access_ptr(c_smem0[rank * half_m, 0], "r"),
                                     n_start,
                                     m_start + rank * half_m,
+                                    0,
+                                    0,
                                 )
                                 T.tma_store_arrive()
                             if waves == 2:

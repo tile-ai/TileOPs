@@ -3,6 +3,7 @@
 #include <cuda.h>
 #include <cutlass/float8.h>
 #include <tl_templates/cuda/common.h>
+#include <tl_templates/cuda/copy_sm90.h>
 #include <tl_templates/cuda/cuda_fp8.h>
 #include <tl_templates/cuda/instruction/wgmma.h>
 
@@ -15,32 +16,7 @@
 #include <cutlass/gemm/collective/builders/sm90_common.inl>
 #include <type_traits>
 
-#include "tma_store.h"
-
 namespace tileops {
-template <typename BarrierType = uint64_t>
-__device__ __forceinline__ void fp8_tma_load_4d_ptx(
-    const CUtensorMap& descriptor, BarrierType& smem_mbar,
-    void const* const smem_ptr, int32_t const& crd0, int32_t const& crd1,
-    int32_t const& crd2, int32_t const& crd3) {
-  uint64_t gmem_int_desc = reinterpret_cast<uint64_t>(&descriptor);
-  uint32_t smem_int_mbar;
-  if constexpr (std::is_pointer_v<BarrierType>) {
-    smem_int_mbar = smem_ptr_to_uint(reinterpret_cast<uint64_t*>(smem_mbar));
-  } else {
-    smem_int_mbar = smem_ptr_to_uint(reinterpret_cast<uint64_t*>(&smem_mbar));
-  }
-  uint32_t smem_int_ptr = smem_ptr_to_uint(smem_ptr);
-  uint64_t const evict_normal = 0x1000000000000000ULL;
-  asm volatile(
-      "cp.async.bulk.tensor.4d.shared::cta.global.mbarrier::"
-      "complete_tx::bytes.L2::cache_hint"
-      " [%0], [%1, {%3, %4, %5, %6}], [%2], %7;"
-      :
-      : "r"(smem_int_ptr), "l"(gmem_int_desc), "r"(smem_int_mbar), "r"(crd0),
-        "r"(crd1), "r"(crd2), "r"(crd3), "l"(evict_normal)
-      : "memory");
-}
 namespace fp8_gqa_detail {
 
 using namespace cute;
@@ -590,9 +566,8 @@ __device__ __forceinline__ void fp8_fa3_o_smem_tma_store_packed_64x128(
   for (int half = 0; half < 2; ++half) {
 #pragma unroll
     for (int g = 0; g < 64 / Positions; ++g) {
-      tma_store_3d_issue(descriptor,
-                         o_smem + half * 64 * 64 + g * Positions * 64,
-                         half * 64, head_base + g, q_at);
+      tl::tma_store(descriptor, o_smem + half * 64 * 64 + g * Positions * 64,
+                    half * 64, head_base + g, q_at);
     }
   }
   asm volatile("cp.async.bulk.commit_group;" ::: "memory");

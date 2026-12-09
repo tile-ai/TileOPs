@@ -668,9 +668,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                                     TMA_OOB_FILL_NONE,
                                 )
                                 if gi_vp % 2 == 0:
-                                    T.call_extern(
-                                        "handle",
-                                        "tileops::fp8_tma_load_4d_ptx",
+                                    T.tma_load(
                                         v_desc,
                                         v_raw_full[0],
                                         T.access_ptr(v_vt_smem_0, "w"),
@@ -678,11 +676,10 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                                         head_kv,
                                         n_idx * 224,
                                         tile_b,
+                                        0,
                                     )
                                 else:
-                                    T.call_extern(
-                                        "handle",
-                                        "tileops::fp8_tma_load_4d_ptx",
+                                    T.tma_load(
                                         v_desc,
                                         v_raw_full[0],
                                         T.access_ptr(v_vt_smem_1, "w"),
@@ -690,6 +687,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                                         head_kv,
                                         n_idx * 224,
                                         tile_b,
+                                        0,
                                     )
                             T.barrier_arrive(v_raw_full)
                             T.barrier_wait(k_empty[gi_kp % k_stages], (gi_kp // k_stages + 1) % 2)

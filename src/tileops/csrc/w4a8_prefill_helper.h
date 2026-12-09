@@ -209,24 +209,6 @@ __device__ __forceinline__ void w4a8_epilogue(float* acc, bfloat16_t* out_smem,
   }
 }
 
-// TMA of the 2D box at (c0, c1) into smem_base + off of every CTA in `mask`,
-// completing on each CTA's barrier at the same offset as bar.
-template <class B>
-__device__ __forceinline__ void w4a8_tma_multicast_2d(const CUtensorMap& desc,
-                                                      B* bar, void* smem_base,
-                                                      int off, int mask, int c0,
-                                                      int c1) {
-  void* smem = reinterpret_cast<char*>(smem_base) + off;
-  uint64_t d = reinterpret_cast<uint64_t>(&desc);
-  asm volatile(
-      "cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::"
-      "bytes."
-      "multicast::cluster [%0], [%1, {%3, %4}], [%2], %5;" ::"r"(
-          smem_ptr_to_uint(smem)),
-      "l"(d), "r"(smem_ptr_to_uint(bar)), "r"(c0), "r"(c1), "h"((uint16_t)mask)
-      : "memory");
-}
-
 // Writes the table of e4m3 scale byte s (below 256) at dst: byte c = e4m3 value
 // of SM2 code c times the scale, rounded to nearest even and saturated to 448:
 // (m1..m4) (m5, m6, m7, 0) (-m1..-m4) (-m5..-m8), m_j = e4m3(j * s).
