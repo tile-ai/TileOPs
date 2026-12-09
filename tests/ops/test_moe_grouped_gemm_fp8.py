@@ -20,6 +20,7 @@ from tests.ops.moe_grouped_gemm_helpers import (
 from tests.workload_test_base import check, op_preferring
 from tileops._kernels.moe import (
     MGroupedGEMMFP8Call,
+    MoEGroupedGEMMFP8DecodeKernel,
     MoEGroupedGEMMFP8Kernel,
     MoEGroupedGEMMFP8MMAKernel,
 )
@@ -54,6 +55,9 @@ _ROWS = {row["label"]: row for row in load_workloads(_OP)}
             ("kimi-k2-dec-b256-up", pytest.mark.full, [], (90,)),
             ("kimi-k2-dec-b64-down", pytest.mark.full, [], (90,)),
             ("ds-v3-ep8-prefill-down", pytest.mark.full, [pytest.mark.in_tree_kernels], (90,)),
+            # Tight runs of few rows: the SM90 decode kernel.
+            ("glm5-b1-dec-e288-up", pytest.mark.full, [pytest.mark.in_tree_kernels], (90,)),
+            ("glm5-b1-dec-e288-down", pytest.mark.full, [pytest.mark.in_tree_kernels], (90,)),
         ]
         for arch in archs
     ],
@@ -695,3 +699,123 @@ def test_fp8_grouped_gemm_accepts_offset_storage(arch: int):
         assert torch.equal(old.view(torch.uint8), new.view(torch.uint8))
     # check() restores the inputs after the call, so their bytes are asserted above.
     check(workload, op, *inputs, runs=functools.partial(op, out=out))
+
+
+_TIGHT_PSUM = contiguous_layout("tight", "physical_psum")
+# GLM-5.3-Flash's batch-1 decode: one row in each of eight experts spread over 288.
+_GLM5_DECODE = [int(e in (3, 40, 77, 114, 151, 188, 225, 287)) for e in range(288)]
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("sizes", "n", "k", "config"),
+    [
+        pytest.param(_GLM5_DECODE, 256, 1024, None, marks=pytest.mark.smoke, id="glm5-decode"),
+        pytest.param([9, 0, 1, 3, 2, 1], 384, 512, None, marks=pytest.mark.full, id="runs"),
+        pytest.param([8] * 8, 256, 1024, None, marks=pytest.mark.full, id="64-rows"),
+        pytest.param(
+            [9, 0, 1, 3, 2, 1],
+            256,
+            512,
+            {"block_n": 128, "num_stages": 3},
+            marks=pytest.mark.full,
+            id="runs-bn128-3-stages",
+        ),
+    ],
+)
+def test_fp8_grouped_gemm_decode_matches_the_general_kernel_bitwise(
+    sizes: list, n: int, k: int, config: "dict | None"
+) -> None:
+    """Few rows in all take the decode kernel, whose output equals the general kernel's bit for
+    bit: each K step contracted on an fp8 WGMMA and promoted by the same fused multiply-add of
+    the two scales' product. The general kernel serves the same call with 65 rows that no expert
+    owns appended, which take it past the decode kernel's 64 rows. The rows: GLM-5.3-Flash's
+    decode, one in each of eight experts spread over 288; runs of one to nine, the nine in two
+    groups; and eight runs of eight, 64 rows in all."""
+    workload = _contiguous_workload(_TIGHT_PSUM, sizes, N=n, K=k)
+    a, a_scale, b, b_scale, ends = _scaled_inputs(workload)
+    spec = workload.call.arguments()["layout"]
+    if config is None:
+        op = MoEGroupedGEMMFP8FwdOp(spec, target=BUILTIN)
+    else:
+        op = _forced_op(spec, config, MoEGroupedGEMMFP8DecodeKernel)
+    out = run_into_guarded_out(op, workload, a, a_scale, b, b_scale, ends)
+    assert all(isinstance(kernel, MoEGroupedGEMMFP8DecodeKernel) for kernel in op.iter_kernels())
+    unowned = MoEGroupedGEMMFP8DecodeKernel._MAX_ROWS + 1
+    general = MoEGroupedGEMMFP8FwdOp(spec, target=BUILTIN)
+    wide = general(
+        torch.cat([a.view(torch.uint8), a[:1].view(torch.uint8).repeat(unowned, 1)]).view(a.dtype),
+        torch.cat([a_scale, a_scale[:1].repeat(unowned, 1)]),
+        b,
+        b_scale,
+        ends,
+    )
+    assert {type(kernel) for kernel in general.iter_kernels()} == {MoEGroupedGEMMFP8Kernel}
+    assert torch.equal(out.view(torch.int16), wide[: a.shape[0]].view(torch.int16))
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_fp8_grouped_gemm_decode_stores_each_run_and_no_other_row() -> None:
+    """Few tight runs: one of nine rows, which one CTA takes as a group of eight and another as
+    a group of one; one of three; single rows; empty experts; and two rows past the last run
+    that no expert owns. Each run's rows match the reference; the unowned rows keep what the
+    output held."""
+    sizes = [9, 0, 1, 3] + [0] * 251 + [1]
+    workload = _contiguous_workload(_TIGHT_PSUM, sizes, N=256, K=1024)
+    a, a_scale, b, b_scale, ends = workload.gen_inputs()
+    extra = 2
+    a = torch.cat([a.view(torch.uint8), a[:extra].view(torch.uint8)]).view(a.dtype)
+    a_scale = torch.cat([a_scale, a_scale[:extra]])
+    op = MoEGroupedGEMMFP8FwdOp(workload.call.arguments()["layout"], target=BUILTIN)
+    out = torch.full((a.shape[0], b.shape[1]), SENTINEL, dtype=torch.bfloat16, device=a.device)
+    # The reference leaves the rows past the last run out of the comparison.
+    check(workload, op, a, a_scale, b, b_scale, ends, runs=functools.partial(op, out=out))
+    assert isinstance(next(op.iter_kernels()), MoEGroupedGEMMFP8DecodeKernel)
+    assert bool((out[-extra:] == SENTINEL).all()), "a row no expert owns was stored"
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_fp8_grouped_gemm_decode_tune_picks_a_correct_config() -> None:
+    """Tuning the decode kernel picks a config that serves calls of other row counts."""
+    workload = _contiguous_workload(_TIGHT_PSUM, [1, 0, 3, 1, 0, 2], N=256, K=1024)
+    op = MoEGroupedGEMMFP8FwdOp(workload.call.arguments()["layout"], target=BUILTIN)
+    op.request_tune()
+    check(workload, op, *workload.gen_inputs())
+    assert isinstance(next(op.iter_kernels()), MoEGroupedGEMMFP8DecodeKernel)
+    other = _contiguous_workload(_TIGHT_PSUM, [5, 1, 0, 0, 9, 0], N=256, K=1024)
+    check(other, op, *other.gen_inputs())
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    ("facts", "reason"),
+    [
+        pytest.param({"m": 65, "a_scale_shape": (65, 2)}, "at most 64 rows", id="65-rows"),
+        pytest.param({"packing": "aligned", "alignment": 64}, "tight contiguous", id="aligned"),
+        pytest.param({"metadata_kind": "per_row"}, "physical_psum", id="per-row"),
+        pytest.param({"kind": "masked", "max_m": 64}, "tight contiguous", id="masked"),
+    ],
+)
+def test_fp8_grouped_gemm_decode_refuses_what_it_does_not_serve(facts: dict, reason: str) -> None:
+    """The decode kernel serves tight physical_psum rows, 64 at most; the general kernel takes
+    every other call."""
+    call = _fp8_call(
+        **{
+            "kind": "contiguous",
+            "packing": "tight",
+            "metadata_kind": "physical_psum",
+            "alignment": 1,
+            "max_m": None,
+            "m": 8,
+            "a_scale_shape": (8, 2),
+            **facts,
+        }
+    )
+    assert reason in MoEGroupedGEMMFP8DecodeKernel.refusal(call)

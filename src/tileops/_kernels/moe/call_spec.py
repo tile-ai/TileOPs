@@ -165,13 +165,14 @@ class MGroupedGEMMFP8Call(_MGroupedLayoutCall):
 
     The scale shapes are carried whole so an implementation can refuse a scale grid other than
     the 1x128 (``a``) and 128x128 (``b``) blocks it reads. ``m``, the materialized row count,
-    and ``a_scale_shape``, which follows it, are facts of the call and not of the built kernel,
-    so they are excluded from this record's equality.
+    takes part in this record's equality, as a kernel may serve only few rows; a kernel built
+    for every row count keys its entry on the call with ``m`` zero. ``a_scale_shape``, which
+    follows ``m``, is excluded from it.
     """
 
     ab_dtype: torch.dtype | None = None
     num_groups: int = 0
-    m: int = dataclasses.field(default=0, compare=False)
+    m: int = 0
     n: int = 0
     k: int = 0
     a_scale_shape: tuple[int, ...] = dataclasses.field(default=(), compare=False)

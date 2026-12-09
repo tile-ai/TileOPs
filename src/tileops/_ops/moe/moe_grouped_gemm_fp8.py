@@ -9,6 +9,7 @@ import torch
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.moe import (
     MGroupedGEMMFP8FwdInterface,
+    MoEGroupedGEMMFP8DecodeKernel,
     MoEGroupedGEMMFP8Kernel,
     MoEGroupedGEMMFP8MMAKernel,
 )
@@ -41,6 +42,7 @@ class MoEGroupedGEMMFP8FwdOp(_ScaledGroupedGEMMOp):
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "grouped_gemm_fp8": MoEGroupedGEMMFP8Kernel,
         "grouped_gemm_fp8_mma": MoEGroupedGEMMFP8MMAKernel,
+        "grouped_gemm_fp8_decode": MoEGroupedGEMMFP8DecodeKernel,
     }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "grouped_gemm_fp8": MGroupedGEMMFP8FwdInterface

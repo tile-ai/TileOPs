@@ -30,6 +30,7 @@ from tileops._kernels.moe.indexed_expert_gemm import (
 )
 from tileops._kernels.moe.moe_grouped_gemm import MoEGroupedGEMMKernel, MoEGroupedGEMMMMAKernel
 from tileops._kernels.moe.moe_grouped_gemm_fp8 import MoEGroupedGEMMFP8Kernel
+from tileops._kernels.moe.moe_grouped_gemm_fp8_decode import MoEGroupedGEMMFP8DecodeKernel
 from tileops._kernels.moe.moe_grouped_gemm_fp8_mma import MoEGroupedGEMMFP8MMAKernel
 from tileops._kernels.moe.moe_grouped_gemm_mxfp4 import (
     MoEGroupedGEMMMXFP4Kernel,
@@ -60,6 +61,7 @@ __all__ = [
     "MGroupedGEMMFwdInterface",
     "MGroupedGEMMMXFP4Call",
     "MGroupedGEMMMXFP4FwdInterface",
+    "MoEGroupedGEMMFP8DecodeKernel",
     "MoEGroupedGEMMFP8Kernel",
     "MoEGroupedGEMMFP8MMAKernel",
     "MoEGroupedGEMMKernel",
