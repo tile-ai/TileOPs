@@ -21,6 +21,9 @@ _DEVICE_FACTS = (
     "l2_bytes",
 )
 
+# Device facts read one by one, on first read, because reading them costs more than a cache hit.
+_LAZY_DEVICE_FACTS = ("spread_clusters",)
+
 
 class _DeviceFact:
     """A device fact of a call record: the value the caller stated, else the device's own.
@@ -44,6 +47,23 @@ class _DeviceFact:
     def __set__(self, record: "CallSpec", value: object) -> None:
         if value is not self:
             record.__dict__[self.stored] = value
+
+
+class _LazyDeviceFact(_DeviceFact):
+    """A device fact read alone the first time it is read, through ``CallSpec._read_<name>``,
+    so reading the other facts never pays for it."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.reader = f"_read_{name}"
+
+    def __get__(self, record: "CallSpec | None", owner: type) -> object:
+        if record is None:
+            return self
+        facts = record.__dict__
+        if self.stored not in facts:
+            facts[self.stored] = getattr(record, self.reader)()
+        return facts[self.stored]
 
 
 def _at_default(record: object, field: dataclasses.Field) -> bool:
@@ -71,6 +91,8 @@ class CallSpec:
     ``device`` when selection or a builder first reads it, which the dispatcher does only on
     a miss. A caller may state them to ask ``key_for`` about a device it is not on;
     ``kernel_for`` refuses such a call spec, since it keys what it builds by ``device``.
+
+    ``spread_clusters`` is read alone, on its first read, because the read compiles a kernel.
     """
 
     arch: int = dataclasses.field(default=_DeviceFact("arch"), compare=False)
@@ -94,9 +116,16 @@ class CallSpec:
         default=_DeviceFact("smem_per_sm"), compare=False, kw_only=True
     )
     l2_bytes: int = dataclasses.field(default=_DeviceFact("l2_bytes"), compare=False, kw_only=True)
+    # Clusters of the architecture's largest size (``MAX_CLUSTER_BLOCKS``) the device runs at
+    # once with one block per SM; 0 without clusters (``tileops._utils.cluster_spread``).
+    spread_clusters: int = dataclasses.field(
+        default=_LazyDeviceFact("spread_clusters"), compare=False, repr=False, kw_only=True
+    )
 
     def __post_init__(self) -> None:
-        stated = frozenset(f for f in _DEVICE_FACTS if f"_{f}" in vars(self))
+        stated = frozenset(
+            f for f in (*_DEVICE_FACTS, *_LAZY_DEVICE_FACTS) if f"_{f}" in vars(self)
+        )
         object.__setattr__(self, "stated_device_facts", stated)
         device = self.device
         if device is None:
@@ -123,12 +152,24 @@ class CallSpec:
         for name, value in tuning._asdict().items():
             facts.setdefault(f"_{name}", value)
 
+    def _read_spread_clusters(self) -> int:
+        """``spread_clusters`` of ``device``, the current one when it is ``None``."""
+        from tileops._kernels.constants import MAX_CLUSTER_BLOCKS
+        from tileops._utils import cluster_spread
+        from tileops._utils.device import current_device
+
+        device = current_device() if self.device is None else self.device
+        blocks = MAX_CLUSTER_BLOCKS.get(self.arch)
+        if device is None or device.type != "cuda" or blocks is None:
+            return 0
+        return cluster_spread(device.index, blocks, self.smem_budget)
+
     def _on_device(self, device: torch.device) -> "CallSpec":
         """The same call on *device*; the device facts it did not state come from *device*."""
         fields = {
             f.name: getattr(self, f.name)
             for f in dataclasses.fields(self)
-            if f.init and f.name not in (*_DEVICE_FACTS, "device")
+            if f.init and f.name not in (*_DEVICE_FACTS, *_LAZY_DEVICE_FACTS, "device")
         }
         stated = {name: getattr(self, name) for name in self.stated_device_facts}
         return type(self)(**fields, **stated, device=device)
@@ -165,6 +206,7 @@ class CallSpec:
         stated = [
             f"{f.name}={getattr(self, f.name)!r}"
             for f in dataclasses.fields(self)
-            if f.name not in (*_DEVICE_FACTS, "device") and not _at_default(self, f)
+            if f.name not in (*_DEVICE_FACTS, *_LAZY_DEVICE_FACTS, "device")
+            and not _at_default(self, f)
         ]
         return ", ".join([*(f"{name}={value}" for name, value in facts.items()), *stated])

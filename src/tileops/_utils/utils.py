@@ -1,4 +1,5 @@
 import functools
+from pathlib import Path
 from typing import NamedTuple
 
 import torch
@@ -97,6 +98,85 @@ def _device_facts(index: int) -> CudaFacts:
     )
 
 
+@functools.cache
+def cluster_spread(index: int, blocks: int, smem_budget: int) -> int:
+    """Clusters of *blocks* blocks CUDA device *index* runs at once with one block per SM, or 0
+    when the query fails. A cluster stays in one GPC, so a cluster past this count shares SMs.
+
+    A device fact read lazily through ``CallSpec.spread_clusters``, outside ``_device_facts``:
+    the query compiles a kernel, which only a call that may launch a cluster should pay for.
+
+    The query reads a stand-in kernel that takes *smem_budget* bytes a block: a cluster kernel's
+    own footprint would let clusters share SMs, which is what the count excludes.
+    """
+    try:
+        from cuda.bindings import driver, nvrtc
+    except ImportError:
+        return 0
+
+    from tileops._csrc import csrc_path
+    from tileops._kernels.constants import WARP_LANES
+
+    def checked(result):
+        status, *values = result
+        if status not in (driver.CUresult.CUDA_SUCCESS, nvrtc.nvrtcResult.NVRTC_SUCCESS):
+            raise RuntimeError(f"cluster occupancy query on device {index} failed: {status}")
+        return values[0] if len(values) == 1 else values
+
+    try:
+        major, minor = torch.cuda.get_device_capability(index)
+        source = Path(csrc_path("cluster_spread.h")).read_bytes()
+        program = checked(nvrtc.nvrtcCreateProgram(source, b"spread.cu", 0, [], []))
+        try:
+            arch = f"--gpu-architecture=sm_{major}{minor}".encode()
+            checked(nvrtc.nvrtcCompileProgram(program, 1, [arch]))
+            cubin = bytes(checked(nvrtc.nvrtcGetCUBINSize(program)))
+            checked(nvrtc.nvrtcGetCUBIN(program, cubin))
+        finally:
+            nvrtc.nvrtcDestroyProgram(program)
+        device = checked(driver.cuDeviceGet(index))
+        context = checked(driver.cuDevicePrimaryCtxRetain(device))
+        checked(driver.cuCtxPushCurrent(context))
+        try:
+            module = checked(driver.cuModuleLoadData(cubin))
+            try:
+                function = checked(driver.cuModuleGetFunction(module, b"spread"))
+                attribute = driver.CUfunction_attribute
+                checked(
+                    driver.cuFuncSetAttribute(
+                        function, attribute.CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED, 1
+                    )
+                )
+                checked(
+                    driver.cuFuncSetAttribute(
+                        function,
+                        attribute.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                        smem_budget,
+                    )
+                )
+                config = driver.CUlaunchConfig()
+                config.gridDimX, config.gridDimY, config.gridDimZ = blocks, 1, 1
+                config.blockDimX, config.blockDimY, config.blockDimZ = WARP_LANES, 1, 1
+                config.sharedMemBytes = smem_budget
+                # A device configuration (MIG, for one) may support no cluster that large.
+                if checked(driver.cuOccupancyMaxPotentialClusterSize(function, config)) < blocks:
+                    return 0
+                cluster = driver.CUlaunchAttribute()
+                cluster.id = driver.CUlaunchAttributeID.CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION
+                cluster.value.clusterDim.x = blocks
+                cluster.value.clusterDim.y = 1
+                cluster.value.clusterDim.z = 1
+                config.attrs, config.numAttrs = [cluster], 1
+                return checked(driver.cuOccupancyMaxActiveClusters(function, config))
+            finally:
+                driver.cuModuleUnload(module)
+        finally:
+            driver.cuCtxPopCurrent()
+            driver.cuDevicePrimaryCtxRelease(device)
+    except RuntimeError:
+        return 0
+
+
 def device_facts(index: "int | None" = None) -> CudaFacts:
     """The facts of CUDA device *index*; defaults to the current device.
 
@@ -115,4 +195,5 @@ def forget_device_properties() -> None:
     from tileops._utils.device import current_accelerator_type
 
     _device_facts.cache_clear()
+    cluster_spread.cache_clear()
     current_accelerator_type.cache_clear()
