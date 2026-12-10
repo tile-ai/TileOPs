@@ -278,10 +278,11 @@ def _argreduce_output_kernel(
     """
     elem_bytes = getattr(torch, dtype).itemsize
     vec = VECTOR_ACCESS_BYTES // elem_bytes
-    extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
 
     @tilelang.jit(out_idx=[1])
     def _func(block_m: int, threads: int):
+        # Got here, not closed over: a builder closes over scalars only.
+        extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
         ops = _make_pair_ops(N)
         key_of = _ordering_key(op_kind)
         per_thread = max(1, block_m // threads)
@@ -294,9 +295,9 @@ def _argreduce_output_kernel(
             and N * span * elem_bytes <= STATIC_SHARED_BYTES
         )
         row_vectors = span // vec
-        # A 16-bit float thread takes adjacent output pairs, one word an axis position, and scans
-        # them in float: no key, as no other thread merges its pairs. Even rows and strides keep
-        # each word aligned.
+        # A 16-bit float thread takes adjacent output pairs, one word an axis position, and folds
+        # them with the packed NaN-propagating min/max: no key, as no other thread merges its
+        # pairs. Even rows and strides keep each word aligned.
         pairs = _scans_pairs(dtype, M, inner_stride) and per_thread % 2 == 0
 
         @T.prim_func
@@ -408,13 +409,14 @@ def _argreduce_cta_kernel(
     CTAs of a thread-block cluster (1: one CTA a row)."""
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
     span = _cluster_span(N, cluster, vec)
-    # NaN-propagating min/max of a 16-bit float pair (``__hmin2_nan``) and of two scalars.
     half = dtype in ("float16", "bfloat16")
-    extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
-    extremum1 = tirx.op.Op.get("tl.min_nan" if op_kind == "argmin" else "tl.max_nan")
 
     @tilelang.jit(out_idx=[1])
     def _func(threads: int):
+        # NaN-propagating min/max of a 16-bit float pair (``__hmin2_nan``) and of two scalars;
+        # got here, not closed over: a builder closes over scalars only.
+        extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
+        extremum1 = tirx.op.Op.get("tl.min_nan" if op_kind == "argmin" else "tl.max_nan")
         num_warps = threads // WARP_LANES
         iterations = (span + threads * num_accumulators - 1) // (threads * num_accumulators)
         held = threads * FRAGMENT_ELEMS_PER_THREAD >= span
@@ -426,9 +428,9 @@ def _argreduce_cta_kernel(
         # Vectors past the span or the row: a partial last chunk, or a span the row ends in.
         ragged = span % (threads * vec) != 0 or span * cluster != N
         pairs = num_warps + (cluster if cluster > 1 else 0)
-        # A whole run of 16-bit floats is scanned in float and only its winner keyed: the
-        # NaN-propagating fold finds the extremum, the first lane equal to it (the first NaN
-        # when it is NaN) its index, so the order is the key's.
+        # A whole run of 16-bit floats is folded with the packed NaN-propagating min/max and
+        # only its winner keyed: the fold finds the extremum, the first lane equal to it (the
+        # first NaN when it is NaN) its index, so the order is the key's.
         scan = vector_run and not ragged and half
         run_len = chunks * vec
         # Two folds halve the dependency chain of the packed min/max.

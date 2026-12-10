@@ -151,8 +151,9 @@ def test_argreduce_large_n(op_kind: str, dtype: torch.dtype) -> None:
 
 @pytest.mark.smoke
 def test_strided_stage_with_a_partial_last_step() -> None:
-    """Three axis positions leave the last staging step partial."""
-    x = torch.randn(3, 8, 256, dtype=torch.float16, device=run_device())
+    """Three axis positions leave the last staging step partial. Float32: a 16-bit float
+    this even is scanned in pairs, without staging."""
+    x = torch.randn(3, 8, 256, dtype=torch.float32, device=run_device())
     for op_kind in _OPS:
         _check(op_kind, x, 0)
 
@@ -222,7 +223,7 @@ def test_argreduce_first_index_and_nan_semantics(op_kind: str) -> None:
 @pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
 @pytest.mark.parametrize("m", [16, 2048])
 def test_argreduce_scanned_run_semantics(op_kind: str, m: int, dtype: torch.dtype) -> None:
-    """A 16-bit row held whole as vectors is scanned in float, its winner keyed: NaN of
+    """A 16-bit row held whole as vectors is folded in pairs, its winner keyed: NaN of
     either sign wins, the first of several NaNs or equal values wins, and -0 ties +0.
 
     A thread holds ``c`` vectors of eight, ``n / c`` columns apart: the row's last element
@@ -278,6 +279,24 @@ def test_argreduce_ties_between_two_nans(op_kind: str, negative_first: bool, n: 
 
     got = _OPS[op_kind](dim=-1)(x)
     assert got.item() == first, f"{op_kind} n={n}: got {got.item()}, expected {first}"
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "op_kind, shape, dim, dtype",
+    [
+        ("argmax", (4, 8, 256), 0, torch.float16),  # strided program, pairs scanned
+        ("argmin", (16, 4096), -1, torch.bfloat16),  # row program, run scanned
+    ],
+)
+def test_argreduce_scanned_paths_under_tuning(
+    op_kind: str, shape: tuple, dim: int, dtype: torch.dtype
+) -> None:
+    """The strided and row programs tune: their builders close over scalars only."""
+    x = torch.randn(*shape, dtype=dtype, device=run_device())
+    op = _OPS[op_kind](dim=dim)
+    op.request_tune()
+    check_reduction(op, x, dim=dim)
 
 
 @pytest.mark.parametrize(
