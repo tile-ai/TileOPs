@@ -417,14 +417,10 @@ def _seam_case(leading, mix, mark, case_id, c=4096, **params):
 
 
 _SEAM_CASES = (
-    # A decode step: one launch.
-    _seam_case([1], "float32", _SMOKE, "decode"),
-    _seam_case([1], "bfloat16", _SMOKE, "decode-bfloat16-mixes", **_GLM),
-    _seam_case([2], "float32", _FULL, "two-token-decode"),
+    # The bitwise three-op tests cover the manifest's decode and a three-token call.
     # A row RMSNormFwdOp holds in 128 threads, one writer each.
-    _seam_case([1], "float32", _FULL, "decode-2048-channels", c=2048),
-    # The post mix, the projection and the normalizing mix.
-    _seam_case([3], "float32", _FULL, "three-tokens"),
+    _seam_case([1], "float32", _SMOKE, "decode-2048-channels", c=2048),
+    _seam_case([2], "float32", _FULL, "two-token-decode"),
     _seam_case([2, 31], "bfloat16", _FULL, "leading-dims", **_GLM),
     _seam_case([300], "float32", _FULL, "128-token-tiles"),
     _seam_case([2500], "bfloat16", _FULL, "uneven-splits", **_GLM),
