@@ -459,6 +459,8 @@ def _seam_and_chain(leading, mix, params, c=4096):
     return got, _three_ops(call.arguments())(*inputs)
 
 
+# The in-tree kernels add the streams in the same order.
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "leading, mix, params",
     [
@@ -479,6 +481,8 @@ def test_hyper_connection_post_pre_decode_equals_the_three_ops(leading, mix, par
         assert torch.equal(a, b), name
 
 
+# The in-tree kernels add the streams in the same order.
+@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "leading, mix, params",
     [
