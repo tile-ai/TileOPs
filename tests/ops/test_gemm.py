@@ -4090,6 +4090,7 @@ def test_gemv_largest_tuning_ring(reduce_threads: int, block_n: int, dtype: torc
     [
         pytest.param(1, 8192, 128, marks=pytest.mark.smoke, id="row-of-128"),
         pytest.param(1, 1001, 72, marks=pytest.mark.full, id="row-of-nine-vectors"),
+        pytest.param(1, 1001, 8, marks=pytest.mark.full, id="row-of-one-vector"),
         pytest.param(1001, 1, 512, marks=pytest.mark.full, id="column-of-512"),
     ],
 )
