@@ -417,10 +417,8 @@ def _seam_case(leading, mix, mark, case_id, c=4096, **params):
 
 
 _SEAM_CASES = (
-    # The bitwise three-op tests cover the manifest's decode and a three-token call.
-    # A row RMSNormFwdOp holds in 128 threads, one writer each.
-    _seam_case([1], "float32", _SMOKE, "decode-2048-channels", c=2048),
-    _seam_case([2, 31], "bfloat16", _FULL, "leading-dims", **_GLM),
+    # The bitwise three-op tests cover decode and a three-token call.
+    _seam_case([2, 31], "bfloat16", _SMOKE, "leading-dims", **_GLM),
     _seam_case([2500], "bfloat16", _FULL, "uneven-splits", **_GLM),
 )
 
@@ -454,8 +452,8 @@ def _three_ops(params):
     return run
 
 
-def _seam_and_chain(leading, mix, params):
-    call = _seam_call(leading, mix, **{"norm_eps": 1e-6, **params})
+def _seam_and_chain(leading, mix, params, c=4096):
+    call = _seam_call(leading, mix, c, **{"norm_eps": 1e-6, **params})
     inputs = HyperConnectionPostPreCall(call).gen_inputs()
     got = HyperConnectionPostPreFwdOp(**call.arguments())(*inputs)
     return got, _three_ops(call.arguments())(*inputs)
@@ -467,13 +465,16 @@ def _seam_and_chain(leading, mix, params):
         pytest.param([1], "float32", _DSV4, marks=_SMOKE, id="decode"),
         pytest.param([1], "bfloat16", _GLM, marks=_SMOKE, id="decode-bfloat16-mixes"),
         pytest.param([2], "bfloat16", _GLM, marks=_FULL, id="two-token-decode"),
+        # A row RMSNormFwdOp holds in 128 threads, one writer each.
+        pytest.param([1], "float32", {**_DSV4, "c": 2048}, marks=_FULL, id="decode-2048-channels"),
     ],
 )
 def test_hyper_connection_post_pre_decode_equals_the_three_ops(leading, mix, params) -> None:
     """A one-launch call's outputs equal HyperConnectionPostFwdOp, HyperConnectionPreFwdOp and
     RMSNormFwdOp in turn bitwise."""
     assert leading[0] <= HyperConnectionPostPreKernel._DECODE_TOKENS
-    got, expected = _seam_and_chain(leading, mix, params)
+    params = dict(params)
+    got, expected = _seam_and_chain(leading, mix, params, params.pop("c", 4096))
     for name, a, b in zip(_SEAM_OUTPUTS, got, expected, strict=True):
         assert torch.equal(a, b), name
 
