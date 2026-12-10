@@ -36,6 +36,7 @@ QUALIFIED_OPS = frozenset(
         "HadamardTransformFwdOp",
         "HyperConnectionHeadFwdOp",
         "HyperConnectionPostFwdOp",
+        "HyperConnectionPostPreFwdOp",
         "HyperConnectionPreFwdOp",
         "KDAFwdOp",
         "MergeAttentionStatesFwdOp",
