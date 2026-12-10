@@ -8,7 +8,6 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.ops.reduction_helpers import check_reduction
 from tests.workload_test_base import check
-from tileops._kernels.reduction.argreduce import ArgreduceStridedKernel
 from tileops._kernels.reduction.call_spec import ArgreduceCall
 from tileops._ops.reduction import ArgmaxFwdOp, ArgminFwdOp
 from workloads.device import run_device
@@ -200,7 +199,7 @@ def test_argreduce_strided_config(dtype: torch.dtype, shape: tuple, config: dict
     """The strided program's pair scan keeps a 16-byte vector's worth of outputs in flight a
     thread at each axis position; calls it does not scan keep the two-outputs rule."""
     call = ArgreduceCall(shape=shape, axes=(0,), dtype=dtype, device=run_device())
-    assert ArgreduceStridedKernel(call).default_config == config
+    assert ArgmaxFwdOp(dim=0).kernel_for("reduce", lambda: call).config == config
 
 
 @pytest.mark.smoke

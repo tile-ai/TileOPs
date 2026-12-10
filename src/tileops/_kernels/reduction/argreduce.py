@@ -333,10 +333,10 @@ def _argreduce_output_kernel(
                                 for j in T.unroll(N):
                                     index = N - 1 - j
                                     value = words[index * 2 + lane]
-                                    # Branch-free: a NaN extremum equals nothing, so
-                                    # only the NaN test can match it.
-                                    # Integer ops: ``T.Or``/``T.And`` lower to ``||``/``&&``,
-                                    # which ptxas keeps as branches.
+                                    # A NaN extremum equals nothing, so only the NaN test
+                                    # matches it. Integer ops keep this branch-free:
+                                    # ``T.Or``/``T.And`` lower to ``||``/``&&``, which ptxas
+                                    # keeps as branches.
                                     match = T.bitwise_or(
                                         T.cast(value == extremum[lane], "int32"),
                                         T.bitwise_and(
@@ -486,11 +486,17 @@ def _argreduce_cta_kernel(
                         for p in T.unroll(folds, run_len // 2):
                             f = p % folds
                             extremum[T.Ramp(2 * f, 1, 2)] = tirx.call_intrin(
-                                pair, extremum2, extremum[T.Ramp(2 * f, 1, 2)], run[T.Ramp(2 * p, 1, 2)]
+                                pair,
+                                extremum2,
+                                extremum[T.Ramp(2 * f, 1, 2)],
+                                run[T.Ramp(2 * p, 1, 2)],
                             )
                         for f in T.unroll(1, folds):
                             extremum[T.Ramp(0, 1, 2)] = tirx.call_intrin(
-                                pair, extremum2, extremum[T.Ramp(0, 1, 2)], extremum[T.Ramp(2 * f, 1, 2)]
+                                pair,
+                                extremum2,
+                                extremum[T.Ramp(0, 1, 2)],
+                                extremum[T.Ramp(2 * f, 1, 2)],
                             )
                         winner[0] = tirx.call_intrin(dtype, extremum1, extremum[0], extremum[1])
                         # The first lane equal to the winner, or the first NaN where it is NaN;
@@ -973,7 +979,8 @@ class ArgreduceStridedKernel(_ArgreduceKernelBase):
     def default_config(self) -> dict:
         # A thread that scans output pairs keeps 16 bytes in flight at each axis position:
         # one word a pair, each pair's load coalesced across the warp, as many pairs as a
-        # 16-byte vector holds. It runs at the narrow width, 128 threads; block_m follows.
+        # 16-byte vector holds. The width, 128 threads, is measured, not derived: on the 3d
+        # benchmark rows at 16 bytes a position, 128 threads beat 256. block_m follows.
         if _scans_pairs(self.dtype_str, self.M, self.call.inner_stride):
             narrow = 128
             per_thread = VECTOR_ACCESS_BYTES // self.dtype.itemsize
