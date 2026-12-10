@@ -242,8 +242,6 @@ def test_argmax_contiguous_input_off_a_vector_boundary(shape: tuple, dim: int) -
         (90, 8, 32000, "argreduce"),
         # The cluster serves rows the two-launch split also takes.
         (90, 4, 102400, "argreduce_cluster"),
-        # The last CTA's span runs past the row's end.
-        (90, 4, 50000, "argreduce_cluster"),
         # A row whose cluster spans exceed the register budget splits across two launches.
         (90, 1, 2048 * 4096, "argreduce_split"),
         # A row one block holds as whole vectors, and a row a warp takes, do not split.
@@ -269,23 +267,24 @@ def test_argreduce_cluster_dispatch(arch: int, m: int, n: int, key: str) -> None
     assert ArgmaxFwdOp(dim=-1).key_for("reduce", call) == key
 
 
-@pytest.mark.smoke
-def test_argreduce_cluster_ties_and_late_nan() -> None:
-    """Rows split across a cluster: a maximum tied across CTAs goes to the lower index, and
-    a NaN in the last CTA's span wins."""
-    n = 102400
+@pytest.mark.parametrize(
+    "n",
+    [
+        pytest.param(50000, marks=pytest.mark.smoke),
+        # Not whole vectors: the cluster streams scalars.
+        pytest.param(50001, marks=pytest.mark.full),
+        # Every span whole: no lane is masked.
+        pytest.param(131072, marks=pytest.mark.full),
+    ],
+)
+def test_argreduce_cluster_rows(n: int) -> None:
+    """Rows split across a cluster. Nothing past the row's end enters the last CTA's span:
+    neither the next row's maximum at column 0 nor a zero read in its place, which would win
+    over row 0's negative values. A maximum tied across CTAs goes to the lower index, and a
+    NaN in the last CTA's span wins."""
     x = torch.randn(4, n, dtype=torch.bfloat16, device=run_device())
-    x[0, [n // 3, n - 1]] = 100.0
-    x[1, n - 3] = float("nan")
-    _check("argmax", x, -1)
-
-
-@pytest.mark.smoke
-def test_argreduce_cluster_last_span_stops_at_the_row_end() -> None:
-    """The last CTA's span runs past a row of 50000 columns: nothing past the row's end enters
-    it, neither the next row's maximum at column 0 nor a zero read in its place, which would
-    win over row 0's negative values."""
-    x = torch.randn(4, 50000, dtype=torch.bfloat16, device=run_device())
     x[0] = -x[0].abs() - 1
     x[1, 0] = 100.0
+    x[2, [n // 3, n - 1]] = 100.0
+    x[3, n - 3] = float("nan")
     _check("argmax", x, -1)

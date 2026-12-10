@@ -103,9 +103,6 @@ def cluster_spread(index: int, blocks: int, smem_budget: int) -> int:
     """Clusters of *blocks* blocks CUDA device *index* runs at once with one block per SM, or 0
     when the query fails. A cluster stays in one GPC, so a cluster past this count shares SMs.
 
-    A device fact read lazily through ``CallSpec.spread_clusters``, outside ``_device_facts``:
-    the query compiles a kernel, which only a call that may launch a cluster should pay for.
-
     The query reads a stand-in kernel that takes *smem_budget* bytes a block: a cluster kernel's
     own footprint would let clusters share SMs, which is what the count excludes.
     """

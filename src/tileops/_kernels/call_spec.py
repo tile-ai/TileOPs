@@ -91,8 +91,6 @@ class CallSpec:
     ``device`` when selection or a builder first reads it, which the dispatcher does only on
     a miss. A caller may state them to ask ``key_for`` about a device it is not on;
     ``kernel_for`` refuses such a call spec, since it keys what it builds by ``device``.
-
-    ``spread_clusters`` is read alone, on its first read, because the read compiles a kernel.
     """
 
     arch: int = dataclasses.field(default=_DeviceFact("arch"), compare=False)

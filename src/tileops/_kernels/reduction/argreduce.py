@@ -386,6 +386,7 @@ def _argreduce_cta_kernel(
                 warp_keys = T.alloc_shared((pairs,), "int32")
                 warp_indices = T.alloc_shared((pairs,), "int32")
                 run = T.alloc_local((chunks * vec if vector_run else 1,), dtype)
+                live = T.alloc_local((chunks if vector_run and ragged else 1,), "bool")
                 # ``num_accumulators`` slots either way, so both paths share the block reduction below.
                 keys = T.alloc_local((num_accumulators,), "int32")
                 indices = T.alloc_local((num_accumulators,), "int32")
@@ -403,7 +404,8 @@ def _argreduce_cta_kernel(
                     for c in T.unroll(chunks):
                         offset = (c * threads + tx) * vec
                         if ragged:
-                            if offset < span and start + offset < N:
+                            live[c] = offset < span and start + offset < N
+                            if live[c]:
                                 load16(run, c * vec, x, (row, start + offset))
                         else:
                             load16(run, c * vec, x, (row, start + offset))
@@ -411,14 +413,10 @@ def _argreduce_cta_kernel(
                     for c in T.unroll(chunks):
                         for v in T.unroll(vec):
                             offset = (c * threads + tx) * vec
+                            candidate[0] = key_of(run[c * vec + v])
                             if ragged:
-                                candidate[0] = T.if_then_else(
-                                    offset < span and start + offset < N,
-                                    key_of(run[c * vec + v]),
-                                    _IDENTITY_KEY,
-                                )
-                            else:
-                                candidate[0] = key_of(run[c * vec + v])
+                                # Branch-free; a dead lane's unloaded key is discarded here.
+                                candidate[0] = T.if_then_else(live[c], candidate[0], _IDENTITY_KEY)
                             ops.advance(keys, indices, 0, candidate[0], start + offset + v)
                 else:
                     for iteration in T.serial(iterations):
