@@ -65,6 +65,12 @@ def _cluster_span(n: int, cluster: int, vec: int) -> int:
     return align_up(ceil_div(n, cluster), vec)
 
 
+def _scans_pairs(dtype: str, m: int, inner_stride: int) -> bool:
+    """Whether the strided program reads a 16-bit float's adjacent outputs as aligned words:
+    even output counts and strides keep each pair's word on a 4-byte boundary."""
+    return dtype in ("float16", "bfloat16") and m % 2 == 0 and inner_stride % 2 == 0
+
+
 def _lanes_per_row(n: int) -> int:
     return min(_power_of_two_at_least(n), WARP_LANES)
 
@@ -291,12 +297,7 @@ def _argreduce_output_kernel(
         # A 16-bit float thread takes adjacent output pairs, one word an axis position, and scans
         # them in float: no key, as no other thread merges its pairs. Even rows and strides keep
         # each word aligned.
-        pairs = (
-            dtype in ("float16", "bfloat16")
-            and per_thread % 2 == 0
-            and M % 2 == 0
-            and inner_stride % 2 == 0
-        )
+        pairs = _scans_pairs(dtype, M, inner_stride) and per_thread % 2 == 0
 
         @T.prim_func
         def main(
@@ -970,8 +971,15 @@ class ArgreduceStridedKernel(_ArgreduceKernelBase):
 
     @property
     def default_config(self) -> dict:
-        # Two outputs a thread over 256 threads beat four over 128 while every block is
-        # resident at once and the axis has four positions or more, or once each
+        # A thread that scans output pairs keeps 16 bytes in flight at each axis position:
+        # one word a pair, each pair's load coalesced across the warp, as many pairs as a
+        # 16-byte vector holds. It runs at the narrow width, 128 threads; block_m follows.
+        if _scans_pairs(self.dtype_str, self.M, self.call.inner_stride):
+            narrow = 128
+            per_thread = VECTOR_ACCESS_BYTES // self.dtype.itemsize
+            return {"block_m": narrow * per_thread, "threads": narrow}
+        # Otherwise, two outputs a thread over 256 threads beat four over 128 while every
+        # block is resident at once and the axis has four positions or more, or once each
         # output's walk reads 24 bytes or more.
         block_m, wide = 512, 256
         target = self.build_target

@@ -8,6 +8,7 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.ops.reduction_helpers import check_reduction
 from tests.workload_test_base import check
+from tileops._kernels.reduction.argreduce import ArgreduceStridedKernel
 from tileops._kernels.reduction.call_spec import ArgreduceCall
 from tileops._ops.reduction import ArgmaxFwdOp, ArgminFwdOp
 from workloads.device import run_device
@@ -181,6 +182,25 @@ def test_argreduce_strided_pairs_semantics(op_kind: str, dtype: torch.dtype) -> 
     f[0, pattern == 9] = 7
     f[3, pattern == 9] = 7
     _check(op_kind, x, 0)
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "dtype, shape, config",
+    [
+        # Pairs scanned: a 16-byte vector's worth of outputs a thread, 128 threads.
+        (torch.float16, (4, 128, 4096), {"block_m": 1024, "threads": 128}),
+        (torch.bfloat16, (2, 4, 6), {"block_m": 1024, "threads": 128}),
+        # No pairs (float32, or an odd stride): two outputs a thread, 256 threads.
+        (torch.float32, (4, 128, 4096), {"block_m": 512, "threads": 256}),
+        (torch.float16, (4, 129, 4095), {"block_m": 512, "threads": 256}),
+    ],
+)
+def test_argreduce_strided_config(dtype: torch.dtype, shape: tuple, config: dict) -> None:
+    """The strided program's pair scan keeps a 16-byte vector's worth of outputs in flight a
+    thread at each axis position; calls it does not scan keep the two-outputs rule."""
+    call = ArgreduceCall(shape=shape, axes=(0,), dtype=dtype, device=run_device())
+    assert ArgreduceStridedKernel(call).default_config == config
 
 
 @pytest.mark.smoke
