@@ -280,7 +280,8 @@ def test_layers_and_logits_match_the_official_model(checkpoint, prompt_len, deco
                     for i, h_in, h_out in trace:
                         actual, expected, rnd = layers[i]
                         layer = mine_tf.layers[i]
-                        actual.append(layer(mine_tf.ops, h_in.contiguous(), tokens, step))
+                        out = layer(mine_tf.ops, h_in.contiguous(), tokens, step)
+                        actual.append(mine_tf.ops.hc_post(*out))
                         expected.append(h_out)
                         rnd.append(rounded_tf.layers[i](h_in.clone(), pos, tokens))
                 for i, outs in layers.items():

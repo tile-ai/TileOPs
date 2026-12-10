@@ -41,7 +41,7 @@ from pathlib import Path
 
 import torch
 
-from models.causal_lm import indexed_device
+from models.causal_lm import MixedLater, indexed_device
 from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from models.deepseek_v4_flash import loader as deepseek_loader
 from models.deepseek_v4_flash.layers import Step
@@ -93,6 +93,34 @@ def _layer_call_seconds(call: Callable[[], object]) -> float:
     idle device a timed call starts from."""
     call()
     return _median_of_three(lambda: _timed(lambda: (call(), call()))[1] - _timed(call)[1])
+
+
+def _first_tokens(h: torch.Tensor | MixedLater, n: int) -> torch.Tensor | MixedLater:
+    """The first ``n`` tokens of streams ``h`` (``[1, S, ...]``), or of each tensor of a
+    layer's output not yet mixed into them."""
+    if isinstance(h, MixedLater):
+        return MixedLater(*(t[:, :n].contiguous() for t in h))
+    return h[:, :n].contiguous()
+
+
+def _mix_last(
+    settle: Callable[[MixedLater], torch.Tensor],
+    prefill: dict[int, float],
+    outs: dict[int, MixedLater],
+    hd: list[MixedLater],
+) -> tuple[float, dict[int, torch.Tensor], list[torch.Tensor]]:
+    """Time ``settle``, which mixes the last layer's output into the streams, as a layer: add
+    its prefill seconds of each ``outs[n]`` to ``prefill[n]``; return its decode seconds a
+    step over the outputs ``hd`` of the decode steps after the longest prefill, and the
+    streams."""
+    longest = max(outs)
+    for n, out in outs.items():
+        prefill[n] += _layer_call_seconds(functools.partial(settle, out))
+    streams = {n: settle(out) for n, out in outs.items() if n != longest}
+    streams[longest], hd, seconds = _decode_after_prefill(
+        functools.partial(settle, outs[longest]), lambda: [settle(x) for x in hd]
+    )
+    return seconds / len(hd), streams, hd
 
 
 def _check_finite(logits: Sequence[torch.Tensor]) -> None:
@@ -211,9 +239,7 @@ def deepseek_layer_by_layer(
         deepseek_loader.load_layer(layer, weights_of(i), cfg.n_routed_experts)
         for n in lengths:
             prefill[n] += _layer_call_seconds(
-                functools.partial(
-                    layer, ops, h[:, :n].contiguous(), prompt[:, :n], prefill_steps[n]
-                )
+                functools.partial(layer, ops, _first_tokens(h, n), prompt[:, :n], prefill_steps[n])
             )
         h, hd, seconds = _decode_after_prefill(
             functools.partial(layer, ops, h, prompt, prefill_steps[total]),
@@ -224,7 +250,10 @@ def deepseek_layer_by_layer(
         )
         decode += seconds / len(tokens)
         model.layers[i] = None
-    return prefill, decode, [model.logits(h)] + [model.logits(x) for x in hd]
+    seconds, streams, hd = _mix_last(
+        lambda out: ops.hc_post(*out), prefill, {n: _first_tokens(h, n) for n in lengths}, hd
+    )
+    return prefill, decode + seconds, [model.logits(streams[total])] + [model.logits(x) for x in hd]
 
 
 def _deepseek_v4_flash(device: torch.device) -> dict:
@@ -285,6 +314,7 @@ def glm_layer_by_layer(
         lengths,
         glm_loader.load_layer,
         lambda layer, h, ids, step: layer(model.ops, h, step),
+        lambda out: model.ops.hc_post(*out),
     )
 
 
@@ -315,8 +345,11 @@ def _stream_layers(
     lengths: Sequence[int],
     load_layer: Callable,
     run: Callable,
+    settle: Callable | None = None,
 ) -> tuple[dict[int, float], float, dict[int, torch.Tensor], list[torch.Tensor]]:
-    """Load, reset, time and release each layer; decode follows the longest prefill.
+    """Load, reset, time and release each layer; decode follows the longest prefill. A layer
+    that leaves its output for the next one to mix in names ``settle``, which mixes the last
+    layer's, timed as one more layer.
 
     Each prefill length carries its own streams. Weight generation/loading stays outside
     timings, which sum layer compute and the embedding/final mixer/head.
@@ -350,6 +383,9 @@ def _stream_layers(
         decode += seconds / len(tokens)
         model.layers[i] = None
         del prefill_layer, layer
+    if settle is not None:
+        seconds, streams, hd = _mix_last(settle, prefill, streams, hd)
+        decode += seconds
     return (
         prefill,
         decode,

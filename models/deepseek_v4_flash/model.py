@@ -80,6 +80,7 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         h = self.streams(ids)
         for layer in self.layers:
             h = layer(self.ops, h, ids, step)
+        h = self.ops.hc_post(*h)
         if self.mtp is not None:
             self._keep_hidden(h[0])
         return self.logits(h)

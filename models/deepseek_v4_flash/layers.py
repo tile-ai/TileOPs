@@ -13,7 +13,7 @@ from typing import Any
 
 import torch
 
-from models.causal_lm import FP8Linear
+from models.causal_lm import FP8Linear, MixedLater
 from models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from models.deepseek_v4_flash.ops import ModelOps, RoPETable
 
@@ -523,20 +523,25 @@ class Block:
         self.rope: RoPETable
 
     def __call__(
-        self, ops: ModelOps, h: torch.Tensor, input_ids: torch.Tensor, step: Step
-    ) -> torch.Tensor:
+        self, ops: ModelOps, h: torch.Tensor | MixedLater, input_ids: torch.Tensor, step: Step
+    ) -> MixedLater:
         """Advance the streams ``h`` (``[1, S, hc_mult, dim]``) of the tokens ``input_ids``
-        (``[1, S]``) through this layer."""
-        seqlen, dim = step.seqlen, h.shape[-1]
-        post, comb, x = ops.hc_pre(h, *self.hc_attn)
-        x = ops.norm(x, self.attn_norm).view(seqlen, dim)
-        x = self.attn(ops, self.rope, x, step)
+        (``[1, S]``), or the previous layer's output not yet mixed into them, through this
+        layer; its own MoE output is left for the next layer's pre step, or ``ops.hc_post``, to
+        mix in."""
+        seqlen, dim = step.seqlen, self.attn_norm.shape[-1]
+        if isinstance(h, MixedLater):
+            h, post, comb, x = ops.hc_post_pre(*h, *self.hc_attn, self.attn_norm)
+        else:
+            post, comb, x = ops.hc_pre(h, *self.hc_attn)
+            x = ops.norm(x, self.attn_norm)
+        x = self.attn(ops, self.rope, x.view(seqlen, dim), step)
         h, post, comb, x = ops.hc_post_pre(
             x.view(1, seqlen, dim), h, post, comb, *self.hc_ffn, self.ffn_norm
         )
         x = x.view(seqlen, dim)
         x = self.ffn(ops, x, input_ids.view(-1), step)
-        return ops.hc_post(x.view(1, seqlen, dim), h, post, comb)
+        return MixedLater(x.view(1, seqlen, dim), h, post, comb)
 
 
 class MTPBlock:
@@ -573,4 +578,4 @@ class MTPBlock:
         dim = h.shape[-1]
         x = self.h_proj(ops, ops.norm(h, self.hnorm).view(-1, dim)).view(h.shape)
         e = self.e_proj(ops, ops.norm(embeds, self.enorm))
-        return self.block(ops, x + e.view(1, -1, 1, dim), input_ids, step)
+        return ops.hc_post(*self.block(ops, x + e.view(1, -1, 1, dim), input_ids, step))

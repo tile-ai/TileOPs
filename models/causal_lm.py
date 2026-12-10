@@ -7,11 +7,11 @@ import contextlib
 import json
 from collections.abc import Callable, Hashable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, NamedTuple, Self
 
 import torch
 
-__all__ = ["CausalLM", "FP8Linear", "SideStreams", "indexed_device"]
+__all__ = ["CausalLM", "FP8Linear", "MixedLater", "SideStreams", "indexed_device"]
 
 
 class CausalLM:
@@ -291,6 +291,16 @@ def indexed_device(device: torch.device | str) -> torch.device:
     if device.index is None:
         return torch.device(device.type, torch.accelerator.current_device_index())
     return device
+
+
+class MixedLater(NamedTuple):
+    """A block's output not yet mixed into the mHC streams: the arguments of
+    ``HyperConnectionPostFwdOp``, which the next block's pre step can take in one seam op."""
+
+    x: torch.Tensor
+    residual: torch.Tensor
+    post_layer_mix: torch.Tensor
+    comb_res_mix: torch.Tensor
 
 
 class FP8Linear:

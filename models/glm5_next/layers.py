@@ -11,7 +11,7 @@ import dataclasses
 
 import torch
 
-from models.causal_lm import FP8Linear
+from models.causal_lm import FP8Linear, MixedLater
 from models.glm5_next.config import DENSE_MLP, LINEAR_ATTENTION, Glm5NextConfig
 from models.glm5_next.ops import ModelOps
 
@@ -488,14 +488,19 @@ class DecoderLayer:
     def reset(self) -> None:
         self.mixer.reset()
 
-    def __call__(self, ops: ModelOps, h: torch.Tensor, step: Step) -> torch.Tensor:
-        """Advance the streams ``h`` (``[T, hc_mult, hidden]``) through this layer."""
-        post, comb, x = ops.hc_pre(h, *self.hc_attn)
-        x = self.mixer(ops, ops.norm(x, self.input_norm), step)
-        h, post, comb, x = ops.hc_post_pre(
-            x, h, post.to(torch.bfloat16), comb.to(torch.bfloat16), *self.hc_ffn, self.post_norm
-        )
-        return ops.hc_post(self.mlp(ops, x), h, post, comb)
+    def __call__(self, ops: ModelOps, h: torch.Tensor | MixedLater, step: Step) -> MixedLater:
+        """Advance the streams ``h`` (``[T, hc_mult, hidden]``), or the previous layer's output
+        not yet mixed into them, through this layer; its own MLP output is left for the next
+        layer's pre step, or ``ops.hc_post``, to mix in."""
+        if isinstance(h, MixedLater):
+            h, post, comb, x = ops.hc_post_pre(*h, *self.hc_attn, self.input_norm)
+        else:
+            post, comb, x = ops.hc_pre(h, *self.hc_attn)
+            post, comb = post.to(torch.bfloat16), comb.to(torch.bfloat16)
+            x = ops.norm(x, self.input_norm)
+        x = self.mixer(ops, x, step)
+        h, post, comb, x = ops.hc_post_pre(x, h, post, comb, *self.hc_ffn, self.post_norm)
+        return MixedLater(self.mlp(ops, x), h, post, comb)
 
 
 class MTPLayer:
