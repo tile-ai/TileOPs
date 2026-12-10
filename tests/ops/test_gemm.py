@@ -4089,16 +4089,18 @@ def test_gemv_largest_tuning_ring(reduce_threads: int, block_n: int, dtype: torc
     "m, n, k",
     [
         pytest.param(1, 8192, 128, marks=pytest.mark.smoke, id="row-of-128"),
-        pytest.param(1, 1000, 72, marks=pytest.mark.full, id="row-of-nine-vectors"),
-        pytest.param(1000, 1, 512, marks=pytest.mark.full, id="column-of-512"),
+        pytest.param(1, 1001, 72, marks=pytest.mark.full, id="row-of-nine-vectors"),
+        pytest.param(1001, 1, 512, marks=pytest.mark.full, id="column-of-512"),
     ],
 )
 def test_gemv_short_rows_keep_the_full_ring_bits(m: int, n: int, k: int) -> None:
     """Rows of whole vectors that fewer lanes than the full ring cover in one pass run on those
-    lanes, several rows a block, and give the full ring's bits."""
-    workload = GEMMWorkload(m, n, k, torch.bfloat16, trans_b=m == 1)
+    lanes, several rows a block with a last block past the rows, and give the full ring's
+    float32 sums."""
+    f32 = torch.float32
+    workload = GEMMWorkload(m, n, k, torch.bfloat16, trans_b=m == 1, out_dtype=f32)
     inputs = workload.gen_inputs()
-    op = GEMMFwdOp(trans_b=m == 1)
+    op = GEMMFwdOp(trans_b=m == 1, out_dtype=f32)
     check(workload, op, *inputs)
     (kernel,) = op._entries_built("gemm").values()
     assert isinstance(kernel, GemvKernel) and kernel.staged
