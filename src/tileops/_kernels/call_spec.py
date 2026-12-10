@@ -19,7 +19,6 @@ _DEVICE_FACTS = (
     "regs_per_sm",
     "smem_per_sm",
     "l2_bytes",
-    "spread_clusters",
 )
 
 
@@ -67,7 +66,7 @@ class CallSpec:
     hash cover those facts and ``device``, normalized to an explicit type and index.
 
     The device facts (``arch``, ``sm_count``, ``smem_budget``, and the CUDA tuning facts
-    ``calibration``, ``threads_per_sm``, ``regs_per_sm``, ``smem_per_sm``, ``l2_bytes``, ``spread_clusters``)
+    ``calibration``, ``threads_per_sm``, ``regs_per_sm``, ``smem_per_sm``, ``l2_bytes``)
     are derived from ``device`` and take no part in equality: one left unstated is read from
     ``device`` when selection or a builder first reads it, which the dispatcher does only on
     a miss. A caller may state them to ask ``key_for`` about a device it is not on;
@@ -95,9 +94,6 @@ class CallSpec:
         default=_DeviceFact("smem_per_sm"), compare=False, kw_only=True
     )
     l2_bytes: int = dataclasses.field(default=_DeviceFact("l2_bytes"), compare=False, kw_only=True)
-    spread_clusters: int = dataclasses.field(
-        default=_DeviceFact("spread_clusters"), compare=False, kw_only=True
-    )
 
     def __post_init__(self) -> None:
         stated = frozenset(f for f in _DEVICE_FACTS if f"_{f}" in vars(self))

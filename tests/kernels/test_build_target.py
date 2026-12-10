@@ -225,7 +225,6 @@ def test_substituting_the_one_reader_reaches_every_device_fact():
         "regs_per_sm": 1024,
         "smem_per_sm": 102400,
         "l2_bytes": 1 << 20,
-        "spread_clusters": 3,
     }
     with described({index: stated}):
         call, target, kernel = CallSpec(device=device), target_of(device), _FactReader()

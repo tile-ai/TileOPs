@@ -342,7 +342,7 @@ def test_a_record_names_the_fields_off_their_default() -> None:
     assert str(Required(m=2, n=0, dims=(1,), device=cpu)).endswith(", m=2, n=0, dims=(1,)")
     assert str(_Call(n=0, device=cpu)) == (
         "arch=-1, calibration=None, sm_count=0, smem_budget=0, threads_per_sm=0, "
-        "regs_per_sm=0, smem_per_sm=0, l2_bytes=0, spread_clusters=0"
+        "regs_per_sm=0, smem_per_sm=0, l2_bytes=0"
     )
 
 

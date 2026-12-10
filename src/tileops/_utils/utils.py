@@ -1,5 +1,4 @@
 import functools
-from pathlib import Path
 from typing import NamedTuple
 
 import torch
@@ -45,89 +44,6 @@ class CudaFacts(NamedTuple):
     # in seconds; zero for a device without them.
     hbm_latency: float
     cta_interval: float
-    # Clusters of ``MAX_CLUSTER_BLOCKS[arch]`` blocks the device runs at once with one block
-    # per SM; zero on an architecture without clusters. A cluster stays in one GPC, so a
-    # cluster past this count shares SMs with another.
-    spread_clusters: int
-
-
-def _spread_clusters(index: int, blocks: int, smem_budget: int) -> int:
-    """``spread_clusters`` of device *index* for clusters of *blocks* blocks, each block
-    taking *smem_budget* bytes; 0 when the query fails, so only the cluster kernel refuses."""
-    try:
-        from cuda.bindings import driver, nvrtc
-    except ImportError:
-        return 0
-
-    from tileops._csrc import csrc_path
-
-    def checked(result):
-        status, *values = result
-        if status not in (driver.CUresult.CUDA_SUCCESS, nvrtc.nvrtcResult.NVRTC_SUCCESS):
-            raise RuntimeError(f"cluster occupancy query on device {index} failed: {status}")
-        return values[0] if len(values) == 1 else values
-
-    try:
-        major, minor = torch.cuda.get_device_capability(index)
-        source = Path(csrc_path("cluster_spread.h")).read_bytes()
-        program = checked(nvrtc.nvrtcCreateProgram(source, b"spread.cu", 0, [], []))
-        try:
-            checked(
-                nvrtc.nvrtcCompileProgram(
-                    program, 1, [f"--gpu-architecture=sm_{major}{minor}".encode()]
-                )
-            )
-            cubin = bytes(checked(nvrtc.nvrtcGetCUBINSize(program)))
-            checked(nvrtc.nvrtcGetCUBIN(program, cubin))
-        finally:
-            nvrtc.nvrtcDestroyProgram(program)
-        device = checked(driver.cuDeviceGet(index))
-        context = checked(driver.cuDevicePrimaryCtxRetain(device))
-        checked(driver.cuCtxPushCurrent(context))
-        try:
-            module = checked(driver.cuModuleLoadData(cubin))
-            try:
-                function = checked(driver.cuModuleGetFunction(module, b"spread"))
-                attribute = driver.CUfunction_attribute
-                checked(
-                    driver.cuFuncSetAttribute(
-                        function, attribute.CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED, 1
-                    )
-                )
-                checked(
-                    driver.cuFuncSetAttribute(
-                        function,
-                        attribute.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-                        smem_budget,
-                    )
-                )
-                cluster = driver.CUlaunchAttribute()
-                cluster.id = driver.CUlaunchAttributeID.CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION
-                (
-                    cluster.value.clusterDim.x,
-                    cluster.value.clusterDim.y,
-                    cluster.value.clusterDim.z,
-                ) = (
-                    blocks,
-                    1,
-                    1,
-                )
-                config = driver.CUlaunchConfig()
-                config.gridDimX, config.gridDimY, config.gridDimZ = blocks, 1, 1
-                config.blockDimX, config.blockDimY, config.blockDimZ = 32, 1, 1
-                config.sharedMemBytes = smem_budget
-                # A device configuration (MIG, for one) may support no cluster that large.
-                if checked(driver.cuOccupancyMaxPotentialClusterSize(function, config)) < blocks:
-                    return 0
-                config.attrs, config.numAttrs = [cluster], 1
-                return checked(driver.cuOccupancyMaxActiveClusters(function, config))
-            finally:
-                driver.cuModuleUnload(module)
-        finally:
-            driver.cuCtxPopCurrent()
-            driver.cuDevicePrimaryCtxRelease(device)
-    except RuntimeError:
-        return 0
 
 
 def _profile_rates(
@@ -164,16 +80,11 @@ def _device_facts(index: int) -> CudaFacts:
     props = torch.cuda.get_device_properties(index)
     name = torch.cuda.get_device_name(index)
     tensor_core_rates, hbm_rate, launch_latency, hbm_latency, cta_interval = _profile_rates(name)
-    from tileops._kernels.constants import MAX_CLUSTER_BLOCKS
-
-    arch = major * 10 + minor
-    blocks = MAX_CLUSTER_BLOCKS.get(arch)
-    smem_budget = props.shared_memory_per_block_optin
     return CudaFacts(
-        arch=arch,
+        arch=major * 10 + minor,
         calibration=calibration_key(name),
         sm_count=props.multi_processor_count,
-        smem_budget=smem_budget,
+        smem_budget=props.shared_memory_per_block_optin,
         threads_per_sm=props.max_threads_per_multi_processor,
         regs_per_sm=props.regs_per_multiprocessor,
         smem_per_sm=props.shared_memory_per_multiprocessor,
@@ -183,7 +94,6 @@ def _device_facts(index: int) -> CudaFacts:
         launch_latency=launch_latency,
         hbm_latency=hbm_latency,
         cta_interval=cta_interval,
-        spread_clusters=_spread_clusters(index, blocks, smem_budget) if blocks else 0,
     )
 
 

@@ -5,15 +5,19 @@ preserved without materializing an input tile. Launch geometry adapts to the
 row length; input layout remains the responsibility of the reduction Op layer.
 """
 
+import functools
 from collections.abc import Callable
+from pathlib import Path
 from typing import NamedTuple
 
 import tilelang
 import tilelang.language as T
 import torch
 
+from tileops._csrc import csrc_path
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import (
+    MAX_BLOCK_THREADS,
     MAX_CLUSTER_BLOCKS,
     SM_RESIDENT_BLOCKS,
     STATIC_SHARED_BYTES,
@@ -55,6 +59,85 @@ def _holds_whole_vectors(n: int, threads: int, vec: int) -> bool:
     """Whether *threads* hold a row of *n* within the register budget as whole vectors of
     *vec* elements, the same count per thread."""
     return threads * FRAGMENT_ELEMS_PER_THREAD >= n and n % (threads * vec) == 0
+
+
+def _cluster_span(n: int, cluster: int, vec: int) -> int:
+    """Columns of a row of *n* each of *cluster* CTAs takes: whole vectors of *vec* elements,
+    so every span starts on a 16-byte boundary."""
+    return align_up(ceil_div(n, cluster), vec)
+
+
+@functools.cache
+def _spread_clusters(index: int, blocks: int, smem_budget: int) -> int:
+    """Clusters of *blocks* blocks device *index* runs at once with one block per SM, or 0 when
+    the query fails. A cluster stays in one GPC, so a cluster past this count shares SMs.
+
+    The query reads a stand-in kernel that takes *smem_budget* bytes a block: a cluster kernel's
+    own footprint would let clusters share SMs, which is what the count excludes.
+    """
+    try:
+        from cuda.bindings import driver, nvrtc
+    except ImportError:
+        return 0
+
+    def checked(result):
+        status, *values = result
+        if status not in (driver.CUresult.CUDA_SUCCESS, nvrtc.nvrtcResult.NVRTC_SUCCESS):
+            raise RuntimeError(f"cluster occupancy query on device {index} failed: {status}")
+        return values[0] if len(values) == 1 else values
+
+    try:
+        major, minor = torch.cuda.get_device_capability(index)
+        source = Path(csrc_path("cluster_spread.h")).read_bytes()
+        program = checked(nvrtc.nvrtcCreateProgram(source, b"spread.cu", 0, [], []))
+        try:
+            arch = f"--gpu-architecture=sm_{major}{minor}".encode()
+            checked(nvrtc.nvrtcCompileProgram(program, 1, [arch]))
+            cubin = bytes(checked(nvrtc.nvrtcGetCUBINSize(program)))
+            checked(nvrtc.nvrtcGetCUBIN(program, cubin))
+        finally:
+            nvrtc.nvrtcDestroyProgram(program)
+        device = checked(driver.cuDeviceGet(index))
+        context = checked(driver.cuDevicePrimaryCtxRetain(device))
+        checked(driver.cuCtxPushCurrent(context))
+        try:
+            module = checked(driver.cuModuleLoadData(cubin))
+            try:
+                function = checked(driver.cuModuleGetFunction(module, b"spread"))
+                attribute = driver.CUfunction_attribute
+                checked(
+                    driver.cuFuncSetAttribute(
+                        function, attribute.CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED, 1
+                    )
+                )
+                checked(
+                    driver.cuFuncSetAttribute(
+                        function,
+                        attribute.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                        smem_budget,
+                    )
+                )
+                config = driver.CUlaunchConfig()
+                config.gridDimX, config.gridDimY, config.gridDimZ = blocks, 1, 1
+                config.blockDimX, config.blockDimY, config.blockDimZ = WARP_LANES, 1, 1
+                config.sharedMemBytes = smem_budget
+                # A device configuration (MIG, for one) may support no cluster that large.
+                if checked(driver.cuOccupancyMaxPotentialClusterSize(function, config)) < blocks:
+                    return 0
+                cluster = driver.CUlaunchAttribute()
+                cluster.id = driver.CUlaunchAttributeID.CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION
+                cluster.value.clusterDim.x = blocks
+                cluster.value.clusterDim.y = 1
+                cluster.value.clusterDim.z = 1
+                config.attrs, config.numAttrs = [cluster], 1
+                return checked(driver.cuOccupancyMaxActiveClusters(function, config))
+            finally:
+                driver.cuModuleUnload(module)
+        finally:
+            driver.cuCtxPopCurrent()
+            driver.cuDevicePrimaryCtxRelease(device)
+    except RuntimeError:
+        return 0
 
 
 def _lanes_per_row(n: int) -> int:
@@ -345,8 +428,7 @@ def _argreduce_cta_kernel(
     """Build the block-per-row kernel for long rows, each row split across the ``cluster``
     CTAs of a thread-block cluster (1: one CTA a row)."""
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
-    # Whole vectors, so every span starts on a 16-byte boundary.
-    span = align_up(ceil_div(N, cluster), vec)
+    span = _cluster_span(N, cluster, vec)
 
     @tilelang.jit(out_idx=[1])
     def _func(threads: int):
@@ -741,8 +823,9 @@ class ArgreduceClusterKernel(_ArgreduceKernelBase):
     thread-block cluster of the architecture's largest size and merged in rank 0's shared
     memory, in one launch.
 
-    It serves rows one block cannot hold as whole vectors, while every row's cluster gets
-    SMs of its own (``spread_clusters``): past that, clusters share SMs and the scan slows.
+    It serves rows one block cannot hold as whole vectors and each CTA's span can, while every
+    row's cluster gets SMs of its own (``_spread_clusters``): past that, clusters share SMs and
+    the scan slows.
     """
 
     supported_archs: list[int] = sorted(MAX_CLUSTER_BLOCKS)
@@ -751,20 +834,26 @@ class ArgreduceClusterKernel(_ArgreduceKernelBase):
     @classmethod
     def refusal(cls, call: ArgreduceCall) -> "str | None":
         vec = VECTOR_ACCESS_BYTES // call.dtype.itemsize
+        cluster = MAX_CLUSTER_BLOCKS[call.arch]
+        longest = MAX_BLOCK_THREADS * FRAGMENT_ELEMS_PER_THREAD
         if (
             call.n < _BLOCK_ROW
-            or call.m > call.spread_clusters
+            or _cluster_span(call.n, cluster, vec) > longest
             or _holds_whole_vectors(call.n, _block_width(call.n), vec)
         ):
             return (
                 f"splits rows of at least {_BLOCK_ROW} that one block cannot hold as whole "
-                f"vectors, at most {call.spread_clusters} rows, got {call.m} x {call.n}"
+                f"vectors and whose {cluster} spans hold at most {longest} each, got {call.n}"
             )
+        # Queried last: the other conditions refuse most calls without touching the driver.
+        spread = _spread_clusters(call.device.index, cluster, call.smem_budget)
+        if call.m > spread:
+            return f"gives each of at most {spread} rows a cluster on SMs of its own, got {call.m}"
         return super().refusal(call)
 
     def _program(self, call: ArgreduceCall) -> object:
         cluster = MAX_CLUSTER_BLOCKS[call.arch]
-        self._span = align_up(ceil_div(call.n, cluster), VECTOR_ACCESS_BYTES // call.dtype.itemsize)
+        self._span = _cluster_span(call.n, cluster, VECTOR_ACCESS_BYTES // call.dtype.itemsize)
         return _argreduce_cta_kernel(
             call.m, call.n, call.op_kind, self.dtype_str, self._NUM_ACCUMULATORS, cluster
         )

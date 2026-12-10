@@ -54,7 +54,6 @@ class BuildTarget(NamedTuple):
     launch_latency: float
     hbm_latency: float
     cta_interval: float
-    spread_clusters: int
 
 
 def target_of(device: torch.device | None) -> BuildTarget:
