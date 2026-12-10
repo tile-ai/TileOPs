@@ -11,7 +11,9 @@ from typing import NamedTuple
 import tilelang
 import tilelang.language as T
 import torch
+import tvm.tirx as tirx
 
+from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import (
     MAX_BLOCK_THREADS,
@@ -22,6 +24,7 @@ from tileops._kernels.constants import (
     WARP_LANES,
     WARP_SHUFFLE_STAGES,
 )
+from tileops._kernels.elementwise._nan import HALF_COMPARE_HEADER, lane_compare
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.reduction._primitives import (
     FRAGMENT_ELEMS_PER_THREAD,
@@ -353,8 +356,13 @@ def _argreduce_cta_kernel(
     CTAs of a thread-block cluster (1: one CTA a row)."""
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
     span = _cluster_span(N, cluster, vec)
+    # A 16-bit float run is scanned two lanes a word (``half_compare.h``).
+    fold = lane_compare("min_nan" if op_kind == "argmin" else "max_nan")(dtype)
+    fold_one = "tl.min_nan" if op_kind == "argmin" else "tl.max_nan"
+    is_nan = lane_compare("ne")(dtype)
+    equal = lane_compare("eq")(dtype)
 
-    @tilelang.jit(out_idx=[1])
+    @tilelang.jit(out_idx=[1], compile_flags=csrc_include(HALF_COMPARE_HEADER) if fold else None)
     def _func(threads: int):
         num_warps = threads // WARP_LANES
         iterations = (span + threads * num_accumulators - 1) // (threads * num_accumulators)
@@ -367,6 +375,15 @@ def _argreduce_cta_kernel(
         # Vectors past the span or the row: a partial last chunk, or a span the row ends in.
         ragged = span % (threads * vec) != 0 or span * cluster != N
         pairs = num_warps + (cluster if cluster > 1 else 0)
+        # A whole run of 16-bit floats is scanned in float and only its winner keyed: the
+        # NaN-propagating fold finds the extremum, the first lane equal to it (the first NaN
+        # when it is NaN) its index, so the order is the key's.
+        scan = vector_run and not ragged and fold is not None
+        run_len = chunks * vec
+        words = run_len // 2
+        hit_words = ceil_div(run_len, 32)
+        # Two folds halve the dependency chain of the packed min/max.
+        folds = min(2, words)
         ops = _make_pair_ops(N)
         key_of = _ordering_key(op_kind)
         block_reduce = _make_block_reduce(ops, num_warps, num_accumulators)
@@ -393,6 +410,12 @@ def _argreduce_cta_kernel(
                 candidate = T.alloc_local((1,), "int32")
                 best_key = T.alloc_local((1,), "int32")
                 best_index = T.alloc_local((1,), "int32")
+                if scan:
+                    extremum = T.alloc_local((folds,), "uint32")
+                    # The winner twice, so its word compares against both lanes of a word.
+                    winner = T.alloc_local((2,), dtype)
+                    hit = T.alloc_local((hit_words,), "uint32")
+                    first = T.alloc_local((1,), "int32")
                 ops.init_accumulators(keys, indices, num_accumulators)
                 if cluster > 1:
                     # Peers write into rank 0 once it runs; their wait overlaps the scan.
@@ -409,15 +432,58 @@ def _argreduce_cta_kernel(
                                 load16(run, c * vec, x, (row, start + offset))
                         else:
                             load16(run, c * vec, x, (row, start + offset))
-                    # A thread's columns ascend through its run.
-                    for c in T.unroll(chunks):
-                        for v in T.unroll(vec):
-                            offset = (c * threads + tx) * vec
-                            candidate[0] = key_of(run[c * vec + v])
-                            if ragged:
-                                # Branch-free; a dead lane's unloaded key is discarded here.
-                                candidate[0] = T.if_then_else(live[c], candidate[0], _IDENTITY_KEY)
-                            ops.advance(keys, indices, 0, candidate[0], start + offset + v)
+                    if scan:
+                        word = T.view(run, (words,), "uint32")
+                        for f in T.unroll(folds):
+                            extremum[f] = word[f]
+                        for p in T.unroll(folds, words):
+                            extremum[p % folds] = fold(extremum[p % folds], word[p])
+                        for f in T.unroll(1, folds):
+                            extremum[0] = fold(extremum[0], extremum[f])
+                        lanes = T.view(winner, (1,), "uint32")
+                        lanes[0] = extremum[0]
+                        winner[0] = tirx.call_intrin(
+                            dtype, tirx.op.Op.get(fold_one), winner[0], winner[1]
+                        )
+                        winner[1] = winner[0]
+                        # Bit j of the run's hit mask: lane j matches the winner.
+                        for h in T.unroll(hit_words):
+                            hit[h] = T.uint32(0)
+                        nan_winner = is_nan(lanes[0], lanes[0]) != 0
+                        for p in T.unroll(words):
+                            match = T.if_then_else(
+                                nan_winner, is_nan(word[p], word[p]), equal(word[p], lanes[0])
+                            )
+                            hit[p // 16] = T.bitwise_or(
+                                hit[p // 16],
+                                T.shift_left(T.bitwise_and(match, T.uint32(1)), 2 * p % 32)
+                                | T.shift_left(
+                                    T.bitwise_and(T.shift_right(match, 16), T.uint32(1)),
+                                    (2 * p + 1) % 32,
+                                ),
+                            )
+                        first[0] = run_len
+                        for h in T.unroll(hit_words):
+                            g = hit_words - 1 - h
+                            first[0] = T.if_then_else(
+                                hit[g] != 0, g * 32 + T.call_extern("int32", "__ffs", hit[g]) - 1, first[0]
+                            )
+                        keys[0] = key_of(winner[0])
+                        indices[0] = (
+                            start + ((first[0] // vec) * threads + tx) * vec + first[0] % vec
+                        )
+                    else:
+                        # A thread's columns ascend through its run.
+                        for c in T.unroll(chunks):
+                            for v in T.unroll(vec):
+                                offset = (c * threads + tx) * vec
+                                candidate[0] = key_of(run[c * vec + v])
+                                if ragged:
+                                    # Branch-free; a dead lane's unloaded key is discarded here.
+                                    candidate[0] = T.if_then_else(
+                                        live[c], candidate[0], _IDENTITY_KEY
+                                    )
+                                ops.advance(keys, indices, 0, candidate[0], start + offset + v)
                 else:
                     for iteration in T.serial(iterations):
                         for accumulator in T.serial(num_accumulators):

@@ -83,6 +83,21 @@ __device__ __forceinline__ unsigned and_lanes(unsigned a, unsigned b) {
          __hneu2_mask(lanes_of<H2>(b), zero);
 }
 
+// Each lane's larger (max) or smaller (min) of a and b, NaN where either is
+// NaN, as torch.amax/amin propagate it: one HMNMX2.NAN. The result is lanes,
+// not a mask.
+template <typename H2>
+__device__ __forceinline__ unsigned max_nan_lanes(unsigned a, unsigned b) {
+  const H2 r = __hmax2_nan(lanes_of<H2>(a), lanes_of<H2>(b));
+  return *reinterpret_cast<const unsigned*>(&r);
+}
+
+template <typename H2>
+__device__ __forceinline__ unsigned min_nan_lanes(unsigned a, unsigned b) {
+  const H2 r = __hmin2_nan(lanes_of<H2>(a), lanes_of<H2>(b));
+  return *reinterpret_cast<const unsigned*>(&r);
+}
+
 // Four lane masks, two a word, as four bool bytes: byte k is 1 where lane k
 // holds.
 __device__ __forceinline__ unsigned lane_mask_bytes(unsigned low,
