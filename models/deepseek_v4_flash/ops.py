@@ -32,6 +32,7 @@ from tileops.rope import RoPECosSinFwdOp
 from tileops.sequence_modeling import (
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
+    HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
 )
 from tileops.transform import HadamardTransformFwdOp
@@ -88,14 +89,16 @@ class ModelOps:
             clean_logits=False, assume_nonnegative_scale=True
         )
         self.index_topk = TopKSelectFwdOp(cfg.index_topk, fill_value=-1)
-        self.hc_pre = HyperConnectionPreFwdOp(
-            rms_eps=eps,
-            hc_pre_eps=cfg.hc_eps,
-            hc_sinkhorn_eps=cfg.hc_eps,
-            hc_post_mult_value=2.0,
-            sinkhorn_repeat=cfg.hc_sinkhorn_iters,
-        )
+        hc = {
+            "rms_eps": eps,
+            "hc_pre_eps": cfg.hc_eps,
+            "hc_sinkhorn_eps": cfg.hc_eps,
+            "hc_post_mult_value": 2.0,
+            "sinkhorn_repeat": cfg.hc_sinkhorn_iters,
+        }
+        self.hc_pre = HyperConnectionPreFwdOp(**hc)
         self.hc_post = HyperConnectionPostFwdOp()
+        self.hc_post_pre = HyperConnectionPostPreFwdOp(**hc, norm_eps=eps)
         self.hc_head = HyperConnectionHeadFwdOp(rms_norm_eps=eps, hc_eps=cfg.hc_eps)
         self.route = FusedTopKFwdOp(
             cfg.n_activated_experts,

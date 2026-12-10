@@ -2,6 +2,7 @@
 
 from workloads.sequence_modeling.hyper_connection import (
     HyperConnectionHeadWorkload,
+    HyperConnectionPostPreCall,
     HyperConnectionPostWorkload,
     HyperConnectionPreCall,
 )
@@ -9,5 +10,6 @@ from workloads.sequence_modeling.hyper_connection import (
 WORKLOADS = {
     "HyperConnectionHeadFwdOp": HyperConnectionHeadWorkload.from_call,
     "HyperConnectionPostFwdOp": HyperConnectionPostWorkload.from_call,
+    "HyperConnectionPostPreFwdOp": HyperConnectionPostPreCall,
     "HyperConnectionPreFwdOp": HyperConnectionPreCall,
 }

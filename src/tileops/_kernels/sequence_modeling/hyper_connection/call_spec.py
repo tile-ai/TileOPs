@@ -14,6 +14,8 @@ __all__ = [
     "HyperConnectionHeadFwdInterface",
     "HyperConnectionPostCall",
     "HyperConnectionPostFwdInterface",
+    "HyperConnectionPostPreCall",
+    "HyperConnectionPostPreFwdInterface",
     "HyperConnectionPreCall",
     "HyperConnectionPreFwdInterface",
 ]
@@ -109,6 +111,67 @@ class HyperConnectionPostFwdInterface(KernelInterface):
 
         Returns:
             A new contiguous ``[*S, call.n, call.c]`` bfloat16 tensor on ``call.device``.
+        """
+
+
+@dataclasses.dataclass(frozen=True)
+class HyperConnectionPostPreCall(CallSpec):
+    """One seam between two blocks over ``n`` streams of ``c`` channels a token: the post mix
+    of a block's output, the next block's pre step on the new streams and its input RMSNorm,
+    with the constants the op fixed at construction. The mixes are read and written in
+    ``mix_dtype``.
+
+    The token axes ``*S`` are not part of the call: one kernel serves any nonzero token count.
+    """
+
+    n: int = 0
+    c: int = 0
+    mix_dtype: torch.dtype = torch.float32
+    rms_eps: float = 0.0
+    hc_pre_eps: float = 0.0
+    hc_sinkhorn_eps: float = 0.0
+    hc_post_mult_value: float = 0.0
+    sinkhorn_repeat: int = 0
+    norm_eps: float = 0.0
+
+
+class HyperConnectionPostPreFwdInterface(KernelInterface):
+    """The post mix of one block, the pre step of the next on the streams it made and that
+    block's input RMSNorm."""
+
+    request = HyperConnectionPostPreCall
+
+    @abstractmethod
+    def forward(
+        self,
+        x: torch.Tensor,
+        residual: torch.Tensor,
+        post_layer_mix: torch.Tensor,
+        comb_res_mix: torch.Tensor,
+        fn: torch.Tensor,
+        hc_scale: torch.Tensor,
+        hc_base: torch.Tensor,
+        norm_weight: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Mix the block output into the streams, then mix the new streams down to the next
+        block's normalized input; nothing is written in place.
+
+        Every tensor is on ``call.device`` and contiguous.
+
+        Args:
+            x: bfloat16 ``[*S, call.c]`` with at least one token.
+            residual: bfloat16 ``[*S, call.n, call.c]``.
+            post_layer_mix: ``[*S, call.n, 1]`` in ``call.mix_dtype``.
+            comb_res_mix: ``[*S, call.n, call.n]`` in ``call.mix_dtype``.
+            fn: float32 ``(call.n * call.n + 2 * call.n, call.n * call.c)``.
+            hc_scale: float32 ``(3,)``.
+            hc_base: float32 ``(call.n * call.n + 2 * call.n,)``.
+            norm_weight: bfloat16 ``(call.c,)``.
+
+        Returns:
+            New contiguous bfloat16 ``residual_out`` ``[*S, call.n, call.c]``, ``post_mix``
+            ``[*S, call.n, 1]`` and ``comb_mix`` ``[*S, call.n, call.n]`` in
+            ``call.mix_dtype``, and bfloat16 ``layer_input`` ``[*S, call.c]``.
         """
 
 

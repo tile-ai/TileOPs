@@ -136,6 +136,7 @@ from tileops._ops.sequence_modeling.engram_decode import EngramDecodeFwdOp
 from tileops._ops.sequence_modeling.hyper_connection import (
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
+    HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
 )
 from tileops._ops.transform import HadamardTransformFwdOp
@@ -886,6 +887,22 @@ def _sequence_modeling_cases():
             _x(_M, _SEQ_LEN, streams, streams, **f32),
         )
 
+    def hyper_connection_post_pre():
+        n, c = 4, 2048
+        f32 = dict(dtype=torch.float32)
+        q = n * n + 2 * n
+        op = HyperConnectionPostPreFwdOp(1e-6, 1e-6, 1e-6, 2.0, 20, 1e-6)
+        return op, (
+            _x(3, c),
+            _x(3, n, c),
+            _x(3, n, 1, **f32),
+            _x(3, n, n, **f32).softmax(-1),
+            _x(q, n * c, **f32) / (n * c) ** 0.5,
+            _x(3, **f32),
+            _x(q, **f32),
+            _x(c),
+        )
+
     def hyper_connection_head():
         streams = 4
         f32 = dict(dtype=torch.float32)
@@ -902,6 +919,7 @@ def _sequence_modeling_cases():
         ("engram-decode", EngramDecodeFwdOp, engram_decode),
         ("hyper-connection-pre", HyperConnectionPreFwdOp, hyper_connection_pre),
         ("hyper-connection-post", HyperConnectionPostFwdOp, hyper_connection_post),
+        ("hyper-connection-post-pre", HyperConnectionPostPreFwdOp, hyper_connection_post_pre),
         ("hyper-connection-head", HyperConnectionHeadFwdOp, hyper_connection_head),
     )
 
