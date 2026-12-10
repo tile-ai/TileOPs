@@ -380,6 +380,13 @@ def _weighted_streams(
         T.copy(part, dst[dst_t, b * block])
 
 
+def _mix_block(q: int, splits: int) -> tuple[int, int]:
+    """A mix block's threads, a mix warp and two stream warps, and the parts it sums the
+    splits in, a thread each (part, mix) pair."""
+    threads = 3 * WARP_LANES
+    return threads, min(threads // q, splits)
+
+
 @target_cache(maxsize=32)
 def _pre_mix_kernel(
     n: int,
@@ -399,9 +406,7 @@ def _pre_mix_kernel(
     triggers it, else as the projection drains. Only the shares wait for the projection, and
     the two stream warps issue their first loads before summing theirs."""
     q = n * n + 2 * n
-    threads = 3 * WARP_LANES
-    # ``share`` gives each (part, mix) pair a thread of the block.
-    parts = min(threads // q, splits)
+    threads, parts = _mix_block(q, splits)
     block = math.gcd(512, c)
     tokens = T.dynamic("tokens", "int64")
 
@@ -506,9 +511,8 @@ def _post_pre_mix_kernel(
     two warp sums in warp order, and scale it by the root and the weight, 16 bytes a load
     and a store."""
     q = n * n + 2 * n
-    threads = 3 * WARP_LANES
+    threads, parts = _mix_block(q, splits)
     writers = threads - WARP_LANES
-    parts = min(threads // q, splits)
     block = math.gcd(512, c)
     vec = 8
     vecs = c // (writers * vec)
