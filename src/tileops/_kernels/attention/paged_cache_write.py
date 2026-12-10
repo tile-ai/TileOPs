@@ -168,17 +168,7 @@ class PagedKVCacheWriteKernel(Kernel, PagedKVCacheWriteFwdInterface):
         cache_dtype: torch.dtype,
         device_index: int | None = None,
     ):
-        """Build the program for one page pool geometry.
-
-        Args:
-            heads_kv: Key/value heads one token's row holds.
-            dim: Elements per head in a row.
-            num_pages: Pages in the pool.
-            page_size: Rows in a page.
-            dtype: Torch dtype of the rows the call passes in.
-            cache_dtype: Torch dtype of the page pool; float8_e4m3fn quantizes on write.
-            device_index: The device the program is built for, or None for the current one.
-        """
+        """Build the program for one page pool geometry."""
         super().__init__(device_index=device_index)
         self.dtype, self.cache_dtype = dtype, cache_dtype
         self.row_width = heads_kv * dim

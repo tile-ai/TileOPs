@@ -112,7 +112,6 @@ class FP8QuantPerTokenGroupFwdOp(Op):
             ``inplace``, ``(None, None, x)``.
         """
         if not self.inplace:
-            # In place, x is written where it lies, a strided view included.
             x = x.contiguous()
         kernel = self.kernel_for(
             "fp8_quant",

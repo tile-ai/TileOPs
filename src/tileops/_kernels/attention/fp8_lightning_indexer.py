@@ -22,9 +22,7 @@ __all__ = [
 
 
 @target_cache(maxsize=32)
-def _fp8_lightning_indexer_kernel(
-    batch, seq_len, heads, index_dim, seq_len_kv, kv_group, check_scale_sign
-):
+def _fp8_lightning_indexer_kernel(batch, heads, index_dim, kv_group, check_scale_sign):
     @tilelang.jit(
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
@@ -266,13 +264,7 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
         self.clean_logits = call.clean_logits
 
         self.kernel = _fp8_lightning_indexer_kernel(
-            self.batch,
-            self.seq_len,
-            self.heads,
-            self.index_dim,
-            self.seq_len_kv,
-            self.kv_group,
-            call.check_scale_sign,
+            self.batch, self.heads, self.index_dim, self.kv_group, call.check_scale_sign
         )
 
         self.init_config()

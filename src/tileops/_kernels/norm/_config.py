@@ -81,7 +81,6 @@ def select_row_config_by_width(n_padded: int, widths: tuple | None = None) -> di
     """``{block_m, threads}`` for a row reduction, sized by the row itself.
 
     Args:
-        n_padded: Padded row width.
         widths: Block widths to choose from. A caller that narrows its autotune
             space passes the same tuple here, so the untuned default stays a
             member of it. When every width in it overshoots the target, the
@@ -118,8 +117,6 @@ def select_row_configs(
     shared memory.
 
     Args:
-        n_padded: Padded row width.
-        dtype: Element type the row is stored in.
         num_buffers: Row-sized shared buffers the kernel holds live at once.
         widths: Block widths to draw from.
         block_ms: Rows-per-block values to offer.

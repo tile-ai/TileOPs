@@ -165,13 +165,7 @@ def prefill_blocksolve_A_bthd_tl(
     """The per-chunk triangular inverse program for one packed shape.
 
     Args:
-        total_tokens: Packed tokens the program reads.
-        num_sequences: Rows the offsets describe.
-        head: Recurrent heads.
         key_head: Key heads, which recurrent heads share in groups.
-        dim_k: Key width.
-        dtype: TileLang name of the key dtype.
-        offsets_dtype: TileLang name of the offsets dtype.
         use_gate: Read the gate; a zero-gate caller leaves it unread.
         l2norm: Take the key unnormalized and L2-normalize each head vector here.
         beta_sigmoid: Take beta as raw logits and apply the sigmoid here.

@@ -131,7 +131,6 @@ def test_permute_align_bench(case) -> None:
     num_experts, block_size = op.num_experts, op.block_size
     numel = inputs[0].numel()
 
-    # Triton baseline
     dev = inputs[0].device
     max_padded = numel + (num_experts + 1) * (block_size - 1)
     max_num_blocks = math.ceil(max_padded / block_size)

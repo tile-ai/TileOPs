@@ -1,13 +1,8 @@
 """InstanceNorm kernels.
 
-InstanceNorm is the special case of GroupNorm with G = C (each channel is
-its own group). The math reduces exactly to the GroupNorm row-wise kernel
-on a reshape of ``(N, C, *spatial) -> (N*C, spatial_size)``.
-
-`InstanceNormKernel` and `InstanceNormNoAffineKernel` run GroupNorm's TileLang
-bodies; these classes exist so that `tileops._ops.norm.instance_norm` and the
-manifest can name an InstanceNorm-specific kernel, and so that both take the five
-inputs ``InstanceNormFwdOp``'s signature declares. The training kernels, which also
+InstanceNorm is GroupNorm with G = C on the ``(N * C, spatial_size)`` view.
+`InstanceNormKernel` and `InstanceNormNoAffineKernel` run GroupNorm's TileLang bodies and take
+the five inputs ``InstanceNormFwdOp``'s signature declares. The training kernels, which also
 update the running statistics, have bodies of their own.
 """
 
@@ -252,16 +247,12 @@ def _instance_norm_train_kernel(
     rows' update sums to ``partial`` for `_instance_norm_stats_kernel`.
 
     Args:
-        N: Batch size.
-        C: Number of channels.
         D: Elements per instance, ``prod(spatial)``; above one.
         block_m: Samples of one channel one block normalizes.
         register_direct: Whether a row is read from global memory into fragments.
         warp_vec: Vector width of the one-warp-a-sample program, or ``None``. That program
             takes the ``(N * C, D)`` view of the input and returns that of the output.
-        eps: Epsilon for numerical stability.
         momentum: Weight of an instance's statistics in its update.
-        dtype: TileLang dtype string of the input.
         has_weight: Whether ``weight`` is read; otherwise the scale is one.
         has_bias: Whether ``bias`` is read; otherwise the shift is zero.
     """
@@ -398,10 +389,7 @@ def _instance_norm_stats_kernel(N, C, splits, dtype):
     depend on which block finished first.
 
     Args:
-        N: Batch size.
-        C: Number of channels.
         splits: Blocks per channel `_instance_norm_train_kernel` ran.
-        dtype: TileLang dtype string of the input.
     """
     accum_dtype = "float32"
 
@@ -557,18 +545,7 @@ class _InstanceNormTrainKernel(GroupNormNoAffineKernel, InstanceNormTrainFwdInte
         weight: torch.Tensor | None = None,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Normalize *x* by its instance statistics and update the running ones in place.
-
-        Args:
-            x: Input of shape ``(N, C, *spatial)``, contiguous, on a CUDA device.
-            running_mean: ``float32`` running mean of shape $[C]$, contiguous; updated.
-            running_var: ``float32`` running variance of shape $[C]$, contiguous; updated.
-            weight: Affine scale of shape $[C]$, or ``None``, as built.
-            bias: Affine shift of shape $[C]$, or ``None``, as built.
-
-        Returns:
-            Tensor shaped like *x*.
-        """
+        """Normalize *x* by its instance statistics and update the running ones in place."""
         return self._normalize(x, running_mean, running_var, weight, bias)[0]
 
 

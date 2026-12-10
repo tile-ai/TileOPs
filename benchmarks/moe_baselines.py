@@ -101,17 +101,6 @@ def flashinfer_experts(hidden, w1, w2, top_k, activation, b_gate_up=None):
     The activations and weight-row layouts follow ``MoEGroupedGEMMFwdOp``. ``w1`` and
     ``b_gate_up`` are repacked once and must stay unchanged. The first call autotunes its
     exact token-count bucket, which falls in correctness warmup, outside measured calls.
-
-    Args:
-        hidden: Hidden states defining the token count, dtype and device.
-        w1: Gate/up weights in the activation's row order.
-        w2: Down weights defining the intermediate width.
-        top_k: Routes per token.
-        activation: The gated activation named by the benchmark's op.
-        b_gate_up: Optional gate/up bias captured with ``w1``.
-
-    Returns:
-        A callable requiring the captured gate/up tensors, hidden/down signatures and routing shape.
     """
     run = flashinfer_op("fused_moe.cutlass_fused_moe")
     workspace_size = flashinfer_op("fused_moe.cutlass_fused_moe_workspace_size")

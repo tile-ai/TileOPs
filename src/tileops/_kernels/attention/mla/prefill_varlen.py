@@ -286,19 +286,7 @@ class _MLAVarlenFwdBase(Kernel, MLAVarlenFwdInterface):
         *,
         device_index: int | None = None,
     ) -> None:
-        """Hold one call shape.
-
-        Args:
-            batch: Requests the packing carries, so the length of ``cu_seqlens`` less one.
-            heads: Query heads.
-            dim_nope: Width of the key's per-head half.
-            dim_pe: Width of the key's shared rope half.
-            dim_v: Width of a value row.
-            is_causal: Whether a query row reads only keys at or before its position.
-            dtype: Input and output dtype.
-            sm_scale: Score scale, or ``None`` for ``(dim_nope + dim_pe) ** -0.5``.
-            device_index: CUDA device the program is built for.
-        """
+        """Hold one call shape."""
         super().__init__(device_index=device_index)
         self.batch = batch
         self.heads = heads

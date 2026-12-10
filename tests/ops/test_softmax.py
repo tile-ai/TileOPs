@@ -247,7 +247,7 @@ def test_softmax_rejects_a_sequence_dim_at_construction(op_cls) -> None:
 
 @pytest.mark.smoke
 def test_logsumexp_accepts_multidim() -> None:
-    """LogSumExpFwdOp must accept list dim without error (multi-dim is supported)."""
+    """A list ``dim`` reduces several axes."""
     x = torch.randn(4, 8, device=run_device(), dtype=torch.float32)
     check(LogSumExpCase((4, 8), x.dtype, dim=[0, 1]), LogSumExpFwdOp(dim=[0, 1]), x)
 
@@ -370,18 +370,10 @@ def test_split_rows_survive_fully_masked_segments() -> None:
 def test_large_row_shifts_its_maximum_to_exactly_one() -> None:
     """A row of large values still shifts its maximum to exactly 1 before the sum.
 
-    The shift is applied in base 2. Scaling the value and the shift separately and
-    subtracting inside the product lets the pair contract into one ``FFMA``, which keeps
-    the value's product exact against an already-rounded shift: equal operands stop
-    cancelling, and the error grows with the row's magnitude. Every manifest row draws
-    from ``randn``, which holds ``|x|`` under about 5 and cannot show it, so the rows
-    here are scaled up and the second one repeats its maximum.
-
-    ``log_softmax`` is the whole guard for the shared ``exp_shifted`` helper. The other
-    two ops cannot show the fault at any tolerance: ``softmax`` divides every term by
-    their sum, which takes the error out with it, and ``logsumexp`` returns a value of
-    the row's own magnitude, whose fp32 spacing against a float64 reference is two
-    orders larger than the fault and identical with or without it.
+    Scaling value and shift by ``LOG2E`` before subtracting lets nvcc contract them into one
+    ``FFMA`` that no longer cancels equal operands; the error grows with the row's magnitude,
+    which manifest ``randn`` rows never reach. Only ``log_softmax`` shows the fault: softmax
+    divides it out and logsumexp's own magnitude hides it.
     """
     device = run_device()
     torch.manual_seed(1235)
@@ -419,11 +411,9 @@ def test_leading_tiles_of_only_neg_inf_do_not_poison_a_row(
 ) -> None:
     """A row whose leading part holds only ``-inf`` still reduces its finite tail.
 
-    The streaming path folds one tile at a time and rescales the running sum by the change
-    in the row maximum; the on-chip path folds the partials of a row's CTAs. While a
-    maximum is still ``-inf`` the rescale subtracts one infinity from another, and the
-    ``NaN`` reaches the rest of the row. The second row is ``-inf`` throughout and must
-    still come back as torch returns it.
+    Rescaling a running sum while its maximum is still ``-inf`` gives ``-inf - -inf`` = NaN,
+    on the streaming path's tiles and the on-chip path's CTA partials. The second row is
+    ``-inf`` throughout and comes back as torch returns it.
     """
     device = run_device()
     torch.manual_seed(1235)
@@ -500,12 +490,8 @@ def _special_value_rows(shape: tuple, dtype) -> torch.Tensor:
 def test_few_long_rows_across_a_cluster(shape: tuple, dtype, special: bool) -> None:
     """A handful of long rows, each split across a 16-CTA cluster in registers, matches torch.
 
-    SM90 is the first architecture with thread-block clusters and the 16-CTA cluster size
-    the kernel launches.
-    In the special-value case (``_special_value_rows``) the first two CTAs of row 0 hold
-    only ``-inf``, so whole warps and whole CTAs fold a ``-inf`` maximum and contribute
-    nothing instead of the NaN of ``exp(-inf - -inf)``; rows 1 to 3 come back NaN
-    throughout, as torch returns them.
+    In the special-value case the first two CTAs of row 0 hold only ``-inf`` and must
+    contribute nothing, not the NaN of ``exp(-inf - -inf)``.
     """
     x = _special_value_rows(shape, dtype) if special else _scaled_rows(shape, dtype)
     op = SoftmaxFwdOp(dim=-1)
@@ -534,13 +520,10 @@ def test_few_long_rows_across_a_cluster(shape: tuple, dtype, special: bool) -> N
 def test_long_rows_held_whole_across_a_cluster(shape: tuple, dtype, cluster: int) -> None:
     """Many 16-bit rows match torch, held whole in registers across a cluster.
 
-    SM90 is the first architecture with thread-block clusters, which the kernel launches.
-    The input takes ``_special_value_rows``: the first eighth of row 0 is ``-inf``, so where
-    that is a CTA's share its warps fold a ``-inf`` maximum and contribute nothing; rows 1
-    to 3 come back NaN throughout, as torch returns them. Row 4 lies wholly below -900, so
-    only its own maximum keeps its terms from flushing to zero. Row 5 lies near the type's
-    largest finite value; for bfloat16 its maximum times log2(e) is past the largest fp32.
-    Row 6 is one zero among ``-inf``: its sum is a single term, which the bias must raise.
+    Beyond ``_special_value_rows``: row 4 lies below -900, so only its own maximum keeps its
+    terms from flushing to zero; row 5 lies near the type's largest finite value, where a
+    bfloat16 maximum times log2(e) overflows fp32; row 6 is one zero among ``-inf``, a
+    single-term sum the exponent bias must raise.
     """
     x = _special_value_rows(shape, dtype)
     x[4] -= 1000

@@ -57,12 +57,10 @@ def make_sink_scale(scale, accum_dtype, block_rows, rows_per_head=0, head_group=
 def make_dense_sink_scale(scale, block_rows, head_of=None):
     """Merge a zero-value sink into a completed online softmax state.
 
-    The returned factor multiplies the ordinary attention output. Merging
-    requires the fully reduced row sum, so the sink is counted once per row.
-    Keep the row sum separate from the maximum so large logits cannot round it away.
-    ``scale`` converts the kernel's running maximum to base-2 logits. Row ``i`` takes the
-    sink of head ``head_base + i * head_stride``, or of ``head_of(i, head_base, head_stride)``
-    when given.
+    The returned factor multiplies the attention output; it needs the fully reduced row sum,
+    kept apart from the maximum so large logits cannot round it away. ``scale`` converts the
+    running maximum to base-2 logits. Row ``i`` takes the sink of head
+    ``head_base + i * head_stride``, or of ``head_of(i, head_base, head_stride)`` when given.
     """
 
     @T.macro
@@ -184,7 +182,7 @@ def make_ws_online_softmax(block_rows, block_cols):
 
 
 def make_add_partial_sums(block_rows, block_cols):
-    """Create a T.macro that adds a probability tile to per-thread partial row sums.
+    """A macro adding a probability tile to per-thread partial row sums.
 
     Column ``j`` of the ``[block_rows, 16]`` fragment ``lp`` sums score columns ``j``,
     ``j + 16``, ..., which the WGMMA accumulator layout keeps in one thread, so no step
@@ -204,12 +202,8 @@ def make_add_partial_sums(block_rows, block_cols):
 
 
 def make_apply_softcap(score_scale, softcap, accum_dtype, block_rows, block_cols):
-    """Create a T.macro that applies score softcap before online softmax.
-
-    The input score fragment contains raw QK scores plus mask entries. Valid
-    scores are transformed as ``softcap * tanh((score * score_scale) / softcap)``.
-    Masked ``-inf`` entries are preserved so they remain invisible to softmax.
-    """
+    """A macro mapping each raw score to ``softcap * tanh(score * score_scale / softcap)``,
+    keeping masked ``-inf`` entries."""
 
     @T.macro
     def apply_softcap(acc_s):
@@ -227,15 +221,7 @@ def make_apply_softcap(score_scale, softcap, accum_dtype, block_rows, block_cols
 
 
 def make_rescale(block_rows, head_dim):
-    """Create a reusable rescale T.macro for the output accumulator.
-
-    Args:
-        block_rows: Number of rows in the output accumulator
-        head_dim: Dimension of each head
-
-    Returns:
-        rescale: A T.macro that rescales acc_o by scores_scale
-    """
+    """A macro scaling each row of the ``[block_rows, head_dim]`` accumulator ``acc_o``."""
 
     @T.macro
     def rescale(acc_o, scores_scale):

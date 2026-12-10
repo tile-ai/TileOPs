@@ -180,12 +180,8 @@ class GDNCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class KDACall(CallSpec):
-    """One Kimi Delta Attention (KDA) call, with the recurrence semantics the op fixed.
-
-    Kimi Delta Attention is the gated delta rule whose decay is one log-space
-    value per key channel, so ``g`` is as wide as the state's key axis rather
-    than one number per head.
-    """
+    """One Kimi Delta Attention (KDA) call, with the recurrence semantics the op fixed: the
+    gated delta rule with one log-space decay per key channel."""
 
     batch: int = 0
     seq_len: int = 0
@@ -586,22 +582,9 @@ class KDAFwdInterface(KernelInterface):
             A_log: ``float32`` ``(value_heads,)``, passed exactly when
                 ``call.gate_in_kernel``.
             dt_bias: ``float32`` ``(value_heads * dim_k,)``, or ``None``.
-            state_indices: ``int32`` ``(n,)``, passed exactly when ``call.pooled``:
-                sequence ``i`` starts from ``initial_state[state_indices[i]]`` and its
-                final state is written back there. *initial_state* is then a pool of
-                states, one a slot, the slots other than -1 distinct across the call. Under
-                ``call.rollback`` it is ``(n, L)``, one slot a token: the state after token
-                ``t`` of sequence ``i`` is written to ``initial_state[state_indices[i, t]]``,
-                a sequence holding at most ``L`` tokens. A slot of -1 is never written; a
-                sequence starting from it has unspecified outputs and leaves unspecified
-                states in its other slots.
-            num_accepted_tokens: ``int32`` ``(n,)``, passed exactly when ``call.rollback``:
-                sequence ``i`` starts from ``initial_state[state_indices[i, a - 1]]``, ``a``
-                its entry, at least 1 and at most ``L``.
+            state_indices: As ``GDNFwdInterface.forward`` takes it.
+            num_accepted_tokens: As ``GDNFwdInterface.forward`` takes it.
 
         Returns:
-            ``(o, final_state)``: a new ``o`` shaped like *v* in ``call.dtype``, and
-            the ``float32`` state after the last step, laid out like
-            *initial_state*; under ``call.pooled``, *initial_state* itself, updated
-            in place.
+            As ``GDNFwdInterface.forward`` returns.
         """

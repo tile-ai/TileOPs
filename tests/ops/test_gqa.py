@@ -24,6 +24,7 @@ from workloads.attention.gqa.bwd import GQABwdCall, GQABwdWorkload
 from workloads.attention.gqa.dense import (
     GQADensePrefillWorkload,
     GQADenseWithLSECall,
+    dense_gqa_logits,
     dense_gqa_ref,
     dense_gqa_verification,
 )
@@ -2031,42 +2032,22 @@ def test_gqa_dense_with_lse_fwd_feeds_the_bwd(
     dim: int, is_causal: bool, sm_scale: float | None
 ) -> None:
     """GQADenseWithLSEFwdOp's ``o`` and natural-log ``lse`` go into GQADenseBwdOp as they
-    are, and the gradients are torch autograd's of the same attention."""
+    are, and the gradients are those of the same attention."""
     torch.manual_seed(0)
-    batch, seq_len, heads, heads_kv, dtype = 2, 256, 8, 2, torch.bfloat16
-    q = torch.randn(batch, seq_len, heads, dim, device=run_device(), dtype=dtype)
-    k = torch.randn(batch, seq_len, heads_kv, dim, device=run_device(), dtype=dtype)
-    v = torch.randn_like(k)
-    forward = GQADenseWithLSEFwdOp(is_causal=is_causal, sm_scale=sm_scale, target=BUILTIN)
-    o, lse = forward(q, k, v)
+    dtype = torch.bfloat16
+    workload = GQABwdWorkload(2, 8, 2, 256, dim, is_causal, dtype, sm_scale)
+    do, *qkv, _, _ = workload.gen_inputs()
+    q, k, v = (t.detach() for t in qkv)
+    o, lse = GQADenseWithLSEFwdOp(is_causal=is_causal, sm_scale=sm_scale, target=BUILTIN)(q, k, v)
+    options = dict(heads=8, heads_kv=2, is_causal=is_causal, sm_scale=sm_scale)
+    expected_lse = dense_gqa_logits(q, k, **options).logsumexp(-1)
+    torch.testing.assert_close(lse, expected_lse, atol=1e-3, rtol=1e-4)
+    compare_outputs(o, dense_gqa_ref(q, k, v, **options), dense_gqa_verification(dtype))
 
-    leaves = [t.float().requires_grad_() for t in (q, k, v)]
-    reference = torch.nn.functional.scaled_dot_product_attention(
-        *(t.transpose(1, 2) for t in leaves), is_causal=is_causal, scale=sm_scale, enable_gqa=True
-    ).transpose(1, 2)
-    scores = (
-        leaves[0].detach().transpose(1, 2)
-        @ leaves[1].detach().repeat_interleave(heads // heads_kv, dim=2).permute(0, 2, 3, 1)
-        * (dim**-0.5 if sm_scale is None else sm_scale)
-    )
-    if is_causal:
-        scores = scores.masked_fill(
-            torch.ones(seq_len, seq_len, dtype=torch.bool, device=run_device()).triu(1),
-            float("-inf"),
-        )
-    torch.testing.assert_close(lse, scores.logsumexp(-1), atol=1e-3, rtol=1e-4)
-    compare_outputs(o, reference.detach().to(dtype), dense_gqa_verification(dtype))
-
-    do = torch.randn_like(o)
-    dq, dk, dv = GQADenseBwdOp(is_causal=is_causal, sm_scale=sm_scale, target=BUILTIN)(
+    grads = GQADenseBwdOp(is_causal=is_causal, sm_scale=sm_scale, target=BUILTIN)(
         do, q, k, v, o, lse
     )
-    reference.backward(do.float())
-    tolerance = GQABwdWorkload(batch, heads, heads_kv, seq_len, dim, is_causal, dtype).verification(
-        do
-    )
-    for got, leaf in zip((dq, dk, dv), leaves, strict=True):
-        compare_outputs(got, leaf.grad.to(dtype), tolerance)
+    compare_outputs(grads, workload.ref_program(do, q, k, v, o, lse), workload.verification(do))
 
 
 @pytest.mark.in_tree_kernels

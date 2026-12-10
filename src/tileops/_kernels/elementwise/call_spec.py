@@ -1,10 +1,4 @@
-"""The elementwise kernel interfaces and the call specs they take.
-
-The family's programs are built from an element count, or from the two operand shapes a
-broadcast coalesces, plus the element type and the scalar parameters the op bakes into the
-body. A call spec holds those facts; an interface publishes the tensors one program is
-handed and what it returns.
-"""
+"""The elementwise kernel interfaces and the call specs they take."""
 
 from __future__ import annotations
 
@@ -80,11 +74,7 @@ class ElementwiseCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class BroadcastCall(CallSpec):
-    """A binary elementwise call: the two operand shapes as the manifest declares them.
-
-    The shapes broadcast against each other under the PyTorch rules; coalescing them into
-    a loop nest is the implementation's own work, so both shapes are facts of the call.
-    """
+    """A binary elementwise call: the two operand shapes, broadcast under the PyTorch rules."""
 
     a_shape: tuple[int, ...] = ()
     b_shape: tuple[int, ...] = ()
@@ -182,8 +172,7 @@ class NanToNumCall(ElementwiseCall):
     """A nan_to_num call.
 
     ``posinf`` and ``neginf`` are ``None`` where the op left them unset, which stands for
-    the largest and smallest finite value of ``dtype``; resolving them is the
-    implementation's, since it is the one that knows what it bakes into the body.
+    the largest and smallest finite value of ``dtype``.
     """
 
     nan: float = 0.0
@@ -244,12 +233,7 @@ class SinusoidalCall(CallSpec):
 
 
 class UnaryElementwiseFwdInterface(KernelInterface):
-    """One tensor in, one tensor of the same shape and element type out.
-
-    Every unary program of the family whose body needs nothing but the element type: the
-    exp/log/root/rounding/trigonometry set, the parameter-free activations, the bitwise
-    negation.
-    """
+    """One tensor in, one tensor of the same shape and element type out."""
 
     request = ElementwiseCall
 
@@ -259,8 +243,7 @@ class UnaryElementwiseFwdInterface(KernelInterface):
 
         Args:
             input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``,
-                contiguous in whatever shape the caller passed. The op makes it contiguous
-                before the call.
+                contiguous in whatever shape the caller passed.
 
         Returns:
             A new contiguous tensor on ``call.device``, shaped and typed as *input*.
@@ -767,9 +750,7 @@ class DropoutFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.count,)`` in ``call.dtype`` on ``call.device``,
-                contiguous. The op passes a flat contiguous view of the caller's tensor and
-                restores its shape outside the kernel, so an implementation sees one run of
-                elements and no stride.
+                contiguous.
             seed: The Philox seed, a signed 64-bit integer.
             offset: The Philox offset, a non-negative multiple of 4 below ``2**63``.
 

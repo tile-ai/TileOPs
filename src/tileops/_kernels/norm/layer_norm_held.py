@@ -563,10 +563,6 @@ class _LayerNormKernelBase(Kernel):
         return identity, lambda: cls(*identity)
 
     def __init__(self, N: int, eps: float, dtype: torch.dtype):
-        """Build for a hidden size and dtype.
-
-        The program for a given row count is compiled on the first launch with that row count.
-        """
         super().__init__()
         self.N = N
         self.eps = eps
@@ -769,15 +765,6 @@ class FusedAddLayerNormHeldKernel(_HeldLayerNormKernel, FusedAddLayerNormFwdInte
     ) -> list[torch.Tensor]:
         """Run fused add + LayerNorm over the trailing ``N`` elements.
 
-        Args:
-            x: Input whose trailing axis is ``N``, on a CUDA device.
-            residual: Residual shaped like *x*, on the same device.
-            weight: Affine scale holding ``N`` elements, on the same device.
-            bias: Affine shift holding ``N`` elements, on the same device.
-
-        Returns:
-            ``[y, residual_out]``, both shaped like *x*.
-
         Raises:
             ValueError: An input is not on a CUDA device.
         """
@@ -810,14 +797,6 @@ class LayerNormHeldKernel(_HeldLayerNormKernel, LayerNormFwdInterface):
     ) -> torch.Tensor:
         """Normalize ``x`` over its trailing ``N`` elements.
 
-        Args:
-            x: Input whose trailing axes multiply to ``N``, contiguous, on a CUDA device.
-            weight: Affine scale holding ``N`` elements, or ``None`` to scale by one.
-            bias: Affine shift holding ``N`` elements, or ``None`` to shift by zero.
-
-        Returns:
-            Tensor shaped like *x*.
-
         Raises:
             ValueError: An input is not on a CUDA device.
         """
@@ -849,15 +828,6 @@ class AdaLayerNormHeldKernel(_HeldLayerNormKernel, AdaLayerNormFwdInterface):
         gate: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Normalize and modulate ``x`` over its trailing ``N`` elements.
-
-        Args:
-            x: Input whose trailing axis is ``N``, contiguous, on a CUDA device.
-            scale: Per-element scale shaped like *x*.
-            shift: Per-element shift shaped like *x*.
-            gate: Per-element gate shaped like *x*, for the gated variant only.
-
-        Returns:
-            Tensor shaped like *x*.
 
         Raises:
             ValueError: An input is not on a CUDA device, or the gate does not match the

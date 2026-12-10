@@ -37,13 +37,8 @@ def erf(x, out_dtype):
     ``fminf``/``fmaxf``, which return their non-NaN operand, so one select on the
     argument restores it.
 
-    Args:
-        x: The argument. Any float dtype; promoted to float32 before evaluation.
-        out_dtype: The dtype the caller stores the result in. It selects the
-            evaluation, not the return dtype.
-
-    Returns:
-        erf(x) in float32.
+    *out_dtype* is the dtype the caller stores the result in; it selects the evaluation,
+    not the return dtype.
     """
 
     def _clamped_polynomial(wide):
@@ -73,24 +68,11 @@ def gelu(x, out_dtype):
     """Element-wise GELU(x) = x / 2 * (1 + erf(x / sqrt(2))), evaluated and returned in float32.
 
     The polynomial is ``erf``'s with its argument scaled to s = clamp(x / (sqrt(2) *
-    _CLAMP), -1, 1) by one multiply and ``_CLAMP`` folded into the coefficients, so
-    that erf = s * P(1 - s**2) and P(0) rounds to 1.0. The result's dependent chain
-    is five instructions shorter than ``x / 2 * (1 + erf(x / sqrt(2), out_dtype))``:
-
-    - the two argument scales are one multiply;
-    - ``1 + s * P`` contracts into the last FMA;
-    - no NaN select: the clamp takes a NaN to -1, and the x / 2 factor carries the
-      NaN into the result;
-    - one clip side: s * P overshoots 1 by up to 3.2e-6 short of the clamp, which
-      only matters where 1 + erf would turn negative and flip a negative x's sign.
-
-    Args:
-        x: The argument. Any float dtype; promoted to float32 before evaluation.
-        out_dtype: The dtype the caller stores the result in. It selects the
-            evaluation, not the return dtype.
-
-    Returns:
-        GELU(x) in float32.
+    _CLAMP), -1, 1) and ``_CLAMP`` folded into the coefficients, so erf = s * P(1 - s**2).
+    It needs no NaN select: the clamp takes a NaN to -1, and the x / 2 factor carries the
+    NaN into the result. Only the lower clip is kept: s * P overshoots 1 by up to 3.2e-6,
+    which only matters where 1 + erf would turn negative. *out_dtype* selects the
+    evaluation, as in ``erf``.
     """
     inv_sqrt2 = 0.7071067811865476  # erf takes x / sqrt(2)
     wide = T.cast(x, "float32")

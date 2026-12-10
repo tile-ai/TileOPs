@@ -10,13 +10,8 @@ Two modes, selected by ``--tileops-warmup``:
   - Force autotuner cache miss so it re-tunes on a quiet GPU
   - Correct results overwrite the noisy parallel cache
 
-The validation pass fixes a subtle issue: parallel warmup runs multiple
-workers on one GPU, so autotuner latency measurements are inflated by
-contention.  The cached "best config" may not be optimal under serial
-execution.  Validation re-profiles all configs with exclusive GPU access
-and overwrites any misselected entries.  Compilation is instant (`.so`
-cache hit from warmup), so only profiling runs — typically a few seconds
-per kernel.
+Parallel warmup shares one GPU among workers, so its tuning readings are inflated by
+contention; validation re-profiles every config with the GPU to itself.
 """
 
 import concurrent.futures

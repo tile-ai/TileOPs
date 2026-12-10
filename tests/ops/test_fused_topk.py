@@ -40,7 +40,7 @@ class FusedTopKFixture(FixtureBase):
                     marks=pytest.mark.smoke,
                     id="smoke-softmax-fp16",
                 ),
-                # E not divisible by 32 — exercises padding path (expert_idx >= num_experts)
+                # E off a multiple of 32: padded slots.
                 pytest.param(
                     32,
                     100,

@@ -1,13 +1,4 @@
-"""MoE token-to-expert alignment kernel.
-
-Every program returns the same three tensors:
-
-  sorted_token_ids  [max_num_tokens_padded]  - route indices grouped by expert, each expert's
-                                               routes first in its range, numel elsewhere
-  expert_ids        [num_blocks]             - the expert of each block of the padded length,
-                                               num_experts past it
-  num_tokens_post_pad [1]                   - total padded route count
-"""
+"""MoE token-to-expert alignment kernel."""
 
 import math
 
@@ -434,20 +425,7 @@ def _make_sparse_routes_kernel(numel: int, num_experts: int):
 
 
 class MoEPermuteAlignKernel(Kernel, PermuteAlignFwdInterface):
-    """MoE token permutation and alignment kernel.
-
-    Converts ``topk_ids`` into the three index arrays required by MoE grouped GEMM.
-
-    Args:
-        call: The call: ``num_routes`` (``total_tokens * top_k``), ``num_experts`` and
-            ``block_size``, the GEMM tile height.
-
-    Example:
-        ```python linenums="1"
-        kernel = MoEPermuteAlignKernel(PermuteAlignCall(num_routes=32, num_experts=8, block_size=16))
-        sorted_ids, expert_ids, num_post_pad = kernel(topk_ids)
-        ```
-    """
+    """MoE token permutation and alignment kernel."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
@@ -497,16 +475,7 @@ class MoEPermuteAlignKernel(Kernel, PermuteAlignFwdInterface):
         return {"threads": MAX_BLOCK_THREADS}
 
     def forward(self, topk_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run the alignment kernel.
-
-        Args:
-            topk_ids: [total_tokens, top_k] int32 tensor of expert indices (0-indexed).
-
-        Returns:
-            sorted_token_ids: [max_num_tokens_padded] int32
-            expert_ids:       [num_blocks] int32
-            num_tokens_post_pad: [1] int32
-        """
+        """Run the alignment kernel."""
         self._require_devices(topk_ids=topk_ids)
 
         flat = topk_ids.flatten().contiguous()

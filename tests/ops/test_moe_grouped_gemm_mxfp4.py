@@ -568,11 +568,16 @@ def test_mxfp4_grouped_gemm_decodes_aligned_rows_into_shared_memory(
 
 
 PREFILL_SIZES = {
+    # 32- to 128-token tasks of 128-row tiles, an empty expert, runs over two and three tiles.
     "sizes": SIZES,
+    # 3 rows under each multiple of 16 up to 128, and 300 rows over three tiles.
     "tile-128": [16 * w - 3 for w in range(1, 9)] + [0, 300],
+    # 16- and 32-token tasks, and 40 rows over two tiles.
     "tile-32": [5, 13, 30, 0, 9, 40, 16, 7],
+    # 16- to 64-token tasks of 64-row tiles (40 rows take three 16-row boxes).
     "tile-64": [20, 50, 40, 3, 0, 70, 24],
     "wide-32": WIDE_SIZES,
+    # tile-64's runs over 147 experts, on 256-row weight tiles.
     "wide-64": [20, 50, 40, 3, 70, 0, 24] * 21,
 }
 
@@ -645,20 +650,10 @@ def test_mxfp4_grouped_gemm_prefill_runs_tasks_of_every_width(
     sizes: str, metadata_kind: str, n: int, k: int, tile: tuple[int, int]
 ) -> None:
     """Tight runs of more than four rows an expert under e8m0 scales, K a multiple of 2048,
-    take the prefill program on row tiles holding twice the mean run: each task contracts its
-    rows rounded up to a quarter of the tile (16 tokens on 32-row tiles), which the producer
-    loads in 16-row boxes, and stores only its own rows, so tasks of every width, runs over
-    several row tiles and an empty expert match the reference and leave the next expert's rows
-    as they are. ``sizes`` (``SIZES``, mean 82): 32-, 64-, 96- and 128-token tasks of 128-row
-    tiles, an empty expert and runs over two and three tiles; ``tile-128``: 3 rows under each
-    multiple of 16 up to 128 (every 32-token width and rows within one), an empty expert and
-    300 rows over three tiles (mean 85); ``tile-32``: 16- and 32-token tasks and 40 rows over
-    two tiles (mean 15); ``tile-64``: 16-, 32-, 48- and 64-token tasks of 64-row tiles (40 rows
-    take the 48-token width and three 16-row boxes), a run over two tiles (mean 30) and a last
-    weight tile holding 72 of N's columns; ``wide-32``: 16- and 32-token tasks, a run over two
-    tiles and empty experts over 136 experts (mean 14), and at N = 200 a last 64-row block
-    holding 8 of N's columns; ``wide-64``: ``tile-64``'s runs, reordered, over 147 experts; their
-    256-row weight tiles, two 64-row blocks a warp-group, give every SM a task."""
+    take the prefill program on row tiles holding twice the mean run. Each task contracts its
+    rows rounded up to a quarter of the tile (16 tokens on 32-row tiles) and stores only its
+    own rows, so tasks of every width, runs over several row tiles and an empty expert match
+    the reference and leave the next expert's rows as they are."""
     layout = contiguous_layout("tight", metadata_kind)
     workload = _contiguous_workload(layout, PREFILL_SIZES[sizes], N=n, K=k)
     inputs = workload.gen_inputs()
@@ -698,15 +693,9 @@ def _tight_kernel(
 def test_mxfp4_grouped_gemm_takes_the_prefill_program_past_four_rows_an_expert() -> None:
     """Up to four rows an expert on average (decode) a tight launch runs the config's program;
     past that, the prefill program on the shortest of 32-, 64- and 128-row tiles holding twice
-    the mean run, on the deepest ring that fits, divides the K steps, keeps a quarter of them
-    and unrolls at most 16 steps over the tile's widths: the tile's bounds at 16 and 32 rows
-    an expert, and the down projection's 16 steps. Its weight tile is 256 rows where a step's
-    accumulator set and the second block's task accumulators fit 64 registers (32- and 64-row
-    tiles), 256-row tiles pad N no further than 128-row ones and give every SM a task, and
-    their ring holds as many weight bytes as a 128-row tile's; else 128. Float32 scales, and K
-    off a multiple of 2048, keep the config's program. The kernel keys its entry on the call
-    without its rows, so one tuned entry serves the launches of every row count it takes, and
-    its config does not reach the prefill plan."""
+    the mean run, with 256-row weight tiles where they fit and give every SM a task, else 128.
+    Float32 scales, and K off a multiple of 2048, keep the config's program. One tuned entry
+    serves every row count, and its config does not reach the prefill plan."""
     kernel, down = _tight_kernel(), _tight_kernel(k=2048)
     assert kernel.prefill_tile(4 * 256) is None
     assert kernel.prefill_tile(4 * 256 + 1) == (32, 256, 4)

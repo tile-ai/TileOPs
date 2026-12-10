@@ -1,8 +1,4 @@
-"""Where a measurement goes: the run's records, and the markdown report.
-
-Holds no opinion on how a number was produced -- it is handed results and turns them
-into the report a run leaves behind.
-"""
+"""Where a measurement goes: the run's records, and the markdown report."""
 
 import logging
 import subprocess
@@ -90,7 +86,6 @@ def _get_env_metadata() -> list[str]:
 class BenchmarkReport:
     """Collects benchmark results and dumps a markdown report.
 
-    All methods are static — use as BenchmarkReport.record(...).
     Call clear() at session start, dump() at session end.
     """
 

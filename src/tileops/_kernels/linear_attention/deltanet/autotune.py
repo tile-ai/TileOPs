@@ -1,9 +1,7 @@
 """Autotune sweep for the chunked delta-rule forward kernel.
 
-The DeltaNet forward runs as three sub-kernels — the fused w/u preparation, the
-state recurrence, and the output projection — and each sub-kernel carries its own
-launch config. The sweep tunes them independently and
-merges the winners into the single flat config the wrapped kernel reads.
+The forward's three sub-kernels (w/u preparation, state recurrence, output projection) are
+tuned independently and their winners merged into the one flat config the kernel reads.
 """
 
 import itertools
@@ -49,12 +47,7 @@ def chunk_gemm_configs(
 ) -> tuple[tuple[dict[str, int], ...], tuple[dict[str, int], ...]]:
     """Preparation and output launches, each narrowed by ``gemm_threads`` over its GEMM outputs.
 
-    Args:
-        chunk_size: Chunk length.
-        dim_v: Value dimension.
-        dim_k: Key dimension.
-        wgmma: Whether the target lowers the gemms to WGMMA.
-        walk: Whether the preparation also writes the state walk's operands.
+    *walk* is whether the preparation also writes the state walk's operands.
     """
     c, k, v = chunk_size, dim_k, dim_v
     fused = [(c, c), (c, k), (c, v)] + ([(k, k), (k, v)] if walk else [])
@@ -65,13 +58,9 @@ def chunk_gemm_configs(
 
 
 def h_block_v_candidates(dim_v: int) -> tuple[int, ...]:
-    """Return the recurrence V-tile widths worth offering at this dimension.
+    """The recurrence V-tile widths ``resolve_block_v`` admits at *dim_v*, one per resolved tile.
 
-    The widths ``resolve_block_v`` admits, one per resolved tile. Whether a width compiles is
-    known only once it is built, so the sweep drops a width that fails.
-
-    Args:
-        dim_v: Value dimension.
+    Whether a width compiles is known only once it is built, so the sweep drops one that fails.
     """
     buildable = []
     resolved = set()
@@ -101,15 +90,8 @@ def _require_h_block_v_candidates(dim_v: int) -> tuple[int, ...]:
 
 
 def default_h_block_v(dim_v: int, chunk_size: int) -> int:
-    """Return the V-tile width the recurrence runs with when it is not tuned.
-
-    The narrowest admissible tiled width, since tiling keeps the recurrence's
-    state in shared memory; short chunks take none. Drawn from the candidates
-    so the untuned config stays inside the declared set.
-
-    Args:
-        dim_v: Value dimension.
-        chunk_size: Chunk length.
+    """The untuned recurrence V-tile width: the narrowest admissible tiled one, since tiling
+    keeps the state in shared memory; short chunks take none.
 
     Raises:
         ValueError: if no V-tile width is admissible at *dim_v*.
@@ -136,16 +118,7 @@ def _recurrence_configs(
 def delta_rule_fwd_autotune_configs(
     dim_v: int, chunk_size: int, dim_k: int, wgmma: bool
 ) -> list[dict[str, int]]:
-    """Return every merged config the sweep can select at this value dimension.
-
-    The three sub-kernels are tuned independently, so the reachable set is their
-    product; ``request_tune()`` reaches ``autotune`` only when it is declared.
-
-    Args:
-        dim_v: Value dimension.
-        chunk_size: Chunk length.
-        dim_k: Key dimension.
-        wgmma: Whether the target lowers the gemms to WGMMA.
+    """Every merged config the sweep can select: the product of the three sub-kernels' sets.
 
     Raises:
         ValueError: if no V-tile width is admissible at *dim_v*.
@@ -169,15 +142,7 @@ def delta_rule_fwd_autotune_configs(
 
 
 def default_h_threads(dim_v: int, block_v: int, chunk_size: int, dim_k: int, wgmma: bool) -> int:
-    """Return the widest recurrence launch ``gemm_threads`` admits for this V tile.
-
-    Args:
-        dim_v: Value dimension.
-        block_v: V-tile width, as ``default_h_block_v`` returns it.
-        chunk_size: Chunk length.
-        dim_k: Key dimension.
-        wgmma: Whether the target lowers the gemms to WGMMA.
-    """
+    """The widest recurrence launch ``gemm_threads`` admits for this V tile."""
     configs = _recurrence_configs(dim_v, block_v, chunk_size, dim_k, wgmma)
     return max(c["threads"] for c in configs)
 
@@ -226,12 +191,9 @@ def tune_delta_rule_fwd(
     ) -> tuple[dict[str, int] | None, float | None]:
         """Sweep one sub-kernel and return its ``(winning config, latency)``.
 
-        *untuned* is the sub-kernel's launch config in the untuned kernel, which
-        the sweep times among *configs*; ``None`` where the untuned kernel does not
-        build this sub-kernel.
-
-        Either element is ``None`` when the seeded parameters read as already tuned and
-        the autotuner compiles without timing. A sweep in which no candidate compiles raises.
+        *untuned* is the sub-kernel's untuned launch, timed among *configs*, or ``None`` where
+        the untuned kernel does not build it. Either element is ``None`` when the autotuner
+        compiles without timing.
         """
         # supply_prog=None: a whole-kernel supplier is written against the forward's inputs.
         # The candidates are copied because the autotuner may annotate the shared
@@ -257,15 +219,10 @@ def tune_delta_rule_fwd(
         return config, latency
 
     def _summarize(exc: Exception) -> str:
-        """Return a bounded one-line form of *exc*.
-
-        The label beside it names the width; the text is bounded because it may be a whole
-        compiler log.
-        """
+        """A one-line form of *exc*, bounded because it may be a whole compiler log."""
         return f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}"
 
     def _tuned_value(config: dict[str, int] | None, key: str, fallback: Any) -> Any:
-        """Return the tuned value for *key*, or *fallback* if the sweep found none."""
         if config is None or config.get(key) is None:
             return fallback
         return config[key]

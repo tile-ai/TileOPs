@@ -17,8 +17,7 @@ class WhereFwdOp(Op):
 
     Conforms to ``torch.where(condition, input, other)``: ``condition`` is a
     bool tensor and ``input`` / ``other`` may broadcast with each other and
-    with ``condition`` to produce the output. The three operand shapes arrive with
-    the tensors; broadcasting them is the kernel's business.
+    with ``condition`` to produce the output.
     """
 
     kernel_types = {"where": WhereFwdKernel}

@@ -30,12 +30,7 @@ def _under_repo_tests(item: pytest.Item) -> bool:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register the opt-in in-kernel timeline-trace flag.
-
-    Off by default: when ``--trace-kernel`` is absent the process-local trace
-    switch stays off, so kernels build untraced and normal runs are zero cost.
-    (``--trace`` itself is reserved by pytest for its pdb tracer.)
-    """
+    """Register the opt-in ``--trace-kernel`` flag (pytest reserves ``--trace``)."""
     parser.addoption(
         "--trace-kernel",
         action="store_true",
@@ -58,13 +53,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
-    """Flip the in-process trace switch on when ``--trace-kernel`` is passed.
-
-    Runs once at startup, before any kernel is built, so the traced build is the
-    one that gets cached. No environment variable is involved — the switch lives
-    in this pytest process only. Runs after the root conftest pins the target, and
-    records it as the run's target.
-    """
+    """Turn tracing on for ``--trace-kernel`` before any kernel is built, and record the
+    target the root conftest pinned as the run's target."""
     if config.getoption("--trace-kernel"):
         from tileops.trace import trace
 
@@ -130,16 +120,12 @@ def dlpack_device(device_beside_cpu: torch.device) -> torch.device:
 
 @pytest.fixture
 def isolated_dynamo():
-    """Reset torch._dynamo state around a test that calls ``torch.compile``.
+    """Reset torch._dynamo state around a test that calls ``torch.compile``; skip where
+    Inductor cannot compile for the run device.
 
-    Dynamo's recompile cache is keyed per code object, and every
-    ``torch.compile``-d plain callable (any non-``nn.Module``, e.g. a TileOps
-    ``Op`` instance) shares torch's single wrapper frame. Each compiled op
-    instance therefore consumes one slot of that frame's shared
-    ``cache_size_limit`` (default 8) for the whole pytest process, so compile
-    tests pollute each other's cache and later ``fullgraph=True`` tests fail
-    with ``FailOnRecompileLimitHit``. Request this fixture from every test
-    that calls ``torch.compile``. It skips where Inductor cannot compile for the run device.
+    Every compiled ``Op`` instance takes a slot of one shared wrapper frame's
+    ``cache_size_limit``, so without a reset later ``fullgraph=True`` tests fail with
+    ``FailOnRecompileLimitHit``.
     """
     reason = torch_compile_unavailable(torch.device(run_device()))
     if reason is not None:
@@ -346,12 +332,8 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """On the architecture a marker names, a skipped test with that marker is a failed run.
 
-    The mark exists because the path is selected on that architecture. On the hardware it
-    needs, skipping it would leave the only evidence for that path unexercised while the
-    run still reported green. A skip at collection, in a fixture or in the test body all
-    count; an unvalidated test does not. Deselecting the mark outright (``-m "not sm90"``)
-    is not covered, and is not meant to be — that is the operator saying which tests to run,
-    not a run losing its evidence.
+    A skip at collection, in a fixture or in the body counts; an unvalidated test and a
+    deselected mark (``-m "not sm90"``) do not.
     """
     capability = _run_capability()
     for marker, skipped in _arch_skipped.items():
@@ -428,12 +410,10 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         non_xfail_items = [item for item in group if item.get_closest_marker("xfail") is None]
         smoke_items = [item for item in group if item.get_closest_marker("smoke") is not None]
 
-        # Smoke cases must never be xfail (checked before tune gate)
         for item in smoke_items:
             if item.get_closest_marker("xfail") is not None:
                 marker_errors.append(f"{item.nodeid}: smoke cases must not be xfail")
 
-        # For count and ordering checks, only consider non-xfail smoke cases
         valid_smoke_items = [
             item for item in smoke_items if item.get_closest_marker("xfail") is None
         ]
@@ -444,7 +424,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                     f"{non_xfail_items[0].nodeid}: each test must have at least one smoke case"
                 )
             else:
-                # All smoke cases must appear as the first N non-xfail items
                 expected_smoke = non_xfail_items[: len(valid_smoke_items)]
                 if valid_smoke_items != expected_smoke:
                     marker_errors.append(
@@ -579,13 +558,8 @@ def pytest_collection_finish(session: pytest.Session) -> None:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item):
-    """Record what check() ran and what it measured.
-
-    The op a test establishes something about is read off the Op that check()
-    ran. A test declares it instead only where that object cannot name one: a
-    kernel several ops register, or a compiled callable, which keeps no handle
-    on the Op it wraps.
-    """
+    """Record the op check() ran and what it measured; a test declares the op only where
+    that object cannot name one."""
     yield
     op_name = getattr(_check_result, "op_name", None)
     if op_name:

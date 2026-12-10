@@ -132,8 +132,7 @@ def _mean_pooling_kernel(call: MeanPoolingCall, dtype: str, accum_dtype: str) ->
                         start_token = offsets[seq_id] + local_chunk_id * chunk_size
                         end_token = T.min(start_token + chunk_size, offsets[seq_id + 1])
 
-                    # The chunk's own token count bounds the loop; predicating each row
-                    # of a `chunk_size` walk instead is slower.
+                    # The chunk's own token count bounds the loop.
                     for s in T.serial(end_token - start_token):
                         for j in T.Parallel(bwidth):
                             if in_width(start_col + j):

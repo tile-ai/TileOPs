@@ -10,7 +10,7 @@ from tests.workload_test_base import FixtureBase, check
 from tileops._ops.reduction.vector_norm import VectorNormFwdOp
 from workloads.device import run_device
 from workloads.numerics import compare_outputs
-from workloads.reduction import VectorNormCase, vector_norm_verification
+from workloads.reduction import VectorNormCase, reduction_reference, vector_norm_verification
 
 _ORD_MAP = {"l1": 1, "l2": 2, "inf": math.inf}
 
@@ -86,7 +86,7 @@ def test_inf_nan_propagation(m: int, n: int, dtype: torch.dtype) -> None:
     x[1, -1] = float("nan")
 
     y = _make_op("inf")(x)
-    ref = torch.linalg.vector_norm(x.float(), ord=math.inf, dim=-1).to(dtype)
+    ref = reduction_reference("VectorNormFwdOp", x, {"ord": math.inf, "dim": -1})
 
     assert y[0].isnan().item(), f"Row 0 should be NaN, got {y[0]}"
     assert y[1].isnan().item(), f"Row 1 should be NaN, got {y[1]}"
@@ -152,5 +152,5 @@ def test_inf_norm_edge_axes_carries_nan(lead: int) -> None:
     x = torch.randn(lead, 24, 2048, dtype=torch.float16, device=run_device())
     x[lead - 1, 7, 2047] = float("nan")
     y = _make_op("inf", dim=[0, 2])(x)
-    ref = torch.linalg.vector_norm(x, torch.inf, (0, 2))
+    ref = reduction_reference("VectorNormFwdOp", x, {"ord": math.inf, "dim": (0, 2)})
     assert torch.equal(y.isnan(), ref.isnan())

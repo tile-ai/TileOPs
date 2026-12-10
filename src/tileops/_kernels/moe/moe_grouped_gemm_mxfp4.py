@@ -251,17 +251,9 @@ def _moe_grouped_gemm_mxfp4_kernel(
     next expert's rows. N tails and all output stores are bounded.
 
     ``prefill`` builds the program of tight rows under e8m0 scales whose code tables come by
-    TMA (``MoEGroupedGEMMMXFP4Kernel.prefill_tile``): a task folds when its weight rows and its
-    rows' token codes pass ``mxfp4_rows_ref_shared`` and ``mxfp4_token_table``; its steps then
-    carry each weight row's scales relative to the row's reference and are promoted under the
-    token table's scales alone, and each row is scaled by its reference after the last step.
-    Producer warps 1 and 2 fill each task's token table once its code tables land, the floats
-    of a step a row of four lane-quad runs (``_token_run``); they vote on its token codes at
-    named barrier 15 and store the vote by ``mxfp4_store_flag``, since a TileLang shared store
-    gets the storage-sync pass's block-wide bar.sync, which the other roles never reach. The
-    math threads release a token table with its code tables. The producer loads a task's rows
-    up to its WGMMA width (``_prefill_widths``) in boxes of 16 rows, and the math threads run
-    one K loop a width.
+    TMA (``MoEGroupedGEMMMXFP4Kernel.prefill_tile``). Producer warps 1 and 2 fill each task's
+    token table and store their vote on its codes by ``mxfp4_store_flag``: a TileLang shared
+    store gets the storage-sync pass's block-wide bar.sync, which the other roles never reach.
     """
     cur_g = CURSOR.g
     accum_dtype = "float"
@@ -1791,12 +1783,9 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
     average (a prefill) runs the prefill program instead, on the plan ``prefill_tile`` picks
     from its rows, which tuning does not reach.
     A task there folds when each of its weight rows' codes lie in [64, 190] and span at most
-    eleven binades over K and each token code of its own rows is 0 or lies in [64, 190]: its
-    sub-blocks carry their scales relative to their row's largest code less six, each step is
-    added under its token scales alone, and each row is scaled by its reference after the last
-    step; its WGMMAs cover its rows rounded up to a quarter of the row tile, or to 16 tokens
-    on 32-row tiles. Another task contracts sub-block by sub-block, its products split into
-    mantissa and exponent. Its weight tile is ``prefill_tile``'s.
+    eleven binades over K and each token code of its own rows is 0 or lies in [64, 190];
+    another task contracts sub-block by sub-block, its products split into mantissa and
+    exponent.
     """
 
     supported_archs: list[int] = [90]
@@ -1993,36 +1982,16 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
         or ``None`` when the launch runs ``config``'s program.
 
         Tight rows under e8m0 scales whose code tables come by TMA take it past
-        ``_PREFILL_ROWS`` rows an expert on average; decode-sized launches, up to that, keep the
-        config's program. Its row tile is the shortest of ``_PREFILL_BLOCK_M`` that holds twice
-        the mean rows an expert, the rule ``default_tile`` applies to masked slabs: routing
-        skews the rows, so the busiest experts run well past the mean. Its ring is the deepest
-        that fits and divides the K steps (its slots are compile-time), within two bounds:
+        ``_PREFILL_ROWS`` rows an expert on average. Its row tile is the shortest of
+        ``_PREFILL_BLOCK_M`` that holds twice the mean rows an expert, since routing skews the
+        rows. Its ring is the deepest that fits and divides the K steps, no deeper than a
+        quarter of them, with the tile's unrolled width loops holding at most 16 steps. Its
+        weight tile is the wide one of ``_PREFILL_BLOCK_N`` only when the accumulators fit
+        ``_ACCUMULATOR_REGS``, the wide tiles pad N no further, every SM still gets a task and
+        the wide ring holds as many weight bytes as the narrow one.
 
-        - No deeper than a quarter of the steps. Every CTA fills its ring at once when its first
-          task starts, so a deeper ring puts the first step behind more loads in flight, and
-          holds stages a task of few steps cannot keep busy.
-        - Shallow enough that the tile's width loops, each unrolled by the depth, hold at most
-          16 steps between them. Each width loop is its own copy of the unrolled body, so a
-          longer unroll grows the code the instruction cache must hold and the registers ptxas
-          must find beside the WGMMAs' accumulators.
-
-        Its weight tile is the wide one of ``_PREFILL_BLOCK_N``, each math warp-group running
-        two 64-row blocks one after another, when all of these hold, else the narrow one:
-
-        - A step's accumulator set and the second block's task accumulators fit
-          ``_ACCUMULATOR_REGS``.
-        - The wide tiles pad N no further than the narrow ones.
-        - The experts' wide weight tiles still give every SM a task.
-        - The wide tile's deepest ring holds as many weight bytes as the narrow tile's.
-
-        A wide task's walk, scale scan, vote and output store cover twice the weights, and each
-        ring stage carries twice the weight bytes.
-
-        ``_prefill_tiles`` keeps each row tile's.
-
-        The plan follows each launch's rows, which the entry's key drops, so tuning, which sets
-        the entry's ``config``, does not reach it.
+        The plan follows each launch's rows, which the entry's key drops, so tuning does not
+        reach it.
         """
         call = self.call
         if (

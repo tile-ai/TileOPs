@@ -22,27 +22,9 @@ __all__ = ["GDNFwdOp"]
 class GDNFwdOp(_GatedDeltaRuleFwdOp):
     """Gated DeltaNet (GDN) inference forward; updates a state pool in place given slot indices.
 
-    ``q`` and ``k`` use ``[B, T, H, K]``. ``v``, ``g``, ``beta`` and the
-    output use ``HV`` recurrent heads, where ``HV`` is a multiple of ``H``.
-    The recurrent state is always FP32. It is key-major ``[N, HV, K, V]`` by
-    default and value-major ``[N, HV, V, K]`` when ``state_v_first=True``.
-    For equal-length inputs, ``N == B``. Passing ``cu_seqlens`` selects packed
-    varlen mode: the token tensors have ``B == 1`` and ``N`` is the number of
-    packed sequences.
-
-    By default, ``g`` contains the precomputed log-space decay and ``beta``
-    contains the post-sigmoid update strength. ``use_gate_in_kernel=True``
-    instead treats ``g`` as the raw gate and requires ``A_log`` and
-    ``dt_bias``; ``use_beta_sigmoid_in_kernel=True`` treats ``beta`` as raw
-    logits. With ``allow_neg_eigval=True``, the beta transform is
-    ``2 * sigmoid(beta)`` rather than ``sigmoid(beta)``.
-
-    One interface covers prefill and decode, and always returns
-    ``(o, final_state)``. This intentionally pins FLA's
-    ``output_final_state=True`` because inference callers need the state to
-    continue recurrence. The target callable selects the execution path from
-    the current inputs; in particular, ``T == 1`` is decode rather than a
-    separate public Op.
+    One interface covers prefill and decode and always returns ``(o, final_state)``, as FLA
+    does with ``output_final_state=True``: an inference caller needs the state to continue
+    the recurrence. ``T == 1`` is decode rather than a separate public Op.
 
     The in-tree kernels serve a 64- or 128-wide square state in either
     layout, with ``HV`` a multiple of ``H``, an even or single head count, and

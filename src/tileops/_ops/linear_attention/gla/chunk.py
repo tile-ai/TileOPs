@@ -40,9 +40,8 @@ class GLAChunkFwdOp(Op):
     Chunked GLA forward: (q, k, v, g) -> (o, final_state, h). ``h`` holds the states
     GLAChunkBwdOp reads, so a forward call's outputs feed the backward directly.
 
-    Layout: BTHD (batch, seq_len, heads, dim).
-    The read-only tensor inputs may be non-contiguous.
-
+    Layout: BTHD (batch, seq_len, heads, dim). The read-only tensor inputs may be
+    non-contiguous.
     """
 
     contraction_dtype_from = "q"
@@ -105,13 +104,10 @@ class GLAChunkFwdOp(Op):
 class GLAChunkBwdOp(Op):
     """Gated Linear Attention (GLA) backward operator.
 
-    Computes gradients (dq, dk, dv, dg, dinitial_state) given output gradient do.
+    Computes ``(dq, dk, dv, dg, dinitial_state)`` from the ``h`` GLAChunkFwdOp returns.
 
-    Uses the ``h`` GLAChunkFwdOp returns (no recomputation needed).
-
-    Layout: BTHD (batch, seq_len, heads, dim).
-    The read-only tensor inputs may be non-contiguous.
-
+    Layout: BTHD (batch, seq_len, heads, dim). The read-only tensor inputs may be
+    non-contiguous.
     """
 
     contraction_dtype_from = "q"

@@ -152,10 +152,7 @@ def _layer_norm_warp_row_kernel(M, N, eps, dtype, has_weight, has_bias):
 
 class LayerNormWarpRowKernel(_LayerNormRowsKernel, LayerNormFwdInterface):
     """LayerNorm with one warp per row, for rows that split into 16-byte vectors, at most
-    twelve fp32 or fifteen 16-bit vectors to a lane, but not into 256-element blocks.
-
-    Supports SM80+ architectures.
-    """
+    twelve fp32 or fifteen 16-bit vectors to a lane, but not into 256-element blocks."""
 
     preferred_over = frozenset({"layer_norm", "layer_norm_held"})
 

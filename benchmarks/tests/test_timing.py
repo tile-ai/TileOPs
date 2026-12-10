@@ -22,8 +22,7 @@ from tileops._utils.cupti import (
 def test_no_bench_reaches_its_gradients_through_the_autograd_engine():
     """A backward baseline drives its own node; the engine launches on its own thread.
 
-    Cheap where the alternative is not: catching this by running the benchmarks costs
-    the nightly 36 minutes, and no PR-stage job executes ``benchmarks/ops`` at all.
+    No PR-stage job executes ``benchmarks/ops``, so this source scan is the PR-time check.
     """
     ops_dir = Path(__file__).resolve().parents[1] / "ops"
     offenders = []

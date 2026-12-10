@@ -1112,14 +1112,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         batch: int,
         row_sums: bool,
     ) -> int:
-        """Shared memory the program allocates, with shared-memory reuse off.
-
-        It counts the two query slots, the stored key and value rings, the converted rings,
-        the split handover, and the per-request tile offsets, item slots, handover maxima and
-        sums, and ring flags, each small buffer padded to 16 bytes and all of them together to
-        the kilobyte the query slots start on, plus the barriers' static shared memory and, with
-        row_sums, the ones operand of the row sums.
-        """
+        """Shared memory the program allocates, with shared-memory reuse off."""
 
         def padded(nbytes: int) -> int:
             return align_up(nbytes, 16)

@@ -630,14 +630,8 @@ class GEMMW4A8Workload(WorkloadBase):
 
     The weight is generated in the row-major packing :func:`unpack_signed_int4` reads. The
     reference dequantizes it to ``q * weight_group_scale`` rounded to float8_e4m3fn, nearest
-    even, contracts in fp32, and then scales by the token and channel scales.
-
-    Numerical acceptance requires finite activations, rounded FP8 weights and finite channel
-    and token scales. Every output is within ``5e-5 * K + 2e-2 * |r|`` of ``r``, the FP32
-    reference with token-first scaling and BF16 rounding, and the whole output's squared
-    error is at most ``5e-5`` of its and ``r``'s combined energy. Where a zero channel or
-    token scale makes ``r`` zero, the output is exactly zero. Infinities and NaNs appear
-    where ``r`` has them; NaN payloads and the sign of zero are unspecified.
+    even, contracts in fp32, and then scales by the token and channel scales. Verification
+    checks the accuracy contract ``GEMMW4A8FwdOp`` states, on finite inputs.
     """
 
     # The reference reads row-major weights; a call carries them in the op's repack order.

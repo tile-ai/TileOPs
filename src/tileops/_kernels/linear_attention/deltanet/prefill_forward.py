@@ -398,15 +398,9 @@ def deltanet_prefill_fwd_program(
     """The program :func:`deltanet_prefill_fwd` launches.
 
     Args:
-        heads: Heads of the packed activations.
         dim: Width of the square state, 64 or 128, and 64 where *is_cp* holds.
-        scale: Query scale.
-        dtype: Dtype of the activations.
         state_dtype: Dtype of the initial state, float32 without one.
-        seqlen_dtype: Dtype of the offsets the program walks.
-        use_initial_state: Read an initial state rather than start from zero.
         is_cp: Walk partitions of the sequences from their starting states.
-        l2norm: Normalize the query and the key.
         num_stages: Chunks of input the copy engine fetches ahead; by default three for a
             64-wide state and the two a 128-wide state's shared memory holds.
     """
@@ -449,7 +443,6 @@ def deltanet_prefill_fwd(
         beta: ``[1, num_tokens, heads]`` step sizes.
         initial_state: ``[num_sequences, heads, dim, dim]`` starting state of each sequence,
             or ``None`` for a zero start.
-        cu_seqlens: Sequence offsets.
         partitions: Where sequences are split, ``(offsets, sequence_of, first_of,
             partition_h, partition_m)``: int32 partition offsets, each partition's sequence,
             each sequence's first partition followed by the partition count, and each

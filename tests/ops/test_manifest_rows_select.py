@@ -1,11 +1,9 @@
 """Every workload row of an implemented entry selects an implementation or is refused, and
 some row of each entry selects one.
 
-A row may declare a call no in-tree implementation serves yet, such as a pilot model's mode;
-every implementation's refusal then declines it, and the op raises ``OpNotAvailableError``.
-Any other error is a defect. Shapes and dtypes come from meta tensors; selection reads the
-run device, and nothing is built. Separately, a few manifest rows run on the kernel the SM90
-selection picks for them, against their workload references.
+A refused row raises ``OpNotAvailableError``; any other error is a defect. Selection runs on
+meta tensors and builds nothing. A few rows also run on the kernel the SM90 selection picks,
+against their workload references.
 """
 
 import pytest

@@ -877,7 +877,6 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
         m: Token rows, 1..40; dispatch takes 33..40 only on the grids the 40-token tile wins.
         n: Output columns, a multiple of 16.
         k: Contraction dim, a multiple of 128.
-        device_index: CUDA device the kernel is built for.
     """
 
     # A 16- to 40-token unit's warpgroups where N allows off the exchange-free grid, and its
@@ -1042,18 +1041,6 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
         weight_channel_scale: torch.Tensor,
         activation_scale: torch.Tensor,
     ) -> torch.Tensor:
-        """Multiply FP8 activations by the prepacked, group-scaled INT4 weight.
-
-        Args:
-            activation: ``[M, K]`` ``float8_e4m3fn``.
-            packed_weight: ``[N, K / 2]`` ``uint8`` in the repacked order.
-            weight_group_scale: ``[N, K / 128]`` ``float8_e4m3fn``.
-            weight_channel_scale: ``[N]`` ``float32``.
-            activation_scale: ``[M]`` ``float32``.
-
-        Returns:
-            A new ``[M, N]`` ``bfloat16`` tensor.
-        """
         n, k, layout = self.n, self.k, W4A8_LAYOUT
         full = n // layout.tile_rows
         flat = packed_weight.reshape(-1)

@@ -117,8 +117,7 @@ def _adaptive_max_pool2d_kernel(call: AdaptivePool2dCall, dtype: str, stage_plan
     max_kw, uniform_w = _bin_extent(w_in, out_w)
     plane = h_in * w_in
 
-    # The autotuner reads this builder's free variables and accepts only int, float,
-    # str, bool and None, so every value the jit function closes over is a scalar.
+    # Scalar free variables only, as the autotuner requires.
     @tilelang.jit(out_idx=[1], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _adaptive_max_pool2d_func(planes: int, threads: int):
         _check_planes(rows, planes)

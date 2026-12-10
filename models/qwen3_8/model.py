@@ -41,8 +41,7 @@ class Qwen3_8ForCausalLM(CausalLM):
         self.lm_head: torch.Tensor
 
     def reset(self) -> None:
-        """Clear every Gated DeltaNet layer's states; the next call must start at position 0.
-        Attention reads only the cache rows below ``cache_seqlens``, so the KV cache stays."""
+        """Attention reads only the cache rows below ``cache_seqlens``, so the KV cache stays."""
         for states in self.gdn_states:
             states.zero_()
         super().reset()

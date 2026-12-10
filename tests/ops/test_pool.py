@@ -20,6 +20,7 @@ from tileops._kernels.pool import (
     AvgPool1dKernel,
     AvgPool1dRegisterKernel,
     AvgPool2dFwdInterface,
+    MaxPool2dKernel,
     MaxPool2dWarpKernel,
 )
 from tileops._kernels.pool.call_spec import AvgPoolCall, MaxPoolCall
@@ -48,7 +49,6 @@ from workloads.pool import (
     AvgPoolWorkload,
     MaxPoolWorkload,
     MeanPoolingWorkload,
-    pool_verification,
 )
 
 _AVG_POOL_OPS: dict[int, type] = {
@@ -1371,8 +1371,6 @@ def test_max_pool2d_warp_refuses_mixed_extents() -> None:
 @pytest.mark.sm90
 def test_max_pool2d_65x65_bf16_default_config():
     """An unpadded 3x3 stride-2 BF16 pool on 65x65 takes MaxPool2dKernel's tile_h=8 default."""
-    from tileops._kernels.pool import MaxPool2dKernel
-
     x = torch.randn(1, 1, 65, 65, device=run_device(), dtype=torch.bfloat16)
     op = MaxPool2dFwdOp(3, stride=2, target=BUILTIN)
     check(MaxPoolWorkload(2, 3, 2, 0, 1, False, torch.bfloat16), op, x)
@@ -1783,13 +1781,10 @@ for _case in _AVG_POOL_COMPILE_CASES:
 @pytest.mark.usefixtures("isolated_dynamo")
 @pytest.mark.parametrize(("op_cls", "x_shape"), _AVG_POOL_COMPILE_CASES)
 def test_avg_pool_compile_fullgraph(op_cls: type, x_shape: tuple) -> None:
-    dims = len(x_shape) - 2
     op = op_cls(kernel_size=2, stride=2, padding=0)
-    x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
-    compiled = torch.compile(op, fullgraph=True)
-    out = compiled(x)
-    ref = getattr(F, f"avg_pool{dims}d")(x, 2, 2, 0)
-    compare_outputs(out, ref, pool_verification(maximum=False))
+    workload = AvgPoolWorkload(len(x_shape) - 2, 2, 2, 0, False, True, None, torch.float16)
+    (x,) = workload.gen_inputs(*x_shape)
+    check(workload, op, x, runs=torch.compile(op, fullgraph=True))
     assert_op_owns_graph_nodes(op, x)
 
 
@@ -2176,17 +2171,15 @@ def test_adaptive_pool_compile_fullgraph(
     return_indices: bool,
 ) -> None:
     op = op_cls(output_size=(4, 4))
-    x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
-    # Cold start: no eager warmup.
-    compiled = torch.compile(op, fullgraph=True)
     if op_cls is AdaptiveAvgPool2dFwdOp:
-        ref = F.adaptive_avg_pool2d(x, (4, 4))
-        compare_outputs(compiled(x), ref, pool_verification(maximum=False))
+        workload = AdaptiveAvgPool2dWorkload(*x_shape, (4, 4), torch.float16)
     else:
         workload = AdaptiveMaxPool2dWorkload(
-            *x_shape, (4, 4), x.dtype, return_indices=return_indices
+            *x_shape, (4, 4), torch.float16, return_indices=return_indices
         )
-        check(workload, op, x, runs=compiled)
+    (x,) = workload.gen_inputs()
+    # Cold start: no eager warmup.
+    check(workload, op, x, runs=torch.compile(op, fullgraph=True))
     assert_op_owns_graph_nodes(op, x)
 
 

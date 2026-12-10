@@ -919,15 +919,10 @@ def make_binary_register_copy(N_total, dtype, op_name, out_dtype, headers):
     def kernel(threads, num_per_thread):
         op_func = op_func_for(op_name)
         block_size = threads * num_per_thread
-        # The fragment copy hands a thread one vector in each block-wide chunk, and
-        # the guarded loops below walk it in that order. A ragged last block, or a
-        # thread holding part of a vector, has no such layout; it runs the body per
-        # element instead.
+        # A ragged last block, or a thread holding part of a vector, runs the body per element.
         lanes = min(num_per_thread, VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize)
         whole = N_total % block_size == 0 and num_per_thread % lanes == 0
         fast = _fast_of(op_func) if whole else None
-        # A narrower result is stored from a thread's own contiguous run, in one
-        # store; the fragment layout would split it into one store per vector.
         contiguous = _narrows(dtype, out_dtype) and N_total % block_size == 0
 
         @T.prim_func

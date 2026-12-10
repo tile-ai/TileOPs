@@ -331,8 +331,7 @@ def cudnn_pool_fn(
         resample = c.create(_DescType.RESAMPLE)
         c.set(resample, _Attr.RESAMPLE_MODE, _AttrType.RESAMPLE_MODE, [mode], "mode")
         c.set(resample, _Attr.RESAMPLE_COMP_TYPE, _AttrType.DATA_TYPE, [_DataType.FLOAT], "comp")
-        # Propagating costs a fifth of the kernel, and torch propagates: the cheaper
-        # mode returns a number where torch returns NaN.
+        # torch propagates NaN; the cheaper mode returns a number instead.
         c.set(resample, _Attr.RESAMPLE_NAN, _AttrType.NAN, [_NanPropagation.PROPAGATE_NAN], "nan")
         c.set(resample, _Attr.RESAMPLE_PADDING_MODE, _AttrType.PADDING_MODE, [pad_mode], "padmode")
         c.set(resample, _Attr.RESAMPLE_SPATIAL_DIMS, _AttrType.INT64, [ndim], "spatial")

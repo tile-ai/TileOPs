@@ -232,7 +232,6 @@ def _build_fused_prefill_kernel(
 
     @T.macro
     def produce_gates(
-        i_s,
         left,
         ds,
         seq_end,
@@ -350,7 +349,6 @@ def _build_fused_prefill_kernel(
                 T.barrier_arrive(data_ready[ds])
         if not products:
             produce_gates(
-                i_s,
                 left,
                 ds,
                 seq_end,

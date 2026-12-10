@@ -73,15 +73,14 @@ class DSADenseFwdOp(Op):
         """Build the op. Shapes and dtype are taken from each call.
 
         Args:
-            dim_tail (int): The dimension of the tail portion of the attention vectors.
-            stride_kv (int): The stride for the key-value sequence.
-            q_start_index_s (int): The start index for queries in the sequence.
-            sm_scale (float | None, default=None): Scaling factor for the softmax
-                function; ``None`` means ``(D + dim_tail) ** -0.5``, the query-key head
-                dimension including the tail.
-            is_causal (bool, default=True): Whether an index past the query's position
-                selects nothing. ``False`` lets the indices alone select keys, as
-                ``flash_mla_sparse_fwd`` does.
+            dim_tail: Width of the rope tail of ``q`` and ``kv``, after the value dims.
+            stride_kv: Sequence positions each ``kv`` row compresses; under ``is_causal``
+                row ``j`` is visible from position ``(j + 1) * stride_kv - 1`` on.
+            q_start_index_s: Sequence position of the first query.
+            sm_scale: Score scale; ``None`` means ``(D + dim_tail) ** -0.5``.
+            is_causal: Whether an index past the query's position selects nothing.
+                ``False`` lets the indices alone select keys, as ``flash_mla_sparse_fwd``
+                does.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
@@ -100,21 +99,18 @@ class DSADenseFwdOp(Op):
         *,
         attn_sink: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """
-        Performs the forward pass of the sparse attention operation.
+        """Attend each query row to the keys its indices select.
 
         Args:
-            q (torch.Tensor): The query tensor with shape
-                        (batch, seq_len, heads, dim + dim_tail).
-            kv (torch.Tensor): The key-value tensor with shape
-                        (batch, seq_len_kv, heads_kv, dim + dim_tail).
-            indices (torch.Tensor): Indices tensor for sparse attention.
-            attn_sink (torch.Tensor | None): ``float32`` logits (heads,) that join each
-                head's softmax denominator.
+            q: ``(batch, seq_len, heads, dim + dim_tail)``.
+            kv: ``(batch, seq_len_kv, heads_kv, dim + dim_tail)``, the value its first
+                ``dim`` columns.
+            indices: ``int32`` ``(batch, seq_len, heads_kv, topk)`` key positions; -1 pads.
+            attn_sink: ``float32`` logits ``(heads,)`` that join each head's softmax
+                denominator.
 
         Returns:
-            torch.Tensor: The result of applying the sparse attention
-                            operation on the input tensors.
+            ``(batch, seq_len, heads, dim)`` in ``q``'s dtype.
         """
         batch, seq_len, heads, q_dim = q.shape
         kernel = self.kernel_for(

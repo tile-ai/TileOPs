@@ -1,9 +1,5 @@
 """How a call is timed: the loop around CUPTI activity collection (``tileops._utils.cupti``).
 
-The timing layer owns the measurement and nothing else -- it knows how to run a callable
-n times and return each run's device latency. What the numbers mean, and where they are
-written, belong to the layers above.
-
 Every iteration restores the mutable inputs, reads a private eviction buffer, then calls;
 only the call is read. Three prepared calls calibrate the warm-up and repeat counts.
 
@@ -122,18 +118,14 @@ def _instrument_for(device: torch.device) -> str:
 
 
 def _native_output_suppressor():
-    """Return an fd-level output suppressor that is safe under pytest capture.
+    """Return an fd-level output suppressor, or a no-op unless stdout/stderr are fds 1/2.
 
-    tilelang's ``suppress_stdout_stderr`` dup2's ``/dev/null`` over
-    ``sys.stdout.fileno()``; under pytest fd capture that fileno is the
-    capture tmpfile and the redirect corrupts it (``EBADF`` on later reads).
-    Suppress only when stdout/stderr are the process fds 1/2.
+    tilelang's ``suppress_stdout_stderr`` dup2's ``/dev/null`` over ``sys.stdout.fileno()``,
+    which under pytest fd capture is the capture tmpfile; the redirect corrupts it.
     """
     try:
         native = sys.stdout.fileno() == 1 and sys.stderr.fileno() == 2
     except (AttributeError, OSError, ValueError):
-        # Streams without a real descriptor (io.StringIO, capsys) or with
-        # fileno() unsupported: fd-level suppression is impossible.
         native = False
     if not native:
         return contextlib.nullcontext()

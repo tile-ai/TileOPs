@@ -37,16 +37,7 @@ class DeltaNetChunkFwdOp(Op):
 
     Returns the output with the chunk states and WY factors ``DeltaNetChunkBwdOp`` reads.
 
-    Layout: BHSD (batch, head, seq_len, dim).
-
-    !!! note "Layout convention difference with FLA"
-
-        TileOPs uses **BHSD** layout: ``q/k [B, H, S, DK]``, ``v [B, H, S, DV]``,
-        ``beta [B, H, S]``.
-
-        FLA (``fla.ops.delta_rule.chunk_delta_rule``) uses **BTHN**
-        layout: ``q/k [B, T, H, K]``, ``v [B, T, H, V]``, ``beta [B, T, H]``.
-
+    Layout: BHSD (batch, head, seq_len, dim), where FLA's ``chunk_delta_rule`` takes BTHD.
     """
 
     contraction_dtype_from = "q"

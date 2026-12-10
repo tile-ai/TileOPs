@@ -118,16 +118,14 @@ class MoEGroupedGEMMFP8DecodeKernel(Kernel, MGroupedGEMMFP8FwdInterface):
     weights as the M operand and promoting it under the step's two scales, multiplied first, as
     the general kernel does. A run longer than ``_ROW_TILE`` rows takes one group a
     ``_ROW_TILE`` rows and reads its weights once a group.
-
-    ``_ROW_TILE`` is the fp8 WGMMA's least N. ``_MAX_ROWS`` bounds the rows a call may bring:
-    up to it, the general kernel's 64-row tiles hold mostly rows no expert of theirs owns and
-    run few tasks in more waves than SMs, which costs more than this kernel's reading an
-    expert's weight tiles once a group even when every row falls on one expert.
     """
 
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"grouped_gemm_fp8"})
+    # The fp8 WGMMA's least N.
     _ROW_TILE = 8
+    # Up to this many rows the general kernel's 64-row tiles hold mostly rows no expert of
+    # theirs owns.
     _MAX_ROWS = 64
     _THREADS = WARPGROUP_THREADS
     _BLOCK_N = (64, 128)

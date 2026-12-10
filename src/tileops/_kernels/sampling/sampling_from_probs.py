@@ -243,9 +243,6 @@ class SamplingFromProbsFwdKernel(Kernel, SamplingFromProbsFwdInterface):
     across blocks meeting at one grid barrier. Sums are float32 over groups the vocabulary fixes
     and float64 above, so the token moves with the launch only where the draw point sits within a
     float64 rounding of a token boundary.
-
-    Args:
-        call: The call's shape, dtype and device facts.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]

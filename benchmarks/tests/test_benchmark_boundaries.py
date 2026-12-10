@@ -3,9 +3,7 @@
 Coverage is deliberately literal: these scan `benchmarks/ops` for a static
 `tests` import and for a definition named exactly `gen_inputs` or `ref_program`.
 They do not prove input construction is absent — a module-level draw helper, or
-one injected into a workload as a callable, would pass. Both forms existed here
-and were removed rather than gated for, because naming every way to build a
-tensor is a losing game.
+one injected into a workload as a callable, would pass.
 
 See docs/design/layer-boundaries.md §Benchmark.
 """

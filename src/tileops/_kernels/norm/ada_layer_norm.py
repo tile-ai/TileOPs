@@ -239,17 +239,6 @@ class AdaLayerNormKernel(_LayerNormRowsKernel, AdaLayerNormFwdInterface):
     ) -> torch.Tensor:
         """Normalize and modulate ``x`` over its trailing ``N`` elements.
 
-        Flattening to 2-D rows happens here.
-
-        Args:
-            x: Input whose trailing axis is ``N``, contiguous, on a CUDA device.
-            scale: Per-row scale shaped like *x*.
-            shift: Per-row shift shaped like *x*.
-            gate: Per-row gate shaped like *x*, required by the gated variant.
-
-        Returns:
-            Tensor shaped like *x*.
-
         Raises:
             ValueError: An input is not on a CUDA device, or the gated variant gets no ``gate``.
         """

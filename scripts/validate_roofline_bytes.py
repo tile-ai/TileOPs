@@ -141,8 +141,8 @@ def run_child(op_name: str, row_json: str, dtype_str: str) -> None:
 def _parse_ncu_csv(path: Path) -> tuple[tuple[float, float] | None, int]:
     """((read bytes, write bytes) over profiled kernels, kernel count).
 
-    The two directions stay apart: only the read side carries a verdict
-    None on any gap — an absent metric is never read as zero.
+    The two directions stay apart: only the read side carries a verdict. ``None`` on any
+    gap: an absent metric is never read as zero.
     """
     text = path.read_text(errors="replace")
     lines = [ln for ln in text.splitlines() if ln.startswith('"')]

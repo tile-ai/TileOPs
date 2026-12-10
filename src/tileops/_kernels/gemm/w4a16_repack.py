@@ -99,14 +99,5 @@ class W4A16RepackKernel(Kernel, W4A16RepackFwdInterface):
         ]
 
     def forward(self, packed_weight: torch.Tensor) -> torch.Tensor:
-        """Permute a ``[N, K/2]`` packed weight in place of its own layout.
-
-        Args:
-            packed_weight: Row-major packed weights, ``[N, K/2]``, ``torch.uint8``.
-
-        Returns:
-            A ``[N, K/2]`` ``torch.uint8`` tensor carrying the same nibbles in the
-            order :class:`~tileops._kernels.gemm.GEMMW4A16Kernel` reads.
-        """
         words = self.program(self._compile)(packed_weight)
         return words.view(torch.uint8).reshape(packed_weight.shape)

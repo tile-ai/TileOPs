@@ -113,15 +113,7 @@ class GQABwdPreprocessKernel(Kernel, GQAPreprocessBwdInterface):
     backward pass; also zeroes the f32 ``dq`` accumulator the backward kernel adds into,
     unless that kernel holds its own.
 
-    The launch geometry is fixed, so ``default_config`` is empty and
-    ``autotune_configs`` is undefined: a tuning request leaves it as built.
-
-    Args:
-        batch: Batch size.
-        heads: Number of query heads.
-        seq_len: Sequence length.
-        dim: Head dimension.
-        dtype: Torch dtype of ``o`` / ``do``.
+    The launch geometry is fixed, so a tuning request leaves it as built.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -158,13 +150,6 @@ class GQABwdPreprocessKernel(Kernel, GQAPreprocessBwdInterface):
         with_dq_accum: bool = True,
         launch_dependents: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        """Return ``(delta, lse_log2, dq_accum)``: ``dq_accum`` zero-filled when
-        ``with_dq_accum``, else ``None``.
-
-        ``dq_accum`` holds as many f32 elements as ``o``; the backward kernel that adds
-        into it decides their order. ``launch_dependents`` lets a backward launched as a
-        programmatic dependent start before this grid finishes (SM90).
-        """
         program = self.program(self._compile, with_dq_accum, launch_dependents)
         delta = torch.empty(
             (self.batch, self.heads, self.seq_len), dtype=torch.float32, device=o.device

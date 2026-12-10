@@ -79,11 +79,8 @@ def partition_scan_program(
     """The program :func:`partition_scan` launches.
 
     Args:
-        heads: Heads of the state.
-        dim: Width of the square state.
         state_dtype: Dtype of the initial and starting states, float32 without an initial one.
         buffer_dtype: Dtype of each partition's state and transition.
-        has_initial_state: Read an initial state rather than start from zero.
     """
     # A CTA carries 16 state columns; the pipeline fetches two partitions ahead of the product.
     return _partition_scan_kernel(

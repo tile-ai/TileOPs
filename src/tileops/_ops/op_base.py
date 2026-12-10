@@ -523,8 +523,6 @@ class Op(ABC):
                 :meth:`_check_and_index_keys` raises.
             TypeError: What :meth:`_check_and_index_keys` raises.
         """
-        # An entry built from a previous installation may come from a kernel type the new
-        # one no longer selects, so installing again drops every in-tree entry.
         self._entries_by_call = {}
         self._built_entries = {}
         if not self.kernel_types:
@@ -1315,13 +1313,11 @@ class Op(ABC):
                             f"{identity!r}"
                         )
                     entries[identity] = delegate
-                    # Which stage holds each sub-op, replaced ones included, until it is
-                    # collected.
+                    # Replaced sub-ops stay filed until they are collected.
                     self._delegate_stages[id(delegate)] = stage
                     weakref.finalize(
                         delegate, self._delegate_stages.pop, id(delegate), None
                     ).atexit = False
-                    # A sub-op held while this op is in tuned mode joins it, built or given.
                     if self._tune_requested:
                         delegate.request_tune()
         return entries[identity]
@@ -1333,10 +1329,7 @@ class Op(ABC):
         return self.delegate_for(stage, identity, **params)
 
     def _held_delegates(self) -> Sequence["Op"]:
-        """Return the sub-ops this op holds, in stage order, then in the order they were built.
-
-        Derived from what :meth:`delegate_for` holds; an op does not override it.
-        """
+        """Return the sub-ops this op holds, in stage order, then in the order they were built."""
         held = self._delegates
         return tuple(op for stage in self.delegate_types for op in held.get(stage, {}).values())
 

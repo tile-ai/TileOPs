@@ -1,8 +1,6 @@
 """Batch Normalization training forward kernels.
 
-Every kernel takes the ``(N, C, S)`` view of the ``(N, C, *spatial)`` input, with S the
-product of the spatial axes. C is the channel count and L = N * S the reduction length of
-one channel, whose element *l* sits at ``[l // S, c, l % S]``.
+Shapes and names follow `batch_norm`.
 """
 
 from collections.abc import Callable
@@ -522,15 +520,6 @@ class BatchNormFwdTrainWholeKernel(_BatchNormFwdTrain):
 
     Serves a channel one thread holds. It stays apart from the Wide program: channels map
     to threads with no cross-thread reduction, where Wide maps a channel to a block.
-
-    Args:
-        N: Batch size.
-        C: Number of channels.
-        S: Elements per channel in one batch item, ``product(spatial)``.
-        dtype: Input/output data type.
-        eps: Numerical stability constant.
-        momentum: Running-stat update momentum.
-        device_index: CUDA device the kernel runs on; ``None`` is the current one.
     """
 
     _holders = ("thread",)
@@ -567,15 +556,6 @@ class BatchNormFwdTrainKernel(_TiledPath, _BatchNormFwdTrain):
     """Training forward with one channel per block, streamed through shared memory.
 
     The general implementation: it serves every shape the specialised ones do not.
-
-    Args:
-        N: Batch size.
-        C: Number of channels.
-        S: Elements per channel in one batch item, ``product(spatial)``.
-        dtype: Input/output data type.
-        eps: Numerical stability constant.
-        momentum: Running-stat update momentum.
-        device_index: CUDA device the kernel runs on; ``None`` is the current one.
     """
 
     general: bool = True

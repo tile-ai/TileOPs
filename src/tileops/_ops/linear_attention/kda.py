@@ -22,29 +22,13 @@ __all__ = ["KDAFwdOp"]
 class KDAFwdOp(_GatedDeltaRuleFwdOp):
     """Kimi Delta Attention (KDA) forward; updates a state pool in place given slot indices.
 
-    ``q`` and ``k`` use ``[B, T, H, K]``. ``v``, ``beta`` and the output use
-    ``HV`` recurrent heads, where ``HV`` is a multiple of ``H``; ``g`` carries
-    one log-space decay per key channel, ``[B, T, HV, K]``, which is what
-    separates this operator from the scalar per-head gate of
-    ``GDNFwdOp``. The recurrent state is always FP32 and key-major
-    ``[N, HV, K, V]``; ``state_v_first=True`` asks for the value-major layout.
-    For equal-length inputs ``N == B``. Passing ``cu_seqlens`` selects packed
-    varlen mode: the token tensors have ``B == 1`` and ``N`` is the number of
-    packed sequences.
+    ``g`` carries one log-space decay per key channel, where ``GDNFwdOp`` has one per head. A
+    precomputed ``g`` is a decay, ``g <= 0``, as both raw-gate forms produce; a positive value
+    grows the state instead and is unsupported.
 
-    By default ``g`` contains the precomputed log-space decay and ``beta`` the
-    post-sigmoid update strength. A precomputed ``g`` is a decay, ``g <= 0``, as both
-    raw-gate forms below produce; a positive value grows the state instead and is
-    unsupported. ``use_gate_in_kernel=True`` instead treats
-    ``g`` as the raw gate and requires ``A_log``;
-    ``use_beta_sigmoid_in_kernel=True`` treats ``beta`` as raw logits, and with
-    ``allow_neg_eigval=True`` the beta transform is ``2 * sigmoid(beta)``.
-
-    One interface covers equal-length prefill, packed varlen and single-token
-    decode, and always returns ``(o, final_state)``: an inference caller needs
-    the state to continue the recurrence. The target callable selects the
-    execution path from the current inputs, so ``T == 1`` is decode rather than
-    a separate public Op.
+    One interface covers equal-length prefill, packed varlen and single-token decode and
+    always returns ``(o, final_state)``: an inference caller needs the state to continue the
+    recurrence. ``T == 1`` is decode rather than a separate public Op.
 
     The in-tree implementations cover SM90 prefill and decode over a 64- or
     128-wide square state with precomputed beta and either precomputed or raw gates.

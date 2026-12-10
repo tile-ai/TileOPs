@@ -1678,10 +1678,8 @@ class GQADensePersistentWSKernel(GQADenseWSKernel):
 
     @classmethod
     def shared_bytes(cls, dim: int) -> int:
-        """Dynamic shared memory of the program at head dimension ``dim``: two query slots,
-        two key and two value stages of 128 rows, the staged output, the per-tile
-        coordinates, the value-product wait anchor (at D128 with each row's log-sum-exp beside
-        it) and, with three consumers, the ones operand, each placed on a kilobyte."""
+        """Dynamic shared memory of the program at head dimension ``dim``, each buffer placed
+        on a kilobyte."""
         block_m = cls._block_m(dim)
         consumers = block_m // 64
         buffers = [

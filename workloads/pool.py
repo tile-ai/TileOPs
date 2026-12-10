@@ -1,6 +1,6 @@
 """Workload definitions for the pool op family."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,11 +11,6 @@ from workloads.device import run_device
 from workloads.numerics import Exact
 from workloads.sequence_metadata import make_cu_seqlens, prepare_chunk_indices
 from workloads.workload_base import CallWorkload, WorkloadBase
-
-
-def max_pool_ref(ndim: int) -> Callable:
-    """Return ``torch.nn.functional.max_pool{ndim}d``."""
-    return getattr(F, f"max_pool{ndim}d")
 
 
 @dataclass(eq=False)
@@ -66,14 +61,12 @@ class MaxPoolWorkload(WorkloadBase):
     def gen_inputs(self, *shape: int) -> tuple[torch.Tensor]:
         x = torch.randn(*shape, device=run_device(), dtype=self.dtype)
         if not self.contiguous:
-            # Non-contiguous view: transpose the last two dims twice so strides
-            # differ but shape semantics stay N,C,<spatial dims>.
             x = x.transpose(-2, -1).contiguous().transpose(-2, -1)
             assert not x.is_contiguous()
         return (x,)
 
     def ref_program(self, input: torch.Tensor) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        return max_pool_ref(self.ndim)(
+        return getattr(F, f"max_pool{self.ndim}d")(
             input,
             kernel_size=self.kernel_size,
             stride=self.stride,
@@ -269,18 +262,14 @@ class MeanPoolingWorkload(WorkloadBase):
             return x.new_empty((x.shape[0], 0, *x.shape[2:]))
         return torch.stack([x[:, start:end].mean(1) for start, end in slices], dim=1)
 
-    @staticmethod
-    def reference_slices(x: torch.Tensor, slices: tuple[tuple[int, int], ...]) -> torch.Tensor:
-        """``torch_slices`` in fp32, rounded once to ``x.dtype``."""
-        return MeanPoolingWorkload.torch_slices(x.float(), slices).to(x.dtype)
-
     def ref_program(
         self,
         x: torch.Tensor,
         cu_seqlens: torch.Tensor | None = None,
         chunk_indices: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        return self.reference_slices(x, self.chunk_slices(x, cu_seqlens, chunk_indices))
+        slices = self.chunk_slices(x, cu_seqlens, chunk_indices)
+        return self.torch_slices(x.float(), slices).to(x.dtype)
 
     def torch_program(
         self,

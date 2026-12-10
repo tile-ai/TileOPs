@@ -1,8 +1,6 @@
 """Batch Normalization backward kernels.
 
-Every kernel takes the ``(N, C, S)`` view of the ``(N, C, *spatial)`` input, with S the
-product of the spatial axes. C is the channel count and L = N * S the reduction length of
-one channel, whose element *l* sits at ``[l // S, c, l % S]``.
+Shapes and names follow `batch_norm`.
 """
 
 import functools
@@ -546,12 +544,7 @@ class BatchNormBwdWideKernel(_BatchNormBwd):
     Serves a channel whose two tensors one block holds, a thread-held one included.
 
     Args:
-        N: Batch size.
-        C: Number of channels.
-        S: Elements per channel in one batch item, ``product(spatial)``.
-        dtype: grad_out/x/grad_x data type.
         launch: ``(threads, num_per_thread)`` of the block.
-        device_index: CUDA device the kernel runs on; ``None`` is the current one.
     """
 
     _holders = ("thread", "block")
@@ -588,12 +581,7 @@ class BatchNormBwdSplitKernel(_SplitPath, _BatchNormBwd):
     follow from the shape.
 
     Args:
-        N: Batch size.
-        C: Number of channels.
-        S: Elements per channel in one batch item, ``product(spatial)``.
-        dtype: grad_out/x/grad_x data type.
         splits: Pieces a channel is cut into.
-        device_index: CUDA device the kernel runs on; ``None`` is the current one.
     """
 
     _holders = ("split",)
@@ -658,13 +646,6 @@ class BatchNormBwdKernel(_TiledPath, _BatchNormBwd):
     """Backward with one channel per block, streamed through shared memory.
 
     The general implementation: it serves every shape the specialised ones do not.
-
-    Args:
-        N: Batch size.
-        C: Number of channels.
-        S: Elements per channel in one batch item, ``product(spatial)``.
-        dtype: grad_out/x/grad_x data type.
-        device_index: CUDA device the kernel runs on; ``None`` is the current one.
     """
 
     general: bool = True

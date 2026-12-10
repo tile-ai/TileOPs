@@ -209,12 +209,7 @@ class BlockConfigPlanner:
 
     @staticmethod
     def reduce_column_alignment(elem_bytes: int, threads: int) -> int:
-        """Return the column count one thread-block pass covers.
-
-        Each thread takes one ``VECTOR_ACCESS_BYTES`` chunk per pass, so a pass is
-        ``threads`` chunks wide.  ``layout_ok`` is what callers should ask; this is
-        the granularity it measures against and generation aligns to.
-        """
+        """The column count one thread-block pass covers, one vector a thread."""
         return threads * VECTOR_ACCESS_BYTES // elem_bytes
 
     _BLOCK_MS = (1, 2, 4, 8)
@@ -234,11 +229,7 @@ class BlockConfigPlanner:
 
     @property
     def _row_bytes(self) -> int:
-        """Shared memory one untiled row occupies.
-
-        Excludes ``num_buffers``: that counts tiled shared buffers, and the
-        untiled kernels keep their second pass in fragments.
-        """
+        """Shared memory one untiled row occupies; untiled kernels hold no second buffer."""
         return self.N_padded * self.elem_bytes
 
     def frag_elems(self, block_m: int, cols: int, threads: int) -> int:
@@ -251,13 +242,8 @@ class BlockConfigPlanner:
 
     @property
     def needs_tiling(self) -> bool:
-        """Whether one padded row exceeds what a single untiled pass can hold.
-
-        Three capacities, any one of which forces the tiled kernel: the tile column
-        cap, shared memory, and the register file. The register question is
-        asked of the narrowest untiled configuration, one row over
-        ``DEFAULT_THREADS`` threads, since a larger ``block_m`` only adds to it.
-        """
+        """Whether one padded row exceeds the column cap, shared memory or, at one row over
+        ``DEFAULT_THREADS`` threads, the register file."""
         return (
             self.N_padded > self._MAX_TILE_COLS
             or self._row_bytes > self.smem_budget
@@ -265,12 +251,7 @@ class BlockConfigPlanner:
         )
 
     def _column_alignment(self, block_m: int, threads: int) -> int:
-        """Column granularity a tile must respect for this pair.
-
-        ``block_m == 1`` has no row-to-row thread-map shift to respect, so the
-        ``T.copy`` alignment would be enough for the copy itself -- but the fragment
-        still has to divide across the block, which is what ``layout_ok`` measures.
-        """
+        """Column granularity a tile must respect for this pair."""
         if block_m == 1:
             return max(ALIGNMENT, threads)
         return self.reduce_column_alignment(self.elem_bytes, threads)
@@ -282,8 +263,7 @@ class BlockConfigPlanner:
             ValueError: If no tile of the required column granularity fits in
                 shared memory for this pair.
         """
-        # Single-tile probe: one buffer, because the single-tile kernels hold
-        # the row in fragments and allocate no second shared copy.
+        # One buffer: the single-tile kernels hold the row in fragments.
         if self.N_padded <= self._MAX_TILE_COLS and self.frag_fits(block_m, self.N_padded, threads):
             single = compute_tile_n(
                 block_m,
@@ -392,12 +372,7 @@ class BlockConfigPlanner:
         return ""
 
     def _untiled_block_ms(self, threads: int, budget: int | None = None) -> list[int]:
-        """Row counts an untiled kernel can build within *budget*, ascending.
-
-        ``default_config`` passes the conservative ``STATIC_SHARED_BYTES``
-        and the sweep passes the device budget.  Capacity only, not a ranking:
-        which of these to run untuned is ``default_config``'s call.
-        """
+        """Row counts an untiled kernel can build within *budget*, ascending."""
         max_block_m = (budget or self.smem_budget) // self._row_bytes
         return [
             bm
@@ -420,9 +395,7 @@ class BlockConfigPlanner:
                 "threads": DEFAULT_THREADS,
             }
 
-        # Tiled: block_m == 1 always needs the fewest N-tiles.  A larger
-        # block_m only shrinks the per-row shared-memory budget, so its tile is
-        # narrower and its tile count never lower.
+        # Tiled: block_m == 1 needs the fewest tiles.
         return {
             "block_m": 1,
             "threads": DEFAULT_THREADS,
@@ -430,12 +403,7 @@ class BlockConfigPlanner:
         }
 
     def autotune_configs(self) -> list[dict]:
-        """Return every candidate config, all of them buildable.
-
-        ``tile_n`` is a search dimension, not a function of the other two.
-        Pairs with no buildable tile are dropped here rather than left to
-        abort the sweep at build time.
-        """
+        """Return every buildable candidate config."""
         if not self.needs_tiling:
             return [
                 {"block_m": bm, "threads": t}
@@ -478,7 +446,6 @@ def compute_tile_n(
     if num_buffers * per_buffer * N_padded <= budget:
         return N_padded
 
-    # Largest multiple of alignment that fits in shared memory
     max_cols = budget // (num_buffers * per_buffer)
     tile_n_max = (max_cols // alignment) * alignment
     if tile_n_max == 0:
@@ -488,9 +455,6 @@ def compute_tile_n(
             f"num_buffers={num_buffers}."
         )
 
-    # Prefer the largest tile_n that evenly divides N_padded, so that
-    # num_tiles * tile_n == N_padded and no remainder tile is needed.
-    # Search downward from tile_n_max in alignment-sized steps.
     best_dividing = 0
     for candidate in range(tile_n_max, 0, -alignment):
         if N_padded % candidate == 0:
@@ -500,7 +464,7 @@ def compute_tile_n(
     # Each tile costs a global-memory pass in both passes of the 2-pass
     # softmax, so a divisor that adds tiles loses to tile_n_max.
     if best_dividing > 0:
-        div_tiles = N_padded // best_dividing  # exact division
+        div_tiles = N_padded // best_dividing
         max_tiles = (N_padded + tile_n_max - 1) // tile_n_max
         if div_tiles <= max_tiles:
             return best_dividing
@@ -542,9 +506,6 @@ def tune_by_forward(
             best_time, best_config = elapsed, cfg
 
     kernel._publish_tuned(best_config)
-
-
-# The row layout a reduction kernel reduces, and the shape its caller declared.
 
 
 def _kept(ndim: int, axes: "tuple[int, ...]") -> "list[int]":
@@ -621,10 +582,7 @@ class RowTiledAutotuneMixin:
     def _tile_n_for_block_m(self, block_m: int) -> int:
         """Return tile_n for a given block_m (0 means no tiling needed).
 
-        Derived at the granularity the *coarsest* candidate thread count
-        needs: tile_n is baked into the kernel at build time and then reused
-        across every ``threads`` value the autotuner tries, so one tile has to
-        satisfy all of them.
+        Sized for the largest candidate thread count: the one built tile serves every one.
         """
         return self._planner.tile_n_for(block_m, max(AUTOTUNE_THREADS))
 
@@ -641,8 +599,6 @@ class RowTiledAutotuneMixin:
             return [0]
 
         candidates: set[int] = {default_tn}
-        # Explore tile_n values implied by small block_m values.
-        # Higher block_m → smaller tile_n (more N-tiles but better row reuse).
         for bm in (2, 4):
             try:
                 tn = self._tile_n_for_block_m(bm)
@@ -651,8 +607,6 @@ class RowTiledAutotuneMixin:
             if tn > 0 and tn != default_tn:
                 candidates.add(tn)
 
-        # Also try half of the default tile_n (rounded to alignment) as a
-        # search point when block_m exploration didn't yield alternatives.
         if len(candidates) < 2:
             half_tn = (default_tn // 2 // ALIGNMENT) * ALIGNMENT
             if half_tn > 0 and half_tn != default_tn:
@@ -702,20 +656,13 @@ class RowTiledAutotuneMixin:
 
     @property
     def autotune_configs(self) -> list[dict]:
-        """Generate autotune configs including tile_n candidates.
-
-        tile_n is baked into the kernel at build time, so the autotuner
-        rebuilds the kernel for each tile_n value.  Configs include
-        ``tile_n`` alongside ``block_m`` and ``threads``.
-        """
+        """Autotune configs; each distinct ``tile_n`` is a rebuild."""
         max_block_m_no_tile = self._smem_budget // (self.N_padded * self._elem_bytes)
 
         configs = []
         for tile_n in self._tile_n_candidates():
             if tile_n == 0:
-                # Single-tile regime: explore multiple block_m values.
                 for bm in [1, 2, 4, 8, 16]:
-                    # Can this row count build a tile, and is that tile the whole row.
                     try:
                         bm_tile_n = self._tile_n_for_block_m(bm)
                     except ValueError:
@@ -729,9 +676,6 @@ class RowTiledAutotuneMixin:
                             continue
                         configs.append({"block_m": bm, "threads": t, "tile_n": 0})
             else:
-                # Tiled regime: block_m=1 with each tile_n candidate. Each
-                # distinct tile_n triggers a kernel recompilation, so only
-                # threads vary within a tile_n regime.
                 for t in AUTOTUNE_THREADS:
                     configs.append({"block_m": 1, "threads": t, "tile_n": tile_n})
 
@@ -864,10 +808,8 @@ def _down_rows_kernel(
     Args:
         A: Elements the reduction consumes per output column.
         B: Output columns.
-        op_kind: One of ``sum`` / ``mean`` / ``amax`` / ``amin`` / ``prod``.
-        in_dtype: TileLang dtype string of the input.
-        out_dtype: TileLang dtype string of the output. A split pass writes fp32 partials
-            whatever it read; the pass that finishes writes the declared dtype.
+        out_dtype: A split pass writes fp32 partials whatever it read; the pass that
+            finishes writes the declared dtype.
         threads: Threads per block.
         splits: Row slices, each its own block row. Above 1 the output is one row of partials
             per slice, for a second call with ``splits=1`` to finish.
@@ -1248,8 +1190,6 @@ def fold_rows_kernel(
         n: Elements each row segment holds, a multiple of one vector.
         op_kind: ``sum`` / ``mean`` / ``amax`` / ``amin`` / ``prod`` / ``l1`` / ``l2`` / ``inf``;
             ``inf`` reduces int32 bit patterns so a NaN outranks every number.
-        dtype: TileLang dtype string of the input.
-        out_dtype: TileLang dtype string of the output.
         unroll: Vector loads each thread keeps in flight.
         lead: Segments each row reduces, strided ``m * n`` elements apart.
     """

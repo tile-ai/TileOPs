@@ -362,9 +362,6 @@ class TopKTopPMaskFwdKernel(ClusterSelectMaskKernel, TopKTopPMaskFwdInterface):
     key can take, then narrows the key range above that threshold, weighted by the softmax
     of the keys the filter left, until the smallest key the nucleus keeps is settled. Both
     bounds are a key, so the mask is one comparison per element.
-
-    Args:
-        call: The call's shape, dtype and device facts.
     """
 
     # Cap register-held vectors; larger rows spread over more CTAs to preserve occupancy.

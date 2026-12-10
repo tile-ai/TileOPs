@@ -127,11 +127,9 @@ def is_contiguous_same_shape(coalesced_shape, a_strides, b_strides):
 def row_broadcast_split(coalesced_shape, a_strides, b_strides):
     """``(rows, inner)`` when the innermost coalesced dim reads at stride 0 or 1.
 
-    That layout gives every row a constant offset into each operand, so a
-    kernel can pay the divmod chain once per block and keep the inner loop
-    affine — which is what lets it vectorize. Returns ``None`` for layouts
-    this does not cover (an inner dim read at a wider stride, or more rows
-    than a grid axis holds), which keep the per-element offset path.
+    Every row then has a constant offset into each operand, so the divmod chain runs once
+    per block and the inner loop vectorizes. ``None`` for an inner dim read at a wider
+    stride, or more rows than a grid axis holds.
     """
     if len(coalesced_shape) < 2:
         return None

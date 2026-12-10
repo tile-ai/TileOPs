@@ -1,8 +1,4 @@
-"""Batched GEMM ops (BMMFwdOp, BMMFP8FwdOp, BMMW8A16FwdOp).
-
-Strict 3D-3D batched matrix multiplication matching ``torch.bmm``: every
-batch item is an independent GEMM, no broadcasting.
-"""
+"""Batched GEMM ops (BMMFwdOp, BMMFP8FwdOp, BMMW8A16FwdOp)."""
 
 import warnings
 from collections.abc import Mapping
@@ -180,19 +176,8 @@ class BMMFP8FwdOp(Op):
     def _as_k_innermost(
         self, b: torch.Tensor, dtype: torch.dtype, device: torch.device
     ) -> torch.Tensor:
-        """Return ``b`` as a contiguous $[B \\times N \\times K]$ tensor.
-
-        ``trans_b`` says which axis carries K; ``b``'s strides say whether any
-        movement is owed.
-
-        Args:
-            b: The right operand as the caller passed it.
-            dtype: Element dtype, part of the transpose kernel's identity.
-            device: Device the transpose would be built for.
-
-        Returns:
-            ``b`` itself when it already lies K-innermost, else a transposed copy.
-        """
+        """``b`` as a contiguous $[B \\times N \\times K]$ tensor: itself when it already lies
+        K-innermost, else a transposed copy."""
         b_nk = b if self.trans_b else b.transpose(-2, -1)
         if b_nk.numel() == 0:
             # torch calls an empty view contiguous whatever its strides; the program's ABI

@@ -856,15 +856,7 @@ class MLADecodeSeesawKernel(Kernel, MLADecodeFwdInterface):
         *,
         device_index: int | None = None,
     ):
-        """Build the program for one model's decode geometry; the batch and length vary.
-
-        Args:
-            heads: Query heads.
-            dim: Width of the latent, the value.
-            pe_dim: Width of the rope part of the key.
-            dtype: Query, cache and output dtype.
-            device_index: The device the program is built for, or None for the current one.
-        """
+        """Build the program for one model's decode geometry; the batch and length vary."""
         super().__init__(device_index=device_index)
         self.heads, self.dim, self.pe_dim, self.dtype = heads, dim, pe_dim, dtype
         self.sm_count = self.build_target.sm_count

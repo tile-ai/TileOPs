@@ -58,19 +58,10 @@ def _finished(accumulated, op_kind: str, dtype: str):
 def _vector_norm_kernel(
     M: int, N: int, op_kind: str, dtype: str, out_dtype: str, partial: bool = False
 ):
-    """Build a TileLang l1/l2/inf norm kernel.
+    """Build an l1/l2/inf norm of ``(M, N)`` rows, *N* unpadded; a factory of
+    ``(block_m, threads)``.
 
-    Args:
-        M: Number of rows (product of all leading dimensions).
-        N: Original hidden dimension (last dim, before padding).
-        op_kind: One of "l1", "l2", "inf".
-        dtype: TileLang dtype string (e.g. "float16", "bfloat16", "float32").
-        out_dtype: TileLang dtype string of the output; ``"float32"`` with *partial*.
-        partial: Write partials for an outer pass — no l2 sqrt. ``inf`` partials stay
-            NaN-carrying values.
-
-    Returns:
-        A TileLang JIT-compiled kernel factory accepting (block_m, threads).
+    *partial* writes fp32 partials for an outer pass: no l2 sqrt, and ``inf`` keeps NaN.
     """
     N_padded = align_up(N, ALIGNMENT)
     _needs_pad = N_padded != N
@@ -119,13 +110,8 @@ def _vector_norm_kernel(
 def _vector_norm_kernel_tiled(
     M: int, N: int, op_kind: str, dtype: str, out_dtype: str, tile_n: int, partial: bool = False
 ):
-    """Build a tiled TileLang l1/l2/inf norm kernel.
-
-    Iterates over the reduction dimension in chunks of ``tile_n`` columns,
-    avoiding TileLang's single-fragment column limit at 32768 columns.
-    ``partial`` writes partials for an outer pass, as in
-    ``_vector_norm_kernel``.
-    """
+    """`_vector_norm_kernel` over ``tile_n``-column chunks, past TileLang's 32768-column
+    fragment limit."""
     N_padded = align_up(N, ALIGNMENT)
     num_tiles = (N_padded + tile_n - 1) // tile_n
     work_dtype = _WORK_DTYPE[op_kind]

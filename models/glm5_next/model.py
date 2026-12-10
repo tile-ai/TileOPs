@@ -68,7 +68,6 @@ class Glm5NextForCausalLM(CausalLM):
         self.lm_head: torch.Tensor
 
     def reset(self) -> None:
-        """Clear every layer's decoding state; the next call must start at position 0."""
         for layer in self.layers:
             layer.reset()
         if self.mtp is not None:
@@ -99,7 +98,6 @@ class Glm5NextForCausalLM(CausalLM):
         return seqlen
 
     def _incremental_call(self, start_pos: int, seqlen: int) -> bool:
-        """Whether the call runs as an incremental step."""
         return self.mtp is not None and start_pos > 0 and seqlen <= self.DRAFTS
 
     def _step(self, start_pos: int, seqlen: int) -> Step:

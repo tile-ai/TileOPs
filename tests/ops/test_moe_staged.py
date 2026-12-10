@@ -145,12 +145,10 @@ class _ExecutableGroupedCandidate(Kernel, MGroupedGEMMFwdInterface):
     """A registered implementation that writes zeros of the GEMM's output shape instead of
     compiling, preferred over every in-tree one."""
 
-    builds = 0
     preferred_over = frozenset(MoEGroupedGEMMFwdOp.kernel_types)
 
     def __init__(self, call: MGroupedGEMMCall) -> None:
         super().__init__()
-        type(self).builds += 1
         self.call = call
 
     def forward(self, a, b, layout_metadata, out=None, *, bias=None):
@@ -176,7 +174,6 @@ def test_injected_candidate_uses_common_selection_and_call_spec_cache(registered
     # A shape the in-tree kernel serves too: the registered candidate is preferred over it.
     a = torch.ones(1, 8, dtype=torch.bfloat16, device=device)
     b = torch.ones(1, 8, 8, dtype=torch.bfloat16, device=device)
-    _ExecutableGroupedCandidate.builds = 0
     op = MoEGroupedGEMMFwdOp(_TIGHT, target=BUILTIN)
     op.request_tune()
 

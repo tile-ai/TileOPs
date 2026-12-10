@@ -1,17 +1,8 @@
-"""Elementwise op infrastructure: umbrella bases and the shared construction parameters.
+"""Elementwise op bases: one per shape the family's kernels take.
 
-Three umbrella Op base classes, one per shape the family's kernels take:
-
-- ``UnaryOp`` — one tensor in, the same shape out
-- ``BinaryOp`` — two tensors broadcast against each other
-- ``FusedGatedOp`` — one ``(M, 2N)`` tensor split into gate and value
-
-The checks, output shapes and roofline are generated from each op's manifest
-signature, which also registers its compile-boundary operators. An op normalizes
-contiguity and hands the *manifest-declared* shapes to its kernel; flattening,
-broadcasting and restoring the output shape are the kernel's own business. Element
-type is not a construction parameter: an instance serves whichever dtype its caller
-passes, one specialization per element type, built on first use.
+An op makes its operands contiguous and passes the manifest-declared shapes to its kernel;
+flattening, broadcasting and restoring the output shape are the kernel's. An instance serves
+whichever dtype its caller passes.
 """
 
 import dataclasses
@@ -49,11 +40,7 @@ def _call_with_params(op: Op, base: type, **facts: object) -> object:
 
 
 class UnaryOp(Op):
-    """Template base class for unary elementwise ops.
-
-    A subclass sets ``kernel_types``, its dispatch keys. The element count arrives
-    with the tensor, so nothing about shape is a construction parameter.
-    """
+    """Template base class for unary elementwise ops; a subclass sets ``kernel_types``."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: UnaryElementwiseFwdInterface
@@ -81,12 +68,8 @@ class UnaryOp(Op):
 
 
 class BinaryOp(Op):
-    """Template base class for binary elementwise ops with broadcast.
-
-    A subclass sets ``kernel_types``, its dispatch keys. Both operand shapes arrive
-    with the tensors; the broadcast *lowering* — dim coalescing and stride synthesis —
-    is the kernel's, so this class only hands the two shapes down.
-    """
+    """Template base class for binary elementwise ops with broadcast; a subclass sets
+    ``kernel_types``."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: BinaryElementwiseFwdInterface
@@ -122,14 +105,8 @@ class BinaryOp(Op):
 
 
 class FusedGatedOp(Op):
-    """Template base class for fused gated elementwise ops.
-
-    Input: ``input`` of shape (M, 2*N). gate = input[:, :N], value = input[:, N:].
-    Output: y = activation(gate) * value, shape (M, N).
-
-    A subclass sets ``kernel_types``, its one dispatch key. Both dimensions arrive with
-    the tensor.
-    """
+    """Template base class for ``activation(input[:, :N]) * input[:, N:]``; a subclass sets
+    ``kernel_types``."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: FusedGatedFwdInterface
@@ -182,9 +159,6 @@ class _GeneratorOp(Op):
         return kernel()
 
 
-# Intermediate (private) base classes shared by leaf op modules
-
-
 class _UnaryPredicateOp(UnaryOp):
     """Shared base for the unary ops with a bool result; each leaf declares ``kernel_types``."""
 
@@ -228,11 +202,7 @@ class _UnaryActivationMixin:
 
 
 class _ParamFreeActivationOp(_UnaryActivationMixin, UnaryOp):
-    """Shared base for the activations whose only parameter is ``inplace``.
-
-    ReLU, SiLU, HardSwish, HardSigmoid, Mish and SELU: each leaf declares only its
-    ``kernel_types`` and docstring.
-    """
+    """Shared base for the activations whose only parameter is ``inplace``."""
 
     def __init__(
         self,

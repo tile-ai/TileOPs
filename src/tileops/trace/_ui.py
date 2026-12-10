@@ -148,11 +148,8 @@ def _figure_for_cta(
     """The Plotly ``{data, layout}`` figure of one CTA's events."""
     slices = [e for e in events if isinstance(e, Slice)]
     instants = [e for e in events if isinstance(e, Instant)]
-    # compute_flows pairs same-named slices in timestamp order; events are already
-    # restricted to this CTA, so each declared flow yields its per-occurrence edges.
     edges = compute_flows(events, flows or [])
 
-    # Lanes auto-derived: distinct (gid, lane) with events, sorted by (gid, lane).
     lane_pairs = sorted({(e.track[1], e.track[2]) for e in events})
     lane_labels = {
         (g, l): _lane_label(g, l, group_id_to_name, lane_id_to_name) for (g, l) in lane_pairs
@@ -170,7 +167,6 @@ def _figure_for_cta(
     instant_w = max(1, span * 0.01)
 
     data = []
-    # Slices by name, then instants by name as thin bars of 1% of the span.
     for kind, width in ((Slice, 0.62), (Instant, 0.34)):
         by_name: dict = {}
         for e in events:
@@ -198,8 +194,7 @@ def _figure_for_cta(
                 )
             )
 
-    # Plotly draws categoryarray bottom-up; reverse the sorted lane order so the
-    # first (gid, lane) — producer / group0 main — renders at the TOP.
+    # Plotly draws categoryarray bottom-up; reversed, the first (gid, lane) renders on top.
     category_array = [lane_labels[p] for p in reversed(lane_pairs)]
 
     annotations = []
@@ -286,7 +281,6 @@ def export_timeline_html(
     """
     lane_id_to_name = lane_id_to_name or {}
 
-    # All distinct event names across every CTA -> stable color assignment.
     all_names = {e.name for e in events if isinstance(e, (Slice, Instant))}
     color_map = {name: _PALETTE[i % len(_PALETTE)] for i, name in enumerate(sorted(all_names))}
 

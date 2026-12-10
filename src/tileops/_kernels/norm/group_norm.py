@@ -39,13 +39,7 @@ __all__ = [
 
 class _RowNormKernel(Kernel):
     """The row tiling, config space and launch both GroupNorm kernels share; whether a row is read into
-    register fragments decides both the reduction and the block widths offered.
-
-    Args:
-        D: Row length = (C / G) * spatial_size.
-        eps: Epsilon for numerical stability.
-        dtype: Data type (float32, float16, or bfloat16).
-    """
+    register fragments decides both the reduction and the block widths offered."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
     # Whether the program applies the per-channel affine, ``weight[c]`` and ``bias[c]``.
@@ -65,11 +59,8 @@ class _RowNormKernel(Kernel):
 
         A row whose width the block divides is. A padded one loses the vectorized
         copy to a per-element guard, so it only stays in registers while it is narrow
-        enough that staging through shared memory would cost more.
-
-        Args:
-            D: Row length.
-            D_padded: *D* rounded up to a width the block divides.
+        enough that staging through shared memory would cost more. *D_padded* is *D* rounded
+        up to a width the block divides.
         """
         return D_padded == D or D_padded <= NARROW_ROW
 
@@ -142,16 +133,6 @@ class _RowNormKernel(Kernel):
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Normalize ``D``-long rows, applying the per-channel affine where ``_affine``.
-
-        Flattening to ``(M, D)`` rows happens here.
-
-        Args:
-            x: Input of shape ``(N, C, *spatial)``, contiguous, on a CUDA device.
-            weight: Affine scale of shape $[C]$ on the same device; ``None`` without an affine.
-            bias: Affine shift of shape $[C]$ on the same device; ``None`` without an affine.
-
-        Returns:
-            Tensor shaped like *x*.
 
         Raises:
             ValueError: An input is not on a CUDA device, or the affine pair does not match
@@ -783,14 +764,10 @@ def _staged_rows(M, D, eps, dtype, block_m, threads, num_groups, channels_per_gr
 def _group_norm_kernel(
     M, D, eps, dtype, num_groups, channels_per_group, warp_vec, held_vec, affine
 ):
-    """Build a GroupNorm / InstanceNorm program over ``(M, D)`` rows.
+    """Build a GroupNorm / InstanceNorm program over ``(M, D)`` rows, ``M = N * G`` and
+    ``D = (C / G) * spatial_size``.
 
     Args:
-        M: Number of rows = N * G.
-        D: Row length = (C / G) * spatial_size.
-        eps: Epsilon for numerical stability.
-        dtype: TileLang dtype string.
-        num_groups: Number of groups G.
         channels_per_group: C / G. Row ``m`` covers channels
             ``(m % G) * channels_per_group`` onwards.
         warp_vec: Vector width of the warp-a-row body, or ``None``. Only a group of one
@@ -819,13 +796,6 @@ class GroupNormKernel(_RowNormKernel, GroupNormFwdInterface):
     """GroupNorm forward with a per-channel affine over ``(M, D)`` rows, ``M = N * G`` and
     ``D = (C / G) * spatial_size``; ``weight[c]`` / ``bias[c]`` apply by each element's channel.
     InstanceNorm uses it with ``num_groups=C`` and ``channels_per_group=1``.
-
-    Args:
-        D: Row length = (C / G) * spatial_size.
-        eps: Epsilon for numerical stability.
-        dtype: Data type (float32, float16, or bfloat16).
-        num_groups: Number of groups G.
-        channels_per_group: C / G.
     """
 
     @classmethod
@@ -848,10 +818,6 @@ class GroupNormKernel(_RowNormKernel, GroupNormFwdInterface):
         num_groups: int,
         channels_per_group: int,
     ):
-        """Build for a row length, dtype and group layout.
-
-        The program for a given row count is compiled on the first launch with that row count.
-        """
         self.num_groups = num_groups
         self.channels_per_group = channels_per_group
         super().__init__(D, eps, dtype)
@@ -862,13 +828,7 @@ class GroupNormKernel(_RowNormKernel, GroupNormFwdInterface):
 
 
 class GroupNormNoAffineKernel(_RowNormKernel, GroupNormFwdInterface):
-    """GroupNorm forward without an affine: ``y = (x - mean) * rstd`` over ``(M, D)`` rows.
-
-    Args:
-        D: Row length = (C / G) * spatial_size.
-        eps: Epsilon for numerical stability.
-        dtype: Data type (float32, float16, or bfloat16).
-    """
+    """GroupNorm forward without an affine: ``y = (x - mean) * rstd`` over ``(M, D)`` rows."""
 
     _affine = False
 

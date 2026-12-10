@@ -70,12 +70,7 @@ class SubFwdKernel(AlphaScaledBinaryKernel):
 
 
 class MulFwdKernel(BinaryKernel, BinaryElementwiseFwdInterface):
-    """Element-wise multiplication: y = a * b.
-
-    Supports the manifest dtype union (bool / unsigned / signed integer /
-    half / single precision floats). Bool multiplication is logical AND
-    (PyTorch semantics).
-    """
+    """Element-wise multiplication: y = a * b; bool multiplication is logical AND."""
 
     SUPPORTED_DTYPES = BINARY_FULL_DTYPES
 
@@ -483,15 +478,7 @@ class _NanExtremumKernel(BinaryKernel, BinaryElementwiseFwdInterface):
 
     @property
     def stage_broadcast(self) -> bool:
-        """The float body scalarises the copies, so keep them off its loop.
-
-        Both float forms do it: fp32's NaN select, and the half formats' NaN
-        builtin, which the vectoriser cannot see through either. Staged, the
-        builtin costs what a plain ``T.max`` costs.
-
-        Integer and bool dtypes take ``T.min``/``T.max`` directly, with nothing
-        to scalarise them, and follow the base default.
-        """
+        """The float NaN select and NaN builtins scalarise the copies, so keep them off its loop."""
         return self.dtype.is_floating_point or super().stage_broadcast
 
 
@@ -522,15 +509,7 @@ def _lerp(start, end, weight):
 
 @target_cache(maxsize=32)
 def _make_lerp_tensor_kernel(N, dtype):
-    """Build Tensor-weight lerp kernel: out = a + weight * (b - a).
-
-    ``LerpTensorFwdKernel.forward`` sends here the calls whose three operands each hold
-    ``N`` elements, flattened, so this PrimFunc sees three contiguous 1-D tensors of size
-    ``N``. Half inputs use FP32 intermediates.
-
-    All three inputs move through register fragments so they share one
-    vectorized access path; the result is written back into ``a``'s fragment.
-    """
+    """Build the Tensor-weight lerp kernel over three flat operands of ``N`` elements."""
 
     @tilelang.jit(out_idx=[3])
     def kernel(threads, num_per_thread):
@@ -564,12 +543,7 @@ def _make_lerp_tensor_kernel(N, dtype):
 
 
 class LerpTensorFwdKernel(MultiInputElementwiseKernel, LerpTensorFwdInterface):
-    """Tensor-weight lerp: out = input + weight * (end - input).
-
-    Implements the Tensor-weight overload of ``torch.lerp`` --
-    ``torch.lerp(input, end, weight: Tensor)`` -- where all three operands are
-    float tensors of the same dtype, broadcast together.
-    """
+    """Tensor-weight lerp: out = input + weight * (end - input), operands broadcast together."""
 
     INPUTS = (("a", "tile"), ("b", "tile"), ("w", "tile"))
 

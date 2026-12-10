@@ -213,11 +213,6 @@ class INT4QuantPerGroupFwdKernel(_INT4QuantPerGroupFwdKernel):
     """Quantize each group of ``w`` against its own range, adjacent lanes of a warp to a group.
 
     Serves a ``group_size`` of 32 to ``32 * WARP_LANES`` elements, a power of two.
-
-    Args:
-        call: The call's shape, dtype, group size and device facts.
-        config: Optional dict with ``threads``, ``cpt`` (always 1), ``evict_first`` and
-            ``min_blocks``.
     """
 
     _PER_CTA = False
@@ -255,10 +250,6 @@ class INT4QuantPerGroupRowFwdKernel(_INT4QuantPerGroupFwdKernel):
     Serves a ``group_size`` that is a multiple of 128, up to ``_MAX_THREADS`` threads holding
     ``_MAX_CPT`` chunks of 32 elements each (``group_size == K`` is per-channel
     quantization).
-
-    Args:
-        call: The call's shape, dtype, group size and device facts.
-        config: Optional dict with ``threads``, ``cpt``, ``evict_first`` and ``min_blocks``.
     """
 
     _PER_CTA = True

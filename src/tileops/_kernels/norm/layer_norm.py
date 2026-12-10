@@ -283,16 +283,6 @@ class _LayerNormRowsKernel(_LayerNormKernelBase):
     ) -> torch.Tensor:
         """Normalize ``x`` over its trailing ``N`` elements.
 
-        Args:
-            x: Input whose trailing axes multiply to ``N``, contiguous, on a CUDA device.
-            weight: Affine scale holding ``N`` elements, contiguous, on the same device, or
-                ``None`` to scale by one.
-            bias: Affine shift holding ``N`` elements, contiguous, on the same device, or
-                ``None`` to shift by zero.
-
-        Returns:
-            Tensor shaped like *x*.
-
         Raises:
             ValueError: An input is not on a CUDA device.
         """
@@ -316,7 +306,7 @@ class _LayerNormRowsKernel(_LayerNormKernelBase):
 class LayerNormKernel(_LayerNormRowsKernel, LayerNormFwdInterface):
     """LayerNorm kernel.
 
-    Supports SM80+ architectures. Uses 256-element alignment (512 bytes for
+    Uses 256-element alignment (512 bytes for
     fp16/bf16) for the shared buffer the partial reduction walks; every other
     path holds the row in a register fragment from the load through the store.
     The prim_func handles the non-aligned tail itself.

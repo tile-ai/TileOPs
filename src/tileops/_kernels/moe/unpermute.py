@@ -1,14 +1,4 @@
-"""Weighted inverse permute for staged MoE PostPermute.
-
-Inputs:
-  expert_output    [materialized_rows, H] bf16/fp16 expert output
-  inverse_indices  [T*K]                  int32 flat route → materialized row
-  topk_weights     [T, K]                 float32 routing weights
-  residual         [T, H]                 bf16/fp16, optional, added before the cast
-
-Output:
-  output           [T, H]                 bf16/fp16
-"""
+"""Weighted inverse permute for staged MoE PostPermute."""
 
 import tilelang
 import tilelang.language as T
@@ -109,24 +99,7 @@ def _make_unpermute_kernel(
 class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
     """Weighted inverse-permute kernel for staged PostPermute.
 
-    Args:
-        num_tokens: Number of input tokens T.
-        top_k: Number of experts selected per token K.
-        hidden_size: Hidden dimension H.
-        materialized_rows: Number of materialized expert-output rows.
-        scaling: Scalar multiplied into the reduced output before the cast/store
-            (folds ``routed_scaling_factor``). Defaults to 1.0 (no scaling).
-        has_residual: Whether each call passes a residual added to the scaled reduction
-            before the cast.
-        dtype: Data type of expert output and final output (bf16 or fp16).
-        device_index: The device this kernel is built for, whose SM count chooses the
-            low-token launch width.
-
-    Example:
-        ```python linenums="1"
-        kernel = MoEUnpermuteKernel(num_tokens=4, top_k=2, hidden_size=128, materialized_rows=8)
-        output = kernel(expert_output, inverse_indices, topk_weights)
-        ```
+    The SM count of ``device_index`` chooses the low-token launch width.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -196,21 +169,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         out: torch.Tensor | None = None,
         residual: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Run moe_unpermute.
-
-        Args:
-            expert_output: [materialized_rows, H] bf16/fp16 expert output.
-            inverse_indices: [T*K] int32 flat route → materialized row.
-            topk_weights: [T, K] float32 routing weights.
-            out: optional [T, H] output buffer to write into and reuse across
-                calls. Must not overlap any input. Allocated internally with
-                ``torch.empty`` if omitted.
-            residual: [T, H] bf16/fp16, added to the scaled reduction before the cast;
-                passed exactly when the kernel was built with ``has_residual``.
-
-        Returns:
-            output: [T, H] bf16/fp16 (``out`` if provided).
-        """
+        """Run moe_unpermute into *out*, or a new tensor."""
         self._require_devices(expert_output=expert_output, residual=residual)
         if out is None:
             out = torch.empty(

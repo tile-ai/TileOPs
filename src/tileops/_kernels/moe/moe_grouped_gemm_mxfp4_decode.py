@@ -63,14 +63,8 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
     metadata and e8m0 scales.
 
     The grid is one CTA per 64-column weight tile and row of ``a``; the CTA of row ``r`` runs
-    when ``r`` starts a group of up to ``_ROW_TILES`` row tiles of its expert's run, and takes
-    the one-tile path when the group is one tile. A producer thread streams each K step's rows,
-    one tile's box on the one-tile path and the group's box otherwise, its packed weights, and
-    every ``_CODE_STEPS``-th step's weight codes, through a ring. The math warp-group decodes each
-    step once (``mxfp4_decode_fold_step``), folding it and checking that it may, and contracts it
-    with the group's rows in one WGMMA chain; a group with a step that may not fold is streamed
-    again in the group's box and contracted sub-block by sub-block on the group's full width,
-    one split path for every group.
+    when ``r`` starts a group of up to ``_ROW_TILES`` row tiles of its expert's run. A group
+    with a step that may not fold is streamed again and contracted sub-block by sub-block.
     """
     kernel = MoEGroupedGEMMMXFP4DecodeKernel
     row_tile, row_tiles, code_steps = kernel._ROW_TILE, kernel._ROW_TILES, kernel._CODE_STEPS
@@ -516,33 +510,25 @@ class MoEGroupedGEMMMXFP4DecodeKernel(Kernel, MGroupedGEMMMXFP4FwdInterface):
     every step folds each step's four sub-blocks into one contraction under the step's largest
     scale; another contracts sub-block by sub-block, its scale products split into mantissa and
     exponent.
-
-    ``_ROW_TILE`` is the fp8 WGMMA's least N. ``_MAX_ROWS`` is one group, so each run streams its
-    weights once; a group is ``_ROW_TILES`` tiles because past 16 rows the general kernel's
-    64-row tiles are faster. ``_BLOCKS_PER_SM`` caps registers at 128 so that three CTAs share a
-    SM, which streams a decode step's weights faster than two; their shared memory holds three
-    to K = 31744. The ring of row and weight stages, ``num_stages``
-    deep, holds the steps of its ``_CODE_SLOTS`` code boxes: a shallower ring lets round 0's
-    last releases run the redo round's first code-box barrier two phases ahead, and that wait
-    never returns. ``K`` is a whole number of rings, so the redo round starts on the
-    ring's and the code boxes' first slots. The run lookup holds ``_LOOKUP_ENDS`` experts' ends a
-    thread in registers it frees before the K steps, which serves ``_LOOKUP_ENDS * _THREADS``
-    experts. The math warp-group of a CTA that serves a group fills the group's token scales
-    after the lookup, so the CTAs of rows that start no group exit after the lookup without
-    loading token scales. TileLang numbers its own named barriers up from 0, so the warp-group's
-    token and vote barriers take the last two.
     """
 
     supported_archs: list[int] = [90]
     preferred_over: ClassVar[frozenset[str]] = frozenset({"grouped_gemm_mxfp4"})
+    # The fp8 WGMMA's least N.
     _ROW_TILE: ClassVar[int] = 8
+    # Past two tiles of rows the general kernel's 64-row tiles take over.
     _ROW_TILES: ClassVar[int] = 2
     _MAX_ROWS: ClassVar[int] = _ROW_TILE * _ROW_TILES
     _CODE_STEPS: ClassVar[int] = 4
     _CODE_SLOTS: ClassVar[int] = 2
+    # Experts' ends a thread of the run lookup holds in registers.
     _LOOKUP_ENDS: ClassVar[int] = 16
     _THREADS: ClassVar[int] = WARPGROUP_THREADS + 32
+    # Caps registers at 128 so three CTAs share an SM.
     _BLOCKS_PER_SM: ClassVar[int] = 3
+    # The ring holds the steps of all its code boxes: a shallower one lets round 0's last
+    # releases run the redo round's first code-box barrier two phases ahead, a wait that never
+    # returns.
     _NUM_STAGES: ClassVar[int] = _CODE_SLOTS * _CODE_STEPS
     _SMEM_HEADROOM: ClassVar[int] = MoEGroupedGEMMMXFP4Kernel._SMEM_HEADROOM
 

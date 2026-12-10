@@ -75,14 +75,8 @@ def _logsumexp_split_fold_kernel(M: int, N: int, dtype: str, seg_n: int):
 
 @target_cache(maxsize=64)
 def _logsumexp_kernel_single(M: int, N: int, dtype: str):
-    """Build a single-tile logsumexp kernel (N fits in smem).
-
-    Accepts an ``(M, N)`` input tensor.  When ``N`` is not a multiple of
-    ``ALIGNMENT``, the kernel uses element-wise ``T.if_then_else``
-    loads that substitute ``-inf`` for out-of-bounds columns (kernel-side
-    boundary handling).  When ``N`` is already aligned, the fast ``T.copy``
-    path is used.
-    """
+    """Build a logsumexp of ``(M, N)`` rows one shared tile holds; a row off ``ALIGNMENT``
+    loads ``-inf`` past its end."""
     N_padded = align_up(N, ALIGNMENT)
     _needs_pad = N_padded != N
     _neg_inf = float("-inf")

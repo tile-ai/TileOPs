@@ -131,8 +131,6 @@ def _bmm_w8a16_kernel(
     most 240 each, the count the FP8 stream kernel's consumer takes.
 
     Args:
-        batch: Batch items.
-        m: Activation rows per item.
         n: Weight rows per item, the output's columns; a multiple of 8.
         k: Contraction dim, a multiple of 128.
         tile_m: Activation rows of a unit, a multiple of 8 up to 128.

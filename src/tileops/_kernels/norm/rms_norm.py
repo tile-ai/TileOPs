@@ -536,14 +536,6 @@ class _RMSNormRowsKernel(Kernel, RMSNormFwdInterface):
     def forward(self, x: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:
         """Normalize ``x`` over its trailing ``N`` elements.
 
-        Args:
-            x: Input whose trailing axes multiply to ``N``, contiguous, on a CUDA device.
-            weight: Affine scale holding ``N`` elements, contiguous, on the same device,
-                or ``None`` to scale by one.
-
-        Returns:
-            Tensor shaped like *x*.
-
         Raises:
             ValueError: Either input is not on a device this kernel's ``devices`` names.
         """
@@ -567,7 +559,7 @@ class _RMSNormRowsKernel(Kernel, RMSNormFwdInterface):
 class RMSNormKernel(_RMSNormRowsKernel):
     """RMSNorm kernel.
 
-    Supports SM80+ architectures. The row's width and dtype select one of the module's
+    The row's width and dtype select one of the module's
     bodies (``_row_body``); rows of at most ``_SHARED_ROW_MAX`` elements share a block.
     """
 

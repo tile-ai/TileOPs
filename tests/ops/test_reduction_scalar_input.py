@@ -156,12 +156,9 @@ def test_a_logical_reduction_of_one_element_matches_torch(op_name, out_dtype, va
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize(
-    "dim",
-    [[0, 0], [0, -1], [-1, -1]],
-    ids=["dim=[0,0]", "dim=[0,-1]", "dim=[-1,-1]"],
-)
-def test_an_aliasing_dim_on_a_scalar_is_refused_as_torch_refuses_it(dim) -> None:
+def test_an_aliasing_dim_on_a_scalar_is_refused_as_torch_refuses_it() -> None:
+    """``[0, -1]`` aliases only once normalized, so it covers a literal repeat too."""
+    dim = [0, -1]
     x = torch.tensor(1.5, dtype=torch.float32, device=run_device())
     with pytest.raises(RuntimeError, match="appears multiple times"):
         torch.sum(x, dim=list(dim))

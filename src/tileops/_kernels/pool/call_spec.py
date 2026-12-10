@@ -1,5 +1,4 @@
-"""The facts of one pooling call that its in-tree kernels select and build on, and the kernel
-interfaces their implementations inherit."""
+"""Pooling call specs and the kernel interfaces their implementations inherit."""
 
 import dataclasses
 from abc import abstractmethod
@@ -112,8 +111,7 @@ class AvgPool1dFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.n, call.c_in, call.size[0])`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order. The op makes it contiguous
-                before the call, so an implementation may read it as one flat run.
+                ``call.device``, contiguous in that axis order.
 
         Returns:
             A new contiguous ``(call.n, call.c_in, out_l)`` tensor in ``call.dtype`` on
@@ -139,8 +137,7 @@ class AvgPool2dFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order. The op makes it contiguous
-                before the call, so an implementation may read each plane as one flat run.
+                ``call.device``, contiguous in that axis order.
 
         Returns:
             A new contiguous ``(call.n, call.c_in, out_h, out_w)`` tensor in ``call.dtype``
@@ -167,8 +164,7 @@ class AvgPool3dFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order. The op makes it contiguous
-                before the call, so an implementation may read each volume as one flat run.
+                ``call.device``, contiguous in that axis order.
 
         Returns:
             A new contiguous ``(call.n, call.c_in, out_d, out_h, out_w)`` tensor in
@@ -196,8 +192,7 @@ class MaxPool1dFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.n, call.c_in, call.size[0])`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order. The op makes it contiguous
-                before the call.
+                ``call.device``, contiguous in that axis order.
 
         Returns:
             A new contiguous ``(call.n, call.c_in, out_l)`` tensor in ``call.dtype`` on
@@ -223,8 +218,7 @@ class MaxPool2dFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order. The op makes it contiguous
-                before the call.
+                ``call.device``, contiguous in that axis order.
 
         Returns:
             A new contiguous ``(call.n, call.c_in, out_h, out_w)`` tensor in ``call.dtype`` on
@@ -250,8 +244,7 @@ class MaxPool3dFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order. The op makes it contiguous
-                before the call.
+                ``call.device``, contiguous in that axis order.
 
         Returns:
             A new contiguous ``(call.n, call.c_in, out_d, out_h, out_w)`` tensor in ``call.dtype`` on
@@ -276,8 +269,7 @@ class MaxPool1dIndicesFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.n, call.c_in, call.size[0])`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order. The op makes it contiguous
-                before the call.
+                ``call.device``, contiguous in that axis order.
 
         Returns:
             New contiguous ``(values, indices)`` on ``call.device``, both
@@ -302,8 +294,7 @@ class MaxPool2dIndicesFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order. The op makes it contiguous
-                before the call.
+                ``call.device``, contiguous in that axis order.
 
         Returns:
             New contiguous ``(values, indices)`` on ``call.device``, both
@@ -328,8 +319,7 @@ class MaxPool3dIndicesFwdInterface(KernelInterface):
 
         Args:
             x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order. The op makes it contiguous
-                before the call.
+                ``call.device``, contiguous in that axis order.
 
         Returns:
             New contiguous ``(values, indices)`` on ``call.device``, both

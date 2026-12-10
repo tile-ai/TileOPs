@@ -1,13 +1,9 @@
 """Reference conformance of spec-only entries that have no implementation yet.
 
-Each entry's reference is the torch expression its issue names, or the library reference
-where one exists; an entry whose workload module holds its reference calls that one.
-Data tensors live on ``meta`` and metadata tensors on the CPU with the row's generated values.
-Each discriminant point, dtype case and set of parameter values runs its row with the fewest
-input elements, since a recurrent reference steps once per token even on ``meta``. The
-reference's outputs have the inferred names, shapes and dtypes, and it writes exactly the
-inputs the call's effects mark written. One call the signature rejects is rejected by the
-reference too.
+Each discriminant point, dtype case and set of parameter values runs its smallest row, data on
+``meta`` and metadata on the CPU, since a recurrent reference steps once per token even on
+``meta``. The reference returns the inferred names, shapes and dtypes, writes exactly the inputs
+the call's effects mark written, and rejects one call the signature rejects.
 """
 
 from __future__ import annotations

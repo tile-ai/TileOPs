@@ -233,8 +233,7 @@ class GroupedGEMMSpec:
     epilogue_stage_n: int = 0
     epilogue_buffers: int = 1
     swizzle_group_m: int = 0
-    # A ``[G, N]`` bias in B's row order and the operand dtype, added to the fp32
-    # accumulator before the activation and the cast. Only the M-grouped GEMMs take one.
+    # The ``[G, N]`` bias ``GEMMTemplate`` documents.
     has_bias: bool = False
     # Two math warp-groups that each run whole ``block_m``-row tiles in turn, rather than
     # splitting one tile's rows between them.

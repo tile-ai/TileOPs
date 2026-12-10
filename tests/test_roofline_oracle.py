@@ -27,13 +27,10 @@ _RECOUNTED: set[str] = set()
 def _ledger(op_name: str, **tensors: "tuple[tuple[int, ...], torch.dtype] | None") -> int:
     """Sum the named tensors a call binds, and require the names to be the signature's.
 
-    A hand-written case states a tensor per name, ``None`` for an optional input the
-    call does not pass, a ``<name>_write``
-    entry for a write that is not an output's -- a ``mutated`` input's -- and
-    ``<name>_unread=True`` for an input the call passes and the algorithm does not
-    read. Every declared input and output has to appear,
-    and a name the signature does not declare is rejected, so a case cannot quietly
-    drop, duplicate or substitute one of them.
+    A case states a tensor per name, ``None`` for an optional input the call does not
+    pass, ``<name>_write`` for a ``mutated`` input's write, and ``<name>_unread=True`` for
+    an input the call passes and the algorithm does not read. Every declared input and
+    output has to appear, and an undeclared name is rejected.
     """
     from tileops.manifest import load_manifest
     from tileops.manifest._signature import members
@@ -62,7 +59,6 @@ def _ledger(op_name: str, **tensors: "tuple[tuple[int, ...], torch.dtype] | None
     assert not missing, f"{op_name}: the case says nothing about {missing}"
     for name, spec in inputs.items():
         if name in unread:
-            # Declared and passed, and the algorithm does not read it: no traffic.
             continue
         if tensors[name] is not None:
             continue
@@ -1587,23 +1583,13 @@ class TestSpecOnlyRecounts:
         assert sink == (plain[0] + 8 * 3 * 3, plain[1] + 8 * 4)
 
 
-# Coverage levels. Every op, implemented or spec-only, sits at
-# exactly one, and the level says what an independent recount rests on.
-#
-#   one   The binder builds the case from the manifest: signature, one workload
-#         row, dtypes, mutation. It never reads the `roofline` block, and what it
-#         does share with the formula is written down: the minimum-traffic
-#         definition and the checked call. Computed, not listed -- adding an op
-#         earns this level or fails the completeness test below.
-#   two   The binder cannot build the call and a case above does it by hand,
-#         with what the case shares written next to it.
-#
-# Some level-one ops also keep a case above. Those cover a branch one workload
-# row does not reach -- an optional input present and absent, a second dtype
-# pairing -- and do not change the op's level.
+# Coverage levels; every op sits at exactly one.
+#   one   The binder builds the case from the manifest (signature, one workload row,
+#         dtypes, mutation) and never reads the `roofline` block. Computed, not listed.
+#   two   The binder cannot build the call, and a case above does it by hand.
+# A level-one op may also keep a case above for a branch one workload row does not reach.
 
-# Level two: a case above recounts these by hand. The value says why the
-# generated case cannot, which is what the hand-written one supplies.
+# Level two. The value says why the generated case cannot recount the op.
 HAND_WRITTEN = {
     "AvgPool1dFwdOp": "a stride past the kernel leaves input positions no window reads",
     "DSADenseFwdOp": "it reads the kv rows its top-k indices select, not the cache",
@@ -1661,11 +1647,7 @@ def _draws_metadata(op_name: str) -> bool:
 
 
 def _binder_builds(op_name: str) -> bool:
-    """Whether the manifest alone builds a case for *op_name*.
-
-    The formula is not called here: whether it agrees, or even returns, is a
-    separate question, and a formula that raises is a defect.
-    """
+    """Whether the manifest alone builds a case for *op_name*; the formula is not called."""
     from tests.roofline_binder import manifest_cases
 
     return bool(list(manifest_cases(op_name)))
@@ -1723,14 +1705,8 @@ class TestCoverageLevels:
         )
 
     def test_every_level_two_op_has_a_case_that_names_its_tensors(self):
-        """Level two is a hand-written reference, so the reference has to be here,
-        and it has to account for the signature's tensors by name.
-
-        `_ledger` is what makes that mechanical: a case that drops, duplicates or
-        substitutes one of them fails there rather than agreeing with a formula
-        that made the same mistake. It records the op it recounted, so what this
-        reads is the cases that ran, not the text of the file they live in.
-        """
+        """Every level-two op has a hand-written case that accounts for the signature's
+        tensors by name; `_ledger` records the ops the cases that ran recounted."""
         if not _RECOUNTED:
             pytest.skip("this selection ran no hand-written case, so none is recorded")
         missing = sorted(set(HAND_WRITTEN) - _RECOUNTED)

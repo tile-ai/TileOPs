@@ -1,13 +1,10 @@
 """Hugging Face transformers' ``glm5_next`` model, the reference for ``models/glm5_next``: its text
 model, its vision encoder, and the two together.
 
-The model runs on its pure-torch paths only: ``torch_paths`` swaps the KDA, causal-conv1d and
-attention functions of ``modeling_glm5_next``, which import fla and causal_conv1d kernels when
-those packages are installed, for the torch implementations they decorate, and counts the
-calls each takes. The checkpoint's FP8 projections run as transformers runs them on SM90 with
-float32 block scales, through DeepGEMM: each activation row is quantized to ``float8_e4m3fn``
-per 128 columns with the scale ``max(amax, 1e-4) / 448``, then multiplied by the dequantized
-weight. Needs ``transformers`` and ``safetensors``.
+The model runs on its pure-torch paths only (``torch_paths``): ``modeling_glm5_next`` imports
+fla and causal_conv1d kernels when those packages are installed. The checkpoint's FP8 projections
+run as transformers runs them on SM90 through DeepGEMM (``fp8_fake_quant``). Needs
+``transformers`` and ``safetensors``.
 """
 
 from __future__ import annotations

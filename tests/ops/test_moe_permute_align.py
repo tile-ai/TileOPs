@@ -1,11 +1,4 @@
-"""Op-level tests for MoEPermuteAlignFwdOp.
-
-Verifies that the op correctly routes tokens to experts and pads each
-expert's slot count to the GEMM block_size boundary.
-
-Reference: SGLang moe_align_block_size
-  python/sglang/srt/layers/moe/fused_moe_triton/moe_align_block_size.py
-"""
+"""Tests for MoEPermuteAlignFwdOp."""
 
 import re
 
@@ -37,7 +30,7 @@ class MoEPermuteAlignFixture(FixtureBase):
                 # small-batch limit.
                 pytest.param(100, 6, 32, 64, marks=pytest.mark.full, id="sb-numel600-maxexp"),
                 pytest.param(100, 6, 33, 64, marks=pytest.mark.full, id="experts-33"),
-                # dispatch boundary: numel=1023 (last small-batch) vs numel=1024 (first large-batch)
+                # 1023 routes, the last small-batch count, and 1024, the first large-batch one.
                 pytest.param(1023, 1, 8, 16, marks=pytest.mark.full, id="routes-1023"),
                 pytest.param(512, 2, 8, 16, marks=pytest.mark.full, id="lb-boundary-1024"),
                 # 1024 experts, then 1100.

@@ -320,21 +320,7 @@ class MLAKVCacheWriteKernel(Kernel, MLAKVCacheWriteFwdInterface):
         max_position: int = 0,
         device_index: int | None = None,
     ):
-        """Build the program for one cache geometry and RoPE form.
-
-        Args:
-            latent_dim: Elements of ``kv_c`` a row holds.
-            rope_dim: Elements of ``k_pe`` a row holds.
-            num_pages: Pages in the cache.
-            page_size: Rows in a page.
-            dtype: Torch dtype of ``kv_c`` and ``k_pe``.
-            cache_dtype: Torch dtype of the cache; float8_e4m3fn quantizes on write.
-            rope_layout: ``"neox"`` or ``"interleaved"`` to rotate ``k_pe`` as it is
-                written, or None to copy it.
-            cos_sin_dtype: Torch dtype of ``cos_sin_cache`` when rotating.
-            max_position: Rows of ``cos_sin_cache`` when rotating.
-            device_index: The device the program is built for, or None for the current one.
-        """
+        """Build the program for one cache geometry and RoPE form."""
         super().__init__(device_index=device_index)
         self.latent_dim, self.rope_dim = latent_dim, rope_dim
         self.dtype, self.cache_dtype = dtype, cache_dtype

@@ -554,7 +554,6 @@ class Kernel(ABC):
                 # A launch completed under the tuned config: no rollback from here.
                 generation.previous = None
         if self._tune_pending:
-            # Tuning was requested before the program existed; the launch has built it.
             self._tune_pending = False
             if getattr(self, "kernel", None) is None:
                 warnings.warn(
@@ -767,9 +766,8 @@ class Kernel(ABC):
         A kernel whose program is built at launch tunes at its next launch instead.
         """
         if self.autotune_configs is None:
-            return  # kernel doesn't support autotuning
+            return
         if getattr(self, "kernel", None) is None:
-            # The program is built at launch, and the launch tunes it (``__call__``).
             self._tune_pending = True
             return
 

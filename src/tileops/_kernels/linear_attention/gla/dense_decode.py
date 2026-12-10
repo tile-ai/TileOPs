@@ -39,18 +39,11 @@ def _gla_dense_decode_tl(
     """Build the decode program for one state presence and block shape.
 
     Args:
-        batch: Sequences in the call.
-        heads: Query, key, value and state heads.
         dim_k: The key dimension, split across the block's lane groups.
         dim_v: The value dimension, split into warp-wide column tiles.
-        dtype: TileLang name of the token dtype.
-        scale: Query scale.
         has_initial_state: Read the caller's state and decay it by the gate; otherwise
             start the step from zero and read no gate.
         lane_group: Lanes that split the key dimension for one state column.
-
-    Returns:
-        The built TileLang program.
     """
     v_tile = WARP_LANES
     threads = v_tile * lane_group

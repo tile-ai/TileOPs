@@ -108,23 +108,19 @@ def _transform(primfunc, max_events: int, num_groups: int, lead_fn):
     # A global header cursor avoids constant folding of a local cursor and its
     # guards. Each group has one writer, so the update needs no atomics.
     def emit_for_marker(call):
-        # event_id / kind / lane / gid are compile-time-constant interned ids;
-        # payload is the one runtime arg, kept as-is for pack_w1_tir.
         event_id, kind, lane, gid = (int(a) for a in call.args[1:5])
         payload_expr = call.args[5]
         is_writer = tx_ == lead_fn(gid)
         i = tx.Cast("int32", tx.BufferLoad(slots_buf, [cta_flat, gid, 0]))
         in_room = i < max_events
-        # No-stomp #1: hard-clamp the write index to the last legal event slot
-        # so a collapsed guard can never address past this slot's event region.
+        # Clamped, so a collapsed guard never writes past this slot's event region.
         idx = tx.Min(i, max_events - 1)
         base = header_words + idx * 2
         ts = T.call_extern("uint64", "tileops::trace_now")
         w1 = pack_w1_tir(event_id, kind, lane, payload_expr)
         store_w0 = tx.BufferStore(slots_buf, tx.Cast("int64", ts), [cta_flat, gid, base])
         store_w1 = tx.BufferStore(slots_buf, w1, [cta_flat, gid, base + 1])
-        # No-stomp #2: saturate the header count so the decoder never reads more
-        # events than the slot physically holds.
+        # Saturated, so the decoder never reads more events than the slot holds.
         new_cnt = tx.Min(i + 1, max_events)
         store_cnt = tx.BufferStore(slots_buf, tx.Cast("int64", new_cnt), [cta_flat, gid, 0])
         body = tx.SeqStmt([store_w0, store_w1, store_cnt])

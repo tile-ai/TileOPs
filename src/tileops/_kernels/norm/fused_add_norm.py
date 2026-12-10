@@ -163,18 +163,6 @@ class FusedAddLayerNormKernel(_LayerNormRowsKernel, FusedAddLayerNormFwdInterfac
     ) -> list[torch.Tensor]:
         """Run fused add + LayerNorm over the trailing ``N`` elements.
 
-        Flattening to 2-D rows happens here, as does the alignment padding the prim_func
-        requires.
-
-        Args:
-            x: Input whose trailing axis is ``N``, on a CUDA device.
-            residual: Residual shaped like *x*, on the same device.
-            weight: Affine scale holding ``N`` elements, on the same device.
-            bias: Affine shift holding ``N`` elements, on the same device.
-
-        Returns:
-            ``[y, residual_out]``, both shaped like *x*.
-
         Raises:
             ValueError: An input is not on a CUDA device.
         """
@@ -315,7 +303,7 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
     Computes ``y = RMSNorm(x + residual)`` and returns both ``y`` and ``x + residual``,
     in the four passes over the row that two inputs and two outputs require.
 
-    Supports SM80+ architectures. One CTA reduces a row and writes one chunk of it,
+    One CTA reduces a row and writes one chunk of it,
     through 16-byte accesses, parking that chunk in shared memory while the reduction
     settles.
     """
@@ -379,16 +367,6 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         *,
         zero_centered: bool = False,
     ):
-        """Build for a hidden size and dtype.
-
-        The program for a given row count is compiled on the first launch with that row count.
-
-        Args:
-            N: Hidden size the rows are normalized over.
-            eps: Epsilon for numerical stability.
-            dtype: Element type the rows are stored in.
-            zero_centered: Whether to scale by ``1 + weight`` instead of ``weight``.
-        """
         super().__init__()
         self.N = N
         self.eps = eps
@@ -418,17 +396,6 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         weight: torch.Tensor,
     ) -> list[torch.Tensor]:
         """Run fused add + RMSNorm over the trailing ``N`` elements.
-
-        Flattening to 2-D rows happens here, as does the alignment padding the prim_func
-        requires.
-
-        Args:
-            x: Input whose trailing axis is ``N``, on a CUDA device.
-            residual: Residual shaped like *x*, on the same device.
-            weight: Affine scale holding ``N`` elements, on the same device.
-
-        Returns:
-            ``[y, residual_out]``, both shaped like *x*.
 
         Raises:
             ValueError: An input is not on a CUDA device.
