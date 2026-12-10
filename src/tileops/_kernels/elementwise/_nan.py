@@ -98,8 +98,7 @@ def lane_compare(name):
     """A body's form over two 16-bit lanes of a word: ``half_compare.h``'s ``<name>_lanes``.
 
     The form maps one uint32 word of *dtype* lanes per operand to a mask, 0xffff a lane
-    where the body holds; ``max_nan`` and ``min_nan`` map to the lanes' extremum instead.
-    ``None`` for a dtype without a 16-bit float pair type.
+    where the body holds. ``None`` for a dtype without a 16-bit float pair type.
     """
 
     # The CUDA pair type of a 16-bit float, as ``half_compare.h``'s lane compares take it.

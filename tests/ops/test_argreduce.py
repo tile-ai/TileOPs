@@ -172,6 +172,39 @@ def test_argreduce_first_index_and_nan_semantics(op_kind: str) -> None:
     _check(op_kind, x, -1)
 
 
+@pytest.mark.smoke
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
+@pytest.mark.parametrize("m", [16, 2048])
+def test_argreduce_scanned_run_semantics(op_kind: str, m: int, dtype: torch.dtype) -> None:
+    """A 16-bit row held whole as vectors is scanned in float, its winner keyed: NaN of
+    either sign wins, the first of several NaNs or equal values wins, and -0 ties +0.
+
+    A thread holds ``c`` vectors of eight, ``n / c`` columns apart: the row's last element
+    ends the last thread's run, and element ``n - n // c + 7`` ends thread 0's run, for each
+    count ``c`` a block width gives.
+    """
+    n = 4096
+    x = torch.randn(m, n, dtype=dtype, device=run_device())
+    x[0, n - 1] = float("nan")
+    for row, chunks in enumerate((1, 2, 4, 8, 16), start=1):
+        x[row, n - n // chunks + 7] = float("nan")
+    x[6, 100] = -float("nan")
+    x[6, 3000] = float("nan")
+    x[7] = 0.0
+    x[7, ::2] = -0.0
+    x[8, 9] = x[8, 2000] = 50
+    x[8, 11] = x[8, 3000] = -50
+    x[9, n - 1] = 100
+    x[10, n - 1] = -100
+    x[11, 0] = float("nan")
+    x[11, n - 1] = float("nan")
+    x[12] = float("inf")
+    x[13] = -float("inf")
+    x[14] = 1.0
+    _check(op_kind, x, -1)
+
+
 @pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
 @pytest.mark.parametrize("negative_first", [False, True])
 @pytest.mark.parametrize(
