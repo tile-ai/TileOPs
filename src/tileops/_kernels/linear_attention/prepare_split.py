@@ -558,9 +558,8 @@ def _offdiagonal_program(
     factor exceeds the decay of the pair it belongs to; with a nonincreasing prefix
     neither exceeds its input. Every entry is then an exactly rounded FP32 fused
     multiply-add chain over a lane's K / 8 channels and an eight-lane butterfly, without
-    flushing subnormal values. These keep
-    the lower-order cross terms that tensor-core products of BF16 splits of the factors
-    drop.
+    flushing subnormal values. These keep the lower-order cross terms that tensor-core
+    products of BF16 splits of the factors drop.
     """
     BT, BC, K, HV = CHUNK_SIZE, REFERENCE_BLOCK, dim_k, heads
     G = HV // (key_heads or HV)

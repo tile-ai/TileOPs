@@ -190,20 +190,7 @@ class _MLAPagedBase(Kernel, MLAPagedFwdInterface):
         cache_dtype: torch.dtype,
         device_index: int | None = None,
     ):
-        """Hold one model's decode geometry.
-
-        Args:
-            heads: Query heads.
-            s_q: Query tokens of a request.
-            dim: Width of a cache row, the key.
-            dim_v: Width of the value, the row's first columns.
-            page_size: Rows of a page.
-            is_causal: Whether a query row sees only keys at or before its position.
-            sm_scale: Score scale, or None for ``dim ** -0.5``.
-            dtype: Query and output dtype.
-            cache_dtype: Cache dtype; float8_e4m3fn dequantizes by the call's scale.
-            device_index: The device the program is built for, or None for the current one.
-        """
+        """Hold one model's decode geometry."""
         super().__init__(device_index=device_index)
         self.heads, self.s_q, self.dim, self.dim_v = heads, s_q, dim, dim_v
         self.page_size, self.dtype = page_size, dtype
@@ -295,7 +282,6 @@ class MLAPagedSeesawKernel(_MLAPagedBase):
         cache_seqlens: torch.Tensor,
         kv_scale: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Attend each request's query rows to its cache; see the interface for the contract."""
         batch = q.shape[0]
         if batch == 0:
             return super().forward(q, kv_cache, block_table, cache_seqlens, kv_scale)

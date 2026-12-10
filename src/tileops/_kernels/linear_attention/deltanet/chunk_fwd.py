@@ -65,11 +65,7 @@ def _h_recurrence_tl(
 ):
     """State recurrence from a zero state: (k, w, u) -> (S, v_new).
 
-    Grid: (num_v_tiles, batch, head) -- sequential over chunks, parallel over V tiles.
-    Outputs per-chunk boundary states S and intermediate v_new for output_o.
-
-    Args:
-        block_v: V-tile size. 0 means no tiling (block_v = dim_v).
+    Grid: (num_v_tiles, batch, head), sequential over chunks. *block_v* 0 means no tiling.
     """
     accum_dtype = "float32"
     block_C = chunk_size

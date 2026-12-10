@@ -537,26 +537,18 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         copied = 0 if call.inplace else call.head_dim - 2 * call.rotary_half
         head_units = call.rotary_half // vec + copied // vec
         tokens = x.shape[0] if packed else x.shape[0] * x.shape[1]
-        # One head a thread where the units fill at most half the resident threads, as in
-        # `_RoPEPositionsKernel._shape`. A call whose every unit already moves two full-width
-        # vectors (a rotated low and high half, no copied columns), dense or packed, also takes
-        # one head once its units outnumber the resident threads: a second head then only
-        # lengthens each thread's wait on its loads, more than a packed thread's search for its
-        # sequence saves by serving two heads. Up to that count, two heads halve the grid the
-        # resident blocks must hold.
+        # One head a thread where the units fill at most half the resident threads, or where
+        # every unit moves two full-width vectors and the units outnumber the resident threads:
+        # a second head then only lengthens each thread's wait on its loads.
         units = tokens * call.heads * head_units
         full = vec == lanes and copied == 0
         target = self.build_target
         resident = target.sm_count * target.threads_per_sm
         wide = 2 * units <= resident or (full and units > resident)
-        # Strides known at compile time shorten a one-head thread's address arithmetic, most of
-        # its instructions.
+        # Strides known at compile time shorten a one-head thread's address arithmetic.
         contiguous = wide and x.is_contiguous()
         # A dense call whose int offset puts rows 0 .. S - 1 + offset inside the tables needs no
-        # clamp; that check costs each one-head thread most of the work ahead of its table loads.
-        # It shortens the kernel where the units fit in one wave of resident threads, so one
-        # thread's chain ahead of its table loads is the kernel's time; over more waves the
-        # other resident warps' loads cover it.
+        # clamp; dropping it pays only within one wave, where one thread's chain is the kernel.
         in_table = (
             units <= resident
             and not packed
@@ -568,7 +560,6 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         # view and table holds fewer than 2**31 elements and the grid's threads, the units
         # rounded up to a whole block, number fewer too. A dense row, a position plus an offset
         # held below the table's length, then stays below 2**31 as well; packed rows sum in int64.
-        # Like the dropped clamp, int32 offsets shorten a one-wave kernel only.
         sizes = (_flat(x).numel(), _flat(y).numel(), cos.numel(), sin.numel())
         narrow = (
             units <= resident

@@ -75,7 +75,7 @@ class AttentionCall(CallSpec):
 
     Assembled in ``forward`` from op state plus what only the call knows: the
     element type, whether packed ranges are provably uniform, whether the inputs are
-    FP8. Mutable device metadata is consumed by kernels, never read to construct this spec. The device fields come from ``CallSpec``.
+    FP8. Mutable device metadata is read by kernels, never by this spec.
     """
 
     dtype: torch.dtype | None = None
@@ -169,14 +169,12 @@ class AttentionCall(CallSpec):
 
     @property
     def dense_decode_program(self) -> str | None:
-        """The SM90 decode program that serves this contiguous call: ``"split"`` (the general
-        program with its keys in 32 parts), ``"batch1"`` (the batch-1 program) or ``"ws"``
-        (the warp-specialized program); ``None`` where a prefill program or the general
-        decode program serves it.
+        """The SM90 decode program that serves this contiguous call: ``"split"`` (keys in
+        32 parts), ``"batch1"`` or ``"ws"`` (warp-specialized); ``None`` where a prefill or the
+        general decode program serves it.
 
         For one position, each program serves where its CTAs fill the SMs best; a unit is one
-        batch entry, KV head and 64-row block of its group. The warp-specialized program does not
-        fuse RoPE.
+        batch entry, KV head and 64-row block of its group. ``"ws"`` does not fuse RoPE.
         """
         if self.is_fp8 or self.uses_sliding_window or self.arch != 90:
             return None
@@ -1104,10 +1102,9 @@ class PagedKVCacheWriteFwdInterface(KernelInterface):
 
 @dataclasses.dataclass(frozen=True)
 class MLAKVCacheWriteCall(CallSpec):
-    """The latent cache geometry, dtypes and RoPE form of one write; the token count is absent.
+    """The latent cache geometry, dtypes and RoPE form of one write.
 
-    A decode step writes one token per running request, so a build keyed on the token count
-    would compile a kernel per step; the rows are a dynamic extent of the tensors instead.
+    The token count is a dynamic extent of the tensors, so one build serves every decode step.
     """
 
     latent_dim: int = 0
@@ -1255,7 +1252,7 @@ class FP8LightningIndexerFwdInterface(KernelInterface):
         Nothing is written in place, and the output aliases no input.
 
         Every tensor is on ``call.device``, contiguous and row-major in the axis order
-        given; the op makes them contiguous before the call.
+        given.
 
         Args:
             IndexQ: ``float8_e4m3fn``

@@ -37,10 +37,6 @@ class NSATopKVarlenFwdOp(Op):
     other blocks use normalized attention summed across the GQA group. Rank raw
     scores descending, with unspecified tie selection/order and trailing -1 padding.
     Q is scaled and rounded to its input dtype before the float32 dot product.
-
-    Sequence layout is packed: ``q`` holds every request's tokens back to back and
-    ``cu_seqlens`` marks the boundaries, so the batch size and the chunk count come from
-    the call rather than from construction.
     """
 
     contraction_dtype_from = "q"
@@ -129,9 +125,7 @@ class NSATopKVarlenFwdOp(Op):
 class NSAVarlenFwdOp(Op):
     """Native Sparse Attention (NSA) sparse forward over a ragged batch.
 
-    Attends each token to the blocks ``NSATopKVarlenFwdOp`` selected for it. Sequence
-    layout is packed: ``cu_seqlens`` marks the request boundaries, so the batch size and
-    the block count come from the call rather than from construction.
+    Attends each token to the blocks ``NSATopKVarlenFwdOp`` selected for it.
 
     A causal token sees the keys of its selected blocks up to its own position, a
     non-causal one up to the end of its sequence; a block starting past that bound
@@ -228,8 +222,6 @@ class NSAVarlenFwdOp(Op):
         Returns:
             Attention output [c_seq_len, heads, dim].
         """
-        # The kernels address packed tensors; a strided view, such as one selection
-        # expanded over the KV heads, is copied first.
         tensors = tuple(
             None if t is None else t.contiguous()
             for t in (q, k, v, block_indices, block_counts, cu_seqlens, token_indices, cu_seqlens_k)
@@ -262,9 +254,6 @@ class NSACompressedVarlenFwdOp(Op):
     head-major as flash-attn returns a packed one. A token whose request has closed no
     chunk before it sees no key: its output is zero and its log-sum-exp ``-inf``. FLA
     writes 0 there and stores token-major ``(T_q, H)``.
-
-    Sequence layout is packed: ``cu_seqlens`` marks the request boundaries, so the batch
-    size and the chunk count come from the call rather than from construction.
     """
 
     contraction_dtype_from = "q"

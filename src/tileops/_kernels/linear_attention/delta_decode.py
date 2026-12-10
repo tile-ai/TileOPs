@@ -97,12 +97,9 @@ def delta_decode_tl(
     """Build the decode program for one recurrence variant and block shape.
 
     Args:
-        batch: Sequences in the call.
-        heads: Query and key heads.
         value_heads: Value, gate, beta and state heads; a multiple of *heads*.
         dim: The square state width, which is both K and V.
         scale: Query scale, applied after the optional L2 normalization.
-        dtype: TileLang name of the token dtype.
         gated: Read a per-head log decay and multiply the state slice by its exponential.
         gate_in_kernel: Read the gate raw and form ``-exp(A_log) * softplus(g + dt_bias)``.
         beta_sigmoid: Read beta as a logit and apply the sigmoid.
@@ -126,9 +123,6 @@ def delta_decode_tl(
         lane_rows: Over a value-major state without *rollback*, have each lane read the
             query and key values at its own key positions into registers instead of staging
             the rows in shared memory.
-
-    Returns:
-        A TileLang jit builder returning the program.
     """
     if dim not in (64, 128):
         raise ValueError(f"delta-rule decode requires K == V in (64, 128), got {dim}")
@@ -284,11 +278,8 @@ def delta_decode_tl(
             state_local,
         ):
             # Advance sequence batch_idx's state tile by its token t, at (row, col) of the
-            # token tensors: read the tile from its row of state, or from state_local where a
-            # rollback build keeps it across the tokens; write it to its row of final_state,
-            # the slot of token t under rollback, and the output column to o. A rollback
-            # build reads the token's inputs from row tt of the chunk it staged. Each row is
-            # formed at its use site, so a build without a pool binds no new local.
+            # token tensors. Each row is formed at its use site, so a build without a pool
+            # binds no new local.
             old_partial = T.alloc_var("float32", init=0.0)
             out_partial = T.alloc_var("float32", init=0.0)
             if rollback:

@@ -36,12 +36,7 @@ __all__ = ["GQADenseFwdOp", "GQADenseWithLSEFwdOp"]
 
 class _GQADenseFwdOpBase(Op):
     """The kernels and call spec :class:`GQADenseFwdOp` and :class:`GQADenseWithLSEFwdOp`
-    share.
-
-    A subclass assigns ``is_causal``, ``window_size_left``, ``window_size_right``,
-    ``sm_scale`` and ``softcap``; the class defaults below stand for the RoPE and FP8
-    parameters an op without them leaves off.
-    """
+    share; the class defaults stand for the RoPE and FP8 parameters an op leaves off."""
 
     contraction_dtype_from = "q"
 
@@ -87,8 +82,7 @@ class _GQADenseFwdOpBase(Op):
         zero_query = self._zero_query
         positions = max(seq_len_q, seq_len_kv)
         return AttentionCall(
-            # The element type an implementation is compiled for. FP8 inputs are
-            # computed in the type the op was constructed with.
+            # FP8 inputs are computed in the type the op was constructed with.
             dtype=self.out_dtype if is_fp8 else q.dtype,
             batch=batch,
             heads=heads,
@@ -198,8 +192,6 @@ class GQADenseFwdOp(_GQADenseFwdOpBase):
         self.is_causal = is_causal
         self.window_size_left = window_size_left
         self.window_size_right = window_size_right
-        # A ``None`` scale depends on D, so it stays None here and resolves
-        # when an implementation is requested for the current call.
         self.sm_scale = sm_scale
         self.softcap = score_softcap(softcap)
         self.pos_encoding_mode = pos_encoding_mode
@@ -222,10 +214,8 @@ class GQADenseFwdOp(_GQADenseFwdOpBase):
     ) -> torch.Tensor:
         r"""Run dense GQA attention over one set of $Q$/$K$/$V$ tensors.
 
-        $Q$, $K$, and $V$ are laid out row-major in BSHD axis order, so the
-        head dimension is the contiguous one. Every input must be on the same
-        device as ``q``; a non-contiguous input is copied to a contiguous one
-        before the kernel runs.
+        Every input must be on the device of ``q``; a non-contiguous input is copied to a
+        contiguous one before the kernel runs.
 
         Args:
             q: Queries, $[B \times S_q \times H \times D]$; ``float16``,
@@ -250,8 +240,6 @@ class GQADenseFwdOp(_GQADenseFwdOpBase):
                 ``rope_cos``.
             sinks: Optional ``float32`` logits, shape ``[H]``, shared across
                 batches and query positions. Each contributes no value.
-                Supported by in-tree kernels on SM90 for prefill and decode,
-                and on SM89 for FP16/BF16 prefill and decode (without fused RoPE for decode).
 
         Returns:
             Attention output, $[B \times S_q \times H \times D]$, laid out

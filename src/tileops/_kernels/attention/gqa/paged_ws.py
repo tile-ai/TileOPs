@@ -979,17 +979,10 @@ def _gqa_paged_ws_kernel(
 class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
     """SM90 warp-specialized paged attention for packings whose requests fill query tiles.
 
-    It serves float16 and bfloat16 heads of dimension 64, 128 or 256 over pages of a multiple of
-    16 rows, causal or bidirectional, with a positive scale and an optional softcap, when the
-    packed query rows average at least one 128-row tile a request. It does not split a
-    request's keys across CTAs, so a decode packing stays on ``GQAPagedFwdKernel``'s split scan.
-    A query group split into head groups is served at dimension 128 or 256 only where its
-    packing is dense enough (``_split_group_refusal``). Windows bound the scan and sinks add
-    denominator-only mass; without RoPE it serves no window.
-    RoPE preprocesses private request pages without mutating the cache; an FP8 query or cache
-    is served only with RoPE, whose preparation dequantizes all of K and V into 16-bit pages.
-    Over one KV head, more query heads than a tile holds 8-row swizzle atoms are served
-    without windows, sinks or RoPE.
+    It does not split a request's keys across CTAs, so a decode packing stays on
+    ``GQAPagedFwdKernel``'s split scan. RoPE preprocesses private request pages without
+    mutating the cache; over an FP8 query or cache it dequantizes all of K and V into 16-bit
+    pages. ``refusal`` states the region.
     """
 
     # Host eligibility and the device split schedule must use the same threshold.

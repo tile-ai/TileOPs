@@ -162,19 +162,10 @@ def _ssd_chunk_scan_fwd_kernel(
                 #   acc[l,p] += sum_{s<=l} cb[c,g,l,s]
                 #               * exp(dA_l[l] - dA_s[s]) * dt[h,c,s] * x[s,h,p]
                 #
-                # L-side anchor factored form (full-lower blocks only):
-                #   exp(dA_l - dA_s) = exp(dA_l - anchor) * exp(anchor - dA_s)
-                # where anchor = dA_cumsum[bz, bh, bc_idx, l0] (the largest value in the
-                # l-tile, since dA_cumsum is non-increasing).
-                #
-                # Both arguments are non-positive for all valid causal pairs:
-                #   dA_l[ll] - anchor <= 0  because dA_l[ll] <= dA_l[l0] = anchor
-                #   anchor - dA_s[ss] <= 0  because anchor = dA_l[l0] <= dA_s[ss]
-                #                           for any s >= l0 (full-lower condition)
-                # Non-positive exponents cannot overflow, so no clamp is needed.
-                #
-                # Diagonal blocks (s0 <= l0 < s0 + block_s) compute exp(dA_l - dA_s) per element.
-                # The loop bound skips upper-triangle blocks.
+                # Full-lower blocks factor exp(dA_l - dA_s) as exp(dA_l - anchor) *
+                # exp(anchor - dA_s), anchor = dA_l[l0]; dA_cumsum is non-increasing, so both
+                # exponents are non-positive and need no clamp. Diagonal blocks take the
+                # exponent per element; the loop bound skips upper-triangle blocks.
                 cb_tile = T.alloc_shared((block_l, block_s), dtype)
                 x_tile = T.alloc_shared((block_s, block_p), dtype)
                 # exp_l[ll]  = exp(dA_l[ll] - anchor),  anchor = dA_l[l0]

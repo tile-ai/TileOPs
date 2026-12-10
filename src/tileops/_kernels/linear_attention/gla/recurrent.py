@@ -42,17 +42,9 @@ def _gla_decode_tl(
     """Build the decode program for one value-slice width.
 
     Args:
-        batch: Sequences in the call.
-        head: Heads a sequence.
         dim_k: The key dimension, reduced inside a block.
         dim_v: The value dimension, split into ``block_v``-wide slices, one a block.
-        block_v: The value columns one block owns.
         threads: Upper bound on the threads a block.
-        dtype: TileLang name of the input and output dtype.
-        scale: Query scale.
-
-    Returns:
-        The built TileLang program.
     """
     accum_dtype = "float32"
     if dim_v % block_v != 0:

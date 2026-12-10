@@ -50,20 +50,14 @@ def make_varlen_query_rope(
     rotation is discarded, so their position is clamped to the table rather than guarded.
 
     Args:
-        rows: Query rows the tile holds.
         rotary_dim: Rotated width; the channels past it are left alone.
-        rope_layout: ``"neox"`` or ``"interleaved"``.
-        max_position: Rows of the table, which bounds the position an index may take.
-        dtype: Element type of the tile.
         positions: Query positions the tile spans, which is fewer than its rows when a
             KV group's query heads are packed into it: row ``i`` then carries position
             ``i % positions``. Zero means one position per row.
         rows_per_position: Rows of one position when a KV group's query heads are packed
             position by position: row ``i`` then carries position ``i // rows_per_position``.
-        tile_axes: Axes in front of the tile's own two. A warp-specialized kernel holds
-            its query tiles in a double-buffered, per-warpgroup array and passes 2, with
-            the slot and the warpgroup as the two leading arguments of the macro; a
-            kernel whose tile is the whole buffer passes 0.
+        tile_axes: Axes in front of the tile's own two: 2 for a double-buffered,
+            per-warpgroup array, whose slot and warpgroup lead the macro's arguments.
         threads: Threads of the branch that runs the macro: a warpgroup, unless the
             whole block rotates the tile.
         split_reads: Read every pair of a padded tile before writing any, when the padded

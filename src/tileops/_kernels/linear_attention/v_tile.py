@@ -29,9 +29,6 @@ def min_gemm_n(threads: int) -> int:
     ``GEMM_MIN_N`` has no legal layout. Under one whole warp group the gemm does not
     reach WGMMA and this returns 0; a kernel with a floor of its own keeps it, and a
     kernel that assigns warp roles itself is not bound by this at all.
-
-    Args:
-        threads: Thread count the kernel launches with.
     """
     return GEMM_MIN_N * (threads // 128)
 
