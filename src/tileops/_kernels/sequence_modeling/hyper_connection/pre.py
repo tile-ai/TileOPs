@@ -742,6 +742,21 @@ def _post_comb_mixes(
 
 
 @T.macro
+def _decode_consts(consts, hc_scale, hc_base, w, lane, n, tokens):
+    # A token warp's post and comb scales and its lane's biases, for _post_comb_mixes; the
+    # other warps' pre biases, then the pre scale, for _pre_weights.
+    if w < tokens:
+        consts[0] = hc_scale[1]
+        consts[1] = hc_scale[2]
+        consts[2] = hc_base[n + lane % n]
+        consts[3] = hc_base[2 * n + lane % (n * n)]
+    else:
+        consts[n] = hc_scale[0]
+        for i in T.unroll(n):
+            consts[i] = hc_base[i]
+
+
+@T.macro
 def _pre_weights(part_s, consts, mixes, t, n, q, width, parts, k_total, rms_eps, hc_pre_eps):
     # Token t's pre weights into mixes[:n]; consts holds the pre biases, then the pre scale.
     for i in T.unroll(n + 1):
@@ -856,15 +871,7 @@ def _pre_decode_kernel(
                 for r in T.unroll(rows):
                     for i in T.vectorized(lane_channels):
                         f[r, i] = fn[w * rows + r, ch + i]
-                if w < tokens:
-                    consts[0] = hc_scale[1]
-                    consts[1] = hc_scale[2]
-                    consts[2] = hc_base[n + lane % n]
-                    consts[3] = hc_base[2 * n + lane % (n * n)]
-                else:
-                    consts[n] = hc_scale[0]
-                    for i in T.unroll(n):
-                        consts[i] = hc_base[i]
+                _decode_consts(consts, hc_scale, hc_base, w, lane, n, tokens)
                 for t in T.unroll(tokens):
                     for i in T.vectorized(lane_channels):
                         xb[t, i] = x[t, ch % c + i] if streams == 1 else x[t, ch + i]
@@ -1053,15 +1060,7 @@ def _post_pre_decode_kernel(
                     for s in T.unroll(n):
                         for i in T.vectorized(lane_channels):
                             ho[t, s, i] = residual[t, s * c + k0 + i]
-                if w < tokens:
-                    consts[0] = hc_scale[1]
-                    consts[1] = hc_scale[2]
-                    consts[2] = hc_base[n + lane % n]
-                    consts[3] = hc_base[2 * n + lane % (n * n)]
-                else:
-                    consts[n] = hc_scale[0]
-                    for i in T.unroll(n):
-                        consts[i] = hc_base[i]
+                _decode_consts(consts, hc_scale, hc_base, w, lane, n, tokens)
                 # HyperConnectionPostFwdOp's chain: post times x, then each stream's product
                 # added in stream order, rounded once.
                 for t in T.unroll(tokens):

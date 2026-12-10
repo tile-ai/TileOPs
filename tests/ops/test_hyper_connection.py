@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph, check_replay
-from tests.workload_test_base import check, smoke_first
+from tests.workload_test_base import accepts, check, smoke_first
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sequence_modeling import (
     HyperConnectionPostPreKernel,
@@ -404,6 +404,7 @@ def test_hyper_connection_head_refuses_streams_past_the_register_budget() -> Non
 
 
 _GLM = {**_DSV4, "rms_eps": 1e-5, "norm_eps": 1e-5}
+_SEAM_OUTPUTS = ("residual_out", "post_mix", "comb_mix", "layer_input")
 
 
 def _seam_call(leading, mix="float32", c=4096, n=4, **params):
@@ -459,32 +460,61 @@ def _three_ops(params):
     return run
 
 
+def _seam_and_chain(leading, mix, params):
+    call = _seam_call(leading, mix, **{"norm_eps": 1e-6, **params})
+    inputs = HyperConnectionPostPreCall(call).gen_inputs()
+    got = HyperConnectionPostPreFwdOp(**call.arguments())(*inputs)
+    return got, _three_ops(call.arguments())(*inputs)
+
+
 @pytest.mark.parametrize(
     "leading, mix, params",
     [
         pytest.param([1], "float32", _DSV4, marks=_SMOKE, id="decode"),
         pytest.param([1], "bfloat16", _GLM, marks=_SMOKE, id="decode-bfloat16-mixes"),
         pytest.param([2], "bfloat16", _GLM, marks=_FULL, id="two-token-decode"),
-        pytest.param([65], "float32", _DSV4, marks=_FULL, id="projection-tile-tail"),
+    ],
+)
+def test_hyper_connection_post_pre_decode_equals_the_three_ops(leading, mix, params) -> None:
+    """A one-launch call's outputs equal HyperConnectionPostFwdOp, HyperConnectionPreFwdOp and
+    RMSNormFwdOp in turn bitwise."""
+    assert leading[0] <= HyperConnectionPostPreKernel._DECODE_TOKENS
+    got, expected = _seam_and_chain(leading, mix, params)
+    for name, a, b in zip(_SEAM_OUTPUTS, got, expected, strict=True):
+        assert torch.equal(a, b), name
+
+
+@pytest.mark.parametrize(
+    "leading, mix, params",
+    [
+        pytest.param([65], "float32", _DSV4, marks=_SMOKE, id="projection-tile-tail"),
         pytest.param([4096], "bfloat16", _GLM, marks=_FULL, id="prefill"),
     ],
 )
-def test_hyper_connection_post_pre_equals_the_three_ops(leading, mix, params) -> None:
-    """The new streams and the mixes equal HyperConnectionPostFwdOp, HyperConnectionPreFwdOp
-    and RMSNormFwdOp in turn bitwise; so does the normalized input of a decode call, and a
-    longer call's within one bfloat16 rounding."""
-    params = {"norm_eps": 1e-6, **params}
-    call = _seam_call(leading, mix, **params)
-    inputs = HyperConnectionPostPreCall(call).gen_inputs()
-    got = HyperConnectionPostPreFwdOp(**call.arguments())(*inputs)
-    expected = _three_ops(call.arguments())(*inputs)
-    for name, a, b in zip(("residual_out", "post_mix", "comb_mix"), got, expected, strict=False):
+def test_hyper_connection_post_pre_prefill_matches_the_three_ops(leading, mix, params) -> None:
+    """A longer call's new streams and mixes equal the three ops' bitwise, and its normalized
+    input is within one bfloat16 rounding of theirs."""
+    assert leading[0] > HyperConnectionPostPreKernel._DECODE_TOKENS
+    got, expected = _seam_and_chain(leading, mix, params)
+    for name, a, b in zip(_SEAM_OUTPUTS[:3], got, expected, strict=False):
         assert torch.equal(a, b), name
-    if leading[0] <= HyperConnectionPostPreKernel._DECODE_TOKENS:
-        assert torch.equal(got[3], expected[3])
-    else:
-        ulp = torch.finfo(torch.bfloat16).eps * expected[3].float().abs()
-        assert ((got[3].float() - expected[3].float()).abs() <= ulp).all()
+    ulp = torch.finfo(torch.bfloat16).eps * expected[3].float().abs()
+    assert ((got[3].float() - expected[3].float()).abs() <= ulp).all()
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("output", range(4), ids=lambda i: _SEAM_OUTPUTS[i])
+def test_hyper_connection_post_pre_verification_rejects_a_wrong_output(output) -> None:
+    """The verification rejects the reference's outputs with one of them perturbed."""
+    workload = HyperConnectionPostPreCall(_seam_call([3]))
+    inputs = workload.gen_inputs()
+    outputs = list(workload.ref_program(*inputs))
+    assert accepts(workload, inputs, tuple(outputs))
+    # Two comb rows of every token swapped keep every row's sum; any other output is scaled
+    # past the bfloat16 tolerance.
+    value = outputs[output]
+    outputs[output] = value[..., [1, 0, 2, 3], :] if output == 2 else value * 1.05
+    assert not accepts(workload, inputs, tuple(outputs))
 
 
 @pytest.mark.sm90
