@@ -10,6 +10,10 @@ Each post row times TileKernels' ``mhc_post_fwd`` and vLLM's port of it, ``mhc_p
 Both take float32 mixes only, as their pre steps emit them, so a row's mixes are cast before
 timing.
 
+Each post-pre row times vLLM's ``mhc_fused_post_pre_tilelang`` with its fused RMSNorm, the
+seam it serves DeepSeek-V4 with. It takes float32 mixes only, so a row's mixes are cast
+before timing, and it projects the streams in TF32, which leaves the row without a ratio.
+
 Each head row times vLLM's ``hc_head_fused_kernel_tilelang``, the head it serves DeepSeek-V4
 with. TileKernels has no fused head: its row runs DeepGEMM's TF32 GEMM, then
 ``mhc_reduce_partials_and_rmsnorm_fwd``, ``mhc_head_compute_mix_fwd`` and
@@ -33,6 +37,7 @@ from benchmarks.baselines import (
 from tileops.sequence_modeling import (
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
+    HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
 )
 
@@ -155,6 +160,31 @@ def test_hyper_connection_post_bench(case) -> None:
             TILEKERNELS_TAG: bench.Implementation(run=tilekernels_fn, args=args),
             "torch-ref": case.torch,
             TORCH_COMPILE_TAG: compiled_reference(case.torch),
+        }
+    )
+
+
+@pytest.mark.parametrize("case", bench.cases(HyperConnectionPostPreFwdOp))
+def test_hyper_connection_post_pre_bench(case) -> None:
+    op = HyperConnectionPostPreFwdOp(**case.arguments)
+    wrappers = baseline_module("vllm.model_executor.kernels.mhc.tilelang", VLLM_TAG)
+    x, residual, post_layer_mix, comb_res_mix, fn, hc_scale, hc_base, norm_weight = case.inputs
+    params = dict(case.arguments)
+    norm_eps = params.pop("norm_eps")
+
+    def vllm_fn(*args):
+        return wrappers.mhc_fused_post_pre_tilelang(
+            *args, **params, norm_weight=norm_weight, norm_eps=norm_eps
+        )
+
+    args = (x, residual, post_layer_mix.float(), comb_res_mix.float(), fn, hc_scale, hc_base)
+    bench.Runner(op, case).compare(
+        {
+            VLLM_TAG: bench.Implementation(
+                run=vllm_fn, args=args, noncomparable_reason="projects the streams in TF32"
+            ),
+            "torch-ref": case.torch,
+            TORCH_COMPILE_TAG: compiled_reference(case.torch, preserve_precision=True),
         }
     )
 

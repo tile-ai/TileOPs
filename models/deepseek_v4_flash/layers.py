@@ -531,9 +531,10 @@ class Block:
         post, comb, x = ops.hc_pre(h, *self.hc_attn)
         x = ops.norm(x, self.attn_norm).view(seqlen, dim)
         x = self.attn(ops, self.rope, x, step)
-        h = ops.hc_post(x.view(1, seqlen, dim), h, post, comb)
-        post, comb, x = ops.hc_pre(h, *self.hc_ffn)
-        x = ops.norm(x, self.ffn_norm).view(seqlen, dim)
+        h, post, comb, x = ops.hc_post_pre(
+            x.view(1, seqlen, dim), h, post, comb, *self.hc_ffn, self.ffn_norm
+        )
+        x = x.view(seqlen, dim)
         x = self.ffn(ops, x, input_ids.view(-1), step)
         return ops.hc_post(x.view(1, seqlen, dim), h, post, comb)
 

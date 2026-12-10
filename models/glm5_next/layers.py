@@ -492,10 +492,10 @@ class DecoderLayer:
         """Advance the streams ``h`` (``[T, hc_mult, hidden]``) through this layer."""
         post, comb, x = ops.hc_pre(h, *self.hc_attn)
         x = self.mixer(ops, ops.norm(x, self.input_norm), step)
-        h = ops.hc_post(x, h, post.to(torch.bfloat16), comb.to(torch.bfloat16))
-        post, comb, x = ops.hc_pre(h, *self.hc_ffn)
-        x = self.mlp(ops, ops.norm(x, self.post_norm))
-        return ops.hc_post(x, h, post.to(torch.bfloat16), comb.to(torch.bfloat16))
+        h, post, comb, x = ops.hc_post_pre(
+            x, h, post.to(torch.bfloat16), comb.to(torch.bfloat16), *self.hc_ffn, self.post_norm
+        )
+        return ops.hc_post(self.mlp(ops, x), h, post, comb)
 
 
 class MTPLayer:

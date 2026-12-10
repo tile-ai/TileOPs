@@ -16,8 +16,8 @@ from tileops._kernels.norm import rms_norm_staged
 from tileops._kernels.norm.rms_norm import (
     RMSNormPairedKernel,
     RMSNormTwoPassKernel,
-    _paired_width,
     _two_pass_shape,
+    paired_width,
 )
 from tileops._kernels.tiling import ALIGNMENT
 from tileops._ops.norm.fused_add_rms_norm import FusedAddRMSNormFwdOp
@@ -407,7 +407,7 @@ def test_rms_norm_many_waves_of_held_rows(n: int) -> None:
     block the resident-block cap bounds asks the compiler to fit that cap of blocks an SM while
     a block the SM's threads bound asks for none."""
     props = torch.cuda.get_device_properties(run_device())
-    threads = _paired_width(n, torch.bfloat16.itemsize)
+    threads = paired_width(n, torch.bfloat16.itemsize)
     per_sm = props.max_threads_per_multi_processor // threads
     # At least as many blocks an SM as its threads admit, so at least the kernel's waves.
     rows = RMSNormPairedKernel._MIN_WAVES * per_sm * props.multi_processor_count
@@ -469,7 +469,7 @@ def test_rms_norm_zero_centered_many_waves_of_held_rows_stay_with_the_row_kernel
     with and without a weight: only a launch of at most one row an SM takes a zero-centered
     call to the paired kernel."""
     props = torch.cuda.get_device_properties(run_device())
-    threads = _paired_width(2048, torch.bfloat16.itemsize)
+    threads = paired_width(2048, torch.bfloat16.itemsize)
     per_sm = min(
         props.max_threads_per_multi_processor // threads,
         SM_RESIDENT_BLOCKS[props.major * 10 + props.minor],

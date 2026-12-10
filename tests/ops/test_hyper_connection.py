@@ -6,18 +6,24 @@ import torch
 from tests.cuda_graph_contract import CapturedGraph, check_replay
 from tests.workload_test_base import check, smoke_first
 from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.sequence_modeling import (
+    HyperConnectionPostPreKernel,
+    HyperConnectionPreKernel,
+)
 from tileops._kernels.sequence_modeling import HyperConnectionPreCall as PreCallSpec
-from tileops._kernels.sequence_modeling import HyperConnectionPreKernel
 from tileops.backend import OpNotAvailableError
 from tileops.backend._dispatch import device_facts_of
+from tileops.norm import RMSNormFwdOp
 from tileops.sequence_modeling import (
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
+    HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
 )
 from workloads.device import run_device
 from workloads.sequence_modeling import (
     HyperConnectionHeadWorkload,
+    HyperConnectionPostPreCall,
     HyperConnectionPostWorkload,
     HyperConnectionPreCall,
 )
@@ -395,3 +401,124 @@ def test_hyper_connection_head_refuses_streams_past_the_register_budget() -> Non
     workload = HyperConnectionHeadWorkload((2,), 9, 64)
     with pytest.raises(OpNotAvailableError, match="register budget"):
         HyperConnectionHeadFwdOp(1e-6, 1e-6)(*workload.gen_inputs())
+
+
+_GLM = {**_DSV4, "rms_eps": 1e-5, "norm_eps": 1e-5}
+
+
+def _seam_call(leading, mix="float32", c=4096, n=4, **params):
+    params = {**_DSV4, "norm_eps": 1e-6, **params}
+    return manifest_call("HyperConnectionPostPreFwdOp", {"M": mix}, S=leading, n=n, C=c, **params)
+
+
+def _seam_case(leading, mix, mark, case_id, c=4096, **params):
+    return pytest.param(leading, mix, c, params, marks=mark, id=case_id)
+
+
+_SEAM_CASES = (
+    # A decode step: one launch.
+    _seam_case([1], "float32", _SMOKE, "decode"),
+    _seam_case([1], "bfloat16", _SMOKE, "decode-bfloat16-mixes", **_GLM),
+    _seam_case([2], "float32", _FULL, "two-token-decode"),
+    # A row RMSNormFwdOp holds in 128 threads, one writer each.
+    _seam_case([1], "float32", _FULL, "decode-2048-channels", c=2048),
+    # The post mix, the projection and the normalizing mix.
+    _seam_case([3], "float32", _FULL, "three-tokens"),
+    _seam_case([2, 31], "bfloat16", _FULL, "leading-dims", **_GLM),
+    _seam_case([300], "float32", _FULL, "128-token-tiles"),
+    _seam_case([2500], "bfloat16", _FULL, "uneven-splits", **_GLM),
+)
+
+
+@pytest.mark.parametrize("leading, mix, c, params", smoke_first(list(_SEAM_CASES)))
+def test_hyper_connection_post_pre(leading, mix, c, params) -> None:
+    call = _seam_call(leading, mix, c, **params)
+    workload = HyperConnectionPostPreCall(call)
+    check(workload, HyperConnectionPostPreFwdOp(**call.arguments()), *workload.gen_inputs())
+
+
+def _three_ops(params):
+    """HyperConnectionPostFwdOp, HyperConnectionPreFwdOp and RMSNormFwdOp in turn."""
+    post = HyperConnectionPostFwdOp()
+    pre = HyperConnectionPreFwdOp(**{k: v for k, v in params.items() if k != "norm_eps"})
+    norms = {}
+
+    def run(x, residual, post_mix, comb_mix, fn, hc_scale, hc_base, norm_weight):
+        c = x.shape[-1]
+        norm = norms.setdefault(c, RMSNormFwdOp((c,), params["norm_eps"]))
+        streams = post(x, residual, post_mix, comb_mix)
+        post_out, comb_out, layer_input = pre(streams, fn, hc_scale, hc_base)
+        mix_dtype = post_mix.dtype
+        return (
+            streams,
+            post_out.to(mix_dtype),
+            comb_out.to(mix_dtype),
+            norm(layer_input, norm_weight),
+        )
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "leading, mix, params",
+    [
+        pytest.param([1], "float32", _DSV4, marks=_SMOKE, id="decode"),
+        pytest.param([1], "bfloat16", _GLM, marks=_SMOKE, id="decode-bfloat16-mixes"),
+        pytest.param([2], "bfloat16", _GLM, marks=_FULL, id="two-token-decode"),
+        pytest.param([65], "float32", _DSV4, marks=_FULL, id="projection-tile-tail"),
+        pytest.param([4096], "bfloat16", _GLM, marks=_FULL, id="prefill"),
+    ],
+)
+def test_hyper_connection_post_pre_equals_the_three_ops(leading, mix, params) -> None:
+    """The new streams and the mixes equal HyperConnectionPostFwdOp, HyperConnectionPreFwdOp
+    and RMSNormFwdOp in turn bitwise; so does the normalized input of a decode call, and a
+    longer call's within one bfloat16 rounding."""
+    params = {"norm_eps": 1e-6, **params}
+    call = _seam_call(leading, mix, **params)
+    inputs = HyperConnectionPostPreCall(call).gen_inputs()
+    got = HyperConnectionPostPreFwdOp(**call.arguments())(*inputs)
+    expected = _three_ops(call.arguments())(*inputs)
+    for name, a, b in zip(("residual_out", "post_mix", "comb_mix"), got, expected, strict=False):
+        assert torch.equal(a, b), name
+    if leading[0] <= HyperConnectionPostPreKernel._DECODE_TOKENS:
+        assert torch.equal(got[3], expected[3])
+    else:
+        ulp = torch.finfo(torch.bfloat16).eps * expected[3].float().abs()
+        assert ((got[3].float() - expected[3].float()).abs() <= ulp).all()
+
+
+@pytest.mark.sm90
+@pytest.mark.cuda_graph(op="HyperConnectionPostPreFwdOp")
+@pytest.mark.smoke
+@pytest.mark.parametrize("leading", [[1], [3]], ids=["one-launch", "post-projection-and-mix"])
+def test_hyper_connection_post_pre_graph_replay(leading) -> None:
+    """Two calls captured back to back consume changed inputs at their captured addresses,
+    each reading only its own partials and the streams it wrote."""
+    call = _seam_call(leading)
+    workload = HyperConnectionPostPreCall(call)
+    op = HyperConnectionPostPreFwdOp(**call.arguments())
+    first, second = workload.gen_inputs(), workload.gen_inputs()
+    graph = CapturedGraph((op, first), (op, second))
+    graph.renew(workload.gen_inputs(), workload.gen_inputs())
+    graph.replay()
+    check(workload, op, *first, runs=lambda *args: graph.outputs[0])
+    check(workload, op, *second, runs=lambda *args: graph.outputs[1])
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "n, c, params, reason",
+    [
+        (3, 4096, {}, "serves four streams"),
+        (4, 1024, {}, "multiple of 128 threads"),
+        (4, 4096, {"sinkhorn_repeat": 0}, "at least one Sinkhorn iteration"),
+    ],
+    ids=["three-streams", "1024-channels", "no-sinkhorn-iteration"],
+)
+def test_hyper_connection_post_pre_refuses_what_no_kernel_serves(n, c, params, reason) -> None:
+    call = _seam_call([2], c=c, n=n, **params)
+    op = HyperConnectionPostPreFwdOp(**call.arguments())
+    with pytest.raises(OpNotAvailableError, match=reason):
+        op(*HyperConnectionPostPreCall(call).gen_inputs())
+    assert not op._entries_built("hyper_connection_post_pre")

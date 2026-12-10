@@ -28,7 +28,11 @@ from tileops.norm import FusedAddRMSNormFwdOp, LayerNormFwdOp, RMSNormFwdOp, RMS
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
 from tileops.reduction import ArgmaxFwdOp, MeanFwdOp, SumFwdOp
 from tileops.rope import RoPECosSinFwdOp
-from tileops.sequence_modeling import HyperConnectionPostFwdOp, HyperConnectionPreFwdOp
+from tileops.sequence_modeling import (
+    HyperConnectionPostFwdOp,
+    HyperConnectionPostPreFwdOp,
+    HyperConnectionPreFwdOp,
+)
 
 __all__ = ["ModelOps", "VisionOps"]
 
@@ -84,14 +88,16 @@ class ModelOps:
             sm_scale=cfg.qk_nope_head_dim**-0.5,
             is_causal=False,
         )
-        self.hc_pre = HyperConnectionPreFwdOp(
-            rms_eps=eps,
-            hc_pre_eps=cfg.hc_eps,
-            hc_sinkhorn_eps=cfg.hc_eps,
-            hc_post_mult_value=2.0,
-            sinkhorn_repeat=cfg.hc_sinkhorn_iters,
-        )
+        hc = {
+            "rms_eps": eps,
+            "hc_pre_eps": cfg.hc_eps,
+            "hc_sinkhorn_eps": cfg.hc_eps,
+            "hc_post_mult_value": 2.0,
+            "sinkhorn_repeat": cfg.hc_sinkhorn_iters,
+        }
+        self.hc_pre = HyperConnectionPreFwdOp(**hc)
         self.hc_post = HyperConnectionPostFwdOp()
+        self.hc_post_pre = HyperConnectionPostPreFwdOp(**hc, norm_eps=eps)
         self.stream_mean = MeanFwdOp(dim=-2)
         self.route = FusedTopKFwdOp(
             cfg.num_experts_per_tok,

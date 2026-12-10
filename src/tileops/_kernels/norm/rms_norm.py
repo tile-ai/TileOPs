@@ -36,7 +36,14 @@ from tileops._kernels.streaming_load import load16, load16_evict_first, load16_e
 from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._kernels.warp_reduce import warp_reduce
 
-__all__ = ["RMSNormKernel", "RMSNormPairedKernel", "RMSNormTwoPassKernel"]
+__all__ = [
+    "RMSNormKernel",
+    "RMSNormPairedKernel",
+    "RMSNormTwoPassKernel",
+    "paired_width",
+    "scaled_element",
+    "widened_square",
+]
 
 # The most 16-byte vectors a lane of a warp row holds before its lane group stops adding rows.
 # `_warp_row_shape` packs rows by it and `RMSNormPairedKernel.refusal` reads it, so the rows the
@@ -52,13 +59,13 @@ def _widen(buf, pair: int, half: int, dtype: str):
     return T.call_extern("float32", name, T.address_of(buf[pair * 2]))
 
 
-def _square(buf, pair: int, half: int, dtype: str):
+def widened_square(buf, pair: int, half: int, dtype: str):
     """The f32 square of element ``2 * pair + half`` of the local *buf*."""
     v = _widen(buf, pair, half, dtype)
     return v * v
 
 
-def _scaled(
+def scaled_element(
     held,
     pair: int,
     half: int,
@@ -102,7 +109,7 @@ def _warp_row_shape(n: int, elem_bytes: int) -> tuple:
     return vectors // per_lane, per_lane, max(1, _WARP_ROW_VECTORS // per_lane)
 
 
-def _paired_width(n: int, elem_bytes: int) -> int | None:
+def paired_width(n: int, elem_bytes: int) -> int | None:
     """The block width giving each thread two 16-byte vectors of a row of *n*, where that
     width is 64, 128 or 256 threads, else ``None``.
 
@@ -173,8 +180,8 @@ def _held_row(M, N, eps, dtype, has_weight, threads, vec, blocks=1, *, zero_cent
                 load16(held, k * vec, x, (row, (k * threads + tx) * vec))
             part[0] = T.cast(0.0, "float32")
             for p in T.unroll(held_n // 2):
-                part[0] += _square(held, p, 0, dtype)
-                part[0] += _square(held, p, 1, dtype)
+                part[0] += widened_square(held, p, 0, dtype)
+                part[0] += widened_square(held, p, 1, dtype)
             warp_reduce(part, operator.add, high_first=True)
             if tx % WARP_LANES == 0:
                 warp_sum[tx // WARP_LANES] = part[0]
@@ -189,10 +196,10 @@ def _held_row(M, N, eps, dtype, has_weight, threads, vec, blocks=1, *, zero_cent
             # N, not a padded width: every column of the row is held.
             part[0] = T.rsqrt(part[0] / float(N) + eps)
             for p in T.unroll(held_n // 2):
-                out[p * 2] = _scaled(
+                out[p * 2] = scaled_element(
                     held, p, 0, part[0], scale, p, dtype, has_weight, zero_centered
                 )
-                out[p * 2 + 1] = _scaled(
+                out[p * 2 + 1] = scaled_element(
                     held, p, 1, part[0], scale, p, dtype, has_weight, zero_centered
                 )
             for k in T.unroll(steps):
@@ -247,8 +254,8 @@ def _two_pass_row(M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tre
                         for c in T.vectorized(vec):
                             scale[(s * chunk + k) * vec + c] = weight[at + c]
                 for p in T.unroll(width // 2):
-                    part[0] += _square(held, p, 0, dtype)
-                    part[0] += _square(held, p, 1, dtype)
+                    part[0] += widened_square(held, p, 0, dtype)
+                    part[0] += widened_square(held, p, 1, dtype)
             warp_reduce(part, operator.add, high_first=True)
             if tx % WARP_LANES == 0:
                 warp_sum[tx // WARP_LANES] = part[0]
@@ -271,8 +278,10 @@ def _two_pass_row(M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tre
                             scale[k * vec + c] = weight[at + c]
                 for p in T.unroll(width // 2):
                     w = s * width // 2 + p if weight_first else p
-                    out[p * 2] = _scaled(held, p, 0, part[0], scale, w, dtype, has_weight)
-                    out[p * 2 + 1] = _scaled(held, p, 1, part[0], scale, w, dtype, has_weight)
+                    out[p * 2] = scaled_element(held, p, 0, part[0], scale, w, dtype, has_weight)
+                    out[p * 2 + 1] = scaled_element(
+                        held, p, 1, part[0], scale, w, dtype, has_weight
+                    )
                 for k in T.unroll(chunk):
                     for c in T.vectorized(vec):
                         y[row, ((s * chunk + k) * threads + tx) * vec + c] = out[k * vec + c]
@@ -324,18 +333,18 @@ def _warp_rows(M, N, eps, dtype, has_weight, lanes, per_lane, warps, rows, zero_
             for r in T.unroll(rows):
                 part[r] = T.cast(0.0, "float32")
                 for p in T.unroll(held_n // 2):
-                    part[r] += _square(held, r * held_n // 2 + p, 0, dtype)
-                    part[r] += _square(held, r * held_n // 2 + p, 1, dtype)
+                    part[r] += widened_square(held, r * held_n // 2 + p, 0, dtype)
+                    part[r] += widened_square(held, r * held_n // 2 + p, 1, dtype)
             # The rows' shuffles interleave, so one row's latency hides behind the next's.
             warp_reduce(part, operator.add, rows, lanes=lanes)
             for r in T.unroll(rows):
                 part[r] = T.rsqrt(part[r] / float(N) + eps)
                 for p in T.unroll(held_n // 2):
                     q = r * held_n // 2 + p
-                    out[q * 2] = _scaled(
+                    out[q * 2] = scaled_element(
                         held, q, 0, part[r], scale, p, dtype, has_weight, zero_centered
                     )
-                    out[q * 2 + 1] = _scaled(
+                    out[q * 2 + 1] = scaled_element(
                         held, q, 1, part[r], scale, p, dtype, has_weight, zero_centered
                     )
             for r in T.unroll(rows):
@@ -642,7 +651,7 @@ def _rms_norm_paired_kernel(
     M, N, eps, dtype, has_weight, threads_per_sm, resident_ctas, zero_centered
 ):
     elem_bytes = getattr(torch, dtype).itemsize
-    threads = _paired_width(N, elem_bytes)
+    threads = paired_width(N, elem_bytes)
     # Where the resident-block cap, not the SM's threads, bounds the blocks, the block asks
     # for the cap: unbounded, ptxas takes more registers than the cap's blocks leave a thread
     # and the SM holds fewer of the short rows.
@@ -680,7 +689,7 @@ class RMSNormPairedKernel(_RMSNormRowsKernel):
 
     @classmethod
     def refusal(cls, call: RMSNormCall) -> str | None:
-        threads = _paired_width(call.n, call.dtype.itemsize)
+        threads = paired_width(call.n, call.dtype.itemsize)
         if threads is None:
             return f"a row of {call.n} is not two vectors a thread of 64 to 256 threads"
         per_sm = min(call.threads_per_sm // threads, SM_RESIDENT_BLOCKS[call.arch])

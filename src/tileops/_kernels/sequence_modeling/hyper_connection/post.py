@@ -15,7 +15,7 @@ from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
     HyperConnectionPostFwdInterface,
 )
 
-__all__ = ["HyperConnectionPostKernel"]
+__all__ = ["POST_CONFIG", "HyperConnectionPostKernel", "post_program", "post_regime"]
 
 
 @target_cache(maxsize=32)
@@ -110,6 +110,38 @@ def _hyper_connection_post_kernel(n: int, c: int, mix_dtype: str, vector: int):
     return _hyper_connection_post_fwd_func
 
 
+# The threads of a CTA, and the runs each holds in the narrow and wide regimes. A run is one
+# 16-byte vector of a column range, across every stream. One run a thread spreads a small call
+# over the most CTAs; four give a thread 320 bytes in flight and a CTA a whole 4096-column
+# token.
+POST_CONFIG = {"lanes": 128, "narrow_runs": 1, "wide_runs": 4}
+
+
+def post_regime(x: torch.Tensor, residual: torch.Tensor) -> str:
+    """``"wide"`` where the bytes of *x*, *residual* and the output bind a launch to DRAM
+    throughput, which four runs a thread bring closer to peak, else ``"narrow"``."""
+    wide_bytes = 32 << 20
+    moved = (x.numel() + 2 * residual.numel()) * residual.element_size()
+    return "wide" if moved >= wide_bytes else "narrow"
+
+
+def post_program(n: int, c: int, mix_dtype: str, cfg: dict, regime: str):
+    """The post-mix program of config *cfg* (``POST_CONFIG``'s keys) for a launch in
+    *regime*."""
+    # Elements of the 16-byte bfloat16 vector a run spans, or the widest power of two
+    # dividing c.
+    vector = math.gcd(c, VECTOR_ACCESS_BYTES // 2)
+    lanes = cfg["lanes"]
+    runs = cfg[f"{regime}_runs"]
+    # A thread holds at most 128 residual elements, once loaded and once mixed, past
+    # which the registers spill; and a CTA no more runs than a stream has.
+    runs = max(1, min(runs, 128 // (n * vector)))
+    column_runs = c // vector
+    while runs > 1 and lanes * runs > column_runs:
+        runs -= 1
+    return _hyper_connection_post_kernel(n, c, mix_dtype, vector)(lanes, runs)
+
+
 class HyperConnectionPostKernel(Kernel, HyperConnectionPostFwdInterface):
     """mHC post mix in registers; one program per regime serves any token count.
 
@@ -144,18 +176,11 @@ class HyperConnectionPostKernel(Kernel, HyperConnectionPostFwdInterface):
         self.n = call.n
         self.c = call.c
         self.mix_dtype = call.mix_dtype
-        # Elements of the 16-byte bfloat16 vector a run spans, or the widest power of two
-        # dividing c.
-        self.vector = math.gcd(call.c, VECTOR_ACCESS_BYTES // 2)
         self.init_config()
 
     @property
     def default_config(self) -> dict:
-        # The threads of a CTA, and the runs each holds in the narrow and wide regimes. A
-        # run is one 16-byte vector of a column range, across every stream. One run a thread
-        # spreads a small call over the most CTAs; four give a thread 320 bytes in flight and
-        # a CTA a whole 4096-column token.
-        return {"lanes": 128, "narrow_runs": 1, "wide_runs": 4}
+        return dict(POST_CONFIG)
 
     def forward(
         self,
@@ -164,11 +189,7 @@ class HyperConnectionPostKernel(Kernel, HyperConnectionPostFwdInterface):
         post_layer_mix: torch.Tensor,
         comb_res_mix: torch.Tensor,
     ) -> torch.Tensor:
-        # The bytes of x, residual and output past which a launch is bound by DRAM
-        # throughput, which four runs a thread bring closer to peak.
-        wide_bytes = 32 << 20
-        moved = (x.numel() + 2 * residual.numel()) * residual.element_size()
-        regime = "wide" if moved >= wide_bytes else "narrow"
+        regime = post_regime(x, residual)
         tokens = x.numel() // self.c
         output = torch.empty_like(residual)
         self.program(self._compile, regime)(
@@ -182,14 +203,4 @@ class HyperConnectionPostKernel(Kernel, HyperConnectionPostFwdInterface):
 
     def _compile(self, cfg: dict, regime: str):
         """The program of config *cfg* for a launch in *regime*."""
-        lanes = cfg["lanes"]
-        runs = cfg[f"{regime}_runs"]
-        # A thread holds at most 128 residual elements, once loaded and once mixed, past
-        # which the registers spill; and a CTA no more runs than a stream has.
-        runs = max(1, min(runs, 128 // (self.n * self.vector)))
-        column_runs = self.c // self.vector
-        while runs > 1 and lanes * runs > column_runs:
-            runs -= 1
-        return _hyper_connection_post_kernel(
-            self.n, self.c, self.dtype_to_str(self.mix_dtype), self.vector
-        )(lanes, runs)
+        return post_program(self.n, self.c, self.dtype_to_str(self.mix_dtype), cfg, regime)

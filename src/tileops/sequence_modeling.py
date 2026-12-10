@@ -6,6 +6,7 @@ from tileops._ops.sequence_modeling import (
     EngramGateConvFwdOp,
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
+    HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
     NGramHashFwdOp,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "EngramGateConvFwdOp",
     "HyperConnectionHeadFwdOp",
     "HyperConnectionPostFwdOp",
+    "HyperConnectionPostPreFwdOp",
     "HyperConnectionPreFwdOp",
     "NGramHashFwdOp",
 ]
