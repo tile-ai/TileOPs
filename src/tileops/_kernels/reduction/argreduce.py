@@ -61,8 +61,9 @@ def _ordering_key(op_kind: str):
         # Everything but the sign bit.
         magnitude = T.bitwise_and(bits, T.int32(0x7FFFFFFF))
         ordered = T.bitwise_xor(magnitude, sign) - sign
-        # int32's largest, so no number outranks a NaN and two NaNs tie.
-        return T.if_then_else(oriented != oriented, T.int32(0x7FFFFFFF), ordered)
+        # A NaN of either sign takes int32's largest, so no number outranks it and two NaNs tie.
+        # Tested on the bits: the simplifier folds a float `v != v` to False.
+        return T.if_then_else(magnitude > T.int32(0x7F800000), T.int32(0x7FFFFFFF), ordered)
 
     return key_of
 
