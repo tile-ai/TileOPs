@@ -404,7 +404,7 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, monk
     )
     records = [[] for _ in mine.layers]
     mine.layers = [
-        Recorded(layer, lambda out, *_, r=r: r.append(out.unsqueeze(0).float()))
+        Recorded(layer, lambda out, ops, *_, r=r: r.append(ops.hc_post(*out).unsqueeze(0).float()))
         for layer, r in zip(mine.layers, records, strict=True)
     ]
     selections = {i: [] for i, layer in enumerate(mine.layers) if hasattr(layer.mixer, "indexer")}
@@ -1073,7 +1073,7 @@ def test_multimodal_layers_and_logits_match_hf(multimodal_checkpoint, kinds):
     )
     records = [[] for _ in mine.layers]
     mine.layers = [
-        Recorded(layer, lambda out, *_, r=r: r.append(out.unsqueeze(0).float()))
+        Recorded(layer, lambda out, ops, *_, r=r: r.append(ops.hc_post(*out).unsqueeze(0).float()))
         for layer, r in zip(mine.layers, records, strict=True)
     ]
     start, logits = 0, []

@@ -133,6 +133,7 @@ class Glm5NextForCausalLM(CausalLM):
         h = self.streams(ids)
         for layer in self.layers:
             h = layer(self.ops, h, step)
+        h = self.ops.hc_post(*h)
         if self.mtp is None:
             return self.logits(h)
         x = self._final(h)
