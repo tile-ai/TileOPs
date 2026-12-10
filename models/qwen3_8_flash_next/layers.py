@@ -44,10 +44,7 @@ def _check_call(x: torch.Tensor, width: int, step: Step) -> None:
 
 
 class GatedDeltaNet(qwen3_8_layers.GatedDeltaNet):
-    """Qwen3.8's GDN owning one request's states; ``ModelOps`` sets its output gate.
-
-    The caller resets before a new request and owns position continuity.
-    """
+    """Qwen3.8's GDN owning one request's states; ``ModelOps`` sets its output gate."""
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig, device: torch.device) -> None:
         conv_state, state = self.states(cfg, 1, device)
@@ -249,9 +246,8 @@ class QwenAttenIndexer:
     def decode(self, ops: ModelOps, qk: torch.Tensor, step: Step) -> torch.Tensor:
         """One token at the device-resident position, including a newly completed block.
 
-        Score complete blocks within device-resident bounds, keeping cache/output shapes
-        fixed. Cache writes, rotary lookups and score windows follow ``step.positions``
-        during graph replay.
+        Cache and output shapes stay fixed; every position read follows ``step.positions``, so
+        a graph replay serves any position.
         """
         cfg = self.cfg
         ratio, dim = cfg.indexer_compress_ratio, cfg.indexer_head_dim
@@ -331,8 +327,7 @@ class QwenAtten:
     the indexer's ``index_qk_proj``. A one-token call projects all of them in one product,
     whose q, k and v part is contiguous; a longer one projects q, k and v apart from the rest,
     as the q and k norm rewrites them in place and takes them contiguous.
-    Returns the branch output and selected block ids; the latter also exposes the
-    discrete indexer's result independently of floating-point attention outputs.
+    Returns the branch output and the selected block ids.
     """
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig, max_seq_len: int, device: torch.device):

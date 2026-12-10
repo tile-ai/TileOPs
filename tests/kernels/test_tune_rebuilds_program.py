@@ -43,12 +43,9 @@ def _another_candidate(kernel: Kernel) -> dict:
 
 
 def _retune_built_kernels(op: Op, monkeypatch: pytest.MonkeyPatch) -> list[_LaunchRecord]:
-    """Run ``op.request_tune()`` with each built kernel's sweep answering another candidate.
-
-    The candidate replaces the measured sweep, so the tuned config is known and differs
-    from the one the kernel launched with. Each kernel's program builder is wrapped so
-    that every program it builds from here on records its builder arguments on launch.
-    """
+    """Run ``op.request_tune()`` with each built kernel's sweep answering a candidate other
+    than its launched config; every program built from here on records its builder arguments
+    on launch."""
     records = []
     for kernel in op.iter_kernels():
         if kernel.autotune_configs is None:

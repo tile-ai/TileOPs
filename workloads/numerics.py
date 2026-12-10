@@ -44,16 +44,8 @@ _BLOCK = 1 << 20
 def assert_normalized_error(got: Any, expected: Any, bound: float = 1e-3) -> None:
     """Bound squared error / combined energy, with identical nonfinite values.
 
-    Args:
-        got: Tensor, or a tuple or list of them, to check.
-        expected: The reference, matching *got* in structure, shape and dtype.
-        bound: Upper bound on the normalized squared error. Not an rtol or
-            atol: those compare element by element, this one ratio over the
-            whole output.
-
-    Raises:
-        AssertionError: When a shape, dtype or nonfinite entry disagrees, or
-            the normalized squared error exceeds *bound*.
+    *got* is a tensor, or a tuple or list of them; *expected* matches it in structure, shape
+    and dtype. *bound* is one ratio over the whole output, not an element-wise rtol or atol.
     """
     if isinstance(got, (tuple, list)) or isinstance(expected, (tuple, list)):
         for output, target in zip(_outputs(got), _outputs(expected), strict=True):
@@ -76,17 +68,10 @@ def assert_normalized_error(got: Any, expected: Any, bound: float = 1e-3) -> Non
 
 
 def logit_mask_validator(logits: torch.Tensor, near: torch.Tensor) -> Callable:
-    """Compare a masked logit row, allowing the mask to differ only at the boundary.
-
-    Args:
-        logits: The unmasked logits the op was given.
-        near: True where a row's value sits within the caller's margin of the
-            threshold, which is where two correct implementations may disagree
-            on whether an element is kept.
-
-    Returns:
-        A ``validate(got, expected)`` for a comparison that keeps the caller's
-        margin out of the shared code.
+    """A ``validate(got, expected)`` for a masked logit row, allowing the mask to differ only
+    where *near* is True: within the caller's margin of the threshold, where two correct
+    implementations may disagree on whether an element is kept. *logits* are the unmasked
+    logits the op was given.
     """
 
     def validate(got: torch.Tensor, expected: torch.Tensor) -> None:
@@ -109,10 +94,8 @@ def logit_mask_validator(logits: torch.Tensor, near: torch.Tensor) -> Callable:
 def assert_quantized(got: Any, expected: Any, scale_rtol: float = 1e-6) -> None:
     """Check a tensor or output sequence, allowing one adjacent FP8/INT8 code.
 
-    The one-code allowance is the semantics of quantization, not a decision:
-    two correct implementations rounding a value that sits on a boundary land
-    on neighbouring codes. What the caller decides is how close the scales must
-    be, which is *scale_rtol*.
+    Two correct implementations rounding a value on a boundary land on neighbouring codes;
+    *scale_rtol* bounds how close the scales must be.
     """
     for output, target in zip(_outputs(got), _outputs(expected), strict=True):
         if output is None and target is None:

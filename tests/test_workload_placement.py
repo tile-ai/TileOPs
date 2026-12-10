@@ -1,12 +1,5 @@
-"""Structural gates for the workloads layer.
-
-Input construction and the op's reference computation live in
-``workloads/<family>.py`` or its family package so tests and benchmarks read one
-definition, including numerical policy. Pytest checks, timing and roofline
-calculations remain consumer responsibilities.
-
-See docs/design/layer-boundaries.md §Test and §Workloads layer.
-"""
+"""Structural gates for the workloads layer (docs/design/layer-boundaries.md §Test and
+§Workloads layer)."""
 
 import ast
 from collections.abc import Callable, Iterable

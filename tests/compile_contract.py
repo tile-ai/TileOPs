@@ -55,11 +55,8 @@ def operator_overload(name: str):
 
 
 def traced_call_targets(op, *inputs, **kwargs) -> set:
-    """Compile *op* with ``fullgraph=True`` and return the operators its graph calls.
-
-    ``operator.getitem`` is left out: it is how a multi-output operator's results are
-    unpacked, carries no computation, and no target supplies it.
-    """
+    """Compile *op* with ``fullgraph=True`` and return the operators its graph calls, except
+    ``operator.getitem``, which unpacks a multi-output operator's results."""
     traced: list[list[object]] = []
 
     def capture(gm, example_inputs):

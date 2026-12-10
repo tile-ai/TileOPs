@@ -1,6 +1,4 @@
-"""The GLM-5.3-Flash vision encoder: patch embedding, pre-norm blocks of bidirectional attention
-with 2D axial RoPE and a clamped SwiGLU MLP, then a merger of each 2 x 2 block of patches into
-one token of the text decoder's width.
+"""The GLM-5.3-Flash vision encoder that ``Glm5NextVisionConfig`` describes.
 
 The encoder runs on the patches of a batch of images or video frames, ``[N, patch_dim]``, as
 the Hugging Face processor flattens them: each image's patches in row-major order of its

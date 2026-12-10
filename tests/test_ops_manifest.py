@@ -1,9 +1,5 @@
-"""Tests for the programmatic manifest API (tileops.manifest).
-
-Schema policies for manifest entries are owned by scripts/validate_manifest.py
-(see tests/test_validate_manifest.py); this file covers only the package's
-load/merge surface.
-"""
+"""The load and merge surface of ``tileops.manifest``; tests/test_validate_manifest.py covers
+the schema policies."""
 
 from pathlib import Path
 

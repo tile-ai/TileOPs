@@ -145,7 +145,6 @@ class CausalLM:
     __call__ = forward
 
     def _forward(self, input_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """Run the call; return what ``_run`` returns for it."""
         seqlen = self._continue(input_ids, start_pos)
         ids = input_ids.to(self.device)
         graphed = self.cuda_graph and self.device.type == "cuda" and start_pos > 0

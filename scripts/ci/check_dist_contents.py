@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Assert the built sdist and wheel ship exactly the files the package needs.
 
-Both directions are checked, because each fails silently on its own.
-
 Nothing missing. Every tracked file under ``src/tileops/`` — modules, kernel
 headers, YAML data — must be in the wheel. The build drops a file without error
 when a ``MANIFEST.in`` prune, a ``packages.find`` setting or the package-data
@@ -15,9 +13,7 @@ contain only the ``src/`` tree plus root files. A whitelist is what makes a
 newly added top-level directory an error; a blacklist only catches the trees
 someone remembered to name.
 
-Stdlib only (``zipfile``/``tarfile``), so it runs identically in CI and on a
-developer machine: ``python scripts/ci/check_dist_contents.py`` after
-``python -m build``.
+Run ``python scripts/ci/check_dist_contents.py`` after ``python -m build``.
 """
 
 import argparse

@@ -1,9 +1,5 @@
-"""What a backend distribution can rely on. No GPU, no tilelang.
-
-Scoped to what a backend author or caller can observe. Internal mechanism — the lock, the
-loading flag, the memo dicts — is exercised through that behaviour rather than asserted, so
-it stays free to change.
-"""
+"""What a backend distribution can rely on, as a backend author or caller observes it. No GPU,
+no tilelang."""
 
 import dataclasses
 import os

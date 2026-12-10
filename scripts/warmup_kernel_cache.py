@@ -7,8 +7,7 @@ populating both:
   - tilelang autotuner result cache    (best config per kernel)
 
 The benchmark job then loads cached autotuner results instead of re-profiling
-every configuration. Profiling times on the GPU, so the cached choices are real
-ones. Two levels of parallelism:
+every configuration. Two levels of parallelism:
 
   Level 1: pytest-xdist workers  (-n flag)  — across ops/benchmarks
   Level 2: ThreadPoolExecutor    (--max-workers) — across autotune configs
@@ -100,11 +99,7 @@ def main():
 
     exit_code = pytest.main(pytest_args)
 
-    # Distinguish test failures (exit 1) from infrastructure errors (exit 2+).
-    # Test failures are expected during warmup (e.g., missing optional deps,
-    # GPU OOM from parallel workers) — compilation still succeeds.
-    # Infrastructure errors (bad args, internal error, no tests collected)
-    # indicate the warmup didn't run at all and should be surfaced.
+    # A test failure (exit 1) still compiles; exit 2+ means the warmup did not run.
     print(f"\nWarmup complete (pytest exit code: {exit_code})")
     if exit_code not in (0, 1):
         print(
@@ -113,11 +108,7 @@ def main():
         )
         sys.exit(exit_code)
 
-    # ── Phase 2: Serial validation ──────────────────────────────────────
-    # Parallel warmup selects autotuner configs under GPU contention, which
-    # can be suboptimal.  Re-tune serially on a quiet GPU to correct any
-    # misselected configs.  Compilation is instant (.so cache hit from
-    # phase 1), so only profiling runs.
+    # Re-tune serially: phase 1 chose its configs under GPU contention.
     print("\n" + "=" * 60)
     print("Phase 2: Serial autotune validation")
     print("=" * 60)

@@ -256,10 +256,8 @@ def generate_report(
     lines.append(f"| **Benchmark Failures** | {bench_fail_icon} |")
     lines.append(f"| **Regressions** (vs 14-day median) | {reg_icon} |")
     lines.append(f"| **Baseline Alerts** (< {BASELINE_RATIO_ALERT:.0%}) | {alert_icon} |")
-    # The alert count is the rows behind; the split below it adds the rows ahead of
-    # or level with their baseline. The total is stated because it is not the workload
-    # count above it: a workload is benchmarked once per dtype it declares, so these
-    # rows run about 1.6x the manifest entries they come from.
+    # The total is stated because it is not the workload count above it: a workload is
+    # benchmarked once per dtype it declares.
     ahead_or_level, behind = baseline_standing(bench_ops or {})
     if ahead_or_level or behind:
         lines.append(

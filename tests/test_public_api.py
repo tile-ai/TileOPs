@@ -1,8 +1,6 @@
 """Guard the public op surface: `tileops.<family>.<Op>`, two levels, nothing deeper.
 
-The family modules re-export from `tileops._ops`, so nothing here checks behaviour —
-only that the surface a caller imports from is complete, matches the manifest, and
-stays free of torch until an op is actually reached for.
+The surface is complete, matches the manifest, and imports torch only when an op is reached.
 """
 
 import ast
@@ -123,24 +121,17 @@ def test_every_other_public_name_is_a_frozen_value_type():
 
 
 def test_a_family_resolves_from_a_bare_import():
-    """`import tileops` then `tileops.<family>` has to work through `__getattr__`.
-
-    In a subprocess because the other tests in this file have already imported every
-    family module, which binds the attribute on the parent package: an in-process
-    assertion would then hold whether `__getattr__` works or not.
-    """
+    """`import tileops` then `tileops.<family>` works through `__getattr__`; in a subprocess,
+    since this one has already bound every family attribute."""
     assert probe("import tileops", "tileops.elementwise.HardtanhFwdOp.__name__") == "HardtanhFwdOp"
 
 
 def test_importing_tileops_does_not_import_torch():
-    """The manifest tooling reads YAML where torch is not installed, so resolving a
-    family — not importing the package — has to be what pulls torch in. Checked in a
-    subprocess because this one has torch imported already."""
+    """The manifest tooling runs where torch is not installed, so only resolving a family
+    imports torch."""
     assert probe("import sys, tileops", "'torch' in sys.modules") == "False"
 
 
 def test_the_op_base_class_does_not_import_the_compiler():
-    """`Op` and `Kernel` describe ops; only a concrete kernel compiles one. Reaching the
-    base classes must not import TileLang, which it does the moment either package root
-    re-exports its subtree eagerly."""
+    """Reaching the `Op` and `Kernel` base classes does not import TileLang."""
     assert probe("import sys, tileops._ops.op_base", "'tilelang' in sys.modules") == "False"

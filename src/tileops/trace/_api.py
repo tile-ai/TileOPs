@@ -70,24 +70,12 @@ class _Trace:
 
     @property
     def enabled(self) -> bool:
-        """Whether tracing is on for this process (default ``False``).
-
-        Example:
-            ```python linenums="1"
-            trace.enabled         # False
-            ```
-        """
+        """Whether tracing is on for this process (default ``False``)."""
         return self._enabled
 
     @property
     def output(self) -> str:
-        """Output directory for dumped artifacts (default ``"debug"``).
-
-        Example:
-            ```python linenums="1"
-            trace.output          # 'debug'
-            ```
-        """
+        """Output directory for dumped artifacts (default ``"debug"``)."""
         return self._output
 
     def enable(self, output: str = "debug") -> None:
@@ -109,13 +97,7 @@ class _Trace:
         self._output = output
 
     def disable(self) -> None:
-        """Turn tracing off for this process.
-
-        Example:
-            ```python linenums="1"
-            trace.disable()
-            ```
-        """
+        """Turn tracing off for this process."""
         self._enabled = False
 
     # == Annotate (inside a kernel body) ====================================
@@ -195,11 +177,6 @@ class _Trace:
 
         Args:
             tok: The token returned by ``range_start``.
-
-        Example:
-            ```python linenums="1"
-            trace.range_end(tok)
-            ```
         """
         close_range(tok)
 
@@ -294,11 +271,6 @@ class _Trace:
 
         Returns:
             The lowered ``PrimFunc`` with a trailing ``slots`` int64 output.
-
-        Example:
-            ```python linenums="1"
-            return trace.lower(main, max_events=1024)
-            ```
         """
         return passes.lower(primfunc, max_events=max_events)
 
@@ -311,11 +283,6 @@ class _Trace:
 
         Returns:
             A ``PrimFunc`` with markers no-opped, signature unchanged.
-
-        Example:
-            ```python linenums="1"
-            return trace.strip(main)
-            ```
         """
         return passes.strip(primfunc)
 
@@ -419,11 +386,6 @@ class _Trace:
             compiled: The compiled traced kernel (carries the host maps).
             title: Base figure title; the CTA index is appended per tab.
             sm_clock_ghz: Locked SM clock in GHz for the ``~ns`` hover column.
-
-        Example:
-            ```python linenums="1"
-            trace.export_html(events, "timeline.html", compiled=compiled)
-            ```
         """
         maps = passes.lookup_meta(compiled)
         _export_timeline_html(

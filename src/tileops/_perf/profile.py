@@ -1,10 +1,5 @@
-"""GPU profile loader.
-
-Reads YAML profiles from src/tileops/_perf/profiles/ and returns them as dicts for the roofline tool.
-
-YAML files store only ``theoretical`` and ``calibration`` values.
-``effective = theoretical * calibration`` is computed at load time.
-"""
+"""GPU profile loader for the roofline tool: ``effective = theoretical * calibration`` is
+computed at load time."""
 
 from pathlib import Path
 

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Summarize the ops manifest: status, coverage, workloads, roofline.
 
-The manifest at ``src/tileops/manifest/`` is the project's source of truth.
-This script aggregates it into a single snapshot intended for CI status
-reporting and project dashboards.
+One snapshot for CI status reporting and project dashboards.
 
 Usage:
     python scripts/manifest_stats.py [--format {text,md,json}] [--output PATH]
