@@ -47,6 +47,7 @@ from workloads.gemm import (
     GEMMWorkload,
     repack_w4a8_weight,
     repack_w4a16_weight,
+    w4a8_scale_tables,
 )
 from workloads.numerics import compare_outputs
 
@@ -3844,25 +3845,7 @@ def test_w4a8_repack_kernel_matches_the_reference(n: int, k: int) -> None:
     assert actual.dtype == torch.uint8
     assert actual.shape == packed.shape
     assert torch.equal(actual, repack_w4a8_weight(packed))
-    assert torch.equal(stored_scale_tables(actual), _w4a8_scale_tables(group_scale))
-
-
-def _w4a8_scale_tables(group_scale: torch.Tensor) -> torch.Tensor:
-    """The decode tables of ``[N, K/128]`` float8_e4m3fn group scales, ``[K/128, N', 16]``
-    ``uint8`` with N' the multiple of 128 at or above N.
-
-    Table ``(g, r)`` holds, at byte ``c``, the float8_e4m3fn value of SM2 code ``c`` times
-    scale ``(r, g)``, nearest even and saturated to 448: codes ``0..6`` are ``1..7``, code
-    ``7`` is ``+0``, and code ``8 + j`` is the sign-flipped byte of ``j + 1``. Rows past N
-    repeat row ``N - 1``.
-    """
-    n = group_scale.shape[0]
-    index = torch.arange(-(-n // 128) * 128, device=group_scale.device).clamp(max=n - 1)
-    scale = group_scale[index].float().T
-    q = torch.arange(1, 9, device=group_scale.device, dtype=torch.float32)
-    # The products are exact in FP32, so one rounding to float8_e4m3fn remains.
-    m = (scale[..., None] * q).clamp(-448, 448).to(torch.float8_e4m3fn).view(torch.uint8)
-    return torch.cat((m[..., :7], torch.zeros_like(m[..., :1]), m ^ 0x80), dim=-1)
+    assert torch.equal(stored_scale_tables(actual), w4a8_scale_tables(group_scale))
 
 
 @pytest.mark.in_tree_kernels
@@ -3880,7 +3863,7 @@ def test_w4a8_repack_tables_match_the_reference_for_every_scale_byte() -> None:
     tables = stored_scale_tables(weight)
 
     assert tables.shape == (1, 384, 16)
-    assert torch.equal(tables, _w4a8_scale_tables(group_scale))
+    assert torch.equal(tables, w4a8_scale_tables(group_scale))
     assert torch.equal(tables[0, n:], tables[0, n - 1 : n].expand(384 - n, 16))
 
 

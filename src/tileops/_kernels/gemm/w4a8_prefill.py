@@ -1013,9 +1013,8 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
             else:
                 stream_k = 1 if 2 <= waves <= 4 and 0 < tail <= workers // 2 else 0
         # When the weight holds the repack's tables, the tiles load them by TMA, or table warps
-        # build them from the scale bytes. A measured dispatch table: the three conditions are
-        # fitted to timings of both table sources over the bench_gemm W4A8 rows. Per-tile
-        # bytes, DRAM bytes and issue slots did not predict the faster source.
+        # build them from the scale bytes. The three conditions are fitted to timings of both
+        # table sources; measured byte and issue-slot counts did not predict the faster one.
         all_tiles = -(-m // block_m) * -(-n // LAYOUT.block_n)
         prepacked = not (
             (block_m >= 192 and m % block_m)
