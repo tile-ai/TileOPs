@@ -887,8 +887,10 @@ def gemv_unrolled(aligned: bool, slices: int) -> bool:
 
 
 def _reduce_threads(k: int) -> int:
-    """The lanes that reduce a row of ``k`` values, on the ring and in registers alike, which
-    fixes the row's bits: 64 over rows of 12288 values or more, 256 from 6144, else 128."""
+    """The lanes whose reduction fixes the bits of a row of ``k`` values, on the ring and in
+    registers alike: 64 over rows of 12288 values or more, 256 from 6144, else 128.
+    ``_short_row_config`` runs a short row over fewer, dropping lanes that would only add
+    zeros."""
     return 64 if k >= 12288 else 256 if k >= 6144 else 128
 
 
