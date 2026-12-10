@@ -213,17 +213,6 @@ class W4A8RepackKernel(Kernel, W4A8RepackFwdInterface):
     def forward(
         self, packed_weight: torch.Tensor, weight_group_scale: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Reorder and re-encode a ``[N, K/2]`` row-major packed weight.
-
-        Args:
-            packed_weight: Row-major packed weights, ``[N, K/2]``, ``torch.uint8``.
-            weight_group_scale: Group scales, ``[N, K/128]``, ``torch.float8_e4m3fn``, or None.
-                When given, the result's storage also holds their decode tables, which
-                :func:`stored_scale_tables` returns.
-
-        Returns:
-            A ``[N, K/2]`` ``torch.uint8`` tensor in the order the W4A8 GEMMs read.
-        """
         words = self.program(self._compile)(packed_weight).view(torch.uint8)
         if weight_group_scale is None:
             return words.reshape(packed_weight.shape)

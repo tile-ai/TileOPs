@@ -1279,10 +1279,8 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
     Args:
         m: Rows of ``a``; at least 128.
         n: Rows of ``b``, columns of the output.
-        k: Contraction dim.
         dtype: Operand dtype; ``torch.float8_e4m3fn``.
         out_dtype: Output dtype; ``torch.bfloat16``.
-        device_index: The device the kernel is built for.
     """
 
     # Schedules per (m, n, k), by calibrated board (``tileops._utils.calibration_key``);
@@ -1479,12 +1477,9 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
     runs the schedule :meth:`_fitted_schedule` derives, where it derives one.
 
     Args:
-        m: Rows of ``a``.
         n: Rows of ``b``, columns of the output.
-        k: Contraction dim.
         dtype: Operand dtype; ``torch.float8_e4m3fn``.
         out_dtype: Output dtype; ``torch.bfloat16``.
-        device_index: The device the kernel is built for.
         scale_b_per_row: Whether ``scale_b`` is per 1x128 block rather than per 128x128.
     """
 

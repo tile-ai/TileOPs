@@ -33,27 +33,7 @@ def _fused_topk_kernel(
     routed_scaling_factor=1.0,
     with_expert_ids=False,
 ):
-    """Build a fused TileLang kernel: scoring + top-k, zero __syncthreads().
-
-    Args:
-        num_tokens: T — number of tokens.
-        num_experts: E — number of experts.
-        top_k: K — experts to select per token.
-        scoring_func: "softmax", "sigmoid" or "sqrtsoftplus" (compile-time constant).
-        with_correction_bias: If True, accept a per-expert bias tensor and add it
-            to sigmoid or sqrt-softplus scores for top-k selection (bias does NOT
-            affect output weights, which remain the original scores).
-        renormalize: If True, divide the K selected weights by their own sum
-            (compile-time constant).
-        num_expert_group: G -- groups of E // G consecutive experts; 1 builds the
-            ungrouped kernel.
-        topk_group: Groups kept per token when G > 1.
-        routed_scaling_factor: Multiplier folded into the weight writeback when not 1.
-        with_expert_ids: If True, take each token's ``top_k`` experts from an int32
-            ``[T, K]`` tensor and score only them; the bias and grouping are unused.
-
-    Returns:
-        JIT factory _func(TOKENS_PER_BLOCK) → callable.
+    """Build the fused scoring and top-k kernel, one warp per token and no block barrier.
 
     Raises:
         ValueError: From ``_func``, when ``TOKENS_PER_BLOCK`` is outside
@@ -521,25 +501,8 @@ def _fused_topk_kernel(
 
 
 class FusedTopKKernel(Kernel, FusedTopKFwdInterface):
-    """MoE top-k routing kernel: fused scoring and top-k, one warp per token.
-
-    Args:
-        num_tokens: Number of input tokens T.
-        num_experts: Number of experts E.
-        top_k: Number of experts to select per token K.
-        scoring_func: "softmax", "sigmoid" or "sqrtsoftplus".
-        renormalize: If True, normalize selected weights to sum to 1.
-        with_correction_bias: If True, accept a per-expert correction_bias tensor in
-            forward(). Adds bias to the scores for expert selection while writing the
-            unbiased scores to topk_weights. Requires sigmoid or sqrt-softplus scores.
-        num_expert_group: Groups of E / num_expert_group consecutive experts the
-            selection is restricted by; 1 selects over all experts.
-        topk_group: Groups kept per token, best group score first.
-        routed_scaling_factor: Multiplier on the written weights.
-        with_expert_ids: If True, forward() takes each token's experts and selects nothing.
-        dtype: Input logits dtype; routing arithmetic remains float32.
-
-    """
+    """MoE top-k routing kernel: fused scoring and top-k, one warp per token; routing math is
+    float32."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
@@ -663,19 +626,7 @@ class FusedTopKKernel(Kernel, FusedTopKFwdInterface):
         correction_bias: torch.Tensor | None = None,
         expert_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Run scoring + top-k selection, or score the caller-given experts.
-
-        Args:
-            gating_output: [T, E] router logits, any float dtype.
-            correction_bias: [E] float32 per-expert bias: required when
-                with_correction_bias=True, unread when with_expert_ids=True, None otherwise.
-            expert_ids: [T, K] int32 experts of each token, passed exactly when
-                with_expert_ids=True.
-
-        Returns:
-            topk_weights: [T, K] float32 routing weights.
-            topk_ids:     [T, K] int32 expert indices.
-        """
+        """Run scoring + top-k selection, or score the caller-given experts."""
         self._require_devices(gating_output=gating_output)
 
         if self.with_expert_ids:

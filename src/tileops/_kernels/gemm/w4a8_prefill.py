@@ -334,7 +334,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
 
         # Stage and phase of pipeline step i, a counter that starts at zero. A stage count that
         # is not a power of two divides unsigned, which skips the sign fixups of a signed division.
-        # A power-of-two count keeps the signed form: unsigned measured up to 7% slower there.
+        # A power-of-two count keeps the signed form.
         pow2_stages = num_stages & (num_stages - 1) == 0
 
         def stage_slot(i):
@@ -1013,8 +1013,7 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
             else:
                 stream_k = 1 if 2 <= waves <= 4 and 0 < tail <= workers // 2 else 0
         # When the weight holds the repack's tables, the tiles load them by TMA, or table warps
-        # build them from the scale bytes. The three conditions are fitted to timings of both
-        # table sources; measured byte and issue-slot counts did not predict the faster one.
+        # build them from the scale bytes; the three conditions pick the source.
         all_tiles = -(-m // block_m) * -(-n // LAYOUT.block_n)
         prepacked = not (
             (block_m >= 192 and m % block_m)

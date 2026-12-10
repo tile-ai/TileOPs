@@ -271,10 +271,6 @@ class INT8QuantPerTensorFwdKernel(Kernel, INT8QuantPerTensorFwdInterface):
     """Quantize ``x`` against one scale in one cooperative launch, holding as much of ``x``
     on chip across the grid barrier as shared memory and registers take. ``q`` is bit-equal
     to the torch reference.
-
-    Args:
-        call: The call's shape, dtype and device facts.
-        config: Optional dict with ``reg_tiles``, ``smem_tiles`` and ``batch``.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]

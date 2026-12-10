@@ -2992,9 +2992,6 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
 
     Args:
         band: Which band this instance serves, one of :attr:`BANDS`.
-        m: Rows of the product.
-        n: Columns of the product.
-        k: Contraction dim.
         dtype: Input torch dtype (fp16 / bf16); fp32 accumulation.
         device_index: Device whose SM count and name pick the config.
         out_dtype: Output torch dtype; ``None`` for *dtype*.

@@ -234,10 +234,6 @@ class FP8QuantPerBlockFwdKernel(_FP8QuantPerBlockFwdKernel):
 
     Serves a K whose rows start on a 16-byte vector. ``q`` and ``scale`` are bit-equal to
     the torch reference.
-
-    Args:
-        call: The call's shape, dtype and device facts.
-        config: Optional dict with ``threads``, ``min_blocks`` and ``evict_first``.
     """
 
     _aligned = True
@@ -252,10 +248,6 @@ class FP8QuantPerBlockFwdKernel(_FP8QuantPerBlockFwdKernel):
 class FP8QuantPerBlockUnalignedFwdKernel(_FP8QuantPerBlockFwdKernel):
     """Quantize each 128x128 tile of ``w`` against its own amax, for any K, each element
     loaded and stored alone. ``q`` and ``scale`` are bit-equal to the torch reference.
-
-    Args:
-        call: The call's shape, dtype and device facts.
-        config: Optional dict with ``threads``, ``min_blocks`` and ``evict_first``.
     """
 
     _aligned = False

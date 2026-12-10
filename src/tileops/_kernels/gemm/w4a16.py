@@ -1668,12 +1668,8 @@ class GEMMW4A16Kernel(Kernel, GEMMW4A16FwdInterface):
     an error.
 
     Args:
-        m: Token rows.
-        n: Output columns.
-        k: Contraction dim.
         dtype: Activation/output torch dtype; the accumulation is FP32.
         group_size: Weights per dequantization group.
-        device_index: CUDA device the kernel is built for.
     """
 
     # ``packed_weight`` and ``weight_zero`` are uint8 payloads, not extents.
@@ -1774,17 +1770,6 @@ class GEMMW4A16Kernel(Kernel, GEMMW4A16FwdInterface):
         weight_scale: torch.Tensor,
         weight_zero: torch.Tensor,
     ) -> torch.Tensor:
-        """Multiply by a prepacked INT4 weight.
-
-        Args:
-            activation: Activations, ``[M, K]``.
-            packed_weight: Weights from `W4A16RepackKernel`, ``[N, K/2]``.
-            weight_scale: Group scales, ``[N, K/128]``, same dtype as activation.
-            weight_zero: Group zero points, ``[N, K/128]``, ``torch.uint8``.
-
-        Returns:
-            The product, ``[M, N]``, in the activation dtype.
-        """
         launch, m_pad = self.program(self._launcher)
         if m_pad != self.m:
             # Uninitialized on purpose: an output row depends only on the
@@ -1897,11 +1882,7 @@ class GEMMW4A16MMAKernel(Kernel, GEMMW4A16FwdInterface):
     dequantized in shared memory one 128-wide group at a time.
 
     Args:
-        m: Token rows.
-        n: Output columns.
-        k: Contraction dim.
         dtype: Activation/output torch dtype; the accumulation is FP32.
-        device_index: CUDA device the kernel is built for.
     """
 
     # ``packed_weight`` and ``weight_zero`` are uint8 payloads, not extents.

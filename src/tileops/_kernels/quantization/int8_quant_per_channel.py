@@ -430,13 +430,7 @@ class _INT8QuantPerRowKernel(Kernel):
 
 
 class INT8QuantPerChannelFwdKernel(_INT8QuantPerRowKernel, INT8QuantPerChannelFwdInterface):
-    """Quantize each row of ``w`` against its own amax, reading ``w`` once.
-
-    Args:
-        call: The call's shape, dtype and device facts.
-        config: Optional dict with ``threads``, ``vpt``, ``pair``, ``evict_first`` and
-            ``min_blocks``.
-    """
+    """Quantize each row of ``w`` against its own amax, reading ``w`` once."""
 
     _builder = staticmethod(_int8_quant_per_channel_kernel)
 
@@ -477,13 +471,7 @@ class INT8QuantPerChannelFwdKernel(_INT8QuantPerRowKernel, INT8QuantPerChannelFw
 
 
 class SmoothQuantFwdKernel(_INT8QuantPerRowKernel, SmoothQuantFwdInterface):
-    """Divide ``x`` by ``smooth`` per column, then quantize each row against its own amax.
-
-    Args:
-        call: The call's shape, dtype and device facts.
-        config: Optional dict with ``threads``, ``vpt``, ``pair``, ``evict_first``,
-            ``min_blocks`` and ``ctas``.
-    """
+    """Divide ``x`` by ``smooth`` per column, then quantize each row against its own amax."""
 
     _builder = staticmethod(_smooth_quant_kernel)
 

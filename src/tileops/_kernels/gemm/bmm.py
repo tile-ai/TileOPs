@@ -42,14 +42,6 @@ def _bmm_kernel(batch: int, m: int, n: int, k: int, dtype: str = "float16") -> C
     """Pipelined batched GEMM on a ``(ceildiv(n, block_n), ceildiv(m, block_m), batch)`` grid,
     accumulating in fp32; ``m`` and ``n`` need not be multiples of the block sizes.
 
-    Args:
-        batch: Number of independent GEMM problems (grid.z).
-        m: Rows of each ``A[b]`` / ``C[b]``.
-        n: Columns of each ``B[b]`` / ``C[b]``.
-        k: Contraction dim shared across all batches.
-        dtype: Activation / weight dtype string (``"float16"`` or
-            ``"bfloat16"``).
-
     Returns:
         A ``@tilelang.jit`` factory; calling it with ``(block_m, block_n, block_k,
         num_stages, threads)``, and ``a_strides`` and ``c_strides``, the element strides of
@@ -610,12 +602,6 @@ def _bmm_fp8_persistent_ws_kernel(
 def _bmm_fp8_transpose_kernel(batch: int, rows: int, cols: int, dtype: str) -> Callable:
     """Swap the last two axes of a contiguous ``[batch, rows, cols]`` tensor.
 
-    Args:
-        batch: Leading axis, untouched.
-        rows: Extent of the source's second axis.
-        cols: Extent of the source's third axis.
-        dtype: TileLang dtype string of both tensors.
-
     Returns:
         A ``(block, threads)`` builder returning the compiled ``prim_func``.
     """
@@ -663,13 +649,7 @@ def _bmm_entry(cls: type, call: BMMCall) -> Entry:
 
 
 class BMMKernel(Kernel, BMMFwdInterface):
-    """Batched dense GEMM kernel.
-
-    Computes ``C[b] = A[b] @ B[b]`` for ``b in [0, batch)`` where
-    ``A: [batch, m, k]``, ``B: [batch, k, n]``, ``C: [batch, m, n]``.
-    fp16 / bf16 inputs, fp32 accumulation. Grid maps the batch axis to
-    ``blockIdx.z`` so all batches run in a single kernel launch.
-    """
+    """Batched dense GEMM, all batch items in one launch on ``blockIdx.z``."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
     general = True
@@ -981,9 +961,6 @@ class _BMMFP8Kernel(GEMMOutputMixin, Kernel, BMMFP8FwdInterface):
         same way and differ only in whether a tile may leave a tail.
 
         Args:
-            m: Rows of one batch item's product.
-            n: Columns of one batch item's product.
-            k: Contraction dim.
             whole_tiles: Whether a tile must divide every extent, which the persistent
                 grid needs because its body carries no epilogue guard.
         """
@@ -1233,9 +1210,6 @@ class BMMFP8TransposeKernel(Kernel, BMMFP8TransposeFwdInterface):
 
     Staged through shared memory so both the load and the store stay coalesced,
     which a strided element-wise copy cannot be at one byte per element.
-
-    Data movement only: the result is bit-identical to
-    ``src.transpose(-2, -1).contiguous()``.
     """
 
     @classmethod
@@ -1264,12 +1238,4 @@ class BMMFP8TransposeKernel(Kernel, BMMFP8TransposeFwdInterface):
         return [{"block": block, "threads": threads} for block in (32, 64, 128)]
 
     def forward(self, src: torch.Tensor) -> torch.Tensor:
-        """Return ``src`` with its last two axes swapped, contiguous.
-
-        Args:
-            src: Contiguous $[B \\times rows \\times cols]$ tensor.
-
-        Returns:
-            A new contiguous $[B \\times cols \\times rows]$ tensor.
-        """
         return self.program(self._compile)(src)

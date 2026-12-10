@@ -853,12 +853,8 @@ def best_config(
     """Return the analytically selected ``GEMMTMAKernel`` config for a shape.
 
     Args:
-        m: Logical GEMM rows of the output.
-        n: Logical GEMM columns of the output.
-        k: Contraction dim.
         trans_a: ``A`` stored ``[k, m]`` when True.
         trans_b: ``B`` stored ``[n, k]`` when True.
-        sm_count: Streaming multiprocessors of the target device.
         calibration: The target board's calibration key
             (``tileops._utils.calibration_key``), which selects the profile the ranking
             constants come from.

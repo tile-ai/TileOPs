@@ -228,11 +228,6 @@ class FP8QuantKernel(_GroupQuantKernel, FP8QuantFwdInterface):
     """Per-group fp8 quantization; one program per regime serves any number of groups.
     Fake quantization in place writes evenly spaced rows where they lie and any other layout
     through a contiguous copy.
-
-    Args:
-        call: The call record.
-        config: Optional dict with the threads and 16-byte vectors a thread of the lane
-            layout runs and loads in each launch regime, ``LAUNCH_CONFIG``'s keys.
     """
 
     @classmethod

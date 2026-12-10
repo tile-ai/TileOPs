@@ -272,25 +272,6 @@ def test_bmm_pingpong_matches_the_reference(
     assert (spec.block_m, spec.block_n, spec.pingpong, spec.epilogue_buffers) == (128, 128, True, 2)
 
 
-def _rank_one_buffer_stagings_first(monkeypatch) -> None:
-    """Make tuning read each one-buffer ping-pong staging as faster than every other."""
-    import tileops._kernels.gemm.persistent.wrapper as wrapper
-
-    trying = []
-    try_config = BMMPingPongKernel._trying
-
-    def recording(self, config):
-        trying.append(config)
-        return try_config(self, config)
-
-    monkeypatch.setattr(BMMPingPongKernel, "_trying", recording)
-    monkeypatch.setattr(
-        wrapper,
-        "candidate_busy_ms",
-        lambda fn, warmup, rep: 1.0 if trying[-1]["epilogue_buffers"] == 1 else 2.0,
-    )
-
-
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
@@ -329,7 +310,22 @@ def test_bmm_pingpong_tunes_to_one_staging_buffer(monkeypatch, tune: bool) -> No
     """A tuning whose fastest ping-pong candidate stages the output through one buffer, rather
     than two in turn, publishes it, and the product of that staging meets the reference."""
     skip_off_a_132_sm_h200()
-    _rank_one_buffer_stagings_first(monkeypatch)
+    import tileops._kernels.gemm.persistent.wrapper as wrapper
+
+    trying = []
+    try_config = BMMPingPongKernel._trying
+
+    def recording(self, config):
+        trying.append(config)
+        return try_config(self, config)
+
+    # Tuning reads each one-buffer staging as faster than every other.
+    monkeypatch.setattr(BMMPingPongKernel, "_trying", recording)
+    monkeypatch.setattr(
+        wrapper,
+        "candidate_busy_ms",
+        lambda fn, warmup, rep: 1.0 if trying[-1]["epilogue_buffers"] == 1 else 2.0,
+    )
     workload = BMMWorkload(8, 1024, 1024, 1024, torch.bfloat16)
     op = BMMFwdOp()
     if tune:

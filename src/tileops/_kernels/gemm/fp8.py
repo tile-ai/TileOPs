@@ -710,7 +710,6 @@ def _gemm_fp8_ws_kernel(
                             num_regs=nr,
                             block_n=block_n,
                         )
-                    # Cast this consumer's rows and store them.
                     if has_bias:
                         for i, j in T.Parallel(half_m, block_n):
                             out[i, j] = T.cast(

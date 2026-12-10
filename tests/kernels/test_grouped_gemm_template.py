@@ -464,7 +464,7 @@ def test_spec_rejects_inconsistent_template_parameters():
     with pytest.raises(ValueError, match="num_math_threads must be 128 or 256"):
         GroupedGEMMSpec(**{**fields, "num_math_threads": 384})
     # A pinned pipeline past the shared-memory budget, or the single stage the
-    # 128x256x128 tile has room for, is refused, not launched (it deadlocked).
+    # 128x256x128 tile has room for, is refused, not launched.
     with pytest.raises(ValueError, match="at most"):
         spec_from_config(_desc(4096, 4096, 4096), dict(block_m=128, block_n=256, num_stages=8))
     with pytest.raises(ValueError, match="at least 2"):

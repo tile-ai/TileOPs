@@ -344,10 +344,6 @@ class INT8QuantPerBlockFwdKernel(_INT8QuantPerBlockFwdKernel):
 
     Serves a K whose blocks start on a 16-byte vector. ``q`` and ``scale`` are bit-equal to
     the torch reference.
-
-    Args:
-        call: The call's shape, dtype and device facts.
-        config: Optional dict with ``threads``, ``lanes`` and ``pack``.
     """
 
     _builder = staticmethod(_int8_quant_per_block_kernel)
@@ -372,10 +368,6 @@ class INT8QuantPerBlockFwdKernel(_INT8QuantPerBlockFwdKernel):
 class INT8QuantPerBlockShiftedFwdKernel(_INT8QuantPerBlockFwdKernel):
     """Quantize each 128-element block of ``x`` against its own amax, for any K. ``q`` and
     ``scale`` are bit-equal to the torch reference.
-
-    Args:
-        call: The call's shape, dtype and device facts.
-        config: Optional dict with ``threads`` and ``lanes``.
     """
 
     _builder = staticmethod(_int8_quant_per_block_shifted_kernel)

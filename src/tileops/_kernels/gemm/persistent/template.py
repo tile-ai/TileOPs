@@ -102,7 +102,6 @@ def _make_prim_func(
     staged_n = epilogue_stage_n or c_tile_n
     epilogue_chunks = c_tile_n // staged_n
 
-    # Scheduler family and what each operand looks like.
     masked = gtype is GEMMType.M_GROUPED_MASKED
     aligned_psum = gtype is GEMMType.M_GROUPED_ALIGNED_PSUM
     tight_per_row = gtype is GEMMType.M_GROUPED_TIGHT_PER_ROW
@@ -916,7 +915,6 @@ def _make_prim_func(
         num_waves = T.ceildiv(num_blocks, num_sms)
 
         if tx < tma_threads:
-            # The producer warp-group TMA-loads each tile's A and B stages into the ring.
             T.dec_max_nreg(tma_regs)
             # One elected thread issues every copy, so one warp runs the loop; the
             # warp-group's other three warps only hand their registers back.

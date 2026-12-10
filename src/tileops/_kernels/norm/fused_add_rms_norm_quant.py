@@ -5,11 +5,6 @@ reduced unrounded, the normalized value is rounded to the storage dtype before a
 weight multiply, and the codes are the normalized values times the reciprocal of the scale.
 Two row reductions run per row: the sum of squares gives the inverse RMS, and the normalized
 row's absolute maximum gives the scale.
-
-:class:`FusedAddRMSNormPerTokenQuantKernel` holds a row in registers, one CTA a row or, on
-SM90, a thread-block cluster a row whose CTAs exchange their partials through each other's
-shared memory. :class:`FusedAddRMSNormPerTokenQuantStreamKernel` serves the rows no CTA can
-hold: it reads a row's inputs once per reduction and once to write the codes.
 """
 
 import operator

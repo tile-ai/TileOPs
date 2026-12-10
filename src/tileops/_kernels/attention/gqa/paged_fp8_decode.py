@@ -894,13 +894,7 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
     def shared_bytes(
         cls, block_m: int, dim: int, batch: int, block_n: int, stages: int, cstages: int
     ) -> int:
-        """Shared memory a scan CTA of *block_m*-row tiles takes, at most.
-
-        The per-request tile prefix, the FP8 key and value rings, the widened value stages and
-        either the widened key stages (rows on M) or the query rows and probabilities (keys on
-        M) each start on a kilobyte. The ring's row counts, the barriers and, with the keys on
-        M, the reduction workspaces take a kilobyte each.
-        """
+        """Shared memory a scan CTA of *block_m*-row tiles takes, at most."""
 
         def kb(nbytes: int) -> int:
             return align_up(nbytes, 1024)
@@ -917,13 +911,7 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
 
     def resident_ctas(self, cfg: dict) -> int:
         """CTAs a multiprocessor holds: as many as both its shared memory and its registers
-        fit. The launch bound asks ptxas for the same count.
-
-        A CTA takes `shared_bytes` and the shared memory the multiprocessor reserves a block. A
-        thread's registers are its share of the tiles the consumer holds, 32-bit or packed
-        16-bit pairs, and _ADDRESS_REGS more; with rows on M the producer warpgroup keeps
-        producer_regs.
-        """
+        fit. The launch bound asks ptxas for the same count."""
         block_n, rows, dim = cfg["block_n"], self.block_m, self.dim
         tile = block_n * dim
         if rows == WGMMA_ROWS:

@@ -256,46 +256,19 @@ def test_fused_moe_shared_expert_tp_rejects_local_shards():
     """TP contract: the op shards complete weights itself, so a TP-local shard paired with a
     complete weight disagrees on the shared width and is refused."""
     T, E, K, H, F, F_s, tp_size = 32, 8, 2, 64, 32, 16, 2
-    dtype = torch.bfloat16
-    dev = run_device()
-
-    op = FusedMoESharedExpertFwdOp(
-        top_k=K,
-        scoring_func="softmax",
-        renormalize=False,
-        tp_size=tp_size,
-        tp_rank=0,
-    )
-
+    op = FusedMoESharedExpertFwdOp(top_k=K, tp_size=tp_size, tp_rank=0)
     hidden, gating, w_gate_up, w_down, *_ = _workload(T, E, K, H, F).gen_inputs()
 
-    shard_size = F_s // tp_size
+    def weight(*shape):
+        return torch.randn(*shape, dtype=torch.bfloat16, device=run_device())
 
-    # Pass TP-local gate_up shard instead of full weights → must raise
-    bad_gate_up = torch.randn(2 * shard_size, H, dtype=dtype, device=dev)
-    good_w_down = torch.randn(H, F_s, dtype=dtype, device=dev)
-    with pytest.raises(ValueError, match="shared_w"):
-        op(
-            hidden,
-            gating,
-            w_gate_up,
-            w_down,
-            shared_w_gate_up=bad_gate_up,
-            shared_w_down=good_w_down,
-        )
-
-    # Pass TP-local down shard instead of full weights → must raise
-    good_gate_up = torch.randn(2 * F_s, H, dtype=dtype, device=dev)
-    bad_w_down = torch.randn(H, shard_size, dtype=dtype, device=dev)
-    with pytest.raises(ValueError, match="shared_w"):
-        op(
-            hidden,
-            gating,
-            w_gate_up,
-            w_down,
-            shared_w_gate_up=good_gate_up,
-            shared_w_down=bad_w_down,
-        )
+    shard = F_s // tp_size
+    for gate_up, down in (
+        (weight(2 * shard, H), weight(H, F_s)),
+        (weight(2 * F_s, H), weight(H, shard)),
+    ):
+        with pytest.raises(ValueError, match="shared_w"):
+            op(hidden, gating, w_gate_up, w_down, shared_w_gate_up=gate_up, shared_w_down=down)
 
 
 @pytest.mark.in_tree_kernels

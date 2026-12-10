@@ -221,11 +221,6 @@ def write_in_place(
 class _GroupQuantKernel(Kernel):
     """What the per-group quantize kernels share: the call, the launch config, and the
     in-place launch.
-
-    Args:
-        call: The call record.
-        config: Optional dict with the threads and 16-byte vectors a thread of the lane
-            layout runs and loads in each launch regime, ``LAUNCH_CONFIG``'s keys.
     """
 
     supported_archs: list[int] = [89, 90]

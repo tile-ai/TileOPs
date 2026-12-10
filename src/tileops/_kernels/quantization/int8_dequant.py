@@ -166,12 +166,7 @@ def _int8_dequant_per_channel_kernel(m: int, k: int, out_dtype: str, npt: int):
 
 
 class INT8DequantPerChannelFwdKernel(_INT8DequantKernel, INT8DequantPerChannelFwdInterface):
-    """``x = (q.float() * scale[:, None]).to(out_dtype)`` for one scale per row of ``q``.
-
-    Args:
-        call: The call record.
-        config: Optional dict with "threads" and "steps".
-    """
+    """``x = (q.float() * scale[:, None]).to(out_dtype)`` for one scale per row of ``q``."""
 
     _TUNE_THREADS: ClassVar[tuple[int, ...]] = (128, 256, 512)
     _TUNE_STEPS: ClassVar[tuple[int, ...]] = (1, 2, 4)
@@ -271,10 +266,6 @@ def _int8_dequant_per_tensor_kernel(
 class INT8DequantPerTensorFwdKernel(_INT8DequantKernel, INT8DequantPerTensorFwdInterface):
     """``x = (q.float() * scale).to(out_dtype)`` for one scale over a whole INT8 matrix,
     each block's output staged in shared memory and written with one bulk copy.
-
-    Args:
-        call: The call record.
-        config: Optional dict with "threads" and "steps".
     """
 
     _STAGED: ClassVar[bool] = True
@@ -492,10 +483,6 @@ def _int8_dequant_per_block_kernel(
 class INT8DequantPerBlockFwdKernel(_INT8DequantKernel, INT8DequantPerBlockFwdInterface):
     """``x[m, k] = (q[m, k].float() * scale[m, k // 128]).to(out_dtype)``, with the
     per-tensor kernel's schedule.
-
-    Args:
-        call: The call record.
-        config: Optional dict with "threads" and "steps".
     """
 
     _STAGED: ClassVar[bool] = True

@@ -29,10 +29,7 @@ __all__ = [
 
 class _INT8DequantFwdOpBase(Op):
     """Symmetric INT8 dequantize. The multiply is in float32 and its result is cast once to
-    ``out_dtype``, so ``x`` is bit-identical to the torch expression each op states.
-
-    Concrete subclasses set ``kernel_types`` and ``interfaces``.
-    """
+    ``out_dtype``, so ``x`` is bit-identical to the torch expression each op states."""
 
     def __init__(
         self,
