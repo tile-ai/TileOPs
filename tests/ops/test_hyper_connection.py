@@ -487,7 +487,8 @@ def test_hyper_connection_post_pre_decode_equals_the_three_ops(leading, mix, par
 @pytest.mark.parametrize(
     "leading, mix, params",
     [
-        pytest.param([65], "float32", _DSV4, marks=_SMOKE, id="projection-tile-tail"),
+        pytest.param([3], "float32", _DSV4, marks=_SMOKE, id="three-tokens"),
+        pytest.param([65], "float32", _DSV4, marks=_FULL, id="projection-tile-tail"),
         pytest.param([4096], "bfloat16", _GLM, marks=_FULL, id="prefill"),
     ],
 )

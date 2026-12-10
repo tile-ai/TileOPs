@@ -665,6 +665,20 @@ def _project_span(xb, f, xf, acc, sq, partial, b, w, lane, tokens, rows, lane_ch
 
 
 @T.macro
+def _count_in(counter, blocks, memory_order):
+    # Count the block in; the block that counts last resets the counter for the next call.
+    # Returns whether this block is the last.
+    last = T.alloc_var("int32")
+    last = T.Cast(
+        "int32",
+        T.atomic_add(counter[0], 1, memory_order=memory_order, return_prev=True) == blocks - 1,
+    )
+    if last:
+        counter[0] = 0
+    return last
+
+
+@T.macro
 def _take_partials(partial, part_s, bits, tx, parts, sums, share, width):
     # Thread tx sums one of the `parts` shares of one sum in block order, polling each slot
     # until it is written and emptying it after.
@@ -882,11 +896,7 @@ def _pre_decode_kernel(
                 # block polls each slot.
                 arrived = 0
                 if tx == 0:
-                    arrived = T.Cast(
-                        "int32", T.atomic_add(counter[0], 1, return_prev=True) == blocks - 1
-                    )
-                    if arrived:
-                        counter[0] = 0
+                    arrived = _count_in(counter, blocks, None)
                 if T.syncthreads_or(arrived):
                     if tx >= writers:
                         for t in T.unroll(tokens):
@@ -1084,13 +1094,7 @@ def _post_pre_decode_kernel(
                 # polls are relaxed atomics that need no ordering.
                 arrived = 0
                 if tx == 0:
-                    arrived = T.Cast(
-                        "int32",
-                        T.atomic_add(counter[0], 1, memory_order="acq_rel", return_prev=True)
-                        == blocks - 1,
-                    )
-                    if arrived:
-                        counter[0] = 0
+                    arrived = _count_in(counter, blocks, "acq_rel")
                 if T.syncthreads_or(arrived):
                     if tx >= writers:
                         u = tx - writers
@@ -1220,6 +1224,23 @@ def _post_pre_decode_kernel(
     return _func()
 
 
+def _mix_refusal(call, min_stages: int) -> str | None:
+    """Why the projection and mix programs cannot serve ``call``, which states ``n``,
+    ``sinkhorn_repeat`` and ``smem_budget``, or ``None``."""
+    if call.n != 4:
+        return f"serves four streams, got {call.n}"
+    if call.sinkhorn_repeat < 1:
+        return f"requires at least one Sinkhorn iteration, got {call.sinkhorn_repeat}"
+    # A 128-token tile takes more than a 64-token one.
+    need = _projection_smem(2 * WGMMA_ROWS, min_stages, call.n * call.n + 2 * call.n)
+    if need > call.smem_budget:
+        return (
+            f"needs {need} bytes of shared memory for {min_stages} projection slots, "
+            f"past the {call.smem_budget} a block may take"
+        )
+    return None
+
+
 def projection_launch(
     n: int, c: int, tokens: int, sm_count: int, smem_budget: int
 ) -> tuple[int, int, int, bool]:
@@ -1271,20 +1292,9 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
 
     @classmethod
     def refusal(cls, call: HyperConnectionPreCall) -> str | None:
-        if call.n != 4:
-            return f"serves four streams, got {call.n}"
         if not call.c or call.c % 128:
             return f"requires the stream width to be a positive multiple of 128, got {call.c}"
-        if call.sinkhorn_repeat < 1:
-            return f"requires at least one Sinkhorn iteration, got {call.sinkhorn_repeat}"
-        # A 128-token tile takes more than a 64-token one.
-        need = _projection_smem(2 * WGMMA_ROWS, cls._MIN_STAGES, call.n * call.n + 2 * call.n)
-        if need > call.smem_budget:
-            return (
-                f"needs {need} bytes of shared memory for {cls._MIN_STAGES} projection slots, "
-                f"past the {call.smem_budget} a block may take"
-            )
-        return super().refusal(call)
+        return _mix_refusal(call, cls._MIN_STAGES) or super().refusal(call)
 
     def __init__(self, call: HyperConnectionPreCall):
         super().__init__(device_index=call.device_index)
@@ -1408,8 +1418,6 @@ class HyperConnectionPostPreKernel(Kernel, HyperConnectionPostPreFwdInterface):
 
     @classmethod
     def refusal(cls, call: HyperConnectionPostPreCall) -> str | None:
-        if call.n != 4:
-            return f"serves four streams, got {call.n}"
         if call.mix_dtype not in (torch.float32, torch.bfloat16):
             return f"reads and writes float32 or bfloat16 mixes, got {call.mix_dtype}"
         # The one launch keeps RMSNormFwdOp's held-row order with its writer threads.
@@ -1420,15 +1428,7 @@ class HyperConnectionPostPreKernel(Kernel, HyperConnectionPostPreFwdInterface):
                 f"requires a stream width that RMSNormFwdOp holds in a multiple of {writers} "
                 f"threads, got {call.c}"
             )
-        if call.sinkhorn_repeat < 1:
-            return f"requires at least one Sinkhorn iteration, got {call.sinkhorn_repeat}"
-        need = _projection_smem(2 * WGMMA_ROWS, cls._MIN_STAGES, call.n * call.n + 2 * call.n)
-        if need > call.smem_budget:
-            return (
-                f"needs {need} bytes of shared memory for {cls._MIN_STAGES} projection slots, "
-                f"past the {call.smem_budget} a block may take"
-            )
-        return super().refusal(call)
+        return _mix_refusal(call, cls._MIN_STAGES) or super().refusal(call)
 
     def __init__(self, call: HyperConnectionPostPreCall):
         super().__init__(device_index=call.device_index)
