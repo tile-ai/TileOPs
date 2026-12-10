@@ -281,7 +281,6 @@ def _argreduce_output_kernel(
 
     @tilelang.jit(out_idx=[1])
     def _func(block_m: int, threads: int):
-        # Got here, not closed over: a builder closes over scalars only.
         extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
         ops = _make_pair_ops(N)
         key_of = _ordering_key(op_kind)
@@ -297,7 +296,7 @@ def _argreduce_output_kernel(
         row_vectors = span // vec
         # A 16-bit float thread takes adjacent output pairs, one word an axis position, and folds
         # them with the packed NaN-propagating min/max: no key, as no other thread merges its
-        # pairs. Even rows and strides keep each word aligned.
+        # pairs.
         pairs = _scans_pairs(dtype, M, inner_stride) and per_thread % 2 == 0
 
         @T.prim_func
@@ -413,8 +412,7 @@ def _argreduce_cta_kernel(
 
     @tilelang.jit(out_idx=[1])
     def _func(threads: int):
-        # NaN-propagating min/max of a 16-bit float pair (``__hmin2_nan``) and of two scalars;
-        # got here, not closed over: a builder closes over scalars only.
+        # NaN-propagating min/max of a 16-bit float pair (``__hmin2_nan``) and of two scalars.
         extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
         extremum1 = tirx.op.Op.get("tl.min_nan" if op_kind == "argmin" else "tl.max_nan")
         num_warps = threads // WARP_LANES
