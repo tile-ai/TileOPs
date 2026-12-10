@@ -88,6 +88,9 @@ GEMMFwdOp:
   - {M: 64, N: 288, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-router-dec}
   - {M: 8192, N: 288, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-router-pf}
   - {M: 2048, N: 288, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-router-2k}
+  # GLM-5.3-Flash's KDA forget-gate and output-gate up-projections at decode: a 128-wide low-rank
+  # input into every head's 128 channels.
+  - {M: 1, N: 8192, K: 128, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-kda-gb-dec}
 
   roofline:
     # Under activation, the 2N-column product plus SiLUAndMulFwdOp's 6 per output element.

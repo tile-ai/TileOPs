@@ -887,8 +887,10 @@ def gemv_unrolled(aligned: bool, slices: int) -> bool:
 
 
 def _reduce_threads(k: int) -> int:
-    """The lanes that reduce a row of ``k`` values, on the ring and in registers alike, which
-    fixes the row's bits: 64 over rows of 12288 values or more, 256 from 6144, else 128."""
+    """The lanes whose reduction fixes the bits of a row of ``k`` values, on the ring and in
+    registers alike: 64 over rows of 12288 values or more, 256 from 6144, else 128.
+    ``_short_row_config`` runs a short row over fewer, dropping lanes that would only add
+    zeros."""
     return 64 if k >= 12288 else 256 if k >= 6144 else 128
 
 
@@ -899,6 +901,18 @@ def _ring_config(k: int) -> dict:
     if reduce_threads == 64:
         return {"block_n": 2, "reduce_threads": reduce_threads, "num_stages": 5}
     return {"block_n": 1, "reduce_threads": reduce_threads, "num_stages": 4}
+
+
+def _short_row_config(k: int) -> dict | None:
+    """The staged ring's config for one-row bands whose rows of ``k`` values are whole 8-value
+    vectors that fewer lanes than ``_reduce_threads`` cover in one pass: those lanes, rounded up
+    to a power of two, and as many rows as fill a 128-thread block. The lanes past a row add
+    zeros to the reduction, so dropping them keeps every row's bits; ``None`` where the full
+    ring's lanes are all needed."""
+    lanes = 1 << (k // 8 - 1).bit_length() if k % 8 == 0 else 0
+    if not lanes or lanes >= _reduce_threads(k):
+        return None
+    return {"block_n": 128 // lanes, "reduce_threads": lanes, "num_stages": 4}
 
 
 def _two_rows_a_warp_from(k: int) -> int:
@@ -994,7 +1008,7 @@ def gemv_config(n: int, k: int, sm_count: int, registers: bool, dtype: str) -> d
     of 8 from ``_two_rows_a_warp_from`` rows an SM.
     """
     if not registers:
-        return _ring_config(k)
+        return _short_row_config(k) or _ring_config(k)
     reduce_threads = _reduce_threads(k)
     if k % 2 and n >= _two_rows_a_warp_from(k) * sm_count:
         return {"reduce_threads": reduce_threads, "warps": 1, "rows": 2, "depth": 8, "split": 1}
