@@ -31,6 +31,7 @@ class TuningFacts(NamedTuple):
     launch_latency: float
     hbm_latency: float
     cta_interval: float
+    spread_clusters: int
 
 
 def detect_target(device: torch.device) -> str | None:
@@ -143,6 +144,7 @@ def device_facts_and_tuning(device: torch.device | None) -> tuple[DeviceFacts, T
         launch_latency=0.0,
         hbm_latency=0.0,
         cta_interval=0.0,
+        spread_clusters=0,
     )
     device = current_device() if device is None else on_current_index(device)
     if device is None:

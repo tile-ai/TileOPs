@@ -51,6 +51,13 @@ MAX_BLOCK_THREADS: int = 1024
 # Blocks one thread-block cluster may hold without opting in to a non-portable size.
 MAX_PORTABLE_CLUSTER_BLOCKS: int = 8
 
+# Blocks one thread-block cluster may hold after opting in to a non-portable size, by
+# architecture; TileLang opts in for a cluster above the portable size.
+MAX_CLUSTER_BLOCKS: dict[int, int] = {
+    90: 16,
+    100: 16,
+}
+
 # Blocks a grid may hold along y or along z.
 MAX_GRID_YZ_BLOCKS: int = 65535
 
