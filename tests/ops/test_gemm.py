@@ -18,6 +18,7 @@ from tileops._kernels.gemm.call_spec import GEMMCall, GEMMW4A16Call
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
 from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
 from tileops._kernels.gemm.heuristics import (
+    _ring_config,
     best_config,
     gemv_config,
     gemv_registers,
@@ -4081,6 +4082,30 @@ def test_gemv_largest_tuning_ring(reduce_threads: int, block_n: int, dtype: torc
     assert config in kernel.autotune_configs
     kernel.init_config(config)
     check(workload, op, *inputs)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "m, n, k",
+    [
+        pytest.param(1, 8192, 128, marks=pytest.mark.smoke, id="row-of-128"),
+        pytest.param(1, 1000, 72, marks=pytest.mark.full, id="row-of-nine-vectors"),
+        pytest.param(1000, 1, 512, marks=pytest.mark.full, id="column-of-512"),
+    ],
+)
+def test_gemv_short_rows_keep_the_full_ring_bits(m: int, n: int, k: int) -> None:
+    """Rows of whole vectors that fewer lanes than the full ring cover in one pass run on those
+    lanes, several rows a block, and give the full ring's bits."""
+    workload = GEMMWorkload(m, n, k, torch.bfloat16, trans_b=m == 1)
+    inputs = workload.gen_inputs()
+    op = GEMMFwdOp(trans_b=m == 1)
+    check(workload, op, *inputs)
+    (kernel,) = op._entries_built("gemm").values()
+    assert isinstance(kernel, GemvKernel) and kernel.staged
+    assert kernel.config["reduce_threads"] < _ring_config(k)["reduce_threads"]
+    short = op(*inputs)
+    kernel.init_config(_ring_config(k))
+    torch.testing.assert_close(op(*inputs), short, rtol=0, atol=0)
 
 
 @pytest.mark.in_tree_kernels
