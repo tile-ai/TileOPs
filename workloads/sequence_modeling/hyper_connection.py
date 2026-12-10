@@ -154,8 +154,40 @@ def hc_post_pre(
     for i in range(residual.shape[-2]):
         mixed = mixed + comb_res_mix[..., i, :, None].float() * residual[..., i : i + 1, :].float()
     residual_out = mixed.to(torch.bfloat16)
-    post, comb, layer_input = hc_pre(
+    return residual_out, *_seam_pre(
         residual_out,
+        fn,
+        hc_scale,
+        hc_base,
+        norm_weight,
+        post_layer_mix.dtype,
+        rms_eps,
+        hc_pre_eps,
+        hc_sinkhorn_eps,
+        hc_post_mult_value,
+        sinkhorn_repeat,
+        norm_eps,
+    )
+
+
+def _seam_pre(
+    residual: torch.Tensor,
+    fn: torch.Tensor,
+    hc_scale: torch.Tensor,
+    hc_base: torch.Tensor,
+    norm_weight: torch.Tensor,
+    mix_dtype: torch.dtype,
+    rms_eps: float,
+    hc_pre_eps: float,
+    hc_sinkhorn_eps: float,
+    hc_post_mult_value: float,
+    sinkhorn_repeat: int,
+    norm_eps: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The second half of :func:`hc_post_pre` on new streams ``residual``: the mixes rounded
+    to ``mix_dtype`` and the normalized stream sum."""
+    post, comb, layer_input = hc_pre(
+        residual,
         fn,
         hc_scale,
         hc_base,
@@ -168,8 +200,7 @@ def hc_post_pre(
     normed = torch.nn.functional.rms_norm(
         layer_input.float(), (layer_input.shape[-1],), norm_weight.float(), norm_eps
     )
-    mix_dtype = post_layer_mix.dtype
-    return residual_out, post.to(mix_dtype), comb.to(mix_dtype), normed.to(torch.bfloat16)
+    return post.to(mix_dtype), comb.to(mix_dtype), normed.to(torch.bfloat16)
 
 
 class HyperConnectionPostPreCall(CallWorkload):
@@ -200,21 +231,34 @@ class HyperConnectionPostPreCall(CallWorkload):
     torch_program = ref_program
 
     def verification(self, *inputs):
+        fn, hc_scale, hc_base, norm_weight = inputs[4:]
+        arguments = self.call.arguments()
+
         def validate(got, expected):
+            residual_out = got[0]
+            torch.testing.assert_close(
+                residual_out, expected[0], **reference_tolerance(torch.bfloat16)
+            )
+            # A fused multiply-add can round a new stream one bfloat16 step from the
+            # reference's, and the projection would carry that into the mixes; the rest is
+            # checked on the op's own streams.
+            own = _seam_pre(
+                residual_out, fn, hc_scale, hc_base, norm_weight, inputs[2].dtype, **arguments
+            )
             for name, value, want in zip(
-                ("residual_out", "post_mix", "comb_mix", "layer_input"), got, expected, strict=True
+                ("post_mix", "comb_mix", "layer_input"), got[1:], own, strict=True
             ):
-                tolerance = reference_tolerance(want.dtype)
-                if want.dtype == torch.float32:
-                    tolerance = {"rtol": 2e-4, "atol": 2e-4}
                 torch.testing.assert_close(
-                    value, want, **tolerance, msg=lambda m, n=name: f"{n}: {m}"
+                    value,
+                    want,
+                    **reference_tolerance(want.dtype),
+                    msg=lambda m, n=name: f"{n}: {m}",
                 )
 
         return Custom(
             validate,
-            "every output; a new stream can differ from the reference's by one bfloat16 rounding, "
-            "which the projection carries into the float32 mixes",
+            "the new streams against the reference's, the rest against the reference's pre "
+            "step on the op's own new streams",
         )
 
 

@@ -60,6 +60,9 @@ _DECODE_SPAN = 256
 # Warps of a one-launch block, each multiplying an eighth of ``fn``'s rows.
 _DECODE_WARPS = 8
 
+# Threads of a one-launch block that write the stream sum, the second half of the block.
+_DECODE_WRITERS = _DECODE_WARPS * WARP_LANES // 2
+
 # The bits of a one-launch partial slot no block has written: a NaN with the sign and payload
 # set, which no float32 arithmetic produces (a computed NaN is 0x7fffffff).
 _EMPTY_SLOT = -1
@@ -273,6 +276,110 @@ def _split_mix(part_s, j, parts, q, k_total, rms_eps):
     return whole * T.rsqrt(squares / k_total + rms_eps)
 
 
+@T.macro
+def _token_mixes(
+    partial,
+    sqr,
+    part_s,
+    hc_scale,
+    hc_base,
+    post_mix,
+    comb_mix,
+    t,
+    tx,
+    n,
+    q,
+    splits,
+    parts,
+    k_total,
+    rms_eps,
+    hc_sinkhorn_eps,
+    hc_post_mult_value,
+    sinkhorn_repeat,
+    mix_dtype,
+    summed,
+    threads,
+):
+    # The first warp of a mix block: its share of the splits, then the token's post and comb
+    # mixes, Sinkhorn in the warp, rounded to mix_dtype.
+    _share_splits(partial, sqr, part_s, t, tx, q, splits, parts)
+    T.sync_threads(barrier_id=summed, arrive_count=threads)
+    if tx < n:
+        post_mix[t, tx] = T.cast(
+            T.sigmoid(
+                _split_mix(part_s, n + tx, parts, q, k_total, rms_eps) * hc_scale[1]
+                + hc_base[n + tx]
+            )
+            * hc_post_mult_value,
+            mix_dtype,
+        )
+    lane = tx % (n * n)
+    comb = T.call_extern(
+        "float32",
+        "tileops::hc_sinkhorn4",
+        _split_mix(part_s, 2 * n + lane, parts, q, k_total, rms_eps) * hc_scale[2]
+        + hc_base[2 * n + lane],
+        sinkhorn_repeat,
+        T.float32(hc_sinkhorn_eps),
+    )
+    if tx < n * n:
+        comb_mix[t, lane] = T.cast(comb, mix_dtype)
+
+
+@T.macro
+def _weighted_streams(
+    x,
+    partial,
+    sqr,
+    part_s,
+    hc_scale,
+    hc_base,
+    dst,
+    dst_t,
+    t,
+    tx,
+    n,
+    streams,
+    c,
+    block,
+    q,
+    splits,
+    parts,
+    rms_eps,
+    hc_pre_eps,
+    summed,
+    weighed,
+    threads,
+):
+    # The stream warps of a mix block: the token's pre-weighted stream sum, rounded to
+    # bfloat16 into row dst_t of dst. The first stage's loads issue before the warps sum their
+    # shares of the splits.
+    pre = T.alloc_shared((n,), "float32")
+    for b in T.Pipelined(c // block, num_stages=3):
+        xs = T.alloc_shared((streams, block), "bfloat16")
+        xl = T.alloc_fragment((streams, block), "float32")
+        T.copy(x[t, 0, b * block], xs)
+        if b == 0:
+            _share_splits(partial, sqr, part_s, t, tx, q, splits, parts)
+            T.sync_threads(barrier_id=summed, arrive_count=threads)
+            if tx < WARP_LANES + n:
+                i = tx - WARP_LANES
+                pre[i] = (
+                    T.sigmoid(
+                        _split_mix(part_s, i, parts, q, n * c, rms_eps) * hc_scale[0] + hc_base[i]
+                    )
+                    + hc_pre_eps
+                )
+            T.sync_threads(barrier_id=weighed, arrive_count=threads - WARP_LANES)
+        T.copy(xs, xl)
+        part = T.alloc_fragment((block,), "float32")
+        T.clear(part)
+        for i in T.serial(n):
+            for k in T.Parallel(block):
+                part[k] += pre[i] * xl[0 if streams == 1 else i, k]
+        T.copy(part, dst[dst_t, b * block])
+
+
 @target_cache(maxsize=32)
 def _pre_mix_kernel(
     n: int,
@@ -326,54 +433,54 @@ def _pre_mix_kernel(
                 summed = 1
                 weighed = 2
                 if tx < WARP_LANES:
-                    _share_splits(partial, sqr, part_s, t, tx, q, splits, parts)
-                    T.sync_threads(barrier_id=summed, arrive_count=threads)
-                    if tx < n:
-                        post_mix[t, tx] = (
-                            T.sigmoid(
-                                _split_mix(part_s, n + tx, parts, q, n * c, rms_eps) * hc_scale[1]
-                                + hc_base[n + tx]
-                            )
-                            * hc_post_mult_value
-                        )
-                    lane = tx % (n * n)
-                    comb = T.call_extern(
-                        "float32",
-                        "tileops::hc_sinkhorn4",
-                        _split_mix(part_s, 2 * n + lane, parts, q, n * c, rms_eps) * hc_scale[2]
-                        + hc_base[2 * n + lane],
+                    _token_mixes(
+                        partial,
+                        sqr,
+                        part_s,
+                        hc_scale,
+                        hc_base,
+                        post_mix,
+                        comb_mix,
+                        t,
+                        tx,
+                        n,
+                        q,
+                        splits,
+                        parts,
+                        n * c,
+                        rms_eps,
+                        hc_sinkhorn_eps,
+                        hc_post_mult_value,
                         sinkhorn_repeat,
-                        T.float32(hc_sinkhorn_eps),
+                        "float32",
+                        summed,
+                        threads,
                     )
-                    if tx < n * n:
-                        comb_mix[t, lane] = comb
                 else:
-                    pre = T.alloc_shared((n,), "float32")
-                    for b in T.Pipelined(c // block, num_stages=3):
-                        xs = T.alloc_shared((streams, block), "bfloat16")
-                        xl = T.alloc_fragment((streams, block), "float32")
-                        T.copy(x[t, 0, b * block], xs)
-                        if b == 0:
-                            _share_splits(partial, sqr, part_s, t, tx, q, splits, parts)
-                            T.sync_threads(barrier_id=summed, arrive_count=threads)
-                            if tx < WARP_LANES + n:
-                                i = tx - WARP_LANES
-                                pre[i] = (
-                                    T.sigmoid(
-                                        _split_mix(part_s, i, parts, q, n * c, rms_eps)
-                                        * hc_scale[0]
-                                        + hc_base[i]
-                                    )
-                                    + hc_pre_eps
-                                )
-                            T.sync_threads(barrier_id=weighed, arrive_count=threads - WARP_LANES)
-                        T.copy(xs, xl)
-                        part = T.alloc_fragment((block,), "float32")
-                        T.clear(part)
-                        for i in T.serial(n):
-                            for k in T.Parallel(block):
-                                part[k] += pre[i] * xl[0 if streams == 1 else i, k]
-                        T.copy(part, layer_input[t, b * block])
+                    _weighted_streams(
+                        x,
+                        partial,
+                        sqr,
+                        part_s,
+                        hc_scale,
+                        hc_base,
+                        layer_input,
+                        t,
+                        t,
+                        tx,
+                        n,
+                        streams,
+                        c,
+                        block,
+                        q,
+                        splits,
+                        parts,
+                        rms_eps,
+                        hc_pre_eps,
+                        summed,
+                        weighed,
+                        threads,
+                    )
 
         return main
 
@@ -437,57 +544,56 @@ def _post_pre_mix_kernel(
                 weighed = 2
                 normed = 3
                 if tx < WARP_LANES:
-                    _share_splits(partial, sqr, part_s, t, tx, q, splits, parts)
-                    T.sync_threads(barrier_id=summed, arrive_count=threads)
-                    if tx < n:
-                        post_mix[t, tx] = T.cast(
-                            T.sigmoid(
-                                _split_mix(part_s, n + tx, parts, q, n * c, rms_eps) * hc_scale[1]
-                                + hc_base[n + tx]
-                            )
-                            * hc_post_mult_value,
-                            mix_dtype,
-                        )
-                    lane = tx % (n * n)
-                    comb = T.call_extern(
-                        "float32",
-                        "tileops::hc_sinkhorn4",
-                        _split_mix(part_s, 2 * n + lane, parts, q, n * c, rms_eps) * hc_scale[2]
-                        + hc_base[2 * n + lane],
+                    _token_mixes(
+                        partial,
+                        sqr,
+                        part_s,
+                        hc_scale,
+                        hc_base,
+                        post_mix,
+                        comb_mix,
+                        t,
+                        tx,
+                        n,
+                        q,
+                        splits,
+                        parts,
+                        n * c,
+                        rms_eps,
+                        hc_sinkhorn_eps,
+                        hc_post_mult_value,
                         sinkhorn_repeat,
-                        T.float32(hc_sinkhorn_eps),
+                        mix_dtype,
+                        summed,
+                        threads,
                     )
-                    if tx < n * n:
-                        comb_mix[t, lane] = T.cast(comb, mix_dtype)
                 else:
-                    pre = T.alloc_shared((n,), "float32")
-                    row = T.alloc_shared((c,), "bfloat16")
+                    row = T.alloc_shared((1, c), "bfloat16")
                     warp_sum = T.alloc_shared((writers // WARP_LANES,), "float32")
-                    for b in T.Pipelined(c // block, num_stages=3):
-                        xs = T.alloc_shared((n, block), "bfloat16")
-                        xl = T.alloc_fragment((n, block), "float32")
-                        T.copy(x[t, 0, b * block], xs)
-                        if b == 0:
-                            _share_splits(partial, sqr, part_s, t, tx, q, splits, parts)
-                            T.sync_threads(barrier_id=summed, arrive_count=threads)
-                            if tx < WARP_LANES + n:
-                                i = tx - WARP_LANES
-                                pre[i] = (
-                                    T.sigmoid(
-                                        _split_mix(part_s, i, parts, q, n * c, rms_eps)
-                                        * hc_scale[0]
-                                        + hc_base[i]
-                                    )
-                                    + hc_pre_eps
-                                )
-                            T.sync_threads(barrier_id=weighed, arrive_count=writers)
-                        T.copy(xs, xl)
-                        part = T.alloc_fragment((block,), "float32")
-                        T.clear(part)
-                        for i in T.serial(n):
-                            for k in T.Parallel(block):
-                                part[k] += pre[i] * xl[i, k]
-                        T.copy(part, row[b * block])
+                    _weighted_streams(
+                        x,
+                        partial,
+                        sqr,
+                        part_s,
+                        hc_scale,
+                        hc_base,
+                        row,
+                        0,
+                        t,
+                        tx,
+                        n,
+                        n,
+                        c,
+                        block,
+                        q,
+                        splits,
+                        parts,
+                        rms_eps,
+                        hc_pre_eps,
+                        summed,
+                        weighed,
+                        threads,
+                    )
                     T.sync_threads(barrier_id=normed, arrive_count=writers)
                     # Thread u holds vectors k * writers + u of the staged row.
                     u = tx - WARP_LANES
@@ -496,7 +602,7 @@ def _post_pre_mix_kernel(
                     squares = T.alloc_local((1,), "float32")
                     for k in T.unroll(vecs):
                         for e in T.vectorized(vec):
-                            held[k, e] = row[(k * writers + u) * vec + e]
+                            held[k, e] = row[0, (k * writers + u) * vec + e]
                         for e in T.vectorized(vec):
                             weight[k, e] = norm_weight[(k * writers + u) * vec + e]
                     squares[0] = 0.0
@@ -704,7 +810,7 @@ def _pre_decode_kernel(
     threads = _DECODE_WARPS * WARP_LANES
     sums = tokens * width
     vec = 8
-    writers = threads // 2
+    writers = _DECODE_WRITERS
     chunks = c // vec
     vecs = -(-chunks // writers)
     tail = chunks % writers != 0
@@ -870,7 +976,7 @@ def _post_pre_decode_kernel(
     threads = _DECODE_WARPS * WARP_LANES
     sums = tokens * width
     vec = 8
-    writers = threads // 2
+    writers = _DECODE_WRITERS
     # RMSNormFwdOp runs a few rows on its held-row program: thread u of norm_threads holds
     # vectors k * norm_threads + u, two of them.
     norm_threads = paired_width(c, 2)
@@ -1307,12 +1413,13 @@ class HyperConnectionPostPreKernel(Kernel, HyperConnectionPostPreFwdInterface):
             return f"serves four streams, got {call.n}"
         if call.mix_dtype not in (torch.float32, torch.bfloat16):
             return f"reads and writes float32 or bfloat16 mixes, got {call.mix_dtype}"
-        # The one launch keeps RMSNormFwdOp's held-row order with 128 writer threads.
+        # The one launch keeps RMSNormFwdOp's held-row order with its writer threads.
+        writers = _DECODE_WRITERS
         norm_threads = paired_width(call.c, 2)
-        if not call.c or call.c % 128 or norm_threads is None or norm_threads % 128:
+        if not call.c or call.c % writers or norm_threads is None or norm_threads % writers:
             return (
-                f"requires a stream width that RMSNormFwdOp holds in a multiple of 128 threads, "
-                f"got {call.c}"
+                f"requires a stream width that RMSNormFwdOp holds in a multiple of {writers} "
+                f"threads, got {call.c}"
             )
         if call.sinkhorn_repeat < 1:
             return f"requires at least one Sinkhorn iteration, got {call.sinkhorn_repeat}"
