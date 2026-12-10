@@ -159,6 +159,21 @@ def test_strided_stage_with_a_partial_last_step() -> None:
 
 
 @pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_strided_stage_16bit_one_output_a_thread() -> None:
+    """One output a thread leaves no pair to scan, so a 16-bit call stages its tile; three axis
+    positions leave the one staging step partial."""
+    x = torch.randn(3, 8, 256, dtype=torch.float16, device=run_device())
+    for op_kind, op_cls in _OPS.items():
+        call = ArgreduceCall(
+            shape=tuple(x.shape), axes=(0,), dtype=x.dtype, op_kind=op_kind, device=x.device
+        )
+        kernel = op_cls(dim=0).kernel_for("reduce", lambda call=call: call)
+        kernel.init_config({"block_m": 256, "threads": 256})
+        assert torch.equal(kernel(x), getattr(torch, op_kind)(x, 0))
+
+
+@pytest.mark.smoke
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
 def test_argreduce_strided_pairs_semantics(op_kind: str, dtype: torch.dtype) -> None:
@@ -192,9 +207,10 @@ def test_argreduce_strided_pairs_semantics(op_kind: str, dtype: torch.dtype) -> 
         # Pairs scanned: a 16-byte vector's worth of outputs a thread, 128 threads.
         (torch.float16, (4, 128, 4096), {"block_m": 1024, "threads": 128}),
         (torch.bfloat16, (2, 4, 6), {"block_m": 1024, "threads": 128}),
-        # No pairs (float32, or an odd stride): two outputs a thread, 256 threads.
-        (torch.float32, (4, 128, 4096), {"block_m": 512, "threads": 256}),
-        (torch.float16, (4, 129, 4095), {"block_m": 512, "threads": 256}),
+        # No pairs (float32, or an odd stride), a walk of 24 bytes: two outputs a thread over
+        # 256 threads on every device.
+        (torch.float32, (6, 128, 4096), {"block_m": 512, "threads": 256}),
+        (torch.float16, (12, 129, 4095), {"block_m": 512, "threads": 256}),
     ],
 )
 def test_argreduce_strided_config(dtype: torch.dtype, shape: tuple, config: dict) -> None:
@@ -222,9 +238,13 @@ def test_argreduce_first_index_and_nan_semantics(op_kind: str) -> None:
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
 @pytest.mark.parametrize(
-    "m", [pytest.param(16, marks=pytest.mark.smoke), pytest.param(2048, marks=pytest.mark.full)]
+    "m, n",
+    [
+        pytest.param(64, 8192, marks=pytest.mark.smoke),
+        pytest.param(2048, 4096, marks=pytest.mark.full),
+    ],
 )
-def test_argreduce_scanned_run_semantics(op_kind: str, m: int, dtype: torch.dtype) -> None:
+def test_argreduce_scanned_run_semantics(op_kind: str, m: int, n: int, dtype: torch.dtype) -> None:
     """A 16-bit row held whole as vectors is folded in pairs, its winner keyed: NaN of
     either sign wins, the first of several NaNs or equal values wins, and -0 ties +0.
 
@@ -232,10 +252,9 @@ def test_argreduce_scanned_run_semantics(op_kind: str, m: int, dtype: torch.dtyp
     ends the last thread's run, and element ``n - n // c + 7`` ends thread 0's run, for each
     count ``c`` a block width gives.
     """
-    n = 4096
     x = torch.randn(m, n, dtype=dtype, device=run_device())
     x[0, n - 1] = float("nan")
-    for row, chunks in enumerate((1, 2, 4, 8, 16), start=1):
+    for row, chunks in enumerate((1, 2, 4, 8), start=1):
         x[row, n - n // chunks + 7] = float("nan")
     x[6, 100] = -float("nan")
     x[6, 3000] = float("nan")

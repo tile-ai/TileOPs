@@ -272,9 +272,11 @@ def _argreduce_output_kernel(
     dtype: str,
 ):
     """Build the output-parallel kernel for a contiguous non-last-axis reduction: a thread takes
-    outputs (every ``threads``-th of a block's ``block_m``) and walks the strided axis, so
-    adjacent threads read adjacent addresses with no transpose. Where the span is one contiguous
-    run of each axis position, it is staged in shared memory first in 16-byte vectors.
+    outputs and walks the strided axis, so adjacent threads read adjacent addresses with no
+    transpose. Where ``_scans_pairs`` holds and a thread takes an even count of outputs, it
+    takes adjacent output pairs and reads each pair as one word; otherwise it takes every ``threads``-th output of a block's ``block_m``, and where the
+    span is one contiguous run of each axis position, it is staged in shared memory first in
+    16-byte vectors.
     """
     elem_bytes = getattr(torch, dtype).itemsize
     vec = VECTOR_ACCESS_BYTES // elem_bytes
@@ -432,7 +434,7 @@ def _argreduce_cta_kernel(
         scan = vector_run and not ragged and half
         run_len = chunks * vec
         # Two folds halve the dependency chain of the packed min/max.
-        folds = min(2, run_len // 2)
+        folds = 2
         ops = _make_pair_ops(N)
         key_of = _ordering_key(op_kind)
         block_reduce = _make_block_reduce(ops, num_warps, num_accumulators)
