@@ -202,16 +202,7 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
 
 
 class GroupNormSplitKernel(Kernel, GroupNormFwdInterface):
-    """GroupNorm, affine or not, for the rows the one-block kernels cannot hold or run slower.
-
-    Args:
-        D: Row length = (C / G) * spatial_size.
-        eps: Epsilon for numerical stability.
-        dtype: Data type (float32, float16, or bfloat16).
-        num_groups: Number of groups G.
-        channels_per_group: C / G.
-        affine: Whether the call passes weight and bias.
-    """
+    """GroupNorm, affine or not, for the rows the one-block kernels cannot hold or run slower."""
 
     supported_archs = [80, 86, 89, 90]
     preferred_over = frozenset({"group_norm", "group_norm_no_affine"})

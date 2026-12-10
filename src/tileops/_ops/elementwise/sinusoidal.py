@@ -18,12 +18,8 @@ class SinusoidalFwdOp(_GeneratorOp):
     Generates the full (seq_len, d_model) encoding tensor.
 
     Note:
-        Eager-only. Unlike the other elementwise ops in this package,
-        ``SinusoidalFwdOp`` is not registered as a ``torch.library.custom_op``,
-        so ``torch.compile`` graph capture is not supported. The op has
-        zero tensor inputs and constructs its output entirely from
-        ``__init__`` parameters; no compile-time wrapping is needed.
-
+        Eager-only: it is not a ``torch.library.custom_op``, so ``torch.compile`` cannot
+        capture it.
     """
 
     kernel_types = {"sinusoidal": SinusoidalFwdKernel}

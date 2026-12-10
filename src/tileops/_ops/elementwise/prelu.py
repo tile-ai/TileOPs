@@ -17,8 +17,7 @@ class PReLUFwdOp(Op):
     """PReLU: y = x if x > 0 else weight[channel] * x.
 
     Channel dimension follows PyTorch convention: dimension 1 for inputs
-    with ndim >= 2, dimension 0 for 1-D inputs. Both the shape and the channel
-    count arrive with the tensors.
+    with ndim >= 2, dimension 0 for 1-D inputs.
     """
 
     kernel_types = {"prelu": PReLUFwdKernel}

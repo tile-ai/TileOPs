@@ -176,8 +176,7 @@ def pool_baseline(op_name: str, case: bench.Case) -> tuple:
 
     An op this table does not name, and a case the selected library cannot express,
     take the torch reference; the tag says so in the report. A selected library that
-    is missing raises instead: silently reporting torch under a case that claims a
-    library baseline is how a benchmark ends up measuring nothing it says it does.
+    is missing raises instead of reporting torch under its tag.
     """
     selected = _BASELINE.get(op_name)
     if selected is None:

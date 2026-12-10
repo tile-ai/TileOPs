@@ -143,8 +143,6 @@ def test_isinf_tuned() -> None:
 
 
 class IndependentFixture(FixtureBase):
-    """Parametrize over shapes / dtypes for independent custom-signature ops."""
-
     PARAMS = [
         (
             "n_total, dtype",
@@ -409,8 +407,7 @@ def _masked_fill_int_inputs(n_total: int, dtype: torch.dtype):
 @pytest.mark.smoke
 @pytest.mark.parametrize("dtype", _MASKED_FILL_INT_DTYPES)
 def test_masked_fill_int_dtypes(dtype: torch.dtype) -> None:
-    """L1: each manifest int dtype matches PyTorch on a representative fill."""
-
+    """Each manifest int dtype matches PyTorch on a representative fill."""
     n_total = 4096
     x, mask = _masked_fill_int_inputs(n_total, dtype)
     _check_masked_fill(x, mask, 7)
@@ -419,7 +416,6 @@ def test_masked_fill_int_dtypes(dtype: torch.dtype) -> None:
 @pytest.mark.smoke
 def test_masked_fill_uint8_wraps_negative_int() -> None:
     """uint8 wraps a negative Python int via two's complement (PyTorch: -1 -> 255)."""
-
     n_total = 4096
     x, mask = _masked_fill_int_inputs(n_total, torch.uint8)
     _check_masked_fill(x, mask, -1)
@@ -428,7 +424,6 @@ def test_masked_fill_uint8_wraps_negative_int() -> None:
 @pytest.mark.smoke
 def test_masked_fill_int_truncates_fractional_float() -> None:
     """Integer dtypes truncate a float fill toward zero (PyTorch: 1.5 -> 1)."""
-
     n_total = 4096
     x, mask = _masked_fill_int_inputs(n_total, torch.int32)
     _check_masked_fill(x, mask, 1.5)
@@ -437,8 +432,7 @@ def test_masked_fill_int_truncates_fractional_float() -> None:
 @pytest.mark.smoke
 @pytest.mark.parametrize("fill_value", [True, 2, 0])
 def test_masked_fill_bool(fill_value) -> None:
-    """L1: bool masked_fill takes a bool and coerces a non-zero Number to True."""
-
+    """Bool masked_fill takes a bool and coerces a non-zero Number to True."""
     n_total = 4096
     x = torch.randint(0, 2, (n_total,), device=run_device()).bool()
     mask = torch.randint(0, 2, (n_total,), device=run_device()).bool()
@@ -455,8 +449,7 @@ def test_masked_fill_bool(fill_value) -> None:
     ],
 )
 def test_masked_fill_float_nonfinite(dtype: torch.dtype, fill_value: float) -> None:
-    """L4: +/-Inf and NaN fill values pass through unchanged (no clamp)."""
-
+    """+/-Inf and NaN fill values pass through unchanged (no clamp)."""
     n_total = 4096
     x = torch.randn(n_total, device=run_device(), dtype=dtype)
     mask = torch.randint(0, 2, (n_total,), device=run_device()).bool()

@@ -18,12 +18,8 @@ class AlibiFwdOp(_GeneratorOp):
     Generates the full (num_heads, seq_len, seq_len) bias tensor.
 
     Note:
-        Eager-only. Unlike the other elementwise ops in this package,
-        ``AlibiFwdOp`` is not registered as a ``torch.library.custom_op``,
-        so ``torch.compile`` graph capture is not supported. The op has
-        zero tensor inputs and constructs its output entirely from
-        ``__init__`` parameters; no compile-time wrapping is needed.
-
+        Eager-only: it is not a ``torch.library.custom_op``, so ``torch.compile`` cannot
+        capture it.
     """
 
     kernel_types = {"alibi": AlibiFwdKernel}

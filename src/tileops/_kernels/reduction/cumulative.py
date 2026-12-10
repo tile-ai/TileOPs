@@ -141,9 +141,6 @@ def _row_scan_kernel(
         M: Rows to scan.
         N: Length of the scanned axis. Without *chunk_len* it equals the padded width the caller
             allocated for and is divisible by *threads*.
-        op_kind: One of "sum", "prod".
-        dtype: TileLang dtype string of the input.
-        out_dtype: TileLang dtype string of the output.
         threads: Threads a block: :func:`_row_scan_threads` for a whole row.
         chunk_len: Elements a thread scans, for a row cut into segments.
     """
@@ -335,16 +332,8 @@ def _cumulative_kernel(M: int, N: int, op_kind: str, dtype: str, out_dtype: str,
     ``block_n`` divides ``N_padded``; where it does not divide ``N``, the last tile reads the
     identity past the row end.
 
-    Args:
-        M: Rows.
-        N: Scanned length, unpadded.
-        op_kind: One of "sum", "prod".
-        dtype: TileLang dtype string of the input.
-        out_dtype: TileLang dtype string of the output.
-        smem_pad: Columns padding each row of a shared tile.
-
-    Returns:
-        A TileLang JIT-compiled kernel factory accepting (block_m, block_n, threads).
+    *N* is unpadded; *smem_pad* columns pad each row of a shared tile. Returns a factory of
+    ``(block_m, block_n, threads)``.
     """
     N_padded = align_up(N, ALIGNMENT)
     identity, combine = _identity_and_combine(op_kind)

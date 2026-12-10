@@ -97,9 +97,6 @@ class MinPMaskFwdKernel(RowMaskKernel, MinPMaskFwdInterface):
     whose maxima meet across one grid barrier. The mask is the reference's exactly: the
     threshold is one float32 add over torch's own row max and ``log(min_p)``, a kept logit
     is passed through bit for bit, and a row holding a NaN passes through whole.
-
-    Args:
-        call: The call's shape, dtype and device facts.
     """
 
     # Keep the grid resident for split-row barriers; shrink blocks when tiles underfill it.

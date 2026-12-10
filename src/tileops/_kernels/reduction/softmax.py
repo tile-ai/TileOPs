@@ -515,14 +515,10 @@ class _SoftmaxKernelBase(SoftmaxFamilyKernelBase, SoftmaxFwdInterface):
     def fused_split_threads(cls, call: SoftmaxCall) -> "int | None":
         """The thread width a one-kernel split of *call* runs at, or None when it cannot.
 
-        A fused split keeps its segment in registers across a grid barrier, so it
-        reads the row once where the two-kernel pair reads it twice. Two conditions
-        bound it. The grid must be co-resident, since a cooperative launch wider
-        than the device holds is refused outright; ``split_seg_n`` already aims at
-        ``SPLIT_BLOCKS_PER_SM`` blocks per SM, and this rejects the shapes where the
-        segment cap pushed it past that. The two fp32 fragments must also fit the same
-        per-thread budget one fragment gets elsewhere, which is what picks the width:
-        the narrowest power of two from ``WARP_LANES`` up that holds them.
+        A fused split keeps its segment in registers across a grid barrier. Its grid must be
+        co-resident, or the cooperative launch is refused; the width is the narrowest power
+        of two from ``WARP_LANES`` whose threads hold the two fp32 fragments within the
+        per-thread fragment budget.
         """
         seg_n = cls.split_seg_n(call)
         if ceil_div(call.n, seg_n) * call.m > SPLIT_BLOCKS_PER_SM * call.sm_count:
@@ -681,10 +677,6 @@ class SoftmaxKernel(SoftmaxFamilyRowKernel, _SoftmaxKernelBase):
     of whole thread-wide vectors, one a block, is held in registers (``_held_row``); every
     other row is normalized from its tile, and non-aligned N is masked inside the kernel.
     Tunes ``block_m`` and ``threads``.
-
-    ``forward`` takes the tensor the op declares and normalizes over ``call.axis``;
-    moving that axis to the end, flattening to rows and putting the result back are
-    this kernel's business.
     """
 
     @classmethod

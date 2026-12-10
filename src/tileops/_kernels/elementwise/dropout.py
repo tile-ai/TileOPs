@@ -137,9 +137,6 @@ def _make_dropout_kernel(N, dtype, p, threads, num_per_thread):
 class DropoutKernel(Kernel, DropoutFwdInterface):
     """Inverted dropout with a Philox4x32-10 mask, one independent draw per element.
 
-    Args:
-        call: The call this implementation serves.
-
     Raises:
         ValueError: If ``call.p`` is outside [0, 1].
     """

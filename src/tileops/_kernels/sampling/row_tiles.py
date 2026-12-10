@@ -3,8 +3,6 @@
 The two masks that settle a row's maximum before masking it share their launch plan, their
 read of a row, their masked write and their kernel base; the two draws share the barrier that meets a split
 row's totals, the lane sums and the warp fold that picks the entry a draw lands on.
-``vector_width`` sits here beside the macros that read it rather than on the call record,
-which holds no TileLang.
 """
 
 from types import SimpleNamespace

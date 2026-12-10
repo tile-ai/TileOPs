@@ -342,9 +342,6 @@ class ChainSpeculativeSamplingFwdKernel(Kernel, ChainSpeculativeSamplingFwdInter
     is the reference's float32 ``u * draft < target``, so ``num_accepted`` and the prefix are the
     reference's exactly; the token after it follows the same distribution but need not be the
     reference's index.
-
-    Args:
-        call: The call's shape, dtype and device facts.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]

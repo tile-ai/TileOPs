@@ -1,8 +1,6 @@
 """Batch Normalization inference forward kernel.
 
-Every kernel takes the ``(N, C, S)`` view of the ``(N, C, *spatial)`` input, with S the
-product of the spatial axes. C is the channel count and L = N * S the reduction length of
-one channel, whose element *l* sits at ``[l // S, c, l % S]``.
+Shapes and names follow `batch_norm`.
 """
 
 from collections.abc import Callable
@@ -40,11 +38,6 @@ def _batch_norm_fwd_infer_kernel(
     ``y = x * scale + shift`` over elements, element ``i`` in channel ``(i // S) % C``.
 
     Args:
-        N: Batch size.
-        C: Number of channels.
-        S: Elements per channel in one batch item, ``product(spatial)``.
-        dtype: Input/output data type.
-        eps: Numerical stability constant.
         input_dtype_params: Whether ``weight`` and ``bias`` are in *dtype* and the running
             statistics are read rounded to it, as ``instance_norm`` reads them.
         has_weight: With *input_dtype_params*, whether ``weight`` is read; else the scale is one.
@@ -165,19 +158,8 @@ def _batch_norm_fwd_infer_kernel(
 class BatchNormFwdInferKernel(
     _BatchNormKernel, BatchNormInferFwdInterface, InstanceNormInferFwdInterface
 ):
-    """Inference-mode batch normalization forward kernel.
-
-    Args:
-        N: Batch size.
-        C: Number of channels.
-        S: Elements per channel in one batch item, ``product(spatial)``.
-        dtype: Input/output data type.
-        eps: Numerical stability constant.
-        input_dtype_params: See `_batch_norm_fwd_infer_kernel`.
-        has_weight: See `_batch_norm_fwd_infer_kernel`.
-        has_bias: See `_batch_norm_fwd_infer_kernel`.
-        device_index: CUDA device the kernel runs on; ``None`` is the current one.
-    """
+    """Inference-mode batch normalization forward kernel; parameters as in
+    `_batch_norm_fwd_infer_kernel`."""
 
     general: bool = True
 

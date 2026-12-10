@@ -1,9 +1,7 @@
 """Batch Normalization training forward with a channel across several blocks: sum, merge, then
 map.
 
-The kernel takes the ``(N, C, S)`` view of the ``(N, C, *spatial)`` input, with S the
-product of the spatial axes. C is the channel count and L = N * S the reduction length of
-one channel, whose element *l* sits at ``[l // S, c, l % S]``.
+Shapes and names follow `batch_norm`.
 """
 
 import functools
@@ -597,14 +595,7 @@ class BatchNormFwdTrainSplitKernel(_SplitPath, _BatchNormFwdTrain):
     channels, to cut across blocks.
 
     Args:
-        N: Batch size.
-        C: Number of channels.
-        S: Elements per channel in one batch item, ``product(spatial)``.
-        dtype: Input/output data type.
-        eps: Numerical stability constant.
-        momentum: Running-stat update momentum.
         splits: Untuned pieces a channel is cut into.
-        device_index: CUDA device the kernel runs on; ``None`` is the current one.
     """
 
     _holders = ("split",)

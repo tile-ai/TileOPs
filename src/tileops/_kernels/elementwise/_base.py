@@ -199,12 +199,7 @@ class _StrategyKernel(_ElementwiseKernel):
 
 
 class UnaryKernel(_StrategyKernel):
-    """Template base class for unary elementwise kernels.
-
-    Args:
-        N_total: Total number of elements (flattened).
-        dtype: Torch dtype for input.
-    """
+    """Template base class for unary elementwise kernels over ``N_total`` flat elements."""
 
     # Whether the fragment-copy program holds nvcc to 32 registers a thread, so an SM keeps
     # every thread its register file allows resident; set for a body nvcc otherwise compiles
@@ -276,13 +271,7 @@ class UnaryKernel(_StrategyKernel):
 
 
 class BinaryKernel(_StrategyKernel):
-    """Template base class for binary elementwise kernels with N-dim broadcast.
-
-    Args:
-        a_shape: Shape of input a.
-        b_shape: Shape of input b, broadcasting against *a_shape* under the PyTorch rules.
-        dtype: Torch dtype for input.
-    """
+    """Template base class for binary elementwise kernels with N-dim broadcast."""
 
     # Sixteen elements a thread, capped at two 16-byte vectors, keep two loads of a 2-,
     # 4- or 8-byte operand in flight; a single load streams slower, except for an 8-byte
@@ -366,11 +355,6 @@ class FusedGatedKernel(_StrategyKernel, FusedGatedFwdInterface):
     """Template base class for ``y = activation(x[:, :N]) * x[:, N:]`` over an ``(M, 2N)`` x.
 
     A subclass overrides ``activation_func`` with a static method.
-
-    Args:
-        M: Number of rows.
-        N: Half the column dimension (output width).
-        dtype: Torch dtype.
     """
 
     row_scaled = False

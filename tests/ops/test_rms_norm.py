@@ -33,7 +33,6 @@ from workloads.norm import (
     RMSNormGroupedOffsetCall,
     RMSNormWorkload,
     RMSNormZeroCenteredOffsetWorkload,
-    norm_verification,
     normalization_verification,
 )
 from workloads.numerics import compare_outputs
@@ -101,9 +100,7 @@ def test_rms_norm_views(view: str, dtype: torch.dtype) -> None:
     n = 4096
     x = _view(view, n, dtype)
     weight = torch.randn(n, dtype=dtype, device=run_device())
-    expected = F.rms_norm(x.float(), (n,), weight.float(), eps=1e-6).to(dtype)
-    y = RMSNormFwdOp(normalized_shape=(n,))(x, weight)
-    compare_outputs(y, expected, norm_verification(dtype))
+    check(RMSNormWorkload(x.numel() // n, n, dtype), RMSNormFwdOp(normalized_shape=(n,)), x, weight)
 
 
 @pytest.mark.sm90
@@ -222,16 +219,11 @@ def test_tuned_rms_norm_in_each_row_body(n: int, many_rows: bool) -> None:
     """Each body a row width and row count select is right tuned; the launches of more than
     four rows an SM carry a weight, the others scale by one."""
     rows = 4 * device_facts_of(torch.device(run_device())).sm_count + 1 if many_rows else 5
-    x = torch.randn(rows, n, dtype=torch.bfloat16, device=run_device())
-    weight = torch.randn(n, dtype=torch.bfloat16, device=run_device()) if many_rows else None
+    workload = RMSNormWorkload(rows, n, torch.bfloat16)
+    x, weight = workload.gen_inputs()
     op = RMSNormFwdOp(normalized_shape=(n,), eps=1e-6)
     op.request_tune()
-    ref_weight = None if weight is None else weight.float()
-    compare_outputs(
-        op(x, weight),
-        F.rms_norm(x.float(), (n,), ref_weight, eps=1e-6).to(x.dtype),
-        normalization_verification("RMSNormFwdOp", x.dtype),
-    )
+    check(workload, op, x, weight if many_rows else None)
 
 
 @pytest.mark.parametrize(
@@ -529,15 +521,11 @@ def test_rms_norm_rows_of_two_vectors_a_thread_in_long_launches() -> None:
     ],
 )
 def test_rms_norm_rows_exceeding_shared_memory(rows, n, dtype, has_weight) -> None:
-    x = torch.randn(rows, n, device=run_device(), dtype=dtype)
-    weight = torch.randn(n, device=x.device, dtype=dtype) if has_weight else None
-    expected = F.rms_norm(x.float(), (n,), None if weight is None else weight.float(), eps=1e-6).to(
-        dtype
-    )
+    workload = RMSNormWorkload(rows, n, dtype)
+    x, weight = workload.gen_inputs()
     op = RMSNormFwdOp(normalized_shape=(n,), eps=1e-6)
     op.request_tune()
-    actual = op(x, weight)
-    compare_outputs(actual, expected, normalization_verification("RMSNormFwdOp", x.dtype))
+    check(workload, op, x, weight if has_weight else None)
 
 
 @pytest.mark.smoke
@@ -546,11 +534,8 @@ def test_rms_norm_widest_row_past_the_sm_count() -> None:
     # The widest row shared memory holds, at more rows than SMs: staged beside the reduction's
     # scratch it would pass the budget, so the row kernel holds it in registers.
     n = device_facts().smem_budget // 2 // ALIGNMENT * ALIGNMENT
-    x = torch.randn(device_facts().sm_count + 1, n, device=run_device(), dtype=torch.float16)
-    weight = torch.randn(n, device=x.device, dtype=x.dtype)
-    expected = F.rms_norm(x.float(), (n,), weight.float(), eps=1e-6).to(x.dtype)
-    actual = RMSNormFwdOp(normalized_shape=(n,), eps=1e-6)(x, weight)
-    compare_outputs(actual, expected, normalization_verification("RMSNormFwdOp", x.dtype))
+    workload = RMSNormWorkload(device_facts().sm_count + 1, n, torch.float16)
+    check(workload, RMSNormFwdOp(normalized_shape=(n,), eps=1e-6), *workload.gen_inputs())
 
 
 @pytest.mark.parametrize(
@@ -564,12 +549,9 @@ def test_rms_norm_widest_row_past_the_sm_count() -> None:
 )
 def test_rms_norm_reads_an_input_and_weight_off_the_vector_boundary(n: int) -> None:
     """A contiguous input and weight may start anywhere in their storage."""
-    dtype = torch.bfloat16
-    x = misaligned(torch.randn(2, n, device=run_device(), dtype=dtype))
-    weight = misaligned(torch.randn(n, device=x.device, dtype=dtype))
-    expected = F.rms_norm(x.float(), (n,), weight.float(), eps=1e-6).to(dtype)
-    actual = RMSNormFwdOp(normalized_shape=(n,), eps=1e-6)(x, weight)
-    compare_outputs(actual, expected, normalization_verification("RMSNormFwdOp", dtype))
+    workload = RMSNormWorkload(2, n, torch.bfloat16)
+    op = RMSNormFwdOp(normalized_shape=(n,), eps=1e-6)
+    check(workload, op, *(misaligned(t) for t in workload.gen_inputs()))
 
 
 class FusedAddRMSNormFixture(FixtureBase):
@@ -636,10 +618,7 @@ def test_fused_add_rms_norm_views(view: str, dtype: torch.dtype) -> None:
     x, residual = _view(view, n, dtype), _view(view, n, dtype)
     weight = torch.randn(n, dtype=dtype, device=run_device())
     workload = FusedAddRMSNormWorkload(x.numel() // n, n, dtype)
-    y_ref, add_ref = workload.ref_program(x.contiguous(), residual.contiguous(), weight)
-    y, residual_out = FusedAddRMSNormFwdOp()(x, residual, weight)
-    compare_outputs(y, y_ref, norm_verification(dtype))
-    compare_outputs(residual_out, add_ref, norm_verification(dtype))
+    check(workload, FusedAddRMSNormFwdOp(), x, residual, weight)
 
 
 @pytest.mark.smoke

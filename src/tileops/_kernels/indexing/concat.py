@@ -40,13 +40,8 @@ _WIDEN_PER_THREAD = 2
 def _concat_kernel(vec, dtypes, out_dtype, per_thread, widths=None, index="int64"):
     """One launch: up to ``_SLOTS`` inputs copied into the output viewed as ``[rows, total, vec]``.
 
-    Input ``k``, viewed as ``[rows, cols_k, vec]``, lands at the vectors from ``base`` plus the
-    widths of the inputs before it. Each thread copies ``per_thread[k]`` of its vectors, one
-    CTA width apart. Rows are dynamic. Without *widths*, the widths and ``base`` are dynamic
-    arguments; with *widths* = ``(cols, total, base)`` they are compiled in, and every CTA runs
-    every input's copy predicated on the column tile being that input's. That program takes the
-    output and inputs flat, with the row count as an argument, and computes each element offset
-    in *index*.
+    With *widths* = ``(cols, total, base)`` the widths are compiled in, the tensors are flat and
+    element offsets are computed in *index*; otherwise widths and ``base`` are runtime arguments.
     """
     n = len(dtypes)
     assert n <= _SLOTS, f"a launch copies at most {_SLOTS} inputs, got {n}"
@@ -234,18 +229,12 @@ def _row_of(position, mul, shr):
 
 @target_cache(maxsize=64)
 def _concat_flat_kernel(vec, dtype, n, per_thread, resident, widths=None):
-    """One launch of ``n`` same-dtype inputs over the flat output, viewed as ``rows * total``
-    16-byte vectors cut into runs of ``_THREADS * per_thread``, one a CTA, so a warp's stores
-    fill whole lines. A vector's row is its position times ``mul``, high word, shifted by
-    ``shr`` (the position itself where ``mul`` is 0); its input is a compare of its column.
+    """One launch of ``n`` same-dtype inputs over the flat output, one run of 16-byte vectors a
+    CTA, so a warp's stores fill whole lines.
 
-    Without *resident*, each input's load of a vector issues into its own registers. With it,
-    for one or two inputs, a vector is one load from the address its column compare picks, and
-    nvcc holds the program to *resident* CTAs an SM.
-
-    With *widths* = ``(cols, total)``, those are compiled in: the program takes no ``mul``,
-    ``shr`` or widths, and a vector's row is its position divided by the constant ``total``.
-    Rows stay dynamic.
+    With *resident*, for one or two inputs, a vector is one load from the address its column
+    picks, and the program is held to *resident* CTAs an SM. With *widths* = ``(cols, total)``,
+    those are compiled in and the program takes no ``mul`` or ``shr``.
     """
     rows = T.dynamic("rows", "int32")
     if widths is None:
@@ -371,15 +360,10 @@ def _concat_flat_kernel(vec, dtype, n, per_thread, resident, widths=None):
 def _concat_widen_kernel(f16, evict_last):
     """One launch of ``len(f16)`` 16-bit inputs widened into a float32 output, over the flat output.
 
-    The output, viewed as groups of ``_GROUP`` elements, is cut into runs of ``_THREADS *
-    _WIDEN_PER_THREAD`` groups, one a CTA. A thread reads ``_WIDEN_PER_THREAD`` groups, one CTA
-    width apart, each one 16-byte load from the input its column picks; widens them to float32
-    into shared memory; and after one barrier the CTA stores its run as 16-byte vectors at
+    The CTA widens its groups into shared memory, then stores its run as 16-byte vectors at
     thread stride, so a warp's stores fill lines. Inputs are flat int16 views; ``f16[k]`` says
-    input ``k`` is float16, else bfloat16. A group's row is its position times ``mul``, high
-    word, shifted by ``shr`` (the position itself where ``mul`` is 0).
-
-    With *evict_last*, each read is evict-last in L2; without it, a read-only load.
+    input ``k`` is float16, else bfloat16. With *evict_last*, each read is evict-last in L2;
+    without it, a read-only load.
     """
     n = len(f16)
     lens = [T.dynamic(f"len{k}", "int32") for k in range(n)]
@@ -422,7 +406,7 @@ def _concat_widen_kernel(f16, evict_last):
             raw = T.alloc_local((per_thread, _GROUP), "int16")
             vals = T.alloc_local((_LANES,), "float32")
             wide = T.alloc_local((_LANES,), "float32")
-            # Per group: its row, its input, and its first element's offset in that input.
+            # Per group: row, input, first element's offset in that input.
             at = T.alloc_local((per_thread, 3), "int32")
             cols = (c0, c1, c2, c3)[:n]
             offset = [0, c0, c0 + c1, c0 + c1 + c2, c0 + c1 + c2 + c3][: n + 1]
@@ -446,8 +430,6 @@ def _concat_widen_kernel(f16, evict_last):
             for p in T.unroll(per_thread):
                 if at[p, 0] < rows:
                     for h in T.unroll(pair):
-                        # Each element widens on its own; the half group then goes to the stage
-                        # as one vector.
                         for v in T.unroll(_LANES):
                             half = T.cast(raw[p, h * _LANES + v], "uint16")
                             bf = T.reinterpret(
@@ -545,17 +527,9 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         widths: tuple[tuple[int, ...], int, int] | None = None,
         index: str = "int64",
     ):
-        """The program of a launch whose inputs have *dtypes* and *per_thread* vectors; with
-        *widths* = ``(cols, total, base)``, those are compiled in, and element offsets are
-        computed in *index*."""
         return _concat_kernel(self.vec, dtypes, self.dtype_str, per_thread, widths, index)
 
     def _compile_widen(self, cfg: dict, f16: tuple[bool, ...], evict_last: bool):
-        """The program of one launch of 16-bit inputs widened into float32.
-
-        Input ``k`` is float16 where ``f16[k]`` is true, else bfloat16; with *evict_last*, each
-        read is evict-last in L2.
-        """
         return _concat_widen_kernel(f16, evict_last)
 
     def _compile_flat(
@@ -566,8 +540,6 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
         resident: int | None,
         widths: tuple[tuple[int, ...], int] | None = None,
     ):
-        """The program of one launch of *inputs* inputs over the flat output; with *widths* =
-        ``(cols, total)``, those are compiled in."""
         return _concat_flat_kernel(self.vec, self.dtype_str, inputs, per_thread, resident, widths)
 
     def forward(self, tensors: list[torch.Tensor]) -> torch.Tensor:
@@ -668,11 +640,8 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
 
                 def slots(per: list[int], group=group) -> int:
                     # The CTAs an SM holds at once: the thread limit's count, or fewer where a
-                    # thread's data alone takes its share of the register file at that count,
-                    # since ptxas then allocates at least one step of registers more. An
-                    # estimate calibrated with `crowded`, not the compiled program's registers:
-                    # it counts the largest input's data, while the compiled-width program,
-                    # which reads every input before its first write, holds all of them.
+                    # thread's data alone takes its register share at that count. An estimate
+                    # from the largest input's data, calibrated together with `crowded`.
                     held = max(
                         p * self.vec * self.dtypes[j].itemsize // 4
                         for j, p in zip(group, per, strict=True)
@@ -688,7 +657,7 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                     # Seconds of the SM that receives the most: its bytes read and written at
                     # its share of HBM, or its bytes read at the rate its reads in flight
                     # sustain (Little's law), whichever is longer, plus the starts of its CTAs.
-                    sizes = []  # (bytes read, bytes read and written) of each CTA of a row
+                    sizes = []  # (bytes read, bytes moved) of each CTA of a row
                     for j, p in zip(group, per, strict=True):
                         read = self.vec * self.dtypes[j].itemsize
                         moved = read + self.vec * self.dtype.itemsize

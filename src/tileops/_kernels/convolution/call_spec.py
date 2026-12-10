@@ -23,15 +23,8 @@ __all__ = [
 
 @dataclasses.dataclass(frozen=True)
 class Conv1dCall(CallSpec):
-    """One Conv1d call, as the op knows it after inferring the output length.
-
-    The operator has already validated that the public input is NCL, the weight
-    is OIL, and the output length is positive. The output length is::
-
-        out_l = floor((l_in + pad_left + pad_right
-                       - dilation_l * (kernel_l - 1) - 1)
-                      / stride_l) + 1
-    """
+    """One Conv1d call over an NCL input and an OIL weight, with the positive output length
+    the op inferred."""
 
     n: int = 1
     c_in: int = 1
@@ -56,16 +49,8 @@ class Conv1dCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class Conv2dCall(CallSpec):
-    """One Conv2d call, as the op knows it after inferring the output extents.
-
-    The operator has already validated that the public input is NCHW, the weight
-    is OIHW, and the output extents are positive. For each spatial axis the
-    output size is::
-
-        out_axis = floor((in_axis + pad_axis + pad_end_axis
-                          - dilation_axis * (kernel_axis - 1) - 1)
-                         / stride_axis) + 1
-    """
+    """One Conv2d call over an NCHW input and an OIHW weight, with the positive output
+    extents the op inferred."""
 
     n: int = 1
     c_in: int = 1
@@ -100,16 +85,8 @@ class Conv2dCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class Conv3dCall(CallSpec):
-    """One Conv3d call, as the op knows it after inferring the output extents.
-
-    The operator has already validated that the public input is NCDHW, the
-    weight is OIDHW, and the output extents are positive. For each spatial
-    axis the output size is::
-
-        out_axis = floor((in_axis + pad_axis + pad_end_axis
-                          - dilation_axis * (kernel_axis - 1) - 1)
-                         / stride_axis) + 1
-    """
+    """One Conv3d call over an NCDHW input and an OIDHW weight, with the positive output
+    extents the op inferred."""
 
     n: int = 1
     c_in: int = 1

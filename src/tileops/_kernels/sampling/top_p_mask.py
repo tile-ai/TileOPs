@@ -525,9 +525,6 @@ class TopPMaskFwdKernel(RowMaskKernel, TopPMaskFwdInterface):
     that leaves blocks idle splits each row across several of them. A row at ``p[b] = 1``
     passes through whole: a split row right after its maximum's grid barrier, a row one block
     holds by searching toward an infinite target.
-
-    Args:
-        call: The call's shape, dtype and device facts.
     """
 
     # Keep the grid resident for split-row barriers; shrink blocks when tiles underfill it.

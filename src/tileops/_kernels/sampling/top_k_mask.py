@@ -126,9 +126,6 @@ class TopKMaskFwdKernel(ClusterSelectMaskKernel, TopKMaskFwdInterface):
     digit at a time. One sample per thread brackets the digit values the k-th key can take,
     so a pass counts only the keys near it; a bracket that misses costs one more pass and
     changes no result. The select is exact for every input, ties and NaN included.
-
-    Args:
-        call: The call's shape, dtype and device facts.
     """
 
     # Most 16-byte vectors a thread holds before its registers cost the SM a resident block.
