@@ -176,6 +176,7 @@ def test_argreduce_first_index_and_nan_semantics(op_kind: str) -> None:
 
 
 @pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
+@pytest.mark.parametrize("negative_first", [False, True])
 @pytest.mark.parametrize(
     "n",
     [
@@ -184,18 +185,21 @@ def test_argreduce_first_index_and_nan_semantics(op_kind: str) -> None:
         pytest.param(40960, marks=pytest.mark.full),
     ],
 )
-def test_argreduce_ties_between_two_nans(op_kind: str, n: int) -> None:
+def test_argreduce_ties_between_two_nans(op_kind: str, negative_first: bool, n: int) -> None:
     """Two NaNs tie, so the lower index wins — on every reduction layout.
 
     No float comparison can express this: every comparison between two NaNs is
     false, so an ordering that leans on them returns whichever lane merged
     first. The three row lengths select the warp, CTA and multi-CTA paths, and
-    the NaNs sit far enough apart to land in different lanes.
+    the NaNs sit far enough apart to land in different lanes. One NaN has its sign
+    bit set, so a key that ranks NaN by its sign misses the tie.
     """
     x = torch.arange(1, n + 1, dtype=torch.float32, device=run_device())
     first, second = n // 4, n // 2
     x[first] = float("nan")
     x[second] = float("nan")
+    signed = first if negative_first else second
+    x.view(torch.int32)[signed] = -0x00400000  # 0xFFC00000: NaN with the sign bit set
 
     op = _OPS[op_kind](dim=-1)
     ref = getattr(torch, op_kind)(x)
