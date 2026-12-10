@@ -158,6 +158,32 @@ def test_strided_stage_with_a_partial_last_step() -> None:
 
 
 @pytest.mark.smoke
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
+def test_argreduce_strided_pairs_semantics(op_kind: str, dtype: torch.dtype) -> None:
+    """A 16-bit short strided axis is scanned two adjacent outputs a word: NaN of either sign
+    wins, the first of several NaNs or equal values wins, -0 ties +0, and each lane of a word
+    keeps its own answer. Column ``c`` carries the pattern ``c % 11``."""
+    x = torch.randn(4, 8, 256, dtype=dtype, device=run_device())
+    f = x.view(4, -1)
+    pattern = torch.arange(f.shape[1], device=f.device) % 11
+    f[:, pattern == 0] = 0.0
+    f[0, pattern == 0] = -0.0
+    f[1, pattern == 1] = float("nan")
+    f[3, pattern == 2] = float("nan")
+    f[0, pattern == 3] = -float("nan")
+    f[3, pattern == 3] = float("nan")
+    f[:, pattern == 4] = 1.0
+    f[:, pattern == 5] = float("inf")
+    f[:, pattern == 6] = -float("inf")
+    f[3, pattern == 7] = 100
+    f[3, pattern == 8] = -100
+    f[0, pattern == 9] = 7
+    f[3, pattern == 9] = 7
+    _check(op_kind, x, 0)
+
+
+@pytest.mark.smoke
 @pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
 def test_argreduce_first_index_and_nan_semantics(op_kind: str) -> None:
     """Pair reduction preserves PyTorch's first-index and NaN behavior."""

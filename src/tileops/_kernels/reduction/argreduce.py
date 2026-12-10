@@ -272,6 +272,7 @@ def _argreduce_output_kernel(
     """
     elem_bytes = getattr(torch, dtype).itemsize
     vec = VECTOR_ACCESS_BYTES // elem_bytes
+    extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
 
     @tilelang.jit(out_idx=[1])
     def _func(block_m: int, threads: int):
@@ -287,6 +288,15 @@ def _argreduce_output_kernel(
             and N * span * elem_bytes <= STATIC_SHARED_BYTES
         )
         row_vectors = span // vec
+        # A 16-bit float thread takes adjacent output pairs, one word an axis position, and scans
+        # them in float: no key, as no other thread merges its pairs. Even rows and strides keep
+        # each word aligned.
+        pairs = (
+            dtype in ("float16", "bfloat16")
+            and per_thread % 2 == 0
+            and M % 2 == 0
+            and inner_stride % 2 == 0
+        )
 
         @T.prim_func
         def main(
@@ -295,6 +305,49 @@ def _argreduce_output_kernel(
         ):
             with T.Kernel(T.ceildiv(M, span), threads=threads) as pid:
                 tx = T.get_thread_binding()
+                if pairs:
+                    words = T.alloc_local((2 * N,), dtype)
+                    extremum = T.alloc_local((2,), dtype)
+                    first = T.alloc_local((2,), "int32")
+                    result = T.alloc_local((2,), "int64")
+                    for q in T.unroll(per_thread // 2):
+                        row = pid * span + (q * threads + tx) * 2
+                        if row < M:
+                            base = (row // inner_stride) * N * inner_stride + row % inner_stride
+                            for index in T.unroll(N):
+                                for lane in T.vectorized(2):
+                                    words[index * 2 + lane] = x[base + index * inner_stride + lane]
+                            extremum[T.Ramp(0, 1, 2)] = words[T.Ramp(0, 1, 2)]
+                            for index in T.unroll(1, N):
+                                extremum[T.Ramp(0, 1, 2)] = tirx.call_intrin(
+                                    f"{dtype}x2",
+                                    extremum2,
+                                    extremum[T.Ramp(0, 1, 2)],
+                                    words[T.Ramp(index * 2, 1, 2)],
+                                )
+                            # Each lane's first position equal to its extremum, or its first NaN.
+                            for lane in T.unroll(2):
+                                first[lane] = N
+                                nan_winner = T.isnan(T.cast(extremum[lane], "float32"))
+                                for j in T.unroll(N):
+                                    index = N - 1 - j
+                                    value = words[index * 2 + lane]
+                                    # Branch-free: a NaN extremum equals nothing, so
+                                    # only the NaN test can match it.
+                                    # Integer ops: ``T.Or``/``T.And`` lower to ``||``/``&&``,
+                                    # which ptxas keeps as branches.
+                                    match = T.bitwise_or(
+                                        T.cast(value == extremum[lane], "int32"),
+                                        T.bitwise_and(
+                                            T.cast(nan_winner, "int32"),
+                                            T.cast(T.isnan(T.cast(value, "float32")), "int32"),
+                                        ),
+                                    )
+                                    first[lane] = T.if_then_else(match != 0, index, first[lane])
+                                result[lane] = T.cast(first[lane], "int64")
+                            for lane in T.vectorized(2):
+                                out[row + lane] = result[lane]
+                    return
                 tile = T.alloc_shared((N, span if stage else 1), dtype)
                 keys = T.alloc_local((per_thread,), "int32")
                 indices = T.alloc_local((per_thread,), "int32")
