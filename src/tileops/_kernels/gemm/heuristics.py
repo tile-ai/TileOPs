@@ -839,20 +839,21 @@ def _best_config_cached(
             )
         if cfg.get("coop2") and nt and _pingpong_runs(m, n, k):
             # Ping-pong exposes only the last wave's epilogue, but its 128-wide tile moves more
-            # L2 and shared-memory bytes per FLOP, so at the power cap it runs a lower clock:
-            # it is taken only where its busiest CTA computes fewer columns.
+            # L2 and shared-memory bytes per FLOP, so at the power cap it runs up to 8% lower
+            # clock: it is taken only where its busiest CTA computes more than 8% fewer columns.
             narrow = (cfg.get(key, 0) for key in ("narrow_n", "narrow_rows", "narrow_cols"))
             coop2_cols = _mixed_busiest(m, n, cfg["block_n"], *narrow, sm_count)
-            block_n, stage_n, epi_bufs = 128, 16, 2
-            if _mixed_busiest(m, n, block_n, 0, 0, 0, sm_count) < coop2_cols:
+            block_n, block_k, stage_n, epi_bufs = 128, 64, 16, 2
+            clock_loss = 1.08
+            if _mixed_busiest(m, n, block_n, 0, 0, 0, sm_count) * clock_loss < coop2_cols:
                 # 16-column chunks double-buffered keep the store queue short behind the
                 # deepest ring that fits beside both consumers' staging buffers.
                 staging = 2 * epi_bufs * 128 * stage_n * out_bytes
                 return {
                     "pingpong": True,
                     "block_n": block_n,
-                    "block_k": 64,
-                    "num_stages": _ring_budget(staging, block_n) // ((128 + block_n) * 64 * 2),
+                    "block_k": block_k,
+                    "num_stages": _ring_budget(staging, block_n) // ((128 + block_n) * block_k * 2),
                     "stage_n": stage_n,
                     "epi_bufs": epi_bufs,
                     "group_size_m": _group_size_m(m, n, k, block_n, l2_bytes),
