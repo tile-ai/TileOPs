@@ -307,7 +307,7 @@ def test_argreduce_ties_between_two_nans(op_kind: str, negative_first: bool, n: 
     "shape, dim, dtype",
     [
         ((4, 8, 256), 0, torch.float16),  # strided program, pairs scanned
-        ((16, 4096), -1, torch.bfloat16),  # row program, run scanned
+        ((64, 8192), -1, torch.bfloat16),  # row program, run scanned
     ],
 )
 def test_argmin_scanned_paths_under_tuning(shape: tuple, dim: int, dtype: torch.dtype) -> None:
@@ -381,6 +381,16 @@ def test_argreduce_cluster_dispatch(arch: int, m: int, n: int, key: str) -> None
         device=torch.device("cuda", 0),  # lint: device-literal allow: facts are stated
     )
     assert ArgmaxFwdOp(dim=-1).key_for("reduce", call) == key
+
+
+@pytest.mark.sm90
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_argreduce_cluster_reads_the_device_spread() -> None:
+    """The device's own spread_clusters is positive, so a few long rows take the cluster."""
+    call = ArgreduceCall(shape=(4, 32000), axes=(1,), dtype=torch.bfloat16, device=run_device())
+    assert call.spread_clusters > 0
+    assert ArgmaxFwdOp(dim=-1).key_for("reduce", call) == "argreduce_cluster"
 
 
 @pytest.mark.parametrize(
