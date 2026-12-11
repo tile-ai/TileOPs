@@ -336,9 +336,7 @@ def _argreduce_output_kernel(
                                     index = N - 1 - j
                                     value = words[index * 2 + lane]
                                     # A NaN extremum equals nothing, so only the NaN test
-                                    # matches it. Integer ops keep this branch-free:
-                                    # ``T.Or``/``T.And`` lower to ``||``/``&&``, which ptxas
-                                    # keeps as branches.
+                                    # matches it. Integer ops keep the match branch-free.
                                     match = T.bitwise_or(
                                         T.cast(value == extremum[lane], "int32"),
                                         T.bitwise_and(
@@ -414,7 +412,7 @@ def _argreduce_cta_kernel(
 
     @tilelang.jit(out_idx=[1])
     def _func(threads: int):
-        # NaN-propagating min/max of a 16-bit float pair (``__hmin2_nan``) and of two scalars.
+        # NaN-propagating min/max of a 16-bit float pair and of two scalars.
         extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
         extremum1 = tirx.op.Op.get("tl.min_nan" if op_kind == "argmin" else "tl.max_nan")
         num_warps = threads // WARP_LANES
@@ -502,7 +500,7 @@ def _argreduce_cta_kernel(
                             )
                         winner[0] = tirx.call_intrin(dtype, extremum1, extremum[0], extremum[1])
                         # The first lane equal to the winner, or the first NaN where it is NaN;
-                        # ``==`` in the 16-bit type pairs into HSETP2 and holds for -0 == +0.
+                        # ``==`` holds for -0 == +0.
                         nan_winner = T.isnan(T.cast(winner[0], "float32"))
                         first[0] = run_len
                         for j in T.unroll(run_len):
@@ -979,10 +977,9 @@ class ArgreduceStridedKernel(_ArgreduceKernelBase):
 
     @property
     def default_config(self) -> dict:
-        # A thread that scans output pairs keeps 16 bytes in flight at each axis position:
-        # one word a pair, each pair's load coalesced across the warp, as many pairs as a
-        # 16-byte vector holds. The width, 128 threads, is measured, not derived: on the 3d
-        # benchmark rows at 16 bytes a position, 128 threads beat 256. block_m follows.
+        # A thread that scans output pairs keeps a 16-byte vector's worth of pairs in flight
+        # at each axis position, one coalesced word a pair. The 128-thread width is measured,
+        # not derived.
         if _scans_pairs(self.dtype_str, self.M, self.call.inner_stride):
             narrow = 128
             per_thread = VECTOR_ACCESS_BYTES // self.dtype.itemsize
