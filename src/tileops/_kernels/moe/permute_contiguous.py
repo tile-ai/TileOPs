@@ -400,6 +400,7 @@ def _make_token_gather(
     scale_groups: int,
     scale_dtype: str,
     weights: bool,
+    ranked_experts: int = 0,
 ):
     """Copy each token to its routed rows, loading it once per block and copying ``vector``
     elements at a time.
@@ -409,6 +410,12 @@ def _make_token_gather(
     takes each token's ``scale_groups`` scales, in *scale_dtype*, and copies them to the
     token's rows of a scale table; with *weights* it takes each route's float32 weight,
     ``[num_tokens, top_k]``, and writes it at the route's row.
+
+    With *ranked_experts* the program also takes the routes' experts and lays the tight
+    physical-PSUM table out itself, with no scan before it: a route's row is the number of
+    routes before it by (expert, route index), which it writes to ``inverse_indices``, and
+    block ``(0, 0)`` writes each of the ``ranked_experts`` experts' segment end. Every block
+    counts over all routes, so the program suits a few routes.
     """
     threads = row_threads(hidden_size, vector)
     per_block = (top_k + splits - 1) // splits
@@ -425,15 +432,47 @@ def _make_token_gather(
             expert_scales,
             topk_weights,
             expert_weights,
+            flat_ids=None,
+            physical_ends=None,
         ):
             with T.Kernel(num_tokens, splits, threads=threads) as (token, split):
                 tx = T.get_thread_binding()
                 row = T.alloc_fragment((hidden_size,), dtype)
                 T.copy(hidden_states[token, 0:hidden_size], row)
+                if flat_ids is not None:
+                    count = T.alloc_var("int32")
+                    experts = T.alloc_shared((rows,), "int32")
+                    for i in T.serial(T.ceildiv(rows, threads)):
+                        route = i * threads + tx
+                        if route < rows:
+                            experts[route] = flat_ids[route]
+                    T.sync_threads()
+                    if token == 0 and split == 0:
+                        for i in T.serial(T.ceildiv(ranked_experts, threads)):
+                            expert = i * threads + tx
+                            if expert < ranked_experts:
+                                count = 0
+                                for route in T.serial(rows):
+                                    count += T.if_then_else(experts[route] <= expert, 1, 0)
+                                physical_ends[expert] = count
                 for i in T.serial(per_block):
                     k = split + i * splits
                     if k < top_k:
-                        target = inverse_indices[token * top_k + k]
+                        if flat_ids is not None:
+                            mine = experts[token * top_k + k]
+                            count = 0
+                            for route in T.serial(rows):
+                                count += T.if_then_else(
+                                    (experts[route] < mine)
+                                    | ((experts[route] == mine) & (route < token * top_k + k)),
+                                    1,
+                                    0,
+                                )
+                            if tx == 0:
+                                inverse_indices[token * top_k + k] = count
+                            target = count
+                        else:
+                            target = inverse_indices[token * top_k + k]
                         T.copy(row, expert_input[target, 0:hidden_size])
                         if hidden_scales is not None:
                             for j in T.serial(T.ceildiv(scale_groups, threads)):
@@ -444,6 +483,110 @@ def _make_token_gather(
                         if topk_weights is not None:  # noqa: SIM102
                             if tx == 0:
                                 expert_weights[target] = topk_weights[token, k]
+
+        if ranked_experts and scale_groups and weights:
+
+            @T.prim_func
+            def _ranked_scales_weights_main(
+                hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+                flat_ids: T.Tensor([rows], "int32"),
+                physical_ends: T.Tensor([ranked_experts], "int32"),
+                inverse_indices: T.Tensor([rows], "int32"),
+                expert_input: T.Tensor([rows, hidden_size], dtype),
+                hidden_scales: T.Tensor([num_tokens, scale_groups], scale_dtype),
+                expert_scales: T.Tensor([rows, scale_groups], scale_dtype),
+                topk_weights: T.Tensor([num_tokens, top_k], "float32"),
+                expert_weights: T.Tensor([rows], "float32"),
+            ):
+                gather(
+                    hidden_states,
+                    inverse_indices,
+                    expert_input,
+                    hidden_scales,
+                    expert_scales,
+                    topk_weights,
+                    expert_weights,
+                    flat_ids,
+                    physical_ends,
+                )
+
+            return _ranked_scales_weights_main
+
+        if ranked_experts and scale_groups:
+
+            @T.prim_func
+            def _ranked_scales_main(
+                hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+                flat_ids: T.Tensor([rows], "int32"),
+                physical_ends: T.Tensor([ranked_experts], "int32"),
+                inverse_indices: T.Tensor([rows], "int32"),
+                expert_input: T.Tensor([rows, hidden_size], dtype),
+                hidden_scales: T.Tensor([num_tokens, scale_groups], scale_dtype),
+                expert_scales: T.Tensor([rows, scale_groups], scale_dtype),
+            ):
+                gather(
+                    hidden_states,
+                    inverse_indices,
+                    expert_input,
+                    hidden_scales,
+                    expert_scales,
+                    None,
+                    None,
+                    flat_ids,
+                    physical_ends,
+                )
+
+            return _ranked_scales_main
+
+        if ranked_experts and weights:
+
+            @T.prim_func
+            def _ranked_weights_main(
+                hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+                flat_ids: T.Tensor([rows], "int32"),
+                physical_ends: T.Tensor([ranked_experts], "int32"),
+                inverse_indices: T.Tensor([rows], "int32"),
+                expert_input: T.Tensor([rows, hidden_size], dtype),
+                topk_weights: T.Tensor([num_tokens, top_k], "float32"),
+                expert_weights: T.Tensor([rows], "float32"),
+            ):
+                gather(
+                    hidden_states,
+                    inverse_indices,
+                    expert_input,
+                    None,
+                    None,
+                    topk_weights,
+                    expert_weights,
+                    flat_ids,
+                    physical_ends,
+                )
+
+            return _ranked_weights_main
+
+        if ranked_experts:
+
+            @T.prim_func
+            def _ranked_main(
+                hidden_states: T.Tensor([num_tokens, hidden_size], dtype),
+                flat_ids: T.Tensor([rows], "int32"),
+                physical_ends: T.Tensor([ranked_experts], "int32"),
+                inverse_indices: T.Tensor([rows], "int32"),
+                expert_input: T.Tensor([rows, hidden_size], dtype),
+            ):
+                gather(
+                    hidden_states,
+                    inverse_indices,
+                    expert_input,
+                    None,
+                    None,
+                    None,
+                    None,
+                    flat_ids,
+                    physical_ends,
+                )
+
+            return _ranked_main
 
         if scale_groups and weights:
 
@@ -530,6 +673,10 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
     """Build one contiguous PrePermute specialization from ``call.layout``."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
+    # The most routes a tight table lays out in its gather. Every block ranks each of its routes
+    # against all routes in series, so the work grows with the square of the table, while the scan
+    # launch it saves costs a fixed few microseconds.
+    _RANKED_ROUTES = 128
 
     @classmethod
     def refusal(cls, call: PrePermuteCall) -> "str | None":
@@ -623,6 +770,8 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
             prefix(block_offsets, layout_metadata)
             scatter(flat_ids, block_offsets, inverse_indices)
             gather(*rows, inverse_indices, *routed, *weights)
+        elif scan is None:
+            gather(*rows, flat_ids, layout_metadata, inverse_indices, *routed, *weights)
         elif self.layout_key == "tight_physical_psum":
             scan(flat_ids, layout_metadata, inverse_indices)
             gather(*rows, inverse_indices, *routed, *weights)
@@ -638,7 +787,8 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
 
         A tight table of at least eight blocks of routes is scanned by three programs
         across ``scan_blocks`` blocks, ``scan`` being the tuple ``(count, prefix, scatter)``;
-        any other table by one program, with ``scan_blocks`` ``None``.
+        a tight table of at most ``_RANKED_ROUTES`` routes by its gather, with ``scan``
+        ``None``; any other table by one program, with ``scan_blocks`` ``None``.
         """
         dtype, vector = _copy_dtype(self.dtype), VECTOR_ACCESS_BYTES // self.dtype.itemsize
         scale_dtype = _copy_dtype(self.scale_dtype) if self.scale_groups else ""
@@ -665,6 +815,7 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
             return CompiledProgram(scan), CompiledProgram(gather()), None
         # Fewer tokens than SMs split each token's routes so the grid still covers them.
         splits = min(self.top_k, -(-self.build_target.sm_count // self.num_tokens))
+        ranked = self.numel <= self._RANKED_ROUTES
         gather = CompiledProgram(
             _make_token_gather(
                 self.num_tokens,
@@ -676,8 +827,11 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
                 self.scale_groups,
                 scale_dtype,
                 self.has_weights,
+                self.num_experts if ranked else 0,
             )()
         )
+        if ranked:
+            return None, gather, None
         routes_per_block = cfg["scan_routes_per_block"]
         if self.numel >= 8 * routes_per_block:
             builders, scan_blocks = _make_parallel_tight_scan(
