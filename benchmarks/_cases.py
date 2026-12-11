@@ -13,6 +13,7 @@ import torch
 
 from benchmarks.api import Implementation
 from benchmarks.baselines import private_inputs
+from workloads.attention.block_index_prepare import block_index_prepare_result
 from workloads.attention.gated_pool_compress import gated_pool_compress_result
 from workloads.attention.mla_cache_write import mla_cache_write_result
 from workloads.attention.paged_cache_write import paged_cache_write_result
@@ -68,6 +69,11 @@ def _paged_cache_write_binder(op: Any, case: Any) -> Implementation:
 def _mla_cache_write_binder(op: Any, case: Any) -> Implementation:
     """The op on a private cache it writes kv_c and k_pe into, returning the cache."""
     return private_inputs(lambda *args: mla_cache_write_result(op, *args), case.inputs, 2)
+
+
+def _block_index_prepare_binder(op, case) -> Implementation:
+    """Prepare with private mutable rings and expose both cache effects."""
+    return private_inputs(lambda *args: block_index_prepare_result(op, *args), case.inputs, 6, 7)
 
 
 def _gated_pool_compress_binder(op: Any, case: Any) -> Implementation:
@@ -209,6 +215,7 @@ ENTRIES = {
     "MLADenseDecodeFwdOp": Entry(count_copies=True),
     "MLAKVCacheWriteFwdOp": Entry(binder=_mla_cache_write_binder),
     "FP8LightningIndexerFwdOp": Entry(count_copies=True),
+    "BlockIndexPrepareFwdOp": Entry(binder=_block_index_prepare_binder),
     "GatedPoolCompressFwdOp": Entry(binder=_gated_pool_compress_binder),
     # convolution
     "Conv1dFwdOp": Entry(binder=static_weight),
