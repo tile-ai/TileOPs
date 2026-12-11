@@ -23,7 +23,13 @@ from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
 from tileops.moe import FusedMoESharedExpertFwdOp
 from tileops.norm import FusedQKNormRoPEFwdOp, RMSNormFwdOp
 from tileops.reduction import ArgmaxFwdOp, MeanFwdOp, SumFwdOp
-from tileops.sequence_modeling import NGramHashFwdOp
+from tileops.sequence_modeling import (
+    FusedGatedDeltaNetDecodeFwdOp,
+    GatedResidualMixFwdOp,
+    GatedResidualProjectionFwdOp,
+    MoEResidualMergeFwdOp,
+    NGramHashFwdOp,
+)
 
 __all__ = ["ModelOps"]
 
@@ -31,8 +37,15 @@ __all__ = ["ModelOps"]
 class ModelOps(GatedDeltaNetOps):
     """Public ops shared by the components; no kernel is chosen by model code."""
 
-    def __init__(self, cfg: Qwen3_8FlashNextConfig):
+    def __init__(self, cfg: Qwen3_8FlashNextConfig, *, fused_decode: bool = False):
+        if fused_decode and cfg.output_gate_type != "sigmoid":
+            raise ValueError("fused_decode requires output_gate_type='sigmoid'")
         super().__init__(cfg.rms_norm_eps, cfg.linear_value_head_dim, cfg.output_gate_type)
+        self.fused_decode = fused_decode
+        self.decode_mix = GatedResidualMixFwdOp(cfg.rms_norm_eps) if fused_decode else None
+        self.decode_projection = GatedResidualProjectionFwdOp() if fused_decode else None
+        self.decode_gdn = FusedGatedDeltaNetDecodeFwdOp(cfg.rms_norm_eps) if fused_decode else None
+        self.decode_merge = MoEResidualMergeFwdOp() if fused_decode else None
         self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
         self.argmax = ArgmaxFwdOp(dim=-1)
         self.moe = FusedMoESharedExpertFwdOp(

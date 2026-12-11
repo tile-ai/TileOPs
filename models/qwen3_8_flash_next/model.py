@@ -16,14 +16,22 @@ __all__ = ["Qwen3_8FlashNextForCausalLM"]
 
 
 class Qwen3_8FlashNextForCausalLM(CausalLM):
-    """Embedding, hybrid decoder layers, a final stream mixer and an untied LM head."""
+    """Embedding, hybrid decoder layers, a final stream mixer and an untied LM head.
+
+    ``fused_decode=True`` enables the single-token BF16 residual fusions at the
+    published channel widths on SM90 with at least 132 SMs. Prefill and the final
+    mixer use the ordinary public operators. The fused path requires complete
+    single-device experts; it provides no tensor/expert-parallel communication.
+    """
 
     config_type = Qwen3_8FlashNextConfig
     load_weights = staticmethod(load_weights)
 
-    def __init__(self, config: Qwen3_8FlashNextConfig, **options: Any):
+    def __init__(
+        self, config: Qwen3_8FlashNextConfig, *, fused_decode: bool = False, **options: Any
+    ):
         super().__init__(config, **options)
-        self.ops = ModelOps(config)
+        self.ops = ModelOps(config, fused_decode=fused_decode)
         self.layers = [
             DecoderLayer(config, i, self.max_seq_len, self.device)
             for i in range(config.num_hidden_layers)

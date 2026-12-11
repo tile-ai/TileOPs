@@ -159,9 +159,14 @@ _REQUESTS = {"short": ([5], 6), "chunked": ([130, 67, 64], 4), "long": ([2051], 
 
 @pytest.mark.sm90
 @pytest.mark.parametrize(("chunks", "decode_steps"), list(_REQUESTS.values()), ids=list(_REQUESTS))
-def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps):
+@pytest.mark.parametrize("fused_decode", [False, True], ids=["public-ops", "fused-decode"])
+def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, fused_decode):
     mine = Qwen3_8FlashNextForCausalLM.from_pretrained(
-        checkpoint, device=run_device(), max_seq_len=2112, cuda_graph=False
+        checkpoint,
+        device=run_device(),
+        max_seq_len=2112,
+        cuda_graph=False,
+        fused_decode=fused_decode,
     )
     mine.ops.attention = NSAVarlenFwdOp(block_size=4, validate_inputs=True)
     records = [[] for _ in mine.layers]

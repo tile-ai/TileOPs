@@ -17,6 +17,7 @@ _FAMILIES = (
     "elementwise",
     "engram",
     "fft",
+    "gated_decode",
     "gemm",
     "hyper_connection",
     "indexing",

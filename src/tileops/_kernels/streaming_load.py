@@ -15,6 +15,7 @@ __all__ = [
     "load16_evict_first",
     "load16_evict_last",
     "load16_evict_last_if",
+    "load16_nc_evict_first",
     "load_evict_first",
     "load_evict_last",
 ]
@@ -46,6 +47,14 @@ def load16_evict_first(dst, slot, src, at):
     """Read into local *dst*, evict-first in L1 and L2: for data nothing reads again."""
     T.call_extern(
         "handle", "tileops::load16_evict_first", T.address_of(dst[slot]), T.address_of(src[at])
+    )
+
+
+@T.macro
+def load16_nc_evict_first(dst, slot, src, at):
+    """Read immutable data into local *dst* through the non-coherent path, evict-first in L2."""
+    T.call_extern(
+        "handle", "tileops::load16_nc_evict_first", T.address_of(dst[slot]), T.address_of(src[at])
     )
 
 

@@ -124,6 +124,9 @@ def load_gated_residual(component: GatedResidual, t: dict[str, torch.Tensor]) ->
     component.mix_up = t.pop("input_mix_weight_up.weight")
     if component.use_combine:
         component.inject = t.pop("block_inject_weight.weight") / hc_count
+        component.mix_joint = torch.cat((component.mix_down, component.inject), dim=0)
+        component.mix_down = component.mix_joint[:-hc_count]
+        component.inject = component.mix_joint[-hc_count:]
 
 
 def load_ple(component: PLE, t: dict[str, torch.Tensor]) -> None:
