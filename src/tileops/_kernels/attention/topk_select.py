@@ -59,6 +59,7 @@ def _topk_select_kernel(
     out_dtype,
     bin_cache,
     stage_size,
+    append_tail=False,
 ):
     # Keys a thread loads at once, adjacent.
     VEC = 4 if kv_group == 1 and seq_len_kv % 4 == 0 else 1
@@ -103,7 +104,7 @@ def _topk_select_kernel(
         BIN_CACHE = bin_cache
 
         @T.macro
-        def select(index_score, index, starts, ends, offset, offsets):
+        def select(index_score, index, starts, ends, offset, offsets, tail):
             # Parallelize over seq rows by assigning one block per (batch, seq_row, kv_group).
             with T.Kernel(batch, seq_len, kv_group, threads=BLOCK_SIZE) as (bx, by, g):
                 # A full SM of threads, which holds only at 32 registers a thread.
@@ -112,6 +113,8 @@ def _topk_select_kernel(
                     # Rows start 16-byte aligned: the stage-1 loads go four keys at a time.
                     T.assume(seq_len_kv % 4 == 0)
                 tx = T.get_thread_binding()
+                if append_tail and tx == 0:
+                    index[bx, by, g, topk] = tail[bx, by]
                 # by is the seq row index (one block per row; no m_i loop)
                 seq_row = by
 
@@ -576,6 +579,35 @@ def _topk_select_kernel(
                         if last:
                             l_new_topk = 0
 
+        if append_tail:
+            if offset_tensor:
+
+                @T.prim_func
+                def _topk_tail_offsets_main(
+                    index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
+                    index: T.Tensor[(batch, seq_len, kv_group, topk + 1), out_dtype],
+                    starts: T.Tensor[(batch, seq_len), out_dtype],
+                    ends: T.Tensor[(batch, seq_len), out_dtype],
+                    offsets: T.Tensor[(batch,), out_dtype],
+                    tail: T.Tensor[(batch, seq_len), out_dtype],
+                ):
+                    select(index_score, index, starts, ends, 0, offsets, tail)
+
+                return _topk_tail_offsets_main
+
+            @T.prim_func
+            def _topk_tail_main(
+                index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
+                index: T.Tensor[(batch, seq_len, kv_group, topk + 1), out_dtype],
+                starts: T.Tensor[(batch, seq_len), out_dtype],
+                ends: T.Tensor[(batch, seq_len), out_dtype],
+                offset: T.int32,
+                tail: T.Tensor[(batch, seq_len), out_dtype],
+            ):
+                select(index_score, index, starts, ends, offset, None, tail)
+
+            return _topk_tail_main
+
         if offset_tensor:
 
             @T.prim_func
@@ -586,7 +618,7 @@ def _topk_select_kernel(
                 ends: T.Tensor[(batch, seq_len), out_dtype],
                 offsets: T.Tensor[(batch,), out_dtype],
             ):
-                select(index_score, index, starts, ends, 0, offsets)
+                select(index_score, index, starts, ends, 0, offsets, None)
 
             return _topk_select_offsets_main
 
@@ -598,7 +630,7 @@ def _topk_select_kernel(
             ends: T.Tensor[(batch, seq_len), out_dtype],
             offset: T.int32,
         ):
-            select(index_score, index, starts, ends, offset, None)
+            select(index_score, index, starts, ends, offset, None, None)
 
         return _topk_select_kernel_main
 
@@ -607,7 +639,16 @@ def _topk_select_kernel(
 
 @target_cache(maxsize=32)
 def _topk_select_regs_kernel(
-    batch, seq_len, seq_len_kv, kv_group, topk, fill_value, offset_tensor, in_dtype, out_dtype
+    batch,
+    seq_len,
+    seq_len_kv,
+    kv_group,
+    topk,
+    fill_value,
+    offset_tensor,
+    in_dtype,
+    out_dtype,
+    append_tail=False,
 ):
     """The top-k of a row whose keys fit the block's registers, read from global memory once.
 
@@ -654,12 +695,15 @@ def _topk_select_regs_kernel(
             return T.Cast(T.int32, (pk[i // 2] >> (16 * (i % 2))) & T.Cast(T.uint32, 0xFFFF))
 
         # Slots a thread copies out at once.
-        OVEC = 4 if topk % 4 == 0 else 1
+        # Appending a tail makes a multiple-of-four top-k row unaligned.
+        OVEC = 4 if topk % 4 == 0 and not append_tail else 1
 
         @T.macro
-        def select(index_score, index, starts, ends, offset, offsets):
+        def select(index_score, index, starts, ends, offset, offsets, tail):
             with T.Kernel(batch, seq_len, kv_group, threads=BLOCK_SIZE) as (bx, by, g):
                 tx = T.get_thread_binding()
+                if append_tail and tx == 0:
+                    index[bx, by, g, topk] = tail[bx, by]
                 lane = tx % 32
                 warp = tx // 32
 
@@ -899,6 +943,35 @@ def _topk_select_regs_kernel(
                                     s_out[(j * BLOCK_SIZE + tx) * OVEC + e], offset, offsets, bx
                                 )
 
+        if append_tail:
+            if offset_tensor:
+
+                @T.prim_func
+                def _topk_tail_offsets_main(
+                    index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
+                    index: T.Tensor[(batch, seq_len, kv_group, topk + 1), out_dtype],
+                    starts: T.Tensor[(batch, seq_len), out_dtype],
+                    ends: T.Tensor[(batch, seq_len), out_dtype],
+                    offsets: T.Tensor[(batch,), out_dtype],
+                    tail: T.Tensor[(batch, seq_len), out_dtype],
+                ):
+                    select(index_score, index, starts, ends, 0, offsets, tail)
+
+                return _topk_tail_offsets_main
+
+            @T.prim_func
+            def _topk_tail_main(
+                index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
+                index: T.Tensor[(batch, seq_len, kv_group, topk + 1), out_dtype],
+                starts: T.Tensor[(batch, seq_len), out_dtype],
+                ends: T.Tensor[(batch, seq_len), out_dtype],
+                offset: T.int32,
+                tail: T.Tensor[(batch, seq_len), out_dtype],
+            ):
+                select(index_score, index, starts, ends, offset, None, tail)
+
+            return _topk_tail_main
+
         if offset_tensor:
 
             @T.prim_func
@@ -909,7 +982,7 @@ def _topk_select_regs_kernel(
                 ends: T.Tensor[(batch, seq_len), out_dtype],
                 offsets: T.Tensor[(batch,), out_dtype],
             ):
-                select(index_score, index, starts, ends, 0, offsets)
+                select(index_score, index, starts, ends, 0, offsets, None)
 
             return _topk_select_regs_offsets_main
 
@@ -921,7 +994,7 @@ def _topk_select_regs_kernel(
             ends: T.Tensor[(batch, seq_len), out_dtype],
             offset: T.int32,
         ):
-            select(index_score, index, starts, ends, offset, None)
+            select(index_score, index, starts, ends, offset, None, None)
 
         return _topk_select_regs_main
 
@@ -944,6 +1017,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         self.topk = call.topk
         self.fill_value = call.fill_value
         self.offset_tensor = call.offset_tensor
+        self.append_tail = call.append_tail
         self.dtype = call.dtype
         self.out_dtype = call.out_dtype
         self.out_dtype_str = self.dtype_to_str(self.out_dtype)
@@ -963,6 +1037,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                 self.offset_tensor,
                 self.dtype_str,
                 self.out_dtype_str,
+                append_tail=self.append_tail,
             )
         else:
             # The bins of 65536 keys bring a block to about 97 KB of shared memory. An SM80 SM
@@ -983,6 +1058,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                 self.out_dtype_str,
                 min(32768 if self.build_target.arch == 80 else 65536, width),
                 min(2048, width),
+                append_tail=self.append_tail,
             )
         self._supply_prog = self._make_supply_prog()
         self.init_config()
@@ -1021,8 +1097,8 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                     inputs.append(torch.randn(shape, dtype=dtype, device=device))
                 else:
                     inputs.append(torch.zeros(shape, dtype=dtype, device=device))
-            # ``ends`` is the last two-dimensional parameter: every row reads its whole window.
-            ends = [i for i, p in enumerate(params) if len(p.shape) == 2][-1]
+            # Bounds are the first two rank-2 buffers; an optional tail follows them.
+            ends = [i for i, p in enumerate(params) if len(p.shape) == 2][1]
             inputs[ends].fill_(seq_len_kv)
             return inputs
 
@@ -1058,5 +1134,9 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         starts: torch.Tensor,
         ends: torch.Tensor,
         offset: int | torch.Tensor = 0,
+        tail: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        return self.program(self._compile)(index_score, starts, ends, offset)
+        program = self.program(self._compile)
+        if self.append_tail:
+            return program(index_score, starts, ends, offset, tail)
+        return program(index_score, starts, ends, offset)

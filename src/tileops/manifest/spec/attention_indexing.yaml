@@ -179,8 +179,10 @@ TopKSelectFwdOp:
       # Added to each selected position, not to fill_value: the keys follow offset others. A
       # tensor holds one offset per batch row, which all of that row's S queries share.
       offset: {type: "int | Tensor", dtype: int32, shape: "[B]", default: 0, kw_only: true, contiguous: true, values: "random_ints((B,), 0, 2 * S_kv)", requires: ["in_range(0, 2147483647 - S_kv)"]}
+      # Copied verbatim after each group's top-k; it may name a mandatory tail block.
+      tail: {type: "Tensor | None", dtype: int32, shape: "[B, S]", default: null, kw_only: true, values: "full((B, S), S_kv)"}
     outputs:
-      indices: {dtype: int32, shape: "[B, S, G, top_k]"}
+      indices: {dtype: int32, shape: "[B, S, G, top_k + (1 if present(tail) else 0)]"}
     shape_rules:
     - "0 < top_k"
     # The selected positions plus offset are int32, and none of them is the fill.
@@ -208,5 +210,8 @@ TopKSelectFwdOp:
   - {B: 64, S: 2, S_kv: 8192, G: 1, top_k: 512, label: glm-5.3-flash-mtp-b64}
   - {B: 1, S: 4096, S_kv: 1024, G: 1, top_k: 512, label: qwen3.8-flash-prefill}
   - {B: 64, S: 1, S_kv: 65536, G: 1, top_k: 512, label: qwen3.8-flash-256k-b64}
+  - {B: 1, S: 1, S_kv: 128, G: 1, top_k: 512, fill_value: -1, some: [tail], label: qwen-next-tail-short}
+  - {B: 1, S: 1, S_kv: 1032, G: 1, top_k: 512, fill_value: -1, some: [tail], label: qwen-next-tail-decode}
+  - {B: 2, S: 3, S_kv: 1033, G: 2, top_k: 512, fill_value: -1, some: [offset, tail], label: grouped-tail-offsets}
   roofline:
     func: tileops._perf.formulas.topk_select_roofline

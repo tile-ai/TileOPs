@@ -47,6 +47,7 @@ class TopKSelectWorkload(WorkloadBase):
         starts: torch.Tensor,
         ends: torch.Tensor,
         offset: int | torch.Tensor = 0,
+        tail: torch.Tensor | None = None,
     ) -> torch.Tensor:
         positions = torch.arange(logits.shape[2], device=logits.device)[None, None, :, None]
         valid = (positions >= starts[:, :, None, None]) & (positions < ends[:, :, None, None])
@@ -57,15 +58,25 @@ class TopKSelectWorkload(WorkloadBase):
         in_window = valid.expand_as(logits).gather(2, indexes)
         indexes = torch.where(in_window, indexes + _per_row(offset), fill)
         indexes = torch.nn.functional.pad(indexes, (0, 0, 0, self.topk - selected), value=fill)
-        return indexes.permute(0, 1, 3, 2).to(self.out_dtype)
+        indexes = indexes.permute(0, 1, 3, 2).to(self.out_dtype)
+        if tail is not None:
+            indexes = torch.cat(
+                (indexes, tail[:, :, None, None].expand(*indexes.shape[:-1], 1)), -1
+            )
+        return indexes
 
     def verification(self, *inputs):
         def validate(got, expected):
             assert got.shape == expected.shape and got.dtype == expected.dtype
-            scores, starts, ends, *offset = inputs
+            scores, starts, ends, *options = inputs
+            offset = options[0] if options else 0
+            tail = options[1] if len(options) > 1 else None
+            if tail is not None:
+                assert torch.equal(got[..., -1], tail[:, :, None].expand_as(got[..., -1]))
+                got, expected = got[..., :-1], expected[..., :-1]
             seq_len_kv = scores.shape[2]
             fill = self.fill(seq_len_kv)
-            shift = _per_row(offset[0] if offset else 0)
+            shift = _per_row(offset)
             padding = got == fill
             got = torch.where(padding, got, got - shift)
             expected = torch.where(expected == fill, expected, expected - shift)

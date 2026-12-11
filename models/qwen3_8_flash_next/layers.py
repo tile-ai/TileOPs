@@ -259,7 +259,7 @@ class QwenAttenIndexer:
         q = ops.rotary(q, step.cos_sin.index_select(0, position))
         self.raw_keys.index_copy_(0, position, raw)
         topk = cfg.indexer_budget // ratio
-        selected = torch.full((1, topk + 1), -1, dtype=torch.int32, device=qk.device)
+        tail = torch.where(visible % ratio != 0, ends, -1).view(1, 1)
         count = self.block_keys.shape[0]
         if count:
             block = (ends.long() - 1).clamp_min(0)
@@ -275,8 +275,9 @@ class QwenAttenIndexer:
             starts = torch.zeros((1, 1), dtype=torch.int32, device=qk.device)
             scores = ops.index_scores(q[None], self.block_keys[None], starts, ends[None])
             logits = ops.div(scores, self.score_divisor)
-            selected[:, :topk] = ops.topk(logits[..., None], starts, ends[None]).view(1, topk)
-        selected[:, -1] = torch.where(visible % ratio != 0, ends, -1)
+            return ops.topk(logits[..., None], starts, ends[None], tail=tail).view(1, topk + 1)
+        selected = torch.full((1, topk + 1), -1, dtype=torch.int32, device=qk.device)
+        selected[:, -1:] = tail
         return selected
 
     def __call__(self, ops: ModelOps, qk: torch.Tensor, step: Step) -> torch.Tensor:

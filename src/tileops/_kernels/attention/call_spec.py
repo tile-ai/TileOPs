@@ -1420,6 +1420,7 @@ class TopKSelectCall(CallSpec):
     topk: int = 0
     fill_value: int | None = None
     offset_tensor: bool = False
+    append_tail: bool = False
     dtype: torch.dtype | None = None
     out_dtype: torch.dtype | None = None
 
@@ -1436,6 +1437,7 @@ class TopKSelectFwdInterface(KernelInterface):
         starts: torch.Tensor,
         ends: torch.Tensor,
         offset: int | torch.Tensor = 0,
+        tail: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Select each row's top ``call.topk`` keys; nothing is written in place.
 
@@ -1457,8 +1459,12 @@ class TopKSelectFwdInterface(KernelInterface):
             offset: Added to each selected position: an ``int``, or, when
                 ``call.offset_tensor``, an ``int32`` ``(call.batch,)`` tensor on
                 ``call.device`` holding each batch row's.
+            tail: When ``call.append_tail``, contiguous int32
+                ``(call.batch, call.seq_len)`` on ``call.device``. Appended unchanged
+                after each group's selected keys, without ranking or offset.
 
         Returns:
             A new contiguous ``(call.batch, call.seq_len, call.kv_group, call.topk)`` tensor
-            in ``call.out_dtype`` on ``call.device``.
+            in ``call.out_dtype`` on ``call.device``. With ``call.append_tail``, the
+            last axis has ``call.topk + 1`` entries.
         """

@@ -74,6 +74,7 @@ class TopKSelectFwdOp(Op):
         ends: torch.Tensor,
         *,
         offset: int | torch.Tensor = 0,
+        tail: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Select each query row's ``top_k`` highest-scoring keys inside its window.
 
@@ -83,14 +84,18 @@ class TopKSelectFwdOp(Op):
             ends: One past the last key of each row's window [batch, seq_len], ``int32``.
             offset: Added to each selected position: an ``int``, or an ``int32`` tensor
                 [batch] of each batch row's.
+            tail: Optional int32 [batch, seq_len] index appended unchanged after the
+                selected positions of each group; neither ranked nor shifted by offset.
 
         Returns:
             Selected key positions plus ``offset`` [batch, seq_len, kv_group, top_k],
-            ``int32``.
+            ``int32``. With ``tail``, the last axis has ``top_k + 1`` entries.
         """
         batch, seq_len, seq_len_kv, kv_group = logits.shape
         logits = logits.contiguous()
         starts, ends = starts.contiguous(), ends.contiguous()
+        if tail is not None:
+            tail = tail.contiguous()
         kernel = self.kernel_for(
             "topk_select",
             lambda: TopKSelectCall(
@@ -101,9 +106,10 @@ class TopKSelectFwdOp(Op):
                 topk=self.top_k,
                 fill_value=self.fill_value,
                 offset_tensor=isinstance(offset, torch.Tensor),
+                append_tail=tail is not None,
                 dtype=logits.dtype,
                 out_dtype=self.out_dtype,
                 device=logits.device,
             ),
         )
-        return kernel(logits, starts, ends, offset)
+        return kernel(logits, starts, ends, offset, tail)
