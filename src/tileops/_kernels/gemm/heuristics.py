@@ -839,8 +839,8 @@ def _best_config_cached(
             )
         if cfg.get("coop2") and nt and _pingpong_runs(m, n, k):
             # Ping-pong exposes only the last wave's epilogue, but its 128-wide tile moves more
-            # L2 and shared-memory bytes per FLOP, so at the power cap it runs up to 8% lower
-            # clock: it is taken only where its busiest CTA computes more than 8% fewer columns.
+            # L2 and shared-memory bytes per FLOP, so at the power cap it runs a lower SM clock;
+            # clock_loss covers that clock in the busiest CTA's columns.
             narrow = (cfg.get(key, 0) for key in ("narrow_n", "narrow_rows", "narrow_cols"))
             coop2_cols = _mixed_busiest(m, n, cfg["block_n"], *narrow, sm_count)
             block_n, block_k, stage_n, epi_bufs = 128, 64, 16, 2
