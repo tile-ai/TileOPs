@@ -8,6 +8,7 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.ops.reduction_helpers import check_reduction
 from tests.workload_test_base import check
+from tileops._kernels.reduction.call_spec import ArgreduceCall
 from tileops._ops.reduction import ArgmaxFwdOp, ArgminFwdOp
 from workloads.device import run_device
 from workloads.numerics import compare_outputs
@@ -20,6 +21,24 @@ def _check(op_kind: str, x: torch.Tensor, dim, keepdim: bool = False) -> None:
     check_reduction(_OPS[op_kind](dim=dim, keepdim=keepdim), x, dim=dim, keepdim=keepdim)
 
 
+def _order_rows(n: int, dtype: torch.dtype) -> torch.Tensor:
+    """Rows of *n* whose argmax and argmin only NaN, signed-zero and first-index order decide."""
+    nan = float("nan")
+    x = torch.randn(13, n, dtype=dtype, device=run_device())
+    x[0, n - 1] = nan
+    x[1, 1], x[1, n - 1] = -nan, nan
+    x[2, 0], x[2, n - 1] = -nan, nan
+    x[3, [0, n - 1]] = nan
+    x[4] = 0.0
+    x[4, ::2] = -0.0
+    x[5, [1, n - 2]] = 100
+    x[6, [1, n - 2]] = -100
+    x[7, n - 1], x[8, n - 1] = 100, -100
+    x[9], x[10], x[11] = float("inf"), -float("inf"), 1.0
+    x[12, 1] = nan
+    return x
+
+
 def _row_cases() -> list:
     cases = [
         pytest.param(k, 128, 512, dtype, marks=pytest.mark.smoke)
@@ -28,7 +47,6 @@ def _row_cases() -> list:
     ]
     for k in _OPS:
         cases += [
-            pytest.param(k, 2048, 4096, torch.bfloat16, marks=pytest.mark.full),
             pytest.param(k, 128, 300, torch.float16, marks=pytest.mark.full),
             # Regression: a block-per-row row within the register budget that does not
             # split into whole 16-byte vectors per thread failed to compile.
@@ -67,13 +85,12 @@ def _dim_case(slot: int, k: str, shape: tuple, dim: int, keepdim: bool, dtype, m
 
 
 def _dim_cases() -> list:
-    """The strided kernel at each dtype and with keepdim, then a long and a middle axis."""
+    """The strided kernel in float32 and with keepdim, then a long and a middle axis; 16-bit
+    at this shape is test_argreduce_strided_pairs_semantics."""
     smoke, full = pytest.mark.smoke, pytest.mark.full
-    dtypes = (torch.float16, torch.bfloat16, torch.float32)
     cases = [
-        _dim_case(3 * i + j, k, (4, 8, 256), 0, False, dt, smoke)
+        _dim_case(3 * i + 2, k, (4, 8, 256), 0, False, torch.float32, smoke)
         for i, k in enumerate(_OPS)
-        for j, dt in enumerate(dtypes)
     ]
     cases.append(_dim_case(6, "argmax", (2, 4, 8, 256), 0, True, torch.float16, smoke))
     for k, base in (("argmax", 8), ("argmin", 11)):
@@ -150,10 +167,56 @@ def test_argreduce_large_n(op_kind: str, dtype: torch.dtype) -> None:
 
 @pytest.mark.smoke
 def test_strided_stage_with_a_partial_last_step() -> None:
-    """Three axis positions leave the last staging step partial."""
-    x = torch.randn(3, 8, 256, dtype=torch.float16, device=run_device())
+    """Five axis positions leave the last staging step partial. Float32: a 16-bit float
+    this even is scanned in pairs, without staging."""
+    x = torch.randn(5, 8, 256, dtype=torch.float32, device=run_device())
     for op_kind in _OPS:
         _check(op_kind, x, 0)
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_strided_stage_16bit_one_output_a_thread(dtype: torch.dtype) -> None:
+    """One output a thread leaves no pair to scan, so a 16-bit call stages its tile; three axis
+    positions leave the one staging step partial."""
+    x = torch.randn(3, 8, 256, dtype=dtype, device=run_device())
+    for op_kind, op_cls in _OPS.items():
+        call = ArgreduceCall(
+            shape=tuple(x.shape), axes=(0,), dtype=x.dtype, op_kind=op_kind, device=x.device
+        )
+        kernel = op_cls(dim=0).kernel_for("reduce", lambda call=call: call)
+        kernel.init_config({"block_m": 256, "threads": 256})
+        assert torch.equal(kernel(x), getattr(torch, op_kind)(x, 0))
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
+def test_argreduce_strided_pairs_semantics(op_kind: str, dtype: torch.dtype) -> None:
+    """A 16-bit short strided axis scanned two adjacent outputs a word keeps torch's order, each
+    lane its own: column ``c < 26`` walks order row ``c % 13``."""
+    x = torch.randn(4, 8 * 256, dtype=dtype, device=run_device())
+    x[:, :26] = _order_rows(4, dtype)[torch.arange(26) % 13].T
+    _check(op_kind, x.view(4, 8, 256), 0)
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "dtype, shape, config",
+    [
+        # Pairs scanned: a 16-byte vector's worth of outputs a thread, 128 threads.
+        (torch.float16, (4, 128, 4096), {"block_m": 1024, "threads": 128}),
+        (torch.bfloat16, (2, 4, 6), {"block_m": 1024, "threads": 128}),
+        # No pairs (float32, or an odd stride), a 24-byte walk: 256 threads on every device.
+        (torch.float32, (6, 128, 4096), {"block_m": 512, "threads": 256}),
+        (torch.float16, (12, 129, 4095), {"block_m": 512, "threads": 256}),
+    ],
+)
+def test_argreduce_strided_config(dtype: torch.dtype, shape: tuple, config: dict) -> None:
+    call = ArgreduceCall(shape=shape, axes=(0,), dtype=dtype, device=run_device())
+    assert ArgmaxFwdOp(dim=0).kernel_for("reduce", lambda: call).config == config
 
 
 @pytest.mark.smoke
@@ -169,6 +232,25 @@ def test_argreduce_first_index_and_nan_semantics(op_kind: str) -> None:
         device=run_device(),
     )
     _check(op_kind, x, -1)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
+@pytest.mark.parametrize(
+    "m, n",
+    [
+        pytest.param(64, 8192, marks=pytest.mark.smoke),
+        pytest.param(2048, 4096, marks=pytest.mark.full),
+    ],
+)
+def test_argreduce_scanned_run_semantics(op_kind: str, m: int, n: int, dtype: torch.dtype) -> None:
+    """A 16-bit row held whole as vectors, folded and only its winner keyed, keeps torch's
+    order. With ``c`` vectors a thread, element ``n - n // c + 7`` ends thread 0's run."""
+    x = torch.randn(m, n, dtype=dtype, device=run_device())
+    x[:13] = _order_rows(n, dtype)
+    for row, chunks in enumerate((1, 2, 4, 8), start=13):
+        x[row, n - n // chunks + 7] = float("nan")
+    check(ArgreduceCase(m, n, dtype, op_kind), _OPS[op_kind](dim=-1), x)
 
 
 @pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
@@ -201,6 +283,22 @@ def test_argreduce_ties_between_two_nans(op_kind: str, negative_first: bool, n: 
     assert got.item() == first, f"{op_kind} n={n}: got {got.item()}, expected {first}"
 
 
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "shape, dim, dtype",
+    [
+        ((4, 8, 256), 0, torch.float16),
+        ((64, 8192), -1, torch.bfloat16),
+    ],
+)
+def test_argmin_scanned_paths_under_tuning(shape: tuple, dim: int, dtype: torch.dtype) -> None:
+    """Both scanned programs tune."""
+    x = torch.randn(*shape, dtype=dtype, device=run_device())
+    op = ArgminFwdOp(dim=dim)
+    op.request_tune()
+    check_reduction(op, x, dim=dim)
+
+
 @pytest.mark.parametrize(
     "tune",
     [pytest.param(False, marks=pytest.mark.smoke), pytest.param(True, marks=pytest.mark.full)],
@@ -229,3 +327,60 @@ def test_argmax_contiguous_input_off_a_vector_boundary(shape: tuple, dim: int) -
     x = torch.randn(math.prod(shape) + 1, dtype=torch.float16, device=run_device())[1:]
     x = x.view(shape)
     _check("argmax", x, dim)
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "arch, m, n, key",
+    [
+        (90, 7, 32000, "argreduce_cluster"),
+        (90, 8, 32000, "argreduce"),  # an eighth cluster shares SMs
+        (90, 4, 102400, "argreduce_cluster"),  # preferred over the split
+        (90, 1, 2048 * 4096, "argreduce_split"),  # spans past the register budget
+        (90, 4, 16384, "argreduce"),  # one block holds the row as whole vectors
+        (90, 4, 4095, "argreduce"),  # a warp takes the row
+        (80, 4, 102400, "argreduce_split"),  # no clusters
+    ],
+)
+def test_argreduce_cluster_dispatch(arch: int, m: int, n: int, key: str) -> None:
+    call = ArgreduceCall(
+        shape=(m, n),
+        axes=(1,),
+        dtype=torch.bfloat16,
+        arch=arch,
+        sm_count=132,
+        smem_budget=0,
+        spread_clusters=7 if arch == 90 else 0,
+        device=torch.device("cuda", 0),  # lint: device-literal allow: facts are stated
+    )
+    assert ArgmaxFwdOp(dim=-1).key_for("reduce", call) == key
+
+
+@pytest.mark.sm90
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_argreduce_cluster_reads_the_device_spread() -> None:
+    """The device's own spread_clusters is positive, so a few long rows take the cluster."""
+    call = ArgreduceCall(shape=(4, 32000), axes=(1,), dtype=torch.bfloat16, device=run_device())
+    assert call.spread_clusters > 0
+    assert ArgmaxFwdOp(dim=-1).key_for("reduce", call) == "argreduce_cluster"
+
+
+@pytest.mark.parametrize(
+    "n",
+    [
+        pytest.param(50000, marks=pytest.mark.smoke),
+        pytest.param(50001, marks=pytest.mark.full),  # scalars: not whole vectors
+        pytest.param(131072, marks=pytest.mark.full),  # every span whole
+    ],
+)
+def test_argreduce_cluster_rows(n: int) -> None:
+    """Nothing past a row's end enters its last CTA's span (row 0 is negative, row 1 peaks at
+    column 0), a maximum tied across CTAs goes to the lower index, and a late NaN wins."""
+    x = torch.randn(4, n, dtype=torch.bfloat16, device=run_device())
+    x[0] = -x[0].abs() - 1
+    x[1, 0] = 100.0
+    x[2, [n // 3, n - 1]] = 100.0
+    x[3, n - 3] = float("nan")
+    _check("argmax", x, -1)

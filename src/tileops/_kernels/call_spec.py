@@ -21,6 +21,9 @@ _DEVICE_FACTS = (
     "l2_bytes",
 )
 
+# Device facts read alone, on first read: reading one costs more than a cache hit.
+_LAZY_DEVICE_FACTS = ("spread_clusters",)
+
 
 class _DeviceFact:
     """A device fact of a call record: the value the caller stated, else the device's own.
@@ -30,15 +33,16 @@ class _DeviceFact:
     queries the device.
     """
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, alone: bool = False) -> None:
         self.stored = f"_{name}"
+        self.reader = f"_read_{name}" if alone else "_read_device_facts"
 
     def __get__(self, record: "CallSpec | None", owner: type) -> object:
         if record is None:
             return self
         facts = record.__dict__
         if self.stored not in facts:
-            record._read_device_facts()
+            getattr(record, self.reader)()
         return facts[self.stored]
 
     def __set__(self, record: "CallSpec", value: object) -> None:
@@ -94,9 +98,15 @@ class CallSpec:
         default=_DeviceFact("smem_per_sm"), compare=False, kw_only=True
     )
     l2_bytes: int = dataclasses.field(default=_DeviceFact("l2_bytes"), compare=False, kw_only=True)
+    # Clusters of ``MAX_CLUSTER_BLOCKS`` blocks the device runs at once, one block an SM.
+    spread_clusters: int = dataclasses.field(
+        default=_DeviceFact("spread_clusters", alone=True), compare=False, repr=False, kw_only=True
+    )
 
     def __post_init__(self) -> None:
-        stated = frozenset(f for f in _DEVICE_FACTS if f"_{f}" in vars(self))
+        stated = frozenset(
+            f for f in (*_DEVICE_FACTS, *_LAZY_DEVICE_FACTS) if f"_{f}" in vars(self)
+        )
         object.__setattr__(self, "stated_device_facts", stated)
         device = self.device
         if device is None:
@@ -123,12 +133,25 @@ class CallSpec:
         for name, value in tuning._asdict().items():
             facts.setdefault(f"_{name}", value)
 
+    def _read_spread_clusters(self) -> None:
+        """Fill ``spread_clusters`` from ``device``, the current one when it is ``None``."""
+        from tileops._kernels.constants import MAX_CLUSTER_BLOCKS
+        from tileops._utils.device import current_device
+        from tileops._utils.utils import cluster_spread
+
+        device = current_device() if self.device is None else self.device
+        blocks = MAX_CLUSTER_BLOCKS.get(self.arch)
+        spread = 0
+        if device is not None and device.type == "cuda" and blocks is not None:
+            spread = cluster_spread(device.index, blocks, self.smem_budget)
+        self.__dict__["_spread_clusters"] = spread
+
     def _on_device(self, device: torch.device) -> "CallSpec":
         """The same call on *device*; the device facts it did not state come from *device*."""
         fields = {
             f.name: getattr(self, f.name)
             for f in dataclasses.fields(self)
-            if f.init and f.name not in (*_DEVICE_FACTS, "device")
+            if f.init and f.name not in (*_DEVICE_FACTS, *_LAZY_DEVICE_FACTS, "device")
         }
         stated = {name: getattr(self, name) for name in self.stated_device_facts}
         return type(self)(**fields, **stated, device=device)
@@ -165,6 +188,7 @@ class CallSpec:
         stated = [
             f"{f.name}={getattr(self, f.name)!r}"
             for f in dataclasses.fields(self)
-            if f.name not in (*_DEVICE_FACTS, "device") and not _at_default(self, f)
+            if f.name not in (*_DEVICE_FACTS, *_LAZY_DEVICE_FACTS, "device")
+            and not _at_default(self, f)
         ]
         return ", ".join([*(f"{name}={value}" for name, value in facts.items()), *stated])

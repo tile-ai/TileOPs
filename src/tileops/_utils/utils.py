@@ -97,6 +97,59 @@ def _device_facts(index: int) -> CudaFacts:
     )
 
 
+# An empty kernel for the cluster occupancy query, as PTX the driver compiles for any arch
+# with clusters.
+_EMPTY_PTX = b".version 7.8\n.target sm_90\n.address_size 64\n.visible .entry spread() { ret; }\0"
+
+
+@functools.cache
+def cluster_spread(index: int, blocks: int, smem_budget: int) -> int:
+    """Clusters of *blocks* blocks CUDA device *index* runs at once with one block per SM, or 0
+    when the query fails or the device runs no cluster that large. A cluster stays in one GPC,
+    so a cluster past this count shares SMs.
+
+    The query reads an empty kernel that takes *smem_budget* bytes a block, so no two of its
+    blocks share an SM.
+    """
+    try:
+        from cuda.bindings import driver
+    except ImportError:
+        return 0
+
+    def checked(result):
+        status, *values = result
+        if status != driver.CUresult.CUDA_SUCCESS:
+            raise RuntimeError(status)
+        return values[0] if values else None
+
+    attribute = driver.CUfunction_attribute
+    try:
+        with torch.cuda.device(index):
+            torch.cuda.synchronize()  # makes the device's primary context current
+            module = checked(driver.cuModuleLoadData(_EMPTY_PTX))
+            try:
+                function = checked(driver.cuModuleGetFunction(module, b"spread"))
+                for name, value in (
+                    (attribute.CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED, 1),
+                    (attribute.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem_budget),
+                ):
+                    checked(driver.cuFuncSetAttribute(function, name, value))
+                config = driver.CUlaunchConfig()
+                config.gridDimX, config.gridDimY, config.gridDimZ = blocks, 1, 1
+                config.blockDimX, config.blockDimY, config.blockDimZ = 32, 1, 1
+                config.sharedMemBytes = smem_budget
+                cluster = driver.CUlaunchAttribute()
+                cluster.id = driver.CUlaunchAttributeID.CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION
+                cluster.value.clusterDim.x = blocks
+                cluster.value.clusterDim.y = cluster.value.clusterDim.z = 1
+                config.attrs, config.numAttrs = [cluster], 1
+                return checked(driver.cuOccupancyMaxActiveClusters(function, config))
+            finally:
+                driver.cuModuleUnload(module)
+    except RuntimeError:
+        return 0
+
+
 def device_facts(index: "int | None" = None) -> CudaFacts:
     """The facts of CUDA device *index*; defaults to the current device.
 
@@ -115,4 +168,5 @@ def forget_device_properties() -> None:
     from tileops._utils.device import current_accelerator_type
 
     _device_facts.cache_clear()
+    cluster_spread.cache_clear()
     current_accelerator_type.cache_clear()

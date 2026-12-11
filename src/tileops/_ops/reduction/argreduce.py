@@ -7,6 +7,7 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.reduction.argreduce import (
+    ArgreduceClusterKernel,
     ArgreduceKernel,
     ArgreduceSplitKernel,
     ArgreduceStridedKernel,
@@ -23,6 +24,7 @@ class _ArgreduceOpBase(_ReduceOpBase):
 
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "argreduce": ArgreduceKernel,
+        "argreduce_cluster": ArgreduceClusterKernel,
         "argreduce_split": ArgreduceSplitKernel,
         "argreduce_strided": ArgreduceStridedKernel,
     }

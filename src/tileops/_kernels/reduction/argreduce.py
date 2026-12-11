@@ -11,9 +11,12 @@ from typing import NamedTuple
 import tilelang
 import tilelang.language as T
 import torch
+import tvm.tirx as tirx
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import (
+    MAX_BLOCK_THREADS,
+    MAX_CLUSTER_BLOCKS,
     SM_RESIDENT_BLOCKS,
     STATIC_SHARED_BYTES,
     VECTOR_ACCESS_BYTES,
@@ -30,11 +33,42 @@ from tileops._kernels.reduction.call_spec import ArgreduceCall, ArgreduceFwdInte
 from tileops._kernels.streaming_load import load16
 from tileops._kernels.tiling import align_up, ceil_div
 
-__all__ = ["ArgreduceKernel", "ArgreduceSplitKernel", "ArgreduceStridedKernel"]
+__all__ = [
+    "ArgreduceClusterKernel",
+    "ArgreduceKernel",
+    "ArgreduceSplitKernel",
+    "ArgreduceStridedKernel",
+]
+
+# Shortest row a whole block takes; shorter rows take a warp's lanes.
+_BLOCK_ROW = 4096
 
 
 def _power_of_two_at_least(n: int) -> int:
     return 1 << max(0, n - 1).bit_length()
+
+
+def _block_width(n: int) -> int:
+    """Threads of a block that takes a row of *n*: the register budget's width, at least 256."""
+    return min(1024, max(256, _power_of_two_at_least(ceil_div(n, FRAGMENT_ELEMS_PER_THREAD))))
+
+
+def _holds_whole_vectors(n: int, threads: int, vec: int) -> bool:
+    """Whether *threads* hold a row of *n* within the register budget as whole vectors of
+    *vec* elements, the same count per thread."""
+    return threads * FRAGMENT_ELEMS_PER_THREAD >= n and n % (threads * vec) == 0
+
+
+def _cluster_span(n: int, cluster: int, vec: int) -> int:
+    """Columns of a row of *n* each of *cluster* CTAs takes: whole vectors of *vec* elements,
+    so every span starts on a 16-byte boundary."""
+    return align_up(ceil_div(n, cluster), vec)
+
+
+def _scans_pairs(dtype: str, m: int, inner_stride: int) -> bool:
+    """Whether the strided program reads a 16-bit float's adjacent outputs as aligned words:
+    even output counts and strides keep each pair's word on a 4-byte boundary."""
+    return dtype in ("float16", "bfloat16") and m % 2 == 0 and inner_stride % 2 == 0
 
 
 def _lanes_per_row(n: int) -> int:
@@ -68,6 +102,24 @@ def _ordering_key(op_kind: str):
     return key_of
 
 
+# Below every float's key, so it loses to any candidate: -inf keys to -0x7F800000.
+_IDENTITY_KEY = T.int32(-(2**31))
+
+
+def _make_fold2(op_kind: str, dtype: str):
+    """``fold2(acc, a, src, b)``: the NaN-propagating min/max of the 16-bit pairs at
+    ``acc[a]`` and ``src[b]``, into ``acc[a]``."""
+    extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
+
+    @T.macro
+    def fold2(acc, a, src, b):
+        acc[T.Ramp(a, 1, 2)] = tirx.call_intrin(
+            f"{dtype}x2", extremum2, acc[T.Ramp(a, 1, 2)], src[T.Ramp(b, 1, 2)]
+        )
+
+    return fold2
+
+
 class _PairOps(NamedTuple):
     set_identity: object
     init_accumulators: object
@@ -82,8 +134,7 @@ def _make_pair_ops(n: int):
 
     @T.macro
     def set_identity(keys, indices, slot):
-        # Below every float's key, so it loses to any candidate: -inf keys to -0x7F800000.
-        keys[slot] = T.int32(-(2**31))
+        keys[slot] = _IDENTITY_KEY
         indices[slot] = T.int32(n)
 
     @T.macro
@@ -235,15 +286,16 @@ def _argreduce_output_kernel(
     dtype: str,
 ):
     """Build the output-parallel kernel for a contiguous non-last-axis reduction: a thread takes
-    outputs (every ``threads``-th of a block's ``block_m``) and walks the strided axis, so
-    adjacent threads read adjacent addresses with no transpose. Where the span is one contiguous
-    run of each axis position, it is staged in shared memory first in 16-byte vectors.
+    outputs and walks the strided axis, so adjacent threads read adjacent addresses with no
+    transpose. Where the span is one contiguous run of each axis position, it is staged in
+    shared memory first in 16-byte vectors.
     """
     elem_bytes = getattr(torch, dtype).itemsize
     vec = VECTOR_ACCESS_BYTES // elem_bytes
 
     @tilelang.jit(out_idx=[1])
     def _func(block_m: int, threads: int):
+        fold2 = _make_fold2(op_kind, dtype)
         ops = _make_pair_ops(N)
         key_of = _ordering_key(op_kind)
         per_thread = max(1, block_m // threads)
@@ -256,6 +308,9 @@ def _argreduce_output_kernel(
             and N * span * elem_bytes <= STATIC_SHARED_BYTES
         )
         row_vectors = span // vec
+        # Adjacent 16-bit outputs, one word a position, folded unkeyed: no other thread merges
+        # a thread's pairs.
+        pairs = _scans_pairs(dtype, M, inner_stride) and per_thread % 2 == 0
 
         @T.prim_func
         def main(
@@ -264,6 +319,41 @@ def _argreduce_output_kernel(
         ):
             with T.Kernel(T.ceildiv(M, span), threads=threads) as pid:
                 tx = T.get_thread_binding()
+                if pairs:
+                    words = T.alloc_local((2 * N,), dtype)
+                    extremum = T.alloc_local((2,), dtype)
+                    first = T.alloc_local((2,), "int32")
+                    result = T.alloc_local((2,), "int64")
+                    for q in T.unroll(per_thread // 2):
+                        row = pid * span + (q * threads + tx) * 2
+                        if row < M:
+                            base = (row // inner_stride) * N * inner_stride + row % inner_stride
+                            for index in T.unroll(N):
+                                for lane in T.vectorized(2):
+                                    words[index * 2 + lane] = x[base + index * inner_stride + lane]
+                            extremum[T.Ramp(0, 1, 2)] = words[T.Ramp(0, 1, 2)]
+                            for index in T.unroll(1, N):
+                                fold2(extremum, 0, words, index * 2)
+                            for lane in T.unroll(2):
+                                first[lane] = N
+                                nan_winner = T.isnan(T.cast(extremum[lane], "float32"))
+                                for j in T.unroll(N):
+                                    index = N - 1 - j
+                                    value = words[index * 2 + lane]
+                                    # A NaN extremum equals nothing, so only the NaN test
+                                    # matches it. Integer ops keep the match branch-free.
+                                    match = T.bitwise_or(
+                                        T.cast(value == extremum[lane], "int32"),
+                                        T.bitwise_and(
+                                            T.cast(nan_winner, "int32"),
+                                            T.cast(T.isnan(T.cast(value, "float32")), "int32"),
+                                        ),
+                                    )
+                                    first[lane] = T.if_then_else(match != 0, index, first[lane])
+                                result[lane] = T.cast(first[lane], "int64")
+                            for lane in T.vectorized(2):
+                                out[row + lane] = result[lane]
+                    return
                 tile = T.alloc_shared((N, span if stage else 1), dtype)
                 keys = T.alloc_local((per_thread,), "int32")
                 indices = T.alloc_local((per_thread,), "int32")
@@ -316,21 +406,35 @@ def _argreduce_output_kernel(
 
 
 @target_cache(maxsize=64)
-def _argreduce_cta_kernel(M: int, N: int, op_kind: str, dtype: str, num_accumulators: int):
-    """Build the block-per-row kernel used for long rows.
-
-    Rows within the per-thread register budget that split evenly into 16-byte
-    vectors per thread use vector loads; all other rows use scalar streaming.
-    """
+def _argreduce_cta_kernel(
+    M: int, N: int, op_kind: str, dtype: str, num_accumulators: int, cluster: int
+):
+    """Build the block-per-row kernel for long rows, each row split across the ``cluster``
+    CTAs of a thread-block cluster (1: one CTA a row)."""
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
+    span = _cluster_span(N, cluster, vec)
+    half = dtype in ("float16", "bfloat16")
 
     @tilelang.jit(out_idx=[1])
     def _func(threads: int):
+        fold2 = _make_fold2(op_kind, dtype)
+        extremum1 = tirx.op.Op.get("tl.min_nan" if op_kind == "argmin" else "tl.max_nan")
         num_warps = threads // WARP_LANES
-        iterations = (N + threads * num_accumulators - 1) // (threads * num_accumulators)
-        held = threads * FRAGMENT_ELEMS_PER_THREAD >= N
-        chunks = N // (threads * vec)
-        vector_run = held and N % (threads * vec) == 0
+        iterations = (span + threads * num_accumulators - 1) // (threads * num_accumulators)
+        held = threads * FRAGMENT_ELEMS_PER_THREAD >= span
+        chunks = ceil_div(span, threads * vec)
+        if cluster == 1:
+            vector_run = _holds_whole_vectors(N, threads, vec)
+        else:
+            vector_run = held and N % vec == 0
+        ragged = span % (threads * vec) != 0 or span * cluster != N
+        pairs = num_warps + (cluster if cluster > 1 else 0)
+        # Only a 16-bit run's winner is keyed: its first equal lane, or first NaN, keeps the
+        # key's order.
+        scan = vector_run and not ragged and half
+        run_len = chunks * vec
+        # Two folds halve the dependency chain of the packed min/max.
+        folds = 2
         ops = _make_pair_ops(N)
         key_of = _ordering_key(op_kind)
         block_reduce = _make_block_reduce(ops, num_warps, num_accumulators)
@@ -340,38 +444,87 @@ def _argreduce_cta_kernel(M: int, N: int, op_kind: str, dtype: str, num_accumula
             x: T.Tensor[(M, N), dtype],
             out: T.Tensor[(M,), "int64"],  # noqa: F821
         ):
-            with T.Kernel(M, threads=threads) as row:
+            with T.Kernel(M * cluster, threads=threads, cluster_dims=cluster) as cta:
                 tx = T.get_thread_binding()
-                warp_keys = T.alloc_shared((num_warps,), "int32")
-                warp_indices = T.alloc_shared((num_warps,), "int32")
+                row = cta // cluster
+                rank = cta % cluster
+                start = rank * span
+                # One buffer for the warp pairs and the cluster's pairs: a peer writes its pair
+                # while rank 0 still reduces its warps, so no slot may share their storage.
+                warp_keys = T.alloc_shared((pairs,), "int32")
+                warp_indices = T.alloc_shared((pairs,), "int32")
                 run = T.alloc_local((chunks * vec if vector_run else 1,), dtype)
+                live = T.alloc_local((chunks if vector_run and ragged else 1,), "bool")
                 # ``num_accumulators`` slots either way, so both paths share the block reduction below.
                 keys = T.alloc_local((num_accumulators,), "int32")
                 indices = T.alloc_local((num_accumulators,), "int32")
                 candidate = T.alloc_local((1,), "int32")
                 best_key = T.alloc_local((1,), "int32")
                 best_index = T.alloc_local((1,), "int32")
+                if scan:
+                    extremum = T.alloc_local((2 * folds,), dtype)
+                    winner = T.alloc_local((1,), dtype)
+                    first = T.alloc_local((1,), "int32")
                 ops.init_accumulators(keys, indices, num_accumulators)
+                if cluster > 1:
+                    # Peers write into rank 0 once it runs; their wait overlaps the scan.
+                    T.cluster_arrive_relaxed()
 
                 if vector_run:
+                    # Every load is issued before the first is consumed; a consume guarded
+                    # by the load's branch would hold each load back to its own use.
                     for c in T.unroll(chunks):
-                        load16(run, c * vec, x, (row, (c * threads + tx) * vec))
-                    # A thread's columns ascend through its run.
-                    for c in T.unroll(chunks):
-                        for v in T.unroll(vec):
-                            candidate[0] = key_of(run[c * vec + v])
-                            ops.advance(
-                                keys, indices, 0, candidate[0], (c * threads + tx) * vec + v
+                        offset = (c * threads + tx) * vec
+                        if ragged:
+                            live[c] = offset < span and start + offset < N
+                            if live[c]:
+                                load16(run, c * vec, x, (row, start + offset))
+                        else:
+                            load16(run, c * vec, x, (row, start + offset))
+                    if scan:
+                        for f in T.unroll(folds):
+                            extremum[T.Ramp(2 * f, 1, 2)] = run[T.Ramp(2 * f, 1, 2)]
+                        for p in T.unroll(folds, run_len // 2):
+                            fold2(extremum, 2 * (p % folds), run, 2 * p)
+                        for f in T.unroll(1, folds):
+                            fold2(extremum, 0, extremum, 2 * f)
+                        winner[0] = tirx.call_intrin(dtype, extremum1, extremum[0], extremum[1])
+                        # ``==`` holds for -0 == +0, as the key's order does.
+                        nan_winner = T.isnan(T.cast(winner[0], "float32"))
+                        first[0] = run_len
+                        for j in T.unroll(run_len):
+                            i = run_len - 1 - j
+                            match = T.if_then_else(
+                                nan_winner, T.isnan(T.cast(run[i], "float32")), run[i] == winner[0]
                             )
+                            first[0] = T.if_then_else(match, i, first[0])
+                        keys[0] = key_of(winner[0])
+                        indices[0] = (
+                            start + ((first[0] // vec) * threads + tx) * vec + first[0] % vec
+                        )
+                    else:
+                        # A thread's columns ascend through its run.
+                        for c in T.unroll(chunks):
+                            for v in T.unroll(vec):
+                                offset = (c * threads + tx) * vec
+                                candidate[0] = key_of(run[c * vec + v])
+                                if ragged:
+                                    # Branch-free; a dead lane's unloaded key is discarded here.
+                                    candidate[0] = T.if_then_else(
+                                        live[c], candidate[0], _IDENTITY_KEY
+                                    )
+                                ops.advance(keys, indices, 0, candidate[0], start + offset + v)
                 else:
                     for iteration in T.serial(iterations):
                         for accumulator in T.serial(num_accumulators):
-                            index = (
+                            offset = (
                                 iteration * threads * num_accumulators + accumulator * threads + tx
                             )
-                            if index < N:
-                                candidate[0] = key_of(x[row, index])
-                                ops.advance(keys, indices, accumulator, candidate[0], index)
+                            if start + offset < N and (cluster == 1 or offset < span):
+                                candidate[0] = key_of(x[row, start + offset])
+                                ops.advance(
+                                    keys, indices, accumulator, candidate[0], start + offset
+                                )
 
                 block_reduce(
                     keys,
@@ -382,8 +535,34 @@ def _argreduce_cta_kernel(M: int, N: int, op_kind: str, dtype: str, num_accumula
                     warp_indices,
                     tx,
                 )
-                if tx == 0:
-                    out[row] = T.cast(best_index[0], "int64")
+                if cluster == 1:
+                    if tx == 0:
+                        out[row] = T.cast(best_index[0], "int64")
+                else:
+                    slot = num_warps + rank
+                    T.cluster_wait()
+                    if tx == 0:
+                        warp_keys[slot] = best_key[0]
+                        warp_indices[slot] = best_index[0]
+                        if rank != 0:
+                            T.copy_cluster(
+                                warp_keys[slot : slot + 1], warp_keys[slot : slot + 1], dst_block=0
+                            )
+                            T.copy_cluster(
+                                warp_indices[slot : slot + 1],
+                                warp_indices[slot : slot + 1],
+                                dst_block=0,
+                            )
+                    T.cluster_sync()
+                    # Warp 0 of rank 0 merges whole: a shuffle needs every lane of the warp.
+                    if rank == 0 and tx < WARP_LANES:
+                        ops.set_identity(best_key, best_index, 0)
+                        if tx < cluster:
+                            best_key[0] = warp_keys[num_warps + tx]
+                            best_index[0] = warp_indices[num_warps + tx]
+                        ops.warp_reduce(best_key, best_index, cluster.bit_length() - 1, cluster)
+                        if tx == 0:
+                            out[row] = T.cast(best_index[0], "int64")
 
         return main
 
@@ -595,14 +774,14 @@ class ArgreduceKernel(_ArgreduceKernelBase):
     general = True
 
     def _program(self, call: ArgreduceCall) -> object:
-        self._cta = call.n >= 4096
+        self._cta = call.n >= _BLOCK_ROW
         self._sm_count = call.sm_count
         self._arch = call.arch
         self._threads_per_sm = call.threads_per_sm
         self._regs_per_sm = call.regs_per_sm
         if self._cta:
             return _argreduce_cta_kernel(
-                call.m, call.n, call.op_kind, self.dtype_str, self._NUM_ACCUMULATORS
+                call.m, call.n, call.op_kind, self.dtype_str, self._NUM_ACCUMULATORS, 1
             )
         return _argreduce_warp_kernel(
             call.m, call.n, call.op_kind, self.dtype_str, self._NUM_ACCUMULATORS
@@ -614,8 +793,7 @@ class ArgreduceKernel(_ArgreduceKernelBase):
             # Default to the register budget's width, at least 256 threads. Use eight 16-byte vectors
             # per thread only when that makes the launch resident in one wave, which the
             # default does not, and at least doubles the resident rows.
-            wanted = ceil_div(self.N, FRAGMENT_ELEMS_PER_THREAD)
-            wide = min(1024, max(256, _power_of_two_at_least(wanted)))
+            wide = _block_width(self.N)
             row_bytes = self.N * self.dtype.itemsize
             narrow = _power_of_two_at_least(ceil_div(row_bytes, 8 * VECTOR_ACCESS_BYTES))
             held, narrow_holds = self._rows_a_wave(wide), self._rows_a_wave(narrow)
@@ -653,6 +831,55 @@ class ArgreduceKernel(_ArgreduceKernelBase):
             block_m = max(1, target_threads // lanes)
             candidates.append({"block_m": block_m, "threads": block_m * lanes})
         return candidates
+
+    def _argreduce_rows(self, x: torch.Tensor) -> torch.Tensor:
+        return self.program(self._compile)(x)
+
+
+class ArgreduceClusterKernel(_ArgreduceKernelBase):
+    """Argmax/argmin of a few long rows, each split across the CTAs of one thread-block cluster
+    and merged in rank 0's shared memory, in one launch. Past ``spread_clusters`` rows, clusters
+    share SMs and the scan slows.
+    """
+
+    supported_archs: list[int] = sorted(MAX_CLUSTER_BLOCKS)
+    preferred_over = frozenset({"argreduce_split"})
+
+    @classmethod
+    def refusal(cls, call: ArgreduceCall) -> "str | None":
+        vec = VECTOR_ACCESS_BYTES // call.dtype.itemsize
+        cluster = MAX_CLUSTER_BLOCKS[call.arch]
+        longest = MAX_BLOCK_THREADS * FRAGMENT_ELEMS_PER_THREAD
+        if (
+            call.n < _BLOCK_ROW
+            or _cluster_span(call.n, cluster, vec) > longest
+            or _holds_whole_vectors(call.n, _block_width(call.n), vec)
+        ):
+            return (
+                f"splits rows of at least {_BLOCK_ROW} that one block cannot hold as whole "
+                f"vectors and whose {cluster} spans hold at most {longest} each, got {call.n}"
+            )
+        # Read last: the other conditions refuse most calls without querying the driver.
+        if call.m > call.spread_clusters:
+            return (
+                f"gives each of at most {call.spread_clusters} rows a cluster on SMs of its own, "
+                f"got {call.m}"
+            )
+        return super().refusal(call)
+
+    def _program(self, call: ArgreduceCall) -> object:
+        cluster = MAX_CLUSTER_BLOCKS[call.arch]
+        self._span = _cluster_span(call.n, cluster, VECTOR_ACCESS_BYTES // call.dtype.itemsize)
+        return _argreduce_cta_kernel(
+            call.m, call.n, call.op_kind, self.dtype_str, self._NUM_ACCUMULATORS, cluster
+        )
+
+    @property
+    def default_config(self) -> dict:
+        return {"threads": _block_width(self._span)}
+
+    def _candidates(self) -> list[dict]:
+        return [{"threads": t} for t in (64, 128, 256, 512, 1024)]
 
     def _argreduce_rows(self, x: torch.Tensor) -> torch.Tensor:
         return self.program(self._compile)(x)
@@ -735,6 +962,13 @@ class ArgreduceStridedKernel(_ArgreduceKernelBase):
 
     @property
     def default_config(self) -> dict:
+        # A thread that scans output pairs keeps a 16-byte vector's worth of pairs in flight
+        # at each axis position, one coalesced word a pair. The 128-thread width is measured,
+        # not derived.
+        if _scans_pairs(self.dtype_str, self.M, self.call.inner_stride):
+            narrow = 128
+            per_thread = VECTOR_ACCESS_BYTES // self.dtype.itemsize
+            return {"block_m": narrow * per_thread, "threads": narrow}
         # Two outputs a thread over 256 threads beat four over 128 while every block is
         # resident at once and the axis has four positions or more, or once each
         # output's walk reads 24 bytes or more.

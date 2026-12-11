@@ -2,6 +2,7 @@
 """Reduction kernels, one module per sub-category."""
 
 from tileops._kernels.reduction.argreduce import (
+    ArgreduceClusterKernel,
     ArgreduceKernel,
     ArgreduceSplitKernel,
     ArgreduceStridedKernel,
@@ -46,6 +47,7 @@ from tileops._kernels.reduction.softmax_warp_rows import SoftmaxWarpRowsKernel
 from tileops._kernels.reduction.vector_norm import VectorNormEdgeKernel, VectorNormKernel
 
 __all__: list[str] = [
+    "ArgreduceClusterKernel",
     "ArgreduceKernel",
     "ArgreduceSplitKernel",
     "ArgreduceStridedKernel",
