@@ -47,7 +47,6 @@ def _row_cases() -> list:
     ]
     for k in _OPS:
         cases += [
-            pytest.param(k, 2048, 4096, torch.bfloat16, marks=pytest.mark.full),
             pytest.param(k, 128, 300, torch.float16, marks=pytest.mark.full),
             # Regression: a block-per-row row within the register budget that does not
             # split into whole 16-byte vectors per thread failed to compile.
@@ -234,13 +233,13 @@ def test_argreduce_first_index_and_nan_semantics(op_kind: str) -> None:
     _check(op_kind, x, -1)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
 @pytest.mark.parametrize(
-    "m, n, dtype",
+    "m, n",
     [
-        pytest.param(64, 8192, torch.float16, marks=pytest.mark.smoke),
-        pytest.param(64, 8192, torch.bfloat16, marks=pytest.mark.smoke),
-        pytest.param(2048, 4096, torch.float16, marks=pytest.mark.full),
+        pytest.param(64, 8192, marks=pytest.mark.smoke),
+        pytest.param(2048, 4096, marks=pytest.mark.full),
     ],
 )
 def test_argreduce_scanned_run_semantics(op_kind: str, m: int, n: int, dtype: torch.dtype) -> None:
@@ -250,7 +249,7 @@ def test_argreduce_scanned_run_semantics(op_kind: str, m: int, n: int, dtype: to
     x[:13] = _order_rows(n, dtype)
     for row, chunks in enumerate((1, 2, 4, 8), start=13):
         x[row, n - n // chunks + 7] = float("nan")
-    _check(op_kind, x, -1)
+    check(ArgreduceCase(m, n, dtype, op_kind), _OPS[op_kind](dim=-1), x)
 
 
 @pytest.mark.parametrize("op_kind", ["argmax", "argmin"])
