@@ -107,6 +107,7 @@ class GatedResidual:
         self.cfg = cfg
         self.use_combine = use_combine
         self.hc_norm: torch.Tensor
+        self.mix_joint: torch.Tensor
         self.mix_down: torch.Tensor
         self.mix_up: torch.Tensor
         self.inject: torch.Tensor
@@ -363,7 +364,7 @@ class QwenAtten:
         self.keys.zero_()
         self.values.zero_()
 
-    def __call__(
+    def gated(
         self,
         ops: ModelOps,
         x: torch.Tensor,
@@ -419,6 +420,12 @@ class QwenAtten:
             cu_seqlens_k=cu_k,
         )
         gated = ops.mul(attended.flatten(1), ops.sigmoid(gate))
+        return gated, blocks
+
+    def __call__(
+        self, ops: ModelOps, x: torch.Tensor, step: Step
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        gated, blocks = self.gated(ops, x, step)
         return ops.gemm(gated, self.o_proj), blocks
 
 
@@ -428,6 +435,7 @@ class DecoderLayer:
     def __init__(
         self, cfg: Qwen3_8FlashNextConfig, layer_id: int, max_seq_len: int, device: torch.device
     ):
+        self.cfg = cfg
         self.layer_id = layer_id
         self.ple = PLE(cfg, device) if layer_id + 1 in cfg.ple_layer_ids else None
         self.mixer = (
@@ -449,6 +457,8 @@ class DecoderLayer:
     ) -> torch.Tensor:
         if self.ple is not None:
             h = ops.add(h, self.ple(ops, h, ids[0], step))
+        if ops.fused_decode and h.shape[0] == 1 and step.start_pos > 0:
+            return self.decode_fused(ops, h, step)
         x, injection = self.attn_residual.mix(ops, h)
         branch = self.mixer(ops, x, step)
         if isinstance(self.mixer, QwenAtten):
@@ -456,3 +466,48 @@ class DecoderLayer:
         h = self.attn_residual.combine(ops, h, branch, injection)
         x, injection = self.mlp_residual.mix(ops, h)
         return self.mlp_residual.combine(ops, h, self.mlp(ops, x), injection)
+
+    def decode_fused(self, ops: ModelOps, h: torch.Tensor, step: Step) -> torch.Tensor:
+        """Run the opt-in single-device decoder path with public fused operators."""
+        _check_call(h, self.cfg.hc_count * self.cfg.hidden_size, step)
+        residual = self.attn_residual
+        x, logits = ops.decode_mix(
+            h,
+            residual.hc_norm.view(self.cfg.hc_count, self.cfg.hidden_size),
+            residual.mix_joint,
+            residual.mix_up,
+        )
+        if isinstance(self.mixer, GatedDeltaNet):
+            gdn = self.mixer
+            branch = ops.decode_gdn(
+                x,
+                gdn.in_proj,
+                gdn.conv_weight,
+                gdn.conv_state,
+                gdn.state,
+                gdn.A_log,
+                gdn.dt_bias,
+                gdn.norm,
+            )
+            weight = gdn.out_proj
+        else:
+            branch, _ = self.mixer.gated(ops, x, step)
+            weight = self.mixer.o_proj
+        h = ops.decode_projection(branch, weight, h, logits)
+        residual = self.mlp_residual
+        x, logits = ops.decode_mix(
+            h,
+            residual.hc_norm.view(self.cfg.hc_count, self.cfg.hidden_size),
+            residual.mix_joint,
+            residual.mix_up,
+        )
+        moe = self.mlp
+        shared, routed = ops.moe(
+            x,
+            ops.gemm(x, moe.gate).float(),
+            moe.gate_up,
+            moe.down,
+            shared_w_gate_up=moe.shared_gate_up,
+            shared_w_down=moe.shared_down,
+        )
+        return ops.decode_merge(shared, routed, ops.gemm(x, moe.shared_gate), logits, h)

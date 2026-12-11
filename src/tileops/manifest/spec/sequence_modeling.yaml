@@ -323,3 +323,230 @@ NGramHashFwdOp:
   roofline:
     # Integer arithmetic only; the context rows the call reaches move.
     func: "tileops._perf.formulas.ngram_hash_roofline"
+
+GatedResidualMixFwdOp:
+  family: sequence_modeling
+  status: implemented
+  ref_api: workloads.sequence_modeling.gated_decode.GatedResidualMixWorkload.ref_program
+  signature:
+    forall:
+      B: Dim
+      S: Dim
+      D: Dim
+      R: Dim
+    inputs:
+      residual:
+        dtype: bfloat16
+        shape: '[B, S*D]'
+        contiguous: true
+      norm_weight:
+        dtype: bfloat16
+        shape: '[S, D]'
+        contiguous: true
+      joint_weight:
+        dtype: bfloat16
+        shape: '[R+S, S*D]'
+        contiguous: true
+      up_weight:
+        dtype: bfloat16
+        shape: '[S*D, R]'
+        contiguous: true
+    outputs:
+      mixed:
+        dtype: bfloat16
+        shape: '[B,D]'
+      logits:
+        dtype: bfloat16
+        shape: '[B,S]'
+    params:
+      eps:
+        type: float
+        default: 1.0e-06
+    shape_rules:
+    - B > 0
+    - S > 0
+    - D > 0
+    - R > 0
+    - eps > 0
+  workloads:
+  - B: 1
+    S: 4
+    D: 2560
+    R: 320
+    label: flash-next-decode
+  - {B: 1, S: 4, D: 2048, R: 192, label: decode-2048-r192}
+  - {B: 1, S: 4, D: 3072, R: 448, label: decode-3072-r448}
+  roofline:
+    flops: 2*B*((R+S)*S*D+S*D*R)+B*(8*S*D+4*R)
+GatedResidualProjectionFwdOp:
+  family: sequence_modeling
+  status: implemented
+  ref_api: workloads.sequence_modeling.gated_decode.GatedResidualProjectionWorkload.ref_program
+  signature:
+    forall:
+      B: Dim
+      S: Dim
+      D: Dim
+      K: Dim
+    inputs:
+      branch:
+        dtype: bfloat16
+        shape: '[B, K]'
+        contiguous: true
+      weight:
+        dtype: bfloat16
+        shape: '[D,K]'
+        contiguous: true
+      residual:
+        dtype: bfloat16
+        shape: '[B,S*D]'
+        contiguous: true
+      logits:
+        dtype: bfloat16
+        shape: '[B,S]'
+        contiguous: true
+    outputs:
+      output:
+        dtype: bfloat16
+        shape: '[B,S*D]'
+    shape_rules:
+    - B > 0
+    - S > 0
+    - D > 0
+    - K > 0
+  workloads:
+  - B: 1
+    S: 4
+    D: 2560
+    K: 6144
+    label: flash-next-decode
+  - {B: 1, S: 2, D: 2048, K: 3072, label: decode-2048-k3072}
+  - {B: 1, S: 4, D: 3072, K: 4096, label: decode-3072-k4096}
+  roofline:
+    flops: 2*B*D*K+4*B*S*D+5*B*S
+FusedGatedDeltaNetDecodeFwdOp:
+  family: sequence_modeling
+  status: implemented
+  ref_api: workloads.sequence_modeling.gated_decode.FusedGatedDeltaNetDecodeWorkload.ref_program
+  signature:
+    forall:
+      B: Dim
+      D: Dim
+      P: Dim
+      C: Dim
+      H: Dim
+      K: Dim
+    inputs:
+      x:
+        dtype: bfloat16
+        shape: '[B,D]'
+        contiguous: true
+      in_weight:
+        dtype: bfloat16
+        shape: '[P,D]'
+        contiguous: true
+      conv_weight:
+        dtype: bfloat16
+        shape: '[C,4]'
+        contiguous: true
+      conv_state:
+        dtype: bfloat16
+        shape: '[B,C,3]'
+        contiguous: true
+        mutated: true
+      state:
+        dtype: float32
+        shape: '[B,H,K,K]'
+        contiguous: true
+        mutated: true
+      a_log:
+        dtype: float32
+        shape: '[H]'
+        contiguous: true
+      dt_bias:
+        dtype: float32
+        shape: '[H]'
+        contiguous: true
+      norm_weight:
+        dtype: bfloat16
+        shape: '[H*K]'
+        contiguous: true
+    outputs:
+      output:
+        dtype: bfloat16
+        shape: '[B,H*K]'
+    params:
+      eps:
+        type: float
+        default: 1.0e-06
+    shape_rules:
+    - B > 0
+    - D > 0
+    - P > 0
+    - C > 0
+    - H > 0
+    - K > 0
+    - eps > 0
+    - P == C + H*K + 2*H
+    - C > H*K
+    - (C-H*K) % (2*K) == 0
+    - H % ((C-H*K) // (2*K)) == 0
+  workloads:
+  - B: 1
+    D: 2560
+    P: 16480
+    C: 10240
+    H: 48
+    K: 128
+    label: flash-next-decode
+  - {B: 1, D: 2048, P: 8240, C: 5120, H: 24, K: 128, label: decode-h24-g3}
+  - {B: 1, D: 3072, P: 12352, C: 8192, H: 32, K: 128, label: decode-h32-g2}
+  roofline:
+    flops: 2*B*D*P+8*B*C+7*B*H*K*K+20*B*H*K
+MoEResidualMergeFwdOp:
+  family: sequence_modeling
+  status: implemented
+  ref_api: workloads.sequence_modeling.gated_decode.MoEResidualMergeWorkload.ref_program
+  signature:
+    forall:
+      B: Dim
+      S: Dim
+      D: Dim
+    inputs:
+      shared:
+        dtype: bfloat16
+        shape: '[B,D]'
+        contiguous: true
+      routed:
+        dtype: bfloat16
+        shape: '[B,D]'
+        contiguous: true
+      shared_logit:
+        dtype: bfloat16
+        shape: '[B,1]'
+        contiguous: true
+      logits:
+        dtype: bfloat16
+        shape: '[B,S]'
+        contiguous: true
+      residual:
+        dtype: bfloat16
+        shape: '[B,S*D]'
+        contiguous: true
+    outputs:
+      output:
+        dtype: bfloat16
+        shape: '[B,S*D]'
+    shape_rules:
+    - B > 0
+    - S > 0
+    - D > 0
+  workloads:
+  - B: 1
+    S: 4
+    D: 2560
+    label: flash-next-decode
+  - {B: 1, S: 2, D: 2048, label: decode-2048-s2}
+  - {B: 1, S: 8, D: 3072, label: decode-3072-s8}
+  roofline:
+    flops: B*(3*D+3*S*D+5*S+5)

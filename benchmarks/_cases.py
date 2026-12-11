@@ -20,6 +20,7 @@ from workloads.linear_attention.deltanet import DeltaNetChunkwiseCall
 from workloads.linear_attention.gla import GLAChunkwiseCall
 from workloads.mamba import conv_state_result, ssd_decode_result
 from workloads.norm import batch_norm_forward_result, fused_qk_norm_rope_result
+from workloads.sequence_modeling.gated_decode import gated_delta_net_result
 from workloads.sequence_modeling.ngram_hash import ngram_hash_result
 
 __all__ = ["Entry", "default_binder", "entry", "static_weight"]
@@ -131,6 +132,11 @@ def _state_pool_binder(op: Any, case: Any) -> Implementation:
 def _ssd_decode_binder(op: Any, case: Any) -> Implementation:
     """The op on a private copy of the recurrent state it updates, returning output and state."""
     return private_inputs(lambda *args: ssd_decode_result(op, *args), case.inputs, 5)
+
+
+def _gated_delta_net_decode_binder(op: Any, case: Any) -> Implementation:
+    """The op on private convolution and recurrent states, exposing both updates."""
+    return private_inputs(lambda *args: gated_delta_net_result(op, *args), case.inputs, 3, 4)
 
 
 def _conv_state_binder(op: Any, case: Any) -> Implementation:
@@ -247,4 +253,6 @@ ENTRIES = {
     # rope
     "RoPECosSinFwdOp": Entry(binder=_rope_cos_sin),
     "RoPEFwdOp": Entry(binder=_rope_positions),
+    # sequence modeling
+    "FusedGatedDeltaNetDecodeFwdOp": Entry(binder=_gated_delta_net_decode_binder),
 }

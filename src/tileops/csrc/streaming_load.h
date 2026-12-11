@@ -19,6 +19,17 @@ __device__ __forceinline__ void load16_evict_first(void* dst, const void* src) {
   __builtin_memcpy(dst, &v, 16);
 }
 
+// Read-only, non-coherent variant with an L2 evict-first hint.
+__device__ __forceinline__ void load16_nc_evict_first(void* dst,
+                                                      const void* src) {
+  const uint64_t policy = l2_policy_evict_first();
+  uint4 v;
+  asm volatile("ld.global.nc.L2::cache_hint.v4.b32 {%0, %1, %2, %3}, [%4], %5;"
+               : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
+               : "l"(src), "l"(policy));
+  __builtin_memcpy(dst, &v, 16);
+}
+
 // Loads one element of read-once global memory, evict-first in L2. Not
 // volatile: the source is read-only for the kernel. T is 4 or 2 bytes wide.
 template <typename T>

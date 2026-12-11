@@ -1,0 +1,36 @@
+"""Gated decoder fusions against their torch compositions."""
+
+import pytest
+
+from benchmarks import api as bench
+from benchmarks.baselines import private_inputs
+from tileops.sequence_modeling import (
+    FusedGatedDeltaNetDecodeFwdOp,
+    GatedResidualMixFwdOp,
+    GatedResidualProjectionFwdOp,
+    MoEResidualMergeFwdOp,
+)
+
+
+@pytest.mark.parametrize("case", bench.cases(GatedResidualMixFwdOp))
+def test_gated_residual_mix_bench(case):
+    bench.Runner(GatedResidualMixFwdOp(**case.arguments), case).compare({"torch": case.torch})
+
+
+@pytest.mark.parametrize("case", bench.cases(GatedResidualProjectionFwdOp))
+def test_gated_residual_projection_bench(case):
+    bench.Runner(GatedResidualProjectionFwdOp(**case.arguments), case).compare(
+        {"torch": case.torch}
+    )
+
+
+@pytest.mark.parametrize("case", bench.cases(MoEResidualMergeFwdOp))
+def test_moe_residual_merge_bench(case):
+    bench.Runner(MoEResidualMergeFwdOp(**case.arguments), case).compare({"torch": case.torch})
+
+
+@pytest.mark.parametrize("case", bench.cases(FusedGatedDeltaNetDecodeFwdOp))
+def test_fused_gated_delta_net_decode_bench(case):
+    bench.Runner(FusedGatedDeltaNetDecodeFwdOp(**case.arguments), case).compare(
+        {"torch": private_inputs(case.torch, case.inputs, 3, 4)}
+    )
