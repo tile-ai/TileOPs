@@ -237,10 +237,11 @@ class QwenAttenIndexer:
         if self.block_keys.shape[0]:
             scores = ops.index_scores(q[None], self.block_keys[None], starts, ends)
             logits = ops.div(scores, self.score_divisor)
-            chosen = ops.topk(logits[..., None], starts, ends).view(1, topk)
-        else:
-            chosen = torch.full((1, topk), -1, dtype=torch.int32, device=qk.device)
-        return torch.cat((chosen, tail), dim=-1)
+            return ops.topk(logits[..., None], starts, ends, tail=tail).view(1, topk + 1)
+        # The cache cannot hold even one complete block.
+        selected = tail.new_full((1, topk + 1), -1)
+        selected[:, -1:] = tail
+        return selected
 
     def __call__(self, ops: ModelOps, qk: torch.Tensor, step: Step) -> torch.Tensor:
         """Select blocks for the projected queries and key, ``qk`` [T, (heads + 1) * dim]."""

@@ -158,9 +158,22 @@ def test_topk_select_bench(case) -> None:
         "torch": case.reference,
         TORCH_COMPILE_TAG: compiled_reference(case.reference),
     }
+    # The external selectors return only top-k; include their tail concatenation in timing.
+    tail = inputs[4]
+
+    def with_tail(fn):
+        if fn is None or tail is None:
+            return fn
+
+        def appended(*args):
+            indices = fn(*args)
+            return torch.cat((indices, tail[:, :, None, None].expand(*indices.shape[:-1], 1)), -1)
+
+        return appended
+
     adapters = (
-        (FLASHINFER_TAG, _flashinfer_topk(case.workload, *inputs[1:4])),
-        (VLLM_TAG, _offset(_vllm_topk(case.workload, inputs[1], inputs[2]), inputs[3])),
+        (FLASHINFER_TAG, with_tail(_flashinfer_topk(case.workload, *inputs[1:4]))),
+        (VLLM_TAG, with_tail(_offset(_vllm_topk(case.workload, inputs[1], inputs[2]), inputs[3]))),
     )
     for tag, fn in adapters:
         if fn is not None:
