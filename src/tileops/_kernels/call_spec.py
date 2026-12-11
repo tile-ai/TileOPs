@@ -98,8 +98,7 @@ class CallSpec:
         default=_DeviceFact("smem_per_sm"), compare=False, kw_only=True
     )
     l2_bytes: int = dataclasses.field(default=_DeviceFact("l2_bytes"), compare=False, kw_only=True)
-    # Clusters of the architecture's largest size (``MAX_CLUSTER_BLOCKS``) the device runs at
-    # once with one block per SM; 0 without clusters.
+    # Clusters of ``MAX_CLUSTER_BLOCKS`` blocks the device runs at once, one block an SM.
     spread_clusters: int = dataclasses.field(
         default=_DeviceFact("spread_clusters", alone=True), compare=False, repr=False, kw_only=True
     )

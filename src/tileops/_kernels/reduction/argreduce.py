@@ -427,7 +427,6 @@ def _argreduce_cta_kernel(
             vector_run = _holds_whole_vectors(N, threads, vec)
         else:
             vector_run = held and N % vec == 0
-        # Vectors past the span or the row: a partial last chunk, or a span the row ends in.
         ragged = span % (threads * vec) != 0 or span * cluster != N
         pairs = num_warps + (cluster if cluster > 1 else 0)
         # Only a 16-bit run's winner is keyed: its first equal lane, or first NaN, keeps the
