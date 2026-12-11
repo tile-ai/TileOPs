@@ -176,10 +176,11 @@ def test_strided_stage_with_a_partial_last_step() -> None:
 
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-def test_strided_stage_16bit_one_output_a_thread() -> None:
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_strided_stage_16bit_one_output_a_thread(dtype: torch.dtype) -> None:
     """One output a thread leaves no pair to scan, so a 16-bit call stages its tile; three axis
     positions leave the one staging step partial."""
-    x = torch.randn(3, 8, 256, dtype=torch.float16, device=run_device())
+    x = torch.randn(3, 8, 256, dtype=dtype, device=run_device())
     for op_kind, op_cls in _OPS.items():
         call = ArgreduceCall(
             shape=tuple(x.shape), axes=(0,), dtype=x.dtype, op_kind=op_kind, device=x.device
