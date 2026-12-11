@@ -253,8 +253,10 @@ def test_staged_tight_pre_post_round_trip(dtype: torch.dtype) -> None:
         pytest.param(32, 8, 128, 7168, marks=pytest.mark.full),
         # A partial last scan block, and a row narrower than one eight-element copy.
         pytest.param(513, 8, 64, 7, marks=pytest.mark.full),
-        # One scan program, three routes a token over three blocks.
+        # No scan: the gather ranks the routes, three a token over three blocks.
         pytest.param(5, 3, 4, 24, marks=pytest.mark.full),
+        # No scan, at the most routes the gather ranks, sixteen of them an expert.
+        pytest.param(16, 8, 8, 4096, marks=pytest.mark.full),
     ],
 )
 def test_staged_tight_optimized_shapes_round_trip(
@@ -292,13 +294,15 @@ def test_staged_tight_optimized_shapes_round_trip(
     "tokens,some",
     [
         pytest.param(
-            5, ["hidden_scales", "topk_weights"], marks=pytest.mark.smoke, id="one-scan-program"
+            5, ["hidden_scales", "topk_weights"], marks=pytest.mark.smoke, id="ranked-in-gather"
         ),
         pytest.param(
             700, ["hidden_scales", "topk_weights"], marks=pytest.mark.full, id="three-scan-programs"
         ),
-        pytest.param(5, ["hidden_scales"], marks=pytest.mark.full, id="scales-alone"),
-        pytest.param(5, ["topk_weights"], marks=pytest.mark.full, id="weights-alone"),
+        pytest.param(5, ["hidden_scales"], marks=pytest.mark.full, id="ranked-scales-alone"),
+        pytest.param(5, ["topk_weights"], marks=pytest.mark.full, id="ranked-weights-alone"),
+        pytest.param(700, ["hidden_scales"], marks=pytest.mark.full, id="scanned-scales-alone"),
+        pytest.param(700, ["topk_weights"], marks=pytest.mark.full, id="scanned-weights-alone"),
     ],
 )
 def test_tight_pre_permute_carries_scales_and_weights(tokens: int, some: list[str]) -> None:

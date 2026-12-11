@@ -363,6 +363,9 @@ MoEPrePermuteWithScalesFwdOp:
   # and the routing weights the routed SwiGLU applies, at a decode token and a 4096-token prefill.
   - {T: 1, H: 4096, K: 6, G: 32, num_local_experts: 256, some: [hidden_scales, topk_weights], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float8_e4m3fn, S: float8_e8m0fnu}], label: dsv4-flash-t1}
   - {T: 4096, H: 4096, K: 6, G: 32, num_local_experts: 256, some: [hidden_scales, topk_weights], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float8_e4m3fn, S: float8_e8m0fnu}], label: dsv4-flash-t4096}
+  # GLM-5.3-Flash: FP8 rows of hidden 4096 under 1x128 float32 scales, top 8 of 288 experts,
+  # at a decode token.
+  - {T: 1, H: 4096, K: 8, G: 32, num_local_experts: 288, some: [hidden_scales], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float8_e4m3fn, S: float32}], label: glm-5.3-flash-t1}
   roofline:
     # A gather: no arithmetic.
     flops: "0"
