@@ -1,7 +1,7 @@
 import bisect
 import itertools
 import math
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 import torch
 
@@ -265,9 +265,13 @@ def ref_moe_grouped_gemm(
     out_dtype: torch.dtype | None = None,
     activation: str | None = None,
     bias: torch.Tensor | None = None,
+    expert_weight: Callable[[int], torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """``out[rows of g] = a[rows of g] @ b[g]^T + bias[g]`` in fp32 per expert; other rows are
     zero.
+
+    ``expert_weight(g)``, when given, is expert ``g``'s float32 weight in place of
+    ``b[g].float()``. A quantized reference dequantizes one expert at a time this way.
 
     With ``activation``, ``b`` and ``bias`` hold gate and up along ``N`` in the order the
     activation reads (:func:`gated_activation`) and the result is the gated activation, half
@@ -278,7 +282,8 @@ def ref_moe_grouped_gemm(
     out = torch.zeros(*a.shape[:-1], n, dtype=torch.float32, device=a.device)
 
     def product(rows: torch.Tensor, g: int) -> torch.Tensor:
-        result = rows.float() @ b[g].float().T
+        weight = b[g].float() if expert_weight is None else expert_weight(g)
+        result = rows.float() @ weight.T
         return result if bias is None else result + bias[g].float()
 
     meta = layout_metadata.tolist()
@@ -310,8 +315,13 @@ def ref_moe_grouped_gemm_mxfp4(
     ``a`` under its per-128 scales and the e2m1 pairs of ``b`` under their per-32 scales,
     rounded once to bfloat16 (DeepSeek-V4-Flash ``inference/kernel.py`` ``fp4_gemm``)."""
     a_f = a.float() * a_scale.float().repeat_interleave(128, dim=-1)
-    b_f = unpack_e2m1(b) * b_scale.float().repeat_interleave(32, dim=-1)
-    return ref_moe_grouped_gemm(a_f, b_f, layout_metadata, layout, torch.bfloat16)
+
+    def expert_weight(g: int) -> torch.Tensor:
+        return unpack_e2m1(b[g]) * b_scale[g].float().repeat_interleave(32, dim=-1)
+
+    return ref_moe_grouped_gemm(
+        a_f, b, layout_metadata, layout, torch.bfloat16, expert_weight=expert_weight
+    )
 
 
 class MoEGroupedGEMMWorkload(CallWorkload):
@@ -390,9 +400,18 @@ class MoEGroupedGEMMFP8Workload(CallWorkload):
     ) -> torch.Tensor:
         """Grouped GEMM over operands dequantized in fp32 under their block scales."""
         a_f = a.float() * a_scale.repeat_interleave(128, dim=-1)
-        b_f = b.float() * b_scale.repeat_interleave(128, dim=1).repeat_interleave(128, dim=2)
+
+        def expert_weight(g: int) -> torch.Tensor:
+            scale = b_scale[g].repeat_interleave(128, dim=0).repeat_interleave(128, dim=1)
+            return b[g].float() * scale
+
         return ref_moe_grouped_gemm(
-            a_f, b_f, layout_metadata, self.call.params["layout"], torch.bfloat16
+            a_f,
+            b,
+            layout_metadata,
+            self.call.params["layout"],
+            torch.bfloat16,
+            expert_weight=expert_weight,
         )
 
     def verification(self, *inputs):
