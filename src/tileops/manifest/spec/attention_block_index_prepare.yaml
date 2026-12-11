@@ -1,0 +1,34 @@
+BlockIndexPrepareFwdOp:
+  family: attention
+  status: implemented
+  ref_api: transformers.models.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextQSAIndexer.forward
+  signature:
+    forall: {B: Dim, H: Dim, D: Dim, C: Dim, N: Dim, P: Dim, R: Dim, position: Dim, W: "DType[float16 | bfloat16 | float32]"}
+    params:
+      eps: {type: float, default: 1.0e-6}
+    inputs:
+      q: {dtype: bfloat16, shape: "[B, H, D]"}
+      raw_key: {dtype: bfloat16, shape: "[B, D]"}
+      q_weight: {dtype: bfloat16, shape: "[D]"}
+      k_weight: {dtype: bfloat16, shape: "[D]"}
+      positions: {dtype: int64, shape: "[B]", values: "full((B,), position)", requires: ["in_range(0, P)", "in_range(0, C * (N + 1) - 1)"]}
+      cos_sin: {dtype: W, shape: "[P, R]"}
+      raw_ring: {dtype: bfloat16, shape: "[B, C, D]", mutated: true, contiguous: true}
+      block_keys: {dtype: bfloat16, shape: "[B, N, D]", mutated: true, contiguous: true}
+    outputs:
+      query: {dtype: bfloat16, shape: "[B, H, D]"}
+      starts: {dtype: int32, shape: "[B, 1]"}
+      ends: {dtype: int32, shape: "[B, 1]"}
+      tail: {dtype: int32, shape: "[B, 1]"}
+    shape_rules:
+    - "B > 0 and H > 0 and D > 0 and C > 0 and P > 0"
+    - "0 < R and R <= D and R % 2 == 0"
+    - "eps > 0"
+    - "N < 2147483647"
+  workloads:
+  - {B: 1, H: 4, D: 128, C: 4, N: 1032, P: 4128, R: 64, position: 512, dtype_cases: [{W: float32}, {W: bfloat16}], label: decode-open-block}
+  - {B: 1, H: 4, D: 128, C: 4, N: 1032, P: 4128, R: 64, position: 4095, dtype_cases: [{W: float32}, {W: bfloat16}], label: decode-closing-block}
+  - {B: 4, H: 4, D: 128, C: 4, N: 129, P: 516, R: 64, position: 511, dtype_cases: [{W: float32}, {W: bfloat16}], label: decode-batch4}
+  - {B: 2, H: 3, D: 128, C: 4, N: 7, P: 32, R: 32, position: 3, dtype_cases: [{W: float32}, {W: bfloat16}], label: decode-small-cache}
+  roofline:
+    func: tileops._perf.formulas.block_index_prepare_roofline

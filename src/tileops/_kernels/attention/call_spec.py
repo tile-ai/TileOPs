@@ -16,6 +16,8 @@ from tileops._kernels.kernel_base import KernelInterface
 __all__ = [
     "ATTENTION_DTYPES",
     "AttentionCall",
+    "BlockIndexPrepareCall",
+    "BlockIndexPrepareFwdInterface",
     "DSADecodeCall",
     "DSAPagedCall",
     "DSAPagedFwdInterface",
@@ -1461,4 +1463,30 @@ class TopKSelectFwdInterface(KernelInterface):
         Returns:
             A new contiguous ``(call.batch, call.seq_len, call.kv_group, call.topk)`` tensor
             in ``call.out_dtype`` on ``call.device``.
+        """
+
+
+@dataclasses.dataclass(frozen=True)
+class BlockIndexPrepareCall(CallSpec):
+    """Static head geometry; batch, cache capacity and device positions remain dynamic."""
+
+    heads: int = 4
+    dim: int = 128
+    ratio: int = 4
+    table_dtype: torch.dtype = torch.float32
+    rotary_dim: int = 64
+    eps: float = 1e-6
+
+
+class BlockIndexPrepareFwdInterface(KernelInterface):
+    """Prepare queries and completed block keys in place, with fixed-shape device bounds."""
+
+    request = BlockIndexPrepareCall
+
+    @abstractmethod
+    def forward(self, q, raw_key, q_weight, k_weight, positions, cos_sin, raw_ring, block_keys):
+        """All inputs are contiguous on call.device. BF16 q [B,H,D], raw_key [B,D],
+        weights [D], raw_ring [B,C,D], block_keys [B,N,D]; int64 positions [B] and
+        cos_sin [P,R] in call.table_dtype. Mutate only raw_ring and block_keys. Return BF16 q [B,H,D]
+        and int32 starts, ends, tail, each [B,1], with the public op's rounding contract.
         """

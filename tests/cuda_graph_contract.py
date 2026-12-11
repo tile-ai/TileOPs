@@ -12,6 +12,7 @@ QUALIFIED_OPS = frozenset(
     {
         "ArgmaxFwdOp",
         "BMMFwdOp",
+        "BlockIndexPrepareFwdOp",
         "BMMW8A16FwdOp",
         "CausalConv1dFwdOp",
         "CausalConv1dUpdateFwdOp",

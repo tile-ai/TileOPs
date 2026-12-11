@@ -2,7 +2,7 @@
 
 Each function returns a ``(flops, bytes)`` tuple of ints, the shape of
 ``Op.eval_roofline(self) -> tuple[int, int]``. A manifest ``roofline.func`` takes the checked
-call (``docs/design/roofline.md`` § Formula Modes).
+call (``docs/design/roofline.md`` 搂 Formula Modes).
 
 These are referenced from ``src/tileops/manifest/`` via the ``roofline.func``
 field.
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "adaptive_pool2d_roofline",
+    "block_index_prepare_roofline",
     "conv_roofline",
     "dsa_decode_roofline",
     "dsa_distinct_kv_rows",
@@ -1535,3 +1536,27 @@ def top_k_top_p_mask_roofline(call: CallView) -> tuple[int, int]:
         for k in call.metadata_values("top_k")
     )
     return flops, _call_bytes(call)
+
+
+def block_index_prepare_roofline(call: CallView) -> tuple[int, int]:
+    """Count active norm/rotary rows and only cache/table rows this token reaches.
+
+    Per normalized row: square, sum, reciprocal scale, epsilon, rsqrt, two multiplies,
+    and the zero-centered weight addition. RoPE costs three operations per rotated value.
+    Each closing block also sums and scales C raw keys. Metadata integer math is excluded.
+    """
+    i = call.indices
+    b, h, d, c, r = (i[k] for k in ("B", "H", "D", "C", "R"))
+    pos = call.metadata_values("positions")
+    closing = sum((p + 1) % c == 0 for p in pos)
+    rows = b * h + closing
+    flops = rows * (5 * d + 2 + 3 * r) + closing * c * d
+    table_rows = set(pos) | {p - c + 1 for p in pos if (p + 1) % c == 0}
+    moved = 2 * (2 * b * h * d + 2 * b * d + closing * c * d)
+    moved += (
+        2 * d * (1 + bool(closing))
+        + _elem_bytes(call, "cos_sin") * len(table_rows) * r
+        + 8 * b
+        + 12 * b
+    )
+    return flops, moved

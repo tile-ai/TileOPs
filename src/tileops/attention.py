@@ -1,6 +1,7 @@
 """The attention ops, at the public path ``tileops.attention``."""
 
 from tileops._ops.attention import (
+    BlockIndexPrepareFwdOp,
     DSADenseFwdOp,
     DSAPagedFwdOp,
     FP8LightningIndexerFwdOp,
@@ -29,6 +30,7 @@ from tileops._ops.attention import (
 )
 
 __all__ = [
+    "BlockIndexPrepareFwdOp",
     "DSADenseFwdOp",
     "DSAPagedFwdOp",
     "FP8LightningIndexQueryFwdOp",

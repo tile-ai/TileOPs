@@ -213,9 +213,12 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps):
                 check_within_rounding(
                     [ours], *([getattr(s, name)[0]] for s in states), f"attention {name}"
                 )
+            ratio = layer.mixer.cfg.indexer_compress_ratio
+            kept = min(start, ratio)
+            slots = torch.arange(start - kept, start, device=layer.mixer.keys.device) % ratio
             check_within_rounding(
-                [layer.mixer.indexer.raw_keys[:start]],
-                *([s.indexer_keys[0]] for s in states),
+                [layer.mixer.indexer.raw_keys[slots]],
+                *([s.indexer_keys[0, -kept:]] for s in states),
                 "indexer raw keys",
             )
         if layer.ple is not None:
