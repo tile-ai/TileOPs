@@ -1,5 +1,4 @@
 import functools
-from pathlib import Path
 from typing import NamedTuple
 
 import torch
@@ -98,78 +97,55 @@ def _device_facts(index: int) -> CudaFacts:
     )
 
 
+# An empty kernel for the cluster occupancy query, as PTX the driver compiles for any arch
+# with clusters.
+_EMPTY_PTX = b".version 7.8\n.target sm_90\n.address_size 64\n.visible .entry spread() { ret; }\0"
+
+
 @functools.cache
 def cluster_spread(index: int, blocks: int, smem_budget: int) -> int:
     """Clusters of *blocks* blocks CUDA device *index* runs at once with one block per SM, or 0
-    when the query fails. A cluster stays in one GPC, so a cluster past this count shares SMs.
+    when the query fails or the device runs no cluster that large. A cluster stays in one GPC,
+    so a cluster past this count shares SMs.
 
-    The query reads a stand-in kernel that takes *smem_budget* bytes a block: a cluster kernel's
-    own footprint would let clusters share SMs, which is what the count excludes.
+    The query reads an empty kernel that takes *smem_budget* bytes a block, so no two of its
+    blocks share an SM.
     """
     try:
-        from cuda.bindings import driver, nvrtc
+        from cuda.bindings import driver
     except ImportError:
         return 0
 
-    from tileops._csrc import csrc_path
-    from tileops._kernels.constants import WARP_LANES
-
     def checked(result):
         status, *values = result
-        if status not in (driver.CUresult.CUDA_SUCCESS, nvrtc.nvrtcResult.NVRTC_SUCCESS):
-            raise RuntimeError(f"cluster occupancy query on device {index} failed: {status}")
-        return values[0] if len(values) == 1 else values
+        if status != driver.CUresult.CUDA_SUCCESS:
+            raise RuntimeError(status)
+        return values[0] if values else None
 
+    attribute = driver.CUfunction_attribute
     try:
-        major, minor = torch.cuda.get_device_capability(index)
-        source = Path(csrc_path("cluster_spread.h")).read_bytes()
-        program = checked(nvrtc.nvrtcCreateProgram(source, b"spread.cu", 0, [], []))
-        try:
-            arch = f"--gpu-architecture=sm_{major}{minor}".encode()
-            checked(nvrtc.nvrtcCompileProgram(program, 1, [arch]))
-            cubin = bytes(checked(nvrtc.nvrtcGetCUBINSize(program)))
-            checked(nvrtc.nvrtcGetCUBIN(program, cubin))
-        finally:
-            nvrtc.nvrtcDestroyProgram(program)
-        device = checked(driver.cuDeviceGet(index))
-        context = checked(driver.cuDevicePrimaryCtxRetain(device))
-        checked(driver.cuCtxPushCurrent(context))
-        try:
-            module = checked(driver.cuModuleLoadData(cubin))
+        with torch.cuda.device(index):
+            torch.cuda.synchronize()  # makes the device's primary context current
+            module = checked(driver.cuModuleLoadData(_EMPTY_PTX))
             try:
                 function = checked(driver.cuModuleGetFunction(module, b"spread"))
-                attribute = driver.CUfunction_attribute
-                checked(
-                    driver.cuFuncSetAttribute(
-                        function, attribute.CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED, 1
-                    )
-                )
-                checked(
-                    driver.cuFuncSetAttribute(
-                        function,
-                        attribute.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-                        smem_budget,
-                    )
-                )
+                for name, value in (
+                    (attribute.CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED, 1),
+                    (attribute.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem_budget),
+                ):
+                    checked(driver.cuFuncSetAttribute(function, name, value))
                 config = driver.CUlaunchConfig()
                 config.gridDimX, config.gridDimY, config.gridDimZ = blocks, 1, 1
-                config.blockDimX, config.blockDimY, config.blockDimZ = WARP_LANES, 1, 1
+                config.blockDimX, config.blockDimY, config.blockDimZ = 32, 1, 1
                 config.sharedMemBytes = smem_budget
-                # A device configuration (MIG, for one) may support no cluster that large.
-                if checked(driver.cuOccupancyMaxPotentialClusterSize(function, config)) < blocks:
-                    return 0
                 cluster = driver.CUlaunchAttribute()
                 cluster.id = driver.CUlaunchAttributeID.CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION
                 cluster.value.clusterDim.x = blocks
-                cluster.value.clusterDim.y = 1
-                cluster.value.clusterDim.z = 1
+                cluster.value.clusterDim.y = cluster.value.clusterDim.z = 1
                 config.attrs, config.numAttrs = [cluster], 1
                 return checked(driver.cuOccupancyMaxActiveClusters(function, config))
             finally:
                 driver.cuModuleUnload(module)
-        finally:
-            driver.cuCtxPopCurrent()
-            driver.cuDevicePrimaryCtxRelease(device)
     except RuntimeError:
         return 0
 

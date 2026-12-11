@@ -106,6 +106,20 @@ def _ordering_key(op_kind: str):
 _IDENTITY_KEY = T.int32(-(2**31))
 
 
+def _make_fold2(op_kind: str, dtype: str):
+    """``fold2(acc, a, src, b)``: the NaN-propagating min/max of the 16-bit pairs at
+    ``acc[a]`` and ``src[b]``, into ``acc[a]``."""
+    extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
+
+    @T.macro
+    def fold2(acc, a, src, b):
+        acc[T.Ramp(a, 1, 2)] = tirx.call_intrin(
+            f"{dtype}x2", extremum2, acc[T.Ramp(a, 1, 2)], src[T.Ramp(b, 1, 2)]
+        )
+
+    return fold2
+
+
 class _PairOps(NamedTuple):
     set_identity: object
     init_accumulators: object
@@ -273,17 +287,15 @@ def _argreduce_output_kernel(
 ):
     """Build the output-parallel kernel for a contiguous non-last-axis reduction: a thread takes
     outputs and walks the strided axis, so adjacent threads read adjacent addresses with no
-    transpose. Where ``_scans_pairs`` holds and a thread takes an even count of outputs, it
-    takes adjacent output pairs and reads each pair as one word; otherwise it takes every ``threads``-th output of a block's ``block_m``, and where the
-    span is one contiguous run of each axis position, it is staged in shared memory first in
-    16-byte vectors.
+    transpose. Where the span is one contiguous run of each axis position, it is staged in
+    shared memory first in 16-byte vectors.
     """
     elem_bytes = getattr(torch, dtype).itemsize
     vec = VECTOR_ACCESS_BYTES // elem_bytes
 
     @tilelang.jit(out_idx=[1])
     def _func(block_m: int, threads: int):
-        extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
+        fold2 = _make_fold2(op_kind, dtype)
         ops = _make_pair_ops(N)
         key_of = _ordering_key(op_kind)
         per_thread = max(1, block_m // threads)
@@ -296,9 +308,8 @@ def _argreduce_output_kernel(
             and N * span * elem_bytes <= STATIC_SHARED_BYTES
         )
         row_vectors = span // vec
-        # A 16-bit float thread takes adjacent output pairs, one word an axis position, and folds
-        # them with the packed NaN-propagating min/max: no key, as no other thread merges its
-        # pairs.
+        # Adjacent 16-bit outputs, one word a position, folded unkeyed: no other thread merges
+        # a thread's pairs.
         pairs = _scans_pairs(dtype, M, inner_stride) and per_thread % 2 == 0
 
         @T.prim_func
@@ -322,13 +333,7 @@ def _argreduce_output_kernel(
                                     words[index * 2 + lane] = x[base + index * inner_stride + lane]
                             extremum[T.Ramp(0, 1, 2)] = words[T.Ramp(0, 1, 2)]
                             for index in T.unroll(1, N):
-                                extremum[T.Ramp(0, 1, 2)] = tirx.call_intrin(
-                                    f"{dtype}x2",
-                                    extremum2,
-                                    extremum[T.Ramp(0, 1, 2)],
-                                    words[T.Ramp(index * 2, 1, 2)],
-                                )
-                            # Each lane's first position equal to its extremum, or its first NaN.
+                                fold2(extremum, 0, words, index * 2)
                             for lane in T.unroll(2):
                                 first[lane] = N
                                 nan_winner = T.isnan(T.cast(extremum[lane], "float32"))
@@ -412,8 +417,7 @@ def _argreduce_cta_kernel(
 
     @tilelang.jit(out_idx=[1])
     def _func(threads: int):
-        # NaN-propagating min/max of a 16-bit float pair and of two scalars.
-        extremum2 = tirx.op.Op.get("tl.min2_nan" if op_kind == "argmin" else "tl.max2_nan")
+        fold2 = _make_fold2(op_kind, dtype)
         extremum1 = tirx.op.Op.get("tl.min_nan" if op_kind == "argmin" else "tl.max_nan")
         num_warps = threads // WARP_LANES
         iterations = (span + threads * num_accumulators - 1) // (threads * num_accumulators)
@@ -426,9 +430,8 @@ def _argreduce_cta_kernel(
         # Vectors past the span or the row: a partial last chunk, or a span the row ends in.
         ragged = span % (threads * vec) != 0 or span * cluster != N
         pairs = num_warps + (cluster if cluster > 1 else 0)
-        # A whole run of 16-bit floats is folded with the packed NaN-propagating min/max and
-        # only its winner keyed: the fold finds the extremum, the first lane equal to it (the
-        # first NaN when it is NaN) its index, so the order is the key's.
+        # Only a 16-bit run's winner is keyed: its first equal lane, or first NaN, keeps the
+        # key's order.
         scan = vector_run and not ragged and half
         run_len = chunks * vec
         # Two folds halve the dependency chain of the packed min/max.
@@ -480,27 +483,14 @@ def _argreduce_cta_kernel(
                         else:
                             load16(run, c * vec, x, (row, start + offset))
                     if scan:
-                        pair = f"{dtype}x2"
                         for f in T.unroll(folds):
                             extremum[T.Ramp(2 * f, 1, 2)] = run[T.Ramp(2 * f, 1, 2)]
                         for p in T.unroll(folds, run_len // 2):
-                            f = p % folds
-                            extremum[T.Ramp(2 * f, 1, 2)] = tirx.call_intrin(
-                                pair,
-                                extremum2,
-                                extremum[T.Ramp(2 * f, 1, 2)],
-                                run[T.Ramp(2 * p, 1, 2)],
-                            )
+                            fold2(extremum, 2 * (p % folds), run, 2 * p)
                         for f in T.unroll(1, folds):
-                            extremum[T.Ramp(0, 1, 2)] = tirx.call_intrin(
-                                pair,
-                                extremum2,
-                                extremum[T.Ramp(0, 1, 2)],
-                                extremum[T.Ramp(2 * f, 1, 2)],
-                            )
+                            fold2(extremum, 0, extremum, 2 * f)
                         winner[0] = tirx.call_intrin(dtype, extremum1, extremum[0], extremum[1])
-                        # The first lane equal to the winner, or the first NaN where it is NaN;
-                        # ``==`` holds for -0 == +0.
+                        # ``==`` holds for -0 == +0, as the key's order does.
                         nan_winner = T.isnan(T.cast(winner[0], "float32"))
                         first[0] = run_len
                         for j in T.unroll(run_len):
@@ -848,13 +838,9 @@ class ArgreduceKernel(_ArgreduceKernelBase):
 
 
 class ArgreduceClusterKernel(_ArgreduceKernelBase):
-    """Argmax/argmin of a few block-per-row rows, each split across the CTAs of one
-    thread-block cluster of the architecture's largest size and merged in rank 0's shared
-    memory, in one launch.
-
-    It serves rows one block cannot hold as whole vectors and each CTA's span can, while every
-    row's cluster gets SMs of its own (``spread_clusters``): past that, clusters share SMs and
-    the scan slows.
+    """Argmax/argmin of a few long rows, each split across the CTAs of one thread-block cluster
+    and merged in rank 0's shared memory, in one launch. Past ``spread_clusters`` rows, clusters
+    share SMs and the scan slows.
     """
 
     supported_archs: list[int] = sorted(MAX_CLUSTER_BLOCKS)
@@ -984,8 +970,8 @@ class ArgreduceStridedKernel(_ArgreduceKernelBase):
             narrow = 128
             per_thread = VECTOR_ACCESS_BYTES // self.dtype.itemsize
             return {"block_m": narrow * per_thread, "threads": narrow}
-        # Otherwise, two outputs a thread over 256 threads beat four over 128 while every
-        # block is resident at once and the axis has four positions or more, or once each
+        # Two outputs a thread over 256 threads beat four over 128 while every block is
+        # resident at once and the axis has four positions or more, or once each
         # output's walk reads 24 bytes or more.
         block_m, wide = 512, 256
         target = self.build_target
