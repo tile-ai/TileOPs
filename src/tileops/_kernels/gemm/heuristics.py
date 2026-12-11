@@ -473,18 +473,23 @@ def _tile_fill(m: int, n: int, block_n: int, sm_count: int) -> float:
     return m * n / (math.ceil(tiles / sm_count) * sm_count * 128 * block_n)
 
 
+def _pingpong_runs(m: int, n: int, k: int) -> bool:
+    """Whether the selector may run ping-pong on an NT call: 4 row tiles and 8 K steps or more,
+    the range its ping-pong widths are chosen over, and 16-byte output rows for the kernel's
+    TMA epilogue store."""
+    return math.ceil(k / 64) >= 8 and math.ceil(m / 128) >= 4 and n % 8 == 0
+
+
 def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) -> dict | None:
     """The ping-pong config to run in place of a coop2 tile, or None to keep coop2.
 
     The ping-pong tile is 176 or 192 wide, taken where it fills the waves at least as well
     as the coop2 width, by a fill margin past 64 K steps when the widths differ. On 4 to 7 row
-    tiles it must fill them strictly better, over whole 64-wide K steps. Under 4 row tiles or 8
-    K steps coop2 stays.
+    tiles it must fill them strictly better, over whole 64-wide K steps.
     """
     k_steps = math.ceil(k / 64)
     rows = math.ceil(m / 128)
-    # The ping-pong epilogue stores through TMA, which needs 16-byte output rows.
-    if k_steps < 8 or rows < 4 or n % 8 or (rows < 8 and k % 64):
+    if not _pingpong_runs(m, n, k) or (rows < 8 and k % 64):
         return None
     width = max((176, 192), key=lambda bn: (_tile_fill(m, n, bn, sm_count), bn))
     wider_margin = {176: 0.01, 192: 0.05}[width]
@@ -532,26 +537,31 @@ def _busiest_cta(wide: int, narrow: int, block_n: int, narrow_n: int, sm_count: 
     return worst
 
 
+def _mixed_busiest(
+    m: int, n: int, block_n: int, narrow_n: int, narrow_rows: int, narrow_cols: int, sm_count: int
+) -> int:
+    """Columns the busiest CTA computes when the last ``narrow_rows`` row tiles start with
+    ``narrow_cols`` tiles ``narrow_n`` wide, run after every wide tile."""
+    rows = math.ceil(m / 128)
+    tail_cols = math.ceil((n - narrow_cols * narrow_n) / block_n)
+    wide = (rows - narrow_rows) * math.ceil(n / block_n) + narrow_rows * tail_cols
+    return _busiest_cta(wide, narrow_rows * narrow_cols, block_n, narrow_n, sm_count)
+
+
 def _narrow_tiles(
     m: int, n: int, block_n: int, widths: tuple, group_size_m: int, sm_count: int
 ) -> dict:
     """The narrow tiles that cut the busiest CTA's columns on a persistent grid, or {}.
 
-    The last ``narrow_rows`` row tiles start with ``narrow_cols`` tiles ``narrow_n``
-    wide, run after every wide tile. The fewest busiest-CTA columns win, then the wider
-    ``narrow_n``, then fewer narrow tiles. Narrow rows form their own raster groups, so
-    both row segments span at least half a group and no split leaves a group under 4
-    rows: smaller groups re-read ``B``. A group over 16 rows spans every row, so each
-    segment is one whole group; it bounds the split as a 16-row group does.
+    The fewest busiest-CTA columns win, then the wider ``narrow_n``, then fewer narrow
+    tiles. Narrow rows form their own raster groups, so both row segments span at least
+    half a group and no split leaves a group under 4 rows: smaller groups re-read ``B``. A
+    group over 16 rows spans every row, so each segment is one whole group; it bounds the
+    split as a 16-row group does.
     """
     group_size_m = min(group_size_m, 16)
     rows = math.ceil(m / 128)
-    cols = math.ceil(n / block_n)
-
-    def busiest(wide: int, narrow: int, narrow_n: int) -> int:
-        return _busiest_cta(wide, narrow, block_n, narrow_n, sm_count)
-
-    uniform = busiest(rows * cols, 0, 0)
+    uniform = _mixed_busiest(m, n, block_n, 0, 0, 0, sm_count)
     best = (uniform, 0, 0)
     choice: dict = {}
     min_group = 4
@@ -564,10 +574,10 @@ def _narrow_tiles(
             if any(0 < g < min(min_group, group_size_m) for g in last_groups):
                 continue
             for narrow_cols in range(1, n // narrow_n + 1):
-                tail_cols = math.ceil((n - narrow_cols * narrow_n) / block_n)
-                wide = (rows - narrow_rows) * cols + narrow_rows * tail_cols
-                narrow = narrow_rows * narrow_cols
-                key = (busiest(wide, narrow, narrow_n), -narrow_n, narrow)
+                busiest = _mixed_busiest(
+                    m, n, block_n, narrow_n, narrow_rows, narrow_cols, sm_count
+                )
+                key = (busiest, -narrow_n, narrow_rows * narrow_cols)
                 if key[0] < uniform and key < best:
                     best = key
                     choice = {
@@ -827,6 +837,27 @@ def _best_config_cached(
             cfg |= _narrow_tiles(
                 m, n, cfg["block_n"], _narrow_widths(cfg, n), cfg["group_size_m"], sm_count
             )
+        if cfg.get("coop2") and nt and _pingpong_runs(m, n, k):
+            # Ping-pong exposes only the last wave's epilogue, but its 128-wide tile moves more
+            # L2 and shared-memory bytes per FLOP, so at the power cap it runs a lower SM clock;
+            # clock_loss covers that clock in the busiest CTA's columns.
+            narrow = (cfg.get(key, 0) for key in ("narrow_n", "narrow_rows", "narrow_cols"))
+            coop2_cols = _mixed_busiest(m, n, cfg["block_n"], *narrow, sm_count)
+            block_n, block_k, stage_n, epi_bufs = 128, 64, 16, 2
+            clock_loss = 1.08
+            if _mixed_busiest(m, n, block_n, 0, 0, 0, sm_count) * clock_loss < coop2_cols:
+                # 16-column chunks double-buffered keep the store queue short behind the
+                # deepest ring that fits beside both consumers' staging buffers.
+                staging = 2 * epi_bufs * 128 * stage_n * out_bytes
+                return {
+                    "pingpong": True,
+                    "block_n": block_n,
+                    "block_k": block_k,
+                    "num_stages": _ring_budget(staging, block_n) // ((128 + block_n) * block_k * 2),
+                    "stage_n": stage_n,
+                    "epi_bufs": epi_bufs,
+                    "group_size_m": _group_size_m(m, n, k, block_n, l2_bytes),
+                }
         return cfg
     if best.structure == "coop2_swap":
         cfg = best.to_config()

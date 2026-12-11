@@ -2270,6 +2270,18 @@ def test_gemm_bias_on_selected_kernels(
             marks=pytest.mark.full,
             id="pingpong-192-narrow",
         ),
+        # The 128-wide tile on its deepest ring, past M, N and K tails.
+        pytest.param(
+            12200,
+            504,
+            4104,
+            False,
+            True,
+            False,
+            {**_PINGPONG, "block_n": 128, "num_stages": 6, "stage_n": 16, "epi_bufs": 2},
+            marks=pytest.mark.full,
+            id="pingpong-128-6-stage",
+        ),
         pytest.param(
             1024,
             1024,
@@ -2881,6 +2893,35 @@ def test_gemm_pair_tile_runs_where_its_width_divides_n_in_one_wave(
     *pair_n* is that width, or None."""
     cfg = best_config(m, n, k, False, True, 132, "h200", l2_bytes=_H200_L2_BYTES, out_bytes=4)
     assert (cfg["block_n"] if cfg.get("cluster_k") else None) == pair_n
+
+
+@pytest.mark.parametrize(
+    ("m", "n", "k", "out_bytes", "tile"),
+    [
+        # 384 tiles 128 wide: the busiest CTA computes 384 columns; coop2's, narrow tiles
+        # counted, computes 496.
+        pytest.param(12288, 512, 4096, 4, ("pingpong", 128), marks=pytest.mark.smoke, id="fewer"),
+        # 1664 columns against coop2's 1696: under the 8% clock ping-pong loses, so coop2 stays.
+        pytest.param(
+            5120, 5120, 7168, 2, ("coop2", 256), marks=pytest.mark.full, id="within-clock-loss"
+        ),
+        # Coop2's narrow tiles bring its busiest CTA to 4224 columns, ping-pong's count.
+        pytest.param(8704, 8192, 4096, 4, ("coop2", 256), marks=pytest.mark.full, id="narrow-tie"),
+        # Under 8 K steps, under 4 row tiles, or without 16-byte bfloat16 output rows, coop2 stays.
+        pytest.param(12288, 512, 448, 4, ("coop2", 256), marks=pytest.mark.full, id="7-k-steps"),
+        pytest.param(384, 34816, 4096, 2, ("coop2", 256), marks=pytest.mark.full, id="3-rows"),
+        pytest.param(12288, 508, 4096, 2, ("coop2", 256), marks=pytest.mark.full, id="unaligned"),
+    ],
+)
+def test_gemm_pingpong_128_runs_where_its_busiest_cta_computes_8_percent_fewer_columns(
+    m: int, n: int, k: int, out_bytes: int, tile: tuple
+) -> None:
+    """On a 132-SM H200 an NT call runs the 128-wide ping-pong tile in place of coop2 only
+    where its busiest CTA computes more than 8% fewer columns."""
+    cfg = best_config(
+        m, n, k, False, True, 132, "h200", l2_bytes=_H200_L2_BYTES, out_bytes=out_bytes
+    )
+    assert ("pingpong" if cfg.get("pingpong") else "coop2", cfg["block_n"]) == tile
 
 
 @pytest.mark.smoke
