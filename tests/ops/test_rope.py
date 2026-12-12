@@ -86,7 +86,7 @@ def _op(name: str, dtype: torch.dtype, **changes):
     return getattr(rope, name)(**params), full
 
 
-def _inputs(name, params, tokens, q_heads, k_heads, dtype, first=0):
+def _inputs(params, tokens, q_heads, k_heads, dtype, first=0):
     """Positions from *first* on, and a query and key of *tokens* rows."""
     hs = params["head_size"]
     positions = torch.arange(first, first + tokens, device=run_device())
@@ -120,7 +120,7 @@ def _reference(name, params, positions, query, key, offsets=None):
 )
 def test_rope_matches_the_reference_at_positions_past_0(name, dtype) -> None:
     op, params = _op(name, dtype)
-    positions, query, key = _inputs(name, params, 37, 4, 2, dtype, first=1000)
+    positions, query, key = _inputs(params, 37, 4, 2, dtype, first=1000)
     got_q, got_k = op(positions, query, key)
     ref_q, ref_k = _reference(name, params, positions, query, key)
     compare_outputs(got_q, ref_q, rope_verification())
@@ -142,7 +142,7 @@ def test_rope_rotates_the_leading_columns_in_either_convention(neox, head_size, 
     op, params = _op(
         "RoPEFwdOp", dtype, head_size=head_size, rotary_dim=rotary_dim, is_neox_style=neox
     )
-    positions, query, key = _inputs("RoPEFwdOp", params, 64, 8, 2, dtype, first=4000)
+    positions, query, key = _inputs(params, 64, 8, 2, dtype, first=4000)
     got_q, got_k = op(positions.flip(0), query, key)
     ref_q, ref_k = _reference("RoPEFwdOp", params, positions.flip(0), query, key)
     compare_outputs(got_q, ref_q, rope_verification())
@@ -178,7 +178,7 @@ def test_rope_runs_after_a_tuning_request(first) -> None:
 def test_rope_zero_tokens(key_heads) -> None:
     dtype = torch.bfloat16
     op, params = _op("RoPEFwdOp", dtype, head_size=80, rotary_dim=32)
-    positions, query, key = _inputs("RoPEFwdOp", params, 0, 2, key_heads, dtype)
+    positions, query, key = _inputs(params, 0, 2, key_heads, dtype)
     ref = _reference("RoPEFwdOp", params, positions, query, key)
     compare_outputs(ref, (query, key), rope_verification())
     compare_outputs(op(positions, query, key), ref, rope_verification())
@@ -311,7 +311,7 @@ def test_rope_takes_batched_positions_and_a_query_alone() -> None:
 def test_longrope_reads_the_row_positions_plus_offsets_name() -> None:
     dtype = torch.float16
     op, params = _op("LongRoPEFwdOp", dtype)
-    positions, query, key = _inputs("LongRoPEFwdOp", params, 32, 4, 4, dtype, first=10)
+    positions, query, key = _inputs(params, 32, 4, 4, dtype, first=10)
     offsets = torch.full_like(positions, 4096)
     got_q, got_k = op(positions, query, key, offsets)
     ref_q, ref_k = _reference("LongRoPEFwdOp", params, positions, query, key, offsets)
@@ -373,11 +373,11 @@ def test_rope_graph_replay(neox) -> None:
     """Replay rotates changed positions, query and key into the captured outputs."""
     dtype = torch.bfloat16
     op, params = _op("RoPEFwdOp", dtype, is_neox_style=neox)
-    inputs = _inputs("RoPEFwdOp", params, 64, 8, 2, dtype, first=100)
+    inputs = _inputs(params, 64, 8, 2, dtype, first=100)
     graph = CapturedGraph((op, inputs))
     got_q, got_k = graph.outputs[0]
     for first in (1100, 2100):
-        graph.renew(_inputs("RoPEFwdOp", params, 64, 8, 2, dtype, first=first))
+        graph.renew(_inputs(params, 64, 8, 2, dtype, first=first))
         graph.replay()
         ref_q, ref_k = _reference("RoPEFwdOp", params, *inputs)
         compare_outputs(got_q, ref_q, rope_verification())
@@ -437,7 +437,7 @@ def test_rope_stages_each_row_where_heads_copy_columns(
     if name == "LongRoPEFwdOp":
         changes["rescale_factors"] = [1.0 + i / 16 for i in range(rotary_dim // 2)]
     op, params = _op(name, dtype, **changes)
-    positions, query, key = _inputs(name, params, tokens, *heads, dtype)
+    positions, query, key = _inputs(params, tokens, *heads, dtype)
     positions = positions.flip(0) % 4096
     positions[:2] = torch.tensor([-(1 << 20), 1 << 20])
     rows = rope_tables(name, params, query)[0].shape[0]
@@ -453,7 +453,7 @@ def test_rope_stages_a_query_alone() -> None:
     a token."""
     dtype = torch.bfloat16
     op, params = _op("RoPEFwdOp", dtype, head_size=80, rotary_dim=32)
-    positions, query, _ = _inputs("RoPEFwdOp", params, 16384, 32, None, dtype)
+    positions, query, _ = _inputs(params, 16384, 32, None, dtype)
     positions = positions.int() % params["max_position_embeddings"]
     got_q, got_k = op(positions.flip(0), query)
     assert got_k is None
@@ -484,7 +484,7 @@ def test_rope_rotates_several_units_a_thread_where_a_row_passes_shared_memory(
     op, params = _op(
         "RoPEFwdOp", dtype, head_size=head_size, rotary_dim=rotary_dim, is_neox_style=neox
     )
-    positions, query, key = _inputs("RoPEFwdOp", params, 256, heads, 8, dtype)
+    positions, query, key = _inputs(params, 256, heads, 8, dtype)
     got_q, got_k = op(positions, query, key)
     ref_q, ref_k = _reference("RoPEFwdOp", params, positions, query, key)
     compare_outputs(got_q, ref_q, rope_verification())
@@ -521,7 +521,7 @@ def test_rope_rotates_one_unit_a_thread_where_heads_copy_columns(name, neox, dty
     if name == "LongRoPEFwdOp":
         changes["rescale_factors"] = [1.0 + i / 16 for i in range(12)]
     op, params = _op(name, dtype, **changes)
-    _, query, key = _inputs(name, params, 5, 64, 1, dtype)
+    _, query, key = _inputs(params, 5, 64, 1, dtype)
     rows = rope_tables(name, params, query)[0].shape[0]
     positions = torch.tensor([-1, rows, 3, rows - 1, 1000], device=run_device())
     (got_q, got_k), read = _call_with_offsets(name, op, positions, query, key)
@@ -603,7 +603,7 @@ def test_rope_spreads_a_small_call_over_blocks_of_whole_heads(
     if name == "LongRoPEFwdOp":
         changes["rescale_factors"] = [1.0 + i / 16 for i in range(rotary_dim // 2)]
     op, params = _op(name, dtype, **changes)
-    positions, query, key = _inputs(name, params, tokens, *heads, dtype, first=10)
+    positions, query, key = _inputs(params, tokens, *heads, dtype, first=10)
     (got_q, got_k), read = _call_with_offsets(name, op, positions.flip(0), query, key)
     ref_q, ref_k = _reference(name, params, read, query, key)
     compare_outputs(got_q, ref_q, rope_verification())
@@ -629,7 +629,7 @@ def test_rope_takes_a_key_of_no_heads(name, changes, tokens) -> None:
     tokens of heads with copied columns take the staged program."""
     dtype = torch.float16
     op, params = _op(name, dtype, **changes)
-    positions, query, key = _inputs(name, params, tokens, 3, 0, dtype)
+    positions, query, key = _inputs(params, tokens, 3, 0, dtype)
     positions = positions % 4096
     (got_q, got_k), read = _call_with_offsets(name, op, positions, query, key)
     assert got_k.shape == key.shape
@@ -646,7 +646,7 @@ def test_rope_query_off_a_vector_boundary(neox) -> None:
     """
     dtype = torch.float16
     op, params = _op("RoPEFwdOp", dtype, is_neox_style=neox)
-    positions, aligned, _ = _inputs("RoPEFwdOp", params, 8192, 8, None, dtype)
+    positions, aligned, _ = _inputs(params, 8192, 8, None, dtype)
     positions = positions % params["max_position_embeddings"]
     got_q, _ = op(positions, misaligned(aligned))
     compare_outputs(
@@ -666,7 +666,7 @@ def test_rope_longrope_rescale_factors_edited_in_place_recompute_its_cache() -> 
     dtype = torch.float16
     rescale = [1.0] * 48
     op, params = _op("LongRoPEFwdOp", dtype, rescale_factors=rescale)
-    positions, query, key = _inputs("LongRoPEFwdOp", params, 8, 1, 1, dtype, first=100)
+    positions, query, key = _inputs(params, 8, 1, 1, dtype, first=100)
     op(positions, query, key)
     for value in (2.0, 1.0):
         rescale[:] = [value] * 48
@@ -733,7 +733,7 @@ def test_rope_matches_vllm_at_positions_past_0(name, neox) -> None:
     dtype = torch.bfloat16
     op, params = _op(name, dtype, is_neox_style=neox)
     reference = _vllm_rope(name, params).to(run_device())
-    positions, query, key = _inputs(name, params, 64, 8, 2, dtype, first=3000)
+    positions, query, key = _inputs(params, 64, 8, 2, dtype, first=3000)
     got_q, got_k = op(positions, query, key)
     want_q, want_k = reference.forward_native(positions, query.clone(), key.clone())
     # vLLM rounds each product and sum in the input dtype, the op once from float32.
@@ -767,7 +767,7 @@ def test_longrope_matches_phi3_at_positions_past_0(long_context, monkeypatch) ->
     # With the long factors Phi-3 skips its short cache: the contract's row is Phi-3's row
     # less original_max_position_embeddings.
     first = 9000 if long_context else 2000
-    positions, query, key = _inputs("LongRoPEFwdOp", params, 64, 4, 4, dtype, first=first)
+    positions, query, key = _inputs(params, 64, 4, 4, dtype, first=first)
     got_q, got_k = op(positions, query, key)
     want_q, want_k = reference(positions, query.clone(), key.clone())
     torch.testing.assert_close(got_q, want_q, atol=3e-2, rtol=2e-2)

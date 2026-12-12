@@ -1,5 +1,3 @@
-# Quantization and dequantization operators.
-#
 # INT8 is symmetric in [-127, 127]; scales are float32; rounding is half-to-even
 # (torch.round); an all-zero group gets scale 1.0, so dequantization never divides
 # by zero. A scale is the dequantization multiplier: x ~= q * scale.

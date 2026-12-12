@@ -130,7 +130,6 @@ MishFwdOp:
       output: {dtype: T, shape: "[*S]", alias: input}
 
   workloads:
-  # YOLO-style feature map activation
   - {S: [16, 256, 80, 80], dtype_cases: [{T: float16}, {T: bfloat16}], label: "yolo-p3"}
   - {S: [16, 512, 40, 40], dtype_cases: [{T: float16}, {T: bfloat16}], label: "yolo-p4"}
 
@@ -153,7 +152,6 @@ SELUFwdOp:
       output: {dtype: T, shape: "[*S]", alias: input}
 
   workloads:
-  # SNN-style fully connected activation
   - {S: [2048, 4096], dtype_cases: [{T: float16}, {T: bfloat16}], label: "snn-fc"}
   - {S: [2048, 8192], dtype_cases: [{T: float16}, {T: bfloat16}], label: "snn-fc-wide"}
 
@@ -177,7 +175,6 @@ LeakyReLUFwdOp:
       output: {dtype: T, shape: "[*S]", alias: input}
 
   workloads:
-  # GAN feature map activation
   - {S: [16, 256, 64, 64], dtype_cases: [{T: float16}, {T: bfloat16}], label: "gan-feat"}
   - {S: [16, 512, 32, 32], dtype_cases: [{T: float16}, {T: bfloat16}], label: "gan-feat-deep"}
 
@@ -201,7 +198,6 @@ ELUFwdOp:
       output: {dtype: T, shape: "[*S]", alias: input}
 
   workloads:
-  # MLP hidden activation
   - {S: [2048, 4096], dtype_cases: [{T: float16}, {T: bfloat16}], label: "mlp-hidden"}
   - {S: [2048, 8192], dtype_cases: [{T: float16}, {T: bfloat16}], label: "mlp-hidden-wide"}
 

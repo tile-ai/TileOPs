@@ -321,7 +321,6 @@ NGramHashFwdOp:
   - {B: 64, L: 1, N: 3, Hd: 16, S: 256, W: 2, eos_token_id: 248044, some: [context_indices], label: qwen3.8-flash-decode}
   - {B: 64, L: 4, N: 3, Hd: 16, S: 256, W: 5, eos_token_id: 248044, some: [context_indices, num_accepted_tokens], label: qwen3.8-flash-verify}
   roofline:
-    # Integer arithmetic only; the context rows the call reaches move.
     func: "tileops._perf.formulas.ngram_hash_roofline"
 
 GatedResidualMixFwdOp:

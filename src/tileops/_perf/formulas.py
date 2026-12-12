@@ -1409,9 +1409,8 @@ def rope_cos_sin_roofline(call: CallView) -> tuple[int, int]:
     indices = call.indices
     rotated = 2 * indices["Rh"]
     if call.present("cu_seqlens"):
-        bounds = call.metadata_values("cu_seqlens")
         tokens = indices["Tt"]
-        lengths = [b - a for a, b in zip(bounds, bounds[1:], strict=False)]
+        lengths = _segments(call, "cu_seqlens")
     else:
         tokens, lengths = indices["B"] * indices["S"], [indices["S"]] * indices["B"]
     if call.member("seqlen_offsets") == "Tensor":

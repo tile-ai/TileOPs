@@ -9,6 +9,7 @@ from collections.abc import Callable
 import torch
 
 from workloads.numerics import Custom, assert_close, assert_normalized_error, assert_rounded
+from workloads.sequence_metadata import segment_lengths
 from workloads.workload_base import CallWorkload
 
 
@@ -64,7 +65,7 @@ def sequences(
     if cu_seqlens is None:
         return list(range(q.shape[0])), [0] * q.shape[0], [q.shape[1]] * q.shape[0]
     bounds = (cu_seqlens if cu_seqlens_cpu is None else cu_seqlens_cpu).tolist()
-    lengths = [end - start for start, end in zip(bounds[:-1], bounds[1:], strict=True)]
+    lengths = segment_lengths(bounds)
     return [0] * len(lengths), bounds[:-1], lengths
 
 

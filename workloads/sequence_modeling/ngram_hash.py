@@ -4,7 +4,7 @@ import torch
 
 from workloads.device import run_device
 from workloads.numerics import Exact
-from workloads.sequence_metadata import make_cu_seqlens
+from workloads.sequence_metadata import make_cu_seqlens, segment_lengths
 from workloads.workload_base import CallWorkload, WorkloadBase
 
 __all__ = [
@@ -252,14 +252,7 @@ class NGramHashWorkloadCall(CallWorkload, NGramHashWorkload):
     def __init__(self, call):
         CallWorkload.__init__(self, call)
         lengths = (
-            [
-                b - a
-                for a, b in zip(
-                    call.metadata_values("cu_seqlens")[:-1],
-                    call.metadata_values("cu_seqlens")[1:],
-                    strict=True,
-                )
-            ]
+            segment_lengths(call.metadata_values("cu_seqlens"))
             if call.present("cu_seqlens")
             else [call.indices["L"]] * call.indices["B"]
         )

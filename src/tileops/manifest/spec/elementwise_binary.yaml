@@ -17,7 +17,6 @@ PReLUFwdOp:
     - "len(W) == 0 or (len(W) == 1 and (W[0] == 1 or (len(S) >= 2 and W[0] == S[1])))"
 
   workloads:
-  # PReLU CNN feature map (per-channel weight)
   - {S: [16, 256, 56, 56], W: [256], dtype_cases: [{T: float16}, {T: bfloat16}], label: "cnn-feat"}
   - {S: [16, 512, 28, 28], W: [512], dtype_cases: [{T: float16}, {T: bfloat16}], label: "cnn-feat-deep"}
 

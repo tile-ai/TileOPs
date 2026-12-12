@@ -41,7 +41,6 @@ EmbeddingFwdOp:
   # offsets need 64-bit arithmetic.
   - {S: [1, 4096], V: 16777216, D: 160, dtype_cases: [{I: int64, T: bfloat16}], label: ngram-table-64bit}
   roofline:
-    # Each distinct row `input` names is read once.
     func: "tileops._perf.formulas.embedding_roofline"
 
 MaskedScatterFwdOp:
