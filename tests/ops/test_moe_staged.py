@@ -659,7 +659,8 @@ def test_grouped_gemm_writes_every_defined_row_of_short_experts_on_boxed_pingpon
     )
 
 
-_RAGGED = [100, 0, 300, 128, 7, 64]
+# 94 rows an expert on average: below the ping-pong band, on the 128-row tile.
+_RAGGED = [100, 0, 300, 128, 7, 24]
 _RAGGED_WIDE = [700, 0, 1300, 128, 7, 937]
 _TWO_WGS = {"block_m": 128, "num_math_warpgroups": 2, "pingpong": False}
 _ONE_WG = {"block_m": 64, "num_math_warpgroups": 1, "pingpong": False}
