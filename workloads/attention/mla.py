@@ -3,7 +3,6 @@ from dataclasses import dataclass
 import torch
 
 from workloads.attention.gqa.bwd import attention_grad_verification
-from workloads.attention.gqa.call_metadata import _dtype, _segments
 from workloads.attention.paged_kv_cache import request_rows
 from workloads.device import run_device
 from workloads.numerics import (
@@ -13,8 +12,8 @@ from workloads.numerics import (
     assert_normalized_error,
     zeroed_input,
 )
-from workloads.sequence_metadata import make_cu_seqlens
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.sequence_metadata import make_cu_seqlens, segment_lengths
+from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 __all__ = [
     "MLADecodeCall",
@@ -219,8 +218,8 @@ class MLAPagedCall(CallWorkload, MLAPagedWorkload):
             indices["PS"],
             indices["W"],
             indices["NP"],
-            _dtype(call, "q"),
-            _dtype(call, "kv_cache"),
+            call_dtype(call, "q"),
+            call_dtype(call, "kv_cache"),
             is_causal=params["is_causal"],
             sm_scale=params.get("sm_scale"),
             block_table=call.metadata_values("block_table"),
@@ -293,12 +292,12 @@ class MLAVarlenCall(CallWorkload, MLAVarlenWorkload):
         indices, params = call.indices, call.params
         MLAVarlenWorkload.__init__(
             self,
-            _segments(call.metadata_values("cu_seqlens")),
+            segment_lengths(call.metadata_values("cu_seqlens")),
             indices["H"],
             indices["DN"],
             indices["PE"],
             indices["DV"],
-            _dtype(call, "q"),
+            call_dtype(call, "q"),
             is_causal=params["is_causal"],
             sm_scale=params.get("sm_scale"),
         )
@@ -447,7 +446,7 @@ class MLADenseBwdCall(CallWorkload, MLADenseBwdWorkload):
             indices["H"],
             indices["D_qk"],
             indices["D_v"],
-            _dtype(call, "q"),
+            call_dtype(call, "q"),
             is_causal=params["is_causal"],
             sm_scale=params.get("sm_scale"),
         )
@@ -512,12 +511,12 @@ class MLAVarlenBwdCall(CallWorkload, MLAVarlenBwdWorkload):
         indices, params = call.indices, call.params
         MLAVarlenBwdWorkload.__init__(
             self,
-            _segments(call.metadata_values("cu_seqlens_q")),
-            _segments(call.metadata_values("cu_seqlens_kv")),
+            segment_lengths(call.metadata_values("cu_seqlens_q")),
+            segment_lengths(call.metadata_values("cu_seqlens_kv")),
             indices["H"],
             indices["D_qk"],
             indices["D_v"],
-            _dtype(call, "q"),
+            call_dtype(call, "q"),
             is_causal=params["is_causal"],
             sm_scale=params.get("sm_scale"),
         )

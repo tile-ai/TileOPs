@@ -2,15 +2,14 @@ from dataclasses import dataclass
 
 import torch
 
-from workloads.attention.gqa.call_metadata import _dtype, _segments
 from workloads.attention.gqa.dense import packed_gqa_ref
-from workloads.attention.gqa.rope import apply_dense_rope
 from workloads.attention.paged_cache_write import PagedKVCacheWriteWorkload
 from workloads.attention.paged_kv_cache import make_fragmented_block_table, request_rows
 from workloads.device import run_device
 from workloads.numerics import Exact, reference_tolerance
-from workloads.sequence_metadata import make_cu_seqlens
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.rope import apply_dense_rope
+from workloads.sequence_metadata import make_cu_seqlens, segment_lengths
+from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 __all__ = ["GQAPagedCall", "GQAPagedFwdWorkload"]
 
@@ -266,12 +265,12 @@ class GQAPagedCall(CallWorkload, GQAPagedFwdWorkload):
             indices["H"],
             indices["H_kv"],
             indices["D"],
-            _segments(call.metadata_values("cu_seqlens_q")),
+            segment_lengths(call.metadata_values("cu_seqlens_q")),
             call.metadata_values("cache_seqlens"),
             indices["PS"],
             indices["W"],
             indices["NP"],
-            _dtype(call, "q"),
+            call_dtype(call, "q"),
             is_causal=params["is_causal"],
             window_size_left=params["window_size_left"],
             window_size_right=params["window_size_right"],
@@ -282,7 +281,7 @@ class GQAPagedCall(CallWorkload, GQAPagedFwdWorkload):
             rotary_dim=params["rotary_dim"],
             rope_layout=params["rope_layout"],
             has_sinks=call.present("sinks"),
-            cache_dtype=_dtype(call, "k_cache"),
+            cache_dtype=call_dtype(call, "k_cache"),
             per_request_scales=call.present("k_scale") and call.tensors["k_scale"][0] != (1,),
         )
 

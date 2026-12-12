@@ -7,13 +7,16 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.sequence_modeling.gated_decode import (
+    FusedGatedDeltaNetDecodeCall,
     FusedGatedDeltaNetDecodeFwdInterface,
     FusedGatedDeltaNetDecodeKernel,
-    GatedDecodeCall,
+    GatedResidualMixCall,
     GatedResidualMixFwdInterface,
     GatedResidualMixKernel,
+    GatedResidualProjectionCall,
     GatedResidualProjectionFwdInterface,
     GatedResidualProjectionKernel,
+    MoEResidualMergeCall,
     MoEResidualMergeFwdInterface,
     MoEResidualMergeKernel,
 )
@@ -62,7 +65,7 @@ class GatedResidualMixFwdOp(Op):
         joint_weight: torch.Tensor,
         up_weight: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return two BF16 tensors [B,D] and [B,S], mixed input and raw injection logits.
+        """Normalize and mix the residual streams of one token.
 
         Args:
             residual: BF16 residual streams [B,S*D].
@@ -75,14 +78,12 @@ class GatedResidualMixFwdOp(Op):
         """
         return self.kernel_for(
             "gated_decode",
-            lambda: GatedDecodeCall(
+            lambda: GatedResidualMixCall(
                 device=residual.device,
-                shapes=(
-                    tuple(residual.shape),
-                    tuple(norm_weight.shape),
-                    tuple(joint_weight.shape),
-                    tuple(up_weight.shape),
-                ),
+                batch=residual.shape[0],
+                streams=norm_weight.shape[0],
+                hidden=norm_weight.shape[1],
+                rank=up_weight.shape[1],
                 eps=self.eps,
             ),
         )(residual, norm_weight, joint_weight, up_weight)
@@ -120,7 +121,7 @@ class GatedResidualProjectionFwdOp(Op):
         residual: torch.Tensor,
         logits: torch.Tensor,
     ) -> torch.Tensor:
-        """Return BF16 residual [B,S*D] after projection and gated injection.
+        """Project a branch and inject it into the residual streams.
 
         Args:
             branch: BF16 branch [B,K].
@@ -133,14 +134,12 @@ class GatedResidualProjectionFwdOp(Op):
         """
         return self.kernel_for(
             "gated_decode",
-            lambda: GatedDecodeCall(
+            lambda: GatedResidualProjectionCall(
                 device=branch.device,
-                shapes=(
-                    tuple(branch.shape),
-                    tuple(weight.shape),
-                    tuple(residual.shape),
-                    tuple(logits.shape),
-                ),
+                batch=branch.shape[0],
+                streams=logits.shape[1],
+                hidden=weight.shape[0],
+                branch_width=weight.shape[1],
             ),
         )(branch, weight, residual, logits)
 
@@ -185,7 +184,7 @@ class FusedGatedDeltaNetDecodeFwdOp(Op):
         dt_bias: torch.Tensor,
         norm_weight: torch.Tensor,
     ) -> torch.Tensor:
-        """Return BF16 gated normalized output [B,H*K]; update both states in place.
+        """Advance one Gated DeltaNet decode step.
 
         Args:
             x: BF16 input [B,D].
@@ -202,18 +201,14 @@ class FusedGatedDeltaNetDecodeFwdOp(Op):
         """
         return self.kernel_for(
             "gated_decode",
-            lambda: GatedDecodeCall(
+            lambda: FusedGatedDeltaNetDecodeCall(
                 device=x.device,
-                shapes=(
-                    tuple(x.shape),
-                    tuple(in_weight.shape),
-                    tuple(conv_weight.shape),
-                    tuple(conv_state.shape),
-                    tuple(state.shape),
-                    tuple(a_log.shape),
-                    tuple(dt_bias.shape),
-                    tuple(norm_weight.shape),
-                ),
+                batch=x.shape[0],
+                hidden=x.shape[1],
+                projected=in_weight.shape[0],
+                channels=conv_weight.shape[0],
+                heads=state.shape[1],
+                head_dim=state.shape[2],
                 eps=self.eps,
             ),
         )(x, in_weight, conv_weight, conv_state, state, a_log, dt_bias, norm_weight)
@@ -250,7 +245,7 @@ class MoEResidualMergeFwdOp(Op):
         logits: torch.Tensor,
         residual: torch.Tensor,
     ) -> torch.Tensor:
-        """Return BF16 residual [B,S*D] after shared/routed merge and gated injection.
+        """Merge the expert outputs and inject them into the residual streams.
 
         Args:
             shared: BF16 shared expert output [B,D].
@@ -264,14 +259,10 @@ class MoEResidualMergeFwdOp(Op):
         """
         return self.kernel_for(
             "gated_decode",
-            lambda: GatedDecodeCall(
+            lambda: MoEResidualMergeCall(
                 device=shared.device,
-                shapes=(
-                    tuple(shared.shape),
-                    tuple(routed.shape),
-                    tuple(shared_logit.shape),
-                    tuple(logits.shape),
-                    tuple(residual.shape),
-                ),
+                batch=shared.shape[0],
+                streams=logits.shape[1],
+                hidden=shared.shape[1],
             ),
         )(shared, routed, shared_logit, logits, residual)

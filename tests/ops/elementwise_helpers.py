@@ -1,4 +1,4 @@
-"""The ``__launch_bounds__`` an elementwise op's built program declares."""
+"""The ``__launch_bounds__`` checks shared by the elementwise op tests."""
 
 import re
 

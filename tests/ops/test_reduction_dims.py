@@ -13,8 +13,8 @@ import math
 import pytest
 import torch
 
-from tests.misaligned import misaligned
 from tests.ops.reduction_helpers import check_reduction, reduction_input
+from tests.workload_test_base import misaligned
 from tileops._ops.reduction import (
     AllFwdOp,
     AmaxFwdOp,

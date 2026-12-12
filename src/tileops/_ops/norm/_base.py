@@ -1,9 +1,14 @@
-"""Shared launch of the LayerNorm family, whose kernels share one call record."""
+"""Shared pieces of the normalization ops: the LayerNorm family's launch and the constant an
+absent affine tensor stands for."""
+
+from collections.abc import Sequence
 
 import torch
 
 from tileops._kernels.norm.call_spec import LayerNormCall
 from tileops._ops.op_base import Op
+
+__all__ = ["affine_or_constant"]
 
 
 class _LayerNormFamilyOp(Op):
@@ -23,3 +28,17 @@ class _LayerNormFamilyOp(Op):
             ),
         )
         return kernel(x, *operands)
+
+
+def affine_or_constant(
+    tensor: torch.Tensor | None,
+    shape: Sequence[int],
+    value: float,
+    dtype: torch.dtype,
+    device: torch.device,
+) -> torch.Tensor:
+    """*tensor*, or the constant an absent affine tensor stands for: ones for a scale,
+    zeros for a shift. Multiplying by one and adding zero leave every value unchanged."""
+    if tensor is not None:
+        return tensor.contiguous()
+    return torch.full(tuple(shape), value, dtype=dtype, device=device)

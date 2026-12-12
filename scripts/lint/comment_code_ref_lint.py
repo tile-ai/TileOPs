@@ -12,8 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from comment_lines import allowed_lines, prose_lines
-from common import lint_files, relative
+from common import allowed_lines, lint_files, prose_lines, relative
 
 SCANNED = ("src/tileops", "tests", "benchmarks", "workloads", "scripts", "models")
 

@@ -4,8 +4,7 @@ import math
 import pytest
 import torch
 
-from tests.misaligned import misaligned
-from tests.workload_test_base import FixtureBase, check, smoke_first
+from tests.workload_test_base import FixtureBase, check, misaligned, smoke_first
 from tileops._kernels.norm import GroupNormSplitKernel
 from tileops._ops._signature_codegen import CheckError
 from tileops._ops.norm.group_norm import GroupNormFwdOp

@@ -13,6 +13,6 @@ def state_row(slots, row):
     use site and is built without a pool generates no new local.
 
     A slot of -1 reads and writes nothing: TileLang guards each global access whose index it
-    cannot bound with ``0 <= slot < pool``. ``tests/state_pool_guard.py`` checks it per kernel.
+    cannot bound with ``0 <= slot < pool``.
     """
     return row if slots is None else T.cast(slots[row], "int64")

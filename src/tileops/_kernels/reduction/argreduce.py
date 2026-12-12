@@ -963,8 +963,7 @@ class ArgreduceStridedKernel(_ArgreduceKernelBase):
     @property
     def default_config(self) -> dict:
         # A thread that scans output pairs keeps a 16-byte vector's worth of pairs in flight
-        # at each axis position, one coalesced word a pair. The 128-thread width is measured,
-        # not derived.
+        # at each axis position, one coalesced word a pair.
         if _scans_pairs(self.dtype_str, self.M, self.call.inner_stride):
             narrow = 128
             per_thread = VECTOR_ACCESS_BYTES // self.dtype.itemsize

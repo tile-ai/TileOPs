@@ -4,11 +4,10 @@ import torch
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from workloads.attention.gqa.call_metadata import _dtype
 from workloads.attention.gqa.dense import dense_gqa_logits
 from workloads.device import run_device
 from workloads.numerics import Exact, reference_tolerance, zeroed_input
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 __all__ = ["GQABwdCall", "GQABwdWorkload"]
 
@@ -135,7 +134,7 @@ class GQABwdCall(CallWorkload, GQABwdWorkload):
             indices["S"],
             indices["D"],
             indices["is_causal"],
-            _dtype(call, "q"),
+            call_dtype(call, "q"),
             call.params["sm_scale"],
         )
 

@@ -4,9 +4,8 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
-from tests.launch_bounds import elementwise_launch_bounds, full_occupancy_bounds
-from tests.misaligned import misaligned
-from tests.workload_test_base import FixtureBase, check
+from tests.ops.elementwise_helpers import elementwise_launch_bounds, full_occupancy_bounds
+from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._kernels.elementwise import UnaryKernel
 from tileops._ops.elementwise import (
     ELUFwdOp,

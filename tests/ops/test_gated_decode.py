@@ -19,13 +19,17 @@ for name in WORKLOADS:
     register_compile_contract(getattr(sequence_modeling, name))
 
 
-def _case(name, row_index=0):
+def _case(name, row_index=0, **dimensions):
     row = dict(load_manifest()[name]["workloads"][row_index])
     row.pop("label")
-    call = manifest_call(name, **row)
-    workload = WORKLOADS[name](call)
-    op = getattr(sequence_modeling, name)(**workload.arguments())
-    return workload, op
+    row.update(dimensions)
+    workload = WORKLOADS[name](manifest_call(name, **row))
+    return workload, getattr(sequence_modeling, name)(**workload.arguments())
+
+
+def _runs(name, op):
+    """The op, returning both mutated states as well for a Gated DeltaNet call."""
+    return (lambda *args: gated_delta_net_result(op, *args)) if "DeltaNet" in name else op
 
 
 @pytest.mark.parametrize("row_index", range(3))
@@ -43,8 +47,7 @@ def test_gated_decode_reference(name, scale, row_index):
         op.request_tune()
     inputs = list(workload.gen_inputs())
     inputs[0].mul_(scale)
-    run = (lambda *args: gated_delta_net_result(op, *args)) if "DeltaNet" in name else op
-    check(workload, op, *inputs, runs=run)
+    check(workload, op, *inputs, runs=_runs(name, op))
 
 
 @pytest.mark.parametrize(
@@ -71,13 +74,8 @@ def test_gated_decode_reference(name, scale, row_index):
     ],
 )
 def test_gated_decode_shape_boundaries(name, dimensions):
-    row = dict(load_manifest()[name]["workloads"][0])
-    row.pop("label")
-    row.update(dimensions)
-    workload = WORKLOADS[name](manifest_call(name, **row))
-    op = getattr(sequence_modeling, name)(**workload.arguments())
-    run = (lambda *args: gated_delta_net_result(op, *args)) if "DeltaNet" in name else op
-    check(workload, op, *workload.gen_inputs(), runs=run)
+    workload, op = _case(name, **dimensions)
+    check(workload, op, *workload.gen_inputs(), runs=_runs(name, op))
 
 
 @pytest.mark.parametrize("name", sorted(WORKLOADS))
@@ -127,11 +125,7 @@ def test_gated_decode_reject_dtype(name):
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 def test_gated_decode_coverage_gap(name, dimensions, reason):
-    row = dict(load_manifest()[name]["workloads"][0])
-    row.pop("label")
-    row.update(dimensions)
-    workload = WORKLOADS[name](manifest_call(name, **row))
-    op = getattr(sequence_modeling, name)(**workload.arguments())
+    workload, op = _case(name, **dimensions)
     with pytest.raises(OpNotAvailableError, match=reason):
         op(*workload.gen_inputs())
 
@@ -142,8 +136,5 @@ def test_gated_decode_coverage_gap(name, dimensions, reason):
 def test_gated_decode_compile(name):
     workload, op = _case(name)
     compiled = torch.compile(op, fullgraph=True)
-    run = (
-        (lambda *args: gated_delta_net_result(compiled, *args)) if "DeltaNet" in name else compiled
-    )
-    check(workload, op, *workload.gen_inputs(), runs=run)
+    check(workload, op, *workload.gen_inputs(), runs=_runs(name, compiled))
     assert_op_owns_graph_nodes(op, *workload.gen_inputs())

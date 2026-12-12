@@ -51,8 +51,7 @@ import tokenize
 from collections.abc import Iterator
 from pathlib import Path
 
-from comment_lines import allowed_lines
-from common import REPO_ROOT, is_kernel_class, lint_files
+from common import REPO_ROOT, allowed_lines, is_kernel_class, lint_files
 from csrc_names_lint import code_text
 
 SCANNED = ("src/tileops", "tests", "benchmarks", "workloads")

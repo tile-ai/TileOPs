@@ -1,8 +1,7 @@
 import pytest
 import torch
 
-from tests.misaligned import misaligned
-from tests.workload_test_base import FixtureBase, check
+from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops.quantization import (
     FP8QuantPerBlockFwdOp,
     INT4QuantPerGroupFwdOp,

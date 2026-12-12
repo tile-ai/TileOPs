@@ -5,8 +5,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph, check_replay
-from tests.misaligned import misaligned
-from tests.workload_test_base import FixtureBase, check, op_preferring
+from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm import (
     GEMMINT8W8A8Call,

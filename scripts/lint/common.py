@@ -1,5 +1,6 @@
 """What the lints here share: the repository root, the files a run reads, the
-allow-marker spelling, the report, and how a kernel class is recognized.
+allow-marker spelling, the comment and docstring lines, the report, and how a kernel class is
+recognized.
 
 A lint that takes files reads the ones named on its command line, or its default trees when
 none is named. Each finding is one ``path:line: message`` line on stdout, and a run with any
@@ -9,10 +10,13 @@ finding exits 1. A lint that honours an allow marker spells it
 
 import argparse
 import ast
+import io
 import re
 import sys
+import tokenize
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -35,6 +39,54 @@ def is_kernel_class(cls: ast.ClassDef) -> bool:
 def allow_marker(rule: str) -> re.Pattern[str]:
     """The ``lint: <rule> allow: <reason>`` marker, with a reason, for *rule*."""
     return re.compile(rf"\blint:\s*{re.escape(rule)}\s+allow:\s*\w", re.IGNORECASE)
+
+
+class ProseLine(NamedTuple):
+    line: int
+    text: str
+    kind: str  # "comment" or "docstring"
+
+
+def allowed_lines(source: str, rule: str) -> set[int]:
+    """Lines carrying ``lint: <rule> allow: <reason>`` in their prose."""
+    marker = allow_marker(rule)
+    return {prose.line for prose in prose_lines(source) if marker.search(prose.text)}
+
+
+def prose_lines(source: str) -> list[ProseLine]:
+    """Every comment and docstring line of *source*, in line order.
+
+    A comment is a ``#`` token. A docstring is the string that opens a module, class or
+    function, every line it spans. Code is never returned.
+
+    A source that does not tokenize or parse yields what was read before the error;
+    ``check-ast`` reports the error itself.
+    """
+    out = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type == tokenize.COMMENT:
+                out.append(ProseLine(token.start[0], token.string, "comment"))
+    except (tokenize.TokenError, SyntaxError):
+        pass
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return sorted(out)
+    physical = source.splitlines()
+    scopes = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    for node in ast.walk(tree):
+        if not isinstance(node, scopes) or not node.body:
+            continue
+        first = node.body[0]
+        if (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            for number in range(first.lineno, first.end_lineno + 1):
+                out.append(ProseLine(number, physical[number - 1], "docstring"))
+    return sorted(out)
 
 
 def files(

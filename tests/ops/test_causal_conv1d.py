@@ -5,9 +5,8 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
-from tests.misaligned import misaligned
 from tests.state_pool_guard import check_padded_slots_skipped
-from tests.workload_test_base import check
+from tests.workload_test_base import check, misaligned
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba import CausalConv1dCall, CausalConv1dUpdateCall
 from tileops.backend import OpNotAvailableError

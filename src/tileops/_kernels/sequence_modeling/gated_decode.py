@@ -12,6 +12,7 @@ import torch
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.call_spec import CallSpec
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.elementwise._division import approx_fdiv
 from tileops._kernels.elementwise.activations import SigmoidFwdKernel, SiLUFwdKernel
 from tileops._kernels.kernel_base import Kernel, KernelInterface
@@ -20,62 +21,101 @@ from tileops._kernels.norm._config import block_sum
 from tileops._kernels.streaming_load import load16_nc_evict_first
 from tileops._kernels.warp_reduce import warp_reduce
 
-
-@dataclass(frozen=True)
-class GatedDecodeCall(CallSpec):
-    """Tensor extents and normalization epsilon of a contiguous BF16 call."""
-
-    shapes: tuple[tuple[int, ...], ...] = ()
-    eps: float = 1e-6
-
-
 __all__ = [
+    "FusedGatedDeltaNetDecodeCall",
     "FusedGatedDeltaNetDecodeFwdInterface",
     "FusedGatedDeltaNetDecodeKernel",
-    "GatedDecodeCall",
+    "GatedResidualMixCall",
     "GatedResidualMixFwdInterface",
     "GatedResidualMixKernel",
+    "GatedResidualProjectionCall",
     "GatedResidualProjectionFwdInterface",
     "GatedResidualProjectionKernel",
+    "MoEResidualMergeCall",
     "MoEResidualMergeFwdInterface",
     "MoEResidualMergeKernel",
 ]
 
 
-class GatedResidualMixFwdInterface(KernelInterface):
-    """Consume contiguous manifest tensors and return two BF16 tensors [B,D] and [B,S], mixed input and raw injection logits."""
+@dataclass(frozen=True)
+class GatedResidualMixCall(CallSpec):
+    """``batch`` tokens of ``streams`` residual streams ``hidden`` wide, mixed at ``rank``."""
 
-    request = GatedDecodeCall
+    batch: int = 0
+    streams: int = 0
+    hidden: int = 0
+    rank: int = 0
+    eps: float = 1e-6
+
+
+class GatedResidualMixFwdInterface(KernelInterface):
+    """Grouped RMSNorm, low-rank stream mixing and raw injection logits."""
+
+    request = GatedResidualMixCall
 
     @abstractmethod
     def forward(self, residual, norm_weight, joint_weight, up_weight):
         """Return two BF16 tensors [B,D] and [B,S], mixed input and raw injection logits; no read-only input is modified."""
 
 
-class GatedResidualProjectionFwdInterface(KernelInterface):
-    """Consume contiguous manifest tensors and return BF16 residual [B,S*D] after projection and gated injection."""
+@dataclass(frozen=True)
+class GatedResidualProjectionCall(CallSpec):
+    """``batch`` branches ``branch_width`` wide projected into ``streams`` streams ``hidden``
+    wide."""
 
-    request = GatedDecodeCall
+    batch: int = 0
+    streams: int = 0
+    hidden: int = 0
+    branch_width: int = 0
+
+
+class GatedResidualProjectionFwdInterface(KernelInterface):
+    """Branch projection injected into the gated residual streams."""
+
+    request = GatedResidualProjectionCall
 
     @abstractmethod
     def forward(self, branch, weight, residual, logits):
         """Return BF16 residual [B,S*D] after projection and gated injection; no read-only input is modified."""
 
 
-class FusedGatedDeltaNetDecodeFwdInterface(KernelInterface):
-    """Consume contiguous manifest tensors and return BF16 gated normalized output [B,H*K]; update both states in place."""
+@dataclass(frozen=True)
+class FusedGatedDeltaNetDecodeCall(CallSpec):
+    """``batch`` inputs ``hidden`` wide projected to ``projected`` columns, ``channels`` of them
+    convolved, over ``heads`` recurrent states ``head_dim`` square."""
 
-    request = GatedDecodeCall
+    batch: int = 0
+    hidden: int = 0
+    projected: int = 0
+    channels: int = 0
+    heads: int = 0
+    head_dim: int = 0
+    eps: float = 1e-6
+
+
+class FusedGatedDeltaNetDecodeFwdInterface(KernelInterface):
+    """One projected Gated DeltaNet step over its convolution and recurrent states."""
+
+    request = FusedGatedDeltaNetDecodeCall
 
     @abstractmethod
     def forward(self, x, in_weight, conv_weight, conv_state, state, a_log, dt_bias, norm_weight):
         """Return BF16 gated normalized output [B,H*K]; update both states in place; no read-only input is modified."""
 
 
-class MoEResidualMergeFwdInterface(KernelInterface):
-    """Consume contiguous manifest tensors and return BF16 residual [B,S*D] after shared/routed merge and gated injection."""
+@dataclass(frozen=True)
+class MoEResidualMergeCall(CallSpec):
+    """``batch`` expert outputs ``hidden`` wide merged into ``streams`` residual streams."""
 
-    request = GatedDecodeCall
+    batch: int = 0
+    streams: int = 0
+    hidden: int = 0
+
+
+class MoEResidualMergeFwdInterface(KernelInterface):
+    """Shared and routed expert outputs merged and injected into the residual streams."""
+
+    request = MoEResidualMergeCall
 
     @abstractmethod
     def forward(self, shared, routed, shared_logit, logits, residual):
@@ -327,9 +367,7 @@ def _conv_kernel(projected, channels):
                             conv_w[row, j], "float32"
                         )
                     conv[0] += T.cast(value, "float32") * T.cast(conv_w[row, 3], "float32")
-                    proj[0, row] = approx_fdiv(
-                        conv[0], 1.0 + T.exp2(-conv[0] * T.float32(1.4426950408889634))
-                    )
+                    proj[0, row] = approx_fdiv(conv[0], 1.0 + T.exp2(-conv[0] * T.float32(LOG2E)))
                     cache[0, row, 0] = cache[0, row, 1]
                     cache[0, row, 1] = cache[0, row, 2]
                     cache[0, row, 2] = value
@@ -393,10 +431,8 @@ def _state_kernel(eps, heads, head_dim, channels):
                         T.cast(proj[0, channels + value_width + heads + head], "float32")
                         + dt_bias[head]
                     )
-                    log_decay = -T.exp2(A_log[head] * T.float32(1.4426950408889634)) * softplus(
-                        shifted
-                    )
-                    decay = T.exp2(log_decay * T.float32(1.4426950408889634))
+                    log_decay = -T.exp2(A_log[head] * T.float32(LOG2E)) * softplus(shifted)
+                    decay = T.exp2(log_decay * T.float32(LOG2E))
                     beta = T.sigmoid(T.cast(proj[0, channels + value_width + head], "float32"))
                     value_col = tx // 2
                     k_rank = tx % 2
@@ -438,10 +474,11 @@ def _state_kernel(eps, heads, head_dim, channels):
                         value = T.cast(o[col], "float32")
                         weight = T.cast(norm_w[head * head_dim + col], "float32")
                         z = T.cast(proj[0, channels + head * head_dim + col], "float32")
+                        # Bitwise equal to ordinary decode's sigmoid; T.sigmoid is not.
                         e = T.call_extern(
                             "float32",
                             "tileops::approx_exp2",
-                            T.abs(z) * T.float32(-1.4426950408889634) + T.float32(64),
+                            T.abs(z) * T.float32(-LOG2E) + T.float32(64),
                         )
                         r = T.call_extern(
                             "float32", "tileops::approx_rcp", T.float32(1) + e * T.float32(2.0**-64)
@@ -540,25 +577,20 @@ class GatedResidualMixKernel(Kernel, GatedResidualMixFwdInterface):
 
     @classmethod
     def refusal(cls, call):
-        batch, _ = call.shapes[0]
-        streams, hidden = call.shapes[1]
-        rank = call.shapes[3][1]
-        if batch != 1 or streams != 4 or hidden % 512 or not 512 <= hidden <= 4096:
+        hidden, rank = call.hidden, call.rank
+        if call.batch != 1 or call.streams != 4 or hidden % 512 or not 512 <= hidden <= 4096:
             return (
                 "requires single-token, four-stream residuals with D a multiple of 512 up to 4096"
             )
         if rank % 64 or not 64 <= rank <= 512:
             return "requires a mixing rank divisible by 64 between 64 and 512"
-        if rank + streams > 2 * cls.min_sms * cls.ctas_per_sm:
-            return "mixing and injection rows exceed the cooperative grid's two rows per CTA"
         if call.sm_count < cls.min_sms:
             return f"cooperative residual mix requires at least {cls.min_sms} SMs"
         return super().refusal(call)
 
     def __init__(self, call):
         super().__init__(device_index=call.device_index)
-        self.streams, self.hidden = call.shapes[1]
-        self.rank = call.shapes[3][1]
+        self.streams, self.hidden, self.rank = call.streams, call.hidden, call.rank
         self.kernel = _mix_kernel(
             call.eps,
             self.streams,
@@ -590,15 +622,13 @@ class GatedResidualProjectionKernel(Kernel, GatedResidualProjectionFwdInterface)
 
     @classmethod
     def refusal(cls, call):
-        if call.shapes[0][0] != 1 or call.shapes[1][0] % 4:
+        if call.batch != 1 or call.hidden % 4:
             return "requires single-token projection with D divisible by four"
         return super().refusal(call)
 
     def __init__(self, call):
         super().__init__(device_index=call.device_index)
-        hidden, branch_width = call.shapes[1]
-        streams = call.shapes[3][1]
-        self.kernel = _output_kernel(hidden, branch_width, streams)
+        self.kernel = _output_kernel(call.hidden, call.branch_width, call.streams)
         self.init_config()
 
     def _compile(self, cfg):
@@ -617,21 +647,16 @@ class FusedGatedDeltaNetDecodeKernel(Kernel, FusedGatedDeltaNetDecodeFwdInterfac
 
     @classmethod
     def refusal(cls, call):
-        batch, hidden = call.shapes[0]
-        _, heads, head_dim, _ = call.shapes[4]
-        if batch != 1 or hidden % 8 or heads % 2 or head_dim != 128:
+        if call.batch != 1 or call.hidden % 8 or call.heads % 2 or call.head_dim != 128:
             return "requires single-token GDN with D divisible by eight, even H and K=128"
         return super().refusal(call)
 
     def __init__(self, call):
         super().__init__(device_index=call.device_index)
-        projected, hidden = call.shapes[1]
-        channels = call.shapes[2][0]
-        _, heads, head_dim, _ = call.shapes[4]
-        self.projected, self.value_width = projected, heads * head_dim
-        self.kernel = _projection_kernel(hidden, projected)
-        self.conv_kernel = _conv_kernel(projected, channels)
-        self.state_kernel = _state_kernel(call.eps, heads, head_dim, channels)
+        self.projected, self.value_width = call.projected, call.heads * call.head_dim
+        self.kernel = _projection_kernel(call.hidden, call.projected)
+        self.conv_kernel = _conv_kernel(call.projected, call.channels)
+        self.state_kernel = _state_kernel(call.eps, call.heads, call.head_dim, call.channels)
         self.init_config()
 
     def _compile(self, cfg):
@@ -659,13 +684,13 @@ class MoEResidualMergeKernel(Kernel, MoEResidualMergeFwdInterface):
 
     @classmethod
     def refusal(cls, call):
-        if call.shapes[0][0] != 1 or call.shapes[0][1] % 256:
+        if call.batch != 1 or call.hidden % 256:
             return "requires single-token merge with D divisible by 256"
         return super().refusal(call)
 
     def __init__(self, call):
         super().__init__(device_index=call.device_index)
-        self.kernel = _merge_kernel(call.shapes[0][1], call.shapes[3][1])
+        self.kernel = _merge_kernel(call.hidden, call.streams)
         self.init_config()
 
     def _compile(self, cfg):

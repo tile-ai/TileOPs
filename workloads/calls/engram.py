@@ -1,11 +1,11 @@
 """Call workloads of the engram family."""
 
-from workloads.attention.gqa.call_metadata import _dtype
 from workloads.sequence_modeling.engram import (
     EngramDecodeWorkload,
     EngramGateConvBwdWorkload,
     EngramGateConvFwdWorkload,
 )
+from workloads.workload_base import call_dtype
 
 
 def _extents(call, *names: str) -> dict:
@@ -14,13 +14,13 @@ def _extents(call, *names: str) -> dict:
 
 def _gate_conv_fwd(call) -> EngramGateConvFwdWorkload:
     return EngramGateConvFwdWorkload(
-        **_extents(call, "M", "seq_len", "d"), **call.arguments(), dtype=_dtype(call, "H")
+        **_extents(call, "M", "seq_len", "d"), **call.arguments(), dtype=call_dtype(call, "H")
     )
 
 
 def _gate_conv_bwd(call) -> EngramGateConvBwdWorkload:
     return EngramGateConvBwdWorkload(
-        **_extents(call, "M", "seq_len", "d"), **call.arguments(), dtype=_dtype(call, "dY")
+        **_extents(call, "M", "seq_len", "d"), **call.arguments(), dtype=call_dtype(call, "dY")
     )
 
 
@@ -28,7 +28,7 @@ def _decode(call) -> EngramDecodeWorkload:
     return EngramDecodeWorkload(
         **_extents(call, "batch", "d_mem", "d"),
         **call.arguments(),
-        dtype=_dtype(call, "e_t"),
+        dtype=call_dtype(call, "e_t"),
         conv_len=call.indices["L"],
     )
 

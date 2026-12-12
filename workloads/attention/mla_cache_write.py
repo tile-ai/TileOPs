@@ -9,7 +9,7 @@ from workloads.attention.paged_cache_write import PagedCacheWriteWorkload
 from workloads.device import run_device
 from workloads.numerics import Custom, Exact
 from workloads.rope import rotate_pairs
-from workloads.workload_base import CallWorkload
+from workloads.workload_base import CallWorkload, call_dtype
 
 __all__ = [
     "MLAKVCacheWriteCall",
@@ -206,11 +206,11 @@ class MLAKVCacheWriteCall(CallWorkload, MLAKVCacheWriteWorkload):
             rope_dim=call.indices["PE"],
             page_size=call.indices["PS"],
             num_pages=call.indices["NP"],
-            dtype=getattr(torch, call.tensors["kv_c"][1]),
-            cache_dtype=getattr(torch, call.tensors["kv_cache"][1]),
+            dtype=call_dtype(call, "kv_c"),
+            cache_dtype=call_dtype(call, "kv_cache"),
             fuse_rope=fuse_rope,
             rope_layout=call.params.get("rope_layout", "neox"),
-            cos_sin_dtype=getattr(torch, call.tensors["cos_sin_cache"][1]) if fuse_rope else None,
+            cos_sin_dtype=call_dtype(call, "cos_sin_cache") if fuse_rope else None,
             max_position=call.indices["P"] if fuse_rope else 0,
             slots=call.metadata_values("slot_mapping"),
             positions=call.metadata_values("positions") if fuse_rope else None,

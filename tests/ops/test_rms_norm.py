@@ -8,8 +8,7 @@ import torch.nn.functional as F
 
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import check_replay
-from tests.misaligned import misaligned
-from tests.workload_test_base import FixtureBase, check
+from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._kernels.constants import SM_RESIDENT_BLOCKS
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.norm import rms_norm_staged

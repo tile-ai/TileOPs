@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from workloads.device import run_device
 from workloads.numerics import Exact
 from workloads.sequence_metadata import make_cu_seqlens, prepare_chunk_indices
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 
 @dataclass(eq=False)
@@ -295,7 +295,7 @@ class MeanPoolingCallWorkload(CallWorkload, MeanPoolingWorkload):
             heads=heads,
             dim=dim,
             chunk_size=call.params["chunk_size"],
-            dtype=getattr(torch, call.tensors["x"][1]),
+            dtype=call_dtype(call, "x"),
             seq_lens=None
             if cu_seqlens is None
             else [b - a for a, b in zip(cu_seqlens, cu_seqlens[1:], strict=False)],

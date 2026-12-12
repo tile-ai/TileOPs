@@ -2,11 +2,10 @@ from dataclasses import dataclass
 
 import torch
 
-from workloads.attention.gqa.call_metadata import _dtype
-from workloads.attention.gqa.rope import apply_dense_rope
 from workloads.device import run_device
 from workloads.numerics import Exact
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.rope import apply_dense_rope
+from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 __all__ = [
     "GQADenseDecodeCall",
@@ -369,7 +368,7 @@ class GQADenseDecodeCall(CallWorkload, GQADenseDecodeWorkload):
             indices["H_kv"],
             indices["S_kv"],
             indices["D"],
-            _dtype(call, "q"),
+            call_dtype(call, "q"),
             sm_scale=call.params["sm_scale"],
             softcap=call.params["softcap"],
         )
@@ -397,7 +396,7 @@ class GQADensePrefillCall(CallWorkload, GQADensePrefillWorkload):
             indices["H"],
             indices["H_kv"],
             indices["D"],
-            _dtype(call, "q"),
+            call_dtype(call, "q"),
             out_dtype=None if out_dtype is None else getattr(torch, out_dtype),
             is_causal=params["is_causal"],
             sm_scale=params["sm_scale"],

@@ -4,13 +4,12 @@ from dataclasses import dataclass
 
 import torch
 
-from workloads.attention.gqa.call_metadata import _dtype, _segments
 from workloads.attention.gqa.dense import fp8_qkv, packed_gqa_ref, rotation_tables
-from workloads.attention.gqa.rope import apply_dense_rope, apply_packed_rope
 from workloads.device import run_device
 from workloads.numerics import Exact, zeroed_input
-from workloads.sequence_metadata import make_cu_seqlens
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.rope import apply_dense_rope, apply_packed_rope
+from workloads.sequence_metadata import make_cu_seqlens, segment_lengths
+from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 __all__ = [
     "GQAVarlenCall",
@@ -302,18 +301,18 @@ def _varlen_arguments(call) -> tuple[tuple, dict]:
     """The positional arguments of a varlen workload of *call*, over the request lengths its
     offsets carry, and the keyword arguments the unscaled and scaled forms share."""
     indices, params = call.indices, call.params
-    q_lens = _segments(call.metadata_values("cu_seqlens_q"))
+    q_lens = segment_lengths(call.metadata_values("cu_seqlens_q"))
     positional = (
         len(q_lens),
         q_lens,
-        _segments(call.metadata_values("cu_seqlens_kv")),
+        segment_lengths(call.metadata_values("cu_seqlens_kv")),
         indices["H"],
         indices["H_kv"],
         indices["D"],
         params["is_causal"],
         params.get("window_size_left", -1),
         params.get("window_size_right", -1),
-        _dtype(call, "q"),
+        call_dtype(call, "q"),
     )
     shared = dict(
         sm_scale=params.get("sm_scale"),

@@ -35,16 +35,17 @@ class GatedResidualMixWorkload(CallWorkload):
         residual, norm_weight, joint, up = super().gen_inputs()
         return residual, norm_weight * 0.1, joint * 0.01, up * 0.02
 
+    def _normalize(self, residual, norm_weight):
+        """Each stream's RMSNorm with ``1 + norm_weight``, rounded to BF16."""
+        x = residual.float().view(residual.shape[0], *norm_weight.shape)
+        inv = torch.rsqrt(x.square().mean(-1, keepdim=True) + self.arguments()["eps"])
+        return _bf(x * inv * (1 + norm_weight.float())).view(residual.shape)
+
     def ref_program(self, residual, norm_weight, joint_weight, up_weight):
         b = residual.shape[0]
         s, d = norm_weight.shape
         r = up_weight.shape[1]
-        x = residual.float().view(b, s, d)
-        n = _bf(
-            x
-            * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.arguments()["eps"])
-            * (1 + norm_weight.float())
-        ).view(b, s * d)
+        n = self._normalize(residual, norm_weight)
         down = _bf(F.silu(_linear(n, joint_weight[:r]).float()))
         mix = _bf(torch.sigmoid(_linear(down, up_weight).float()))
         products = _bf(mix.float() * n.float())
@@ -55,12 +56,7 @@ class GatedResidualMixWorkload(CallWorkload):
         b = residual.shape[0]
         s, d = norm_weight.shape
         r = up_weight.shape[1]
-        x = residual.float().view(b, s, d)
-        normed = _bf(
-            x
-            * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.arguments()["eps"])
-            * (1 + norm_weight.float())
-        ).view(b, s * d)
+        normed = self._normalize(residual, norm_weight)
         low = F.silu(F.linear(normed, joint_weight[:r]))
         mix = torch.sigmoid(F.linear(low, up_weight))
         mixed = (mix * normed).view(b, s, d).mean(1)

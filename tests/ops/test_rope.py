@@ -10,8 +10,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph, check_replay
-from tests.misaligned import misaligned
-from tests.workload_test_base import check
+from tests.workload_test_base import check, misaligned
 from tileops.rope import RoPECosSinFwdOp
 from workloads.device import run_device
 from workloads.numerics import compare_outputs

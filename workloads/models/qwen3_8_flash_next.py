@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from workloads.device import run_device
 from workloads.models.checkpoint import read_tensors
 from workloads.models.qwen3_8 import ReferenceRequest
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
@@ -28,6 +29,7 @@ __all__ = [
     "QWEN3_8_FLASH_NEXT_CONFIG",
     "ComponentCase",
     "ReferenceRequest",
+    "decoder_inputs",
     "gdn_torch_paths",
     "inject_residual",
     "make_case",
@@ -183,6 +185,18 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
         )
     tensors.update({"model.visual.unused": torch.zeros(1), "mtp.unused": torch.zeros(1)})
     return tensors
+
+
+def decoder_inputs(seed, context=64, steps=16):
+    """Independent residual streams and token IDs at the published dimensions."""
+    device = run_device()
+    rng = torch.Generator(device=device).manual_seed(seed)
+    inputs = (
+        torch.randn(context + steps, 10240, device=device, dtype=torch.bfloat16, generator=rng)
+        * 0.02
+    )
+    tokens = torch.zeros((1, context + steps), dtype=torch.int64, device=device)
+    return inputs, tokens
 
 
 def reference_model(path: str | Path, dtype: torch.dtype, device: torch.device | str):
