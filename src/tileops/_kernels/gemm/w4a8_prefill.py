@@ -1,5 +1,6 @@
 """W4A8 GEMM for prefill token counts over the unified INT4 weight order."""
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -284,9 +285,6 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         max_contributors, partial_tiles = plan["max_contributors"], plan["partial_tiles"]
         n_pairs = plan["tiles_n"] // cluster
         acc_regs = WGMMA_ROWS * block_m // WARPGROUP_THREADS
-        # Three 64-row boxes cover 192 tokens; a 128-row box would leave 64 rows unread.
-        sub_m = 64 if block_m == 192 else min(block_m, LAYOUT.act_box_tokens)
-        nsub = block_m // sub_m
         passes = block_m // epilogue_tokens
         consumers = LAYOUT.consumer_threads
         # The first warp of the last consumer warpgroup issues the output stores.
@@ -296,6 +294,17 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         # tile's pitch; only the live accumulator prefix moves.
         active_tokens = min(block_m, -(-m // 8) * 8)
         active_regs = active_tokens // 2
+        # A cluster multicasts one activation box per CTA. A lone CTA loads only the active
+        # tokens rounded up to 16 rows, since a box past m costs about as much as one inside
+        # it; its box height is the largest divisor of full_box that divides that prefix.
+        # Three 64-row boxes cover 192 tokens, where a 128-row box would leave 64 rows unread.
+        if cluster > 1:
+            sub_m = LAYOUT.act_box_tokens
+        else:
+            full_box = 64 if block_m == 192 else min(block_m, LAYOUT.act_box_tokens)
+            sub_m = math.gcd(full_box, align_up(active_tokens, 16))
+        nsub = block_m // sub_m
+        act_boxes = -(-active_tokens // sub_m)
         # A program whose table warps build the tables takes one unread table.
         table_shape = (kg, n_rows, LAYOUT.table_bytes) if prepacked else (1, 1, LAYOUT.table_bytes)
         # Tiles whose table warps build the tables keep the selector constant, so they run
@@ -605,7 +614,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                             0,
                                         )
                                 else:
-                                    for sb in T.unroll(nsub, explicit=True):
+                                    for sb in T.unroll(act_boxes, explicit=True):
                                         T.tma_copy(
                                             act[
                                                 m0 + sb * sub_m : m0 + (sb + 1) * sub_m,
