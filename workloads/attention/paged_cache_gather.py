@@ -2,12 +2,11 @@
 
 import torch
 
-from workloads.attention.gqa.call_metadata import _dtype, _segments
 from workloads.attention.paged_kv_cache import make_fragmented_block_table, request_rows
 from workloads.device import run_device
 from workloads.numerics import Exact
-from workloads.sequence_metadata import make_cu_seqlens
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.sequence_metadata import make_cu_seqlens, segment_lengths
+from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 
 class PagedKVCacheGatherWorkload(WorkloadBase):
@@ -88,10 +87,10 @@ class PagedKVCacheGatherCall(CallWorkload, PagedKVCacheGatherWorkload):
         CallWorkload.__init__(self, call)
         PagedKVCacheGatherWorkload.__init__(
             self,
-            _segments(call.metadata_values("cu_seqlens")),
+            segment_lengths(call.metadata_values("cu_seqlens")),
             call.indices["E"],
             call.indices["PS"],
-            _dtype(call, "kv_cache"),
+            call_dtype(call, "kv_cache"),
             out_dtype=getattr(torch, call.params["out_dtype"])
             if call.params["out_dtype"]
             else None,

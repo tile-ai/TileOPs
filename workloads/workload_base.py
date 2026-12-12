@@ -78,6 +78,11 @@ def manifest_call(op: str, dtype_case: dict | None = None, **row) -> Call:
     return instantiate(plan, {**row, "label": "test"}, dtype_case or {})
 
 
+def call_dtype(call: Call, tensor: str) -> torch.dtype:
+    """The dtype of *call*'s tensor *tensor*."""
+    return getattr(torch, call.tensors[tensor][1])
+
+
 class CallWorkload(WorkloadBase):
     """The inputs of one manifest call, a workload row instantiated from the op's entry.
 

@@ -41,10 +41,10 @@ _REJECTED = (
 
 # A path a form matches that belongs anyway, with why. Adding one is a review decision.
 ALLOWED = {
-    "benchmarks/hardware/compute/fma_saturation.cu": (
+    "benchmarks/hardware/fma_saturation.cu": (
         "hand-written hardware probe that fma_throughput.py compiles and runs; not generated"
     ),
-    "benchmarks/hardware/memory/hbm_saturation.cu": (
+    "benchmarks/hardware/hbm_saturation.cu": (
         "hand-written hardware probe that hbm_bandwidth.py compiles and runs; not generated"
     ),
     "tests/ops/test_moe_staged.py": (

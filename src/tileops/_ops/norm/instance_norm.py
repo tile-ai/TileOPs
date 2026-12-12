@@ -35,7 +35,7 @@ from tileops._kernels.norm.call_spec import (
     InstanceNormInferFwdInterface,
     InstanceNormTrainFwdInterface,
 )
-from tileops._ops.norm.affine import affine_or_constant
+from tileops._ops.norm._base import affine_or_constant
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 

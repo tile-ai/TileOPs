@@ -6,7 +6,6 @@ import itertools
 import pytest
 import torch
 
-from tests.misaligned import misaligned
 from tests.ops.moe_grouped_gemm_helpers import (
     SENTINEL,
     SIZES,
@@ -17,7 +16,7 @@ from tests.ops.moe_grouped_gemm_helpers import (
     run_into_guarded_out,
     with_counts,
 )
-from tests.workload_test_base import check, op_preferring
+from tests.workload_test_base import check, misaligned, op_preferring
 from tileops._kernels.moe import (
     MGroupedGEMMFP8Call,
     MoEGroupedGEMMFP8DecodeKernel,

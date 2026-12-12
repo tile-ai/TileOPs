@@ -16,7 +16,7 @@ Each mix's rate is emitted for the profile's ``calibration_mixes``.
     Visual Performance Model for Multicore Architectures." CACM 52(4).
 
 Usage:
-    python benchmarks/hardware/memory/hbm_bandwidth.py [--profile h200] [--size-mb 2048]
+    python benchmarks/hardware/hbm_bandwidth.py [--profile h200] [--size-mb 2048]
 """
 
 import argparse
@@ -25,7 +25,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from benchmarks.hardware._common import compile_cuda
 from tileops._perf import load_profile
 

@@ -140,3 +140,9 @@ def check_strided_in_place(workload: WorkloadBase, op) -> None:
     kept = torch.ones_like(wide, dtype=torch.bool)
     kept[workload.index] = False
     assert torch.equal(wide[kept], before[kept])
+
+
+def misaligned(t: torch.Tensor) -> torch.Tensor:
+    """*t* copied into a contiguous view that starts one element into its storage."""
+    view = torch.empty(t.numel() + 1, dtype=t.dtype, device=t.device)[1:].view(t.shape)
+    return view.copy_(t)

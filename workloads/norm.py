@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from workloads.device import run_device
 from workloads.numerics import Custom, Exact, NegativeControl, compare_outputs
 from workloads.rope import rotate_pairs
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 
 class _RowNormWorkload(WorkloadBase):
@@ -922,8 +922,8 @@ class FusedQKNormRoPECall(CallWorkload, FusedQKNormRoPEWorkload):
             dim=call.indices["D"],
             rot=call.indices["R"],
             positions_max=call.indices["P"],
-            dtype=getattr(torch, call.tensors["qkv"][1]),
-            cache_dtype=getattr(torch, call.tensors["cos_sin_cache"][1]),
+            dtype=call_dtype(call, "qkv"),
+            cache_dtype=call_dtype(call, "cos_sin_cache"),
             rope_layout=call.params["rope_layout"],
             eps=call.params["eps"],
             zero_centered=call.params["zero_centered"],

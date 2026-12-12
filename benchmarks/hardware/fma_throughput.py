@@ -2,10 +2,10 @@
 
 Compiles and runs the CUDA microbenchmark, parses its output, and prints the
 calibration factor for src/tileops/_perf/profiles/.  The CUDA-core counterpart
-of memory/hbm_bandwidth.py: the two together fix both roofline axes.
+of hbm_bandwidth.py: the two together fix both roofline axes.
 
 Usage:
-    python benchmarks/hardware/compute/fma_throughput.py [--profile h200] [--iters 20000]
+    python benchmarks/hardware/fma_throughput.py [--profile h200] [--iters 20000]
 """
 
 import argparse
@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from benchmarks.hardware._common import ClockSampler, compile_cuda
 from tileops._perf import load_profile
 

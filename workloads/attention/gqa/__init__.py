@@ -14,7 +14,6 @@ from workloads.attention.gqa.paged import (
     GQAPagedCall,
     GQAPagedFwdWorkload,
 )
-from workloads.attention.gqa.rope import apply_dense_rope, apply_packed_rope
 from workloads.attention.gqa.varlen import (
     GQAVarlenCall,
     GQAVarlenFwdWorkload,
@@ -37,8 +36,6 @@ __all__ = [
     "GQAVarlenFwdWorkload",
     "GQAVarlenScaledCall",
     "GQAVarlenScaledWorkload",
-    "apply_dense_rope",
-    "apply_packed_rope",
     "dense_gqa_ref",
     "make_cu_seqlens",
 ]

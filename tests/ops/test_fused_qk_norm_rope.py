@@ -6,8 +6,7 @@ import torch
 
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import check_replay
-from tests.misaligned import misaligned
-from tests.workload_test_base import check
+from tests.workload_test_base import check, misaligned
 from tileops.backend import OpNotAvailableError
 from tileops.manifest.primitives import stacked_positions
 from tileops.norm import FusedQKNormRoPEFwdOp

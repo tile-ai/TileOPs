@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tests.launch_bounds import elementwise_launch_bounds, full_occupancy_bounds
+from tests.ops.elementwise_helpers import elementwise_launch_bounds, full_occupancy_bounds
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise import (
     AbsFwdOp,

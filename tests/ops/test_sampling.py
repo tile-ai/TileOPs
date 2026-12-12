@@ -8,8 +8,7 @@ Philox stream need not match the reference's.
 import pytest
 import torch
 
-from tests.misaligned import misaligned
-from tests.workload_test_base import check
+from tests.workload_test_base import check, misaligned
 from tileops.backend import OpNotAvailableError
 from tileops.sampling import (
     ChainSpeculativeSamplingFwdOp,

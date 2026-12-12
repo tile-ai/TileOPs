@@ -2,7 +2,6 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph, check_replay
-from tests.misaligned import misaligned
 from tests.ops.gemm_template_helpers import (
     FAIL_ON_SKIPPED_CANDIDATE,
     assert_swept,
@@ -10,7 +9,7 @@ from tests.ops.gemm_template_helpers import (
     record_specs,
     skip_off_a_132_sm_h200,
 )
-from tests.workload_test_base import FixtureBase, check
+from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm import BMMCall, BMMW8A16Call
 from tileops._kernels.gemm.bmm import BMMPingPongKernel

@@ -6,7 +6,7 @@ import torch
 
 from workloads.device import run_device
 from workloads.numerics import Exact
-from workloads.workload_base import CallWorkload, WorkloadBase
+from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 __all__ = [
     "PagedCacheWriteWorkload",
@@ -140,8 +140,8 @@ class PagedKVCacheWriteCall(CallWorkload, PagedKVCacheWriteWorkload):
             dim=call.indices["D"],
             page_size=call.indices["PS"],
             num_pages=call.indices["NP"],
-            dtype=getattr(torch, call.tensors["k"][1]),
-            cache_dtype=getattr(torch, call.tensors["k_cache"][1]),
+            dtype=call_dtype(call, "k"),
+            cache_dtype=call_dtype(call, "k_cache"),
             slots=call.metadata_values("slot_mapping"),
         )
 

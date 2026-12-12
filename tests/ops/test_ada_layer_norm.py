@@ -3,7 +3,6 @@
 import pytest
 import torch
 
-from tests.misaligned import misaligned
 from tests.ops.layer_norm_helpers import (
     assert_raw_sums_fail,
     check_held_launch,
@@ -12,7 +11,7 @@ from tests.ops.layer_norm_helpers import (
     outlier_rows,
     warp_leads,
 )
-from tests.workload_test_base import FixtureBase, check, op_preferring, smoke_first
+from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring, smoke_first
 from tileops._kernels.norm import (
     AdaLayerNormHeldKernel,
     AdaLayerNormKernel,

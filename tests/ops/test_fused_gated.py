@@ -4,8 +4,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
-from tests.misaligned import misaligned
-from tests.workload_test_base import FixtureBase, check
+from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._ops.elementwise import GELUAndMulFwdOp, SiLUAndMulFwdOp
 from workloads.device import run_device
 from workloads.elementwise import (

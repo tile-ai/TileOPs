@@ -9,7 +9,7 @@ median step over all runs, a typical cost rather than an envelope
 (docs/design/roofline.md §5.1).
 
 Usage:
-    python benchmarks/hardware/launch/launch_latency.py [--profile h200] [--runs 5]
+    python benchmarks/hardware/launch_latency.py [--profile h200] [--runs 5]
 """
 
 import argparse

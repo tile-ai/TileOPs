@@ -33,6 +33,11 @@ def prepare_chunk_indices(offsets: torch.LongTensor, chunk_size: int) -> torch.L
     return torch.stack([prepare_sequence_ids(indices), indices], 1).to(offsets)
 
 
+def segment_lengths(bounds: list[int]) -> list[int]:
+    """The lengths of the segments between consecutive *bounds*."""
+    return [end - start for start, end in zip(bounds, bounds[1:], strict=False)]
+
+
 def make_cu_seqlens(lengths: list[int], dtype: torch.dtype = torch.int32) -> torch.Tensor:
     """Exclusive prefix sum of *lengths*, the packed-varlen offset vector."""
     return torch.tensor([0, *accumulate(lengths)], device=run_device(), dtype=dtype)

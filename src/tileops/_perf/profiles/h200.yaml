@@ -10,7 +10,7 @@
 gpu: NVIDIA H200
 compute_capability: 9.0
 
-# From benchmarks/hardware/memory/hbm_bandwidth.py: 2048 MB working set,
+# From benchmarks/hardware/hbm_bandwidth.py: 2048 MB working set,
 # 5 runs x 200 reps, memory clock at its 3201 MHz max. Envelope semantics:
 # docs/design/roofline.md §5.1.
 hbm:
@@ -23,7 +23,7 @@ hbm:
   # clocks unlocked. Moves 1.021 TB/s read + write: 2 KB / (1.021e12 / 2 / 132) B/s.
   latency: 0.53e-6           # s
 
-# From benchmarks/hardware/launch/launch_latency.py: the busy time one more dependent
+# From benchmarks/hardware/launch_latency.py: the busy time one more dependent
 # kernel launch adds to a program. One-block kernels chained one to five deep, timed as
 # tuning candidates are (CUPTI device busy, L2 flushed before each call, median of 200
 # calls); the median of 20 steps over 5 runs, steps 0.83-1.06 us, clocks unlocked.
@@ -37,12 +37,12 @@ launch:
 cuda_core:
   fp32:
     theoretical: 67.0e12     # FLOPS, spec sheet (non-tensor FMA, 2 FLOP per FMA, 1.98 GHz boost)
-    # From benchmarks/hardware/compute/fma_throughput.py, clocks locked
+    # From benchmarks/hardware/fma_throughput.py, clocks locked
     # (-lgc 1830,1980; the board holds 1830 MHz under saturating FMA).
     # Splits into 0.9261 lane utilisation x 0.9242 clock headroom.
     calibration: 0.8548
 
-# From benchmarks/hardware/compute/gemm_throughput.py (cuBLAS peak); each
+# From benchmarks/hardware/gemm_throughput.py (cuBLAS peak); each
 # value is the median across repeated runs on one board (run band <= 1.5%).
 # calibration_sustained holds the 700 W cap at ~1.2-1.4 GHz; calibration_burst
 # is the pre-cap rate, both on random operands. calibration_operands holds each

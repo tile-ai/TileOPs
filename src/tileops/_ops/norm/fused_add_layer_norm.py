@@ -6,7 +6,7 @@ import torch
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.norm import FusedAddLayerNormHeldKernel, FusedAddLayerNormKernel
 from tileops._kernels.norm.call_spec import FusedAddLayerNormFwdInterface
-from tileops._ops.norm._layer_norm_base import _LayerNormFamilyOp
+from tileops._ops.norm._base import _LayerNormFamilyOp
 from tileops.backend import Target
 
 __all__ = ["FusedAddLayerNormFwdOp"]

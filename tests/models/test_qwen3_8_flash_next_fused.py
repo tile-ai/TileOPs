@@ -9,8 +9,11 @@ from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.layers import DecoderLayer
 from models.qwen3_8_flash_next.loader import load_layer
 from models.qwen3_8_flash_next.ops import ModelOps
-from workloads.models.gated_decode import decoder_inputs
-from workloads.models.qwen3_8_flash_next import QWEN3_8_FLASH_NEXT_CONFIG, random_layer
+from workloads.models.qwen3_8_flash_next import (
+    QWEN3_8_FLASH_NEXT_CONFIG,
+    decoder_inputs,
+    random_layer,
+)
 
 pytestmark = [pytest.mark.nightly, pytest.mark.sm90]
 

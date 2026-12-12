@@ -6,7 +6,6 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
-from tests.misaligned import misaligned
 from tests.ops.gemm_template_helpers import (
     FAIL_ON_SKIPPED_CANDIDATE,
     assert_swept,
@@ -15,7 +14,7 @@ from tests.ops.gemm_template_helpers import (
     skip_off_a_132_sm_h200,
 )
 from tests.run_device import requires_run_device
-from tests.workload_test_base import check
+from tests.workload_test_base import check, misaligned
 from tileops._kernels.gemm.persistent.heuristics import GEMMType
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.moe import (

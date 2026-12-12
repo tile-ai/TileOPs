@@ -18,7 +18,7 @@ lock.  Each dtype gets its own telemetry window, and the sustained factor is
 reported next to the clocks it was taken at; burst is the pre-cap rate.
 
 Usage:
-    python benchmarks/hardware/compute/gemm_throughput.py [--profile h200]
+    python benchmarks/hardware/gemm_throughput.py [--profile h200]
 """
 
 import argparse
@@ -30,7 +30,7 @@ from pathlib import Path
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from benchmarks.hardware._common import ClockSampler
 from tileops._perf import load_profile
 

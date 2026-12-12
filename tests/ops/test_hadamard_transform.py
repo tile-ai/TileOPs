@@ -2,8 +2,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
-from tests.misaligned import misaligned
-from tests.workload_test_base import FixtureBase, check
+from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._kernels.transform import HadamardTransformCall
 from tileops.transform import HadamardTransformFwdOp
 from workloads.device import run_device

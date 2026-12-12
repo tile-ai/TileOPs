@@ -4,7 +4,7 @@ from pathlib import Path
 
 import common
 import pytest
-from comment_lines import allowed_lines
+from common import allowed_lines
 
 pytestmark = pytest.mark.smoke
 

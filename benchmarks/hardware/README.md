@@ -8,10 +8,10 @@ Measure the calibration factors recorded in `src/tileops/_perf/profiles/` (`effe
 # Lock the SM clock (pass a range — a lone off-bin value is silently ignored):
 sudo nvidia-smi -i <gpu> -lgc <idle_clock>,$(nvidia-smi -i <gpu> --query-gpu=clocks.max.sm --format=csv,noheader,nounits)
 
-python benchmarks/hardware/memory/hbm_bandwidth.py --profile <gpu> --arch <sm_XX>
-python benchmarks/hardware/compute/fma_throughput.py --profile <gpu> --arch <sm_XX>
-CUDA_VISIBLE_DEVICES=<n> python benchmarks/hardware/compute/gemm_throughput.py --profile <gpu>
-CUDA_VISIBLE_DEVICES=<n> python benchmarks/hardware/launch/launch_latency.py --profile <gpu>
+python benchmarks/hardware/hbm_bandwidth.py --profile <gpu> --arch <sm_XX>
+python benchmarks/hardware/fma_throughput.py --profile <gpu> --arch <sm_XX>
+CUDA_VISIBLE_DEVICES=<n> python benchmarks/hardware/gemm_throughput.py --profile <gpu>
+CUDA_VISIBLE_DEVICES=<n> python benchmarks/hardware/launch_latency.py --profile <gpu>
 
 # Unlock — the setting is global to the GPU and outlives the process:
 sudo nvidia-smi -i <gpu> -rgc
