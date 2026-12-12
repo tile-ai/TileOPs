@@ -414,9 +414,11 @@ def chunk_prepare_program(
                     T.clear(tqk)
                     T.gemm(ka_s, b_s, tkk, transpose_B=True)
                     T.gemm(qa_s, b_s, tqk, transpose_B=True)
+                    # Guarded copies keep these fragments in registers; a select spills them.
                     for i, j in T.Parallel(BT, BT):
-                        akk[i, j] = T.if_then_else(i // BC == sub, tkk[i, j], akk[i, j])
-                        aq[i, j] = T.if_then_else(i // BC == sub, tqk[i, j], aq[i, j])
+                        if i // BC == sub:
+                            akk[i, j] = tkk[i, j]
+                            aq[i, j] = tqk[i, j]
                     T.sync_threads()
                 store_gated(qg, kg, qa_s, kb_s, gc_s, False, rows, bos, ihv)
                 scale_keys(b_s, ka_s, gc_s, bt_s, False)
@@ -452,12 +454,9 @@ def chunk_prepare_program(
                     T.gemm(kb_s, b_s, tkk, transpose_B=True)
                     T.gemm(qa_s, b_s, tqk, transpose_B=True)
                     for i, j in T.Parallel(BT, BT):
-                        akk[i, j] = T.if_then_else(
-                            (i // BC == sub) & (j < sub * BC), tkk[i, j], akk[i, j]
-                        )
-                        aq[i, j] = T.if_then_else(
-                            (i // BC == sub) & (j < sub * BC), tqk[i, j], aq[i, j]
-                        )
+                        if (i // BC == sub) & (j < sub * BC):
+                            akk[i, j] = tkk[i, j]
+                            aq[i, j] = tqk[i, j]
                     T.sync_threads()
                 scale_keys(b_s, ka_s, gc_s, bt_s, True)
             elif centred:
