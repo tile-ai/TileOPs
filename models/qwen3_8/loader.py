@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from models.loader import load_outside, outside_names, read_checkpoint
-from models.qwen3_8.layers import DecoderLayer, GatedDeltaNet
+from models.qwen3_8.layers import DecoderLayer, GatedAttention, GatedDeltaNet
 
 if TYPE_CHECKING:
     from models.qwen3_8.model import Qwen3_8ForCausalLM
@@ -17,6 +17,7 @@ __all__ = [
     "GATED_DELTA_NET_TENSORS",
     "load_gated_delta_net",
     "load_layer",
+    "load_mixer",
     "load_outside",
     "load_weights",
     "stack_gated_attention",
@@ -59,7 +60,13 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
     layer.post_norm = t.pop("post_attention_layernorm.weight")
     layer.gate_up_proj = torch.cat([t.pop("mlp.gate_proj.weight"), t.pop("mlp.up_proj.weight")])
     layer.down_proj = t.pop("mlp.down_proj.weight")
-    mixer = layer.mixer
+    load_mixer(layer.mixer, t)
+    if t:
+        raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)[:8]}")
+
+
+def load_mixer(mixer: GatedDeltaNet | GatedAttention, t: dict[str, torch.Tensor]) -> None:
+    """Fill a layer's token mixer from the layer's ``linear_attn.`` or ``self_attn.`` tensors."""
     if isinstance(mixer, GatedDeltaNet):
         load_gated_delta_net(mixer, t, "linear_attn.")
     else:
@@ -73,8 +80,6 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
         mixer.q_norm = t.pop("self_attn.q_norm.weight")
         mixer.k_norm = t.pop("self_attn.k_norm.weight")
         mixer.o_proj = t.pop("self_attn.o_proj.weight")
-    if t:
-        raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)[:8]}")
 
 
 def load_gated_delta_net(
