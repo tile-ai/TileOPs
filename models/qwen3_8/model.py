@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 import torch
 
@@ -19,20 +19,23 @@ class Qwen3_8ForCausalLM(CausalLM):
     """Qwen3.8-27B text decoder: embedding, decoder layers, final norm, LM head.
 
     A call at ``start_pos`` 0 clears the decoding state; a later call continues the request
-    with one token (a decode step) or several (a chunk of a chunked prefill).
+    with one token (a decode step) or several (a chunk of a chunked prefill). ``ops_type``
+    and ``layer_type`` build the ops and the decoder layers.
     """
 
     config_type = Qwen3_8Config
     load_weights = staticmethod(load_weights)
+    ops_type: ClassVar[type[ModelOps]] = ModelOps
+    layer_type: ClassVar[type[DecoderLayer]] = DecoderLayer
 
     def __init__(self, config: Qwen3_8Config, **options: Any) -> None:
         super().__init__(config, **options)
-        self.ops = ModelOps(config)
+        self.ops = self.ops_type(config)
         self.gdn_states = GatedDeltaNet.states(
             config, config.layer_types.count(LINEAR_ATTENTION), self.device
         )
         self.layers = [
-            DecoderLayer(config, i, self.max_seq_len, self.device, self.gdn_states)
+            self.layer_type(config, i, self.max_seq_len, self.device, self.gdn_states)
             for i in range(config.num_hidden_layers)
         ]
         self.cos_sin = rope_cos_sin(config, self.max_seq_len, self.device)
