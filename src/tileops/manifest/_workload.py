@@ -487,7 +487,7 @@ def _apply(
                     raise RowError(f"{names_} empty: no element 0 solves {t}'s shared names")
                 shapes[t], nodes[t] = pooled[0][0], localized(raw[t], sequences[t])
                 continue
-            _apply_sequence(step, nodes, shapes, scope, raw[t], sequences[t], elements[t])
+            _apply_sequence(step, scope, raw[t], sequences[t], elements[t])
             continue
         shape, e = shapes[step.tensor], nodes[step.tensor].elts[step.index]
         where = f"tensor {step.tensor!r} shape"
@@ -518,8 +518,6 @@ def _apply(
 
 def _apply_sequence(
     step,
-    nodes: dict,
-    shapes: dict,
     scope: dict,
     element: ast.List,
     each: tuple,

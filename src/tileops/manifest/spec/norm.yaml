@@ -431,8 +431,6 @@ FusedQKNormRoPEFwdOp:
   - {D: 256, P: 65536, R: 64, num_heads: 24, num_kv_heads: 2, seq_lens: [4096], image: [32, 32], zero_centered: true, mrope_section: [11, 11, 10], mrope_interleaved: true, dtype_cases: [{T: bfloat16, C: bfloat16}], label: qwen3.8-flash-prefill}
   - {D: 256, P: 65536, R: 64, num_heads: 24, num_kv_heads: 2, seq_lens: "repeat(1, 64)", image: [], zero_centered: true, mrope_section: [11, 11, 10], mrope_interleaved: true, dtype_cases: [{T: bfloat16, C: bfloat16}], label: qwen3.8-flash-decode}
   roofline:
-    # The q and k columns are read and written, the v columns not touched, and only the
-    # cos/sin rows the positions name are read.
     func: "tileops._perf.formulas.fused_qk_norm_rope_roofline"
 
 RMSNormGatedFwdOp:

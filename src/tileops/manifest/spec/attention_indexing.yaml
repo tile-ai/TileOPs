@@ -1,5 +1,3 @@
-# Attention indexing and sparse selection operators.
-
 FP8LightningIndexerFwdOp:
   family: attention
   status: implemented
@@ -151,7 +149,6 @@ GatedPoolCompressFwdOp:
   - {T_q: 32768, NS: 64, D: 128, ratio: 4, seq_lens: [1000, 31768], positions: [0, 0], dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-ragged}
   - {T_q: 64, NS: 64, D: 128, ratio: 4, seq_lens: "repeat(1, 64)", positions: "repeat(32767, 64)", dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-b64}
   roofline:
-    # The windows that close in the call, and the state rows they read and write.
     func: "tileops._perf.formulas.gated_pool_compress_roofline"
 
 TopKSelectFwdOp:
