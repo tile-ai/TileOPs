@@ -976,7 +976,9 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
         # A two-CTA cluster multicasts the activation, which pays only on outputs at most
         # 2304 wide.
         cluster = 2 if block_m == 256 and n % (2 * LAYOUT.block_n) == 0 and n <= 2304 else 1
-        group_m = 16 if cluster == 2 else 8
+        # 16 consecutive tiles span 4 M x 4 n-tiles, which balances activation and weight reuse
+        # in L2.
+        group_m = 16 if cluster == 2 else 4
         if short_dp:
             stream_k = 0
         elif block_m < 192:
