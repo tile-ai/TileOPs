@@ -26,8 +26,7 @@ __device__ __forceinline__ uint32_t fp8x2_to_wide(__nv_fp8x2_storage_t bytes) {
 template <typename OutT>
 __device__ __forceinline__ void fp8x16_to_wide_store(uint4 raw, char* dst_row,
                                                      int lo_chunk, int j) {
-  // The byte pairs as 16-bit halves: each conversion reads its half in place,
-  // with no shift to bring the upper pair down.
+  // Each e4m3 byte pair is a 16-bit half, which the conversion reads in place.
   ushort2 const* const pairs = reinterpret_cast<const ushort2*>(&raw);
   uint4 const lo_words = make_uint4(
       fp8x2_to_wide<OutT>(pairs[0].x), fp8x2_to_wide<OutT>(pairs[0].y),
@@ -43,10 +42,9 @@ __device__ __forceinline__ void fp8x16_to_wide_store(uint4 raw, char* dst_row,
 template <int ROWS, int THREADS, typename OutT, bool CUT>
 __device__ __forceinline__ void fp8_tile_to_wide_rows(const char* in, char* out,
                                                       int t, int valid_rows) {
-  // A thread keeps column chunk c of rows l, l + STEP, ...: row j starts at
-  // byte j * 128 of either tile, and STEP % 8 is 0 or 4, so row l + k * STEP
-  // takes row l's swizzle, flipped by 4 when k * STEP % 8 is 4. Every address
-  // is a per-thread base plus a constant.
+  // A thread keeps column chunk c of rows l, l + STEP, ...; row j starts at
+  // byte j * 128 of either tile. STEP % 8 is 0 or 4, so row l + k * STEP uses
+  // row l's swizzle XOR (k * STEP & 4).
   constexpr int STEP = THREADS / 8;
   int const c = t & 7;
   int const l = t >> 3;
