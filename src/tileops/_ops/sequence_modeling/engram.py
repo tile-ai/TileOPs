@@ -5,8 +5,6 @@ import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.sequence_modeling.engram import (
-    EngramGateConvBwdInterface,
-    EngramGateConvBwdKernel,
     EngramGateConvCall,
     EngramGateConvFwdInterface,
     EngramGateConvFwdKernel,
@@ -14,7 +12,7 @@ from tileops._kernels.sequence_modeling.engram import (
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
-__all__ = ["EngramGateConvBwdOp", "EngramGateConvFwdOp"]
+__all__ = ["EngramGateConvFwdOp"]
 
 
 def _gate_conv_call(eps: float, x: torch.Tensor) -> EngramGateConvCall:
@@ -89,91 +87,5 @@ class EngramGateConvFwdOp(Op):
         inputs = tuple(t.contiguous() for t in (H, k, v, rms_w_h, rms_w_v, conv_w))
         return self.kernel_for(
             "engram_gate_conv_fwd",
-            lambda: _gate_conv_call(self.eps, inputs[0]),
-        )(*inputs)
-
-
-class EngramGateConvBwdOp(Op):
-    """Engram GateConv backward operator.
-
-    Given dY and saved intermediates from forward (vhat, alpha, rrms_*),
-    computes gradients for H, k, v, rms_w_h, rms_w_v, conv_w.
-
-    The caller is responsible for the projection backward (GEMM):
-        dE  = dk @ W_K^T + dv @ W_V^T
-        dW_K = E^T @ dk
-        dW_V = E^T @ dv
-    """
-
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "engram_gate_conv_bwd": EngramGateConvBwdKernel
-    }
-    interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
-        "engram_gate_conv_bwd": EngramGateConvBwdInterface
-    }
-
-    def __init__(
-        self,
-        eps: float = 1e-6,
-        *,
-        target: Target = None,
-    ):
-        """Build the op. The batch size, sequence length, hidden size and dtype come with
-        each call.
-
-        Args:
-            eps: RMSNorm epsilon (default 1e-6).
-            target: Which set of kernels serves this op — a target name, ``BUILTIN``
-                for the in-tree kernels, or ``None`` to decide from the input device.
-        """
-        self.eps = eps
-        super().__init__(target=target)
-
-    def forward(
-        self,
-        dY: torch.Tensor,
-        H: torch.Tensor,
-        k: torch.Tensor,
-        v: torch.Tensor,
-        rms_w_h: torch.Tensor,
-        rms_w_v: torch.Tensor,
-        conv_w: torch.Tensor,
-        vhat: torch.Tensor,
-        alpha: torch.Tensor,
-        rrms_h: torch.Tensor,
-        rrms_k: torch.Tensor,
-        rrms_v: torch.Tensor,
-    ) -> tuple[torch.Tensor, ...]:
-        """Propagate ``dY`` back through the fused gate and convolution.
-
-        Args:
-            dY:     (M, T, d) — gradient of output Y.
-            H:      (M, T, d) — hidden states (forward input).
-            k:      (M, T, d) — key projection (forward input, or recomputed).
-            v:      (M, T, d) — value projection (forward input).
-            rms_w_h: (d,) — RMSNorm weight for H and k.
-            rms_w_v: (d,) — RMSNorm weight for v_hat.
-            conv_w:  (4, d) — conv weights.
-            vhat:   (M, T, d) — saved from forward.
-            alpha:  (M, T) — saved from forward.
-            rrms_h: (M, T) — saved from forward.
-            rrms_k: (M, T) — saved from forward.
-            rrms_v: (M, T) — saved from forward.
-
-        Returns:
-            Tuple ``(dH, dk, dv, drms_w_h, drms_w_v, dconv_w)``:
-                dH:       (M, T, d)
-                dk:       (M, T, d)
-                dv:       (M, T, d)
-                drms_w_h: (d,) — fp32
-                drms_w_v: (d,) — fp32
-                dconv_w:  (4, d) — fp32
-        """
-        inputs = tuple(
-            t.contiguous()
-            for t in (dY, H, k, v, rms_w_h, rms_w_v, conv_w, vhat, alpha, rrms_h, rrms_k, rrms_v)
-        )
-        return self.kernel_for(
-            "engram_gate_conv_bwd",
             lambda: _gate_conv_call(self.eps, inputs[0]),
         )(*inputs)

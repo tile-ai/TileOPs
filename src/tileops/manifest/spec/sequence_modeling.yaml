@@ -33,47 +33,6 @@ EngramGateConvFwdOp:
     # (21d + 14), and the causal width-4 depthwise convolution over the taps inside the input.
     flops: "M * (seq_len * (21 * d + 14) + 2 * d * (seq_len + max((seq_len - 1, 0)) + max((seq_len - 2, 0)) + max((seq_len - 3, 0))))"
 
-EngramGateConvBwdOp:
-  family: sequence_modeling
-  status: implemented
-  ref_api: workloads.sequence_modeling.engram.EngramGateConvBwdWorkload.ref_program
-  signature:
-    forall: {M: Dim, seq_len: Dim, d: Dim, T: "DType[float16 | bfloat16]"}
-    params:
-      eps: {type: float, default: 1.0e-6}
-    inputs:
-      dY: {dtype: T, shape: "[M, seq_len, d]"}
-      H: {dtype: T, shape: "[M, seq_len, d]"}
-      k: {dtype: T, shape: "[M, seq_len, d]"}
-      v: {dtype: T, shape: "[M, seq_len, d]"}
-      rms_w_h: {dtype: T, shape: "[d]"}
-      rms_w_v: {dtype: T, shape: "[d]"}
-      conv_w: {dtype: T, shape: "[4, d]"}
-      vhat: {dtype: T, shape: "[M, seq_len, d]"}
-      alpha: {dtype: float32, shape: "[M, seq_len]"}
-      rrms_h: {dtype: float32, shape: "[M, seq_len]"}
-      rrms_k: {dtype: float32, shape: "[M, seq_len]"}
-      rrms_v: {dtype: float32, shape: "[M, seq_len]"}
-    outputs:
-      dH: {dtype: T, shape: "[M, seq_len, d]"}
-      dk: {dtype: T, shape: "[M, seq_len, d]"}
-      dv: {dtype: T, shape: "[M, seq_len, d]"}
-      drms_w_h: {dtype: float32, shape: "[d]"}
-      drms_w_v: {dtype: float32, shape: "[d]"}
-      dconv_w: {dtype: float32, shape: "[4, d]"}
-    shape_rules:
-    - "d > 0"
-  workloads:
-  - {M: 1, seq_len: 32, d: 256, dtype_cases: [{T: float16}], label: train-s32}
-  - {M: 2, seq_len: 64, d: 512, dtype_cases: [{T: float16}], label: train-s64}
-  - {M: 1, seq_len: 128, d: 256, dtype_cases: [{T: bfloat16}], label: train-s128}
-  - {M: 3, seq_len: 96, d: 768, dtype_cases: [{T: bfloat16}], label: train-s96}
-  roofline:
-    # Per position: the normalized-value recomputes, SiLU, RMSNorm, gate and dot backward
-    # (45d + 10), and three convolution passes (recompute, weight and input gradients) over
-    # the taps inside the input.
-    flops: "M * (seq_len * (45 * d + 10) + 6 * d * (seq_len + max((seq_len - 1, 0)) + max((seq_len - 2, 0)) + max((seq_len - 3, 0))))"
-
 HyperConnectionPreFwdOp:
   # Manifold hyper-connection pre step (DeepSeek-V4-Flash Block.hc_pre). Per token, x is the n
   # streams flattened to n * C float32 values; mixes = (x @ fn^T) * rsqrt(mean(x^2) + rms_eps)
