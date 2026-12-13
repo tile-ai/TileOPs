@@ -9,9 +9,9 @@ from workloads.mamba import (
     SSDDecodeWorkload,
     mamba2_fwd_ref,
     mamba2_verification,
-    ssd_decode_result,
 )
 from workloads.numerics import compare_outputs
+from workloads.workload_base import with_written_inputs
 
 
 class SSDDecodeFixture(FixtureBase):
@@ -111,7 +111,7 @@ def test_ssd_decode(batch, n_heads, d_head, d_state, n_groups, dtype, tune):
     op = SSDRecurrentFwdOp()
     if tune:
         op.request_tune()
-    check(workload, op, *workload.gen_inputs(), runs=lambda *args: ssd_decode_result(op, *args))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
 def _mamba2_inputs(

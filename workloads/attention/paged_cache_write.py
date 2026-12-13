@@ -12,14 +12,7 @@ __all__ = [
     "PagedCacheWriteWorkload",
     "PagedKVCacheWriteCall",
     "PagedKVCacheWriteWorkload",
-    "paged_cache_write_result",
 ]
-
-
-def paged_cache_write_result(subject, *inputs):
-    """Expose the two declared cache writes as the numeric result of an in-place op."""
-    subject(*inputs)
-    return inputs[2], inputs[3]
 
 
 class PagedCacheWriteWorkload(WorkloadBase):

@@ -51,6 +51,7 @@ __all__ = [
     "per_axis_values",
     "private_float32_logits",
     "private_inputs",
+    "private_written",
     "quack_op",
     "vllm_config",
     "vllm_op",
@@ -404,6 +405,13 @@ def private_inputs(run: Callable, inputs: tuple, *positions: int, **kwargs: Any)
             args[i].copy_(inputs[i])
 
     return Implementation(run=run, args=tuple(args), reset=reset, **kwargs)
+
+
+def private_written(run: Callable, case: Any) -> Implementation:
+    """*run* on the case's inputs, with private copies of the ones its call writes."""
+    names = list(case._call.signature.inputs)
+    written = sorted(names.index(name) for name in case._call.written)
+    return private_inputs(run, case.inputs, *written)
 
 
 def vllm_state_lines(pool: torch.Tensor, slots: torch.Tensor):

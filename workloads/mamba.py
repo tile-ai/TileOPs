@@ -289,12 +289,6 @@ def mamba2_verification(dtype):
     return Exact(atol=atol, rtol=1e-3)
 
 
-def ssd_decode_result(subject, *inputs):
-    """Observe both the returned projection and the updated recurrent state."""
-    output = subject(*inputs)
-    return output, inputs[-1]
-
-
 # The depthwise causal convolution ahead of the SSD scan: its references and manifest calls.
 def _dilated_taps(history, x, weight, bias, dilation, silu):
     """Each token of ``x [q, D]`` convolved in float32 with the ``(W - 1) * dilation`` tokens of
@@ -387,12 +381,6 @@ def causal_conv1d_update_ref(
         if e > a:
             conv_state[slot, :, :kept] = xp[xp.shape[0] - kept :].t().to(conv_state.dtype)
     return out
-
-
-def conv_state_result(subject, *inputs, **keywords):
-    """Observe the returned output and the convolution state, the third input of both ops."""
-    output = subject(*inputs, **keywords)
-    return output, inputs[2]
 
 
 class CausalConv1dFwdCall(CallWorkload):

@@ -11,7 +11,6 @@ __all__ = [
     "NGramHashWorkload",
     "NGramHashWorkloadCall",
     "ngram_hash",
-    "ngram_hash_result",
 ]
 
 
@@ -112,12 +111,6 @@ def ngram_hash(
     flat = torch.cat((context.reshape(-1), context.new_zeros(1))).scatter(0, target, stream)
     context.copy_(flat[:spare].view(context.shape))
     return ids.view(*input_ids.shape, heads)
-
-
-def ngram_hash_result(subject, *inputs):
-    """Expose both ids and the complete mutated pool for numerical verification."""
-    ids = subject(*inputs)
-    return ids, inputs[1]
 
 
 class NGramHashWorkload(WorkloadBase):

@@ -147,12 +147,6 @@ def gated_pool_compress_torch(
     return entries, valid
 
 
-def gated_pool_compress_result(subject, *inputs):
-    """Observe the entries and valid flags *subject* returns and the two states it writes."""
-    entries, valid = subject(*inputs)
-    return entries, valid, inputs[3], inputs[4]
-
-
 class GatedPoolCompressFwdCall(CallWorkload):
     """A manifest call of GatedPoolCompressFwdOp."""
 

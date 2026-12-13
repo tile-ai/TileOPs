@@ -1,4 +1,3 @@
-import functools
 import re
 
 import pytest
@@ -16,10 +15,9 @@ from workloads.mamba import (
     CausalConv1dFwdCall,
     CausalConv1dUpdateFwdCall,
     causal_conv1d_update_ref,
-    conv_state_result,
 )
 from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from workloads.workload_base import manifest_call, with_written_inputs
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full
@@ -113,7 +111,7 @@ def test_causal_conv1d(seq_lens, dim, width, dtype, some, activation) -> None:
     )
     workload = CausalConv1dFwdCall(call)
     op = CausalConv1dFwdOp(**call.arguments())
-    check(workload, op, *workload.gen_inputs(), runs=functools.partial(conv_state_result, op))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
 _DECODE = (
@@ -139,7 +137,7 @@ def test_causal_conv1d_update(batch, dim, width, dtype, some, activation) -> Non
     )
     workload = CausalConv1dUpdateFwdCall(call)
     op = CausalConv1dUpdateFwdOp(**call.arguments())
-    check(workload, op, *workload.gen_inputs(), runs=functools.partial(conv_state_result, op))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
 # A dilated filter spans (W - 1) * dilation tokens; a float32 filter widens the arithmetic.
@@ -236,7 +234,7 @@ def test_causal_conv1d_dilation_and_float32_filters(
     )
     workload = CausalConv1dFwdCall(call)
     op = CausalConv1dFwdOp(**call.arguments())
-    check(workload, op, *workload.gen_inputs(), runs=functools.partial(conv_state_result, op))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
 _SERVED_DECODE = (
@@ -296,7 +294,7 @@ def test_causal_conv1d_update_dilation_and_float32_filters(
     )
     workload = CausalConv1dUpdateFwdCall(call)
     op = CausalConv1dUpdateFwdOp(**call.arguments())
-    check(workload, op, *workload.gen_inputs(), runs=functools.partial(conv_state_result, op))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
 @pytest.mark.smoke
@@ -354,7 +352,7 @@ def test_prefill_bias(dtype: str, weight_dtype: str) -> None:
     op = CausalConv1dFwdOp(**call.arguments())
 
     def run(*args, **keywords):
-        result = conv_state_result(op, *args, **keywords)
+        result = with_written_inputs(op)(*args, **keywords)
         torch.testing.assert_close(storage, original, rtol=0, atol=0)
         return result
 
@@ -424,7 +422,7 @@ def test_prefill_reads_strided_tokens(seq_lens, dim, layout, row, some) -> None:
     op = CausalConv1dFwdOp(**call.arguments())
 
     def run(*args, **keywords):
-        result = conv_state_result(op, *args, **keywords)
+        result = with_written_inputs(op)(*args, **keywords)
         torch.testing.assert_close(storage, original, rtol=0, atol=0)
         return result
 
@@ -460,7 +458,7 @@ def test_causal_conv1d_reads_and_writes_its_slots_of_a_state_pool(seq_lens, dim,
     )
     workload = CausalConv1dFwdCall(call)
     op = CausalConv1dFwdOp(**call.arguments())
-    check(workload, op, *workload.gen_inputs(), runs=functools.partial(conv_state_result, op))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
 @pytest.mark.smoke
@@ -479,7 +477,7 @@ def test_causal_conv1d_update_advances_its_slots_of_a_state_pool() -> None:
     )
     workload = CausalConv1dUpdateFwdCall(call)
     op = CausalConv1dUpdateFwdOp(**call.arguments())
-    check(workload, op, *workload.gen_inputs(), runs=functools.partial(conv_state_result, op))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
 _DILATED = {"D": 100, "W": 4, "L": 12, "P": 4, "dilation": 3, "activation": None}
@@ -532,7 +530,7 @@ def test_causal_conv1d_graph_replay(op_type, workload_type, weight, row) -> None
         bounds, initial = inputs[3], inputs[5]
         bounds.copy_(bounds[-1] - bounds.flip(0))
         initial.logical_not_()
-    check_replay(workload, op_type(**call.arguments()), inputs, result=conv_state_result)
+    check_replay(workload, op_type(**call.arguments()), inputs)
 
 
 _ROLLBACK = (
@@ -603,7 +601,7 @@ def test_causal_conv1d_update_verifies_drafts_from_the_accepted_column(
     inputs[5] = torch.randint(1, max(seq_lens) + 1, inputs[5].shape, dtype=torch.int32).to(
         inputs[5].device
     )
-    check(workload, op, *inputs, runs=functools.partial(conv_state_result, op))
+    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 @pytest.mark.smoke
@@ -626,7 +624,7 @@ def test_causal_conv1d_update_resumes_one_token_from_the_accepted_column() -> No
     op = CausalConv1dUpdateFwdOp(**call.arguments())
     inputs = list(workload.gen_inputs())
     inputs[5] = torch.randint(1, 4, inputs[5].shape, dtype=torch.int32).to(inputs[5].device)
-    check(workload, op, *inputs, runs=functools.partial(conv_state_result, op))
+    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 _PADDED_PREFILL = {"D": 264, "L": 3, "Tt": 92, "seq_lens": [1, 2, 0, 3, 5, 17, 0, 64]}
@@ -763,7 +761,7 @@ def test_causal_conv1d_prefill_keeps_a_thread_to_its_register_share(dim, dilatio
             workload,
             op,
             *workload.gen_inputs(),
-            runs=functools.partial(conv_state_result, op),
+            runs=with_written_inputs(op),
         )
     (kernel,) = op._entries_built("causal_conv1d").values()
     sources = [program.get_kernel_source() for program in kernel._generation.programs.values()]
@@ -884,4 +882,4 @@ def test_causal_conv1d_update_holds_a_long_state_in_registers(
     )
     workload = CausalConv1dUpdateFwdCall(call)
     op = CausalConv1dUpdateFwdOp(**call.arguments())
-    check(workload, op, *workload.gen_inputs(), runs=functools.partial(conv_state_result, op))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))

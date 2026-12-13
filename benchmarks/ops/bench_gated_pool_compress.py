@@ -8,7 +8,7 @@ inductor has no single graph of it.
 import pytest
 
 from benchmarks import api as bench
-from benchmarks.baselines import private_inputs
+from benchmarks.baselines import private_written
 from tileops.attention import GatedPoolCompressFwdOp
 
 
@@ -16,4 +16,4 @@ from tileops.attention import GatedPoolCompressFwdOp
 def test_gated_pool_compress_bench(case) -> None:
     op = GatedPoolCompressFwdOp(**case.arguments)
     # The torch program writes the rings it is given, as the op does: on private copies.
-    bench.Runner(op, case).compare({"torch": private_inputs(case.torch, case.inputs, 3, 4)})
+    bench.Runner(op, case).compare({"torch": private_written(case.torch, case)})

@@ -7,6 +7,7 @@ from typing import Any
 import torch
 
 from tests.workload_test_base import _by_signature, check
+from workloads.workload_base import with_written_inputs
 
 QUALIFIED_OPS = frozenset(
     {
@@ -137,18 +138,17 @@ def check_replay(
     op: Callable[..., Any],
     fresh: Sequence[Any] | None = None,
     held: Collection[int] = (),
-    result: Callable[..., Any] | None = None,
 ) -> None:
     """Capture *op* on a draw of *workload*'s inputs, renew them from *fresh*, another draw unless
-    given, replay with the *held* positions exempt, and check the replay against *workload*'s
-    reference on *fresh*. *result*, given the replay and the captured inputs, forms what an op
-    that writes its inputs is compared on."""
+    given, replay with the *held* positions exempt, and check the replay, with each captured
+    input it writes, against *workload*'s reference on *fresh*."""
     inputs = workload.gen_inputs()
     graph = CapturedGraph((op, inputs))
     fresh = workload.gen_inputs() if fresh is None else fresh
     graph.renew(fresh)
     graph.replay(held=[inputs[position] for position in held])
-    output = graph.outputs[0] if result is None else result(lambda *_: graph.outputs[0], *inputs)
+    replayed = with_written_inputs(op, lambda *_, **__: graph.outputs[0])
+    output = _by_signature(op, replayed)(*inputs)
     check(workload, op, *fresh, runs=lambda *args, **kwargs: output)
 
 

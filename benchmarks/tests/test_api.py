@@ -77,6 +77,7 @@ def _case(
         tensors={"input": ((4,), "float32")},
         params={"dim": [0]},
         signature=_signature("SumFwdOp"),
+        written=frozenset(),
     )
     return bench.Case("probe", call, lambda _call: workload, Entry(count_copies, binder))
 
@@ -142,7 +143,7 @@ def test_the_runner_refuses_an_op_the_manifest_does_not_declare():
 def test_the_runner_refuses_a_case_for_another_op():
     case = _case()
     with pytest.raises(ValueError, match="cannot run case"):
-        other_call = SimpleNamespace(signature=_signature("AbsFwdOp"))
+        other_call = SimpleNamespace(signature=_signature("AbsFwdOp"), written=frozenset())
         bench.Runner(SumFwdOp(), dataclasses.replace(case, _call=other_call))
 
 

@@ -10,8 +10,8 @@ from tileops.sequence_modeling import NGramHashFwdOp
 from workloads.numerics import compare_outputs
 from workloads.sequence_modeling.ngram_hash import (
     NGramHashWorkload,
-    ngram_hash_result,
 )
+from workloads.workload_base import with_written_inputs
 
 
 def _check(workload, op=None, inputs=None, subject=None):
@@ -21,7 +21,7 @@ def _check(workload, op=None, inputs=None, subject=None):
         workload,
         op,
         *inputs,
-        runs=lambda *args: ngram_hash_result(op if subject is None else subject, *args),
+        runs=with_written_inputs(op, subject),
     )
 
 

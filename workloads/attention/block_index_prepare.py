@@ -56,11 +56,6 @@ def block_index_prepare(
     return query, torch.zeros_like(ends), ends, tail
 
 
-def block_index_prepare_result(subject, *inputs):
-    """Include both mutated caches in the observable result."""
-    return (*subject(*inputs), inputs[6], inputs[7])
-
-
 class BlockIndexPrepareCall(CallWorkload):
     """Manifest inputs with outputs and complete cache effects checked together."""
 

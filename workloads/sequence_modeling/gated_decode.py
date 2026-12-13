@@ -175,8 +175,3 @@ class FusedGatedDeltaNetDecodeWorkload(CallWorkload):
             * torch.sigmoid(z.view(b, hv, k).float())
         ).view(b, hv * k)
         return gated, conv_state, state
-
-
-def gated_delta_net_result(op, *inputs):
-    """Expose both mutable states alongside the public op's output."""
-    return op(*inputs), inputs[3], inputs[4]
