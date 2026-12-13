@@ -216,7 +216,7 @@ class PLE:
 class QwenAttenIndexer:
     """QwenAtten (Qwen sparse attention) block selector with bf16 keys and float32 scores.
 
-    Cache stores raw keys and normalized, rotated complete-block keys. A selection has
+    Cache stores a one-block raw-key ring and normalized, rotated complete-block keys. A selection has
     ``budget / ratio + 1`` slots: top complete blocks, then the incomplete tail block.
     Empty slots are -1; attention applies the per-query causal limit within the tail.
     Its rotations round as HF's do, since selection must match HF's exactly.
@@ -227,7 +227,7 @@ class QwenAttenIndexer:
         self.q_norm: torch.Tensor
         self.k_norm: torch.Tensor
         self.raw_keys = torch.zeros(
-            (max_seq_len, cfg.indexer_head_dim), dtype=torch.bfloat16, device=device
+            (cfg.indexer_compress_ratio, cfg.indexer_head_dim), dtype=torch.bfloat16, device=device
         )
         self.block_keys = torch.zeros(
             (max_seq_len // cfg.indexer_compress_ratio, cfg.indexer_head_dim),
@@ -251,33 +251,25 @@ class QwenAttenIndexer:
         """
         cfg = self.cfg
         ratio, dim = cfg.indexer_compress_ratio, cfg.indexer_head_dim
-        position = step.positions[0]
-        visible = position + 1
-        ends = torch.div(visible, ratio, rounding_mode="floor").to(torch.int32)
         q, raw = qk.split((cfg.indexer_n_heads * dim, dim), dim=-1)
-        q = ops.index_norm(q.reshape(1, cfg.indexer_n_heads, dim), self.q_norm)
-        q = ops.rotary(q, step.cos_sin.index_select(0, position))
-        self.raw_keys.index_copy_(0, position, raw)
+        q, starts, ends, tail = ops.indexer_prepare(
+            q.reshape(1, cfg.indexer_n_heads, dim),
+            raw,
+            self.q_norm.reshape(dim),
+            self.k_norm.reshape(dim),
+            step.positions[0],
+            step.cos_sin,
+            self.raw_keys[None],
+            self.block_keys[None],
+        )
         topk = cfg.indexer_budget // ratio
-        selected = torch.full((1, topk + 1), -1, dtype=torch.int32, device=qk.device)
-        count = self.block_keys.shape[0]
-        if count:
-            block = (ends.long() - 1).clamp_min(0)
-            rows = block * ratio + torch.arange(ratio, device=qk.device)
-            pooled = ops.pool(self.raw_keys.index_select(0, rows).view(1, ratio, dim))
-            pooled = ops.index_norm(pooled.to(qk.dtype), self.k_norm)
-            key = ops.rotary(
-                pooled.unsqueeze(1), step.cos_sin.index_select(0, block * ratio)
-            ).squeeze(1)
-            old = self.block_keys.index_select(0, block)
-            key = torch.where((visible % ratio == 0).view(1, 1), key, old)
-            self.block_keys.index_copy_(0, block, key)
-            starts = torch.zeros((1, 1), dtype=torch.int32, device=qk.device)
-            scores = ops.index_scores(q[None], self.block_keys[None], starts, ends[None])
+        if self.block_keys.shape[0]:
+            scores = ops.index_scores(q[None], self.block_keys[None], starts, ends)
             logits = ops.div(scores, self.score_divisor)
-            selected[:, :topk] = ops.topk(logits[..., None], starts, ends[None]).view(1, topk)
-        selected[:, -1] = torch.where(visible % ratio != 0, ends, -1)
-        return selected
+            chosen = ops.topk(logits[..., None], starts, ends).view(1, topk)
+        else:
+            chosen = torch.full((1, topk), -1, dtype=torch.int32, device=qk.device)
+        return torch.cat((chosen, tail), dim=-1)
 
     def __call__(self, ops: ModelOps, qk: torch.Tensor, step: Step) -> torch.Tensor:
         """Select blocks for the projected queries and key, ``qk`` [T, (heads + 1) * dim]."""
@@ -287,15 +279,19 @@ class QwenAttenIndexer:
         q, raw = qk.split((cfg.indexer_n_heads * dim, dim), dim=-1)
         q = ops.index_norm(q.reshape(-1, cfg.indexer_n_heads, dim), self.q_norm)
         q = ops.rotary(q, step.cos_sin[start:end])
-        self.raw_keys[start:end].copy_(raw)
         first, count = start // ratio, end // ratio
         if count > first:
-            pooled = ops.pool(self.raw_keys[first * ratio : count * ratio].view(-1, ratio, dim))
+            prefix = start % ratio
+            joined = torch.cat((self.raw_keys[:prefix], raw), dim=0) if prefix else raw
+            pooled = ops.pool(joined[: (count - first) * ratio].reshape(-1, ratio, dim))
             pooled = ops.index_norm(pooled.to(qk.dtype), self.k_norm)
             keys = ops.rotary(
                 pooled.unsqueeze(1), step.cos_sin[first * ratio : count * ratio : ratio]
             ).squeeze(1)
             self.block_keys[first:count].copy_(keys)
+        kept = min(tokens, ratio)
+        slots = torch.arange(end - kept, end, device=qk.device) % ratio
+        self.raw_keys.index_copy_(0, slots, raw[-kept:])
         # One past each query: its complete blocks end there, and it sees a tail block unless
         # it closes one.
         visible = step.positions[0] + 1

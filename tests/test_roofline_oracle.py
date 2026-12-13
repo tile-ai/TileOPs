@@ -370,6 +370,47 @@ class TestBytesOracle:
         )
         assert self._priced(MoEGroupedGEMMFwdOp(layout), bf16_tensors) == (0, oracle)
 
+    @pytest.mark.parametrize(
+        "positions,closing,table_rows", [([2, 2], 0, 1), ([3, 4], 1, 3), ([7, 7], 2, 2)]
+    )
+    def test_block_index_prepare_moves_only_active_rows(self, positions, closing, table_rows):
+        from tileops.attention import BlockIndexPrepareFwdOp
+
+        op = BlockIndexPrepareFwdOp()
+        tensors = {
+            "q": torch.empty(2, 4, 128, dtype=_BF16),
+            "raw_key": torch.empty(2, 128, dtype=_BF16),
+            "q_weight": torch.empty(128, dtype=_BF16),
+            "k_weight": torch.empty(128, dtype=_BF16),
+            "positions": torch.tensor(positions, dtype=_I64),
+            "cos_sin": torch.empty(32, 64, dtype=_F32),
+            "raw_ring": torch.empty(2, 4, 128, dtype=_BF16),
+            "block_keys": torch.empty(2, 7, 128, dtype=_BF16),
+        }
+        op._last_call = type(op)._signature.check(op, tensors)
+        writes = dict(
+            raw_ring_write=((2, 128), _BF16),
+            block_keys_write=((closing, 128), _BF16),
+            query=((2, 4, 128), _BF16),
+            starts=((2, 1), _I32),
+            ends=((2, 1), _I32),
+            tail=((2, 1), _I32),
+        )
+        moved = _ledger(
+            "BlockIndexPrepareFwdOp",
+            q=((2, 4, 128), _BF16),
+            raw_key=((2, 128), _BF16),
+            q_weight=((128,), _BF16),
+            k_weight=((int(closing > 0), 128), _BF16),
+            positions=((2,), _I64),
+            cos_sin=((table_rows, 64), _F32),
+            raw_ring=((3 * closing, 128), _BF16),
+            block_keys_unread=True,
+            **writes,
+        )
+        assert op.eval_roofline()[1] == moved
+        assert op.eval_roofline_read_bytes() == moved - _nbytes(*writes.values())
+
     def test_nsa_forward_reads_the_rows_its_selection_kept(self):
         """How much this call reads follows `block_counts`, so the case reads the
         selection the manifest row generates rather than inventing one of its own."""
@@ -1591,6 +1632,7 @@ class TestSpecOnlyRecounts:
 
 # Level two. The value says why the generated case cannot recount the op.
 HAND_WRITTEN = {
+    "BlockIndexPrepareFwdOp": "positions select rotary rows, ring slots and completed block writes",
     "AvgPool1dFwdOp": "a stride past the kernel leaves input positions no window reads",
     "DSADenseFwdOp": "it reads the kv rows its top-k indices select, not the cache",
     "DeltaNetChunkBwdOp": "it reads only the strict-lower triangle of each Aw and Au chunk block",

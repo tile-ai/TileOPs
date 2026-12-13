@@ -1,4 +1,7 @@
+from tileops._kernels.attention.block_index_prepare import BlockIndexPrepareKernel
 from tileops._kernels.attention.call_spec import (
+    BlockIndexPrepareCall,
+    BlockIndexPrepareFwdInterface,
     DSADecodeCall,
     DSAPagedCall,
     FP8LightningIndexerCall,
@@ -100,6 +103,9 @@ from tileops._kernels.attention.topk_select import TopKSelectKernel
 from tileops._kernels.attention.varlen_rope import VarlenKeyRoPE
 
 __all__ = [
+    "BlockIndexPrepareCall",
+    "BlockIndexPrepareFwdInterface",
+    "BlockIndexPrepareKernel",
     "DSADecodeBasicKernel",
     "DSADecodeCall",
     "DSADecodeKernel",

@@ -4,7 +4,12 @@ import torch
 
 from models.qwen3_8.ops import GatedDeltaNetOps
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from tileops.attention import NSAVarlenFwdOp, ReLUIndexScoresFwdOp, TopKSelectFwdOp
+from tileops.attention import (
+    BlockIndexPrepareFwdOp,
+    NSAVarlenFwdOp,
+    ReLUIndexScoresFwdOp,
+    TopKSelectFwdOp,
+)
 from tileops.elementwise import (
     AbsFwdOp,
     AddFwdOp,
@@ -47,6 +52,7 @@ class ModelOps(GatedDeltaNetOps):
         self.sqrt, self.sign = SqrtFwdOp(), SignFwdOp()
         self.sum_last = SumFwdOp(dim=-1, keepdim=True)
         self.index_scores = ReLUIndexScoresFwdOp()
+        self.indexer_prepare = BlockIndexPrepareFwdOp(cfg.rms_norm_eps)
         self.mean = MeanFwdOp(dim=1)
         self.pool = MeanFwdOp(dim=1, dtype=torch.float32)
         self.group_norm = RMSNormFwdOp(
