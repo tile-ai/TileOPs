@@ -1,11 +1,11 @@
-"""Benchmarks for the Engram gate-conv and decode ops."""
+"""Benchmarks for the Engram gate-conv ops."""
 
 import pytest
 import torch
 
 from benchmarks import api as bench
 from benchmarks.baselines import TORCH_COMPILE_TAG, compiled_reference
-from tileops.sequence_modeling import EngramDecodeFwdOp, EngramGateConvBwdOp, EngramGateConvFwdOp
+from tileops.sequence_modeling import EngramGateConvBwdOp, EngramGateConvFwdOp
 
 
 def _bench_against_reference(op_cls, case) -> None:
@@ -29,8 +29,3 @@ def test_engram_gate_conv_bwd_bench(case):
     op = EngramGateConvBwdOp(**case.arguments)
     op.request_tune()
     bench.Runner(op, case).compare({"torch": torch.enable_grad()(case.reference)})
-
-
-@pytest.mark.parametrize("case", bench.cases(EngramDecodeFwdOp))
-def test_engram_decode_bench(case):
-    _bench_against_reference(EngramDecodeFwdOp, case)
