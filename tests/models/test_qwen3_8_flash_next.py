@@ -296,21 +296,22 @@ def test_reset_clears_gdn_ple_and_attention_history(checkpoint):
 
 @pytest.mark.sm90
 def test_layer_by_layer_timing_runs_the_same_forward(checkpoint):
-    from scripts.model_throughput import _sample_layer, _sample_outside, flash_next_layer_by_layer
+    from scripts.model_throughput_rows.common import sample_layer, sample_outside
+    from scripts.model_throughput_rows.qwen3_8_flash_next import flash_next_layer_by_layer
 
     whole = Qwen3_8FlashNextForCausalLM.from_pretrained(
         checkpoint, device=run_device(), max_seq_len=20, cuda_graph=False
     )
     alone = Qwen3_8FlashNextForCausalLM(whole.config, device=whole.device, max_seq_len=20)
     tensors = read_tensors(checkpoint, "cpu", ("model.visual.", "mtp."))
-    load_outside(alone, _sample_outside(tensors, alone.device))
+    load_outside(alone, sample_outside(tensors, alone.device))
     ids = torch.randint(0, 1024, (1, 20), generator=torch.Generator().manual_seed(5)).to(
         alone.device
     )
     prompt, tokens, lengths = ids[:, :13], ids[:, 13:].split(1, dim=1), (5, 13)
     with torch.accelerator.device_index(alone.device.index), torch.inference_mode():
         prefill, decode, pl, dl = flash_next_layer_by_layer(
-            alone, lambda i: _sample_layer(tensors, i, alone.device), prompt, tokens, lengths
+            alone, lambda i: sample_layer(tensors, i, alone.device), prompt, tokens, lengths
         )
     for n in lengths:
         assert torch.equal(pl[n], whole(prompt[:, :n], 0))

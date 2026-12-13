@@ -550,12 +550,13 @@ def test_decode_replays_the_eager_step_bitwise(request, mtp, delayed, graph_call
 
 @pytest.mark.sm90
 def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
-    """The nightly's layer-by-layer timing (``scripts/model_throughput.py``) runs what
+    """The nightly's layer-by-layer timing (``scripts/model_throughput_rows``) runs what
     ``forward`` runs: with each layer filled, run over the prefills and decode steps, and dropped
     before the next, its logits of each prefill length and of every decode step equal
     ``forward``'s."""
     from models.glm5_next.loader import load_outside
-    from scripts.model_throughput import _sample_layer, _sample_outside, glm_layer_by_layer
+    from scripts.model_throughput_rows.common import sample_layer, sample_outside
+    from scripts.model_throughput_rows.glm5_next import glm_layer_by_layer
 
     lengths, decode_steps = (5, 12), 6
     max_seq_len = lengths[-1] + decode_steps
@@ -564,7 +565,7 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
     )
     alone = Glm5NextForCausalLM(whole.config, device=whole.device, max_seq_len=max_seq_len)
     tensors = read_tensors(checkpoint, "cpu", ())
-    load_outside(alone, _sample_outside(tensors, alone.device))
+    load_outside(alone, sample_outside(tensors, alone.device))
     generator = torch.Generator().manual_seed(0)
     ids = torch.randint(whole.config.vocab_size, (1, max_seq_len), generator=generator).to(
         alone.device
@@ -572,7 +573,7 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
     prompt, tokens = ids[:, : lengths[-1]], ids[:, lengths[-1] :].split(1, dim=1)
     with torch.accelerator.device_index(alone.device.index), torch.inference_mode():
         prefill, decode, prefill_logits, decode_logits = glm_layer_by_layer(
-            alone, lambda i: _sample_layer(tensors, i, alone.device), prompt, tokens, lengths
+            alone, lambda i: sample_layer(tensors, i, alone.device), prompt, tokens, lengths
         )
     assert set(prefill_logits) == set(lengths)
     for n in lengths:
@@ -1273,20 +1274,23 @@ def test_forward_refuses_images_it_cannot_place(multimodal_checkpoint):
 
 
 @pytest.mark.sm90
-def test_the_vision_timing_row_times_images_of_its_token_counts(monkeypatch):
-    """The nightly's vision row (``scripts/model_throughput.py``) times the encoder on one image
-    of each of its ``IMAGE_TOKENS`` merged tokens, and names the tests that gate its numbers; a
+def test_the_vision_timing_row_times_images_of_its_token_counts():
+    """The nightly's vision row (``scripts/model_throughput_rows``) times the encoder on one image
+    of each of its image sizes in merged tokens, and names the tests that gate its numbers; a
     two-block encoder keeps the run short."""
     from models.causal_lm import indexed_device
-    from scripts import model_throughput
+    from scripts.model_throughput_rows import glm5_next as rows
+    from scripts.model_throughput_rows.common import RunSizes
 
-    monkeypatch.setattr(
-        model_throughput.glm_reference, "GLM5_3_FLASH_VISION_CONFIG", {**_VISION, "depth": 2}
-    )
+    image_tokens = (256, 1024, 4096)
     device = indexed_device(run_device())
     with torch.inference_mode(), torch.accelerator.device_index(device.index):
-        row = model_throughput._glm5_next_vision(device)
+        row = rows.time_vision(
+            device,
+            RunSizes(prefill_lengths=(), decode_steps=0, image_tokens=image_tokens),
+            published={**_VISION, "depth": 2},
+        )
     assert (row["run"], row["test_suite"]) == ("component (whole encoder)", "glm5_next")
     rates = row["image_tokens_per_s"]
-    assert set(rates) == {str(n) for n in model_throughput.IMAGE_TOKENS}
+    assert set(rates) == {str(n) for n in image_tokens}
     assert min(rates.values()) > 0
