@@ -122,11 +122,10 @@ class _CalibratedBands:
     short_group_tile: tuple[int, int, int] = (64, 128, 128)
     short_group_a_box_rows: int = 16
 
-    # The mean rows a group past which, and up to which, a tight group takes the ping-pong
-    # tile; a fused gated GEMM and an unfused one each have their own band.
-    fused_group_min_rows: int = 96
+    # The mean rows a group past which a tight group takes the ping-pong tile, and up to
+    # which it does; a fused gated GEMM and an unfused one each have their own upper bound.
+    group_min_rows: int = 96
     fused_group_max_rows: int = 128
-    unfused_group_min_rows: int = 128
     unfused_group_max_rows: int = 192
     pingpong_group_tile: tuple[int, int, int] = (64, 256, 64)
     # Past the unfused band, the narrower width a ping-pong tile takes where that width's
@@ -757,10 +756,8 @@ def get_best_config(desc: GEMMDesc) -> GroupedGEMMSpec:
         if bands is None:
             return None
         rows_per_group = math.ceil(desc.m / desc.num_groups)
-        if desc.fused:
-            low, high = bands.fused_group_min_rows, bands.fused_group_max_rows
-        else:
-            low, high = bands.unfused_group_min_rows, bands.unfused_group_max_rows
+        low = bands.group_min_rows
+        high = bands.fused_group_max_rows if desc.fused else bands.unfused_group_max_rows
         tile = _Layout(*bands.pingpong_group_tile)
         if (
             desc.gemm_type is not GEMMType.M_GROUPED_TIGHT_PSUM
