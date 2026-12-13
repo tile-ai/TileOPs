@@ -486,6 +486,43 @@ def test_max_min_nan_and_signed_zero(op_cls, dtype: torch.dtype) -> None:
     assert torch.equal(torch.signbit(out[mask]), torch.signbit(ref[mask])), f"out={out}"
 
 
+class PowSpecialValuesFixture(FixtureBase):
+    PARAMS = [
+        (
+            "dtype",
+            [
+                pytest.param(torch.float16, marks=pytest.mark.smoke),
+                pytest.param(torch.bfloat16, marks=pytest.mark.smoke),
+                pytest.param(torch.float32, marks=pytest.mark.smoke),
+            ],
+        ),
+    ]
+
+
+@PowSpecialValuesFixture
+def test_pow_negative_base_fractional_and_integer_sign(dtype: torch.dtype) -> None:
+    """Negative zero and -inf bases flip sign only on odd integer exponents, never on
+    fractional exponents whose nearest integer is odd."""
+    ninf = float("-inf")
+    a = torch.tensor(
+        [-0.0, -0.0, -0.0, -0.0, ninf, ninf, ninf, ninf, -2.0, -2.0],
+        dtype=dtype,
+        device=run_device(),
+    )
+    b = torch.tensor(
+        [-0.75, 0.75, -3.0, 3.0, 0.75, -0.75, 3.0, -3.0, 3.0, 0.75],
+        dtype=dtype,
+        device=run_device(),
+    )
+    workload = ElementwiseWorkload("PowFwdOp", (a, b))
+    op = PowFwdOp()
+    out, ref = op(a, b), workload.ref_program(a, b)
+    assert torch.equal(torch.isnan(out), torch.isnan(ref)), f"out={out}, ref={ref}"
+    mask = ~torch.isnan(ref)
+    assert torch.equal(out[mask], ref[mask]), f"out={out}, ref={ref}"
+    assert torch.equal(torch.signbit(out[mask]), torch.signbit(ref[mask])), f"out={out}, ref={ref}"
+
+
 # Dtype contract tests
 
 
