@@ -16,7 +16,7 @@ from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCa
 from models.deepseek_v4_flash.layers import Step
 from models.deepseek_v4_flash.loader import load_outside, load_weights
 from models.deepseek_v4_flash.ops import RoPETable
-from tests.models.conftest import Recorded, delay_side_streams
+from tests.models.conftest import Recorded, check_request_after_another, delay_side_streams
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
 from workloads.models.deepseek_v4_flash import (
@@ -473,6 +473,30 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
                     assert torch.equal(*state), f"layer {i} indexer {name}"
     decode_steps = sum(end - prompt_len for prompt_len, end in requests)
     assert graph_calls == {"capture_end": 4, "replay": decode_steps - 4}
+
+
+@pytest.mark.sm90
+def test_a_request_after_another_matches_a_fresh_model(checkpoint):
+    """A request after another on the same model returns, call by call, the logits and drafts a
+    fresh model returns for it, bitwise. The first request fills the sliding window, both
+    compressors and the indexer's cache past position 256; the second crosses the ratio-4 and
+    ratio-128 boundaries again. The MTP layer only adds the hidden states it keeps, so its model
+    covers the decoder's path too."""
+    path, _ = checkpoint
+    config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
+    used, fresh = (
+        DeepseekV4FlashForCausalLM(
+            config, device=run_device(), max_seq_len=264, cuda_graph=False, mtp=True
+        )
+        for _ in range(2)
+    )
+    for model in (used, fresh):
+        load_weights(model, path)
+    g = torch.Generator().manual_seed(4)
+    ids = torch.randint(0, _SMALL["vocab_size"], (2, 259), generator=g).to(run_device())
+    check_request_after_another(
+        used, fresh, (ids[:1], [257, 1]), (ids[1:, :131], [127, 1, 1, 1]), draft=True
+    )
 
 
 def test_the_throughput_run_samples_the_first_layer_of_each_kind():

@@ -73,6 +73,56 @@ def check_generate_takes_the_hf_argmax(
             )
 
 
+def _calls(ids: torch.Tensor, lengths: list[int]) -> list[tuple[torch.Tensor, int]]:
+    """The calls of ``lengths`` tokens, from position 0, that run the request ``ids`` (``[1, S]``)."""
+    calls, start = [], 0
+    for n in lengths:
+        calls.append((ids[:, start : start + n], start))
+        start += n
+    return calls
+
+
+def check_request_logits_match(
+    left: Any, right: Any, ids: torch.Tensor, lengths: list[int]
+) -> None:
+    """Run the request ``ids`` in calls of ``lengths`` tokens on both models: each call's logits
+    are equal bitwise. Every call's logits are kept until the request ends, so a later call that
+    writes over an earlier call's logits fails."""
+    logits = {
+        start: (left(call, start), right(call, start)) for call, start in _calls(ids, lengths)
+    }
+    for start, (expected, actual) in logits.items():
+        assert torch.equal(actual, expected), f"call at position {start}"
+
+
+def check_request_after_another(
+    used: Any,
+    fresh: Any,
+    first: tuple[torch.Tensor, list[int]],
+    second: tuple[torch.Tensor, list[int]],
+    draft: bool = False,
+) -> None:
+    """Run the request ``first`` (its ids ``[1, S]`` and call lengths) on ``used``, then the
+    request ``second`` on both models: each call's logits, and with ``draft`` the drafts after
+    it, are equal bitwise. With ``draft``, each request's ids hold one token past its calls."""
+
+    def run(model: Any, call: torch.Tensor, start: int, ids: torch.Tensor) -> tuple:
+        out = model(call, start)
+        if not draft:
+            return (out,)
+        return out, model.draft(ids[:, start + 1 : start + call.shape[1] + 1], start)
+
+    ids, lengths = first
+    for call, start in _calls(ids, lengths):
+        run(used, call, start, ids)
+    ids, lengths = second
+    for call, start in _calls(ids, lengths):
+        for actual, expected in zip(
+            run(used, call, start, ids), run(fresh, call, start, ids), strict=True
+        ):
+            assert torch.equal(actual, expected), f"call at position {start}"
+
+
 def delay_side_streams(monkeypatch) -> None:
     """Queue a sleep at the head of every side-stream block of the graphs captured from here
     on, so the current stream, reading a block's result without waiting for it, reads it

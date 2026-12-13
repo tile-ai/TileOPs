@@ -23,6 +23,7 @@ from models.glm5_next.layers import Indexer, KimiDeltaAttention, Step
 from tests.models.conftest import (
     Recorded,
     check_generate_takes_the_hf_argmax,
+    check_request_after_another,
     delay_side_streams,
 )
 from workloads.device import run_device
@@ -546,6 +547,28 @@ def test_decode_replays_the_eager_step_bitwise(request, mtp, delayed, graph_call
     runs = 2 if mtp else 1
     phases = 4 if mtp else 3
     assert graph_calls == {"capture_end": phases, "replay": runs * decode_steps - phases}
+
+
+@pytest.mark.sm90
+@pytest.mark.parametrize("mtp", [False, True], ids=["decoder", "mtp"])
+def test_a_request_after_another_matches_a_fresh_model(request, mtp):
+    """A request after another on the same model returns, call by call, the logits and drafts a
+    fresh model returns for it, bitwise. The first request leaves KDA states and KV and indexer
+    pools behind; the second closes several pools again. With its MTP layer the model decodes
+    through incremental calls, which the model without it does not make."""
+    checkpoint = request.getfixturevalue("mtp_checkpoint" if mtp else "checkpoint")
+    used, fresh = (
+        Glm5NextForCausalLM.from_pretrained(
+            checkpoint, device=run_device(), max_seq_len=32, cuda_graph=False, mtp=mtp
+        )
+        for _ in range(2)
+    )
+    g = torch.Generator().manual_seed(4)
+    vocab_size = _SMALL["text_config"]["vocab_size"]
+    ids = torch.randint(0, vocab_size, (2, 13), generator=g).to(run_device())
+    check_request_after_another(
+        used, fresh, (ids[:1], [11, 1]), (ids[1:, :10], [3, 1, 1, 1, 1, 1, 1]), draft=mtp
+    )
 
 
 @pytest.mark.sm90
