@@ -1,7 +1,7 @@
 """Benchmarks for the fused gated elementwise ops, one case per manifest call.
 
-Every row times the reference in torch eager and through inductor. A row that clamps and
-scales nothing also times flashinfer's kernel, which takes the concatenated input the
+Every row times the reference in torch eager and through inductor. A row that neither
+clamps nor scales also times flashinfer's kernel, which takes the concatenated input the
 reference splits. A clamped row also times vLLM's ``SiluAndMulWithClamp`` kernel, which
 scales no row. A bfloat16 or float32 SiLU row also times TileKernels' ``quant.swiglu_forward``,
 which clamps and scales rows as the op does.
