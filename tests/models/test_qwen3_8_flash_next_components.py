@@ -256,10 +256,12 @@ def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
                 assert scored_until == end
             mask = selection_mask(blocks, position, end, cfg.indexer_compress_ratio)
             assert torch.equal(mask, selected[-1][0, 0] == 0)
+            kept = min(end, cfg.indexer_compress_ratio)
+            slots = torch.arange(end - kept, end, device=out.device) % cfg.indexer_compress_ratio
             check_within_rounding(
-                [component.indexer.raw_keys[:end]],
-                [ref_cache.layers[1].indexer_keys[0]],
-                [bf_cache.layers[1].indexer_keys[0]],
+                [component.indexer.raw_keys[slots]],
+                [ref_cache.layers[1].indexer_keys[0, -kept:]],
+                [bf_cache.layers[1].indexer_keys[0, -kept:]],
                 "QwenAtten raw indexer keys",
             )
             complete = end // cfg.indexer_compress_ratio

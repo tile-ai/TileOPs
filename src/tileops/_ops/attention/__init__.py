@@ -1,3 +1,4 @@
+from tileops._ops.attention.block_index_prepare import BlockIndexPrepareFwdOp
 from tileops._ops.attention.dsa import DSADenseFwdOp, DSAPagedFwdOp
 from tileops._ops.attention.fp8_lightning_index_query import FP8LightningIndexQueryFwdOp
 from tileops._ops.attention.fp8_lightning_indexer import FP8LightningIndexerFwdOp
@@ -27,6 +28,7 @@ from tileops._ops.attention.relu_index_scores import ReLUIndexScoresFwdOp
 from tileops._ops.attention.topk_select import TopKSelectFwdOp
 
 __all__ = [
+    "BlockIndexPrepareFwdOp",
     "DSADenseFwdOp",
     "DSAPagedFwdOp",
     "FP8LightningIndexQueryFwdOp",

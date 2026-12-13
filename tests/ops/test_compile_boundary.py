@@ -19,6 +19,7 @@ from tests.compile_contract import (
     assert_same_result,
     register_compile_contract,
 )
+from tileops._ops.attention.block_index_prepare import BlockIndexPrepareFwdOp
 from tileops._ops.attention.dsa import DSADenseFwdOp, DSAPagedFwdOp
 from tileops._ops.attention.fp8_lightning_index_query import FP8LightningIndexQueryFwdOp
 from tileops._ops.attention.fp8_lightning_indexer import FP8LightningIndexerFwdOp
@@ -140,6 +141,7 @@ from tileops._ops.sequence_modeling.hyper_connection import (
     HyperConnectionPreFwdOp,
 )
 from tileops._ops.transform import HadamardTransformFwdOp
+from workloads.attention.block_index_prepare import BlockIndexPrepareCall
 from workloads.attention.dsa import DSADecodeWorkload, DSAPagedCall
 from workloads.attention.fp8_lightning_index_query import FP8LightningIndexQueryWorkload
 from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
@@ -268,6 +270,21 @@ def _attention_cases():
         case = FP8LightningIndexerWorkload(1, 2048, 8, 64, 4096, 1)
         return FP8LightningIndexerFwdOp(), case.gen_inputs()
 
+    def block_index_prepare():
+        call = manifest_call(
+            "BlockIndexPrepareFwdOp",
+            {"W": "float32"},
+            B=1,
+            H=4,
+            D=128,
+            C=4,
+            N=1032,
+            P=4128,
+            R=64,
+            position=511,
+        )
+        return BlockIndexPrepareFwdOp(), BlockIndexPrepareCall(call).gen_inputs()
+
     def relu_index_scores():
         return ReLUIndexScoresFwdOp(), ReLUIndexScoresWorkload(1, 3, 4, 128, 67).gen_inputs()
 
@@ -321,6 +338,7 @@ def _attention_cases():
         ("dsa-decode", DSADenseFwdOp, dsa_decode),
         ("dsa-paged", DSAPagedFwdOp, dsa_paged),
         ("fp8-lightning-indexer", FP8LightningIndexerFwdOp, fp8_lightning_indexer),
+        ("block-index-prepare", BlockIndexPrepareFwdOp, block_index_prepare),
         ("relu-index-scores", ReLUIndexScoresFwdOp, relu_index_scores),
         ("fp8-lightning-index-query", FP8LightningIndexQueryFwdOp, fp8_lightning_index_query),
         # Picks the same set every time, but the atomic increments that claim the slots

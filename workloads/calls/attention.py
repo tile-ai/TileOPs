@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from workloads.attention.block_index_prepare import BlockIndexPrepareCall
 from workloads.attention.dsa import DSADecodeCall, DSAPagedCall
 from workloads.attention.fp8_lightning_index_query import FP8LightningIndexQueryCall
 from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerCall
@@ -57,6 +58,7 @@ def _gqa_varlen_workload(call: Any) -> Any:
 
 
 WORKLOADS = {
+    "BlockIndexPrepareFwdOp": BlockIndexPrepareCall,
     "ReLUIndexScoresFwdOp": ReLUIndexScoresCall,
     "PagedKVCacheGatherFwdOp": PagedKVCacheGatherCall,
     "MergeAttentionStatesFwdOp": MergeAttentionStatesCall,
