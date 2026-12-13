@@ -11,13 +11,11 @@ from tileops._kernels.kernel_base import KernelInterface
 
 __all__ = [
     "CONV_KERNEL_SIZE",
-    "EngramGateConvBwdInterface",
     "EngramGateConvCall",
     "EngramGateConvFwdInterface",
 ]
 
-# Taps of the depthwise gate convolution, which the forward and the backward
-# must read the same way.
+# Taps of the depthwise gate convolution.
 CONV_KERNEL_SIZE = 4
 
 
@@ -63,51 +61,4 @@ class EngramGateConvFwdInterface(KernelInterface):
             New ``(Y, vhat, alpha, rrms_h, rrms_k, rrms_v)``: ``Y`` and ``vhat``
             ``(m, seq_len, d)`` in ``call.dtype``, then four ``float32`` ``(m, seq_len)``
             tensors the backward reads.
-        """
-
-
-class EngramGateConvBwdInterface(KernelInterface):
-    """The gradients of the Engram GateConv fusion, from the forward's saved intermediates."""
-
-    request = EngramGateConvCall
-
-    @abstractmethod
-    def forward(
-        self,
-        dY: torch.Tensor,
-        H: torch.Tensor,
-        k: torch.Tensor,
-        v: torch.Tensor,
-        rms_w_h: torch.Tensor,
-        rms_w_v: torch.Tensor,
-        conv_w: torch.Tensor,
-        vhat: torch.Tensor,
-        alpha: torch.Tensor,
-        rrms_h: torch.Tensor,
-        rrms_k: torch.Tensor,
-        rrms_v: torch.Tensor,
-    ) -> tuple[torch.Tensor, ...]:
-        """Propagate *dY* back through the fusion; nothing is written in place.
-
-        Every tensor is contiguous on ``call.device`` in ``call.dtype`` but the four
-        ``float32`` per-row tensors, and the last five are what the forward returned.
-
-        Args:
-            dY: ``(m, seq_len, d)`` gradient of the output.
-            H: ``(m, seq_len, d)`` forward input.
-            k: ``(m, seq_len, d)`` forward input.
-            v: ``(m, seq_len, d)`` forward input.
-            rms_w_h: ``(d,)`` RMSNorm weight for *H* and *k*.
-            rms_w_v: ``(d,)`` RMSNorm weight for ``vhat``.
-            conv_w: ``(4, d)`` conv weights.
-            vhat: ``(m, seq_len, d)`` saved from the forward.
-            alpha: ``float32`` ``(m, seq_len)`` saved gate.
-            rrms_h: ``float32`` ``(m, seq_len)`` saved reciprocal RMS of *H*.
-            rrms_k: ``float32`` ``(m, seq_len)`` saved reciprocal RMS of *k*.
-            rrms_v: ``float32`` ``(m, seq_len)`` saved reciprocal RMS of ``vhat``.
-
-        Returns:
-            New ``(dH, dk, dv, drms_w_h, drms_w_v, dconv_w)``: the first three
-            ``(m, seq_len, d)`` in ``call.dtype``, then ``float32`` ``(d,)``, ``(d,)`` and
-            ``(4, d)``.
         """

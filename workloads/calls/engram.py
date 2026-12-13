@@ -1,7 +1,6 @@
 """Call workloads of the engram family."""
 
 from workloads.sequence_modeling.engram import (
-    EngramGateConvBwdWorkload,
     EngramGateConvFwdWorkload,
 )
 from workloads.workload_base import call_dtype
@@ -17,13 +16,6 @@ def _gate_conv_fwd(call) -> EngramGateConvFwdWorkload:
     )
 
 
-def _gate_conv_bwd(call) -> EngramGateConvBwdWorkload:
-    return EngramGateConvBwdWorkload(
-        **_extents(call, "M", "seq_len", "d"), **call.arguments(), dtype=call_dtype(call, "dY")
-    )
-
-
 WORKLOADS = {
     "EngramGateConvFwdOp": _gate_conv_fwd,
-    "EngramGateConvBwdOp": _gate_conv_bwd,
 }
