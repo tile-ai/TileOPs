@@ -10,7 +10,6 @@ import torch
 from tileops.manifest import load_workloads
 from workloads.moe import (
     FusedMoEWorkload,
-    MoEExpertMLPWorkload,
     MoEExpertsWorkload,
     MoEGroupedGEMMWorkload,
     ref_fused_topk,
@@ -32,7 +31,6 @@ def _eight_threads():
 
 _WORKLOADS = {
     "MoEGroupedGEMMFwdOp": MoEGroupedGEMMWorkload,
-    "MoEExpertMLPFwdOp": MoEExpertMLPWorkload,
     "FusedMoEExpertsFwdOp": MoEExpertsWorkload,
     "FusedMoEFwdOp": FusedMoEWorkload,
 }
@@ -127,19 +125,6 @@ def _grouped(workload, inputs, fault, held=False):
     return product.to(a.dtype if p["out_dtype"] is None else getattr(torch, p["out_dtype"]))
 
 
-def _mlp(workload, inputs, fault, held=False):
-    """``MoEExpertMLPFwdOp``'s output by its definition, with one *fault*."""
-    x, w_gate_up, w_down, metadata, b_gate_up, b_down = inputs
-    p = workload.call.params
-    kept = None if fault == "b_gate_up-dropped" else b_gate_up
-    gate_up = ref_moe_grouped_gemm(x, w_gate_up, metadata, p["layout"], torch.float32, bias=kept)
-    activated = _activate(gate_up, p["activation"], fault).to(x.dtype)
-    if fault == "product-dropped":
-        activated = torch.zeros_like(activated)
-    kept = None if fault == "b_down-dropped" else b_down
-    return ref_moe_grouped_gemm(activated, w_down, metadata, p["layout"], bias=kept)
-
-
 def _routed(workload, inputs, fault, held=False):
     """The routed experts' output by ``FusedMoEExpertsFwdOp``'s definition, with one *fault*;
     *held* keeps the activation and each route's down output in the operand dtype."""
@@ -185,7 +170,6 @@ def _routed(workload, inputs, fault, held=False):
 
 _BUILDERS = {
     "MoEGroupedGEMMFwdOp": _grouped,
-    "MoEExpertMLPFwdOp": _mlp,
     "FusedMoEExpertsFwdOp": _routed,
     "FusedMoEFwdOp": _routed,
 }

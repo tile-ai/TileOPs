@@ -10,7 +10,6 @@ from tileops._ops.moe.permute_align import MoEPermuteAlignFwdOp
 from tileops._ops.moe.routed_expert import FusedMoEExpertsFwdOp, IndexedExpertMLPFwdOp
 from tileops._ops.moe.shared_expert_mlp import SharedExpertMLPFwdOp
 from tileops._ops.moe.staged import (
-    MoEExpertMLPFwdOp,
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteFwdOp,
@@ -25,7 +24,6 @@ __all__ = [
     "FusedTopKFwdOp",
     "IndexedExpertMLPFwdOp",
     "MaskedLayoutSpec",
-    "MoEExpertMLPFwdOp",
     "MoEGroupedGEMMFP8FwdOp",
     "MoEGroupedGEMMFwdOp",
     "MoEGroupedGEMMMXFP4FwdOp",

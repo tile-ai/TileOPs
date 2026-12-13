@@ -1,8 +1,8 @@
 """A call that writes no element runs nothing and returns what torch returns.
 
 The rule is decided in ``Op`` for every family, so the cases cover the shapes of the
-answer rather than the ops: one output or several, a new output or a written tensor, an op
-with or without a compile boundary, and an empty input whose output is not empty.
+answer rather than the ops: one output or several, a new output or a written tensor, and an
+empty input whose output is not empty.
 """
 
 import pytest
@@ -11,7 +11,6 @@ import torch.nn.functional as F
 
 from tests.run_device import requires_run_device
 from tileops._ops.elementwise import AddFwdOp, ReLUFwdOp
-from tileops._ops.moe import ContiguousLayoutSpec, MoEExpertMLPFwdOp
 from tileops._ops.reduction import SumFwdOp
 from tileops.norm import InstanceNormFwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
@@ -78,20 +77,6 @@ def test_an_empty_call_returns_what_torch_returns(call, reference):
 def test_a_written_empty_tensor_is_returned_as_passed(call):
     written = _tensor(0, 64)
     assert call(written) is written
-
-
-def test_an_empty_composite_call_runs_no_sub_op():
-    """An op without a compile boundary decides in its own call, before its sub-ops."""
-    op = MoEExpertMLPFwdOp(ContiguousLayoutSpec.tight_physical_psum())
-    experts, ffn, hidden = 4, 64, 64
-    result = op(
-        _tensor(0, hidden),
-        _tensor(experts, 2 * ffn, hidden),
-        _tensor(experts, hidden, ffn),
-        torch.zeros(experts, dtype=torch.int32, device=run_device()),
-    )
-    _assert_same(result, _tensor(0, hidden))
-    assert not any(op.last_call.stages.values())
 
 
 def test_a_written_input_with_elements_still_runs():

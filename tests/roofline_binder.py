@@ -53,7 +53,6 @@ _SLAB_ROWS = {
     "MoEGroupedGEMMFwdOp": ("a", "output"),
     "MoEGroupedGEMMFP8FwdOp": ("a", "a_scale", "output"),
     "MoEGroupedGEMMMXFP4FwdOp": ("a", "a_scale", "output"),
-    "MoEExpertMLPFwdOp": ("expert_input", "output"),
 }
 
 
@@ -64,7 +63,6 @@ def _unused_expert_weights(op_name: str, call) -> int:
         "MoEGroupedGEMMFwdOp": ("b", "bias"),
         "MoEGroupedGEMMFP8FwdOp": ("b", "b_scale"),
         "MoEGroupedGEMMMXFP4FwdOp": ("b", "b_scale"),
-        "MoEExpertMLPFwdOp": ("w_gate_up", "w_down", "b_gate_up", "b_down"),
     }.get(op_name)
     if weights is None:
         return 0

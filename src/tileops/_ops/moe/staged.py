@@ -29,7 +29,6 @@ from tileops._ops.moe.contracts import (
 from tileops._ops.op_base import Op
 
 __all__ = [
-    "MoEExpertMLPFwdOp",
     "MoEGroupedGEMMFwdOp",
     "MoELayoutRowsRoofline",
     "MoEPostPermuteFwdOp",
@@ -296,93 +295,6 @@ class MoEGroupedGEMMFwdOp(MoELayoutRowsRoofline, Op):
             ),
         )
         return kernel(a, b, layout_metadata, out=out, bias=bias)
-
-
-class MoEExpertMLPFwdOp(MoELayoutRowsRoofline, Op):
-    """Two grouped GEMMs on one expert layout, the gated activation fused into the first.
-
-    Rows already grouped by expert in, one unweighted result row per input row out:
-    ``out = act(expert_input @ w_gate_up[g]^T + b_gate_up[g]) @ w_down[g]^T + b_down[g]``
-    per expert ``g``, where ``act`` is the gated activation and ``w_gate_up`` holds the
-    gate and up projections along ``N``.
-
-    ``activation``, and the order of ``w_gate_up``'s gate and up rows it reads, are as
-    ``MoEGroupedGEMMFwdOp`` defines them.
-
-    The biases are optional and independent of each other and of the activation:
-    ``b_gate_up`` (``[E, 2 * ffn]``, in ``w_gate_up``'s row order) is added to the fp32
-    gate/up product before the activation, ``b_down`` (``[E, hidden]``) to the fp32 down
-    product before its cast.
-    """
-
-    contraction_dtype_from = "D"
-
-    delegate_types: ClassVar[Mapping[str, type[Op]]] = {
-        "gate_up": MoEGroupedGEMMFwdOp,
-        "down": MoEGroupedGEMMFwdOp,
-    }
-
-    def __init__(
-        self,
-        layout: ContiguousLayoutSpec | MaskedLayoutSpec,
-        activation: str = "silu_and_mul",
-        *,
-        target: object = None,
-    ) -> None:
-        """Configure two grouped GEMMs on ``layout``, the first fusing the gated activation.
-
-        Args:
-            layout: Shared by both GEMMs and the metadata.
-            activation: ``"silu_and_mul"``, ``"gelu_and_mul"`` (stacked ``w_gate_up``) or
-                ``"swigluoai"`` (interleaved ``w_gate_up``), fused into the gate_up GEMM's
-                epilogue.
-            target: Which backend serves the delegates.
-        """
-        self.layout = layout
-        self.activation = activation
-        super().__init__(target=target)
-        # Build the sub-ops now: a traced forward cannot build one on a miss.
-        self._gate_up()
-        self._down()
-
-    def _gate_up(self) -> Op:
-        return self.delegate_for("gate_up", None, layout=self.layout, activation=self.activation)
-
-    def _down(self) -> Op:
-        return self.delegate_for("down", None, layout=self.layout)
-
-    def forward(
-        self,
-        expert_input: torch.Tensor,
-        w_gate_up: torch.Tensor,
-        w_down: torch.Tensor,
-        layout_metadata: torch.Tensor,
-        *,
-        out: torch.Tensor | None = None,
-        b_gate_up: torch.Tensor | None = None,
-        b_down: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Run the gate/up GEMM with its fused activation, then the down GEMM.
-
-        Args:
-            expert_input: ``[M, hidden]`` or ``[E, max_m, hidden]`` per the layout.
-            w_gate_up: ``[E, 2 * ffn, hidden]``, gate and up along the output axis, stacked
-                or interleaved as ``activation`` reads them.
-            w_down: ``[E, hidden, ffn]``.
-            layout_metadata: ``int32`` metadata the layout fixes; shared by both GEMMs.
-            out: Optional preallocated ``[.., hidden]`` output in the operand dtype. It
-                must not overlap ``w_down``, ``layout_metadata`` or ``b_down``, which the
-                down GEMM reads while it writes ``out``, or a ``ValueError`` is raised;
-                disjoint views of one buffer are accepted.
-            b_gate_up: Optional ``[E, 2 * ffn]`` bias in ``w_gate_up``'s row order;
-                keyword-only.
-            b_down: Optional ``[E, hidden]`` bias; keyword-only.
-
-        Returns:
-            ``[M, hidden]`` or ``[E, max_m, hidden]`` in the operand dtype.
-        """
-        activated = self._gate_up()(expert_input, w_gate_up, layout_metadata, bias=b_gate_up)
-        return self._down()(activated, w_down, layout_metadata, out=out, bias=b_down)
 
 
 class MoEPostPermuteFwdOp(Op):

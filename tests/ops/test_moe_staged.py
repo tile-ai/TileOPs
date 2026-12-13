@@ -27,8 +27,8 @@ from tileops._ops import moe as public_moe
 from tileops._ops.elementwise import SiLUAndMulFwdOp
 from tileops._ops.moe import (
     ContiguousLayoutSpec,
+    FusedMoEExpertsFwdOp,
     MaskedLayoutSpec,
-    MoEExpertMLPFwdOp,
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteFwdOp,
@@ -41,7 +41,7 @@ from tileops.backend._registry import register_kernel_type
 from tileops.gemm import GEMMFwdOp
 from workloads.device import run_device
 from workloads.moe import (
-    MoEExpertMLPWorkload,
+    MoEExpertsWorkload,
     MoEGroupedGEMMWorkload,
     MoEPostPermuteWorkload,
     MoEPrePermuteWithScalesWorkload,
@@ -193,13 +193,15 @@ def test_injected_candidate_uses_common_selection_and_call_spec_cache(registered
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
-def test_expert_mlp_installs_a_registered_implementation_in_both_gemms(
+def test_experts_install_a_registered_implementation_in_both_gemms(
     registered_candidate,
 ) -> None:
-    mlp = MoEExpertMLPFwdOp(_TIGHT)
-    assert mlp._gate_up()._installed_kernel_types[_CANDIDATE_KEY] is _ExecutableGroupedCandidate
-    assert mlp._down()._installed_kernel_types[_CANDIDATE_KEY] is _ExecutableGroupedCandidate
-    assert MoEExpertMLPFwdOp(_TIGHT, "gelu_and_mul")._gate_up().activation == "gelu_and_mul"
+    experts = FusedMoEExpertsFwdOp()
+    gate_up, down = experts._gate_up(), experts._down()
+    assert gate_up._installed_kernel_types[_CANDIDATE_KEY] is _ExecutableGroupedCandidate
+    assert down._installed_kernel_types[_CANDIDATE_KEY] is _ExecutableGroupedCandidate
+    gelu = FusedMoEExpertsFwdOp(activation="gelu_and_mul")
+    assert gelu._gate_up().activation == "gelu_and_mul"
 
 
 @pytest.mark.smoke
@@ -462,7 +464,11 @@ def _gemm_call(dtype: torch.dtype, layout: dict, **row):
 def _run(workload) -> torch.Tensor:
     """The op's output on the call's inputs, checked against the reference."""
     inputs = workload.gen_inputs()
-    cls = MoEGroupedGEMMFwdOp if isinstance(workload, MoEGroupedGEMMWorkload) else MoEExpertMLPFwdOp
+    cls = (
+        MoEGroupedGEMMFwdOp
+        if isinstance(workload, MoEGroupedGEMMWorkload)
+        else FusedMoEExpertsFwdOp
+    )
     op = cls(**workload.call.arguments())
     args, keywords = workload.call.signature.forward_arguments(inputs)
     out = op(*args, **keywords)
@@ -1171,23 +1177,11 @@ def test_a_published_config_pins_the_spec_of_the_next_launch(monkeypatch):
     compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
 
 
-@pytest.mark.parametrize(
-    "op_name",
-    [
-        pytest.param("MoEGroupedGEMMFwdOp", marks=pytest.mark.smoke),
-        pytest.param("MoEExpertMLPFwdOp", marks=pytest.mark.full),
-    ],
-)
-def test_out_is_keyword_only_and_is_the_output(op_name):
+@pytest.mark.smoke
+def test_out_is_keyword_only_and_is_the_output():
     """``out`` is written and returned when passed by keyword, and refused by position."""
-    if op_name == "MoEGroupedGEMMFwdOp":
-        call = _gemm_call(torch.bfloat16, _TIGHT_MOE_GROUPED_GEMM, P=64, K=64, E=2, N=64)
-        workload, op = MoEGroupedGEMMWorkload(call), MoEGroupedGEMMFwdOp(**call.arguments())
-    else:
-        call = manifest_call(
-            op_name, {"D": "bfloat16"}, layout=_TIGHT_MOE_GROUPED_GEMM, P=64, H=128, E=2, F=64
-        )
-        workload, op = MoEExpertMLPWorkload(call), MoEExpertMLPFwdOp(**call.arguments())
+    call = _gemm_call(torch.bfloat16, _TIGHT_MOE_GROUPED_GEMM, P=64, K=64, E=2, N=64)
+    workload, op = MoEGroupedGEMMWorkload(call), MoEGroupedGEMMFwdOp(**call.arguments())
     inputs = workload.gen_inputs()
     required = [t for t in inputs if t is not None]
     out = torch.full_like(op(*required), float("nan"))
@@ -1195,33 +1189,6 @@ def test_out_is_keyword_only_and_is_the_output(op_name):
         op(*required, out)
     assert op(*required, out=out) is out
     compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
-
-
-@pytest.mark.smoke
-def test_expert_mlp_out_may_be_its_input_but_not_the_down_weights():
-    """The gate/up GEMM reads ``expert_input`` before the down GEMM writes ``out``, which reads
-    ``w_down`` while it writes."""
-    call = manifest_call(
-        "MoEExpertMLPFwdOp",
-        {"D": "bfloat16"},
-        layout=_TIGHT_MOE_GROUPED_GEMM,
-        P=64,
-        H=128,
-        E=2,
-        F=64,
-    )
-    workload, op = MoEExpertMLPWorkload(call), MoEExpertMLPFwdOp(**call.arguments())
-    inputs = workload.gen_inputs()
-    expected = workload.ref_program(*inputs)
-    expert_input, w_gate_up, w_down, metadata = inputs[:4]
-    assert op(expert_input, w_gate_up, w_down, metadata, out=expert_input) is expert_input
-    compare_outputs(expert_input, expected, workload.verification(*inputs))
-    buffer = w_down.clone().view(-1)
-    out = buffer[: expected.numel()].view_as(expected)
-    before = buffer.clone()
-    with pytest.raises(ValueError, match="out must not overlap w_down"):
-        op(expected.clone(), w_gate_up, buffer.view_as(w_down), metadata, out=out)
-    assert torch.equal(buffer, before)
 
 
 @pytest.mark.smoke
@@ -1238,70 +1205,44 @@ def test_grouped_gemm_refuses_a_strided_out():
 
 @pytest.mark.sm90
 @pytest.mark.smoke
-@pytest.mark.parametrize(
-    "dtype,activation",
-    [
-        pytest.param(torch.bfloat16, "silu_and_mul", id="bf16-silu"),
-        pytest.param(torch.float16, "gelu_and_mul", id="fp16-gelu"),
-    ],
-)
-def test_expert_mlp_composes_two_template_gemms(dtype, activation):
-    """The MLP is two template GEMMs; the first carries the activation and halves its width."""
-    num_experts = 6
-    call = manifest_call(
-        "MoEExpertMLPFwdOp",
-        {"D": str(dtype).removeprefix("torch.")},
-        layout=_TIGHT_MOE_GROUPED_GEMM,
-        activation=activation,
-        P=600,
-        H=256,
-        E=num_experts,
-        F=192,
-    )
-    out = _run(MoEExpertMLPWorkload(call))
-    assert out.dtype is dtype and out.shape == (600, 256)
-
-
-@pytest.mark.sm90
-@pytest.mark.smoke
-def test_expert_mlp_adds_both_biases_in_float16():
+def test_experts_add_both_biases_in_float16():
     """In float16, ``b_gate_up`` goes to the first GEMM before swigluoai and ``b_down`` to the
     second."""
     dtype = torch.float16
     call = manifest_call(
-        "MoEExpertMLPFwdOp",
+        "FusedMoEExpertsFwdOp",
         {"D": "float16"},
-        layout=_TIGHT_MOE_GROUPED_GEMM,
         activation="swigluoai",
         some=["b_gate_up", "b_down"],
-        P=600,
+        T=300,
+        K=2,
         H=256,
         E=6,
         F=192,
     )
-    out = _run(MoEExpertMLPWorkload(call))
-    assert out.dtype is dtype and out.shape == (600, 256)
+    out = _run(MoEExpertsWorkload(call))
+    assert out.dtype is dtype and out.shape == (300, 256)
 
 
 @pytest.mark.sm89
 @pytest.mark.smoke
-def test_expert_mlp_in_tuned_mode_serves_repeated_calls():
-    """In tuned mode the expert MLP, on swigluoai with both biases, matches the reference on
-    the call that tunes its two GEMMs and on the next one, which reuses them."""
+def test_experts_in_tuned_mode_serve_repeated_calls():
+    """In tuned mode the experts, on swigluoai with both biases, match the reference on the
+    call that tunes their two GEMMs and on the next one, which reuses them."""
     call = manifest_call(
-        "MoEExpertMLPFwdOp",
+        "FusedMoEExpertsFwdOp",
         {"D": "bfloat16"},
-        layout=_TIGHT_MOE_GROUPED_GEMM,
         activation="swigluoai",
         some=["b_gate_up", "b_down"],
-        P=600,
+        T=300,
+        K=2,
         H=256,
         E=6,
         F=192,
     )
-    workload = MoEExpertMLPWorkload(call)
+    workload = MoEExpertsWorkload(call)
     inputs = workload.gen_inputs()
-    op = MoEExpertMLPFwdOp(**call.arguments())
+    op = FusedMoEExpertsFwdOp(**call.arguments())
     op.request_tune()
     expected = workload.ref_program(*inputs)
     args, keywords = call.signature.forward_arguments(inputs)

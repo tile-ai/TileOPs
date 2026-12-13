@@ -464,51 +464,6 @@ class MoEGroupedGEMMMXFP4Workload(MoEGroupedGEMMFP8Workload):
         )
 
 
-class MoEExpertMLPWorkload(CallWorkload):
-    """Expert-materialized input, gate/up and down weights, generated metadata, optional
-    biases."""
-
-    def gen_inputs(self) -> tuple[torch.Tensor, ...]:
-        x, w_gate_up, w_down, metadata, b_gate_up, b_down = super().gen_inputs()
-        x.mul_(0.02)
-        w_gate_up.mul_(0.02)
-        w_down.mul_(0.02)
-        _spread_gate_up(x, w_gate_up, self.call.params["activation"])
-        return x, w_gate_up, w_down, metadata, b_gate_up, b_down
-
-    def ref_program(
-        self,
-        expert_input: torch.Tensor,
-        w_gate_up: torch.Tensor,
-        w_down: torch.Tensor,
-        layout_metadata: torch.Tensor,
-        b_gate_up: torch.Tensor | None = None,
-        b_down: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        p = self.call.params
-        activated = ref_moe_grouped_gemm(
-            expert_input,
-            w_gate_up,
-            layout_metadata,
-            p["layout"],
-            activation=p["activation"],
-            bias=b_gate_up,
-        )
-        return ref_moe_grouped_gemm(activated, w_down, layout_metadata, p["layout"], bias=b_down)
-
-    def verification(self, *inputs):
-        x, _, w_down, metadata = inputs[:4]
-        return valid_rows_verification(
-            self.call.params["layout"],
-            metadata,
-            x,
-            w_down.shape[0],
-            rtol=2e-2,
-            atol=1e-1,
-            reason="defined rows of grouped expert layout",
-        )
-
-
 class MoEPostPermuteWorkload(CallWorkload):
     """Expert outputs, routing weights and inverse indices of one ``MoEPostPermuteFwdOp`` call."""
 
