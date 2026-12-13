@@ -65,7 +65,9 @@ def time_model(device: torch.device, sizes: RunSizes, *, published: dict) -> dic
     table, one layer at a time."""
     cfg = Qwen3_8FlashNextConfig.from_hf(published)
     total = max(sizes.prefill_lengths)
-    model = Qwen3_8FlashNextForCausalLM(cfg, device=device, max_seq_len=total + sizes.decode_steps)
+    model = Qwen3_8FlashNextForCausalLM(
+        cfg, device=device, max_seq_len=total + sizes.decode_steps, fused_decode=True
+    )
     flash_next_loader.load_outside(model, flash_next_reference.random_outside(published, 0, device))
     g = torch.Generator().manual_seed(0)
     ids = torch.randint(cfg.vocab_size, (1, total + sizes.decode_steps), generator=g).to(device)
