@@ -1,4 +1,3 @@
-from tileops._ops.sequence_modeling.engram import EngramGateConvFwdOp
 from tileops._ops.sequence_modeling.gated_decode import (
     FusedGatedDeltaNetDecodeFwdOp,
     GatedResidualMixFwdOp,
@@ -14,7 +13,6 @@ from tileops._ops.sequence_modeling.hyper_connection import (
 from tileops._ops.sequence_modeling.ngram_hash import NGramHashFwdOp
 
 __all__: list[str] = [
-    "EngramGateConvFwdOp",
     "FusedGatedDeltaNetDecodeFwdOp",
     "GatedResidualMixFwdOp",
     "GatedResidualProjectionFwdOp",

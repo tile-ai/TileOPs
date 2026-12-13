@@ -1,8 +1,3 @@
-from tileops._kernels.sequence_modeling.engram import (
-    EngramGateConvCall,
-    EngramGateConvFwdInterface,
-    EngramGateConvFwdKernel,
-)
 from tileops._kernels.sequence_modeling.gated_decode import (
     FusedGatedDeltaNetDecodeCall,
     FusedGatedDeltaNetDecodeFwdInterface,
@@ -38,9 +33,6 @@ from tileops._kernels.sequence_modeling.ngram_hash import (
 )
 
 __all__ = [
-    "EngramGateConvCall",
-    "EngramGateConvFwdInterface",
-    "EngramGateConvFwdKernel",
     "FusedGatedDeltaNetDecodeCall",
     "FusedGatedDeltaNetDecodeFwdInterface",
     "FusedGatedDeltaNetDecodeKernel",

@@ -128,7 +128,6 @@ from tileops._ops.sampling.sampling_from_probs import SamplingFromProbsFwdOp
 from tileops._ops.sampling.top_k_mask import TopKMaskFwdOp
 from tileops._ops.sampling.top_k_top_p_mask import TopKTopPMaskFwdOp
 from tileops._ops.sampling.top_p_mask import TopPMaskFwdOp
-from tileops._ops.sequence_modeling.engram import EngramGateConvFwdOp
 from tileops._ops.sequence_modeling.hyper_connection import (
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
@@ -805,20 +804,8 @@ def _sequence_modeling_cases():
     _M = 1
     _SEQ_LEN = 32
     _D = 256
-    _CONV_TAPS = 4
 
     _x = functools.partial(_randn, dtype=_DTYPE)
-
-    def engram_gate_conv_fwd():
-        op = EngramGateConvFwdOp()
-        return op, (
-            _x(_M, _SEQ_LEN, _D),
-            _x(_M, _SEQ_LEN, _D),
-            _x(_M, _SEQ_LEN, _D),
-            _x(_D),
-            _x(_D),
-            _x(_CONV_TAPS, _D),
-        )
 
     def hyper_connection_pre():
         n, c = 4, 256
@@ -868,7 +855,6 @@ def _sequence_modeling_cases():
         )
 
     return (
-        ("engram-gate-conv-fwd", EngramGateConvFwdOp, engram_gate_conv_fwd),
         ("hyper-connection-pre", HyperConnectionPreFwdOp, hyper_connection_pre),
         ("hyper-connection-post", HyperConnectionPostFwdOp, hyper_connection_post),
         ("hyper-connection-post-pre", HyperConnectionPostPreFwdOp, hyper_connection_post_pre),

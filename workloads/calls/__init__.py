@@ -15,7 +15,6 @@ _FAMILIES = (
     "attention",
     "convolution",
     "elementwise",
-    "engram",
     "fft",
     "gated_decode",
     "gemm",
