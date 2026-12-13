@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-__all__ = ["FULL_ATTENTION", "LINEAR_ATTENTION", "check_model_type", "refuse", "text_config"]
-
-# The ``layer_types`` values of a hybrid model's softmax and linear attention layers.
-FULL_ATTENTION = "full_attention"
-LINEAR_ATTENTION = "linear_attention"
+__all__ = ["check_model_type", "refuse", "text_config"]
 
 
 def check_model_type(config: dict, model_type: str) -> None:

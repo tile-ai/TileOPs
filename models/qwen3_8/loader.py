@@ -1,49 +1,15 @@
-"""Load a Qwen3.8-27B checkpoint's text decoder into the layouts its ops read."""
+"""Load a Qwen3.8-27B layer's MLP into the layout its ops read."""
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import TYPE_CHECKING
-
 import torch
 
-from models.components.gated_attention import load_gated_attention
-from models.components.gated_delta_net import GatedDeltaNet, load_gated_delta_net
-from models.loader import load_outside, outside_names, read_checkpoint
-from models.qwen3_8.layers import DecoderLayer
+from models.qwen3_8.layers import SwiGLU
 
-if TYPE_CHECKING:
-    from models.qwen3_8.model import Qwen3_8ForCausalLM
-
-__all__ = ["load_layer", "load_outside", "load_weights"]
-
-_PREFIX = "model.language_model."
+__all__ = ["load_mlp"]
 
 
-def load_weights(model: Qwen3_8ForCausalLM, path: Path) -> None:
-    """Read the text decoder's tensors of the checkpoint at ``path`` onto their layers' devices,
-    as :func:`read_checkpoint` does. The vision tower's and the MTP layer's tensors are not
-    read."""
-    tensors = read_checkpoint(
-        model,
-        path,
-        prefix=_PREFIX,
-        skipped=("model.visual.", "mtp."),
-        outside=outside_names(_PREFIX),
-        load_layer=lambda i, t: load_layer(model.layers[i], t),
-    )
-    load_outside(model, tensors, _PREFIX)
-
-
-def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
-    """Fill one layer from its tensors, named relative to ``layers.<i>.``."""
-    layer.input_norm = t.pop("input_layernorm.weight")
-    layer.post_norm = t.pop("post_attention_layernorm.weight")
-    layer.gate_up_proj = torch.cat([t.pop("mlp.gate_proj.weight"), t.pop("mlp.up_proj.weight")])
-    layer.down_proj = t.pop("mlp.down_proj.weight")
-    if isinstance(layer.mixer, GatedDeltaNet):
-        load_gated_delta_net(layer.mixer, t, "linear_attn.")
-    else:
-        load_gated_attention(layer.mixer, t, "self_attn.")
-    if t:
-        raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)[:8]}")
+def load_mlp(mlp: SwiGLU, t: dict[str, torch.Tensor]) -> None:
+    """Pop the MLP's tensors from its layer's ``t``, named relative to ``layers.<i>.``."""
+    mlp.gate_up_proj = torch.cat([t.pop("mlp.gate_proj.weight"), t.pop("mlp.up_proj.weight")])
+    mlp.down_proj = t.pop("mlp.down_proj.weight")
