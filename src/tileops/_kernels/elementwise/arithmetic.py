@@ -365,9 +365,8 @@ class PowFwdKernel(BinaryKernel, BinaryElementwiseFwdInterface):
         magnitude = T.if_then_else(T.abs(base) == one, one, T.exp2(expo * T.log2(T.abs(base))))
         whole = T.round(expo)
         # A negative base flips the sign on an odd whole exponent.
-        signed = T.if_then_else(
-            T.fmod(T.abs(whole), T.cast(2.0, "float32")) == one, -magnitude, magnitude
-        )
+        odd_whole = T.And(whole == expo, T.fmod(T.abs(whole), T.cast(2.0, "float32")) == one)
+        signed = T.if_then_else(odd_whole, -magnitude, magnitude)
         # Only a finite nonzero negative base is NaN on a fractional exponent.
         defined = T.Or(whole == expo, T.Or(T.isinf(base), base == zero))
         # Sign bit, not ``base < 0``: pow carries the sign of -0.0, and
