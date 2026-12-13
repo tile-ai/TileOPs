@@ -12,6 +12,7 @@ from workloads.elementwise import (
     ElementwiseWorkload,
     GELUAndMulCase,
     GELUAndMulTailWorkload,
+    GELUTanhAndMulGateSweepWorkload,
     SiLUAndMulCase,
     SiLUAndMulClampEdgeWorkload,
     SiLUAndMulEdgeWorkload,
@@ -209,17 +210,8 @@ def test_gelu_and_mul_tails_are_exact(dtype: torch.dtype) -> None:
 def test_gelu_tanh_and_mul_matches_the_tail_at_every_gate(dtype: torch.dtype) -> None:
     """Every 16-bit gate against 1, the largest finite value and infinity matches the
     reference, down the negative tail where ``1 + tanh`` falls to zero."""
-    # FIXME(staged-rollout): the gate sweep is built in tests/
-    #
-    # Broken invariant: workloads/ owns the input construction the manifest rows do not fix.
-    # Why: the perf change that adds this test may not edit workloads/.
-    # Cleanup: move the sweep into a GELUAndMulFwdOp workload in workloads/elementwise.py.
-    gate = torch.arange(1 << 16, dtype=torch.int32, device=run_device()).to(torch.int16)
-    gate = gate.view(dtype)
-    values = (1.0, torch.finfo(dtype).max, float("inf"))
-    x = torch.stack([torch.cat([gate, torch.full_like(gate, v)]) for v in values])
-    workload = ElementwiseWorkload("GELUAndMulFwdOp", (x,), approximate="tanh")
-    check(workload, GELUAndMulFwdOp(approximate="tanh"), x)
+    workload = GELUTanhAndMulGateSweepWorkload(dtype)
+    check(workload, GELUAndMulFwdOp(approximate="tanh"), *workload.gen_inputs())
 
 
 @pytest.mark.smoke
