@@ -1239,6 +1239,13 @@ class TestSpecOnlyRecounts:
         # With max_norm, a norm per distinct row; no row is written back at the cheaper outcome.
         assert flops == 3 * flops_per_row
 
+        from tileops.indexing import EmbeddingFwdOp
+
+        op = EmbeddingFwdOp(max_norm=max_norm, norm_type=norm_type)
+        tensors = {"input": torch.tensor(ids), "weight": torch.empty(10, 4)}
+        op._last_call = type(op)._signature.check(op, tensors)
+        assert op.eval_roofline_read_bytes() == moved - _nbytes(((2, 3, 4), _F32))
+
     def test_embedding_prices_a_scalar_index(self):
         from types import SimpleNamespace
 

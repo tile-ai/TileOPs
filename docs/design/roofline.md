@@ -79,10 +79,10 @@ Per workload, the `roofline` field yields `(flops: int, bytes: int)`. Consumers 
 
 An entry uses one of two modes:
 
-| Mode   | Form                      | When                            |
-| ------ | ------------------------- | ------------------------------- |
-| Inline | `flops`, optional `bytes` | The formula is an expression.   |
-| Func   | `func: "module.path"`     | The formula needs Python logic. |
+| Mode   | Form                      | When                                                                              |
+| ------ | ------------------------- | --------------------------------------------------------------------------------- |
+| Inline | `flops`, optional `bytes` | The formula is an expression.                                                     |
+| Func   | `func: "module.path"`     | The formula needs Python logic, or shares a term with `roofline_written_bytes()`. |
 
 **Inline.** `flops` and `bytes` are expressions in the manifest expression language ([manifest.md](manifest.md#t-lang)) over the signature's indices, construction parameters and `let`s, plus `present(t)`, `member(t)`, `bytes(t)` and the built-in primitives.
 
