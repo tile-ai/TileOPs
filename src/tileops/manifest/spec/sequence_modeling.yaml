@@ -74,42 +74,6 @@ EngramGateConvBwdOp:
     # the taps inside the input.
     flops: "M * (seq_len * (45 * d + 10) + 6 * d * (seq_len + max((seq_len - 1, 0)) + max((seq_len - 2, 0)) + max((seq_len - 3, 0))))"
 
-EngramDecodeFwdOp:
-  # `conv_state` holds the last L steps, L <= max_conv_len, left-padded to
-  # max_conv_len; `new_conv_state` is always max_conv_len long.
-  family: sequence_modeling
-  status: implemented
-  ref_api: workloads.sequence_modeling.engram.EngramDecodeWorkload.ref_program
-  signature:
-    forall: {batch: Dim, d_mem: Dim, d: Dim, L: Dim, T: "DType[float16 | bfloat16]"}
-    params:
-      max_conv_len: {type: int}
-      conv_kernel_size: {type: int}
-      dilation: {type: int}
-      eps: {type: float, default: 1.0e-6}
-    inputs:
-      e_t: {dtype: T, shape: "[batch, d_mem]"}
-      h_t: {dtype: T, shape: "[batch, d]"}
-      conv_state: {dtype: T, shape: "[batch, L, d]"}
-      W_K: {dtype: T, shape: "[d_mem, d]"}
-      W_V: {dtype: T, shape: "[d_mem, d]"}
-      rms_w_h: {dtype: T, shape: "[d]"}
-      rms_w_v: {dtype: T, shape: "[d]"}
-      conv_w: {dtype: T, shape: "[conv_kernel_size, d]"}
-    outputs:
-      y_t: {dtype: T, shape: "[batch, d]"}
-      new_conv_state: {dtype: T, shape: "[batch, max_conv_len, d]"}
-    shape_rules:
-    - "conv_kernel_size > 0 and dilation > 0 and max_conv_len > 0 and max_conv_len >= dilation * (conv_kernel_size - 1)"
-    - "d > 0"
-    - "L <= max_conv_len"
-  workloads:
-  - {batch: 1, d_mem: 512, d: 256, max_conv_len: 12, conv_kernel_size: 4, dilation: 3, L: 12, dtype_cases: [{T: float16}], label: serving-b1}
-  - {batch: 4, d_mem: 1024, d: 512, max_conv_len: 20, conv_kernel_size: 4, dilation: 5, L: 20, dtype_cases: [{T: float16}], label: serving-b4}
-  - {batch: 8, d_mem: 512, d: 256, max_conv_len: 18, conv_kernel_size: 4, dilation: 3, L: 18, dtype_cases: [{T: bfloat16}], label: serving-b8}
-  roofline:
-    flops: "4 * batch * d_mem * d + batch * (16 * d + conv_kernel_size * 2 * d) + 20 * batch"
-
 HyperConnectionPreFwdOp:
   # Manifold hyper-connection pre step (DeepSeek-V4-Flash Block.hc_pre). Per token, x is the n
   # streams flattened to n * C float32 values; mixes = (x @ fn^T) * rsqrt(mean(x^2) + rms_eps)

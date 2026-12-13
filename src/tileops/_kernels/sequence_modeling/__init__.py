@@ -1,8 +1,4 @@
 from tileops._kernels.sequence_modeling.engram import (
-    EngramDecodeCall,
-    EngramDecodeFwdInterface,
-    EngramDecodeKernel,
-    EngramDecodeSplitKernel,
     EngramGateConvBwdInterface,
     EngramGateConvBwdKernel,
     EngramGateConvCall,
@@ -44,10 +40,6 @@ from tileops._kernels.sequence_modeling.ngram_hash import (
 )
 
 __all__ = [
-    "EngramDecodeCall",
-    "EngramDecodeFwdInterface",
-    "EngramDecodeKernel",
-    "EngramDecodeSplitKernel",
     "EngramGateConvBwdInterface",
     "EngramGateConvBwdKernel",
     "EngramGateConvCall",

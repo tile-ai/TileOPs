@@ -129,7 +129,6 @@ from tileops._ops.sampling.top_k_mask import TopKMaskFwdOp
 from tileops._ops.sampling.top_k_top_p_mask import TopKTopPMaskFwdOp
 from tileops._ops.sampling.top_p_mask import TopPMaskFwdOp
 from tileops._ops.sequence_modeling.engram import EngramGateConvBwdOp, EngramGateConvFwdOp
-from tileops._ops.sequence_modeling.engram_decode import EngramDecodeFwdOp
 from tileops._ops.sequence_modeling.hyper_connection import (
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
@@ -839,20 +838,6 @@ def _sequence_modeling_cases():
             _x(_M, _SEQ_LEN, **f32).abs(),
         )
 
-    def engram_decode():
-        batch, d_mem, max_conv_len, dilation = 2, 128, 8, 1
-        op = EngramDecodeFwdOp(max_conv_len, _CONV_TAPS, dilation)
-        return op, (
-            _x(batch, d_mem),
-            _x(batch, _D),
-            _x(batch, max_conv_len, _D),
-            _x(d_mem, _D),
-            _x(d_mem, _D),
-            _x(_D),
-            _x(_D),
-            _x(_CONV_TAPS, _D),
-        )
-
     def hyper_connection_pre():
         n, c = 4, 256
         op = HyperConnectionPreFwdOp(1e-6, 1e-6, 1e-6, 2.0, 20)
@@ -903,7 +888,6 @@ def _sequence_modeling_cases():
     return (
         ("engram-gate-conv-fwd", EngramGateConvFwdOp, engram_gate_conv_fwd),
         ("engram-gate-conv-bwd", EngramGateConvBwdOp, engram_gate_conv_bwd),
-        ("engram-decode", EngramDecodeFwdOp, engram_decode),
         ("hyper-connection-pre", HyperConnectionPreFwdOp, hyper_connection_pre),
         ("hyper-connection-post", HyperConnectionPostFwdOp, hyper_connection_post),
         ("hyper-connection-post-pre", HyperConnectionPostPreFwdOp, hyper_connection_post_pre),
