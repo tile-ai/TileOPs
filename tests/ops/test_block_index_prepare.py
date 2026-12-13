@@ -9,9 +9,8 @@ from tileops.attention import BlockIndexPrepareFwdOp
 from tileops.backend import OpNotAvailableError
 from workloads.attention.block_index_prepare import (
     BlockIndexPrepareCall,
-    block_index_prepare_result,
 )
-from workloads.workload_base import manifest_call
+from workloads.workload_base import manifest_call, with_written_inputs
 
 
 def _workload(batch=1, heads=4, dim=128, ratio=4, keys=1032, rotary=64, position=511):
@@ -32,7 +31,7 @@ def _workload(batch=1, heads=4, dim=128, ratio=4, keys=1032, rotary=64, position
 
 
 def _check(workload, op, inputs):
-    check(workload, op, *inputs, runs=lambda *args: block_index_prepare_result(op, *args))
+    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 @pytest.mark.parametrize(
@@ -75,7 +74,7 @@ def test_block_index_prepare_graph_updated_positions_and_inputs(batch, keys):
     inputs = workload.gen_inputs()
     original = tuple(x.clone() for x in inputs)
     op = BlockIndexPrepareFwdOp()
-    graph = CapturedGraph((lambda *args: block_index_prepare_result(op, *args), inputs))
+    graph = CapturedGraph((with_written_inputs(op), inputs))
     for position in (0, 1, 2, 3, 127, 128, 511, 512):
         fresh = tuple(x.clone() for x in original)
         fresh[0].neg_()

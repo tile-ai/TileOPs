@@ -10,10 +10,9 @@ from tileops.attention import GatedPoolCompressFwdOp
 from workloads.attention.gated_pool_compress import (
     GatedPoolCompressFwdCall,
     GatedPoolCompressStridedCall,
-    gated_pool_compress_result,
 )
 from workloads.device import run_device
-from workloads.workload_base import manifest_call
+from workloads.workload_base import manifest_call, with_written_inputs
 
 
 def _workload(dtype, *, dim, ratio, overlap, seq_lens, positions, slots=8):
@@ -37,7 +36,7 @@ def _check(workload):
         workload,
         op,
         *workload.gen_inputs(),
-        runs=lambda *args: gated_pool_compress_result(op, *args),
+        runs=with_written_inputs(op),
     )
 
 
@@ -273,7 +272,7 @@ def test_gated_pool_compress_builds_a_program_for_each_row_stride() -> None:
             workload,
             op,
             *workload.gen_inputs(),
-            runs=lambda *args: gated_pool_compress_result(op, *args),
+            runs=with_written_inputs(op),
         )
 
 
@@ -518,4 +517,4 @@ def test_gated_pool_compress_graph_replay(dim: int, ratio: int, overlap: bool) -
     inputs = workload.gen_inputs()
     inputs[6].fill_(4096 - 1)
     op = GatedPoolCompressFwdOp(**workload.arguments())
-    check_replay(workload, op, inputs, held=(5, 7), result=gated_pool_compress_result)
+    check_replay(workload, op, inputs, held=(5, 7))

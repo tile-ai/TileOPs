@@ -9,8 +9,8 @@ from tests.workload_test_base import check
 from tileops.attention import PagedKVCacheWriteFwdOp
 from workloads.attention.paged_cache_write import (
     PagedKVCacheWriteWorkload,
-    paged_cache_write_result,
 )
+from workloads.workload_base import with_written_inputs
 
 
 @pytest.mark.parametrize(
@@ -133,7 +133,7 @@ def test_paged_kv_cache_write_scatters_the_named_rows(
     op = PagedKVCacheWriteFwdOp()
     if tune:
         op.request_tune()
-    check(workload, op, *inputs, runs=lambda *args: paged_cache_write_result(op, *args))
+    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 def _laid_out(t: torch.Tensor, layout: tuple) -> tuple[torch.Tensor, torch.Tensor]:
@@ -247,7 +247,7 @@ def test_paged_kv_cache_write_reads_strided_rows(
     op = PagedKVCacheWriteFwdOp()
 
     def run(*args):
-        result = paged_cache_write_result(op, *args)
+        result = with_written_inputs(op)(*args)
         assert torch.equal(k_storage, before[0]) and torch.equal(v_storage, before[1])
         return result
 
@@ -269,7 +269,7 @@ def test_paged_kv_cache_write_graph_replay(num_pages: int) -> None:
     )
     key, value, k_cache, v_cache, slots, *rest = workload.gen_inputs()
     inputs = (-key, -value, -k_cache, -v_cache, slots + 1, *rest)
-    check_replay(workload, PagedKVCacheWriteFwdOp(), inputs, result=paged_cache_write_result)
+    check_replay(workload, PagedKVCacheWriteFwdOp(), inputs)
 
 
 @pytest.mark.smoke
@@ -305,7 +305,7 @@ def test_paged_kv_cache_write_saturates_fp8_overflow():
     k_scale.fill_(1)
     v_scale.fill_(1)
     op = PagedKVCacheWriteFwdOp()
-    check(workload, op, *inputs, runs=lambda *args: paged_cache_write_result(op, *args))
+    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 @pytest.mark.smoke
@@ -329,7 +329,7 @@ def test_paged_kv_cache_write_skips_every_token():
         slots,
         k_scale,
         v_scale,
-        runs=lambda *args: paged_cache_write_result(op, *args),
+        runs=with_written_inputs(op),
     )
 
 

@@ -25,7 +25,7 @@ from tileops.mamba import (
     SelectiveScanFwdOp,
     SSDRecurrentFwdOp,
 )
-from workloads.mamba import ssd_decode_result
+from workloads.workload_base import with_written_inputs
 
 VLLM_CONV1D = "model_executor.layers.mamba.ops.causal_conv1d"
 
@@ -78,8 +78,8 @@ def test_ssd_decode_bench(case) -> None:
 
     bench.Runner(op, case).compare(
         {
-            VLLM_TAG: private_state(lambda *args: ssd_decode_result(vllm_fn, *args)),
-            FLASHINFER_TAG: private_state(lambda *args: ssd_decode_result(flashinfer_fn, *args)),
+            VLLM_TAG: private_state(with_written_inputs(op, vllm_fn, case.inputs)),
+            FLASHINFER_TAG: private_state(with_written_inputs(op, flashinfer_fn, case.inputs)),
             "torch-ref": private_state(case.reference),
             TORCH_COMPILE_TAG: private_state(compiled_reference(case.reference)),
         }

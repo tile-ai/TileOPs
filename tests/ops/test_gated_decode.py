@@ -10,8 +10,7 @@ from tileops import sequence_modeling
 from tileops.backend import OpNotAvailableError
 from tileops.manifest import load_manifest
 from workloads.calls.gated_decode import WORKLOADS
-from workloads.sequence_modeling.gated_decode import gated_delta_net_result
-from workloads.workload_base import manifest_call
+from workloads.workload_base import manifest_call, with_written_inputs
 
 pytestmark = pytest.mark.sm90
 
@@ -25,11 +24,6 @@ def _case(name, row_index=0, **dimensions):
     row.update(dimensions)
     workload = WORKLOADS[name](manifest_call(name, **row))
     return workload, getattr(sequence_modeling, name)(**workload.arguments())
-
-
-def _runs(name, op):
-    """The op, returning both mutated states as well for a Gated DeltaNet call."""
-    return (lambda *args: gated_delta_net_result(op, *args)) if "DeltaNet" in name else op
 
 
 @pytest.mark.parametrize("row_index", range(3))
@@ -47,7 +41,7 @@ def test_gated_decode_reference(name, scale, row_index):
         op.request_tune()
     inputs = list(workload.gen_inputs())
     inputs[0].mul_(scale)
-    check(workload, op, *inputs, runs=_runs(name, op))
+    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 @pytest.mark.parametrize(
@@ -75,7 +69,7 @@ def test_gated_decode_reference(name, scale, row_index):
 )
 def test_gated_decode_shape_boundaries(name, dimensions):
     workload, op = _case(name, **dimensions)
-    check(workload, op, *workload.gen_inputs(), runs=_runs(name, op))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
 @pytest.mark.parametrize("name", sorted(WORKLOADS))
@@ -83,9 +77,7 @@ def test_gated_decode_shape_boundaries(name, dimensions):
 def test_gated_decode_graph(name):
     workload, op = _case(name)
     fresh = tuple(x * 0.5 for x in workload.gen_inputs())
-    check_replay(
-        workload, op, fresh=fresh, result=gated_delta_net_result if "DeltaNet" in name else None
-    )
+    check_replay(workload, op, fresh=fresh)
 
 
 @pytest.mark.parametrize("name", sorted(WORKLOADS))
@@ -136,5 +128,5 @@ def test_gated_decode_coverage_gap(name, dimensions, reason):
 def test_gated_decode_compile(name):
     workload, op = _case(name)
     compiled = torch.compile(op, fullgraph=True)
-    check(workload, op, *workload.gen_inputs(), runs=_runs(name, compiled))
+    check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op, compiled))
     assert_op_owns_graph_nodes(op, *workload.gen_inputs())

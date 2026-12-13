@@ -765,12 +765,6 @@ def _norm_reference(name, inputs, p, native=False):
     return (out, x) if fused else out
 
 
-def fused_qk_norm_rope_result(subject, *inputs):
-    """Expose the declared write of the in-place op, qkv, as its numeric result."""
-    subject(*inputs)
-    return inputs[0]
-
-
 def fused_qk_norm_rope_heads(
     qkv,
     q_weight,

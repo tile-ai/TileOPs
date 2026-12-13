@@ -10,9 +10,9 @@ from tests.workload_test_base import FixtureBase, check, check_overlapping_strea
 from tileops.attention import GQAPagedFwdOp, PagedKVCacheWriteFwdOp
 from tileops.backend import OpNotAvailableError
 from workloads.attention.gqa.paged import GQAPagedFwdWorkload
-from workloads.attention.paged_cache_write import paged_cache_write_result
 from workloads.attention.paged_kv_cache import make_fragmented_block_table
 from workloads.device import run_device
+from workloads.workload_base import with_written_inputs
 
 FP8 = torch.float8_e4m3fn
 
@@ -2360,7 +2360,7 @@ def test_gqa_paged_write_then_read(cache_dtype: torch.dtype) -> None:
         write_workload,
         write_op,
         *write_inputs,
-        runs=lambda *args: paged_cache_write_result(write_op, *args),
+        runs=with_written_inputs(write_op),
     )
     write_op(*write_inputs)
     check(case, GQAPagedFwdOp(is_causal=True), *inputs)

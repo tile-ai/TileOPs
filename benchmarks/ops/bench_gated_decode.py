@@ -3,7 +3,7 @@
 import pytest
 
 from benchmarks import api as bench
-from benchmarks.baselines import private_inputs
+from benchmarks.baselines import private_written
 from tileops.sequence_modeling import (
     FusedGatedDeltaNetDecodeFwdOp,
     GatedResidualMixFwdOp,
@@ -32,5 +32,5 @@ def test_moe_residual_merge_bench(case):
 @pytest.mark.parametrize("case", bench.cases(FusedGatedDeltaNetDecodeFwdOp))
 def test_fused_gated_delta_net_decode_bench(case):
     bench.Runner(FusedGatedDeltaNetDecodeFwdOp(**case.arguments), case).compare(
-        {"torch": private_inputs(case.torch, case.inputs, 3, 4)}
+        {"torch": private_written(case.torch, case)}
     )

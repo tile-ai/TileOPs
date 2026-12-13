@@ -8,15 +8,15 @@ from tests.workload_test_base import check
 from tileops.attention import MLAKVCacheWriteFwdOp
 from workloads.attention.mla_cache_write import (
     MLAKVCacheWriteWorkload,
-    mla_cache_write_result,
 )
+from workloads.workload_base import with_written_inputs
 
 BF16, FP16, FP32, FP8 = torch.bfloat16, torch.float16, torch.float32, torch.float8_e4m3fn
 
 
 def _check(workload, op):
     inputs = workload.gen_inputs()
-    check(workload, op, *inputs, runs=lambda *args: mla_cache_write_result(op, *args))
+    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 @pytest.mark.parametrize(
@@ -357,7 +357,7 @@ def test_mla_kv_cache_write_saturates_fp8_overflow(fuse_rope):
     k_pe.copy_(-values.reshape_as(k_pe))
     scale.fill_(1)
     op = MLAKVCacheWriteFwdOp(fuse_rope=fuse_rope, rope_layout="interleaved")
-    check(workload, op, *inputs, runs=lambda *args: mla_cache_write_result(op, *args))
+    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 @pytest.mark.smoke
@@ -394,7 +394,7 @@ def test_mla_kv_cache_write_divides_by_the_scale():
     k_pe.copy_(torch.cat([values, -values]).reshape_as(k_pe))
     scale.fill_(0.9)
     op = MLAKVCacheWriteFwdOp(fuse_rope=True, rope_layout="interleaved")
-    check(workload, op, *inputs, runs=lambda *args: mla_cache_write_result(op, *args))
+    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 @pytest.mark.smoke

@@ -107,6 +107,48 @@ class CallWorkload(WorkloadBase):
         return self.call.arguments()
 
 
+def with_written_inputs(op: Any, run: Callable | None = None, inputs: tuple | None = None):
+    """*run*, by default *op*, called as *op* is, returning its result followed by each input
+    the call writes and no output returns, in signature order; a lone such input alone.
+
+    The inputs a call writes follow *op*'s signature at that call; given *inputs*, in signature
+    order, they are settled once on those instead.
+    """
+    plan = type(op)._signature
+    names = list(plan.sig.inputs)
+    positional = [name for name, t in plan.sig.inputs.items() if not t.kw_only]
+    aliased = {t.alias for t in plan.sig.outputs.values()}
+    run = op if run is None else run
+
+    def kept(values: dict) -> list[str]:
+        written = plan.check(op, dict.fromkeys(names) | values).written
+        return [name for name in names if name in written and name not in aliased]
+
+    def returning(appended: list[str]) -> Callable:
+        slots = [(positional.index(n) if n in positional else None, n) for n in appended]
+
+        def call(*args: Any, **keywords: Any) -> Any:
+            out = run(*args, **keywords)
+            outs = () if out is None else out if isinstance(out, tuple) else (out,)
+            result = (
+                *outs,
+                *(args[i] if i is not None and i < len(args) else keywords[n] for i, n in slots),
+            )
+            return result[0] if len(result) == 1 else result
+
+        return call
+
+    if inputs is not None:
+        appended = kept(dict(zip(names, inputs, strict=False)))
+        return returning(appended) if appended else run
+
+    def call(*args: Any, **keywords: Any) -> Any:
+        appended = kept(dict(zip(positional, args, strict=False)) | keywords)
+        return (returning(appended) if appended else run)(*args, **keywords)
+
+    return call
+
+
 class FixtureMeta(type):
     """Makes a fixture class a decorator applying ``pytest.mark.parametrize`` once per
     ``(names, values)`` entry of its ``PARAMS``, or of ``get_params()`` where it defines one."""

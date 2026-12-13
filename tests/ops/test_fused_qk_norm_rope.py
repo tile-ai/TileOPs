@@ -13,9 +13,9 @@ from tileops.norm import FusedQKNormRoPEFwdOp
 from workloads.norm import (
     FusedQKNormRoPEWorkload,
     FusedQKNormRoPEZeroCenteredOffsetWorkload,
-    fused_qk_norm_rope_result,
 )
 from workloads.numerics import compare_outputs
+from workloads.workload_base import with_written_inputs
 
 
 def _packed(*lengths: int) -> list[int]:
@@ -122,7 +122,7 @@ def test_fused_qk_norm_rope(
         workload,
         op,
         *workload.gen_inputs(),
-        runs=lambda *args: fused_qk_norm_rope_result(op, *args),
+        runs=with_written_inputs(op),
     )
 
 
@@ -219,7 +219,7 @@ def test_fused_qk_norm_rope_mrope(
         workload,
         op,
         *workload.gen_inputs(),
-        runs=lambda *args: fused_qk_norm_rope_result(op, *args),
+        runs=with_written_inputs(op),
     )
 
 
@@ -242,7 +242,7 @@ def test_fused_qk_norm_rope_graph_replay(positions_max) -> None:
     qkv, q_weight, k_weight, cos_sin, positions = workload.gen_inputs()
     inputs = (qkv.flip(-1), q_weight.flip(-1), k_weight.flip(-1), cos_sin.flip(0), positions + 1)
     op = FusedQKNormRoPEFwdOp(24, 4, **mrope)
-    check_replay(workload, op, inputs, result=fused_qk_norm_rope_result)
+    check_replay(workload, op, inputs)
 
 
 @pytest.mark.parametrize(
@@ -264,7 +264,7 @@ def test_fused_qk_norm_rope_zero_centered_offset(positions, sections) -> None:
         workload,
         op,
         *workload.gen_inputs(),
-        runs=lambda *args: fused_qk_norm_rope_result(op, *args),
+        runs=with_written_inputs(op),
     )
 
 
@@ -301,7 +301,7 @@ def test_fused_qk_norm_rope_eps() -> None:
     qkv[:, :128] = 0
     qkv[:, 128:256] *= 0.05
     op = FusedQKNormRoPEFwdOp(2, 1, eps=1e-2)
-    check(workload, op, qkv, *rest, runs=lambda *args: fused_qk_norm_rope_result(op, *args))
+    check(workload, op, qkv, *rest, runs=with_written_inputs(op))
 
 
 @pytest.mark.smoke

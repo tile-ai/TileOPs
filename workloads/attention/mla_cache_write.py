@@ -14,14 +14,7 @@ from workloads.workload_base import CallWorkload, call_dtype
 __all__ = [
     "MLAKVCacheWriteCall",
     "MLAKVCacheWriteWorkload",
-    "mla_cache_write_result",
 ]
-
-
-def mla_cache_write_result(subject, *inputs):
-    """Expose the declared cache write as the numeric result of an in-place op."""
-    subject(*inputs)
-    return inputs[2]
 
 
 def _split_pairs(x: torch.Tensor, layout: str):
