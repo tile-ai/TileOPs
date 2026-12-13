@@ -1024,16 +1024,23 @@ def _gqa_varlen_fp8_ws_kernel(
 
 
 def fp8_prefill_shared_bytes(
-    config: dict, *, batch: int, dim: int, element: int, qk_element: int = 1
+    config: dict,
+    *,
+    batch: int,
+    dim: int,
+    element: int,
+    qk_element: int = 1,
+    arch: int | None = None,
 ) -> int:
-    """Shared memory a *config* allocates, buffer by buffer as TileLang does."""
+    """Estimate aligned shared storage, reserving one K/V buffer per stage by default."""
     block_m, block_n = config["block_m"], config["block_n"]
-    stages = config["num_stages"]
+    # TileLang's SM89 lowering gives the packed loop one K and one V buffer.
+    kv_buffers = 1 if arch == 89 else config["num_stages"]
     tile = block_n * dim
     buffers = [
         block_m * dim * qk_element,
-        stages * tile * qk_element,
-        stages * tile,
+        kv_buffers * tile * qk_element,
+        kv_buffers * tile,
         block_m * block_n,
         block_m * dim * element,
         4 * (batch + 1),
@@ -1074,6 +1081,7 @@ class GQAVarlenFP8FwdKernel(VarlenKernel):
     @staticmethod
     def _fitting_config(batch: int, dim: int, element: int, budget: int) -> dict | None:
         """The first default candidate *budget* bytes of shared memory hold, or ``None``."""
+        # Keep the conservative estimate that chooses the untuned schedule.
         wide = {"block_m": 128, "block_n": 128, "num_stages": 2, "threads": 256}
         candidates = [
             wide,
@@ -1169,6 +1177,21 @@ class GQAVarlenFP8FwdKernel(VarlenKernel):
         configs = itertools.product([64, 128], [64, 128, 192], [1, 2, 3], [128, 256])
         return [
             {"block_m": c[0], "block_n": c[1], "num_stages": c[2], "threads": c[3]} for c in configs
+        ]
+
+    def tuning_candidates(self, configs, untuned=None) -> list[dict]:
+        candidates = super().tuning_candidates(configs, untuned)
+        target = self.build_target
+        if target.arch != 89:
+            return candidates
+        element = self.dtype.itemsize
+        return [
+            config
+            for config in candidates
+            if fp8_prefill_shared_bytes(
+                config, batch=self.batch, dim=self.dim, element=element, arch=target.arch
+            )
+            <= target.smem_budget
         ]
 
     def forward(

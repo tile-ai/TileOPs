@@ -1633,7 +1633,8 @@ def test_gqa_varlen_fp8_calls_overlapping_on_two_streams_each_claim_every_item(
 @pytest.mark.sm89
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
-def test_gqa_varlen_fp8_tuned(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
+def test_gqa_varlen_fp8_tuned(monkeypatch: pytest.MonkeyPatch, uncached_tuning) -> None:
     """FP8 packed calls supply offsets and scales and launch the tuned program."""
     compile_program = GQAVarlenFP8FwdKernel._compile
     launch_compiles = []
@@ -1660,6 +1661,11 @@ def test_gqa_varlen_fp8_tuned(monkeypatch: pytest.MonkeyPatch) -> None:
     op.request_tune()
     check(workload, op, *workload.gen_inputs())
     assert not launch_compiles, "launch should reuse the autotuner's compiled winner"
+    (kernel,) = op.iter_kernels()
+    configs = kernel.autotune_configs
+    assert kernel.tuning_candidates(configs) == [
+        config for config in configs if (config["block_m"], config["block_n"]) != (128, 192)
+    ]
 
 
 @pytest.mark.sm90
