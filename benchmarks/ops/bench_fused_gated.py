@@ -1,8 +1,10 @@
 """Benchmarks for the fused gated elementwise ops, one case per manifest call.
 
-Every row times the reference in torch eager and through inductor, and flashinfer's
-kernel, which takes the concatenated input the reference splits. A clamped row also times
-vLLM's ``SiluAndMulWithClamp`` kernel, which scales no row.
+Every row times the reference in torch eager and through inductor. A row that clamps and
+scales nothing also times flashinfer's kernel, which takes the concatenated input the
+reference splits. A clamped row also times vLLM's ``SiluAndMulWithClamp`` kernel, which
+scales no row. A bfloat16 or float32 SiLU row also times TileKernels' ``quant.swiglu_forward``,
+which clamps and scales rows as the op does.
 """
 
 import pytest
@@ -11,6 +13,7 @@ import torch
 from benchmarks import api as bench
 from benchmarks.baselines import (
     FLASHINFER_TAG,
+    TILEKERNELS_TAG,
     TORCH_COMPILE_TAG,
     VLLM_TAG,
     baseline_module,
@@ -38,6 +41,19 @@ def _vllm_silu_and_mul_with_clamp(x: torch.Tensor, limit: float):
     return run
 
 
+def _tilekernels_swiglu(dtype: torch.dtype, limit: float):
+    """TileKernels' ``quant.swiglu_forward``, writing the input dtype."""
+    quant = baseline_module("tile_kernels.quant", TILEKERNELS_TAG)
+    fmt = "bf16" if dtype == torch.bfloat16 else "fp32"
+
+    def run(x, scale=None):
+        return quant.swiglu_forward(
+            x, fmt, topk_weights=scale, clamp_value=limit if limit > 0 else None
+        )
+
+    return run
+
+
 # flashinfer names its fused gated kernels after the same three activations and
 # takes the same concatenated input, so a key here doubles as its entry-point name.
 def _profile_fused_gated(op_cls, case: bench.Case, library: str) -> None:
@@ -59,6 +75,14 @@ def _profile_fused_gated(op_cls, case: bench.Case, library: str) -> None:
                 else None
             ),
         )
+    if library == "silu_and_mul":
+        x = case.inputs[0]
+        if x.dtype in (torch.bfloat16, torch.float32):
+            implementations[TILEKERNELS_TAG] = _tilekernels_swiglu(x.dtype, limit)
+        else:
+            print(
+                f"  [skip] {TILEKERNELS_TAG}: swiglu_forward takes bfloat16 or float32, not {x.dtype}"
+            )
     implementations["torch-ref"] = case.torch
     implementations[TORCH_COMPILE_TAG] = compiled_reference(case.torch)
     bench.Runner(op, case).compare(implementations)
