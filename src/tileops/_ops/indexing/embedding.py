@@ -63,6 +63,11 @@ class EmbeddingFwdOp(Op):
         self.validate_inputs = validate_inputs
         super().__init__(target=target)
 
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import embedding_writes
+
+        return embedding_writes(self.last_call)
+
     def forward(self, input: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
         """Gather a row of ``weight`` per index.
 

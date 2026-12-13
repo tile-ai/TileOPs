@@ -48,15 +48,10 @@ class BlockIndexPrepareFwdOp(Op):
         self.eps = eps
         super().__init__(target=target)
 
-    def eval_roofline_read_bytes(self) -> int:
-        """Subtract one raw slot per request and one key per completed block, plus outputs."""
-        call = self.last_call
-        c = call.indices["C"]
-        closing = sum((p + 1) % c == 0 for p in call.metadata_values("positions"))
-        outputs = sum(call.bytes(t) for t in ("query", "starts", "ends", "tail"))
-        row_bytes = call.bytes("raw_key") // call.indices["B"]
-        cache_writes = (call.indices["B"] + closing) * row_bytes
-        return self.eval_roofline()[1] - outputs - cache_writes
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import block_index_prepare_writes
+
+        return block_index_prepare_writes(self.last_call)
 
     def forward(
         self,

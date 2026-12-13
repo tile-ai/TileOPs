@@ -40,7 +40,7 @@ def signature_class(op_name: str, entry: dict) -> type:
 
     body = {"__init__": construct, "forward": lambda self, *args: None}
     if "output" in _SLAB_ROWS.get(op_name, ()):
-        body["eval_roofline_read_bytes"] = MoELayoutRowsRoofline.eval_roofline_read_bytes
+        body["roofline_written_bytes"] = MoELayoutRowsRoofline.roofline_written_bytes
     cls = type(f"Signature{op_name}", (Op,), body)
     if not install(cls, entry):
         raise ValueError(f"{op_name}: the signature does not generate")

@@ -79,10 +79,10 @@ Per workload, the `roofline` field yields `(flops: int, bytes: int)`. Consumers 
 
 An entry uses one of two modes:
 
-| Mode   | Form                      | When                            |
-| ------ | ------------------------- | ------------------------------- |
-| Inline | `flops`, optional `bytes` | The formula is an expression.   |
-| Func   | `func: "module.path"`     | The formula needs Python logic. |
+| Mode   | Form                      | When                                                                              |
+| ------ | ------------------------- | --------------------------------------------------------------------------------- |
+| Inline | `flops`, optional `bytes` | The formula is an expression.                                                     |
+| Func   | `func: "module.path"`     | The formula needs Python logic, or shares a term with `roofline_written_bytes()`. |
 
 **Inline.** `flops` and `bytes` are expressions in the manifest expression language ([manifest.md](manifest.md#t-lang)) over the signature's indices, construction parameters and `let`s, plus `present(t)`, `member(t)`, `bytes(t)` and the built-in primitives.
 
@@ -182,7 +182,7 @@ The read-side verdict rests on two premises:
 
 A call that breaks the second premise is configured in the audit script, not the manifest, as a `when` over the call and the `reason`. A shortfall inside the condition is EXEMPT; rows outside it are judged as usual. Review reads the `reason`, which must come from a measurement of the behaviour it names.
 
-`(flops, bytes)` carries no read/write split, so an audited op states its read half in `Op.eval_roofline_read_bytes()`. Summing the input tensors is no substitute: a routed MoE reads only the experts its routing selects. An op that declares nothing gets NO-VERDICT, which is not a pass.
+`(flops, bytes)` carries no read/write split, so an audited op states its read half in `Op.eval_roofline_read_bytes()`: `bytes` less each tensor written, whole unless `Op.roofline_written_bytes()` gives the part the formula charges. Summing the input tensors is no substitute: a routed MoE reads only the experts its routing selects. An op that declares nothing gets NO-VERDICT, which is not a pass.
 
 | Verdict    | Meaning                                                              |
 | ---------- | -------------------------------------------------------------------- |
