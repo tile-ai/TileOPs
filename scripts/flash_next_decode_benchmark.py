@@ -28,8 +28,7 @@ from pathlib import Path
 
 import torch
 
-from models.qwen3_8.layers import Step
-from models.qwen3_8.ops import rope_cos_sin
+from models.components.step import Step, rope_cos_sin
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.layers import DecoderLayer, GatedDeltaNet
 from models.qwen3_8_flash_next.loader import load_layer

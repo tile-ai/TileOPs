@@ -13,7 +13,8 @@ from typing import Any
 
 import torch
 
-from models.causal_lm import FP8Linear, MixedLater
+from models.components.fp8_linear import FP8Linear
+from models.components.hyper_connection import MixedLater
 from models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from models.deepseek_v4_flash.ops import ModelOps, RoPETable
 

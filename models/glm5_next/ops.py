@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 
-from models.causal_lm import SideStreams
+from models.components.side_streams import SideStreams
 from models.glm5_next.config import Glm5NextConfig, Glm5NextVisionConfig
 from tileops.attention import (
     DSADenseFwdOp,

@@ -71,6 +71,7 @@ only after validation at scale.
 
 - A model calls public ops only; between calls it uses tensor primitives. A computation no op serves becomes a new op, not a helper under `src/`.
 - Nothing under `src/`, no reference, no op test and no benchmark depends on a model.
+- A model package imports no other model package: under `models/` it reaches only its own modules, [`models/components/`](../../models/components/) and the shared base (`causal_lm`, `loader`, `hf_config`), so each model can be released alone. A computation two model packages compose moves into `models/components/`, named by what it computes; its reference and its tests follow the same rule.
 - A model is tested against its authors' code, which [`workloads/models/`](../../workloads/models/) runs without any TileOPs kernel.
 
 → Rules: [testing.md §Model tests](testing.md#model-tests)

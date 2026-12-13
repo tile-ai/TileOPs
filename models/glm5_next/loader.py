@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from models.causal_lm import FP8Linear
+from models.components.fp8_linear import FP8Linear
 from models.glm5_next.layers import (
     DecoderLayer,
     KimiDeltaAttention,

@@ -11,7 +11,8 @@ import dataclasses
 
 import torch
 
-from models.causal_lm import FP8Linear, MixedLater
+from models.components.fp8_linear import FP8Linear
+from models.components.hyper_connection import MixedLater
 from models.glm5_next.config import DENSE_MLP, LINEAR_ATTENTION, Glm5NextConfig
 from models.glm5_next.ops import ModelOps
 

@@ -9,8 +9,8 @@ twice HF bfloat16's.
 import pytest
 import torch
 
+from models.components.gated_delta_net import GatedDeltaNet
 from models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
-from models.qwen3_8.layers import GatedDeltaNet
 from tests.models.conftest import Recorded, check_generate_takes_the_hf_argmax
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint

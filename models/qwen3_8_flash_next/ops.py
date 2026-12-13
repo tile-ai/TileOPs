@@ -2,7 +2,7 @@
 
 import torch
 
-from models.qwen3_8.ops import GatedDeltaNetOps
+from models.components.gated_delta_net import GatedDeltaNetOps
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from tileops.attention import NSAVarlenFwdOp, ReLUIndexScoresFwdOp, TopKSelectFwdOp
 from tileops.elementwise import (
