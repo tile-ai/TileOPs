@@ -1,9 +1,8 @@
 """Build Mamba-2 SSD chunk states as a weighted ``x.T @ B`` tile.
 
 The input is sequence-fused while the float32 output is ``(B, C, H, P,
-N)``. Packed sequences mask tokens outside the final token's sequence. The
-weight uses the chunk-local decay ending at that token; its exponent is
-clamped to zero from above for numerical safety.
+N)``. The weight uses the chunk-local decay ending at the chunk's last token; its
+exponent is clamped to zero from above for numerical safety.
 """
 
 import itertools
@@ -30,9 +29,7 @@ def _ssd_chunk_state_fwd_kernel(
     d_head: int,
     d_state: int,
     n_groups: int,
-    has_seq_idx: bool = False,
     dtype: str = "float16",
-    dt_dtype: str = "float32",
 ) -> Callable:
     accum_dtype = "float"
 
@@ -58,9 +55,8 @@ def _ssd_chunk_state_fwd_kernel(
         def main(
             x: T.Tensor((B, S, H, P), dtype),  # type: ignore
             Bmat: T.Tensor((B, S, G, N), dtype),  # type: ignore
-            dt: T.Tensor((B, H, C, Q), dt_dtype),  # type: ignore
+            dt: T.Tensor((B, H, C, Q), dtype),  # type: ignore
             dA_cumsum: T.Tensor((B, H, C, Q), accum_dtype),  # type: ignore
-            seq_idx: T.Tensor((B, S), "int32"),  # type: ignore
             out: T.Tensor((B, C, H, P, N), accum_dtype),  # type: ignore
         ):
             with T.Kernel(
@@ -84,7 +80,6 @@ def _ssd_chunk_state_fwd_kernel(
                 T.clear(acc)
 
                 dA_end = dA_cumsum[bz, bh, bc, Q - 1]
-                seq_end = seq_idx[bz, chunk_start + Q - 1] if has_seq_idx else T.int32(0)
 
                 # Share one fp32 weight per chunk position across output columns; the barrier
                 # makes it visible before scaling x. Only the scaled tile rounds to storage dtype.
@@ -110,20 +105,7 @@ def _ssd_chunk_state_fwd_kernel(
                             T.cast(dt[bz, bh, bc, l_idx], accum_dtype),
                             T.float32(0.0),
                         )
-                        if has_seq_idx:
-                            same_seq = T.if_then_else(
-                                l_idx < Q,
-                                (seq_end >= T.int32(0))
-                                and (seq_idx[bz, chunk_start + l_idx] == seq_end),
-                                T.bool(False),
-                            )
-                            w_tile[ll] = T.if_then_else(
-                                same_seq,
-                                T.exp(T.min(dA_end - dA_l, T.float32(0.0))) * dt_l,
-                                T.float32(0.0),
-                            )
-                        else:
-                            w_tile[ll] = T.exp(T.min(dA_end - dA_l, T.float32(0.0))) * dt_l
+                        w_tile[ll] = T.exp(T.min(dA_end - dA_l, T.float32(0.0))) * dt_l
                     T.sync_threads()
 
                     for ll, pp in T.Parallel(block_l, block_p):
@@ -158,66 +140,6 @@ def _ssd_chunk_state_fwd_kernel(
     return kernel_func
 
 
-@target_cache(maxsize=32)
-@tilelang.jit(
-    out_idx=[5],
-    pass_configs={tilelang.PassConfigKey.TL_ENABLE_AGGRESSIVE_SHARED_MEMORY_MERGE: True},
-)
-def _ssd_chunk_state_tma_kernel(batch, chunks, heads, has_seq_idx, dtype):
-    """Use 128-token TMA panels and a contiguous FP32 state write on Hopper, for one B group."""
-    chunk, d_head, d_state, panel = 256, 64, 128, 128
-    seq = chunks * chunk
-
-    @T.prim_func
-    def main(
-        x: T.Tensor((batch, seq, heads, d_head), dtype),
-        b: T.Tensor((batch, seq, 1, d_state), dtype),
-        dt: T.Tensor((batch, heads, chunks, chunk), "float32"),
-        da: T.Tensor((batch, heads, chunks, chunk), "float32"),
-        seq_idx: T.Tensor((batch, seq), "int32"),
-        out: T.Tensor((batch, chunks, heads, d_head, d_state), "float32"),
-    ):
-        with T.Kernel(heads, chunks, batch, threads=128) as (h, c, z):
-            b_tile = T.alloc_shared((panel, d_state), dtype)
-            x_tile = T.alloc_shared((panel, d_head), dtype)
-            weights = T.alloc_shared((chunk,), "float32")
-            acc = T.alloc_fragment((d_head, d_state), "float32")
-            ready = T.alloc_barrier([128, 128])
-            start = c * chunk
-            T.tma_copy(b[z, start : start + panel, 0, :], b_tile, barrier=ready[0])
-            T.tma_copy(x[z, start : start + panel, h, :], x_tile, barrier=ready[0])
-            T.barrier_arrive(ready[0])
-            for k in T.Parallel(chunk):
-                weight = T.exp(T.min(da[z, h, c, chunk - 1] - da[z, h, c, k], 0.0)) * dt[z, h, c, k]
-                if has_seq_idx:
-                    last = seq_idx[z, start + chunk - 1]
-                    weights[k] = T.if_then_else(
-                        last >= 0 and seq_idx[z, start + k] == last, weight, 0.0
-                    )
-                else:
-                    weights[k] = weight
-            T.sync_threads()
-            for tile in T.unroll(2):
-                if tile == 1:
-                    T.tma_copy(b[z, start + panel : start + chunk, 0, :], b_tile, barrier=ready[1])
-                    T.tma_copy(x[z, start + panel : start + chunk, h, :], x_tile, barrier=ready[1])
-                    T.barrier_arrive(ready[1])
-                T.barrier_wait(ready[tile], 0)
-                for k, p in T.Parallel(panel, d_head):
-                    x_tile[k, p] = T.cast(
-                        weights[tile * panel + k] * T.cast(x_tile[k, p], "float32"), dtype
-                    )
-                T.gemm(x_tile, b_tile, acc, transpose_A=True, clear_accum=tile == 0)
-                T.sync_threads()
-            staging = T.alloc_shared((d_head, d_state), "float32")
-            T.annotate_layout({staging: tilelang.layout.make_swizzled_layout(staging)})
-            T.copy(acc, staging)
-            T.tma_copy(staging, out[z, c, h, :, :])
-            T.tma_store_wait()
-
-    return main
-
-
 class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
     """Mamba-2 SSD chunk state forward kernel.
 
@@ -229,14 +151,9 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
               * B[b, c*Q+l, g(h), n]
               * exp(dA_cumsum[b,h,c,Q-1] - dA_cumsum[b,h,c,l])
               * dt[b, h, c, l]
-              * (1 if not has_seq_idx else (seq_idx[b,c*Q+Q-1] >= 0 and seq_idx[b,c*Q+l] == seq_idx[b,c*Q+Q-1]))
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
-
-    # ``seq_idx`` masks contributions; the trip count comes from the chunk
-    # length.
-    autotune_accepts_random_int_inputs: bool = True
 
     def __init__(self, call: SSDChunkStateCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -246,10 +163,7 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
         self.n_heads = call.n_heads
         self.d_head = call.d_head
         self.d_state = call.d_state
-        self.n_groups = call.n_groups
         self.dtype = call.dtype
-        self.dt_dtype = call.dt_dtype or call.dtype
-        self.has_seq_idx = call.has_seq_idx
         self.kernel = _ssd_chunk_state_fwd_kernel(
             call.batch,
             call.num_chunks,
@@ -258,21 +172,9 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
             call.d_head,
             call.d_state,
             call.n_groups,
-            call.has_seq_idx,
             self.dtype_str,
-            self.dtype_to_str(self.dt_dtype),
         )
         self.init_config()
-
-    def _uses_tma_panels(self) -> bool:
-        return (
-            self.build_target.arch == 90
-            and (self.chunk_len, self.d_head, self.d_state) == (256, 64, 128)
-            and self.dtype in (torch.float16, torch.bfloat16)
-            and self.dt_dtype == torch.float32
-            and self.n_groups == 1
-            and self.batch * self.num_chunks * self.n_heads >= 768
-        )
 
     @property
     def default_config(self) -> dict:
@@ -281,24 +183,6 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
         primary_mamba_geometry = self.chunk_len == 256 and self.d_head == 64 and self.d_state == 128
         if primary_mamba_geometry:
             small_grid = grid_size <= 640
-            launch_shape = (self.batch, self.num_chunks, self.n_heads)
-            if small_grid and not self.has_seq_idx and self.dt_dtype == torch.float32:
-                if self.dtype == torch.float16 and launch_shape == (1, 8, 64):
-                    return {
-                        "block_n": 128,
-                        "block_p": 64,
-                        "block_l": 128,
-                        "threads": 256,
-                        "num_stages": 2,
-                    }
-                if self.dtype == torch.bfloat16 and launch_shape == (1, 8, 80):
-                    return {
-                        "block_n": 64,
-                        "block_p": 64,
-                        "block_l": 64,
-                        "threads": 128,
-                        "num_stages": 2,
-                    }
             return {
                 "block_n": 64 if small_grid else 128,
                 "block_p": 64,
@@ -342,19 +226,11 @@ class SSDChunkStateFwdKernel(Kernel, SSDChunkStateFwdInterface):
         Bmat: torch.Tensor,
         dt: torch.Tensor,
         dA_cumsum: torch.Tensor,
-        seq_idx: torch.Tensor | None,
     ) -> torch.Tensor:
-        if seq_idx is None:
-            # Fills the slot of a program built without the seq_idx branch; never read.
-            seq_idx = x.new_empty(x.shape[0], x.shape[1], dtype=torch.int32)
-        return self.program(self._compile)(x, Bmat, dt, dA_cumsum, seq_idx)
+        return self.program(self._compile)(x, Bmat, dt, dA_cumsum)
 
     def _compile(self, cfg: dict):
         """The program ``forward`` launches, compiled from *cfg*."""
-        if self._uses_tma_panels() and cfg == self.default_config:
-            return _ssd_chunk_state_tma_kernel(
-                self.batch, self.num_chunks, self.n_heads, self.has_seq_idx, self.dtype_str
-            )
         return self.kernel(
             cfg["block_n"],
             cfg["block_p"],

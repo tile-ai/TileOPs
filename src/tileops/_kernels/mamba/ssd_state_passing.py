@@ -25,7 +25,6 @@ def _ssd_state_passing_fwd_kernel(
     n_heads: int,
     d_state: int,
     has_initial_states: bool = True,
-    dtype: str = "float16",
 ) -> Callable:
     accum_dtype = "float"
 
@@ -69,7 +68,7 @@ def _ssd_state_passing_fwd_kernel(
 
         @T.prim_func
         def main(
-            states: T.Tensor((B, C, H, D), dtype),  # type: ignore
+            states: T.Tensor((B, C, H, D), accum_dtype),  # type: ignore
             dA_chunk_cumsum: T.Tensor((B, H, C), accum_dtype),  # type: ignore
             initial_states: T.Tensor((B, H, D), accum_dtype),  # type: ignore
             out: T.Tensor((B, C, H, D), accum_dtype),  # type: ignore
@@ -105,9 +104,7 @@ def _ssd_state_passing_fwd_kernel(
                             group = tile * (scale_tile // prefetch) + local
                             for p in T.unroll(prefetch):
                                 for v in T.vectorized(items):
-                                    u_run[p, v] = T.cast(
-                                        states[bb, group * prefetch + p, bh, base + v], accum_dtype
-                                    )
+                                    u_run[p, v] = states[bb, group * prefetch + p, bh, base + v]
                             for p in T.unroll(prefetch):
                                 for v in T.vectorized(items):
                                     out[bb, group * prefetch + p, bh, base + v] = s_run[v]
@@ -158,14 +155,10 @@ def _ssd_state_passing_fwd_kernel(
                                 if di_hi < D:
                                     out[bb, c, bh, di_hi] = s_hi[i]
                                 u_lo[i] = T.if_then_else(
-                                    di_lo < D,
-                                    T.cast(states[bb, c, bh, di_lo], accum_dtype),
-                                    T.float32(0.0),
+                                    di_lo < D, states[bb, c, bh, di_lo], T.float32(0.0)
                                 )
                                 u_hi[i] = T.if_then_else(
-                                    di_hi < D,
-                                    T.cast(states[bb, c, bh, di_hi], accum_dtype),
-                                    T.float32(0.0),
+                                    di_hi < D, states[bb, c, bh, di_hi], T.float32(0.0)
                                 )
 
                             for i in T.Parallel(threads):
@@ -208,9 +201,7 @@ def _ssd_state_passing_fwd_kernel(
                                 if di < D:
                                     out[bb, c, bh, di] = s_frag[i]
                                 u_frag[i] = T.if_then_else(
-                                    di < D,
-                                    T.cast(states[bb, c, bh, di], accum_dtype),
-                                    T.float32(0.0),
+                                    di < D, states[bb, c, bh, di], T.float32(0.0)
                                 )
 
                             for i in T.Parallel(block_d):
@@ -247,14 +238,12 @@ class SSDStatePassingFwdKernel(Kernel, SSDStatePassingFwdInterface):
         super().__init__(device_index=call.device_index)
         self.num_chunks = call.num_chunks
         self.d_state = call.d_state
-        self.dtype = call.dtype
         self.kernel = _ssd_state_passing_fwd_kernel(
             call.batch,
             call.num_chunks,
             call.n_heads,
             call.d_state,
             call.has_initial_states,
-            self.dtype_str,
         )
         self.init_config()
 

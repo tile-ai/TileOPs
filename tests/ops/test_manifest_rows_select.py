@@ -70,14 +70,6 @@ def test_every_row_selects_an_implementation_or_is_refused(name, monkeypatch):
             ("_uses_short_panels",),
         ),
         ("BMMFwdOp", "square-128-bfloat16", "BMMKernel", {"block_k": 64, "threads": 64}, ()),
-        pytest.param(
-            "SSDChunkStateFwdOp",
-            "mamba2-780m-bfloat16-float32",
-            "SSDChunkStateFwdKernel",
-            {},
-            ("_uses_tma_panels",),
-            id="SSDChunkStateFwdOp-mamba2-780m-bfloat16-float32-SSDChunkStateFwdKernel-config4-program_checks4",
-        ),
     ],
 )
 def test_sm90_workload_selects_and_runs_its_specialized_kernel(

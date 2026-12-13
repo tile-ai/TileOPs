@@ -1,7 +1,6 @@
-"""Mamba-2 benchmarks, one case per manifest call. The SSD stages and the full forward
-(SSDChunkCumsum, SSDChunkCoupling, SSDChunkState, SSDStatePassing, SSDChunkScan) run against
-vLLM's Triton kernels, which carry mamba_ssm's over packed varlen tokens, and
-mamba_chunk_scan_combined_varlen; the causal convolution ahead of them against vLLM's too.
+"""Mamba-2 benchmarks, one case per manifest call. The full SSD forward runs against vLLM's
+mamba_chunk_scan_combined_varlen, which carries mamba_ssm's Triton stages over packed varlen
+tokens; the causal convolution ahead of it against vLLM's too.
 """
 
 import pytest
@@ -24,12 +23,7 @@ from tileops.mamba import (
     CausalConv1dUpdateFwdOp,
     Mamba2FwdOp,
     SelectiveScanFwdOp,
-    SSDChunkCouplingFwdOp,
-    SSDChunkCumsumFwdOp,
-    SSDChunkScanFwdOp,
-    SSDChunkStateFwdOp,
     SSDRecurrentFwdOp,
-    SSDStatePassingFwdOp,
 )
 from workloads.mamba import ssd_decode_result
 
@@ -53,156 +47,6 @@ def _vllm_chunks(batch: int, seqlen: int, chunk_size: int, device: torch.device)
     last = (torch.arange(1, batch + 1, device=device) * chunks - 1).to(torch.int32)
     owner = torch.arange(batch, device=device).repeat_interleave(chunks).to(torch.int32)
     return bounds, last, owner
-
-
-def _to_vllm_chunks(t: torch.Tensor) -> torch.Tensor:
-    """(b, h, c, L) as vLLM's (h, b * c, L)."""
-    return t.transpose(0, 1).flatten(1, 2).contiguous()
-
-
-def _from_vllm_chunks(t: torch.Tensor, batch: int) -> torch.Tensor:
-    """vLLM's (h, b * c, L) as (b, h, c, L)."""
-    return t.unflatten(1, (batch, -1)).transpose(0, 1)
-
-
-def _end_states(entering: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """States entering each chunk, (b, c, ...), as vLLM's states leaving each chunk, packed,
-    and the states entering each sequence. A sequence's last state is never read."""
-    leaving = torch.cat([entering[:, 1:], torch.zeros_like(entering[:, :1])], dim=1)
-    return leaving.flatten(0, 1).contiguous(), entering[:, 0].contiguous()
-
-
-def _torch_baselines(implementations: dict, ref_program) -> None:
-    implementations["torch-ref"] = ref_program
-    implementations[TORCH_COMPILE_TAG] = compiled_reference(ref_program)
-
-
-@pytest.mark.parametrize("case", bench.cases(SSDChunkCouplingFwdOp))
-def test_ssd_chunk_coupling_fwd_bench(case) -> None:
-    """The CB stage on its own, over the shapes the Mamba-2 configs give it."""
-    chunk_len = case.params["chunk_size"]
-    op = SSDChunkCouplingFwdOp(**case.arguments)
-    bmm_chunk_fwd = _vllm_ssd("ssd_bmm", "_bmm_chunk_fwd")
-    c_in = case.inputs[0]
-    batch, seqlen = c_in.shape[:2]
-    bounds, _, _ = _vllm_chunks(batch, seqlen, chunk_len, c_in.device)
-
-    def vllm_fn(c, b):
-        cb = bmm_chunk_fwd(
-            c.flatten(0, 1), b.flatten(0, 1), chunk_len, bounds, causal=True, output_dtype=c.dtype
-        )
-        return cb.unflatten(0, (batch, -1)).tril()
-
-    bench.Runner(op, case).compare({VLLM_TAG: vllm_fn, "torch": case.reference})
-
-
-@pytest.mark.parametrize("case", bench.cases(SSDChunkCumsumFwdOp))
-def test_ssd_chunk_cumsum_fwd_bench(case) -> None:
-    dt, A, dt_bias = case.inputs
-    op = SSDChunkCumsumFwdOp(**case.arguments)
-    chunk_cumsum_fwd = _vllm_ssd("ssd_chunk_state", "_chunk_cumsum_fwd")
-    batch, seqlen = dt.shape[:2]
-    bounds, _, _ = _vllm_chunks(batch, seqlen, op.chunk_size, dt.device)
-
-    # vLLM returns (dA_cumsum, dt_out) with a float32 dt_out; return TileOPs' order and dtype.
-    def vllm_fwd():
-        dA_cumsum, dt_out = chunk_cumsum_fwd(
-            dt.flatten(0, 1),
-            A,
-            op.chunk_size,
-            bounds,
-            dt_bias=dt_bias,
-            dt_softplus=op.dt_softplus,
-            dt_limit=(op.dt_min, op.dt_max),
-        )
-        return (
-            _from_vllm_chunks(dt_out, batch).to(op.out_dtype),
-            _from_vllm_chunks(dA_cumsum, batch),
-        )
-
-    implementations = {VLLM_TAG: bench.Implementation(run=vllm_fwd, args=())}
-    _torch_baselines(implementations, case.reference)
-    bench.Runner(op, case).compare(implementations)
-
-
-@pytest.mark.parametrize("case", bench.cases(SSDChunkScanFwdOp))
-def test_ssd_chunk_scan_fwd_bench(case) -> None:
-    x, cb, dA_cumsum, C, prev_states, dt = case.inputs
-    op = SSDChunkScanFwdOp(**case.arguments)
-    chunk_scan_fwd = _vllm_ssd("ssd_chunk_scan", "_chunk_scan_fwd")
-    batch, seqlen = x.shape[:2]
-    bounds, _, owner = _vllm_chunks(batch, seqlen, dt.shape[-1], x.device)
-    leaving, initial = _end_states(prev_states)
-    cb_v, dt_v, dA_v = cb.flatten(0, 1), _to_vllm_chunks(dt), _to_vllm_chunks(dA_cumsum)
-    out = torch.empty_like(x.flatten(0, 1))
-
-    def vllm_fwd():
-        chunk_scan_fwd(
-            cb_v,
-            x.flatten(0, 1),
-            dt_v,
-            dA_v,
-            C.flatten(0, 1),
-            leaving,
-            bounds,
-            out,
-            owner,
-            initial_states=initial,
-        )
-        # Match the op's FP32 output; the cast is part of this baseline's timing.
-        return out.unflatten(0, (batch, seqlen)).float()
-
-    implementations = {VLLM_TAG: bench.Implementation(run=vllm_fwd, args=())}
-    _torch_baselines(implementations, case.reference)
-    bench.Runner(op, case).compare(implementations)
-
-
-@pytest.mark.parametrize("case", bench.cases(SSDChunkStateFwdOp))
-def test_ssd_chunk_state_fwd_bench(case) -> None:
-    x, Bmat, dt, dA_cumsum, seq_idx = case.inputs
-    op = SSDChunkStateFwdOp(**case.arguments)
-    implementations = {}
-
-    # vLLM restarts only at chunk boundaries, so a seq_idx inside a chunk has no equivalent.
-    if seq_idx is None:
-        chunk_state_fwd = _vllm_ssd("ssd_chunk_state", "_chunk_state_fwd")
-        batch, seqlen = x.shape[:2]
-        bounds, _, _ = _vllm_chunks(batch, seqlen, dt.shape[-1], x.device)
-        dt_v, dA_v = _to_vllm_chunks(dt), _to_vllm_chunks(dA_cumsum)
-
-        def vllm_fwd():
-            states = chunk_state_fwd(Bmat.flatten(0, 1), x.flatten(0, 1), dt_v, dA_v, bounds)
-            return states.unflatten(0, (batch, -1))
-
-        implementations[VLLM_TAG] = bench.Implementation(run=vllm_fwd, args=())
-
-    _torch_baselines(implementations, case.reference)
-    bench.Runner(op, case).compare(implementations)
-
-
-@pytest.mark.parametrize("case", bench.cases(SSDStatePassingFwdOp))
-def test_ssd_state_passing_fwd_bench(case) -> None:
-    states, dA_chunk_cumsum, initial_states = case.inputs
-    op = SSDStatePassingFwdOp(**case.arguments)
-    state_passing_fwd = _vllm_ssd("ssd_state_passing", "_state_passing_fwd")
-    batch, chunks = states.shape[:2]
-    last = (torch.arange(1, batch + 1, device=states.device) * chunks - 1).to(torch.int32)
-    # vLLM reads each chunk's total decay from the last slot of a full cumsum.
-    dA_v = dA_chunk_cumsum.transpose(0, 1).flatten(1).unsqueeze(-1).contiguous()
-    packed = states.flatten(0, 1)
-    first = initial_states if initial_states is not None else torch.zeros_like(states[:, 0])
-
-    # vLLM returns each chunk's leaving state; TileOPs, each entering state and the final one.
-    def vllm_fwd():
-        leaving = state_passing_fwd(
-            packed, dA_v, last, initial_states=initial_states, out_dtype=torch.float32
-        ).unflatten(0, (batch, chunks))
-        entering = torch.cat([first.float()[:, None], leaving[:, :-1]], dim=1)
-        return entering, leaving[:, -1]
-
-    implementations = {VLLM_TAG: bench.Implementation(run=vllm_fwd, args=())}
-    _torch_baselines(implementations, case.reference)
-    bench.Runner(op, case).compare(implementations)
 
 
 @pytest.mark.parametrize("case", bench.cases(SSDRecurrentFwdOp))

@@ -64,13 +64,9 @@ from tileops._ops.linear_attention.gla.fwd import GLAFwdOp
 from tileops._ops.linear_attention.gla.recurrent import GLARecurrentFwdOp
 from tileops._ops.linear_attention.kda import KDAFwdOp
 from tileops._ops.mamba.causal_conv1d import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
+from tileops._ops.mamba.mamba2_fwd import Mamba2FwdOp
 from tileops._ops.mamba.selective_scan import SelectiveScanFwdOp
-from tileops._ops.mamba.ssd_chunk_coupling import SSDChunkCouplingFwdOp
-from tileops._ops.mamba.ssd_chunk_cumsum import SSDChunkCumsumFwdOp
-from tileops._ops.mamba.ssd_chunk_scan import SSDChunkScanFwdOp
-from tileops._ops.mamba.ssd_chunk_state import SSDChunkStateFwdOp
 from tileops._ops.mamba.ssd_recurrent import SSDRecurrentFwdOp
-from tileops._ops.mamba.ssd_state_passing import SSDStatePassingFwdOp
 from tileops._ops.norm import (
     AdaLayerNormFwdOp,
     AdaLayerNormZeroFwdOp,
@@ -463,38 +459,15 @@ def _mamba_cases():
 
     f32 = dict(dtype=torch.float32)
 
-    def ssd_chunk_cumsum():
-        op = SSDChunkCumsumFwdOp(chunk_size=_Q, out_dtype=_DTYPE, dt_softplus=True)
-        return op, (_x(_B, _S, _H, **f32), -_x(_H, **f32).abs(), None)
-
-    def ssd_chunk_coupling():
-        op = SSDChunkCouplingFwdOp(_Q)
-        return op, (_x(_B, _S, _G, _N), _x(_B, _S, _G, _N))
-
-    def ssd_chunk_state():
-        return SSDChunkStateFwdOp(), (
-            _x(_B, _S, _H, _P),
-            _x(_B, _S, _G, _N),
-            _x(_B, _H, _NC, _Q),
-            _x(_B, _H, _NC, _Q, **f32),
+    def mamba2():
+        return Mamba2FwdOp(chunk_size=_Q), (
+            0.1 * _x(_B, _S, _H, _P),
+            _x(_B, _S, _H, **f32),
+            -_x(_H, **f32).abs(),
+            0.1 * _x(_B, _S, _G, _N),
+            0.1 * _x(_B, _S, _G, _N),
             None,
-        )
-
-    def ssd_state_passing():
-        return SSDStatePassingFwdOp(), (
-            _x(_B, _NC, _H, _P * _N),
-            _x(_B, _H, _NC, **f32),
             None,
-        )
-
-    def ssd_chunk_scan():
-        return SSDChunkScanFwdOp(), (
-            _x(_B, _S, _H, _P),
-            _x(_B, _NC, _G, _Q, _Q),
-            _x(_B, _H, _NC, _Q, **f32),
-            _x(_B, _S, _G, _N),
-            _x(_B, _NC, _H, _P, _N, **f32),
-            _x(_B, _H, _NC, _Q),
         )
 
     def ssd_decode():
@@ -540,11 +513,7 @@ def _mamba_cases():
         ("causal-conv1d", CausalConv1dFwdOp, causal_conv1d),
         ("causal-conv1d-update", CausalConv1dUpdateFwdOp, causal_conv1d_update),
         ("selective-scan", SelectiveScanFwdOp, selective_scan),
-        ("da-cumsum", SSDChunkCumsumFwdOp, ssd_chunk_cumsum),
-        ("cb-producer", SSDChunkCouplingFwdOp, ssd_chunk_coupling),
-        ("ssd-chunk-state", SSDChunkStateFwdOp, ssd_chunk_state),
-        ("ssd-state-passing", SSDStatePassingFwdOp, ssd_state_passing),
-        ("ssd-chunk-scan", SSDChunkScanFwdOp, ssd_chunk_scan),
+        ("mamba2", Mamba2FwdOp, mamba2),
         ("ssd-decode", SSDRecurrentFwdOp, ssd_decode),
     )
 

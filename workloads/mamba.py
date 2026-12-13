@@ -10,127 +10,6 @@ from workloads.workload_base import CallWorkload, WorkloadBase
 
 
 @dataclass(eq=False)
-class SSDChunkCumsumFwdWorkload(WorkloadBase):
-    batch: int
-    num_chunks: int
-    chunk_len: int
-    n_heads: int
-    has_dt_bias: bool = False
-    dt_softplus: bool = False
-    dtype: torch.dtype = torch.float32
-    dt_min: float = 0.0
-    dt_max: float = float("inf")
-
-    def gen_inputs(self):
-        b, C, Q, h = self.batch, self.num_chunks, self.chunk_len, self.n_heads
-        seq_len = C * Q
-        # Raw dt values on both sides of the softplus; a non-positive decay A.
-        dt_raw = torch.randn(b, seq_len, h, dtype=torch.float32, device=run_device())
-        A = -torch.rand(h, dtype=torch.float32, device=run_device())
-        # Absent means None: the op builds the kernel without that branch, and a
-        # zero tensor would instead build the one that reads it.
-        dt_bias = (
-            torch.randn(h, dtype=torch.float32, device=run_device()) * 0.5
-            if self.has_dt_bias
-            else None
-        )
-        return dt_raw, A, dt_bias
-
-    def ref_program(self, dt, A, dt_bias):
-        return ssd_chunk_cumsum_fwd_ref(
-            dt,
-            A,
-            self.num_chunks,
-            self.chunk_len,
-            dt_bias=dt_bias,
-            dt_softplus=self.dt_softplus,
-            dt_min=self.dt_min,
-            dt_max=self.dt_max,
-            dtype=self.dtype,
-        )
-
-
-@dataclass(eq=False)
-class SSDChunkScanFwdWorkload(WorkloadBase):
-    batch: int
-    num_chunks: int
-    chunk_len: int
-    n_heads: int
-    d_head: int
-    d_state: int
-    n_groups: int
-    dtype: torch.dtype
-
-    def gen_inputs(self):
-        b, c, L, h, p, n, g = (
-            self.batch,
-            self.num_chunks,
-            self.chunk_len,
-            self.n_heads,
-            self.d_head,
-            self.d_state,
-            self.n_groups,
-        )
-        S = c * L
-        x = torch.randn(b, S, h, p, dtype=self.dtype, device=run_device()) * 0.1
-        cb = torch.randn(b, c, g, L, L, dtype=self.dtype, device=run_device()) * 0.1
-        dA_cumsum = -torch.rand(b, h, c, L, dtype=torch.float32, device=run_device()).cumsum(-1)
-        C = torch.randn(b, S, g, n, dtype=self.dtype, device=run_device()) * 0.1
-        prev_states = torch.randn(b, c, h, p, n, dtype=torch.float32, device=run_device()) * 0.1
-        dt = torch.rand(b, h, c, L, dtype=self.dtype, device=run_device()) * 0.1 + 0.01
-        return x, cb, dA_cumsum, C, prev_states, dt
-
-    def ref_program(self, x, cb, dA_cumsum, C, prev_states, dt):
-        return ssd_chunk_scan_fwd_ref(x, cb, dA_cumsum, C, prev_states, dt, self.n_groups)
-
-    def verification(self, *inputs):
-        atol = 1e-3 if inputs[0].dtype == torch.float16 else 2e-3
-        return Exact(atol=atol, rtol=1e-5)
-
-
-@dataclass(eq=False)
-class SSDChunkStateFwdWorkload(WorkloadBase):
-    batch: int
-    num_chunks: int
-    chunk_len: int
-    n_heads: int
-    d_head: int
-    d_state: int
-    n_groups: int
-    dtype: torch.dtype
-    has_seq_idx: bool = False
-
-    def gen_inputs(self):
-        b, c, Q, h, p, n, g = (
-            self.batch,
-            self.num_chunks,
-            self.chunk_len,
-            self.n_heads,
-            self.d_head,
-            self.d_state,
-            self.n_groups,
-        )
-        seq_len = c * Q
-        x = torch.randn(b, seq_len, h, p, dtype=self.dtype, device=run_device()) * 0.1
-        Bmat = torch.randn(b, seq_len, g, n, dtype=self.dtype, device=run_device()) * 0.1
-        dA_cumsum = -torch.rand(b, h, c, Q, dtype=torch.float32, device=run_device()).cumsum(-1)
-        dt = torch.rand(b, h, c, Q, dtype=torch.float32, device=run_device()) * 0.1 + 0.01
-        seq_idx = None
-        if self.has_seq_idx:
-            # Two packed sequences per batch row, split at the midpoint.
-            seq_idx = torch.zeros(b, seq_len, dtype=torch.int32, device=run_device())
-            seq_idx[:, seq_len // 2 :] = 1
-        return x, Bmat, dt, dA_cumsum, seq_idx
-
-    def ref_program(self, x, Bmat, dt, dA_cumsum, seq_idx):
-        return ssd_chunk_state_fwd_ref(x, Bmat, dt, dA_cumsum, self.n_groups, seq_idx=seq_idx)
-
-    def verification(self, *inputs):
-        atol = 1e-3 if inputs[0].dtype == torch.float16 else 1.6e-2
-        return Exact(atol=atol, rtol=1e-3)
-
-
-@dataclass(eq=False)
 class SSDDecodeWorkload(WorkloadBase):
     batch: int
     n_heads: int
@@ -164,73 +43,6 @@ class SSDDecodeWorkload(WorkloadBase):
         return Exact(atol=1e-3, rtol=1e-3)
 
 
-@dataclass(eq=False)
-class SSDStatePassingFwdWorkload(WorkloadBase):
-    batch: int
-    num_chunks: int
-    n_heads: int
-    d_state: int
-    dtype: torch.dtype
-    has_initial_states: bool = True
-
-    def gen_inputs(self):
-        b, c, h, d = self.batch, self.num_chunks, self.n_heads, self.d_state
-        states = torch.randn(b, c, h, d, dtype=self.dtype, device=run_device()) * 0.1
-        dA_chunk_cumsum = -torch.rand(b, h, c, dtype=torch.float32, device=run_device()).cumsum(-1)
-        # Absent means None: the op then builds the kernel that starts from zero.
-        initial_states = (
-            torch.randn(b, h, d, dtype=torch.float32, device=run_device()) * 0.1
-            if self.has_initial_states
-            else None
-        )
-        return states, dA_chunk_cumsum, initial_states
-
-    def ref_program(self, states, dA_chunk_cumsum, initial_states):
-        return ssd_state_passing_fwd_ref(states, dA_chunk_cumsum, initial_states)
-
-    def verification(self, *inputs):
-        atol = 1e-3 if inputs[0].dtype == torch.float16 else 1.6e-2
-        return Exact(atol=atol, rtol=1e-3)
-
-
-class SSDStatePassingUnitWorkload(SSDStatePassingFwdWorkload):
-    """Unit increments with optional periodic resets have an exact FP32 scan."""
-
-    def __init__(self, *args, reset_period=0, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.reset_period = reset_period
-
-    def gen_inputs(self):
-        b, c, h, d = self.batch, self.num_chunks, self.n_heads, self.d_state
-        device = run_device()
-        states = torch.ones((b, c, h, d), dtype=self.dtype, device=device)
-        decay = torch.zeros((b, h, c), dtype=torch.float32, device=device)
-        if self.reset_period:
-            decay[:, :, :: self.reset_period] = -float("inf")
-        initial = (
-            torch.ones((b, h, d), dtype=torch.float32, device=device)
-            if self.has_initial_states
-            else None
-        )
-        return states, decay, initial
-
-    def ref_program(self, states, decay, initial):
-        b, c, h, d = states.shape
-        position = torch.arange(c + 1, device=states.device)
-        start = int(initial is not None)
-        if self.reset_period:
-            values = torch.where(position == 0, start, (position - 1) % self.reset_period + 1)
-        else:
-            values = position + start
-        values = values.to(torch.float32)
-        previous = values[:-1].view(1, c, 1, 1).expand(b, c, h, d).contiguous()
-        final = values[-1].expand(b, h, d).contiguous()
-        return previous, final
-
-    def verification(self, *inputs):
-        return Exact(atol=0, rtol=0)
-
-
 def ssd_chunk_cumsum_fwd_ref(
     dt: torch.Tensor,
     A: torch.Tensor,
@@ -238,12 +50,10 @@ def ssd_chunk_cumsum_fwd_ref(
     chunk_len: int,
     dt_bias: torch.Tensor | None = None,
     dt_softplus: bool = False,
-    dt_min: float = 0.0,
-    dt_max: float = float("inf"),
     dtype: torch.dtype = torch.float32,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """``dt`` plus ``dt_bias``, softplus-ed and clamped, and the chunk-local inclusive prefix
-    sum of ``dA = dt_out * A``.
+    """``dt`` plus ``dt_bias``, softplus-ed and clamped at zero, and the chunk-local inclusive
+    prefix sum of ``dA = dt_out * A``.
 
     Returns:
         dt_out:    (batch, n_heads, num_chunks, chunk_len) dtype — in target dtype
@@ -257,7 +67,7 @@ def ssd_chunk_cumsum_fwd_ref(
         dt_val = dt_val + dt_bias.float()
     if dt_softplus:
         dt_val = F.softplus(dt_val)
-    dt_val = torch.clamp(dt_val, min=dt_min, max=dt_max)
+    dt_val = torch.clamp(dt_val, min=0.0)
     dt_chunked = dt_val.reshape(b, C, Q, h)
     dt_out = dt_chunked.permute(0, 3, 1, 2).contiguous().to(dtype)
     dA_cumsum = (dt_chunked * A.float()).cumsum(dim=2).permute(0, 3, 1, 2).contiguous()
@@ -304,13 +114,11 @@ def ssd_chunk_state_fwd_ref(
     dt: torch.Tensor,
     dA_cumsum: torch.Tensor,
     n_groups: int,
-    seq_idx=None,
 ) -> torch.Tensor:
     """Float32 state each chunk leaves from a zero start, ``[B, C, H, P, N]``.
 
     ``sum_l exp(dA[end] - dA[l]) * dt[l] * x[l] B[l]^T``, ``B`` read through each head's
-    group. With ``seq_idx``, only the tokens of the sequence the chunk ends in, when that id
-    is not negative, contribute.
+    group.
     """
     b, seq_len, h, p = x.shape
     _, _, c, Q = dt.shape
@@ -321,11 +129,6 @@ def ssd_chunk_state_fwd_ref(
     dA = dA_cumsum.float().permute(0, 2, 1, 3)
     decay = torch.exp(torch.clamp(dA[:, :, :, -1:] - dA, max=0.0))
     weight = decay * dt.float().permute(0, 2, 1, 3)
-    if seq_idx is not None:
-        seq_chunked = seq_idx.reshape(b, c, Q)
-        seq_end = seq_chunked[..., -1:]
-        same = (seq_end >= 0) & (seq_chunked == seq_end)
-        weight = weight * same.unsqueeze(2)
     wx = x_chunked * weight.permute(0, 1, 3, 2).unsqueeze(-1)
     return torch.einsum("bcqhp,bcqhn->bchpn", wx, B_heads)
 
@@ -405,94 +208,9 @@ def ssd_chunk_coupling_fwd_ref(
 # classes condition the values the row does not determine and carry the reference.
 
 
-def _decay_cumsum(like: torch.Tensor) -> torch.Tensor:
-    """A non-increasing float32 cumulative sum of negative decays, shaped like *like*."""
-    return -torch.rand(like.shape, dtype=torch.float32, device=like.device).cumsum(-1)
-
-
 def _step_sizes(like: torch.Tensor) -> torch.Tensor:
     """Positive post-softplus step sizes in ``[0.01, 0.11)``, with *like*'s shape and dtype."""
     return torch.rand(like.shape, device=like.device).to(like.dtype) * 0.1 + 0.01
-
-
-class SSDChunkCumsumFwdCall(CallWorkload, SSDChunkCumsumFwdWorkload):
-    """A manifest call of SSDChunkCumsumFwdOp with a negative decay ``A``."""
-
-    def gen_inputs(self):
-        dt, A, dt_bias = super().gen_inputs()
-        return dt, -A.abs(), None if dt_bias is None else dt_bias * 0.5
-
-    def ref_program(self, dt, A, dt_bias):
-        indices = self.call.indices
-        return ssd_chunk_cumsum_fwd_ref(
-            dt,
-            A,
-            indices["NC"],
-            indices["chunk_size"],
-            dt_bias=dt_bias,
-            dt_softplus=indices["dt_softplus"],
-            dt_min=indices["dt_min"],
-            dt_max=indices["dt_max"],
-            dtype=getattr(torch, indices["out_dtype"]),
-        )
-
-
-class SSDChunkCouplingFwdCall(CallWorkload):
-    """A manifest call of SSDChunkCouplingFwdOp."""
-
-    def gen_inputs(self):
-        return tuple(t * 0.1 for t in super().gen_inputs())
-
-    def ref_program(self, C, B):
-        indices = self.call.indices
-        return ssd_chunk_coupling_fwd_ref(C, B, indices["NC"], indices["chunk_size"], C.dtype)
-
-    def verification(self, *inputs):
-        return coupling_verification()
-
-
-class SSDChunkStateFwdCall(CallWorkload, SSDChunkStateFwdWorkload):
-    """A manifest call of SSDChunkStateFwdOp; a passed ``seq_idx`` packs two sequences."""
-
-    def gen_inputs(self):
-        x, B, dt, dA_cumsum, seq_idx = super().gen_inputs()
-        if seq_idx is not None:
-            seq_idx = torch.zeros_like(seq_idx)
-            seq_idx[:, seq_idx.shape[1] // 2 :] = 1
-        return x * 0.1, B * 0.1, _step_sizes(dt), _decay_cumsum(dA_cumsum), seq_idx
-
-    def ref_program(self, x, B, dt, dA_cumsum, seq_idx):
-        return ssd_chunk_state_fwd_ref(x, B, dt, dA_cumsum, self.call.indices["G"], seq_idx=seq_idx)
-
-
-class SSDStatePassingFwdCall(CallWorkload, SSDStatePassingFwdWorkload):
-    """A manifest call of SSDStatePassingFwdOp."""
-
-    def gen_inputs(self):
-        states, dA_chunk_cumsum, initial_states = super().gen_inputs()
-        return (
-            states * 0.1,
-            _decay_cumsum(dA_chunk_cumsum),
-            None if initial_states is None else initial_states * 0.1,
-        )
-
-
-class SSDChunkScanFwdCall(CallWorkload, SSDChunkScanFwdWorkload):
-    """A manifest call of SSDChunkScanFwdOp."""
-
-    def gen_inputs(self):
-        x, cb, dA_cumsum, C, prev_states, dt = super().gen_inputs()
-        return (
-            x * 0.1,
-            cb * 0.1,
-            _decay_cumsum(dA_cumsum),
-            C * 0.1,
-            prev_states * 0.1,
-            _step_sizes(dt),
-        )
-
-    def ref_program(self, x, cb, dA_cumsum, C, prev_states, dt):
-        return ssd_chunk_scan_fwd_ref(x, cb, dA_cumsum, C, prev_states, dt, self.call.indices["G"])
 
 
 class SSDDecodeFwdCall(CallWorkload, SSDDecodeWorkload):
@@ -564,10 +282,6 @@ class Mamba2FwdCall(CallWorkload):
 
     def verification(self, *inputs):
         return mamba2_verification(inputs[0].dtype)
-
-
-def coupling_verification():
-    return Exact(atol=1e-3, rtol=1e-3)
 
 
 def mamba2_verification(dtype):

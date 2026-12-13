@@ -74,16 +74,20 @@ def test_moe_post_permute_serves_two_dtypes_from_one_instance():
 
 
 @pytest.mark.smoke
-def test_ssd_chunk_coupling_serves_two_dtypes_from_one_instance():
-    from tileops._ops.mamba.ssd_chunk_coupling import SSDChunkCouplingFwdOp
+def test_mamba2_serves_two_dtypes_from_one_instance():
+    from tileops._ops.mamba.mamba2_fwd import Mamba2FwdOp
+    from workloads.mamba import mamba2_fwd_ref, mamba2_verification
 
-    batch, chunks, groups, chunk_len, d_state = 1, 2, 1, 64, 64
-    op = SSDChunkCouplingFwdOp(chunk_len)
-    s = chunks * chunk_len
+    batch, seqlen, heads, groups, chunk_len, d_state = 1, 128, 2, 1, 64, 64
+    op = Mamba2FwdOp(chunk_len)
+    dt = torch.rand(batch, seqlen, heads, device=run_device())
+    a = -torch.rand(heads, device=run_device())
     for dtype in _DTYPES:
-        c = torch.randn(batch, s, groups, d_state, dtype=dtype, device=run_device())
-        b = torch.randn(batch, s, groups, d_state, dtype=dtype, device=run_device())
-        assert op(c, b).dtype == dtype
+        x = torch.randn(batch, seqlen, heads, 64, dtype=dtype, device=run_device()) * 0.1
+        c = torch.randn(batch, seqlen, groups, d_state, dtype=dtype, device=run_device()) * 0.1
+        b = torch.randn(batch, seqlen, groups, d_state, dtype=dtype, device=run_device()) * 0.1
+        expected = mamba2_fwd_ref(x, dt, a, b, c, None, chunk_len, dt_softplus=True)
+        compare_outputs(op(x, dt, a, b, c), expected, mamba2_verification(dtype))
 
 
 @pytest.mark.smoke
