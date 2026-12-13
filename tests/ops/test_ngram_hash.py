@@ -28,7 +28,11 @@ def _check(workload, op=None, inputs=None, subject=None):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        pytest.param(dict(lengths=[1, 1]), marks=pytest.mark.smoke, id="decode"),
+        pytest.param(
+            dict(lengths=[1, 1]),
+            marks=[pytest.mark.smoke, pytest.mark.packaging(family="sequence_modeling")],
+            id="decode",
+        ),
         pytest.param(
             dict(lengths=[131], n=4, heads=9), marks=pytest.mark.full, id="odd-heads-orders-tail"
         ),

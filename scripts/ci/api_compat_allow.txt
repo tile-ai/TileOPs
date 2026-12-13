@@ -170,6 +170,13 @@ tileops.rope.YaRNFwdOp: parameter `dtype` (slot 6) is required, and calls may om
 tileops.rope.YaRNFwdOp.forward: slot 0 was `x`, is now `positions` (POSITIONAL_OR_KEYWORD)
 tileops.rope.YaRNFwdOp.forward: parameter `query` (slot 1) is required, and calls may omit it
 tileops.rope.YaRNFwdOp.rope_layout: removed
+tileops.sequence_modeling.EngramGateConvFwdOp: removed
+tileops.sequence_modeling.EngramGateConvFwdOp torch operator tileops::sequence_modeling_engram_gate_conv_fwd: removed
+tileops.sequence_modeling.EngramGateConvFwdOp.compile_op_names: removed
+tileops.sequence_modeling.EngramGateConvFwdOp.eval_roofline: removed
+tileops.sequence_modeling.EngramGateConvFwdOp.forward: removed
+tileops.sequence_modeling.EngramGateConvFwdOp.interfaces: removed
+tileops.sequence_modeling.EngramGateConvFwdOp.kernel_types: removed
 tileops.sequence_modeling.EngramGateConvBwdOp: removed
 tileops.sequence_modeling.EngramGateConvBwdOp torch operator tileops::sequence_modeling_engram_gate_conv_bwd: removed
 tileops.sequence_modeling.EngramGateConvBwdOp.compile_op_names: removed
