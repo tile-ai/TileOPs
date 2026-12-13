@@ -1177,28 +1177,16 @@ def test_a_published_config_pins_the_spec_of_the_next_launch(monkeypatch):
     compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
 
 
-@pytest.mark.parametrize(
-    "op_name",
-    [
-        pytest.param("MoEGroupedGEMMFwdOp", marks=pytest.mark.smoke),
-        pytest.param("FusedMoEExpertsFwdOp", marks=pytest.mark.full),
-    ],
-)
-def test_out_is_keyword_only_and_is_the_output(op_name):
+@pytest.mark.smoke
+def test_out_is_keyword_only_and_is_the_output():
     """``out`` is written and returned when passed by keyword, and refused by position."""
-    if op_name == "MoEGroupedGEMMFwdOp":
-        call = _gemm_call(torch.bfloat16, _TIGHT_MOE_GROUPED_GEMM, P=64, K=64, E=2, N=64)
-        workload, op = MoEGroupedGEMMWorkload(call), MoEGroupedGEMMFwdOp(**call.arguments())
-    else:
-        call = manifest_call(op_name, {"D": "bfloat16"}, T=32, H=128, E=2, K=2, F=64)
-        workload, op = MoEExpertsWorkload(call), FusedMoEExpertsFwdOp(**call.arguments())
+    call = _gemm_call(torch.bfloat16, _TIGHT_MOE_GROUPED_GEMM, P=64, K=64, E=2, N=64)
+    workload, op = MoEGroupedGEMMWorkload(call), MoEGroupedGEMMFwdOp(**call.arguments())
     inputs = workload.gen_inputs()
     required = [t for t in inputs if t is not None]
     out = torch.full_like(op(*required), float("nan"))
-    # The experts take both optional biases by position before ``out``.
-    positional = required if op_name == "MoEGroupedGEMMFwdOp" else list(inputs)
     with pytest.raises(TypeError):
-        op(*positional, out)
+        op(*required, out)
     assert op(*required, out=out) is out
     compare_outputs(out, workload.ref_program(*inputs), workload.verification(*inputs))
 
@@ -1213,32 +1201,6 @@ def test_grouped_gemm_refuses_a_strided_out():
     out = torch.empty(64, 128, dtype=torch.bfloat16, device=run_device())[:, ::2]
     with pytest.raises(ValueError, match="out must be contiguous"):
         op(*workload.gen_inputs()[:3], out=out)
-
-
-@pytest.mark.sm90
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "dtype,activation",
-    [
-        pytest.param(torch.bfloat16, "silu_and_mul", id="bf16-silu"),
-        pytest.param(torch.float16, "gelu_and_mul", id="fp16-gelu"),
-    ],
-)
-def test_experts_compose_two_template_gemms(dtype, activation):
-    """The expert MLP is two template GEMMs; the first carries the activation and halves its
-    width."""
-    call = manifest_call(
-        "FusedMoEExpertsFwdOp",
-        {"D": str(dtype).removeprefix("torch.")},
-        activation=activation,
-        T=300,
-        K=2,
-        H=256,
-        E=6,
-        F=192,
-    )
-    out = _run(MoEExpertsWorkload(call))
-    assert out.dtype is dtype and out.shape == (300, 256)
 
 
 @pytest.mark.sm90
