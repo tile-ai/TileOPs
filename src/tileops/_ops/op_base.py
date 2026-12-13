@@ -473,16 +473,22 @@ class Op(ABC):
 
     def eval_roofline_read_bytes(self) -> int | None:
         """The read half of ``eval_roofline()[1]``, for the NCU bytes audit: ``bytes`` minus
-        the write half the signature settles (every output once, plus each written input that
-        is not an output).
+        the write half (every output once, plus each written input that is not an output),
+        each tensor whole unless ``roofline_written_bytes()`` names it.
 
         Returns:
             The read half in bytes, or ``None`` from an override whose read half the
             signature cannot settle.
         """
         call = self.last_call
-        write_bytes = sum(call.bytes(t) * w for t, _, w in call.traffic)
+        part = self.roofline_written_bytes()
+        write_bytes = sum(part.get(t, call.bytes(t)) * w for t, _, w in call.traffic)
         return int(self.eval_roofline()[1]) - write_bytes
+
+    def roofline_written_bytes(self) -> "dict[str, int]":
+        """The bytes this call writes into each tensor it writes only in part, such as the
+        rows a cache write stores. Empty unless the op's ``bytes`` charges a partial write."""
+        return {}
 
     def roofline_data_terms(self) -> "dict[str, int]":
         """The input values that decided this call's ``bytes``, such as a routed MoE's selected

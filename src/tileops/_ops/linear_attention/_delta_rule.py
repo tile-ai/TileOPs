@@ -16,6 +16,11 @@ class _GatedDeltaRuleFwdOp(Op):
     # Whether q, k, v, g and beta reach the kernel as passed, token strides included.
     _reads_strided_tokens: ClassVar[bool] = False
 
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import delta_rule_writes
+
+        return delta_rule_writes(self.last_call)
+
     def _delta_call(
         self, sequences: int, dt_bias: torch.Tensor | None, **facts: object
     ) -> CallSpec:

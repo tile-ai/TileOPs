@@ -1729,6 +1729,22 @@ class TestCoverageLevels:
                 checked += 1
         assert checked > 0
 
+    def test_a_hand_written_op_reads_within_its_bytes(self):
+        """A formula that charges part of a written input takes that part, not the whole
+        input, off its read half."""
+        from tests.roofline_binder import manifest_cases
+        from tileops.manifest import load_manifest
+
+        manifest = load_manifest()
+        for op_name in HAND_WRITTEN:
+            inputs = manifest[op_name]["signature"].get("inputs") or {}
+            if not any((s or {}).get("mutated") for s in inputs.values()):
+                continue
+            for label, dtype, op, _oracle, _reads in manifest_cases(op_name):
+                declared = op.eval_roofline_read_bytes()
+                if declared is not None:
+                    assert 0 <= declared <= op.eval_roofline()[1], f"{op_name} {label} {dtype}"
+
     def test_a_declared_op_is_one_the_manifest_does_not_already_check(self):
         """Level two is for ops the manifest cannot recount, not a queue.
 

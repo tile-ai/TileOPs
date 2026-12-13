@@ -97,6 +97,11 @@ class FusedQKNormRoPEFwdOp(Op):
         self.mrope_interleaved = mrope_interleaved
         super().__init__(target=target)
 
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import fused_qk_norm_rope_writes
+
+        return fused_qk_norm_rope_writes(self.last_call)
+
     def forward(
         self,
         qkv: torch.Tensor,

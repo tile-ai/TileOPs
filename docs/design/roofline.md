@@ -182,7 +182,7 @@ The read-side verdict rests on two premises:
 
 A call that breaks the second premise is configured in the audit script, not the manifest, as a `when` over the call and the `reason`. A shortfall inside the condition is EXEMPT; rows outside it are judged as usual. Review reads the `reason`, which must come from a measurement of the behaviour it names.
 
-`(flops, bytes)` carries no read/write split, so an audited op states its read half in `Op.eval_roofline_read_bytes()`. Summing the input tensors is no substitute: a routed MoE reads only the experts its routing selects. An op that declares nothing gets NO-VERDICT, which is not a pass.
+`(flops, bytes)` carries no read/write split, so an audited op states its read half in `Op.eval_roofline_read_bytes()`: `bytes` less each tensor written, whole unless `Op.roofline_written_bytes()` gives the part the formula charges. Summing the input tensors is no substitute: a routed MoE reads only the experts its routing selects. An op that declares nothing gets NO-VERDICT, which is not a pass.
 
 | Verdict    | Meaning                                                              |
 | ---------- | -------------------------------------------------------------------- |

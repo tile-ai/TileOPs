@@ -189,6 +189,11 @@ class _RotaryEmbeddingOp(Op):
                 caller.copy_(written)
         return callers
 
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import rope_positions_writes
+
+        return rope_positions_writes(self.last_call)
+
     def forward(
         self, positions: torch.Tensor, query: torch.Tensor, key: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -621,6 +626,11 @@ class RoPECosSinFwdOp(Op):
         self.max_seqlen = max_seqlen
         self.validate_inputs = validate_inputs
         super().__init__(target=target)
+
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import rope_cos_sin_writes
+
+        return rope_cos_sin_writes(self.last_call)
 
     def forward(
         self,

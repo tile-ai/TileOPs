@@ -65,6 +65,11 @@ class MLAKVCacheWriteFwdOp(Op):
         self.rope_layout = rope_layout
         super().__init__(target=target)
 
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import mla_kv_cache_write_writes
+
+        return mla_kv_cache_write_writes(self.last_call)
+
     def forward(
         self,
         kv_c: torch.Tensor,

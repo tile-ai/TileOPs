@@ -41,6 +41,11 @@ class PagedKVCacheWriteFwdOp(Op):
         "paged_cache_write": PagedKVCacheWriteFwdInterface
     }
 
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import paged_kv_cache_write_writes
+
+        return paged_kv_cache_write_writes(self.last_call)
+
     def forward(
         self,
         k: torch.Tensor,

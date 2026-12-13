@@ -150,15 +150,7 @@ CausalConv1dFwdOp:
   - {D: 24576, W: 4, L: 3, Tt: 4096, seq_lens: "repeat(1024, 4)", dtype_cases: [{T: bfloat16, Tw: float32}], bias: null, some: [has_initial_state], label: glm-5.3-flash-pf}
   - {D: 24576, W: 4, L: 3, P: 256, Tt: 4096, seq_lens: "repeat(1024, 4)", dtype_cases: [{T: bfloat16, Tw: float32}], bias: null, some: [has_initial_state, cache_indices], label: glm-5.3-flash-pf-pool}
   roofline:
-    flops: "2 * D * Tt * W"
-    # (W - 1) * dilation tokens of each sequence's state are written, and read where
-    # has_initial_state is passed.
-    bytes: >-
-      bytes(x) + bytes(weight) + bytes(cu_seqlens) + bytes(output)
-      + (bytes(bias) if present(bias) else 0)
-      + (bytes(has_initial_state) if present(has_initial_state) else 0)
-      + (bytes(cache_indices) if present(cache_indices) else 0)
-      + (2 if present(has_initial_state) else 1) * bytes(conv_state) * B * (W - 1) * dilation // ((P if present(cache_indices) else B) * L)
+    func: "tileops._perf.formulas.causal_conv1d_roofline"
 
 CausalConv1dUpdateFwdOp:
   # Extends vLLM's causal_conv1d_update with CausalConv1dFwdOp's dilation, float32 weight and
@@ -231,16 +223,7 @@ CausalConv1dUpdateFwdOp:
   - {B: 64, D: 24576, W: 4, L: 3, P: 256, dtype_cases: [{T: bfloat16, Tw: float32}], some: [conv_state_indices], label: glm-5.3-flash-dec-pool}
   - {D: 24576, W: 4, L: 6, P: 256, Tt: 256, seq_lens: "repeat(4, 64)", max_query_len: 4, dtype_cases: [{T: bfloat16, Tw: float32}], some: [conv_state_indices, num_accepted_tokens, query_start_loc], label: glm-5.3-flash-spec}
   roofline:
-    flops: "2 * (Tt if present(query_start_loc) else B) * D * W"
-    # Each sequence reads (W - 1) * dilation state tokens and writes as many, or, rolling
-    # back drafts, (W - 1) * dilation + q - 1 for its q tokens.
-    bytes: >-
-      bytes(x) + bytes(weight) + bytes(output)
-      + (bytes(bias) if present(bias) else 0)
-      + (bytes(conv_state_indices) if present(conv_state_indices) else 0)
-      + (bytes(num_accepted_tokens) if present(num_accepted_tokens) else 0)
-      + (bytes(query_start_loc) if present(query_start_loc) else 0)
-      + bytes(conv_state) * (2 * B * (W - 1) * dilation + (Tt - B if present(num_accepted_tokens) and present(query_start_loc) else 0)) // ((P if present(conv_state_indices) else B) * L)
+    func: "tileops._perf.formulas.causal_conv1d_update_roofline"
 
 SelectiveScanFwdOp:
   # Mamba-1 S6 selective scan: a first-order recurrence whose decay and input gates are

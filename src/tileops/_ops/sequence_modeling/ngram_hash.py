@@ -49,6 +49,11 @@ class NGramHashFwdOp(Op):
         self.validate_inputs = validate_inputs
         super().__init__(target=target)
 
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import ngram_hash_writes
+
+        return ngram_hash_writes(self.last_call)
+
     def forward(
         self,
         input_ids: torch.Tensor,

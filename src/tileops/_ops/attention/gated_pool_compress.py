@@ -75,6 +75,11 @@ class GatedPoolCompressFwdOp(Op):
         self.validate_inputs = validate_inputs
         super().__init__(target=target)
 
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import gated_pool_compress_writes
+
+        return gated_pool_compress_writes(self.last_call)
+
     def forward(
         self,
         kv: torch.Tensor,

@@ -77,6 +77,11 @@ class CausalConv1dFwdOp(Op):
         self.validate_inputs = validate_inputs
         super().__init__(target=target)
 
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import causal_conv1d_writes
+
+        return causal_conv1d_writes(self.last_call)
+
     def forward(
         self,
         x: torch.Tensor,
@@ -200,6 +205,11 @@ class CausalConv1dUpdateFwdOp(Op):
         self.max_query_len = max_query_len
         self.validate_inputs = validate_inputs
         super().__init__(target=target)
+
+    def roofline_written_bytes(self) -> dict[str, int]:
+        from tileops._perf.formulas import causal_conv1d_update_writes
+
+        return causal_conv1d_update_writes(self.last_call)
 
     def forward(
         self,
