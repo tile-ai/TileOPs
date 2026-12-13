@@ -573,13 +573,13 @@ class ReferenceDraft:
         x = block.eh_proj(
             torch.cat([block.enorm(embeds), block.hnorm(hidden.to(embeds.dtype))], dim=-1)
         )
-        mask = torch.ones(next_ids.shape, dtype=torch.bool, device=device)
-        x = (
-            x
-            + block.self_attn(
-                block.input_layernorm(x), attention_mask=mask, past_key_values=self.cache
-            )[0]
+        from transformers.masking_utils import create_compression_mask
+
+        h = block.input_layernorm(x)
+        mask = create_compression_mask(
+            config=self.model.config, inputs_embeds=h, attention_mask=None, cache=self.cache
         )
+        x = x + block.self_attn(h, attention_mask=mask, cache=self.cache)[0]
         x = x + block.mlp(block.post_attention_layernorm(x))
         self.hidden = block.shared_head["norm"](x)
         return self.model.lm_head(self.hidden[:, -1]).float()

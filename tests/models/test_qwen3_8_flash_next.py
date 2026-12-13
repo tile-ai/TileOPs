@@ -24,6 +24,7 @@ from workloads.models.qwen3_8_flash_next import (
     QWEN3_8_FLASH_NEXT_CONFIG,
     ReferenceRequest,
     gdn_torch_paths,
+    hf_indexer_keys,
     random_checkpoint,
     reference_model,
 )
@@ -227,13 +228,21 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, fuse
                 check_within_rounding(
                     [ours], *([getattr(s, name)[0]] for s in states), f"attention {name}"
                 )
-            ratio = layer.mixer.cfg.indexer_compress_ratio
-            kept = min(start, ratio)
-            slots = torch.arange(start - kept, start, device=layer.mixer.keys.device) % ratio
+            indexer = layer.mixer.indexer
+            ratio = indexer.cfg.indexer_compress_ratio
+            (exact_blocks, exact_tail), (rounded_blocks, rounded_tail) = (
+                hf_indexer_keys(s, start, indexer.cfg) for s in states
+            )
+            complete = exact_blocks.shape[0]
             check_within_rounding(
-                [layer.mixer.indexer.raw_keys[slots]],
-                *([s.indexer_keys[0, -kept:]] for s in states),
-                "indexer raw keys",
+                [indexer.block_keys[:complete]], [exact_blocks], [rounded_blocks], "indexer keys"
+            )
+            tail = torch.arange(complete * ratio, start, device=indexer.raw_keys.device) % ratio
+            check_within_rounding(
+                [indexer.raw_keys[tail]],
+                [exact_tail],
+                [rounded_tail],
+                "indexer tail keys",
             )
         if layer.ple is not None:
             for ref in (exact, rounded):
