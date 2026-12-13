@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from models.hf_config import refuse, text_config
-from models.qwen3_8.config import FULL_ATTENTION, LINEAR_ATTENTION
+from models.hf_config import FULL_ATTENTION, LINEAR_ATTENTION, refuse, text_config
 
 __all__ = ["Qwen3_5MoeConfig"]
 

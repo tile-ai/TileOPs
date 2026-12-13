@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from models.causal_lm import FP8Linear
+from models.components.fp8_linear import FP8Linear
 from models.deepseek_v4_flash.layers import Block, Compressor, MTPBlock
 from models.loader import read_checkpoint
 

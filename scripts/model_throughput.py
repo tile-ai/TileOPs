@@ -41,7 +41,10 @@ from pathlib import Path
 
 import torch
 
-from models.causal_lm import MixedLater, indexed_device
+from models.causal_lm import indexed_device
+from models.components.hyper_connection import MixedLater
+from models.components.moe import MoE, load_moe
+from models.components.step import Step as QwenStep
 from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from models.deepseek_v4_flash import loader as deepseek_loader
 from models.deepseek_v4_flash.layers import Step
@@ -50,10 +53,9 @@ from models.glm5_next import loader as glm_loader
 from models.glm5_next.vision import VisionEncoder
 from models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from models.qwen3_8 import loader as qwen_loader
-from models.qwen3_8.layers import Step as QwenStep
 from models.qwen3_8_flash_next import loader as flash_next_loader
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, MoE, QwenAtten
+from models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, QwenAtten
 from models.qwen3_8_flash_next.model import Qwen3_8FlashNextForCausalLM
 from models.qwen3_8_flash_next.ops import ModelOps as FlashNextOps
 from workloads.models import deepseek_v4_flash as deepseek_reference
@@ -584,7 +586,7 @@ def flash_next_component(
         flash_next_loader.load_gated_residual(component, weights)
     elif kind == "moe":
         component = MoE(cfg)
-        flash_next_loader.load_moe(component, weights)
+        load_moe(component, weights)
     elif kind == "ple":
         component = PLE(cfg, device)
         flash_next_loader.load_ple(component, weights)

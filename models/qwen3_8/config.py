@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 
-from models.hf_config import refuse, text_config
+from models.hf_config import FULL_ATTENTION, LINEAR_ATTENTION, refuse, text_config
 
 __all__ = ["Qwen3_8Config"]
-
-FULL_ATTENTION = "full_attention"
-LINEAR_ATTENTION = "linear_attention"
 
 
 @dataclasses.dataclass(frozen=True)

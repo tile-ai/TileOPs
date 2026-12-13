@@ -2,7 +2,7 @@
 
 Weights use Transformers' state-dict names and layouts. Activations are token-major
 bfloat16, without padding. The caller owns request continuity and resets all
-layers before a new request; a shared Qwen3.8 Step supplies absolute positions and the RoPE
+layers before a new request; a shared Step supplies absolute positions and the RoPE
 table. No checkpoint is read here.
 """
 
@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import torch
 
-from models.qwen3_8 import layers as qwen3_8_layers
-from models.qwen3_8.layers import Step
+from models.components import gated_delta_net
+from models.components.gated_attention import project_qkv
+from models.components.moe import MoE
+from models.components.step import Step
 from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from models.qwen3_8_flash_next.ops import ModelOps
 
@@ -20,7 +22,6 @@ __all__ = [
     "DecoderLayer",
     "GatedDeltaNet",
     "GatedResidual",
-    "MoE",
     "QwenAtten",
     "QwenAttenIndexer",
 ]
@@ -43,8 +44,8 @@ def _check_call(x: torch.Tensor, width: int, step: Step) -> None:
         raise ValueError("Step device must match the activations")
 
 
-class GatedDeltaNet(qwen3_8_layers.GatedDeltaNet):
-    """Qwen3.8's GDN owning one request's states; ``ModelOps`` sets its output gate."""
+class GatedDeltaNet(gated_delta_net.GatedDeltaNet):
+    """The shared GDN owning one request's states; ``ModelOps`` sets its output gate."""
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig, device: torch.device) -> None:
         conv_state, state = self.states(cfg, 1, device)
@@ -60,37 +61,6 @@ class GatedDeltaNet(qwen3_8_layers.GatedDeltaNet):
         if x.device != self.state.device:
             raise ValueError("activations and GDN state must be on the same device")
         return super().__call__(ops, x, step)
-
-
-class MoE:
-    """Bfloat16 routed SwiGLU experts plus a sigmoid-gated shared expert.
-
-    The router projects to bfloat16 before softmax and top-k. Expert weights store
-    gate rows before up rows, [experts, 2 * intermediate, hidden]. This stateless
-    branch returns [tokens, hidden]; the caller's gated residual injects it.
-    """
-
-    def __init__(self, cfg: Qwen3_8FlashNextConfig):
-        self.cfg = cfg
-        self.gate: torch.Tensor
-        self.gate_up: torch.Tensor
-        self.down: torch.Tensor
-        self.shared_gate_up: torch.Tensor
-        self.shared_down: torch.Tensor
-        self.shared_gate: torch.Tensor
-
-    def __call__(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
-        _check_tokens(x, self.cfg.hidden_size)
-        shared, routed = ops.moe(
-            x,
-            ops.gemm(x, self.gate).float(),
-            self.gate_up,
-            self.down,
-            shared_w_gate_up=self.shared_gate_up,
-            shared_w_down=self.shared_down,
-        )
-        gate = ops.sigmoid(ops.gemm(x, self.shared_gate))
-        return ops.add(routed, ops.mul(shared, gate))
 
 
 class GatedResidual:
@@ -389,7 +359,7 @@ class QwenAtten:
             raise ValueError("activations and QwenAtten cache must be on the same device")
         h, hkv, d = cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim
         qkv_rows = (h + 2 * hkv) * d
-        qkv, rest = qwen3_8_layers.project_qkv(ops.gemm, x, self.proj, qkv_rows)
+        qkv, rest = project_qkv(ops.gemm, x, self.proj, qkv_rows)
         gate, qk = rest.split([h * d, rest.shape[-1] - h * d], dim=-1)
         # The fused kernel may still refuse the call; it writes only this call's qkv, so it
         # runs before the indexer writes its cache.

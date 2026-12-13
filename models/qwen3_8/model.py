@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any
 
 import torch
 
 from models.causal_lm import CausalLM
-from models.qwen3_8.config import LINEAR_ATTENTION, Qwen3_8Config
-from models.qwen3_8.layers import DecoderLayer, GatedDeltaNet, Step
+from models.components.gated_delta_net import GatedDeltaNet
+from models.components.step import Step, rope_cos_sin
+from models.hf_config import LINEAR_ATTENTION
+from models.qwen3_8.config import Qwen3_8Config
+from models.qwen3_8.layers import DecoderLayer
 from models.qwen3_8.loader import load_weights
-from models.qwen3_8.ops import ModelOps, rope_cos_sin
+from models.qwen3_8.ops import ModelOps
 
 __all__ = ["Qwen3_8ForCausalLM"]
 
@@ -19,23 +22,20 @@ class Qwen3_8ForCausalLM(CausalLM):
     """Qwen3.8-27B text decoder: embedding, decoder layers, final norm, LM head.
 
     A call at ``start_pos`` 0 clears the decoding state; a later call continues the request
-    with one token (a decode step) or several (a chunk of a chunked prefill). ``ops_type``
-    and ``layer_type`` build the ops and the decoder layers.
+    with one token (a decode step) or several (a chunk of a chunked prefill).
     """
 
     config_type = Qwen3_8Config
     load_weights = staticmethod(load_weights)
-    ops_type: ClassVar[type[ModelOps]] = ModelOps
-    layer_type: ClassVar[type[DecoderLayer]] = DecoderLayer
 
     def __init__(self, config: Qwen3_8Config, **options: Any) -> None:
         super().__init__(config, **options)
-        self.ops = self.ops_type(config)
+        self.ops = ModelOps(config)
         self.gdn_states = GatedDeltaNet.states(
             config, config.layer_types.count(LINEAR_ATTENTION), self.device
         )
         self.layers = [
-            self.layer_type(config, i, self.max_seq_len, self.device, self.gdn_states)
+            DecoderLayer(config, i, self.max_seq_len, self.device, self.gdn_states)
             for i in range(config.num_hidden_layers)
         ]
         self.cos_sin = rope_cos_sin(config, self.max_seq_len, self.device)

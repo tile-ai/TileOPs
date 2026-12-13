@@ -6,7 +6,7 @@ import math
 
 import torch
 
-from models.causal_lm import SideStreams
+from models.components.side_streams import SideStreams
 from models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from tileops.attention import (
     DSADenseFwdOp,

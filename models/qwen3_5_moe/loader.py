@@ -7,10 +7,11 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from models.components.gated_attention import load_gated_attention
+from models.components.gated_delta_net import GatedDeltaNet, load_gated_delta_net
+from models.components.moe import load_moe
 from models.loader import load_outside, outside_names, read_checkpoint
 from models.qwen3_5_moe.layers import DecoderLayer
-from models.qwen3_8.loader import load_mixer
-from models.qwen3_8_flash_next.loader import load_moe
 
 if TYPE_CHECKING:
     from models.qwen3_5_moe.model import Qwen3_5MoeForCausalLM
@@ -41,6 +42,9 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
     layer.input_norm = t.pop("input_layernorm.weight")
     layer.post_norm = t.pop("post_attention_layernorm.weight")
     load_moe(layer.mlp, {n.removeprefix("mlp."): t.pop(n) for n in list(t) if n.startswith("mlp.")})
-    load_mixer(layer.mixer, t)
+    if isinstance(layer.mixer, GatedDeltaNet):
+        load_gated_delta_net(layer.mixer, t, "linear_attn.")
+    else:
+        load_gated_attention(layer.mixer, t, "self_attn.")
     if t:
         raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)[:8]}")

@@ -18,7 +18,7 @@ import torch
 
 from workloads.device import run_device
 from workloads.models.checkpoint import read_tensors
-from workloads.models.qwen3_8 import ReferenceRequest
+from workloads.models.reference_request import ReferenceRequest
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
 if TYPE_CHECKING:

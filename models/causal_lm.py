@@ -1,17 +1,16 @@
 """The request bookkeeping, decode-step CUDA graphs and greedy generation every model here
-shares, and the linear layer of its FP8 checkpoints."""
+shares."""
 
 from __future__ import annotations
 
-import contextlib
 import json
-from collections.abc import Callable, Hashable, Iterator, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from pathlib import Path
-from typing import Any, ClassVar, NamedTuple, Self
+from typing import Any, ClassVar, Self
 
 import torch
 
-__all__ = ["CausalLM", "FP8Linear", "MixedLater", "SideStreams", "indexed_device"]
+__all__ = ["CausalLM", "indexed_device"]
 
 
 class CausalLM:
@@ -290,84 +289,3 @@ def indexed_device(device: torch.device | str) -> torch.device:
     if device.index is None:
         return torch.device(device.type, torch.accelerator.current_device_index())
     return device
-
-
-class MixedLater(NamedTuple):
-    """A block's output not yet mixed into the mHC streams: the arguments of
-    ``HyperConnectionPostFwdOp``, which the next block's pre step can take in one seam op."""
-
-    x: torch.Tensor
-    residual: torch.Tensor
-    post_layer_mix: torch.Tensor
-    comb_res_mix: torch.Tensor
-
-
-class FP8Linear:
-    """A dense linear layer: FP8 e4m3 weight ``[N, K]`` and float32 128x128 block scales."""
-
-    def __init__(self, weight: torch.Tensor, scale: torch.Tensor) -> None:
-        self.weight = weight
-        self.scale = scale
-
-    def __call__(
-        self, ops: Any, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
-    ) -> torch.Tensor:
-        """Return ``x @ weight^T`` in bfloat16 for 2-D bfloat16 ``x``, which is quantized as
-        ``ops.act_quant`` does, or for the codes and float32 scales of that quantization, which
-        layers reading one input share."""
-        q, s = ops.act_quant(x)[:2] if isinstance(x, torch.Tensor) else x
-        return ops.gemm_fp8(q, self.weight, s, self.scale)
-
-    def rows(self, start: int, stop: int) -> FP8Linear:
-        """The layer of output rows ``[start, stop)``, viewing this one's weight and scales;
-        ``start`` must open a 128-row scale block, as the loader's stacking ensures, so the
-        view's scales are its own."""
-        return FP8Linear(self.weight[start:stop], self.scale[start // 128 : -(-stop // 128)])
-
-
-class SideStreams:
-    """Streams beside a device's current one, on which a captured graph runs work whose result
-    the current stream needs only later, each stream with its own ``ModelOps``.
-
-    ``fork(parallel)`` marks the current stream's work so far. Until the next ``fork``, the work
-    of an ``on(i)`` block runs on side stream ``i`` after that mark, calling the ops the block
-    binds, ``ops[i]``, and ``join(i)`` makes the current stream wait for all the work on side
-    stream ``i``; the graph runs each block as a branch beside the current stream's work. Forked
-    with ``parallel`` False, or while the current stream is not capturing a graph, the blocks run
-    on the current stream, still calling ``ops[i]``, and ``join`` waits for nothing. So each op
-    instance runs on one stream at a time, as the ops' support scope requires: an ``ops[i]``
-    instance on side stream ``i`` within a captured graph and on the current stream otherwise,
-    behind the graph's replays. A fork's blocks must follow it directly, the tensors a block
-    reads from other streams' work must stay alive until its join, and the current stream reads
-    a block's outputs only after its join: then no stream reads a tensor unfinished, and the
-    caching allocator hands none to other work while a stream still reads it.
-    """
-
-    def __init__(self, device: torch.device, ops: list[Any]) -> None:
-        self.device = device
-        self.ops = ops
-        self.streams = [torch.Stream(device) for _ in ops]
-        self._mark: torch.Event | None = None
-
-    def fork(self, parallel: bool) -> None:
-        """Mark the current stream's work so far, where the next blocks start if ``parallel``
-        and the current stream is capturing a graph."""
-        current = torch.accelerator.current_stream(self.device)
-        self._mark = current.record_event() if parallel and current.is_capturing() else None
-
-    @contextlib.contextmanager
-    def on(self, i: int) -> Iterator[Any]:
-        """A block calling ``ops[i]``, whose work runs on side stream ``i`` after the last fork's
-        mark, or on the current stream after a fork that marked nothing."""
-        if self._mark is None:
-            yield self.ops[i]
-            return
-        stream = self.streams[i]
-        stream.wait_event(self._mark)
-        with stream:
-            yield self.ops[i]
-
-    def join(self, i: int) -> None:
-        """Make the current stream wait for the work queued on side stream ``i``."""
-        if self._mark is not None:
-            torch.accelerator.current_stream(self.device).wait_stream(self.streams[i])
