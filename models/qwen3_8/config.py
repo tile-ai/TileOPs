@@ -51,12 +51,15 @@ class Qwen3_8Config:
         """Read a ``qwen3_5`` config (its ``text_config``) or a bare ``qwen3_5_text`` one.
 
         Raises ``ValueError`` on another model type and on any setting this model does not
-        compute: those :func:`hybrid_refusals` names, and an output gate other than SiLU.
+        compute: those :func:`hybrid_refusals` names, an output gate other than SiLU, and
+        quantized weights.
         """
+        quant = config.get("quantization_config")
         config = text_config(config, "qwen3_5")
         refuse(
             {
                 **hybrid_refusals(config),
+                "quantization_config": quant is not None,
                 "output_gate_type": config.get("output_gate_type", "swish") != "swish",
             }
         )

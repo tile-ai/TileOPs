@@ -19,9 +19,9 @@ class FP8Linear:
     def __call__(
         self, ops: Any, x: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
     ) -> torch.Tensor:
-        """Return ``x @ weight^T`` in bfloat16 for 2-D bfloat16 ``x``, which is quantized as
-        ``ops.act_quant`` does, or for the codes and float32 scales of that quantization, which
-        layers reading one input share."""
+        """Return ``x @ weight^T`` in bfloat16, by ``ops.gemm_fp8``, for 2-D bfloat16 ``x``,
+        which is quantized as ``ops.act_quant`` does, or for the codes and float32 scales of
+        that quantization, which layers reading one input share."""
         q, s = ops.act_quant(x)[:2] if isinstance(x, torch.Tensor) else x
         return ops.gemm_fp8(q, self.weight, s, self.scale)
 

@@ -107,7 +107,6 @@ def test_config_reads_the_published_text_config(eos, expected):
             {"rope_parameters": {**_TEXT["rope_parameters"], "mrope_interleaved": False}},
             "mrope_interleaved",
         ),
-        ({"quantization_config": {}}, "quantization_config"),
         ({"layer_types": ["unknown", *_TEXT["layer_types"][1:]]}, "unsupported layer_types"),
         ({"ple_layer_ids": [49]}, "ple_layer_ids"),
         ({"num_experts_per_tok": 0}, "num_experts_per_tok"),
@@ -122,6 +121,11 @@ def test_config_reads_the_published_text_config(eos, expected):
 def test_config_refuses_unsupported_semantics(change, match):
     with pytest.raises(ValueError, match=match):
         Qwen3_8FlashNextConfig.from_hf(_config(**change))
+
+
+def test_config_refuses_quantized_weights():
+    with pytest.raises(ValueError, match="quantization_config"):
+        Qwen3_8FlashNextConfig.from_hf({**_config(), "quantization_config": {}})
 
 
 def test_config_refuses_missing_output_gate_type():

@@ -62,10 +62,17 @@ class Qwen3_5MoeConfig:
         one.
 
         Raises ``ValueError`` on another model type and on any setting this model does not
-        compute: those :func:`hybrid_refusals` names, and dense-MLP layers.
+        compute: those :func:`hybrid_refusals` names, dense-MLP layers, and quantized weights.
         """
+        quant = config.get("quantization_config")
         config = text_config(config, "qwen3_5_moe")
-        refuse({**hybrid_refusals(config), "mlp_only_layers": bool(config.get("mlp_only_layers"))})
+        refuse(
+            {
+                **hybrid_refusals(config),
+                "quantization_config": quant is not None,
+                "mlp_only_layers": bool(config.get("mlp_only_layers")),
+            }
+        )
         return cls(
             **hybrid_fields(config),
             num_experts=config["num_experts"],
