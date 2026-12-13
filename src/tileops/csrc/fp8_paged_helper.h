@@ -9,9 +9,8 @@ namespace tileops {
 // The 16-bit pair that e4m3 bytes b0 (low) and b1 convert to, packed as one
 // word.
 template <typename OutT>
-__device__ __forceinline__ uint32_t fp8x2_to_wide(uint32_t bytes) {
-  __half2_raw const f16 = __nv_cvt_fp8x2_to_halfraw2(
-      static_cast<__nv_fp8x2_storage_t>(bytes), __NV_E4M3);
+__device__ __forceinline__ uint32_t fp8x2_to_wide(__nv_fp8x2_storage_t bytes) {
+  __half2_raw const f16 = __nv_cvt_fp8x2_to_halfraw2(bytes, __NV_E4M3);
   if constexpr (std::is_same_v<OutT, half_t>) {
     return *reinterpret_cast<const uint32_t*>(&f16);
   } else {
@@ -27,12 +26,14 @@ __device__ __forceinline__ uint32_t fp8x2_to_wide(uint32_t bytes) {
 template <typename OutT>
 __device__ __forceinline__ void fp8x16_to_wide_store(uint4 raw, char* dst_row,
                                                      int lo_chunk, int j) {
-  uint4 const lo_words =
-      make_uint4(fp8x2_to_wide<OutT>(raw.x), fp8x2_to_wide<OutT>(raw.x >> 16),
-                 fp8x2_to_wide<OutT>(raw.y), fp8x2_to_wide<OutT>(raw.y >> 16));
-  uint4 const hi_words =
-      make_uint4(fp8x2_to_wide<OutT>(raw.z), fp8x2_to_wide<OutT>(raw.z >> 16),
-                 fp8x2_to_wide<OutT>(raw.w), fp8x2_to_wide<OutT>(raw.w >> 16));
+  // Each e4m3 byte pair is a 16-bit half, which the conversion reads in place.
+  ushort2 const* const pairs = reinterpret_cast<const ushort2*>(&raw);
+  uint4 const lo_words = make_uint4(
+      fp8x2_to_wide<OutT>(pairs[0].x), fp8x2_to_wide<OutT>(pairs[0].y),
+      fp8x2_to_wide<OutT>(pairs[1].x), fp8x2_to_wide<OutT>(pairs[1].y));
+  uint4 const hi_words = make_uint4(
+      fp8x2_to_wide<OutT>(pairs[2].x), fp8x2_to_wide<OutT>(pairs[2].y),
+      fp8x2_to_wide<OutT>(pairs[3].x), fp8x2_to_wide<OutT>(pairs[3].y));
   *reinterpret_cast<uint4*>(dst_row + ((lo_chunk ^ (j & 7)) << 4)) = lo_words;
   *reinterpret_cast<uint4*>(dst_row + (((lo_chunk + 1) ^ (j & 7)) << 4)) =
       hi_words;
@@ -41,23 +42,34 @@ __device__ __forceinline__ void fp8x16_to_wide_store(uint4 raw, char* dst_row,
 template <int ROWS, int THREADS, typename OutT, bool CUT>
 __device__ __forceinline__ void fp8_tile_to_wide_rows(const char* in, char* out,
                                                       int t, int valid_rows) {
-  // THREADS is a multiple of 8, so a thread keeps one column chunk and steps
-  // down THREADS / 8 rows at a time.
+  // A thread keeps column chunk c of rows l, l + STEP, ...; row j starts at
+  // byte j * 128 of either tile. STEP % 8 is 0 or 4, so row l + k * STEP uses
+  // row l's swizzle XOR (k * STEP & 4).
+  constexpr int STEP = THREADS / 8;
   int const c = t & 7;
-  char* const half_out = out + (c >> 2) * ROWS * 128;
-#pragma unroll 4
-  for (int j = t >> 3; j < ROWS; j += THREADS / 8) {
-    int const row = (j >> 3) * 1024 + (j & 7) * 128;
+  int const l = t >> 3;
+  const char* const in_row = in + l * 128;
+  char* const out_row = out + (c >> 2) * ROWS * 128 + l * 128;
+  auto convert_row = [&](int step) {
+    int const sw = (l & 7) ^ (step & 4);
     uint4 raw =
-        *reinterpret_cast<const uint4*>(in + row + ((c ^ (j & 7)) << 4));
+        *reinterpret_cast<const uint4*>(in_row + step * 128 + ((c ^ sw) << 4));
     if constexpr (CUT) {
-      if (j >= valid_rows) {
+      if (l + step >= valid_rows) {
         raw = make_uint4(0, 0, 0, 0);
       }
     }
     // Columns 16c .. 16c + 15: 16-bit chunks 2c % 8 and 2c % 8 + 1 of half
     // c / 4.
-    fp8x16_to_wide_store<OutT>(raw, half_out + row, 2 * (c & 3), j);
+    fp8x16_to_wide_store<OutT>(raw, out_row + step * 128, 2 * (c & 3), sw);
+  };
+#pragma unroll
+  for (int k = 0; k < ROWS / STEP; ++k) {
+    convert_row(k * STEP);
+  }
+  constexpr int TAIL = ROWS / STEP * STEP;
+  if (TAIL < ROWS && l + TAIL < ROWS) {
+    convert_row(TAIL);
   }
 }
 
@@ -69,7 +81,7 @@ __device__ __forceinline__ void fp8_tile_to_wide_rows(const char* in, char* out,
 // and of the 16-bit tile element
 //   (d / 64) * ROWS * 64 + (j / 8) * 512 + (j % 8) * 64
 //     + (((d % 64) / 8) ^ (j % 8)) * 8 + d % 8.
-// Thread t of THREADS (a multiple of 8) converts column chunk t % 8 of rows
+// Thread t of THREADS (a multiple of 32) converts column chunk t % 8 of rows
 // t / 8, t / 8 + THREADS / 8, ...; a row at or past `valid_rows` is written as
 // zero, so a stale page row cannot reach the value product.
 template <int ROWS, int THREADS, typename OutT>
@@ -77,7 +89,8 @@ __device__ __forceinline__ void fp8_tile_to_wide_sw128(const void* src,
                                                        void* dst, int t,
                                                        int valid_rows) {
   static_assert(sizeof(OutT) == 2, "the converted tile is 16-bit");
-  static_assert(THREADS % 8 == 0, "a thread keeps one 16-byte column chunk");
+  static_assert(THREADS % 32 == 0,
+                "rows a thread keeps are 0 or 4 apart mod 8");
   const char* in = static_cast<const char*>(src);
   char* out = static_cast<char*>(dst);
   if (valid_rows >= ROWS) {
