@@ -82,7 +82,8 @@ FusedMoEExpertsFwdOp:
     kind: composite
     stages:
     - {name: pre_permute, op: MoEPrePermuteFwdOp, optional: true}
-    - {name: expert_mlp, op: MoEExpertMLPFwdOp}
+    - {name: gate_up, op: MoEGroupedGEMMFwdOp}
+    - {name: down, op: MoEGroupedGEMMFwdOp}
     - {name: post_permute, op: MoEPostPermuteFwdOp}
     - {name: indexed_small_route, op: IndexedExpertMLPFwdOp, optional: true}
 
@@ -421,69 +422,6 @@ MoEGroupedGEMMFwdOp:
   - {P: 4096, K: 2880, E: 32, N: 2880, some: [bias], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: bfloat16}], label: "gpt-oss-20b-t1024-down"}
   roofline:
     func: tileops._perf.formulas.moe_grouped_gemm_roofline
-
-MoEExpertMLPFwdOp:
-  family: moe
-  status: implemented
-  signature:
-    types:
-      Rows:
-        params: {layout: MGroupedLayout, E: Dim, P: Dim, C: Dim}
-        match: layout
-        cases:
-        - {when: {masked: _}, is: "[E, layout.max_m, C]"}
-        - {when: {contiguous: _}, is: "[P, C]"}
-      LayoutMetadata:
-        params: {layout: MGroupedLayout, E: Dim, P: Dim}
-        match: layout
-        cases:
-        - {when: {masked: _}, is: "[E]"}
-        - {when: {contiguous: {metadata_kind: physical_psum}}, is: "[E]"}
-        - {when: {contiguous: {metadata_kind: per_row}}, is: "[P]"}
-    forall: {P: Dim, H: Dim, F: Dim, E: Dim, D: "DType[float16 | bfloat16]"}
-    params:
-      layout: {type: MGroupedLayout}
-      # MoEGroupedGEMMFwdOp's docstring defines each activation and the order of w_gate_up's
-      # gate and up rows it reads.
-      activation: {type: "'silu_and_mul' | 'gelu_and_mul' | 'swigluoai'", default: silu_and_mul}
-    inputs:
-      expert_input: {dtype: D, shape: "Rows[layout, E, P, H]", contiguous: true}
-      w_gate_up: {dtype: D, shape: "[E, 2 * F, H]", contiguous: true}
-      w_down: {dtype: D, shape: "[E, H, F]", contiguous: true}
-      layout_metadata: {dtype: int32, shape: "LayoutMetadata[layout, E, P]", contiguous: true, values: "moe.layout_metadata(layout, R, E)", requires: ["moe.layout_valid(layout, R, E)"]}
-      # Per-expert biases: b_gate_up, in w_gate_up's row order, is added to the gate/up GEMM
-      # result before the activation; b_down to the down GEMM result.
-      b_gate_up: {dtype: D, shape: "[E, 2 * F]", type: "Tensor | None", default: null, kw_only: true, contiguous: true}
-      b_down: {dtype: D, shape: "[E, H]", type: "Tensor | None", default: null, kw_only: true, contiguous: true}
-    let:
-      # Materialized rows of `expert_input`.
-      R: "E * layout.max_m if layout.kind == 'masked' else P"
-    outputs:
-      # The gate/up GEMM has read its inputs before the down GEMM writes `out`.
-      output: {dtype: D, shape: "Rows[layout, E, P, H]", buffer: out, contiguous: true, overlaps: [expert_input, w_gate_up, b_gate_up]}
-    shape_rules:
-    - "E > 0"
-    - "H > 0"
-    - "F > 0"
-    # An aligned layout materializes whole tiles.
-    - "layout.kind == 'masked' or layout.packing == 'tight' or P % layout.alignment == 0"
-  workloads:
-  - {P: 4096, H: 4096, E: 128, F: 1536, layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float16}, {D: bfloat16}], label: "qwen3-235b-decode"}
-  - {P: 32768, H: 4096, E: 128, F: 1536, layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float16}, {D: bfloat16}], label: "qwen3-235b-prefill"}
-  - {P: 4096, H: 7168, E: 256, F: 2048, layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float16}, {D: bfloat16}], label: "ds-v3-decode"}
-  - {P: 32768, H: 7168, E: 256, F: 2048, layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: float16}, {D: bfloat16}], label: "ds-v3-prefill"}
-  # gpt-oss-120b (E=128) at T=64 and T=4096, gpt-oss-20b (E=32) at T=1024; top_k=4, so
-  # P = 4 * T; H=F=2880, swigluoai with both biases.
-  - {P: 256, H: 2880, E: 128, F: 2880, activation: swigluoai, some: [b_gate_up, b_down], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: bfloat16}], label: "gpt-oss-120b-decode"}
-  - {P: 16384, H: 2880, E: 128, F: 2880, activation: swigluoai, some: [b_gate_up, b_down], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: bfloat16}], label: "gpt-oss-120b-prefill"}
-  - {P: 4096, H: 2880, E: 32, F: 2880, activation: swigluoai, some: [b_gate_up, b_down], layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, dtype_cases: [{D: bfloat16}], label: "gpt-oss-20b-prefill"}
-  roofline:
-    func: tileops._perf.formulas.moe_expert_mlp_roofline
-  composition:
-    kind: composite
-    stages:
-    - {name: gate_up, op: MoEGroupedGEMMFwdOp}
-    - {name: down, op: MoEGroupedGEMMFwdOp}
 
 MoEPostPermuteFwdOp:
   family: moe

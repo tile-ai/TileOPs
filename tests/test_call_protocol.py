@@ -518,6 +518,21 @@ def test_a_composite_record_holds_the_stage_calls_of_its_own_call():
     assert parent.last_call.stages == {"leaf": ()}
 
 
+def test_an_empty_composite_call_runs_no_sub_op():
+    """An op without a compile boundary decides an empty call in its own call, before its
+    sub-ops."""
+    leaf = {"leaf": _probe(lambda self, x: x * 2)}
+    parent = _probe(
+        lambda self, x: self.delegate_for("leaf", None)(x),
+        boundary=False,
+        attributes={"delegate_types": leaf},
+    )()
+    x = torch.ones(0)
+    y = parent(x)
+    assert (y.shape, y.dtype, y.device) == (x.shape, x.dtype, x.device)
+    assert not any(parent.last_call.stages.values())
+
+
 def _weighted_init(self, **params):
     """A sub-op ``__init__`` that reads its list param ``table`` into a tensor when built."""
     vars(self).update(params)

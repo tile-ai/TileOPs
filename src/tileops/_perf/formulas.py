@@ -52,7 +52,6 @@ __all__ = [
     "mla_paged_fwd_roofline",
     "mla_varlen_bwd_roofline",
     "mla_varlen_fwd_roofline",
-    "moe_expert_mlp_roofline",
     "moe_grouped_gemm_block_scaled_roofline",
     "moe_grouped_gemm_roofline",
     "moe_layout_rows",
@@ -333,17 +332,6 @@ def moe_grouped_gemm_block_scaled_roofline(call: CallView) -> tuple[int, int]:
     indices = call.indices
     flops = 2 * moe_layout_rows(call) * indices["N"] * indices["K"]
     return flops, _moe_layout_bytes(call, rows=("a", "a_scale", "output"), weights=("b", "b_scale"))
-
-
-def moe_expert_mlp_roofline(call: CallView) -> tuple[int, int]:
-    """Expert MLP over the valid rows (:func:`_expert_mlp_flops`); a masked slab moves only its
-    valid rows of ``expert_input`` and ``output``, an expert with no valid row reads no weight
-    or bias, and every other tensor moves once."""
-    f, h = call.indices["F"], call.indices["H"]
-    flops = moe_layout_rows(call) * _expert_mlp_flops(call, f, h)
-    return flops, _moe_layout_bytes(
-        call, rows=("expert_input", "output"), weights=_expert_weights(call)
-    )
 
 
 def hadamard_roofline(call: CallView) -> tuple[int, int]:

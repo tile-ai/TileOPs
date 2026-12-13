@@ -9,7 +9,7 @@ from torch import Tensor
 
 from tileops._ops.moe.contracts import ContiguousLayoutSpec, RoutingEpilogueSpec
 from tileops._ops.moe.routed_expert.indexed_routed_expert import IndexedExpertMLPFwdOp
-from tileops._ops.moe.staged import MoEExpertMLPFwdOp, MoEPostPermuteFwdOp, MoEPrePermuteFwdOp
+from tileops._ops.moe.staged import MoEGroupedGEMMFwdOp, MoEPostPermuteFwdOp, MoEPrePermuteFwdOp
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -41,7 +41,8 @@ class FusedMoEExpertsFwdOp(Op):
 
     delegate_types: ClassVar[Mapping[str, type[Op]]] = {
         "pre_permute": MoEPrePermuteFwdOp,
-        "expert_mlp": MoEExpertMLPFwdOp,
+        "gate_up": MoEGroupedGEMMFwdOp,
+        "down": MoEGroupedGEMMFwdOp,
         "post_permute": MoEPostPermuteFwdOp,
         "indexed_small_route": IndexedExpertMLPFwdOp,
     }
@@ -67,12 +68,16 @@ class FusedMoEExpertsFwdOp(Op):
         self.activation = activation
         super().__init__(target=target)
         # Build the sub-ops now: a traced forward cannot build one on a miss.
-        self._expert_mlp()
+        self._gate_up()
+        self._down()
         self._post_permute()
         self._indexed_mlp()
 
-    def _expert_mlp(self) -> Op:
-        return self.delegate_for("expert_mlp", None, layout=_TIGHT, activation=self.activation)
+    def _gate_up(self) -> Op:
+        return self.delegate_for("gate_up", None, layout=_TIGHT, activation=self.activation)
+
+    def _down(self) -> Op:
+        return self.delegate_for("down", None, layout=_TIGHT)
 
     def _post_permute(self) -> Op:
         epilogue = RoutingEpilogueSpec(routed_scaling_factor=self.routed_scaling_factor)
@@ -140,7 +145,6 @@ class FusedMoEExpertsFwdOp(Op):
             "pre_permute", experts, layout=_TIGHT, num_local_experts=experts
         )
         expert_input, physical_ends, inverse_indices = pre_permute(hidden_states, topk_ids)
-        expert_output = self._expert_mlp()(
-            expert_input, w_gate_up, w_down, physical_ends, b_gate_up=b_gate_up, b_down=b_down
-        )
+        activated = self._gate_up()(expert_input, w_gate_up, physical_ends, bias=b_gate_up)
+        expert_output = self._down()(activated, w_down, physical_ends, bias=b_down)
         return self._post_permute()(expert_output, topk_weights, inverse_indices, out=output)

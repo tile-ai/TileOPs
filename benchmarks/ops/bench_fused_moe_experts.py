@@ -13,7 +13,7 @@ from tileops.moe import (
     ContiguousLayoutSpec,
     FusedMoEExpertsFwdOp,
     IndexedExpertMLPFwdOp,
-    MoEExpertMLPFwdOp,
+    MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteFwdOp,
     RoutingEpilogueSpec,
@@ -62,14 +62,15 @@ def test_indexed_expert_mlp_bench(case) -> None:
     # comparator the indexed path has to beat.
     layout = ContiguousLayoutSpec.tight_physical_psum()
     pre = MoEPrePermuteFwdOp(layout, num_local_experts=w1.shape[0])
-    mlp = MoEExpertMLPFwdOp(layout)
+    gate_up = MoEGroupedGEMMFwdOp(layout, activation="silu_and_mul")
+    down = MoEGroupedGEMMFwdOp(layout)
     epilogue = RoutingEpilogueSpec(routed_scaling_factor=indexed.routed_scaling_factor)
     post = MoEPostPermuteFwdOp(layout, epilogue)
     staged_output = torch.empty_like(hidden)
 
     def _staged_fn(hidden, w1, w2, topk_weights, topk_ids):
         expert_input, physical_ends, inverse = pre(hidden, topk_ids)
-        expert_output = mlp(expert_input, w1, w2, physical_ends)
+        expert_output = down(gate_up(expert_input, w1, physical_ends), w2, physical_ends)
         post(expert_output, topk_weights, inverse, out=staged_output)
         return staged_output
 
