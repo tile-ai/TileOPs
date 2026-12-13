@@ -85,6 +85,9 @@ def test_config_reads_the_published_config():
         pytest.param(_config(hidden_act="gelu"), "hidden_act", id="activation"),
         pytest.param(_config(output_gate_type="sigmoid"), "output_gate_type", id="gdn-gate"),
         pytest.param(_config(mamba_ssm_dtype="bfloat16"), "mamba_ssm_dtype", id="state-dtype"),
+        pytest.param(
+            {**_config(), "quantization_config": {}}, "quantization_config", id="quantized"
+        ),
         pytest.param(_config(num_key_value_heads=5), "num_key_value_heads", id="gqa-heads"),
         pytest.param(_config(linear_num_key_heads=20), "linear_num_key_heads", id="gdn-heads"),
         pytest.param(

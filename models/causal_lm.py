@@ -3,6 +3,7 @@ shares."""
 
 from __future__ import annotations
 
+import abc
 import json
 from collections.abc import Callable, Hashable, Sequence
 from pathlib import Path
@@ -13,13 +14,11 @@ import torch
 __all__ = ["CausalLM", "indexed_device"]
 
 
-class CausalLM:
+class CausalLM(abc.ABC):
     """A decoder on one device that advances one request at a time.
 
     A subclass sets ``config_type`` (with ``from_hf``), ``load_weights``, ``ops`` (with
-    ``argmax``) and ``layers``, and implements ``_step(start_pos, seqlen)``, the index metadata
-    of a call, and ``_run(ids, step)``, the float32 logits ``[1, vocab_size]`` of the last of
-    ``ids`` (``[1, S]`` on ``device``).
+    ``argmax``) and ``layers``, and implements :meth:`_step` and :meth:`_run`.
 
     With ``cuda_graph`` on a CUDA device, a decode step (one token at ``start_pos > 0``)
     replays the CUDA graph of its phase (``_phase``), which the phase's first decode step
@@ -119,9 +118,22 @@ class CausalLM:
             self.hidden = self._step_hidden
         return seqlen
 
+    @abc.abstractmethod
+    def _step(self, start_pos: int, seqlen: int) -> Any:
+        """The index metadata of a call of ``seqlen`` tokens at ``start_pos``, which its layers
+        share; that of a call a graph replays has ``moved_to(start_pos)``, which returns it at
+        another position over the same tensors."""
+
+    @abc.abstractmethod
+    def _run(self, ids: torch.Tensor, step: Any) -> torch.Tensor:
+        """The float32 logits ``[R, vocab_size]`` of the call of ``ids`` (``[1, S]`` on
+        ``device``) at ``step``, the last row its last token's; :meth:`forward` returns that
+        row."""
+
     def _check_call(self, start_pos: int, seqlen: int) -> None:
         """Raise if the decoder or the MTP layer cannot run ``seqlen`` tokens at ``start_pos``;
         the default accepts every call."""
+        return None
 
     def _keep_hidden(self, hidden: torch.Tensor) -> None:
         """Keep the call's ``hidden`` states, one row per token, for :meth:`draft`."""

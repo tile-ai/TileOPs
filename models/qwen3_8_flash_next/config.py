@@ -112,7 +112,7 @@ class Qwen3_8FlashNextConfig:
                 "mamba_ssm_dtype": c.get("mamba_ssm_dtype", "float32") != "float32",
                 "rope_type": rope.get("rope_type", "default") != "default",
                 "mrope_interleaved": rope.get("mrope_interleaved", False) is not True,
-                "quantization_config": c.get("quantization_config") is not None,
+                "quantization_config": config.get("quantization_config") is not None,
             }
         )
         args = {f.name: c[f.name] for f in fields(cls) if f.name in c}

@@ -65,9 +65,9 @@ fallback.
 
 ## Models
 
-[`models/`](../../models/) composes published models from the public ops. It is
-experimental and does not ship in the package; its interface becomes a contract
-only after validation at scale.
+[`models/`](../../models/) composes published models from the public ops, one request at a
+time on one device. It is experimental and does not ship in the package; its interface becomes
+a contract only after validation at scale.
 
 - A model calls public ops only; between calls it uses tensor primitives. A computation no op serves becomes a new op, not a helper under `src/`.
 - Nothing under `src/`, no reference, no op test and no benchmark depends on a model.
