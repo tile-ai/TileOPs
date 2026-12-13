@@ -150,7 +150,7 @@ reStructuredText, or an `Args:` left on a class.
 
 ## Benchmarks
 
-Benchmarks compare against external baselines, which the `bench` dependency group pulls in. vLLM pins an older TileLang than TileOPs, and only uv can replace that pin:
+Benchmarks compare against external baselines, which the `bench` dependency group pulls in. vLLM pins an older TileLang than TileOPs and caps transformers below the `dev` group's pin, and only uv can replace those pins:
 
 ```bash
 UV_NO_BUILD_ISOLATION=1 uv pip install -e . --group dev --group bench \

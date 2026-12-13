@@ -74,6 +74,7 @@ jiter==0.16.0
 jmespath==1.1.0
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
+kernels==0.19.1
 lark==1.2.2
 llguidance==1.7.6
 llvmlite==0.47.0
@@ -204,13 +205,14 @@ tilelang==0.1.16
 tokenizers==0.23.3
 tokenspeed-mla==2.0.3
 tokenspeed-triton==3.9.10.post20261028
+tomlkit==0.15.3
 torch==2.14.0+cu132
 torch-c-dlpack-ext==0.1.5
 torchaudio==2.11.0+cpu
 torchcodec==0.15.0+cu132
 torchvision==0.29.0+cu132
 tqdm==4.67.3
-transformers==5.22.2
+transformers==5.27.1
 triton==3.8.0
 truststore==0.10.4
 typer==0.27.1

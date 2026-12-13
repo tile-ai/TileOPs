@@ -91,8 +91,8 @@ RUN set -e; \
     cd / && rm -rf /tmp/flash-attention; \
     python -c "import flash_attn, flash_attn_2_cuda; print('FA2', flash_attn.__version__)"
 
-# Fatal: every other version follows vllm. UV_OVERRIDE replaces its tilelang pin. Its wheel
-# vendors the image's only DeepGEMM; a separately built one would shadow it.
+# Fatal: every other version follows vllm. UV_OVERRIDE replaces its tilelang pin and transformers
+# cap. Its wheel vendors the image's only DeepGEMM; a separately built one would shadow it.
 FROM fa2 AS fullstack
 RUN uv pip install --no-build-isolation vllm
 RUN uv pip install --no-build-isolation flash-linear-attention \
