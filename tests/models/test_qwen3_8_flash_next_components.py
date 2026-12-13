@@ -439,11 +439,12 @@ def _observable_state(kind, component):
     ["residual", "final", "ple", "qwen_atten", "moe", pytest.param("gdn", marks=pytest.mark.sm90)],
 )
 @torch.no_grad()
-def test_component_throughput_rows_replay_the_eager_calls(kind, monkeypatch):
-    """The nightly's component rows (``scripts/model_throughput.py``) time each component, and
+def test_component_throughput_rows_replay_the_eager_calls(kind):
+    """The nightly's component rows (``scripts/model_throughput_rows``) time each component, and
     the prefill and decode they replay from CUDA graphs write the eager calls' outputs and
     state, after a reset and on updated inputs."""
-    from scripts import model_throughput
+    from scripts.model_throughput_rows import common
+    from scripts.model_throughput_rows import qwen3_8_flash_next as rows
 
     cfg = replace(
         Qwen3_8FlashNextConfig(),
@@ -453,17 +454,16 @@ def test_component_throughput_rows_replay_the_eager_calls(kind, monkeypatch):
         moe_intermediate_size=64,
         shared_expert_intermediate_size=64,
     )
-    monkeypatch.setattr(model_throughput, "Qwen3_8FlashNextConfig", lambda: cfg)
-    monkeypatch.setattr(model_throughput, "PREFILL_LENGTHS", (3, 5))
-    monkeypatch.setattr(model_throughput, "DECODE_STEPS", 2)
-    row = model_throughput._flash_next(kind, run_device())
+    row = rows.time_component(
+        run_device(), common.RunSizes(prefill_lengths=(3, 5), decode_steps=2), kind=kind, config=cfg
+    )
     assert row["test_suite"] == "qwen3_8_flash_next_components"
     for key in ("prefill_tokens_per_s", "decode_tokens_per_s"):
         assert set(row[key]) == {"3", "5"}, kind
         assert all(value > 0 for value in row[key].values()), kind
 
     case = make_case(kind, asdict(cfg), 7, run_device())
-    component, call, reset = model_throughput.flash_next_component(kind, cfg, case, 7)
+    component, call, reset = rows.flash_next_component(kind, cfg, case, 7)
     prefill = Step.build(0, 5, case.cos_sin)
     steps = [Step.build(5 + i, 1, case.cos_sin) for i in range(2)]
 
@@ -478,7 +478,7 @@ def test_component_throughput_rows_replay_the_eager_calls(kind, monkeypatch):
     )
     for phase, prepare, run, tokens in phases:
         prepare()
-        graph, outputs = model_throughput._captured(run)
+        graph, outputs = common.captured(run)
         for update in (False, True):
             if update:
                 case.x[tokens].copy_(torch.randn_like(case.x[tokens]))

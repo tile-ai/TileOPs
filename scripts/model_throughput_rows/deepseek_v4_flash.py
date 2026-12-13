@@ -1,0 +1,123 @@
+"""DeepSeek-V4-Flash's throughput row.
+
+The model (156 GB) does not fit one H200, so it runs one layer at a time, decoding after the
+longest prefill. The per-layer graphs leave out what a whole-model replay adds each step: the
+host work of moving the step and copying the token in and the logits out, and the step's key
+indices, which its prefill seconds leave out as well.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable, Sequence
+
+import torch
+
+from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
+from models.deepseek_v4_flash import loader as deepseek_loader
+from models.deepseek_v4_flash.layers import Step
+from scripts.model_throughput_rows.common import (
+    RunSizes,
+    check_finite,
+    decode_after_prefill,
+    first_of_each_kind,
+    first_tokens,
+    layer_call_seconds,
+    mix_last,
+    outside_seconds,
+    sample_layer,
+    sample_outside,
+)
+from workloads.models import deepseek_v4_flash as deepseek_reference
+
+__all__ = ["ROWS", "deepseek_layer_by_layer", "time_model"]
+
+
+def deepseek_layer_by_layer(
+    model: DeepseekV4FlashForCausalLM,
+    weights_of: Callable[[int], dict[str, torch.Tensor]],
+    prompt: torch.Tensor,
+    tokens: Sequence[torch.Tensor],
+    lengths: Sequence[int],
+) -> tuple[dict[int, float], float, list[torch.Tensor]]:
+    """Run ``model`` one layer at a time on its current device, dropping each layer after use.
+
+    Returns the prefill seconds of the first ``n`` tokens of ``prompt`` (``[1, S]``) for each
+    ``n`` in ``lengths``, the seconds of one decode step after the whole prompt, and the logits
+    of the whole prompt and of each decode step taking ``tokens`` (each ``[1, 1]``), which equal
+    ``model.forward``'s. Layer ``i`` is filled from ``weights_of(i)``. The last of ``lengths``
+    must be ``S``.
+
+    A layer's prefill time is that of two calls less one, which drops the idle-device start a
+    layer inside a whole forward never meets; a layer's decode steps replay one CUDA graph.
+    """
+    cfg, ops, device = model.config, model.ops, model.device
+    total = prompt.shape[1]
+    prefill, decode = outside_seconds(
+        model, lambda n: Step.build(cfg, 0, n, device), prompt, tokens, lengths
+    )
+    prefill_steps = {n: Step.build(cfg, 0, n, device) for n in lengths}
+    decode_steps = [Step.build(cfg, total + t, 1, device) for t in range(len(tokens))]
+    h = model.streams(prompt)
+    hd = [model.streams(token) for token in tokens]
+    for i, layer in enumerate(model.layers):
+        deepseek_loader.load_layer(layer, weights_of(i), cfg.n_routed_experts)
+        for n in lengths:
+            prefill[n] += layer_call_seconds(
+                functools.partial(layer, ops, first_tokens(h, n), prompt[:, :n], prefill_steps[n])
+            )
+        h, hd, seconds = decode_after_prefill(
+            functools.partial(layer, ops, h, prompt, prefill_steps[total]),
+            lambda layer=layer, hd=hd: [
+                layer(ops, x, tok, step)
+                for x, tok, step in zip(hd, tokens, decode_steps, strict=True)
+            ],
+        )
+        decode += seconds / len(tokens)
+        model.layers[i] = None
+    seconds, streams, hd = mix_last(
+        lambda out: ops.hc_post(*out), prefill, {n: first_tokens(h, n) for n in lengths}, hd
+    )
+    return prefill, decode + seconds, [model.logits(streams[total])] + [model.logits(x) for x in hd]
+
+
+def time_model(device: torch.device, sizes: RunSizes, *, published: dict) -> dict:
+    """DeepSeek-V4-Flash of the ``published`` config, one layer at a time, decoding after the
+    longest prefill. Its first five layers must hold the four kinds: sliding-window and ratio-4
+    hash-routed, ratio 128 and ratio 4."""
+    cfg = DeepseekV4FlashConfig.from_hf(published)
+    total = max(sizes.prefill_lengths)
+    model = DeepseekV4FlashForCausalLM(cfg, device=device, max_seq_len=total + sizes.decode_steps)
+    kinds = [(r, i < cfg.n_hash_layers) for i, r in enumerate(cfg.compress_ratios[: cfg.n_layers])]
+    sampled = 5
+    first = first_of_each_kind(kinds, sampled)
+    sample = deepseek_reference.random_checkpoint(
+        {**published, "num_hidden_layers": sampled}, seed=0
+    )
+    deepseek_loader.load_outside(model, sample_outside(sample, device))
+    g = torch.Generator().manual_seed(0)
+    prompt = torch.randint(cfg.vocab_size, (1, total), generator=g).to(device)
+    tokens = [
+        torch.randint(cfg.vocab_size, (1, 1), generator=g).to(device)
+        for _ in range(sizes.decode_steps)
+    ]
+    prefill, decode, logits = deepseek_layer_by_layer(
+        model,
+        lambda i: sample_layer(sample, first[kinds[i]], device),
+        prompt,
+        tokens,
+        sizes.prefill_lengths,
+    )
+    check_finite(logits)
+    return {
+        "run": "layer by layer",
+        "prefill_tokens_per_s": {str(n): n / s for n, s in prefill.items()},
+        "decode_tokens_per_s": {str(total): 1 / decode},
+    }
+
+
+ROWS = {
+    "deepseek_v4_flash": functools.partial(
+        time_model, published=deepseek_reference.DEEPSEEK_V4_FLASH_CONFIG
+    )
+}

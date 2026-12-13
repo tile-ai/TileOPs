@@ -309,3 +309,24 @@ def test_a_request_starts_from_cleared_states(checkpoint):
     used(first[:, 8:], 8)
     for step, start in ((second[:, :8], 0), (second[:, 8:], 8)):
         assert torch.equal(used(step, start), fresh(step, start)), f"call at position {start}"
+
+
+@pytest.mark.sm90
+def test_the_throughput_row_times_the_small_model():
+    """The nightly's whole-model row, which Qwen3.8-27B shares, runs on a small config and
+    reports a positive rate for each prefill length and each decode context."""
+    from models.causal_lm import indexed_device
+    from scripts.model_throughput_rows.common import RunSizes
+    from scripts.model_throughput_rows.qwen3_5_moe import ROWS
+
+    device = indexed_device(run_device())
+    with torch.inference_mode(), torch.accelerator.device_index(device.index):
+        result = ROWS["qwen3_5_moe"](
+            device, RunSizes(prefill_lengths=(3, 5), decode_steps=2), published=_SMALL
+        )
+    assert result["run"] == "whole model"
+    assert set(result["prefill_tokens_per_s"]) == {"3", "5"}
+    assert set(result["decode_tokens_per_s"]) == {"3", "5"}
+    assert (
+        min(*result["prefill_tokens_per_s"].values(), *result["decode_tokens_per_s"].values()) > 0
+    )
