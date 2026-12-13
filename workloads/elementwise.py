@@ -689,6 +689,17 @@ class GELUAndMulTailWorkload(ElementwiseWorkload):
         return Exact(atol=0, rtol=0)
 
 
+class GELUTanhAndMulGateSweepWorkload(ElementwiseWorkload):
+    """Every 16-bit gate against a value of 1, the largest finite value and infinity, through
+    the tanh form; the negative tail is where ``1 + tanh`` falls to zero."""
+
+    def __init__(self, dtype):
+        gate = _every_16bit(dtype)
+        values = (1.0, torch.finfo(dtype).max, float("inf"))
+        x = torch.stack([torch.cat([gate, torch.full_like(gate, v)]) for v in values])
+        super().__init__("GELUAndMulFwdOp", (x,), approximate="tanh")
+
+
 class ErfRoundingWorkload(ElementwiseWorkload):
     """Exhaust the 16-bit domain; the polynomial must stay within one storage step."""
 
