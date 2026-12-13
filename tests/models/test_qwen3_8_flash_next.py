@@ -11,7 +11,12 @@ import torch
 from models.qwen3_8_flash_next import Qwen3_8FlashNextConfig, Qwen3_8FlashNextForCausalLM
 from models.qwen3_8_flash_next.layers import GatedDeltaNet
 from models.qwen3_8_flash_next.loader import load_outside
-from tests.models.conftest import Recorded, check_generate_takes_the_hf_argmax
+from tests.models.conftest import (
+    Recorded,
+    check_generate_takes_the_hf_argmax,
+    check_request_after_another,
+    check_request_logits_match,
+)
 from tileops.attention import NSAVarlenFwdOp
 from workloads.device import run_device
 from workloads.models.checkpoint import read_tensors, write_checkpoint
@@ -267,13 +272,7 @@ def test_decode_graph_replays_across_blocks_and_requests(checkpoint, graph_calls
         run_device()
     )
     for lengths in ([3] + [1] * 14, [130, 67, 64] + [1] * 14, [2051] + [1] * 14):
-        outputs, start = [], 0
-        for n in lengths:
-            call = ids[:, start : start + n]
-            outputs.append((eager(call, start), graph(call, start)))
-            start += n
-        for expected, actual in outputs:
-            assert torch.equal(actual, expected)
+        check_request_logits_match(eager, graph, ids, lengths)
     assert graph_calls == {"capture_end": 1, "replay": 41}
 
 
@@ -288,10 +287,7 @@ def test_reset_clears_gdn_ple_and_attention_history(checkpoint):
     ids = torch.randint(0, 1024, (2, 12), generator=torch.Generator().manual_seed(4)).to(
         run_device()
     )
-    used(ids[:1, :11], 0)
-    used(ids[:1, 11:], 11)
-    for start, end in ((0, 5), (5, 11), (11, 12)):
-        assert torch.equal(used(ids[1:, start:end], start), fresh(ids[1:, start:end], start))
+    check_request_after_another(used, fresh, (ids[:1], [11, 1]), (ids[1:], [5, 6, 1]))
 
 
 @pytest.mark.sm90
