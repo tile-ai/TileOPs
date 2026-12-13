@@ -214,8 +214,10 @@ def _gqa_paged_ws_kernel(
             mask(acc_s, k * block_n, q0, wg, align, kv_len)
         softmax_step(acc_s, sm, smp, alpha, ss, red)
         if anchor is not None:
+            # Passed as a read: no async-proxy op reads the anchor, so the store needs no proxy
+            # fence.
             T.call_extern(
-                "handle", "tileops::value_wait_anchor_slot", T.access_ptr(anchor[wg * 128], "w")
+                "handle", "tileops::value_wait_anchor_slot", T.access_ptr(anchor[wg * 128], "r")
             )
         T.wait_wgmma(0)
         T.mbarrier_arrive(vfree[svp])

@@ -231,8 +231,10 @@ def _gqa_paged_fp8_ws_kernel(
                 acc_l[i, j] *= alpha[i]
             add_partial_sums(acc_s, acc_l)
         if ones_sums:
+            # Passed as a read: no async-proxy op reads the anchor, so the store needs no proxy
+            # fence.
             T.call_extern(
-                "handle", "tileops::value_wait_anchor_slot", T.access_ptr(anchor[wg * 2, 0], "w")
+                "handle", "tileops::value_wait_anchor_slot", T.access_ptr(anchor[wg * 2, 0], "r")
             )
         T.wait_wgmma(0)
         T.mbarrier_arrive(vfree[svp])
