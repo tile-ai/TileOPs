@@ -45,6 +45,44 @@ tileops.elementwise.MaskedFillTensorFwdOp.interfaces: removed
 tileops.elementwise.MaskedFillTensorFwdOp.kernel_types: removed
 tileops.mamba.CausalConv1dFwdOp.forward: parameter `bias` default changed from None to no default
 tileops.mamba.CausalConv1dFwdOp.forward: parameter `bias` (slot 4) is required, and calls may omit it
+tileops.mamba.SSDChunkCouplingFwdOp: removed
+tileops.mamba.SSDChunkCouplingFwdOp torch operator tileops::mamba_ssd_chunk_coupling_fwd: removed
+tileops.mamba.SSDChunkCouplingFwdOp.compile_op_names: removed
+tileops.mamba.SSDChunkCouplingFwdOp.eval_roofline: removed
+tileops.mamba.SSDChunkCouplingFwdOp.forward: removed
+tileops.mamba.SSDChunkCouplingFwdOp.interfaces: removed
+tileops.mamba.SSDChunkCouplingFwdOp.kernel_types: removed
+tileops.mamba.SSDChunkCouplingFwdOp.roof_key: removed
+tileops.mamba.SSDChunkCumsumFwdOp: removed
+tileops.mamba.SSDChunkCumsumFwdOp torch operator tileops::mamba_ssd_chunk_cumsum_fwd: removed
+tileops.mamba.SSDChunkCumsumFwdOp.compile_op_names: removed
+tileops.mamba.SSDChunkCumsumFwdOp.eval_roofline: removed
+tileops.mamba.SSDChunkCumsumFwdOp.forward: removed
+tileops.mamba.SSDChunkCumsumFwdOp.interfaces: removed
+tileops.mamba.SSDChunkCumsumFwdOp.kernel_types: removed
+tileops.mamba.SSDChunkScanFwdOp: removed
+tileops.mamba.SSDChunkScanFwdOp torch operator tileops::mamba_ssd_chunk_scan_fwd: removed
+tileops.mamba.SSDChunkScanFwdOp.compile_op_names: removed
+tileops.mamba.SSDChunkScanFwdOp.eval_roofline: removed
+tileops.mamba.SSDChunkScanFwdOp.forward: removed
+tileops.mamba.SSDChunkScanFwdOp.interfaces: removed
+tileops.mamba.SSDChunkScanFwdOp.kernel_types: removed
+tileops.mamba.SSDChunkScanFwdOp.roof_key: removed
+tileops.mamba.SSDChunkStateFwdOp: removed
+tileops.mamba.SSDChunkStateFwdOp torch operator tileops::mamba_ssd_chunk_state_fwd: removed
+tileops.mamba.SSDChunkStateFwdOp.compile_op_names: removed
+tileops.mamba.SSDChunkStateFwdOp.eval_roofline: removed
+tileops.mamba.SSDChunkStateFwdOp.forward: removed
+tileops.mamba.SSDChunkStateFwdOp.interfaces: removed
+tileops.mamba.SSDChunkStateFwdOp.kernel_types: removed
+tileops.mamba.SSDChunkStateFwdOp.roof_key: removed
+tileops.mamba.SSDStatePassingFwdOp: removed
+tileops.mamba.SSDStatePassingFwdOp torch operator tileops::mamba_ssd_state_passing_fwd: removed
+tileops.mamba.SSDStatePassingFwdOp.compile_op_names: removed
+tileops.mamba.SSDStatePassingFwdOp.eval_roofline: removed
+tileops.mamba.SSDStatePassingFwdOp.forward: removed
+tileops.mamba.SSDStatePassingFwdOp.interfaces: removed
+tileops.mamba.SSDStatePassingFwdOp.kernel_types: removed
 tileops.manifest.Call.arguments: positional parameter `tensors` (slot 0) removed
 tileops.moe.RoutingEpilogueSpec.accumulation_dtype: removed
 tileops.norm.BatchNormFwdOp.forward: parameter `running_mean` default changed from None to no default

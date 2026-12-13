@@ -1,13 +1,13 @@
 """Mamba-2 end-to-end SSD forward operator.
 
-Chains the five sub-ops in order:
-  1. SSDChunkCumsumFwdOp        — dt preprocessing + dA cumulative sum
-  2. SSDChunkCouplingFwdOp      — causal C@B coupling matrix per chunk and group
-  3. SSDChunkStateFwdOp   — per-chunk SSM state computation
-  4. SSDStatePassingFwdOp — inter-chunk recurrent state scan
-  5. SSDChunkScanFwdOp    — final output scan
+Runs five kernels in order:
+  1. SSDChunkCumsumFwdKernel     — dt preprocessing + dA cumulative sum
+  2. SSDChunkCouplingKernel      — causal C@B coupling matrix per chunk and group
+  3. SSDChunkStateFwdKernel      — per-chunk SSM state computation
+  4. SSDStatePassingFwdKernel    — inter-chunk recurrent state scan
+  5. SSDChunkScanFwdKernel       — final output scan
 
-SSDStatePassingFwdOp scans the chunk states flattened to (B, C, H, P*N). cb holds only the
+SSDStatePassingFwdKernel scans the chunk states flattened to (B, C, H, P*N). cb holds only the
 C@B term; SSDChunkScanFwdKernel applies the decay exp(dA[l] - dA[s]) * dt[s] itself.
 """
 
@@ -16,11 +16,24 @@ from typing import ClassVar
 
 import torch
 
-from tileops._ops.mamba.ssd_chunk_coupling import SSDChunkCouplingFwdOp
-from tileops._ops.mamba.ssd_chunk_cumsum import SSDChunkCumsumFwdOp
-from tileops._ops.mamba.ssd_chunk_scan import SSDChunkScanFwdOp
-from tileops._ops.mamba.ssd_chunk_state import SSDChunkStateFwdOp
-from tileops._ops.mamba.ssd_state_passing import SSDStatePassingFwdOp
+from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.mamba import (
+    SSDChunkCouplingCall,
+    SSDChunkCouplingFwdInterface,
+    SSDChunkCouplingKernel,
+    SSDChunkCumsumCall,
+    SSDChunkCumsumFwdInterface,
+    SSDChunkCumsumFwdKernel,
+    SSDChunkScanCall,
+    SSDChunkScanFwdInterface,
+    SSDChunkScanFwdKernel,
+    SSDChunkStateCall,
+    SSDChunkStateFwdInterface,
+    SSDChunkStateFwdKernel,
+    SSDStatePassingCall,
+    SSDStatePassingFwdInterface,
+    SSDStatePassingFwdKernel,
+)
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -30,20 +43,26 @@ __all__ = ["Mamba2FwdOp"]
 class Mamba2FwdOp(Op):
     """Mamba-2 State-Space Dual (SSD) full forward pass operator.
 
-    Combines SSDChunkCumsum → SSDChunkCoupling → SSDChunkState → SSDStatePassing → SSDChunkScan
-    into a single callable whose interface matches mamba_chunk_scan_combined from
+    Runs SSDChunkCumsum → SSDChunkCoupling → SSDChunkState → SSDStatePassing → SSDChunkScan
+    as a single callable whose interface matches mamba_chunk_scan_combined from
     the official mamba_ssm library, except that ``final_states`` is always returned.
     """
 
     contraction_dtype_from = "x"
 
-    delegate_types: ClassVar[Mapping[str, type[Op]]] = {
-        "ssd_chunk_cumsum_float16": SSDChunkCumsumFwdOp,
-        "ssd_chunk_cumsum_bfloat16": SSDChunkCumsumFwdOp,
-        "ssd_chunk_coupling": SSDChunkCouplingFwdOp,
-        "chunk_state": SSDChunkStateFwdOp,
-        "state_passing": SSDStatePassingFwdOp,
-        "chunk_scan": SSDChunkScanFwdOp,
+    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
+        "ssd_chunk_cumsum_fwd": SSDChunkCumsumFwdKernel,
+        "ssd_chunk_coupling": SSDChunkCouplingKernel,
+        "ssd_chunk_state_fwd": SSDChunkStateFwdKernel,
+        "ssd_state_passing_fwd": SSDStatePassingFwdKernel,
+        "ssd_chunk_scan_fwd": SSDChunkScanFwdKernel,
+    }
+    interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
+        "ssd_chunk_cumsum_fwd": SSDChunkCumsumFwdInterface,
+        "ssd_chunk_coupling": SSDChunkCouplingFwdInterface,
+        "ssd_chunk_state_fwd": SSDChunkStateFwdInterface,
+        "ssd_state_passing_fwd": SSDStatePassingFwdInterface,
+        "ssd_chunk_scan_fwd": SSDChunkScanFwdInterface,
     }
 
     def __init__(
@@ -53,7 +72,7 @@ class Mamba2FwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op and its sub-ops. Shapes and dtype are taken from each call.
+        """Build the op. Shapes and dtype are taken from each call.
 
         Args:
             chunk_size:         Tokens per chunk (default 256).
@@ -64,27 +83,6 @@ class Mamba2FwdOp(Op):
         self.chunk_size = chunk_size
         self.dt_softplus = dt_softplus
         super().__init__(target=target)
-        # Build the sub-ops now: a traced forward cannot build one on a miss.
-        self._ssd_chunk_cumsum_op(torch.float16)
-        self._ssd_chunk_cumsum_op(torch.bfloat16)
-        self._ssd_chunk_coupling_op()
-        self._chunk_state_op = self.delegate_for("chunk_state", None)
-        self._state_passing_op = self.delegate_for("state_passing", None)
-        self._chunk_scan_op = self.delegate_for("chunk_scan", None)
-
-    def _ssd_chunk_cumsum_op(self, dtype: torch.dtype) -> Op:
-        # dt_out is stored in x's dtype, a construction parameter of SSDChunkCumsumFwdOp.
-        name = str(dtype).removeprefix("torch.")
-        return self.delegate_for(
-            f"ssd_chunk_cumsum_{name}",
-            None,
-            chunk_size=self.chunk_size,
-            out_dtype=dtype,
-            dt_softplus=self.dt_softplus,
-        )
-
-    def _ssd_chunk_coupling_op(self) -> Op:
-        return self.delegate_for("ssd_chunk_coupling", None, chunk_size=self.chunk_size)
 
     def forward(
         self,
@@ -112,18 +110,59 @@ class Mamba2FwdOp(Op):
             final_states: (batch, n_heads, d_head, d_state)  float32
         """
         batch, seqlen, n_heads, d_head = x.shape
-        d_state = B.shape[3]
+        n_groups, d_state = B.shape[2], B.shape[3]
         chunk_size = self.chunk_size
         num_chunks = seqlen // chunk_size
+        x = x.contiguous()
+        B = B.contiguous()
+        C = C.contiguous()
 
         # dt_out: (B, H, C, Q) in x's dtype; dA_cumsum: (B, H, C, Q) float32.
-        dt_out, dA_cumsum = self._ssd_chunk_cumsum_op(x.dtype)(dt, A, dt_bias)
+        cumsum = self.kernel_for(
+            "ssd_chunk_cumsum_fwd",
+            lambda: SSDChunkCumsumCall(
+                batch=batch,
+                seq_len=seqlen,
+                n_heads=n_heads,
+                chunk_len=chunk_size,
+                has_dt_bias=dt_bias is not None,
+                dt_softplus=self.dt_softplus,
+                out_dtype=x.dtype,
+                device=x.device,
+            ),
+        )
+        dt_out, dA_cumsum = cumsum(dt.contiguous(), A.contiguous(), dt_bias)
 
         # cb[b,c,g,l,s] = C[b,c*Q+l,g,:] @ B[b,c*Q+s,g,:]^T for s <= l, else 0.
-        cb = self._ssd_chunk_coupling_op()(C, B)
+        coupling = self.kernel_for(
+            "ssd_chunk_coupling",
+            lambda: SSDChunkCouplingCall(
+                batch=batch,
+                seq_len=seqlen,
+                n_groups=n_groups,
+                d_state=d_state,
+                chunk_len=chunk_size,
+                dtype=C.dtype,
+                device=C.device,
+            ),
+        )
+        cb = coupling(C, B)
 
-        # No seq_idx: this composite does not segment a chunk.
-        chunk_states = self._chunk_state_op(x, B, dt_out, dA_cumsum)  # (B, C, H, P, N) float32
+        chunk_state = self.kernel_for(
+            "ssd_chunk_state_fwd",
+            lambda: SSDChunkStateCall(
+                batch=batch,
+                num_chunks=num_chunks,
+                chunk_len=chunk_size,
+                n_heads=n_heads,
+                d_head=d_head,
+                d_state=d_state,
+                n_groups=n_groups,
+                dtype=x.dtype,
+                device=x.device,
+            ),
+        )
+        chunk_states = chunk_state(x, B, dt_out, dA_cumsum)  # (B, C, H, P, N) float32
 
         # The state scan runs over the flattened P * N state.
         chunk_states_flat = chunk_states.reshape(batch, num_chunks, n_heads, d_head * d_state)
@@ -132,12 +171,37 @@ class Mamba2FwdOp(Op):
         init_flat = (
             None
             if initial_states is None
-            else initial_states.reshape(batch, n_heads, d_head * d_state)
+            else initial_states.reshape(batch, n_heads, d_head * d_state).contiguous()
         )
-        prev_states_flat, final_states_flat = self._state_passing_op(
+        state_passing = self.kernel_for(
+            "ssd_state_passing_fwd",
+            lambda: SSDStatePassingCall(
+                batch=batch,
+                num_chunks=num_chunks,
+                n_heads=n_heads,
+                d_state=d_head * d_state,
+                has_initial_states=initial_states is not None,
+                device=x.device,
+            ),
+        )
+        prev_states_flat, final_states_flat = state_passing(
             chunk_states_flat, dA_chunk_cumsum, init_flat
         )
         prev_states = prev_states_flat.reshape(batch, num_chunks, n_heads, d_head, d_state)
 
-        y = self._chunk_scan_op(x, cb, dA_cumsum, C, prev_states, dt_out)  # (B, S, H, P) float32
+        chunk_scan = self.kernel_for(
+            "ssd_chunk_scan_fwd",
+            lambda: SSDChunkScanCall(
+                batch=batch,
+                num_chunks=num_chunks,
+                chunk_len=chunk_size,
+                n_heads=n_heads,
+                d_head=d_head,
+                d_state=d_state,
+                n_groups=n_groups,
+                dtype=x.dtype,
+                device=x.device,
+            ),
+        )
+        y = chunk_scan(x, cb, dA_cumsum, C, prev_states, dt_out)  # (B, S, H, P) float32
         return y, final_states_flat.reshape(batch, n_heads, d_head, d_state)

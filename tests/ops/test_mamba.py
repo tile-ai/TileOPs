@@ -3,130 +3,15 @@ import torch
 
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.mamba.mamba2_fwd import Mamba2FwdOp
-from tileops._ops.mamba.ssd_chunk_coupling import SSDChunkCouplingFwdOp
-from tileops._ops.mamba.ssd_chunk_cumsum import SSDChunkCumsumFwdOp
-from tileops._ops.mamba.ssd_chunk_scan import SSDChunkScanFwdOp
-from tileops._ops.mamba.ssd_chunk_state import SSDChunkStateFwdOp
 from tileops._ops.mamba.ssd_recurrent import SSDRecurrentFwdOp
-from tileops._ops.mamba.ssd_state_passing import SSDStatePassingFwdOp
 from workloads.device import run_device
 from workloads.mamba import (
-    SSDChunkCumsumFwdWorkload,
-    SSDChunkScanFwdWorkload,
-    SSDChunkStateFwdWorkload,
     SSDDecodeWorkload,
-    SSDStatePassingFwdWorkload,
-    SSDStatePassingUnitWorkload,
-    coupling_verification,
     mamba2_fwd_ref,
     mamba2_verification,
-    ssd_chunk_coupling_fwd_ref,
-    ssd_chunk_state_fwd_ref,
     ssd_decode_result,
 )
 from workloads.numerics import compare_outputs
-
-
-class SSDChunkCumsumFwdFixture(FixtureBase):
-    PARAMS = [
-        (
-            "batch, num_chunks, chunk_len, n_heads, has_dt_bias, dt_softplus, dtype",
-            [
-                pytest.param(1, 2, 64, 4, False, False, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(1, 2, 64, 4, True, False, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(1, 2, 64, 4, False, True, torch.float16, marks=pytest.mark.smoke),
-                # Bias then softplus, over two 8-head tiles of a 128-step chunk.
-                pytest.param(
-                    2,
-                    4,
-                    128,
-                    16,
-                    True,
-                    True,
-                    torch.float16,
-                    marks=pytest.mark.full,
-                    id="2-4-128-16-True-True-dtype6",
-                ),
-            ],
-        ),
-    ]
-
-
-class SSDChunkScanFwdFixture(FixtureBase):
-    PARAMS = [
-        (
-            "batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups, dtype",
-            [
-                pytest.param(1, 2, 64, 4, 64, 32, 1, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(1, 2, 128, 4, 128, 32, 1, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(2, 4, 64, 8, 64, 64, 2, torch.float16, marks=pytest.mark.full),
-            ],
-        ),
-    ]
-
-
-class SSDChunkStateFwdFixture(FixtureBase):
-    PARAMS = [
-        (
-            "batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups, dtype, tune, has_seq_idx",
-            [
-                pytest.param(
-                    1,
-                    2,
-                    64,
-                    4,
-                    64,
-                    32,
-                    1,
-                    torch.float16,
-                    False,
-                    False,
-                    marks=pytest.mark.smoke,
-                ),
-                pytest.param(
-                    1,
-                    2,
-                    128,
-                    4,
-                    128,
-                    32,
-                    1,
-                    torch.bfloat16,
-                    False,
-                    False,
-                    marks=pytest.mark.smoke,
-                ),
-                pytest.param(
-                    2,
-                    4,
-                    64,
-                    8,
-                    64,
-                    64,
-                    2,
-                    torch.float16,
-                    False,
-                    False,
-                    marks=pytest.mark.full,
-                ),
-                # A d_state that is not a whole number of 16-column GEMM steps.
-                pytest.param(
-                    1,
-                    2,
-                    64,
-                    4,
-                    64,
-                    24,
-                    1,
-                    torch.float16,
-                    False,
-                    False,
-                    marks=pytest.mark.full,
-                    id="1-2-64-4-64-24-1-dtype5-False-False",
-                ),
-            ],
-        ),
-    ]
 
 
 class SSDDecodeFixture(FixtureBase):
@@ -220,196 +105,6 @@ class SSDDecodeFixture(FixtureBase):
     ]
 
 
-class SSDStatePassingFwdFixture(FixtureBase):
-    PARAMS = [
-        (
-            "batch, num_chunks, n_heads, d_state, dtype",
-            [
-                pytest.param(1, 2, 4, 32, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(1, 2, 4, 32, torch.bfloat16, marks=pytest.mark.smoke),
-                pytest.param(2, 4, 8, 64, torch.float16, marks=pytest.mark.full),
-            ],
-        ),
-    ]
-
-
-@pytest.mark.parametrize(
-    "batch, num_chunks, chunk_len, n_groups, d_state, dtype, tune",
-    [
-        pytest.param(
-            1,
-            2,
-            64,
-            1,
-            64,
-            torch.float16,
-            False,
-            marks=[pytest.mark.smoke, pytest.mark.packaging(family="mamba")],
-        ),
-        pytest.param(1, 2, 64, 1, 64, torch.bfloat16, False, marks=pytest.mark.smoke),
-        pytest.param(1, 2, 64, 1, 64, torch.float16, True, marks=pytest.mark.full),
-        pytest.param(1, 2, 64, 2, 64, torch.float16, False, marks=pytest.mark.full),
-        pytest.param(1, 2, 64, 1, 96, torch.float16, False, marks=pytest.mark.full),
-        pytest.param(1, 2, 128, 1, 64, torch.bfloat16, False, marks=pytest.mark.full),
-    ],
-)
-def test_ssd_chunk_coupling_fwd(batch, num_chunks, chunk_len, n_groups, d_state, dtype, tune):
-    op = SSDChunkCouplingFwdOp(chunk_len)
-    if tune:
-        op.request_tune()
-    seq_len = num_chunks * chunk_len
-    C_mat = torch.randn(batch, seq_len, n_groups, d_state, dtype=dtype, device=run_device()) * 0.1
-    B_mat = torch.randn(batch, seq_len, n_groups, d_state, dtype=dtype, device=run_device()) * 0.1
-    ref = ssd_chunk_coupling_fwd_ref(C_mat, B_mat, num_chunks, chunk_len, dtype)
-    out = op(C_mat, B_mat)
-    compare_outputs(out, ref, coupling_verification())
-    # A cached executable must keep the same output allocation contract on later calls.
-    next_c = -C_mat
-    next_ref = ssd_chunk_coupling_fwd_ref(next_c, B_mat, num_chunks, chunk_len, dtype)
-    compare_outputs(op(next_c, B_mat), next_ref, coupling_verification())
-    compare_outputs(out, ref, coupling_verification())
-
-
-@pytest.mark.smoke
-def test_ssd_chunk_coupling_fwd_noncontiguous():
-    """SSDChunkCouplingFwdOp must handle non-contiguous inputs."""
-    batch, num_chunks, chunk_len, n_groups, d_state = 1, 2, 64, 1, 64
-    dtype = torch.float16
-    seq_len = num_chunks * chunk_len
-    C_full = torch.randn(batch, seq_len * 2, n_groups, d_state, dtype=dtype, device=run_device())
-    B_full = torch.randn(batch, seq_len * 2, n_groups, d_state, dtype=dtype, device=run_device())
-    C_mat = C_full[:, ::2, :, :]
-    B_mat = B_full[:, ::2, :, :]
-    assert not C_mat.is_contiguous()
-    assert not B_mat.is_contiguous()
-    ref = ssd_chunk_coupling_fwd_ref(
-        C_mat.contiguous(), B_mat.contiguous(), num_chunks, chunk_len, dtype
-    )
-    out = SSDChunkCouplingFwdOp(chunk_len)(C_mat, B_mat)
-    compare_outputs(out, ref, coupling_verification())
-
-
-@SSDChunkCumsumFwdFixture
-def test_ssd_chunk_cumsum_fwd(
-    batch, num_chunks, chunk_len, n_heads, has_dt_bias, dt_softplus, dtype
-):
-    workload = SSDChunkCumsumFwdWorkload(
-        batch,
-        num_chunks,
-        chunk_len,
-        n_heads,
-        has_dt_bias=has_dt_bias,
-        dt_softplus=dt_softplus,
-        dtype=dtype,
-    )
-    op = SSDChunkCumsumFwdOp(
-        chunk_size=chunk_len,
-        dt_softplus=dt_softplus,
-        out_dtype=dtype,
-    )
-    check(workload, op, *workload.gen_inputs())
-
-
-@pytest.mark.smoke
-def test_ssd_chunk_cumsum_fwd_padded_head_tile():
-    """Five heads against block_h=4 is the only shape reaching the masked tail."""
-    batch, n_heads, chunk_len, num_chunks = 1, 5, 64, 2
-    seq_len = chunk_len * num_chunks
-    op = SSDChunkCumsumFwdOp(chunk_size=chunk_len, out_dtype=torch.float32)
-    dt = torch.rand(batch, seq_len, n_heads, dtype=torch.float32, device=run_device())
-    A = -torch.rand(n_heads, dtype=torch.float32, device=run_device())
-
-    workload = SSDChunkCumsumFwdWorkload(batch, num_chunks, chunk_len, n_heads)
-    check(workload, op, dt, A, None)
-
-
-@SSDChunkScanFwdFixture
-def test_ssd_chunk_scan_fwd(
-    batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups, dtype
-):
-    workload = SSDChunkScanFwdWorkload(
-        batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups, dtype
-    )
-    check(workload, SSDChunkScanFwdOp(), *workload.gen_inputs())
-
-
-@SSDChunkStateFwdFixture
-def test_ssd_chunk_state_fwd(
-    batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups, dtype, tune, has_seq_idx
-):
-    workload = SSDChunkStateFwdWorkload(
-        batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups, dtype, has_seq_idx
-    )
-    op = SSDChunkStateFwdOp()
-    if tune:
-        op.request_tune()
-    inputs = workload.gen_inputs()
-    check(workload, op, *inputs)
-
-
-@pytest.mark.smoke
-def test_ssd_chunk_state_fwd_seq_idx_semantics():
-    """Exercise negative chunk ends and the optional unmasked path."""
-    batch, num_chunks, chunk_len = 1, 2, 64
-    n_heads, d_head, d_state, n_groups = 4, 64, 32, 1
-    dtype = torch.float16
-    b, c, Q, h, p, n, g = batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups
-    seq_len = c * Q
-
-    x = torch.randn(b, seq_len, h, p, dtype=dtype, device=run_device()) * 0.1
-    Bmat = torch.randn(b, seq_len, g, n, dtype=dtype, device=run_device()) * 0.1
-    dA_cumsum = -torch.rand(b, h, c, Q, dtype=torch.float32, device=run_device()).cumsum(-1)
-    dt = torch.rand(b, h, c, Q, dtype=torch.float32, device=run_device()) * 0.1 + 0.01
-
-    seq_idx = torch.ones(b, seq_len, dtype=torch.int32, device=run_device())
-    seq_idx[:, :Q] = -1
-
-    op = SSDChunkStateFwdOp()
-    out = op(x, Bmat, dt, dA_cumsum, seq_idx)
-    ref = ssd_chunk_state_fwd_ref(x, Bmat, dt, dA_cumsum, g, seq_idx=seq_idx)
-
-    workload = SSDChunkStateFwdWorkload(b, c, Q, h, p, n, g, dtype, True)
-    compare_outputs(out, ref, workload.verification(x))
-
-    # A chunk whose sequence is -1 throughout is all zero.
-    assert torch.count_nonzero(out[:, 0]) == 0
-    assert out[:, 1].abs().max().item() > 0
-
-    # A call without seq_idx must not read the freed seq_idx's memory.
-    poison = torch.full((b, seq_len), -1, dtype=torch.int32, device=run_device())
-    torch.accelerator.synchronize()
-    del poison
-    out = op(x, Bmat, dt, dA_cumsum)
-    ref = ssd_chunk_state_fwd_ref(x, Bmat, dt, dA_cumsum, g)
-    compare_outputs(out, ref, workload.verification(x))
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-def test_ssd_chunk_state_fp16_tma_masks_packed_sequences():
-    from tileops.backend import BUILTIN
-
-    workload = SSDChunkStateFwdWorkload(1, 16, 256, 48, 64, 128, 1, torch.float16, True)
-    x, bmat, dt, da, seq_idx = workload.gen_inputs()
-    seq_idx[:, :256] = -1
-    seq_idx[:, 256:416] = 0
-    seq_idx[:, 416:] = 1
-    op = SSDChunkStateFwdOp(target=BUILTIN)
-    inputs = (x, bmat, dt, da, seq_idx)
-    check(workload, op, *inputs)
-    (kernel,) = op.iter_kernels()
-    assert kernel._uses_tma_panels()
-    # check()'s atol admits a near-zero chunk; a chunk of sequence -1 is exactly zero.
-    assert torch.count_nonzero(op(*inputs)[:, 0]) == 0
-
-
-@SSDStatePassingFwdFixture
-def test_ssd_state_passing_fwd(batch, num_chunks, n_heads, d_state, dtype):
-    workload = SSDStatePassingFwdWorkload(batch, num_chunks, n_heads, d_state, dtype)
-    check(workload, SSDStatePassingFwdOp(), *workload.gen_inputs())
-
-
 @SSDDecodeFixture
 def test_ssd_decode(batch, n_heads, d_head, d_state, n_groups, dtype, tune):
     workload = SSDDecodeWorkload(batch, n_heads, d_head, d_state, n_groups, dtype)
@@ -417,6 +112,41 @@ def test_ssd_decode(batch, n_heads, d_head, d_state, n_groups, dtype, tune):
     if tune:
         op.request_tune()
     check(workload, op, *workload.gen_inputs(), runs=lambda *args: ssd_decode_result(op, *args))
+
+
+def _mamba2_inputs(
+    batch,
+    seqlen,
+    n_heads,
+    d_head,
+    d_state,
+    n_groups,
+    dtype,
+    has_dt_bias=True,
+    has_initial_states=False,
+):
+    """Random Mamba2FwdOp inputs with a non-positive decay ``A``."""
+    dev = run_device()
+    x = torch.randn(batch, seqlen, n_heads, d_head, dtype=dtype, device=dev) * 0.1
+    dt = torch.randn(batch, seqlen, n_heads, dtype=torch.float32, device=dev) * 0.5
+    A = -torch.rand(n_heads, dtype=torch.float32, device=dev)
+    B = torch.randn(batch, seqlen, n_groups, d_state, dtype=dtype, device=dev) * 0.1
+    C = torch.randn(batch, seqlen, n_groups, d_state, dtype=dtype, device=dev) * 0.1
+    dt_bias = torch.randn(n_heads, dtype=torch.float32, device=dev) * 0.1 if has_dt_bias else None
+    initial_states = (
+        torch.randn(batch, n_heads, d_head, d_state, dtype=torch.float32, device=dev) * 0.1
+        if has_initial_states
+        else None
+    )
+    return x, dt, A, B, C, dt_bias, initial_states
+
+
+def _check_mamba2(op, inputs):
+    """*op* on *inputs* matches the float32 reference; returns the op's outputs."""
+    got = op(*inputs)
+    expected = mamba2_fwd_ref(*inputs[:6], op.chunk_size, op.dt_softplus, inputs[6])
+    compare_outputs(got, expected, mamba2_verification(inputs[0].dtype))
+    return got
 
 
 @pytest.mark.parametrize(
@@ -442,86 +172,231 @@ def test_ssd_decode(batch, n_heads, d_head, d_state, n_groups, dtype, tune):
 )
 def test_mamba2_fwd_e2e(batch, seqlen, n_heads, d_head, d_state, n_groups, chunk_size, dtype):
     """Mamba2FwdOp output must match the pure-PyTorch reference within tolerance."""
-    dev = run_device()
     torch.manual_seed(42)
-    x = torch.randn(batch, seqlen, n_heads, d_head, dtype=dtype, device=dev) * 0.1
-    dt_raw = torch.randn(batch, seqlen, n_heads, dtype=torch.float32, device=dev) * 0.5
-    A = -torch.rand(n_heads, dtype=torch.float32, device=dev)
-    B = torch.randn(batch, seqlen, n_groups, d_state, dtype=dtype, device=dev) * 0.1
-    C = torch.randn(batch, seqlen, n_groups, d_state, dtype=dtype, device=dev) * 0.1
-    dt_bias = torch.randn(n_heads, dtype=torch.float32, device=dev) * 0.1
-
-    op = Mamba2FwdOp(chunk_size=chunk_size, dt_softplus=True)
-    got = op(x, dt_raw, A, B, C, dt_bias=dt_bias)
-    expected = mamba2_fwd_ref(x, dt_raw, A, B, C, dt_bias, chunk_size, dt_softplus=True)
-
-    compare_outputs(got, expected, mamba2_verification(dtype))
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize("dtype", [torch.float16])
-def test_ssd_state_passing_fwd_vectorized_short_scan(dtype):
-    """A short scan over a flattened 8192-wide state splits each thread's state in two."""
-    workload = SSDStatePassingFwdWorkload(2, 4, 8, 8192, dtype)
-    check(workload, SSDStatePassingFwdOp(), *workload.gen_inputs())
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
-def test_ssd_state_passing_fwd_prefetched_scan(dtype):
-    """A wide state over 16 chunks: four elements a thread, eight chunks loaded ahead."""
-    workload = SSDStatePassingFwdWorkload(1, 16, 4, 8192, dtype)
-    check(workload, SSDStatePassingFwdOp(), *workload.gen_inputs())
-
-
-@pytest.mark.smoke
-def test_ssd_scan_retains_a_small_coefficient_on_a_large_value() -> None:
-    workload = SSDChunkScanFwdWorkload(1, 1, 64, 4, 64, 32, 1, torch.bfloat16)
-    x, cb, decay, c, state, dt = workload.gen_inputs()
-    x.zero_()
-    x[:, 0] = 1e8
-    cb.zero_()
-    cb[..., -1, 0] = 1
-    decay.zero_()
-    decay[..., 32:] = -20
-    check(workload, SSDChunkScanFwdOp(), x, cb, decay, c.zero_(), state.zero_(), dt.fill_(1))
+    inputs = _mamba2_inputs(batch, seqlen, n_heads, d_head, d_state, n_groups, dtype)
+    _check_mamba2(Mamba2FwdOp(chunk_size=chunk_size, dt_softplus=True), inputs)
 
 
 @pytest.mark.parametrize(
-    "chunks,width,dtype,initial,period,tune",
+    "batch, num_chunks, chunk_len, n_heads, has_dt_bias, dt_softplus, dtype",
     [
-        # A count past 2048, which no 16-bit accumulator holds exactly.
-        pytest.param(
-            4096, 32, torch.float32, True, 0, False, id="long-fp32", marks=pytest.mark.smoke
-        ),
-        pytest.param(
-            4096, 32, torch.float16, True, 0, False, id="long-fp16", marks=pytest.mark.smoke
-        ),
-        pytest.param(
-            4096, 32, torch.bfloat16, True, 0, False, id="long-bf16", marks=pytest.mark.smoke
-        ),
-        pytest.param(
-            257, 128, torch.float32, False, 251, False, id="reset-tail", marks=pytest.mark.full
-        ),
-        pytest.param(
-            264,
-            4096,
-            torch.bfloat16,
-            True,
-            251,
-            False,
-            id="wide-reset-tail",
-            marks=pytest.mark.full,
-        ),
-        pytest.param(
-            257, 128, torch.float16, True, 251, True, id="tuned-reset-tail", marks=pytest.mark.full
-        ),
+        pytest.param(1, 2, 64, 4, False, False, torch.float16, marks=pytest.mark.smoke),
+        pytest.param(1, 2, 64, 4, True, False, torch.bfloat16, marks=pytest.mark.smoke),
+        pytest.param(1, 2, 64, 4, False, True, torch.float16, marks=pytest.mark.smoke),
+        # Five heads against the cumsum's 4-head tile reach its masked tail.
+        pytest.param(1, 2, 64, 5, False, False, torch.float16, marks=pytest.mark.smoke),
+        pytest.param(1, 2, 64, 5, False, False, torch.bfloat16, marks=pytest.mark.smoke),
+        # Bias then softplus, over two 8-head tiles of a 128-step chunk.
+        pytest.param(2, 4, 128, 16, True, True, torch.float16, marks=pytest.mark.full),
     ],
 )
-def test_ssd_state_passing_fwd_long_and_reset_scans(chunks, width, dtype, initial, period, tune):
-    """Long scans and reset tails preserve previous and final states through the op."""
-    workload = SSDStatePassingUnitWorkload(1, chunks, 1, width, dtype, initial, reset_period=period)
-    op = SSDStatePassingFwdOp()
+def test_mamba2_fwd_dt_transform(
+    batch, num_chunks, chunk_len, n_heads, has_dt_bias, dt_softplus, dtype
+):
+    """The dt bias and softplus, each present or not, through the dA cumulative sum."""
+    inputs = _mamba2_inputs(
+        batch, num_chunks * chunk_len, n_heads, 64, 32, 1, dtype, has_dt_bias=has_dt_bias
+    )
+    _check_mamba2(Mamba2FwdOp(chunk_size=chunk_len, dt_softplus=dt_softplus), inputs)
+
+
+@pytest.mark.parametrize(
+    "batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups, dtype",
+    [
+        pytest.param(1, 2, 64, 4, 64, 32, 1, torch.float16, marks=pytest.mark.smoke),
+        pytest.param(1, 2, 128, 4, 128, 32, 1, torch.bfloat16, marks=pytest.mark.smoke),
+        pytest.param(2, 4, 64, 8, 64, 64, 2, torch.float16, marks=pytest.mark.full),
+        # A d_state that is not a whole number of the chunk state's 16-column GEMM steps.
+        pytest.param(1, 2, 64, 4, 64, 24, 1, torch.float16, marks=pytest.mark.full),
+    ],
+)
+def test_mamba2_fwd_chunk_shapes(
+    batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups, dtype
+):
+    """Chunk lengths, head and state widths and group counts of the chunk state and scan."""
+    inputs = _mamba2_inputs(
+        batch, num_chunks * chunk_len, n_heads, d_head, d_state, n_groups, dtype
+    )
+    _check_mamba2(Mamba2FwdOp(chunk_size=chunk_len), inputs)
+
+
+@pytest.mark.parametrize(
+    "batch, num_chunks, chunk_len, n_groups, d_state, dtype, tune",
+    [
+        pytest.param(
+            1,
+            2,
+            64,
+            1,
+            64,
+            torch.float16,
+            False,
+            marks=[pytest.mark.smoke, pytest.mark.packaging(family="mamba")],
+        ),
+        pytest.param(1, 2, 64, 1, 64, torch.bfloat16, False, marks=pytest.mark.smoke),
+        # Tuned: each of the five kernels runs the config the tuner picks.
+        pytest.param(1, 2, 64, 1, 64, torch.float16, True, marks=pytest.mark.full),
+        pytest.param(1, 2, 64, 2, 64, torch.float16, False, marks=pytest.mark.full),
+        pytest.param(1, 2, 64, 1, 96, torch.float16, False, marks=pytest.mark.full),
+        pytest.param(1, 2, 128, 1, 64, torch.bfloat16, False, marks=pytest.mark.full),
+    ],
+)
+def test_mamba2_fwd_coupling(batch, num_chunks, chunk_len, n_groups, d_state, dtype, tune):
+    """The C @ B coupling over group counts, state widths and chunk lengths. A second call
+    with other inputs leaves the first call's outputs as they were."""
+    op = Mamba2FwdOp(chunk_size=chunk_len)
     if tune:
         op.request_tune()
-    check(workload, op, *workload.gen_inputs())
+    inputs = _mamba2_inputs(
+        batch, num_chunks * chunk_len, 2 * n_groups, 64, d_state, n_groups, dtype
+    )
+    out = _check_mamba2(op, inputs)
+    first = tuple(t.clone() for t in out)
+    x, dt, A, B, C, dt_bias, initial_states = inputs
+    _check_mamba2(op, (x, dt, A, B, -C, dt_bias, initial_states))
+    for got, want in zip(out, first, strict=True):
+        assert torch.equal(got, want)
+
+
+@pytest.mark.smoke
+def test_mamba2_fwd_noncontiguous_b_and_c():
+    """Mamba2FwdOp must handle non-contiguous B and C."""
+    x, dt, A, B, C, dt_bias, _ = _mamba2_inputs(1, 256, 2, 64, 64, 1, torch.float16)
+    B = B[:, ::2]
+    C = C[:, ::2]
+    x, dt = x[:, :128].contiguous(), dt[:, :128].contiguous()
+    assert not C.is_contiguous()
+    assert not B.is_contiguous()
+    _check_mamba2(Mamba2FwdOp(chunk_size=64), (x, dt, A, B, C, dt_bias, None))
+
+
+@pytest.mark.parametrize(
+    "num_chunks, n_heads, d_state, has_initial_states",
+    [
+        # A short scan over an 8192-wide flattened state splits each thread's state in two.
+        pytest.param(4, 8, 128, False, marks=pytest.mark.smoke, id="short-wide"),
+        # A wide state over 16 chunks: four elements a thread, eight chunks loaded ahead.
+        pytest.param(16, 4, 128, True, marks=pytest.mark.smoke, id="prefetched"),
+    ],
+)
+def test_mamba2_fwd_state_scans(num_chunks, n_heads, d_state, has_initial_states):
+    """The inter-chunk scan over the flattened ``d_head * d_state`` state."""
+    inputs = _mamba2_inputs(
+        1,
+        num_chunks * 64,
+        n_heads,
+        64,
+        d_state,
+        1,
+        torch.float16,
+        has_initial_states=has_initial_states,
+    )
+    _check_mamba2(Mamba2FwdOp(chunk_size=64), inputs)
+
+
+def _unit_chunk_scan(num_chunks, d_state, dtype, A, reset_period=0, has_initial_states=True):
+    """Inputs under which each chunk adds exactly 1 to every state element, and the exact
+    states entering each chunk and leaving the last one.
+
+    The first token of a chunk carries ``x = B = dt = 1``; ``C`` reads state column 0 at the
+    chunk's second token, so ``y`` there is the entering state plus that token's own 1. A
+    reset chunk ends in a ``dt`` whose ``dt * A`` decay underflows, dropping both the state
+    it enters with and its own token.
+    """
+    chunk_len, d_head, dev = 64, 64, run_device()
+    seqlen = num_chunks * chunk_len
+    x = torch.zeros(1, seqlen, 1, d_head, dtype=dtype, device=dev)
+    B = torch.zeros(1, seqlen, 1, d_state, dtype=dtype, device=dev)
+    C = torch.zeros_like(B)
+    dt = torch.zeros(1, seqlen, 1, device=dev)
+    x[:, ::chunk_len] = 1
+    B[:, ::chunk_len] = 1
+    C[:, 1::chunk_len, :, 0] = 1
+    dt[:, ::chunk_len] = 1
+    if reset_period:
+        dt[:, chunk_len - 1 :: chunk_len * reset_period] = 1e30
+    state = 1 if has_initial_states else 0
+    entering = []
+    for c in range(num_chunks):
+        entering.append(state)
+        state = 0 if reset_period and c % reset_period == 0 else state + 1
+    initial_states = torch.ones(1, 1, d_head, d_state, device=dev) if has_initial_states else None
+    inputs = (x, dt, torch.full((1,), A, device=dev), B, C, None, initial_states)
+    entering = torch.tensor(entering, dtype=torch.float32, device=dev)
+    return inputs, entering, state
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_mamba2_fwd_counts_past_a_16_bit_accumulator(dtype):
+    """4096 unit chunk states without decay sum exactly in the float32 state, a count no
+    16-bit accumulator holds; each entering state reaches ``y`` within its storage rounding."""
+    inputs, entering, final = _unit_chunk_scan(4096, 32, dtype, 0.0)
+    y, final_states = Mamba2FwdOp(chunk_size=64, dt_softplus=False)(*inputs)
+    assert torch.equal(final_states, torch.full_like(final_states, final))
+    expected = (entering + 1)[:, None].expand(-1, y.shape[-1])
+    eps = torch.finfo(dtype).eps
+    torch.testing.assert_close(y[0, 1::64, 0], expected, rtol=eps, atol=0)
+
+
+@pytest.mark.parametrize(
+    "num_chunks, d_state, has_initial_states, tune",
+    [
+        pytest.param(257, 32, False, False, marks=pytest.mark.smoke, id="reset-tail"),
+        # A 4096-wide flattened state takes the prefetched scan.
+        pytest.param(264, 64, True, False, marks=pytest.mark.full, id="wide-reset-tail"),
+        pytest.param(257, 32, True, True, marks=pytest.mark.full, id="tuned-reset-tail"),
+        # The last chunk resets, so any residue of the old state stays in the final state.
+        pytest.param(503, 32, True, False, marks=pytest.mark.full, id="ends-on-reset"),
+    ],
+)
+def test_mamba2_fwd_resets_the_state_exactly(num_chunks, d_state, has_initial_states, tune):
+    """A decay that underflows every 251st chunk zeroes the state exactly, over more chunks
+    than the state scan stages at once. bfloat16 holds the ``1e30`` step and every count."""
+    inputs, entering, final = _unit_chunk_scan(
+        num_chunks, d_state, torch.bfloat16, -(2.0**-30), 251, has_initial_states
+    )
+    op = Mamba2FwdOp(chunk_size=64, dt_softplus=False)
+    if tune:
+        op.request_tune()
+    y, final_states = op(*inputs)
+    assert torch.equal(final_states, torch.full_like(final_states, final))
+    assert torch.equal(y[0, 1::64, 0], (entering + 1)[:, None].expand(-1, y.shape[-1]))
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_mamba2_fwd_keeps_the_decay_cumsum_in_float32(dtype):
+    """A decay sum near -1000 that falls by 0.01 a token. A 16-bit sum rounds it to steps of
+    0.5 or more, which scales the first token's term, about 1 in ``y``, by up to e^0.5."""
+    chunk_len, d_state, dev = 64, 32, run_device()
+    x = torch.full((1, chunk_len, 1, 64), 1 / d_state, dtype=dtype, device=dev)
+    B = torch.ones(1, chunk_len, 1, d_state, dtype=dtype, device=dev)
+    C = torch.ones_like(B)
+    dt = torch.full((1, chunk_len, 1), 1e-5, device=dev)
+    dt[:, 0] = 1
+    A = torch.full((1,), -1000.0, device=dev)
+    op = Mamba2FwdOp(chunk_size=chunk_len, dt_softplus=False)
+    _check_mamba2(op, (x, dt, A, B, C, None, None))
+
+
+@pytest.mark.smoke
+def test_mamba2_fwd_retains_a_small_coefficient_on_a_large_value() -> None:
+    """The chunk scan applies exp(dA[l] - dA[s]) = exp(-20) to x = 1e8 without losing it."""
+    chunk_len, n_heads, d_head, d_state, dev = 64, 4, 64, 32, run_device()
+    x = torch.zeros(1, chunk_len, n_heads, d_head, dtype=torch.bfloat16, device=dev)
+    B = torch.zeros(1, chunk_len, 1, d_state, dtype=torch.bfloat16, device=dev)
+    C = torch.zeros_like(B)
+    x[:, 0] = 1e8
+    # cb[l, s] is 1 at the last row's first column and 0 elsewhere.
+    B[:, 0, :, 0] = 1
+    C[:, -1, :, 0] = 1
+    # dt is 1 at the first token, 20 halfway and 0 elsewhere, so with A = -1 the decay from
+    # the first token to the last is -20.
+    dt = torch.zeros(1, chunk_len, n_heads, device=dev)
+    dt[:, 0] = 1
+    dt[:, chunk_len // 2] = 20
+    A = -torch.ones(n_heads, device=dev)
+    op = Mamba2FwdOp(chunk_size=chunk_len, dt_softplus=False)
+    y, _ = _check_mamba2(op, (x, dt, A, B, C, None, None))
+    assert y[:, -1].abs().min() > 0.1

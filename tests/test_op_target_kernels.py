@@ -937,35 +937,35 @@ def test_a_device_param_without_an_index_accepts_the_output_on_the_current_devic
     assert out.device == torch.device(kind, torch.accelerator.current_device_index())
 
 
-def _mamba2():
-    from tileops._ops.mamba.mamba2_fwd import Mamba2FwdOp
+def _fused_moe():
+    from tileops._ops.moe.fused_moe import FusedMoEFwdOp
 
-    x = torch.randn(1, 64, 2, 16, dtype=DTYPE)
-    dt = torch.rand(1, 64, 2)
-    a = -torch.rand(2)
-    b = torch.randn(1, 64, 1, 8, dtype=DTYPE)
-    return Mamba2FwdOp(chunk_size=32, target="acme"), (x, dt, a, b, b.clone())
+    inputs = (
+        torch.randn(4, 64, dtype=DTYPE),
+        torch.randn(4, 8),
+        torch.randn(8, 64, 64, dtype=DTYPE),
+        torch.randn(8, 64, 32, dtype=DTYPE),
+    )
+    return FusedMoEFwdOp(top_k=2, target="acme"), inputs
 
 
 def test_a_target_that_builds_a_composite_serves_it_whole():
-    op, inputs = _mamba2()
-    x, b = inputs[0], inputs[3]
-    served = (x.float(), torch.zeros(x.shape[0], x.shape[2], x.shape[3], b.shape[3]))
+    op, inputs = _fused_moe()
+    served = torch.zeros(4, 64, dtype=DTYPE)
     _register(
-        lambda *specs, **params: lambda *tensors: served,
-        op="Mamba2FwdOp",
+        lambda *specs, **params: lambda *tensors, **keywords: served,
+        op="FusedMoEFwdOp",
         detector=lambda device: False,
     )
 
-    y, final_states = op(*inputs)
-    assert y is served[0] and final_states is served[1]
+    assert op(*inputs) is served
 
 
 def test_a_composite_without_a_builder_hands_each_sub_op_to_the_target():
-    op, inputs = _mamba2()
+    op, inputs = _fused_moe()
     registry.register_detector("acme", lambda device: False)
 
-    with pytest.raises(OpNotAvailableError, match="no kernel builder for SSDChunkCumsumFwdOp"):
+    with pytest.raises(OpNotAvailableError, match="no kernel builder for FusedTopKFwdOp"):
         op(*inputs)
 
 

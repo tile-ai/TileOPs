@@ -99,8 +99,6 @@ class SSDChunkCumsumCall(CallSpec):
     chunk_len: int = 0
     has_dt_bias: bool = False
     dt_softplus: bool = False
-    dt_min: float = 0.0
-    dt_max: float = float("inf")
     out_dtype: torch.dtype | None = None
 
 
@@ -120,7 +118,7 @@ class SSDChunkScanCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class SSDChunkStateCall(CallSpec):
-    """One chunk-state call; ``dt`` may carry a dtype of its own."""
+    """One chunk-state call, as the op knows it after reading its inputs."""
 
     batch: int = 0
     num_chunks: int = 0
@@ -130,8 +128,6 @@ class SSDChunkStateCall(CallSpec):
     d_state: int = 0
     n_groups: int = 0
     dtype: torch.dtype | None = None
-    dt_dtype: torch.dtype | None = None
-    has_seq_idx: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -155,7 +151,6 @@ class SSDStatePassingCall(CallSpec):
     n_heads: int = 0
     d_state: int = 0
     has_initial_states: bool = False
-    dtype: torch.dtype | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -289,7 +284,8 @@ class SSDChunkCouplingFwdInterface(KernelInterface):
 
 
 class SSDChunkCumsumFwdInterface(KernelInterface):
-    """The chunk-local inclusive prefix sum of ``dA = dt * A``, with the dt transform applied."""
+    """The chunk-local inclusive prefix sum of ``dA = dt * A``, with the dt transform applied
+    and dt clamped at zero."""
 
     request = SSDChunkCumsumCall
 
@@ -309,8 +305,8 @@ class SSDChunkCumsumFwdInterface(KernelInterface):
 
         Returns:
             New ``(dt_out, dA_cumsum)``, both ``(batch, n_heads, num_chunks, chunk_len)``:
-            ``dt_out`` in ``call.out_dtype``, ``dA_cumsum`` in ``float32`` and computed from
-            the ``float32`` dt before the cast.
+            ``dt_out`` in ``call.out_dtype``, float16 or bfloat16, ``dA_cumsum`` in ``float32``
+            and computed from the ``float32`` dt before the cast.
         """
 
 
@@ -358,7 +354,6 @@ class SSDChunkStateFwdInterface(KernelInterface):
         Bmat: torch.Tensor,
         dt: torch.Tensor,
         dA_cumsum: torch.Tensor,
-        seq_idx: torch.Tensor | None,
     ) -> torch.Tensor:
         """Accumulate each chunk's decayed outer products; nothing is written in place.
 
@@ -367,10 +362,8 @@ class SSDChunkStateFwdInterface(KernelInterface):
         Args:
             x: ``(batch, seq_len, n_heads, d_head)`` in ``call.dtype``.
             Bmat: ``(batch, seq_len, n_groups, d_state)`` in ``call.dtype``.
-            dt: ``(batch, n_heads, num_chunks, chunk_len)`` in ``call.dt_dtype``.
+            dt: ``(batch, n_heads, num_chunks, chunk_len)`` in ``call.dtype``.
             dA_cumsum: ``float32`` ``(batch, n_heads, num_chunks, chunk_len)``.
-            seq_idx: ``int32`` ``(batch, seq_len)`` sequence ids when ``call.has_seq_idx``;
-                otherwise ``None``, and the built program has no branch reading it.
 
         Returns:
             A new ``float32`` ``(batch, num_chunks, n_heads, d_head, d_state)`` state.
@@ -428,7 +421,7 @@ class SSDStatePassingFwdInterface(KernelInterface):
         Every tensor is contiguous on ``call.device``.
 
         Args:
-            states: ``(batch, num_chunks, n_heads, d_state)`` in ``call.dtype``.
+            states: ``float32`` ``(batch, num_chunks, n_heads, d_state)``.
             dA_chunk_cumsum: ``float32`` ``(batch, n_heads, num_chunks)``.
             initial_states: ``float32`` ``(batch, n_heads, d_state)`` when
                 ``call.has_initial_states``; otherwise ``None``, and the built program
