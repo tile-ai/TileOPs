@@ -64,7 +64,7 @@ def _three_consumer_head(dim: int) -> bool:
     },
     compile_flags=[
         *CUDA_COMPILE_FLAGS,
-        *csrc_include("attn_wgmma.h"),
+        *csrc_include("attn_wgmma.h", "value_wait_anchor.h"),
     ],
 )
 def _gqa_prefill_varlen_ws_kernel(
@@ -94,6 +94,7 @@ def _gqa_prefill_varlen_ws_kernel(
     wide=True,
     tail_n=0,
     tail_p=1,
+    cached=False,
 ):
     """A persistent CTA per SM: a TMA producer warp claims work, consumer warpgroups of 64 query
     rows each run it, ``block_m // 64`` of them.
@@ -415,7 +416,7 @@ def _gqa_prefill_varlen_ws_kernel(
         svp = (n - 1) % stages
         if step_wgmma:
             # The tile's descriptors of stage 0 plus this step's stage offset.
-            qd, kd0, vd0 = descs
+            qd, kd0, vd0, anchor = descs
             kd = kd0 + T.cast(sk, "uint64") * stage_desc
             vd = vd0 + T.cast(svp, "uint64") * stage_desc
         if shared_p:
@@ -518,13 +519,19 @@ def _gqa_prefill_varlen_ws_kernel(
                             k * block_n + j < kv_len, acc_s[i, j], -T.infinity(accum)
                         )
         # A call of long requests waits on the 128-channel PV and releases its V stage before
-        # the softmax, since ptxas moves a release placed after it to the end of the step.
-        # Short requests keep the PV beside the softmax of their single warpgroup.
-        early_v = step_wgmma and wide
+        # the softmax, since ptxas moves a release placed after it to the end of the step,
+        # unless an anchor holds the release there. Short requests keep the PV beside the
+        # softmax of their single warpgroup.
+        anchored = step_wgmma and anchor is not None
+        early_v = step_wgmma and wide and not anchored
         if early_v:
             T.wait_wgmma(0)
             T.mbarrier_arrive(vfree[svp])
         softmax_step(acc_s, sm, smp, alpha, ss, red)
+        if anchored:
+            # A store here keeps the exponentials ahead of the value wait. A read: no
+            # async-proxy op reads the anchor, so its store needs no proxy fence.
+            T.call_extern("handle", "tileops::value_wait_anchor_slot", T.access_ptr(anchor, "r"))
         if not early_v:
             T.wait_wgmma(0)
             T.mbarrier_arrive(vfree[svp])
@@ -1147,6 +1154,7 @@ def _gqa_prefill_varlen_ws_kernel(
         rope_sin=None,
         edges=None,
         Ps=None,
+        anchor=None,
     ):
         """Consumer warpgroup *wg*: rows ``q0 + wg*64`` onward of each claimed query tile."""
         T.set_max_nreg(consumer_regs, 1)
@@ -1310,7 +1318,7 @@ def _gqa_prefill_varlen_ws_kernel(
                 qd = desc_of(Qs, ((served % 2) * wgs + wg) * half * dim, 1)
                 kd0 = desc_of(Ks, 0, 1)
                 vd0 = desc_of(Vs, 0, 1024)
-                descs = (qd, kd0, vd0)
+                descs = (qd, kd0, vd0, None if anchor is None else anchor[0])
             if shared_p:
                 tile = (served % 2) * wgs + wg
                 qd = T.alloc_var("uint64")
@@ -1479,6 +1487,7 @@ def _gqa_prefill_varlen_ws_kernel(
         first_q,
         last_q,
         qpos,
+        anchor=None,
     ):
         """The warpgroup's scan of an item's key tiles, through the last product. Its rows'
         positions run from *first_q* to *last_q*."""
@@ -1567,7 +1576,7 @@ def _gqa_prefill_varlen_ws_kernel(
             qd = desc_of(Qs, (slot * 2 + wg) * half * dim, 1)
             kd0 = desc_of(Ks, 0, 1)
             vd0 = desc_of(Vs, 0, 1024)
-            descs = (qd, kd0, vd0)
+            descs = (qd, kd0, vd0, None if anchor is None else anchor[0])
         if has_window:
             for k in T.serial(1, T.max(1, first_full)):
                 kv_step(
@@ -1789,6 +1798,7 @@ def _gqa_prefill_varlen_ws_kernel(
         slot,
         packed,
         qpos,
+        anchor=None,
     ):
         """Warpgroup *wg*'s work on one claimed item: its scan, then its merge or store.
         *packed* and *qpos* are compile-time for a known item kind."""
@@ -1860,6 +1870,7 @@ def _gqa_prefill_varlen_ws_kernel(
             first_q,
             last_q,
             qpos,
+            anchor=anchor,
         )
         # The product turns of the key tiles it skips, released without computing.
         for k in T.serial(1, T.if_then_else(idle, eff, 1)):
@@ -1919,6 +1930,7 @@ def _gqa_prefill_varlen_ws_kernel(
         Part=None,
         Stat=None,
         Merge=None,
+        anchor=None,
     ):
         """Consumer warpgroup *wg*: its 64 rows of each claimed tile."""
         T.set_max_nreg(consumer_regs, 1)
@@ -2006,11 +2018,11 @@ def _gqa_prefill_varlen_ws_kernel(
             if wide:
                 # Each item kind runs its own copy of the item code.
                 if packed:
-                    consumer_item(*item, True, qpos)
+                    consumer_item(*item, True, qpos, anchor=anchor)
                 else:
-                    consumer_item(*item, False, None)
+                    consumer_item(*item, False, None, anchor=anchor)
             else:
-                consumer_item(*item, packed, qpos)
+                consumer_item(*item, packed, qpos, anchor=anchor)
             done += eff
             served += 1
             T.mbarrier_wait_parity(q_bar[served % 2], (served // 2) % 2)
@@ -2060,6 +2072,14 @@ def _gqa_prefill_varlen_ws_kernel(
         Ps = T.alloc_shared([wgs, half, block_n], dtype) if shared_p else None
         if shared_p:
             shared = shared + (Ps,)
+        # The anchor pays on long key scans: a call with more keys than queries, unwindowed. A
+        # rotating call keeps the value wait before the softmax: ptxas schedules its anchored
+        # steps slower. Static: the dynamic planner could give the anchor tile_cum's bytes,
+        # which the producer still reads while the consumers store here. No one reads the
+        # stores, so the warpgroups share one slot: two would not fit beside the largest
+        # batch's tile_cum.
+        anchored = step_wgmma and wide and cached and not has_window and not fuse_rope
+        anchor = T.alloc_shared([128], accum, scope="shared") if anchored else None
         T.annotate_layout({buf: make_swizzled_layout(buf) for buf in shared})
         q_bar = T.alloc_barrier([32, 32])
         qfree = T.alloc_barrier([consumers, consumers])
@@ -2154,9 +2174,9 @@ def _gqa_prefill_varlen_ws_kernel(
         wg = T.shfl_sync(T.get_thread_binding(1), 0)
         if wg < wgs:
             if packs:
-                packed_consumer(wg, *args, Part=Part, Stat=Stat, Merge=Merge)
+                packed_consumer(wg, *args, Part=Part, Stat=Stat, Merge=Merge, anchor=anchor)
             else:
-                consumer(wg, *args, edges=edges, Ps=Ps)
+                consumer(wg, *args, edges=edges, Ps=Ps, anchor=anchor)
 
     if splits:
         part_shape = [T.dynamic("slots"), block_m]
@@ -2316,7 +2336,12 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
         return super().refusal(call)
 
     def _make_kernel(
-        self, chunked: bool = False, wide: bool = True, tail_n: int = 0, tail_p: int = 1
+        self,
+        chunked: bool = False,
+        wide: bool = True,
+        tail_n: int = 0,
+        tail_p: int = 1,
+        cached: bool = False,
     ):
         # Three 64-row consumer warpgroups for a wide call of such a head: a score's exponential
         # takes 64 / W of its two products' tensor time at W channels, so at up to 80 channels
@@ -2353,6 +2378,7 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
             wide,
             tail_n,
             tail_p,
+            cached,
         )
 
     def __init__(self, *args, **kwargs) -> None:
@@ -2376,7 +2402,7 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
         self._require_devices(q=q, k=k, v=v)
         counter = stream_counter(self._counters, q.device)
         out = torch.empty_like(q)
-        program = self.program(self._compile, *self._program_facts(q))
+        program = self.program(self._compile, *self._program_facts(q, k))
         if self.key_rope is None:
             program(
                 q,
@@ -2415,15 +2441,16 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
         work is mostly wide items that every consumer warpgroup scans."""
         return q.shape[0] * (self.heads // self.heads_kv) >= 2 * self._BLOCK_M * self.batch
 
-    def _program_facts(self, q: torch.Tensor) -> tuple:
-        """What selects among this geometry's programs on a call."""
-        return (False, self._wide(q))
+    def _program_facts(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
+        """What selects among this geometry's programs on a call: chunking, width, and whether
+        its requests hold more keys than queries."""
+        return (False, self._wide(q), k.shape[0] > q.shape[0])
 
-    def _compile(self, cfg: dict, chunked: bool = False, wide: bool = True):
+    def _compile(self, cfg: dict, chunked: bool = False, wide: bool = True, cached: bool = False):
         """Return the persistent program for this geometry."""
-        if not chunked and wide:
+        if not chunked and wide and not cached:
             return self.kernel
-        return self._make_kernel(chunked=chunked, wide=wide)
+        return self._make_kernel(chunked=chunked, wide=wide, cached=cached)
 
 
 class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
@@ -2472,16 +2499,21 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
         """How many of a call's last wide claims may split: half the SMs."""
         return self.build_target.sm_count // 2
 
-    def _make_kernel(self, chunked: bool = False, wide: bool = True):
-        return super()._make_kernel(chunked, wide, self._tail_n, self._TAIL_PARTS)
+    def _make_kernel(self, chunked: bool = False, wide: bool = True, cached: bool = False):
+        return super()._make_kernel(chunked, wide, self._tail_n, self._TAIL_PARTS, cached)
 
-    def _program_facts(self, q: torch.Tensor) -> tuple:
-        """Whether the call may split requests by chunk of keys, then whether it is wide. A tile
+    def _program_facts(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
+        """Whether the call may split requests by chunk of keys, whether it is wide, and whether
+        its requests hold more keys than queries. A tile
         holds at most ``_BLOCK_M`` query rows, so a call has at least
         ``q.shape[0] * heads / _BLOCK_M`` unsplit items, and it splits only when they number
         fewer than the SMs."""
         sms = self.build_target.sm_count
-        return (self._splits and q.shape[0] * self.heads < self._BLOCK_M * sms, self._wide(q))
+        return (
+            self._splits and q.shape[0] * self.heads < self._BLOCK_M * sms,
+            self._wide(q),
+            k.shape[0] > q.shape[0],
+        )
 
     def _split_args(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
         """Allocate partial statistics and stream-local merge counters.
