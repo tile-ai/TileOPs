@@ -31,6 +31,7 @@ __all__ = [
     "ReferenceRequest",
     "decoder_inputs",
     "gdn_torch_paths",
+    "hf_indexer_keys",
     "inject_residual",
     "make_case",
     "random_checkpoint",
@@ -255,32 +256,15 @@ class ComponentCase:
         return DynamicCache(config=self.config)
 
     def attention_call(self, module, x, start, cache):
+        from transformers.masking_utils import create_compression_mask
+
         end = start + x.shape[0]
-        positions = torch.arange(start, end, device=x.device)
-        keys = torch.arange(end, device=x.device)
-        visible = keys[None, :] <= positions[:, None]
-        mask = torch.zeros((1, 1, x.shape[0], end), dtype=x.dtype, device=x.device)
-        mask.masked_fill_(~visible, torch.finfo(x.dtype).min)
-        cos = torch.cat((self.cos[:end], self.cos[:end]), dim=-1).unsqueeze(0).to(x.dtype)
-        sin = torch.cat((self.sin[:end], self.sin[:end]), dim=-1).unsqueeze(0).to(x.dtype)
-        return module(x.unsqueeze(0), (cos, sin), mask, past_key_values=cache)[0].squeeze(0)
-
-    def block_keys(self, module, cache):
-        """Rebuild complete-block keys with the official indexer's norm and rotation."""
-        from transformers.models.qwen4_exp.modeling_qwen4_exp import apply_rotary_pos_emb
-
-        raw = cache.layers[1].indexer_keys[0]
-        ratio = self.config.indexer_compress_ratio
-        count = raw.shape[0] // ratio
-        groups = raw[: count * ratio].view(count, ratio, raw.shape[-1])
-        pooled = module.indexer.k_layernorm(groups.float().mean(1).to(raw.dtype))
-        cos = self.cos[: count * ratio : ratio].to(raw.dtype)
-        sin = self.sin[: count * ratio : ratio].to(raw.dtype)
-        return apply_rotary_pos_emb(
-            pooled.unsqueeze(1),
-            cos=torch.cat((cos, cos), dim=-1),
-            sin=torch.cat((sin, sin), dim=-1),
-        ).squeeze(1)
+        x = x.unsqueeze(0)
+        # The indexer reads the model's cumulative token counts, not a causal mask.
+        mask = create_compression_mask(self.config, x, None, cache, layer_idx=module.layer_idx)
+        cos = torch.cat((self.cos[start:end], self.cos[start:end]), dim=-1).unsqueeze(0)
+        sin = torch.cat((self.sin[start:end], self.sin[start:end]), dim=-1).unsqueeze(0)
+        return module(x, (cos.to(x.dtype), sin.to(x.dtype)), mask, cache=cache)[0].squeeze(0)
 
 
 def make_case(kind: str, parameters: dict, length: int, device: torch.device) -> ComponentCase:
@@ -385,6 +369,16 @@ def make_case(kind: str, parameters: dict, length: int, device: torch.device) ->
     return ComponentCase(
         cfg, rounded, reference, x, tokens, cos, sin, torch.cat((cos, sin), dim=-1)
     )
+
+
+def hf_indexer_keys(layer, end: int, cfg) -> tuple[torch.Tensor, torch.Tensor]:
+    """The keys an HF indexer cache ``layer`` holds after ``end`` tokens: the normalized,
+    rotated keys of the complete blocks, and the raw keys of the incomplete tail block."""
+    ratio, dim = cfg.indexer_compress_ratio, cfg.indexer_head_dim
+    complete = end // ratio
+    blocks = layer.compressed_states["indexer"][0, :complete]
+    tail = layer.compression_tails["indexer"][0, : end - complete * ratio, :dim]
+    return blocks, tail
 
 
 def selection_mask(blocks: torch.Tensor, start: int, end: int, ratio: int) -> torch.Tensor:

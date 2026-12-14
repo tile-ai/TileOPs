@@ -25,6 +25,7 @@ from tests.models.conftest import Recorded
 from workloads.device import run_device
 from workloads.models.qwen3_8_flash_next import (
     gdn_torch_paths,
+    hf_indexer_keys,
     inject_residual,
     make_case,
     selection_mask,
@@ -216,6 +217,8 @@ def test_ple_outputs_and_history_match_hf(chunks, eos):
 @pytest.mark.parametrize("long", [False, True], ids=["published-width", "selection-boundary"])
 @torch.no_grad()
 def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
+    from transformers.masking_utils import build_selection_mask
+
     cfg = replace(Qwen3_8FlashNextConfig(), hidden_size=128) if long else Qwen3_8FlashNextConfig()
     chunks = (2049, 1, 1, 1, 1, 3) if long else (1, 2, 1, 5, 1)
     case = make_case("qwen_atten", asdict(cfg), sum(chunks), run_device())
@@ -255,23 +258,26 @@ def test_qwen_atten_outputs_selection_and_cache_match_hf(long):
             if end >= cfg.indexer_compress_ratio:
                 assert scored_until == end
             mask = selection_mask(blocks, position, end, cfg.indexer_compress_ratio)
-            assert torch.equal(mask, selected[-1][0, 0] == 0)
-            kept = min(end, cfg.indexer_compress_ratio)
-            slots = torch.arange(end - kept, end, device=out.device) % cfg.indexer_compress_ratio
-            check_within_rounding(
-                [component.indexer.raw_keys[slots]],
-                [ref_cache.layers[1].indexer_keys[0, -kept:]],
-                [bf_cache.layers[1].indexer_keys[0, -kept:]],
-                "QwenAtten raw indexer keys",
+            # HF's indexer returns the selected key positions; its attention masks the rest.
+            assert torch.equal(mask, build_selection_mask(selected[-1][0], end))
+            (exact_blocks, exact_tail), (rounded_blocks, rounded_tail) = (
+                hf_indexer_keys(c.layers[1], end, cfg) for c in (ref_cache, bf_cache)
             )
-            complete = end // cfg.indexer_compress_ratio
-            if complete:
-                check_within_rounding(
-                    [component.indexer.block_keys[:complete]],
-                    [case.block_keys(case.reference, ref_cache)],
-                    [case.block_keys(case.rounded, bf_cache)],
-                    "QwenAtten compressed indexer keys",
-                )
+            complete = exact_blocks.shape[0]
+            check_within_rounding(
+                [component.indexer.block_keys[:complete]],
+                [exact_blocks],
+                [rounded_blocks],
+                "QwenAtten compressed indexer keys",
+            )
+            ratio = cfg.indexer_compress_ratio
+            tail = torch.arange(complete * ratio, end, device=out.device) % ratio
+            check_within_rounding(
+                [component.indexer.raw_keys[tail]],
+                [exact_tail],
+                [rounded_tail],
+                "QwenAtten tail indexer keys",
+            )
             for name in ("keys", "values"):
                 check_within_rounding(
                     [getattr(component, name)[:end]],
