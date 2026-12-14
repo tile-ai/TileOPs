@@ -8,6 +8,7 @@ from tileops._ops.sequence_modeling import (
     HyperConnectionPostFwdOp,
     HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
+    IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
     NGramHashFwdOp,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "HyperConnectionPostFwdOp",
     "HyperConnectionPostPreFwdOp",
     "HyperConnectionPreFwdOp",
+    "IndexedMoEResidualFwdOp",
     "MoEResidualMergeFwdOp",
     "NGramHashFwdOp",
 ]

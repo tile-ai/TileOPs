@@ -2,6 +2,7 @@ from tileops._ops.sequence_modeling.gated_decode import (
     FusedGatedDeltaNetDecodeFwdOp,
     GatedResidualMixFwdOp,
     GatedResidualProjectionFwdOp,
+    IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
 )
 from tileops._ops.sequence_modeling.hyper_connection import (
@@ -20,6 +21,7 @@ __all__: list[str] = [
     "HyperConnectionPostFwdOp",
     "HyperConnectionPostPreFwdOp",
     "HyperConnectionPreFwdOp",
+    "IndexedMoEResidualFwdOp",
     "MoEResidualMergeFwdOp",
     "NGramHashFwdOp",
 ]

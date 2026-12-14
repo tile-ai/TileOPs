@@ -327,3 +327,35 @@ MoEResidualMergeFwdOp:
   - {B: 1, S: 8, D: 3072, label: decode-3072-s8}
   roofline:
     flops: "B * (3 * D + 3 * S * D + 5 * S + 5)"
+
+IndexedMoEResidualFwdOp:
+  family: sequence_modeling
+  status: implemented
+  ref_api: workloads.sequence_modeling.gated_decode.IndexedMoEResidualWorkload.ref_program
+  signature:
+    forall: {B: Dim, S: Dim, D: Dim, E: Dim, F: Dim, K: Dim}
+    inputs:
+      x: {dtype: bfloat16, shape: "[B, D]", contiguous: true}
+      gate_up: {dtype: bfloat16, shape: "[E, 2 * F, D]", contiguous: true}
+      down: {dtype: bfloat16, shape: "[E, D, F]", contiguous: true}
+      weights: {dtype: float32, shape: "[B, K]", contiguous: true}
+      ids: {dtype: int32, shape: "[B, K]", contiguous: true, values: "topk_ids(B, K, E - 1)", requires: ["in_range(0, E - 1)"]}
+      shared_logit: {dtype: bfloat16, shape: "[B, 1]", contiguous: true}
+      logits: {dtype: bfloat16, shape: "[B, S]", contiguous: true}
+      residual: {dtype: bfloat16, shape: "[B, S * D]", contiguous: true}
+    outputs:
+      output: {dtype: bfloat16, shape: "[B, S * D]"}
+    shape_rules:
+    - "B > 0"
+    - "S > 0"
+    - "D > 0"
+    - "F > 0"
+    - "K > 0"
+    - "K < E"
+  workloads:
+  - {B: 1, D: 2560, S: 4, E: 17, K: 10, F: 640, label: decode-k10}
+  - {B: 1, D: 2048, S: 2, E: 9, K: 8, F: 512, label: decode-k8}
+  - {B: 1, D: 256, S: 4, E: 3, K: 1, F: 128, label: decode-k1}
+  roofline:
+    flops: "6 * B * (K + 1) * D * F + 2 * B * K * D + B * (3 * D + 3 * S * D + 5 * S + 5)"
+    bytes: "bytes(x) + (bytes(gate_up) + bytes(down)) * (K + 1) // E + bytes(weights) + bytes(ids) + bytes(shared_logit) + bytes(logits) + bytes(residual) + bytes(output)"

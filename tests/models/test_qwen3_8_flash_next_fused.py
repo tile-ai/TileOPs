@@ -31,7 +31,7 @@ def test_fused_decoder_reload_and_graph(layer_id, seed):
     cfg = Qwen3_8FlashNextConfig()
     context, count = 64, 16
     inputs, ids = decoder_inputs(seed, context, count)
-    layer = DecoderLayer(cfg, layer_id, context + count, inputs.device)
+    layer = DecoderLayer(cfg, layer_id, context + count, inputs.device, pack_experts=True)
     table = rope_cos_sin(cfg, context + count, inputs.device)
     prefill = Step.build(0, context, table)
     steps = [Step.build(context + i, 1, table) for i in range(count)]
@@ -65,6 +65,9 @@ def test_fused_decoder_reload_and_graph(layer_id, seed):
         load_layer(
             layer, random_layer(QWEN3_8_FLASH_NEXT_CONFIG, layer_id, weight_seed, inputs.device)
         )
+        assert layer.pack_experts
+        assert layer.mlp.gate_up.data_ptr() == layer.joint_gate_up.data_ptr()
+        assert layer.mlp.shared_down.data_ptr() == layer.joint_down[-1].data_ptr()
         expected_prefill = prepare(ordinary).clone()
         expected = [x.clone() for x in decode(ordinary)]
         expected_states = [x.clone() for x in states()]

@@ -25,13 +25,14 @@ from tileops.elementwise import (
 from tileops.gemm import GEMMFwdOp
 from tileops.indexing import EmbeddingFwdOp
 from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
-from tileops.moe import FusedMoESharedExpertFwdOp
+from tileops.moe import FusedMoESharedExpertFwdOp, FusedTopKFwdOp
 from tileops.norm import FusedQKNormRoPEFwdOp, RMSNormFwdOp
 from tileops.reduction import ArgmaxFwdOp, MeanFwdOp, SumFwdOp
 from tileops.sequence_modeling import (
     FusedGatedDeltaNetDecodeFwdOp,
     GatedResidualMixFwdOp,
     GatedResidualProjectionFwdOp,
+    IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
     NGramHashFwdOp,
 )
@@ -50,6 +51,16 @@ class ModelOps(GatedDeltaNetOps):
         self.decode_mix = GatedResidualMixFwdOp(cfg.rms_norm_eps) if fused_decode else None
         self.decode_projection = GatedResidualProjectionFwdOp() if fused_decode else None
         self.decode_gdn = FusedGatedDeltaNetDecodeFwdOp(cfg.rms_norm_eps) if fused_decode else None
+        self.decode_topk = (
+            FusedTopKFwdOp(
+                top_k=cfg.num_experts_per_tok,
+                scoring_func="softmax",
+                renormalize=cfg.norm_topk_prob,
+            )
+            if fused_decode
+            else None
+        )
+        self.decode_experts = IndexedMoEResidualFwdOp() if fused_decode else None
         self.decode_merge = MoEResidualMergeFwdOp() if fused_decode else None
         self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
         self.argmax = ArgmaxFwdOp(dim=-1)

@@ -400,7 +400,13 @@ class DecoderLayer:
     """PLE, when configured, then gated attention and gated MoE residual updates."""
 
     def __init__(
-        self, cfg: Qwen3_8FlashNextConfig, layer_id: int, max_seq_len: int, device: torch.device
+        self,
+        cfg: Qwen3_8FlashNextConfig,
+        layer_id: int,
+        max_seq_len: int,
+        device: torch.device,
+        *,
+        pack_experts: bool = False,
     ):
         self.cfg = cfg
         self.layer_id = layer_id
@@ -413,6 +419,15 @@ class DecoderLayer:
         self.attn_residual = GatedResidual(cfg)
         self.mlp_residual = GatedResidual(cfg)
         self.mlp = MoE(cfg)
+        self.pack_experts = (
+            pack_experts
+            and cfg.hidden_size == 2560
+            and cfg.moe_intermediate_size == cfg.shared_expert_intermediate_size == 640
+            and cfg.num_experts_per_tok == 10
+        )
+        self.joint_router: torch.Tensor
+        self.joint_gate_up: torch.Tensor
+        self.joint_down: torch.Tensor
 
     def reset(self) -> None:
         self.mixer.reset()
@@ -468,6 +483,12 @@ class DecoderLayer:
             residual.mix_joint,
             residual.mix_up,
         )
+        if self.pack_experts:
+            scores = ops.gemm(x, self.joint_router)
+            weights, experts = ops.decode_topk(scores[:, :-1])
+            return ops.decode_experts(
+                x, self.joint_gate_up, self.joint_down, weights, experts, scores[:, -1:], logits, h
+            )
         moe = self.mlp
         shared, routed = ops.moe(
             x,

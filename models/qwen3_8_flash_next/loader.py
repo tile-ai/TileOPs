@@ -51,10 +51,23 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
     else:
         load_qwen_atten(layer.mixer, _take(t, "self_attn."))
     load_moe(layer.mlp, _take(t, "mlp."))
+    if layer.pack_experts:
+        _pack_experts(layer)
     load_gated_residual(layer.attn_residual, _take(t, "attn_hyper_connection."))
     load_gated_residual(layer.mlp_residual, _take(t, "mlp_hyper_connection."))
     if t:
         raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)}")
+
+
+def _pack_experts(layer: DecoderLayer) -> None:
+    """Append the shared expert once. Prefill uses views of the same storage."""
+    moe = layer.mlp
+    layer.joint_router = torch.cat((moe.gate, moe.shared_gate))
+    moe.gate, moe.shared_gate = layer.joint_router[:-1], layer.joint_router[-1:]
+    layer.joint_gate_up = torch.cat((moe.gate_up, moe.shared_gate_up.unsqueeze(0)))
+    moe.gate_up, moe.shared_gate_up = layer.joint_gate_up[:-1], layer.joint_gate_up[-1]
+    layer.joint_down = torch.cat((moe.down, moe.shared_down.unsqueeze(0)))
+    moe.down, moe.shared_down = layer.joint_down[:-1], layer.joint_down[-1]
 
 
 def load_outside(model: Qwen3_8FlashNextForCausalLM, t: dict[str, torch.Tensor]) -> None:
