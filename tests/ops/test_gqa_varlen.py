@@ -29,7 +29,7 @@ def _launched_rows(op: GQAVarlenFwdOp, inputs: tuple) -> int:
     """Query rows a tile of the program the warp-specialized kernel launched for *inputs*:
     64 a consumer warpgroup, read from the program's thread count."""
     kernel = _kernel(op, inputs)
-    program = kernel.program(kernel._compile, *kernel._program_facts(inputs[0]))
+    program = kernel.program(kernel._compile, *kernel._program_facts(inputs[0], inputs[1]))
     threads = re.search(r"__launch_bounds__\((\d+)", program.jit.get_kernel_source())
     return 64 * (int(threads.group(1)) // 128 - 1)
 
@@ -1090,14 +1090,17 @@ def test_varlen_one_op_selects_packed_programs_by_call() -> None:
     """One op moves between the packed program's variants as its calls change: decodes may
     split by chunk and run as short requests; long requests do neither."""
     op = GQAVarlenFwdOp(is_causal=True)
-    calls = (([1, 1], [3000, 2000], (True, False)), ([512, 512], [1024, 2048], (False, True)))
+    calls = (
+        ([1, 1], [3000, 2000], (True, False, False)),
+        ([512, 512], [1024, 2048], (False, True, False)),
+    )
     for q_lens, kv_lens, facts in (*calls, calls[0]):
         workload = GQAVarlenFwdWorkload(2, q_lens, kv_lens, 64, 8, 64, True, -1, -1, torch.bfloat16)
         inputs = workload.gen_inputs()
         check(workload, op, *inputs)
         kernel = _kernel(op, inputs)
         kernel = getattr(kernel, "__self__", kernel)
-        assert kernel._program_facts(inputs[0]) == facts
+        assert kernel._program_facts(inputs[0], inputs[1]) == facts
     assert {key[1:] for key in kernel._generation.programs} == {facts for *_, facts in calls}
 
 
