@@ -303,14 +303,21 @@ def test_reset_clears_gdn_ple_and_attention_history(checkpoint):
 
 
 @pytest.mark.sm90
-def test_layer_by_layer_timing_runs_the_same_forward(checkpoint):
+@pytest.mark.parametrize("fused_decode", [False, True], ids=["public-ops", "fused-decode"])
+def test_layer_by_layer_timing_runs_the_same_forward(checkpoint, fused_decode):
     from scripts.model_throughput_rows.common import sample_layer, sample_outside
     from scripts.model_throughput_rows.qwen3_8_flash_next import flash_next_layer_by_layer
 
     whole = Qwen3_8FlashNextForCausalLM.from_pretrained(
-        checkpoint, device=run_device(), max_seq_len=20, cuda_graph=False
+        checkpoint,
+        device=run_device(),
+        max_seq_len=20,
+        cuda_graph=False,
+        fused_decode=fused_decode,
     )
-    alone = Qwen3_8FlashNextForCausalLM(whole.config, device=whole.device, max_seq_len=20)
+    alone = Qwen3_8FlashNextForCausalLM(
+        whole.config, device=whole.device, max_seq_len=20, fused_decode=fused_decode
+    )
     tensors = read_tensors(checkpoint, "cpu", ("model.visual.", "mtp."))
     load_outside(alone, sample_outside(tensors, alone.device))
     ids = torch.randint(0, 1024, (1, 20), generator=torch.Generator().manual_seed(5)).to(
