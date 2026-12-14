@@ -12,7 +12,6 @@ from tileops._ops.moe.shared_expert_mlp import SharedExpertMLPFwdOp
 from tileops._ops.moe.staged import (
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
-    MoEPrePermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
 )
 
@@ -29,7 +28,6 @@ __all__ = [
     "MoEGroupedGEMMMXFP4FwdOp",
     "MoEPermuteAlignFwdOp",
     "MoEPostPermuteFwdOp",
-    "MoEPrePermuteFwdOp",
     "MoEPrePermuteWithScalesFwdOp",
     "RoutingEpilogueSpec",
     "SharedExpertMLPFwdOp",

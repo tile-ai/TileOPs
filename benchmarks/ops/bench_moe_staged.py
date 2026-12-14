@@ -13,35 +13,33 @@ from benchmarks.baselines import (
 from tileops.moe import (
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
-    MoEPrePermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
 )
 from workloads.moe import gated_activation
 
 
-@pytest.mark.parametrize("case", bench.cases(MoEPrePermuteFwdOp))
-def test_moe_pre_permute_bench(case) -> None:
-    op = MoEPrePermuteFwdOp(**case.arguments)
-    moe_permute = vllm_op("moe_permute", "model_executor.layers.fused_moe.moe_permute_unpermute")
-
-    def _vllm_reference(hidden: torch.Tensor, expert_ids: torch.Tensor):
-        rows, _, offsets, inverse, _ = moe_permute(hidden, None, expert_ids, op.num_local_experts)
-        return (rows, offsets[1:].int(), inverse)
-
-    implementations = {"torch-ref": case.reference}
-    if _tight_psum(op):
-        implementations[VLLM_TAG] = _vllm_reference
-    else:
-        print(f"  [skip] {VLLM_TAG}: moe_permute writes tight rows and their expert offsets")
-    bench.Runner(op, case).compare(implementations)
-
-
 @pytest.mark.parametrize("case", bench.cases(MoEPrePermuteWithScalesFwdOp))
 def test_moe_pre_permute_with_scales_bench(case) -> None:
-    """Timed against the torch reference only: vLLM's ``moe_permute`` returns no row-ordered
-    routing weights."""
+    _, _, hidden_scales, topk_weights = case.inputs
     op = MoEPrePermuteWithScalesFwdOp(**case.arguments)
-    bench.Runner(op, case).compare({"torch-ref": case.reference})
+    implementations = {"torch-ref": case.reference}
+    if not _tight_psum(op):
+        print(f"  [skip] {VLLM_TAG}: moe_permute writes tight rows and their expert offsets")
+    elif hidden_scales is not None or topk_weights is not None:
+        print(f"  [skip] {VLLM_TAG}: moe_permute returns no row-ordered scales or weights")
+    else:
+        moe_permute = vllm_op(
+            "moe_permute", "model_executor.layers.fused_moe.moe_permute_unpermute"
+        )
+
+        def _vllm_reference(hidden: torch.Tensor, expert_ids: torch.Tensor, *_):
+            rows, _, offsets, inverse, _ = moe_permute(
+                hidden, None, expert_ids, op.num_local_experts
+            )
+            return (rows, offsets[1:].int(), inverse, None, None)
+
+        implementations[VLLM_TAG] = _vllm_reference
+    bench.Runner(op, case).compare(implementations)
 
 
 @pytest.mark.parametrize("case", bench.cases(MoEPostPermuteFwdOp))

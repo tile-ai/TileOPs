@@ -15,7 +15,7 @@ from tileops.moe import (
     IndexedExpertMLPFwdOp,
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
-    MoEPrePermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
     RoutingEpilogueSpec,
 )
 
@@ -61,7 +61,7 @@ def test_indexed_expert_mlp_bench(case) -> None:
     # The staged pipeline is what the composite runs on every other shape, so it is the
     # comparator the indexed path has to beat.
     layout = ContiguousLayoutSpec.tight_physical_psum()
-    pre = MoEPrePermuteFwdOp(layout, num_local_experts=w1.shape[0])
+    pre = MoEPrePermuteWithScalesFwdOp(layout, num_local_experts=w1.shape[0])
     gate_up = MoEGroupedGEMMFwdOp(layout, activation="silu_and_mul")
     down = MoEGroupedGEMMFwdOp(layout)
     epilogue = RoutingEpilogueSpec(routed_scaling_factor=indexed.routed_scaling_factor)
@@ -69,7 +69,7 @@ def test_indexed_expert_mlp_bench(case) -> None:
     staged_output = torch.empty_like(hidden)
 
     def _staged_fn(hidden, w1, w2, topk_weights, topk_ids):
-        expert_input, physical_ends, inverse = pre(hidden, topk_ids)
+        expert_input, physical_ends, inverse = pre(hidden, topk_ids)[:3]
         expert_output = down(gate_up(expert_input, w1, physical_ends), w2, physical_ends)
         post(expert_output, topk_weights, inverse, out=staged_output)
         return staged_output

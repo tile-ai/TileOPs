@@ -19,7 +19,6 @@ from tileops._ops.moe import (
     MoEGroupedGEMMMXFP4FwdOp,
     MoEPermuteAlignFwdOp,
     MoEPostPermuteFwdOp,
-    MoEPrePermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
     SharedExpertMLPFwdOp,
 )
@@ -37,6 +36,9 @@ def _compile_cold(op, *inputs) -> tuple:
 def _assert_same_layout(compiled: tuple, eager: tuple) -> None:
     """The compiled call produced the shapes and dtypes the fake promised."""
     for got, want in zip(compiled, eager, strict=True):
+        if want is None:
+            assert got is None
+            continue
         assert got.shape == want.shape, f"{got.shape} != {want.shape}"
         assert got.dtype == want.dtype, f"{got.dtype} != {want.dtype}"
 
@@ -75,7 +77,7 @@ def _pre_permute_case(
     hidden_size = 64
 
     def make():
-        return MoEPrePermuteFwdOp(
+        return MoEPrePermuteWithScalesFwdOp(
             layout or ContiguousLayoutSpec.tight_physical_psum(),
             num_local_experts=num_experts,
         )
@@ -358,7 +360,6 @@ for _op_cls in (
     FusedTopKFwdOp,
     IndexedExpertMLPFwdOp,
     MoEPermuteAlignFwdOp,
-    MoEPrePermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
     MoEPostPermuteFwdOp,
     MoEGroupedGEMMFwdOp,

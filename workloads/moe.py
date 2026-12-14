@@ -128,13 +128,19 @@ class MoEPermuteAlignWorkload(CallWorkload):
         return Custom(validate, "exact up to route order within each expert's routed slots")
 
 
-class MoEPrePermuteWorkload(CallWorkload):
-    """Hidden states and local expert ids of one ``MoEPrePermuteFwdOp`` call."""
+class MoEPrePermuteWithScalesWorkload(CallWorkload):
+    """One ``MoEPrePermuteWithScalesFwdOp`` call: hidden states and local expert ids, with the
+    scales and routing weights the call passes."""
 
     def ref_program(
-        self, hidden_states: torch.Tensor, local_expert_ids: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Tight physical-psum layout: rows grouped by expert in route order, exclusive ends.
+        self,
+        hidden_states: torch.Tensor,
+        local_expert_ids: torch.Tensor,
+        hidden_scales: torch.Tensor | None = None,
+        topk_weights: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """Tight physical-psum layout: rows grouped by expert in route order, exclusive ends,
+        with each row's token scales and route weight.
 
         Raises:
             NotImplementedError: The call's layout is not tight physical-psum.
@@ -150,14 +156,24 @@ class MoEPrePermuteWorkload(CallWorkload):
         ends = torch.cumsum(counts, dim=0).to(torch.int32)
         inverse = torch.empty_like(order, dtype=torch.int32)
         inverse[order] = torch.arange(order.numel(), dtype=torch.int32, device=order.device)
-        return expert_input, ends, inverse
+        scales = None if hidden_scales is None else hidden_scales[order // top_k]
+        weights = None if topk_weights is None else topk_weights.flatten()[order]
+        return expert_input, ends, inverse, scales, weights
 
     def verification(self, *inputs):
-        hidden_states, local_ids = inputs
+        local_ids = inputs[1]
+
+        def same_routes(got, inverse, expected, ref_inverse):
+            """Each route's row of ``got`` holds the bytes its row of ``expected`` does."""
+            assert got.shape == expected.shape and got.dtype == expected.dtype
+            assert torch.equal(
+                got[inverse.long()].view(torch.uint8),
+                expected[ref_inverse.long()].view(torch.uint8),
+            )
 
         def validate(got, expected):
-            rows, ends, inverse = got
-            ref_rows, ref_ends, ref_inverse = expected
+            rows, ends, inverse = got[:3]
+            ref_rows, ref_ends, ref_inverse = expected[:3]
             assert rows.shape == ref_rows.shape and rows.dtype == ref_rows.dtype
             assert inverse.shape == ref_inverse.shape and inverse.dtype == ref_inverse.dtype
             torch.testing.assert_close(ends, ref_ends, rtol=0, atol=0)
@@ -172,48 +188,15 @@ class MoEPrePermuteWorkload(CallWorkload):
             )
             owners = torch.searchsorted(ends, inverse, right=True)
             torch.testing.assert_close(owners, local_ids.flatten().to(owners.dtype), rtol=0, atol=0)
-
-        return Custom(validate, "route permutation and expert segment ownership")
-
-
-class MoEPrePermuteWithScalesWorkload(MoEPrePermuteWorkload):
-    """One ``MoEPrePermuteWithScalesFwdOp`` call: the pre-permute's inputs, with the scales and
-    routing weights the call passes."""
-
-    def ref_program(
-        self,
-        hidden_states: torch.Tensor,
-        local_expert_ids: torch.Tensor,
-        hidden_scales: torch.Tensor | None = None,
-        topk_weights: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """The pre-permute's reference, with each row's token scales and route weight."""
-        expert_input, ends, inverse = super().ref_program(hidden_states, local_expert_ids)
-        order = inverse.long().argsort()
-        top_k = local_expert_ids.shape[1]
-        scales = None if hidden_scales is None else hidden_scales[order // top_k]
-        weights = None if topk_weights is None else topk_weights.flatten()[order]
-        return expert_input, ends, inverse, scales, weights
-
-    def verification(self, *inputs):
-        rows = super().verification(*inputs[:2])
-
-        def same_routes(got, inverse, expected, ref_inverse):
-            """Each route's row of ``got`` holds the bytes its row of ``expected`` does."""
-            assert got.shape == expected.shape and got.dtype == expected.dtype
-            assert torch.equal(
-                got[inverse.long()].view(torch.uint8),
-                expected[ref_inverse.long()].view(torch.uint8),
-            )
-
-        def validate(got, expected):
-            rows.validator(got[:3], expected[:3])
             for out, ref in zip(got[3:], expected[3:], strict=True):
                 assert (out is None) == (ref is None)
                 if ref is not None:
-                    same_routes(out, got[2], ref, expected[2])
+                    same_routes(out, inverse, ref, ref_inverse)
 
-        return Custom(validate, "the pre-permute's checks, and each route's scales and weight")
+        return Custom(
+            validate,
+            "route permutation, expert segment ownership, and each route's scales and weight",
+        )
 
 
 def _aligned_segments(ends: list[int], alignment: int) -> Iterator[tuple[int, int, int]]:
