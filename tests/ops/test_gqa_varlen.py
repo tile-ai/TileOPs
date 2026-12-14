@@ -1091,8 +1091,8 @@ def test_varlen_one_op_selects_packed_programs_by_call() -> None:
     split by chunk and run as short requests; long requests do neither."""
     op = GQAVarlenFwdOp(is_causal=True)
     calls = (
-        ([1, 1], [3000, 2000], (True, False, True)),
-        ([512, 512], [1024, 2048], (False, True, True)),
+        ([1, 1], [3000, 2000], (True, False, False)),
+        ([512, 512], [1024, 2048], (False, True, False)),
     )
     for q_lens, kv_lens, facts in (*calls, calls[0]):
         workload = GQAVarlenFwdWorkload(2, q_lens, kv_lens, 64, 8, 64, True, -1, -1, torch.bfloat16)

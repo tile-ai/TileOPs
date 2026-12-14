@@ -94,7 +94,7 @@ def _gqa_prefill_varlen_ws_kernel(
     wide=True,
     tail_n=0,
     tail_p=1,
-    cached=False,
+    anchored=False,
 ):
     """A persistent CTA per SM: a TMA producer warp claims work, consumer warpgroups of 64 query
     rows each run it, ``block_m // 64`` of them.
@@ -522,15 +522,15 @@ def _gqa_prefill_varlen_ws_kernel(
         # the softmax, since ptxas moves a release placed after it to the end of the step,
         # unless an anchor holds the release there. Short requests keep the PV beside the
         # softmax of their single warpgroup.
-        anchored = step_wgmma and anchor is not None
-        early_v = step_wgmma and wide and not anchored
+        held = step_wgmma and anchor is not None
+        early_v = step_wgmma and wide and not held
         if early_v:
             T.wait_wgmma(0)
             T.mbarrier_arrive(vfree[svp])
         softmax_step(acc_s, sm, smp, alpha, ss, red)
-        if anchored:
-            # A store here keeps the exponentials ahead of the value wait. A read: no
-            # async-proxy op reads the anchor, so its store needs no proxy fence.
+        if held:
+            # A store here keeps the exponentials ahead of the value wait. Passed as a read:
+            # no async-proxy op reads the anchor, so its store needs no proxy fence.
             T.call_extern("handle", "tileops::value_wait_anchor_slot", T.access_ptr(anchor, "r"))
         if not early_v:
             T.wait_wgmma(0)
@@ -2072,13 +2072,9 @@ def _gqa_prefill_varlen_ws_kernel(
         Ps = T.alloc_shared([wgs, half, block_n], dtype) if shared_p else None
         if shared_p:
             shared = shared + (Ps,)
-        # The anchor pays on long key scans: a call with more keys than queries, unwindowed. A
-        # rotating call keeps the value wait before the softmax: ptxas schedules its anchored
-        # steps slower. Static: the dynamic planner could give the anchor tile_cum's bytes,
-        # which the producer still reads while the consumers store here. No one reads the
-        # stores, so the warpgroups share one slot: two would not fit beside the largest
-        # batch's tile_cum.
-        anchored = step_wgmma and wide and cached and not has_window and not fuse_rope
+        # The value-wait anchor is static: the dynamic planner could give it tile_cum's bytes,
+        # which the producer still reads. No one reads its stores, so the warpgroups share one
+        # slot: two would not fit beside the largest batch's tile_cum.
         anchor = T.alloc_shared([128], accum, scope="shared") if anchored else None
         T.annotate_layout({buf: make_swizzled_layout(buf) for buf in shared})
         q_bar = T.alloc_barrier([32, 32])
@@ -2341,7 +2337,7 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
         wide: bool = True,
         tail_n: int = 0,
         tail_p: int = 1,
-        cached: bool = False,
+        anchored: bool = False,
     ):
         # Three 64-row consumer warpgroups for a wide call of such a head: a score's exponential
         # takes 64 / W of its two products' tensor time at W channels, so at up to 80 channels
@@ -2378,7 +2374,7 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
             wide,
             tail_n,
             tail_p,
-            cached,
+            anchored,
         )
 
     def __init__(self, *args, **kwargs) -> None:
@@ -2441,16 +2437,31 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
         work is mostly wide items that every consumer warpgroup scans."""
         return q.shape[0] * (self.heads // self.heads_kv) >= 2 * self._BLOCK_M * self.batch
 
-    def _program_facts(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
-        """What selects among this geometry's programs on a call: chunking, width, and whether
-        its requests hold more keys than queries."""
-        return (False, self._wide(q), k.shape[0] > q.shape[0])
+    def _anchored(self, q: torch.Tensor, k: torch.Tensor) -> bool:
+        """Whether the call's key steps wait on the value product after the softmax, held
+        there by the value-wait anchor: a wide call of 128-channel steps whose keys outnumber
+        its queries, unwindowed and without fused rope. The anchor pays on such long key scans;
+        ptxas schedules the anchored steps of other calls slower."""
+        return (
+            self.dim == 128
+            and self._BLOCK_N == 128
+            and self._wide(q)
+            and k.shape[0] > q.shape[0]
+            and self.window_size_left < 0
+            and self.window_size_right < 0
+            and not self.fuse_rope
+        )
 
-    def _compile(self, cfg: dict, chunked: bool = False, wide: bool = True, cached: bool = False):
+    def _program_facts(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
+        """What selects among this geometry's programs on a call: chunking, width, and the
+        value-wait anchor."""
+        return (False, self._wide(q), self._anchored(q, k))
+
+    def _compile(self, cfg: dict, chunked: bool = False, wide: bool = True, anchored: bool = False):
         """Return the persistent program for this geometry."""
-        if not chunked and wide and not cached:
+        if not chunked and wide and not anchored:
             return self.kernel
-        return self._make_kernel(chunked=chunked, wide=wide, cached=cached)
+        return self._make_kernel(chunked=chunked, wide=wide, anchored=anchored)
 
 
 class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
@@ -2499,12 +2510,12 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
         """How many of a call's last wide claims may split: half the SMs."""
         return self.build_target.sm_count // 2
 
-    def _make_kernel(self, chunked: bool = False, wide: bool = True, cached: bool = False):
-        return super()._make_kernel(chunked, wide, self._tail_n, self._TAIL_PARTS, cached)
+    def _make_kernel(self, chunked: bool = False, wide: bool = True, anchored: bool = False):
+        return super()._make_kernel(chunked, wide, self._tail_n, self._TAIL_PARTS, anchored)
 
     def _program_facts(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
         """Whether the call may split requests by chunk of keys, whether it is wide, and whether
-        its requests hold more keys than queries. A tile
+        it takes the value-wait anchor. A tile
         holds at most ``_BLOCK_M`` query rows, so a call has at least
         ``q.shape[0] * heads / _BLOCK_M`` unsplit items, and it splits only when they number
         fewer than the SMs."""
@@ -2512,7 +2523,7 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
         return (
             self._splits and q.shape[0] * self.heads < self._BLOCK_M * sms,
             self._wide(q),
-            k.shape[0] > q.shape[0],
+            self._anchored(q, k),
         )
 
     def _split_args(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
