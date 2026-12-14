@@ -24,11 +24,15 @@ template <typename T>
 __device__ __forceinline__ uint32_t pack_f32x2(float lo, float hi) {
   if constexpr (std::is_same_v<T, bfloat16_t>) {
     __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
-    return *reinterpret_cast<uint32_t*>(&v);
+    uint32_t word;
+    __builtin_memcpy(&word, &v, 4);
+    return word;
   } else {
     static_assert(std::is_same_v<T, half_t>, "packs bfloat16_t or half_t");
     __half2 v = __floats2half2_rn(lo, hi);
-    return *reinterpret_cast<uint32_t*>(&v);
+    uint32_t word;
+    __builtin_memcpy(&word, &v, 4);
+    return word;
   }
 }
 

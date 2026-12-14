@@ -150,7 +150,7 @@ def _w4a8_table_kernel(n: int, kg: int, n_rows: int) -> Callable:
 
     @tilelang.jit(
         out_idx=[],
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("w4a8_prefill_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("w4a8_table.h")],
     )
     def _table_func():
         @T.prim_func

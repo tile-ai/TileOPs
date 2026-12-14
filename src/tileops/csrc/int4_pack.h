@@ -1,7 +1,8 @@
 #pragma once
 
 #include <cuda_fp16.h>
-#include <stdint.h>
+
+#include <cstdint>
 
 namespace tileops {
 

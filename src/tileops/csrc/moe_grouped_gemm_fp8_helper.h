@@ -1,10 +1,9 @@
 #pragma once
 
 // WGMMA, promotion and epilogue helpers of the FP8 M-grouped GEMM. The MXFP4
-// M-grouped GEMM also calls the descriptor (moe_fp8_wgmma_desc_lo,
-// kMoeFp8WgmmaDescHi) and row store helpers, so a change to those
-// changes both kernels. The promotion serves tiles whose columns span several
-// ``b`` scale rows.
+// M-grouped GEMM calls its descriptor, WGMMA, promotion and shared-store
+// helpers too, so a change to those changes both kernels. The promotion serves
+// tiles whose columns span several ``b`` scale rows.
 
 #include <cuda.h>
 #include <tl_templates/cuda/common.h>

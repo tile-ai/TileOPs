@@ -1,21 +1,13 @@
 #pragma once
 
 #include <cuda.h>
-#include <cutlass/float8.h>
-#include <tl_templates/cuda/barrier.h>
 #include <tl_templates/cuda/common.h>
 #include <tl_templates/cuda/cuda_fp8.h>
 #include <tl_templates/cuda/instruction/wgmma.h>
 #include <tl_templates/cuda/intrin.h>
+#include <tl_templates/cuda/ldsm.h>
 
 #include <cstring>
-#include <cute/algorithm/gemm.hpp>
-#include <cute/arch/copy_sm75.hpp>
-#include <cute/arch/copy_sm90.hpp>
-#include <cute/arch/mma_sm90.hpp>
-#include <cute/atom/mma_atom.hpp>
-#include <cute/tensor.hpp>
-#include <cutlass/gemm/collective/builders/sm90_common.inl>
 #include <type_traits>
 
 #include "dense_wgmma_helper.h"
@@ -46,6 +38,8 @@ __device__ __forceinline__ void fp8_gemm_1d2d_promote(float* partial,
   }
 }
 
+// One warpgroup's 64 x BlockN f32 accumulator, rounded to bfloat16, into the
+// row-major [64][BlockN] shared tile output_smem with stmatrix.x4.
 template <int BlockN>
 __device__ __forceinline__ void fp8_gemm_raw_acc_stsm_bf16(
     float* accumulator, bfloat16_t* output_smem) {
@@ -53,18 +47,19 @@ __device__ __forceinline__ void fp8_gemm_raw_acc_stsm_bf16(
   int const warp_in_group = (static_cast<int>(threadIdx.x) >> 5) & 3;
 #pragma unroll
   for (int i = 0; i < (BlockN / 2) / 8; ++i) {
-    auto* dst = reinterpret_cast<cute::uint128_t*>(
-        reinterpret_cast<__nv_bfloat16*>(output_smem) +
-        (warp_in_group * 16 + lane % 16) * BlockN + i * 16 + 8 * (lane / 16));
-    cute::SM90_U32x4_STSM_N::copy(
+    tl::ptx_stmatrix_m8n8_x4(
+        output_smem + (warp_in_group * 16 + lane % 16) * BlockN + i * 16 +
+            8 * (lane / 16),
         pack_f32x2<bfloat16_t>(accumulator[i * 8 + 0], accumulator[i * 8 + 1]),
         pack_f32x2<bfloat16_t>(accumulator[i * 8 + 2], accumulator[i * 8 + 3]),
         pack_f32x2<bfloat16_t>(accumulator[i * 8 + 4], accumulator[i * 8 + 5]),
-        pack_f32x2<bfloat16_t>(accumulator[i * 8 + 6], accumulator[i * 8 + 7]),
-        *dst);
+        pack_f32x2<bfloat16_t>(accumulator[i * 8 + 6], accumulator[i * 8 + 7]));
   }
 }
 
+// One warpgroup's 64 x BlockN f32 accumulator, cast to the 16-bit OutT, into
+// output from row m_start, rows at or past shape_m left out, as 4-byte column
+// pairs; a pair with its second column at or past shape_n is not stored.
 template <int BlockN, typename OutT>
 __device__ __forceinline__ void fp8_gemm_raw_acc_store_global_vec2(
     float* accumulator, OutT* output, int leading_dim, int m_start, int n_start,
