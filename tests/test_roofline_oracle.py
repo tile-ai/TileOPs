@@ -601,7 +601,8 @@ class TestBytesOracle:
         }
         assert self._priced(GQAPagedFwdOp(), gqa) == (0, 12)
 
-    def test_topk_select_reads_only_its_windows(self):
+    @pytest.mark.parametrize("with_tail", [False, True])
+    def test_topk_select_reads_only_its_windows(self, with_tail):
         """The manifest rows select from whole rows; a narrower window reads and compares
         only the scores inside it."""
         from tileops.attention import TopKSelectFwdOp
@@ -614,6 +615,7 @@ class TestBytesOracle:
             "starts": starts,
             "ends": ends,
             "offset": 0,
+            "tail": ends.clone() if with_tail else None,
         }
         scores = int((ends - starts).clamp(min=0).sum())
         oracle = _ledger(
@@ -622,7 +624,8 @@ class TestBytesOracle:
             starts=((batch, seq), torch.int32),
             ends=((batch, seq), torch.int32),
             offset=None,
-            indices=((batch, seq, 1, top_k), torch.int32),
+            tail=((batch, seq), torch.int32) if with_tail else None,
+            indices=((batch, seq, 1, top_k + int(with_tail)), torch.int32),
         )
         assert self._priced(TopKSelectFwdOp(top_k), tensors) == (scores, oracle)
 
