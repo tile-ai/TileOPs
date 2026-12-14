@@ -5,7 +5,6 @@ import torch
 from tilelang import language as T
 from tilelang.layout import make_swizzled_layout
 
-from tileops._csrc import csrc_include
 from tileops._kernels.attention.call_spec import (
     FP8LightningIndexerCall,
     FP8LightningIndexerFwdInterface,
@@ -381,7 +380,6 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
 @target_cache(maxsize=32)
 @tilelang.jit(
     pass_configs={
-        tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
         # The roles synchronize by mbarriers; an inserted CTA-wide barrier between the serving
         # warpgroup's loop and the consumers' would deadlock them.
         tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
@@ -391,10 +389,7 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
         # serializes the window loads before the CTA barrier.
         tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
     },
-    compile_flags=[
-        *CUDA_COMPILE_FLAGS,
-        *csrc_include("lightning_indexer_helper.h"),
-    ],
+    compile_flags=list(CUDA_COMPILE_FLAGS),
 )
 def _fp8_lightning_indexer_ws_kernel(
     batch,
@@ -428,19 +423,6 @@ def _fp8_lightning_indexer_ws_kernel(
     seq_len = T.dynamic("seq_len")
     seq_len_kv = T.dynamic("seq_len_kv")
 
-    def acc_layout(thread_offset):
-        """The m64n``rows`` WGMMA accumulator as the PTX arranges it, which the helper reads.
-
-        Row i, column c sits at register 4 (c / 8) + 2 ((i % 16) / 8) + c % 2 of thread
-        32 (i / 16) + 4 (i % 8) + (c % 8) / 2 of the warpgroup starting at *thread_offset*.
-        """
-
-        def forward_fn(i, c):
-            thread = thread_offset + (i // 16) * 32 + (i % 8) * 4 + (c % 8) // 2
-            return thread, (c // 8) * 4 + ((i % 16) // 8) * 2 + c % 2
-
-        return tilelang.layout.Fragment([block_n, rows], forward_fn=forward_fn)
-
     @T.macro
     def consumer(
         wg,
@@ -463,24 +445,34 @@ def _fp8_lightning_indexer_ws_kernel(
     ):
         """Score tiles wg, wg + 2, ... of this CTA's computed range and store them."""
         T.set_max_nreg(consumer_regs, 1)
-        acc = T.alloc_fragment([block_n, rows], accum)
-        T.annotate_layout({acc: acc_layout(128 * wg)})
-        # Half the head weight of each accumulator column this thread holds: column
-        # 8 j + 2 (t % 4) + i at 2 j + i.
+        # The m64n``rows`` WGMMA accumulator: element 4 j + 2 h + i of thread t is key row
+        # 16 (t / 32) + (t % 32) / 4 + 8 h, query-head column 8 j + 2 (t % 4) + i.
+        acc = T.alloc_local([rows // 2], accum)
+        # Half the head weight of each accumulator column this thread holds, at 2 j + i. The
+        # kernel builds without fast math, so a normal weight's subnormal half is kept.
         wt = T.alloc_local([rows // 4], accum)
+        # A thread holding fewer than 16 sums splits each over two FMA chains.
+        chains = 2 if block_q < 8 else 1
+        sums = T.alloc_local([2 * block_q * chains], accum)
+        half = T.alloc_local([block_q], accum)
+        logit = T.alloc_local([block_q // 2], accum)
         t = tx % 128
         for j in T.unroll(rows // 8):
             for i in T.unroll(2):
                 col = 8 * j + 2 * (t % 4) + i
                 query = T.min(s0 + col // heads, seq_len - 1)
-                wt[2 * j + i] = T.call_extern(
-                    "float32", "tileops::indexer_half_weight", Weights[query, col % heads]
-                )
+                wt[2 * j + i] = Weights[query, col % heads] * 0.5
         # The offset of this thread's first stored logit at the walk's first key: query
-        # (t % 4) / 2 at tile row 16 (t / 32) + (t % 32) / 4 + 8 (t % 2), the row the helper
-        # derives from t; a tile adds its first key.
+        # (t % 4) / 2 at tile row 16 (t / 32) + (t % 32) / 4 + 8 (t % 2); a tile adds its first
+        # key, each next stored logit two queries.
         row = 16 * (t // 32) + (t % 32) // 4 + 8 * (t % 2)
         off = T.alloc_var("int64", init=T.Cast("int64", s0 + (t % 4) // 2) * seq_len_kv + row)
+        out = T.make_tensor_from_addr(
+            T.access_ptr(Logits[b, 0, 0], "w"), (seq_len * seq_len_kv,), accum
+        )
+        # Ks and Qs tiles are K-major with an ``index_dim``-byte swizzle: 128B is layout 1,
+        # 64B layout 2; 8 rows lie ``index_dim * 8`` bytes apart.
+        swizzle = 1 if index_dim == 128 else 2
         if count > 0:
             T.mbarrier_wait_parity(q_full[0], 0)
         mine = T.ceildiv(count - wg, 2)
@@ -491,7 +483,45 @@ def _fp8_lightning_indexer_ws_kernel(
                 if jj < mine:
                     stage = wg + 2 * u
                     T.mbarrier_wait_parity(k_full[stage], jj2 % 2)
-                    T.wgmma_gemm(Ks[stage, :, :], Qs, acc, transpose_B=True, clear_accum=True)
+                    with T.sblock("score"):
+                        T.reads()
+                        T.writes()
+                        T.sblock_attr({"lexical_alloc_scope": 1})
+                        desc_k = T.alloc_wgmma_desc()
+                        desc_q = T.alloc_wgmma_desc()
+                        T.initialize_wgmma_descriptor(
+                            desc_k,
+                            T.access_ptr(Ks[stage, 0, 0], "r", extent=block_n * index_dim),
+                            swizzle,
+                            1,
+                            index_dim // 2,
+                        )
+                        T.initialize_wgmma_descriptor(
+                            desc_q, T.access_ptr(Qs, "r"), swizzle, 1, index_dim // 2
+                        )
+                        T.warpgroup_fence_operand(acc, num_regs=rows // 2)
+                        T.warpgroup_arrive()
+                        for ki in T.unroll(index_dim // 32):
+                            T.ptx_wgmma_ss(
+                                accum,
+                                f"m64n{rows}k32",
+                                True,
+                                True,
+                                "e4m3",
+                                "e4m3",
+                                "fp32",
+                                desc_k.data,
+                                ki * 2,
+                                desc_q.data,
+                                ki * 2,
+                                acc.data,
+                                0,
+                                T.Select(ki > 0, 1, 0),
+                                1,
+                                1,
+                            )
+                        T.warpgroup_commit_batch()
+                        T.warpgroup_fence_operand(acc, num_regs=rows // 2)
                     # The signs of this thread's two key rows, read while the WGMMA runs: the
                     # head sums start on the accumulator as soon as it lands.
                     sgn0 = T.alloc_var(accum, init=1.0)
@@ -500,30 +530,65 @@ def _fp8_lightning_indexer_ws_kernel(
                         row0 = row - 8 * (t % 2)  # the thread's rows: row0 and row0 + 8
                         sgn0 = T.if_then_else(Ss[stage, row0] < 0, -1.0, 1.0)
                         sgn1 = T.if_then_else(Ss[stage, row0 + 8] < 0, -1.0, 1.0)
+                    k0 = T.alloc_var("int32", init=(c0 + wg + 2 * jj) * block_n)
+                    interior = T.alloc_var("bool", init=k0 >= in_lo and k0 + block_n <= in_hi)
                     T.wait_wgmma(0)
                     # The tile's last read of the stage is the scale of this thread's row: the
                     # stage goes back to the producer before the epilogue.
                     key_scale = T.alloc_var(accum, init=Ss[stage, row])
                     T.mbarrier_arrive(k_free[stage])
-                    k0 = T.alloc_var("int32", init=(c0 + wg + 2 * jj) * block_n)
-                    T.call_extern(
-                        "handle",
-                        f"tileops::indexer_tile_epilogue<{heads}, {block_q}, {str(clean_logits).lower()}>",
-                        T.address_of(acc[0, 0]),
-                        T.address_of(wt[0]),
-                        sgn0,
-                        sgn1,
-                        key_scale,
-                        T.address_of(Logits[b, 0, 0]),
-                        off,
-                        s0,
-                        k0,
-                        seq_len,
-                        seq_len_kv,
-                        T.address_of(Win[0, 0]),
-                        k0 >= in_lo and k0 + block_n <= in_hi,
-                        t,
-                    )
+                    # A logit is the head sum of relu(score * key_scale) * weight. With sgn the
+                    # sign of the key scale, that is key_scale times the head sum of
+                    # (score + sgn |score|) * weight / 2; sum 2 q + h is query q at row half h.
+                    for q in T.unroll(block_q):
+                        for h in T.unroll(2):
+                            sgn = T.if_then_else(h == 0, sgn0, sgn1)
+                            for c in T.unroll(chains):
+                                sums[(2 * q + h) * chains + c] = 0.0
+                            for jq in T.unroll(heads // 8):
+                                for i in T.unroll(2):
+                                    j = q * (heads // 8) + jq
+                                    x = acc[4 * j + 2 * h + i]
+                                    s = (2 * q + h) * chains + i % chains
+                                    sums[s] = (T.abs(x) * sgn + x) * wt[2 * j + i] + sums[s]
+                            if chains == 2:
+                                sums[2 * (2 * q + h)] += sums[2 * (2 * q + h) + 1]
+                    # The four lanes that share a row reduce-scatter its sums over lane bits 1
+                    # then 0: sum 4 m + t % 4, query 2 m + (t % 4) / 2 at row half t % 2, stays
+                    # with lane t.
+                    up = t % 4 >= 2
+                    for m in T.unroll(block_q // 2):
+                        for p in T.unroll(2):
+                            lo_v = sums[(4 * m + p) * chains]
+                            up_v = sums[(4 * m + 2 + p) * chains]
+                            half[2 * m + p] = T.if_then_else(up, up_v, lo_v) + T.shfl_xor(
+                                T.if_then_else(up, lo_v, up_v), 2
+                            )
+                    odd = t % 2 == 1
+                    for m in T.unroll(block_q // 2):
+                        logit[m] = key_scale * (
+                            T.if_then_else(odd, half[2 * m + 1], half[2 * m])
+                            + T.shfl_xor(T.if_then_else(odd, half[2 * m], half[2 * m + 1]), 1)
+                        )
+                    # Logit m is query 2 m + (t % 4) / 2 at row ``row``, two queries past the
+                    # previous one. A row past seq_len gets an address but no store.
+                    if interior:
+                        for m in T.unroll(block_q // 2):
+                            out[off + k0 + T.Cast("int64", 2 * m) * seq_len_kv] = logit[m]
+                    else:
+                        for m in T.unroll(block_q // 2):
+                            q = 2 * m + (t % 4) // 2
+                            key = k0 + row
+                            if key < seq_len_kv and s0 + q < seq_len:
+                                out[off + k0 + T.Cast("int64", 2 * m) * seq_len_kv] = (
+                                    T.if_then_else(
+                                        key < Win[0, q] or key >= Win[1, q],
+                                        -T.infinity(accum),
+                                        logit[m],
+                                    )
+                                    if clean_logits
+                                    else logit[m]
+                                )
 
     @T.prim_func
     def main(
