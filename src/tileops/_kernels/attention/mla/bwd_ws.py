@@ -9,12 +9,12 @@ from collections.abc import Callable
 import tilelang
 import tilelang.language as T
 import torch
+from tilelang import tvm
 from tilelang.layout import (
     make_quarter_bank_swizzled_layout,
     make_swizzled_layout,
 )
 
-from tileops._csrc import csrc_include
 from tileops._kernels.attention.call_spec import (
     ATTENTION_DTYPES,
     MLABwdCall,
@@ -112,7 +112,9 @@ def _bwd_ws_kernel(
     key length rides in ``cu_seqlens_kv``), ``0`` for a packed call."""
     accum = "float32"
     scale_log2 = scale * LOG2E
-    wgmma_dtype = "tl::DataType::kBFloat16" if dtype == "bfloat16" else "tl::DataType::kFloat16"
+    mma_dtype = "bf16" if dtype == "bfloat16" else "fp16"
+    stmatrix = tvm.ir.Op.get("tl.ptx_stmatrix")
+    pack = tvm.ir.Op.get("tl.pack_b16")
     hn = block_n // 2  # keys per consumer warpgroup
     c0, c1 = dq_split, dim_qk - dq_split  # dQ columns of consumer warpgroups 0 and 1
     tile = block_m * dim_qk
@@ -130,10 +132,7 @@ def _bwd_ws_kernel(
             # reports the register-order dQ stores as races.
             tilelang.PassConfigKey.TL_DISABLE_DATA_RACE_CHECK: True,
         },
-        compile_flags=[
-            *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("mla_bwd_wgmma.h"),
-        ],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _bwd_ws_func() -> Callable:
         total_q = T.dynamic("total_q")
@@ -143,7 +142,7 @@ def _bwd_ws_kernel(
 
         def acc_element(r, t):
             """``(row, column)`` of register ``r`` of warpgroup thread ``t`` in a ``rows x hn``
-            m64 WGMMA accumulator, the registers the n48 helpers write: each 64 rows hold
+            m64 WGMMA accumulator, the registers the n48 WGMMAs write: each 64 rows hold
             ``hn // 2`` registers a thread, four a column octet."""
             half = hn // 2
             row = r // half * 64 + t // 32 * 16 + r % 4 // 2 * 8 + t % 32 // 4
@@ -270,6 +269,104 @@ def _bwd_ws_kernel(
                     ti = ti + 1
 
         @T.macro
+        def wgmma_nt_x48(acc, a, b, k_dim):
+            """``acc[64 x 48] = A[64 x K] B[48 x K]^T``: one n48 WGMMA per 16 of K. ``a`` and ``b``
+            are K-major tiles of ``block_m`` and ``hn`` rows with 128-byte swizzle, whose
+            64-column atoms lie ``rows * 128`` bytes apart."""
+            with T.sblock("wgmma_nt"):
+                T.reads()
+                T.writes()
+                T.sblock_attr({"lexical_alloc_scope": 1})
+                desc_a = T.alloc_wgmma_desc()
+                desc_b = T.alloc_wgmma_desc()
+                T.initialize_wgmma_descriptor(desc_a, T.access_ptr(a, "r"), 1, 1, 64)
+                T.initialize_wgmma_descriptor(desc_b, T.access_ptr(b, "r"), 1, 1, 64)
+                T.warpgroup_fence_operand(acc, num_regs=24)
+                T.warpgroup_arrive()
+                for ki in T.unroll(k_dim // 16):
+                    T.ptx_wgmma_ss(
+                        accum,
+                        "m64n48k16",
+                        True,
+                        True,
+                        mma_dtype,
+                        mma_dtype,
+                        "fp32",
+                        desc_a.data,
+                        ki // 4 * block_m * 8 + ki % 4 * 2,
+                        desc_b.data,
+                        ki // 4 * hn * 8 + ki % 4 * 2,
+                        acc.data,
+                        0,
+                        T.Select(ki > 0, 1, 0),
+                        1,
+                        1,
+                    )
+                T.warpgroup_commit_batch()
+                T.warpgroup_fence_operand(acc, num_regs=24)
+
+        @T.macro
+        def wgmma_tn_x48(acc, a, b, m_dim):
+            """``acc[M x 48] += A[64 x M]^T B[64 x 48]``: ``a`` is a 64-row tile with 128-byte
+            swizzle read M-major, ``b`` a 64 x 48 tile with 32-byte swizzle read N-major; 24
+            accumulator registers per 64 of M."""
+            with T.sblock("wgmma_tn"):
+                T.reads()
+                T.writes()
+                T.sblock_attr({"lexical_alloc_scope": 1})
+                desc_a = T.alloc_wgmma_desc()
+                desc_b = T.alloc_wgmma_desc()
+                T.initialize_wgmma_descriptor(desc_a, T.access_ptr(a, "r"), 1, 512, 64)
+                T.initialize_wgmma_descriptor(desc_b, T.access_ptr(b, "r"), 3, 128, 16)
+                T.warpgroup_fence_operand(acc, num_regs=m_dim // 64 * 24)
+                T.warpgroup_arrive()
+                for mi in T.unroll(m_dim // 64):
+                    for ki in T.unroll(4):
+                        T.ptx_wgmma_ss(
+                            accum,
+                            "m64n48k16",
+                            False,
+                            False,
+                            mma_dtype,
+                            mma_dtype,
+                            "fp32",
+                            desc_a.data,
+                            mi * 512 + ki * 128,
+                            desc_b.data,
+                            ki * 32,
+                            acc.data,
+                            mi * 24,
+                            1,
+                            1,
+                            1,
+                        )
+                T.warpgroup_commit_batch()
+                T.warpgroup_fence_operand(acc, num_regs=m_dim // 64 * 24)
+
+        @T.macro
+        def stsm_64x48(acc, acc16, tile, w, t):
+            """Store warpgroup thread ``t``'s part of a 64 x 48 n48 accumulator into ``tile[w]``,
+            one stmatrix.x4 per 16 x 16 block: its register quads are the block's 8 x 8
+            matrices."""
+            for r in T.unroll(12):
+                for v in T.vectorized(2):
+                    acc16[r * 2 + v] = T.cast(acc[r * 2 + v], dtype)
+            lane = t % 32
+            row = t // 32 * 16 + lane // 8 % 2 * 8 + lane % 8
+            for c in T.unroll(3):
+                T.call_intrin(
+                    "handle",
+                    stmatrix,
+                    0,
+                    4,
+                    T.access_ptr(tile[w, row, c * 16 + lane // 16 * 8], "w", extent=8),
+                    T.call_intrin("uint32", pack, acc16[c * 8], acc16[c * 8 + 1]),
+                    T.call_intrin("uint32", pack, acc16[c * 8 + 2], acc16[c * 8 + 3]),
+                    T.call_intrin("uint32", pack, acc16[c * 8 + 4], acc16[c * 8 + 5]),
+                    T.call_intrin("uint32", pack, acc16[c * 8 + 6], acc16[c * 8 + 7]),
+                )
+
+        @T.macro
         def ep_chunk(w, ep_s, acc, col0, mul, out, row0, len_kv, key0, h):
             """Stage 64 columns of a transposed accumulator as rows and store them."""
             t = T.get_thread_binding() - 128 * (w + 1)
@@ -332,14 +429,16 @@ def _bwd_ws_kernel(
             dp = T.alloc_local([block_m * hn // 128], accum)
             dvt = T.alloc_local([dim_v * hn // 128], accum)
             dkt = T.alloc_local([dim_qk * hn // 128], accum)
+            acc16 = T.alloc_local([block_m * hn // 128], dtype)
             dq_f = T.alloc_fragment([block_m, 64], accum)
             dq_g = T.alloc_fragment([block_m, 64], accum)
-            first = 128 * (w + 1)
-            tid = T.get_thread_binding() - first
+            tid = T.get_thread_binding() - 128 * (w + 1)
             ti = T.alloc_var("int32", init=0)
             g = T.alloc_var("int32", init=0)
             run = T.alloc_var("int32", init=1)
             dec = T.alloc_local([3], "int32")
+            # Fence the prologue's shared writes once, so no key step starts with a fence.
+            T.fence_proxy_async()
             while run == 1:
                 T.barrier_wait(tile_full[ti & 1], (ti >> 1) & 1)
                 t = T.alloc_var("int32")
@@ -365,23 +464,9 @@ def _bwd_ws_kernel(
                         phase = (g >> 1) & 1
                         q0 = n * block_m
                         T.barrier_wait(q_full[slot], phase)
-                        T.call_extern(
-                            "handle",
-                            f"tileops::mla_wgmma_nt_x48<{wgmma_dtype}, 192, 64, 48>",
-                            s.data,
-                            T.address_of(q_s[slot, 0, 0]),
-                            T.address_of(k_s[w, 0, 0]),
-                            0,
-                        )
+                        wgmma_nt_x48(s, q_s[slot, 0, 0], k_s[w, 0, 0], dim_qk)
                         T.barrier_wait(do_full[slot], phase)
-                        T.call_extern(
-                            "handle",
-                            f"tileops::mla_wgmma_nt_x48<{wgmma_dtype}, 128, 64, 48>",
-                            dp.data,
-                            T.address_of(do_s[slot, 0, 0]),
-                            T.address_of(v_s[w, 0, 0]),
-                            0,
-                        )
+                        wgmma_nt_x48(dp, do_s[slot, 0, 0], v_s[w, 0, 0], dim_v)
                         T.wait_wgmma(1)
                         T.warpgroup_fence_operand(s, num_regs=24)
                         for r in T.unroll(block_m * hn // 128):
@@ -402,30 +487,12 @@ def _bwd_ws_kernel(
                         for r in T.unroll(block_m * hn // 128):
                             i, _ = acc_element(r, tid)
                             dp[r] = s[r] * (dp[r] - dl_s[slot, i])
-                        T.call_extern(
-                            "handle",
-                            "tileops::mla_bwd_stsm_64x48",
-                            s.data,
-                            T.address_of(p_s[w, 0, 0]),
-                            T.get_thread_binding() - first,
-                        )
-                        T.call_extern(
-                            "handle",
-                            "tileops::mla_bwd_stsm_64x48",
-                            dp.data,
-                            T.address_of(ds_s[w, 0, 0]),
-                            T.get_thread_binding() - first,
-                        )
+                        stsm_64x48(s, acc16, p_s, w, tid)
+                        stsm_64x48(dp, acc16, ds_s, w, tid)
                         T.fence_proxy_async()
                         T.sync_threads(barrier_id=3 + w, arrive_count=128)
                         T.barrier_arrive(ds_ready[w])
-                        T.call_extern(
-                            "handle",
-                            f"tileops::mla_wgmma_tn_x48<{wgmma_dtype}, 128>",
-                            dvt.data,
-                            T.address_of(do_s[slot, 0, 0]),
-                            T.address_of(p_s[w, 0, 0]),
-                        )
+                        wgmma_tn_x48(dvt, do_s[slot, 0, 0], p_s[w, 0, 0], dim_v)
                         T.barrier_wait(ds_ready[1 - w], g & 1)
                         if w == 0:
                             # Warpgroup 0's 128 columns as two 64-column atoms of K.
@@ -470,13 +537,7 @@ def _bwd_ws_kernel(
                                 policy=T.GemmWarpPolicy.FullRow,
                             )
                         # dK runs while dQ is staged.
-                        T.call_extern(
-                            "handle",
-                            f"tileops::mla_wgmma_tn_x48<{wgmma_dtype}, 192>",
-                            dkt.data,
-                            T.address_of(q_s[slot, 0, 0]),
-                            T.address_of(ds_s[w, 0, 0]),
-                        )
+                        wgmma_tn_x48(dkt, q_s[slot, 0, 0], ds_s[w, 0, 0], dim_qk)
                         T.wait_wgmma(1)
                         T.warpgroup_fence_operand(dvt, num_regs=48)
                         T.warpgroup_fence_operand(dq_f, num_regs=32)
@@ -759,7 +820,7 @@ class _MLABwdWSKernelBase(_MLABwdBase):
 
     @classmethod
     def refusal(cls, call: MLABwdCall) -> str | None:
-        # mla_bwd_wgmma.h instantiates its WGMMAs for this head only.
+        # The kernel's WGMMAs are laid out for this head only.
         if (call.dim_qk, call.dim_v) != (192, 128):
             return (
                 "serves dim_qk 192 and dim_v 128, the decompressed MLA head, got "
@@ -776,8 +837,8 @@ class _MLABwdWSKernelBase(_MLABwdBase):
         # [next tile, CTAs retired]; the kernel returns both to zero.
         self.sched = torch.zeros(2, dtype=torch.int32, device=self._build_device)
 
-    # Fixed by mla_bwd_wgmma.h, not tunable: its WGMMAs are m64 n48, two consumer
-    # warpgroups of 48 keys make the 96-key tile, and its dQ register order gives
+    # Fixed by the kernel's WGMMAs, not tunable: they are m64 n48, two consumer
+    # warpgroups of 48 keys make the 96-key tile, and their dQ register order gives
     # warpgroup 0 the first 128 dQ columns (two 64-column atoms of K).
     _BLOCK_M, _BLOCK_N, _DQ_SPLIT = 64, 96, 128
 
