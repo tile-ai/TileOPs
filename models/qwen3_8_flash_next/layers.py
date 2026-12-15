@@ -419,6 +419,9 @@ class DecoderLayer:
         self.attn_residual = GatedResidual(cfg)
         self.mlp_residual = GatedResidual(cfg)
         self.mlp = MoE(cfg)
+        # Packing requires equal routed and shared widths. Limit the switch to the
+        # Flash-Next (D, F, K) we benchmarked and checked bitwise against ordinary
+        # decode. Other shapes keep the original path even if the kernel accepts them.
         self.pack_experts = (
             pack_experts
             and cfg.hidden_size == 2560
