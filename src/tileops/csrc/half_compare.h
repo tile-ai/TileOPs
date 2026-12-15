@@ -26,7 +26,9 @@ __device__ __forceinline__ bool ne_unordered(cutlass::bfloat16_t a,
 // NaN, and ne answers true.
 template <typename H2>
 __device__ __forceinline__ H2 lanes_of(unsigned word) {
-  return *reinterpret_cast<const H2*>(&word);
+  H2 lanes;
+  __builtin_memcpy(&lanes, &word, 4);
+  return lanes;
 }
 
 template <typename H2>

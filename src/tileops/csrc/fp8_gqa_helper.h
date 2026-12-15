@@ -16,6 +16,8 @@
 #include <cutlass/gemm/collective/builders/sm90_common.inl>
 #include <type_traits>
 
+#include "approx_math.h"
+
 namespace tileops {
 namespace fp8_gqa_detail {
 
@@ -219,11 +221,7 @@ __device__ __forceinline__ void fp8_apply_softcap_raw_acc_64x224(
     float* acc_s, float score_to_cap) {
 #pragma unroll
   for (int i = 0; i < 112; ++i) {
-    float capped;
-    asm("tanh.approx.f32 %0, %1;"
-        : "=f"(capped)
-        : "f"(acc_s[i] * score_to_cap));
-    acc_s[i] = capped;
+    acc_s[i] = approx_tanh(acc_s[i] * score_to_cap);
   }
 }
 __device__ __forceinline__ void fp8_producer_barrier_128() {

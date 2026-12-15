@@ -4,6 +4,7 @@
 #include <tl_templates/cuda/cuda_fp8.h>
 #include <tl_templates/cuda/instruction/wgmma.h>
 #include <tl_templates/cuda/intrin.h>
+#include <tl_templates/cuda/ldsm.h>
 
 #include "pack.h"
 
@@ -92,15 +93,11 @@ __device__ __forceinline__ void dense_load_a_64x64(const T* a_smem,
                                                    uint32_t* a) {
   const int lane = threadIdx.x & 31;
   const int row = ((threadIdx.x >> 5) & 3) * 16 + (lane & 15);
-  const uint32_t base = smem_ptr_to_uint(a_smem) + row * 128;
+  const char* base = reinterpret_cast<const char*>(a_smem) + row * 128;
 #pragma unroll
   for (int ki = 0; ki < 4; ++ki) {
     const int chunk = 2 * ki + (lane >> 4);
-    asm volatile(
-        "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
-        : "=r"(a[4 * ki]), "=r"(a[4 * ki + 1]), "=r"(a[4 * ki + 2]),
-          "=r"(a[4 * ki + 3])
-        : "r"(base + ((chunk ^ (row & 7)) << 4)));
+    tl::ptx_ldmatrix_x4(base + ((chunk ^ (row & 7)) << 4), a + 4 * ki);
   }
 }
 
@@ -133,17 +130,16 @@ __device__ __forceinline__ void dense_store_trans_64(const float* acc, T* smem,
                                                      int t0) {
   const int lane = threadIdx.x & 31;
   const int warp = (threadIdx.x >> 5) & 3;
-  const uint32_t base = smem_ptr_to_uint(smem);
+  char* base = reinterpret_cast<char*>(smem);
 #pragma unroll
   for (int g = 0; g < Cols / 8; g += 2) {
     const int row = 8 * (g + (lane >> 4)) + (lane & 7);
     const int unit = (2 * warp + ((lane >> 3) & 1)) ^ (row & 7);
     const float* v = acc + 4 * (t0 + g);
-    asm volatile(
-        "stmatrix.sync.aligned.x4.trans.m8n8.shared.b16 [%0], {%1, %2, %3, "
-        "%4};\n" ::"r"(base + row * 128 + unit * 16),
-        "r"(pack_f32x2<T>(v[0], v[1])), "r"(pack_f32x2<T>(v[2], v[3])),
-        "r"(pack_f32x2<T>(v[4], v[5])), "r"(pack_f32x2<T>(v[6], v[7])));
+    tl::ptx_stmatrix_m8n8_x4_trans(
+        base + row * 128 + unit * 16, pack_f32x2<T>(v[0], v[1]),
+        pack_f32x2<T>(v[2], v[3]), pack_f32x2<T>(v[4], v[5]),
+        pack_f32x2<T>(v[6], v[7]));
   }
 }
 

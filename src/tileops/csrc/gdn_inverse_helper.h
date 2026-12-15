@@ -43,11 +43,15 @@ __device__ __forceinline__ int gdn_swizzle(int row, int col) {
 }
 
 __device__ __forceinline__ float2 gdn_unpack_half(uint32_t x) {
-  return __half22float2(*reinterpret_cast<__half2*>(&x));
+  __half2 h;
+  __builtin_memcpy(&h, &x, 4);
+  return __half22float2(h);
 }
 
 __device__ __forceinline__ float2 gdn_unpack(uint32_t x, bfloat16_t*) {
-  return __bfloat1622float2(*reinterpret_cast<__nv_bfloat162*>(&x));
+  __nv_bfloat162 b;
+  __builtin_memcpy(&b, &x, 4);
+  return __bfloat1622float2(b);
 }
 
 __device__ __forceinline__ float2 gdn_unpack(uint32_t x, half_t*) {
@@ -191,7 +195,8 @@ __device__ __forceinline__ int gdn_opaque(int tx) {
 }
 
 __device__ __forceinline__ void gdn_group_sync(int barrier_id) {
-  asm volatile("bar.sync %0, %1;\n" ::"r"(barrier_id), "n"(kGdnGroupThreads));
+  asm volatile("bar.sync %0, %1;\n" ::"r"(barrier_id), "n"(kGdnGroupThreads)
+               : "memory");
 }
 
 // Xd = (I + D)^-1 for a warp's 16 x 16 strictly lower block D, exact since D^16

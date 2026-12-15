@@ -1,9 +1,10 @@
 #pragma once
 
-// Stores of a warpgroup's WGMMA accumulator straight to global memory.
-// TileLang's fragment-to-global copy stores each thread's column pairs as
-// 4-byte writes; exchanging values within each quad of lanes lets every lane
-// store 16 contiguous bytes instead.
+// Stores of a WGMMA accumulator: a warpgroup's f32 rows straight to global
+// memory, and a warp's 16-bit slice to a swizzled shared tile. TileLang's
+// fragment-to-global copy stores each thread's column pairs as 4-byte writes;
+// exchanging values within each quad of lanes lets every lane store 16
+// contiguous bytes instead.
 
 #include "pack.h"
 

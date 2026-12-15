@@ -1,8 +1,12 @@
 #pragma once
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #include <tl_templates/cuda/common.h>
+
+#include <cstdint>
+#include <type_traits>
 
 namespace tileops {
 
@@ -11,13 +15,15 @@ namespace tileops {
 template <typename OutT>
 __device__ __forceinline__ uint32_t fp8x2_to_wide(__nv_fp8x2_storage_t bytes) {
   __half2_raw const f16 = __nv_cvt_fp8x2_to_halfraw2(bytes, __NV_E4M3);
+  uint32_t word;
   if constexpr (std::is_same_v<OutT, half_t>) {
-    return *reinterpret_cast<const uint32_t*>(&f16);
+    __builtin_memcpy(&word, &f16, 4);
   } else {
-    __nv_bfloat162 const bf = __float22bfloat162_rn(
-        __half22float2(*reinterpret_cast<const __half2*>(&f16)));
-    return *reinterpret_cast<const uint32_t*>(&bf);
+    __nv_bfloat162 const bf =
+        __float22bfloat162_rn(__half22float2(__half2(f16)));
+    __builtin_memcpy(&word, &bf, 4);
   }
+  return word;
 }
 
 // Convert the 16 e4m3 bytes of `raw` and store them as 16-byte chunks

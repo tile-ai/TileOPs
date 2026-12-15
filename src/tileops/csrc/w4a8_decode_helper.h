@@ -257,14 +257,16 @@ __device__ __forceinline__ void w4a8_store_staged(const float (&v)[NT / 2],
   __nv_bfloat16* out = static_cast<__nv_bfloat16*>(out_);
   __nv_bfloat16* stage = static_cast<__nv_bfloat16*>(stage_);
   const int tw = threadIdx.x % kW4a8WarpgroupThreads, t = threadIdx.x % 4;
-  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kW4a8WarpgroupThreads));
+  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kW4a8WarpgroupThreads)
+               : "memory");
 #pragma unroll
   for (int c = 0; c < NT / 2; ++c) {
     const int tok = (c >> 2) * 8 + 2 * t + (c & 1);
     stage[tok * STRIDE + rl0 + 8 * ((c >> 1) & 1)] =
         __float2bfloat16_rn(v[c] * ((c & 2) ? ch1 : ch0) * as_s[tok]);
   }
-  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kW4a8WarpgroupThreads));
+  asm volatile("bar.sync %0, %1;" ::"r"(bar_id), "n"(kW4a8WarpgroupThreads)
+               : "memory");
   for (int j = tw; j < NT * kPieces; j += kW4a8WarpgroupThreads) {
     const int tok = j / kPieces, piece = j % kPieces;
     if (tok < M && row0 + piece * kPieceRows < N)
