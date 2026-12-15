@@ -451,7 +451,8 @@ def _fp8_lightning_indexer_ws_kernel(
         # Half the head weight of each accumulator column this thread holds, at 2 j + i. The
         # kernel builds without fast math, so a normal weight's subnormal half is kept.
         wt = T.alloc_local([rows // 4], accum)
-        # A thread holding fewer than 16 sums splits each over two FMA chains.
+        # A thread holding fewer than 16 sums splits each over two FMA chains, so at least
+        # 16 FFMA chains run at once.
         chains = 2 if block_q < 8 else 1
         sums = T.alloc_local([2 * block_q * chains], accum)
         half = T.alloc_local([block_q], accum)
