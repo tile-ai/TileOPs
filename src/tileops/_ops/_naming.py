@@ -60,7 +60,7 @@ _BY_LENGTH = sorted(ABBREVIATIONS, key=len, reverse=True)
 
 def operator_name(family: str, class_name: str) -> str:
     """``("norm", "RMSNormFwdOp")`` -> ``"norm_rms_norm_fwd"``; a class whose own name already
-    opens with the family, such as ``MoEPrePermuteFwdOp``, names it once.
+    opens with the family, such as ``MoEPrePermuteWithScalesFwdOp``, names it once.
 
     An abbreviation in `ABBREVIATIONS` stays one word.
     """

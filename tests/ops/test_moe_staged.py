@@ -31,7 +31,6 @@ from tileops._ops.moe import (
     MaskedLayoutSpec,
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,
-    MoEPrePermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
     RoutingEpilogueSpec,
 )
@@ -45,7 +44,6 @@ from workloads.moe import (
     MoEGroupedGEMMWorkload,
     MoEPostPermuteWorkload,
     MoEPrePermuteWithScalesWorkload,
-    MoEPrePermuteWorkload,
     post_permute_verification,
 )
 from workloads.numerics import assert_normalized_error, compare_outputs
@@ -86,7 +84,9 @@ def test_layout_presets_expose_only_supported_semantics() -> None:
 def test_aligned_pre_permute_capacity_is_a_gemm_legal_row_extent() -> None:
     """Worst-case padding capacity still satisfies the aligned GEMM contract."""
     alignment = 128
-    op = MoEPrePermuteFwdOp(ContiguousLayoutSpec.aligned_per_row(alignment), num_local_experts=16)
+    op = MoEPrePermuteWithScalesFwdOp(
+        ContiguousLayoutSpec.aligned_per_row(alignment), num_local_experts=16
+    )
     shapes = op._infer_output_shapes(
         (256, 2048), (256, 2), dtypes={"hidden_states": torch.bfloat16}
     )
@@ -217,8 +217,8 @@ def test_staged_tight_pre_post_round_trip(dtype: torch.dtype) -> None:
     weights = torch.rand(tokens, top_k, dtype=torch.float32, device=run_device())
     layout = ContiguousLayoutSpec.tight_physical_psum()
 
-    pre = MoEPrePermuteFwdOp(layout, num_local_experts=experts)
-    expert_input, metadata, inverse = pre(x, local_ids)
+    pre = MoEPrePermuteWithScalesFwdOp(layout, num_local_experts=experts)
+    expert_input, metadata, inverse = pre(x, local_ids)[:3]
     assert expert_input.shape == (tokens * top_k, hidden)
     assert metadata.shape == (experts,)
     assert inverse.shape == (tokens * top_k,)
@@ -269,9 +269,9 @@ def test_staged_tight_optimized_shapes_round_trip(
     )
     weights = torch.rand(tokens, top_k, dtype=torch.float32, device=run_device())
     layout = ContiguousLayoutSpec.tight_physical_psum()
-    pre = MoEPrePermuteFwdOp(layout, num_local_experts=experts)
+    pre = MoEPrePermuteWithScalesFwdOp(layout, num_local_experts=experts)
 
-    expert_input, physical_ends, inverse = pre(x, local_ids)
+    expert_input, physical_ends, inverse = pre(x, local_ids)[:3]
 
     token_rows = torch.arange(tokens * top_k, device=run_device()) // top_k
     assert torch.equal(expert_input[inverse.long()], x[token_rows])
@@ -400,14 +400,14 @@ def test_moe_pre_permute_with_scales_graph_replay() -> None:
 
 
 @pytest.mark.sm90
-@pytest.mark.cuda_graph(op="MoEPrePermuteFwdOp")
+@pytest.mark.cuda_graph(op="MoEPrePermuteWithScalesFwdOp")
 @pytest.mark.smoke
 def test_moe_pre_permute_graph_replay() -> None:
-    """DeepSeek-V4-Flash's decode call, replayed on a token whose routes regroup, several to one
-    expert."""
+    """DeepSeek-V4-Flash's decode call without scales or weights, replayed on a token whose
+    routes regroup, several to one expert."""
     regrouped = [[200, 7, 200, 31, 7, 200]]
     call = manifest_call(
-        "MoEPrePermuteFwdOp",
+        "MoEPrePermuteWithScalesFwdOp",
         {"D": "bfloat16"},
         T=len(regrouped),
         H=4096,
@@ -415,10 +415,10 @@ def test_moe_pre_permute_graph_replay() -> None:
         num_local_experts=256,
         layout=_TIGHT_MOE_GROUPED_GEMM,
     )
-    workload = MoEPrePermuteWorkload(call)
+    workload = MoEPrePermuteWithScalesWorkload(call)
     inputs = workload.gen_inputs()
     inputs[1].copy_(torch.tensor(regrouped))
-    check_replay(workload, MoEPrePermuteFwdOp(**call.arguments()), inputs)
+    check_replay(workload, MoEPrePermuteWithScalesFwdOp(**call.arguments()), inputs)
 
 
 @pytest.mark.smoke
@@ -434,8 +434,8 @@ def test_staged_aligned_per_row_pre_post_round_trip(dtype: torch.dtype) -> None:
     layout = ContiguousLayoutSpec.aligned_per_row(alignment)
     capacity = tokens * top_k + experts * (alignment - 1)
 
-    pre = MoEPrePermuteFwdOp(layout, num_local_experts=experts)
-    expert_input, row_expert_ids, inverse = pre(x, local_ids)
+    pre = MoEPrePermuteWithScalesFwdOp(layout, num_local_experts=experts)
+    expert_input, row_expert_ids, inverse = pre(x, local_ids)[:3]
     assert expert_input.shape == (capacity, hidden)
     assert row_expert_ids.shape == (capacity,)
     assert inverse.shape == (tokens * top_k,)
@@ -1599,7 +1599,8 @@ def test_deepseek_v4_moe_block_matches_the_float32_reference() -> None:
     weights = torch.rand(tokens, top_k, device=device)
     weights = weights / weights.sum(dim=-1, keepdim=True) * 1.5
 
-    rows, ends, inverse = MoEPrePermuteFwdOp(_TIGHT, num_local_experts=experts)(x, ids)
+    pre_permute = MoEPrePermuteWithScalesFwdOp(_TIGHT, num_local_experts=experts)
+    rows, ends, inverse = pre_permute(x, ids)[:3]
     row_weights = torch.empty(rows.shape[0], device=device)
     row_weights[inverse.long()] = weights.flatten()
     activation = SiLUAndMulFwdOp(swiglu_limit=limit)

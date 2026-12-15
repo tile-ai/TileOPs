@@ -9,7 +9,7 @@ joins by having a manifest entry; its call is the manifest call with the smalles
 import pytest
 import torch
 
-from tests.manifest_calls import implemented_ops, smallest_call
+from tests.manifest_calls import implemented_calls, smallest_call
 from tileops.backend import TensorSpec
 from tileops.backend import _registry as registry
 from tileops.manifest import entry_plan, load_adts, load_manifest, op_class
@@ -17,11 +17,11 @@ from tileops.manifest import entry_plan, load_adts, load_manifest, op_class
 pytestmark = [pytest.mark.smoke, pytest.mark.structural]
 
 
-def _from_call(cls: type, name: str, entry: dict) -> tuple:
+def _from_call(cls: type, name: str, entry: dict, label: str | None) -> tuple:
     """The op, its ``forward`` arguments and the outputs its call declares, from the manifest
-    call with the smallest inputs."""
+    call with the smallest inputs, among the rows labelled *label* when it is given."""
     plan = entry_plan(name, entry, load_adts(), resolve=False)
-    call = smallest_call(plan, entry["workloads"], metadata=False)
+    call = smallest_call(plan, entry["workloads"], label=label, metadata=False)
 
     def empty(spec):
         return torch.empty(spec.shape, dtype=getattr(torch, spec.dtype))
@@ -83,11 +83,11 @@ def no_cuda():
     forget_device_properties()
 
 
-@pytest.mark.parametrize("name", implemented_ops())
-def test_a_target_is_described_and_called_with_the_forward_inputs(name):
+@pytest.mark.parametrize("name, label", implemented_calls())
+def test_a_target_is_described_and_called_with_the_forward_inputs(name, label):
     entry = load_manifest()[name]
     cls = op_class(name, entry)
-    op, args, declared_outputs = _from_call(cls, name, entry)
+    op, args, declared_outputs = _from_call(cls, name, entry, label)
     declared = tuple(entry["signature"].get("inputs") or {})
     passed = args + (None,) * (len(declared) - len(args))
     # A tensor is described by its spec, a tensor sequence element by element, and a

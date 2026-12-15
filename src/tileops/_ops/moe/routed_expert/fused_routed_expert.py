@@ -9,7 +9,11 @@ from torch import Tensor
 
 from tileops._ops.moe.contracts import ContiguousLayoutSpec, RoutingEpilogueSpec
 from tileops._ops.moe.routed_expert.indexed_routed_expert import IndexedExpertMLPFwdOp
-from tileops._ops.moe.staged import MoEGroupedGEMMFwdOp, MoEPostPermuteFwdOp, MoEPrePermuteFwdOp
+from tileops._ops.moe.staged import (
+    MoEGroupedGEMMFwdOp,
+    MoEPostPermuteFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
+)
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -40,7 +44,7 @@ class FusedMoEExpertsFwdOp(Op):
     contraction_dtype_from = "D"
 
     delegate_types: ClassVar[Mapping[str, type[Op]]] = {
-        "pre_permute": MoEPrePermuteFwdOp,
+        "pre_permute": MoEPrePermuteWithScalesFwdOp,
         "gate_up": MoEGroupedGEMMFwdOp,
         "down": MoEGroupedGEMMFwdOp,
         "post_permute": MoEPostPermuteFwdOp,
@@ -144,7 +148,7 @@ class FusedMoEExpertsFwdOp(Op):
         pre_permute = self.delegate_for(
             "pre_permute", experts, layout=_TIGHT, num_local_experts=experts
         )
-        expert_input, physical_ends, inverse_indices = pre_permute(hidden_states, topk_ids)
+        expert_input, physical_ends, inverse_indices = pre_permute(hidden_states, topk_ids)[:3]
         activated = self._gate_up()(expert_input, w_gate_up, physical_ends, bias=b_gate_up)
         expert_output = self._down()(activated, w_down, physical_ends, bias=b_down)
         return self._post_permute()(expert_output, topk_weights, inverse_indices, out=output)

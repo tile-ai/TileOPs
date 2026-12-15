@@ -92,6 +92,13 @@ tileops.moe.MoEExpertMLPFwdOp.eval_roofline_read_bytes: removed
 tileops.moe.MoEExpertMLPFwdOp.forward: removed
 tileops.moe.MoEExpertMLPFwdOp.roof_key: removed
 tileops.moe.MoEExpertMLPFwdOp.roofline_data_terms: removed
+tileops.moe.MoEPrePermuteFwdOp: removed
+tileops.moe.MoEPrePermuteFwdOp torch operator tileops::moe_pre_permute_fwd: removed
+tileops.moe.MoEPrePermuteFwdOp.compile_op_names: removed
+tileops.moe.MoEPrePermuteFwdOp.eval_roofline: removed
+tileops.moe.MoEPrePermuteFwdOp.forward: removed
+tileops.moe.MoEPrePermuteFwdOp.interfaces: removed
+tileops.moe.MoEPrePermuteFwdOp.kernel_types: removed
 tileops.moe.RoutingEpilogueSpec.accumulation_dtype: removed
 tileops.norm.BatchNormFwdOp.forward: parameter `running_mean` default changed from None to no default
 tileops.norm.BatchNormFwdOp.forward: parameter `running_var` default changed from None to no default
