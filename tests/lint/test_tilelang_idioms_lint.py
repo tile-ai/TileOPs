@@ -100,7 +100,6 @@ def _run_at(tmp_path: Path, path: str, source: str) -> subprocess.CompletedProce
         ("T.call_extern('handle', 'tileops::load', x)\n", "no header under"),
         # A name local to a function body, and a namespace, are no targets.
         ("T.call_extern('handle', 'tileops::kPieceRows', x)\n", "no header under"),
-        ("T.call_extern('handle', 'tileops::fp8_gqa_detail', x)\n", "no header under"),
     ],
 )
 def test_rejected(tmp_path, source, expected):
@@ -138,8 +137,6 @@ def test_rejected(tmp_path, source, expected):
         "T.call_extern('handle', f'tileops::send_partial{n}', x)\n",
         "T.call_extern('handle', 'tileops::' + 'copy16', x)\n",
         "T.call_extern('handle', f'tileops::add_partials<{n}, {t}>', x)\n",
-        # A function a nested namespace of tileops declares, named through it.
-        "T.call_extern('handle', 'tileops::fp8_gqa_detail::permute_output_fp8', x)\n",
         # A function the header declares without defining it.
         "T.call_extern('handle', 'tileops::value_wait_anchor_slot', x)\n",
         # A target another module holds, with the reason on the line the call starts on.
@@ -151,6 +148,21 @@ def test_rejected(tmp_path, source, expected):
 def test_accepted(tmp_path, source):
     result = run_lint(tmp_path, source)
     assert result.returncode == 0, result.stdout
+
+
+def test_nested_namespace_names(tmp_path, monkeypatch):
+    """A function a nested namespace of tileops declares is named through it; the namespace
+    itself is no target."""
+    (tmp_path / "nested.h").write_text(
+        "namespace tileops {\nnamespace inner {\n__device__ void helper() {}\n}\n}\n"
+    )
+    monkeypatch.setattr(tilelang_idioms_lint, "_CSRC", tmp_path)
+    tilelang_idioms_lint._csrc_names.cache_clear()
+    try:
+        assert tilelang_idioms_lint._declared("tileops::inner::helper")
+        assert not tilelang_idioms_lint._declared("tileops::inner")
+    finally:
+        tilelang_idioms_lint._csrc_names.cache_clear()
 
 
 SETENV = "def test_x(monkeypatch):\n    monkeypatch.setenv('N', '1')\n"
