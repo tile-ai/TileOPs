@@ -177,6 +177,10 @@ def split_input_dot(x, weight, row, lane, part, acc, width: int):
 def _mix_kernel(eps, streams, hidden, rank, grid, ctas_per_sm):
     width = streams * hidden
     norm_steps = hidden // 512
+    down_steps = width // 2048
+    # Each step holds 16 BF16 weights per thread across the grid barrier.
+    prefetch = min(down_steps, 4)
+    projection_end = streams + (rank + streams) // 2
     flags = [*CUDA_BF16_COMPILE_FLAGS, *csrc_include("approx_math.h")]
 
     @tilelang.jit(compile_flags=flags)
@@ -206,6 +210,13 @@ def _mix_kernel(eps, streams, hidden, rank, grid, ctas_per_sm):
                 up_parts = T.alloc_local((8,), "float32")
                 up_a = T.alloc_local((8,), "bfloat16")
                 up_b = T.alloc_local((8,), "bfloat16")
+                early = T.alloc_local((prefetch, 2, 8), "bfloat16")
+
+                # Reserve one CTA per stream for RMSNorm. The projection CTAs
+                # can fetch their weights before the normalized input is ready.
+                local_row = warp // 4
+                row = (block - streams) * 2 + local_row
+                part = warp % 4
                 if block < streams:
                     acc[0] = 0.0
                     for step in T.unroll(norm_steps):
@@ -227,18 +238,24 @@ def _mix_kernel(eps, streams, hidden, rank, grid, ctas_per_sm):
                                 normed[0, col] = (T.cast(held[step * 4 + j], "float32") * inv) * (
                                     T.cast(norm_w[col], "float32") + 1.0
                                 )
+                elif block < projection_end:
+                    for step in T.unroll(prefetch):
+                        for group in T.unroll(2):
+                            col = (step * 8 + part * 2 + group) * 256 + lane * 8
+                            for j in T.vectorized(8):
+                                early[step, group, j] = joint_w[row, col + j]
                 T.sync_grid()
-                if block < (rank + streams) // 2:
-                    local_row = warp // 4
-                    row = block * 2 + local_row
-                    part = warp % 4
+                if block >= streams and block < projection_end:
                     acc[0], acc[1] = 0.0, 0.0
-                    for step in T.serial(width // 2048):
+                    for step in T.unroll(down_steps):
                         for group in T.unroll(2):
                             col = (step * 8 + part * 2 + group) * 256 + lane * 8
                             for j in T.vectorized(8):
                                 down_a[j] = normed[0, col + j]
-                                down_b[j] = joint_w[row, col + j]
+                                if step < prefetch:
+                                    down_b[j] = early[step, group, j]
+                                else:
+                                    down_b[j] = joint_w[row, col + j]
                             for j in T.unroll(8):
                                 acc[group] += T.cast(down_a[j], "float32") * T.cast(
                                     down_b[j], "float32"
