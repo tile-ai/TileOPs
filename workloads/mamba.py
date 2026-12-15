@@ -51,9 +51,10 @@ def ssd_chunk_cumsum_fwd_ref(
     dt_bias: torch.Tensor | None = None,
     dt_softplus: bool = False,
     dtype: torch.dtype = torch.float32,
+    dt_limit: tuple[float, float] = (0.0, float("inf")),
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """``dt`` plus ``dt_bias``, softplus-ed and clamped at zero, and the chunk-local inclusive
-    prefix sum of ``dA = dt_out * A``.
+    """``dt`` plus ``dt_bias``, softplus-ed and clamped to ``dt_limit``, and the chunk-local
+    inclusive prefix sum of ``dA = dt_out * A``.
 
     Returns:
         dt_out:    (batch, n_heads, num_chunks, chunk_len) dtype — in target dtype
@@ -67,7 +68,7 @@ def ssd_chunk_cumsum_fwd_ref(
         dt_val = dt_val + dt_bias.float()
     if dt_softplus:
         dt_val = F.softplus(dt_val)
-    dt_val = torch.clamp(dt_val, min=0.0)
+    dt_val = torch.clamp(dt_val, min=dt_limit[0], max=dt_limit[1])
     dt_chunked = dt_val.reshape(b, C, Q, h)
     dt_out = dt_chunked.permute(0, 3, 1, 2).contiguous().to(dtype)
     dA_cumsum = (dt_chunked * A.float()).cumsum(dim=2).permute(0, 3, 1, 2).contiguous()
@@ -238,6 +239,7 @@ def mamba2_fwd_ref(
     chunk_size: int,
     dt_softplus: bool,
     initial_states: torch.Tensor | None = None,
+    dt_limit: tuple[float, float] = (0.0, float("inf")),
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Float32 Mamba-2 State-Space Dual (SSD) forward, ``mamba_chunk_scan_combined``'s result.
 
@@ -249,7 +251,7 @@ def mamba2_fwd_ref(
     """
     num_chunks, groups = x.shape[1] // chunk_size, B.shape[2]
     dt, dA_cumsum = ssd_chunk_cumsum_fwd_ref(
-        dt, A, num_chunks, chunk_size, dt_bias=dt_bias, dt_softplus=dt_softplus
+        dt, A, num_chunks, chunk_size, dt_bias=dt_bias, dt_softplus=dt_softplus, dt_limit=dt_limit
     )
     cb = ssd_chunk_coupling_fwd_ref(C, B, num_chunks, chunk_size, torch.float32)
     chunk_states = ssd_chunk_state_fwd_ref(x, B, dt, dA_cumsum, groups)
@@ -277,7 +279,16 @@ class Mamba2FwdCall(CallWorkload):
     def ref_program(self, x, dt, A, B, C, dt_bias, initial_states):
         indices = self.call.indices
         return mamba2_fwd_ref(
-            x, dt, A, B, C, dt_bias, indices["chunk_size"], indices["dt_softplus"], initial_states
+            x,
+            dt,
+            A,
+            B,
+            C,
+            dt_bias,
+            indices["chunk_size"],
+            indices["dt_softplus"],
+            initial_states,
+            indices["dt_limit"],
         )
 
     def verification(self, *inputs):

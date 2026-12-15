@@ -415,7 +415,7 @@ GEMMW4A8FwdOp:
   # The packing order belongs to the implementation's `repack`, so the signature omits it.
   family: gemm
   status: implemented
-  ref_api: workloads.gemm.gemm_w4a8_reference
+  ref_api: vllm._custom_ops.cutlass_w4a8_mm
 
   signature:
     forall: {M: Dim, N: Dim, K: Dim}

@@ -200,6 +200,7 @@ FusedTopKFwdOp:
 FusedMoEFwdOp:
   family: moe
   status: implemented
+  ref_api: workloads.moe.FusedMoEWorkload.ref_program
   signature:
     forall: {T: Dim, H: Dim, F: Dim, E: Dim, D: "DType[float16 | bfloat16]"}
     params:
@@ -442,6 +443,7 @@ SharedExpertMLPFwdOp:
   # stacked gate/up weight.
   family: moe
   status: implemented
+  ref_api: workloads.moe.SharedExpertMLPWorkload.ref_program
   signature:
     forall: {T: Dim, H: Dim, S: Dim, D: "DType[float16 | bfloat16]"}
     inputs:
@@ -469,6 +471,7 @@ SharedExpertMLPFwdOp:
 FusedMoESharedExpertFwdOp:
   family: moe
   status: implemented
+  ref_api: workloads.moe.FusedMoESharedExpertWorkload.ref_program
   signature:
     forall: {T: Dim, H: Dim, F: Dim, E: Dim, S: Dim, D: "DType[float16 | bfloat16]"}
     params:

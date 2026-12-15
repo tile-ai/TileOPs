@@ -1,8 +1,8 @@
 """Process Mamba-2 ``dt`` and scan each chunk's float32 ``dt * A`` decay.
 
 The storage output is bf16 or fp16, but the prefix sum uses the processed
-float32 value before that cast. Optional bias and softplus, and the clamp at zero, match
-the Mamba-2 chunk-cumsum contract.
+float32 value before that cast. Optional bias and softplus, and the clamp to
+``[dt_min, dt_max]``, match the Mamba-2 chunk-cumsum contract.
 """
 
 from collections.abc import Callable
@@ -33,6 +33,8 @@ def _ssd_chunk_cumsum_fwd_kernel(
     dtype: str,
     dt_softplus: bool,
     has_dt_bias: bool,
+    dt_min: float,
+    dt_max: float,
 ) -> Callable:
     """Build the chunk-local dA cumsum kernel: one CTA per (batch, chunk, head tile).
 
@@ -95,7 +97,7 @@ def _ssd_chunk_cumsum_fwd_kernel(
                             T.log(T.float32(1.0) + T.exp(val)),
                             val,
                         )
-                    row_shared[head, pos] = T.max(val, T.float32(0.0))
+                    row_shared[head, pos] = T.min(T.max(val, T.float32(dt_min)), T.float32(dt_max))
 
                 T.sync_threads()
 
@@ -135,8 +137,8 @@ def _ssd_chunk_cumsum_fwd_kernel(
 
 
 class SSDChunkCumsumFwdKernel(Kernel, SSDChunkCumsumFwdInterface):
-    """Mamba-2 dA_cumsum forward kernel: optional per-head bias and softplus on raw dt,
-    clamped at zero, then the chunk-local inclusive prefix sum of dA = dt * A."""
+    """Mamba-2 dA_cumsum forward kernel: optional per-head bias, softplus and clamp on raw
+    dt, then the chunk-local inclusive prefix sum of dA = dt * A."""
 
     @classmethod
     def _shared_bytes(cls, block_h: int, chunk_len: int) -> int:
@@ -183,6 +185,8 @@ class SSDChunkCumsumFwdKernel(Kernel, SSDChunkCumsumFwdInterface):
             self.dtype_str,
             call.dt_softplus,
             call.has_dt_bias,
+            call.dt_min,
+            call.dt_max,
         )
         self.init_config()
 
