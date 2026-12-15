@@ -9,7 +9,7 @@ import functools
 import pytest
 import torch
 
-from tests.manifest_calls import implemented_ops, smallest_call
+from tests.manifest_calls import implemented_calls, smallest_call
 from tileops.backend import registered_targets
 from tileops.manifest import entry_plan, load_adts, load_manifest, load_workloads
 from tileops.manifest._expr import names, parse
@@ -99,22 +99,23 @@ def _comparable(value: object) -> object:
 
 
 @functools.cache
-def _smallest_call(name: str) -> tuple:
-    """The plan of op *name* and its manifest call with the smallest inputs."""
+def _smallest_call(name: str, label: str | None = None) -> tuple:
+    """The plan of op *name* and its manifest call with the smallest inputs, among the rows
+    labelled *label* when it is given."""
     plan = entry_plan(name, load_manifest()[name], load_adts(), resolve=False)
-    return plan, smallest_call(plan, load_workloads(name))
+    return plan, smallest_call(plan, load_workloads(name), label=label)
 
 
 @_ON_TEST_TARGET
-@pytest.mark.parametrize("name", implemented_ops())
-def test_a_call_is_solved_from_its_tensors_as_the_manifest_row_states_it(name):
+@pytest.mark.parametrize("name, label", implemented_calls())
+def test_a_call_is_solved_from_its_tensors_as_the_manifest_row_states_it(name, label):
     """The indices and tensors the target solves are the row's, on the op's smallest call.
 
     An index only a generator reads is the row's choice of values, which the call holds.
     """
     from tests.privateuse1.target import _call
 
-    plan, expected = _smallest_call(name)
+    plan, expected = _smallest_call(name, label)
     tensors = {}
     for t in plan.sig.inputs:
         spec = expected.specs[t]
