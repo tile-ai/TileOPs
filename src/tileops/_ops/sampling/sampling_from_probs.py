@@ -50,4 +50,4 @@ class SamplingFromProbsFwdOp(_RowSamplingOp):
         Returns:
             ``[B]`` int32 drawn indices.
         """
-        return self._launch(probs, seed, offset)
+        return self._launch("sampling_from_probs", probs, seed, offset)
