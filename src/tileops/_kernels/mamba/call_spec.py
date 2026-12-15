@@ -99,6 +99,8 @@ class SSDChunkCumsumCall(CallSpec):
     chunk_len: int = 0
     has_dt_bias: bool = False
     dt_softplus: bool = False
+    dt_min: float = 0.0
+    dt_max: float = float("inf")
     out_dtype: torch.dtype | None = None
 
 
@@ -285,7 +287,7 @@ class SSDChunkCouplingFwdInterface(KernelInterface):
 
 class SSDChunkCumsumFwdInterface(KernelInterface):
     """The chunk-local inclusive prefix sum of ``dA = dt * A``, with the dt transform applied
-    and dt clamped at zero."""
+    and dt clamped to ``[call.dt_min, call.dt_max]``."""
 
     request = SSDChunkCumsumCall
 

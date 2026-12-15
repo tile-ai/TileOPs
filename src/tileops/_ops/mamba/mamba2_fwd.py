@@ -69,6 +69,7 @@ class Mamba2FwdOp(Op):
         self,
         chunk_size: int = 256,
         dt_softplus: bool = True,
+        dt_limit: tuple[float, float] = (0.0, float("inf")),
         *,
         target: Target = None,
     ):
@@ -77,11 +78,13 @@ class Mamba2FwdOp(Op):
         Args:
             chunk_size:         Tokens per chunk (default 256).
             dt_softplus:        Apply softplus to (dt + dt_bias) before use.
+            dt_limit:           (min, max) clamp of the transformed dt.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
         self.chunk_size = chunk_size
         self.dt_softplus = dt_softplus
+        self.dt_limit = dt_limit
         super().__init__(target=target)
 
     def forward(
@@ -127,6 +130,8 @@ class Mamba2FwdOp(Op):
                 chunk_len=chunk_size,
                 has_dt_bias=dt_bias is not None,
                 dt_softplus=self.dt_softplus,
+                dt_min=self.dt_limit[0],
+                dt_max=self.dt_limit[1],
                 out_dtype=x.dtype,
                 device=x.device,
             ),

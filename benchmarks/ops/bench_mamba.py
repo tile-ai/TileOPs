@@ -117,6 +117,7 @@ def test_mamba2_fwd_bench(case):
             dt_bias=dt_bias,
             initial_states=initial_states,
             dt_softplus=op.dt_softplus,
+            dt_limit=op.dt_limit,
             # The intermediate states must share the float32 initial states' dtype.
             state_dtype=torch.float32,
         )

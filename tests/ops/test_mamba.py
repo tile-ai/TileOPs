@@ -144,7 +144,7 @@ def _mamba2_inputs(
 def _check_mamba2(op, inputs):
     """*op* on *inputs* matches the float32 reference; returns the op's outputs."""
     got = op(*inputs)
-    expected = mamba2_fwd_ref(*inputs[:6], op.chunk_size, op.dt_softplus, inputs[6])
+    expected = mamba2_fwd_ref(*inputs[:6], op.chunk_size, op.dt_softplus, inputs[6], op.dt_limit)
     compare_outputs(got, expected, mamba2_verification(inputs[0].dtype))
     return got
 
@@ -178,26 +178,29 @@ def test_mamba2_fwd_e2e(batch, seqlen, n_heads, d_head, d_state, n_groups, chunk
 
 
 @pytest.mark.parametrize(
-    "batch, num_chunks, chunk_len, n_heads, has_dt_bias, dt_softplus, dtype",
+    "batch, num_chunks, chunk_len, n_heads, has_dt_bias, dt_softplus, dtype, dt_limit",
     [
-        pytest.param(1, 2, 64, 4, False, False, torch.float16, marks=pytest.mark.smoke),
-        pytest.param(1, 2, 64, 4, True, False, torch.bfloat16, marks=pytest.mark.smoke),
-        pytest.param(1, 2, 64, 4, False, True, torch.float16, marks=pytest.mark.smoke),
+        pytest.param(1, 2, 64, 4, False, False, torch.float16, None, marks=pytest.mark.smoke),
+        pytest.param(1, 2, 64, 4, True, False, torch.bfloat16, None, marks=pytest.mark.smoke),
+        pytest.param(1, 2, 64, 4, False, True, torch.float16, None, marks=pytest.mark.smoke),
         # Five heads against the cumsum's 4-head tile reach its masked tail.
-        pytest.param(1, 2, 64, 5, False, False, torch.float16, marks=pytest.mark.smoke),
-        pytest.param(1, 2, 64, 5, False, False, torch.bfloat16, marks=pytest.mark.smoke),
+        pytest.param(1, 2, 64, 5, False, False, torch.float16, None, marks=pytest.mark.smoke),
+        pytest.param(1, 2, 64, 5, False, False, torch.bfloat16, None, marks=pytest.mark.smoke),
+        # A limit that clamps the softplus-ed dt from both sides.
+        pytest.param(1, 2, 64, 4, True, True, torch.float16, (0.6, 0.9), marks=pytest.mark.smoke),
         # Bias then softplus, over two 8-head tiles of a 128-step chunk.
-        pytest.param(2, 4, 128, 16, True, True, torch.float16, marks=pytest.mark.full),
+        pytest.param(2, 4, 128, 16, True, True, torch.float16, None, marks=pytest.mark.full),
     ],
 )
 def test_mamba2_fwd_dt_transform(
-    batch, num_chunks, chunk_len, n_heads, has_dt_bias, dt_softplus, dtype
+    batch, num_chunks, chunk_len, n_heads, has_dt_bias, dt_softplus, dtype, dt_limit
 ):
-    """The dt bias and softplus, each present or not, through the dA cumulative sum."""
+    """The dt bias, softplus and limit, each present or not, through the dA cumulative sum."""
     inputs = _mamba2_inputs(
         batch, num_chunks * chunk_len, n_heads, 64, 32, 1, dtype, has_dt_bias=has_dt_bias
     )
-    _check_mamba2(Mamba2FwdOp(chunk_size=chunk_len, dt_softplus=dt_softplus), inputs)
+    limit = {} if dt_limit is None else {"dt_limit": dt_limit}
+    _check_mamba2(Mamba2FwdOp(chunk_size=chunk_len, dt_softplus=dt_softplus, **limit), inputs)
 
 
 @pytest.mark.parametrize(
@@ -271,21 +274,23 @@ def test_mamba2_fwd_noncontiguous_b_and_c():
 
 
 @pytest.mark.parametrize(
-    "num_chunks, n_heads, d_state, has_initial_states",
+    "num_chunks, n_heads, d_head, d_state, has_initial_states",
     [
         # A short scan over an 8192-wide flattened state splits each thread's state in two.
-        pytest.param(4, 8, 128, False, marks=pytest.mark.smoke, id="short-wide"),
+        pytest.param(4, 8, 64, 128, False, marks=pytest.mark.smoke, id="short-wide"),
         # A wide state over 16 chunks: four elements a thread, eight chunks loaded ahead.
-        pytest.param(16, 4, 128, True, marks=pytest.mark.smoke, id="prefetched"),
+        pytest.param(16, 4, 64, 128, True, marks=pytest.mark.smoke, id="prefetched"),
+        # An 864-wide state ends in a partial 64-element tile.
+        pytest.param(4, 4, 48, 18, True, marks=pytest.mark.smoke, id="partial-tile"),
     ],
 )
-def test_mamba2_fwd_state_scans(num_chunks, n_heads, d_state, has_initial_states):
+def test_mamba2_fwd_state_scans(num_chunks, n_heads, d_head, d_state, has_initial_states):
     """The inter-chunk scan over the flattened ``d_head * d_state`` state."""
     inputs = _mamba2_inputs(
         1,
         num_chunks * 64,
         n_heads,
-        64,
+        d_head,
         d_state,
         1,
         torch.float16,
