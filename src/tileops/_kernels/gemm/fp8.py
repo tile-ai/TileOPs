@@ -7,7 +7,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import QUANT_SCALE_BLOCK, WARPGROUP_THREADS, WGMMA_ROWS
 from tileops._kernels.gemm.call_spec import GEMMFP8Call, GEMMFP8FwdInterface
@@ -23,6 +22,7 @@ from tileops._kernels.gemm.common import (
     ws_mma_drain,
 )
 from tileops._kernels.gemm.heuristics import fp8_ws_config
+from tileops._kernels.gemm.wgmma import wgmma_8bit_64xn
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import grouped_tile_id
 
@@ -516,15 +516,14 @@ def _fp8_ws_plain_step(
     ``native_n`` uses the native-width helper."""
     T.barrier_wait(ab_full[slot], phase)
     if native_n:
-        T.call_extern(
-            "handle",
-            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32, "
-            f"{native_n}, 1>",
-            acc.data,
-            T.address_of(a_smem[slot, 0, 0]),
-            T.address_of(b_smem[slot, 0, 0]),
-            0,
-            ki > 0,
+        wgmma_8bit_64xn(
+            acc,
+            T.access_ptr(a_smem[slot, 0, 0], "r"),
+            T.access_ptr(b_smem[slot, 0, 0], "r"),
+            native_n,
+            1,
+            "float8_e4m3fn",
+            T.if_then_else(ki > 0, 1, 0),
         )
     else:
         T.wgmma_gemm(
@@ -577,11 +576,7 @@ def _gemm_fp8_ws_kernel(
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[
-            *CUDA_BF16_COMPILE_FLAGS,
-            "-DENABLE_FP8",
-            *csrc_include("dense_wgmma_helper.h"),
-        ],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "-DENABLE_FP8"],
     )
     def _gemm_fp8_ws_func(
         block_n: int = 128,
@@ -594,7 +589,7 @@ def _gemm_fp8_ws_kernel(
 
         # One consumer warpgroup per 64 rows of the tile, beside the producer warpgroup.
         consumers = block_m // half_m
-        # These widths issue the tile's own width through ``dense_wgmma_helper.h``, under
+        # These widths issue one WGMMA of the tile's own width per K atom, under
         # per-tensor scales, whose accumulator nothing else reads inside the mainloop.
         native_widths = (176,)
         native_n = block_n if not block_scaled and block_n in native_widths else 0

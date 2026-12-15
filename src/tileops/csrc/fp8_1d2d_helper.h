@@ -10,7 +10,6 @@
 #include <cstring>
 #include <type_traits>
 
-#include "dense_wgmma_helper.h"
 #include "pack.h"
 
 namespace tileops {
@@ -103,20 +102,6 @@ __device__ __forceinline__ void fp8_tma_prefetch_2d(
                :
                : "l"(desc), "r"(x), "r"(y)
                : "memory");
-}
-
-// Warpgroup g's 64 rows, 64g..64g+63, of a 128-row A wave times a B stage, both
-// 128B-swizzled and K-major. ``group`` is the consumer warpgroup index, which
-// the caller broadcasts from lane 0 once (``T.shfl_sync``), so the compiler can
-// prove it warp-uniform and keeps both descriptors in uniform registers.
-template <int BlockN>
-__device__ __forceinline__ void fp8_wave_wgmma_64xN(float* accumulator,
-                                                    fp8_e4_t* a_wave,
-                                                    fp8_e4_t* b_stage,
-                                                    int group) {
-  dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32,
-                        BlockN, 1>(accumulator, a_wave + group * 64 * 128,
-                                   b_stage, 0, 0);
 }
 
 // Fold one 64xN WGMMA partial into its accumulator under per-row A scales and

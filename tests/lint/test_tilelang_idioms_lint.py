@@ -135,9 +135,9 @@ def test_rejected(tmp_path, source, expected):
         "def build(tail):\n    cols = tail or 16\n",
         # No T.* intrinsic emits __fdividef, and a tileops:: helper is ours.
         "y = T.call_extern('float32', '__fdividef', a, b)\n",
-        "T.call_extern('handle', f'tileops::fp8_wave_wgmma_64x{n}', x)\n",
+        "T.call_extern('handle', f'tileops::send_partial{n}', x)\n",
         "T.call_extern('handle', 'tileops::' + 'copy16', x)\n",
-        "T.call_extern('handle', f'tileops::dense_wgmma_64xN_k64<tl::DataType::{t}, {n}>', x)\n",
+        "T.call_extern('handle', f'tileops::add_partials<{n}, {t}>', x)\n",
         # A function a nested namespace of tileops declares, named through it.
         "T.call_extern('handle', 'tileops::fp8_gqa_detail::permute_output_fp8', x)\n",
         # A function the header declares without defining it.

@@ -34,6 +34,7 @@ from tileops._kernels.gemm.persistent.heuristics import (
     get_best_config,
     spec_from_config,
 )
+from tileops._kernels.gemm.wgmma import wgmma_64xn_k64
 from tileops._kernels.kernel_base import Kernel
 
 __all__ = ["GEMMTemplate"]
@@ -631,13 +632,12 @@ def _make_prim_func(
     def mma(A_s, B_s, C_l, slot, ki):
         """One K block of the warp-group's tile into ``C_l``."""
         if native_wgmma:
-            T.call_extern(
-                "handle",
-                "tileops::dense_wgmma_64xN_k64<tl::DataType::"
-                f"{'kBFloat16' if dtype == 'bfloat16' else 'kFloat16'}, {block_n}>",
-                C_l.access_ptr("rw"),
-                T.address_of(A_s[slot, 0, 0]),
-                T.address_of(B_s[slot, 0, 0]),
+            wgmma_64xn_k64(
+                C_l,
+                T.access_ptr(A_s[slot, 0, 0], "r"),
+                T.access_ptr(B_s[slot, 0, 0], "r"),
+                block_n,
+                dtype,
                 T.if_then_else(ki > 0, 1, 0),
             )
         else:
@@ -1078,8 +1078,6 @@ def _grouped_gemm_kernel(spec: GroupedGEMMSpec):
     vector_row_store = spec.vector_row_store
     a_strides, c_strides = spec.a_strides, spec.c_strides
     headers = []
-    if spec.native_wgmma:
-        headers.append("dense_wgmma_helper.h")
     if spec.gemm_type is GEMMType.DENSE and spec.activation == "silu_and_mul":
         headers.append("approx_math.h")
     if spec.vector_row_store:

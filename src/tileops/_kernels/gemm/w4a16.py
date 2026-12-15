@@ -18,6 +18,7 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm.call_spec import GEMMW4A16Call, GEMMW4A16FwdInterface
 from tileops._kernels.gemm.common import splitk_reduce_kernel
+from tileops._kernels.gemm.wgmma import store_trans_64
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import align_up
 
@@ -590,7 +591,7 @@ def _gemm_w4a16_kernel(
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("cluster_partials.h", "w4a16_decode_helper.h", "dense_wgmma_helper.h"),
+            *csrc_include("cluster_partials.h", "w4a16_decode_helper.h"),
         ],
     )
     def build(
@@ -1471,12 +1472,13 @@ def _gemm_w4a16_kernel(
             warpgroups have released that stage, and store them."""
             act_s, _, _, _, _, _, _, empty_a = ring
             T.barrier_wait(empty_a[out_slot], (out_tile // num_stages) & 1)
-            T.call_extern(
-                "handle",
-                f"tileops::dense_store_trans_64<{block_m}, half_t>",
-                acc.data,
-                T.address_of(act_s[out_slot, 0, wg * wg_rows]),
+            store_trans_64(
+                acc,
+                T.access_ptr(act_s[out_slot, 0, wg * wg_rows], "w", extent=block_m * wg_rows),
+                block_m,
+                block_m,
                 0,
+                dtype,
             )
             T.fence_proxy_async()
             # Barrier 6 + wg holds only warpgroup wg's 128 threads, apart from barrier 5's

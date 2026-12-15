@@ -43,6 +43,12 @@ from tileops._kernels.gemm.heuristics import (
     stream_width,
     two_row_gemv_wins,
 )
+from tileops._kernels.gemm.wgmma import (
+    add_bias_64xn,
+    store_trans_64,
+    wgmma_64xn_k64,
+    wgmma_128xn_k64,
+)
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 from tileops._kernels.warp_reduce import warp_reduce
@@ -66,23 +72,16 @@ def _b_eviction(m: int, block_m: int) -> str | None:
 
 
 @T.macro
-def _add_bias(acc, bias, start, n, *, by_row=False, helper_layout=False):
+def _add_bias(acc, bias, start, n, *, by_row=False, native_layout=False):
     """Add FP32 column bias, or row bias for a transposed output tile.
 
     Out-of-range lanes read the last bias and are excluded from output stores.
-    ``helper_layout`` uses the 64-row WGMMA fragment layout through a C++ helper:
-    ``T.Parallel`` over a fragment whose layout starts at thread 0 but that a later
-    warpgroup holds drops the loop."""
+    ``native_layout`` adds by the 64-row WGMMA accumulator's registers: ``T.Parallel`` over a
+    fragment whose layout starts at thread 0 but that a later warpgroup holds drops the
+    loop."""
     rows, cols = acc.shape
-    if helper_layout:
-        T.call_extern(
-            "handle",
-            f"tileops::dense_add_{'row' if by_row else 'col'}_bias_64xN<{int(cols)}>",
-            acc.data,
-            T.address_of(bias[0]),
-            start,
-            n,
-        )
+    if native_layout:
+        add_bias_64xn(acc, bias, int(cols), start, n, by_row)
     else:
         for i, j in T.Parallel(rows, cols):
             acc[i, j] += T.cast(bias[T.min(start + (i if by_row else j), n - 1)], acc.dtype)
@@ -169,16 +168,16 @@ def _load_a_halves(a, a_top, a_bot, ab_full, slot, m_start, k_start):
 
 
 @T.macro
-def _wgmma_step(a_ring, b_ring, slot, acc, ki, helper, trans_a, trans_b):
-    """One K step of ring slot *slot* into *acc*: one ``dense_wgmma_helper.h`` *helper* call,
-    or ``T.wgmma_gemm`` where *helper* is ``None``."""
-    if helper:
-        T.call_extern(  # lint: extern-target allow: a dense_wgmma_helper.h WGMMA, by tile width
-            "handle",
-            helper,
-            acc.data,
-            T.address_of(a_ring[slot, 0, 0]),
-            T.address_of(b_ring[slot, 0, 0]),
+def _wgmma_step(a_ring, b_ring, slot, acc, ki, width, trans_a, trans_b):
+    """One K step of ring slot *slot* into *acc*: one ``width``-wide WGMMA per 16 of K, or
+    ``T.wgmma_gemm`` where *width* is 0."""
+    if width:
+        wgmma_64xn_k64(
+            acc,
+            T.access_ptr(a_ring[slot, 0, 0], "r"),
+            T.access_ptr(b_ring[slot, 0, 0], "r"),
+            width,
+            str(a_ring.dtype),
             T.if_then_else(ki > 0, 1, 0),
         )
     else:
@@ -249,14 +248,13 @@ def _gemm_kernel(
         cluster_m, cluster_k)``."""
     accum_dtype = "float"
     c_dtype = out_dtype or dtype
-    wgmma_dtype = "kBFloat16" if dtype == "bfloat16" else "kFloat16"
 
     @tilelang.jit(
         out_idx=trace.out_idx(1, traced),
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("cluster_partials.h", "dense_wgmma_helper.h"),
+            *csrc_include("cluster_partials.h"),
         ],
     )
     def _gemm_func(
@@ -288,7 +286,7 @@ def _gemm_kernel(
             raise ValueError(
                 f"cluster_m={cluster_m} must divide the M grid and runs without a panel swizzle"
             )
-        # The helper's accumulator reaches global memory only through the shared-memory
+        # The native WGMMA's accumulator reaches global memory only through the shared-memory
         # TMA store: TileLang drops its layout in the predicated direct-store loop.
         native_wgmma = (
             tma_epilogue
@@ -298,9 +296,8 @@ def _gemm_kernel(
             and block_k == 64
             and 256 % block_n != 0
         )
-        native_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {block_n}>"
         # The pair exchange takes a thread's registers as its columns in order, which holds
-        # for the helper's one 64 x block_n WGMMA accumulator; each rank TMA-stores whole
+        # for the native one 64 x block_n WGMMA accumulator; each rank TMA-stores whole
         # 8-column groups of its half.
         if cluster_k not in (1, 2) or (
             cluster_k > 1
@@ -316,7 +313,7 @@ def _gemm_kernel(
                 f"cluster_k={cluster_k} must be 1, or 2 on the 64-row native WGMMA tile with a "
                 "float32 C, whole 8-column halves and an even K-step count, without cluster_m"
             )
-        # The first thread of the helper accumulator's layout; see its annotation.
+        # The first thread of the native accumulator's layout; see its annotation.
         acc_first = WARPGROUP_THREADS if c_dtype == "float32" else 0
 
         def _launch():
@@ -379,7 +376,7 @@ def _gemm_kernel(
                 T.annotate_layout({buf: tilelang.layout.make_swizzled_layout(buf) for buf in smem})
                 if native_wgmma:
                     # The accumulator layout T.wgmma_gemm gives a 64 x block_n tile; the
-                    # helper writes the same registers. TileLang copies a 16-bit tile out
+                    # native WGMMA writes the same registers. TileLang copies a 16-bit tile out
                     # with stmatrix, which places the warpgroup by the branch's threads, and
                     # a float32 one with a loop over the layout's own threads, which must be
                     # the consumer's: from threads 0-127 it stores nothing.
@@ -468,12 +465,12 @@ def _gemm_kernel(
                                 T.barrier_wait(ab_full[slot], phase)
                             with trace.range("mma", lane="wgmma"):
                                 if native_wgmma:
-                                    T.call_extern(
-                                        "handle",
-                                        native_helper,
-                                        c_local.data,
-                                        T.address_of(a_smem[slot, 0, 0]),
-                                        T.address_of(b_smem[slot, 0, 0]),
+                                    wgmma_64xn_k64(
+                                        c_local,
+                                        T.access_ptr(a_smem[slot, 0, 0], "r"),
+                                        T.access_ptr(b_smem[slot, 0, 0], "r"),
+                                        block_n,
+                                        dtype,
                                         T.if_then_else(ki > 0, 1, 0),
                                     )
                                 else:
@@ -508,7 +505,7 @@ def _gemm_kernel(
                                 bias_smem,
                                 rank * out_n,
                                 block_n,
-                                helper_layout=native_wgmma,
+                                native_layout=native_wgmma,
                             )
                         if tma_epilogue:
                             with trace.range("epilogue"):
@@ -703,12 +700,11 @@ def _gemm_coop2_kernel(
     c_dtype = out_dtype or dtype
     cast = c_dtype != "float32"
     block_m = 128
-    wgmma_dtype = "kBFloat16" if dtype == "bfloat16" else "kFloat16"
 
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("dense_wgmma_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _gemm_coop2_func(
         block_n: int = 256,
@@ -747,18 +743,15 @@ def _gemm_coop2_kernel(
         ctas = sm_count if mixed else _persistent_ctas(total_tiles, sm_count)
         max_waves = -(-total_tiles // ctas) + 1
         k_iters = T.ceildiv(k, block_k)
-        # ``dense_wgmma_helper.h`` issues a width that does not divide 256, and a narrow
-        # tile's, as one N-wide WGMMA per 16 of K over 64-wide K steps; other K steps keep
-        # T.wgmma_gemm.
+        # A width that does not divide 256, and a narrow tile's, issue one N-wide WGMMA per 16
+        # of K over 64-wide K steps; other K steps keep T.wgmma_gemm.
         wide_wgmma = (256 % block_n or mixed) and block_k == 64
-        wgmma_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {block_n}>"
-        narrow_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {narrow_n}>"
 
-        def helper(narrow):
-            return narrow_helper if narrow else wgmma_helper if wide_wgmma else None
+        def step_width(narrow):
+            return narrow_n if narrow else block_n if wide_wgmma else 0
 
         # The accumulator layout T.wgmma_gemm gives one consumer's 64 x block_n tile; the
-        # helper writes the same registers. TileLang places the warpgroup by the branch's
+        # native WGMMA writes the same registers. TileLang places the warpgroup by the branch's
         # threads when it copies a 16-bit tile out with stmatrix, or a float32 one in
         # chunks, but copies a whole float32 tile with a loop over the layout's own
         # threads: then the layout starts at the consumer's first thread.
@@ -864,7 +857,7 @@ def _gemm_coop2_kernel(
             for ki in T.Pipelined(k_iters, num_stages=0):
                 slot = gi % num_stages
                 T.barrier_wait(ab_full[slot], (gi // num_stages) & 1)
-                _wgmma_step(a_smem, b_smem, slot, acc, ki, helper(narrow), trans_a, trans_b)
+                _wgmma_step(a_smem, b_smem, slot, acc, ki, step_width(narrow), trans_a, trans_b)
                 if ki > 0:
                     T.wait_wgmma(1)
                     T.barrier_arrive(ab_empty[prev[0]])
@@ -911,7 +904,7 @@ def _gemm_coop2_kernel(
                     T.barrier_arrive(ab_empty[prev[0]])
                     T.warpgroup_fence_operand(acc, num_regs=nr)
                     if has_bias:
-                        _add_bias(acc, bias, n_start, n, helper_layout=wide_wgmma)
+                        _add_bias(acc, bias, n_start, n, native_layout=wide_wgmma)
                     if cast:
                         T.copy(acc, acc_cast)
                     if mixed and nt[1] == 1:
@@ -1103,13 +1096,12 @@ def _gemm_coop2_swap_kernel(
         raise ValueError(f"coop2_swap stores C through TMA and needs n % 8 == 0, got n={n}")
     accum_dtype = "float"
     block_k, store_m = 64, COOP2_SWAP_STAGING[1]
-    a_mn, b_mn = ("true" if mn else "false" for mn in (not trans_b, trans_a))
-    wgmma_dtype = "kBFloat16" if dtype == "bfloat16" else "kFloat16"
+    a_mn, b_mn = not trans_b, trans_a
 
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("dense_wgmma_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _gemm_coop2_swap_func(
         block_n: int = 160,
@@ -1161,12 +1153,6 @@ def _gemm_coop2_swap_kernel(
         ctas = sm_count if narrow_n else _persistent_ctas(total_tiles, sm_count)
         max_waves = -(-total_tiles // ctas) + 1
         k_iters = T.ceildiv(k, block_k)
-        wgmma = f"tileops::dense_wgmma_128xN_k64<tl::DataType::{wgmma_dtype}, {block_n}, {a_mn}, {b_mn}>"
-        narrow_wgmma = (
-            f"tileops::dense_wgmma_128xN_k64<tl::DataType::{wgmma_dtype}, {narrow_n}, {a_mn},"
-            f" {b_mn}, {block_n}>"
-        )
-        store = f"tileops::dense_store_trans_64<{store_m}>"
         a_half = (128, block_k) if trans_b else (block_k, 128)
         b_tile = (block_k, block_n) if trans_a else (block_n, block_k)
 
@@ -1235,17 +1221,20 @@ def _gemm_coop2_swap_kernel(
                 )
 
         @T.macro
-        def mainloop(a_smem, b_smem, full, empty, lo, hi, gi, ps, helper, width):
+        def mainloop(a_smem, b_smem, full, empty, lo, hi, gi, ps, width):
             for ki in T.Pipelined(k_iters, num_stages=0):
                 slot = gi[0] % num_stages
                 T.barrier_wait(full[slot], (gi[0] // num_stages) & 1)
-                T.call_extern(  # lint: extern-target allow: wgmma or narrow_wgmma, by tile width
-                    "handle",
-                    helper,
-                    lo.data,
-                    hi.data,
-                    T.address_of(a_smem[slot, 0, 0]),
-                    T.address_of(b_smem[slot, 0, 0]),
+                wgmma_128xn_k64(
+                    lo,
+                    hi,
+                    T.access_ptr(a_smem[slot, 0, 0], "r"),
+                    T.access_ptr(b_smem[slot, 0, 0], "r"),
+                    width,
+                    dtype,
+                    a_mn,
+                    b_mn,
+                    block_n,
                     T.if_then_else(ki > 0, 1, 0),
                 )
                 if ki > 0:
@@ -1264,12 +1253,15 @@ def _gemm_coop2_swap_kernel(
             ``c0 ...`` of C."""
             T.tma_store_wait(0)
             T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
-            T.call_extern(
-                "handle", store, lo.data, T.address_of(c_smem[0, 0, 0]), ch * store_m // 8
-            )
-            T.call_extern(
-                "handle", store, hi.data, T.address_of(c_smem[1, 0, 0]), ch * store_m // 8
-            )
+            for q, acc in enumerate((lo, hi)):
+                store_trans_64(
+                    acc,
+                    T.access_ptr(c_smem[q, 0, 0], "w", extent=store_m * 64),
+                    block_n,
+                    store_m,
+                    ch * store_m // 8,
+                    dtype,
+                )
             T.fence_proxy_async()
             T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
             for q in T.unroll(2):
@@ -1290,14 +1282,12 @@ def _gemm_coop2_swap_kernel(
                     row_start = mt[0] * 256 + half * 128
                     col_start = nt[0]
                     if narrow_n and nt[1] == 1:
-                        mainloop(
-                            a_smem, b_smem, full, empty, lo, hi, gi, ps, narrow_wgmma, narrow_n
-                        )
+                        mainloop(a_smem, b_smem, full, empty, lo, hi, gi, ps, narrow_n)
                     else:
-                        mainloop(a_smem, b_smem, full, empty, lo, hi, gi, ps, wgmma, block_n)
+                        mainloop(a_smem, b_smem, full, empty, lo, hi, gi, ps, block_n)
                     if has_bias:
-                        _add_bias(lo, bias, row_start, n, by_row=True, helper_layout=True)
-                        _add_bias(hi, bias, row_start + 64, n, by_row=True, helper_layout=True)
+                        _add_bias(lo, bias, row_start, n, by_row=True, native_layout=True)
+                        _add_bias(hi, bias, row_start + 64, n, by_row=True, native_layout=True)
                     for ch in T.unroll(block_n // store_m):
                         if ch < narrow_n // store_m or not narrow_n or nt[1] == 0:
                             c0 = col_start + ch * store_m
@@ -1446,12 +1436,11 @@ def _gemm_pingpong_kernel(
     accum_dtype = "float"
     block_m = 128
     half_m = WGMMA_ROWS
-    wgmma_dtype = "kBFloat16" if dtype == "bfloat16" else "kFloat16"
 
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("dense_wgmma_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _gemm_pingpong_func(
         block_n: int = 128,
@@ -1487,13 +1476,11 @@ def _gemm_pingpong_kernel(
         consumer_waves = -(-max_waves // 2)
         k_iters = -(-k // block_k)
         wide_wgmma = block_n in (176, 192) and block_k == 64
-        wgmma_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {block_n}>"
         if mixed and not wide_wgmma:
-            raise ValueError("narrow tiles run on dense_wgmma_helper.h's 64-wide K steps")
-        narrow_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {narrow_n}>"
+            raise ValueError("narrow tiles run on 64-wide K steps")
 
-        def helper(narrow):
-            return narrow_helper if narrow else wgmma_helper if wide_wgmma else None
+        def step_width(narrow):
+            return narrow_n if narrow else block_n if wide_wgmma else 0
 
         @T.macro
         def load_b(b, b_smem, ab_full, slot, n_start, ks, width):
@@ -1518,8 +1505,8 @@ def _gemm_pingpong_kernel(
                 slot = pos[0]
                 T.barrier_wait(ab_full[slot], pos[1])
                 # A narrow WGMMA writes a prefix of the wide one's accumulator registers.
-                _wgmma_step(a_top, b_smem, slot, acc_top, ki, helper(narrow), False, True)
-                _wgmma_step(a_bot, b_smem, slot, acc_bot, ki, helper(narrow), False, True)
+                _wgmma_step(a_top, b_smem, slot, acc_top, ki, step_width(narrow), False, True)
+                _wgmma_step(a_bot, b_smem, slot, acc_bot, ki, step_width(narrow), False, True)
                 if ki > 0:
                     T.wait_wgmma(2)
                     T.barrier_arrive(ab_empty[prev[0]])
@@ -1595,8 +1582,8 @@ def _gemm_pingpong_kernel(
                     T.warpgroup_fence_operand(acc_top, num_regs=nr)
                     T.warpgroup_fence_operand(acc_bot, num_regs=nr)
                     if has_bias:
-                        _add_bias(acc_top, bias, n_start, n, helper_layout=wide_wgmma)
-                        _add_bias(acc_bot, bias, n_start, n, helper_layout=wide_wgmma)
+                        _add_bias(acc_top, bias, n_start, n, native_layout=wide_wgmma)
+                        _add_bias(acc_bot, bias, n_start, n, native_layout=wide_wgmma)
                     for ch in T.unroll(n_chunks):
                         if mixed and ch >= narrow_chunks:
                             # A narrow tile ends after its narrow_chunks chunks.
@@ -2102,12 +2089,11 @@ def _gemm_stream_kernel(
     c_dtype = out_dtype or dtype
     # The output tile stores through TMA, which needs 16-byte output rows.
     tma_epilogue = (n * getattr(torch, c_dtype).itemsize) % 16 == 0
-    wgmma_dtype = "kBFloat16" if dtype == "bfloat16" else "kFloat16"
 
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("dense_wgmma_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _gemm_stream_func(block_k: int, num_stages: int, blocks: int) -> Callable:
         # One WGMMA's M: the rows of B one block streams.
@@ -2118,9 +2104,8 @@ def _gemm_stream_kernel(
         # is not contiguous in shared memory.
         atom = min(block_k, 128 // getattr(torch, dtype).itemsize)
         num_accum_regs = rows * mpad // WARPGROUP_THREADS
-        # The helper issues one 64-wide K chunk a call.
+        # The native WGMMA issues one 64-wide K chunk a call.
         native_wgmma = helper_width and block_k % 64 == 0
-        native_helper = f"tileops::dense_wgmma_64xN_k64<tl::DataType::{wgmma_dtype}, {mpad}>"
         # A float32 C is staged from the accumulator itself.
         cast = c_dtype != "float32"
         acc_first = 0 if cast else WARPGROUP_THREADS
@@ -2134,8 +2119,8 @@ def _gemm_stream_kernel(
                 c_smem = T.alloc_shared((mpad, rows), c_dtype)
                 if native_wgmma:
                     ct_smem = T.alloc_shared((rows, mpad), c_dtype)
-                    # The accumulator layout T.wgmma_gemm gives a 64 x mpad tile; the helper
-                    # writes the same registers. Its first thread follows the copy below, as
+                    # The accumulator layout T.wgmma_gemm gives a 64 x mpad tile; the native
+                    # WGMMA writes the same registers. Its first thread follows the copy below, as
                     # in _gemm_kernel: 0 for stmatrix, the consumer's 128 for a float32 loop.
                     T.annotate_layout(
                         {ct: native_acc_layout(ct, rows, mpad, 64, dtype, "float32", acc_first)}
@@ -2193,12 +2178,12 @@ def _gemm_stream_kernel(
                             if native_wgmma:
                                 # One commit group per 64 of K.
                                 for kc in T.unroll(block_k // 64):
-                                    T.call_extern(
-                                        "handle",
-                                        native_helper,
-                                        ct.data,
-                                        T.address_of(b_smem[slot, 0, kc * 64]),
-                                        T.address_of(a_smem[slot, 0, kc * 64]),
+                                    wgmma_64xn_k64(
+                                        ct,
+                                        T.access_ptr(b_smem[slot, 0, kc * 64], "r"),
+                                        T.access_ptr(a_smem[slot, 0, kc * 64], "r"),
+                                        mpad,
+                                        dtype,
                                         T.if_then_else(ki + kc > 0, 1, 0),
                                     )
                             else:
@@ -2219,9 +2204,9 @@ def _gemm_stream_kernel(
                         T.warpgroup_fence_operand(ct, num_regs=num_accum_regs)
                         T.barrier_arrive(ab_empty[ps[0]])
                         if has_bias:
-                            _add_bias(ct, bias, n_start, n, by_row=True, helper_layout=native_wgmma)
+                            _add_bias(ct, bias, n_start, n, by_row=True, native_layout=native_wgmma)
                         if native_wgmma:
-                            # A transposed read of the helper's accumulator makes ptxas
+                            # A transposed read of the native accumulator makes ptxas
                             # serialize its WGMMAs (C7514), so it goes through a plain shared
                             # copy first.
                             T.copy(ct, ct_smem)

@@ -29,6 +29,7 @@ from tileops._kernels.constants import (
 )
 from tileops._kernels.gemm.call_spec import GEMMFP8Call, GEMMFP8FwdInterface
 from tileops._kernels.gemm.common import FP8NoBiasMixin, tma_2d
+from tileops._kernels.gemm.wgmma import wgmma_8bit_64xn
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 
@@ -141,7 +142,7 @@ def _gemm_fp8_1d2d_kernel(
             "-O3",
             "--use_fast_math",
             "-DENABLE_BF16",
-            *csrc_include("dense_wgmma_helper.h", "fp8_1d2d_helper.h"),
+            *csrc_include("fp8_1d2d_helper.h"),
         ],
     )
     def kernel_func(
@@ -157,10 +158,6 @@ def _gemm_fp8_1d2d_kernel(
             raise ValueError(f"group_size_m must be positive, got {group_size_m}")
         if num_stages < 1:
             raise ValueError(f"num_stages must be positive, got {num_stages}")
-        wgmma_helper = (
-            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kFloat8_e4m3, tl::DataType::kFloat32, "
-            f"{block_n}, 1>"
-        )
         promotion_helper = f"tileops::fp8_gemm_1d2d_promote<{block_n}>"
         global_store_helper = f"tileops::fp8_gemm_raw_acc_store_global_vec2<{block_n}>"
         smem_store_helper = f"tileops::fp8_gemm_raw_acc_stsm_bf16<{block_n}>"
@@ -232,13 +229,13 @@ def _gemm_fp8_1d2d_kernel(
                             else:
                                 scales[2] = one_scale_b[0, kk]
                             # T.wgmma_gemm re-offsets both descriptors from the ring base, adding R2UR moves.
-                            T.call_extern(
-                                "handle",
-                                wgmma_helper,
-                                partial.data,
-                                T.address_of(a_shared[slot, row, 0]),
-                                T.address_of(b_shared[slot, 0, 0]),
-                                0,
+                            wgmma_8bit_64xn(
+                                partial,
+                                T.access_ptr(a_shared[slot, row, 0], "r"),
+                                T.access_ptr(b_shared[slot, 0, 0], "r"),
+                                block_n,
+                                1,
+                                "float8_e4m3fn",
                                 0,
                             )
                             T.wait_wgmma(0)
@@ -705,14 +702,16 @@ def _gemm_fp8_block128_wave_kernel(
         @T.macro
         def wave_wgmma(partial, a_wave, b_smem, slot, consumer_wg):
             """Issue one 128-row wave's WGMMA over a K block into ``partial``."""
-            # T.wgmma_gemm offsets A by threadIdx.x, so its descriptors leave uniform registers.
-            T.call_extern(
-                "handle",
-                f"tileops::fp8_wave_wgmma_64xN<{block_n}>",
-                partial.data,
-                T.access_ptr(a_wave[slot, 0, 0], "r", wave_m * block_k),
-                T.access_ptr(b_smem[slot, 0, 0], "r", block_n * block_k),
-                consumer_wg[0],
+            # T.wgmma_gemm offsets A by threadIdx.x, so its descriptors leave uniform registers;
+            # ``consumer_wg`` is broadcast from lane 0, so these stay warp-uniform.
+            wgmma_8bit_64xn(
+                partial,
+                T.access_ptr(a_wave[slot, consumer_wg[0] * 64, 0], "r"),
+                T.access_ptr(b_smem[slot, 0, 0], "r"),
+                block_n,
+                1,
+                "float8_e4m3fn",
+                0,
             )
 
         @T.macro
