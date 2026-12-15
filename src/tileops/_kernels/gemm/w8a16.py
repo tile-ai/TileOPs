@@ -17,7 +17,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     BLOCK_SHARED_BYTES_OPT_IN,
@@ -167,7 +166,6 @@ def _bmm_w8a16_kernel(
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
             "-DENABLE_FP8",
-            *csrc_include("w8a16_dequant.h"),
         ],
     )
     def _bmm_w8a16_func(
@@ -207,6 +205,8 @@ def _bmm_w8a16_kernel(
                 )
                 acc = T.alloc_local((regs,), "float")
                 part = T.alloc_local((regs,), "float")
+                frag = T.alloc_local((WGMMA_ROWS,), "bfloat16")
+                raw = T.alloc_local((WGMMA_ROWS,), "float8_e4m3fn")
                 full = T.alloc_barrier([threads] * num_stages)
                 empty = T.alloc_barrier([threads * wgs] * num_stages)
                 unit_step = T.alloc_local((1,), "int32")
@@ -245,13 +245,68 @@ def _bmm_w8a16_kernel(
                                 step = unit_step[0] + ki
                                 slot = step % num_stages
                                 T.barrier_wait(full[slot], (step % (2 * num_stages)) // num_stages)
-                                T.call_extern(
-                                    "handle",
-                                    f"tileops::w8a16_wgmma_step<{tile_m}>",
-                                    T.address_of(part[0]),
+                                # The slot's rows as flat bytes with the 128-byte swizzle explicit:
+                                # row r's 16-byte chunk c sits at chunk c ^ (r % 8).
+                                flat = T.make_tensor_from_addr(
                                     T.access_ptr(codes[slot, wg * WGMMA_ROWS, 0], "r"),
-                                    T.access_ptr(acts[slot, 0, 0, 0], "r"),
+                                    (WGMMA_ROWS * QUANT_SCALE_BLOCK,),
+                                    "float8_e4m3fn",
+                                    storage_scope="shared.dyn",
                                 )
+                                # WGMMA K step kk's A registers: rows row0 and row0 + 8,
+                                # columns col0, col0 + 1 and col0 + 8, col0 + 9 of its 16.
+                                for kk in T.unroll(QUANT_SCALE_BLOCK // 16):
+                                    for h in T.unroll(2):
+                                        # One register for both the row offset and the swizzle.
+                                        row = T.alloc_var("int32")
+                                        row = row0 + h * 8
+                                        for hi in T.unroll(2):
+                                            for v in T.vectorized(2):
+                                                raw[kk * 8 + hi * 4 + h * 2 + v] = flat[
+                                                    row * QUANT_SCALE_BLOCK
+                                                    + (kk ^ row % 8) * 16
+                                                    + col0
+                                                    + hi * 8
+                                                    + v
+                                                ]
+                                # Exact through float32; a direct cast lowers to F2F.
+                                for i in T.unroll(WGMMA_ROWS // 2):
+                                    for v in T.vectorized(2):
+                                        frag[i * 2 + v] = T.cast(
+                                            T.cast(raw[i * 2 + v], "float32"), "bfloat16"
+                                        )
+                                # The descriptor is scoped to the step.
+                                with T.sblock("wgmma"):
+                                    T.reads()
+                                    T.writes()
+                                    T.sblock_attr({"lexical_alloc_scope": 1})
+                                    desc = T.alloc_wgmma_desc()
+                                    T.initialize_wgmma_descriptor(
+                                        desc, T.access_ptr(acts[slot, 0, 0, 0], "r"), 1, 1, 64
+                                    )
+                                    T.warpgroup_fence_operand(frag, num_regs=WGMMA_ROWS // 2)
+                                    T.warpgroup_fence_operand(part, num_regs=regs)
+                                    T.warpgroup_arrive()
+                                    for kk in T.unroll(QUANT_SCALE_BLOCK // 16):
+                                        T.ptx_wgmma_rs(
+                                            "float32",
+                                            f"m{WGMMA_ROWS}n{tile_m}k16",
+                                            True,
+                                            "bf16",
+                                            "bf16",
+                                            "fp32",
+                                            frag.data,
+                                            kk * 8,
+                                            desc.data,
+                                            # K step kk's activations, in 16-byte units.
+                                            (kk // 4 * tile_m * half_k * 2 + kk % 4 * 32) >> 4,
+                                            part.data,
+                                            0,
+                                            T.Select(kk > 0, 1, 0),
+                                            1,
+                                            1,
+                                        )
+                                    T.warpgroup_commit_batch()
                                 T.wait_wgmma(0)
                                 T.warpgroup_fence_operand(part, num_regs=regs)
                                 T.barrier_arrive(empty[slot])
