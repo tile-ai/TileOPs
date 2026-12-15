@@ -352,6 +352,8 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                     v_vt_smem_1.access_ptr("rw"),
                     v_tc_smem_1.access_ptr("w"),
                 )
+            # The operand is read by WGMMA, through the async proxy.
+            T.fence_proxy_async()
             if step % 2 == 0:
                 T.barrier_arrive(v_full_0)
             else:
@@ -637,7 +639,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                                     gi_vp,
                                 )
                                 gi_vp = gi_vp + 1
-                            if overlap_softmax_pv and not use_out_of_place_v:
+                            if not use_out_of_place_v:
                                 # Aliased V cannot be overwritten until the preceding PV completes.
                                 wait_v_empty(v_empty_0, v_empty_1, gi_vp)
                             if tx == 0:

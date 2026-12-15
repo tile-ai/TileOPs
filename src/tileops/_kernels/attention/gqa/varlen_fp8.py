@@ -402,6 +402,8 @@ def _gqa_varlen_fp8_ws_kernel(
             # The accumulator is normalized now; the store only applies V's descale.
             T.fill(logsum, 1)
             T.copy(row_scale, scale_shared)
+            # One lane of each quad writes a row's scale; the quad reads it.
+            T.sync_warp()
             T.call_extern(
                 "handle",
                 "tileops::fp8_fa3_raw_acc_rescale_keep_ptx_layout_64x128",
@@ -424,6 +426,8 @@ def _gqa_varlen_fp8_ws_kernel(
                 T.access_ptr(v_smem[slot, 0, 0], "rw"),
                 T.access_ptr(v_smem[slot, 0, 0], "w"),
             )
+            # The operand is read by WGMMA, through the async proxy.
+            T.fence_proxy_async()
             T.barrier_arrive(v_full[slot])
 
         @T.macro
@@ -599,6 +603,7 @@ def _gqa_varlen_fp8_ws_kernel(
                         )
                         T.wait_wgmma(0)
                         T.warpgroup_fence_operand(acc_o, num_regs=64)
+                        T.warpgroup_fence_operand(p_regs, num_regs=28)
                         T.barrier_arrive(v_empty[gi_v % stages])
                         gi_v = gi_v + 1
                     T.barrier_wait(k_full[gi_k % stages], (gi_k // stages) % 2)
@@ -661,6 +666,8 @@ def _gqa_varlen_fp8_ws_kernel(
                         p_regs.data,
                     )
                     T.warpgroup_fence_operand(p_regs, num_regs=28)
+                # One lane of each quad writes a row's scale; the quad reads it.
+                T.sync_warp()
                 T.call_extern(
                     "handle",
                     "tileops::fp8_fa3_raw_acc_rescale_keep_ptx_layout_64x128",
@@ -677,6 +684,7 @@ def _gqa_varlen_fp8_ws_kernel(
                 )
                 T.wait_wgmma(0)
                 T.warpgroup_fence_operand(acc_o, num_regs=64)
+                T.warpgroup_fence_operand(p_regs, num_regs=28)
                 T.barrier_arrive(v_empty[gi_v % stages])
                 gi_v = gi_v + 1
                 # The lane partials of the row sum combine once, here.
