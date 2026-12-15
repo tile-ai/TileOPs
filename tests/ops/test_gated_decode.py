@@ -28,6 +28,26 @@ def _case(name, row_index=0, **dimensions):
 
 
 @pytest.mark.smoke
+def test_indexed_moe_references_route_each_token():
+    workload, _ = _case("IndexedMoEResidualFwdOp", row_index=2, B=2)
+    x, gate_up, down, weights, ids, shared, logits, residual = workload.gen_inputs()
+    # Give each token a different input and expert, with no shared or residual contribution.
+    for tensor in (x, gate_up, down, shared, logits, residual):
+        tensor.zero_()
+    x[0, 0], x[1, 0] = 1, 2
+    ids[0, 0], ids[1, 0] = 0, 1
+    # SiLU(32) and SiLU(64) round to their inputs. The single route has weight one.
+    gate_up[:2, 0, 0] = 32
+    gate_up[:2, down.shape[-1], 0] = 1
+    down[0, 0, 0], down[1, 0, 0] = 1, 3
+    expected = torch.zeros_like(x)
+    expected[0, 0], expected[1, 0] = 32, 384
+    for program in (workload.ref_program, workload.torch_program):
+        actual = program(x, gate_up, down, weights, ids, shared, logits, residual)
+        torch.testing.assert_close(actual, expected.repeat(1, logits.shape[1]), rtol=0, atol=0)
+
+
+@pytest.mark.smoke
 def test_indexed_moe_shared_rounding():
     """Exercise a shared SwiGLU product on a BF16 rounding boundary."""
     workload, op = _case("IndexedMoEResidualFwdOp", row_index=2)
@@ -130,6 +150,7 @@ def test_gated_decode_reject_dtype(name):
             "K=128",
         ),
         ("GatedResidualProjectionFwdOp", {"D": 2558}, "D divisible by four"),
+        ("IndexedMoEResidualFwdOp", {"D": 2432}, "D divisible by 256"),
         ("IndexedMoEResidualFwdOp", {"F": 192}, "F divisible by 128"),
         ("MoEResidualMergeFwdOp", {"D": 2432}, "D divisible by 256"),
     ],
