@@ -200,6 +200,7 @@ FusedTopKFwdOp:
 FusedMoEFwdOp:
   family: moe
   status: implemented
+  ref_api: workloads.moe.FusedMoEWorkload.ref_program
   signature:
     forall: {T: Dim, H: Dim, F: Dim, E: Dim, D: "DType[float16 | bfloat16]"}
     params:
