@@ -78,6 +78,8 @@ Mamba2FwdOp:
   - {Bsz: 1, S: 4096, H: 48, P: 64, G: 1, N: 128, dtype_cases: [{T: float16}, {T: bfloat16}], label: mamba2-780m}
   - {Bsz: 4, S: 2048, H: 80, P: 64, G: 1, N: 128, dtype_cases: [{T: bfloat16}], label: mamba2-2p7b-b4}
   - {Bsz: 2, S: 32768, H: 64, P: 64, G: 1, N: 128, some: [dt_bias], dtype_cases: [{T: float16}], label: mamba2-1p3b-32k}
+  - {Bsz: 2, S: 32768, H: 80, P: 64, G: 1, N: 128, some: [dt_bias], dtype_cases: [{T: float16}], label: mamba2-2p7b-32k}
+  - {Bsz: 8, S: 2048, H: 64, P: 64, G: 1, N: 128, some: [dt_bias], dtype_cases: [{T: bfloat16}], label: mamba2-1p3b-b8}
   - {Bsz: 3, S: 3072, H: 128, P: 64, G: 8, N: 128, dtype_cases: [{T: float16}], label: mamba2-grouped-prefill}
   roofline:
     # The sum of the five kernels' counts: chunk cumsum, C@B coupling, chunk state, state
