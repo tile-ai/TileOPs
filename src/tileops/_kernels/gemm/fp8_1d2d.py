@@ -29,7 +29,7 @@ from tileops._kernels.constants import (
 )
 from tileops._kernels.gemm.call_spec import GEMMFP8Call, GEMMFP8FwdInterface
 from tileops._kernels.gemm.common import FP8NoBiasMixin, tma_2d
-from tileops._kernels.gemm.wgmma import wgmma_8bit_64xn
+from tileops._kernels.gemm.wgmma import registers, wgmma_8bit_64xn
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 
@@ -105,6 +105,71 @@ def _wave_deepest_ring(waves: int, block_n: int, scale_group: int) -> int:
     return min(scale_group + 1, (BLOCK_SHARED_BYTES_OPT_IN[90] - fixed) // per_stage)
 
 
+@T.macro
+def _promote(final, partial, scale_row0, scale_row1, scale_b, block_n: int):
+    """Add one 64 x ``block_n`` WGMMA partial, in its per-thread accumulator registers, to
+    ``final`` under the thread's two rows' A scales and the K block's B scale."""
+    scale0 = scale_row0 * scale_b
+    scale1 = scale_row1 * scale_b
+    for i in T.unroll(block_n // 8):
+        for v in T.unroll(2):
+            final[4 * i + v] += scale0 * partial[4 * i + v]
+    for i in T.unroll(block_n // 8):
+        for v in T.unroll(2):
+            final[4 * i + 2 + v] += scale1 * partial[4 * i + 2 + v]
+
+
+@T.macro
+def _store_shared(final, shared_c, row, block_n: int):
+    """One warpgroup's 64 x ``block_n`` f32 accumulator, rounded to bfloat16, into rows
+    ``row ..`` of the row-major shared tile ``shared_c``: one stmatrix.x4 per 16 columns."""
+    stmatrix = tvm.ir.Op.get("tl.ptx_stmatrix")
+    pack = tvm.ir.Op.get("tl.pack_b16")
+    packed = T.alloc_local((8,), "bfloat16")
+    tx = T.get_thread_binding()
+    lane = tx % 32
+    for i in T.unroll(block_n // 16):
+        for v in T.vectorized(8):
+            packed[v] = T.cast(final[8 * i + v], "bfloat16")
+        T.call_intrin(
+            "handle",
+            stmatrix,
+            0,
+            4,
+            T.access_ptr(
+                shared_c[row + tx // 32 % 4 * 16 + lane % 16, 16 * i + lane // 16 * 8],
+                "w",
+                extent=8,
+            ),
+            T.call_intrin("uint32", pack, packed[0], packed[1]),
+            T.call_intrin("uint32", pack, packed[2], packed[3]),
+            T.call_intrin("uint32", pack, packed[4], packed[5]),
+            T.call_intrin("uint32", pack, packed[6], packed[7]),
+        )
+
+
+@T.macro
+def _store_global(final, c, m_start, n_start, block_n: int):
+    """One warpgroup's 64 x ``block_n`` f32 accumulator, cast to ``c``'s dtype, into ``c`` from
+    row ``m_start`` as column pairs; rows and pairs past ``c``'s extent are not stored."""
+    m, n = c.shape
+    # ``c`` as 4-byte column pairs; ``n`` is even, so a pair never straddles a row.
+    pairs = T.make_tensor_from_addr(c.access_ptr("w"), (m, n // 2), "uint32")
+    T.assume(m_start >= 0)
+    T.assume(n_start >= 0)
+    tx = T.get_thread_binding()
+    lane = tx % 32
+    row = m_start + tx // 32 % 4 * 16 + lane // 4
+    for i in T.unroll(block_n // 8):
+        col = n_start + i * 8 + lane % 4 * 2
+        if col + 1 < n:
+            for h in T.unroll(2):
+                if row + 8 * h < m:
+                    pairs[row + 8 * h, col // 2] = T.reinterpret(
+                        T.Cast(f"{c.dtype}x2", final[T.Ramp(4 * i + 2 * h, 1, 2)]), "uint32"
+                    )
+
+
 @target_cache(maxsize=32)
 def _gemm_fp8_1d2d_kernel(
     m: int,
@@ -142,7 +207,6 @@ def _gemm_fp8_1d2d_kernel(
             "-O3",
             "--use_fast_math",
             "-DENABLE_BF16",
-            *csrc_include("fp8_1d2d_helper.h"),
         ],
     )
     def kernel_func(
@@ -158,9 +222,6 @@ def _gemm_fp8_1d2d_kernel(
             raise ValueError(f"group_size_m must be positive, got {group_size_m}")
         if num_stages < 1:
             raise ValueError(f"num_stages must be positive, got {num_stages}")
-        promotion_helper = f"tileops::fp8_gemm_1d2d_promote<{block_n}>"
-        global_store_helper = f"tileops::fp8_gemm_raw_acc_store_global_vec2<{block_n}>"
-        smem_store_helper = f"tileops::fp8_gemm_raw_acc_stsm_bf16<{block_n}>"
         fragment_regs = (half_m * block_n) // 128
         num_pid_m = -(-m // block_m)
         num_pid_n = -(-n // block_n)
@@ -243,15 +304,7 @@ def _gemm_fp8_1d2d_kernel(
                             # the promotion overlaps the next TMA with it.
                             if tx % 32 == 0:
                                 T.barrier_arrive(empty[slot])
-                            T.call_extern(
-                                "handle",
-                                promotion_helper,
-                                partial.data,
-                                final.data,
-                                scales[0],
-                                scales[1],
-                                scales[2],
-                            )
+                            _promote(final, partial, scales[0], scales[1], scales[2], block_n)
                             consumer_index = consumer_index + 1
                     if shared_epilogue:
                         # Warpgroup 0 issues the TMA store of the whole tile. The previous
@@ -260,12 +313,7 @@ def _gemm_fp8_1d2d_kernel(
                         if wg == 0 and tx == 128:
                             T.tma_store_wait(0)
                         T.sync_threads(barrier_id=13, arrive_count=consumer_threads)
-                        T.call_extern(
-                            "handle",
-                            smem_store_helper,
-                            final.data,
-                            T.address_of(shared_c[row, 0]),
-                        )
+                        _store_shared(final, shared_c, row, block_n)
                         T.fence_proxy_async()
                         T.sync_threads(barrier_id=14, arrive_count=consumer_threads)
                         if wg == 0 and tx == 128:
@@ -284,17 +332,7 @@ def _gemm_fp8_1d2d_kernel(
                             )
                             T.tma_store_arrive()
                     else:
-                        T.call_extern(
-                            "handle",
-                            global_store_helper,
-                            final.data,
-                            c.data,
-                            n,
-                            m_start + row,
-                            n_start,
-                            m,
-                            n,
-                        )
+                        _store_global(final, c, m_start + row, n_start, block_n)
             # Drain the last tile's store before the CTA's shared memory goes.
             if shared_epilogue and wg == 0 and tx == 128:
                 T.tma_store_wait(0)
@@ -774,41 +812,45 @@ def _gemm_fp8_block128_wave_kernel(
         def wave_fold(final, partial, row_scales, former, scale_b_ring, buf, col, split):
             """Fold one wave's K-block product into its accumulator under its scales.
 
-            A per-row ``scale_b`` goes through a helper that reads each of the thread's
-            column scales once; an element-wise read costs a shared-memory load per
-            accumulator element. A tile that can cross a B-scale block goes through a
-            helper that picks each 8-column chunk's row scales once, at compile time for
-            a 176-wide tile, whose ``split`` is its ``former``.
+            A per-row ``scale_b`` and a tile that can cross a B-scale block fold by the
+            thread's registers: the former reads each of its column scales once, where an
+            element-wise read costs a shared-memory load per accumulator element; the latter
+            picks each 8-column chunk's row scales once, at compile time for a 176-wide
+            tile, whose ``split`` is its ``former``.
             """
-            if three_sb:
-                T.call_extern(
-                    "handle",
-                    f"tileops::fp8_wave_fold_three<{block_n}, {split}>",
-                    final.data,
-                    partial.data,
-                    row_scales[0].data,
-                    row_scales[1].data,
-                    row_scales[2].data,
-                )
-            elif split_sb:
-                T.call_extern(
-                    "handle",
-                    f"tileops::fp8_wave_fold_split<{block_n}>",
-                    final.data,
-                    partial.data,
-                    row_scales[0].data,
-                    row_scales[1].data,
-                    former[0],
-                )
-            elif scale_b_per_row:
-                T.call_extern(
-                    "handle",
-                    f"tileops::fp8_wave_fold_per_column<{block_n}, {scale_group}>",
-                    final.data,
-                    partial.data,
-                    row_scales[0].data,
-                    T.access_ptr(scale_b_ring[buf, 0, col], "r", (block_n - 1) * scale_group + 1),
-                )
+            if three_sb or split_sb or scale_b_per_row:
+                acc = registers(final, block_n // 2)
+                part = registers(partial, block_n // 2)
+                scale = [registers(rs, 2) for rs in row_scales]
+                lane = T.get_thread_binding() % 32
+                for i in T.unroll(block_n // 8):
+                    # This thread's column pair of the chunk and its two rows' scales.
+                    j = i * 8 + lane % 4 * 2
+                    if not (three_sb or split_sb):
+                        b0 = scale_b_ring[buf, j, col]
+                        b1 = scale_b_ring[buf, j + 1, col]
+                        acc[4 * i] += part[4 * i] * (scale[0][0] * b0)
+                        acc[4 * i + 1] += part[4 * i + 1] * (scale[0][0] * b1)
+                        acc[4 * i + 2] += part[4 * i + 2] * (scale[0][1] * b0)
+                        acc[4 * i + 3] += part[4 * i + 3] * (scale[0][1] * b1)
+                    else:
+                        # The chunk's row scales; ``split`` is compile-time for a 176-wide tile.
+                        if three_sb:
+                            first, second = i * 8 < split, i * 8 < split + 128
+                            s0 = T.Select(
+                                first, scale[0][0], T.Select(second, scale[1][0], scale[2][0])
+                            )
+                            s1 = T.Select(
+                                first, scale[0][1], T.Select(second, scale[1][1], scale[2][1])
+                            )
+                        else:
+                            first = i * 8 < former[0]
+                            s0 = T.Select(first, scale[0][0], scale[1][0])
+                            s1 = T.Select(first, scale[0][1], scale[1][1])
+                        acc[4 * i] += part[4 * i] * s0
+                        acc[4 * i + 1] += part[4 * i + 1] * s0
+                        acc[4 * i + 2] += part[4 * i + 2] * s1
+                        acc[4 * i + 3] += part[4 * i + 3] * s1
             else:
                 for i, j in T.Parallel(wave_m, block_n):
                     if two_sb:
