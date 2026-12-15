@@ -544,6 +544,22 @@ def _output_kernel(hidden, branch_width, streams):
     return build
 
 
+@T.macro
+def merge_column(
+    shared, routed, shared_logit, injection_logits, residual, output, col, hidden: int, streams: int
+):
+    gate = T.cast(SigmoidFwdKernel.op_func(shared_logit[0, 0]), "bfloat16")
+    shared_update = T.cast(T.cast(shared, "float32") * T.cast(gate, "float32"), "bfloat16")
+    branch = T.cast(T.cast(routed, "float32") + T.cast(shared_update, "float32"), "bfloat16")
+    for stream in T.unroll(streams):
+        inject = T.cast(SigmoidFwdKernel.op_func(injection_logits[0, stream]), "bfloat16")
+        scaled = T.cast(T.cast(inject, "float32") * 2.0, "bfloat16")
+        update = T.cast(T.cast(scaled, "float32") * T.cast(branch, "float32"), "bfloat16")
+        output[0, stream * hidden + col] = T.cast(
+            residual[0, stream * hidden + col], "float32"
+        ) + T.cast(update, "float32")
+
+
 @target_cache(maxsize=8)
 def _merge_kernel(hidden, streams):
     flags = [*CUDA_BF16_COMPILE_FLAGS, *csrc_include("approx_math.h")]
@@ -561,24 +577,17 @@ def _merge_kernel(hidden, streams):
         ):
             with T.Kernel(hidden // 256, threads=256) as block:
                 col = block * 256 + T.get_thread_binding()
-                gate = T.cast(SigmoidFwdKernel.op_func(shared_logit[0, 0]), "bfloat16")
-                shared_update = T.cast(
-                    T.cast(shared[0, col], "float32") * T.cast(gate, "float32"), "bfloat16"
+                merge_column(
+                    shared[0, col],
+                    routed[0, col],
+                    shared_logit,
+                    injection_logits,
+                    residual,
+                    output,
+                    col,
+                    hidden,
+                    streams,
                 )
-                branch = T.cast(
-                    T.cast(routed[0, col], "float32") + T.cast(shared_update, "float32"), "bfloat16"
-                )
-                for stream in T.unroll(streams):
-                    inject = T.cast(
-                        SigmoidFwdKernel.op_func(injection_logits[0, stream]), "bfloat16"
-                    )
-                    scaled = T.cast(T.cast(inject, "float32") * 2.0, "bfloat16")
-                    update = T.cast(
-                        T.cast(scaled, "float32") * T.cast(branch, "float32"), "bfloat16"
-                    )
-                    output[0, stream * hidden + col] = T.cast(
-                        residual[0, stream * hidden + col], "float32"
-                    ) + T.cast(update, "float32")
 
         return main
 

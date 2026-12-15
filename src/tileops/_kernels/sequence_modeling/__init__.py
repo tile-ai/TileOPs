@@ -26,6 +26,11 @@ from tileops._kernels.sequence_modeling.hyper_connection import (
     HyperConnectionPreFwdInterface,
     HyperConnectionPreKernel,
 )
+from tileops._kernels.sequence_modeling.indexed_moe_residual import (
+    IndexedMoEResidualCall,
+    IndexedMoEResidualFwdInterface,
+    IndexedMoEResidualKernel,
+)
 from tileops._kernels.sequence_modeling.ngram_hash import (
     NGramHashCall,
     NGramHashFwdInterface,
@@ -54,6 +59,9 @@ __all__ = [
     "HyperConnectionPreCall",
     "HyperConnectionPreFwdInterface",
     "HyperConnectionPreKernel",
+    "IndexedMoEResidualCall",
+    "IndexedMoEResidualFwdInterface",
+    "IndexedMoEResidualKernel",
     "MoEResidualMergeCall",
     "MoEResidualMergeFwdInterface",
     "MoEResidualMergeKernel",

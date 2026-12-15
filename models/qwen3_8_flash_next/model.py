@@ -32,7 +32,7 @@ class Qwen3_8FlashNextForCausalLM(CausalLM):
         super().__init__(config, **options)
         self.ops = ModelOps(config, fused_decode=fused_decode)
         self.layers = [
-            DecoderLayer(config, i, self.max_seq_len, self.device)
+            DecoderLayer(config, i, self.max_seq_len, self.device, pack_experts=fused_decode)
             for i in range(config.num_hidden_layers)
         ]
         self.final_mixer = GatedResidual(config, use_combine=False)

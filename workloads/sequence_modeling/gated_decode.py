@@ -175,3 +175,32 @@ class FusedGatedDeltaNetDecodeWorkload(CallWorkload):
             * torch.sigmoid(z.view(b, hv, k).float())
         ).view(b, hv * k)
         return gated, conv_state, state
+
+
+class IndexedMoEResidualWorkload(CallWorkload):
+    """Routed experts with a shared final slot and gated residual injection."""
+
+    def gen_inputs(self):
+        x, gu, down, weights, ids, shared, logits, residual = super().gen_inputs()
+        return x, gu * 0.02, down * 0.02, weights.softmax(-1), ids, shared, logits, residual
+
+    def ref_program(self, x, gate_up, down, weights, ids, shared_logit, logits, residual):
+        projected = (gate_up[ids].float() @ x[:, None, :, None].float()).squeeze(-1)
+        gate, up = projected.chunk(2, -1)
+        mid = _bf(F.silu(gate) * up)
+        routes = _bf((down[ids].float() @ mid.float().unsqueeze(-1)).squeeze(-1))
+        routed = _bf(torch.bmm(weights.unsqueeze(1), routes.float()).squeeze(1))
+        gate, up = _linear(x, gate_up[-1]).chunk(2, -1)
+        shared = _linear(_bf(F.silu(gate.float()) * up.float()), down[-1])
+        branch = routed + shared * torch.sigmoid(shared_logit)
+        return _inject(branch, residual, logits)
+
+    def torch_program(self, x, gate_up, down, weights, ids, shared_logit, logits, residual):
+        projected = (gate_up[ids] @ x[:, None, :, None]).squeeze(-1)
+        gate, up = projected.chunk(2, -1)
+        mid = F.silu(gate) * up
+        routes = (down[ids] @ mid.unsqueeze(-1)).squeeze(-1)
+        routed = _bf(torch.bmm(weights.unsqueeze(1), routes.float()).squeeze(1))
+        gate, up = F.linear(x, gate_up[-1]).chunk(2, -1)
+        shared = F.linear(F.silu(gate) * up, down[-1])
+        return _inject(routed + shared * torch.sigmoid(shared_logit), residual, logits)

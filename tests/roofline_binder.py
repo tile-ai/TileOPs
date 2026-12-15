@@ -57,8 +57,12 @@ _SLAB_ROWS = {
 
 
 def _unused_expert_weights(op_name: str, call) -> int:
-    """Bytes of the per-expert weights of the grouped MoE ops that an expert with no row
-    leaves unread."""
+    """Bytes of the weights of experts that receive no rows."""
+    if op_name == "IndexedMoEResidualFwdOp":
+        # The last expert is shared and runs even though it never appears in ids.
+        experts = call.indices["E"]
+        routed = {expert for row in call.metadata_values("ids") for expert in row}
+        return sum(_unread(call, name, len(routed) + 1, experts) for name in ("gate_up", "down"))
     weights = {
         "MoEGroupedGEMMFwdOp": ("b", "bias"),
         "MoEGroupedGEMMFP8FwdOp": ("b", "b_scale"),

@@ -8,6 +8,7 @@ from tileops.sequence_modeling import (
     FusedGatedDeltaNetDecodeFwdOp,
     GatedResidualMixFwdOp,
     GatedResidualProjectionFwdOp,
+    IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
 )
 
@@ -34,3 +35,8 @@ def test_fused_gated_delta_net_decode_bench(case):
     bench.Runner(FusedGatedDeltaNetDecodeFwdOp(**case.arguments), case).compare(
         {"torch": private_written(case.torch, case)}
     )
+
+
+@pytest.mark.parametrize("case", bench.cases(IndexedMoEResidualFwdOp))
+def test_indexed_moe_residual_bench(case):
+    bench.Runner(IndexedMoEResidualFwdOp(**case.arguments), case).compare({"torch": case.torch})

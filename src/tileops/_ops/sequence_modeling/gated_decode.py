@@ -20,6 +20,11 @@ from tileops._kernels.sequence_modeling.gated_decode import (
     MoEResidualMergeFwdInterface,
     MoEResidualMergeKernel,
 )
+from tileops._kernels.sequence_modeling.indexed_moe_residual import (
+    IndexedMoEResidualCall,
+    IndexedMoEResidualFwdInterface,
+    IndexedMoEResidualKernel,
+)
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -27,6 +32,7 @@ __all__ = [
     "FusedGatedDeltaNetDecodeFwdOp",
     "GatedResidualMixFwdOp",
     "GatedResidualProjectionFwdOp",
+    "IndexedMoEResidualFwdOp",
     "MoEResidualMergeFwdOp",
 ]
 
@@ -266,3 +272,66 @@ class MoEResidualMergeFwdOp(Op):
                 hidden=shared.shape[1],
             ),
         )(shared, routed, shared_logit, logits, residual)
+
+
+class IndexedMoEResidualFwdOp(Op):
+    """Decode routed experts and a shared expert, then inject their sum into residual streams.
+
+    The last entry of each expert bank is shared. The routed projections use
+    FP32 SwiGLU inputs, while shared gate and up round to BF16 first. Down
+    outputs round to BF16 before the FP32 weighted sum. The residual update
+    follows MoEResidualMergeFwdOp. SM90 supports B=1, D divisible by 256 and
+    F divisible by 128. Unsupported calls raise OpNotAvailableError.
+    """
+
+    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"indexed": IndexedMoEResidualKernel}
+    interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
+        "indexed": IndexedMoEResidualFwdInterface
+    }
+
+    def __init__(self, *, target: Target = None):
+        """Build an indexed expert residual operator.
+
+        Args:
+            target: Backend target; None selects from the input device.
+        """
+        super().__init__(target=target)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        gate_up: torch.Tensor,
+        down: torch.Tensor,
+        weights: torch.Tensor,
+        ids: torch.Tensor,
+        shared_logit: torch.Tensor,
+        logits: torch.Tensor,
+        residual: torch.Tensor,
+    ) -> torch.Tensor:
+        """Run the expert projections, routing reduction and gated injection.
+
+        Args:
+            x: BF16 mixed input [B,D].
+            gate_up: BF16 expert weights [E,2*F,D] with gate rows before up rows.
+            down: BF16 expert weights [E,D,F].
+            weights: FP32 routing weights [B,K].
+            ids: Int32 routed expert indices [B,K] in [0,E-1).
+            shared_logit: BF16 shared gate projection [B,1].
+            logits: BF16 injection logits [B,S].
+            residual: BF16 residual streams [B,S*D].
+
+        Returns:
+            Updated BF16 residual streams [B,S*D].
+        """
+        return self.kernel_for(
+            "indexed",
+            lambda: IndexedMoEResidualCall(
+                device=x.device,
+                batch=x.shape[0],
+                hidden=x.shape[1],
+                ffn=down.shape[2],
+                experts=down.shape[0],
+                top_k=ids.shape[1],
+                streams=logits.shape[1],
+            ),
+        )(x, gate_up, down, weights, ids, shared_logit, logits, residual)

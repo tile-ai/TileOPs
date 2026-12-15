@@ -9,6 +9,7 @@ from tests.workload_test_base import check
 from tileops import sequence_modeling
 from tileops.backend import OpNotAvailableError
 from tileops.manifest import load_manifest
+from tileops.moe import SharedExpertMLPFwdOp
 from workloads.calls.gated_decode import WORKLOADS
 from workloads.workload_base import manifest_call, with_written_inputs
 
@@ -24,6 +25,44 @@ def _case(name, row_index=0, **dimensions):
     row.update(dimensions)
     workload = WORKLOADS[name](manifest_call(name, **row))
     return workload, getattr(sequence_modeling, name)(**workload.arguments())
+
+
+@pytest.mark.smoke
+def test_indexed_moe_references_route_each_token():
+    workload, _ = _case("IndexedMoEResidualFwdOp", row_index=2, B=2)
+    x, gate_up, down, weights, ids, shared, logits, residual = workload.gen_inputs()
+    # Give each token a different input and expert, with no shared or residual contribution.
+    for tensor in (x, gate_up, down, shared, logits, residual):
+        tensor.zero_()
+    x[0, 0], x[1, 0] = 1, 2
+    ids[0, 0], ids[1, 0] = 0, 1
+    # SiLU(32) and SiLU(64) round to their inputs. The single route has weight one.
+    gate_up[:2, 0, 0] = 32
+    gate_up[:2, down.shape[-1], 0] = 1
+    down[0, 0, 0], down[1, 0, 0] = 1, 3
+    expected = torch.zeros_like(x)
+    expected[0, 0], expected[1, 0] = 32, 384
+    for program in (workload.ref_program, workload.torch_program):
+        actual = program(x, gate_up, down, weights, ids, shared, logits, residual)
+        torch.testing.assert_close(actual, expected.repeat(1, logits.shape[1]), rtol=0, atol=0)
+
+
+@pytest.mark.smoke
+def test_indexed_moe_shared_rounding():
+    """Exercise a shared SwiGLU product on a BF16 rounding boundary."""
+    workload, op = _case("IndexedMoEResidualFwdOp", row_index=2)
+    x, gate_up, down, weights, ids, shared, logits, residual = workload.gen_inputs()
+    for tensor in (x, gate_up, down, shared, logits, residual):
+        tensor.zero_()
+    x[0, 0] = 1
+    gate_up[-1, 0, 0] = 0.78515625
+    gate_up[-1, down.shape[-1], 0] = 0.2177734375
+    down[-1, 0, 0] = 1
+    expected = SharedExpertMLPFwdOp()(x, gate_up[-1], down[-1])
+    # Zero logits give the shared expert a factor of 1/2 and unit injection.
+    actual = op(x, gate_up, down, weights, ids, shared, logits, residual)
+    expected = (expected * 0.5).repeat(1, logits.shape[1])
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("row_index", range(3))
@@ -76,7 +115,7 @@ def test_gated_decode_shape_boundaries(name, dimensions):
 @pytest.mark.smoke
 def test_gated_decode_graph(name):
     workload, op = _case(name)
-    fresh = tuple(x * 0.5 for x in workload.gen_inputs())
+    fresh = tuple(x * 0.5 if x.is_floating_point() else x.flip(-1) for x in workload.gen_inputs())
     check_replay(workload, op, fresh=fresh)
 
 
@@ -111,6 +150,8 @@ def test_gated_decode_reject_dtype(name):
             "K=128",
         ),
         ("GatedResidualProjectionFwdOp", {"D": 2558}, "D divisible by four"),
+        ("IndexedMoEResidualFwdOp", {"D": 2432}, "D divisible by 256"),
+        ("IndexedMoEResidualFwdOp", {"F": 192}, "F divisible by 128"),
         ("MoEResidualMergeFwdOp", {"D": 2432}, "D divisible by 256"),
     ],
 )
