@@ -151,15 +151,15 @@ def test_accepted(tmp_path, source):
 
 
 def test_nested_namespace_names(tmp_path, monkeypatch):
-    """A function a nested namespace of tileops declares is named through it; the namespace
+    """A name a nested namespace of tileops declares is named through it; the namespace
     itself is no target."""
     (tmp_path / "nested.h").write_text(
-        "namespace tileops {\nnamespace inner {\n__device__ void helper() {}\n}\n}\n"
+        "namespace tileops {\nnamespace inner {\nconstexpr int kRows = 4;\n}\n}\n"
     )
     monkeypatch.setattr(tilelang_idioms_lint, "_CSRC", tmp_path)
     tilelang_idioms_lint._csrc_names.cache_clear()
     try:
-        assert tilelang_idioms_lint._declared("tileops::inner::helper")
+        assert tilelang_idioms_lint._declared("tileops::inner::kRows")
         assert not tilelang_idioms_lint._declared("tileops::inner")
     finally:
         tilelang_idioms_lint._csrc_names.cache_clear()
