@@ -14,9 +14,7 @@ from tileops.sampling import (
     ChainSpeculativeSamplingFwdOp,
     MinPMaskFwdOp,
     SamplingFromProbsFwdOp,
-    TopKMaskFwdOp,
     TopKTopPMaskFwdOp,
-    TopPMaskFwdOp,
 )
 from workloads.device import run_device
 from workloads.numerics import compare_outputs
@@ -24,14 +22,13 @@ from workloads.sampling import (
     ChainSpeculativeSamplingWorkload,
     MinPMaskWorkload,
     SamplingFromProbsWorkload,
-    TopKMaskWorkload,
     TopKTopPMaskWorkload,
-    TopPMaskWorkload,
     min_p_mask,
     min_p_mask_verification,
     sampling_from_probs,
     top_k_mask,
     top_k_mask_verification,
+    top_k_top_p_mask,
     top_p_mask,
     top_p_mask_verification,
 )
@@ -83,17 +80,22 @@ def _tie_at_the_boundary(logits, p):
 def test_top_k_mask(dtype):
     vocab = 32000
     # k = 1, a k that bf16 ties overrun, k == vocab and k > vocab.
-    workload = TopKMaskWorkload(
-        manifest_call("TopKMaskFwdOp", {"T": dtype}, V=vocab, k_list=[1, 50, vocab, vocab + 7])
+    call = manifest_call(
+        "TopKTopPMaskFwdOp",
+        {"T": dtype},
+        V=vocab,
+        k_list=[1, 50, vocab, vocab + 7],
+        some=["top_k"],
     )
-    logits, k = workload.gen_inputs()
+    workload = TopKTopPMaskWorkload(call)
+    logits, k, _ = workload.gen_inputs()
     ref = workload.ref_program(logits, k)
     _assert_top_set(ref, logits)
     kept = (ref != -_INF).sum(-1)
     assert (kept >= k.clamp(max=vocab)).all()
     assert torch.equal(kept[k >= vocab], torch.full_like(kept[k >= vocab], vocab))
-    out = _run(TopKMaskFwdOp(), logits, k)
-    compare_outputs(out, ref, workload.verification(logits, k))
+    out = _run(TopKTopPMaskFwdOp(), logits, k)
+    compare_outputs(out, ref, workload.verification(logits, k, None))
 
 
 def _special_rows(vocab: int, dtype: torch.dtype) -> torch.Tensor:
@@ -126,7 +128,7 @@ def test_top_k_mask_matches_the_reference_bit_for_bit(dtype: torch.dtype, vocab:
         [1, vocab // 2, 3, 2, vocab // 4, vocab], dtype=torch.int32, device=logits.device
     )
     ref = top_k_mask(logits, k)
-    out = _run(TopKMaskFwdOp(), logits, k)
+    out = _run(TopKTopPMaskFwdOp(), logits, k)
     # Bit patterns, so that -0.0 kept where the reference keeps 0.0 is a failure.
     compare_outputs(out, ref, top_k_mask_verification(logits))
 
@@ -141,7 +143,7 @@ def test_top_k_mask_cuts_a_row_its_samples_misplace():
     columns = torch.arange(vocab, device=device)
     logits = torch.where(columns % 4 == 0, 0.0, 1.0).to(torch.float32)[None]
     k = torch.tensor([vocab // 2], dtype=torch.int32, device=device)
-    out = _run(TopKMaskFwdOp(), logits, k)
+    out = _run(TopKTopPMaskFwdOp(), logits, k)
     compare_outputs(out, top_k_mask(logits, k), top_k_mask_verification(logits))
 
 
@@ -190,13 +192,14 @@ def test_top_p_mask(dtype):
     # Allow threshold-rounding differences only for tokens this close to the cutoff.
     margin = 1e-4
     vocab = 32000
-    workload = TopPMaskWorkload(manifest_call("TopPMaskFwdOp", {"T": dtype}, B=4, V=vocab))
-    logits, p = workload.gen_inputs()
+    call = manifest_call("TopKTopPMaskFwdOp", {"T": dtype}, B=4, V=vocab, some=["top_p"])
+    workload = TopKTopPMaskWorkload(call)
+    logits, _, p = workload.gen_inputs()
     _tie_at_the_boundary(logits, p)
-    ref = workload.ref_program(logits, p)
+    ref = workload.ref_program(logits, None, p)
     _assert_nucleus(ref, logits, p, margin=margin)
-    out = _run(TopPMaskFwdOp(), logits, p)
-    compare_outputs(out, ref, workload.verification(logits, p))
+    out = _run(TopKTopPMaskFwdOp(), logits, None, p)
+    compare_outputs(out, ref, workload.verification(logits, None, p))
 
 
 @pytest.mark.in_tree_kernels
@@ -220,13 +223,13 @@ def test_top_p_mask_rows_at_the_contract_endpoints(vocab: int):
     logits = torch.randn(3, vocab, device=device)
     logits[1, 1] = logits[1].max() - 20
     logits[1, 2] = logits[1].max() - 200
-    out = _run(TopPMaskFwdOp(), logits, p)
+    out = _run(TopKTopPMaskFwdOp(), logits, None, p)
     assert (out[0] == -_INF).all()
     assert torch.equal(out[1], logits[1])
     logits[0, vocab // 2] = float("nan")
     logits[1, 0] = _INF
     logits[2] = -_INF
-    out = _run(TopPMaskFwdOp(), logits, p)
+    out = _run(TopKTopPMaskFwdOp(), logits, None, p)
     ref = top_p_mask(logits, p)
     compare_outputs(out, ref, top_p_mask_verification(logits, p))
 
@@ -241,7 +244,7 @@ def test_top_p_mask_below_one_keeps_a_tail_of_tiny_weights():
     p = torch.full((1,), 1 - 2**-24, device=device)
     ref = top_p_mask(logits, p)
     assert (ref != -_INF).all()
-    out = _run(TopPMaskFwdOp(), logits, p)
+    out = _run(TopKTopPMaskFwdOp(), logits, None, p)
     assert torch.equal(out, ref)
 
 
@@ -261,7 +264,7 @@ def test_top_p_mask_split_rows_cut_where_the_reference_does(batch: int, vocab: i
     logits = torch.randn(batch, vocab, device=device)
     p = torch.rand(batch, device=device) * 0.45 + 0.5
     p[0] = 1.0
-    out = _run(TopPMaskFwdOp(), logits, p)
+    out = _run(TopKTopPMaskFwdOp(), logits, None, p)
     compare_outputs(out, top_p_mask(logits, p), top_p_mask_verification(logits, p))
 
 
@@ -281,9 +284,9 @@ def test_top_p_mask_tuned(batch: int):
     logits = torch.randn(batch, 32000, device=device)
     p = torch.rand(batch, device=device) * 0.45 + 0.5
     p[0] = 1.0
-    op = TopPMaskFwdOp()
+    op = TopKTopPMaskFwdOp()
     op.request_tune()
-    out = _run(op, logits, p)
+    out = _run(op, logits, None, p)
     compare_outputs(out, top_p_mask(logits, p), top_p_mask_verification(logits, p))
 
 
@@ -303,11 +306,11 @@ def test_top_p_mask_split_row_repeats_its_mask(dtype):
     generator = torch.Generator(device=device).manual_seed(0)
     logits = (-30 * torch.rand(1, 128256, device=device, generator=generator)).to(dtype)
     p = torch.full((1,), 1 - 2**-24, device=device)
-    op = TopPMaskFwdOp()
-    first = _run(op, logits, p)
+    op = TopKTopPMaskFwdOp()
+    first = _run(op, logits, None, p)
     compare_outputs(first, top_p_mask(logits, p), top_p_mask_verification(logits, p))
     for _ in range(8):
-        assert torch.equal(op(logits, p), first)
+        assert torch.equal(op(logits, None, p), first)
 
 
 @pytest.mark.smoke
@@ -317,7 +320,11 @@ def test_top_k_top_p_mask(dtype):
     margin = 1e-4
     vocab = 32000
     call = manifest_call(
-        "TopKTopPMaskFwdOp", {"T": dtype}, V=vocab, k_list=[1, 50, vocab, vocab + 7]
+        "TopKTopPMaskFwdOp",
+        {"T": dtype},
+        V=vocab,
+        k_list=[1, 50, vocab, vocab + 7],
+        some=["top_k", "top_p"],
     )
     workload = TopKTopPMaskWorkload(call)
     logits, k, p = workload.gen_inputs()
@@ -363,15 +370,23 @@ def test_top_k_masks_hold_a_row_in_one_cta():
     """Thread block clusters start at SM90, so on SM89 one CTA holds qwen3's bfloat16 row."""
     vocab = 151936
     k_list = [1, 50, vocab]
-    top_k = TopKMaskWorkload(
-        manifest_call("TopKMaskFwdOp", {"T": "bfloat16"}, V=vocab, k_list=k_list)
+    top_k = TopKTopPMaskWorkload(
+        manifest_call(
+            "TopKTopPMaskFwdOp", {"T": "bfloat16"}, V=vocab, k_list=k_list, some=["top_k"]
+        )
     )
-    logits, k = top_k.gen_inputs()
-    out = TopKMaskFwdOp()(logits, k)
-    compare_outputs(out, top_k.ref_program(logits, k), top_k.verification(logits, k))
+    logits, k, _ = top_k.gen_inputs()
+    out = TopKTopPMaskFwdOp()(logits, k)
+    compare_outputs(out, top_k.ref_program(logits, k), top_k.verification(logits, k, None))
 
     nucleus = TopKTopPMaskWorkload(
-        manifest_call("TopKTopPMaskFwdOp", {"T": "bfloat16"}, V=vocab, k_list=k_list)
+        manifest_call(
+            "TopKTopPMaskFwdOp",
+            {"T": "bfloat16"},
+            V=vocab,
+            k_list=k_list,
+            some=["top_k", "top_p"],
+        )
     )
     logits, k, p = nucleus.gen_inputs()
     out = TopKTopPMaskFwdOp()(logits, k, p)
@@ -390,10 +405,10 @@ def _wide_row(vocab: int):
 def test_top_k_mask_refuses_a_row_one_cta_cannot_hold():
     """Thread block clusters start at SM90, so on SM89 a row wider than one CTA holds is
     refused before anything is built."""
-    op = TopKMaskFwdOp()
+    op = TopKTopPMaskFwdOp()
     with pytest.raises(ValueError, match="supports rows of at most"):
         op(*_wide_row(1 << 19))
-    for interface in TopKMaskFwdOp.interfaces:
+    for interface in TopKTopPMaskFwdOp.interfaces:
         assert not op._entries_built(interface)
 
 
@@ -408,6 +423,35 @@ def test_top_k_top_p_mask_refuses_a_row_it_cannot_hold():
         op(*_wide_row(1 << 19), p)
     for interface in TopKTopPMaskFwdOp.interfaces:
         assert not op._entries_built(interface)
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "top_k, top_p, built",
+    [
+        pytest.param(True, False, {"top_k_mask_fwd"}, id="k-only"),
+        pytest.param(False, True, {"top_p_mask_fwd"}, id="p-only"),
+        pytest.param(True, True, {"top_k_top_p_mask_fwd"}, id="both"),
+        pytest.param(False, False, set(), id="neither"),
+    ],
+)
+def test_top_k_top_p_mask_runs_the_kernel_of_the_filters_it_is_given(top_k, top_p, built):
+    """Each filter alone runs its own kernel and both run the pair's; with neither, the logits
+    come back as a copy and no kernel is built."""
+    device = run_device()
+    logits = torch.randn(4, 4096, device=device, dtype=torch.bfloat16)
+    k = torch.tensor([1, 50, 4096, 4103], dtype=torch.int32, device=device) if top_k else None
+    p = torch.tensor([0.95, 0.9, 0.7, 0.5], device=device) if top_p else None
+    op = TopKTopPMaskFwdOp()
+    out = op(logits, k, p)
+    assert {i for i in op.interfaces if op._entries_built(i)} == built
+    assert out.data_ptr() != logits.data_ptr()
+    if p is None:
+        verification = top_k_mask_verification(logits)
+    else:
+        verification = top_p_mask_verification(logits, p, k=k)
+    compare_outputs(out, top_k_top_p_mask(logits, k, p), verification)
 
 
 @pytest.mark.smoke
@@ -515,12 +559,34 @@ def test_chain_speculative_sampling_accepts_the_reference_prefix(batch, vocab, n
 
 
 _SMALL_CALLS = {
-    TopKMaskFwdOp: (TopKMaskWorkload, {"T": "float32"}, {"V": 64, "k_list": [1, 5]}),
-    MinPMaskFwdOp: (MinPMaskWorkload, {"T": "float32"}, {"B": 2, "V": 64}),
-    TopPMaskFwdOp: (TopPMaskWorkload, {"T": "float32"}, {"B": 2, "V": 64}),
-    TopKTopPMaskFwdOp: (TopKTopPMaskWorkload, {"T": "float32"}, {"V": 64, "k_list": [1, 5]}),
-    SamplingFromProbsFwdOp: (SamplingFromProbsWorkload, None, {"B": 2, "V": 64}),
-    ChainSpeculativeSamplingFwdOp: (
+    # id: (op class, workload class, dtype case, manifest row)
+    "TopKTopPMaskFwdOp-k-only": (
+        TopKTopPMaskFwdOp,
+        TopKTopPMaskWorkload,
+        {"T": "float32"},
+        {"V": 64, "k_list": [1, 5], "some": ["top_k"]},
+    ),
+    "MinPMaskFwdOp": (MinPMaskFwdOp, MinPMaskWorkload, {"T": "float32"}, {"B": 2, "V": 64}),
+    "TopKTopPMaskFwdOp-p-only": (
+        TopKTopPMaskFwdOp,
+        TopKTopPMaskWorkload,
+        {"T": "float32"},
+        {"B": 2, "V": 64, "some": ["top_p"]},
+    ),
+    "TopKTopPMaskFwdOp": (
+        TopKTopPMaskFwdOp,
+        TopKTopPMaskWorkload,
+        {"T": "float32"},
+        {"V": 64, "k_list": [1, 5], "some": ["top_k", "top_p"]},
+    ),
+    "SamplingFromProbsFwdOp": (
+        SamplingFromProbsFwdOp,
+        SamplingFromProbsWorkload,
+        None,
+        {"B": 2, "V": 64},
+    ),
+    "ChainSpeculativeSamplingFwdOp": (
+        ChainSpeculativeSamplingFwdOp,
         ChainSpeculativeSamplingWorkload,
         None,
         {"B": 2, "N": 2, "V": 64},
@@ -529,9 +595,9 @@ _SMALL_CALLS = {
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("cls", list(_SMALL_CALLS), ids=lambda cls: cls.__name__)
-def test_generated_checks_reject_an_integer_first_input(cls):
-    workload_cls, dtype_case, row = _SMALL_CALLS[cls]
+@pytest.mark.parametrize("name", list(_SMALL_CALLS))
+def test_generated_checks_reject_an_integer_first_input(name):
+    cls, workload_cls, dtype_case, row = _SMALL_CALLS[name]
     inputs = list(workload_cls(manifest_call(cls.__name__, dtype_case, **row)).gen_inputs())
     inputs[0] = inputs[0].to(torch.int32)
     with pytest.raises(ValueError):
@@ -539,11 +605,11 @@ def test_generated_checks_reject_an_integer_first_input(cls):
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("cls", list(_SMALL_CALLS), ids=lambda cls: cls.__name__)
-def test_probabilities_off_a_vector_boundary_give_the_aligned_result(cls):
+@pytest.mark.parametrize("name", list(_SMALL_CALLS))
+def test_probabilities_off_a_vector_boundary_give_the_aligned_result(name):
     """Logits or probabilities starting one element past a 16-byte boundary sample as their
     aligned copy does; the draws are seeded."""
-    workload_cls, dtype_case, row = _SMALL_CALLS[cls]
+    cls, workload_cls, dtype_case, row = _SMALL_CALLS[name]
     inputs = list(workload_cls(manifest_call(cls.__name__, dtype_case, **row)).gen_inputs())
     want = _run(cls(), *inputs)
     # The float inputs a row is read from: chain speculative sampling's draft and target.

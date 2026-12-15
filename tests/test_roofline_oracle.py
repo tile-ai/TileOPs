@@ -1578,13 +1578,20 @@ class TestSpecOnlyRecounts:
 
     def test_top_k_masks_pay_nothing_on_a_row_k_leaves_whole(self):
         vocab, ks = 10, [3, 10, 12, 1]
+        name, case = "TopKTopPMaskFwdOp", {"T": "float32"}
         row = {"V": vocab, "k_list": ks}
-        (flops, _moved), _call = _evaluated("TopKMaskFwdOp", row, {"T": "float32"})
+        (flops, _moved), _call = _evaluated(name, {**row, "some": ["top_k"]}, case)
         assert flops == sum(2 * vocab for k in ks if k < vocab)
-        (flops, _moved), _call = _evaluated("TopKTopPMaskFwdOp", row, {"T": "float32"})
+        (flops, _moved), _call = _evaluated(name, {**row, "some": ["top_k", "top_p"]}, case)
         # Top-k where k restricts; over the survivors max, subtract, exp, sum, compare and
         # accumulate; p times the sum; the final mask.
         assert flops == sum((vocab if k < vocab else 0) + 6 * min(k, vocab) + 1 + vocab for k in ks)
+
+    def test_top_p_mask_alone_prices_every_logit(self):
+        row = {"B": 4, "V": 10, "some": ["top_p"]}
+        (flops, _moved), _call = _evaluated("TopKTopPMaskFwdOp", row, {"T": "float32"})
+        # Per logit max, subtract, exp, sum, compare, accumulate and the mask; p times the sum.
+        assert flops == 4 * (7 * 10 + 1)
 
     def test_mla_varlen_scores_each_request_under_its_causal_mask(self):
         row = {"T_q": 7, "H": 2, "DN": 4, "PE": 2, "DV": 3, "seq_lens": [3, 4], "is_causal": True}

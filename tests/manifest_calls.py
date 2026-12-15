@@ -21,9 +21,16 @@ def implemented_calls() -> list:
     op with label ``None``, its smallest call, and the labelled calls of a kind the smallest
     call leaves out."""
     calls = [pytest.param(name, None, id=name) for name in implemented_ops()]
-    # The pre-permute call that returns its routes' weights; its smallest call takes ids only.
-    also = {"MoEPrePermuteWithScalesFwdOp": "decode-t32"}
-    return calls + [pytest.param(n, label, id=f"{n}-{label}") for n, label in also.items()]
+    also = {
+        # The pre-permute call that returns its routes' weights; its smallest call takes ids
+        # only.
+        "MoEPrePermuteWithScalesFwdOp": ("decode-t32",),
+        # The top-p and the paired calls; its smallest call passes top_k alone.
+        "TopKTopPMaskFwdOp": ("llama-8b-b1-p-only", "llama-8b-b1"),
+    }
+    return calls + [
+        pytest.param(n, label, id=f"{n}-{label}") for n, labels in also.items() for label in labels
+    ]
 
 
 def smallest_call(

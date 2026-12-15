@@ -76,20 +76,14 @@ def _fp4_per_group(p, t):
 # ---------------------------------------------------------------- sampling
 
 
-_top_k_mask = _outputs("masked_logits", sampling.top_k_mask, "logits", "top_k")
 _min_p_mask = _outputs("masked_logits", sampling.min_p_mask, "logits", "min_p")
-_top_p_mask = _outputs("masked_logits", sampling.top_p_mask, "logits", "top_p")
+_top_k_top_p_mask = _outputs("masked_logits", sampling.top_k_top_p_mask, "logits", "top_k", "top_p")
 _sampling_from_probs = _outputs("samples", sampling.sampling_from_probs, "probs", "seed", "offset")
 _chain_speculative_sampling = _outputs(
     ("output_token_ids", "num_accepted"),
     sampling.chain_speculative_sampling,
     *("draft_probs", "draft_token_ids", "target_probs", "seed", "offset"),
 )
-
-
-def _top_k_top_p_mask(p, t):
-    masked = sampling.top_p_mask(sampling.top_k_mask(t["logits"], t["top_k"]), t["top_p"])
-    return {"masked_logits": masked}
 
 
 # ---------------------------------------------------------------- attention and caches
@@ -507,10 +501,8 @@ REFERENCES = {
         _narrow("scale", 0),
     ),
     "FP8QuantPerBlockFwdOp": (_fp8_per_block, _unsqueeze("w")),
-    "TopKMaskFwdOp": (_top_k_mask, _narrow("top_k")),
     "MinPMaskFwdOp": (_min_p_mask, _narrow("min_p", 0)),
-    "TopPMaskFwdOp": (_top_p_mask, _narrow("top_p", 0)),
-    "TopKTopPMaskFwdOp": (_top_k_top_p_mask, _narrow("top_p", 0)),
+    "TopKTopPMaskFwdOp": (_top_k_top_p_mask, _narrow("top_k")),
     "SamplingFromProbsFwdOp": (_sampling_from_probs, _unsqueeze("probs")),
     "ChainSpeculativeSamplingFwdOp": (_chain_speculative_sampling, _narrow("draft_token_ids")),
     "MLAPagedFwdOp": (_mla_paged, _narrow("kv_cache")),
@@ -625,12 +617,32 @@ def test_reference_agrees_with_the_signature(name):
         assert written == set(checked.written), where
 
 
-@pytest.mark.parametrize("name", sorted(REFERENCES))
-def test_a_call_the_signature_rejects_the_reference_rejects(name):
+# op: {label: edit} of the labelled calls a rejection also runs, where the op's smallest call
+# leaves the edited tensor out.
+_ALSO_REJECTED = {
+    "TopKTopPMaskFwdOp": {
+        "llama-8b-b1-p-only": _narrow("top_p", 0),
+        "llama-8b-b1": _narrow("top_p", 0),
+    },
+}
+
+
+def _rejected_calls() -> list:
+    """``(op name, row label)`` of each rejection: every op's smallest call, label ``None``,
+    and the labelled calls of `_ALSO_REJECTED`."""
+    calls = [pytest.param(name, None, id=name) for name in sorted(REFERENCES)]
+    also = [(n, label) for n, edits in _ALSO_REJECTED.items() for label in edits]
+    return calls + [pytest.param(n, label, id=f"{n}-{label}") for n, label in also]
+
+
+@pytest.mark.parametrize("name, label", _rejected_calls())
+def test_a_call_the_signature_rejects_the_reference_rejects(name, label):
     reference, reject = REFERENCES[name]
+    if label is not None:
+        reject = _ALSO_REJECTED[name][label]
     cls = signature_class(name, load_manifest()[name])
     label, case, plan, call, meta, host, op = min(
-        _smallest_calls(name, cls),
+        (c for c in _smallest_calls(name, cls) if label is None or c[0] == label),
         key=lambda c: _numel(c[4][n] for n in c[2].sig.inputs),
     )
     bad_meta = {n: meta[n] for n in plan.sig.inputs}

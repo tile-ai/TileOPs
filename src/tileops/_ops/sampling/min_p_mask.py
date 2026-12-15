@@ -41,4 +41,4 @@ class MinPMaskFwdOp(_RowSamplingOp):
         Returns:
             ``[B, V]`` logits of ``logits``' dtype, ``-inf`` where masked.
         """
-        return self._launch(logits, min_p)
+        return self._launch("min_p_mask_fwd", logits, min_p)

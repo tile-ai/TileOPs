@@ -125,9 +125,7 @@ from tileops._ops.rope import (
 from tileops._ops.sampling.chain_speculative_sampling import ChainSpeculativeSamplingFwdOp
 from tileops._ops.sampling.min_p_mask import MinPMaskFwdOp
 from tileops._ops.sampling.sampling_from_probs import SamplingFromProbsFwdOp
-from tileops._ops.sampling.top_k_mask import TopKMaskFwdOp
 from tileops._ops.sampling.top_k_top_p_mask import TopKTopPMaskFwdOp
-from tileops._ops.sampling.top_p_mask import TopPMaskFwdOp
 from tileops._ops.sequence_modeling.hyper_connection import (
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
@@ -763,12 +761,12 @@ def _sampling_cases():
     def top_k_mask():
         logits = torch.randn(2, 256, dtype=torch.bfloat16, device=run_device())
         k = torch.tensor([1, 40], dtype=torch.int32, device=run_device())
-        return TopKMaskFwdOp(), (logits, k)
+        return TopKTopPMaskFwdOp(), (logits, k)
 
     def top_p_mask():
         logits = torch.randn(4, 256, dtype=torch.bfloat16, device=run_device())
         p = torch.full((4,), 0.9, device=run_device())
-        return TopPMaskFwdOp(), (logits, p)
+        return TopKTopPMaskFwdOp(), (logits, None, p)
 
     def top_k_top_p_mask():
         logits = torch.randn(2, 256, dtype=torch.bfloat16, device=run_device())
@@ -790,8 +788,8 @@ def _sampling_cases():
 
     return (
         ("min-p-mask", MinPMaskFwdOp, min_p_mask),
-        ("top-k-mask", TopKMaskFwdOp, top_k_mask),
-        ("top-p-mask", TopPMaskFwdOp, top_p_mask),
+        ("top-k-mask", TopKTopPMaskFwdOp, top_k_mask),
+        ("top-p-mask", TopKTopPMaskFwdOp, top_p_mask),
         ("top-k-top-p-mask", TopKTopPMaskFwdOp, top_k_top_p_mask),
         ("sampling-from-probs", SamplingFromProbsFwdOp, sampling_from_probs),
         ("chain-speculative-sampling", ChainSpeculativeSamplingFwdOp, chain_speculative_sampling),
