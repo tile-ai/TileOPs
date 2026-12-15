@@ -75,6 +75,82 @@ def _projection_smem(block_m: int, num_stages: int, q: int) -> int:
     return SHARED_BUFFER_ALIGN_BYTES + num_stages * _STEP * (2 * block_m + 2 * 3 * q + 4 * q)
 
 
+@T.macro
+def _split_terms(fn_s, terms, slot, tid, q):
+    # Splits slot ``slot`` of ``fn_s`` (q x 64 float32) into three bfloat16 terms summing to
+    # each value; term t of row r goes to row (slot * 3 + t) * q + r of the 128-byte-swizzled
+    # ``terms``. Thread ``tid`` takes 4-value units tid, tid + 128, ... of a row's 16.
+    units = q * 16 // WARPGROUP_THREADS
+    v = T.alloc_local((units, 4), "float32")
+    word = T.alloc_local((3, 4), "uint32")
+    packed = T.alloc_local((3, 2), "uint32")
+    for j in T.unroll(units):
+        for e in T.vectorized(4):
+            v[j, e] = fn_s[slot, (tid + j * WARPGROUP_THREADS) // 16, tid % 16 * 4 + e]
+    for j in T.unroll(units):
+        for e in T.unroll(4):
+            word[0, e] = T.reinterpret(v[j, e], "uint32") & T.uint32(0xFFFF0000)
+            rest = v[j, e] - T.reinterpret(word[0, e], "float32")
+            word[1, e] = T.reinterpret(rest, "uint32") & T.uint32(0xFFFF0000)
+            word[2, e] = T.reinterpret(rest - T.reinterpret(word[1, e], "float32"), "uint32")
+        for t in T.unroll(3):
+            for h in T.unroll(2):
+                packed[t, h] = (word[t, 2 * h] >> 16) | (word[t, 2 * h + 1] & T.uint32(0xFFFF0000))
+            row = (slot * 3 + t) * q + (tid + j * WARPGROUP_THREADS) // 16
+            for h in T.vectorized(2):
+                terms[row * 32 + (tid % 16 // 2 ^ row % 8) * 4 + tid % 2 * 2 + h] = packed[t, h]
+
+
+@T.macro
+def _add_squares(a, squares):
+    # Adds the squares of ``a``'s bfloat16 pairs (``dense_load_a_64x64`` layout) to
+    # ``squares[0]`` (upper row) and ``squares[1]`` (8 rows below).
+    step = T.alloc_local((2,), "float32")
+    step[0] = 0.0
+    step[1] = 0.0
+    for i in T.unroll(16):
+        lo = T.reinterpret(a[i] << T.uint32(16), "float32")
+        hi = T.reinterpret(a[i] & T.uint32(0xFFFF0000), "float32")
+        step[i % 2] += lo * lo
+        step[i % 2] += hi * hi
+    squares[0] += step[0]
+    squares[1] += step[1]
+
+
+@T.macro
+def _sum4(value, bits):
+    # The sum of ``value`` over the four lanes differing in lane bits ``bits`` and ``2 * bits``.
+    a = T.alloc_var("float32", init=T.shfl_xor(value, bits))
+    b = T.alloc_var("float32", init=T.shfl_xor(value, 2 * bits))
+    c = T.alloc_var("float32", init=T.shfl_xor(value, 3 * bits))
+    return (value + a) + (b + c)
+
+
+def _rcp(y):
+    # FIXME(staged-rollout): a reciprocal through csrc ``approx_rcp``, not ``T.fast_rcp``.
+    #
+    # Broken invariant: a TileLang primitive replaces csrc where one exists.
+    # Why: ``T.fast_rcp`` includes TileLang's math.h, whose libcu++ globals slow decode launches.
+    # Cleanup: use ``T.fast_rcp`` once that include no longer slows decode launches.
+    return T.call_extern("float32", "tileops::approx_rcp", y)
+
+
+@T.macro
+def _sinkhorn4(logit, repeat, eps):
+    # Sinkhorn on a 4 x 4 matrix, entry (i, j) on the lane whose bits 3..0 are 4 * i + j: a
+    # row softmax plus ``eps``, a column normalization, then ``repeat - 1`` row-then-column
+    # normalizations.
+    x = T.alloc_var("float32", init=logit)
+    row_max = T.max(T.max(x, T.shfl_xor(x, 1)), T.max(T.shfl_xor(x, 2), T.shfl_xor(x, 3)))
+    v = T.alloc_var("float32", init=T.exp(x - row_max))
+    v = v * _rcp(_sum4(v, 1)) + eps
+    v = v * _rcp(_sum4(v, 4) + eps)
+    for _ in T.serial(repeat - 1):
+        v = v * _rcp(_sum4(v, 1) + eps)
+        v = v * _rcp(_sum4(v, 4) + eps)
+    return v
+
+
 @target_cache(maxsize=32)
 def _prenorm_gemm_kernel(
     n: int,
@@ -109,7 +185,6 @@ def _prenorm_gemm_kernel(
     workers = block_m // WGMMA_ROWS * WARPGROUP_THREADS
     threads = workers + WARPGROUP_THREADS + WARP_LANES
     regs = rows // 2
-    split_tile = f"tileops::hc_split_tile<{q}, {WARPGROUP_THREADS}>"
     wgmma = f"tileops::dense_wgmma_64xN_k64_rs<tl::DataType::kBFloat16, {rows}>"
     tokens = T.dynamic("tokens", "int64")
 
@@ -118,7 +193,7 @@ def _prenorm_gemm_kernel(
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("dense_wgmma_helper.h", "hyper_connection_helper.h"),
+            *csrc_include("dense_wgmma_helper.h"),
         ],
     )
     def _func():
@@ -169,16 +244,16 @@ def _prenorm_gemm_kernel(
                         T.barrier_arrive(sliced[slot])
                         T.barrier_arrive(full[slot])
                 elif tx >= workers:
+                    terms = T.make_tensor_from_addr(
+                        T.access_ptr(w_s[0, 0, 0], "w"),
+                        (num_stages * rows * _STEP // 2,),
+                        "uint32",
+                        storage_scope="shared.dyn",
+                    )
                     for g in T.serial(count):
                         slot = g % num_stages
                         T.barrier_wait(sliced[slot], (g // num_stages) & 1)
-                        T.call_extern(
-                            "handle",
-                            split_tile,
-                            T.access_ptr(fn_s[slot, 0, 0], "r", q * _STEP),
-                            T.address_of(w_s[slot, 0, 0]),
-                            tx - workers,
-                        )
+                        _split_terms(fn_s, terms, slot, tx - workers, q)
                         T.fence_proxy_async()
                         T.barrier_arrive(full[slot])
                 else:
@@ -197,7 +272,7 @@ def _prenorm_gemm_kernel(
                             T.access_ptr(x_s[slot, wg * WGMMA_ROWS, 0], "r", WGMMA_ROWS * _STEP),
                             a.data,
                         )
-                        T.call_extern("handle", "tileops::hc_square_regs", a.data, squares.data)
+                        _add_squares(a, squares)
                         T.call_extern(
                             "handle",
                             wgmma,
@@ -314,13 +389,11 @@ def _token_mixes(
             mix_dtype,
         )
     lane = tx % (n * n)
-    comb = T.call_extern(
-        "float32",
-        "tileops::hc_sinkhorn4",
+    comb = _sinkhorn4(
         _split_mix(part_s, 2 * n + lane, parts, q, k_total, rms_eps) * hc_scale[2]
         + hc_base[2 * n + lane],
         sinkhorn_repeat,
-        T.float32(hc_sinkhorn_eps),
+        hc_sinkhorn_eps,
     )
     if tx < n * n:
         comb_mix[t, lane] = T.cast(comb, mix_dtype)
@@ -416,7 +489,7 @@ def _pre_mix_kernel(
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
             tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, *csrc_include("hyper_connection_helper.h")],
+        compile_flags=[*CUDA_COMPILE_FLAGS, *csrc_include("approx_math.h")],
     )
     def _func():
         @T.prim_func
@@ -526,7 +599,7 @@ def _post_pre_mix_kernel(
             tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
             tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
         },
-        compile_flags=[*CUDA_COMPILE_FLAGS, *csrc_include("hyper_connection_helper.h")],
+        compile_flags=[*CUDA_COMPILE_FLAGS, *csrc_include("approx_math.h")],
     )
     def _func():
         @T.prim_func
@@ -748,13 +821,7 @@ def _post_comb_mixes(
         post_mix[w, lane] = T.cast(
             T.sigmoid(post * norm * consts[0] + consts[2]) * hc_post_mult_value, mix_dtype
         )
-    comb = T.call_extern(
-        "float32",
-        "tileops::hc_sinkhorn4",
-        total * norm * consts[1] + consts[3],
-        sinkhorn_repeat,
-        T.float32(hc_sinkhorn_eps),
-    )
+    comb = _sinkhorn4(total * norm * consts[1] + consts[3], sinkhorn_repeat, hc_sinkhorn_eps)
     if lane < n * n:
         comb_mix[w, j] = T.cast(comb, mix_dtype)
 
@@ -854,7 +921,7 @@ def _pre_decode_kernel(
 
     @tilelang.jit(
         out_idx=[6, 7, 8],
-        compile_flags=[*CUDA_COMPILE_FLAGS, *csrc_include("hyper_connection_helper.h")],
+        compile_flags=[*CUDA_COMPILE_FLAGS, *csrc_include("approx_math.h")],
     )
     def _func():
         @T.prim_func
@@ -1011,10 +1078,7 @@ def _post_pre_decode_kernel(
 
     @tilelang.jit(
         out_idx=[10, 11, 12, 13],
-        compile_flags=[
-            *CUDA_COMPILE_FLAGS,
-            *csrc_include("hyper_connection_helper.h", "bf16_widen.h"),
-        ],
+        compile_flags=[*CUDA_COMPILE_FLAGS, *csrc_include("approx_math.h")],
     )
     def _func():
         @T.prim_func

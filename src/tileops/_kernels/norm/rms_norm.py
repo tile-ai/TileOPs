@@ -55,8 +55,11 @@ def _widen(buf, pair: int, half: int, dtype: str):
     """Element ``2 * pair + half`` of the local *buf* as f32; a bf16 widens from its 4-byte pair."""
     if dtype != "bfloat16":
         return T.cast(buf[pair * 2 + half], "float32")
-    name = "tileops::widen_bf16_hi" if half else "tileops::widen_bf16_lo"
-    return T.call_extern("float32", name, T.address_of(buf[pair * 2]))
+    word = T.reinterpret(buf[T.Ramp(pair * 2, 1, 2)], "uint32")
+    bits = word & T.uint32(0xFFFF0000) if half else word << T.uint32(16)
+    return T.call_extern(  # lint: extern-target allow: T.reinterpret reorders the scaling pass
+        "float32", "__uint_as_float", bits
+    )
 
 
 def widened_square(buf, pair: int, half: int, dtype: str):
@@ -366,7 +369,7 @@ def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budg
     vec = VECTOR_ACCESS_BYTES // elem_bytes
     body = _row_body(N, N_padded, elem_bytes)
 
-    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("bf16_widen.h"))
+    @tilelang.jit(out_idx=[2])
     def _func(block_m, threads):
         if body == "held_row":
             widths = _held_widths(N, elem_bytes)
@@ -649,7 +652,7 @@ def _rms_norm_paired_kernel(
     # and the SM holds fewer of the short rows.
     blocks = resident_ctas if threads_per_sm // threads >= resident_ctas else 1
 
-    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("bf16_widen.h"))
+    @tilelang.jit(out_idx=[2])
     def build():
         return _held_row(
             M,
@@ -721,7 +724,7 @@ def _rms_norm_two_pass_kernel(M, N, eps, dtype, has_weight, threads_per_sm):
     vec = VECTOR_ACCESS_BYTES // elem_bytes
     shape_threads, chunk, blocks, paired = _two_pass_shape(N, elem_bytes, threads_per_sm)
 
-    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("streaming_load.h", "bf16_widen.h"))
+    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("streaming_load.h"))
     def _func(threads):
         if threads != shape_threads:
             raise ValueError(f"a row of {N} read twice takes {shape_threads} threads")
