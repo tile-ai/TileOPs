@@ -130,7 +130,7 @@ def _rcp(y):
     # FIXME(staged-rollout): a reciprocal through csrc ``approx_rcp``, not ``T.fast_rcp``.
     #
     # Broken invariant: a TileLang primitive replaces csrc where one exists.
-    # Why: ``T.fast_rcp`` includes TileLang's math.h, which slows decode launches 2-3%.
+    # Why: ``T.fast_rcp`` includes TileLang's math.h, whose libcu++ globals slow decode launches.
     # Cleanup: use ``T.fast_rcp`` once that include no longer slows decode launches.
     return T.call_extern("float32", "tileops::approx_rcp", y)
 
