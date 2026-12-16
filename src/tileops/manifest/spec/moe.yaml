@@ -172,6 +172,7 @@ FusedTopKFwdOp:
   - {T: 32, E: 128, top_k: 8, scoring_func: softmax, renormalize: true, dtype_cases: [{G: bfloat16}], label: "qwen3-235b-t32"}
   - {T: 512, E: 128, top_k: 8, scoring_func: softmax, renormalize: true, dtype_cases: [{G: bfloat16}, {G: float16}, {G: float32}], label: "qwen3-235b-t512"}
   - {T: 4096, E: 128, top_k: 8, scoring_func: softmax, renormalize: true, dtype_cases: [{G: bfloat16}], label: "qwen3-235b-t4096"}
+  - {T: 1, E: 512, top_k: 10, scoring_func: softmax, renormalize: true, dtype_cases: [{G: bfloat16}], label: "qwen3-8-flash-next-t1"}
   # DeepSeek-V3 routing over the decode-to-prefill token range: biased sigmoid scores,
   # 8 groups of 32 experts with the best 4 kept, renormalized and scaled by 2.5.
   - {T: 1, E: 256, top_k: 8, num_expert_group: 8, topk_group: 4, routed_scaling_factor: 2.5, scoring_func: sigmoid, renormalize: true, some: [correction_bias], dtype_cases: [{G: bfloat16}], label: "ds-v3-grouped-t1"}

@@ -40,6 +40,16 @@ class FusedTopKFixture(FixtureBase):
                     marks=pytest.mark.smoke,
                     id="smoke-softmax-fp16",
                 ),
+                pytest.param(
+                    1,
+                    512,
+                    10,
+                    "softmax",
+                    True,
+                    torch.bfloat16,
+                    marks=pytest.mark.full,
+                    id="qwen3-8-flash-next-t1",
+                ),
                 # E off a multiple of 32: padded slots.
                 pytest.param(
                     32,
@@ -795,3 +805,32 @@ def test_underflowed_softmax_experts_tie_on_the_transformed_score() -> None:
     expected_ids = ids.new_tensor([0, 1, 2, 3, 4, 5, 6, 126]).expand_as(ids)
     assert torch.equal(ids.sort(dim=-1).values, expected_ids)
     assert torch.equal(weights, (ids == 126).to(weights.dtype))
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_softmax_decode_matches_batched_selection() -> None:
+    """Check packed selection against the general path, including ties at rank ten."""
+    device = run_device()
+    op = FusedTopKFwdOp(10, "softmax", renormalize=True)
+    logits = torch.full((9, 512), -100.0, device=device, dtype=torch.bfloat16)
+    # The first ten winners all come from the same lane, including expert 511.
+    logits[0, 31::32] = torch.arange(16, device=device, dtype=logits.dtype)
+    # Nine winners followed by an underflow tie, then a tie from FP32 rounding.
+    logits[1:3, -9:] = 1
+    logits[1, 10] = -99
+    logits[2, 0] = 0
+    logits[2, 1] = 1e-9
+    logits[3, :4] = torch.tensor([-0.0, 0.0, -2.0, 0.25], device=device)
+    logits[4, 511] = math.inf
+    logits[5, 511] = math.nan
+    logits[6].fill_(-math.inf)
+    # Span both edges of the exact-score window, then overflow exp(-row_max).
+    logits[7, :17] = torch.arange(-8, 9, device=device, dtype=logits.dtype) / 8
+    logits[8, :3] = torch.tensor([-97, -98, -99], device=device)
+
+    weights, ids = op(logits)
+    for row in range(len(logits)):
+        actual_weights, actual_ids = op(logits[row : row + 1])
+        assert torch.equal(actual_ids[0], ids[row])
+        torch.testing.assert_close(actual_weights[0], weights[row], rtol=0, atol=0, equal_nan=True)
