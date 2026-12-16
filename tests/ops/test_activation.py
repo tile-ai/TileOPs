@@ -375,3 +375,15 @@ def test_leaky_relu_under_tuning(tune: bool) -> None:
     if tune:
         op.request_tune()
     check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.smoke
+def test_mish_float32_large_finite_values() -> None:
+    """Mish is the identity for x >= 20 and must not overflow the intermediate ratio."""
+    x = torch.tensor(
+        [1e20, 1e21, 1e22, 1e25, 1e30, torch.finfo(torch.float32).max],
+        device=run_device(),
+        dtype=torch.float32,
+    )
+    y = MishFwdOp()(x)
+    torch.testing.assert_close(y, torch.nn.functional.mish(x), rtol=1e-6, atol=0)
