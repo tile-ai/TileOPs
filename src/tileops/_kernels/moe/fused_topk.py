@@ -283,6 +283,112 @@ def _fused_topk_kernel(
                         ids[c] = expert
                         picked[c] = T.reinterpret(order_key(best), "float32")
 
+        # Single-token BF16 softmax decode. Each lane owns 16 experts, and the
+        # low nine bits of a signed int32 key can break ties for all 512 IDs.
+        packed_decode = (
+            num_tokens == 1
+            and num_experts == 512
+            and top_k == 10
+            and input_dtype == "bfloat16"
+            and scoring_func == "softmax"
+            and renormalize
+            and not grouped
+            and not with_correction_bias
+            and not with_expert_ids
+        )
+        # Bitonic stages for a descending list of 16 keys per lane.
+        stages = tuple((1 << i, 1 << j) for i in range(1, 5) for j in reversed(range(i)))
+
+        @T.macro
+        def select_packed(logits, scores, lane, shift, ids, weights):
+            """Merge the 32 sorted queues, then certify the result in FP32 score order."""
+            keys = T.alloc_local([16], "int32")
+            queue = T.alloc_local([16], "int32")
+            # BF16 logits are densest near zero, where distinct logits can round
+            # to the same score. Center a window of exact FP32 score bits at
+            # exp(0 - shift). Reserve the outer 2 * 2^15 codes for BF16 logits.
+            edge = (1 << 22) - (1 << 15)
+            center = T.alloc_var(T.int32)
+            center = T.max(T.reinterpret(T.exp(-shift), "int32"), T.int32(0x00800000))
+            for j in T.unroll(16):
+                expert = j * WARP_LANES + lane
+                bits = T.reinterpret(scores[j], "int32")
+                delta = bits - center
+                raw = order_key(T.cast(logits[0, expert], "float32")) >> 16
+                # Flip bits 15..21 of the sign-extended BF16 key to place it
+                # below or above the window without a branch.
+                # Materialize both selects to avoid branching per expert.
+                outer = T.alloc_var(T.int32)
+                outer = raw ^ edge
+                code = T.alloc_var(T.int32)
+                code = T.Select((delta >= -edge) & (delta < edge), delta, outer)
+                # All underflowed scores tie, even for different logits.
+                rank = T.Select(bits == 0, -(1 << 22), code)
+                keys[j] = (rank << 9) | (511 - expert)
+                queue[j] = keys[j]
+
+            for size, stride in stages:
+                for j in T.unroll(8):
+                    left = (j // stride) * (2 * stride) + j % stride
+                    right = left + stride
+                    a = T.alloc_var(T.int32)
+                    b = T.alloc_var(T.int32)
+                    a = queue[left]
+                    b = queue[right]
+                    queue[left] = T.Select((left & size) == 0, T.max(a, b), T.min(a, b))
+                    queue[right] = T.Select((left & size) == 0, T.min(a, b), T.max(a, b))
+
+            winner = T.alloc_var(T.int32)
+            winner = T.int32(0)
+            cut = T.alloc_var(T.int32)
+            for k in T.unroll(10):
+                cut = T.warp_reduce_max(queue[0])
+                winner = T.Select(lane == k, cut, winner)
+                pop = T.alloc_var(T.bool)
+                pop = queue[0] == cut
+                for j in T.unroll(9 - k):
+                    queue[j] = T.Select(pop, queue[j + 1], queue[j])
+
+            # Recover the score without gathering logits by winning ID.
+            selected = 511 - (winner & 511)
+            encoded = winner >> 9
+            bf = encoded ^ edge
+            # Undo the sign-dependent flip in BF16, before appending 16 zero bits.
+            logit = T.reinterpret((bf ^ ((bf >> 31) & 0x7FFF)) << 16, "float32")
+            value = T.Select(
+                (encoded >= -edge) & (encoded < edge),
+                T.reinterpret(encoded + center, "float32"),
+                T.exp(logit - shift),
+            )
+            score = T.alloc_var(T.float32)
+            score = T.Select(encoded == -(1 << 22), T.float32(0), value)
+
+            # Adjacent ranks must be ordered, and no discarded expert may beat
+            # the tenth. The original keys are unique even when scores tie.
+            prev = T.shfl_up(score, 1)
+            prev_id = T.shfl_up(selected, 1)
+            retry = T.alloc_var(T.int32)
+            retry = T.Select(
+                (lane > 0)
+                & (lane < 10)
+                & ((prev < score) | ((prev == score) & (prev_id > selected))),
+                1,
+                0,
+            )
+            last = T.shfl_sync(T.reinterpret(score, "int32"), 9)
+            last_id = 511 - (cut & 511)
+            for j in T.unroll(16):
+                # The nonnegative score bits preserve order. Include equality
+                # only for a smaller expert ID.
+                threshold = last - T.Select(j * WARP_LANES + lane < last_id, 1, 0)
+                beats = T.reinterpret(scores[j], "int32") > threshold
+                retry = retry | T.Select((keys[j] < cut) & beats, 1, 0)
+            if T.warp_reduce_max(retry) != 0:
+                select_top_k(scores, lane, ids, weights)
+            else:
+                ids[0] = selected
+                weights[0] = score
+
         @T.macro
         def write_weights(topk_weights, topk_ids, token_id, lane_id, ids, weights, scale):
             """Renormalize when asked, scale, and store each lane's experts and weights."""
@@ -490,7 +596,16 @@ def _fused_topk_kernel(
                             keep_top_groups(my_scores, lane_id)
 
                         # Unbiased, the selected value is the weight.
-                        select_top_k(my_scores, lane_id, ids, weights)
+                        if packed_decode:
+                            if nan_row != 0:
+                                ids[0] = lane_id
+                                weights[0] = my_scores[0]
+                            else:
+                                select_packed(
+                                    gating_output, my_scores, lane_id, l_max, ids, weights
+                                )
+                        else:
+                            select_top_k(my_scores, lane_id, ids, weights)
                         write_weights(
                             topk_weights, topk_ids, token_id, lane_id, ids, weights, scale
                         )
