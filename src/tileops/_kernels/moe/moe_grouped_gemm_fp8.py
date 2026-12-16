@@ -13,6 +13,7 @@ from typing import ClassVar
 import tilelang
 import tilelang.language as T
 import torch
+from tilelang import tvm
 from tilelang.transform import PassConfigKey
 
 from tileops._csrc import csrc_include
@@ -38,12 +39,67 @@ from tileops._kernels.moe.grouped_tasks import (
     warp_uniform,
 )
 
-__all__ = ["MoEGroupedGEMMFP8Kernel", "fp8_tuning_operands"]
+__all__ = ["MoEGroupedGEMMFP8Kernel", "fp8_tuning_operands", "promote_fp8", "stage_bf16"]
 
 
 def _b_scale_sub_blocks(block_n: int) -> int:
     """Number of column sub-blocks aligned to the 128-column scale grid."""
     return block_n // math.gcd(QUANT_SCALE_BLOCK, block_n)
+
+
+@T.macro
+def promote_fp8(partial, final, scale_row0, scale_row1, scale_b, block_n: int):
+    """``final += partial * scale_a * scale_b`` over a warp-group's 64 x ``block_n`` accumulator,
+    the two scales multiplied first, as DeepGEMM's promotion does, so the two agree bit for bit.
+
+    ``scale_row0`` and ``scale_row1`` are the A scales of the thread's two rows. The columns run
+    in ``len(scale_b)`` sub-blocks of equal width, each under one ``scale_b`` value.
+    """
+    fragments = block_n // 8 // len(scale_b)
+    # A Python loop over the sub-blocks: each fragment's scale is fixed at build time.
+    for j, scale in enumerate(scale_b):
+        scale0 = scale_row0 * scale
+        scale1 = scale_row1 * scale
+        for f in T.unroll(fragments):
+            fragment = j * fragments + f
+            for v in T.unroll(2):
+                final[4 * fragment + v] += scale0 * partial[4 * fragment + v]
+                final[4 * fragment + 2 + v] += scale1 * partial[4 * fragment + 2 + v]
+
+
+@T.macro
+def stage_bf16(acc, shared_c, m_offset, block_m: int, block_n: int):
+    """A warp-group's 64 x ``block_n`` fp32 accumulator in bfloat16 into rows ``m_offset ..``
+    of ``shared_c``, the staging tile a TMA store reads: boxes of ``block_m`` rows of W columns,
+    W = 64 under the 128B swizzle when ``block_n * 2`` is a multiple of 128, else 32 under the
+    64B swizzle; one stmatrix.x2 per 8 columns."""
+    swizzle_bytes = 128 if block_n * 2 % 128 == 0 else 64
+    box_chunks = swizzle_bytes // 16
+    pack = tvm.ir.Op.get("tl.pack_b16")
+    packed = T.alloc_local((4,), "bfloat16")
+    # The thread index, read through a shuffle so the addresses derived from it are formed
+    # here, at each task's staging.
+    tx = T.shfl_sync(T.get_thread_binding(), T.get_thread_binding() % 32)
+    row = m_offset + tx // 32 % 4 * 16 + tx % 16
+    for i in T.unroll(block_n // 8):
+        for v in T.vectorized(4):
+            packed[v] = T.cast(acc[4 * i + v], "bfloat16")
+        # 16-byte chunk i of the row, at chunk c of byte line l of its box stored at
+        # c ^ (l % box_chunks).
+        box_byte = row * swizzle_bytes + i % box_chunks * 16
+        line = box_byte // 128
+        T.call_extern(  # lint: extern-target allow: tl.ptx_stmatrix adds a barrier per store
+            "handle",
+            "tl::ptx_stmatrix_x2",
+            T.handle_add_byte_offset(
+                shared_c.data,
+                i // box_chunks * block_m * swizzle_bytes
+                + line * 128
+                + (box_byte % 128 // 16 ^ line % box_chunks) * 16,
+            ),
+            T.call_intrin("uint32", pack, packed[0], packed[1]),
+            T.call_intrin("uint32", pack, packed[2], packed[3]),
+        )
 
 
 def fp8_tuning_operands(call: MGroupedGEMMFP8Call, scale_k: int, rows: tuple, device) -> list:
@@ -59,6 +115,7 @@ def fp8_tuning_operands(call: MGroupedGEMMFP8Call, scale_k: int, rows: tuple, de
 
 
 # K steps whose A scales one TMA box carries: 16 bytes of a scale row, TMA's narrowest box.
+# Shared: the shared-memory plan sizes the box buffers by it and the kernel reads the boxes.
 _A_SCALE_GROUP = 4
 
 
@@ -187,9 +244,6 @@ def _moe_grouped_gemm_fp8_kernel(
         if tma_scales:
             # Unrolling whole boxes keeps each step's box column a compile-time constant.
             k_unroll = math.lcm(num_stages, _A_SCALE_GROUP)
-        wgmma_helper = f"tileops::moe_fp8_wgmma_64x128_by_128xN_lo<{block_n}>"
-        promote_helper = f"tileops::moe_fp8_promote<{block_n}>"
-        stsm_helper = f"tileops::moe_fp8_stsm_bf16_swizzled<{block_m}, {block_n}>"
         # The staged tile is boxes of 64 bfloat16 columns under a 128B swizzle, or 32 under
         # a 64B one when the row is no multiple of 128 bytes (160), one TMA store each.
         epilogue_swizzle_bytes = 128 if block_n * 2 % 128 == 0 else 64
@@ -210,13 +264,6 @@ def _moe_grouped_gemm_fp8_kernel(
             if static_ring:
                 return kk % num_stages, (ring_index * rings_per_task + kk // num_stages) & 1
             return ring_index % num_stages, (ring_index // num_stages) & 1
-
-        def promote(partial, final, scales):
-            """Accumulate a partial product under its row and column-block scales."""
-            b_scales = [scales[4 + j] for j in range(sub_blocks)]
-            return T.call_extern(
-                "handle", promote_helper, partial.data, final.data, scales[0], scales[1], *b_scales
-            )
 
         @T.prim_func
         def _moe_grouped_gemm_fp8_main(
@@ -427,14 +474,16 @@ def _moe_grouped_gemm_fp8_kernel(
                     T.inc_max_nreg(232)
                     math_wg_idx = warp_uniform(tx // WARPGROUP_THREADS)
                     math_wg_offset = math_wg_idx * WGMMA_ROWS
-                    a_desc_lo = T.call_extern(
+                    # The rings' first stages as WGMMA descriptor words, uniform across the warp;
+                    # a stage is an offset added to each.
+                    a_descriptor_low_word = T.call_extern(
                         "uint32",
-                        "tileops::moe_fp8_wgmma_desc_lo",
+                        "tileops::moe_fp8_wgmma_descriptor_low_word",
                         T.address_of(a_shared[0, math_wg_offset, 0]),
                     )
-                    b_desc_lo = T.call_extern(
+                    b_descriptor_low_word = T.call_extern(
                         "uint32",
-                        "tileops::moe_fp8_wgmma_desc_lo",
+                        "tileops::moe_fp8_wgmma_descriptor_low_word",
                         T.address_of(b_shared[0, 0, 0]),
                     )
                     # Lanes 4i..4i+3 of warp w hold accumulator rows w*16 + i and w*16 + i + 8.
@@ -483,15 +532,24 @@ def _moe_grouped_gemm_fp8_kernel(
                                     scales[4 + j] = b_scale_shared[slot, j]
                                 T.call_extern(
                                     "handle",
-                                    wgmma_helper,
+                                    f"tileops::moe_fp8_wgmma_k128_step<{block_n}>",
                                     partial.data,
-                                    a_desc_lo + T.uint32(slot * block_m * (block_k // 16)),
-                                    b_desc_lo + T.uint32(slot * block_n * (block_k // 16)),
+                                    a_descriptor_low_word
+                                    + T.uint32(slot * block_m * (block_k // 16)),
+                                    b_descriptor_low_word
+                                    + T.uint32(slot * block_n * (block_k // 16)),
                                 )
                                 T.wait_wgmma(0)
                                 if tx % 32 == 0:
                                     T.barrier_arrive(empty[slot])
-                                promote(partial, final, scales)
+                                promote_fp8(
+                                    partial,
+                                    final,
+                                    scales[0],
+                                    scales[1],
+                                    [scales[4 + j] for j in range(sub_blocks)],
+                                    block_n,
+                                )
                                 if not stage_scales and not tma_scales:
                                     scales[0] = scales[2]
                                     scales[1] = scales[3]
@@ -504,13 +562,7 @@ def _moe_grouped_gemm_fp8_kernel(
                                 if tx < epilogue_store_count:
                                     T.tma_store_wait(0)
                                 T.sync_threads(barrier_id=reuse_barrier, arrive_count=math_threads)
-                            T.call_extern(
-                                "handle",
-                                stsm_helper,
-                                final.data,
-                                T.address_of(shared_c[0]),
-                                math_wg_offset,
-                            )
+                            stage_bf16(final, shared_c, math_wg_offset, block_m, block_n)
                             T.fence_proxy_async()
                             T.sync_threads(barrier_id=staged_barrier, arrive_count=math_threads)
                             tasks.store_tile(
@@ -558,7 +610,7 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
     )
     # Tile heights: one or two 64-row math warp-groups.
     _BLOCK_M: ClassVar[tuple[int, ...]] = (64, 128)
-    # Tile widths the helper header instantiates; 160 and 192, which 128 does not divide, span
+    # Tile widths the kernel builds; 160 and 192, which 128 does not divide, span
     # two ``b`` scale rows, so their columns run in 32- and 64-wide sub-blocks.
     _BLOCK_N: ClassVar[tuple[int, ...]] = (64, 128, 160, 192)
     # Ring depths. A depth that divides the K steps runs the constant-slot ring.

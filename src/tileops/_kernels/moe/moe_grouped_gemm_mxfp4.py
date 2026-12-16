@@ -32,7 +32,7 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.gemm.wgmma import registers
+from tileops._kernels.gemm.wgmma import registers, wgmma_8bit_64xn
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.moe.call_spec import (
     MGroupedGEMMMXFP4Call,
@@ -46,6 +46,7 @@ from tileops._kernels.moe.grouped_tasks import (
     walk_smem_bytes,
     warp_uniform,
 )
+from tileops._kernels.moe.moe_grouped_gemm_fp8 import promote_fp8, stage_bf16
 
 __all__ = ["MoEGroupedGEMMMXFP4Kernel", "MoEGroupedGEMMMXFP4SharedDecodeKernel"]
 
@@ -476,9 +477,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            *csrc_include(
-                "pack.h", "moe_grouped_gemm_fp8_helper.h", "moe_grouped_gemm_mxfp4_helper.h"
-            ),
+            *csrc_include("pack.h", "moe_grouped_gemm_mxfp4_helper.h"),
         ],
     )
     def _moe_grouped_gemm_mxfp4_func(
@@ -1545,9 +1544,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            *csrc_include(
-                "pack.h", "moe_grouped_gemm_fp8_helper.h", "moe_grouped_gemm_mxfp4_helper.h"
-            ),
+            *csrc_include("pack.h", "moe_grouped_gemm_mxfp4_helper.h"),
         ],
     )
     def _moe_grouped_gemm_mxfp4_shared_decode_func(
@@ -1835,34 +1832,12 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                 a_operand = T.meta_var(T.access_ptr(a_shared[slot, wg_offset, 0], "r"))
                 b_operand = T.meta_var(T.access_ptr(b_decoded[stage, 0, 0], "r"))
                 if fold:
-                    T.call_extern(
-                        "handle",
-                        f"tileops::moe_fp8_wgmma_64x128_by_128xN_lo<{block_n}>",
-                        step.data,
-                        T.call_extern(
-                            "uint32",
-                            "tileops::moe_fp8_wgmma_desc_lo",
-                            T.address_of(a_shared[slot, wg_offset, 0]),
-                        ),
-                        T.call_extern(
-                            "uint32",
-                            "tileops::moe_fp8_wgmma_desc_lo",
-                            T.address_of(b_decoded[stage, 0, 0]),
-                        ),
-                    )
+                    wgmma_8bit_64xn(step, a_operand, b_operand, block_n, 1, "float8_e4m3fn", 0)
                     T.wait_wgmma(0)
                     if tx % 32 == 0:
                         T.barrier_arrive(empty[slot])
                         T.barrier_arrive(decoded_empty[stage])
-                    T.call_extern(
-                        "handle",
-                        f"tileops::moe_fp8_promote<{block_n}>",
-                        step.data,
-                        final.data,
-                        tokens[0],
-                        tokens[1],
-                        T.float32(1.0),
-                    )
+                    promote_fp8(step, final, tokens[0], tokens[1], [T.float32(1.0)], block_n)
                 else:
                     pair = tx % 4 * 2
                     for sub_block in T.unroll(SUB_BLOCKS):
@@ -2207,13 +2182,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                             if tx < store_count:
                                 T.tma_store_wait(0)
                             T.sync_threads(barrier_id=reuse_barrier, arrive_count=math_threads)
-                            T.call_extern(
-                                "handle",
-                                f"tileops::moe_fp8_stsm_bf16_swizzled<{block_m}, {block_n}>",
-                                final.data,
-                                T.address_of(shared_c[0]),
-                                math_wg_offset,
-                            )
+                            stage_bf16(final, shared_c, math_wg_offset, block_m, block_n)
                             T.fence_proxy_async()
                             T.sync_threads(barrier_id=staged_barrier, arrive_count=math_threads)
                             tasks.store_tile(
