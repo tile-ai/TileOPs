@@ -1173,7 +1173,9 @@ def _build_fused_prefill_kernel(
                     ds = i_s % stages
                     T.barrier_wait(aux_free[st], phase ^ 1)
                     T.barrier_wait(data_ready[ds], (i_s // stages) % 2)
-                    # The thread's index in its warp group, read through a shuffle each chunk.
+                    # The thread's index in its warp group, read through a shuffle each chunk:
+                    # the opaque read keeps the addresses derived from it formed per chunk,
+                    # not hoisted out of the loop and held, or spilled, under the register cap.
                     aux_t = T.shfl_sync(tx - state_threads, tx % 32)
                     _chunk_products(
                         q_shared,
