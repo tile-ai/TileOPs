@@ -152,7 +152,7 @@ def tma_2d(
 def wgmma_acc_layout(buf, rows: int, cols: int, chunk: int, operand_dtype, accum_dtype):
     """The layout ``T.wgmma_gemm`` gives one warpgroup's ``rows x cols`` NT accumulator over K
     steps of *chunk*, *operand_dtype* operands accumulating in *accum_dtype*; the
-    ``dense_wgmma_helper.h`` WGMMAs write the same registers."""
+    ``wgmma`` steps write the same registers."""
     return WgmmaEmitter(
         a_dtype=operand_dtype,
         b_dtype=operand_dtype,

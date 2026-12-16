@@ -89,10 +89,12 @@ __device__ __forceinline__ void send_partials(float const* acc, float* landing,
 }
 
 // Writes the sum of the R floats from ``acc[FIRST]`` on and the peer's
-// send_partials<R> in ``landing`` into ``acc[0]`` to ``acc[R - 1]``.
+// send_partials<R> in ``landing`` into ``acc[0]`` to ``acc[R - 1]``. The
+// caller has waited on ``bar``; the reads of ``landing`` stay after that wait.
 template <int R, int FIRST = 0>
 __device__ __forceinline__ void add_partials(float* acc, float const* landing,
                                              int t) {
+  asm volatile("" ::: "memory");
 #pragma unroll
   for (int i = 0; i < R / 4; ++i) {
     float4 const v = reinterpret_cast<float4 const*>(landing)[i * 128 + t];

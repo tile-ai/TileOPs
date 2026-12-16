@@ -407,13 +407,13 @@ class GroupedGEMMSpec:
 
     @property
     def native_wgmma(self) -> bool:
-        """Whether the template issues each K step through ``dense_wgmma_helper.h``: one
-        WGMMA per 16 of K on a dense tile's 64-row warp-group share of K-major operands."""
+        """Whether the template issues each K step as one tile-wide WGMMA per 16 of K on a
+        dense tile's 64-row warp-group share of K-major operands."""
         return (
             self.major_a is Major.K
             and self.major_b is Major.K
             and self.block_k == 64
-            # 224-wide dense tiles issue through the helper; T.wgmma_gemm runs them slower.
+            # T.wgmma_gemm runs 224-wide dense tiles slower.
             and self.block_n == 224
             and self.gemm_type is GEMMType.DENSE
             and self.block_m // self.num_math_warpgroups == 64

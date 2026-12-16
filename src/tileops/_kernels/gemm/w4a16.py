@@ -18,6 +18,7 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm.call_spec import GEMMW4A16Call, GEMMW4A16FwdInterface
 from tileops._kernels.gemm.common import splitk_reduce_kernel
+from tileops._kernels.gemm.wgmma import store_trans_64
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import align_up
 
@@ -590,7 +591,7 @@ def _gemm_w4a16_kernel(
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("cluster_partials.h", "w4a16_decode_helper.h", "dense_wgmma_helper.h"),
+            *csrc_include("cluster_partials.h", "w4a16_decode_helper.h"),
         ],
     )
     def build(
@@ -661,23 +662,42 @@ def _gemm_w4a16_kernel(
         # boundary, so the streamed kernel has no second accumulator to infer.
         stream_two_way = stream_k and stream_ctas == 2 * tiles_n
 
-        def centered_weight(word, zero, j, v):
-            """Weight ``v`` of LOP3 pair ``j`` in ``word``, minus its zero point, in FP16.
+        @T.macro
+        def set_bias(bias, zero):
+            """Both FP16s of ``bias[0:2]`` to 1024 + ``zero``; on the decode tile, both of
+            ``bias[2:4]`` to 64 + ``zero``, the odd pairs' bias."""
+            bias[0] = T.cast(fp16_nibble_bias + T.cast(zero, "int32"), dtype)
+            bias[1] = bias[0]
+            if _narrow_tile(block_m):
+                # (1024 + 16q) / 16 - (64 + zero); 960 = 1024 - 1024 / 16.
+                bias[2] = bias[0] - T.cast(960, dtype)
+                bias[3] = bias[2]
 
-            The decode tile's consumer is bound by the instructions it issues, so it
-            decodes with one shift a word; wider tiles wait on the tensor core and keep
-            three.
+        def centered_pair(word, bias, j):
+            """Weights ``j`` and ``j + 4`` of ``word``, minus their zero point, as two FP16s.
+
+            ``bias`` holds the FP16 pairs of :func:`set_bias`. The FP16 pattern 0x6400 ORed with an
+            unsigned nibble ``q`` reads back as 1024 + q. ``repack_w4a16_weight`` arranges the
+            nibble order.
+
+            The decode tile shifts a word once: odd pairs are masked four bits up, read back as
+            1024 + 16q, and one FMA by 1/16 centers them. Wider tiles shift per pair.
             """
-            return T.call_extern(
-                dtype,
-                "tileops::w4a16_dequant_word_one_shift"
-                if _narrow_tile(block_m)
-                else "tileops::w4a16_dequant_word",
-                word,
-                T.cast(fp16_nibble_bias + T.cast(zero, "int32"), dtype),
-                j,
-                v,
-            )
+            low = T.uint32(0x000F000F)
+
+            def nibbles(src, mask):
+                """``src & mask`` with the pattern 0x6400 in both halves."""
+                return T.call_extern("uint32", "tileops::and_or", src, mask, T.uint32(0x64006400))
+
+            if not _narrow_tile(block_m):
+                bits = nibbles(word >> T.cast(4 * j, "uint32"), low)
+                return T.reinterpret(bits, f"{dtype}x2") - bias[T.Ramp(0, 1, 2)]
+            odd = j % 2 == 1
+            src = T.if_then_else(j < 2, word, word >> T.uint32(8))
+            bits = nibbles(src, T.if_then_else(odd, T.uint32(0x00F000F0), low))
+            step = T.if_then_else(odd, T.cast(0.0625, dtype), T.cast(1, dtype))
+            shift = bias[T.Ramp(T.if_then_else(odd, 2, 0), 1, 2)]
+            return T.reinterpret(bits, f"{dtype}x2") * T.Broadcast(step, 2) - shift
 
         @T.macro
         def decode_step(ks, weight_frag, group, buf):
@@ -688,23 +708,22 @@ def _gemm_w4a16_kernel(
                 buf.zero_shared,
             )
             run_local, scale_scalar = buf.run_local, buf.scale_scalar
+            centered = T.alloc_local((2,), dtype)
+            bias = T.alloc_local((4,), dtype)
             for i, c in T.Parallel(block_n, lanes):
                 for v in T.vectorized(run // 4):
                     run_local[v] = packed_shared[i, ks * (step_k // 8) + c * (run // 4) + v]
                 if not defer_scale:
                     scale_scalar[0] = scale_shared[i, group]
+                set_bias(bias, zero_shared[i, group])
                 for wd in T.serial(run // 4):
                     for j in T.serial(4):
+                        weights = centered_pair(run_local[wd], bias, j)
+                        if not defer_scale:
+                            weights = weights * T.Broadcast(scale_scalar[0], 2)
+                        centered[T.Ramp(0, 1, 2)] = weights
                         for v in T.vectorized(2):
-                            if defer_scale:
-                                weight_frag[i, 32 * wd + 8 * j + 2 * c + v] = centered_weight(
-                                    run_local[wd], zero_shared[i, group], j, v
-                                )
-                            else:
-                                weight_frag[i, 32 * wd + 8 * j + 2 * c + v] = (
-                                    centered_weight(run_local[wd], zero_shared[i, group], j, v)
-                                    * scale_scalar[0]
-                                )
+                            weight_frag[i, 32 * wd + 8 * j + 2 * c + v] = centered[v]
 
         def meta_group(meta_k, ks):
             """The staged metadata column of sub-step ``ks`` of the K tile at ``meta_k``."""
@@ -1076,6 +1095,37 @@ def _gemm_w4a16_kernel(
         wg_regs = block_n * block_m // threads
         wg_rows = block_n // 2
 
+        # A pair kernel's peer barrier is one plain shared word, not one per pipeline stage.
+        # The cluster barrier orders its init against the peer's sends, so the thread-sync
+        # pass is not shown the word (``barrier_word``).
+        def barrier_word(received):
+            """``received`` as an mbarrier word the thread-sync pass does not track."""
+            return T.make_tensor_from_addr(received.data, (1,), "uint64", storage_scope="local")
+
+        @T.macro
+        def expect_peer(received, landing):
+            """Initialize the peer barrier ``received`` for one arrival and arrive on it
+            expecting a peer warpgroup's partials into ``landing``."""
+            T.call_extern(  # lint: extern-target allow: received is not a Barrier
+                "handle", "tl::mbarrier_init", barrier_word(received)[0], 1
+            )
+            T.ptx_fence_barrier_init()
+            T.call_extern(
+                "handle",
+                f"tileops::expect_peer_partials<{wg_regs}>",
+                received.data,
+                T.access_ptr(landing[0, 0, 0], "r"),
+            )
+
+        @T.macro
+        def wait_peer(received):
+            """Spin on phase 0 of the peer barrier ``received`` until the partials land."""
+            landed = T.alloc_var("uint32", init=0)
+            while landed == 0:
+                landed = T.call_extern(  # lint: extern-target allow: received is not a Barrier
+                    "uint32", "tl::mbarrier_try_wait", barrier_word(received)[0], 0
+                )
+
         if split_k > 1 and not cross_tile:
 
             @T.prim_func
@@ -1103,13 +1153,7 @@ def _gemm_w4a16_kernel(
                     split_registers()
                     tx = T.get_thread_binding()
                     if tx == 0:
-                        # Also holds landing live from the start; T.alloc_barrier would not.
-                        T.call_extern(
-                            "handle",
-                            f"tileops::w4a16_pair_init<{wg_regs}>",
-                            T.address_of(received[0]),
-                            T.address_of(landing[0, 0, 0]),
-                        )
+                        expect_peer(received, landing)
                     T.cluster_arrive_relaxed()
                     m_start = bx * block_m
                     n_start = by * block_n
@@ -1117,10 +1161,7 @@ def _gemm_w4a16_kernel(
                     slice_body(bz, tensors, buf, m_start, n_start)
                     wg = tx // 128
                     if wg == bz:
-                        # T.mbarrier_wait_parity takes only a T.alloc_barrier barrier.
-                        T.call_extern(
-                            "handle", "tileops::w4a16_pair_wait", T.address_of(received[0])
-                        )
+                        wait_peer(received)
                         T.call_extern(
                             "handle",
                             f"tileops::add_partials<{wg_regs}>",
@@ -1197,17 +1238,20 @@ def _gemm_w4a16_kernel(
         @T.macro
         def ring_decode(slot, r0, weight_frag, packed_s, scale_s, zero_s, run_local, scale, group):
             """Decode warpgroup rows ``r0 .. r0 + wg_rows`` of ring stage ``slot``."""
+            centered = T.alloc_local((2,), dtype)
+            bias = T.alloc_local((4,), dtype)
             for i, c in T.Parallel(wg_rows, lanes):
                 for v in T.vectorized(run // 4):
                     run_local[v] = packed_s[slot, r0 + i, c * (run // 4) + v]
                 scale[0] = scale_s[r0 + i, group]
+                set_bias(bias, zero_s[r0 + i, group])
                 for wd in T.serial(run // 4):
                     for j in T.serial(4):
+                        centered[T.Ramp(0, 1, 2)] = centered_pair(
+                            run_local[wd], bias, j
+                        ) * T.Broadcast(scale[0], 2)
                         for v in T.vectorized(2):
-                            weight_frag[i, 32 * wd + 8 * j + 2 * c + v] = (
-                                centered_weight(run_local[wd], zero_s[r0 + i, group], j, v)
-                                * scale[0]
-                            )
+                            weight_frag[i, 32 * wd + 8 * j + 2 * c + v] = centered[v]
 
         @T.macro
         def ring_step(kk, r0, frag, ring, acc, run_local, scale, prev_slot, lane):
@@ -1271,8 +1315,7 @@ def _gemm_w4a16_kernel(
             partial of them and stages them; the other CTA sends its partial to the peer."""
             if (tx - 128) // 128 == wg:
                 if bz == wg:
-                    # T.mbarrier_wait_parity takes only a T.alloc_barrier barrier.
-                    T.call_extern("handle", "tileops::w4a16_pair_wait", T.address_of(received[0]))
+                    wait_peer(received)
                     T.call_extern(
                         "handle",
                         f"tileops::add_partials<{wg_regs}>",
@@ -1330,18 +1373,12 @@ def _gemm_w4a16_kernel(
                     landing = T.alloc_shared(
                         (wg_regs // 4, 128, 4) if pair else (1, 1, 1), "float32"
                     )
-                    received = T.alloc_shared((1,), "uint64")
+                    received = T.alloc_shared((1,), "uint64") if pair else None
                     ring = (act_s, packed_s, scale_s, zero_s, full, empty)
                     tx = T.get_thread_binding()
                     if pair:
                         if tx == 0:
-                            # Also holds landing live from the start; T.alloc_barrier would not.
-                            T.call_extern(
-                                "handle",
-                                f"tileops::w4a16_pair_init<{wg_regs}>",
-                                T.address_of(received[0]),
-                                T.address_of(landing[0, 0, 0]),
-                            )
+                            expect_peer(received, landing)
                         T.cluster_arrive_relaxed()
                     m_start = bx * block_m
                     n_start = by * block_n
@@ -1435,12 +1472,13 @@ def _gemm_w4a16_kernel(
             warpgroups have released that stage, and store them."""
             act_s, _, _, _, _, _, _, empty_a = ring
             T.barrier_wait(empty_a[out_slot], (out_tile // num_stages) & 1)
-            T.call_extern(
-                "handle",
-                f"tileops::dense_store_trans_64<{block_m}, half_t>",
-                acc.data,
-                T.address_of(act_s[out_slot, 0, wg * wg_rows]),
+            store_trans_64(
+                acc,
+                T.access_ptr(act_s[out_slot, 0, wg * wg_rows], "w", extent=block_m * wg_rows),
+                block_m,
+                block_m,
                 0,
+                dtype,
             )
             T.fence_proxy_async()
             # Barrier 6 + wg holds only warpgroup wg's 128 threads, apart from barrier 5's

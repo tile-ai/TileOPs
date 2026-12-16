@@ -14,7 +14,6 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm.call_spec import GEMMINT8W8A8Call, GEMMINT8W8A8FwdInterface
@@ -30,6 +29,7 @@ from tileops._kernels.gemm.common import (
     ws_mma_drain,
 )
 from tileops._kernels.gemm.heuristics import int8_pingpong_grid, int8_w8a8_config
+from tileops._kernels.gemm.wgmma import wgmma_8bit_64xn
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 
@@ -68,15 +68,14 @@ def _mma_step(a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, 
     ``native_n`` uses the native-width helper."""
     T.barrier_wait(ab_full[slot], phase)
     if native_n:
-        T.call_extern(
-            "handle",
-            "tileops::dense_wgmma_8bit_64xN<tl::DataType::kInt8, tl::DataType::kInt32, "
-            f"{native_n}, {a_smem.shape[2] // 128}>",
-            acc.data,
-            T.address_of(a_smem[0, 0, 0]),
-            T.address_of(b_smem[0, 0, 0]),
-            slot,
-            ki > 0,
+        wgmma_8bit_64xn(
+            acc,
+            T.access_ptr(a_smem[slot, 0, 0], "r"),
+            T.access_ptr(b_smem[slot, 0, 0], "r"),
+            native_n,
+            a_smem.shape[2] // 128,
+            "int8",
+            T.if_then_else(ki > 0, 1, 0),
         )
     else:
         T.wgmma_gemm(
@@ -176,7 +175,7 @@ def _gemm_int8_ws_kernel(
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("dense_wgmma_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _gemm_int8_ws_func(
         block_n: int = 64,
@@ -198,7 +197,7 @@ def _gemm_int8_ws_kernel(
         store_rows = block_m if stage_store else 1
         # The consumer's epilogue staging barrier.
         bar = CONSUMER_BAR_WG0
-        # These widths run one WGMMA of their own width through dense_wgmma_8bit_64xN.
+        # These widths run one WGMMA of their own width per K atom (``wgmma_8bit_64xn``).
         native_n = block_n if block_n in (96, 160) else 0
 
         def consumer_acc_layout(buf):
@@ -391,7 +390,7 @@ def _gemm_int8_pingpong_kernel(
     turn, so one consumer's epilogue runs under the other's mainloop.
 
     Tiles are 128 or 192 wide (:func:`int8_pingpong_grid`); the 192-wide tile and the
-    narrow tiles issue one WGMMA of their own width through ``dense_wgmma_8bit_64xN``. Every
+    narrow tiles issue one WGMMA of their own width per K atom (``wgmma_8bit_64xn``). Every
     tile leaves through the TMA store, which drops what an M / N tail puts past the output.
 
     Returns:
@@ -405,7 +404,7 @@ def _gemm_int8_pingpong_kernel(
     @tilelang.jit(
         out_idx=[-1],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("dense_wgmma_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _gemm_int8_pingpong_func(
         num_stages: int = 4,
@@ -431,15 +430,14 @@ def _gemm_int8_pingpong_kernel(
         @T.macro
         def half_mma(a_ring, b_ring, slot, acc, ki, width):
             if native:
-                T.call_extern(
-                    "handle",
-                    "tileops::dense_wgmma_8bit_64xN<tl::DataType::kInt8, tl::DataType::kInt32, "
-                    f"{width}, 1>",
-                    acc.data,
-                    T.address_of(a_ring[slot, 0, 0]),
-                    T.address_of(b_ring[slot, 0, 0]),
-                    0,
-                    ki > 0,
+                wgmma_8bit_64xn(
+                    acc,
+                    T.access_ptr(a_ring[slot, 0, 0], "r"),
+                    T.access_ptr(b_ring[slot, 0, 0], "r"),
+                    width,
+                    1,
+                    "int8",
+                    T.if_then_else(ki > 0, 1, 0),
                 )
             else:
                 T.wgmma_gemm(

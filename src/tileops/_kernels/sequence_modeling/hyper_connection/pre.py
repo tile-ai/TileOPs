@@ -29,6 +29,7 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
+from tileops._kernels.gemm.wgmma import load_a_64x64, wgmma_64xn_k64_rs
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.norm.rms_norm import paired_width, scaled_element, widened_square
 from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
@@ -46,8 +47,8 @@ from tileops._kernels.warp_reduce import warp_reduce
 
 __all__ = ["HyperConnectionPostPreKernel", "HyperConnectionPreKernel"]
 
-# Channels of one projection step, the k extent of ``dense_load_a_64x64`` and
-# ``dense_wgmma_64xN_k64_rs``; the shared buffers, the projection and the launch's
+# Channels of one projection step, the k extent of ``load_a_64x64`` and
+# ``wgmma_64xn_k64_rs``; the shared buffers, the projection and the launch's
 # shared-memory count agree on it.
 _STEP = 64
 
@@ -103,7 +104,7 @@ def _split_terms(fn_s, terms, slot, tid, q):
 
 @T.macro
 def _add_squares(a, squares):
-    # Adds the squares of ``a``'s bfloat16 pairs (``dense_load_a_64x64`` layout) to
+    # Adds the squares of ``a``'s bfloat16 pairs (``load_a_64x64`` layout) to
     # ``squares[0]`` (upper row) and ``squares[1]`` (8 rows below).
     step = T.alloc_local((2,), "float32")
     step[0] = 0.0
@@ -185,16 +186,12 @@ def _prenorm_gemm_kernel(
     workers = block_m // WGMMA_ROWS * WARPGROUP_THREADS
     threads = workers + WARPGROUP_THREADS + WARP_LANES
     regs = rows // 2
-    wgmma = f"tileops::dense_wgmma_64xN_k64_rs<tl::DataType::kBFloat16, {rows}>"
     tokens = T.dynamic("tokens", "int64")
 
     @tilelang.jit(
         out_idx=[2, 3],
         pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
-        compile_flags=[
-            *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("dense_wgmma_helper.h"),
-        ],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _func():
         @T.prim_func
@@ -266,19 +263,16 @@ def _prenorm_gemm_kernel(
                     for g in T.serial(count):
                         slot = g % num_stages
                         T.barrier_wait(full[slot], (g // num_stages) & 1)
-                        T.call_extern(
-                            "handle",
-                            "tileops::dense_load_a_64x64",
-                            T.access_ptr(x_s[slot, wg * WGMMA_ROWS, 0], "r", WGMMA_ROWS * _STEP),
-                            a.data,
+                        load_a_64x64(
+                            T.access_ptr(x_s[slot, wg * WGMMA_ROWS, 0], "r", WGMMA_ROWS * _STEP), a
                         )
                         _add_squares(a, squares)
-                        T.call_extern(
-                            "handle",
-                            wgmma,
-                            tile.data,
-                            a.data,
+                        wgmma_64xn_k64_rs(
+                            tile,
+                            a,
                             T.access_ptr(w_s[slot, 0, 0], "r", rows * _STEP),
+                            rows,
+                            "bfloat16",
                         )
                         T.wait_wgmma(0)
                         T.warpgroup_fence_operand(tile, num_regs=regs)

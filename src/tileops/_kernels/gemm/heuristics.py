@@ -56,10 +56,10 @@ STATIC_SMEM_BYTES = 1024
 
 
 def stream_width(m: int) -> tuple[int, bool]:
-    """The stream tile's width and whether it runs the helper's own-width WGMMA.
+    """The stream tile's width and whether it runs its own-width WGMMA.
 
     The width is A's rows rounded up to the 8-row WGMMA N. A width that does not divide 256 runs
-    the helper's WGMMA over K steps of whole 64-element chunks, and its accumulator reaches
+    one such WGMMA over K steps of whole 64-element chunks, and its accumulator reaches
     the transposed output through a second, untransposed shared tile.
     """
     width = align_up(m, 8)
@@ -388,7 +388,7 @@ def _enumerate(
         out.append(fill)
     if nt and k > 0:
         # The stream tile computes C.T in 64-row blocks of B and stages its transposed output
-        # tile, twice at a helper width. Under 6 stages it does not stream B faster than the
+        # tile, twice at a native WGMMA width. Under 6 stages it does not stream B faster than the
         # basic tiles.
         mpad, helper_width = stream_width(m)
         staging = mpad * 64 * out_bytes * (2 if helper_width else 1)
@@ -412,12 +412,12 @@ def _enumerate(
     return out
 
 
-# The 64-row widths ``dense_wgmma_helper.h`` issues as one WGMMA that 256 does not divide.
+# The 64-row WGMMA widths that 256 does not divide, each issued as one WGMMA per 16 of K.
 _HELPER_WIDTHS = (144, 160, 176, 192, 224, 240)
 
 
 def _pair_cands(m: int, n: int, k: int, sm_count: int) -> list:
-    """The ``cluster_k = 2`` tiles at each helper width that divides ``n`` and fits the pair
+    """The ``cluster_k = 2`` tiles at each such width that divides ``n`` and fits the pair
     grid in one wave.
 
     Why: a padded column tile's partly out-of-bounds B boxes slow every K step."""
@@ -514,7 +514,7 @@ def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) 
 def _narrow_widths(cfg: dict, n: int) -> tuple:
     """The narrow tile widths a ping-pong or coop2 config's kernel runs, or ().
 
-    Each is one ``dense_wgmma_helper.h`` WGMMA; a ping-pong width is whole epilogue
+    Each is one WGMMA per 16 of K; a ping-pong width is whole epilogue
     chunks, and coop2 narrow tiles need TMA-addressable (16-byte) output rows.
     """
     if cfg.get("pingpong"):
