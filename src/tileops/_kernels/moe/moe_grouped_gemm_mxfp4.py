@@ -146,15 +146,178 @@ def _prefill_blocks(block_n: int) -> int:
     return block_n // (2 * WGMMA_ROWS)
 
 
-def _e8m0_value(code):
+def e8m0_value(code):
     """The float a ``uint32`` e8m0 code stands for: 2 ** (code - 127), 2 ** -127 at code 0 and
     NaN at 255, as torch's float8_e8m0fnu reads them."""
-    bits = T.if_then_else(
+    bits = T.Select(
         code == 0,
         T.uint32(0x00400000),
-        T.if_then_else(code == 255, T.uint32(0x7FC00000), code << 23),
+        T.Select(code == 255, T.uint32(0x7FC00000), code << 23),
     )
     return T.reinterpret(bits, "float32")
+
+
+def code_fast(code):
+    """Whether ``uint32`` e8m0 code ``code`` lies in [64, 190], 2 ** -63 .. 2 ** 63: scales
+    whose every pairwise product is a finite, normal float32."""
+    return T.And(code >= 64, code <= 190)
+
+
+def code_byte(word, i: int):
+    """Byte ``i`` of ``uint32`` word ``word``: the e8m0 code of sub-block ``i`` of a K step."""
+    return (word >> 8 * i) & T.uint32(0xFF)
+
+
+def magnitudes(code, ref):
+    """The two words of e4m3 bytes an e2m1 code's low three bits select from under ``prmt``:
+    the magnitudes {0, .5, 1, 1.5} and {2, 3, 4, 6}, every nonzero byte's exponent moved by
+    ``code - ref`` binades, which scales it by 2 ** (code - ref) exactly while that lies in
+    [-5, 6] (6 * 2 ** 6 = 384 lies below e4m3's largest finite value)."""
+    lo_step = T.uint32(0x08080800)
+    hi_step = T.uint32(0x08080808)
+    return (
+        T.uint32(0x3C383000) - ref * lo_step + code * lo_step,
+        T.uint32(0x4C484440) - ref * hi_step + code * hi_step,
+    )
+
+
+def prmt(a, b, selector):
+    """``prmt.b32``: the bytes of {``b``, ``a``} the selector's four nibbles pick, a nibble with
+    bit 3 set filling its byte with the picked byte's top bit."""
+    return T.call_extern("uint32", "tileops::prmt", a, b, selector)
+
+
+def scaled_exact(value, row, token):
+    """``value * row * token`` with the scales' product never formed on its own: their
+    mantissas multiply (into [1, 4)) and their exponents add, so nothing overflows or flushes
+    before the result does. The split is bit operations, which --use_fast_math does not flush
+    (an e8m0 scale of code 0 is 2 ** -127)."""
+    mantissas = []
+    exponent = 0
+    for x in (row, token):
+        bits = T.reinterpret(x, "uint32")
+        biased = (bits >> 23) & T.uint32(0xFF)
+        fraction = bits & T.uint32(0x7FFFFF)
+        # A subnormal's fraction shifted up to the implicit bit's place.
+        shift = T.clz(T.reinterpret(fraction, "int32")) - 8
+        special = T.Or(biased == 0xFF, (bits & T.uint32(0x7FFFFFFF)) == 0)
+        sign_one = (bits & T.uint32(0x80000000)) | T.uint32(0x3F800000)
+        mantissas.append(
+            T.Select(
+                special,
+                x,
+                T.reinterpret(
+                    T.Select(
+                        biased == 0,
+                        sign_one | ((fraction << T.cast(shift, "uint32")) & T.uint32(0x7FFFFF)),
+                        sign_one | fraction,
+                    ),
+                    "float32",
+                ),
+            )
+        )
+        exponent = exponent + T.Select(
+            special,
+            0,
+            T.Select(biased == 0, -126 - shift, T.cast(biased, "int32") - 127),
+        )
+    return T.ldexp(value * (mantissas[0] * mantissas[1]), exponent)
+
+
+@T.macro
+def warp_arrive(barriers, index):
+    """One arrival of the calling warp on ``barriers[index]`` once every lane is here; the warp
+    sync keeps each lane's earlier shared stores before it."""
+    T.sync_warp()
+    if T.get_thread_binding() % 32 == 0:
+        T.barrier_arrive(barriers[index])
+
+
+@T.macro
+def weight_fragments(packed, slot, row0, frags, folds):
+    """The e4m3 register A fragments of a 64-row warp-group's weights for one 128-wide K step.
+
+    The thread's rows are g = ``row0`` + 16 (warp % 4) + lane / 4 and g + 8 of stage ``slot``
+    of ``packed``, rows of 64 bytes as a 64B-swizzled TMA copy lays them out (16-byte chunk c of
+    row r at chunk c ^ (r / 2 % 4)); byte j of a row holds k = 2j in its low nibble and 2j + 1.
+    K32 sub-block i goes to ``frags[4 i .. 4 i + 3]`` as an fp8 WGMMA A operand holds it: (g,
+    k 4q .. 4q + 3), (g + 8, same), (g, k 4q + 16 .. 4q + 19), (g + 8, same), q = lane % 4.
+    ``folds(r, i)`` gives the magnitude words (``magnitudes``) sub-block i of row g + 8 r
+    decodes under."""
+    halves = T.make_tensor_from_addr(
+        T.access_ptr(packed[slot, 0, 0], "r"),
+        (packed.shape[1] * packed.shape[2] // 2,),
+        "uint16",
+        storage_scope="shared.dyn",
+    )
+    tx = T.get_thread_binding()
+    lane = tx % 32
+    thread_row = row0 + tx // 32 % 4 * 16 + lane // 4
+    for i in T.unroll(SUB_BLOCKS):
+        for r in T.unroll(2):
+            # Rows thread_row and thread_row + 8 share their chunk swizzle; bytes 2q, 2q + 1 of
+            # each 8-byte half.
+            at = (thread_row + 8 * r) * 32 + ((i ^ thread_row // 2) & 3) * 8 + lane % 4
+            low_word, high_word = folds(r, i)
+            # Four e2m1 codes (k order, sign in bit 3) of each half as e4m3 bytes in k order:
+            # magnitudes from the byte row {high_word, low_word}, signs from the codes. A
+            # sign-filled byte is 0xff where a code is negative and 0x80 elsewhere; bit 6 tells
+            # them apart. A Python loop over the halves: each is a fixed offset.
+            for h in (0, 1):
+                frags[4 * i + 2 * h + r] = prmt(
+                    low_word, high_word, T.cast(halves[at + 4 * h], "uint32") & T.uint32(0x7777)
+                ) | (
+                    (
+                        prmt(
+                            T.uint32(0x80808080),
+                            T.uint32(0x80808080),
+                            T.cast(halves[at + 4 * h], "uint32"),
+                        )
+                        << 1
+                    )
+                    & T.uint32(0x80808080)
+                )
+
+
+@T.macro
+def wgmma_rs(acc, frags, stage, n: int, first: int, count: int, sets: int):
+    """K32 sub-blocks ``[first, first + count)`` of a warp-group's 64 x ``n`` x 128 fp8 product:
+    the weights from ``frags`` (four registers a sub-block), the tokens from the 128B-swizzled
+    K-major tile of 128-byte rows at ``stage``. Sub-block i adds to accumulator set ``i % sets``
+    of ``acc`` (``n / 2`` floats a set), each set overwritten at its first sub-block."""
+    set_regs = n // 2
+    with T.sblock("mxfp4_wgmma_rs"):
+        T.reads()
+        T.writes()
+        T.sblock_attr({"lexical_alloc_scope": 1})
+        descriptor = T.alloc_wgmma_desc()
+        T.initialize_wgmma_descriptor(descriptor, stage, 1, 1, 64)
+        for s in T.unroll(sets):
+            T.warpgroup_fence_operand(acc, s * set_regs, set_regs)
+        T.warpgroup_fence_operand(frags, 4 * first, 4 * count)
+        T.warpgroup_arrive()
+        for j in T.unroll(count):
+            T.ptx_wgmma_rs(
+                "float32",
+                f"m64n{n}k32",
+                True,
+                "float8_e4m3fn",
+                "float8_e4m3fn",
+                "float32",
+                frags.data,
+                4 * (first + j),
+                descriptor.data,
+                (first + j) * 2,
+                acc.data,
+                (first + j) % sets * set_regs,
+                T.Select(j >= sets, 1, 0),
+                1,
+                1,
+            )
+        T.warpgroup_commit_batch()
+        T.warpgroup_fence_operand(frags, 4 * first, 4 * count)
+        for s in T.unroll(sets):
+            T.warpgroup_fence_operand(acc, s * set_regs, set_regs)
 
 
 def _code_tables_copy(tasks, *, block_m: int, block_n: int, scale_k: int, table_box: int):
@@ -415,7 +578,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 else:
                     value = A_scale[*tasks.rows_index(g, tasks.clamp_row(row)), kk]
                 if e8m0:
-                    token_scales[j] = _e8m0_value(T.cast(value, "uint32"))
+                    token_scales[j] = e8m0_value(T.cast(value, "uint32"))
                 else:
                     token_scales[j] = value
 

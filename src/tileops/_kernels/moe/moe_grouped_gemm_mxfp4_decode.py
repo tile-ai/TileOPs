@@ -38,7 +38,15 @@ from tileops._kernels.moe.moe_grouped_gemm_mxfp4 import (
     B_SCALE_BLOCK,
     SUB_BLOCKS,
     MoEGroupedGEMMMXFP4Kernel,
+    code_byte,
+    code_fast,
+    e8m0_value,
+    magnitudes,
     mxfp4_tuning_operands,
+    scaled_exact,
+    warp_arrive,
+    weight_fragments,
+    wgmma_rs,
 )
 
 __all__ = ["MoEGroupedGEMMMXFP4DecodeKernel"]
@@ -82,15 +90,19 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
     weight_bytes = block_n * packed_k
     code_bytes = block_n * code_steps * SUB_BLOCKS
 
+    # The kernel orders its shared memory itself, through its mbarriers, named barriers and
+    # warp syncs. Why: the thread-sync pass puts a block-wide bar.sync after each shared store,
+    # which the producer thread never reaches.
     @tilelang.jit(
         pass_configs={
             PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
             PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+            PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
-            *csrc_include("moe_grouped_gemm_mxfp4_decode_helper.h"),
+            *csrc_include("pack.h", "moe_grouped_gemm_mxfp4_helper.h"),
         ],
     )
     def _moe_grouped_gemm_mxfp4_decode_func(num_stages: int) -> Callable:
@@ -146,62 +158,110 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
         @T.macro
         def decode(fold, again, b_packed, codes, full, frags, scales, fits, kk, fold_table):
             """K step ``kk``'s weight fragments and row scales once its stage has landed: folded,
-            or split by sub-block. Folded, only a code box's first step clears ``fits``, unless
-            box step ``lane & 3``'s codes of the thread's rows may fold; the warp-group's vote on
-            ``fits`` then covers every row and step of the box."""
+            or split by sub-block, ``scales`` the rows' two or four each. Folded, at a code box's
+            first step lane q of each row quad folds box step q of its rows into ``fold_table``
+            (sub-blocks 0 and 1's magnitude words, then 2 and 3's, then the row scales 2 ** top,
+            each 64 rows of ``code_steps`` steps) and clears ``fits`` unless that step folds;
+            every step reads them back. The warp-group's vote on ``fits`` then covers every row
+            and step of the box."""
             T.barrier_wait(full[kk % num_stages], (kk // num_stages + again * rounds) & 1)
-            box = T.address_of(codes[(kk + again * scale_k) // code_steps % code_slots, 0])
+            box = (kk + again * scale_k) // code_steps % code_slots
+            step = kk % code_steps
+            tx = T.get_thread_binding()
+            lane = tx % 32
+            thread_row = tx // 32 % 4 * 16 + lane // 4
+            # Words of one pair of sub-blocks' table: four a row and step.
+            pair_words = block_n * code_steps * 4
+            # The magnitude words each sub-block of the thread's rows decodes under.
+            folds = T.alloc_local((4 * SUB_BLOCKS,), "uint32")
             if fold:
-                T.call_extern(
-                    "handle",
-                    f"tileops::mxfp4_decode_fold_step<{code_steps}>",
-                    T.address_of(b_packed[kk % num_stages, 0, 0]),
-                    box,
-                    kk % code_steps,
-                    frags.data,
-                    scales.data,
-                    fits.data,
-                    T.address_of(fold_table[0]),
-                )
+                if step == 0:
+                    folds_box = T.alloc_var("int32", init=1)
+                    row_folds = T.alloc_local((2 * SUB_BLOCKS,), "uint32")
+                    T.sync_warp()
+                    for r in T.unroll(2):
+                        at = (thread_row + 8 * r) * code_steps + lane % 4
+                        word = codes[box, at]
+                        top = T.max(
+                            T.max(code_byte(word, 0), code_byte(word, 1)),
+                            T.max(code_byte(word, 2), code_byte(word, 3)),
+                        )
+                        low = T.min(
+                            T.min(code_byte(word, 0), code_byte(word, 1)),
+                            T.min(code_byte(word, 2), code_byte(word, 3)),
+                        )
+                        # Folds exactly under 2 ** top: code_fast codes at most five binades
+                        # apart (e2m1's least value 0.5 times 2 ** -5 is e4m3's least normal).
+                        folds_box = folds_box & T.cast(
+                            T.And(top - low <= 5, T.And(code_fast(top), code_fast(low))), "int32"
+                        )
+                        fold_table[2 * pair_words + at] = top << 23
+                        for i in T.unroll(SUB_BLOCKS):
+                            low_word, high_word = magnitudes(code_byte(word, i), top)
+                            row_folds[2 * i] = low_word
+                            row_folds[2 * i + 1] = high_word
+                        for p in T.unroll(2):
+                            for v in T.vectorized(4):
+                                fold_table[p * pair_words + at * 4 + v] = row_folds[4 * p + v]
+                    fits[0] = fits[0] & folds_box
+                    T.sync_warp()
+                for r in T.unroll(2):
+                    at = (thread_row + 8 * r) * code_steps + step
+                    for p in T.unroll(2):
+                        for v in T.vectorized(4):
+                            folds[8 * r + 4 * p + v] = fold_table[p * pair_words + at * 4 + v]
+                    scales[r] = T.reinterpret(fold_table[2 * pair_words + at], "float32")
             else:
-                T.call_extern(
-                    "handle",
-                    f"tileops::mxfp4_weight_step<tileops::kMxfp4SplitE8M0, {code_steps}, 0, "
-                    f"{block_n}>",
-                    T.address_of(b_packed[kk % num_stages, 0, 0]),
-                    box,
-                    0,
-                    frags.data,
-                    scales.data,
-                    kk % code_steps,
-                )
+                for r in T.unroll(2):
+                    word = codes[box, (thread_row + 8 * r) * code_steps + step]
+                    for i in T.unroll(SUB_BLOCKS):
+                        scales[4 * r + i] = e8m0_value(code_byte(word, i))
+                        low_word, high_word = magnitudes(0, 0)
+                        folds[8 * r + 2 * i] = low_word
+                        folds[8 * r + 2 * i + 1] = high_word
+            weight_fragments(
+                b_packed,
+                kk % num_stages,
+                0,
+                frags,
+                T.meta_var(lambda r, i: (folds[8 * r + 2 * i], folds[8 * r + 2 * i + 1])),
+            )
 
         @T.macro
         def wgmma(built, first, count, a_shared, slot, step, frags):
             """Sub-blocks ``[first, first + count)`` of a K step on the first ``built`` row tiles
             of stage ``slot``, as one chain into ``step``."""
-            T.call_extern(
-                "handle",
-                f"tileops::mxfp4_decode_wgmma<{row_tile * built}, {first}, {count}>",
-                step.data,
-                frags.data,
-                T.address_of(a_shared[slot, 0, 0]),
+            wgmma_rs(
+                step,
+                frags,
+                T.access_ptr(a_shared[slot, 0, 0], "r"),
+                row_tile * built,
+                first,
+                count,
+                1,
             )
 
         @T.macro
         def promote(fold, built, step, final, scales, tokens, tiles, kk, sub):
-            """K step ``kk``'s contraction (sub-block ``sub`` alone when split) under its row and
-            token scales into the first ``tiles`` row tiles' accumulators."""
-            T.call_extern(
-                "handle",
-                f"tileops::mxfp4_decode_promote<{row_tile}, {built}, {str(fold).lower()}>",
-                step.data,
-                final.data,
-                scales.data,
-                T.address_of(tokens[kk * row_tile * row_tiles]),
-                tiles,
-                sub,
-            )
+            """``final += step * row scale * token scale`` over the warp-group's 64 x row_tile
+            accumulators of the first ``tiles`` of ``built`` row tiles: the thread's weight rows
+            g and g + 8, its tokens 2 (lane % 4) and the next of each tile, K step ``kk``'s token
+            scales. Folded, ``step`` is the chain of the step's four sub-blocks and ``scales``
+            the rows' two; split, it is sub-block ``sub`` alone and ``scales`` the rows' four
+            each, applied by ``scaled_exact``."""
+            pair = T.get_thread_binding() % 4 * 2
+            for t in T.unroll(built):
+                if t < tiles:
+                    for e in T.unroll(4):
+                        token = tokens[(kk * row_tiles + t) * row_tile + pair + e % 2]
+                        if fold:
+                            final[4 * t + e] = (
+                                final[4 * t + e] + step[4 * t + e] * scales[e // 2] * token
+                            )
+                        else:
+                            final[4 * t + e] = final[4 * t + e] + scaled_exact(
+                                step[4 * t + e], scales[e // 2 * SUB_BLOCKS + sub], token
+                            )
 
         @T.macro
         def run_step(
@@ -406,14 +466,27 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                     TMA_L2_PROMOTION_128B,
                     TMA_OOB_FILL_NONE,
                 )
-                found = T.call_extern(
-                    "bool",
-                    f"tileops::mxfp4_decode_find_run<{threads}, {num_groups}>",
-                    layout.data,
-                    row,
-                    T.address_of(run_shared[0]),
-                    run.data,
-                )
+                # The run of row ``row``: thread tx scans experts tx + threads j, every load issued
+                # before any is used; the one whose rows [lo, hi) hold it writes (expert, lo, hi).
+                per = -(-num_groups // threads)
+                ends = T.alloc_local((2 * per,), "int32")
+                for j in T.unroll(per):
+                    expert = tx + threads * j
+                    ends[2 * j] = T.if_then_else(
+                        T.And(expert > 0, expert < num_groups), layout[expert - 1], 0
+                    )
+                    ends[2 * j + 1] = T.if_then_else(expert < num_groups, layout[expert], 0)
+                holds = T.alloc_var("int32", init=0)
+                for j in T.unroll(per):
+                    expert = tx + threads * j
+                    if T.And(expert < num_groups, T.And(ends[2 * j] <= row, row < ends[2 * j + 1])):
+                        run_shared[0] = expert
+                        run_shared[1] = ends[2 * j]
+                        run_shared[2] = ends[2 * j + 1]
+                        holds = 1
+                found = T.syncthreads_or(holds) != 0
+                for i in T.unroll(3):
+                    run[i] = run_shared[i]
                 g = run[0]
                 rows = T.min(T.min(run[2], m) - row, row_tile * row_tiles)
                 tiles = (rows + row_tile - 1) // row_tile
@@ -437,19 +510,27 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                         else:
                             issue(group_desc, group_bytes, 0, *stream)
                         T.barrier_wait(voted[0], 0)
-                        if T.call_extern("int32", "tileops::mxfp4_decode_read", vote.data) == 0:
+                        # The thread's own warp sync orders its read of the vote after the wait.
+                        T.sync_warp(1)
+                        if vote[0] == 0:
                             issue(group_desc, group_bytes, 1, *stream)
                     elif tx < math_threads:
-                        T.call_extern(
-                            "handle",
-                            f"tileops::mxfp4_decode_tokens<{scale_k}, {math_threads}, "
-                            f"{row_tile * row_tiles}>",
-                            A_scale.data,
-                            row,
-                            m,
-                            T.address_of(tokens[0]),
-                            tx,
-                        )
+                        # The group's token scales, tokens[(kk * row_tiles + t // row_tile) *
+                        # row_tile + t % row_tile] for row row + t at K step kk, a row past ``a``'s
+                        # reading the last.
+                        group_rows = row_tile * row_tiles
+                        for j in T.unroll(-(-group_rows * scale_k // math_threads)):
+                            entry = tx + math_threads * j
+                            if entry < group_rows * scale_k:
+                                tokens[entry] = e8m0_value(
+                                    T.cast(
+                                        A_scale[
+                                            T.min(row + entry % group_rows, m - 1),
+                                            entry // group_rows,
+                                        ],
+                                        "uint32",
+                                    )
+                                )
                         T.sync_threads(barrier_id=tokens_barrier, arrive_count=math_threads)
                         T.clear(final)
                         fits[0] = 1
@@ -464,35 +545,34 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                             vote_barrier,
                             math_threads,
                         )
-                        if tx == 0:
-                            T.call_extern(
-                                "handle",
-                                "tileops::mxfp4_decode_publish",
-                                vote.data,
-                                folds,
-                                T.address_of(voted[0]),
-                            )
+                        # The vote, released to the producer by warp 0's arrival on ``voted``.
+                        if tx < 32:
+                            if tx == 0:
+                                vote[0] = folds
+                            warp_arrive(voted, 0)
                         if folds == 0:
                             T.clear(final)
                             steps(False, row_tiles, 1, *head, split_step, *state)
+                        # The warp-group's 64 x row_tile accumulators of the built row tiles in
+                        # bfloat16: token 2 (lane % 4) and the next of each tile at their rows,
+                        # weight rows g and g + 8 at columns n0 + g and n0 + g + 8.
+                        column = n0 + tx // 32 % 4 * 16 + tx % 32 // 4
                         if tiles == 1:
-                            T.call_extern(
-                                "handle",
-                                f"tileops::mxfp4_decode_store<{row_tile}, 1>",
-                                final.data,
-                                T.access_ptr(C[row, n0], "w"),
-                                n,
-                                rows,
-                            )
+                            for t in T.unroll(1):
+                                for e in T.unroll(4):
+                                    token = t * row_tile + tx % 4 * 2 + e % 2
+                                    if token < rows:
+                                        C[row + token, column + e // 2 * 8] = T.cast(
+                                            final[4 * t + e], "bfloat16"
+                                        )
                         else:
-                            T.call_extern(
-                                "handle",
-                                f"tileops::mxfp4_decode_store<{row_tile}, {row_tiles}>",
-                                final.data,
-                                T.access_ptr(C[row, n0], "w"),
-                                n,
-                                rows,
-                            )
+                            for t in T.unroll(row_tiles):
+                                for e in T.unroll(4):
+                                    token = t * row_tile + tx % 4 * 2 + e % 2
+                                    if token < rows:
+                                        C[row + token, column + e // 2 * 8] = T.cast(
+                                            final[4 * t + e], "bfloat16"
+                                        )
 
         return _moe_grouped_gemm_mxfp4_decode_main
 
