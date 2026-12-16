@@ -269,7 +269,7 @@ class MishFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
         wide = T.cast(x, "float32")
         e = T.exp(T.min(wide, T.cast(saturation, "float32")))
         saturated = e * e + two * e
-        return wide * saturated / (saturated + two)
+        return wide * (saturated / (saturated + two))
 
 
 class SELUFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
