@@ -7,13 +7,18 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import WARP_MMA_ROWS, WGMMA_ROWS
 from tileops._kernels.gemm.call_spec import W4A8RepackCall, W4A8RepackFwdInterface
 from tileops._kernels.kernel_base import Entry, Kernel
 
-__all__ = ["GROUP_SIZE", "W4A8_LAYOUT", "W4A8RepackKernel", "stored_scale_tables"]
+__all__ = [
+    "GROUP_SIZE",
+    "W4A8_LAYOUT",
+    "W4A8RepackKernel",
+    "store_scale_table",
+    "stored_scale_tables",
+]
 
 
 @dataclass(frozen=True)
@@ -45,11 +50,6 @@ class W4A8Layout:
     def tile_bytes(self) -> int:
         """Bytes of one full tile, two INT4 per byte."""
         return self.tile_rows * self.tile_k // 2
-
-    @property
-    def k_half_bytes(self) -> int:
-        """Bytes of one full tile's ``unit_k``-wide K half: ``tile_rows / unit_rows`` units."""
-        return self.tile_bytes * self.unit_k // self.tile_k
 
     @property
     def unit_bytes(self) -> int:
@@ -120,6 +120,32 @@ def _w4a8_repack_kernel(n: int, k: int) -> Callable:
     return build
 
 
+@T.macro
+def store_scale_table(dst, s):
+    """Write the 16-byte decode table of e4m3 scale byte ``s`` to the four uint32 of ``dst``:
+    byte c is the e4m3 value of SM2 code c times the scale, rounded to nearest even and saturated
+    to 448: (m1..m4) (m5, m6, m7, 0) (-m1..-m4) (-m5..-m8), m_j = e4m3(j * s). Every product
+    j * s is exact in fp16, so the e4m3 conversion is the only rounding."""
+    scale = T.alloc_local((2,), "float16")
+    m = T.alloc_local((8,), "float8_e4m3")
+    table = T.alloc_local((4,), "uint32")
+    scale[0] = T.cast(T.reinterpret(T.Cast("uint8", s), "float8_e4m3"), "float16")
+    scale[1] = scale[0]
+    # fp16 (2j + 1, 2j + 2) for j = 0..3.
+    for j, pair in enumerate((0x40003C00, 0x44004200, 0x46004500, 0x48004700)):
+        m[T.Ramp(2 * j, 1, 2)] = T.cast(
+            scale[T.Ramp(0, 1, 2)] * T.reinterpret(T.uint32(pair), "float16x2"), "float8_e4m3x2"
+        )
+    lo = T.reinterpret(m[T.Ramp(0, 1, 4)], "uint32")
+    hi = T.reinterpret(m[T.Ramp(4, 1, 4)], "uint32")
+    table[0] = lo
+    table[1] = hi & T.uint32(0x00FFFFFF)
+    table[2] = lo ^ T.uint32(0x80808080)
+    table[3] = hi ^ T.uint32(0x80808080)
+    for v in T.vectorized(4):
+        dst[v] = table[v]
+
+
 def stored_scale_tables(weight: torch.Tensor) -> "torch.Tensor | None":
     """The ``[K/128, table_row_count(N), 16]`` decode tables stored after the bytes of a
     ``[N, K/2]`` prepacked weight, or None when its storage holds no tables.
@@ -148,10 +174,7 @@ def _w4a8_table_kernel(n: int, kg: int, n_rows: int) -> Callable:
     threads = 256
     per_thread = groups * rows // threads
 
-    @tilelang.jit(
-        out_idx=[],
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("w4a8_table.h")],
-    )
+    @tilelang.jit(out_idx=[], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _table_func():
         @T.prim_func
         def _w4a8_tables(
@@ -164,11 +187,11 @@ def _w4a8_table_kernel(n: int, kg: int, n_rows: int) -> Callable:
                 for j in T.unroll(per_thread):
                     g = by * groups + tx // rows * per_thread + j
                     if g < kg:
-                        T.call_extern(
-                            "handle",
-                            "tileops::w4a8_store_table",
-                            T.address_of(tables[g, r, 0]),
-                            T.Cast("uint32", gscale[T.min(r, n - 1), g]),
+                        store_scale_table(
+                            T.make_tensor_from_addr(
+                                T.access_ptr(tables[g, r, 0], "w"), (4,), "uint32"
+                            ),
+                            gscale[T.min(r, n - 1), g],
                         )
 
         return _w4a8_tables
