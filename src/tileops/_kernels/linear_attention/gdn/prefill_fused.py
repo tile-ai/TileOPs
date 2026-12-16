@@ -3,6 +3,7 @@
 import tilelang
 import tilelang.language as T
 import torch
+from tilelang import tvm
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
@@ -13,6 +14,11 @@ from tileops._kernels.constants import (
     SM90_REGISTERS,
     WARPGROUP_THREADS,
     WGMMA_ROWS,
+)
+from tileops._kernels.gemm.wgmma import (
+    registers,
+    store_trans_64,
+    wgmma_64xn_k64_rs,
 )
 from tileops._kernels.grouped_tiling import GroupTiling
 from tileops._kernels.kernel_base import Kernel
@@ -32,9 +38,9 @@ __all__ = [
     "fused_gdr_prefill_program",
 ]
 
-# Key and value width the kernel and its helpers are written for: the 128-byte swizzle holds
-# 64 of the 128 columns an atom, and two state warp groups hold 64 value rows each. The
-# dispatcher reads it to route a call here.
+# Key and value width the kernel is written for: the 128-byte swizzle holds 64 of the 128
+# columns an atom, and two state warp groups hold 64 value rows each. The dispatcher reads it
+# to route a call here.
 FUSED_PREFILL_DIM = 128
 
 # The tl::DataType the csrc WGMMA helpers take for each tile dtype.
@@ -127,10 +133,11 @@ def gate_factors(gate, last, valid, step):
 @tilelang.jit(
     pass_configs={
         tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
     },
     compile_flags=[
         *CUDA_BF16_COMPILE_FLAGS,
-        *csrc_include("gdn_inverse_helper.h", "gdn_scan_helper.h"),
+        *csrc_include("gdn_inverse_helper.h"),
     ],
 )
 def _build_fused_prefill_kernel(
@@ -379,16 +386,13 @@ def _build_fused_prefill_kernel(
             )
             T.tma_store_wait()
         else:
-            T.call_extern(
-                "handle",
-                "tileops::gdn_copy_rows",
-                T.address_of(o_shared[0, 0]),
-                half,
-                T.address_of(o[0, left, bh, col0 + half * rows]),
-                heads * dim,
-                seq_end - left,
-                lane,
-            )
+            # The sequence's last rows by the warp, eight lanes a row and 16 bytes a lane.
+            for i in T.serial(chunk // 4):
+                r = i * 4 + lane // 8
+                c = half * rows + lane % 8 * 8
+                if r < seq_end - left:
+                    for e in T.vectorized(8):
+                        o[0, left + r, bh, col0 + c + e] = o_shared[r, c + e]
         T.sync_warp()
         if lane == 0:
             T.barrier_arrive(o_empty[half])
@@ -424,12 +428,12 @@ def _build_fused_prefill_kernel(
     ):
         # One state group walks value rows row to row + 63 of S^T.
         group = tile_row // rows
-        tx = T.get_thread_binding()
+        t = T.get_thread_binding() % WARPGROUP_THREADS
         s_fragment = T.alloc_fragment((rows, dim), accum_dtype)
         s_operand = T.alloc_fragment((rows, dim), dtype)
         sk_fragment = T.alloc_fragment((rows, chunk), accum_dtype)
-        # X^T's A operand, in the registers gdn_scan_helper.h fills: 64 x 64 over 128 threads.
-        x_operand = T.alloc_local((rows * chunk // WARPGROUP_THREADS,), dtype)
+        # X^T's A operand: 64 x 64 over 128 threads, two values a register.
+        x_operand = T.alloc_local((rows * chunk // WARPGROUP_THREADS // 2,), "uint32")
         vn_fragment = T.alloc_fragment((rows, chunk), accum_dtype)
         vd_operand = T.alloc_fragment((rows, chunk), dtype)
         if not products:
@@ -450,25 +454,13 @@ def _build_fused_prefill_kernel(
         own_turn = order_barrier + group
         other_turn = order_barrier + 1 - group
         if groups == 2 and group == 1:
-            T.call_extern("handle", "tileops::gdn_bar_arrive", order_barrier, state_threads)
+            T.named_barrier_arrive(order_barrier, state_threads)
         for i_s in T.serial(num_iters):
             st = i_s % tp_stages
             phase = (i_s // tp_stages) % 2
             ds = i_s % stages
             T.barrier_wait(data_ready[ds], (i_s // stages) % 2)
             T.copy(s_fragment, s_operand)
-            if products:
-                s_shared, vn_shared, s_ready, s_free, vn_ready, vn_free = handoff
-                T.barrier_wait(s_free, (i_s % 2) ^ 1)
-                T.call_extern(
-                    "handle",
-                    "tileops::gdn_store_state",
-                    s_fragment.data,
-                    T.address_of(s_shared[0, 0]),
-                    tx,
-                )
-                T.fence_proxy_async()
-                T.barrier_arrive(s_ready)
             # S^T K^T and S^T Q^T, both done before X^T forms so the state's operand copy is
             # not live beside X^T.
             if groups == 2:
@@ -476,36 +468,62 @@ def _build_fused_prefill_kernel(
             T.wgmma_gemm(
                 s_operand, k_shared[ds, :, :], sk_fragment, transpose_B=True, clear_accum=True
             )
+            if products:
+                # The output group's copy of S^T, stored while S^T K^T runs, from the float state
+                # the WGMMA does not read.
+                s_shared, vn_shared, s_ready, s_free, vn_ready, vn_free = handoff
+                T.barrier_wait(s_free, (i_s % 2) ^ 1)
+                T.copy(s_fragment, s_shared)
+                T.fence_proxy_async()
+                T.barrier_arrive(s_ready)
             T.wait_wgmma(0)
             if not products:
                 T.wgmma_gemm(
                     s_operand, q_shared[ds, :, :], o_fragment, transpose_B=True, clear_accum=True
                 )
                 if groups == 2:
-                    T.call_extern("handle", "tileops::gdn_bar_arrive", other_turn, state_threads)
+                    T.named_barrier_arrive(other_turn, state_threads)
                 T.wait_wgmma(0)
                 T.barrier_wait(aux_ready[st], phase)
-            T.call_extern(
-                "handle",
-                "tileops::gdn_form_x",
-                x_operand.data,
-                sk_fragment.data,
-                T.address_of(v_shared[ds, 0, 0]),
-                tile_row,
-                T.address_of(eg_shared[ds, 0]),
-                tx,
-            )
+            # X^T = V^T - SK^T diag(eg) into X^T's A operand in load_a_64x64's order, V^T's
+            # 8 x 8 tiles loaded transposed straight into it.
+            sk = registers(sk_fragment, rows * chunk // WARPGROUP_THREADS)
+            lane = t % 32
+            quad = lane // 8
+            value = tile_row + t // 32 * 16 + quad % 2 * 8
+            vt = T.alloc_local((32,), dtype)
+            for ki in T.unroll(4):
+                token = ki * 16 + quad // 2 * 8 + lane % 8
+                T.ptx_ldmatrix(
+                    True,
+                    4,
+                    T.access_ptr(v_shared[ds, token, value], "r", extent=8),
+                    T.access_ptr(vt[ki * 8], "w", extent=8),
+                )
+            pack = tvm.ir.Op.get("tl.pack_b16")
+            pair = T.alloc_local((2,), dtype)
+            # Register 2 r2 + e of an accumulator holds column 8 (r2 / 2) + 2 (lane % 4) + e.
+            for r2 in T.unroll(16):
+                for e in T.vectorized(2):
+                    pair[e] = T.cast(
+                        T.cast(vt[r2 * 2 + e], "float32")
+                        - sk[r2 * 2 + e] * eg_shared[ds, r2 // 2 * 8 + lane % 4 * 2 + e],
+                        dtype,
+                    )
+                x_operand[r2] = T.call_intrin("uint32", pack, pair[0], pair[1])
             if groups == 2:
                 T.sync_threads(own_turn, state_threads)
-            T.call_extern(
-                "handle",
-                f"tileops::gdn_issue_xt<{_WGMMA_DTYPE[dtype]}>",
-                vn_fragment.data,
-                x_operand.data,
-                T.address_of(t_shared[st, 0, 0]),
+            # The auxiliary group fences T into the async proxy before it signals T ready.
+            T.warpgroup_fence_operand(x_operand, num_regs=rows * chunk // WARPGROUP_THREADS // 2)
+            wgmma_64xn_k64_rs(
+                vn_fragment,
+                x_operand,
+                T.access_ptr(t_shared[st, 0, 0], "r", chunk * chunk),
+                chunk,
+                dtype,
             )
             if groups == 2:
-                T.call_extern("handle", "tileops::gdn_bar_arrive", other_turn, state_threads)
+                T.named_barrier_arrive(other_turn, state_threads)
             T.wait_wgmma(0)
             glast = glast_shared[ds, 0]
             for i_v, j_s in T.Parallel(rows, chunk):
@@ -522,13 +540,7 @@ def _build_fused_prefill_kernel(
             T.wgmma_gemm(vd_operand, k_shared[ds, :, :], s_fragment, clear_accum=False)
             if products:
                 T.barrier_wait(vn_free, (i_s % 2) ^ 1)
-                T.call_extern(
-                    "handle",
-                    "tileops::gdn_store64",
-                    vn_fragment.data,
-                    T.address_of(vn_shared[0, 0]),
-                    tx,
-                )
+                T.copy(vn_fragment, vn_shared)
                 T.fence_proxy_async()
                 T.barrier_arrive(vn_ready)
                 T.wait_wgmma(0)
@@ -539,20 +551,20 @@ def _build_fused_prefill_kernel(
                     vn_operand, p_shared[st, :, :], o_fragment, transpose_B=True, clear_accum=False
                 )
                 if groups == 2:
-                    T.call_extern("handle", "tileops::gdn_bar_arrive", other_turn, state_threads)
+                    T.named_barrier_arrive(other_turn, state_threads)
                 T.wait_wgmma(0)
                 T.barrier_arrive(data_free[ds])
                 T.barrier_arrive(aux_free[st])
                 # This group's 64 output columns, transposed into the tile once the producer has
                 # copied out the previous chunk's.
                 T.barrier_wait(o_empty[group], (i_s % 2) ^ 1)
-                T.call_extern(
-                    "handle",
-                    "tileops::gdn_store_ot",
-                    o_fragment.data,
-                    T.address_of(o_shared[0, 0]),
-                    tile_row,
-                    tx,
+                store_trans_64(
+                    o_fragment,
+                    T.access_ptr(o_shared[0, tile_row], "w", chunk * rows),
+                    chunk,
+                    chunk,
+                    0,
+                    dtype,
                 )
                 T.fence_proxy_async()
                 T.barrier_arrive(o_full[group])
@@ -653,7 +665,7 @@ def _build_fused_prefill_kernel(
             o_full = T.alloc_barrier(arrive_count=[WARPGROUP_THREADS] * groups)
             o_empty = T.alloc_barrier(arrive_count=[1] * groups)
 
-            # Tiles the hand-written code addresses: the 128-byte swizzle, in 64-column atoms.
+            # Tiles the WGMMA descriptors address: the 128-byte swizzle, in 64-column atoms.
             T.annotate_layout(layouts)
 
             tx = T.get_thread_binding()
@@ -721,7 +733,6 @@ def _build_fused_prefill_kernel(
             elif products and tx < state_threads + aux_threads:
                 T.set_max_nreg(aux_regs, 0)
                 s_shared, vn_shared, s_ready, s_free, vn_ready, vn_free = handoff
-                out_tx = tx - state_threads
                 o_fragment = T.alloc_fragment((rows, chunk), accum_dtype)
                 for i_s in T.serial(num_iters):
                     ds = i_s % stages
@@ -746,13 +757,13 @@ def _build_fused_prefill_kernel(
                     T.barrier_arrive(vn_free)
                     T.barrier_arrive(data_free[ds])
                     T.barrier_wait(o_empty[0], (i_s % 2) ^ 1)
-                    T.call_extern(
-                        "handle",
-                        "tileops::gdn_store_ot",
-                        o_fragment.data,
-                        T.address_of(o_shared[0, 0]),
+                    store_trans_64(
+                        o_fragment,
+                        T.access_ptr(o_shared[0, 0], "w", chunk * rows),
+                        chunk,
+                        chunk,
                         0,
-                        out_tx,
+                        dtype,
                     )
                     T.fence_proxy_async()
                     T.barrier_arrive(o_full[0])
