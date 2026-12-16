@@ -13,11 +13,17 @@ from tileops._kernels.attention.call_spec import (
 )
 from tileops._kernels.attention.fp8_fa3_layouts import (
     fa3_acc_fragment,
+    fa3_pack_p,
+    fa3_pv,
+    fa3_qk,
     fa3_qk_acc_column,
     fa3_qk_row_fragment,
+    fa3_transpose_v,
+    make_fa3_row_sum,
+    make_fa3_stage_output,
 )
 from tileops._kernels.attention.gqa.dense_rope import dense_qk_rope_builder
-from tileops._kernels.attention.online_softmax import make_dense_sink_scale
+from tileops._kernels.attention.online_softmax import make_dense_sink_scale, make_rescale
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
     LOG2E,
@@ -83,11 +89,6 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
     # Each K slot needs its own phase: sharing one release barrier would
     # prevent the producer from prefetching K(n + 1) while QK(n) runs.
     k_stages = 2 if overlap_softmax_pv else 1
-    row_sum_helper = (
-        "tileops::fp8_partial_row_sum_raw_acc_64x224<4>"
-        if overlap_softmax_pv
-        else "tileops::fp8_partial_row_sum_raw_acc_64x224"
-    )
     block_m = 128
     half_m = block_m // 2
     groups = heads // heads_kv
@@ -109,12 +110,12 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
         },
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            "-DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED",
-            *csrc_include("fp8_gqa_helper.h"),
+            *csrc_include("approx_math.h", "pack.h"),
         ],
     )
     def func():
         sink_scale = make_dense_sink_scale(lse_scale, half_m)
+        row_sum = make_fa3_row_sum(4 if overlap_softmax_pv else 1)
 
         @T.macro
         def online_softmax_partial_sum(
@@ -157,7 +158,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         scores_scale[i] = T.exp2(scores_max_prev[i] * scale - scores_max[i] * scale)
                 for i, j in T.Parallel(half_m, 224):
                     acc_s[i, j] = T.exp2(acc_s[i, j] * score_scale_softmax - scores_max[i] * scale)
-            T.call_extern("handle", row_sum_helper, acc_s.data, scores_sum.data)
+            row_sum(acc_s, scores_sum)
             for i in T.Parallel(half_m):
                 logsum[i] = logsum[i] * scores_scale[i] + scores_sum[i]
 
@@ -174,58 +175,53 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
             if defer_row_sum
             else make_online_softmax_with_score_scale(scale, accum_dtype, half_m, 224)
         )
-        pv_helper = (
-            "tileops::fp8_pv_from_p_regs_fa3_raw_64x128x224"
-            if overlap_softmax_pv
-            else "tileops::fp8_pv_ptx_unit_begin_accumulate_fa3_raw_64x128x224"
-        )
         has_q_tail = seq_len_q % block_m != 0
         has_kv_tail = seq_len_kv % 224 != 0
         use_out_of_place_v = is_causal or has_kv_tail
-        v_transform_helper = (
-            "tileops::fp8_transpose_v_128x224_fa3_src_ldsm_stsm<false>"
-            if use_out_of_place_v
-            else "tileops::fp8_transpose_v_128x224_fa3_src_ldsm_stsm<true>"
-        )
+        stage_output = make_fa3_stage_output(out_dtype)
+        rescale = make_rescale(half_m, dim)
+
+        @T.macro
+        def store_full_tile(o_shared, output, tile_b, row_start, tile_h):
+            """Copy the staged tile to its 64 output rows, 16 bytes a thread a step."""
+            t = T.get_thread_binding() % 128
+            rows = T.alloc_local([half_m], out_dtype)
+            # Thread t copies 8 columns of rows t // 8 + 16 a in each 64-column half b.
+            at = T.alloc_var("int32", init=t // 8 * 64 + ((t % 8) ^ (t // 8 % 8)) * 8)
+            for a in T.unroll(4):
+                for b in T.unroll(2):
+                    for v in T.vectorized(8):
+                        rows[(a * 2 + b) * 8 + v] = o_shared[at + b * 4096 + a * 1024 + v]
+            for a in T.unroll(4):
+                for b in T.unroll(2):
+                    for v in T.vectorized(8):
+                        output[
+                            tile_b, row_start + t // 8 + a * 16, tile_h, b * 64 + t % 8 * 8 + v
+                        ] = rows[(a * 2 + b) * 8 + v]
 
         @T.macro
         def store_output_tile(o_shared, output, tile_b, row_start, tile_h):
             if not has_q_tail:
-                T.call_extern(
-                    "handle",
-                    "tileops::fp8_fa3_o_smem_store_global_cute_64x128",
-                    o_shared.access_ptr("r"),
-                    T.address_of(output[tile_b, row_start, tile_h, 0]),
-                    heads * dim,
-                )
+                store_full_tile(o_shared, output, tile_b, row_start, tile_h)
             else:
                 if row_start + half_m <= seq_len_q:
-                    T.call_extern(
-                        "handle",
-                        "tileops::fp8_fa3_o_smem_store_global_cute_64x128",
-                        o_shared.access_ptr("r"),
-                        T.address_of(output[tile_b, row_start, tile_h, 0]),
-                        heads * dim,
-                    )
+                    store_full_tile(o_shared, output, tile_b, row_start, tile_h)
                 elif row_start < seq_len_q:
-                    T.call_extern(
-                        "handle",
-                        "tileops::fp8_fa3_o_smem_store_global_cute_64x128_tail",
-                        o_shared.access_ptr("r"),
-                        T.address_of(output[tile_b, row_start, tile_h, 0]),
-                        heads * dim,
-                        seq_len_q - row_start,
-                    )
+                    t = T.get_thread_binding() % 128
+                    for r in T.unroll(half_m):
+                        if r < seq_len_q - row_start:
+                            output[tile_b, row_start + r, tile_h, t] = o_shared[
+                                t // 64 * 4096 + r * 64 + ((t % 64 // 8) ^ (r % 8)) * 8 + t % 8
+                            ]
 
         @T.macro
         def scores(acc_s, sm, smp, ss, ssum, ls, qk_descale, n_idx, row_base):
             if use_softcap:
-                T.call_extern(
-                    "handle",
-                    "tileops::fp8_apply_softcap_raw_acc_64x224",
-                    acc_s.data,
-                    qk_descale * attention_scale / softcap,
-                )
+                score_to_cap = qk_descale * attention_scale / softcap
+                for i, j in T.Parallel(half_m, 224):
+                    acc_s[i, j] = T.call_extern(
+                        "float32", "tileops::approx_tanh", acc_s[i, j] * score_to_cap
+                    )
             if has_kv_tail and (n_idx + 1) * 224 > seq_len_kv:
                 for i, j in T.Parallel(half_m, 224):
                     if n_idx * 224 + fa3_qk_acc_column(j) >= seq_len_kv:
@@ -251,52 +247,16 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
         @T.macro
         def issue_qk(q_tile, k0, k1, acc_s, step):
             if step % 2 == 0:
-                T.call_extern(
-                    "handle",
-                    "tileops::fp8_qk_cute_grouped_fa3_raw_64x224x128",
-                    q_tile.access_ptr("r"),
-                    k0.access_ptr("r"),
-                    acc_s.data,
-                )
+                fa3_qk(q_tile.access_ptr("r"), k0.access_ptr("r"), acc_s)
             else:
-                T.call_extern(
-                    "handle",
-                    "tileops::fp8_qk_cute_grouped_fa3_raw_64x224x128",
-                    q_tile.access_ptr("r"),
-                    k1.access_ptr("r"),
-                    acc_s.data,
-                )
+                fa3_qk(q_tile.access_ptr("r"), k1.access_ptr("r"), acc_s)
 
         @T.macro
-        def issue_pv(probabilities, v0, v1, acc_o, step):
+        def issue_pv(p_regs, v0, v1, acc_o, step):
             if step % 2 == 0:
-                T.call_extern(
-                    "handle",
-                    pv_helper,
-                    probabilities.data,
-                    v0.access_ptr("r"),
-                    acc_o.data,
-                )
+                fa3_pv(p_regs, v0.access_ptr("r"), acc_o)
             else:
-                T.call_extern(
-                    "handle",
-                    pv_helper,
-                    probabilities.data,
-                    v1.access_ptr("r"),
-                    acc_o.data,
-                )
-
-        @T.macro
-        def rescale_output(acc_o, scales, shared_scales, barrier_id):
-            T.copy(scales, shared_scales)
-            # One lane per quad publishes scales read by the whole warpgroup.
-            T.sync_threads(barrier_id=barrier_id, arrive_count=128)
-            T.call_extern(
-                "handle",
-                "tileops::fp8_fa3_raw_acc_rescale_keep_ptx_layout_64x128",
-                acc_o.data,
-                shared_scales.access_ptr("r"),
-            )
+                fa3_pv(p_regs, v1.access_ptr("r"), acc_o)
 
         @T.macro
         def wait_v_full(v_full_0, v_full_1, step):
@@ -338,20 +298,10 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
             wait_v_empty(v_empty_0, v_empty_1, step)
             if step % 2 == 0:
                 T.barrier_wait(v_raw_full, step % 2)
-                T.call_extern(
-                    "handle",
-                    v_transform_helper,
-                    v_vt_smem_0.access_ptr("rw"),
-                    v_tc_smem_0.access_ptr("w"),
-                )
+                fa3_transpose_v(v_vt_smem_0, 0, v_tc_smem_0, 0, not use_out_of_place_v)
             else:
                 T.barrier_wait(v_raw_full, step % 2)
-                T.call_extern(
-                    "handle",
-                    v_transform_helper,
-                    v_vt_smem_1.access_ptr("rw"),
-                    v_tc_smem_1.access_ptr("w"),
-                )
+                fa3_transpose_v(v_vt_smem_1, 0, v_tc_smem_1, 0, not use_out_of_place_v)
             if step % 2 == 0:
                 T.barrier_arrive(v_full_0)
             else:
@@ -368,7 +318,6 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
             output,
             q_shared,
             o_shared,
-            ss_shared,
             ls_shared,
             p_regs,
             acc_s,
@@ -443,13 +392,8 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                     T.barrier_arrive(k_empty[gi_kc % k_stages])
                     gi_kc = gi_kc + 1
                     scores(acc_s, sm, smp, ss, ssum, ls, qk_descale, 0, row_base)
-                    rescale_output(acc_o, ss, ss_shared, 6 + wg)
-                    T.call_extern(
-                        "handle",
-                        "tileops::fp8_acc_to_fa3_p_regs_64x224_no_cute",
-                        acc_s.data,
-                        p_regs.data,
-                    )
+                    rescale(acc_o, ss)
+                    fa3_pack_p(acc_s, p_regs)
                     for n_idx in T.serial(1, loop_range):
                         T.sync_threads(my_bar, 256)
                         T.barrier_wait(k_full[gi_kc % k_stages], (gi_kc // k_stages) % 2)
@@ -464,16 +408,11 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         scores(acc_s, sm, smp, ss, ssum, ls, qk_descale, n_idx, row_base)
                         T.wait_wgmma(0)
                         T.warpgroup_fence_operand(acc_o, num_regs=64)
-                        T.call_extern("handle", "tileops::fp8_fence_p_regs_64x224", p_regs.data)
+                        T.warpgroup_fence_operand(p_regs, num_regs=28)
                         release_v(v_empty_0, v_empty_1, gi_vc)
                         gi_vc = gi_vc + 1
-                        rescale_output(acc_o, ss, ss_shared, 6 + wg)
-                        T.call_extern(
-                            "handle",
-                            "tileops::fp8_acc_to_fa3_p_regs_64x224_no_cute",
-                            acc_s.data,
-                            p_regs.data,
-                        )
+                        rescale(acc_o, ss)
+                        fa3_pack_p(acc_s, p_regs)
                 else:
                     for n_idx in T.Pipelined(loop_range, num_stages=0):
                         T.barrier_wait(k_full[gi_kc % k_stages], (gi_kc // k_stages) % 2)
@@ -481,6 +420,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         if n_idx > 0:
                             T.wait_wgmma(1)
                             T.warpgroup_fence_operand(acc_o, num_regs=64)
+                            T.warpgroup_fence_operand(p_regs, num_regs=28)
                             release_v(v_empty_0, v_empty_1, gi_vc)
                             gi_vc = gi_vc + 1
                         T.wait_wgmma(0)
@@ -488,15 +428,15 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         T.barrier_arrive(k_empty[gi_kc % k_stages])
                         gi_kc = gi_kc + 1
                         scores(acc_s, sm, smp, ss, ssum, ls, qk_descale, n_idx, row_base)
-                        rescale_output(acc_o, ss, ss_shared, 6 + wg)
+                        rescale(acc_o, ss)
                         wait_v_full(v_full_0, v_full_1, gi_vc)
-                        issue_pv(acc_s, v_tc_smem_0, v_tc_smem_1, acc_o, gi_vc)
+                        fa3_pack_p(acc_s, p_regs)
+                        issue_pv(p_regs, v_tc_smem_0, v_tc_smem_1, acc_o, gi_vc)
                 if overlap_softmax_pv:
                     wait_v_full(v_full_0, v_full_1, gi_vc)
                     issue_pv(p_regs, v_tc_smem_0, v_tc_smem_1, acc_o, gi_vc)
                 T.wait_wgmma(0)
-                if overlap_softmax_pv:
-                    T.call_extern("handle", "tileops::fp8_fence_p_regs_64x224", p_regs.data)
+                T.warpgroup_fence_operand(p_regs, num_regs=28)
                 T.warpgroup_fence_operand(acc_o, num_regs=64)
                 release_v(v_empty_0, v_empty_1, gi_vc)
                 gi_vc = gi_vc + 1
@@ -506,17 +446,10 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         ls[i] = ls[i] + T.shfl_xor(ls[i], 2)
                 if has_sinks:
                     sink_scale(ls, sm, sinks, ss, tile_h, 0, half_m)
-                    rescale_output(acc_o, ss, ss_shared, 3 + wg)
+                    rescale(acc_o, ss)
                 T.copy(ls, ls_shared)
                 T.sync_threads(barrier_id=6 + wg, arrive_count=128)
-                T.call_extern(
-                    "handle",
-                    "tileops::fp8_fa3_raw_acc_finalize_store_smem_cute_64x128",
-                    acc_o.data,
-                    ls_shared.access_ptr("r"),
-                    value_descale,
-                    o_shared.access_ptr("w"),
-                )
+                stage_output(acc_o, ls_shared, value_descale, o_shared)
                 T.fence_proxy_async()
                 T.sync_threads(barrier_id=3 + wg, arrive_count=128)
                 store_output_tile(o_shared, output, tile_b, row_base, tile_h)
@@ -549,13 +482,11 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                 else:
                     v_tc_smem_0 = v_vt_smem_0
                     v_tc_smem_1 = v_vt_smem_1
-                o_shared_1 = T.alloc_shared([half_m, dim], out_dtype)
-                o_shared_2 = T.alloc_shared([half_m, dim], out_dtype)
-                ss_shared_1 = T.alloc_shared([half_m], accum_dtype)
-                ss_shared_2 = T.alloc_shared([half_m], accum_dtype)
+                o_shared_1 = T.alloc_shared([half_m * dim], out_dtype)
+                o_shared_2 = T.alloc_shared([half_m * dim], out_dtype)
                 ls_shared_1 = T.alloc_shared([half_m], accum_dtype)
                 ls_shared_2 = T.alloc_shared([half_m], accum_dtype)
-                p_regs_1 = T.alloc_local([28], "uint32") if overlap_softmax_pv else None
+                p_regs_1 = T.alloc_local([112], fp8_dtype)
                 acc_s_1 = T.alloc_fragment([half_m, 224], accum_dtype)
                 acc_o_1 = T.alloc_fragment([half_m, dim], accum_dtype)
                 sm_1 = T.alloc_fragment([half_m], accum_dtype)
@@ -563,7 +494,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                 ss_1 = T.alloc_fragment([half_m], accum_dtype)
                 ssum_1 = T.alloc_fragment([half_m], accum_dtype)
                 ls_1 = T.alloc_fragment([half_m], accum_dtype)
-                p_regs_2 = T.alloc_local([28], "uint32") if overlap_softmax_pv else None
+                p_regs_2 = T.alloc_local([112], fp8_dtype)
                 acc_s_2 = T.alloc_fragment([half_m, 224], accum_dtype)
                 acc_o_2 = T.alloc_fragment([half_m, dim], accum_dtype)
                 sm_2 = T.alloc_fragment([half_m], accum_dtype)
@@ -637,7 +568,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                                     gi_vp,
                                 )
                                 gi_vp = gi_vp + 1
-                            if overlap_softmax_pv and not use_out_of_place_v:
+                            if not use_out_of_place_v:
                                 # Aliased V cannot be overwritten until the preceding PV completes.
                                 wait_v_empty(v_empty_0, v_empty_1, gi_vp)
                             if tx == 0:
@@ -731,7 +662,6 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         output,
                         q_shared_1,
                         o_shared_1,
-                        ss_shared_1,
                         ls_shared_1,
                         p_regs_1,
                         acc_s_1,
@@ -765,7 +695,6 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         output,
                         q_shared_2,
                         o_shared_2,
-                        ss_shared_2,
                         ls_shared_2,
                         p_regs_2,
                         acc_s_2,

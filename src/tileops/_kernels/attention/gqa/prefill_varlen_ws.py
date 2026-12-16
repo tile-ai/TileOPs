@@ -3,6 +3,7 @@
 import tilelang
 import tilelang.language as T
 import torch
+from tilelang import tvm
 from tilelang.layout import make_swizzled_layout
 
 from tileops._csrc import csrc_include
@@ -46,7 +47,7 @@ def _head_parts(dim: int) -> tuple[int, int]:
 
 def _three_consumer_head(dim: int) -> bool:
     """Whether a head is one 64-channel block and an edge of at most 16 channels: the head the
-    three-consumer program's attn_wgmma.h products take, and whose output fits the registers
+    three-consumer program's key-step products take, and whose output fits the registers
     three consumers hold beside their scores."""
     width, edge = _head_parts(dim)
     return width == _BOX and edge <= 16
@@ -121,7 +122,7 @@ def _gqa_prefill_varlen_ws_kernel(
     # Channels of one box of the packed query load: one swizzle atom of the tile (128, 64 or
     # 32 bytes, the widest that divides a row).
     box = next(b for b in (_BOX, 32, 16) if width % b == 0)
-    # Key steps over 128 channels issue their products through attn_wgmma.h.
+    # Key steps over 128 channels issue their products as raw WGMMAs.
     step_wgmma = dim == 128 and block_n == 128
     # So do the three consumers' key steps, over a 64-channel block and an edge of at most 16,
     # from descriptors built once an item: an issue turn holds only the products.
@@ -131,7 +132,9 @@ def _gqa_prefill_varlen_ws_kernel(
     # A K or V stage's size in descriptor address units (16 bytes): its block, its edge.
     stage_desc = block_n * width * 2 // 16
     edge_desc = block_n * edge * 2 // 16
-    wgmma_dtype = "tl::DataType::kBFloat16" if dtype == "bfloat16" else "tl::DataType::kFloat16"
+    mma_dtype = "bf16" if dtype == "bfloat16" else "fp16"
+    stmatrix = tvm.ir.Op.get("tl.ptx_stmatrix")
+    pack_b16 = tvm.ir.Op.get("tl.pack_b16")
     consumers = 128 * wgs  # threads of the consumer warpgroups
     # The warpgroups take turns at the tensor cores in a ring: each waits on its own named
     # barrier, which the warpgroup before it arrives on once its products are issued.
@@ -316,6 +319,137 @@ def _gqa_prefill_varlen_ws_kernel(
             buf.access_ptr("r", offset=offset),
         )
 
+    # Shared tiles of 16-bit rows of 128 channels hold two 64-channel column blocks under the
+    # 128-byte swizzle, rows * 128 bytes apart; a K step of 16 channels is 32 bytes.
+    def block_step(ki, rows):
+        """Descriptor offset (16-byte units) of K step ki of such a tile of *rows* rows."""
+        return (ki // 4 * rows * 128 + ki % 4 * 32) // 16
+
+    @T.macro
+    def ss_mma(acc, a, a_off, b, b_off, n, b_k_major, accumulate):
+        T.ptx_wgmma_ss(
+            "float32",
+            f"m64n{n}k16",
+            True,
+            b_k_major,
+            mma_dtype,
+            mma_dtype,
+            "fp32",
+            a,
+            a_off,
+            b,
+            b_off,
+            acc.data,
+            0,
+            accumulate,
+            1,
+            1,
+        )
+
+    @T.macro
+    def qk_d128(acc_s, q, k):
+        """acc_s = q k^T over 128 channels, q and k given by descriptors."""
+        T.warpgroup_fence_operand(acc_s, num_regs=64)
+        T.warpgroup_arrive()
+        for ki in T.unroll(8):
+            ss_mma(acc_s, q, block_step(ki, 64), k, block_step(ki, 128), 128, True, ki > 0)
+        T.warpgroup_commit_batch()
+        T.warpgroup_fence_operand(acc_s, num_regs=64)
+
+    @T.macro
+    def pv_d128(acc_o, pcast, v):
+        """acc_o += pcast v over 128 keys, pcast in registers, v given by its descriptor."""
+        T.warpgroup_fence_operand(pcast, num_regs=32)
+        T.warpgroup_fence_operand(acc_o, num_regs=64)
+        T.warpgroup_arrive()
+        for ki in T.unroll(8):
+            T.ptx_wgmma_rs(
+                "float32",
+                "m64n128k16",
+                False,
+                mma_dtype,
+                mma_dtype,
+                "fp32",
+                pcast.data,
+                ki * 8,
+                v,
+                ki * 2048 // 16,
+                acc_o.data,
+                0,
+                1,
+                1,
+                1,
+            )
+        T.warpgroup_commit_batch()
+        T.warpgroup_fence_operand(acc_o, num_regs=64)
+        T.warpgroup_fence_operand(pcast, num_regs=32)
+
+    @T.macro
+    def qk_w64(acc_s, q, k, qe, ke):
+        """acc_s = q k^T over a 64-channel block and its edge, all given by descriptors."""
+        T.warpgroup_fence_operand(acc_s, num_regs=64)
+        T.warpgroup_arrive()
+        for ki in T.unroll(4):
+            ss_mma(acc_s, q, ki * 2, k, ki * 2, 128, True, ki > 0)
+        if edge > 0:
+            ss_mma(acc_s, qe, 0, ke, 0, 128, True, 1)
+        T.warpgroup_commit_batch()
+        T.warpgroup_fence_operand(acc_s, num_regs=64)
+
+    @T.macro
+    def pv_w64(acc_o, acc_e, p, v, ve):
+        """acc_o += P v and acc_e += P ve, with P the 64 x 128 shared tile of descriptor p and
+        v, ve MN-major."""
+        T.warpgroup_fence_operand(acc_o, num_regs=32)
+        if edge > 0:
+            T.warpgroup_fence_operand(acc_e, num_regs=edge // 2)
+        T.warpgroup_arrive()
+        for ki in T.unroll(8):
+            ss_mma(acc_o, p, block_step(ki, 64), v, ki * 128, 64, False, 1)
+        if edge > 0:
+            for ki in T.unroll(8):
+                ss_mma(acc_e, p, block_step(ki, 64), ve, ki * 32, edge, False, 1)
+        T.warpgroup_commit_batch()
+        T.warpgroup_fence_operand(acc_o, num_regs=32)
+        if edge > 0:
+            T.warpgroup_fence_operand(acc_e, num_regs=edge // 2)
+
+    @T.macro
+    def store_p(pcast, acc_s):
+        """Store the warpgroup's probabilities acc_s to its P tile in 16 bits, one stmatrix a
+        pair of 8-column groups; *pcast* holds the tile and 8 registers to stage a stmatrix in.
+        A warp's WGMMA reads only its own 16 rows of P, so the proxy fence and a warp barrier
+        hand them to it."""
+        flat, p16 = pcast
+        tx = T.get_thread_binding(0)
+        lane = tx % 32
+        # The thread's stmatrix row, and its first accumulator row and column.
+        row = T.alloc_var("int32")
+        row = tx // 32 * 16 + lane // 8 % 2 * 8 + lane % 8
+        acc_row = tx // 32 * 16 + lane // 4
+        acc_col = lane % 4 * 2
+        for j in T.unroll(block_n // 16):
+            for h in T.unroll(4):
+                for e in T.unroll(2):
+                    p16[h * 2 + e] = T.cast(
+                        acc_s[acc_row + h % 2 * 8, (2 * j + h // 2) * 8 + acc_col + e], dtype
+                    )
+            T.call_intrin(
+                "handle",
+                stmatrix,
+                0,
+                4,
+                T.access_ptr(
+                    flat[j // 4 * half * 64 + row * 64 + ((j % 4 * 2 + lane // 16) ^ row % 8) * 8],
+                    "w",
+                    extent=8,
+                ),
+                *[T.call_intrin("uint32", pack_b16, p16[2 * h], p16[2 * h + 1]) for h in range(4)],
+                "m8n8",
+            )
+        T.fence_proxy_async()
+        T.sync_warp()
+
     add_partial_sums = make_add_partial_sums(half, block_n)
 
     @T.macro
@@ -430,19 +564,9 @@ def _gqa_prefill_varlen_ws_kernel(
         T.sync_threads(my_bar, turn)
         T.mbarrier_wait_parity(kready[sk], (n // stages) % 2)
         if step_wgmma:
-            T.call_extern(
-                "handle", f"tileops::attn_qk_64x128_d128<{wgmma_dtype}>", acc_s.data, qd, kd
-            )
+            qk_d128(acc_s, qd, kd)
         elif shared_p:
-            T.call_extern(
-                "handle",
-                f"tileops::attn_qk_64x128_w64<{wgmma_dtype}, {edge}>",
-                acc_s.data,
-                qd,
-                kd,
-                qed,
-                ked,
-            )
+            qk_w64(acc_s, qd, kd, qed, ked)
         else:
             T.wgmma_gemm(
                 q_tile, Ks[sk, :, :], acc_s, transpose_B=True, policy=policy, clear_accum=True
@@ -466,23 +590,9 @@ def _gqa_prefill_varlen_ws_kernel(
             scale_out(acc_o, None if edges is None else acc_e, alpha)
         T.mbarrier_wait_parity(vready[svp], ((n - 1) // stages) % 2)
         if step_wgmma:
-            T.call_extern(
-                "handle",
-                f"tileops::attn_pv_64x128_d128<{wgmma_dtype}>",
-                acc_o.data,
-                pcast.data,
-                vd,
-            )
+            pv_d128(acc_o, pcast, vd)
         elif shared_p:
-            T.call_extern(
-                "handle",
-                f"tileops::attn_pv_64x128_w64<{wgmma_dtype}, {edge}>",
-                acc_o.data,
-                acc_o.data if edges is None else acc_e.data,
-                pd,
-                vd,
-                ved,
-            )
+            pv_w64(acc_o, None if edges is None else acc_e, pd, vd, ved)
         else:
             T.wgmma_gemm(pcast, Vs[svp, :, :], acc_o, policy=policy, clear_accum=False)
         if edges is not None and not shared_p:
@@ -536,9 +646,7 @@ def _gqa_prefill_varlen_ws_kernel(
             T.wait_wgmma(0)
             T.mbarrier_arrive(vfree[svp])
         if shared_p:
-            T.call_extern(
-                "handle", f"tileops::attn_store_p_64x128<{wgmma_dtype}>", pcast, acc_s.data
-            )
+            store_p(pcast, acc_s)
         else:
             for i in T.Parallel(half):
                 logsum[i] = logsum[i] * alpha[i] + ss[i]
@@ -1161,9 +1269,19 @@ def _gqa_prefill_varlen_ws_kernel(
         my_bar = 1 + wg
         nxt_bar = 1 + (wg + 1) % wgs
         acc_s = T.alloc_fragment([half, block_n], accum)
-        # P: a register fragment, or the warpgroup's tile of the shared P.
+        # P: a register fragment, or the warpgroup's tile of the shared P as flat elements with
+        # the 128-byte swizzle explicit: row r's 8-element chunk c of a 64-column block sits at
+        # chunk c ^ (r % 8).
         if shared_p:
-            pcast = Ps.access_ptr("w", offset=wg * half * block_n)
+            pcast = (
+                T.make_tensor_from_addr(
+                    T.access_ptr(Ps[wg, 0, 0], "w"),
+                    (half * block_n,),
+                    dtype,
+                    storage_scope="shared.dyn",
+                ),
+                T.alloc_local([8], dtype),
+            )
         else:
             pcast = T.alloc_fragment([half, block_n], dtype)
         acc_o = T.alloc_fragment([half, width], accum)
@@ -1294,9 +1412,7 @@ def _gqa_prefill_varlen_ws_kernel(
             if shared_p:
                 T.fill(ss, 0)
                 add_partial_sums(acc_s, ss)
-                T.call_extern(
-                    "handle", f"tileops::attn_store_p_64x128<{wgmma_dtype}>", pcast, acc_s.data
-                )
+                store_p(pcast, acc_s)
             else:
                 T.reduce_sum(acc_s, ss, dim=1, batch=2)
                 for i in T.Parallel(half):
