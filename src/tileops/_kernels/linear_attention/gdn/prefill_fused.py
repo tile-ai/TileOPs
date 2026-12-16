@@ -43,8 +43,18 @@ __all__ = [
 # to route a call here.
 FUSED_PREFILL_DIM = 128
 
-# The tl::DataType the csrc WGMMA helpers take for each tile dtype.
-_WGMMA_DTYPE = {"bfloat16": "tl::DataType::kBFloat16", "float16": "tl::DataType::kFloat16"}
+
+def _flat(element, extent):
+    """*extent* elements of a shared tile from *element* on, addressed as laid out."""
+    return T.make_tensor_from_addr(
+        T.access_ptr(element, "w"), (extent,), element.buffer.dtype, storage_scope="shared.dyn"
+    )
+
+
+def _swizzled(row, group, row8):
+    """Element offset of 16-bit element group *group* (eight elements) of row *row* in a 64-wide
+    tile in the 128-byte swizzle, *row8* the row's low three bits."""
+    return row * 64 + (group ^ row8) * 8
 
 
 class _ProductTile:
@@ -64,54 +74,443 @@ class _FactorRow:
     EG, EGQ, GREV, GLAST, COUNT = range(5)
 
 
-def form_chunk_products(
-    q,
-    k,
-    gate,
-    beta,
-    nb,
-    xb,
-    t_out,
-    p_out,
-    scale,
-    tx,
-    barrier_id,
-    dtype,
-    mode=None,
-    rq=None,
-    rk=None,
-    eg=None,
-    egq=None,
-    grev=None,
-):
-    """The ``gdn_chunk_tp`` call forming one chunk's T and P by one warp group.
+def _transpose8(x):
+    """An 8 x 8 16-bit tile held as one register a lane, transposed across the warp, by the
+    movmatrix gdn_inverse_helper.h issues."""
+    return T.call_extern("uint32", "tileops::gdn_transpose8", x)
 
-    Each tile or vector is given by its first element. With *mode*, Q and K are normalized:
-    1 forms their reciprocal norms into *rq* and *rk*, 2 reads them there, and *eg*, *egq*
-    and *grev* are rescaled as ``gdn_chunk_tp`` states. A plain function, since a macro would
-    bind each element to a variable of its own.
-    """
-    tiles = (T.address_of(q), T.address_of(k), T.address_of(gate), T.address_of(beta))
-    exchange = (T.address_of(nb), T.address_of(xb), T.address_of(t_out), T.address_of(p_out))
-    function = f"tileops::gdn_chunk_tp<{_WGMMA_DTYPE[dtype]}>"
-    if mode is None:
-        return T.call_extern(
-            "handle", function, *tiles, T.float32(scale), *exchange, tx, barrier_id
+
+@T.macro
+def _mma16(c, c_offset, a, a_offset, b):
+    """c[c_offset:] (16 x 16, float32) += a b: *a* a float16 A operand from *a_offset*, *b* the
+    four registers of a B operand."""
+    for n in T.unroll(2):
+        T.ptx_mma(
+            "float32",
+            "m16n8k16",
+            "row",
+            "col",
+            "fp16",
+            "fp16",
+            "fp32",
+            a.data,
+            a_offset,
+            b.data,
+            n * 2,
+            c.data,
+            c_offset + n * 4,
+            False,
         )
-    norms = (T.address_of(rq), T.address_of(rk), T.address_of(eg), T.address_of(egq))
-    return T.call_extern(
-        "handle",
-        function,
-        *tiles,
-        T.float32(scale),
-        mode,
-        T.float32(L2NORM_EPS),
-        *norms,
-        T.address_of(grev),
-        *exchange,
-        tx,
-        barrier_id,
+
+
+@T.macro
+def _pack16(f, f_offset, a, a_offset):
+    """Eight accumulator floats from *f_offset* into the float16 A operand at *a_offset*."""
+    for i in T.unroll(4):
+        for e in T.vectorized(2):
+            a[a_offset + i * 2 + e] = T.cast(f[f_offset + i * 2 + e], "float16")
+
+
+@T.macro
+def _as_b16(a, a_offset, b):
+    """The B operand *b* of a 16 x 16 block held as the A operand at *a_offset*: its 8 x 8 tiles
+    transposed."""
+    words = T.view(a, (int(a.shape[0]) // 2,), "uint32")
+    for i in T.unroll(4):
+        b[i] = _transpose8(words[a_offset // 2 + i])
+
+
+@T.macro
+def _negate16(a, a_offset, z):
+    """The float16 A operand at *a_offset* negated into *z*."""
+    for i in T.unroll(4):
+        for e in T.vectorized(2):
+            z[i * 2 + e] = -a[a_offset + i * 2 + e]
+
+
+@T.macro
+def _block_mma(c, c_offset, a, a_offset, tile, rb, cb, lane):
+    """c[c_offset:] (16 x 16) += a times block (rb, cb) of a 64 x 64 float16 tile in the 128-byte
+    swizzle, read transposed into the B operand."""
+    b = T.alloc_local((4,), "uint32")
+    m = lane // 8
+    T.ptx_ldmatrix(
+        True,
+        4,
+        T.access_ptr(
+            tile[_swizzled(rb * 16 + m % 2 * 8 + lane % 8, cb * 2 + m // 2, lane % 8)],
+            "r",
+            extent=8,
+        ),
+        T.access_ptr(b[0], "w", extent=4),
     )
+    _mma16(c, c_offset, a, a_offset, b)
+
+
+@T.macro
+def _store_block(tile, rb, cb, a, a_offset, lane):
+    """The 16 x 16 block held as the float16 A operand at *a_offset* to block (rb, cb) of a
+    64 x 64 tile in the 128-byte swizzle."""
+    m = lane // 8
+    pack = tvm.ir.Op.get("tl.pack_b16")
+    T.call_intrin(
+        "handle",
+        tvm.ir.Op.get("tl.ptx_stmatrix"),
+        0,
+        4,
+        T.access_ptr(
+            tile[_swizzled(rb * 16 + m % 2 * 8 + lane % 8, cb * 2 + m // 2, lane % 8)],
+            "w",
+            extent=8,
+        ),
+        *[
+            T.call_intrin("uint32", pack, a[a_offset + i * 2], a[a_offset + i * 2 + 1])
+            for i in range(4)
+        ],
+    )
+
+
+@T.macro
+def _chunk_inverse(l, beta, row, nb, xb, out, stage, t, barrier, dtype):
+    """T = (I + L)^-1 diag(beta) into stage *stage* of *out*, for L strictly lower in the 64 x 64
+    accumulator *l*, each warp forming its own 16 rows after one exchange through the float16
+    tiles *nb* and *xb*; ``beta[row]`` holds the step sizes.
+
+    With Ld the 16 x 16 diagonal blocks of L, Lo the rest, Xd = (I + Ld)^-1 and N = Xd Lo:
+    I + L = (I + Ld)(I + N), N is strictly block lower so N^4 = 0, and T = (I - N + N^2 - N^3)
+    Xd. Xd is block diagonal, so warp w forms Xd_w and its own row blocks N_wj = Xd_w Lo_wj
+    alone. Block (w, j) of T then needs only N_10, N_20, N_21 and Xd_0 to Xd_2 from the other
+    warps:
+
+        T_ww = Xd_w;  T_10 = -N_10 Xd_0;
+        T_20 = (N_21 N_10 - N_20) Xd_0;  T_21 = -N_21 Xd_1;
+        T_30 = ((N_31 - N_32 N_21) N_10 + N_32 N_20 - N_30) Xd_0;
+        T_31 = (N_32 N_21 - N_31) Xd_1;  T_32 = -N_32 Xd_2,
+
+    every Xd_j taken as Xd_j diag(beta_j). Every product takes float16 operands and
+    accumulates in float32. Block (w, b) of a 64 x 64 accumulator is registers 8 b to 8 b + 7
+    of warp w: the eight floats a 16 x 16 mma.sync accumulator holds.
+    """
+    warp = t // 32
+    lane = t % 32
+    # Warp w's diagonal block, registers 8 w to 8 w + 7.
+    d = T.alloc_local((8,), "float32")
+    for i in T.unroll(8):
+        d[i] = l[24 + i]
+    for w in T.unroll(3):
+        for i in T.unroll(8):
+            d[i] = T.Select(warp == w, l[w * 8 + i], d[i])
+    # Lo_wj for j < w as B operands, each eight-column half's two 8 x 8 tiles transposed, so the
+    # accumulator is dead during the diagonal inverse.
+    lb = T.alloc_local((12,), "uint32")
+    lo = T.alloc_local((4,), "float16")
+    for j in T.unroll(3):
+        if j < warp:
+            for h in T.unroll(2):
+                for e in T.vectorized(4):
+                    lo[e] = T.cast(l[(j * 2 + h) * 4 + e], "float16")
+                words = T.view(lo, (2,), "uint32")
+                lb[j * 4 + h * 2] = _transpose8(words[0])
+                lb[j * 4 + h * 2 + 1] = _transpose8(words[1])
+    # Xd = (I + D)^-1 for the diagonal block D, exact since D^16 = 0:
+    # Xd = (I - D + D^2 - D^3)(I + D^4)(I + D^8), D^3 and D^4 both from D^2.
+    x = T.alloc_local((8,), "float32")
+    ad = T.alloc_local((8,), "float16")
+    a2 = T.alloc_local((8,), "float16")
+    a4 = T.alloc_local((8,), "float16")
+    a8 = T.alloc_local((8,), "float16")
+    ax = T.alloc_local((8,), "float16")
+    bd = T.alloc_local((4,), "uint32")
+    b2 = T.alloc_local((4,), "uint32")
+    b4 = T.alloc_local((4,), "uint32")
+    b8 = T.alloc_local((4,), "uint32")
+    p = T.alloc_local((8,), "float32")
+    q = T.alloc_local((8,), "float32")
+    _pack16(d, 0, ad, 0)
+    _as_b16(ad, 0, bd)
+    for i in T.unroll(8):
+        p[i] = 0.0
+        q[i] = 0.0
+    _mma16(p, 0, ad, 0, bd)  # D^2
+    _pack16(p, 0, a2, 0)
+    _as_b16(a2, 0, b2)
+    _mma16(q, 0, a2, 0, bd)  # D^3
+    for i in T.unroll(8):
+        r = lane // 4 + i // 2 % 2 * 8
+        c = lane % 4 * 2 + i % 2 + i // 4 * 8
+        x[i] = p[i] - d[i] - q[i] + T.if_then_else(r == c, 1.0, 0.0)
+        p[i] = 0.0
+    _mma16(p, 0, a2, 0, b2)  # D^4
+    _pack16(p, 0, a4, 0)
+    _as_b16(a4, 0, b4)
+    for i in T.unroll(8):
+        p[i] = 0.0
+    _mma16(p, 0, a4, 0, b4)  # D^8
+    _pack16(p, 0, a8, 0)
+    _as_b16(a8, 0, b8)
+    _pack16(x, 0, ax, 0)
+    _mma16(x, 0, ax, 0, b4)
+    _pack16(x, 0, ax, 0)
+    _mma16(x, 0, ax, 0, b8)
+    ax = T.alloc_local((8,), "float16")
+    _pack16(x, 0, ax, 0)
+    axs = T.alloc_local((8,), "float16")
+    for i2 in T.unroll(4):
+        for e in T.vectorized(2):
+            axs[i2 * 2 + e] = T.cast(
+                x[i2 * 2 + e] * beta[row, warp * 16 + lane % 4 * 2 + e + i2 // 2 * 8], "float16"
+            )
+
+    # N_wj = Xd_w Lo_wj for j < w.
+    n = T.alloc_local((24,), "float32")
+    an = T.alloc_local((24,), "float16")
+    for j in T.unroll(3):
+        for i in T.unroll(8):
+            n[j * 8 + i] = 0.0
+        if j < warp:
+            for h in T.unroll(2):
+                T.ptx_mma(
+                    "float32",
+                    "m16n8k16",
+                    "row",
+                    "col",
+                    "fp16",
+                    "fp16",
+                    "fp32",
+                    ax.data,
+                    0,
+                    lb.data,
+                    j * 4 + h * 2,
+                    n.data,
+                    j * 8 + h * 4,
+                    False,
+                )
+        _pack16(n, j * 8, an, j * 8)
+    if warp < 3:
+        _store_block(xb, warp, warp, axs, 0, lane)
+        for j in T.unroll(2):
+            if j < warp:
+                _store_block(nb, warp, j, an, j * 8, lane)
+    T.sync_threads(barrier, WARPGROUP_THREADS)
+
+    # Row block w of T, block j in registers 8 j to 8 j + 7.
+    tt = T.alloc_local((32,), "float32")
+    for i in T.unroll(32):
+        tt[i] = 0.0
+    az = T.alloc_local((8,), "float16")
+    az0 = T.alloc_local((8,), "float16")
+    z = T.alloc_local((8,), "float32")
+    m = T.alloc_local((8,), "float32")
+    if warp == 1:
+        _negate16(an, 0, az)
+        _block_mma(tt, 0, az, 0, xb, 0, 0, lane)
+    elif warp == 2:
+        for i in T.unroll(8):
+            z[i] = -n[i]
+        _block_mma(z, 0, an, 8, nb, 1, 0, lane)
+        _pack16(z, 0, az, 0)
+        _block_mma(tt, 0, az, 0, xb, 0, 0, lane)
+        _negate16(an, 8, az)
+        _block_mma(tt, 8, az, 0, xb, 1, 1, lane)
+    elif warp == 3:
+        # z = N_31 - N_32 N_21, then z = z N_10 + N_32 N_20 - N_30.
+        for i in T.unroll(8):
+            m[i] = 0.0
+        _block_mma(m, 0, an, 16, nb, 2, 1, lane)
+        for i in T.unroll(8):
+            z[i] = n[8 + i] - m[i]
+        _pack16(z, 0, az, 0)
+        for i in T.unroll(8):
+            z[i] = -n[i]
+        _block_mma(z, 0, az, 0, nb, 1, 0, lane)
+        _block_mma(z, 0, an, 16, nb, 2, 0, lane)
+        _pack16(z, 0, az0, 0)
+        _block_mma(tt, 0, az0, 0, xb, 0, 0, lane)
+        _negate16(az, 0, az)
+        _block_mma(tt, 8, az, 0, xb, 1, 1, lane)
+        _negate16(an, 16, az)
+        _block_mma(tt, 16, az, 0, xb, 2, 2, lane)
+    # Every warp has read the exchange tiles before any warp writes the next chunk's.
+    T.sync_threads(barrier, WARPGROUP_THREADS)
+    # T_ww = Xd_w, placed with fixed indices so tt stays in registers.
+    for w in T.unroll(4):
+        for i in T.unroll(8):
+            tt[w * 8 + i] = T.Select(warp == w, T.cast(axs[i], "float32"), tt[w * 8 + i])
+    # Row block w of T to the 64 x 64 tile in the 128-byte swizzle.
+    tile = _flat(out[stage, 0, 0], WGMMA_ROWS * WGMMA_ROWS)
+    acc16 = T.alloc_local((32,), dtype)
+    for r2 in T.unroll(16):
+        for e in T.vectorized(2):
+            acc16[r2 * 2 + e] = T.cast(tt[r2 * 2 + e], dtype)
+    words = T.view(acc16, (16,), "uint32")
+    for j in T.unroll(8):
+        T.call_intrin(
+            "handle",
+            tvm.ir.Op.get("tl.ptx_stmatrix"),
+            0,
+            2,
+            T.access_ptr(
+                tile[_swizzled(t // 32 * 16 + lane // 8 % 2 * 8 + lane % 8, j, lane % 8)],
+                "w",
+                extent=8,
+            ),
+            words[j * 2],
+            words[j * 2 + 1],
+        )
+
+
+@T.macro
+def _row_rnorm(tile, stage, out, t):
+    """The reciprocal L2 norm of each row of a 64 x 128 tile, rsqrt(sum of squares + eps), into
+    out[0:64]: thread t sums half t % 2 of row t / 2, its 16-byte groups in swizzled order so a
+    warp spreads over the banks."""
+    row = t // 2
+    v = T.alloc_local((8,), tile.dtype)
+    total = T.alloc_var("float32", init=0.0)
+    for i in T.unroll(8):
+        for e in T.vectorized(8):
+            v[e] = tile[stage, row, t % 2 * 64 + i * 8 + e]
+        for e in T.unroll(4):
+            f0 = T.cast(v[e * 2], "float32")
+            f1 = T.cast(v[e * 2 + 1], "float32")
+            total += f0 * f0 + f1 * f1
+    total += T.shfl_xor(total, 1)
+    if t % 2 == 0:
+        out[row] = T.rsqrt(total + L2NORM_EPS)
+
+
+@T.macro
+def _chunk_products(
+    q, k, stage, gate, beta, row, nb, xb, t_out, p_out, tp, scale, t, barrier, dtype, norm=None
+):
+    """T and P for one chunk into stage *tp* of *t_out* and *p_out*, by one warp group: Q and
+    K are stage *stage* of *q* and *k*, ``gate[row]`` holds the chunk's cumulative gates in log2
+    units and ``beta[row]`` its step sizes; rows past a sequence's end carry a zero step size.
+    *nb* and *xb* are the inverse's exchange tiles, *barrier* the warp group's named barrier.
+
+    P forms transposed, as K Q^T, so each place of a warp's rows takes one gate factor: Lg's
+    below the diagonal, P^T's on and above it. Every exponent is clamped at zero, so a gate
+    that rises inside a chunk cannot overflow.
+
+    With *norm*, ``(mode, rq, rk, eg, egq, grev)``, Q and K are normalized row by row: their
+    reciprocal norms scale K K^T and K Q^T, and the walk's token factors in ``eg[row]``,
+    ``egq[row]`` and ``grev[row]`` are rescaled in place: e^gc becomes e^gc rk, egq receives
+    e^gc rq and e^(gl - gc) becomes e^(gl - gc) rk. Mode 1 forms the norms into *rq* and *rk*
+    from the tiles the products read, after the products issue; 2 reads them there, formed by
+    an earlier call on the same tiles.
+    """
+    dim = int(k.shape[2])
+    kk = T.alloc_local((32,), "float32")
+    pt = T.alloc_local((32,), "float32")
+    # Both products in one batch, two K atoms each.
+    mma = {"bfloat16": "bf16", "float16": "fp16"}[dtype]
+    with T.sblock("products"):
+        T.reads()
+        T.writes()
+        T.sblock_attr({"lexical_alloc_scope": 1})
+        desc_k = T.alloc_wgmma_desc()
+        desc_q = T.alloc_wgmma_desc()
+        T.initialize_wgmma_descriptor(desc_k, T.access_ptr(k[stage, 0, 0], "r"), 1, 1, 64)
+        T.initialize_wgmma_descriptor(desc_q, T.access_ptr(q[stage, 0, 0], "r"), 1, 1, 64)
+        T.warpgroup_fence_operand(kk, num_regs=32)
+        T.warpgroup_fence_operand(pt, num_regs=32)
+        T.warpgroup_arrive()
+        for acc, desc in ((kk, desc_k), (pt, desc_q)):
+            for ki in T.unroll(dim // 16):
+                # K step ki in 16-byte units: its 64-column atom of 64 rows of 128 bytes, then
+                # 32 bytes a step within it.
+                offset = ki // 4 * (WGMMA_ROWS * 128 // 16) + ki % 4 * 2
+                T.ptx_wgmma_ss(
+                    "float32",
+                    "m64n64k16",
+                    True,
+                    True,
+                    mma,
+                    mma,
+                    "fp32",
+                    desc_k.data,
+                    offset,
+                    desc.data,
+                    offset,
+                    acc.data,
+                    0,
+                    T.Select(ki > 0, 1, 0),
+                    1,
+                    1,
+                )
+        T.warpgroup_commit_batch()
+        T.warpgroup_fence_operand(kk, num_regs=32)
+        T.warpgroup_fence_operand(pt, num_regs=32)
+    if norm is not None:
+        mode, rq, rk, eg, egq, grev = norm
+        if mode == 1:
+            _row_rnorm(q, stage, rq, t)
+            _row_rnorm(k, stage, rk, t)
+            T.sync_threads(barrier, WARPGROUP_THREADS)
+        if t < WGMMA_ROWS:
+            egq[row, t] = eg[row, t] * rq[t]
+            eg[row, t] = eg[row, t] * rk[t]
+            grev[row, t] = grev[row, t] * rk[t]
+    T.wait_wgmma(0)
+    T.warpgroup_fence_operand(kk, num_regs=32)
+    T.warpgroup_fence_operand(pt, num_regs=32)
+    warp = t // 32
+    lane = t % 32
+    r0 = warp * 16 + lane // 4
+    g0 = T.alloc_var("float32", init=gate[row, r0])
+    g1 = T.alloc_var("float32", init=gate[row, r0 + 8])
+    b0 = T.alloc_var("float32", init=beta[row, r0])
+    b1 = T.alloc_var("float32", init=beta[row, r0 + 8])
+    k0 = T.alloc_var("float32", init=1.0 if norm is None else norm[2][r0])
+    k1 = T.alloc_var("float32", init=1.0 if norm is None else norm[2][r0 + 8])
+    gc = T.alloc_local((2,), "float32")
+    kc = T.alloc_local((2,), "float32")
+    qc = T.alloc_local((2,), "float32")
+    f = T.alloc_local((2,), "float32")
+    # P^T's 8 x 8 tile (rows 16 w + 8 m, columns 8 j) lands transposed at P's rows 8 j,
+    # columns 16 w + 8 m, as soon as its column block is scaled; w and m come from *t*, the
+    # thread's index in its warp group.
+    pt16 = T.alloc_local((32,), dtype)
+    words = T.view(pt16, (16,), "uint32")
+    p_flat = _flat(p_out[tp, 0, 0], WGMMA_ROWS * WGMMA_ROWS)
+    for j in T.unroll(8):
+        col0 = j * 8 + lane % 4 * 2
+        for e in T.vectorized(2):
+            gc[e] = gate[row, col0 + e]
+        if norm is not None:
+            for e in T.vectorized(2):
+                kc[e] = norm[2][col0 + e]
+            for e in T.vectorized(2):
+                qc[e] = norm[1][col0 + e]
+        for e in T.unroll(2):
+            col = col0 + e
+            kcol = 1.0 if norm is None else kc[e]
+            qcol = 1.0 if norm is None else qc[e]
+            f[0] = T.exp2(T.min(T.Select(r0 > col, g0 - gc[e], gc[e] - g0), 0.0))
+            f[1] = T.exp2(T.min(T.Select(r0 + 8 > col, g1 - gc[e], gc[e] - g1), 0.0))
+            kk[j * 4 + e] *= T.Select(r0 > col, b0 * f[0] * k0 * kcol, 0.0)
+            kk[j * 4 + 2 + e] *= T.Select(r0 + 8 > col, b1 * f[1] * k1 * kcol, 0.0)
+            pt[j * 4 + e] *= T.Select(r0 > col, 0.0, scale * f[0] * k0 * qcol)
+            pt[j * 4 + 2 + e] *= T.Select(r0 + 8 > col, 0.0, scale * f[1] * k1 * qcol)
+        for r2 in T.unroll(2):
+            for e in T.vectorized(2):
+                pt16[j * 4 + r2 * 2 + e] = T.cast(pt[j * 4 + r2 * 2 + e], dtype)
+        T.call_intrin(
+            "handle",
+            tvm.ir.Op.get("tl.ptx_stmatrix"),
+            1,
+            2,
+            T.access_ptr(
+                p_flat[_swizzled(j * 8 + lane % 8, warp * 2 + lane // 8 % 2, lane % 8)],
+                "w",
+                extent=8,
+            ),
+            words[j * 2],
+            words[j * 2 + 1],
+        )
+    _chunk_inverse(kk, beta, row, nb, xb, t_out, tp, t, barrier, dtype)
+    # T and P are read by WGMMA, through the async proxy.
+    T.fence_proxy_async()
 
 
 def gate_factors(gate, last, valid, step):
@@ -182,7 +581,7 @@ def _build_fused_prefill_kernel(
     batch_size = T.dynamic("batch_size")
     raw_batch_size = T.dynamic("raw_batch_size")
     dim = FUSED_PREFILL_DIM
-    # One WGMMA M extent per chunk, the size gdn_inverse_helper.h inverts.
+    # One WGMMA M extent per chunk, the size the chunk inverse inverts.
     chunk = WGMMA_ROWS
     accum_dtype = "float32"
     inv_dtype = "float16"
@@ -649,11 +1048,9 @@ def _build_fused_prefill_kernel(
                 if l2norm:
                     rq_shared = T.alloc_shared((chunk,), accum_dtype, scope="shared")
                     rk_shared = T.alloc_shared((chunk,), accum_dtype, scope="shared")
-                # The inverse's exchange tiles, float16 in the swizzle gdn_inverse_helper.h reads.
-                n_shared = T.alloc_shared((chunk, chunk), inv_dtype)
-                xd_shared = T.alloc_shared((chunk, chunk), inv_dtype)
-                layouts[n_shared] = tilelang.layout.make_swizzled_layout(n_shared)
-                layouts[xd_shared] = tilelang.layout.make_swizzled_layout(xd_shared)
+                # The inverse's exchange tiles: 64 x 64 float16, in the 128-byte swizzle.
+                n_shared = T.alloc_shared((chunk * chunk,), inv_dtype)
+                xd_shared = T.alloc_shared((chunk * chunk,), inv_dtype)
 
             # Stage i % stages holds chunk i's inputs and buffer i % tp_stages its T and P.
             data_ready = T.alloc_barrier(arrive_count=[(1 if products else 2) * 32] * stages)
@@ -770,39 +1167,33 @@ def _build_fused_prefill_kernel(
             elif not products and tx < state_threads + aux_threads:
                 # T and P a chunk ahead of the state.
                 T.set_max_nreg(aux_regs, 0)
-                aux_tx = tx - state_threads
                 for i_s in T.serial(num_iters):
                     st = i_s % tp_stages
                     phase = (i_s // tp_stages) % 2
                     ds = i_s % stages
                     T.barrier_wait(aux_free[st], phase ^ 1)
                     T.barrier_wait(data_ready[ds], (i_s // stages) % 2)
-                    norms = (
-                        dict(
-                            mode=T.int32(1),
-                            rq=rq_shared[0],
-                            rk=rk_shared[0],
-                            eg=eg_shared[ds, 0],
-                            egq=egq_shared[ds, 0],
-                            grev=grev_shared[ds, 0],
-                        )
-                        if l2norm
-                        else {}
-                    )
-                    form_chunk_products(
-                        q_shared[ds, 0, 0],
-                        k_shared[ds, 0, 0],
-                        g_shared[ds, 0],
-                        b_shared[ds, 0],
-                        n_shared[0, 0],
-                        xd_shared[0, 0],
-                        t_shared[st, 0, 0],
-                        p_shared[st, 0, 0],
+                    # The thread's index in its warp group, read through a shuffle each chunk.
+                    aux_t = T.shfl_sync(tx - state_threads, tx % 32)
+                    _chunk_products(
+                        q_shared,
+                        k_shared,
+                        ds,
+                        g_shared,
+                        b_shared,
+                        ds,
+                        n_shared,
+                        xd_shared,
+                        t_shared,
+                        p_shared,
+                        st,
                         scale,
-                        aux_tx,
+                        aux_t,
                         inverse_barrier,
                         dtype,
-                        **norms,
+                        (1, rq_shared, rk_shared, eg_shared, egq_shared, grev_shared)
+                        if l2norm
+                        else None,
                     )
                     T.barrier_arrive(aux_ready[st])
                     T.barrier_arrive(data_free[ds])
@@ -976,8 +1367,9 @@ def _build_chunk_products_kernel(
     def products(q, k, g, b, a_log, dt_bias, cu_seqlens, tp, f):
         with T.Kernel(num_tiles, heads // heads_per_cta, threads=WARPGROUP_THREADS) as (cid, hid):
             tile_cum = T.alloc_shared([num_sequences + 1], "int32")
-            q_shared = T.alloc_shared((chunk, dim), dtype)
-            k_shared = T.alloc_shared((chunk, dim), dtype)
+            # One stage of the walk's layout, so the walk's product code reads them.
+            q_shared = T.alloc_shared((1, chunk, dim), dtype)
+            k_shared = T.alloc_shared((1, chunk, dim), dtype)
             gc_shared = T.alloc_shared((heads_per_cta, chunk), accum_dtype)
             g_shared = T.alloc_shared((heads_per_cta, chunk), accum_dtype, scope="shared")
             b_shared = T.alloc_shared((heads_per_cta, chunk), accum_dtype, scope="shared")
@@ -987,10 +1379,11 @@ def _build_chunk_products_kernel(
             if l2norm:
                 rq_shared = T.alloc_shared((chunk,), accum_dtype, scope="shared")
                 rk_shared = T.alloc_shared((chunk,), accum_dtype, scope="shared")
-            t_shared = T.alloc_shared((chunk, chunk), dtype)
-            p_shared = T.alloc_shared((chunk, chunk), dtype)
-            n_shared = T.alloc_shared((chunk, chunk), inv_dtype)
-            xd_shared = T.alloc_shared((chunk, chunk), inv_dtype)
+            t_shared = T.alloc_shared((1, chunk, chunk), dtype)
+            p_shared = T.alloc_shared((1, chunk, chunk), dtype)
+            # The inverse's exchange tiles: 64 x 64 float16, in the 128-byte swizzle.
+            n_shared = T.alloc_shared((chunk * chunk,), inv_dtype)
+            xd_shared = T.alloc_shared((chunk * chunk,), inv_dtype)
             tiles_ready = T.alloc_barrier(arrive_count=32)
             T.annotate_layout(
                 {
@@ -998,8 +1391,6 @@ def _build_chunk_products_kernel(
                     k_shared: tilelang.layout.make_wgmma_swizzled_layout(k_shared, continuity=64),
                     t_shared: tilelang.layout.make_swizzled_layout(t_shared),
                     p_shared: tilelang.layout.make_swizzled_layout(p_shared),
-                    n_shared: tilelang.layout.make_swizzled_layout(n_shared),
-                    xd_shared: tilelang.layout.make_swizzled_layout(xd_shared),
                 }
             )
             tx = T.get_thread_binding()
@@ -1011,13 +1402,13 @@ def _build_chunk_products_kernel(
                 if tx < 32:
                     T.tma_copy(
                         q[0, left : left + chunk, bhg, 0:dim],
-                        q_shared,
+                        q_shared[0, :, :],
                         barrier=tiles_ready,
                         leader_scope_threads=32,
                     )
                     T.tma_copy(
                         k[0, left : left + chunk, bhg, 0:dim],
-                        k_shared,
+                        k_shared[0, :, :],
                         barrier=tiles_ready,
                         leader_scope_threads=32,
                     )
@@ -1062,38 +1453,38 @@ def _build_chunk_products_kernel(
                 T.sync_threads()
                 for i_h in T.serial(heads_per_cta):
                     bh = first_head + i_h
-                    norms = (
-                        dict(
-                            mode=T.if_then_else(i_h == 0, 1, 2),
-                            rq=rq_shared[0],
-                            rk=rk_shared[0],
-                            eg=eg_shared[i_h, 0],
-                            egq=egq_shared[i_h, 0],
-                            grev=grev_shared[i_h, 0],
-                        )
-                        if l2norm
-                        else {}
-                    )
-                    form_chunk_products(
-                        q_shared[0, 0],
-                        k_shared[0, 0],
-                        g_shared[i_h, 0],
-                        b_shared[i_h, 0],
-                        n_shared[0, 0],
-                        xd_shared[0, 0],
-                        t_shared[0, 0],
-                        p_shared[0, 0],
+                    _chunk_products(
+                        q_shared,
+                        k_shared,
+                        0,
+                        g_shared,
+                        b_shared,
+                        i_h,
+                        n_shared,
+                        xd_shared,
+                        t_shared,
+                        p_shared,
+                        0,
                         scale,
                         tx,
                         inverse_barrier,
                         dtype,
-                        **norms,
+                        (
+                            T.if_then_else(i_h == 0, 1, 2),
+                            rq_shared,
+                            rk_shared,
+                            eg_shared,
+                            egq_shared,
+                            grev_shared,
+                        )
+                        if l2norm
+                        else None,
                     )
                     T.sync_threads()
                     for i, j in T.Parallel(chunk, chunk):
-                        tp[cid, bh, _ProductTile.INVERSE, i, j] = t_shared[i, j]
+                        tp[cid, bh, _ProductTile.INVERSE, i, j] = t_shared[0, i, j]
                     for i, j in T.Parallel(chunk, chunk):
-                        tp[cid, bh, _ProductTile.SCORES, i, j] = p_shared[i, j]
+                        tp[cid, bh, _ProductTile.SCORES, i, j] = p_shared[0, i, j]
                     T.sync_threads()
                     if tx < chunk:
                         f[cid, bh, _FactorRow.EG, tx] = eg_shared[i_h, tx]
