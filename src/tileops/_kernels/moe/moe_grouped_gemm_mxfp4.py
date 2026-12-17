@@ -172,11 +172,21 @@ def code_byte(word, i: int):
     return (word >> 8 * i) & T.uint32(0xFF)
 
 
+# Binades a code may lie under the reference it folds to: e2m1's least value 0.5 times
+# 2 ** -5 is e4m3's least normal.
+FOLD_SPAN = 5
+# Binades a code may lie over its reference: e2m1's largest value 6 times 2 ** 6 is 384, under
+# e4m3's largest finite 448.
+FOLD_RISE = 6
+# Binades a row's codes may span and still fold to one reference.
+ROW_SPAN = FOLD_SPAN + FOLD_RISE
+
+
 def magnitudes(code, ref):
     """The two words of e4m3 bytes an e2m1 code's low three bits select from under ``prmt``:
     the magnitudes {0, .5, 1, 1.5} and {2, 3, 4, 6}, every nonzero byte's exponent moved by
     ``code - ref`` binades, which scales it by 2 ** (code - ref) exactly while that lies in
-    [-5, 6] (6 * 2 ** 6 = 384 lies below e4m3's largest finite value)."""
+    [-FOLD_SPAN, FOLD_RISE]."""
     lo_step = T.uint32(0x08080800)
     hi_step = T.uint32(0x08080808)
     return (
@@ -254,6 +264,18 @@ def scan_word(word, scan):
     scan[0] = T.max(scan[0], top - low)
     scan[1] = T.max(scan[1], top)
     scan[2] = T.min(scan[2], low)
+
+
+@T.macro
+def scan_chunk(codes, table, row, kk, table_layout, words, scan):
+    """Folds K steps ``kk .. kk + 3`` of row ``row`` of code table ``codes[table]``, one 16-byte
+    chunk loaded into ``words``, into ``scan`` (``scan_word``). ``table_layout`` is
+    ``table_index``'s ``(steps, box_bytes, rows)``."""
+    at = table_index(row, kk, *table_layout)
+    for v in T.vectorized(4):
+        words[v] = codes[table, at + v]
+    for v in T.unroll(4):
+        scan_word(words[v], scan)
 
 
 @T.macro
@@ -561,6 +583,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
         )
         table_row_bytes = scale_k * 4
         table_box = _table_box(scale_k) if tables else 0
+        table_layout = (scale_k, table_box, block_n)
         copy_code_tables = _code_tables_copy(
             tasks,
             block_m=block_m,
@@ -691,9 +714,9 @@ def _moe_grouped_gemm_mxfp4_kernel(
             """Whether every 128-wide K step of the thread's weight rows g and g + 8 (as
             ``decode_step`` picks them; a row past N reads the last) takes the fast path, into
             ``fast[0]``: every scale within ``code_fast``'s range and, under e8m0 scales, a step's
-            four spanning at most five binades. The four lanes of a row split its steps, a lane
-            past the last step rereading step 0: a word at a time, or 16-byte chunks of four
-            steps of a TMA-boxed code table."""
+            four spanning at most ``FOLD_SPAN`` binades. The four lanes of a row split its steps,
+            a lane past the last step rereading step 0: a word at a time, or 16-byte chunks of
+            four steps of a TMA-boxed code table."""
             lane = tx % 32
             first = wg_row0 + tx // 32 % 4 * 16 + lane // 4
             per_lane = -(-scale_k // 4)
@@ -706,11 +729,8 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 for r in T.unroll(2):
                     row = T.min(first + 8 * r, n - 1 - n_start)
                     for j in T.unroll(scale_k // 16):
-                        at = table_index(row, 16 * j + 4 * (lane % 4), scale_k, table_box, block_n)
-                        for v in T.vectorized(4):
-                            words[v] = check_codes[table, at + v]
-                        for v in T.unroll(4):
-                            scan_word(words[v], scan)
+                        kk = 16 * j + 4 * (lane % 4)
+                        scan_chunk(check_codes, table, row, kk, table_layout, words, scan)
             elif tables:
                 for r in T.unroll(2):
                     row = T.min(first + 8 * r, n - 1 - n_start)
@@ -750,17 +770,18 @@ def _moe_grouped_gemm_mxfp4_kernel(
                     fast[0] = in_range
             if e8m0:
                 fast[0] = T.cast(
-                    T.And(scan[0] <= 5, T.And(code_fast(scan[1]), code_fast(scan[2]))), "int32"
+                    T.And(scan[0] <= FOLD_SPAN, T.And(code_fast(scan[1]), code_fast(scan[2]))),
+                    "int32",
                 )
 
         @T.macro
         def rows_ref(check_codes, table, row0, n_start, tx, refs, block, fast):
             """Whether the thread's weight rows g and g + 8 of 64-row block ``block`` (from
             ``row0``; a row past N reads the last) fold, cleared in ``fast[0]`` when not: codes in
-            ``code_fast``'s range spanning at most 11 binades over K. The four lanes of a row
-            each scan a quarter of its 16-byte chunks and share their largest code by shuffles;
-            ``refs[2 block + r]`` gets each row's reference, that code less 6 (e2m1's largest
-            value 6 raised six binades is 384, under e4m3's largest finite 448)."""
+            ``code_fast``'s range spanning at most ``ROW_SPAN`` binades over K. The four lanes of
+            a row each scan a quarter of its 16-byte chunks and share their largest code by
+            shuffles; ``refs[2 block + r]`` gets each row's reference, that code less
+            ``FOLD_RISE``."""
             lane = tx % 32
             first = row0 + tx // 32 % 4 * 16 + lane // 4
             scan = T.alloc_local((3,), "uint32")
@@ -771,17 +792,15 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 scan[1] = 0
                 scan[2] = 255
                 for j in T.unroll(scale_k // 16):
-                    at = table_index(row, 16 * j + 4 * (lane % 4), scale_k, table_box, block_n)
-                    for v in T.vectorized(4):
-                        words[v] = check_codes[table, at + v]
-                    for v in T.unroll(4):
-                        scan_word(words[v], scan)
+                    kk = 16 * j + 4 * (lane % 4)
+                    scan_chunk(check_codes, table, row, kk, table_layout, words, scan)
                 top = T.max(scan[1], T.shfl_xor(scan[1], 1))
                 top = T.max(top, T.shfl_xor(top, 2))
                 fast[0] = fast[0] & T.cast(
-                    T.And(top - scan[2] <= 11, T.And(code_fast(top), code_fast(scan[2]))), "int32"
+                    T.And(top - scan[2] <= ROW_SPAN, T.And(code_fast(top), code_fast(scan[2]))),
+                    "int32",
                 )
-                refs[2 * block + r] = T.cast(top, "int32") - 6
+                refs[2 * block + r] = T.cast(top, "int32") - FOLD_RISE
 
         @T.macro
         def decode_step(
@@ -1561,6 +1580,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
         # The decode warps fill decoded stages as far ahead as the token rows are loaded, so
         # step kk's decoded stage and token slot share an index and a phase.
         decoded_stages = num_stages
+        table_layout = (scale_k, table_box, block_n)
         tasks = table_task_walk(
             num_groups=num_groups,
             block_m=block_m,
@@ -1659,9 +1679,9 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
             token rows ``decode_threads - 1 - decode_tx + decode_threads j``, so the two kinds of
             row fall to different threads; a weight row past ``last`` (past N) reads row
             ``last``. A weight row folds when its codes are ``code_fast`` (no product of a step
-            under its token scale overflows or flushes) and span at most 11 binades; its
-            reference, the largest less 6, goes to ``refs`` and 2 ** (ref - 127) to
-            ``column_scales``. A token row folds when each code is 0 (2 ** -127, which the
+            under its token scale overflows or flushes) and span at most ``ROW_SPAN`` binades;
+            its reference, the largest less ``FOLD_RISE``, goes to ``refs`` and 2 ** (ref - 127)
+            to ``column_scales``. A token row folds when each code is 0 (2 ** -127, which the
             promotion flushes to zero, as the register-fragment path does) or ``code_fast``."""
             fast[0] = 1
             scan = T.alloc_local((3,), "uint32")
@@ -1673,19 +1693,15 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                     scan[1] = 0
                     scan[2] = 255
                     for c in T.unroll(scale_k // 4):
-                        at = table_index(T.min(row, last), 4 * c, scale_k, table_box, block_n)
-                        for v in T.vectorized(4):
-                            words[v] = codes[buf, at + v]
-                        for v in T.unroll(4):
-                            scan_word(words[v], scan)
+                        scan_chunk(codes, buf, T.min(row, last), 4 * c, table_layout, words, scan)
                     fast[0] = fast[0] & T.cast(
                         T.And(
-                            scan[1] - scan[2] <= 11,
+                            scan[1] - scan[2] <= ROW_SPAN,
                             T.And(code_fast(scan[1]), code_fast(scan[2])),
                         ),
                         "int32",
                     )
-                    ref = T.cast(scan[1], "int32") - 6
+                    ref = T.cast(scan[1], "int32") - FOLD_RISE
                     refs[buf, row] = ref
                     column_scales[buf, row] = T.reinterpret(
                         T.cast(T.max(ref, 1), "uint32") << 23, "float32"
@@ -1700,6 +1716,28 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                         for v in T.unroll(16):
                             code = T.cast(token_bytes[v], "uint32")
                             fast[0] = fast[0] & T.cast(T.Or(code == 0, code_fast(code)), "int32")
+
+        @T.macro
+        def decode_words(words, first, count: int, luts, lut, out):
+            """Words ``first .. first + count - 1`` of ``words`` as e4m3 bytes in k order under
+            magnitude words ``luts[lut]``, ``luts[lut + 1]``: word i holds eight codes, k = 2b
+            in byte b's low nibble and 2b + 1 in its high one, and becomes ``out[2 i]`` (k 0..3)
+            and ``out[2 i + 1]`` (k 4..7). The magnitudes come from the byte row {high, low} of
+            the LUT words (``magnitudes``). A code's sign is bit 3 of its nibble: a high nibble's
+            is its byte's top bit already, and ``code_word << 4`` moves a low nibble's there, so
+            a byte permutation of the two words interleaves the signs in k order."""
+            for i in T.unroll(count):
+                code_word = T.meta_var(words[first + i])
+                magnitude_codes = T.meta_var(code_word & T.uint32(0x77777777))
+                low_signs = T.meta_var(code_word << 4)
+                low_word = prmt(luts[lut], luts[lut + 1], magnitude_codes) | (
+                    prmt(low_signs, code_word, T.uint32(0x5140)) & T.uint32(0x80808080)
+                )
+                high_word = prmt(luts[lut], luts[lut + 1], magnitude_codes >> 16) | (
+                    prmt(low_signs, code_word, T.uint32(0x7362)) & T.uint32(0x80808080)
+                )
+                out[2 * i] = low_word
+                out[2 * i + 1] = high_word
 
         @T.macro
         def decode_stage(b_packed, b_decoded, packed_slot, stage, luts, decode_tx):
@@ -1735,25 +1773,8 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
             for j in T.unroll(whole_units):
                 unit = decode_tx + decode_threads * j
                 row = unit // 4
-                # The sub-block's 32 codes as 32 e4m3 bytes in k order, two 16-byte chunks. Word i
-                # holds eight codes, k = 2b in byte b's low nibble and 2b + 1 in its high one; they
-                # become words 2i (k 0..3) and 2i + 1 (k 4..7). The magnitudes come from the byte
-                # row {high, low} of the unit's LUT words (``magnitudes``). A code's sign is bit 3
-                # of its nibble: a high nibble's is its byte's top bit already, and
-                # ``code_word << 4`` moves a low nibble's there, so a byte permutation of the two
-                # words interleaves the signs in k order.
-                for i in T.unroll(4):
-                    code_word = T.meta_var(words[4 * j + i])
-                    magnitude_codes = T.meta_var(code_word & T.uint32(0x77777777))
-                    low_signs = T.meta_var(code_word << 4)
-                    low_word = prmt(luts[2 * j], luts[2 * j + 1], magnitude_codes) | (
-                        prmt(low_signs, code_word, T.uint32(0x5140)) & T.uint32(0x80808080)
-                    )
-                    high_word = prmt(luts[2 * j], luts[2 * j + 1], magnitude_codes >> 16) | (
-                        prmt(low_signs, code_word, T.uint32(0x7362)) & T.uint32(0x80808080)
-                    )
-                    out[2 * i] = low_word
-                    out[2 * i + 1] = high_word
+                # The sub-block's 32 codes as 32 e4m3 bytes in k order, two 16-byte chunks.
+                decode_words(words, 4 * j, 4, luts, 2 * j, out)
                 for h in T.unroll(2):
                     for v in T.vectorized(4):
                         decoded[row * 32 + ((2 * (unit % 4) + h ^ row) & 7) * 4 + v] = out[
@@ -1764,19 +1785,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                 if decode_tx < half_threads:
                     unit = whole_units * decode_threads + decode_tx // 2
                     row = unit // 4
-                    # Words 4 whole_units + i as the whole units' are.
-                    for i in T.unroll(2):
-                        code_word = T.meta_var(words[4 * whole_units + i])
-                        magnitude_codes = T.meta_var(code_word & T.uint32(0x77777777))
-                        low_signs = T.meta_var(code_word << 4)
-                        low_word = prmt(
-                            luts[2 * whole_units], luts[2 * whole_units + 1], magnitude_codes
-                        ) | (prmt(low_signs, code_word, T.uint32(0x5140)) & T.uint32(0x80808080))
-                        high_word = prmt(
-                            luts[2 * whole_units], luts[2 * whole_units + 1], magnitude_codes >> 16
-                        ) | (prmt(low_signs, code_word, T.uint32(0x7362)) & T.uint32(0x80808080))
-                        out[2 * i] = low_word
-                        out[2 * i + 1] = high_word
+                    decode_words(words, 4 * whole_units, 2, luts, 2 * whole_units, out)
                     for v in T.vectorized(4):
                         decoded[row * 32 + ((2 * (unit % 4) + decode_tx % 2 ^ row) & 7) * 4 + v] = (
                             out[v]
@@ -1931,7 +1940,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                 # The token codes of a math thread's two accumulator rows, four steps a word.
                 token_words = T.alloc_local((2,), "uint32")
                 unit_refs = T.alloc_local((unit_slots,), "int32")
-                # Two magnitude byte-row words a unit (mxfp4_decode_luts).
+                # Two magnitude byte-row words a unit (``magnitudes``).
                 luts = T.alloc_local((2 * unit_slots,), "uint32")
                 # A token-row stage is full once its TMA bytes land; the math warps release it.
                 full = T.alloc_barrier([1] * num_stages)

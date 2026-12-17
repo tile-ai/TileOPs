@@ -36,6 +36,7 @@ from tileops._kernels.moe.call_spec import MGroupedGEMMMXFP4Call, MGroupedGEMMMX
 from tileops._kernels.moe.layout import layout_rows
 from tileops._kernels.moe.moe_grouped_gemm_mxfp4 import (
     B_SCALE_BLOCK,
+    FOLD_SPAN,
     SUB_BLOCKS,
     MoEGroupedGEMMMXFP4Kernel,
     code_byte,
@@ -190,10 +191,11 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                             T.min(code_byte(word, 0), code_byte(word, 1)),
                             T.min(code_byte(word, 2), code_byte(word, 3)),
                         )
-                        # Folds exactly under 2 ** top: code_fast codes at most five binades
-                        # apart (e2m1's least value 0.5 times 2 ** -5 is e4m3's least normal).
+                        # Folds exactly under 2 ** top: code_fast codes at most FOLD_SPAN
+                        # binades apart.
                         folds_box = folds_box & T.cast(
-                            T.And(top - low <= 5, T.And(code_fast(top), code_fast(low))), "int32"
+                            T.And(top - low <= FOLD_SPAN, T.And(code_fast(top), code_fast(low))),
+                            "int32",
                         )
                         fold_table[2 * pair_words + at] = top << 23
                         for i in T.unroll(SUB_BLOCKS):
@@ -262,6 +264,19 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                             final[4 * t + e] = final[4 * t + e] + scaled_exact(
                                 step[4 * t + e], scales[e // 2 * SUB_BLOCKS + sub], token
                             )
+
+        @T.macro
+        def store(built, C, final, row, column, rows):
+            """The warp-group's 64 x row_tile accumulators of the first ``built`` row tiles in
+            bfloat16 into the first ``rows`` rows of ``C`` from ``row``: token 2 (lane % 4) and
+            the next of each tile at their rows, the thread's weight rows g and g + 8 at columns
+            ``column`` and ``column + 8``."""
+            tx = T.get_thread_binding()
+            for t in T.unroll(built):
+                for e in T.unroll(4):
+                    token = t * row_tile + tx % 4 * 2 + e % 2
+                    if token < rows:
+                        C[row + token, column + e // 2 * 8] = T.cast(final[4 * t + e], "bfloat16")
 
         @T.macro
         def run_step(
@@ -553,26 +568,12 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                         if folds == 0:
                             T.clear(final)
                             steps(False, row_tiles, 1, *head, split_step, *state)
-                        # The warp-group's 64 x row_tile accumulators of the built row tiles in
-                        # bfloat16: token 2 (lane % 4) and the next of each tile at their rows,
-                        # weight rows g and g + 8 at columns n0 + g and n0 + g + 8.
+                        # The thread's weight row g at column n0 + g.
                         column = n0 + tx // 32 % 4 * 16 + tx % 32 // 4
                         if tiles == 1:
-                            for t in T.unroll(1):
-                                for e in T.unroll(4):
-                                    token = t * row_tile + tx % 4 * 2 + e % 2
-                                    if token < rows:
-                                        C[row + token, column + e // 2 * 8] = T.cast(
-                                            final[4 * t + e], "bfloat16"
-                                        )
+                            store(1, C, final, row, column, rows)
                         else:
-                            for t in T.unroll(row_tiles):
-                                for e in T.unroll(4):
-                                    token = t * row_tile + tx % 4 * 2 + e % 2
-                                    if token < rows:
-                                        C[row + token, column + e // 2 * 8] = T.cast(
-                                            final[4 * t + e], "bfloat16"
-                                        )
+                            store(row_tiles, C, final, row, column, rows)
 
         return _moe_grouped_gemm_mxfp4_decode_main
 
