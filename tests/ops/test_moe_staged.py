@@ -256,8 +256,8 @@ def test_staged_tight_pre_post_round_trip(dtype: torch.dtype) -> None:
         pytest.param(513, 8, 64, 7, marks=pytest.mark.full),
         # No scan: the gather ranks the routes, three a token over three blocks.
         pytest.param(5, 3, 4, 24, marks=pytest.mark.full),
-        # No scan, at the most routes the gather ranks, sixteen of them an expert.
-        pytest.param(16, 8, 8, 4096, marks=pytest.mark.full),
+        # No scan, at the most routes the gather ranks, eight of them an expert.
+        pytest.param(8, 8, 8, 4096, marks=pytest.mark.full),
     ],
 )
 def test_staged_tight_optimized_shapes_round_trip(

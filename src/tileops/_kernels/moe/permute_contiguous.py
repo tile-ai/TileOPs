@@ -674,9 +674,11 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
     # The most routes a tight table lays out in its gather. Every block ranks each of its routes
-    # against all routes in series, so the work grows with the square of the table, while the scan
-    # launch it saves costs a fixed few microseconds.
-    _RANKED_ROUTES = 128
+    # against all routes in series, so the ranking grows with the square of the table, and the
+    # longer rows it gathers start later. On H200 under a CUDA graph, at 64 routes the ranked
+    # gather beats the scan and gather by 7% (16 KiB rows) to 38% (4 KiB rows); 80 routes of
+    # 16 KiB rows, and 96 of 14 KiB rows, are already slower.
+    _RANKED_ROUTES = 64
 
     @classmethod
     def refusal(cls, call: PrePermuteCall) -> "str | None":
