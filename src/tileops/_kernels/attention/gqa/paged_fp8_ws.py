@@ -448,7 +448,9 @@ def _gqa_paged_fp8_ws_kernel(
                     T.fence_proxy_async()
                     T.mbarrier_arrive(kc_ready[c])
                 T.mbarrier_wait_parity(vc_free[c], cphase ^ 1)
-                widen_fp8_tile(Vr, s, Vc, c, t, rows_in, converters, not q_fp8)
+                # Row by row: that form skips the per-row zeroing test on a tile of only valid
+                # rows, which the prefetched form applies to every row.
+                widen_fp8_tile(Vr, s, Vc, c, t, rows_in, converters, False)
                 T.mbarrier_arrive(vr_free[s])
                 T.fence_proxy_async()
                 T.mbarrier_arrive(vc_ready[c])
