@@ -151,8 +151,6 @@ IndexedExpertGateUpFP8FwdOp:
   # The extents of DeepSeek-V3 and Qwen3-235B-A22B at batch-1 decode, their FFN without a clamp.
   - {T: 1, E: 256, K: 8, H: 7168, F: 2048, label: ds-v3-b1-dec}
   - {T: 1, E: 128, K: 8, H: 4096, F: 1536, label: qwen3-235b-b1-dec}
-  # Qwen3-235B-A22B's extents over eight experts: its K loops at a smoke test's weight size.
-  - {T: 1, E: 8, K: 8, H: 4096, F: 1536, label: qwen3-235b-e8-b1-dec}
   roofline:
     func: "tileops._perf.formulas.indexed_expert_gate_up_fp8_roofline"
 
@@ -184,8 +182,6 @@ IndexedExpertDownFP8FwdOp:
   - {T: 1, E: 288, K: 8, H: 4096, F: 2048, some: [residual], label: glm5-b1-dec}
   - {T: 1, E: 256, K: 8, H: 7168, F: 2048, label: ds-v3-b1-dec}
   - {T: 1, E: 128, K: 8, H: 4096, F: 1536, label: qwen3-235b-b1-dec}
-  # Qwen3-235B-A22B's extents over eight experts: its K loops at a smoke test's weight size.
-  - {T: 1, E: 8, K: 8, H: 4096, F: 1536, some: [residual], label: qwen3-235b-e8-b1-dec}
   roofline:
     func: "tileops._perf.formulas.indexed_expert_down_fp8_roofline"
 

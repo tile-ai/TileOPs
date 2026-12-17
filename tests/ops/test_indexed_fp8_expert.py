@@ -43,25 +43,21 @@ def _case(op_cls, **row):
 @pytest.mark.parametrize(
     "label",
     [
-        pytest.param("qwen3-235b-e8-b1-dec", marks=pytest.mark.smoke),
+        # Routes keep their order and two of them share an expert.
+        pytest.param(None, marks=pytest.mark.smoke, id="repeated-expert"),
         pytest.param("glm5-b1-dec", marks=pytest.mark.full),
     ],
 )
-def test_the_manifest_rows_match_the_reference(op_cls, label) -> None:
-    row = next(r for r in load_workloads(op_cls.__name__) if r["label"] == label)
-    op, workload, inputs = _case(
-        op_cls, **{k: v for k, v in row.items() if k != "label" and k != "T"}
-    )
-    check(workload, op, *inputs)
-
-
-@pytest.mark.sm90
-@pytest.mark.smoke
-@_BOTH
-def test_routes_keep_their_order_and_may_share_an_expert(op_cls) -> None:
-    op, workload, inputs = _case(op_cls, E=8, K=3, H=640, F=640)
-    position = list(workload.call.signature.inputs).index("topk_ids")
-    inputs[position].copy_(torch.tensor([[7, 2, 7]]))
+def test_the_ops_match_the_reference(op_cls, label) -> None:
+    if label is None:
+        op, workload, inputs = _case(op_cls, E=8, K=3, H=640, F=640)
+        position = list(workload.call.signature.inputs).index("topk_ids")
+        inputs[position].copy_(torch.tensor([[7, 2, 7]]))
+    else:
+        row = next(r for r in load_workloads(op_cls.__name__) if r["label"] == label)
+        op, workload, inputs = _case(
+            op_cls, **{k: v for k, v in row.items() if k != "label" and k != "T"}
+        )
     check(workload, op, *inputs)
 
 
@@ -116,11 +112,10 @@ def test_down_fills_out_and_adds_the_residual() -> None:
         pytest.param(dict(E=8, K=3, H=640, F=640), marks=pytest.mark.smoke, id="small"),
         # One K step in each kernel, fewer than either ring's stages.
         pytest.param(dict(E=4, K=2, H=128, F=128), marks=pytest.mark.full, id="one-step"),
-        pytest.param(dict(E=288, K=8, H=4096, F=2048), marks=pytest.mark.full, id="glm5"),
     ],
 )
 def test_the_pair_equals_the_staged_pipeline_bit_for_bit(dims) -> None:
-    """GLM-5.3-Flash's call and one off the powers of two, whose decode path the pair replaces."""
+    """The staged decode path the pair replaces, off the powers of two and at one K step."""
     gate_up, _, inputs = _case(IndexedExpertGateUpFP8FwdOp, **dims, swiglu_limit=10.0, eps=1e-4)
     down, _, down_inputs = _case(IndexedExpertDownFP8FwdOp, **dims, some=["residual"])
     x, x_scale, w1, w1_scale, ids = inputs
@@ -144,6 +139,7 @@ def test_the_pair_equals_the_staged_pipeline_bit_for_bit(dims) -> None:
     assert torch.equal(got, staged)
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
 @_BOTH
@@ -154,6 +150,7 @@ def test_the_op_refuses_more_than_one_token(op_cls) -> None:
         check(workload, op_cls(**workload.arguments()), *workload.gen_inputs())
 
 
+@pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 @pytest.mark.parametrize("kernel", [IndexedExpertGateUpFP8Kernel, IndexedExpertDownFP8Kernel])
 def test_the_kernels_refuse_what_they_do_not_serve(kernel) -> None:

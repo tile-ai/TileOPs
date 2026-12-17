@@ -38,7 +38,9 @@ def test_indexed_gate_up_fp8_bench(case) -> None:
         codes, scales, _ = quant(swiglu(gemm(rows, scales, weight, weight_scale, ends)))
         return codes[None], scales[None]
 
-    bench.Runner(op, case).compare({"staged": bench.Implementation(run=staged, args=case.inputs)})
+    bench.Runner(op, case).compare(
+        {"torch": case.reference, "staged": bench.Implementation(run=staged, args=case.inputs)}
+    )
 
 
 @pytest.mark.parametrize("case", bench.cases(IndexedExpertDownFP8FwdOp))
@@ -57,4 +59,6 @@ def test_indexed_down_fp8_bench(case) -> None:
         rows = gemm(x[0], x_scale[0], weight, weight_scale, ends)
         return post(rows, topk_weights, inverse, residual=residual)
 
-    bench.Runner(op, case).compare({"staged": bench.Implementation(run=staged, args=case.inputs)})
+    bench.Runner(op, case).compare(
+        {"torch": case.reference, "staged": bench.Implementation(run=staged, args=case.inputs)}
+    )

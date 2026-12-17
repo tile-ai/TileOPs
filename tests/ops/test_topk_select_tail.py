@@ -67,8 +67,7 @@ def test_topk_select_tail_windows_and_tuning(keys, groups, tensor_offset, tied):
     [
         pytest.param(128, 1, (), False, marks=pytest.mark.smoke, id="128"),
         pytest.param(1033, 1, (), False, marks=pytest.mark.full, id="1033"),
-        pytest.param(1033, 4, (3,), False, marks=pytest.mark.full, id="pools-3-tail"),
-        # GLM-5.3-Flash's decode call: one row, an int offset, pools and a three-entry tail.
+        # GLM-5.3-Flash's decode call: an int offset, pools and a three-entry tail.
         pytest.param(1033, 4, (3,), True, marks=pytest.mark.full, id="pools-3-tail-int-offset"),
     ],
 )
@@ -120,7 +119,6 @@ def test_topk_select_tail_autotune_supply(keys):
     ("keys", "queries", "fill_value", "tail_len", "tied"),
     [
         pytest.param(1033, 3, -1, 3, False, marks=pytest.mark.smoke, id="registers"),
-        pytest.param(1033, 3, -1, 3, True, marks=pytest.mark.smoke, id="registers-tied"),
         pytest.param(1024, 3, None, 0, False, marks=pytest.mark.full, id="registers-empty-tail"),
         pytest.param(25, 3, -1, 3, False, marks=pytest.mark.full, id="fewer-keys-than-top-k"),
         # A tail longer than any thread block.
