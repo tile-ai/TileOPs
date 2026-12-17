@@ -28,6 +28,7 @@ from tileops._kernels.reduction.reduce import (
     ReduceFoldKernel,
     ReduceKernel,
     ReduceLeadingKernel,
+    ReduceMiddleMeanKernel,
     ReduceProdKernel,
     WelfordEdgeKernel,
     WelfordReduceKernel,
@@ -222,6 +223,10 @@ class MeanFwdOp(_CastReduceOp):
 
     _op_kind = "mean"
     _identity = math.nan
+    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
+        **ReduceCallOp.kernel_types,
+        "reduce_middle_mean": ReduceMiddleMeanKernel,
+    }
 
 
 class AminFwdOp(ReduceCallOp):

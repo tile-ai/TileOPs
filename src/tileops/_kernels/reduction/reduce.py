@@ -52,6 +52,7 @@ __all__ = [
     "ReduceKernel",
     "ReduceKernelBase",
     "ReduceLeadingKernel",
+    "ReduceMiddleMeanKernel",
     "ReduceProdKernel",
     "RowReduceKernelBase",
     "WelfordEdgeKernel",
@@ -387,6 +388,32 @@ class ReduceLeadingKernel(ReduceKernelBase, ReduceFwdInterface, ProdFwdInterface
         )
 
 
+class ReduceMiddleMeanKernel(ReduceKernelBase, ReduceFwdInterface):
+    """Mean over two or four BF16 rows, vectorized across the contiguous suffix."""
+
+    @classmethod
+    def refusal(cls, call: ReduceCall) -> "str | None":
+        if call.op_kind != "mean" or call.n not in (2, 4):
+            return "requires a mean of two or four elements"
+        if call.dtype != torch.bfloat16 or call.out_dtype not in (None, torch.bfloat16):
+            return "requires BF16 input and output"
+        if len(call.axes) != 1 or not 0 < call.axes[0] < len(call.shape) - 1:
+            return "requires a single interior axis"
+        if math.prod(call.shape[call.axes[0] + 1 :]) % 4:
+            return "requires a suffix of whole four-element vectors"
+        if call.m * call.n >= 2**31:
+            return "requires 32-bit input offsets"
+        return super().refusal(call)
+
+    def __init__(self, call: ReduceCall):
+        super().__init__(call)
+        self._inner = math.prod(call.shape[call.axes[0] + 1 :])
+        self.kernel = _middle_mean_kernel(self.M // self._inner, self.N, self._inner)
+
+    def _reduce(self, x: torch.Tensor) -> torch.Tensor:
+        return self.program(self._compile)(x.reshape(-1, self.N, self._inner))
+
+
 class EdgeReduceKernelBase(ReduceKernelBase):
     """A reduction of a prefix and a suffix of the axes around kept axes, in place.
 
@@ -512,6 +539,48 @@ class WelfordEdgeKernel(EdgeReduceKernelBase, VarianceFwdInterface, VarMeanFwdIn
             return merge(mean_p.reshape(lead, kept), m2_p.reshape(lead, kept))
 
         return launch
+
+
+@target_cache(maxsize=32)
+def _middle_mean_kernel(outer, rows, inner):
+    """Keep one vector per row in registers, without a transpose or a block reduction."""
+    threads = 128
+    width = 4
+    dtype = "bfloat16"
+    tiles = ceil_div(inner, threads * width)
+
+    @tilelang.jit(out_idx=[1])
+    def _func():
+        @T.prim_func
+        def main(
+            x: T.Tensor[(outer, rows, inner), dtype],
+            out: T.Tensor[(outer, inner), dtype],
+        ):
+            with T.Kernel(outer * tiles, threads=threads) as pid:
+                batch = pid // tiles
+                col = ((pid % tiles) * threads + T.get_thread_binding()) * width
+                values = T.alloc_local((rows, width), dtype)
+                result = T.alloc_local((width,), dtype)
+                if col < inner:
+                    for r in T.unroll(rows):
+                        for j in T.vectorized(width):
+                            values[r, j] = x[batch, r, col + j]
+                    for j in T.unroll(width):
+                        a = T.cast(values[0, j], "float32")
+                        b = T.cast(values[1, j], "float32")
+                        if rows == 4:
+                            # Keep the row reduction's FP32 butterfly order under cancellation.
+                            c = T.cast(values[2, j], "float32")
+                            d = T.cast(values[3, j], "float32")
+                            result[j] = ((a + c) + (b + d)) * 0.25
+                        else:
+                            result[j] = (a + b) * 0.5
+                    for j in T.vectorized(width):
+                        out[batch, col + j] = result[j]
+
+        return main
+
+    return _func
 
 
 def _tile_loader(M, N, block_m, tile_n, pad):

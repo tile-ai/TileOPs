@@ -32,6 +32,28 @@ from workloads.reduction import (
 from workloads.workload_base import WorkloadBase
 
 
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "shape,dim,dtype,fast",
+    [
+        pytest.param((7, 4, 2560), 1, None, True, marks=pytest.mark.smoke, id="four"),
+        pytest.param((3, 4, 512), 1, "float32", False, marks=pytest.mark.smoke, id="wide"),
+        pytest.param((2, 3, 2, 5, 108), -3, None, True, marks=pytest.mark.full, id="two-tail"),
+        pytest.param((3, 4, 513), 1, None, False, marks=pytest.mark.full, id="ragged"),
+        pytest.param((3, 3, 512), 1, None, False, marks=pytest.mark.full, id="three"),
+    ],
+)
+def test_middle_mean(shape, dim, dtype, fast) -> None:
+    """Only short BF16 means of whole vectors use the direct interior-axis kernel."""
+    x = reduction_input(shape, torch.bfloat16)
+    if dim < 0:
+        x = misaligned(x)
+    op = MeanFwdOp(dim=dim, keepdim=True, dtype=getattr(torch, dtype) if dtype else None)
+    check_reduction(op, x, dim=dim, keepdim=True, dtype=dtype)
+    (entry,) = op._entries_built("reduce").values()
+    assert (type(entry).__name__ == "ReduceMiddleMeanKernel") == fast
+
+
 @pytest.mark.smoke
 @pytest.mark.parametrize("kind", ["var", "std", "var_mean"])
 def test_variance_constant_offset(kind) -> None:
