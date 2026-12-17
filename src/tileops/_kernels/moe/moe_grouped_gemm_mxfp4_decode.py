@@ -171,7 +171,6 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
             tx = T.get_thread_binding()
             lane = tx % 32
             thread_row = tx // 32 % 4 * 16 + lane // 4
-            # Words of one pair of sub-blocks' table: four a row and step.
             pair_words = block_n * code_steps * 4
             # The magnitude words each sub-block of the thread's rows decodes under.
             folds = T.alloc_local((4 * SUB_BLOCKS,), "uint32")
@@ -481,8 +480,8 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                     TMA_L2_PROMOTION_128B,
                     TMA_OOB_FILL_NONE,
                 )
-                # The run of row ``row``: thread tx scans experts tx + threads j, every load issued
-                # before any is used; the one whose rows [lo, hi) hold it writes (expert, lo, hi).
+                # The run of row ``row``: thread tx scans experts tx + threads j; the one whose rows
+                # [lo, hi) hold it writes (expert, lo, hi).
                 per = -(-num_groups // threads)
                 ends = T.alloc_local((2 * per,), "int32")
                 for j in T.unroll(per):
@@ -568,7 +567,6 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                         if folds == 0:
                             T.clear(final)
                             steps(False, row_tiles, 1, *head, split_step, *state)
-                        # The thread's weight row g at column n0 + g.
                         column = n0 + tx // 32 % 4 * 16 + tx % 32 // 4
                         if tiles == 1:
                             store(1, C, final, row, column, rows)

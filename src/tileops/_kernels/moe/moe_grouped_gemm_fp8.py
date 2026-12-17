@@ -56,7 +56,6 @@ def promote_fp8(partial, final, scale_row0, scale_row1, scale_b, block_n: int):
     in ``len(scale_b)`` sub-blocks of equal width, each under one ``scale_b`` value.
     """
     fragments = block_n // 8 // len(scale_b)
-    # A Python loop over the sub-blocks: each fragment's scale is fixed at build time.
     for j, scale in enumerate(scale_b):
         scale0 = scale_row0 * scale
         scale1 = scale_row1 * scale
@@ -77,8 +76,7 @@ def stage_bf16(acc, shared_c, m_offset, block_m: int, block_n: int):
     box_chunks = swizzle_bytes // 16
     pack = tvm.ir.Op.get("tl.pack_b16")
     packed = T.alloc_local((4,), "bfloat16")
-    # The thread index, read through a shuffle so the addresses derived from it are formed
-    # here, at each task's staging.
+    # Read through a shuffle so the addresses derived from it are formed at each task's staging.
     tx = T.shfl_sync(T.get_thread_binding(), T.get_thread_binding() % 32)
     row = m_offset + tx // 32 % 4 * 16 + tx % 16
     for i in T.unroll(block_n // 8):
@@ -115,7 +113,6 @@ def fp8_tuning_operands(call: MGroupedGEMMFP8Call, scale_k: int, rows: tuple, de
 
 
 # K steps whose A scales one TMA box carries: 16 bytes of a scale row, TMA's narrowest box.
-# Shared: the shared-memory plan sizes the box buffers by it and the kernel reads the boxes.
 _A_SCALE_GROUP = 4
 
 

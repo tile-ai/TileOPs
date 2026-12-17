@@ -26,8 +26,7 @@ __all__ = [
     "warp_uniform",
 ]
 
-# Cursor fields: expert, preceding M tiles, expert tiles, first row, row count. Shared: the
-# kernel modules index the cursors this module's walks fill.
+# Cursor fields: expert, preceding M tiles, expert tiles, first row, row count.
 CURSOR = SimpleNamespace(g=0, m=1, tiles=2, row0=3, rows=4)
 
 

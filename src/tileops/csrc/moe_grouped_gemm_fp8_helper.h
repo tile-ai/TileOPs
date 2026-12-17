@@ -26,8 +26,6 @@ moe_fp8_wgmma_descriptor_low_word(fp8_e4_t* smem) {
 }
 
 // One 64 x BlockN x 128 product of a warp-group, overwriting ``accumulator``.
-// ``a_descriptor_low_word`` and ``b_descriptor_low_word`` are the low words of
-// moe_fp8_wgmma_descriptor_low_word.
 template <int BlockN>
 __device__ __forceinline__ void moe_fp8_wgmma_k128_step(
     float* accumulator, uint32_t a_descriptor_low_word,

@@ -50,13 +50,11 @@ from tileops._kernels.moe.moe_grouped_gemm_fp8 import promote_fp8, stage_bf16
 
 __all__ = ["MoEGroupedGEMMMXFP4Kernel", "MoEGroupedGEMMMXFP4SharedDecodeKernel"]
 
-# K values one ``b`` scale covers. Shared: the decode kernel's module reads it.
+# K values one ``b`` scale covers.
 B_SCALE_BLOCK = 32
-# Sub-blocks of one 128-wide K step, each under its own ``b`` scale. Shared: the decode
-# kernel's module reads it.
+# Sub-blocks of one 128-wide K step, each under its own ``b`` scale.
 SUB_BLOCKS = QUANT_SCALE_BLOCK // B_SCALE_BLOCK
 # Columns of one output staging box: 128 bytes of bfloat16, the TMA store's 128B swizzle.
-# Shared: both kernels here stage and store their output in boxes this wide.
 _STORE_BOX_COLS = 64
 # Registers a math thread holds for a split step's accumulator sets and the task accumulators
 # of its warp-group's further 64-row blocks; the kernel builder sizes the sets by it and the
@@ -316,7 +314,7 @@ def weight_fragments(packed, slot, row0, frags, folds):
             # Four e2m1 codes (k order, sign in bit 3) of each half as e4m3 bytes in k order:
             # magnitudes from the byte row {high_word, low_word}, signs from the codes. A
             # sign-filled byte is 0xff where a code is negative and 0x80 elsewhere; bit 6 tells
-            # them apart. A Python loop over the halves: each is a fixed offset.
+            # them apart.
             for h in (0, 1):
                 frags[4 * i + 2 * h + r] = prmt(
                     low_word, high_word, T.cast(halves[at + 4 * h], "uint32") & T.uint32(0x7777)
@@ -741,7 +739,6 @@ def _moe_grouped_gemm_mxfp4_kernel(
                             scan,
                         )
             else:
-                # Every load issued before any is used.
                 # Each step's four scales of a row, one vector load.
                 values = T.alloc_local((2 * per_lane * SUB_BLOCKS,), scale_dtype)
                 for j in T.unroll(per_lane):
@@ -831,7 +828,6 @@ def _moe_grouped_gemm_mxfp4_kernel(
             the rows' references ``refs`` instead."""
             row0 = block_row0(wg_row0, block)
             g_row = row0 + tx // 32 % 4 * 16 + tx % 32 // 4
-            # The decode's temporaries live in their own scope.
             with T.sblock("mxfp4_decode_step"):
                 T.reads()
                 T.writes()
@@ -1293,8 +1289,7 @@ def _moe_grouped_gemm_mxfp4_kernel(
                                 check_index = check_index + 1
                 else:
                     T.inc_max_nreg(math_regs)
-                    # The warp-group's weight rows of the tile: 64 a block. Read off ``tx``,
-                    # whose bounds keep the shared indices it enters 32-bit.
+                    # Read off ``tx``, whose bounds keep the shared indices it enters 32-bit.
                     wg_row0 = tx // WARPGROUP_THREADS * (WGMMA_ROWS * wg_blocks)
 
                     for wave in T.serial(waves):
@@ -1337,7 +1332,6 @@ def _moe_grouped_gemm_mxfp4_kernel(
                                     ]
                                 )
                             elif e8m0:
-                                # A ring stage's codes, a word a row.
                                 stage_words = T.make_tensor_from_addr(
                                     T.access_ptr(b_scale_shared[0, 0], "r"),
                                     (num_stages * block_n,),
@@ -1619,8 +1613,7 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
         decode_threads = decode_warps * 32
         # Decode units (a sub-block of a weight row) a decode thread takes each step: as many
         # whole units as every thread takes, then 16-value halves of the units left to threads
-        # [0, half_threads). With 512 units on 224 threads, warps 0-3 take 2.5 units a lane and
-        # warps 4-6 take 2.
+        # [0, half_threads).
         whole_units = SUB_BLOCKS * block_n // decode_threads
         half_threads = 2 * (SUB_BLOCKS * block_n - whole_units * decode_threads)
         assert half_threads <= decode_threads, "a decode thread takes at most one half unit"
@@ -1759,11 +1752,9 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
             )
             words = T.alloc_local((4 * whole_units + 2,), "uint32")
             out = T.alloc_local((8,), "uint32")
-            # Every load issued before any is used.
             for j in T.unroll(whole_units):
                 for v in T.vectorized(4):
                     words[4 * j + v] = packed[(decode_tx + decode_threads * j) * 4 + v]
-            # A build-time test of the halves, then a run-time one of the thread.
             if half_threads > 0:  # noqa: SIM102
                 if decode_tx < half_threads:
                     for v in T.vectorized(2):
@@ -1780,7 +1771,6 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                         decoded[row * 32 + ((2 * (unit % 4) + h ^ row) & 7) * 4 + v] = out[
                             4 * h + v
                         ]
-            # A build-time test of the halves, then a run-time one of the thread.
             if half_threads > 0:  # noqa: SIM102
                 if decode_tx < half_threads:
                     unit = whole_units * decode_threads + decode_tx // 2
@@ -1816,7 +1806,6 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
             token scale is its code shifted into a float's exponent, 0.0 at code 0, which the
             promotion takes like ``e8m0_value``'s 2 ** -127 because --use_fast_math flushes that
             subnormal."""
-            # The task's token codes as words of four steps.
             token_code_words = T.make_tensor_from_addr(
                 T.access_ptr(token_codes[buf, 0], "r"),
                 (block_m * scale_k // 4,),
@@ -1882,7 +1871,6 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                             T.warpgroup_commit_batch()
                             T.warpgroup_fence_operand(step, num_regs=fragment_regs)
                         T.wait_wgmma(0)
-                        # Each column (weight row) under its code of the sub-block.
                         for i in T.unroll(block_n // 8):
                             for e in T.unroll(2):
                                 weight = e8m0_value(
@@ -1940,7 +1928,6 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                 # The token codes of a math thread's two accumulator rows, four steps a word.
                 token_words = T.alloc_local((2,), "uint32")
                 unit_refs = T.alloc_local((unit_slots,), "int32")
-                # Two magnitude byte-row words a unit (``magnitudes``).
                 luts = T.alloc_local((2 * unit_slots,), "uint32")
                 # A token-row stage is full once its TMA bytes land; the math warps release it.
                 full = T.alloc_barrier([1] * num_stages)
@@ -2096,7 +2083,6 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                                     # task's, resident in shared memory, so they are read before
                                     # the step's stages are waited for. A thread with no half
                                     # forms a clamped unit's words it never reads.
-                                    # A Python loop: whether a slot is a whole unit is fixed.
                                     for j in tuple(range(unit_slots)):
                                         if j < whole_units:
                                             unit = decode_tx + decode_threads * j
@@ -2177,7 +2163,6 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                             else:
                                 task_steps(False, *steps_args)
                             if fold != 0:
-                                # Each column times its row reference's scale.
                                 for i in T.unroll(block_n // 8):
                                     for e in T.unroll(2):
                                         column = column_scales[buf, i * 8 + tx % 4 * 2 + e]
