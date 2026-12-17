@@ -18,7 +18,8 @@ namespace tileops {
 
 // The low 32 bits of a 128B-swizzled K-major WGMMA descriptor, broadcast from
 // lane 0.
-__device__ __forceinline__ uint32_t moe_fp8_wgmma_descriptor_low_word(fp8_e4_t* smem) {
+__device__ __forceinline__ uint32_t
+moe_fp8_wgmma_descriptor_low_word(fp8_e4_t* smem) {
   tl::GmmaDescriptor descriptor;
   tl::initialize_wgmma_descriptor<1, 1, 64>(descriptor, smem);
   return __shfl_sync(0xffffffff, descriptor.reg32_[0], 0);
