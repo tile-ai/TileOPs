@@ -2,6 +2,7 @@
 the split-K reduction, the program signature and host-side launch facts."""
 
 import dataclasses
+import math
 from collections.abc import Callable
 
 import tilelang
@@ -28,6 +29,7 @@ __all__ = [
     "GEMMOutputMixin",
     "NarrowGrid",
     "declared_strides",
+    "flat_view",
     "narrow_grid",
     "narrow_grid_tile",
     "native_acc_layout",
@@ -146,6 +148,17 @@ def tma_2d(
         swizzle,
         promotion,
         TMA_OOB_FILL_NONE,
+    )
+
+
+def flat_view(buf, *index, extent=1, dtype=None):
+    """An unchecked contiguous 1-D view of ``extent`` ``dtype`` elements (``buf``'s dtype by
+    default) starting at ``buf[index]``. The address is unsigned 32-bit when ``buf`` has fewer
+    than 2**32 elements. Callers keep the view aligned and inside ``buf``."""
+    narrow = math.prod(int(d) for d in buf.shape) < 2**32
+    elem = buf[tuple(T.Cast("uint32" if narrow else "int64", i) for i in index)]
+    return T.make_tensor_from_addr(
+        T.access_ptr(elem, "rw"), (extent,), dtype or buf.dtype, storage_scope=buf.scope()
     )
 
 

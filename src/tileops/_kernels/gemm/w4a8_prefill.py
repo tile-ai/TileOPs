@@ -20,9 +20,14 @@ from tileops._kernels.constants import (
     WGMMA_ROWS,
 )
 from tileops._kernels.gemm.call_spec import GEMMW4A8Call, GEMMW4A8FwdInterface
-from tileops._kernels.gemm.common import tma_2d
+from tileops._kernels.gemm.common import flat_view, tma_2d
 from tileops._kernels.gemm.w4a8_decode import GEMMW4A8DecodeKernel
-from tileops._kernels.gemm.w4a8_repack import GROUP_SIZE, W4A8_LAYOUT, stored_scale_tables
+from tileops._kernels.gemm.w4a8_repack import (
+    GROUP_SIZE,
+    W4A8_LAYOUT,
+    store_scale_table,
+    stored_scale_tables,
+)
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 
@@ -250,18 +255,20 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
     depth = 4
     odd_k = kg % 2 == 1
     n_rows = W4A8_LAYOUT.table_row_count(n)
-    clamp = "true" if ragged else "false"
     # One producer warpgroup: the TMA warp, then the table warps.
     threads = WARPGROUP_THREADS + LAYOUT.consumer_threads
-    # Each table lane builds the tables of two rows WARP_LANES apart (the helper's ring).
+    # Each table lane builds the tables of two rows WARP_LANES apart.
     table_warps = block_n // (2 * WARP_LANES)
     # setmaxnreg split: the producer warpgroup issues TMA and builds tables in 40 registers;
     # each consumer warpgroup holds an accumulator of up to 128 registers in 232.
     # 128 * 40 + 256 * 232 fits the 64K-register file.
     producer_reg, consumer_reg = 40, 232
 
+    # The kernel orders its shared memory itself, through the ring's mbarriers, the start-up
+    # barriers and named barriers.
     @tilelang.jit(
         out_idx=[-1],
+        pass_configs={tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True},
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
             "--use_fast_math",
@@ -295,9 +302,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         active_tokens = min(block_m, -(-m // 8) * 8)
         active_regs = active_tokens // 2
         # A cluster multicasts one activation box per CTA. A lone CTA loads only the active
-        # tokens rounded up to 16 rows, since a box past m costs about as much as one inside
-        # it; its box height is the largest divisor of full_box that divides that prefix.
-        # Three 64-row boxes cover 192 tokens, where a 128-row box would leave 64 rows unread.
+        # tokens rounded up to 16 rows, in boxes of the largest divisor of full_box that
+        # divides that prefix; a 192-token tile takes 64-row boxes.
         if cluster > 1:
             sub_m = LAYOUT.act_box_tokens
         else:
@@ -307,17 +313,13 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         act_boxes = -(-active_tokens // sub_m)
         # A program whose table warps build the tables takes one unread table.
         table_shape = (kg, n_rows, LAYOUT.table_bytes) if prepacked else (1, 1, LAYOUT.table_bytes)
+        stmatrix = tvm.ir.Op.get("tl.ptx_stmatrix")
         # Tiles whose table warps build the tables keep the selector constant, so they run
         # the program of a weight without tables.
         mma = (
             f"tileops::w4a8_decode_mma<{active_tokens}, {cluster}>"
             if sliced
             else f"tileops::w4a8_decode_mma_whole<{active_tokens}, {str(prepacked).lower()}>"
-        )
-        epilogue = (
-            f"tileops::w4a8_epilogue<{block_m}, {epilogue_tokens}, {active_regs}>"
-            if active_tokens < block_m
-            else f"tileops::w4a8_epilogue<{block_m}, {epilogue_tokens}>"
         )
 
         def tile_coords(tid, mt, nt):
@@ -343,7 +345,6 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
 
         # Stage and phase of pipeline step i, a counter that starts at zero. A stage count that
         # is not a power of two divides unsigned, which skips the sign fixups of a signed division.
-        # A power-of-two count keeps the signed form.
         pow2_stages = num_stages & (num_stages - 1) == 0
 
         def stage_slot(i):
@@ -369,11 +370,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
             if cluster > 1:
                 # Warp c of each consumer warpgroup frees the stage in cluster CTA c.
                 if (T.get_thread_binding() // WARP_LANES) % 4 < cluster:
-                    T.call_extern(
-                        "handle",
-                        "tileops::w4a8_arrive_remote",
-                        T.address_of(empty[prev_slot(ci)]),
-                        (T.get_thread_binding() // WARP_LANES) % 4,
+                    T.ptx_arrive_cluster_barrier(
+                        empty[prev_slot(ci)], (T.get_thread_binding() // WARP_LANES) % 4
                     )
             else:
                 T.barrier_arrive(empty[prev_slot(ci)])
@@ -381,21 +379,22 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         @T.macro
         def count_partials(take, flag_s, cnt, wsi, parts, tx):
             # One consumer thread reads (take) or adds to the tile's count and shares whether
-            # this CTA finishes the tile in flag_s. Barrier 5 orders any partial the consumers
-            # just stored before the count, and follows their reads of flag_s from the previous
-            # call. Named barriers 1, 2, 5 and 6 span the consumers; TileLang keeps 1 and 2 for
-            # reductions, none here, and numbers the barriers it inserts from 3 (3 and 4 at most
-            # in this program).
+            # this CTA finishes the tile in flag_s; the thread that finishes it clears the count.
+            # Barrier 5 orders any partial the consumers just stored before the count, and
+            # follows their reads of flag_s from the previous call. Named barriers 1, 2, 4, 5 and
+            # 6 span the consumers.
             T.sync_threads(barrier_id=5, arrive_count=consumers)
             if tx == WARPGROUP_THREADS:
+                flag_s[0] = 0
                 if take:
-                    flag_s[0] = T.call_extern(
-                        "int32", "tileops::w4a8_take_partials", cnt.data, wsi, parts
-                    )
-                else:
-                    flag_s[0] = T.call_extern(
-                        "int32", "tileops::w4a8_count_partial", cnt.data, wsi, parts
-                    )
+                    if T.atomic_load(cnt[wsi], memory_order="acquire") == parts:
+                        cnt[wsi] = 0
+                        flag_s[0] = 1
+                elif (
+                    T.atomic_add(cnt[wsi], 1, memory_order="acq_rel", return_prev=True) == parts - 1
+                ):
+                    cnt[wsi] = 0
+                    flag_s[0] = 1
             T.sync_threads(barrier_id=6, arrive_count=consumers)
 
         @T.macro
@@ -434,6 +433,73 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 T.warpgroup_fence_operand(a_prev, num_regs=16)
                 if kk > kfirst and tx % WARP_LANES == 0:
                     release_stage(empty, ci)
+
+        @T.macro
+        def ring_load(ring, d, gscale, n0, row0, kk, ke, rlim):
+            """Load ring slot d with the scale bytes of rows row0 and row0 + 32 at K step kk, step
+            ke - 1 from ke on; rows from rlim on read row rlim - 1 (rows past N, whose results
+            are never stored)."""
+            for j in T.unroll(2):
+                row = row0 + 32 * j
+                byte = flat_view(
+                    gscale,
+                    n0 + (T.min(row, rlim - 1) if ragged else row),
+                    T.min(kk, ke - 1),
+                    dtype="uint8",
+                )
+                ring[2 * d + j] = T.Cast("uint32", byte[0])
+
+        @T.macro
+        def ring_tables(tab_s, slot, row0, ring, rom_s, d):
+            """Copy the tables of ring slot d from rom_s into the stage's tables."""
+            for j in T.unroll(2):
+                for v in T.vectorized(LAYOUT.table_bytes):
+                    tab_s[slot, row0 + 32 * j, v] = rom_s[ring[2 * d + j] * LAYOUT.table_bytes + v]
+
+        @T.macro
+        def epilogue(acc, o_buf, wg, p, cs0, cs1, as_s, mlim, tx):
+            """Write pass p (epilogue_tokens tokens) of warpgroup wg's accumulator as
+            bf16(acc * cs * as) into o_buf, a 128B-swizzled [tokens][128 rows] tile of two
+            [tokens][64] halves: element (m, n) of 16-byte column n8 = n / 8 sits at
+            (n8 / 8) * tokens * 64 + m * 64 + ((n8 % 8) ^ (m % 8)) * 8. Tokens from mlim on read
+            the scale of token mlim - 1 (they are never stored). Reads only the live accumulator
+            prefix and zeros inactive eight-token groups."""
+            lane = tx % WARP_LANES
+            w = tx % WARPGROUP_THREADS // WARP_LANES
+            c = lane % 4
+            q = lane // 8
+            n8 = wg * 8 + w * 2 + q % 2
+            f = T.alloc_local((8,), "float32")
+            r = T.alloc_local((8,), "bfloat16")
+            for jj in T.unroll(epilogue_tokens // 16):
+                ii = 2 * jj
+                i = p * (epilogue_tokens // 8) + ii
+                for h in T.unroll(2):
+                    if (i + h) * 4 < active_regs:
+                        for e in T.unroll(2):
+                            sa = as_s[
+                                p * epilogue_tokens + T.min(ii * 8 + 8 * h + 2 * c + e, mlim - 1)
+                            ]
+                            f[4 * h + e] = acc[(i + h) * 4 + e] * cs0 * sa
+                            f[4 * h + 2 + e] = acc[(i + h) * 4 + 2 + e] * cs1 * sa
+                    else:
+                        for e in T.unroll(4):
+                            f[4 * h + e] = T.float32(0)
+                for e in T.vectorized(8):
+                    r[e] = T.cast(f[e], "bfloat16")
+                m8 = ii * 8 + q // 2 * 8 + lane % 8
+                T.call_intrin(
+                    "handle",
+                    stmatrix,
+                    1,
+                    4,
+                    T.access_ptr(o_buf[m8, n8 * 8], "w", extent=8),
+                    T.reinterpret(r[T.Ramp(0, 1, 2)], "uint32"),
+                    T.reinterpret(r[T.Ramp(2, 1, 2)], "uint32"),
+                    T.reinterpret(r[T.Ramp(4, 1, 2)], "uint32"),
+                    T.reinterpret(r[T.Ramp(6, 1, 2)], "uint32"),
+                    "m8n8",
+                )
 
         @T.prim_func
         def _gemm_w4a8_prefill_main(
@@ -481,14 +547,15 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                     }
                 )
                 acc = T.alloc_local((acc_regs,), "float32")
-                # The A fragment w4a8_decode_mma writes: 16 words of e4m3 weights per thread.
+                # The A fragment the K step writes: 16 words of e4m3 weights per thread.
                 a0 = T.alloc_local((16,), "uint32")
                 a1 = T.alloc_local((16,), "uint32")
                 # The whole-step issue order decodes a step into a1 while the previous step's
                 # WGMMAs read a0; the sliced order retires each slice's registers in place.
                 ax = a0 if sliced else a1
                 # The TMA lane, and every table lane when the tables are built, arrive once per
-                # stage.
+                # stage. Each table lane writes only its own two rows of a stage's tables, after
+                # its own wait on empty, so no barrier spans the table warps.
                 full = T.alloc_barrier(
                     [1 if prepacked else 1 + WARP_LANES * table_warps] * num_stages
                 )
@@ -511,6 +578,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 nt = T.alloc_local((1,), "int32")
                 seg = T.alloc_local((5,), "int32")
                 do_epi = T.alloc_var("int32", init=1)
+                nc = T.alloc_var("int32", init=0)
                 sc = T.alloc_local((2,), "float32")
                 hs = T.alloc_local((1,), "int32")
                 tx = T.get_thread_binding()
@@ -521,7 +589,17 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                     TMA_DTYPE_UINT8, act.data, k, m, k, step_k, sub_m, swizzle=TMA_SWIZZLE_128B
                 )
                 if not prepacked:
-                    T.call_extern("handle", "tileops::w4a8_scale_rom_fill", T.address_of(rom_s[0]))
+                    # rom_s[s * 16 .. s * 16 + 15] is the table of scale byte s, for every s.
+                    for s in T.serial(tx, 256, threads):
+                        store_scale_table(
+                            T.make_tensor_from_addr(
+                                T.access_ptr(rom_s[s * LAYOUT.table_bytes], "w"),
+                                (4,),
+                                "uint32",
+                                storage_scope="shared.dyn",
+                            ),
+                            s,
+                        )
                 T.sync_threads()
                 if tx < WARPGROUP_THREADS:
                     T.dec_max_nreg(producer_reg)
@@ -636,17 +714,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                             n0 = (nt[0] * cluster + rank) * block_n
                             rlim = T.min(n - n0, block_n)
                             if seg[2] > seg[1]:
-                                T.call_extern(
-                                    "handle",
-                                    f"tileops::w4a8_ring_fill<{depth}, {clamp}>",
-                                    ring.data,
-                                    T.address_of(gscale[n0, 0]),
-                                    kg,
-                                    row0,
-                                    seg[1],
-                                    seg[2],
-                                    rlim,
-                                )
+                                for d in T.unroll(depth):
+                                    ring_load(ring, d, gscale, n0, row0, seg[1] + d, seg[2], rlim)
                             if odd_k:
                                 # Slot d always serves step base + d, so a loaded byte is first
                                 # read `depth` steps later and never moved.
@@ -655,53 +724,32 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                         if seg[1] + depth * kq + d < seg[2]:
                                             slot = stage_slot(p_idx)
                                             T.barrier_wait(empty[slot], stage_phase(p_idx) ^ 1)
-                                            T.call_extern(
-                                                "handle",
-                                                "tileops::w4a8_ring_tables",
-                                                T.address_of(tab_s[slot, 0, 0]),
-                                                row0,
-                                                ring.data,
-                                                T.access_ptr(rom_s[0], "r", LAYOUT.rom_bytes),
-                                                d,
-                                            )
+                                            # This lane alone writes its two rows; see full.
+                                            ring_tables(tab_s, slot, row0, ring, rom_s, d)
                                             T.barrier_arrive(full[slot])
-                                            T.call_extern(
-                                                "handle",
-                                                f"tileops::w4a8_ring_load<{clamp}>",
-                                                ring.data,
-                                                T.address_of(gscale[n0, 0]),
-                                                kg,
+                                            ring_load(
+                                                ring,
+                                                d,
+                                                gscale,
+                                                n0,
                                                 row0,
                                                 seg[1] + depth * kq + d + depth,
                                                 seg[2],
                                                 rlim,
-                                                d,
                                             )
                                             p_idx = p_idx + 1
                             else:
                                 for kk in T.serial(seg[1], seg[2]):
                                     slot = stage_slot(p_idx)
                                     T.barrier_wait(empty[slot], stage_phase(p_idx) ^ 1)
-                                    T.call_extern(
-                                        "handle",
-                                        "tileops::w4a8_ring_tables",
-                                        T.address_of(tab_s[slot, 0, 0]),
-                                        row0,
-                                        ring.data,
-                                        T.access_ptr(rom_s[0], "r", LAYOUT.rom_bytes),
-                                        0,
-                                    )
+                                    # This lane alone writes its two rows; see full.
+                                    ring_tables(tab_s, slot, row0, ring, rom_s, 0)
                                     T.barrier_arrive(full[slot])
-                                    T.call_extern(
-                                        "handle",
-                                        f"tileops::w4a8_ring_shift<{depth}, {clamp}>",
-                                        ring.data,
-                                        T.address_of(gscale[n0, 0]),
-                                        kg,
-                                        row0,
-                                        kk + depth,
-                                        seg[2],
-                                        rlim,
+                                    # Drop slot 0 and load K step kk + depth into the last slot.
+                                    for i in T.unroll(2 * (depth - 1)):
+                                        ring[i] = ring[i + 2]
+                                    ring_load(
+                                        ring, depth - 1, gscale, n0, row0, kk + depth, seg[2], rlim
                                     )
                                     p_idx = p_idx + 1
                 else:
@@ -709,7 +757,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                     wg = tx // WARPGROUP_THREADS - 1
                     lt = tx - WARPGROUP_THREADS
                     # This thread's accumulator rows are r0 and r0 + 8 of its warpgroup's 64,
-                    # four lanes to a row: the layout w4a8_epilogue reads.
+                    # four lanes to a row: the layout the epilogue reads.
                     r0 = (
                         tx % WARPGROUP_THREADS
                     ) // WARP_LANES * W4A8_LAYOUT.unit_rows + tx % WARP_LANES // 4
@@ -745,6 +793,14 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                 sc[0] = cscale[nrow]
                                 sc[1] = cscale[nrow + 8]
                             nk = seg[2] - seg[1]
+                            if sk_tiles > 0 or prepacked:
+                                # Barrier 4 orders no data (barrier 1 orders as_s, barriers 5
+                                # and 6 order flag_s); it starts both consumer warpgroups' K
+                                # loop together, which is faster on kernels with stream-K tiles
+                                # or without table warps. Table-warp kernels without stream-K
+                                # tiles skip it: their full mbarrier, which counts every table
+                                # lane, already gates each stage for both warpgroups.
+                                T.sync_threads(barrier_id=4, arrive_count=consumers)
                             if not odd_k:
                                 if nk == kg:
                                     # A whole tile runs a compile-time trip count.
@@ -792,9 +848,12 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                             # completes the tile adds the rest and runs the epilogue. No CTA
                             # waits.
                             do_epi = 1
+                            if sk_tiles > 0:
+                                # Read before the counter atomics, which order later loads, and
+                                # on every tile, so no value lives across tiles.
+                                nc = contributor_counts[T.max(seg[3], 0)]
                             if sk_tiles > 0 and seg[3] >= 0 and (seg[1] > 0 or seg[2] < kg):
                                 t = seg[3]
-                                nc = contributor_counts[t]
                                 wsi = t * cluster + rank
                                 base = wsi * max_contributors * acc_regs * consumers
                                 do_epi = 0
@@ -802,13 +861,16 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                     count_partials(True, flag_s, cnt, wsi, nc - 1, tx)
                                     do_epi = flag_s[0]
                                 if do_epi == 0:
-                                    T.call_extern(
-                                        "handle",
-                                        f"tileops::w4a8_store_partial<{active_regs}, {consumers}>",
-                                        acc.data,
-                                        ws.data,
+                                    # Float4 chunk j of consumer thread lt sits at
+                                    # (j * consumers + lt) * 4 in its contributor's partial.
+                                    part = flat_view(
+                                        ws,
                                         base + seg[4] * acc_regs * consumers + lt * 4,
+                                        extent=acc_regs * consumers,
                                     )
+                                    for j in T.unroll(active_regs // 4):
+                                        for v in T.vectorized(4):
+                                            part[j * consumers * 4 + v] = acc[4 * j + v]
                                     count_partials(False, flag_s, cnt, wsi, nc, tx)
                                     do_epi = flag_s[0]
                                 # The contributor that completes the tile keeps its accumulator,
@@ -816,13 +878,16 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                 if do_epi == 1:
                                     for c in T.serial(nc):
                                         if c != seg[4]:
-                                            T.call_extern(
-                                                "handle",
-                                                f"tileops::w4a8_add_partial<{active_regs}, {consumers}>",
-                                                acc.data,
-                                                ws.data,
+                                            part = flat_view(
+                                                ws,
                                                 base + c * acc_regs * consumers + lt * 4,
+                                                extent=acc_regs * consumers,
                                             )
+                                            for j in T.unroll(active_regs // 4):
+                                                for v in T.vectorized(4):
+                                                    acc[4 * j + v] = (
+                                                        acc[4 * j + v] + part[j * consumers * 4 + v]
+                                                    )
                             if do_epi == 1:
                                 for p in T.unroll(passes, explicit=True):
                                     # The buffer this pass writes is free once at most
@@ -836,23 +901,18 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                         else:
                                             T.tma_store_wait(epilogue_buffers - 1)
                                     T.sync_threads(barrier_id=1, arrive_count=consumers)
-                                    for bsel in T.unroll(epilogue_buffers, explicit=True):
+                                    for bsel, o_buf in enumerate((o_s, o_t)[:epilogue_buffers]):
                                         if p % epilogue_buffers == bsel:
-                                            T.call_extern(
-                                                "handle",
-                                                epilogue,
-                                                acc.data,
-                                                T.if_then_else(
-                                                    bsel == 0,
-                                                    T.address_of(o_s[0, 0]),
-                                                    T.address_of(o_t[0, 0]),
-                                                ),
+                                            epilogue(
+                                                acc,
+                                                o_buf,
                                                 wg,
                                                 p,
-                                                T.address_of(as_s[p * epilogue_tokens]),
                                                 sc[0],
                                                 sc[1],
+                                                as_s,
                                                 m - (m0 + p * epilogue_tokens),
+                                                tx,
                                             )
                                     T.fence_proxy_async()
                                     T.sync_threads(barrier_id=2, arrive_count=consumers)

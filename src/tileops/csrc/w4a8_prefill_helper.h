@@ -1,7 +1,11 @@
 #pragma once
 
-// Decode, WGMMA, epilogue, scale-table and stream-K helpers of the W4A8 prefill
-// GEMM (tileops/_kernels/gemm/w4a8_prefill.py).
+// FIXME(staged-rollout): the W4A8 prefill K step stays hand-written CUDA.
+//
+// Broken invariant: a TileLang primitive replaces csrc where one exists.
+// Why: TileLang 0.1.16 schedules the K step's WGMMAs of w4a8_decode_mma and
+// w4a8_decode_mma_whole differently from this form.
+// Cleanup: remove once a TileLang form of the K step matches this one per row.
 //
 // The packed weight is in the unified order (W4A8RepackFwdInterface): per
 // 64-row block and 128-K group a 4 KB tile; thread t of a consumer warpgroup
@@ -18,7 +22,6 @@
 #include <tl_templates/cuda/intrin.h>
 
 #include "pack.h"
-#include "w4a8_table.h"
 
 namespace tileops {
 
@@ -153,202 +156,6 @@ __device__ __forceinline__ void w4a8_decode_mma_whole(
   }
   tl::warpgroup_commit_batch();
   tl::warpgroup_fence_operand(acc, N / 2);
-}
-
-// Writes pass `pass` (PM tokens) of warpgroup wg's accumulator as bf16(acc * cs
-// * as) into a 128B-swizzled [PM tokens][128 rows] tile, two [PM][64] halves:
-// byte offset of (m, n8 = n / 8) is (n8 / 8) * PM * 128 + m * 128 + ((n8 % 8) ^
-// (m % 8)) * 16. act_scale points at the pass's first token; tokens from mlim
-// on read the scale of token mlim - 1 (they are never stored).
-// Reads only the live accumulator prefix and zeros inactive eight-token groups.
-template <int N, int PM, int ActiveRegs = N / 2>
-__device__ __forceinline__ void w4a8_epilogue(float* acc, bfloat16_t* out_smem,
-                                              int wg, int pass,
-                                              const float* act_scale, float cs0,
-                                              float cs1, int mlim) {
-  static_assert(ActiveRegs > 0 && ActiveRegs * 2 <= N && ActiveRegs % 4 == 0,
-                "active prefix is whole eight-token MMA groups");
-  static_assert(N % PM == 0 && PM % 16 == 0,
-                "a pass is whole 16-token stmatrix groups of the tile");
-  int const t = static_cast<int>(threadIdx.x) & 127;
-  int const lane = t & 31;
-  int const w = t >> 5;
-  int const c = lane & 3;
-  uint32_t const base = smem_ptr_to_uint(out_smem);
-  int const q = lane >> 3, rr = lane & 7;
-  int const n8 = wg * 8 + w * 2 + (q & 1);
-  constexpr int kChunks = PM / 8;
-#pragma unroll
-  for (int ii = 0; ii < kChunks; ii += 2) {
-    int const i = pass * (PM / 8) + ii;
-    int const lm = mlim - 1;
-    uint32_t r0 = 0, r1 = 0;
-    if (i * 4 < ActiveRegs) {
-      float const a0 = act_scale[min(ii * 8 + 2 * c, lm)];
-      float const a1 = act_scale[min(ii * 8 + 2 * c + 1, lm)];
-      r0 = pack_f32x2<bfloat16_t>(acc[i * 4 + 0] * cs0 * a0,
-                                  acc[i * 4 + 1] * cs0 * a1);
-      r1 = pack_f32x2<bfloat16_t>(acc[i * 4 + 2] * cs1 * a0,
-                                  acc[i * 4 + 3] * cs1 * a1);
-    }
-    uint32_t r2 = 0, r3 = 0;
-    if (i * 4 + 4 < ActiveRegs) {
-      float const b0 = act_scale[min(ii * 8 + 8 + 2 * c, lm)];
-      float const b1 = act_scale[min(ii * 8 + 8 + 2 * c + 1, lm)];
-      r2 = pack_f32x2<bfloat16_t>(acc[i * 4 + 4] * cs0 * b0,
-                                  acc[i * 4 + 5] * cs0 * b1);
-      r3 = pack_f32x2<bfloat16_t>(acc[i * 4 + 6] * cs1 * b0,
-                                  acc[i * 4 + 7] * cs1 * b1);
-    }
-    int const m = ii * 8 + (q >> 1) * 8 + rr;
-    uint32_t addr =
-        base + (n8 >> 3) * (PM * 128) + m * 128 + (((n8 & 7) ^ (m & 7)) << 4);
-    asm volatile(
-        "stmatrix.sync.aligned.m8n8.x4.trans.shared.b16 [%0], {%1, %2, %3, "
-        "%4};\n" ::"r"(addr),
-        "r"(r0), "r"(r1), "r"(r2), "r"(r3));
-  }
-}
-
-// rom[s * 16 + c] = the table of scale byte s, for every s. Every thread of the
-// block takes part.
-__device__ __forceinline__ void w4a8_scale_rom_fill(const uint8_t* rom_c) {
-  uint8_t* rom = const_cast<uint8_t*>(rom_c);
-  for (int i = threadIdx.x; i < 256; i += blockDim.x) {
-    w4a8_store_table(rom + i * 16, static_cast<uint32_t>(i));
-  }
-}
-
-// A table lane serves rows row0 and row0 + 32 of a 128-row tile; ring[d * 2 +
-// j] holds the scale byte of row row0 + 32 * j at the d-th of Depth K steps
-// ahead. With Clamp, rows from rlim on read row rlim - 1 (rows past N, whose
-// results are never stored).
-template <bool Clamp>
-__device__ __forceinline__ int w4a8_ring_row(int row, int rlim) {
-  return Clamp ? min(row, rlim - 1) : row;
-}
-
-// Loads K steps kb .. kb + Depth - 1 into slots 0 .. Depth - 1; steps from ke
-// on read step ke - 1.
-template <int Depth, bool Clamp>
-__device__ __forceinline__ void w4a8_ring_fill(uint32_t* ring,
-                                               const fp8_e4_t* gs, int ld,
-                                               int row0, int kb, int ke,
-                                               int rlim) {
-  const uint8_t* g = reinterpret_cast<const uint8_t*>(gs);
-#pragma unroll
-  for (int d = 0; d < Depth; ++d) {
-    int kk = min(kb + d, ke - 1);
-#pragma unroll
-    for (int j = 0; j < 2; ++j)
-      ring[d * 2 + j] =
-          __ldg(g + w4a8_ring_row<Clamp>(row0 + 32 * j, rlim) * ld + kk);
-  }
-}
-
-// Copies the tables of ring slot `slot` from rom into the stage's tables.
-__device__ __forceinline__ void w4a8_ring_tables(const uint8_t* tab_stage_c,
-                                                 int row0, const uint32_t* ring,
-                                                 const uint8_t* rom, int slot) {
-  uint8_t* tab_stage = const_cast<uint8_t*>(tab_stage_c);
-#pragma unroll
-  for (int j = 0; j < 2; ++j)
-    *reinterpret_cast<uint4*>(tab_stage + (row0 + 32 * j) * 16) =
-        *reinterpret_cast<const uint4*>(rom + ring[slot * 2 + j] * 16);
-}
-
-// Shifting ring (even K-step counts): drops slot 0 and loads K step kk_next
-// into the last slot.
-template <int Depth, bool Clamp>
-__device__ __forceinline__ void w4a8_ring_shift(uint32_t* ring,
-                                                const fp8_e4_t* gs, int ld,
-                                                int row0, int kk_next, int ke,
-                                                int rlim) {
-  const uint8_t* g = reinterpret_cast<const uint8_t*>(gs);
-#pragma unroll
-  for (int i = 0; i < (Depth - 1) * 2; ++i) ring[i] = ring[i + 2];
-  int kk = min(kk_next, ke - 1);
-#pragma unroll
-  for (int j = 0; j < 2; ++j)
-    ring[(Depth - 1) * 2 + j] =
-        __ldg(g + w4a8_ring_row<Clamp>(row0 + 32 * j, rlim) * ld + kk);
-}
-
-// Unrolled ring (odd K-step counts): slot `slot` always holds the K step it
-// serves; loads K step kk_next into it. `slot` is a literal at every call, so
-// the ring stays in registers.
-template <bool Clamp>
-__device__ __forceinline__ void w4a8_ring_load(uint32_t* ring,
-                                               const fp8_e4_t* gs, int ld,
-                                               int row0, int kk_next, int ke,
-                                               int rlim, int slot) {
-  const uint8_t* g = reinterpret_cast<const uint8_t*>(gs);
-  int kk = min(kk_next, ke - 1);
-#pragma unroll
-  for (int j = 0; j < 2; ++j)
-    ring[slot * 2 + j] =
-        __ldg(g + w4a8_ring_row<Clamp>(row0 + 32 * j, rlim) * ld + kk);
-}
-
-// Stores this thread's R accumulators at ws_c + off, the caller's off ending in
-// lt * 4 for consumer thread lt of Threads: float4 chunk j at j * Threads * 4
-// floats past it, through L2. The caller's barrier and w4a8_count_partial order
-// the stores before the count.
-template <int R, int Threads>
-__device__ __forceinline__ void w4a8_store_partial(const float* acc,
-                                                   const float* ws_c, int off) {
-  float* p = const_cast<float*>(ws_c) + off;
-#pragma unroll
-  for (int j = 0; j < R / 4; ++j)
-    __stcg(reinterpret_cast<float4*>(p + j * Threads * 4),
-           make_float4(acc[4 * j], acc[4 * j + 1], acc[4 * j + 2],
-                       acc[4 * j + 3]));
-}
-
-// Adds to acc the partial w4a8_store_partial<R, Threads> stored at ws + off.
-template <int R, int Threads>
-__device__ __forceinline__ void w4a8_add_partial(float* acc, const float* ws,
-                                                 int off) {
-  const float* p = ws + off;
-#pragma unroll
-  for (int j = 0; j < R / 4; ++j) {
-    float4 v = __ldcg(reinterpret_cast<const float4*>(p + j * Threads * 4));
-    acc[4 * j] += v.x;
-    acc[4 * j + 1] += v.y;
-    acc[4 * j + 2] += v.z;
-    acc[4 * j + 3] += v.w;
-  }
-}
-
-// Counts one stored partial of tile idx (acquire-release); the call that
-// completes nc returns 1 after clearing the count. One thread calls it, after a
-// barrier over every thread that stored.
-__device__ __forceinline__ int w4a8_count_partial(const int* cnt_base, int idx,
-                                                  int nc) {
-  int* cnt = const_cast<int*>(cnt_base) + idx;
-  int old;
-  asm volatile("atom.acq_rel.gpu.global.add.s32 %0, [%1], 1;"
-               : "=r"(old)
-               : "l"(cnt)
-               : "memory");
-  if (old != nc - 1) return 0;
-  *cnt = 0;
-  return 1;
-}
-
-// Returns 1, after clearing the count, when tile idx already has `parts`
-// stored partials (acquire); 0 otherwise. One thread calls it.
-__device__ __forceinline__ int w4a8_take_partials(const int* cnt_base, int idx,
-                                                  int parts) {
-  int* cnt = const_cast<int*>(cnt_base) + idx;
-  int seen;
-  asm volatile("ld.acquire.gpu.global.b32 %0, [%1];"
-               : "=r"(seen)
-               : "l"(cnt)
-               : "memory");
-  if (seen != parts) return 0;
-  *cnt = 0;
-  return 1;
 }
 
 }  // namespace tileops
