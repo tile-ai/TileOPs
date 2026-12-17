@@ -47,12 +47,34 @@ def test_relu_index_scores_distinct_windows_and_noncontiguous_inputs():
     check(workload, ReLUIndexScoresFwdOp(), q, k, starts, ends)
 
 
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param((2, 5, 4, 128, 67), marks=pytest.mark.smoke, id="query-tiles"),
+        pytest.param((1, 2, 3, 65, 67), marks=pytest.mark.full, id="partial-tiles"),
+        pytest.param((1, 2, 32, 128, 129), marks=pytest.mark.full, id="one-query-tiles"),
+    ],
+)
+def test_relu_index_scores_head_weights(shape):
+    """Weights of both signs, distinct for every batch, query and head, over distinct windows."""
+    workload = ReLUIndexScoresWorkload(*shape)
+    q, k, starts, ends = workload.gen_inputs()
+    starts[:, 0], ends[:, 0] = 3, 41
+    ends[:, 1] = 0
+    weights = workload.randn(shape[:3], "weights", torch.float32)
+    check(workload, ReLUIndexScoresFwdOp(), q, k, starts, ends, weights)
+
+
 @pytest.mark.smoke
-def test_relu_index_scores_tuned():
+@pytest.mark.parametrize("weighted", [False, True], ids=["unweighted", "weighted"])
+def test_relu_index_scores_tuned(weighted):
+    """Tuning supplies inputs of each program's signature, head weights included."""
     workload = ReLUIndexScoresWorkload()
     op = ReLUIndexScoresFwdOp()
     op.request_tune()
-    check(workload, op, *workload.gen_inputs())
+    q, k, starts, ends = workload.gen_inputs()
+    weights = workload.randn(q.shape[:3], "weights", torch.float32) if weighted else None
+    check(workload, op, q, k, starts, ends, *([weights] if weighted else []))
 
 
 @pytest.mark.smoke
@@ -64,22 +86,30 @@ def test_relu_index_scores_prices_only_visible_scores_and_distinct_keys():
     op = ReLUIndexScoresFwdOp()
     check(workload, op, q, k, starts, ends)
     # Ten pairs, three query rows, ten distinct keys, all bounds and output slots.
-    assert op.eval_roofline() == (710, 3 * 4 * 8 * 2 + 10 * 8 * 2 + 2 * 6 * 4 + 2 * 3 * 9 * 4)
+    moved = 3 * 4 * 8 * 2 + 10 * 8 * 2 + 2 * 6 * 4 + 2 * 3 * 9 * 4
+    assert op.eval_roofline() == (710, moved)
+    # One multiply a pair and head, and the weights of the three query rows.
+    op(q, k, starts, ends, head_weights=torch.ones(2, 3, 4, device=q.device))
+    assert op.eval_roofline() == (710 + 10 * 4, moved + 3 * 4 * 4)
 
 
 @pytest.mark.smoke
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="ReLUIndexScoresFwdOp")
-def test_relu_index_scores_graph_reads_updated_windows_and_operands():
-    """One graph grows, shrinks, shifts and empties windows, overwriting every output."""
+@pytest.mark.parametrize("weighted", [False, True], ids=["unweighted", "weighted"])
+def test_relu_index_scores_graph_reads_updated_windows_and_operands(weighted):
+    """One graph grows, shrinks, shifts and empties windows, overwriting every output, and
+    reads new head weights."""
     workload = ReLUIndexScoresWorkload(2, 5, 4, 128, 1032)
     inputs = workload.gen_inputs()
     inputs[2].fill_(1)
+    if weighted:
+        inputs = (*inputs, workload.randn((2, 5, 4), "weights", torch.float32))
     original = tuple(x.clone() for x in inputs)
     op = ReLUIndexScoresFwdOp()
     graph = CapturedGraph((op, inputs))
     for first, end in ((0, 128), (0, 1025), (65, 130), (70, 70), (90, 40), (1031, 1032)):
-        q, k, starts, ends = (x.clone() for x in original)
+        q, k, starts, ends, *weights = (x.clone() for x in original)
         q.neg_()
         k.mul_(0.5)
         starts.fill_(first)
@@ -87,10 +117,12 @@ def test_relu_index_scores_graph_reads_updated_windows_and_operands():
         # The other batch keeps a distinct nonempty window on every replay.
         starts[1].zero_()
         ends[1].fill_(17)
-        fresh = (q, k, starts, ends)
+        for w in weights:
+            w.mul_(-2)
+        fresh = (q, k, starts, ends, *weights)
         graph.renew(fresh)
         graph.replay()
-        check(workload, op, *fresh, runs=lambda *_: graph.outputs[0])
+        check(workload, op, *fresh, runs=lambda *_, **__: graph.outputs[0])
 
 
 @pytest.mark.smoke

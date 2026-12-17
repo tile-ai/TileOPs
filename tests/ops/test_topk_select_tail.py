@@ -63,22 +63,32 @@ def test_topk_select_tail_windows_and_tuning(keys, groups, tensor_offset, tied):
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="TopKSelectFwdOp")
 @pytest.mark.parametrize(
-    "keys", [pytest.param(128, marks=pytest.mark.smoke), pytest.param(1033, marks=pytest.mark.full)]
+    ("keys", "pool_size", "tail_shape", "int_offset"),
+    [
+        pytest.param(128, 1, (), False, marks=pytest.mark.smoke, id="128"),
+        pytest.param(1033, 1, (), False, marks=pytest.mark.full, id="1033"),
+        pytest.param(1033, 4, (3,), False, marks=pytest.mark.full, id="pools-3-tail"),
+        # GLM-5.3-Flash's decode call: one row, an int offset, pools and a three-entry tail.
+        pytest.param(1033, 4, (3,), True, marks=pytest.mark.full, id="pools-3-tail-int-offset"),
+    ],
 )
-def test_topk_select_tail_graph_reads_new_tail_and_windows(keys):
+def test_topk_select_tail_graph_reads_new_tail_and_windows(keys, pool_size, tail_shape, int_offset):
     """Replays read changed scores, bounds, batch offsets and mandatory tail ids."""
-    workload = TopKSelectWorkload(2, 3, keys, 2, 512, torch.float32, torch.int32, -1)
+    shape = 2, 3, keys, 2, 512, torch.float32, torch.int32, -1, pool_size
+    workload = TopKSelectWorkload(*shape)
     scores, starts, ends = workload.gen_inputs()
     offset = torch.zeros(2, dtype=torch.int32, device=run_device())
-    tail = torch.full((2, 3), -1, dtype=torch.int32, device=run_device())
-    inputs = scores, starts, ends, offset, tail
-    op = TopKSelectFwdOp(512, fill_value=-1)
+    tail = torch.full((2, 3, *tail_shape), -1, dtype=torch.int32, device=run_device())
+    inputs = scores, starts, ends, 0 if int_offset else offset, tail
+    op = TopKSelectFwdOp(512, fill_value=-1, pool_size=pool_size)
     graph = CapturedGraph((op, inputs))
     for end in (8, keys - 1):
         fresh_scores, fresh_starts, fresh_ends = workload.gen_inputs()
         fresh_starts.fill_(2)
         fresh_ends.fill_(end)
-        fresh = fresh_scores, fresh_starts, fresh_ends, offset + 17, tail + end
+        # An int offset is part of the captured program, so its replays keep it.
+        fresh_offset = 0 if int_offset else offset + 17
+        fresh = fresh_scores, fresh_starts, fresh_ends, fresh_offset, tail + end
         graph.renew(fresh)
         graph.replay()
         check(workload, op, *fresh, runs=lambda *args, **kwargs: graph.outputs[0])
@@ -90,7 +100,7 @@ def test_topk_select_tail_graph_reads_new_tail_and_windows(keys):
     "keys", [pytest.param(128, marks=pytest.mark.smoke), pytest.param(1033, marks=pytest.mark.full)]
 )
 def test_topk_select_tail_autotune_supply(keys):
-    """Tuning fills the window ends even when a rank-2 tail follows them in the ABI."""
+    """Tuning fills the window ends even when a tail follows them in the ABI."""
     workload = TopKSelectWorkload(2, 3, keys, 2, 512, torch.float32, torch.int32, -1)
     scores, starts, ends = workload.gen_inputs()
     offset = torch.tensor([3, 19], dtype=torch.int32, device=run_device())
@@ -103,6 +113,38 @@ def test_topk_select_tail_autotune_supply(keys):
     assert torch.all(supplied_starts == 0)
     assert torch.all(supplied_ends == keys)
     assert torch.all(supplied_tail == 0)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("keys", "queries", "fill_value", "tail_len", "tied"),
+    [
+        pytest.param(1033, 3, -1, 3, False, marks=pytest.mark.smoke, id="registers"),
+        pytest.param(1033, 3, -1, 3, True, marks=pytest.mark.smoke, id="registers-tied"),
+        pytest.param(1024, 3, None, 0, False, marks=pytest.mark.full, id="registers-empty-tail"),
+        pytest.param(25, 3, -1, 3, False, marks=pytest.mark.full, id="fewer-keys-than-top-k"),
+        # A tail longer than any thread block.
+        pytest.param(1033, 320, -1, 1100, False, marks=pytest.mark.full, id="radix-long-tail"),
+        pytest.param(1033, 320, None, 0, True, marks=pytest.mark.full, id="radix-tied-empty-tail"),
+    ],
+)
+def test_topk_select_returns_every_position_of_a_pool(keys, queries, fill_value, tail_len, tied):
+    """A selected key comes back as its pool's positions plus the offset, in order, on both
+    selection paths; empty and short windows fill whole slots; tail rows hold several ids."""
+    shape = 2, queries, keys, 1, 512, torch.float32, torch.int32, fill_value, 4
+    workload = TopKSelectWorkload(*shape)
+    scores, starts, ends = workload.gen_inputs()
+    if tied:
+        scores.zero_()
+    ends[:, 0] = 0
+    starts[:, 1], ends[:, 1] = 7, 19
+    offset = 0
+    if fill_value == -1:
+        offset = torch.tensor([11, 29], dtype=torch.int32, device=run_device())
+    tail = torch.arange(2 * queries * tail_len, dtype=torch.int32, device=run_device()) - 1
+    tail = tail.view(2, queries, tail_len)
+    op = TopKSelectFwdOp(512, fill_value=fill_value, pool_size=4)
+    check(workload, op, scores, starts, ends, offset, tail)
 
 
 @pytest.mark.sm90
@@ -134,3 +176,17 @@ def test_topk_select_check_rejects_a_wrong_tail():
     wrong[0, 1, 0, -1] = -1
     with pytest.raises(AssertionError):
         compare_outputs(wrong, expected, policy)
+
+
+@pytest.mark.smoke
+def test_topk_select_check_rejects_a_misplaced_pool_position():
+    """Two positions of one pool swapped, or a pool starting one position late, fail."""
+    workload = TopKSelectWorkload(1, 1, 64, 1, 8, torch.float32, torch.int32, -1, 4)
+    ends = torch.full((1, 1), 64, dtype=torch.int32)
+    inputs = torch.randn(1, 1, 64, 1), torch.zeros_like(ends), ends
+    expected = workload.ref_program(*inputs)
+    policy = workload.verification(*inputs)
+    compare_outputs(expected, expected, policy)
+    for wrong in (expected[..., [1, 0, *range(2, 32)]], expected + 1):
+        with pytest.raises(AssertionError):
+            compare_outputs(wrong, expected, policy)

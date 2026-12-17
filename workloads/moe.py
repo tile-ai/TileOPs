@@ -5,8 +5,16 @@ from collections.abc import Callable, Iterable, Iterator
 
 import torch
 
-from workloads.gemm import fp8_matmul_verification
-from workloads.numerics import Custom, Exact, NegativeControl, assert_normalized_error
+from workloads.elementwise import silu_and_mul
+from workloads.gemm import dequantize_block_scaled, fp8_matmul_verification
+from workloads.numerics import (
+    Custom,
+    Exact,
+    NegativeControl,
+    assert_normalized_error,
+    zeroed_input,
+)
+from workloads.quantization.fp8_quant import fp8_quant_per_group
 from workloads.quantization.quantize import unpack_e2m1
 from workloads.workload_base import CallWorkload
 
@@ -639,6 +647,106 @@ class MoEExpertsWorkload(CallWorkload):
 
 class IndexedExpertMLPWorkload(MoEExpertsWorkload):
     """One ``IndexedExpertMLPFwdOp`` call: the same inputs and reference as the expert MLP."""
+
+
+def _dequantized(codes: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    """FP8 rows times the scale of each 128 columns, in float32."""
+    return codes.float() * scale.repeat_interleave(128, dim=-1)
+
+
+def _dequantized_expert(weight: torch.Tensor, scale: torch.Tensor, expert: int) -> torch.Tensor:
+    """One expert's FP8 weight under its 128x128 block scales, in float32."""
+    return dequantize_block_scaled(weight[expert : expert + 1], scale[expert : expert + 1])[0]
+
+
+def ref_indexed_gate_up_fp8(
+    x: torch.Tensor,
+    x_scale: torch.Tensor,
+    w_gate_up: torch.Tensor,
+    w_gate_up_scale: torch.Tensor,
+    topk_ids: torch.Tensor,
+    swiglu_limit: float = 0.0,
+    eps: float = 1e-10,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Each route's gate/up projection and SwiGLU, each rounded to bfloat16, then its FP8 codes
+    and scales per 128 columns."""
+    rows = _dequantized(x, x_scale)
+    gate_up = torch.stack(
+        [
+            torch.stack([_dequantized_expert(w_gate_up, w_gate_up_scale, e) @ row for e in ids])
+            for row, ids in zip(rows, topk_ids.tolist(), strict=True)
+        ]
+    ).to(torch.bfloat16)
+    hidden = silu_and_mul({"swiglu_limit": swiglu_limit}, gate_up)
+    return fp8_quant_per_group(hidden, 128, eps, False, torch.float32, False)
+
+
+def ref_indexed_down_fp8(
+    x: torch.Tensor,
+    x_scale: torch.Tensor,
+    w_down: torch.Tensor,
+    w_down_scale: torch.Tensor,
+    topk_weights: torch.Tensor,
+    topk_ids: torch.Tensor,
+    residual: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """The weighted sum over each token's routes of its down projections, plus the residual, in
+    float32 and cast once to bfloat16."""
+    rows = _dequantized(x, x_scale)
+    out = torch.zeros(x.shape[0], w_down.shape[1], device=x.device)
+    for token, ids in enumerate(topk_ids.tolist()):
+        for slot, expert in enumerate(ids):
+            projected = _dequantized_expert(w_down, w_down_scale, expert) @ rows[token, slot]
+            out[token] += topk_weights[token, slot] * projected
+    return (out if residual is None else out + residual.float()).to(torch.bfloat16)
+
+
+def _fp8_operands(tensors: Iterable[torch.Tensor]) -> Iterator[torch.Tensor]:
+    """Alternating FP8 values and scales as a quantizer would produce them: values well inside
+    e4m3's range and positive scales of order one."""
+    for codes, scale in zip(*[iter(tensors)] * 2, strict=True):
+        yield (codes.float() * 0.25).to(codes.dtype)
+        yield torch.rand_like(scale).add_(0.5)
+
+
+class IndexedExpertGateUpFP8Workload(CallWorkload):
+    """One token's FP8 row, the experts' gate/up weights, their block scales and the routes."""
+
+    def gen_inputs(self) -> tuple[torch.Tensor, ...]:
+        *operands, topk_ids = super().gen_inputs()
+        return (*_fp8_operands(operands), topk_ids)
+
+    def ref_program(self, *inputs) -> tuple[torch.Tensor, torch.Tensor]:
+        params = self.call.params
+        return ref_indexed_gate_up_fp8(*inputs, params["swiglu_limit"], params["eps"])
+
+    def verification(self, *inputs):
+        def validate(got, expected):
+            torch.testing.assert_close(got[1], expected[1], rtol=2e-2, atol=0)
+            # Two roundings to adjacent e4m3 codes are at most 1/8 of the value apart.
+            got, expected = _dequantized(*got), _dequantized(*expected)
+            _moe_close(got, expected, 0.13, 1e-4)
+
+        return Custom(
+            validate,
+            "scales to rtol 2e-2, values to one e4m3 step and normalized squared error <= 1e-4",
+            controls=(zeroed_input(0, "x-zeroed"), _gate_up_swapped(2)),
+        )
+
+
+class IndexedExpertDownFP8Workload(CallWorkload):
+    """The routes' FP8 rows, the experts' down weights, their block scales, the routing and an
+    optional residual."""
+
+    def gen_inputs(self) -> tuple[torch.Tensor | None, ...]:
+        x, x_scale, w, w_scale, weights, ids, residual = super().gen_inputs()
+        return (*_fp8_operands((x, x_scale, w, w_scale)), weights.softmax(-1), ids, residual)
+
+    def ref_program(self, *inputs) -> torch.Tensor:
+        return ref_indexed_down_fp8(*inputs)
+
+    def verification(self, *inputs):
+        return fp8_matmul_verification(inputs[0].shape[-1])
 
 
 def ref_group_scores(select: torch.Tensor, num_groups: int, biased: bool) -> torch.Tensor:

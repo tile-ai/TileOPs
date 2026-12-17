@@ -10,9 +10,10 @@ from tileops.attention import (
     DSADenseFwdOp,
     GatedPoolCompressFwdOp,
     GQAVarlenFwdOp,
+    ReLUIndexScoresFwdOp,
     TopKSelectFwdOp,
 )
-from tileops.elementwise import GELUFwdOp, MulFwdOp, ReLUFwdOp, SigmoidFwdOp, SiLUAndMulFwdOp
+from tileops.elementwise import GELUFwdOp, SigmoidFwdOp, SiLUAndMulFwdOp
 from tileops.gemm import BMMFwdOp, GEMMFP8FwdOp, GEMMFwdOp
 from tileops.indexing import EmbeddingFwdOp, MaskedScatterFwdOp
 from tileops.linear_attention import KDAFwdOp
@@ -20,13 +21,15 @@ from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
 from tileops.moe import (
     ContiguousLayoutSpec,
     FusedTopKFwdOp,
+    IndexedExpertDownFP8FwdOp,
+    IndexedExpertGateUpFP8FwdOp,
     MoEGroupedGEMMFP8FwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
 )
 from tileops.norm import FusedAddRMSNormFwdOp, LayerNormFwdOp, RMSNormFwdOp, RMSNormGatedFwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
-from tileops.reduction import ArgmaxFwdOp, MeanFwdOp, SumFwdOp
+from tileops.reduction import ArgmaxFwdOp, MeanFwdOp
 from tileops.rope import RoPECosSinFwdOp
 from tileops.sequence_modeling import (
     HyperConnectionPostFwdOp,
@@ -58,7 +61,8 @@ class ModelOps:
         self.add_norm = FusedAddRMSNormFwdOp(eps)
         self.gemm = GEMMFwdOp()
         self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
-        self.act_quant = FP8QuantPerTokenGroupFwdOp(128, eps=1e-4, use_ue8m0=False)
+        quant_eps = 1e-4
+        self.act_quant = FP8QuantPerTokenGroupFwdOp(128, eps=quant_eps, use_ue8m0=False)
         self.gemm_fp8 = GEMMFP8FwdOp()
         self.bmm = BMMFwdOp()
         self.conv = CausalConv1dFwdOp("silu")
@@ -77,10 +81,10 @@ class ModelOps:
         # The indexer's key norm is transformers' nn.LayerNorm default of 1e-6.
         self.key_norm = LayerNormFwdOp((cfg.index_head_dim,), 1e-6)
         self.pool = GatedPoolCompressFwdOp(cfg.index_kpool)
-        self.relu = ReLUFwdOp(inplace=True)
-        self.mul = MulFwdOp()
-        self.head_sum = SumFwdOp(dim=1)
-        self.index_topk = TopKSelectFwdOp(cfg.index_topk // cfg.index_kpool, fill_value=-1)
+        self.index_scores = ReLUIndexScoresFwdOp()
+        self.index_topk = TopKSelectFwdOp(
+            cfg.index_topk // cfg.index_kpool, fill_value=-1, pool_size=cfg.index_kpool
+        )
         self.attention = DSADenseFwdOp(
             dim_tail=0,
             stride_kv=1,
@@ -109,6 +113,10 @@ class ModelOps:
         self.permute = MoEPrePermuteWithScalesFwdOp(layout, cfg.n_routed_experts)
         self.expert_gemm = MoEGroupedGEMMFP8FwdOp(layout)
         self.unpermute = MoEPostPermuteFwdOp(layout)
+        # One token's experts, read by id: expert_gemm, swiglu and act_quant in one kernel, then
+        # the down projection and the weighted sum.
+        self.indexed_gate_up = IndexedExpertGateUpFP8FwdOp(cfg.swiglu_limit, quant_eps)
+        self.indexed_down = IndexedExpertDownFP8FwdOp()
         self.swiglu = SiLUAndMulFwdOp(swiglu_limit=cfg.swiglu_limit)
         self.argmax = ArgmaxFwdOp(dim=-1)
         side_ops = [ModelOps(cfg, device, side_streams=0) for _ in range(side_streams)]

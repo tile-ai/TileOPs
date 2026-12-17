@@ -15,7 +15,16 @@ from tileops._kernels.moe.call_spec import MGroupedGEMMFP8Call, MGroupedGEMMFP8F
 from tileops._kernels.moe.grouped_tasks import GroupedGEMMConfigMixin
 from tileops._kernels.moe.moe_grouped_gemm_fp8 import fp8_tuning_operands
 
-__all__ = ["MoEGroupedGEMMFP8DecodeKernel"]
+__all__ = ["FP8_ROW_TILE", "MoEGroupedGEMMFP8DecodeKernel", "scaled_step"]
+
+# The fp8 WGMMA's least N.
+FP8_ROW_TILE = 8
+
+
+def scaled_step(step, row_scale, weight_scale):
+    """A K step's product under its scales, the scales multiplied first, as the general
+    kernel's promotion does; kernels that must match this one bit for bit share it."""
+    return (row_scale * weight_scale) * step
 
 
 def _decode_smem_bytes(block_n: int, num_stages: int, row_tile: int) -> int:
@@ -96,10 +105,8 @@ def _moe_grouped_gemm_fp8_decode_kernel(num_groups: int, n: int, k: int) -> Call
                         T.copy(A_scale[row : row + row_tile, kk : kk + 1], a_scale)
                         T.copy(B_scale[g, n0 // block_k : n0 // block_k + 1, kk : kk + 1], b_scale)
                         T.gemm(b_shared, a_shared, step, transpose_B=True, clear_accum=True)
-                        # final += step * (a scale * b scale), the scales multiplied first, as
-                        # the general kernel's promotion does.
                         for i, j in T.Parallel(block_n, row_tile):
-                            final[i, j] += (a_scale[j, 0] * b_scale[0, 0]) * step[i, j]
+                            final[i, j] += scaled_step(step[i, j], a_scale[j, 0], b_scale[0, 0])
                     for i, j in T.Parallel(block_n, row_tile):
                         if j < rows:
                             C[row + j, n0 + i] = final[i, j]
@@ -122,8 +129,7 @@ class MoEGroupedGEMMFP8DecodeKernel(Kernel, MGroupedGEMMFP8FwdInterface):
 
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"grouped_gemm_fp8"})
-    # The fp8 WGMMA's least N.
-    _ROW_TILE = 8
+    _ROW_TILE = FP8_ROW_TILE
     # Up to this many rows the general kernel's 64-row tiles hold mostly rows no expert of
     # theirs owns.
     _MAX_ROWS = 64

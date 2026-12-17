@@ -118,6 +118,77 @@ IndexedExpertMLPFwdOp:
   roofline:
     func: "tileops._perf.formulas.routed_expert_mlp_roofline"
 
+IndexedExpertGateUpFP8FwdOp:
+  # output = fp8_quant(swiglu(x @ w_gate_up[topk_ids]^T)) per route, what MoEGroupedGEMMFP8FwdOp,
+  # SiLUAndMulFwdOp and FP8QuantPerTokenGroupFwdOp(128) compute on expert-sorted rows.
+  family: moe
+  status: implemented
+  ref_api: workloads.moe.ref_indexed_gate_up_fp8
+  signature:
+    forall: {T: Dim, H: Dim, F: Dim, E: Dim, K: Dim}
+    params:
+      swiglu_limit: {type: float, default: 0.0}
+      eps: {type: float, default: 1.0e-10}
+    inputs:
+      x: {dtype: float8_e4m3fn, shape: "[T, H]", contiguous: true}
+      x_scale: {dtype: float32, shape: "[T, H // 128]", contiguous: true}
+      w_gate_up: {dtype: float8_e4m3fn, shape: "[E, 2 * F, H]", contiguous: true}
+      w_gate_up_scale: {dtype: float32, shape: "[E, 2 * F // 128, H // 128]", contiguous: true}
+      topk_ids: {dtype: int32, shape: "[T, K]", contiguous: true, values: "topk_ids(T, K, E)", requires: ["in_range(0, E)"]}
+    outputs:
+      codes: {dtype: float8_e4m3fn, shape: "[T, K, F]"}
+      scale: {dtype: float32, shape: "[T, K, F // 128]"}
+    shape_rules:
+    - "T > 0"
+    - "K > 0"
+    - "H > 0 and H % 128 == 0"
+    - "F > 0 and F % 128 == 0"
+    - "swiglu_limit >= 0"
+    - "eps > 0"
+  workloads:
+  # GLM-5.3-Flash's routed experts at batch-1 decode.
+  - {T: 1, E: 288, K: 8, H: 4096, F: 2048, swiglu_limit: 10.0, eps: 1.0e-4, label: glm5-b1-dec}
+  # The extents of DeepSeek-V3 and Qwen3-235B-A22B at batch-1 decode, their FFN without a clamp.
+  - {T: 1, E: 256, K: 8, H: 7168, F: 2048, label: ds-v3-b1-dec}
+  - {T: 1, E: 128, K: 8, H: 4096, F: 1536, label: qwen3-235b-b1-dec}
+  # Qwen3-235B-A22B's extents over eight experts: its K loops at a smoke test's weight size.
+  - {T: 1, E: 8, K: 8, H: 4096, F: 1536, label: qwen3-235b-e8-b1-dec}
+  roofline:
+    func: "tileops._perf.formulas.indexed_expert_gate_up_fp8_roofline"
+
+IndexedExpertDownFP8FwdOp:
+  # output = sum_k topk_weights[k] * (x[k] @ w_down[topk_ids[k]]^T) + residual, what
+  # MoEGroupedGEMMFP8FwdOp and MoEPostPermuteFwdOp compute on expert-sorted rows.
+  family: moe
+  status: implemented
+  ref_api: workloads.moe.ref_indexed_down_fp8
+  signature:
+    forall: {T: Dim, H: Dim, F: Dim, E: Dim, K: Dim}
+    params: {}
+    inputs:
+      x: {dtype: float8_e4m3fn, shape: "[T, K, F]", contiguous: true}
+      x_scale: {dtype: float32, shape: "[T, K, F // 128]", contiguous: true}
+      w_down: {dtype: float8_e4m3fn, shape: "[E, H, F]", contiguous: true}
+      w_down_scale: {dtype: float32, shape: "[E, H // 128, F // 128]", contiguous: true}
+      topk_weights: {dtype: float32, shape: "[T, K]", contiguous: true}
+      topk_ids: {dtype: int32, shape: "[T, K]", contiguous: true, values: "topk_ids(T, K, E)", requires: ["in_range(0, E)"]}
+      residual: {dtype: bfloat16, shape: "[T, H]", type: "Tensor | None", default: null, kw_only: true, contiguous: true}
+    outputs:
+      output: {dtype: bfloat16, shape: "[T, H]", buffer: out, contiguous: true}
+    shape_rules:
+    - "T > 0"
+    - "K > 0"
+    - "H > 0 and H % 128 == 0"
+    - "F > 0 and F % 128 == 0"
+  workloads:
+  - {T: 1, E: 288, K: 8, H: 4096, F: 2048, some: [residual], label: glm5-b1-dec}
+  - {T: 1, E: 256, K: 8, H: 7168, F: 2048, label: ds-v3-b1-dec}
+  - {T: 1, E: 128, K: 8, H: 4096, F: 1536, label: qwen3-235b-b1-dec}
+  # Qwen3-235B-A22B's extents over eight experts: its K loops at a smoke test's weight size.
+  - {T: 1, E: 8, K: 8, H: 4096, F: 1536, some: [residual], label: qwen3-235b-e8-b1-dec}
+  roofline:
+    func: "tileops._perf.formulas.indexed_expert_down_fp8_roofline"
+
 FusedTopKFwdOp:
   # sqrtsoftplus scores sqrt(softplus(x)), and expert_ids replaces the selection with the
   # caller's experts; grouped_topk takes neither. Both follow DeepSeek-V4-Flash

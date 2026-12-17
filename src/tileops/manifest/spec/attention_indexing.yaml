@@ -162,15 +162,19 @@ TopKSelectFwdOp:
   # flashinfer.top_k has no tail argument. Transformers Qwen4ExpTextQSAIndexer.forward
   # appends the visible tokens of the incomplete block after the selected complete blocks.
   # Here one extra slot holds that block's index, or -1 when the block is complete.
+  # flashinfer.top_k has no pool_size either: it returns every position of a selected pool, and
+  # the tail then holds those of the unclosed pool, as GLM-5.3-Flash's attention reads them.
   family: attention
   status: implemented
   ref_api: flashinfer.top_k
   signature:
-    forall: {B: Dim, S: Dim, S_kv: Dim, G: Dim}
+    forall: {B: Dim, S: Dim, S_kv: Dim, G: Dim, R: Shape}
     params:
       top_k: {type: int}
-      # The index of a slot no key fills; None is S_kv, one past the last key.
+      # The index of a slot no key fills; None is S_kv * pool_size, one past the last position.
       fill_value: {type: "int | None", default: null, kw_only: true}
+      # A selected key p gives positions p * pool_size to p * pool_size + pool_size - 1.
+      pool_size: {type: int, default: 1, kw_only: true}
     inputs:
       logits: {dtype: float32, shape: "[B, S, S_kv, G]"}
       # Row (b, s) selects from logits[b, s, starts[b, s]:ends[b, s]].
@@ -178,16 +182,16 @@ TopKSelectFwdOp:
       ends: {dtype: int32, shape: "[B, S]", values: "full((B, S), S_kv)", requires: ["in_range(0, S_kv + 1)"]}
       # Added to each selected position, not to fill_value: the keys follow offset others. A
       # tensor holds one offset per batch row, which all of that row's S queries share.
-      offset: {type: "int | Tensor", dtype: int32, shape: "[B]", default: 0, kw_only: true, contiguous: true, values: "random_ints((B,), 0, 2 * S_kv)", requires: ["in_range(0, 2147483647 - S_kv)"]}
+      offset: {type: "int | Tensor", dtype: int32, shape: "[B]", default: 0, kw_only: true, contiguous: true, values: "random_ints((B,), 0, 2 * S_kv)", requires: ["in_range(0, 2147483647 - S_kv * pool_size)"]}
       # Copied verbatim after each group's top-k; it may name a mandatory tail block.
-      tail: {type: "Tensor | None", dtype: int32, shape: "[B, S]", default: null, kw_only: true, values: "full((B, S), S_kv)"}
+      tail: {type: "Tensor | None", dtype: int32, shape: "[B, S, *R]", default: null, kw_only: true, values: "full((B, S, prod(R)) if len(R) > 0 else (B, S), S_kv)"}
     outputs:
-      indices: {dtype: int32, shape: "[B, S, G, top_k + (1 if present(tail) else 0)]"}
+      indices: {dtype: int32, shape: "[B, S, G, top_k * pool_size + (prod(R) if present(tail) else 0)]"}
     shape_rules:
-    - "0 < top_k"
+    - "0 < top_k and 0 < pool_size"
     # The selected positions plus offset are int32, and none of them is the fill.
-    - "member(offset) != 'int' or (0 <= offset and S_kv + offset <= 2147483647)"
-    - "member(offset) != 'int' or offset == 0 or (present(fill_value) and (fill_value < offset or fill_value >= S_kv + offset))"
+    - "member(offset) != 'int' or (0 <= offset and S_kv * pool_size + offset <= 2147483647)"
+    - "member(offset) != 'int' or offset == 0 or (present(fill_value) and (fill_value < offset or fill_value >= S_kv * pool_size + offset))"
     - "member(offset) != 'Tensor' or (present(fill_value) and fill_value < 0)"
     # The indices are int32.
     - "not present(fill_value) or (-2147483648 <= fill_value and fill_value <= 2147483647)"
@@ -208,10 +212,12 @@ TopKSelectFwdOp:
   # query a batch row, so one offset per score row, as top_k_ragged_transform's offsets.
   - {B: 64, S: 1, S_kv: 8192, G: 1, top_k: 512, fill_value: -1, some: [offset], label: dsv4-flash-dec-b64-offs}
   - {B: 64, S: 2, S_kv: 8192, G: 1, top_k: 512, label: glm-5.3-flash-mtp-b64}
+  # The indices its sparse attention reads: the selected pools' positions, then the unclosed one's.
+  - {B: 1, S: 1, S_kv: 1032, G: 1, R: [3], top_k: 512, fill_value: -1, pool_size: 4, some: [tail], label: glm-5.3-flash-pools}
   - {B: 1, S: 4096, S_kv: 1024, G: 1, top_k: 512, label: qwen3.8-flash-prefill}
   - {B: 64, S: 1, S_kv: 65536, G: 1, top_k: 512, label: qwen3.8-flash-256k-b64}
-  - {B: 1, S: 1, S_kv: 128, G: 1, top_k: 512, fill_value: -1, some: [tail], label: qwen-next-tail-short}
-  - {B: 1, S: 1, S_kv: 1032, G: 1, top_k: 512, fill_value: -1, some: [tail], label: qwen-next-tail-decode}
-  - {B: 2, S: 3, S_kv: 1033, G: 2, top_k: 512, fill_value: -1, some: [offset, tail], label: grouped-tail-offsets}
+  - {B: 1, S: 1, S_kv: 128, G: 1, R: [], top_k: 512, fill_value: -1, some: [tail], label: qwen-next-tail-short}
+  - {B: 1, S: 1, S_kv: 1032, G: 1, R: [], top_k: 512, fill_value: -1, some: [tail], label: qwen-next-tail-decode}
+  - {B: 2, S: 3, S_kv: 1033, G: 2, R: [], top_k: 512, fill_value: -1, some: [offset, tail], label: grouped-tail-offsets}
   roofline:
     func: tileops._perf.formulas.topk_select_roofline

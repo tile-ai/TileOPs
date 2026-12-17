@@ -54,6 +54,8 @@ __all__ = [
     "grouped_gemm_active_groups",
     "grouped_gemm_roofline",
     "hadamard_roofline",
+    "indexed_expert_down_fp8_roofline",
+    "indexed_expert_gate_up_fp8_roofline",
     "kda_fwd_roofline",
     "lightning_indexer_read_keys",
     "lightning_indexer_scored_keys",
@@ -194,6 +196,30 @@ def routed_expert_mlp_roofline(call) -> tuple[int, int]:
     nbytes += 2 * call.bytes("hidden_states")  # the tokens read, the output written
     nbytes += call.bytes("topk_ids") + call.bytes("topk_weights")
     return flops, nbytes
+
+
+def _indexed_expert_bytes(call, *weights: str) -> int:
+    """Each tensor moved once, of *weights* only the experts ``topk_ids`` selects."""
+    stored = sum(call.bytes(name) for name in weights)
+    return _call_bytes(call) - stored + stored // call.indices["E"] * routed_active_experts(call)
+
+
+def indexed_expert_gate_up_fp8_roofline(call) -> tuple[int, int]:
+    """Per route: the gate/up GEMM, SiLUAndMulFwdOp's gated activation (two clamps more under a
+    limit) and FP8QuantPerTokenGroupFwdOp's 4 per element and 2 per 128-column group."""
+    f, h = call.indices["F"], call.indices["H"]
+    per_element = _GATED_ACTIVATION["silu_and_mul"] + (2 if call.indices["swiglu_limit"] > 0 else 0)
+    flops = 4 * f * h + (per_element + 4) * f + 2 * (f // 128)
+    routes = call.indices["T"] * call.indices["K"]
+    return routes * flops, _indexed_expert_bytes(call, "w_gate_up", "w_gate_up_scale")
+
+
+def indexed_expert_down_fp8_roofline(call) -> tuple[int, int]:
+    """Per route the down GEMM and a multiply-add per hidden element; per output element an add
+    with a residual."""
+    t, k, f, h = (call.indices[name] for name in "TKFH")
+    flops = t * k * (2 * f * h + 2 * h) + (t * h if call.present("residual") else 0)
+    return flops, _indexed_expert_bytes(call, "w_down", "w_down_scale")
 
 
 def fused_moe_active_experts(call) -> int:
@@ -1017,7 +1043,8 @@ def _window_scores(starts: list, ends: list) -> int:
 
 
 def relu_index_scores_roofline(call: CallView) -> tuple[int, int]:
-    """Windowed dot products, ReLU and head sum; distinct operands and all output slots."""
+    """Windowed dot products, ReLU, head weights and head sum; distinct operands and all
+    output slots."""
     c = call.indices
     pairs, queries, keys = 0, 0, 0
     for starts, ends in zip(
@@ -1027,9 +1054,10 @@ def relu_index_scores_roofline(call: CallView) -> tuple[int, int]:
         pairs += sum(e - s + 1 for s, e in windows)
         queries += len(windows)
         keys += _covered_positions(windows)
-    flops = pairs * (2 * c["D"] * c["H"] + c["H"] + c["H"] - 1)
+    weighted = int(call.present("head_weights"))
+    flops = pairs * (2 * c["D"] * c["H"] + (2 + weighted) * c["H"] - 1)
     moved = call.bytes("starts") + call.bytes("ends") + call.bytes("scores")
-    moved += 2 * c["D"] * (queries * c["H"] + keys)
+    moved += 2 * c["D"] * (queries * c["H"] + keys) + 4 * weighted * queries * c["H"]
     return flops, moved
 
 

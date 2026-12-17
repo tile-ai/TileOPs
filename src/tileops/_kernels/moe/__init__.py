@@ -2,7 +2,10 @@ from tileops._kernels.moe.call_spec import (
     FusedTopKCall,
     FusedTopKFwdInterface,
     IndexedExpertCall,
+    IndexedExpertDownFP8FwdInterface,
     IndexedExpertDownFwdInterface,
+    IndexedExpertFP8Call,
+    IndexedExpertGateUpFP8FwdInterface,
     IndexedExpertGateUpFwdInterface,
     IndexedRouteStatsFwdInterface,
     IndexedWeightedReduceFwdInterface,
@@ -22,6 +25,10 @@ from tileops._kernels.moe.call_spec import (
     SharedExpertMLPFwdInterface,
 )
 from tileops._kernels.moe.fused_topk import FusedTopKKernel
+from tileops._kernels.moe.indexed_expert_fp8 import (
+    IndexedExpertDownFP8Kernel,
+    IndexedExpertGateUpFP8Kernel,
+)
 from tileops._kernels.moe.indexed_expert_gemm import (
     IndexedExpertDownKernel,
     IndexedExpertGateUpKernel,
@@ -47,8 +54,13 @@ __all__ = [
     "FusedTopKFwdInterface",
     "FusedTopKKernel",
     "IndexedExpertCall",
+    "IndexedExpertDownFP8FwdInterface",
+    "IndexedExpertDownFP8Kernel",
     "IndexedExpertDownFwdInterface",
     "IndexedExpertDownKernel",
+    "IndexedExpertFP8Call",
+    "IndexedExpertGateUpFP8FwdInterface",
+    "IndexedExpertGateUpFP8Kernel",
     "IndexedExpertGateUpFwdInterface",
     "IndexedExpertGateUpKernel",
     "IndexedRouteStatsFwdInterface",

@@ -63,6 +63,14 @@ def _unused_expert_weights(op_name: str, call) -> int:
         experts = call.indices["E"]
         routed = {expert for row in call.metadata_values("ids") for expert in row}
         return sum(_unread(call, name, len(routed) + 1, experts) for name in ("gate_up", "down"))
+    indexed = {
+        "IndexedExpertGateUpFP8FwdOp": ("w_gate_up", "w_gate_up_scale"),
+        "IndexedExpertDownFP8FwdOp": ("w_down", "w_down_scale"),
+    }.get(op_name)
+    if indexed is not None:
+        experts = call.indices["E"]
+        routed = {expert for row in call.metadata_values("topk_ids") for expert in row}
+        return sum(_unread(call, name, len(routed), experts) for name in indexed)
     weights = {
         "MoEGroupedGEMMFwdOp": ("b", "bias"),
         "MoEGroupedGEMMFP8FwdOp": ("b", "b_scale"),
@@ -217,10 +225,13 @@ def _relu_index_scores_unread(op_name: str, call) -> dict[str, int]:
             covered.update(range(lo, hi))
         seen += len(covered)
     c = call.indices
-    return {
+    unread = {
         "q": _unread(call, "q", busy, c["B"] * c["S"]),
         "k": _unread(call, "k", seen, c["B"] * c["N"]),
     }
+    if call.present("head_weights"):
+        unread["head_weights"] = _unread(call, "head_weights", busy, c["B"] * c["S"])
+    return unread
 
 
 def _unused_slab_rows(op_name: str, call) -> dict[str, int]:
