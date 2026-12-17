@@ -426,7 +426,6 @@ def _gqa_paged_fp8_ws_kernel(
         t,
     ):
         """Convert each landed tile into the consumers' 16-bit stage until the stop mark."""
-        prefetch = not q_fp8 and dtype == "float16"
         n = T.alloc_var("int32", init=0)
         running = T.alloc_var("int32", init=1)
         while running == 1:
@@ -443,13 +442,13 @@ def _gqa_paged_fp8_ws_kernel(
             else:
                 if not q_fp8:
                     T.mbarrier_wait_parity(kc_free[c], cphase ^ 1)
-                    widen_fp8_tile(Kr, s, Kc, c, t, None, converters, prefetch)
+                    widen_fp8_tile(Kr, s, Kc, c, t, None, converters, True)
                     T.mbarrier_arrive(kr_free[s])
                     # The consumers read the tile through the async proxy.
                     T.fence_proxy_async()
                     T.mbarrier_arrive(kc_ready[c])
                 T.mbarrier_wait_parity(vc_free[c], cphase ^ 1)
-                widen_fp8_tile(Vr, s, Vc, c, t, rows_in, converters, prefetch)
+                widen_fp8_tile(Vr, s, Vc, c, t, rows_in, converters, not q_fp8)
                 T.mbarrier_arrive(vr_free[s])
                 T.fence_proxy_async()
                 T.mbarrier_arrive(vc_ready[c])
