@@ -28,6 +28,33 @@ def _case(name, row_index=0, **dimensions):
 
 
 @pytest.mark.smoke
+def test_indexed_attention_decode_padding_and_gate():
+    """A masked slot cannot read an unwritten row or hide a subnormal gate."""
+    workload, op = _case("IndexedAttentionDecodeFwdOp", row_index=2)
+    q, k, v, gate, blocks, position, keys, values = workload.gen_inputs()
+    q.zero_()
+    k.zero_()
+    v.fill_(1)
+    keys.fill_(torch.nan)
+    values.fill_(torch.nan)
+    blocks.fill_(-1)
+    position.fill_(4)
+    gate.fill_(-88)
+    inputs = q, k, v, gate, blocks, position, keys, values
+    assert op(*inputs).count_nonzero() == 0
+    blocks[0, -1] = 1
+    actual = op(*inputs)
+    expected = torch.sigmoid(gate.float()).bfloat16()
+    assert expected.count_nonzero() == expected.numel()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(keys[0, 4], k[0])
+    torch.testing.assert_close(values[0, 4], v[0])
+    for cache in (keys, values):
+        assert cache[:, :4].isnan().all()
+        assert cache[:, 5:].isnan().all()
+
+
+@pytest.mark.smoke
 def test_indexed_moe_references_route_each_token():
     workload, _ = _case("IndexedMoEResidualFwdOp", row_index=2, B=2)
     x, gate_up, down, weights, ids, shared, logits, residual = workload.gen_inputs()
@@ -116,6 +143,10 @@ def test_gated_decode_shape_boundaries(name, dimensions):
 def test_gated_decode_graph(name):
     workload, op = _case(name)
     fresh = tuple(x * 0.5 if x.is_floating_point() else x.flip(-1) for x in workload.gen_inputs())
+    if name == "IndexedAttentionDecodeFwdOp":
+        # Flipping a one-element position leaves it unchanged. Move the cache write
+        # to a different partial block on replay.
+        fresh[5].sub_(2)
     check_replay(workload, op, fresh=fresh)
 
 
@@ -150,6 +181,8 @@ def test_gated_decode_reject_dtype(name):
             "K=128",
         ),
         ("GatedResidualProjectionFwdOp", {"D": 2558}, "D divisible by four"),
+        ("IndexedAttentionDecodeFwdOp", {"D": 128}, "head dimension 256"),
+        ("IndexedAttentionDecodeFwdOp", {"K": 16}, "selected block slots"),
         ("IndexedMoEResidualFwdOp", {"D": 2432}, "D divisible by 256"),
         ("IndexedMoEResidualFwdOp", {"F": 192}, "F divisible by 128"),
         ("MoEResidualMergeFwdOp", {"D": 2432}, "D divisible by 256"),

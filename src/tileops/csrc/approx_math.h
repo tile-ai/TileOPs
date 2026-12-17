@@ -26,4 +26,11 @@ __device__ __forceinline__ float approx_rcp(float x) {
   return r;
 }
 
+// Preserve subnormal results even in a fast-math translation unit.
+__device__ __forceinline__ float mul_noftz(float x, float y) {
+  float r;
+  asm("mul.rn.f32 %0, %1, %2;" : "=f"(r) : "f"(x), "f"(y));
+  return r;
+}
+
 }  // namespace tileops

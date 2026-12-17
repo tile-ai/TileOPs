@@ -359,3 +359,30 @@ IndexedMoEResidualFwdOp:
   roofline:
     flops: "6 * B * (K + 1) * D * F + 2 * B * K * D + B * (3 * D + 3 * S * D + 5 * S + 5)"
     bytes: "bytes(x) + (bytes(gate_up) + bytes(down)) * (K + 1) // E + bytes(weights) + bytes(ids) + bytes(shared_logit) + bytes(logits) + bytes(residual) + bytes(output)"
+
+IndexedAttentionDecodeFwdOp:
+  family: sequence_modeling
+  status: implemented
+  ref_api: workloads.sequence_modeling.gated_decode.IndexedAttentionDecodeWorkload.ref_program
+  signature:
+    forall: {B: Dim, C: Dim, H: Dim, H_kv: Dim, D: Dim, K: Dim}
+    inputs:
+      q: {dtype: bfloat16, shape: "[B, H, D]", contiguous: true}
+      k: {dtype: bfloat16, shape: "[B, H_kv, D]", contiguous: true}
+      v: {dtype: bfloat16, shape: "[B, H_kv, D]", contiguous: true}
+      gate: {dtype: bfloat16, shape: "[B, H, D]", contiguous: true}
+      blocks: {dtype: int32, shape: "[B, K]", contiguous: true, values: "topk_ids(B, K, (C + 3) // 4)", requires: ["in_range(-1, (C + 3) // 4)"]}
+      position: {dtype: int64, shape: "[B]", contiguous: true, values: "full((B,), C - 1)", requires: ["in_range(0, C)"]}
+      k_cache: {dtype: bfloat16, shape: "[B, C, H_kv, D]", contiguous: true, mutated: true}
+      v_cache: {dtype: bfloat16, shape: "[B, C, H_kv, D]", contiguous: true, mutated: true}
+    outputs:
+      output: {dtype: bfloat16, shape: "[B, H, D]"}
+    shape_rules:
+    - "B > 0 and C > 0 and K > 0 and D > 0"
+    - "H > 0 and H_kv > 0 and H % H_kv == 0"
+  workloads:
+  - {B: 1, C: 4097, H: 24, H_kv: 2, D: 256, K: 513, label: flash-next-decode}
+  - {B: 1, C: 513, H: 24, H_kv: 2, D: 256, K: 129, label: short-tail}
+  - {B: 1, C: 68, H: 24, H_kv: 2, D: 256, K: 17, label: two-splits}
+  roofline:
+    func: "tileops._perf.formulas.indexed_attention_decode_roofline"

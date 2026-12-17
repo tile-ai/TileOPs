@@ -204,3 +204,39 @@ class IndexedMoEResidualWorkload(CallWorkload):
         gate, up = F.linear(x, gate_up[-1]).chunk(2, -1)
         shared = F.linear(F.silu(gate) * up, down[-1])
         return _inject(routed + shared * torch.sigmoid(shared_logit), residual, logits)
+
+
+class IndexedAttentionDecodeWorkload(CallWorkload):
+    """Append one row and gather the selected keys in slot order."""
+
+    def _select(self, k, v, blocks, position, k_cache, v_cache):
+        batch = torch.arange(k.shape[0], device=k.device)
+        k_cache[batch, position] = k
+        v_cache[batch, position] = v
+        lanes = torch.arange(4, device=k.device)
+        rows = (blocks.long().unsqueeze(-1) * 4 + lanes).flatten(1)
+        live = (rows >= 0) & (rows <= position[:, None])
+        rows = rows.masked_fill(~live, 0)
+
+        def gather(cache):
+            selected = cache[batch[:, None], rows]
+            return selected.masked_fill(~live[..., None, None], 0).transpose(1, 2)
+
+        return gather(k_cache), gather(v_cache), live[:, None, None, :]
+
+    def ref_program(self, q, k, v, gate, blocks, position, k_cache, v_cache):
+        keys, values = k_cache.clone(), v_cache.clone()
+        key, value, live = self._select(k, v, blocks, position, keys, values)
+        groups = q.shape[1] // k.shape[1]
+        queries = q.float().unflatten(1, (k.shape[1], groups))
+        scores = (queries @ key.float().transpose(-1, -2)) * q.shape[-1] ** -0.5
+        weights = scores.masked_fill(~live, -torch.inf).softmax(-1).masked_fill(~live, 0)
+        attended = _bf(weights @ value.float()).flatten(1, 2)
+        return attended * _bf(torch.sigmoid(gate.float())), keys, values
+
+    def torch_program(self, q, k, v, gate, blocks, position, k_cache, v_cache):
+        key, value, live = self._select(k, v, blocks, position, k_cache, v_cache)
+        attended = F.scaled_dot_product_attention(
+            q.unsqueeze(2), key, value, attn_mask=live, enable_gqa=True
+        )
+        return attended.squeeze(2) * torch.sigmoid(gate), k_cache, v_cache

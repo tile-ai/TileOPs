@@ -54,6 +54,7 @@ __all__ = [
     "grouped_gemm_active_groups",
     "grouped_gemm_roofline",
     "hadamard_roofline",
+    "indexed_attention_decode_roofline",
     "kda_fwd_roofline",
     "lightning_indexer_read_keys",
     "lightning_indexer_scored_keys",
@@ -935,6 +936,26 @@ def nsa_selected_rows(call: CallView) -> tuple[int, int, int]:
                     distinct.update((head, bos + r) for r in range(lo, hi))
             rows += scored > before
     return scored, len(distinct), rows
+
+
+def indexed_attention_decode_roofline(call: CallView) -> tuple[int, int]:
+    """Count repeated scores, distinct past cache rows and one KV update per request."""
+    dims = call.indices
+    scored = past = rows = 0
+    for ids, pos in zip(
+        call.metadata_values("blocks"), call.metadata_values("position"), strict=True
+    ):
+        lengths = [min(4, pos + 1 - 4 * idx) for idx in ids if 0 <= idx <= pos // 4]
+        scored += sum(lengths)
+        rows += bool(lengths)
+        past += sum(min(4, pos - 4 * idx) for idx in set(ids) if 0 <= idx <= pos // 4)
+    flops = attention_flops(dims["H"], scored, rows, dims["D"], dims["D"])
+    flops += 5 * dims["B"] * dims["H"] * dims["D"]
+    # The new row comes from k and v, so only earlier rows require cache reads.
+    moved = sum(call.bytes(t) for t in ("blocks", "position", "gate", "output"))
+    moved += call.bytes("q") * rows // dims["B"]
+    moved += (call.bytes("k") + call.bytes("v")) * (2 * dims["B"] + past) // dims["B"]
+    return flops, moved
 
 
 def nsa_fwd_varlen_roofline(call: CallView) -> tuple[int, int]:

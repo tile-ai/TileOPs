@@ -6,6 +6,7 @@ import torch
 from tilelang import language as T
 from tilelang.layout import make_swizzled_layout
 
+from tileops._csrc import csrc_include
 from tileops._kernels.attention.call_spec import NSACall, NSAFwdInterface
 from tileops._kernels.attention.online_softmax import make_online_softmax, make_rescale
 from tileops._kernels.build_target import target_cache
@@ -334,7 +335,7 @@ def _nsa_fwd_varlen_tma_kernel(
 
 
 @target_cache(maxsize=32)
-def _nsa_fwd_varlen_gather_kernel(
+def nsa_fwd_varlen_gather_kernel(
     heads: int,
     heads_kv: int,
     dim: int,
@@ -344,6 +345,7 @@ def _nsa_fwd_varlen_gather_kernel(
     selected_blocks: int,
     splits: int,
     dtype: str,
+    gated: bool = False,
 ) -> Callable:
     """One CTA per (token, KV head, key split): selected rows gathered into a K/V tile.
 
@@ -357,6 +359,7 @@ def _nsa_fwd_varlen_gather_kernel(
 
     @tilelang.jit(
         out_idx=[-1],
+        compile_flags=csrc_include("approx_math.h") if gated else [],
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
             tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
@@ -670,6 +673,7 @@ def _nsa_fwd_varlen_gather_kernel(
             max_part: T.Tensor([splits, c_seq_len, heads], accum_dtype),
             sum_part: T.Tensor([splits, c_seq_len, heads], accum_dtype),
             o_part: T.Tensor([splits, c_seq_len, heads, dim], accum_dtype),
+            gate: T.Tensor([c_seq_len, heads, dim], dtype),
             o: T.Tensor([c_seq_len, heads, dim], dtype),
         ):
             with T.Kernel(c_seq_len, heads_kv, splits, threads=threads) as (i_c, i_h, i_s):
@@ -741,7 +745,22 @@ def _nsa_fwd_varlen_gather_kernel(
                 # A token no split saw a key for outputs zeros.
                 for d in T.Parallel(combine_width):
                     if d < dim:
-                        o[i_c, i_hq, d] = T.if_then_else(total[0] > 0, o_acc[d] / total[0], 0)
+                        value = T.if_then_else(total[0] > 0, o_acc[d] / total[0], 0)
+                        if gated:
+                            # Match the standalone BF16 sigmoid and multiply. Fast math
+                            # otherwise flushes small gate values and products to zero.
+                            x = T.cast(gate[i_c, i_hq, d], "float32")
+                            exp = T.call_extern("float32", "tileops::approx_exp2", -x * LOG2E)
+                            inv = T.fast_rcp((1.0 + exp) * 0.25)
+                            scale = T.call_extern("float32", "tileops::mul_noftz", inv, 0.25)
+                            o[i_c, i_hq, d] = T.call_extern(
+                                "float32",
+                                "tileops::mul_noftz",
+                                T.cast(T.cast(value, dtype), "float32"),
+                                T.cast(T.cast(scale, dtype), "float32"),
+                            )
+                        else:
+                            o[i_c, i_hq, d] = value
 
         return _nsa_fwd_varlen_gather_split
 
@@ -1017,11 +1036,12 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
         o_part = torch.empty(
             (self.splits, c_seq_len, self.heads, self.dim), dtype=torch.float32, device=q.device
         )
-        return program(*args, max_part, sum_part, o_part)
+        # The ungated specialization eliminates every read of the gate argument.
+        return program(*args, max_part, sum_part, o_part, q)
 
     def _compile(self, cfg: dict):
         """The program ``forward`` launches, compiled from *cfg*."""
-        return _nsa_fwd_varlen_gather_kernel(
+        return nsa_fwd_varlen_gather_kernel(
             self.heads,
             self.heads_kv,
             self.dim,
