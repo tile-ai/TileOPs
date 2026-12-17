@@ -7,6 +7,7 @@ from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
 from tileops import sequence_modeling
+from tileops._kernels.sequence_modeling import IndexedAttentionDecodeCall
 from tileops.backend import OpNotAvailableError
 from tileops.manifest import load_manifest
 from tileops.moe import SharedExpertMLPFwdOp
@@ -25,6 +26,31 @@ def _case(name, row_index=0, **dimensions):
     row.update(dimensions)
     workload = WORKLOADS[name](manifest_call(name, **row))
     return workload, getattr(sequence_modeling, name)(**workload.arguments())
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_indexed_attention_decode_dynamic_capacity():
+    """Changing only the cache capacity must reuse the compiled entry."""
+    name = "IndexedAttentionDecodeFwdOp"
+    op = sequence_modeling.IndexedAttentionDecodeFwdOp()
+    for capacity in (513, 4097):
+        workload, _ = _case(name, row_index=1, C=capacity)
+        check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
+    assert len(op._entries_built("indexed")) == 1
+    assert op.roof_key() == "tensor_core.bf16"
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_indexed_attention_decode_cache_offset_limit():
+    """Exercise dispatch without allocating the two 4 GiB caches."""
+    op = sequence_modeling.IndexedAttentionDecodeFwdOp()
+    call = IndexedAttentionDecodeCall(
+        batch=1, heads=24, kv_heads=2, dim=256, slots=513, capacity=2**22
+    )
+    with pytest.raises(OpNotAvailableError, match="32-bit KV element offsets"):
+        op.key_for("indexed", call)
 
 
 @pytest.mark.smoke
@@ -183,6 +209,7 @@ def test_gated_decode_reject_dtype(name):
         ("GatedResidualProjectionFwdOp", {"D": 2558}, "D divisible by four"),
         ("IndexedAttentionDecodeFwdOp", {"D": 128}, "head dimension 256"),
         ("IndexedAttentionDecodeFwdOp", {"K": 16}, "selected block slots"),
+        ("IndexedAttentionDecodeFwdOp", {"K": 514}, "selected block slots"),
         ("IndexedMoEResidualFwdOp", {"D": 2432}, "D divisible by 256"),
         ("IndexedMoEResidualFwdOp", {"F": 192}, "F divisible by 128"),
         ("MoEResidualMergeFwdOp", {"D": 2432}, "D divisible by 256"),

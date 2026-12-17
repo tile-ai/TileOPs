@@ -2,7 +2,7 @@
 
 import math
 from abc import abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import tilelang
 import tilelang.language as T
@@ -12,7 +12,8 @@ from tileops._kernels.attention.nsa.varlen import nsa_fwd_varlen_gather_kernel
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import LOG2E
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.tiling import ceil_div
 
 __all__ = [
     "IndexedAttentionDecodeCall",
@@ -44,8 +45,12 @@ class IndexedAttentionDecodeFwdInterface(KernelInterface):
 
 
 @target_cache(maxsize=16)
-def _prepare(slots):
-    """Two CTAs cover the 512 KV channels and the selected blocks in the same pass."""
+def _prepare(slots, kv_heads, dim):
+    """Two CTAs cover the KV channels and selected blocks in the same pass."""
+    channels = kv_heads * dim
+    ctas, threads = 2, 128
+    lanes = ctas * threads
+    width = ceil_div(channels, lanes)
 
     @tilelang.jit
     def build():
@@ -53,39 +58,41 @@ def _prepare(slots):
 
         @T.prim_func
         def main(
-            k: T.Tensor((1, 512), "bfloat16"),
-            v: T.Tensor((1, 512), "bfloat16"),
+            k: T.Tensor((1, channels), "bfloat16"),
+            v: T.Tensor((1, channels), "bfloat16"),
             blocks: T.Tensor((1, slots), "int32"),
             position: T.Tensor((1,), "int64"),
-            keys: T.Tensor((capacity, 512), "bfloat16"),
-            values: T.Tensor((capacity, 512), "bfloat16"),
-            selected: T.Tensor((1, 2, slots), "int32"),
-            counts: T.Tensor((1, 2), "int32"),
+            keys: T.Tensor((capacity, channels), "bfloat16"),
+            values: T.Tensor((capacity, channels), "bfloat16"),
+            selected: T.Tensor((1, kv_heads, slots), "int32"),
+            counts: T.Tensor((1, kv_heads), "int32"),
             offsets: T.Tensor((2,), "int32"),
             tokens: T.Tensor((1, 2), "int32"),
             offsets_k: T.Tensor((2,), "int32"),
         ):
-            with T.Kernel(2, threads=128) as block:
-                lane = block * 128 + T.get_thread_binding()
+            with T.Kernel(ctas, threads=threads) as block:
+                lane = block * threads + T.get_thread_binding()
                 pos = position[0]
                 valid = (pos >= 0) & (pos < capacity)
                 if valid:
-                    for j in T.vectorized(2):
-                        col = lane * 2 + j
-                        keys[pos, col] = k[0, col]
-                        values[pos, col] = v[0, col]
+                    for j in T.vectorized(width):
+                        col = lane * width + j
+                        if col < channels:
+                            keys[pos, col] = k[0, col]
+                            values[pos, col] = v[0, col]
                 # NSA uses a block beyond the visible range for padding. Keep the
                 # caller's original selection, including the optional tail, intact.
                 padding = T.cast(T.ceildiv(capacity, 4), "int32")
-                for j in T.unroll(T.ceildiv(slots, 256)):
-                    slot = lane + j * 256
+                for j in T.unroll(T.ceildiv(slots, lanes)):
+                    slot = lane + j * lanes
                     if slot < slots:
                         idx = blocks[0, slot]
                         label = T.if_then_else(idx < 0, padding, idx)
-                        selected[0, 0, slot] = label
-                        selected[0, 1, slot] = label
-                if lane < 2:
+                        for head in T.unroll(kv_heads):
+                            selected[0, head, slot] = label
+                if lane < kv_heads:
                     counts[0, lane] = slots
+                if lane < 2:
                     offsets[lane] = lane
                     tokens[0, lane] = 0
                     offsets_k[lane] = T.if_then_else(valid, T.cast(pos + 1, "int32") * lane, 0)
@@ -112,11 +119,18 @@ class IndexedAttentionDecodeKernel(Kernel, IndexedAttentionDecodeFwdInterface):
             return "requires 32-bit KV element offsets"
         return super().refusal(call)
 
+    @classmethod
+    def entry_for(cls, call: IndexedAttentionDecodeCall) -> Entry:
+        """Check the real capacity in refusal, then share the dynamic cache program."""
+        return replace(call, capacity=0), lambda: cls(call)
+
     def __init__(self, call):
         super().__init__(device_index=call.device_index)
+        self.heads, self.kv_heads, self.dim = call.heads, call.kv_heads, call.dim
         self.slots = call.slots
-        self.splits = (call.slots + 15) // 16
-        self.kernel = _prepare(self.slots)
+        self.splits = ceil_div(self.slots, 16)
+        self.scale_root = math.sqrt(2 * LOG2E * self.dim**-0.5)
+        self.kernel = _prepare(self.slots, self.kv_heads, self.dim)
         self.init_config()
 
     def _compile(self, cfg):
@@ -124,9 +138,9 @@ class IndexedAttentionDecodeKernel(Kernel, IndexedAttentionDecodeFwdInterface):
 
     def _compile_attention(self, cfg):
         return nsa_fwd_varlen_gather_kernel(
-            heads=24,
-            heads_kv=2,
-            dim=256,
+            heads=self.heads,
+            heads_kv=self.kv_heads,
+            dim=self.dim,
             is_causal=True,
             separate_keys=True,
             block_size=4,
@@ -139,21 +153,22 @@ class IndexedAttentionDecodeKernel(Kernel, IndexedAttentionDecodeFwdInterface):
     def forward(self, q, k, v, gate, blocks, position, k_cache, v_cache):
         prepare = self.program(self._compile)
         attend = self.program(self._compile_attention)
-        selected = blocks.new_empty(1, 2, self.slots)
-        counts = blocks.new_empty(1, 2)
+        channels = self.kv_heads * self.dim
+        selected = blocks.new_empty(1, self.kv_heads, self.slots)
+        counts = blocks.new_empty(1, self.kv_heads)
         offsets = blocks.new_empty(2)
         tokens = blocks.new_empty(1, 2)
         offsets_k = blocks.new_empty(2)
-        peak = q.new_empty((self.splits, 1, 24), dtype=torch.float32)
+        peak = q.new_empty((self.splits, 1, self.heads), dtype=torch.float32)
         total = torch.empty_like(peak)
-        parts = q.new_empty((self.splits, 1, 24, 256), dtype=torch.float32)
+        parts = q.new_empty((self.splits, 1, self.heads, self.dim), dtype=torch.float32)
         prepare(
-            k.view(1, 512),
-            v.view(1, 512),
+            k.view(1, channels),
+            v.view(1, channels),
             blocks,
             position,
-            k_cache.view(-1, 512),
-            v_cache.view(-1, 512),
+            k_cache.view(-1, channels),
+            v_cache.view(-1, channels),
             selected,
             counts,
             offsets,
@@ -169,7 +184,7 @@ class IndexedAttentionDecodeKernel(Kernel, IndexedAttentionDecodeFwdInterface):
             offsets,
             tokens,
             offsets_k,
-            math.sqrt(2 * LOG2E / 16),
+            self.scale_root,
             peak,
             total,
             parts,

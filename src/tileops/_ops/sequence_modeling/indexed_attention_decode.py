@@ -26,6 +26,8 @@ class IndexedAttentionDecodeFwdOp(Op):
     handles one request, 24/2 heads of width 256 and 17 to 513 selection slots.
     """
 
+    contraction_dtype_from = "q"
+
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"indexed": IndexedAttentionDecodeKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "indexed": IndexedAttentionDecodeFwdInterface

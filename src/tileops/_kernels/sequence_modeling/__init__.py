@@ -26,6 +26,11 @@ from tileops._kernels.sequence_modeling.hyper_connection import (
     HyperConnectionPreFwdInterface,
     HyperConnectionPreKernel,
 )
+from tileops._kernels.sequence_modeling.indexed_attention_decode import (
+    IndexedAttentionDecodeCall,
+    IndexedAttentionDecodeFwdInterface,
+    IndexedAttentionDecodeKernel,
+)
 from tileops._kernels.sequence_modeling.indexed_moe_residual import (
     IndexedMoEResidualCall,
     IndexedMoEResidualFwdInterface,
@@ -59,6 +64,9 @@ __all__ = [
     "HyperConnectionPreCall",
     "HyperConnectionPreFwdInterface",
     "HyperConnectionPreKernel",
+    "IndexedAttentionDecodeCall",
+    "IndexedAttentionDecodeFwdInterface",
+    "IndexedAttentionDecodeKernel",
     "IndexedMoEResidualCall",
     "IndexedMoEResidualFwdInterface",
     "IndexedMoEResidualKernel",
