@@ -11,6 +11,7 @@ from tileops._kernels.attention.call_spec import (
     AttentionCall,
     GQAPagedFwdInterface,
 )
+from tileops._kernels.attention.gqa.fp8_widen import widen_fp8_tile
 from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 from tileops._kernels.attention.online_softmax import (
     make_add_partial_sums,
@@ -42,7 +43,7 @@ __all__ = ["GQAPagedFP8WSKernel"]
     },
     compile_flags=[
         *CUDA_COMPILE_FLAGS,
-        *csrc_include("fp8_paged_helper.h", "value_wait_anchor.h"),
+        *csrc_include("value_wait_anchor.h"),
     ],
 )
 def _gqa_paged_fp8_ws_kernel(
@@ -103,8 +104,6 @@ def _gqa_paged_fp8_ws_kernel(
     # A TMA box spans 128 bytes of a row, the widest that lands on the swizzled buffer.
     q_cols = 128 // (1 if q_fp8 else 2)
     kv_cols = 128
-    # The C++ name of the converted type.
-    wide_c = "half_t" if wide == "float16" else "bfloat16_t"
     # Marks the stage that ends the converting warps' loop.
     stop = -(1 << 30)
 
@@ -410,19 +409,6 @@ def _gqa_paged_fp8_ws_kernel(
         release_work(Sched, lane, num_ctas)
 
     @T.macro
-    def convert_tile(src, dst, s, c, t, valid_rows):
-        """Convert stored stage *s* of *src* into stage *c* of *dst*, zeroing rows at or past
-        *valid_rows*."""
-        T.call_extern(
-            "handle",
-            f"tileops::fp8_tile_to_wide_sw128<{block_n}, {converters}, {wide_c}>",
-            T.access_ptr(src[s, 0, 0], "r"),
-            T.access_ptr(dst[c, 0, 0], "w"),
-            t,
-            valid_rows,
-        )
-
-    @T.macro
     def converter(
         Kr,
         Vr,
@@ -440,6 +426,7 @@ def _gqa_paged_fp8_ws_kernel(
         t,
     ):
         """Convert each landed tile into the consumers' 16-bit stage until the stop mark."""
+        prefetch = not q_fp8 and dtype == "float16"
         n = T.alloc_var("int32", init=0)
         running = T.alloc_var("int32", init=1)
         while running == 1:
@@ -456,13 +443,13 @@ def _gqa_paged_fp8_ws_kernel(
             else:
                 if not q_fp8:
                     T.mbarrier_wait_parity(kc_free[c], cphase ^ 1)
-                    convert_tile(Kr, Kc, s, c, t, block_n)
+                    widen_fp8_tile(Kr, s, Kc, c, t, None, converters, prefetch)
                     T.mbarrier_arrive(kr_free[s])
                     # The consumers read the tile through the async proxy.
                     T.fence_proxy_async()
                     T.mbarrier_arrive(kc_ready[c])
                 T.mbarrier_wait_parity(vc_free[c], cphase ^ 1)
-                convert_tile(Vr, Vc, s, c, t, rows_in)
+                widen_fp8_tile(Vr, s, Vc, c, t, rows_in, converters, prefetch)
                 T.mbarrier_arrive(vr_free[s])
                 T.fence_proxy_async()
                 T.mbarrier_arrive(vc_ready[c])
