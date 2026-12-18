@@ -267,6 +267,7 @@ def _bench_kernel(
             repeat_ms,
             max_iters,
             min_iters,
+            count_copies,
             allow_fallback,
             reset,
         )
@@ -452,6 +453,7 @@ def _bench_npu(
     repeat_ms: float,
     max_iters: int,
     min_iters: int,
+    count_copies: bool,
     allow_fallback: bool,
     reset: Callable[[], None] | None,
 ) -> list[Sample]:
@@ -500,7 +502,9 @@ def _bench_npu(
             flush_cache(device)
             call_raw(0)
         torch.accelerator.synchronize()
-        samples, timing_label, flush_label = collect_msprof(call_raw, n_repeat, reset, device)
+        samples, timing_label, flush_label = collect_msprof(
+            call_raw, n_repeat, reset, device, count_copies=count_copies
+        )
         _bench_meta.timing = timing_label
         _bench_meta.l2_flush = flush_label
     except (MsprofAttributionError, MsprofError) as exc:

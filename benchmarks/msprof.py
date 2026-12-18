@@ -8,9 +8,12 @@ Mirrors the CUPTI collector in ``tileops._utils.cupti`` for ``npu`` devices:
   flush-kernel markers, and :func:`partition_session` slices the captured FFTS trace into
   one :class:`~tileops._utils.cupti.Sample` per iteration.
 - When the captured topology cannot be partitioned cleanly inside a single session
-  (multiple streams or named AICPU tasks), :func:`collect_msprof` falls back to isolated
-  per-iteration profiler captures parsed by :func:`parse_isolated_window`, combining FFTS
-  kernel records with STARS records for AICPU tasks absent from FFTS.
+  (multiple streams, named AICPU tasks, or STARS DMA copies), :func:`collect_msprof`
+  falls back to isolated per-iteration profiler captures parsed by
+  :func:`parse_isolated_window`, combining FFTS kernel records with STARS records absent
+  from FFTS.
+- Device-to-device copy tasks (FFTS copy kernels and STARS DMA copies) follow the same
+  ``count_copies`` / ``uncounted_copy_ms`` contract as CUPTI.
 
 Every reading fails closed on truncated records, invalid timestamps, unresolved flush
 markers, or uncovered named tasks so attribution defects never surface as silent timings.
@@ -58,6 +61,18 @@ _END_MARKER_NUMEL = 524_288
 _FFTS_KERNEL_FUNC = 0x2A
 # CANN STARS SQE types for AICPU tasks absent from FFTS records.
 _STARS_AICPU_TYPES = frozenset({4, 5})
+# CANN STARS SQE types for hardware DMA memory copies absent from FFTS records
+# (ChipV6SqeType: UBDMA=9, ASYNCDMA=10, SDMA_SQE=11).
+_STARS_DMA_TYPES = frozenset({9, 10, 11})
+# CANN/op_plugin FFTS kernel name prefixes for pure device-to-device tensor copies.
+_COPY_KERNEL_PREFIXES = (
+    "TensorMove",
+    "ViewCopy",
+    "CopyWithStride",
+    "InplaceCopy",
+    "Memcpy",
+    "MemCpy",
+)
 # Verified Ascend V6 hardware platform version for AcsqTaskV6 STARS decoding.
 _STARS_PLATFORM_VERSION = "15"
 _STARS_MAGIC = 0x6BD3
@@ -80,12 +95,12 @@ class UnsupportedTopologyError(MsprofAttributionError):
     """A single-session trace uses a topology that requires isolated per-repeat capture."""
 
 
-def _union_ms(intervals_ns: list[tuple[float, float]]) -> float:
-    """Measure of the union of closed ``[start, end]`` nanosecond intervals, in milliseconds."""
-    if not intervals_ns:
-        return 0.0
-    ordered = sorted(intervals_ns)
-    total = 0.0
+def _union_ticks(intervals: list[tuple[int, int]]) -> int:
+    """Measure of the union of closed ``[start, end]`` HWTS tick intervals."""
+    if not intervals:
+        return 0
+    ordered = sorted(intervals)
+    total = 0
     start, end = ordered[0]
     for s, e in ordered[1:]:
         if s > end:
@@ -93,14 +108,71 @@ def _union_ms(intervals_ns: list[tuple[float, float]]) -> float:
             start, end = s, e
         elif e > end:
             end = e
-    return (total + (end - start)) / 1e6
+    return total + (end - start)
 
 
-def _span_ms(intervals_ns: list[tuple[float, float]]) -> float:
-    """Earliest start to latest end across *intervals_ns*, in milliseconds."""
-    if not intervals_ns:
-        return 0.0
-    return (max(e for _, e in intervals_ns) - min(s for s, _ in intervals_ns)) / 1e6
+def _span_ticks(intervals: list[tuple[int, int]]) -> int:
+    """Earliest start to latest end across *intervals* in HWTS ticks."""
+    if not intervals:
+        return 0
+    return max(e for _, e in intervals) - min(s for s, _ in intervals)
+
+
+def _ticks_to_ms(ticks: int, hwts_mhz: float) -> float:
+    """Convert an HWTS tick delta to milliseconds using *hwts_mhz* (ticks per microsecond)."""
+    return ticks / (hwts_mhz * 1000.0)
+
+
+def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
+    """Read and validate ``hwts_frequency`` (MHz) from CANN's ``info.json.0``."""
+    if not info_path.is_file():
+        raise MsprofAttributionError(f"Missing device clock metadata: {info_path}")
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    if check_platform and str(info.get("platform_version")) != _STARS_PLATFORM_VERSION:
+        raise MsprofAttributionError(
+            f"Unsupported Ascend STARS platform_version: {info.get('platform_version')!r}"
+        )
+    hwts_mhz = float(info["DeviceInfo"][0]["hwts_frequency"])
+    if hwts_mhz <= 0:
+        raise MsprofAttributionError(f"Invalid HWTS frequency: {hwts_mhz}")
+    return hwts_mhz
+
+
+def _is_copy_task_name(name: str) -> bool:
+    """Return True when *name* identifies a CANN device-to-device copy kernel."""
+    return name.startswith(_COPY_KERNEL_PREFIXES)
+
+
+def _build_sample(
+    tasks: list[dict[str, Any]],
+    hwts_mhz: float,
+    *,
+    count_copies: bool,
+    empty_error: str,
+    non_positive_error: str,
+) -> Sample:
+    """Aggregate attributed tasks (in raw HWTS ticks) into one ``Sample``."""
+    uncounted_copy_ms = 0.0
+    if not count_copies:
+        copies = [t for t in tasks if t["is_copy"]]
+        if copies:
+            copy_ticks = _union_ticks([(t["start_ticks"], t["end_ticks"]) for t in copies])
+            uncounted_copy_ms = _ticks_to_ms(copy_ticks, hwts_mhz)
+        kept = [t for t in tasks if not t["is_copy"]]
+    else:
+        kept = tasks
+    if not kept:
+        raise MsprofAttributionError(empty_error)
+    intervals = [(t["start_ticks"], t["end_ticks"]) for t in kept]
+    busy_ms = _ticks_to_ms(_union_ticks(intervals), hwts_mhz)
+    if busy_ms <= 0:
+        raise MsprofAttributionError(non_positive_error)
+    return Sample(
+        device_busy_ms=busy_ms,
+        latency_ms=_ticks_to_ms(_span_ticks(intervals), hwts_mhz),
+        n_kernels=len(kept),
+        uncounted_copy_ms=uncounted_copy_ms,
+    )
 
 
 def _load_torch_npu():
@@ -237,7 +309,6 @@ def parse_ffts_tasks(
     names: dict[int, str],
     *,
     exclude_name_marker: str | None = None,
-    exclude_names: frozenset[str] = frozenset(),
     require_marker_seen: bool = False,
 ) -> tuple[list[dict[str, Any]], set[int]]:
     """Decode distinct FFTS kernel tasks from *prof_path*.
@@ -249,12 +320,11 @@ def parse_ffts_tasks(
         prof_path: Directory holding one ``torch_npu.profiler`` capture.
         names: Sequence-ID-to-name mapping from :func:`resolve_kernel_names`.
         exclude_name_marker: Optional substring identifying flush/marker tasks to exclude.
-        exclude_names: Exact kernel names (e.g. from ``reset()``) to exclude.
         require_marker_seen: When true with *exclude_name_marker*, raise if no matching
             marker task appears in the trace.
 
     Returns:
-        ``(tasks, all_ffts_seqs)`` where *tasks* excludes filtered kernels and
+        ``(tasks, all_ffts_seqs)`` where *tasks* excludes filtered markers and
         *all_ffts_seqs* contains every sequence ID observed in FFTS records.
 
     Raises:
@@ -265,10 +335,17 @@ def parse_ffts_tasks(
     streams = _task_streams(prof_path)
     groups: dict[tuple[int, int], list[tuple[str, int, int]]] = collections.defaultdict(list)
     all_seqs: set[int] = set()
+    hwts_mhz: float | None = None
 
     for path in sorted(prof_path.rglob("ffts_profile*.slice_*")):
         if path.name.endswith((".done", ".complete")):
             continue
+        file_mhz = _read_hwts_mhz(path.parent.parent / "info.json.0")
+        if hwts_mhz is not None and file_mhz != hwts_mhz:
+            raise MsprofAttributionError(
+                f"Inconsistent HWTS frequency across FFTS slices: {hwts_mhz} vs {file_mhz}"
+            )
+        hwts_mhz = file_mhz
         raw = path.read_bytes()
         if len(raw) % 128:
             raise MsprofAttributionError(f"Truncated FFTS profile file: {path}")
@@ -287,6 +364,7 @@ def parse_ffts_tasks(
             all_seqs.add(task_id)
             groups[(task_id, context_id)].append((role, values[14], values[15]))
 
+    scale = 1000.0 / hwts_mhz if hwts_mhz is not None else 1.0
     tasks: list[dict[str, Any]] = []
     marker_seen = False
     for (task_id, context_id), records in sorted(groups.items()):
@@ -299,12 +377,12 @@ def parse_ffts_tasks(
                 raise MsprofAttributionError(
                     f"Repeated FFTS (task_id={task_id}, context={context_id}) identity for {role}"
                 )
-        start_ns = min(r[1] for r in records)
-        end_ns = max(r[2] for r in records)
+        start_ticks = min(r[1] for r in records)
+        end_ticks = max(r[2] for r in records)
         name = names.get(task_id, "")
         is_marker = bool(exclude_name_marker) and exclude_name_marker in name
         marker_seen = marker_seen or is_marker
-        if is_marker or name in exclude_names:
+        if is_marker:
             continue
         tasks.append(
             {
@@ -312,8 +390,11 @@ def parse_ffts_tasks(
                 "context_id": context_id,
                 "stream_ids": sorted(task_streams),
                 "name": name,
-                "start_ns": start_ns,
-                "end_ns": end_ns,
+                "start_ticks": start_ticks,
+                "end_ticks": end_ticks,
+                "start_ns": start_ticks * scale,
+                "end_ns": end_ticks * scale,
+                "hwts_mhz": hwts_mhz,
             }
         )
 
@@ -350,17 +431,7 @@ def decode_stars(
     for path in sorted(prof_path.rglob("stars_soc.data.*.slice_*")):
         if path.name.endswith((".done", ".complete")):
             continue
-        info_path = path.parent.parent / "info.json.0"
-        if not info_path.is_file():
-            raise MsprofAttributionError(f"Missing device clock metadata: {info_path}")
-        info = json.loads(info_path.read_text(encoding="utf-8"))
-        if str(info.get("platform_version")) != _STARS_PLATFORM_VERSION:
-            raise MsprofAttributionError(
-                f"Unsupported Ascend STARS platform_version: {info.get('platform_version')!r}"
-            )
-        hwts_mhz = float(info["DeviceInfo"][0]["hwts_frequency"])
-        if hwts_mhz <= 0:
-            raise MsprofAttributionError(f"Invalid HWTS frequency: {hwts_mhz}")
+        hwts_mhz = _read_hwts_mhz(path.parent.parent / "info.json.0", check_platform=True)
         raw = path.read_bytes()
         if len(raw) % 32:
             raise MsprofAttributionError(f"Truncated STARS record file: {path}")
@@ -396,41 +467,55 @@ def decode_stars(
                         "end_ticks": end_ticks,
                         "start_ns": start_ticks * scale,
                         "end_ns": end_ticks * scale,
+                        "hwts_mhz": hwts_mhz,
                         "ffts_counted": seq in ffts_seqs,
                     }
                 )
         if pending:
             raise MsprofAttributionError(f"Unmatched STARS start records: {sorted(pending)}")
 
-    covered = ffts_seqs | {t["seq"] for t in tasks if t["type"] in _STARS_AICPU_TYPES}
+    non_ffts_types = _STARS_AICPU_TYPES | _STARS_DMA_TYPES
+    covered = ffts_seqs | {t["seq"] for t in tasks if t["type"] in non_ffts_types}
     missing = {seq: name for seq, name in names.items() if seq not in covered}
     if missing:
         raise MsprofAttributionError(f"Uncovered tracked kernels in trace: {missing}")
 
-    added_aicpu = [t for t in tasks if t["name"] and not t["ffts_counted"]]
-    non_aicpu = [t for t in added_aicpu if t["type"] not in _STARS_AICPU_TYPES]
-    if non_aicpu:
-        raise MsprofAttributionError(f"Non-AICPU named tasks missing from FFTS: {non_aicpu}")
+    added_aicpu = [
+        t for t in tasks if t["name"] and not t["ffts_counted"] and t["type"] in _STARS_AICPU_TYPES
+    ]
+    non_covered = [
+        t for t in tasks if t["name"] and not t["ffts_counted"] and t["type"] not in non_ffts_types
+    ]
+    if non_covered:
+        raise MsprofAttributionError(f"Non-AICPU named tasks missing from FFTS: {non_covered}")
     return tasks, added_aicpu
 
 
-def partition_session(prof_path: Path, n_repeat: int) -> list[Sample]:
+def partition_session(
+    prof_path: Path,
+    n_repeat: int,
+    *,
+    count_copies: bool = False,
+) -> list[Sample]:
     """Partition one marker-bracketed ``torch_npu.profiler`` session into *n_repeat* samples.
 
     Every repeat is bracketed by two flush-kernel marker launches (the 1 GiB cache flush
-    before the call and the small marker after it). Multi-stream captures and captures with
-    named AICPU tasks raise :class:`UnsupportedTopologyError` so the caller can fall back to
-    isolated per-iteration capture.
+    before the call and the small marker after it). Multi-stream captures, named AICPU
+    tasks, and STARS DMA copy tasks raise :class:`UnsupportedTopologyError` so the caller
+    can fall back to isolated per-iteration capture.
 
     Args:
         prof_path: Directory holding one single-session ``torch_npu.profiler`` capture.
         n_repeat: Expected number of timed iterations.
+        count_copies: When false, device-to-device copy kernels are excluded from
+            ``device_busy_ms`` and reported in ``uncounted_copy_ms``.
 
     Returns:
         List of *n_repeat* :class:`~tileops._utils.cupti.Sample` entries.
 
     Raises:
-        UnsupportedTopologyError: Trace spans multiple streams or contains named AICPU work.
+        UnsupportedTopologyError: Trace spans multiple streams, contains named AICPU work,
+            or contains STARS DMA copy tasks.
         MsprofAttributionError: Marker counts, sequence order, timestamps, or windows fail
             validation.
     """
@@ -447,6 +532,10 @@ def partition_session(prof_path: Path, n_repeat: int) -> list[Sample]:
         raise UnsupportedTopologyError(
             "Named AICPU tasks require isolated per-iteration Ascend profiling"
         )
+    if any(t["type"] in _STARS_DMA_TYPES and not t["ffts_counted"] for t in stars_tasks):
+        raise UnsupportedTopologyError(
+            "STARS DMA copy tasks require isolated per-iteration Ascend profiling"
+        )
 
     for task in tasks:
         if len(task["stream_ids"]) != 1 or not task["name"] or task["name"].startswith("<unknown"):
@@ -460,7 +549,7 @@ def partition_session(prof_path: Path, n_repeat: int) -> list[Sample]:
 
     markers = sorted(
         (t for t in tasks if _FLUSH_KERNEL_NAME_MARKER in t["name"]),
-        key=lambda t: t["start_ns"],
+        key=lambda t: t["start_ticks"],
     )
     if len(markers) != n_repeat * 2:
         raise MsprofAttributionError(
@@ -470,6 +559,7 @@ def partition_session(prof_path: Path, n_repeat: int) -> list[Sample]:
     if marker_seqs != sorted(set(marker_seqs)):
         raise MsprofAttributionError("Non-monotonic or wrapped marker task IDs in session")
 
+    hwts_mhz = tasks[0]["hwts_mhz"]
     samples: list[Sample] = []
     assigned: set[int] = set()
     for i in range(n_repeat):
@@ -479,7 +569,8 @@ def partition_session(prof_path: Path, n_repeat: int) -> list[Sample]:
         if not body:
             raise MsprofAttributionError(f"Empty measurement window for iteration {i}")
         if not all(
-            left["end_ns"] <= t["start_ns"] <= t["end_ns"] <= right["start_ns"] for t in body
+            left["end_ticks"] <= t["start_ticks"] <= t["end_ticks"] <= right["start_ticks"]
+            for t in body
         ):
             raise MsprofAttributionError(
                 f"Timestamp/sequence disagreement in session window for iteration {i}"
@@ -488,15 +579,21 @@ def partition_session(prof_path: Path, n_repeat: int) -> list[Sample]:
         if assigned & ids:
             raise MsprofAttributionError(f"Overlapping task assignment in iteration {i}")
         assigned |= ids
-        intervals = [(float(t["start_ns"]), float(t["end_ns"])) for t in body]
-        busy_ms = _union_ms(intervals)
-        if busy_ms <= 0:
-            raise MsprofAttributionError(f"Non-positive device duration for iteration {i}")
+        tagged = [
+            {
+                "start_ticks": t["start_ticks"],
+                "end_ticks": t["end_ticks"],
+                "is_copy": _is_copy_task_name(t["name"]),
+            }
+            for t in body
+        ]
         samples.append(
-            Sample(
-                device_busy_ms=busy_ms,
-                latency_ms=_span_ms(intervals),
-                n_kernels=len(body),
+            _build_sample(
+                tagged,
+                hwts_mhz,
+                count_copies=count_copies,
+                empty_error=f"No non-copy device kernels attributed for iteration {i}",
+                non_positive_error=f"Non-positive device duration for iteration {i}",
             )
         )
     return samples
@@ -505,15 +602,17 @@ def partition_session(prof_path: Path, n_repeat: int) -> list[Sample]:
 def parse_isolated_window(
     prof_path: Path,
     *,
-    exclude_names: frozenset[str] = frozenset(),
+    count_copies: bool = False,
 ) -> Sample:
     """Decode one isolated per-iteration ``torch_npu.profiler`` capture into a ``Sample``.
 
-    Combines FFTS AIC/AIV tasks with any named AICPU tasks observed only in STARS records.
+    Combines FFTS AIC/AIV tasks with any named AICPU tasks and STARS DMA copy tasks
+    observed only in STARS records.
 
     Args:
         prof_path: Directory holding one single-iteration capture.
-        exclude_names: Exact kernel names (e.g. from ``reset()``) to exclude.
+        count_copies: When false, device-to-device copy kernels and STARS DMA copies are
+            excluded from ``device_busy_ms`` and reported in ``uncounted_copy_ms``.
 
     Returns:
         One :class:`~tileops._utils.cupti.Sample` for the iteration.
@@ -527,26 +626,49 @@ def parse_isolated_window(
         prof_path,
         names,
         exclude_name_marker=_FLUSH_KERNEL_NAME_MARKER,
-        exclude_names=exclude_names,
     )
-    _, added_aicpu = decode_stars(prof_path, names, ffts_seqs)
-    kept_aicpu = [
-        t
-        for t in added_aicpu
-        if t["name"] not in exclude_names and _FLUSH_KERNEL_NAME_MARKER not in (t["name"] or "")
-    ]
-    intervals = [(float(t["start_ns"]), float(t["end_ns"])) for t in ffts_tasks] + [
-        (float(t["start_ns"]), float(t["end_ns"])) for t in kept_aicpu
-    ]
-    if not intervals:
-        raise MsprofAttributionError("Isolated Ascend capture contained no attributed device tasks")
-    busy_ms = _union_ms(intervals)
-    if busy_ms <= 0:
-        raise MsprofAttributionError("Isolated Ascend capture reported non-positive duration")
-    return Sample(
-        device_busy_ms=busy_ms,
-        latency_ms=_span_ms(intervals),
-        n_kernels=len(ffts_tasks) + len(kept_aicpu),
+    stars_tasks, added_aicpu = decode_stars(prof_path, names, ffts_seqs)
+    kept_aicpu = [t for t in added_aicpu if _FLUSH_KERNEL_NAME_MARKER not in (t["name"] or "")]
+    dma_tasks = [t for t in stars_tasks if t["type"] in _STARS_DMA_TYPES and not t["ffts_counted"]]
+    tagged = (
+        [
+            {
+                "start_ticks": t["start_ticks"],
+                "end_ticks": t["end_ticks"],
+                "is_copy": _is_copy_task_name(t["name"]),
+                "hwts_mhz": t["hwts_mhz"],
+            }
+            for t in ffts_tasks
+        ]
+        + [
+            {
+                "start_ticks": t["start_ticks"],
+                "end_ticks": t["end_ticks"],
+                "is_copy": _is_copy_task_name(t["name"] or ""),
+                "hwts_mhz": t["hwts_mhz"],
+            }
+            for t in kept_aicpu
+        ]
+        + [
+            {
+                "start_ticks": t["start_ticks"],
+                "end_ticks": t["end_ticks"],
+                "is_copy": True,
+                "hwts_mhz": t["hwts_mhz"],
+            }
+            for t in dma_tasks
+        ]
+    )
+    freqs = {t["hwts_mhz"] for t in tagged if t["hwts_mhz"] is not None}
+    if len(freqs) > 1:
+        raise MsprofAttributionError(f"Inconsistent HWTS frequency in isolated trace: {freqs}")
+    hwts_mhz = next(iter(freqs), 1000.0)
+    return _build_sample(
+        tagged,
+        hwts_mhz,
+        count_copies=count_copies,
+        empty_error="Isolated Ascend capture contained no attributed device tasks",
+        non_positive_error="Isolated Ascend capture reported non-positive duration",
     )
 
 
@@ -591,26 +713,14 @@ def _verify_marker_resolvable(torch_npu, device: torch.device) -> None:
     _MARKER_VERIFIED.add(index)
 
 
-def _probe_reset_kernel_names(
-    torch_npu,
-    reset: Callable[[], None],
-) -> frozenset[str]:
-    """Run *reset* in a probe capture to learn any device kernel names it launches."""
-    with tempfile.TemporaryDirectory(prefix="tileops_msprof_reset_") as tmp:
-        with _make_profiler(torch_npu, Path(tmp)) as prof:
-            for _ in range(2):
-                reset()
-            torch.accelerator.synchronize()
-            prof.step()
-        return frozenset(resolve_kernel_names(Path(prof.prof_if.prof_path)).values())
-
-
 def _collect_session(
     torch_npu,
     run_one: Callable[[int], Any],
     n_repeat: int,
     reset: Callable[[], None] | None,
     device: torch.device,
+    *,
+    count_copies: bool = False,
 ) -> list[Sample]:
     """Capture all *n_repeat* iterations inside one marker-bracketed profiler session."""
     flush_kernel, flush_buf = get_flush_kernel(device)
@@ -630,7 +740,7 @@ def _collect_session(
                 torch.accelerator.synchronize()
                 del out
             prof.step()
-        return partition_session(Path(prof.prof_if.prof_path), n_repeat)
+        return partition_session(Path(prof.prof_if.prof_path), n_repeat, count_copies=count_copies)
 
 
 def _collect_isolated(
@@ -639,12 +749,11 @@ def _collect_isolated(
     n_repeat: int,
     reset: Callable[[], None] | None,
     device: torch.device,
+    *,
+    count_copies: bool = False,
 ) -> list[Sample]:
     """Capture each of *n_repeat* iterations in its own profiler session after a 1 GiB flush."""
     flush_kernel, flush_buf = get_flush_kernel(device)
-    exclude_names = (
-        _probe_reset_kernel_names(torch_npu, reset) if reset is not None else frozenset()
-    )
     samples: list[Sample] = []
     with tempfile.TemporaryDirectory(prefix="tileops_msprof_isolated_") as tmp:
         root = Path(tmp)
@@ -661,7 +770,7 @@ def _collect_isolated(
                 del out
                 prof.step()
             samples.append(
-                parse_isolated_window(Path(prof.prof_if.prof_path), exclude_names=exclude_names)
+                parse_isolated_window(Path(prof.prof_if.prof_path), count_copies=count_copies)
             )
     return samples
 
@@ -671,18 +780,22 @@ def collect_msprof(
     n_repeat: int,
     reset: Callable[[], None] | None,
     device: torch.device,
+    *,
+    count_copies: bool = False,
 ) -> tuple[list[Sample], str, str]:
     """Time *n_repeat* iterations of *run_one* on an Ascend NPU using FFTS/STARS traces.
 
     Uses the fast marker-bracketed single session when the trace is single-stream and
     FFTS-only, and falls back to isolated per-iteration captures when the topology spans
-    multiple streams or named AICPU tasks.
+    multiple streams, named AICPU tasks, or STARS DMA copies.
 
     Args:
         run_one: Callable taking the iteration index and launching the timed work.
         n_repeat: Number of iterations to measure.
         reset: Optional callable restoring mutable state before each cache flush.
         device: Target NPU device (with index populated).
+        count_copies: When false, device-to-device copy kernels and STARS DMA copies are
+            excluded from ``device_busy_ms`` and reported in ``uncounted_copy_ms``.
 
     Returns:
         ``(samples, timing_label, l2_flush_label)`` where *timing_label* is ``"msprof"`` or
@@ -695,8 +808,12 @@ def collect_msprof(
     torch_npu = _load_torch_npu()
     _verify_marker_resolvable(torch_npu, device)
     try:
-        samples = _collect_session(torch_npu, run_one, n_repeat, reset, device)
+        samples = _collect_session(
+            torch_npu, run_one, n_repeat, reset, device, count_copies=count_copies
+        )
         return samples, "msprof", L2_FLUSH_SESSION
     except UnsupportedTopologyError:
-        samples = _collect_isolated(torch_npu, run_one, n_repeat, reset, device)
+        samples = _collect_isolated(
+            torch_npu, run_one, n_repeat, reset, device, count_copies=count_copies
+        )
         return samples, "msprof-isolated", L2_FLUSH_ISOLATED

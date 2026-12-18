@@ -228,20 +228,92 @@ def test_partition_session_raises_unsupported_topology_for_multistream_and_aicpu
     with pytest.raises(UnsupportedTopologyError, match="AICPU"):
         partition_session(with_aicpu, n_repeat=1)
 
+    with_sdma = _write_trace(
+        tmp_path / "sdma",
+        names={1: (0, _MARKER_NAME), 3: (0, "mul_kernel"), 4: (0, _MARKER_NAME)},
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 2_000),
+            (3, 0, "AIV", 10, 4_000, 5_000),
+            (4, 0, "AIV", 10, 6_000, 7_000),
+        ],
+        stars_records=[(2, 11, 2_500, 3_500)],
+    )
+    with pytest.raises(UnsupportedTopologyError, match="DMA"):
+        partition_session(with_sdma, n_repeat=1)
+
+
+def test_partition_session_respects_count_copies_for_ffts_copy_kernels(tmp_path):
+    """FFTS copy kernels are left out by default with uncounted_copy_ms, and counted when asked."""
+    mixed = _write_trace(
+        tmp_path / "mixed",
+        names={
+            1: (0, _MARKER_NAME),
+            2: (0, "TensorMove_abc_high_performance_2"),
+            3: (0, "Mul_def_high_performance_8"),
+            4: (0, _MARKER_NAME),
+        },
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 2_000),
+            (2, 0, "AIV", 10, 3_000, 6_000),
+            (3, 0, "AIV", 10, 8_000, 10_000),
+            (4, 0, "AIV", 10, 12_000, 13_000),
+        ],
+    )
+    left_out = partition_session(mixed, n_repeat=1, count_copies=False)
+    assert left_out == [
+        Sample(
+            device_busy_ms=pytest.approx(0.002),
+            latency_ms=pytest.approx(0.002),
+            n_kernels=1,
+            uncounted_copy_ms=pytest.approx(0.003),
+        )
+    ]
+    counted = partition_session(mixed, n_repeat=1, count_copies=True)
+    assert counted == [
+        Sample(
+            device_busy_ms=pytest.approx(0.005),
+            latency_ms=pytest.approx(0.007),
+            n_kernels=2,
+            uncounted_copy_ms=0.0,
+        )
+    ]
+
+    copy_only = _write_trace(
+        tmp_path / "copy_only",
+        names={
+            1: (0, _MARKER_NAME),
+            2: (0, "TensorMove_abc_high_performance_2"),
+            3: (0, _MARKER_NAME),
+        },
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 2_000),
+            (2, 0, "AIV", 10, 3_000, 6_000),
+            (3, 0, "AIV", 10, 7_000, 8_000),
+        ],
+    )
+    with pytest.raises(MsprofAttributionError, match="No non-copy device kernels"):
+        partition_session(copy_only, n_repeat=1, count_copies=False)
+    only_counted = partition_session(copy_only, n_repeat=1, count_copies=True)
+    assert only_counted == [
+        Sample(
+            device_busy_ms=pytest.approx(0.003),
+            latency_ms=pytest.approx(0.003),
+            n_kernels=1,
+            uncounted_copy_ms=0.0,
+        )
+    ]
+
 
 def test_parse_isolated_window_combines_ffts_and_named_aicpu_and_handles_pure_aicpu(tmp_path):
     """Isolated window parsing merges FFTS + STARS AICPU tasks and supports pure-AICPU ops."""
     mixed = _write_trace(
         tmp_path / "mixed",
-        names={1: (0, "ffts_op"), 2: (0, "aicpu_op"), 3: (0, "reset_kernel")},
-        ffts_records=[
-            (1, 0, "AIC", 100, 1_000, 4_000),
-            (3, 0, "AIV", 10, 500, 900),
-        ],
+        names={1: (0, "ffts_op"), 2: (0, "aicpu_op")},
+        ffts_records=[(1, 0, "AIC", 100, 1_000, 4_000)],
         stars_records=[(2, 5, 6_000, 8_000)],
         hwts_mhz=1000.0,
     )
-    sample = parse_isolated_window(mixed, exclude_names=frozenset({"reset_kernel"}))
+    sample = parse_isolated_window(mixed)
     assert sample.device_busy_ms == pytest.approx(0.005)
     assert sample.latency_ms == pytest.approx(0.007)
     assert sample.n_kernels == 2
@@ -257,6 +329,154 @@ def test_parse_isolated_window_combines_ffts_and_named_aicpu_and_handles_pure_ai
     assert pure_sample.device_busy_ms == pytest.approx(0.004)
     assert pure_sample.latency_ms == pytest.approx(0.004)
     assert pure_sample.n_kernels == 1
+
+
+def test_parse_isolated_window_respects_count_copies_for_ffts_and_stars_dma(tmp_path):
+    """Isolated windows filter both FFTS copy kernels and STARS SDMA copies unless count_copies."""
+    mixed = _write_trace(
+        tmp_path / "mixed_copies",
+        names={1: (0, "ViewCopy_xyz_high_performance_1"), 2: (0, "Mul_xyz_high_performance_2")},
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 3_000),
+            (2, 0, "AIV", 10, 6_000, 9_000),
+        ],
+        stars_records=[(3, 11, 4_000, 5_000)],
+        hwts_mhz=1000.0,
+    )
+    left_out = parse_isolated_window(mixed, count_copies=False)
+    assert left_out == Sample(
+        device_busy_ms=pytest.approx(0.003),
+        latency_ms=pytest.approx(0.003),
+        n_kernels=1,
+        uncounted_copy_ms=pytest.approx(0.003),
+    )
+    counted = parse_isolated_window(mixed, count_copies=True)
+    assert counted == Sample(
+        device_busy_ms=pytest.approx(0.006),
+        latency_ms=pytest.approx(0.008),
+        n_kernels=3,
+        uncounted_copy_ms=0.0,
+    )
+
+    sdma_only = _write_trace(
+        tmp_path / "sdma_only",
+        names={},
+        ffts_records=[],
+        stars_records=[(1, 11, 1_000, 2_500)],
+        hwts_mhz=1000.0,
+    )
+    with pytest.raises(MsprofAttributionError, match="no attributed device tasks"):
+        parse_isolated_window(sdma_only, count_copies=False)
+    sdma_counted = parse_isolated_window(sdma_only, count_copies=True)
+    assert sdma_counted == Sample(
+        device_busy_ms=pytest.approx(0.0015),
+        latency_ms=pytest.approx(0.0015),
+        n_kernels=1,
+        uncounted_copy_ms=0.0,
+    )
+
+    # High-uptime HWTS ticks with non-integer hwts_mhz must keep FFTS and STARS on one clock.
+    base = 6_565_848_772_850_000
+    hwts_mhz = 1000.005005
+    mixed_high = _write_trace(
+        tmp_path / "mixed_high_uptime",
+        names={7: (0, "Mul_high_performance_8")},
+        ffts_records=[(7, 0, "AIV", 10, base + 60_000, base + 61_318)],
+        stars_records=[(6, 11, base + 5_000, base + 5_662)],
+        hwts_mhz=hwts_mhz,
+    )
+    high_counted = parse_isolated_window(mixed_high, count_copies=True)
+    assert high_counted == Sample(
+        device_busy_ms=pytest.approx((662 + 1318) / (hwts_mhz * 1000.0)),
+        latency_ms=pytest.approx((61_318 - 5_000) / (hwts_mhz * 1000.0)),
+        n_kernels=2,
+        uncounted_copy_ms=0.0,
+    )
+
+
+def test_collect_isolated_preserves_timed_kernel_matching_reset_kernel_name(monkeypatch):
+    """Isolated capture runs reset outside the profiler, so matching timed kernels stay counted."""
+    events: list[str] = []
+    in_profiler = False
+    captured_kernels: list[tuple[str, int, int]] = []
+
+    class _FakeProfIf:
+        def __init__(self, prof_path: Path):
+            self.prof_path = str(prof_path)
+
+    class _FakeProfiler:
+        def __init__(self, work_dir: Path):
+            self._work_dir = work_dir
+            self.prof_if = _FakeProfIf(work_dir)
+
+        def __enter__(self):
+            nonlocal in_profiler
+            in_profiler = True
+            captured_kernels.clear()
+            events.append("prof_enter")
+            return self
+
+        def step(self) -> None:
+            names = {idx: (0, name) for idx, (name, _, _) in enumerate(captured_kernels, start=1)}
+            ffts = [
+                (idx, 0, "AIV", 10, start_ns, end_ns)
+                for idx, (_, start_ns, end_ns) in enumerate(captured_kernels, start=1)
+            ]
+            _write_trace(self._work_dir, names=names, ffts_records=ffts)
+
+        def __exit__(self, *_exc):
+            nonlocal in_profiler
+            in_profiler = False
+            events.append("prof_exit")
+
+    monkeypatch.setattr(msprof, "get_flush_kernel", lambda _dev: (lambda _buf: None, None))
+    monkeypatch.setattr(msprof, "_make_profiler", lambda _npu, work_dir: _FakeProfiler(work_dir))
+    monkeypatch.setattr(torch.accelerator, "synchronize", lambda: None)
+
+    def reset_with_copy() -> None:
+        events.append("reset")
+        if in_profiler:
+            captured_kernels.append(("TensorMove_shared_high_performance_2", 100, 200))
+
+    def timed_with_same_copy(_i: int) -> None:
+        events.append("run")
+        if in_profiler:
+            captured_kernels.append(("TensorMove_shared_high_performance_2", 1_000, 4_000))
+
+    fake_npu = type("_Dev", (), {"type": "npu", "index": 0})()
+    samples = msprof._collect_isolated(
+        object(), timed_with_same_copy, 2, reset_with_copy, fake_npu, count_copies=True
+    )
+    assert samples == [
+        Sample(device_busy_ms=pytest.approx(0.003), latency_ms=pytest.approx(0.003), n_kernels=1),
+        Sample(device_busy_ms=pytest.approx(0.003), latency_ms=pytest.approx(0.003), n_kernels=1),
+    ]
+    assert events == [
+        "reset",
+        "prof_enter",
+        "run",
+        "prof_exit",
+        "reset",
+        "prof_enter",
+        "run",
+        "prof_exit",
+    ]
+
+    # Also verify a non-copy kernel sharing a name with reset() stays counted with count_copies=False.
+    def reset_with_compute() -> None:
+        if in_profiler:
+            captured_kernels.append(("Fill_shared_high_performance_1", 100, 200))
+
+    def timed_with_same_compute(_i: int) -> None:
+        if in_profiler:
+            captured_kernels.append(("Fill_shared_high_performance_1", 2_000, 7_000))
+
+    compute_samples = msprof._collect_isolated(
+        object(), timed_with_same_compute, 1, reset_with_compute, fake_npu, count_copies=False
+    )
+    assert compute_samples == [
+        Sample(device_busy_ms=pytest.approx(0.005), latency_ms=pytest.approx(0.005), n_kernels=1)
+    ]
 
 
 def test_decode_stars_rejects_uncovered_named_task_and_wrong_platform(tmp_path):
@@ -309,42 +529,42 @@ def test_instrument_for_selects_cupti_msprof_and_events():
 
 
 def test_bench_npu_uses_msprof_and_records_meta(monkeypatch):
-    """NPU timing calibrates with the Ascend flush kernel and records msprof metadata."""
+    """NPU timing calibrates with the Ascend flush kernel, forwards count_copies, and records meta."""
     order: list[str] = []
+    seen_count_copies: list[bool] = []
     expected = [Sample(device_busy_ms=0.12, latency_ms=0.15, n_kernels=2)] * 3
 
+    def fake_collect(run_one, n_repeat, reset, dev, *, count_copies=False):
+        order.append(f"collect:{n_repeat}")
+        seen_count_copies.append(count_copies)
+        return expected[:n_repeat], "msprof", L2_FLUSH_SESSION
+
     monkeypatch.setattr(msprof, "flush_cache", lambda _dev: order.append("npu_flush"))
-    monkeypatch.setattr(
-        msprof,
-        "collect_msprof",
-        lambda run_one, n_repeat, reset, dev: (
-            order.append(f"collect:{n_repeat}") or expected[:n_repeat],
-            "msprof",
-            L2_FLUSH_SESSION,
-        ),
-    )
+    monkeypatch.setattr(msprof, "collect_msprof", fake_collect)
     monkeypatch.setattr(torch, "Event", _FakeEvent)
     monkeypatch.setattr(torch.accelerator, "synchronize", lambda: order.append("sync"))
     monkeypatch.setattr(torch.accelerator, "empty_cache", lambda: None)
 
     fake_npu = type("_Dev", (), {"type": "npu", "index": 0})()
-    samples = timing._bench_kernel(
-        fake_npu,
-        lambda: order.append("run"),
-        args=(),
-        dry_run_ms=timing.DRY_RUN_MS,
-        repeat_ms=timing.REPEAT_MS,
-        max_iters=3,
-        min_iters=3,
-        count_copies=False,
-        allow_events_fallback=False,
-        reset=lambda: order.append("reset"),
-        start_block=None,
-    )
+    for flag in (False, True):
+        samples = timing._bench_kernel(
+            fake_npu,
+            lambda: order.append("run"),
+            args=(),
+            dry_run_ms=timing.DRY_RUN_MS,
+            repeat_ms=timing.REPEAT_MS,
+            max_iters=3,
+            min_iters=3,
+            count_copies=flag,
+            allow_events_fallback=False,
+            reset=lambda: order.append("reset"),
+            start_block=None,
+        )
+        assert samples == expected
 
-    assert samples == expected
     meta = timing._capture_bench_meta()
     assert meta == {"timing": "msprof", "l2_flush": L2_FLUSH_SESSION}
+    assert seen_count_copies == [False, True]
     assert "collect:3" in order
     assert "npu_flush" in order
 
@@ -417,19 +637,28 @@ def test_bench_npu_falls_back_to_npu_events_when_allowed(monkeypatch):
 
 
 def test_collect_msprof_switches_to_isolated_on_unsupported_topology(monkeypatch):
-    """collect_msprof falls back from session to isolated capture on UnsupportedTopologyError."""
+    """collect_msprof falls back from session to isolated capture and forwards count_copies."""
     isolated_samples = [Sample(device_busy_ms=0.05, latency_ms=0.06, n_kernels=1)]
+    seen: list[tuple[str, bool]] = []
+
+    def fake_session(*_a, count_copies=False):
+        seen.append(("session", count_copies))
+        raise UnsupportedTopologyError("multi-stream")
+
+    def fake_isolated(*_a, count_copies=False):
+        seen.append(("isolated", count_copies))
+        return isolated_samples
+
     monkeypatch.setattr(msprof, "_load_torch_npu", lambda: object())
     monkeypatch.setattr(msprof, "_verify_marker_resolvable", lambda *_a: None)
-    monkeypatch.setattr(
-        msprof,
-        "_collect_session",
-        lambda *_a: (_ for _ in ()).throw(UnsupportedTopologyError("multi-stream")),
-    )
-    monkeypatch.setattr(msprof, "_collect_isolated", lambda *_a: isolated_samples)
+    monkeypatch.setattr(msprof, "_collect_session", fake_session)
+    monkeypatch.setattr(msprof, "_collect_isolated", fake_isolated)
 
     fake_npu = type("_Dev", (), {"type": "npu", "index": 0})()
-    samples, timing_label, flush_label = msprof.collect_msprof(lambda _i: None, 1, None, fake_npu)
+    samples, timing_label, flush_label = msprof.collect_msprof(
+        lambda _i: None, 1, None, fake_npu, count_copies=True
+    )
     assert samples == isolated_samples
     assert timing_label == "msprof-isolated"
     assert flush_label == L2_FLUSH_ISOLATED
+    assert seen == [("session", True), ("isolated", True)]
