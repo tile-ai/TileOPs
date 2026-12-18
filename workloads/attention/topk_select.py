@@ -23,10 +23,11 @@ class TopKSelectWorkload(WorkloadBase):
     in_dtype: torch.dtype
     out_dtype: torch.dtype
     fill_value: int | None = None
+    pool_size: int = 1
 
     def fill(self, seq_len_kv: int) -> int:
         """The index of an unselected slot for scores over *seq_len_kv* keys."""
-        return seq_len_kv if self.fill_value is None else self.fill_value
+        return seq_len_kv * self.pool_size if self.fill_value is None else self.fill_value
 
     def gen_inputs(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         logits = torch.randn(
@@ -56,14 +57,24 @@ class TopKSelectWorkload(WorkloadBase):
         fill = self.fill(logits.shape[2])
         indexes = torch.topk(masked, selected, dim=2).indices
         in_window = valid.expand_as(logits).gather(2, indexes)
-        indexes = torch.where(in_window, indexes + _per_row(offset), fill)
-        indexes = torch.nn.functional.pad(indexes, (0, 0, 0, self.topk - selected), value=fill)
-        indexes = indexes.permute(0, 1, 3, 2).to(self.out_dtype)
+        # [B, S, k, G, pool_size], the positions each selected key stands for.
+        members = torch.arange(self.pool_size, device=logits.device)
+        positions = indexes[..., None] * self.pool_size + members
+        shift = _per_row(offset)
+        shift = shift[..., None] if isinstance(shift, torch.Tensor) else shift
+        indexes = torch.where(in_window[..., None], positions + shift, fill)
+        indexes = indexes.permute(0, 1, 3, 2, 4).flatten(-2)
+        indexes = torch.nn.functional.pad(
+            indexes, (0, (self.topk - selected) * self.pool_size), value=fill
+        ).to(self.out_dtype)
         if tail is not None:
-            indexes = torch.cat(
-                (indexes, tail[:, :, None, None].expand(*indexes.shape[:-1], 1)), -1
-            )
+            indexes = torch.cat((indexes, self.group_tail(tail)), -1)
         return indexes
+
+    def group_tail(self, tail: torch.Tensor) -> torch.Tensor:
+        """``tail``, ``[B, S, *R]``, as each group's last entries, ``[B, S, G, prod(R)]``."""
+        rows = tail.reshape(self.batch, self.seq_len, 1, -1)
+        return rows.expand(-1, -1, self.kv_group, -1)
 
     def verification(self, *inputs):
         def validate(got, expected):
@@ -71,12 +82,26 @@ class TopKSelectWorkload(WorkloadBase):
             scores, starts, ends, *options = inputs
             offset = options[0] if options else 0
             tail = options[1] if len(options) > 1 else None
+            width = self.topk * self.pool_size
             if tail is not None:
-                assert torch.equal(got[..., -1], tail[:, :, None].expand_as(got[..., -1]))
-                got, expected = got[..., :-1], expected[..., :-1]
+                assert torch.equal(got[..., width:], self.group_tail(tail))
+                got, expected = got[..., :width], expected[..., :width]
             seq_len_kv = scores.shape[2]
             fill = self.fill(seq_len_kv)
             shift = _per_row(offset)
+            if self.pool_size > 1:
+                # Each slot holds its pool's positions in order, or fills; compare the pools.
+                members = torch.arange(self.pool_size, device=got.device)
+
+                def pools(indices):
+                    slots = indices.unflatten(-1, (self.topk, self.pool_size))
+                    first = slots[..., 0] - shift
+                    filled = (slots == fill).all(-1)
+                    whole = (slots - slots[..., :1] == members).all(-1)
+                    assert (filled | (whole & (first % self.pool_size == 0))).all()
+                    return torch.where(filled, -1, first // self.pool_size)
+
+                got, expected, fill, shift = pools(got), pools(expected), -1, 0
             padding = got == fill
             got = torch.where(padding, got, got - shift)
             expected = torch.where(expected == fill, expected, expected - shift)
@@ -116,4 +141,5 @@ class TopKSelectCall(CallWorkload, TopKSelectWorkload):
             torch.float32,
             torch.int32,
             call.params["fill_value"],
+            call.params["pool_size"],
         )

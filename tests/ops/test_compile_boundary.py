@@ -67,6 +67,10 @@ from tileops._ops.mamba.causal_conv1d import CausalConv1dFwdOp, CausalConv1dUpda
 from tileops._ops.mamba.mamba2_fwd import Mamba2FwdOp
 from tileops._ops.mamba.selective_scan import SelectiveScanFwdOp
 from tileops._ops.mamba.ssd_recurrent import SSDRecurrentFwdOp
+from tileops._ops.moe.routed_expert import (
+    IndexedExpertDownFP8FwdOp,
+    IndexedExpertGateUpFP8FwdOp,
+)
 from tileops._ops.norm import (
     AdaLayerNormFwdOp,
     AdaLayerNormZeroFwdOp,
@@ -151,6 +155,7 @@ from workloads.attention.mla import (
 from workloads.attention.nsa import NSACompressedFwdWorkload, NSAFwdWorkload, NSATopKWorkload
 from workloads.attention.relu_index_scores import ReLUIndexScoresWorkload
 from workloads.device import run_device
+from workloads.moe import IndexedExpertDownFP8Workload, IndexedExpertGateUpFP8Workload
 from workloads.quantization.int8_dequant import (
     INT8DequantPerBlockWorkload,
     INT8DequantPerChannelWorkload,
@@ -442,6 +447,25 @@ def _gemm_cases():
         ("bmm-fp8", BMMFP8FwdOp, bmm_fp8),
         ("bmm-w8a16", BMMW8A16FwdOp, bmm_w8a16),
     )
+
+
+def _moe_cases():
+    def indexed_gate_up_fp8():
+        call = manifest_call("IndexedExpertGateUpFP8FwdOp", T=1, E=8, K=2, H=256, F=384)
+        return IndexedExpertGateUpFP8FwdOp(), IndexedExpertGateUpFP8Workload(call).gen_inputs()
+
+    def indexed_down_fp8():
+        call = manifest_call(
+            "IndexedExpertDownFP8FwdOp", T=1, E=8, K=2, H=256, F=384, some=["residual"]
+        )
+        *inputs, residual = IndexedExpertDownFP8Workload(call).gen_inputs()
+        return IndexedExpertDownFP8FwdOp(), tuple(inputs), {"residual": residual}
+
+    sm90 = (pytest.mark.sm90,)
+    return [
+        ("indexed-gate-up-fp8", IndexedExpertGateUpFP8FwdOp, indexed_gate_up_fp8, True, sm90),
+        ("indexed-down-fp8", IndexedExpertDownFP8FwdOp, indexed_down_fp8, True, sm90),
+    ]
 
 
 def _mamba_cases():
@@ -1065,6 +1089,7 @@ def _reduction_cases():
 _FAMILIES = (
     _attention_cases,
     _gemm_cases,
+    _moe_cases,
     _mamba_cases,
     _linear_attention_cases,
     _norm_cases,

@@ -20,7 +20,10 @@ __all__ = [
     "FusedTopKCall",
     "FusedTopKFwdInterface",
     "IndexedExpertCall",
+    "IndexedExpertDownFP8FwdInterface",
     "IndexedExpertDownFwdInterface",
+    "IndexedExpertFP8Call",
+    "IndexedExpertGateUpFP8FwdInterface",
     "IndexedExpertGateUpFwdInterface",
     "IndexedRouteStatsFwdInterface",
     "IndexedWeightedReduceFwdInterface",
@@ -96,6 +99,8 @@ class IndexedExpertCall(CallSpec):
     ffn_size: int = 0
     dtype: torch.dtype | None = None
     routed_scaling_factor: float = 1.0
+    # Whether the reduction adds a row per token to its scaled sum.
+    has_residual: bool = False
 
     @property
     def grouped_dispatch(self) -> bool:
@@ -105,6 +110,20 @@ class IndexedExpertCall(CallSpec):
         metadata. One token has at most one route per expert, so no metadata is produced.
         """
         return self.num_tokens > 1
+
+
+@dataclasses.dataclass(frozen=True)
+class IndexedExpertFP8Call(CallSpec):
+    """One route-major projection of a block-scaled FP8 expert MLP. ``swiglu_limit`` and
+    ``quant_eps`` are read by the gate/up projection only."""
+
+    num_tokens: int = 0
+    top_k: int = 0
+    num_experts: int = 0
+    hidden_size: int = 0
+    ffn_size: int = 0
+    swiglu_limit: float = 0.0
+    quant_eps: float = 0.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -617,6 +636,71 @@ class IndexedExpertDownFwdInterface(KernelInterface):
         """
 
 
+class IndexedExpertGateUpFP8FwdInterface(KernelInterface):
+    """The FP8 gate/up projection of each route, its SwiGLU quantized back to FP8."""
+
+    request = IndexedExpertFP8Call
+
+    @abstractmethod
+    def forward(
+        self,
+        x: torch.Tensor,
+        x_scale: torch.Tensor,
+        weight: torch.Tensor,
+        weight_scale: torch.Tensor,
+        expert_ids: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Project each token onto its routed experts, apply the clamped SwiGLU and quantize.
+
+        The projection accumulates in float32 and rounds to bfloat16, as does the activation;
+        each 128-column group of it is then quantized under its own scale, its maximum floored
+        at ``call.quant_eps``. Nothing is written in place.
+
+        Args:
+            x: Contiguous float8_e4m3fn ``(call.num_tokens, call.hidden_size)``.
+            x_scale: Contiguous float32 ``(call.num_tokens, call.hidden_size // 128)``.
+            weight: Contiguous float8_e4m3fn ``(call.num_experts, 2 * call.ffn_size,
+                call.hidden_size)``, the gate rows then the up rows.
+            weight_scale: Contiguous float32 ``(call.num_experts, 2 * call.ffn_size // 128,
+                call.hidden_size // 128)``.
+            expert_ids: Contiguous int32 ``(call.num_tokens, call.top_k)``.
+
+        Returns:
+            New float8_e4m3fn codes ``(call.num_tokens, call.top_k, call.ffn_size)`` and their
+            float32 scales, ``call.ffn_size // 128`` a route.
+        """
+
+
+class IndexedExpertDownFP8FwdInterface(KernelInterface):
+    """The FP8 down projection of each route's row."""
+
+    request = IndexedExpertFP8Call
+
+    @abstractmethod
+    def forward(
+        self,
+        rows: torch.Tensor,
+        rows_scale: torch.Tensor,
+        weight: torch.Tensor,
+        weight_scale: torch.Tensor,
+        expert_ids: torch.Tensor,
+    ) -> torch.Tensor:
+        """Contract each route's row with its expert's down projection, in float32.
+
+        Args:
+            rows: Contiguous float8_e4m3fn ``(call.num_tokens, call.top_k, call.ffn_size)``.
+            rows_scale: Contiguous float32, ``call.ffn_size // 128`` a route.
+            weight: Contiguous float8_e4m3fn ``(call.num_experts, call.hidden_size,
+                call.ffn_size)``.
+            weight_scale: Contiguous float32 ``(call.num_experts, call.hidden_size // 128,
+                call.ffn_size // 128)``.
+            expert_ids: Contiguous int32 ``(call.num_tokens, call.top_k)``.
+
+        Returns:
+            A new bfloat16 ``(call.num_tokens, call.top_k, call.hidden_size)``.
+        """
+
+
 class IndexedWeightedReduceFwdInterface(KernelInterface):
     """Each token's routes weighted and summed into one row."""
 
@@ -624,13 +708,17 @@ class IndexedWeightedReduceFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(
-        self, expert_output: torch.Tensor, topk_weights: torch.Tensor, output: torch.Tensor
+        self,
+        expert_output: torch.Tensor,
+        topk_weights: torch.Tensor,
+        output: torch.Tensor,
+        residual: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Reduce the route axis, scaled by ``call.routed_scaling_factor``.
+        """Reduce the route axis, scaled by ``call.routed_scaling_factor``, plus *residual*.
 
         The sum accumulates in float32 and is cast to ``call.dtype`` on the store. *output* is
-        written in place and returned; it must not overlap *expert_output* or
-        *topk_weights*, which the reduction reads while it writes.
+        written in place and returned; it must not overlap *expert_output*, *topk_weights* or
+        *residual*, which the reduction reads while it writes.
 
         Args:
             expert_output: Contiguous ``(call.num_tokens, call.top_k, call.hidden_size)`` in
@@ -638,6 +726,8 @@ class IndexedWeightedReduceFwdInterface(KernelInterface):
             topk_weights: Contiguous ``float32`` ``(call.num_tokens, call.top_k)``.
             output: A contiguous ``(call.num_tokens, call.hidden_size)`` buffer in
                 ``call.dtype``.
+            residual: A contiguous ``(call.num_tokens, call.hidden_size)`` tensor in
+                ``call.dtype``, passed exactly when ``call.has_residual``.
 
         Returns:
             *output*.

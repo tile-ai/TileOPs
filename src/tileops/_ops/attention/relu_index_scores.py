@@ -19,7 +19,8 @@ class ReLUIndexScoresFwdOp(Op):
 
     Each query shares one key head and scores only its window ``[starts, ends)``.
     The inputs remain bfloat16, without quantization; dot products and the head sum
-    accumulate in float32. Slots outside the window, including every slot of an empty
+    accumulate in float32. ``head_weights`` scales each head's rectified product before the
+    sum. Slots outside the window, including every slot of an empty
     or inverted window, are negative infinity. No scale, normalization or top-k is applied.
     Device-resident windows may change between CUDA graph replays at fixed tensor shapes.
     """
@@ -41,7 +42,13 @@ class ReLUIndexScoresFwdOp(Op):
         super().__init__(target=target)
 
     def forward(
-        self, q: torch.Tensor, k: torch.Tensor, starts: torch.Tensor, ends: torch.Tensor
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        starts: torch.Tensor,
+        ends: torch.Tensor,
+        *,
+        head_weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Score each query's visible keys.
 
@@ -50,11 +57,14 @@ class ReLUIndexScoresFwdOp(Op):
             k: Bfloat16 keys [B, N, D], shared by the H query heads.
             starts: Int32 first key positions [B, S], between 0 and N inclusive.
             ends: Int32 exclusive key ends [B, S], between 0 and N inclusive.
+            head_weights: Optional float32 weight of each query head [B, S, H], of either sign.
 
         Returns:
             Float32 scores [B, S, N]; negative infinity outside each window.
         """
         q, k, starts, ends = (x.contiguous() for x in (q, k, starts, ends))
+        if head_weights is not None:
+            head_weights = head_weights.contiguous()
         kernel = self.kernel_for(
             "relu_index_scores",
             lambda: ReLUIndexScoresCall(
@@ -64,6 +74,7 @@ class ReLUIndexScoresFwdOp(Op):
                 heads=q.shape[2],
                 dim=q.shape[3],
                 keys=k.shape[1],
+                weighted=head_weights is not None,
             ),
         )
-        return kernel(q, k, starts, ends)
+        return kernel(q, k, starts, ends, head_weights)

@@ -100,6 +100,18 @@ def _wide_silu(wide, dtype, float16_divide):
     return float16_divide(wide, den)
 
 
+def silu_and_mul(gate, value, dtype, limit):
+    """silu(gate) * value in fp32, for a result rounded to *dtype*; a positive *limit* first
+    clamps the gate to at most it and the value to within plus or minus it, keeping NaN."""
+    g = T.cast(gate, "float32")
+    u = T.cast(value, "float32")
+    if limit > 0:
+        hi = T.cast(limit, "float32")
+        g = T.if_then_else(T.isnan(g), g, T.min(g, hi))
+        u = T.if_then_else(T.isnan(u), u, T.min(T.max(u, -hi), hi))
+    return _wide_silu(g, dtype, quartered_fdiv) * u
+
+
 def _approximate_refusal(call, approximate: str, form: str) -> "str | None":
     """The refusal of a GELU kernel that evaluates *form*, the ``approximate`` it names."""
     if call.approximate != approximate:
@@ -438,13 +450,7 @@ class SiLUAndMulFwdKernel(FusedGatedKernel, SiLUAndMulFwdInterface):
         dtype = self.dtype_str
 
         def fused_op(gate, value, row_scale=None):
-            g = T.cast(gate, "float32")
-            u = T.cast(value, "float32")
-            if limit > 0:
-                hi = T.cast(limit, "float32")
-                g = T.if_then_else(T.isnan(g), g, T.min(g, hi))
-                u = T.if_then_else(T.isnan(u), u, T.min(T.max(u, -hi), hi))
-            product = _wide_silu(g, dtype, quartered_fdiv) * u
+            product = silu_and_mul(gate, value, dtype, limit)
             return product if row_scale is None else product * row_scale
 
         cls = type(self)

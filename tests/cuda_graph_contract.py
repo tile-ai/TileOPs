@@ -40,6 +40,8 @@ QUALIFIED_OPS = frozenset(
         "HyperConnectionPostFwdOp",
         "HyperConnectionPostPreFwdOp",
         "HyperConnectionPreFwdOp",
+        "IndexedExpertDownFP8FwdOp",
+        "IndexedExpertGateUpFP8FwdOp",
         "KDAFwdOp",
         "MergeAttentionStatesFwdOp",
         "MoEGroupedGEMMMXFP4FwdOp",

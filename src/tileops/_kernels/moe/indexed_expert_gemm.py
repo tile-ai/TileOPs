@@ -211,15 +211,12 @@ def _weighted_reduce(
     hidden_size: int,
     dtype: str,
     scaling: float,
+    has_residual: bool,
 ):
     @tilelang.jit(out_idx=[])
     def _kernel(threads: int):
-        @T.prim_func
-        def main(
-            expert_output: T.Tensor((num_tokens, top_k, hidden_size), dtype),
-            topk_weights: T.Tensor((num_tokens, top_k), "float32"),
-            output: T.Tensor((num_tokens, hidden_size), dtype),
-        ):
+        @T.macro
+        def reduce_routes(expert_output, topk_weights, residual, output):
             with T.Kernel(T.ceildiv(num_tokens * hidden_size, threads), threads=threads) as bid:
                 tid = T.get_thread_binding()
                 index = bid * threads + tid
@@ -233,7 +230,33 @@ def _weighted_reduce(
                             T.Cast("float32", expert_output[token, slot, col])
                             * topk_weights[token, slot]
                         )
-                    output[token, col] = T.Cast(dtype, acc[0] * scaling)
+                    if residual is None:
+                        output[token, col] = T.Cast(dtype, acc[0] * scaling)
+                    else:
+                        output[token, col] = T.Cast(
+                            dtype, acc[0] * scaling + T.Cast("float32", residual[token, col])
+                        )
+
+        if has_residual:
+
+            @T.prim_func
+            def residual_main(
+                expert_output: T.Tensor((num_tokens, top_k, hidden_size), dtype),
+                topk_weights: T.Tensor((num_tokens, top_k), "float32"),
+                residual: T.Tensor((num_tokens, hidden_size), dtype),
+                output: T.Tensor((num_tokens, hidden_size), dtype),
+            ):
+                reduce_routes(expert_output, topk_weights, residual, output)
+
+            return residual_main
+
+        @T.prim_func
+        def main(
+            expert_output: T.Tensor((num_tokens, top_k, hidden_size), dtype),
+            topk_weights: T.Tensor((num_tokens, top_k), "float32"),
+            output: T.Tensor((num_tokens, hidden_size), dtype),
+        ):
+            reduce_routes(expert_output, topk_weights, None, output)
 
         return main
 
@@ -381,13 +404,14 @@ class IndexedExpertGEMMTemplate(Kernel):
 
 
 class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
-    """Apply routing weights and reduce route-major expert output to tokens."""
+    """Apply routing weights, reduce route-major expert output to tokens and add the residual."""
 
     supported_archs = [80, 86, 89, 90]
 
     @classmethod
     def entry_for(cls, call: IndexedExpertCall) -> Entry:
-        """One build per token count, route width, hidden width, scale, dtype and device."""
+        """One build per token count, route width, hidden width, scale, residual presence, dtype
+        and device."""
         index = call.device_index
         args = (
             call.num_tokens,
@@ -395,6 +419,7 @@ class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
             call.hidden_size,
             call.dtype,
             call.routed_scaling_factor,
+            call.has_residual,
         )
         return (*args, index), lambda: cls(*args, device_index=index)
 
@@ -405,6 +430,7 @@ class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
         hidden_size: int,
         dtype: torch.dtype,
         scaling: float,
+        has_residual: bool,
         *,
         device_index: int | None = None,
     ) -> None:
@@ -414,7 +440,7 @@ class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
         self.hidden_size = hidden_size
         self.dtype = dtype
         self.kernel = _weighted_reduce(
-            num_tokens, top_k, hidden_size, self.dtype_str, float(scaling)
+            num_tokens, top_k, hidden_size, self.dtype_str, float(scaling), has_residual
         )
         self.init_config()
 
@@ -427,8 +453,14 @@ class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
         expert_output: torch.Tensor,
         topk_weights: torch.Tensor,
         output: torch.Tensor,
+        residual: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        self.program(self._compile)(expert_output, topk_weights, output)
+        inputs = (
+            (expert_output, topk_weights)
+            if residual is None
+            else (expert_output, topk_weights, residual)
+        )
+        self.program(self._compile)(*inputs, output)
         return output
 
 

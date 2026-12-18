@@ -3,7 +3,7 @@
 import torch
 
 from workloads.device import run_device
-from workloads.numerics import Custom
+from workloads.numerics import Custom, Exact, NegativeControl
 from workloads.workload_base import CallWorkload, WorkloadBase
 
 
@@ -21,11 +21,43 @@ class ReLUIndexScoresWorkload(WorkloadBase):
         ends = torch.full((b, s), n, dtype=torch.int32, device=run_device())
         return q, k, starts, ends
 
-    def ref_program(self, q, k, starts, ends):
-        scores = torch.einsum("bshd,bnd->bshn", q.float(), k.float()).relu().sum(dim=2)
+    def ref_program(self, q, k, starts, ends, head_weights=None):
+        scores = torch.einsum("bshd,bnd->bshn", q.float(), k.float()).relu()
+        if head_weights is not None:
+            scores = scores * head_weights[..., None]
+        scores = scores.sum(dim=2)
         columns = torch.arange(k.shape[1], device=k.device)
         live = (columns >= starts[..., None]) & (columns < ends[..., None])
         return scores.masked_fill(~live, float("-inf"))
+
+    def verification(self, q, k, starts, ends, head_weights=None):
+        if head_weights is None:
+            return Exact()
+
+        def validate(got, expected):
+            assert (got.shape, got.dtype, got.device) == (
+                expected.shape,
+                expected.dtype,
+                expected.device,
+            )
+            # Signed weights cancel, so a score near 0 still rounds with its terms' magnitude.
+            # Each side sums D products, weighs them, then sums H heads in float32 in its own
+            # order, within (D + H) roundings of eps / 2 of the absolute terms.
+            gamma = (q.shape[-1] + q.shape[2]) * torch.finfo(torch.float32).eps
+            masked = expected == float("-inf")
+            assert torch.equal(got == float("-inf"), masked)
+            for first in range(0, q.shape[1], 256):
+                rows = slice(first, first + 256)
+                terms = torch.einsum("bshd,bnd->bshn", q[:, rows].float().abs(), k.float().abs())
+                bound = gamma * (terms * head_weights[:, rows, :, None].abs()).sum(dim=2)
+                error = (got[:, rows] - expected[:, rows]).abs()
+                assert (error <= bound).logical_or_(masked[:, rows]).all(), first
+
+        # The unweighted head sum must fail the bound.
+        unweighted = NegativeControl("head-weights-dropped", lambda ref, args: ref(*args[:4]))
+        return Custom(
+            validate, "weighted scores within a float32 summation bound", controls=(unweighted,)
+        )
 
 
 class ReLUIndexScoresCall(CallWorkload, ReLUIndexScoresWorkload):
