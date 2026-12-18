@@ -94,7 +94,7 @@ where = ["src"]
 tileops = ["**/*.h", "**/*.yaml", "py.typed"]
 
 [tool.codespell]
-ignore-words-list = "nd, te, ist, LOD, offen, NotIn, HSA"
+ignore-words-list = "nd, te, ist, LOD, offen, NotIn, HSA, cann"
 skip = [
     "build",
     "dist",

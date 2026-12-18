@@ -20,9 +20,9 @@ sample, every sample is measured again unheld and drained, as nvbench runs a lau
 cannot be held (``exec_tag::sync``). ``block_samples`` records the most samples a block
 then held, 0 for none, and ``l2_flush`` whether the samples were held or drained.
 
-The readings come from CUPTI. Another accelerator is timed with torch's device events,
-which bracket each call: its ``timing`` reads ``events``, and the busy time equals the
-latency.
+The readings come from CUPTI on CUDA and CANN FFTS/STARS hardware traces (``benchmarks.msprof``)
+on Ascend NPU. Another accelerator is timed with torch's device events, which bracket each call:
+its ``timing`` reads ``events``, and the busy time equals the latency.
 
 A kernel belongs to the iteration whose external correlation id it carries, so nothing
 is inferred from timestamps and a kernel shorter than the host overhead around it is
@@ -113,8 +113,12 @@ def bench_device() -> torch.device:
 
 
 def _instrument_for(device: torch.device) -> str:
-    """How a call on *device* is timed: ``cupti`` on CUDA, ``events`` on any other device."""
-    return "cupti" if device.type == "cuda" else "events"
+    """How a call on *device* is timed: ``cupti`` on CUDA, ``msprof`` on NPU, ``events`` elsewhere."""
+    if device.type == "cuda":
+        return "cupti"
+    if device.type == "npu":
+        return "msprof"
+    return "events"
 
 
 def _native_output_suppressor():
@@ -180,7 +184,9 @@ def bench_kernel(
     wrote. It enqueues its work on the current stream, the flush's, which orders the two.
 
     Everything runs on *device*, by default :func:`bench_device`. A CUDA device is timed
-    through CUPTI; any other is timed with device events, which neither attribute kernels
+    through CUPTI and an Ascend NPU through CANN FFTS/STARS hardware traces
+    (``benchmarks.msprof``); both fail closed unless ``allow_events_fallback`` is true.
+    Any other accelerator is timed with device events, which neither attribute kernels
     nor fall back.
 
     ``start_block`` is the ``block_samples`` an earlier reading of the same call on the same
@@ -247,8 +253,25 @@ def _bench_kernel(
     _bench_meta.attribution_retries = None
     _bench_meta.block_samples = None
     _bench_meta.l2_flush = None
+    instrument = _instrument_for(device)
+    on_cuda = instrument == "cupti"
+
+    def _call_raw(_iteration: int = 0):
+        return fn(*args)
+
+    if instrument == "msprof":
+        return _bench_npu(
+            device,
+            _call_raw,
+            dry_run_ms,
+            repeat_ms,
+            max_iters,
+            min_iters,
+            allow_fallback,
+            reset,
+        )
+
     cache = l2_flush_buffer(device)
-    on_cuda = device.type == "cuda"
 
     def _reset_and_flush():
         if reset is not None:
@@ -257,9 +280,6 @@ def _bench_kernel(
             read_sweep(cache)
         else:
             cache.max()
-
-    def _call_raw(_iteration: int = 0):
-        return fn(*args)
 
     if on_cuda:
         # Imported on first use: Triton is needed only where a CUDA device is timed.
@@ -282,7 +302,7 @@ def _bench_kernel(
     n_warmup = _clamp_iters(dry_run_ms / per_iter_ms, max_iters, min_iters)
     n_repeat = _clamp_iters(repeat_ms / per_iter_ms, max_iters, min_iters)
 
-    if _instrument_for(device) == "events":
+    if instrument == "events":
         for _ in range(n_warmup):
             _reset_and_flush()
             _call_raw()
@@ -420,6 +440,94 @@ def _bench_kernel(
     finally:
         # A call that raised while queued behind the blocker must not leave the stream held.
         blocker.unblock()
+
+    torch.accelerator.empty_cache()
+    return samples
+
+
+def _bench_npu(
+    device: torch.device,
+    call_raw: Callable[[int], Any],
+    dry_run_ms: float,
+    repeat_ms: float,
+    max_iters: int,
+    min_iters: int,
+    allow_fallback: bool,
+    reset: Callable[[], None] | None,
+) -> list[Sample]:
+    """Time *call_raw* on an Ascend NPU through CANN FFTS/STARS hardware traces.
+
+    Parallel to the CUDA CUPTI branch: calibrates warm-up and repeat counts over flushed
+    iterations, collects hardware-attributed samples via :func:`benchmarks.msprof.collect_msprof`,
+    and fails closed unless *allow_fallback* permits ``npu-events``.
+    """
+    from benchmarks.msprof import (
+        MsprofAttributionError,
+        MsprofError,
+        collect_msprof,
+        flush_cache,
+    )
+
+    def _calibrate(flush_fn: Callable[[], None]) -> tuple[int, int]:
+        if reset is not None:
+            reset()
+        flush_fn()
+        call_raw(0)
+        torch.accelerator.synchronize()
+        calibration_iters = 3
+        start, end = torch.Event(enable_timing=True), torch.Event(enable_timing=True)
+        start.record()
+        for _ in range(calibration_iters):
+            if reset is not None:
+                reset()
+            flush_fn()
+            call_raw(0)
+        end.record()
+        torch.accelerator.synchronize()
+        per_iter_ms = max(start.elapsed_time(end) / calibration_iters, 1e-6)
+        return (
+            _clamp_iters(dry_run_ms / per_iter_ms, max_iters, min_iters),
+            _clamp_iters(repeat_ms / per_iter_ms, max_iters, min_iters),
+        )
+
+    n_warmup: int | None = None
+    n_repeat: int | None = None
+    try:
+        n_warmup, n_repeat = _calibrate(lambda: flush_cache(device))
+        for _ in range(n_warmup):
+            if reset is not None:
+                reset()
+            flush_cache(device)
+            call_raw(0)
+        torch.accelerator.synchronize()
+        samples, timing_label, flush_label = collect_msprof(call_raw, n_repeat, reset, device)
+        _bench_meta.timing = timing_label
+        _bench_meta.l2_flush = flush_label
+    except (MsprofAttributionError, MsprofError) as exc:
+        if not allow_fallback:
+            raise RuntimeError(
+                f"Ascend msprof profiling failed: {exc}. NPU-events fallback is disabled "
+                "(pass --tileops-allow-events-fallback to allow it), which keeps the run "
+                "from silently mixing two timing methods."
+            ) from exc
+        _bench_meta.timing = "npu-events"
+        _bench_meta.fallback_reason = str(exc)
+        _bench_meta.l2_flush = _L2_FLUSH_OTHER
+        _logger.warning("Ascend msprof timing failed (%s); falling back to NPU events.", exc)
+        cache = l2_flush_buffer(device)
+
+        def _fallback_prepare(_i: int = 0) -> None:
+            if reset is not None:
+                reset()
+            cache.max()
+
+        if n_warmup is None or n_repeat is None:
+            n_warmup, n_repeat = _calibrate(cache.max)
+        for _ in range(n_warmup):
+            _fallback_prepare()
+            call_raw(0)
+        torch.accelerator.synchronize()
+        samples = _event_samples(call_raw, n_repeat, _fallback_prepare)
 
     torch.accelerator.empty_cache()
     return samples

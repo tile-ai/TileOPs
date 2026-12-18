@@ -81,12 +81,13 @@ def setup() -> None:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register whether a benchmark run may time with CUDA events where CUPTI fails."""
+    """Register whether a benchmark run may fall back to device events when profiling fails."""
     parser.addoption(
         "--tileops-allow-events-fallback",
         action="store_true",
-        help="Time a case with CUDA events when CUPTI cannot attribute it, instead of "
-        "failing it. Off by default: the report would mix two timing methods.",
+        help="Time a case with device events when hardware profiling (CUPTI or Ascend msprof) "
+        "cannot attribute it, instead of failing it. Off by default: the report would mix two "
+        "timing methods.",
     )
     parser.addoption(
         "--tileops-verify",
