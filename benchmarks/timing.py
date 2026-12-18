@@ -116,8 +116,8 @@ def _calibrate_iters(
     )
 
 
-# Whether this run may time with CUDA events where CUPTI cannot attribute a phase.
-# The run sets it (``--tileops-allow-events-fallback`` in ``benchmarks/conftest.py``).
+# Whether this run may time with device events where CUPTI or Ascend msprof cannot attribute
+# a phase. The run sets it (``--tileops-allow-events-fallback`` in ``benchmarks/conftest.py``).
 events_fallback_allowed = False
 
 

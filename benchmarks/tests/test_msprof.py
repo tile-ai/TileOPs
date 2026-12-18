@@ -463,54 +463,149 @@ def test_parse_isolated_window_respects_count_copies_for_ffts_and_stars_dma(tmp_
     )
 
 
+class _FakeProfIf:
+    def __init__(self, prof_path: Path):
+        self.prof_path = str(prof_path)
+
+
+class _RecordingProfiler:
+    """In-memory profiler harness that writes synthetic FFTS traces for kernels launched inside it."""
+
+    def __init__(self):
+        self.active = False
+        self.events: list[str] = []
+        self._captured: list[tuple[str, int, int]] = []
+        self._tick = 1_000
+
+    def emit(self, name: str, duration_ticks: int) -> None:
+        if not self.active:
+            return
+        start = self._tick
+        end = start + duration_ticks
+        self._tick = end + 1_000
+        self._captured.append((name, start, end))
+
+    def make(self, _npu, work_dir: Path):
+        harness = self
+
+        class _Session:
+            def __init__(self):
+                self.prof_if = _FakeProfIf(work_dir)
+
+            def __enter__(self):
+                harness.active = True
+                harness._captured.clear()
+                harness.events.append("prof_enter")
+                return self
+
+            def step(self) -> None:
+                names = {
+                    idx: (0, name) for idx, (name, _, _) in enumerate(harness._captured, start=1)
+                }
+                ffts = [
+                    (idx, 0, "AIV", 10, start_ticks, end_ticks)
+                    for idx, (_, start_ticks, end_ticks) in enumerate(harness._captured, start=1)
+                ]
+                _write_trace(work_dir, names=names, ffts_records=ffts)
+
+            def __exit__(self, *_exc):
+                harness.active = False
+                harness.events.append("prof_exit")
+
+        return _Session()
+
+
+def test_collect_session_brackets_repeats_and_excludes_reset_kernels(monkeypatch):
+    """Single-session capture runs reset before each flush marker so reset kernels stay excluded."""
+    harness = _RecordingProfiler()
+
+    def flush_launch(_buf) -> None:
+        harness.events.append("flush")
+        harness.emit(_MARKER_NAME, 1_000)
+
+    def end_launch(_buf) -> None:
+        harness.events.append("end_marker")
+        harness.emit(_MARKER_NAME, 500)
+
+    monkeypatch.setattr(msprof, "get_flush_kernel", lambda _dev: (flush_launch, None))
+    monkeypatch.setattr(msprof, "_get_end_marker", lambda _dev: (end_launch, None))
+    monkeypatch.setattr(msprof, "_make_profiler", harness.make)
+    monkeypatch.setattr(torch.accelerator, "synchronize", lambda: None)
+
+    def reset_kernel() -> None:
+        harness.events.append("reset")
+        harness.emit("ResetFill_high_performance_1", 500)
+
+    def timed_call(i: int) -> None:
+        harness.events.append(f"run:{i}")
+        harness.emit("TensorMove_stage_high_performance_2", 2_000)
+        harness.emit("Mul_op_high_performance_8", 3_000 + i * 1_000)
+
+    fake_npu = type("_Dev", (), {"type": "npu", "index": 0})()
+    left_out = msprof._collect_session(
+        object(), timed_call, 2, reset_kernel, fake_npu, count_copies=False
+    )
+    assert left_out == [
+        Sample(
+            device_busy_ms=pytest.approx(0.003),
+            latency_ms=pytest.approx(0.003),
+            n_kernels=1,
+            uncounted_copy_ms=pytest.approx(0.002),
+        ),
+        Sample(
+            device_busy_ms=pytest.approx(0.004),
+            latency_ms=pytest.approx(0.004),
+            n_kernels=1,
+            uncounted_copy_ms=pytest.approx(0.002),
+        ),
+    ]
+    assert harness.events == [
+        "end_marker",
+        "prof_enter",
+        "reset",
+        "flush",
+        "run:0",
+        "end_marker",
+        "reset",
+        "flush",
+        "run:1",
+        "end_marker",
+        "prof_exit",
+    ]
+
+    counted = msprof._collect_session(
+        object(), timed_call, 2, reset_kernel, fake_npu, count_copies=True
+    )
+    assert counted == [
+        Sample(
+            device_busy_ms=pytest.approx(0.005),
+            latency_ms=pytest.approx(0.006),
+            n_kernels=2,
+            uncounted_copy_ms=0.0,
+        ),
+        Sample(
+            device_busy_ms=pytest.approx(0.006),
+            latency_ms=pytest.approx(0.007),
+            n_kernels=2,
+            uncounted_copy_ms=0.0,
+        ),
+    ]
+
+
 def test_collect_isolated_preserves_timed_kernel_matching_reset_kernel_name(monkeypatch):
     """Isolated capture runs reset outside the profiler, so matching timed kernels stay counted."""
-    events: list[str] = []
-    in_profiler = False
-    captured_kernels: list[tuple[str, int, int]] = []
-
-    class _FakeProfIf:
-        def __init__(self, prof_path: Path):
-            self.prof_path = str(prof_path)
-
-    class _FakeProfiler:
-        def __init__(self, work_dir: Path):
-            self._work_dir = work_dir
-            self.prof_if = _FakeProfIf(work_dir)
-
-        def __enter__(self):
-            nonlocal in_profiler
-            in_profiler = True
-            captured_kernels.clear()
-            events.append("prof_enter")
-            return self
-
-        def step(self) -> None:
-            names = {idx: (0, name) for idx, (name, _, _) in enumerate(captured_kernels, start=1)}
-            ffts = [
-                (idx, 0, "AIV", 10, start_ns, end_ns)
-                for idx, (_, start_ns, end_ns) in enumerate(captured_kernels, start=1)
-            ]
-            _write_trace(self._work_dir, names=names, ffts_records=ffts)
-
-        def __exit__(self, *_exc):
-            nonlocal in_profiler
-            in_profiler = False
-            events.append("prof_exit")
-
+    harness = _RecordingProfiler()
     monkeypatch.setattr(msprof, "get_flush_kernel", lambda _dev: (lambda _buf: None, None))
-    monkeypatch.setattr(msprof, "_make_profiler", lambda _npu, work_dir: _FakeProfiler(work_dir))
+    monkeypatch.setattr(msprof, "_make_profiler", harness.make)
     monkeypatch.setattr(torch.accelerator, "synchronize", lambda: None)
 
     def reset_with_copy() -> None:
-        events.append("reset")
-        if in_profiler:
-            captured_kernels.append(("TensorMove_shared_high_performance_2", 100, 200))
+        harness.events.append("reset")
+        harness.emit("TensorMove_shared_high_performance_2", 100)
 
     def timed_with_same_copy(_i: int) -> None:
-        events.append("run")
-        if in_profiler:
-            captured_kernels.append(("TensorMove_shared_high_performance_2", 1_000, 4_000))
+        harness.events.append("run")
+        harness.emit("TensorMove_shared_high_performance_2", 3_000)
 
     fake_npu = type("_Dev", (), {"type": "npu", "index": 0})()
     samples = msprof._collect_isolated(
@@ -520,7 +615,7 @@ def test_collect_isolated_preserves_timed_kernel_matching_reset_kernel_name(monk
         Sample(device_busy_ms=pytest.approx(0.003), latency_ms=pytest.approx(0.003), n_kernels=1),
         Sample(device_busy_ms=pytest.approx(0.003), latency_ms=pytest.approx(0.003), n_kernels=1),
     ]
-    assert events == [
+    assert harness.events == [
         "reset",
         "prof_enter",
         "run",
@@ -533,12 +628,10 @@ def test_collect_isolated_preserves_timed_kernel_matching_reset_kernel_name(monk
 
     # Also verify a non-copy kernel sharing a name with reset() stays counted with count_copies=False.
     def reset_with_compute() -> None:
-        if in_profiler:
-            captured_kernels.append(("Fill_shared_high_performance_1", 100, 200))
+        harness.emit("Fill_shared_high_performance_1", 100)
 
     def timed_with_same_compute(_i: int) -> None:
-        if in_profiler:
-            captured_kernels.append(("Fill_shared_high_performance_1", 2_000, 7_000))
+        harness.emit("Fill_shared_high_performance_1", 5_000)
 
     compute_samples = msprof._collect_isolated(
         object(), timed_with_same_compute, 1, reset_with_compute, fake_npu, count_copies=False
