@@ -165,10 +165,10 @@ def wgmma_128xn_k64(
     of two 64-column atoms in the 128-byte swizzle; an MN-major B stage is 64 x ``b_width`` of
     64-column atoms in the 128-byte swizzle, or of 32-column atoms in the 64-byte swizzle when
     ``b_width`` is not a multiple of 64; the WGMMA reads its first ``n`` columns."""
-    b64 = b_mn and b_width % 64 != 0
+    b_swizzle64 = b_mn and b_width % 64 != 0
     # Descriptor steps per 16 of K, in 16-byte units.
     a_step = 128 if a_mn else 2
-    b_step = (64 if b64 else 128) if b_mn else 2
+    b_step = (64 if b_swizzle64 else 128) if b_mn else 2
     with T.sblock("wgmma_128xn_k64"):
         T.reads()
         T.writes()
@@ -177,7 +177,11 @@ def wgmma_128xn_k64(
         desc_b = T.alloc_wgmma_desc()
         T.initialize_wgmma_descriptor(desc_a, a, 1, 0 if a_mn else 1, 64)
         T.initialize_wgmma_descriptor(
-            desc_b, b, 2 if b64 else 1, (256 if b64 else 512) if b_mn else 1, 32 if b64 else 64
+            desc_b,
+            b,
+            2 if b_swizzle64 else 1,
+            (256 if b_swizzle64 else 512) if b_mn else 1,
+            32 if b_swizzle64 else 64,
         )
         T.warpgroup_fence_operand(lo, num_regs=n // 2)
         T.warpgroup_fence_operand(hi, num_regs=n // 2)
@@ -251,19 +255,19 @@ def add_bias_64xn(acc, bias, n: int, start, limit, by_row: bool):
     tx = T.get_thread_binding()
     T.assume(start >= 0)
     if by_row:
-        r = start + 16 * (tx // 32 % 4) + tx % 32 // 4
-        upper = T.cast(bias[T.min(r, limit - 1)], "float32")
-        lower = T.cast(bias[T.min(r + 8, limit - 1)], "float32")
+        row = start + 16 * (tx // 32 % 4) + tx % 32 // 4
+        upper = T.cast(bias[T.min(row, limit - 1)], "float32")
+        lower = T.cast(bias[T.min(row + 8, limit - 1)], "float32")
         for g in T.unroll(n // 8):
             regs[4 * g] += upper
             regs[4 * g + 1] += upper
             regs[4 * g + 2] += lower
             regs[4 * g + 3] += lower
     else:
-        c = start + 2 * (tx % 4)
+        col = start + 2 * (tx % 4)
         for g in T.unroll(n // 8):
-            even = T.cast(bias[T.min(c + 8 * g, limit - 1)], "float32")
-            odd = T.cast(bias[T.min(c + 8 * g + 1, limit - 1)], "float32")
+            even = T.cast(bias[T.min(col + 8 * g, limit - 1)], "float32")
+            odd = T.cast(bias[T.min(col + 8 * g + 1, limit - 1)], "float32")
             regs[4 * g] += even
             regs[4 * g + 1] += odd
             regs[4 * g + 2] += even

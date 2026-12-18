@@ -46,7 +46,6 @@ COOP2_SWAP_STAGING = (2, 32, 64)
 # The deepest coop2_swap ring; only a ring this deep hides mixed-width tiles, and a
 # shallower one takes its own score factor.
 _COOP2_SWAP_FULL_RING = 4
-# The basic tile widths; ``_fill_cand`` offers only a width outside them.
 _BASIC_WIDTHS = (64, 128, 192, 256)
 
 
@@ -130,16 +129,12 @@ class _Calibration:
     tiny_m: _TinyMCalibration
     stream: _StreamCalibration
 
-    def factor(self, structure: str) -> float:
-        return dict(self.structure_factor)[structure]
-
 
 def _calibration(calibration: str | None) -> _Calibration | None:
     """The calibration measured on the board keyed *calibration*, or ``None`` for a board
     without one."""
-    # One entry per board the scorer has been calibrated on, by its calibration key
-    # (``tileops._utils.calibration_key``). A board absent here is not ranked; see
-    # :func:`best_config`.
+    # By calibration key (``tileops._utils.calibration_key``); a board absent here is not
+    # ranked.
     calibrations = {
         "h200": _Calibration(
             l1_tbps=6.93,
@@ -190,36 +185,36 @@ class _Cand:
     one_wave: bool = False
 
     def to_config(self) -> dict:
+        # The config keys each structure's launch reads; a fill tile is a cluster launch
+        # without a panel swizzle (its panel_size is 0).
+        basic_keys = ("block_m", "block_n", "block_k", "num_stages", "panel_size", "split_k")
+        config_keys = {
+            "basic": basic_keys,
+            "splitk": basic_keys,
+            "fill": (*basic_keys, "cluster_m"),
+            "pair": (*basic_keys, "cluster_k"),
+            "simple": (
+                "block_m",
+                "block_n",
+                "block_k",
+                "num_stages",
+                "threads",
+                "panel_size",
+                "cluster_m",
+            ),
+            "coop2": ("block_n", "block_k", "num_stages", "stage_n"),
+            "coop2s": ("block_n", "block_k", "num_stages"),
+            "coop2_swap": ("block_n", "num_stages"),
+            "stream": ("block_k", "num_stages", "blocks"),
+            "coop2_splitk": ("block_n", "block_k", "num_stages", "split_k"),
+        }
         fields = asdict(self) | {"threads": 128}
         flag = {} if self.structure in _UNFLAGGED else {self.structure: True}
-        return flag | {key: fields[key] for key in _CONFIG_KEYS[self.structure]}
+        return flag | {key: fields[key] for key in config_keys[self.structure]}
 
 
 # The structures the basic or split-K launch path runs, which carry no structure flag.
 _UNFLAGGED = ("basic", "splitk", "fill", "pair")
-# The config keys each structure's launch reads; a fill tile is a cluster launch without a
-# panel swizzle (its panel_size is 0).
-_BASIC_KEYS = ("block_m", "block_n", "block_k", "num_stages", "panel_size", "split_k")
-_CONFIG_KEYS = {
-    "basic": _BASIC_KEYS,
-    "splitk": _BASIC_KEYS,
-    "fill": (*_BASIC_KEYS, "cluster_m"),
-    "pair": (*_BASIC_KEYS, "cluster_k"),
-    "simple": (
-        "block_m",
-        "block_n",
-        "block_k",
-        "num_stages",
-        "threads",
-        "panel_size",
-        "cluster_m",
-    ),
-    "coop2": ("block_n", "block_k", "num_stages", "stage_n"),
-    "coop2s": ("block_n", "block_k", "num_stages"),
-    "coop2_swap": ("block_n", "num_stages"),
-    "stream": ("block_k", "num_stages", "blocks"),
-    "coop2_splitk": ("block_n", "block_k", "num_stages", "split_k"),
-}
 
 
 def _enumerate(
@@ -232,15 +227,6 @@ def _enumerate(
     # Ring caps below the SMEM budget. Basic and split-K tiles take the deepest ring the
     # SMEM holds; the one-wave 64x192 basic tile sets its own ring below.
     ns_cap = {"simple": 4, "coop2": 4, "coop2_splitk": 4}
-
-    def _strip_width(bm: int, bn: int, sm_count: int) -> int:
-        """The panel width ``g`` minimizing the resident-CTA footprint
-        ``g*bm + ceil(SMs/g)*bn``."""
-        return min((4, 8, 10, 16), key=lambda g: g * bm + math.ceil(sm_count / g) * bn)
-
-    def _ns_basic(bm: int, bn: int, bk: int) -> int:
-        ring = (bm + bn) * bk * 2
-        return _ring_budget(bm * bn * out_bytes, bn) // ring
 
     def _coop2_ns_sn(bn: int, bk: int, exposed: bool, deep: bool):
         """The deepest ring the SMEM budget allows, under ``ns_cap`` unless *deep*, and its
@@ -267,11 +253,6 @@ def _enumerate(
             return None
         return best[0], (0 if best[-1] == bn else best[-1])
 
-    def _stage_rule_ok(bm: int, bn: int, ns: int) -> bool:
-        if ns < 3:
-            return False
-        return not (bm * bn < 128 * 192 and ns < 4)
-
     nt = (not trans_a) and trans_b
     out = []
 
@@ -290,20 +271,30 @@ def _enumerate(
             if one_wave_192:
                 # Offered only where that ring fits beside the output staging tile.
                 bk, ns = (128, 3) if nt else (64, 5)
-                rings = [(bk, ns)] if _ns_basic(bm, bn, bk) >= ns else []
+                deepest = _ring_budget(bm * bn * out_bytes, bn) // ((bm + bn) * bk * 2)
+                rings = [(bk, ns)] if deepest >= ns else []
             else:
-                rings = [(bk, _ns_basic(bm, bn, bk)) for bk in (32, 64, 128)]
+                rings = [
+                    (bk, _ring_budget(bm * bn * out_bytes, bn) // ((bm + bn) * bk * 2))
+                    for bk in (32, 64, 128)
+                ]
             for bk, ns in rings:
-                if not (one_wave_192 or _stage_rule_ok(bm, bn, ns)):
+                # A ring takes three stages, four below a 128 x 192 tile.
+                if not one_wave_192 and (ns < 3 or (bm * bn < 128 * 192 and ns < 4)):
                     continue
-                ps = _strip_width(bm, bn, sm_count)
-                out.append(_Cand("basic", bm, bn, bk, ns, panel_size=ps))
+                # The panel width minimizing the resident-CTA footprint g*bm + ceil(SMs/g)*bn.
+                panel_size = min(
+                    (4, 8, 10, 16), key=lambda g: g * bm + math.ceil(sm_count / g) * bn
+                )
+                out.append(_Cand("basic", bm, bn, bk, ns, panel_size=panel_size))
                 if one_wave_192:
                     continue
                 k_iters = math.ceil(k / bk)
                 for sk in (2, 4, 8):
                     if k_iters % sk == 0 and k_iters // sk >= 4:
-                        out.append(_Cand("splitk", bm, bn, bk, ns, split_k=sk, panel_size=ps))
+                        out.append(
+                            _Cand("splitk", bm, bn, bk, ns, split_k=sk, panel_size=panel_size)
+                        )
 
     nn_tiles = (m // 128) * (n // 64)
     if (
@@ -323,7 +314,9 @@ def _enumerate(
         for bn in (64, 128, 192, 256):
             if n % bn:
                 continue
-            ns = min(ns_cap["simple"], _ns_basic(64, bn, 128))
+            ns = min(
+                ns_cap["simple"], _ring_budget(64 * bn * out_bytes, bn) // ((64 + bn) * 128 * 2)
+            )
             if ns >= 3:
                 out.append(
                     _Cand(
@@ -357,14 +350,14 @@ def _enumerate(
             # One tile a CTA leaves the epilogue unhidden; a float32 one with 16-byte rows goes
             # through the TMA store.
             exposed = mn_tiles <= sm_count and out_bytes == 4 and n * out_bytes % 16 == 0
-            # A one-wave 128-wide coop2 tile beats the basic tile only on a ring at least as
-            # deep, so it takes the deepest ring the SMEM holds (see ``score``).
+            # A one-wave 128-wide coop2 tile takes the deepest ring the SMEM holds (see
+            # ``score``).
             deep = bn == one_wave == 128 and rows > 1 and n > bn
-            d = _coop2_ns_sn(bn, bk, exposed, deep)
-            if d is None:
+            coop2_ring = _coop2_ns_sn(bn, bk, exposed, deep)
+            if coop2_ring is None:
                 continue
-            ns, sn = d
-            if not _stage_rule_ok(128, bn, ns):
+            ns, sn = coop2_ring
+            if ns < 3 or (bn < 192 and ns < 4):
                 continue
             coop2_ok = bn == 256 or (nt and bn in (176, 192))
             # A width that does not divide 256 is one WGMMA only over 64-wide K steps.
@@ -455,29 +448,11 @@ def _fill_cand(m: int, n: int, k: int, sm_count: int, out_bytes: int = 2) -> _Ca
     width = next((w for w in range(16, 257, 8) if m_tiles * -(-n // w) <= sm_count), None)
     if width is None or width in _BASIC_WIDTHS:
         return None
-    # A stage's A and B tiles; the output staging tile.
     stage = (64 + width) * 64 * 2
     ns = min(-(-k // 64), _ring_budget(64 * width * out_bytes, width) // stage)
     if m_tiles == 1:
         ns = 1 << (ns.bit_length() - 1)
     return _Cand("fill", 64, width, 64, ns, panel_size=0, cluster_m=m_tiles)
-
-
-def _tile_fill(m: int, n: int, block_n: int, sm_count: int) -> float:
-    """Share of the tensor-core time 128 x ``block_n`` tiles spend on output elements.
-
-    The grid runs ``ceil(tiles / sm_count)`` full waves; a partial last wave and the
-    columns an N tail tile computes past ``n`` are both lost.
-    """
-    tiles = math.ceil(m / 128) * math.ceil(n / block_n)
-    return m * n / (math.ceil(tiles / sm_count) * sm_count * 128 * block_n)
-
-
-def _pingpong_runs(m: int, n: int, k: int) -> bool:
-    """Whether the selector may run ping-pong on an NT call: 4 row tiles and 8 K steps or more,
-    the range its ping-pong widths are chosen over, and 16-byte output rows for the kernel's
-    TMA epilogue store."""
-    return math.ceil(k / 64) >= 8 and math.ceil(m / 128) >= 4 and n % 8 == 0
 
 
 def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) -> dict | None:
@@ -489,13 +464,21 @@ def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) 
     """
     k_steps = math.ceil(k / 64)
     rows = math.ceil(m / 128)
-    if not _pingpong_runs(m, n, k) or (rows < 8 and k % 64):
+    # Ping-pong runs from 4 row tiles and 8 K steps, the range its widths are chosen over, on
+    # 16-byte output rows for its TMA epilogue store.
+    if k_steps < 8 or rows < 4 or n % 8 or (rows < 8 and k % 64):
         return None
-    width = max((176, 192), key=lambda bn: (_tile_fill(m, n, bn, sm_count), bn))
+    # The share of the tensor-core time 128 x block_n tiles spend on output elements: the grid
+    # runs whole waves, so a partial last wave and an N tail tile's columns past n are lost.
+    fills = {}
+    for block_n in (176, 192, coop2_block_n):
+        tiles = rows * math.ceil(n / block_n)
+        fills[block_n] = m * n / (math.ceil(tiles / sm_count) * sm_count * 128 * block_n)
+    width = max((176, 192), key=lambda bn: (fills[bn], bn))
     wider_margin = {176: 0.01, 192: 0.05}[width]
     margin = 0.0 if k_steps <= 64 or width == coop2_block_n else wider_margin
-    fill = _tile_fill(m, n, width, sm_count)
-    coop2_fill = _tile_fill(m, n, coop2_block_n, sm_count)
+    fill = fills[width]
+    coop2_fill = fills[coop2_block_n]
     if fill < coop2_fill + margin or (rows < 8 and fill <= coop2_fill):
         return None
     # Widest chunk dividing the tile in 16-byte TMA rows that keeps 192 unspilled.
@@ -509,19 +492,6 @@ def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) 
         "stage_n": stage_n,
         "epi_bufs": 2 if width == 176 else 1,
     }
-
-
-def _narrow_widths(cfg: dict, n: int) -> tuple:
-    """The narrow tile widths a ping-pong or coop2 config's kernel runs, or ().
-
-    Each is one WGMMA per 16 of K; a ping-pong width is whole epilogue
-    chunks, and coop2 narrow tiles need TMA-addressable (16-byte) output rows.
-    """
-    if cfg.get("pingpong"):
-        return tuple(w for w in (160, 144) if w < cfg["block_n"] and w % cfg["stage_n"] == 0)
-    if cfg.get("coop2") and cfg["block_n"] == 256 and cfg["block_k"] == 64 and n % 8 == 0:
-        return (240,) if (cfg.get("stage_n") or 256) <= 240 else ()
-    return ()
 
 
 def _busiest_cta(wide: int, narrow: int, block_n: int, narrow_n: int, sm_count: int) -> int:
@@ -718,49 +688,49 @@ def two_row_gemv_wins(n: int, k: int, sm_count: int, calibration: str | None) ->
 
 
 def _score_us(
-    cd: _Cand, m: int, n: int, k: int, sm_count: int, cal: _Calibration, out_bytes: int = 2
+    cand: _Cand, m: int, n: int, k: int, sm_count: int, cal: _Calibration, out_bytes: int = 2
 ) -> float:
     """Predicted microseconds of a call whose output elements take *out_bytes*; only the
     relative ordering is meaningful."""
-    if cd.structure == "stream":
+    if cand.structure == "stream":
         # The time the grid streams B, at a rate growing with its CTAs up to the DRAM's.
-        ctas = math.ceil(math.ceil(n / cd.block_m) / cd.blocks)
+        ctas = math.ceil(math.ceil(n / cand.block_m) / cand.blocks)
         rate = min(ctas * cal.stream.cta_gbps * 1e3, cal.stream.dram_tbps * 1e6)
         return n * k * 2 / rate
-    if cd.structure == "coop2_swap":
+    if cand.structure == "coop2_swap":
         m, n = n, m
     # The CTAs a tile's K steps are split over: a split-K grid's, or a pair's.
-    bm, bn, sk = cd.block_m, cd.block_n, cd.split_k * cd.cluster_k
+    bm, bn, sk = cand.block_m, cand.block_n, cand.split_k * cand.cluster_k
     elem, elem_out = 2, out_bytes
     num_blocks = math.ceil(m / bm) * math.ceil(n / bn) * sk
     num_waves = math.ceil(num_blocks / sm_count)
     wave_eff = num_blocks / (num_waves * sm_count)
     k_exp = k / sk
-    ws = 4 if sk > 1 else elem_out
+    c_elem_bytes = 4 if sk > 1 else elem_out
 
     # The operands cross L2 and L1 once each.
     ab_bytes = k_exp * (bm + bn) * elem
-    l1_tc = k_exp * (max(64, bm) + bn) * elem + bm * bn * ws
-    cd_bytes = bm * bn * ws
+    l1_tc = k_exp * (max(64, bm) + bn) * elem + bm * bn * c_elem_bytes
+    cd_bytes = bm * bn * c_elem_bytes
 
     l2_us = (ab_bytes + cd_bytes) * num_blocks / (cal.l2_tbps * 1e6)
     l1_us = (ab_bytes + l1_tc + cd_bytes) * num_blocks / (cal.l1_tbps * 1e6)
     tc_us = 2.0 * m * n * k / (cal.tensor_core_tflops * 1e6)
-    issue_us = (k_exp / cd.block_k) * num_waves * cal.issue_ns * 1e-3
+    issue_us = (k_exp / cand.block_k) * num_waves * cal.issue_ns * 1e-3
 
     us = max(tc_us, l1_us, l2_us) / wave_eff + issue_us
-    if cd.split_k > 1:
+    if cand.split_k > 1:
         red_bytes = sk * m * n * 4 + m * n * elem_out
         us += red_bytes / (cal.reduce_tbps * 1e6)
-    # A 3-stage swap ring takes its own factor: it scores fewer bytes and K steps than a
-    # 4-stage one but runs no faster per FLOP.
-    if cd.structure == "coop2_swap" and cd.num_stages < _COOP2_SWAP_FULL_RING:
-        return us * cal.factor("coop2_swap_3stage")
+    # A swap ring below full depth takes its own factor: the byte and K-step terms undercount
+    # its time.
+    if cand.structure == "coop2_swap" and cand.num_stages < _COOP2_SWAP_FULL_RING:
+        return us * dict(cal.structure_factor)["coop2_swap_3stage"]
     # A one-M-tile fill grid has no cluster and the whole of each SM's B stream; see
     # ``_fill_cand``.
-    if cd.structure == "fill" and cd.cluster_m == 1:
-        return us * cal.factor("fill_one")
-    return us * cal.factor(cd.structure)
+    if cand.structure == "fill" and cand.cluster_m == 1:
+        return us * dict(cal.structure_factor)["fill_one"]
+    return us * dict(cal.structure_factor)[cand.structure]
 
 
 @functools.lru_cache(maxsize=512)  # lint: target-cache allow: facts are arguments
@@ -790,11 +760,6 @@ def _best_config_cached(
     def score(c: _Cand) -> tuple:
         return _score_us(c, m, n, k, sm_count, cal, out_bytes), -c.block_k, -c.num_stages
 
-    def padded(c: _Cand) -> int:
-        """Output elements the grid of *c* computes, rows and columns past ``m`` and ``n``
-        included."""
-        return math.ceil(m / c.block_m) * c.block_m * math.ceil(n / c.block_n) * c.block_n
-
     best = min(cands, key=score)
     # On a loaded grid, a last tile along the output's shorter side that TMA mostly fills with
     # zeros slows the call while such tiles are a large share of it; the tied transpose, lying
@@ -810,13 +775,18 @@ def _best_config_cached(
     ):
         cost = score(best)[0]
         transpose = (best.block_n, best.block_m, best.block_k, best.num_stages, best.split_k)
+        # Output elements a grid computes, rows and columns past m and n included.
+        best_padded = (
+            math.ceil(m / best.block_m) * best.block_m * math.ceil(n / best.block_n) * best.block_n
+        )
         best = next(
             (
                 c
                 for c in cands
                 if c.structure == best.structure
                 and (c.block_m, c.block_n, c.block_k, c.num_stages, c.split_k) == transpose
-                and padded(c) < padded(best)
+                and math.ceil(m / c.block_m) * c.block_m * math.ceil(n / c.block_n) * c.block_n
+                < best_padded
                 # Tied scores can differ in the last bits: they round in another order.
                 and math.isclose(score(c)[0], cost, rel_tol=1e-12)
             ),
@@ -834,10 +804,24 @@ def _best_config_cached(
         cfg["group_size_m"] = _group_size_m(m, n, k, cfg["block_n"], l2_bytes)
         # Under 16 K steps a tile's fixed cost outweighs the columns narrow tiles save.
         if nt and math.ceil(k / cfg["block_k"]) >= 16:
-            cfg |= _narrow_tiles(
-                m, n, cfg["block_n"], _narrow_widths(cfg, n), cfg["group_size_m"], sm_count
-            )
-        if cfg.get("coop2") and nt and _pingpong_runs(m, n, k):
+            # Each narrow width is one WGMMA per 16 of K; a ping-pong width is whole epilogue
+            # chunks, and coop2 narrow tiles need 16-byte output rows.
+            if cfg.get("pingpong"):
+                widths = tuple(
+                    w for w in (160, 144) if w < cfg["block_n"] and w % cfg["stage_n"] == 0
+                )
+            elif cfg.get("coop2") and cfg["block_n"] == 256 and cfg["block_k"] == 64 and n % 8 == 0:
+                widths = (240,) if (cfg.get("stage_n") or 256) <= 240 else ()
+            else:
+                widths = ()
+            cfg |= _narrow_tiles(m, n, cfg["block_n"], widths, cfg["group_size_m"], sm_count)
+        if (
+            cfg.get("coop2")
+            and nt
+            and math.ceil(k / 64) >= 8
+            and math.ceil(m / 128) >= 4
+            and n % 8 == 0
+        ):
             # Ping-pong exposes only the last wave's epilogue, but its 128-wide tile moves more
             # L2 and shared-memory bytes per FLOP, so at the power cap it runs a lower SM clock;
             # clock_loss covers that clock in the busiest CTA's columns.
@@ -920,8 +904,7 @@ def gemv_unrolled(aligned: bool, slices: int) -> bool:
 def _reduce_threads(k: int) -> int:
     """The lanes whose reduction fixes the bits of a row of ``k`` values, on the ring and in
     registers alike: 64 over rows of 12288 values or more, 256 from 6144, else 128.
-    ``_short_row_config`` runs a short row over fewer, dropping lanes that would only add
-    zeros."""
+    ``gemv_config`` runs a short row over fewer, dropping lanes that would only add zeros."""
     return 64 if k >= 12288 else 256 if k >= 6144 else 128
 
 
@@ -934,24 +917,6 @@ def _ring_config(k: int) -> dict:
     return {"block_n": 1, "reduce_threads": reduce_threads, "num_stages": 4}
 
 
-def _short_row_config(k: int) -> dict | None:
-    """The staged ring's config for one-row bands whose rows of ``k`` values are whole 8-value
-    vectors that fewer lanes than ``_reduce_threads`` cover in one pass: those lanes, rounded up
-    to a power of two, and as many rows as fill a 128-thread block. The lanes past a row add
-    zeros to the reduction, so dropping them keeps every row's bits; ``None`` where the full
-    ring's lanes are all needed."""
-    lanes = 1 << (k // 8 - 1).bit_length() if k % 8 == 0 else 0
-    if not lanes or lanes >= _reduce_threads(k):
-        return None
-    return {"block_n": 128 // lanes, "reduce_threads": lanes, "num_stages": 4}
-
-
-def _two_rows_a_warp_from(k: int) -> int:
-    """Rows an SM from which odd rows of ``k`` values go two to a warp, where the ring keeps
-    them from 2 rows an SM up to this below the two-row ring: 8 there, else 12."""
-    return 8 if _ring_config(k)["block_n"] == 2 else 12
-
-
 def gemv_ring_copies(k: int) -> bool:
     """Whether the staged ring can copy one-row bands of ``k`` values: its two-row blocks
     cannot copy odd rows, whose 2-byte width no asynchronous copy takes."""
@@ -959,7 +924,7 @@ def gemv_ring_copies(k: int) -> bool:
 
 
 # Blocks an SM holds of the unbounded bfloat16 ``_gemv_row_kernel`` build that splits a row of
-# 64 reducing lanes over two warps; gemv_registers and _one_warp_rows rank grids by it.
+# 64 reducing lanes over two warps.
 _SPLIT_ROW_BLOCKS = 12
 
 
@@ -970,10 +935,10 @@ def gemv_registers(n: int, k: int, sm_count: int, dtype: str) -> bool:
     if k <= 4096:
         return False
     if k % 2:
-        # The ring keeps odd rows it can copy from 2 rows an SM until they go two to a warp.
-        return not gemv_ring_copies(k) or not (
-            2 * sm_count < n < _two_rows_a_warp_from(k) * sm_count
-        )
+        # The ring keeps odd rows it can copy from 2 rows an SM until they go two to a warp:
+        # 8 rows an SM below the two-row ring, else 12.
+        two_rows_a_warp_from = 8 if _ring_config(k)["block_n"] == 2 else 12
+        return not gemv_ring_copies(k) or not (2 * sm_count < n < two_rows_a_warp_from * sm_count)
     stage = _reduce_threads(k) * 8
     # The ring keeps rows it copies 8 bytes or more at a time past the split row's unroll limit.
     if k % 4 == 0 and not gemv_unrolled(True, -(-k // stage)):
@@ -987,64 +952,54 @@ def gemv_registers(n: int, k: int, sm_count: int, dtype: str) -> bool:
     return not _SPLIT_ROW_BLOCKS * sm_count < n <= 9 * _ring_config(k)["block_n"] * sm_count
 
 
-def _one_warp_row_config() -> dict:
-    """The one-row band's register-body config that reads one row a block over 64 reducing
-    lanes in one warp, at bursts of 32 slices; a fresh dict per call."""
-    return {"reduce_threads": 64, "warps": 1, "rows": 1, "depth": 32, "split": 1}
-
-
 def gemv_row_bound(reduce_threads: int, warps: int, rows: int, depth: int, split: int) -> int:
     """Blocks an SM a ``_gemv_row_kernel`` build asks ptxas for (``__launch_bounds__``), or 0.
 
-    The ``_one_warp_row_config`` build asks for 20, the blocks an SM holds of its unbounded
-    bfloat16 build, which ``_one_warp_rows`` ranks it by. The bound keeps that residency should
-    the build's registers grow; unbounded, its float16 build takes more registers and an SM
-    holds fewer.
+    The one-warp row build (64 reducing lanes in one warp, one row a block, bursts of 32
+    slices) asks for the blocks an SM holds of its unbounded bfloat16 build, which
+    ``gemv_config`` ranks it by; the bound keeps that residency should its registers grow.
     """
     cfg = dict(reduce_threads=reduce_threads, warps=warps, rows=rows, depth=depth, split=split)
-    return 20 if cfg == _one_warp_row_config() else 0
-
-
-def _one_warp_rows(n: int, k: int, sm_count: int, dtype: str) -> bool:
-    """Whether ``n`` rows of ``k`` values over 64 reducing lanes run faster a warp a row
-    (``_one_warp_row_config``) than split over two warps.
-
-    An SM holds ``_SPLIT_ROW_BLOCKS`` unbounded split-row blocks (a bound changes their code
-    and slows them) and the one-warp blocks ``gemv_row_bound`` asks for.
-    Within two waves of one-warp blocks the grid whose last wave leaves fewer row slots idle
-    wins; past them splitting runs as fast or faster. A one-warp row loads both warps'
-    slices, so it serves only rows its bursts still unroll. Float16 rows stay split: their
-    split-row build takes more registers, so an SM holds fewer of its blocks than this
-    counts.
-    """
-    cfg = _one_warp_row_config()
-    split, one = _SPLIT_ROW_BLOCKS, gemv_row_bound(**cfg)
-    slots = {per_sm: -(-n // (per_sm * sm_count)) * per_sm for per_sm in (split, one)}
-    lanes = cfg["reduce_threads"]
-    slices = -(-k // (lanes * 8)) * (lanes // 32)
-    return (
-        dtype == "bfloat16"
-        and n <= 2 * one * sm_count
-        and slots[one] < slots[split]
-        and gemv_unrolled(k % 8 == 0, slices)
-    )
+    one_warp = {"reduce_threads": 64, "warps": 1, "rows": 1, "depth": 32, "split": 1}
+    return 20 if cfg == one_warp else 0
 
 
 def gemv_config(n: int, k: int, sm_count: int, registers: bool, dtype: str) -> dict:
     """SM90 ``GemvKernel`` config for its one-row bands (single-row / single-column GEMV).
 
     ``_reduce_threads`` fixes a row's bits. In registers a row is one block of a warp for
-    each of the ring's warps, 32 slices a burst, or ``_one_warp_row_config`` where
-    ``_one_warp_rows`` says so. Odd rows, whose loads are scalar, go two to a warp at bursts
-    of 8 from ``_two_rows_a_warp_from`` rows an SM.
+    each of the ring's warps, 32 slices a burst, or one warp a row where that runs faster.
+    Odd rows, whose loads are scalar, go two to a warp at bursts of 8 from 8 rows an SM below
+    the two-row ring, else from 12.
     """
     if not registers:
-        return _short_row_config(k) or _ring_config(k)
+        # Rows of whole 8-value vectors that fewer lanes than ``_reduce_threads`` cover in one
+        # pass take those lanes, rounded up to a power of two, and as many rows as fill a
+        # 128-thread block. The lanes past a row add zeros, so dropping them keeps its bits.
+        lanes = 1 << (k // 8 - 1).bit_length() if k % 8 == 0 else 0
+        if lanes and lanes < _reduce_threads(k):
+            return {"block_n": 128 // lanes, "reduce_threads": lanes, "num_stages": 4}
+        return _ring_config(k)
     reduce_threads = _reduce_threads(k)
-    if k % 2 and n >= _two_rows_a_warp_from(k) * sm_count:
+    two_rows_a_warp_from = 8 if _ring_config(k)["block_n"] == 2 else 12
+    if k % 2 and n >= two_rows_a_warp_from * sm_count:
         return {"reduce_threads": reduce_threads, "warps": 1, "rows": 2, "depth": 8, "split": 1}
-    one_warp = _one_warp_row_config()
-    if reduce_threads == one_warp["reduce_threads"] and _one_warp_rows(n, k, sm_count, dtype):
+    one_warp = {"reduce_threads": 64, "warps": 1, "rows": 1, "depth": 32, "split": 1}
+    # An SM holds ``_SPLIT_ROW_BLOCKS`` unbounded split-row blocks (a bound changes their code)
+    # and the one-warp blocks ``gemv_row_bound`` asks for. Within two waves of one-warp blocks
+    # the grid whose last wave leaves fewer row slots idle wins. A one-warp row loads both
+    # warps' slices, so it serves only rows its bursts still unroll. Float16 rows stay split:
+    # their split-row build takes more registers, so an SM holds fewer of its blocks.
+    split, one = _SPLIT_ROW_BLOCKS, gemv_row_bound(**one_warp)
+    slots = {per_sm: -(-n // (per_sm * sm_count)) * per_sm for per_sm in (split, one)}
+    slices = -(-k // (reduce_threads * 8)) * (reduce_threads // 32)
+    if (
+        reduce_threads == one_warp["reduce_threads"]
+        and dtype == "bfloat16"
+        and n <= 2 * one * sm_count
+        and slots[one] < slots[split]
+        and gemv_unrolled(k % 8 == 0, slices)
+    ):
         return one_warp
     warps = reduce_threads // 32
     return {
@@ -1142,12 +1097,9 @@ def fp8_ws_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) -> 
     def _waves(block_n: int) -> int:
         return -(-(-(-m // 128) * -(-n // block_n)) // sm_count)
 
-    def _waved_columns(block_n: int) -> int:
-        return _waves(block_n) * block_n
-
     k_iters = -(-k // block_k)
     block_n = 128 if m <= 8 or -(-m // 128) * -(-n // 128) >= sm_count else 64
-    if not block_scaled and block_n == 128 and _waved_columns(192) < _waved_columns(128):
+    if not block_scaled and block_n == 128 and _waves(192) * 192 < _waves(128) * 128:
         narrow = _waves(176) == _waves(192) and align_up(n, 176) <= align_up(n, 192)
         block_n = 176 if narrow else 192
     deepest = _fp8_ws_stages(2 * half_m, block_n)
@@ -1201,7 +1153,6 @@ def int8_w8a8_config(m: int, n: int, k: int, sm_count: int) -> dict:
     - ring depth: the deepest the shared memory holds, at most one stage a K step.
     """
     block_m = 64
-    # Multiples of 16 from 32 to 256 that beat the next listed width where picked.
     widths = (32, 64, 80, 96, 112, 128, 160, 192, 256)
     tiles_m = -(-m // block_m)
     block_n = next((w for w in widths if tiles_m * -(-n // w) <= sm_count), widths[-1])
@@ -1246,7 +1197,6 @@ def int8_pingpong_grid(m: int, n: int, sm_count: int, group_size_m: int) -> dict
     # The widest multiple of the 32-column store box whose accumulators (block_n registers
     # a thread) leave the 240-register budget room for the rest.
     wide_n = 192
-    # Every width of whole 32-column store boxes below the wide tile.
     narrow_widths = tuple(range(wide_n - 32, 0, -32))
     narrow = {"narrow_n": 0, "narrow_rows": 0, "narrow_cols": 0} | _narrow_tiles(
         m, n, wide_n, narrow_widths, group_size_m, sm_count

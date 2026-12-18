@@ -43,12 +43,10 @@ __all__ = [
 ACTIVATIONS = ("none", "silu_and_mul", "gelu_and_mul", "swigluoai")
 # The fused activations whose B interleaves gate and up rows rather than stacking them.
 INTERLEAVED_ACTIVATIONS = ("swigluoai",)
-# swigluoai's fixed alpha and limit, the constants of gpt-oss's reference ``swiglu``. Both
-# grouped GEMM kernels' epilogues read them, so the two compute one activation.
+# swigluoai's fixed alpha and limit, the constants of gpt-oss's reference ``swiglu``.
 SWIGLUOAI_ALPHA = 1.702
 SWIGLUOAI_LIMIT = 7.0
-# 16-bit outputs one row-masked vector store moves, one 16-byte copy. The spec cuts a tight
-# ping-pong tile's output into chunks of whole vectors, and the template stores them.
+# 16-bit outputs one row-masked vector store moves, one 16-byte copy.
 ROW_STORE_VECTOR = 8
 # The template parameters a config names; ``spec_from_config`` takes any of them.
 CONFIG_KEYS = (
@@ -93,13 +91,8 @@ class _HeuristicPolicy:
     shallow_tiles_per_sm: float = 2.5
     hiding_stages: int = 4
 
-    # The cost function ranks no 192-wide psum tile; it is slower than the 128-wide tile it
-    # would displace.
+    # The psum tile widths the cost function misprices and does not rank.
     block_n_excluded: tuple[int, ...] = (192,)
-
-    @property
-    def barrier_bytes(self) -> int:
-        return self.max_stages * 8 * 2
 
 
 @dataclasses.dataclass(frozen=True)
@@ -456,7 +449,6 @@ class GEMMDesc:
     rounded_gate: bool = False
 
     # Unannotated, so neither is a dataclass field.
-    # One instance for the process: nothing varies it per call.
     _POLICY = _HeuristicPolicy()
     # The bands by calibrated board (``tileops._utils.calibration_key``). A board without an
     # entry is served by the cost function alone.
@@ -542,7 +534,9 @@ def _num_stages(
         slack = 0
     else:
         slack = policy.smem_alignment_slack
-    budget = policy.smem_capacity - smem_cd - policy.barrier_bytes - slack - smem_prefix - smem_bias
+    # Each of the deepest ring's stages has a full and an empty mbarrier of 8 bytes.
+    barrier_bytes = policy.max_stages * 8 * 2
+    budget = policy.smem_capacity - smem_cd - barrier_bytes - slack - smem_prefix - smem_bias
     return min(budget // per_stage, policy.max_stages)
 
 
@@ -711,10 +705,6 @@ def get_best_config(desc: GEMMDesc) -> GroupedGEMMSpec:
             cycles *= 1.0 + deficit / desc.policy.hiding_stages
         return int(cycles)
 
-    def _best_layout(candidates: list[_Layout]) -> _Layout:
-        """The tile the cycle model prefers."""
-        return min(candidates, key=lambda lay: _tile_cycles(_layout_features(lay)))
-
     def _short_group_layout() -> _Layout | None:
         """The tile pinned for short tight groups, or ``None`` outside that band."""
         bands = desc.bands
@@ -729,8 +719,21 @@ def get_best_config(desc: GEMMDesc) -> GroupedGEMMSpec:
             and (desc.activation != "none" or desc.n <= bands.short_group_unfused_max_n)
         ):
             tile = _Layout(*bands.short_group_tile)
-            if desc.activation == "none":
-                return _fuller_short_group_layout(tile)
+            if desc.activation != "none":
+                return tile
+            # The half-width tile where it fills the waves strictly better, under two waves of
+            # wide tiles and on a ring deep enough; busy tiles are ``min(num_groups, m)``
+            # groups times the column tiles.
+            narrow = _Layout(tile.block_m, tile.block_n // 2, tile.block_k)
+            busy = min(desc.num_groups, desc.m) * math.ceil(desc.n / tile.block_n)
+            narrow_busy = min(desc.num_groups, desc.m) * math.ceil(desc.n / narrow.block_n)
+            if (
+                0 < busy < 2 * desc.num_sms
+                and _deep_enough(desc, narrow)
+                and narrow_busy / (math.ceil(narrow_busy / desc.num_sms) * desc.num_sms)
+                > busy / (math.ceil(busy / desc.num_sms) * desc.num_sms)
+            ):
+                return narrow
             return tile
         return None
 
@@ -781,43 +784,6 @@ def get_best_config(desc: GEMMDesc) -> GroupedGEMMSpec:
                 return None
         return tile
 
-    def _fuller_short_group_layout(tile: _Layout) -> _Layout:
-        """``tile``, or its half-width where that fills the waves strictly better.
-
-        Busy tiles are estimated as ``min(num_groups, m)`` groups times the column tiles.
-        The half-width tile is considered only under two waves of wide tiles and with a
-        ring deep enough.
-        """
-
-        def _busy_tiles(block_n: int) -> int:
-            return min(desc.num_groups, desc.m) * math.ceil(desc.n / block_n)
-
-        def _wave_efficiency(block_n: int) -> float:
-            tiles = _busy_tiles(block_n)
-            return tiles / (math.ceil(tiles / desc.num_sms) * desc.num_sms)
-
-        narrow = _Layout(tile.block_m, tile.block_n // 2, tile.block_k)
-        busy = _busy_tiles(tile.block_n)
-        if (
-            0 < busy < 2 * desc.num_sms
-            and _deep_enough(desc, narrow)
-            and _wave_efficiency(narrow.block_n) > _wave_efficiency(tile.block_n)
-        ):
-            return narrow
-        return tile
-
-    def _filled_layout(layout: _Layout) -> _Layout:
-        """``layout``, or the half-width tile where ``layout``'s grid leaves SMs idle.
-
-        Tight, unfused groups only: a fused tile's width is its activation's pair.
-        """
-        if desc.gemm_type is not GEMMType.M_GROUPED_TIGHT_PSUM or desc.fused:
-            return layout
-        if _layout_features(layout).num_blocks >= desc.num_sms:
-            return layout
-        narrow = _Layout(layout.block_m, layout.block_n // 2, layout.block_k)
-        return narrow if narrow in layout_candidates(desc) else layout
-
     def _staged_epilogue(layout: _Layout) -> GroupedGEMMSpec | None:
         """A spec that trades a narrower output staging buffer for a deeper mainloop.
 
@@ -857,7 +823,19 @@ def get_best_config(desc: GEMMDesc) -> GroupedGEMMSpec:
         return None
 
     short = _short_group_layout()
-    best = short or _filled_layout(_best_layout(layout_candidates(desc)))
+    best = short
+    if best is None:
+        best = min(layout_candidates(desc), key=lambda lay: _tile_cycles(_layout_features(lay)))
+        # A tight, unfused grid that leaves SMs idle takes the half-width tile; a fused tile's
+        # width is its activation's pair.
+        if (
+            desc.gemm_type is GEMMType.M_GROUPED_TIGHT_PSUM
+            and not desc.fused
+            and _layout_features(best).num_blocks < desc.num_sms
+        ):
+            narrow = _Layout(best.block_m, best.block_n // 2, best.block_k)
+            if narrow in layout_candidates(desc):
+                best = narrow
     staged = _staged_epilogue(best)
     # A short-group tile halved to fill the waves keeps one warp-group: its short epilogue
     # is not worth hiding on a DRAM-bound call.

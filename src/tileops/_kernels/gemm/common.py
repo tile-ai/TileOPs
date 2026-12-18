@@ -44,9 +44,9 @@ __all__ = [
 ]
 
 
-def declared_strides(t: torch.Tensor) -> tuple:
-    """The strides a program declares for *t*: none where it is contiguous, else its own."""
-    return () if t.is_contiguous() else t.stride()
+def declared_strides(tensor: torch.Tensor) -> tuple:
+    """The strides a program declares for *tensor*: none where it is contiguous, else its own."""
+    return () if tensor.is_contiguous() else tensor.stride()
 
 
 class FP8NoBiasMixin:
@@ -106,7 +106,7 @@ def tma_misalignment(
     a_dim, a_extent = ("m", m) if trans_a else ("k", k)
     b_dim, b_extent = ("k", k) if trans_b else ("n", n)
     offenders = dict.fromkeys(
-        f"{d}={v}" for d, v in ((a_dim, a_extent), (b_dim, b_extent)) if v % step
+        f"{dim}={extent}" for dim, extent in ((a_dim, a_extent), (b_dim, b_extent)) if extent % step
     )
     if not offenders:
         return None
@@ -155,7 +155,7 @@ def flat_view(buf, *index, extent=1, dtype=None):
     """An unchecked contiguous 1-D view of ``extent`` ``dtype`` elements (``buf``'s dtype by
     default) starting at ``buf[index]``. The address is unsigned 32-bit when ``buf`` has fewer
     than 2**32 elements. Callers keep the view aligned and inside ``buf``."""
-    narrow = math.prod(int(d) for d in buf.shape) < 2**32
+    narrow = math.prod(int(dim) for dim in buf.shape) < 2**32
     elem = buf[tuple(T.Cast("uint32" if narrow else "int64", i) for i in index)]
     return T.make_tensor_from_addr(
         T.access_ptr(elem, "rw"), (extent,), dtype or buf.dtype, storage_scope=buf.scope()
@@ -293,12 +293,12 @@ def splitk_reduce_kernel(
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _splitk_reduce_func(elems_per_cta: int = 1024) -> Callable:
-        def _slice_sum(w, bias, gi, gj):
-            expr = w[0, gi, gj]
-            for s in range(1, split_k):
-                expr = expr + w[s, gi, gj]
+        def _slice_sum(w, bias, row, col):
+            expr = w[0, row, col]
+            for split in range(1, split_k):
+                expr = expr + w[split, row, col]
             if has_bias:
-                expr = expr + T.cast(bias[gj], accum_dtype)
+                expr = expr + T.cast(bias[col], accum_dtype)
             return expr
 
         @T.macro
@@ -309,14 +309,14 @@ def splitk_reduce_kernel(
                 for t in T.Parallel(elems_per_cta):
                     idx = base + t
                     if idx < total:
-                        gi = idx // out_n
-                        gj = idx % out_n
+                        row = idx // out_n
+                        col = idx % out_n
                         if gated:
-                            gate = _slice_sum(w, bias, gi, gj)
-                            up = _slice_sum(w, bias, gi, out_n + gj)
-                            c[gi, gj] = T.cast(gate * T.sigmoid(gate) * up, c_dtype)
+                            gate = _slice_sum(w, bias, row, col)
+                            up = _slice_sum(w, bias, row, out_n + col)
+                            c[row, col] = T.cast(gate * T.sigmoid(gate) * up, c_dtype)
                         else:
-                            c[gi, gj] = T.cast(_slice_sum(w, bias, gi, gj), c_dtype)
+                            c[row, col] = T.cast(_slice_sum(w, bias, row, col), c_dtype)
 
         return prim_main(
             "_splitk_reduce",
@@ -388,54 +388,52 @@ def narrow_grid(
 def narrow_grid_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int):
     """Write tile ``flat_id``'s row tile to ``mt[0]``. On a uniform grid ``nt[0]`` gets its
     column tile; with narrow tiles, its first column, and ``nt[1]`` 1 for a narrow tile."""
-    g = grid
-    if g.narrow_n == 0:
+    if grid.narrow_n == 0:
         grouped_tile_id(
-            flat_id, mt, nt, group_size_m=group_size_m, num_pid_m=g.rows, num_pid_n=g.cols
+            flat_id, mt, nt, group_size_m=group_size_m, num_pid_m=grid.rows, num_pid_n=grid.cols
         )
     else:
         # An empty segment gets no branch (its raster would divide by zero).
-        if g.wide_tiles == 0:
-            _segment_tile(flat_id, mt, nt, grid=g, group_size_m=group_size_m, narrow=True)
-        elif flat_id < T.int32(g.wide_tiles):
-            if g.full_tiles == 0:
-                _segment_tile(flat_id, mt, nt, grid=g, group_size_m=group_size_m, narrow=False)
-            elif g.wide_tiles == g.full_tiles or flat_id < T.int32(g.full_tiles):
+        if grid.wide_tiles == 0:
+            _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=True)
+        elif flat_id < T.int32(grid.wide_tiles):
+            if grid.full_tiles == 0:
+                _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=False)
+            elif grid.wide_tiles == grid.full_tiles or flat_id < T.int32(grid.full_tiles):
                 grouped_tile_id(
                     flat_id,
                     mt,
                     nt,
                     group_size_m=group_size_m,
-                    num_pid_m=g.full_rows,
-                    num_pid_n=g.cols,
+                    num_pid_m=grid.full_rows,
+                    num_pid_n=grid.cols,
                 )
-                nt[0] = nt[0] * g.block_n
+                nt[0] = nt[0] * grid.block_n
                 nt[1] = 0
             else:
-                _segment_tile(flat_id, mt, nt, grid=g, group_size_m=group_size_m, narrow=False)
+                _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=False)
         else:
-            _segment_tile(flat_id, mt, nt, grid=g, group_size_m=group_size_m, narrow=True)
+            _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=True)
 
 
 @T.macro
 def _segment_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int, narrow: bool):
     """Tile ``flat_id`` of the last ``narrow_rows`` row tiles: a narrow tile, or a wide one
     right of the narrow tiles."""
-    g = grid
     grouped_tile_id(
-        flat_id - T.int32(g.wide_tiles if narrow else g.full_tiles),
+        flat_id - T.int32(grid.wide_tiles if narrow else grid.full_tiles),
         mt,
         nt,
         group_size_m=group_size_m,
-        num_pid_m=g.narrow_rows,
-        num_pid_n=g.narrow_cols if narrow else g.tail_cols,
-        row0=g.full_rows,
+        num_pid_m=grid.narrow_rows,
+        num_pid_n=grid.narrow_cols if narrow else grid.tail_cols,
+        row0=grid.full_rows,
     )
     if narrow:
-        nt[0] = nt[0] * g.narrow_n
+        nt[0] = nt[0] * grid.narrow_n
         nt[1] = 1
     else:
-        nt[0] = g.narrow_cols * g.narrow_n + nt[0] * g.block_n
+        nt[0] = grid.narrow_cols * grid.narrow_n + nt[0] * grid.block_n
         nt[1] = 0
 
 
@@ -460,20 +458,20 @@ def ws_load_stage(
 ):
     """Load the top A box, the optional bottom A box and the B box into one ring slot; TMA
     zero-fills the tails."""
-    ks = kb * block_k
+    k_start = kb * block_k
     T.tma_copy(
-        a[m_start : m_start + top_rows, ks : ks + block_k],
+        a[m_start : m_start + top_rows, k_start : k_start + block_k],
         a_top[slot, 0:top_rows, :],
         barrier=ab_full[slot],
     )
     if bot_rows > 0:
         T.tma_copy(
-            a[m_start + half_m : m_start + half_m + bot_rows, ks : ks + block_k],
+            a[m_start + half_m : m_start + half_m + bot_rows, k_start : k_start + block_k],
             a_bot[slot, 0:bot_rows, :],
             barrier=ab_full[slot],
         )
     T.tma_copy(
-        b[n_start : n_start + block_n, ks : ks + block_k],
+        b[n_start : n_start + block_n, k_start : k_start + block_k],
         b_smem[slot, 0:block_n, :],
         barrier=ab_full[slot],
     )
