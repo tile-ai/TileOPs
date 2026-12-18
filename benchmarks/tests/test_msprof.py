@@ -162,7 +162,7 @@ def test_parse_ffts_merges_aic_and_aiv_roles_and_filters_markers(tmp_path):
     assert all_seqs == {1, 2}
     assert len(tasks) == 1
     assert tasks[0]["name"] == "gemm_kernel"
-    assert (tasks[0]["start_ns"], tasks[0]["end_ns"]) == (3_000, 7_000)
+    assert (tasks[0]["start_ticks"], tasks[0]["end_ticks"]) == (3_000, 7_000)
 
 
 def test_partition_session_attributes_bracketed_repeats_with_union_and_span(tmp_path):
@@ -332,29 +332,35 @@ def test_parse_isolated_window_combines_ffts_and_named_aicpu_and_handles_pure_ai
 
 
 def test_parse_isolated_window_respects_count_copies_for_ffts_and_stars_dma(tmp_path):
-    """Isolated windows filter both FFTS copy kernels and STARS SDMA copies unless count_copies."""
+    """Isolated windows filter contiguous FFTS copies and STARS DMA, while strided copies count."""
     mixed = _write_trace(
         tmp_path / "mixed_copies",
-        names={1: (0, "ViewCopy_xyz_high_performance_1"), 2: (0, "Mul_xyz_high_performance_2")},
+        names={
+            1: (0, "TensorMove_xyz_high_performance_1"),
+            2: (0, "ViewCopy_xyz_high_performance_2"),
+            4: (0, "Mul_xyz_high_performance_3"),
+        },
         ffts_records=[
             (1, 0, "AIV", 10, 1_000, 3_000),
-            (2, 0, "AIV", 10, 6_000, 9_000),
+            (2, 0, "AIV", 10, 6_000, 8_000),
+            (4, 0, "AIV", 10, 9_000, 12_000),
         ],
         stars_records=[(3, 11, 4_000, 5_000)],
         hwts_mhz=1000.0,
     )
+    # TensorMove (2 us) + STARS SDMA (1 us) are copies; ViewCopy (2 us) + Mul (3 us) count as compute.
     left_out = parse_isolated_window(mixed, count_copies=False)
     assert left_out == Sample(
-        device_busy_ms=pytest.approx(0.003),
-        latency_ms=pytest.approx(0.003),
-        n_kernels=1,
+        device_busy_ms=pytest.approx(0.005),
+        latency_ms=pytest.approx(0.006),
+        n_kernels=2,
         uncounted_copy_ms=pytest.approx(0.003),
     )
     counted = parse_isolated_window(mixed, count_copies=True)
     assert counted == Sample(
-        device_busy_ms=pytest.approx(0.006),
-        latency_ms=pytest.approx(0.008),
-        n_kernels=3,
+        device_busy_ms=pytest.approx(0.008),
+        latency_ms=pytest.approx(0.011),
+        n_kernels=4,
         uncounted_copy_ms=0.0,
     )
 

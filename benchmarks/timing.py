@@ -24,12 +24,14 @@ The readings come from CUPTI on CUDA and CANN FFTS/STARS hardware traces (``benc
 on Ascend NPU. Another accelerator is timed with torch's device events, which bracket each call:
 its ``timing`` reads ``events``, and the busy time equals the latency.
 
-A kernel belongs to the iteration whose external correlation id it carries, so nothing
-is inferred from timestamps and a kernel shorter than the host overhead around it is
-attributed as reliably as a long one. CUPTI's id stack is per-thread, which is this
+On CUDA, a kernel belongs to the iteration whose external correlation id it carries, so
+nothing is inferred from timestamps and a kernel shorter than the host overhead around it
+is attributed as reliably as a long one. CUPTI's id stack is per-thread, which is that
 protocol's one demand on a timed callable: it must launch its own work rather than hand
 it to another thread (``Tensor.backward`` hands it to autograd's engine thread;
-``grad_fn.apply`` does not).
+``grad_fn.apply`` does not). On Ascend NPU, tasks are attributed by marker-bracketed
+task-id windows (validated against hardware timestamps) in a single session, or by
+isolated per-iteration profiler captures when the topology requires them.
 """
 
 import contextlib
@@ -85,6 +87,33 @@ _L2_FLUSH_OTHER = "torch-max-2x-l2-undrained"
 
 def _clamp_iters(raw: float, max_iters: int, min_iters: int) -> int:
     return max(min_iters, min(max_iters, int(raw)))
+
+
+def _calibrate_iters(
+    call_raw: Callable[[int], Any],
+    prepare: Callable[[], None],
+    dry_run_ms: float,
+    repeat_ms: float,
+    max_iters: int,
+    min_iters: int,
+) -> tuple[int, int]:
+    """Calibrate warm-up and repeat counts from three event-timed prepared iterations."""
+    prepare()
+    call_raw(0)
+    torch.accelerator.synchronize()
+    calibration_iters = 3
+    start, end = torch.Event(enable_timing=True), torch.Event(enable_timing=True)
+    start.record()
+    for _ in range(calibration_iters):
+        prepare()
+        call_raw(0)
+    end.record()
+    torch.accelerator.synchronize()
+    per_iter_ms = max(start.elapsed_time(end) / calibration_iters, 1e-6)
+    return (
+        _clamp_iters(dry_run_ms / per_iter_ms, max_iters, min_iters),
+        _clamp_iters(repeat_ms / per_iter_ms, max_iters, min_iters),
+    )
 
 
 # Whether this run may time with CUDA events where CUPTI cannot attribute a phase.
@@ -287,21 +316,9 @@ def _bench_kernel(
         from tileops._utils._l2_sweep import read_sweep
 
         reset_persisting_l2_cache()
-    _reset_and_flush()
-    _call_raw()
-    torch.accelerator.synchronize()
-    calibration_iters = 3
-    start, end = torch.Event(enable_timing=True), torch.Event(enable_timing=True)
-    start.record()
-    for _ in range(calibration_iters):
-        _reset_and_flush()
-        _call_raw()
-    end.record()
-    torch.accelerator.synchronize()
-    per_iter_ms = max(start.elapsed_time(end) / calibration_iters, 1e-6)
-
-    n_warmup = _clamp_iters(dry_run_ms / per_iter_ms, max_iters, min_iters)
-    n_repeat = _clamp_iters(repeat_ms / per_iter_ms, max_iters, min_iters)
+    n_warmup, n_repeat = _calibrate_iters(
+        _call_raw, _reset_and_flush, dry_run_ms, repeat_ms, max_iters, min_iters
+    )
 
     if instrument == "events":
         for _ in range(n_warmup):
@@ -470,36 +487,19 @@ def _bench_npu(
         flush_cache,
     )
 
-    def _calibrate(flush_fn: Callable[[], None]) -> tuple[int, int]:
+    def _prepare_npu() -> None:
         if reset is not None:
             reset()
-        flush_fn()
-        call_raw(0)
-        torch.accelerator.synchronize()
-        calibration_iters = 3
-        start, end = torch.Event(enable_timing=True), torch.Event(enable_timing=True)
-        start.record()
-        for _ in range(calibration_iters):
-            if reset is not None:
-                reset()
-            flush_fn()
-            call_raw(0)
-        end.record()
-        torch.accelerator.synchronize()
-        per_iter_ms = max(start.elapsed_time(end) / calibration_iters, 1e-6)
-        return (
-            _clamp_iters(dry_run_ms / per_iter_ms, max_iters, min_iters),
-            _clamp_iters(repeat_ms / per_iter_ms, max_iters, min_iters),
-        )
+        flush_cache(device)
 
     n_warmup: int | None = None
     n_repeat: int | None = None
     try:
-        n_warmup, n_repeat = _calibrate(lambda: flush_cache(device))
+        n_warmup, n_repeat = _calibrate_iters(
+            call_raw, _prepare_npu, dry_run_ms, repeat_ms, max_iters, min_iters
+        )
         for _ in range(n_warmup):
-            if reset is not None:
-                reset()
-            flush_cache(device)
+            _prepare_npu()
             call_raw(0)
         torch.accelerator.synchronize()
         samples, timing_label, flush_label = collect_msprof(
@@ -526,7 +526,9 @@ def _bench_npu(
             cache.max()
 
         if n_warmup is None or n_repeat is None:
-            n_warmup, n_repeat = _calibrate(cache.max)
+            n_warmup, n_repeat = _calibrate_iters(
+                call_raw, _fallback_prepare, dry_run_ms, repeat_ms, max_iters, min_iters
+            )
         for _ in range(n_warmup):
             _fallback_prepare()
             call_raw(0)

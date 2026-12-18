@@ -64,12 +64,11 @@ _STARS_AICPU_TYPES = frozenset({4, 5})
 # CANN STARS SQE types for hardware DMA memory copies absent from FFTS records
 # (ChipV6SqeType: UBDMA=9, ASYNCDMA=10, SDMA_SQE=11).
 _STARS_DMA_TYPES = frozenset({9, 10, 11})
-# CANN/op_plugin FFTS kernel name prefixes for pure device-to-device tensor copies.
+# CANN/op_plugin FFTS kernel name prefixes for plain contiguous device-to-device copies
+# (the Ascend equivalent of CUDA's ``cudaMemcpyAsync``); strided-copy kernels such as
+# ``ViewCopy`` and ``CopyWithStride`` count as compute, matching CUPTI.
 _COPY_KERNEL_PREFIXES = (
     "TensorMove",
-    "ViewCopy",
-    "CopyWithStride",
-    "InplaceCopy",
     "Memcpy",
     "MemCpy",
 )
@@ -314,7 +313,7 @@ def parse_ffts_tasks(
     """Decode distinct FFTS kernel tasks from *prof_path*.
 
     AIC and AIV sub-records belonging to the same ``(task_id, context_id)`` are merged into
-    one task span covering ``[min(start_ns), max(end_ns)]``.
+    one task span covering ``[min(start_ticks), max(end_ticks)]``.
 
     Args:
         prof_path: Directory holding one ``torch_npu.profiler`` capture.
@@ -364,7 +363,6 @@ def parse_ffts_tasks(
             all_seqs.add(task_id)
             groups[(task_id, context_id)].append((role, values[14], values[15]))
 
-    scale = 1000.0 / hwts_mhz if hwts_mhz is not None else 1.0
     tasks: list[dict[str, Any]] = []
     marker_seen = False
     for (task_id, context_id), records in sorted(groups.items()):
@@ -392,8 +390,6 @@ def parse_ffts_tasks(
                 "name": name,
                 "start_ticks": start_ticks,
                 "end_ticks": end_ticks,
-                "start_ns": start_ticks * scale,
-                "end_ns": end_ticks * scale,
                 "hwts_mhz": hwts_mhz,
             }
         )
@@ -419,7 +415,7 @@ def decode_stars(
 
     Returns:
         ``(all_tasks, added_aicpu)`` where *added_aicpu* holds named AICPU tasks absent
-        from *ffts_seqs*, with timestamps converted to nanoseconds via ``hwts_frequency``.
+        from *ffts_seqs*, with raw HWTS tick spans and ``hwts_mhz``.
 
     Raises:
         MsprofAttributionError: Platform version is unsupported, records are truncated or
@@ -456,8 +452,6 @@ def decode_stars(
                 end_ticks = values[4]
                 if end_ticks < start_ticks:
                     raise MsprofAttributionError(f"Negative STARS duration for {key}")
-                # HWTS ticks convert to nanoseconds via 1000.0 / hwts_mhz (MHz = ticks / us).
-                scale = 1000.0 / hwts_mhz
                 tasks.append(
                     {
                         "seq": seq,
@@ -465,8 +459,6 @@ def decode_stars(
                         "name": names.get(seq),
                         "start_ticks": start_ticks,
                         "end_ticks": end_ticks,
-                        "start_ns": start_ticks * scale,
-                        "end_ns": end_ticks * scale,
                         "hwts_mhz": hwts_mhz,
                         "ffts_counted": seq in ffts_seqs,
                     }
