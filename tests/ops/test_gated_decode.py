@@ -7,6 +7,7 @@ from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
 from tileops import sequence_modeling
+from tileops._kernels.sequence_modeling import IndexedAttentionDecodeCall
 from tileops.backend import OpNotAvailableError
 from tileops.manifest import load_manifest
 from tileops.moe import SharedExpertMLPFwdOp
@@ -26,6 +27,58 @@ def _case(name, row_index=0, **dimensions):
     row.update(dimensions)
     workload = WORKLOADS[name](manifest_call(name, **row))
     return workload, getattr(sequence_modeling, name)(**workload.arguments())
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_indexed_attention_decode_dynamic_capacity():
+    """Changing only the cache capacity must reuse the compiled entry."""
+    name = "IndexedAttentionDecodeFwdOp"
+    op = sequence_modeling.IndexedAttentionDecodeFwdOp()
+    for capacity in (513, 4097):
+        workload, _ = _case(name, row_index=1, C=capacity)
+        check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
+    assert len(op._entries_built("indexed")) == 1
+    assert op.roof_key() == "tensor_core.bf16"
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_indexed_attention_decode_cache_offset_limit():
+    """Exercise dispatch without allocating the two 4 GiB caches."""
+    op = sequence_modeling.IndexedAttentionDecodeFwdOp()
+    call = IndexedAttentionDecodeCall(
+        batch=1, heads=24, kv_heads=2, dim=256, slots=513, capacity=2**22
+    )
+    with pytest.raises(OpNotAvailableError, match="32-bit KV element offsets"):
+        op.key_for("indexed", call)
+
+
+@pytest.mark.smoke
+def test_indexed_attention_decode_padding_and_gate():
+    """A masked slot cannot read an unwritten row or hide a subnormal gate."""
+    workload, op = _case("IndexedAttentionDecodeFwdOp", row_index=2)
+    q, k, v, gate, blocks, position, keys, values = workload.gen_inputs()
+    q.zero_()
+    k.zero_()
+    v.fill_(1)
+    keys.fill_(torch.nan)
+    values.fill_(torch.nan)
+    blocks.fill_(-1)
+    position.fill_(4)
+    gate.fill_(-88)
+    inputs = q, k, v, gate, blocks, position, keys, values
+    assert op(*inputs).count_nonzero() == 0
+    blocks[0, -1] = 1
+    actual = op(*inputs)
+    expected = torch.sigmoid(gate.float()).bfloat16()
+    assert expected.count_nonzero() == expected.numel()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(keys[0, 4], k[0])
+    torch.testing.assert_close(values[0, 4], v[0])
+    for cache in (keys, values):
+        assert cache[:, :4].isnan().all()
+        assert cache[:, 5:].isnan().all()
 
 
 @pytest.mark.smoke
@@ -133,6 +186,10 @@ def test_gated_decode_shape_boundaries(name, dimensions):
 def test_gated_decode_graph(name):
     workload, op = _case(name)
     fresh = tuple(x * 0.5 if x.is_floating_point() else x.flip(-1) for x in workload.gen_inputs())
+    if name == "IndexedAttentionDecodeFwdOp":
+        # Flipping a one-element position leaves it unchanged. Move the cache write
+        # to a different partial block on replay.
+        fresh[5].sub_(2)
     check_replay(workload, op, fresh=fresh)
 
 
@@ -167,6 +224,9 @@ def test_gated_decode_reject_dtype(name):
             "K=128",
         ),
         ("GatedResidualProjectionFwdOp", {"D": 2558}, "D divisible by four"),
+        ("IndexedAttentionDecodeFwdOp", {"D": 128}, "head dimension 256"),
+        ("IndexedAttentionDecodeFwdOp", {"K": 16}, "selected block slots"),
+        ("IndexedAttentionDecodeFwdOp", {"K": 514}, "selected block slots"),
         ("IndexedMoEResidualFwdOp", {"D": 2432}, "D divisible by 256"),
         ("IndexedMoEResidualFwdOp", {"F": 192}, "F divisible by 128"),
         ("MoEResidualMergeFwdOp", {"D": 2432}, "D divisible by 256"),

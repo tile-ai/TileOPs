@@ -364,6 +364,18 @@ class QwenAtten:
         decode = tokens == 1 and start > 0
         blocks = self.indexer.decode(ops, qk, step) if decode else self.indexer(ops, qk, step)
         q, k, v = qkv.split([h * d, hkv * d, hkv * d], dim=-1)
+        if decode and ops.decode_attention is not None:
+            gated = ops.decode_attention(
+                q.view(1, h, d),
+                k.view(1, hkv, d),
+                v.view(1, hkv, d),
+                gate.view(1, h, d),
+                blocks,
+                step.positions[0],
+                self.keys.unsqueeze(0),
+                self.values.unsqueeze(0),
+            )
+            return gated.flatten(1), blocks
         if decode:
             self.keys.index_copy_(0, step.positions[0], k.view(tokens, hkv, d))
             self.values.index_copy_(0, step.positions[0], v.view(tokens, hkv, d))

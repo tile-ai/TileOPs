@@ -11,6 +11,7 @@ from tileops._ops.sequence_modeling.hyper_connection import (
     HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
 )
+from tileops._ops.sequence_modeling.indexed_attention_decode import IndexedAttentionDecodeFwdOp
 from tileops._ops.sequence_modeling.ngram_hash import NGramHashFwdOp
 
 __all__: list[str] = [
@@ -21,6 +22,7 @@ __all__: list[str] = [
     "HyperConnectionPostFwdOp",
     "HyperConnectionPostPreFwdOp",
     "HyperConnectionPreFwdOp",
+    "IndexedAttentionDecodeFwdOp",
     "IndexedMoEResidualFwdOp",
     "MoEResidualMergeFwdOp",
     "NGramHashFwdOp",

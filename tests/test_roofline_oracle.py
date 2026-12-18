@@ -953,6 +953,30 @@ class TestSpecOnlyRecounts:
         # exponential, sum, divide, multiply and add.
         assert flops == tokens * 4 + 2 * 7 * slots
 
+    def test_indexed_attention_decode_counts_repeated_scores_and_one_cache_update(self):
+        name = "IndexedAttentionDecodeFwdOp"
+        row = {"B": 1, "H": 4, "H_kv": 2, "D": 8, "C": 16, "K": 4}
+        (flops, moved), _ = _evaluated(name, row, {}, blocks=[[1, -1, 0, 1]], position=[5])
+        # Block one contributes rows 4 and 5 twice. Row 5 comes from the new KV.
+        query = ((1, 4, 8), _BF16)
+        new = ((1, 2, 8), _BF16)
+        past = ((5, 2, 8), _BF16)
+        assert moved == _ledger(
+            name,
+            q=query,
+            k=new,
+            v=new,
+            gate=query,
+            blocks=((1, 4), _I32),
+            position=((1,), _I64),
+            k_cache=past,
+            v_cache=past,
+            k_cache_write=new,
+            v_cache_write=new,
+            output=query,
+        )
+        assert flops == 4 * (8 * (4 * 8 + 5) + 8) + 5 * 4 * 8
+
     def test_paged_kv_cache_write_moves_only_the_tokens_with_a_slot(self):
         name = "PagedKVCacheWriteFwdOp"
         row = {"N": 5, "H_kv": 2, "D": 4, "NP": 4, "PS": 3, "some": ["k_scale", "v_scale"]}
@@ -1663,6 +1687,7 @@ HAND_WRITTEN = {
     "GQAPagedFwdOp": "it reads the rows its page table names, not the pool",
     "MLAPagedFwdOp": "it reads the cache rows its block table reaches, not the pool",
     "DSAPagedFwdOp": "it reads the cache rows its valid index slots name",
+    "IndexedAttentionDecodeFwdOp": "only selected past rows are read and one KV row per request is written",
     "PagedKVCacheWriteFwdOp": "only the tokens `slot_mapping` gives a slot are read and written",
     "MLAKVCacheWriteFwdOp": "only the tokens `slot_mapping` gives a slot are read and written",
     "PagedKVCacheGatherFwdOp": "it reads the cache rows each request's range reaches, not the pool",

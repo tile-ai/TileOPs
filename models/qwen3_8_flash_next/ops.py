@@ -32,6 +32,7 @@ from tileops.sequence_modeling import (
     FusedGatedDeltaNetDecodeFwdOp,
     GatedResidualMixFwdOp,
     GatedResidualProjectionFwdOp,
+    IndexedAttentionDecodeFwdOp,
     IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
     NGramHashFwdOp,
@@ -58,6 +59,14 @@ class ModelOps(GatedDeltaNetOps):
                 renormalize=cfg.norm_topk_prob,
             )
             if fused_decode
+            else None
+        )
+        self.decode_attention = (
+            IndexedAttentionDecodeFwdOp()
+            if fused_decode
+            and (cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim) == (24, 2, 256)
+            and cfg.indexer_compress_ratio == 4
+            and cfg.indexer_budget == 2048
             else None
         )
         self.decode_experts = IndexedMoEResidualFwdOp() if fused_decode else None
