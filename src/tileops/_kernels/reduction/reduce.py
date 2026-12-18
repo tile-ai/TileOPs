@@ -391,6 +391,8 @@ class ReduceLeadingKernel(ReduceKernelBase, ReduceFwdInterface, ProdFwdInterface
 class ReduceMiddleMeanKernel(ReduceKernelBase, ReduceFwdInterface):
     """Mean over two or four BF16 rows, vectorized across the contiguous suffix."""
 
+    _VECTOR_WIDTH = 4
+
     @classmethod
     def refusal(cls, call: ReduceCall) -> "str | None":
         if call.op_kind != "mean" or call.n not in (2, 4):
@@ -399,8 +401,8 @@ class ReduceMiddleMeanKernel(ReduceKernelBase, ReduceFwdInterface):
             return "requires BF16 input and output"
         if len(call.axes) != 1 or not 0 < call.axes[0] < len(call.shape) - 1:
             return "requires a single interior axis"
-        if math.prod(call.shape[call.axes[0] + 1 :]) % 4:
-            return "requires a suffix of whole four-element vectors"
+        if math.prod(call.shape[call.axes[0] + 1 :]) % cls._VECTOR_WIDTH:
+            return f"requires a suffix of whole {cls._VECTOR_WIDTH}-element vectors"
         if call.m * call.n >= 2**31:
             return "requires 32-bit input offsets"
         return super().refusal(call)
@@ -408,7 +410,9 @@ class ReduceMiddleMeanKernel(ReduceKernelBase, ReduceFwdInterface):
     def __init__(self, call: ReduceCall):
         super().__init__(call)
         self._inner = math.prod(call.shape[call.axes[0] + 1 :])
-        self.kernel = _middle_mean_kernel(self.M // self._inner, self.N, self._inner)
+        self.kernel = _middle_mean_kernel(
+            self.M // self._inner, self.N, self._inner, self._VECTOR_WIDTH
+        )
 
     def _reduce(self, x: torch.Tensor) -> torch.Tensor:
         return self.program(self._compile)(x.reshape(-1, self.N, self._inner))
@@ -542,10 +546,9 @@ class WelfordEdgeKernel(EdgeReduceKernelBase, VarianceFwdInterface, VarMeanFwdIn
 
 
 @target_cache(maxsize=32)
-def _middle_mean_kernel(outer, rows, inner):
+def _middle_mean_kernel(outer, rows, inner, width):
     """Keep one vector per row in registers, without a transpose or a block reduction."""
     threads = 128
-    width = 4
     dtype = "bfloat16"
     tiles = ceil_div(inner, threads * width)
 
