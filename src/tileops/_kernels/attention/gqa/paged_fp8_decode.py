@@ -14,12 +14,12 @@ import tilelang.language as T
 import torch
 from tilelang.layout import make_swizzled_layout
 
-from tileops._csrc import csrc_include
 from tileops._kernels.attention.call_spec import (
     ATTENTION_DTYPES,
     AttentionCall,
     GQAPagedFwdInterface,
 )
+from tileops._kernels.attention.gqa.fp8_widen import widen_fp8_tile
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS, WGMMA_ROWS
 from tileops._kernels.grouped_tiling import GroupTiling
@@ -69,9 +69,6 @@ def _gqa_paged_fp8_decode_kernel(
     # 16-bit type, and into float16 in one instruction, so an FP8 query multiplies in float16
     # whatever the output type; a 16-bit query fixes it.
     wide = "float16" if q_fp8 else dtype
-    wide_c = "half_t" if wide == "float16" else "bfloat16_t"
-    # The widening helper of the head dimension's shared layouts.
-    widen_form = "sw128" if dim == 128 else "d64"
     use_softcap = softcap > 0.0
     # exp2 of a score times this is exp of the scaled score; a softcap applies the scale first.
     softmax_scale = LOG2E if use_softcap else sm_scale * LOG2E
@@ -95,7 +92,7 @@ def _gqa_paged_fp8_decode_kernel(
             # them, while the copies of one role land beside the reads of another.
             tilelang.PassConfigKey.TL_DISABLE_SHARED_MEMORY_REUSE: True,
         },
-        compile_flags=[*CUDA_BF16_COMPILE_FLAGS, *csrc_include("fp8_paged_helper.h")],
+        compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _func(
         block_m: int,
@@ -163,21 +160,6 @@ def _gqa_paged_fp8_decode_kernel(
                 )
 
         @T.macro
-        def widen(src, dst, s, c, t, valid_rows, threads_, form):
-            """Widen stored stage *s* of *src* into stage *c* of *dst*, zeroing rows at or past
-            *valid_rows*."""
-            # A T.Parallel cast widens slower: the key tiles on three warps, and bfloat16 and
-            # 16-row float16 value tiles.
-            T.call_extern(
-                "handle",
-                f"tileops::fp8_tile_to_wide_{widen_form}{form}<{block_n}, {threads_}, {wide_c}>",
-                T.access_ptr(src[s, 0, 0], "r"),
-                T.access_ptr(dst[c, 0, 0], "w"),
-                t,
-                valid_rows,
-            )
-
-        @T.macro
         def key_product(q_f, k_c, acc_s, kc_ready, t):
             """Issue the key product of tile *t* once its keys are widened."""
             T.mbarrier_wait_parity(kc_ready[t % cstages], (t // cstages) % 2)
@@ -199,8 +181,7 @@ def _gqa_paged_fp8_decode_kernel(
             # A warp's WGMMA wait retires only its own share of a value product: every warp
             # passes its wait for the one that read the stage before any warp writes it.
             T.sync_threads(1, consumers)
-            form = "_prefetched" if dim == 128 else ""
-            widen(v_r, v_c, s, t % vstages, tx, valid[s], consumers, form)
+            widen_fp8_tile(v_r, s, v_c, t % vstages, tx, valid[s], consumers, dim == 128)
             T.mbarrier_arrive(vr_free[s])
             T.fence_proxy_async()
             T.sync_threads(1, consumers)
@@ -467,7 +448,7 @@ def _gqa_paged_fp8_decode_kernel(
                             ct = tx - consumers - 32
                             T.mbarrier_wait_parity(kr_ready[s], phase)
                             T.mbarrier_wait_parity(kc_free[c], cphase ^ 1)
-                            widen(k_r, k_c, s, c, ct, block_n, converters, "")
+                            widen_fp8_tile(k_r, s, k_c, c, ct, None, converters, False)
                             T.mbarrier_arrive(kr_free[s])
                             # The consumer reads the tile through the async proxy.
                             T.fence_proxy_async()
