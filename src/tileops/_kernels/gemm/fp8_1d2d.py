@@ -245,6 +245,7 @@ def _gemm_fp8_1d2d_kernel(
                                 scales[2] = one_scale_b[slot, 0]
                             else:
                                 scales[2] = one_scale_b[0, k_block]
+                            # T.wgmma_gemm re-offsets both descriptors from the ring base, adding R2UR moves.
                             wgmma_8bit_64xn(
                                 partial,
                                 T.access_ptr(a_shared[slot, row, 0], "r"),
@@ -524,7 +525,8 @@ def _gemm_fp8_block128_wave_kernel(
     if isinstance(divisor_group, str):
         raise ValueError(divisor_group)
     # A group spanning all of K stages the tile's ``scale_a`` rows, one contiguous run of
-    # fp32, as rows of ``scale_a_span`` fp32.
+    # fp32, as rows of ``scale_a_span`` fp32: a box of ``block_m`` rows of ``scale_group``
+    # fp32 costs TMA one request per 16-byte row, longer than the tile's A and B loads.
     scale_a_span = 128
 
     @tilelang.jit(
@@ -709,7 +711,8 @@ def _gemm_fp8_block128_wave_kernel(
         @T.macro
         def wave_wgmma(partial, a_wave, b_smem, slot, consumer_wg):
             """Issue one 128-row wave's WGMMA over a K block into ``partial``."""
-            # ``consumer_wg`` is broadcast from lane 0, so these descriptors stay warp-uniform.
+            # T.wgmma_gemm offsets A by threadIdx.x, so its descriptors leave uniform registers;
+            # ``consumer_wg`` is broadcast from lane 0, so these stay warp-uniform.
             wgmma_8bit_64xn(
                 partial,
                 T.access_ptr(a_wave[slot, consumer_wg[0] * 64, 0], "r"),

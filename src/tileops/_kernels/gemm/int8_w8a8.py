@@ -549,8 +549,10 @@ def _gemm_int8_pingpong_kernel(
                             if per_token
                             else scale_a[0, 0]
                         )
-                    # The tile's column scales and bias, staged in shared memory. The last
-                    # tile's dequantization is done with them once this barrier passes.
+                    # The tile's column scales and bias, staged in shared memory: fragments
+                    # indexed by column would hold block_n / 4 registers each beside the
+                    # accumulators. The last tile's dequantization is done with them once
+                    # this barrier passes.
                     T.sync_threads(barrier_id=bar, arrive_count=128)
                     for col in T.Parallel(vec_n):
                         scale_b_smem[col] = (

@@ -27,6 +27,12 @@ from tileops._kernels.tiling import align_up
 __all__ = ["GQAPrefillVarlenWSFwdKernel", "GQAVarlenPackedWSFwdKernel"]
 
 
+def _merge_counters(batch: int, heads_kv: int, tail_n: int) -> int:
+    """Merge counters a splitting program takes: one a warpgroup of each (request, KV head)
+    item and of each split tail item."""
+    return (batch * heads_kv + tail_n) * 2
+
+
 # Channels of a 16-bit TMA box under a 128-byte swizzle: a head splits into such boxes and an
 # edge, and the packed program loads its query positions in boxes no wider.
 _BOX = 64
@@ -2319,7 +2325,7 @@ def _gqa_prefill_varlen_ws_kernel(
             shared = shared + (Ps,)
         # The value-wait anchor is static: the dynamic planner could give it tile_cum's bytes,
         # which the producer still reads. No one reads its stores, so the warpgroups share one
-        # slot.
+        # slot: two would not fit beside the largest batch's tile_cum.
         anchor = T.alloc_shared([128], accum, scope="shared") if anchored else None
         T.annotate_layout({buf: make_swizzled_layout(buf) for buf in shared})
         q_bar = T.alloc_barrier([32, 32])
@@ -2437,7 +2443,7 @@ def _gqa_prefill_varlen_ws_kernel(
                 Sinks: T.Tensor([heads], "float32"),
                 Part: T.Tensor([*part_shape, dim], accum),
                 Stat: T.Tensor([*part_shape, 2], accum),
-                Merge: T.Tensor([(batch * heads_kv + tail_n) * 2], "int32"),
+                Merge: T.Tensor([_merge_counters(batch, heads_kv, tail_n)], "int32"),
                 chunk: T.int32,
                 tail_base: T.int32,
             ):
@@ -2474,7 +2480,7 @@ def _gqa_prefill_varlen_ws_kernel(
             Sinks: T.Tensor([heads], "float32"),
             Part: T.Tensor([*part_shape, dim], accum),
             Stat: T.Tensor([*part_shape, 2], accum),
-            Merge: T.Tensor([(batch * heads_kv + tail_n) * 2], "int32"),
+            Merge: T.Tensor([_merge_counters(batch, heads_kv, tail_n)], "int32"),
             chunk: T.int32,
             tail_base: T.int32,
         ):
@@ -2737,10 +2743,24 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
             return f"packs only a head held in one unpadded tile, got head dim {call.dim}"
         return super().refusal(call)
 
+    @property
+    def _splits(self) -> bool:
+        """Whether the program may split items: causal, unwindowed calls the ranking serves."""
+        return (
+            self.is_causal
+            and self.window_size_left < 0
+            and self.window_size_right < 0
+            # Ranked calls only: the parts follow the ranking's order of key scans.
+            and self.batch <= self._RANKED_MAX_BATCH
+        )
+
+    @property
+    def _tail_n(self) -> int:
+        """How many of a call's last wide claims may split: half the SMs."""
+        return self.build_target.sm_count // 2
+
     def _make_kernel(self, chunked: bool = False, wide: bool = True, anchored: bool = False):
-        # Half the SMs: how many of a call's last wide claims may split.
-        tail_n = self.build_target.sm_count // 2
-        return super()._make_kernel(chunked, wide, tail_n, self._TAIL_PARTS, anchored)
+        return super()._make_kernel(chunked, wide, self._tail_n, self._TAIL_PARTS, anchored)
 
     def _program_facts(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
         """Whether the call may split requests by chunk of keys, whether it is wide, and whether
@@ -2748,16 +2768,8 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
         has at least ``q.shape[0] * heads / _BLOCK_M`` unsplit items, and it splits only when
         they number fewer than the SMs."""
         sms = self.build_target.sm_count
-        # Causal, unwindowed calls the ranking serves split: the parts follow the ranking's
-        # order of key scans.
-        splits = (
-            self.is_causal
-            and self.window_size_left < 0
-            and self.window_size_right < 0
-            and self.batch <= self._RANKED_MAX_BATCH
-        )
         _, wide, anchored = super()._program_facts(q, k)
-        return (splits and q.shape[0] * self.heads < self._BLOCK_M * sms, wide, anchored)
+        return (self._splits and q.shape[0] * self.heads < self._BLOCK_M * sms, wide, anchored)
 
     def _split_args(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
         """Allocate partial statistics and stream-local merge counters.
@@ -2767,13 +2779,7 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
         per-request rounding. Each (request, KV head, warpgroup) counter resets on
         its last arrival.
         """
-        splits = (
-            self.is_causal
-            and self.window_size_left < 0
-            and self.window_size_right < 0
-            and self.batch <= self._RANKED_MAX_BATCH
-        )
-        if not splits:
+        if not self._splits:
             return ()
         sms = self.build_target.sm_count
         key_tiles = -(-k.shape[0] // self._BLOCK_N)
@@ -2783,13 +2789,14 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
         split = min(self.batch, sms // self.heads_kv)
         slots = self.heads_kv * ((key_tiles + split) // chunk + split)
         # The tail split's slots follow: _TAIL_PARTS a tail item, heads_kv-strided per item block.
-        tail_n = sms // 2
+        tail_n = self._tail_n
         tail_base = slots
         slots += -(-tail_n // self.heads_kv) * self._TAIL_PARTS * self.heads_kv
         part = torch.empty(slots, self._BLOCK_M, self.dim, dtype=torch.float32, device=q.device)
         stat = torch.empty(slots, self._BLOCK_M, 2, dtype=torch.float32, device=q.device)
-        # A merge counter a warpgroup of each (request, KV head) item and of each split tail item.
-        merge = stream_counter(self._merges, q.device, (self.batch * self.heads_kv + tail_n) * 2)
+        merge = stream_counter(
+            self._merges, q.device, _merge_counters(self.batch, self.heads_kv, tail_n)
+        )
         return part, stat, merge, chunk, tail_base
 
     def __init__(self, *args, **kwargs) -> None:

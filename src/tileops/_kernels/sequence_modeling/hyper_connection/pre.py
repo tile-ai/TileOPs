@@ -51,7 +51,10 @@ __all__ = ["HyperConnectionPostPreKernel", "HyperConnectionPreKernel"]
 # ``wgmma_64xn_k64_rs``.
 _STEP = 64
 
-# Channels one block of the one-launch program multiplies by ``fn``.
+# Channels one block of the one-launch program multiplies by ``fn``. The last block sums
+# every block's partial in order on the call's critical path, so a wider span means fewer
+# partials to sum; it stays narrow enough that ``n * C`` still spreads ``fn``'s read over
+# many blocks.
 _DECODE_SPAN = 256
 
 # Warps of a one-launch block, each multiplying its share of ``fn``'s rows.

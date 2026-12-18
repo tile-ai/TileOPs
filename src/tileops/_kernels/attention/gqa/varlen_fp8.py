@@ -312,7 +312,8 @@ def _gqa_varlen_fp8_ws_kernel(
     claim_read_barrier = 5
     claim_write_barrier = 6
     # Key and value tiles in flight: one more than either compute warpgroup needs, so
-    # one of them can be a tile ahead of the other.
+    # one of them can be a tile ahead of the other. A fourth does not fit beside the
+    # query and output buffers.
     stages = 3
     # A tile holds the group's query heads side by side, so it spans this many query
     # positions and its causal bound advances once every ``groups`` rows. The tiling
