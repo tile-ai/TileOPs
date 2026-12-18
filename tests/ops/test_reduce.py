@@ -31,13 +31,15 @@ from workloads.reduction import (
 )
 from workloads.workload_base import WorkloadBase
 
+_MIDDLE_MEAN_SMOKE = (7, 4, 2560)
+
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "shape,dim,dtype,fast",
     [
-        pytest.param((7, 4, 2560), 1, None, True, marks=pytest.mark.smoke, id="four"),
-        pytest.param((3, 4, 512), 1, "float32", False, marks=pytest.mark.smoke, id="wide"),
+        pytest.param(_MIDDLE_MEAN_SMOKE, 1, None, True, marks=pytest.mark.smoke, id="four"),
+        pytest.param(_MIDDLE_MEAN_SMOKE, 1, "float32", False, marks=pytest.mark.smoke, id="wide"),
         pytest.param((2, 3, 2, 5, 108), -3, None, True, marks=pytest.mark.full, id="two-tail"),
         pytest.param((3, 4, 513), 1, None, False, marks=pytest.mark.full, id="ragged"),
         pytest.param((3, 3, 512), 1, None, False, marks=pytest.mark.full, id="three"),

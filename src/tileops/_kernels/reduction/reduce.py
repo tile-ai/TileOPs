@@ -391,6 +391,7 @@ class ReduceLeadingKernel(ReduceKernelBase, ReduceFwdInterface, ProdFwdInterface
 class ReduceMiddleMeanKernel(ReduceKernelBase, ReduceFwdInterface):
     """Mean over two or four BF16 rows, vectorized across the contiguous suffix."""
 
+    # An 8-byte vector keeps four rows at 16 BF16 inputs per thread instead of 32.
     _VECTOR_WIDTH = 4
 
     @classmethod
@@ -548,6 +549,7 @@ class WelfordEdgeKernel(EdgeReduceKernelBase, VarianceFwdInterface, VarMeanFwdIn
 @target_cache(maxsize=32)
 def _middle_mean_kernel(outer, rows, inner, width):
     """Keep one vector per row in registers, without a transpose or a block reduction."""
+    # At four columns per thread, five full blocks cover Flash-Next's 2560 columns.
     threads = 128
     dtype = "bfloat16"
     tiles = ceil_div(inner, threads * width)
