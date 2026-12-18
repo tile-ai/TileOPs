@@ -12,6 +12,7 @@ from tileops._kernels.attention.call_spec import (
     GQAPagedFwdInterface,
 )
 from tileops._kernels.attention.gqa.fp8_widen import widen_fp8_tile
+from tileops._kernels.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 from tileops._kernels.attention.online_softmax import (
     make_add_partial_sums,
@@ -69,6 +70,9 @@ def _gqa_paged_fp8_ws_kernel(
     item_meta_words,
     sum_cols,
     split_min_tiles,
+    page_rows,
+    row_stride,
+    head_stride,
 ):
     """A persistent CTA per SM: a TMA warp and three converting warps feed two consumers."""
     fp8_dtype = "float8_e4m3fn"
@@ -94,6 +98,7 @@ def _gqa_paged_fp8_ws_kernel(
     policy = T.GemmWarpPolicy.FullRow
     total_q = T.dynamic("total_q")
     pool_rows = T.dynamic("pool_rows")
+    shape_kv = (pool_rows, heads_kv, dim)
     kv_scale_shape = (batch, heads_kv) if per_request_kv_scale else (1,)
     # Row r of a tile is query r % span of head kv_head * group + r // span.
     span = block_m // group
@@ -291,7 +296,7 @@ def _gqa_paged_fp8_ws_kernel(
         last_page = T.max(0, (kv_len - 1) // page_size)
         for b in T.unroll(boxes):
             key = key0 + b * box
-            rows[b] = page_table[request, T.min(key // page_size, last_page)] * page_size + (
+            rows[b] = page_table[request, T.min(key // page_size, last_page)] * page_rows + (
                 key % page_size
             )
 
@@ -903,8 +908,8 @@ def _gqa_paged_fp8_ws_kernel(
     @T.prim_func
     def main(
         Q: T.Tensor([total_q, heads, dim], q_dtype),
-        K: T.Tensor([pool_rows, heads_kv, dim], fp8_dtype),
-        V: T.Tensor([pool_rows, heads_kv, dim], fp8_dtype),
+        K: kv_pool_type(shape_kv, fp8_dtype, row_stride, head_stride),
+        V: kv_pool_type(shape_kv, fp8_dtype, row_stride, head_stride),
         cache_seqlens: T.Tensor([batch], "int32"),
         page_table: T.Tensor([batch, max_pages_per_req], "int32"),
         CuQ: T.Tensor([batch + 1], "int32"),
@@ -1243,9 +1248,9 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
     @property
     def kernel(self):
         """The persistent program, which profiling reads."""
-        return self.program(self._compile)
+        return self.program(self._compile, self.page_size, 0, 0)
 
-    def _compile(self, cfg: dict):
+    def _compile(self, cfg: dict, page_rows: int, row_stride: int, head_stride: int):
         """The persistent program for this geometry."""
         return _gqa_paged_fp8_ws_kernel(
             self.batch,
@@ -1270,6 +1275,9 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
             self._ITEM_META_WORDS,
             self._ROW_SUM_COLS,
             self._SPLIT_MIN_TILES,
+            page_rows,
+            row_stride,
+            head_stride,
         )
 
     def forward(
@@ -1310,7 +1318,8 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
             )
             if not capturing:
                 self._counters[key] = workspace
-        self.program(self._compile)(
+        k_pool, v_pool, layout = kv_pool_views(k_pool, v_pool)
+        self.program(self._compile, *layout)(
             q,
             k_pool,
             v_pool,

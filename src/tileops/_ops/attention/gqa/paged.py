@@ -42,6 +42,11 @@ class GQAPagedFwdOp(Op):
     sink is disabled. RoPE rotates Q and cached K in NeoX or interleaved layout,
     including a partial rotary width. The table must cover every request's cache length.
 
+    The in-tree kernels can read interleaved K and V in place when both caches have
+    the same strides in page, token, head, channel order. Channels must be contiguous,
+    token and head strides must be multiples of 16 bytes, and the page stride must
+    span a whole number of token rows. Other layouts may require a packed copy.
+
     An FP8 operand is dequantized by its float32 scales: ``q_scale`` per request and KV
     head, ``k_scale`` and ``v_scale`` per tensor or per request and KV head. Its stored
     values enter the products exactly, in a 16-bit type, and the probabilities stay
@@ -223,15 +228,13 @@ class GQAPagedFwdOp(Op):
         Returns:
             The attention output [total_q, heads, dim].
         """
-        # The kernels read the pool as ``[num_pages * page_size, heads_kv, dim]``, a view of
-        # the pages.
-        k_cache, v_cache, block_table, cache_seqlens, cu_seqlens_q = (
-            t.contiguous() for t in (k_cache, v_cache, block_table, cache_seqlens, cu_seqlens_q)
+        block_table, cache_seqlens, cu_seqlens_q = (
+            t.contiguous() for t in (block_table, cache_seqlens, cu_seqlens_q)
         )
         inputs = (
             q,
-            k_cache.flatten(0, 1),
-            v_cache.flatten(0, 1),
+            k_cache,
+            v_cache,
             cache_seqlens,
             block_table,
             cu_seqlens_q,

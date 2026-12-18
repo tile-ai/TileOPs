@@ -20,6 +20,7 @@ from tileops._kernels.attention.gqa.decode_common import (
     make_gqa_decode_bs1_combine,
     make_gqa_decode_bs1_split,
 )
+from tileops._kernels.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops._kernels.attention.mha.decode_paged import gqa_decode_paged_block_ns
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
@@ -39,6 +40,9 @@ def _gqa_decode_paged_bs1_ctx_kernel(
     max_pages_per_req,
     sm_scale,
     dtype,
+    page_rows,
+    row_stride,
+    head_stride,
 ):
     scale = sm_scale * LOG2E
     accum_dtype = "float"
@@ -53,7 +57,8 @@ def _gqa_decode_paged_bs1_ctx_kernel(
     )
     def _func(block_M, block_N, ctx_splits, threads):
         shape_q = [batch, heads, dim]
-        shape_k = [seqlen_kv, groups, dim]
+        pool_rows = (seqlen_kv // page_size - 1) * page_rows + page_size
+        shape_k = [pool_rows, groups, dim]
         shape_o = [batch, heads, dim]
         part_shape = [batch, heads, ctx_splits, dim]
         lse_shape = [batch, heads, ctx_splits]
@@ -64,14 +69,14 @@ def _gqa_decode_paged_bs1_ctx_kernel(
             blocks_per_page = page_size // block_N
             page_idx = logical_block // blocks_per_page
             block_in_page = logical_block % blocks_per_page
-            physical_block = block_table[bid, page_idx] * blocks_per_page + block_in_page
+            row = block_table[bid, page_idx] * page_rows + block_in_page * block_N
             T.tma_copy(
-                K[physical_block * block_N : (physical_block + 1) * block_N, hid, :],
+                K[row : row + block_N, hid, :],
                 Ks[k % RING_DEPTH, :, :],
                 barrier=ready[k % RING_DEPTH],
             )
             T.tma_copy(
-                V[physical_block * block_N : (physical_block + 1) * block_N, hid, :],
+                V[row : row + block_N, hid, :],
                 Vs[k % RING_DEPTH, :, :],
                 barrier=ready[k % RING_DEPTH],
             )
@@ -103,8 +108,8 @@ def _gqa_decode_paged_bs1_ctx_kernel(
         @T.prim_func
         def gqa_decode_paged_bs1_ctx(
             Q: T.Tensor(shape_q, dtype),
-            K: T.Tensor(shape_k, dtype),
-            V: T.Tensor(shape_k, dtype),
+            K: kv_pool_type(shape_k, dtype, row_stride, head_stride),
+            V: kv_pool_type(shape_k, dtype, row_stride, head_stride),
             real_seqlen_kv: T.Tensor([batch], T.int32),
             block_table: T.Tensor([batch, max_pages_per_req], T.int32),
             glse: T.Tensor(lse_shape, accum_dtype),
@@ -249,10 +254,13 @@ class GQADecodePagedBs1Kernel(Kernel, GQAPagedFwdInterface):
         Q = Q.contiguous()
         ctx_splits = self._ctx_splits_for(self.max_pages_per_req * self.page_size)
         glse, Output_partial = allocate_partials(Q, self.batch, self.heads, self.dim, ctx_splits)
-        program = self.program(self._compile, ctx_splits)
+        K, V, layout = kv_pool_views(K, V)
+        program = self.program(self._compile, ctx_splits, *layout)
         return program(Q, K, V, real_seqlen_kv, block_table, glse, Output_partial)
 
-    def _compile(self, cfg: dict, ctx_splits: int):
+    def _compile(
+        self, cfg: dict, ctx_splits: int, page_rows: int, row_stride: int, head_stride: int
+    ):
         """The context split for *cfg* over *ctx_splits* splits."""
         return _gqa_decode_paged_bs1_ctx_kernel(
             self.batch,
@@ -264,4 +272,7 @@ class GQADecodePagedBs1Kernel(Kernel, GQAPagedFwdInterface):
             self.max_pages_per_req,
             self.sm_scale,
             self.dtype_str,
+            page_rows,
+            row_stride,
+            head_stride,
         )(cfg["block_M"], cfg["block_N"], ctx_splits, cfg["threads"])

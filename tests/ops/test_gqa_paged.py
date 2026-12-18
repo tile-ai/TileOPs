@@ -659,6 +659,47 @@ def test_gqa_paged_decode_pool_is_independent_of_table_width(batch: int) -> None
     check(workload, GQAPagedFwdOp(is_causal=True), *workload.gen_inputs())
 
 
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("q_lens", "cache_dtype"),
+    [
+        pytest.param([1, 1], torch.bfloat16, marks=pytest.mark.smoke, id="decode"),
+        pytest.param([1], torch.bfloat16, marks=pytest.mark.full, id="bs1"),
+        pytest.param([64, 1], torch.bfloat16, marks=pytest.mark.full, id="prefill"),
+        pytest.param([1, 1], FP8, marks=(pytest.mark.full, pytest.mark.sm90), id="fp8-decode"),
+    ],
+)
+def test_gqa_paged_reads_strided_cache(monkeypatch, q_lens, cache_dtype) -> None:
+    """Read fragmented pages directly as the pool switches layout at fixed shape.
+
+    K and V alternate within each head or between pages. The compiled reader must receive
+    both original pointers, including V's offset. Hopper also has a dedicated FP8 reader.
+    """
+    from tileops._kernels.kernel_base import CompiledProgram
+
+    launched = []
+    launch = CompiledProgram.__call__
+
+    def record(program, q, k, v, *rest):
+        launched.append((k.data_ptr(), v.data_ptr()))
+        return launch(program, q, k, v, *rest)
+
+    monkeypatch.setattr(CompiledProgram, "__call__", record)
+    workload = _paged(
+        q_lens, [159, 83][: len(q_lens)], 64, torch.bfloat16, pool_pages=9, cache_dtype=cache_dtype
+    )
+    op = GQAPagedFwdOp(is_causal=True)
+    q, k, v, *rest = workload.gen_inputs()
+    interleaved = torch.cat((k, v), dim=-1).chunk(2, dim=-1)
+    paired = torch.stack((k, v), dim=1).unbind(1)
+    for keys, values in (interleaved, interleaved, paired, (k, v), interleaved):
+        launched.clear()
+        check(workload, op, q, keys, values, *rest)
+        assert (keys.data_ptr(), values.data_ptr()) in launched
+    # The paired row map cannot serve K and V with different strides.
+    check(workload, op, q, interleaved[0], v, *rest)
+
+
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize("page_size", [192, 96, 48])
@@ -1063,8 +1104,9 @@ def test_gqa_paged_warp_specialized_head_groups(
     call = op._paged_call(q, k_cache, block_table, scales[1], cos, sinks)
     assert op.key_for("gqa_paged", dataclasses.replace(call, sm_count=132)) == "gqa_paged_ws_kernel"
     _, build = GQAPagedFwdWSKernel.entry_for(call)
-    pools = k_cache.flatten(0, 1), v_cache.flatten(0, 1)
-    output = build()(q, *pools, cache_seqlens, block_table, cu_seqlens_q, *scales, cos, sin, sinks)
+    output = build()(
+        q, k_cache, v_cache, cache_seqlens, block_table, cu_seqlens_q, *scales, cos, sin, sinks
+    )
     check(workload, op, *inputs, runs=lambda *args: output)
 
 
