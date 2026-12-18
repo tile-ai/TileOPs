@@ -57,9 +57,8 @@ class W4A8Layout:
         return self.unit_rows * self.unit_k // 2
 
 
-# Read by the repack, the op's input check and both GEMM kernels, which decode this order.
 W4A8_LAYOUT = W4A8Layout()
-# The weight group along K both W4A8 GEMMs are compiled for, and the only one they serve.
+# The only weight group along K the W4A8 GEMMs serve.
 GROUP_SIZE = 128
 
 
@@ -76,14 +75,14 @@ def _w4a8_repack_kernel(n: int, k: int) -> Callable:
 
     @tilelang.jit(out_idx=[-1])
     def build() -> Callable:
-        def encode(nibble):
+        def encode_byte(byte):
             # Two's complement q in [-8, 7] to the code the GEMMs decode: q - 1 for q in [1, 7],
             # 7 for q = 0, 8 | (-q - 1) for q < 0.
-            return T.if_then_else(nibble >= 8, nibble ^ 7, (nibble + 7) & 7)
-
-        def encode_byte(byte):
             wide = T.cast(byte, "uint32")
-            return encode(wide & T.uint32(0xF)) | (encode(wide >> 4) << 4)
+            low, high = wide & T.uint32(0xF), wide >> 4
+            return T.if_then_else(low >= 8, low ^ 7, (low + 7) & 7) | (
+                T.if_then_else(high >= 8, high ^ 7, (high + 7) & 7) << 4
+            )
 
         @T.prim_func
         def main(
@@ -121,23 +120,23 @@ def _w4a8_repack_kernel(n: int, k: int) -> Callable:
 
 
 @T.macro
-def store_scale_table(dst, s):
-    """Write the 16-byte decode table of e4m3 scale byte ``s`` to the four uint32 of ``dst``:
-    byte c is the e4m3 value of SM2 code c times the scale, rounded to nearest even and saturated
-    to 448: (m1..m4) (m5, m6, m7, 0) (-m1..-m4) (-m5..-m8), m_j = e4m3(j * s). Every product
-    j * s is exact in fp16, so the e4m3 conversion is the only rounding."""
+def store_scale_table(dst, scale_byte):
+    """Write the 16-byte decode table of e4m3 scale byte ``scale_byte`` to the four uint32 of
+    ``dst``: byte c is the e4m3 value of SM2 code c times the scale s, rounded to nearest even
+    and saturated to 448: (m1..m4) (m5, m6, m7, 0) (-m1..-m4) (-m5..-m8), m_j = e4m3(j * s).
+    Every product j * s is exact in fp16, so the e4m3 conversion is the only rounding."""
     scale = T.alloc_local((2,), "float16")
-    m = T.alloc_local((8,), "float8_e4m3")
+    magnitudes = T.alloc_local((8,), "float8_e4m3")
     table = T.alloc_local((4,), "uint32")
-    scale[0] = T.cast(T.reinterpret(T.Cast("uint8", s), "float8_e4m3"), "float16")
+    scale[0] = T.cast(T.reinterpret(T.Cast("uint8", scale_byte), "float8_e4m3"), "float16")
     scale[1] = scale[0]
     # fp16 (2j + 1, 2j + 2) for j = 0..3.
     for j, pair in enumerate((0x40003C00, 0x44004200, 0x46004500, 0x48004700)):
-        m[T.Ramp(2 * j, 1, 2)] = T.cast(
+        magnitudes[T.Ramp(2 * j, 1, 2)] = T.cast(
             scale[T.Ramp(0, 1, 2)] * T.reinterpret(T.uint32(pair), "float16x2"), "float8_e4m3x2"
         )
-    lo = T.reinterpret(m[T.Ramp(0, 1, 4)], "uint32")
-    hi = T.reinterpret(m[T.Ramp(4, 1, 4)], "uint32")
+    lo = T.reinterpret(magnitudes[T.Ramp(0, 1, 4)], "uint32")
+    hi = T.reinterpret(magnitudes[T.Ramp(4, 1, 4)], "uint32")
     table[0] = lo
     table[1] = hi & T.uint32(0x00FFFFFF)
     table[2] = lo ^ T.uint32(0x80808080)
@@ -158,16 +157,19 @@ def stored_scale_tables(weight: torch.Tensor) -> "torch.Tensor | None":
     n, k = weight.shape[0], 2 * weight.shape[1]
     if k % W4A8_LAYOUT.tile_k or weight.storage_offset():
         return None
-    kg, n_rows = k // W4A8_LAYOUT.tile_k, W4A8_LAYOUT.table_row_count(n)
-    row = W4A8_LAYOUT.table_bytes
-    if weight.untyped_storage().nbytes() != weight.numel() + kg * n_rows * row:
+    k_groups, n_rows = k // W4A8_LAYOUT.tile_k, W4A8_LAYOUT.table_row_count(n)
+    row_bytes = W4A8_LAYOUT.table_bytes
+    if weight.untyped_storage().nbytes() != weight.numel() + k_groups * n_rows * row_bytes:
         return None
-    return weight.as_strided((kg, n_rows, row), (n_rows * row, row, 1), weight.numel())
+    return weight.as_strided(
+        (k_groups, n_rows, row_bytes), (n_rows * row_bytes, row_bytes, 1), weight.numel()
+    )
 
 
 @target_cache(maxsize=32)
-def _w4a8_table_kernel(n: int, kg: int, n_rows: int) -> Callable:
-    """Writes tables[g, r] = the 16-byte decode table of scale gscale[min(r, n - 1), g]."""
+def _w4a8_table_kernel(n: int, k_groups: int, n_rows: int) -> Callable:
+    """Writes tables[group, row] = the 16-byte decode table of scale
+    gscale[min(row, n - 1), group]."""
     # A CTA writes `groups` K groups of 128 rows; a warp stores 32 consecutive rows' tables
     # (512 contiguous bytes) per group.
     rows, groups = W4A8_LAYOUT.table_rows, 16
@@ -178,20 +180,23 @@ def _w4a8_table_kernel(n: int, kg: int, n_rows: int) -> Callable:
     def _table_func():
         @T.prim_func
         def _w4a8_tables(
-            gscale: T.Tensor((n, kg), "uint8"),  # type: ignore
-            tables: T.Tensor((kg, n_rows, W4A8_LAYOUT.table_bytes), "uint8"),  # type: ignore
+            gscale: T.Tensor((n, k_groups), "uint8"),  # type: ignore
+            tables: T.Tensor((k_groups, n_rows, W4A8_LAYOUT.table_bytes), "uint8"),  # type: ignore
         ) -> None:
-            with T.Kernel(n_rows // rows, T.ceildiv(kg, groups), threads=threads) as (bx, by):
-                tx = T.get_thread_binding()
-                r = bx * rows + tx % rows
+            with T.Kernel(n_rows // rows, T.ceildiv(k_groups, groups), threads=threads) as (
+                row_block,
+                group_block,
+            ):
+                thread = T.get_thread_binding()
+                row = row_block * rows + thread % rows
                 for j in T.unroll(per_thread):
-                    g = by * groups + tx // rows * per_thread + j
-                    if g < kg:
+                    group = group_block * groups + thread // rows * per_thread + j
+                    if group < k_groups:
                         store_scale_table(
                             T.make_tensor_from_addr(
-                                T.access_ptr(tables[g, r, 0], "w"), (4,), "uint32"
+                                T.access_ptr(tables[group, row, 0], "w"), (4,), "uint32"
                             ),
-                            gscale[T.min(r, n - 1), g],
+                            gscale[T.min(row, n - 1), group],
                         )
 
         return _w4a8_tables
@@ -239,16 +244,16 @@ class W4A8RepackKernel(Kernel, W4A8RepackFwdInterface):
         words = self.program(self._compile)(packed_weight).view(torch.uint8)
         if weight_group_scale is None:
             return words.reshape(packed_weight.shape)
-        n, kg = self.n, self.k // W4A8_LAYOUT.tile_k
+        n, k_groups = self.n, self.k // W4A8_LAYOUT.tile_k
         n_rows = W4A8_LAYOUT.table_row_count(n)
         storage = torch.empty(
-            words.numel() + kg * n_rows * W4A8_LAYOUT.table_bytes,
+            words.numel() + k_groups * n_rows * W4A8_LAYOUT.table_bytes,
             dtype=torch.uint8,
             device=packed_weight.device,
         )
         weight = storage[: words.numel()].view(packed_weight.shape)
         weight.view(-1).copy_(words.view(-1))
-        _w4a8_table_kernel(n, kg, n_rows)(
+        _w4a8_table_kernel(n, k_groups, n_rows)(
             weight_group_scale.view(torch.uint8), stored_scale_tables(weight)
         )
         return weight

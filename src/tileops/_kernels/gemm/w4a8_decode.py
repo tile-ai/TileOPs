@@ -31,7 +31,6 @@ from tileops._kernels.tiling import align_up
 
 __all__ = ["GEMMW4A8DecodeKernel"]
 
-# Shared by the shared-memory model, the builder and the workspace sizing.
 # Token tiles from which the epilogue stages its output through shared memory.
 _STAGED_MIN_TOKENS = 16
 # Row stride of the output staging buffer: successive token rows offset by four banks.
@@ -40,52 +39,69 @@ _STAGE_STRIDE = WGMMA_ROWS + 8
 _PARTIAL_SLOTS = 2
 
 
-def _shared_bytes(m_tile: int, nw: int, uw: int, block_k: int, stages: int) -> tuple[int, int]:
+def _shared_bytes(
+    m_tile: int, warpgroups: int, unit_warpgroups: int, block_k: int, stages: int
+) -> tuple[int, int]:
     """Shared memory of a config's buffers, each rounded up to the buffer alignment.
 
     Returns:
         The bytes without and with the in-CTA partial-sum slots.
     """
-    nu = nw // uw
+    units = warpgroups // unit_warpgroups
     groups = block_k // GROUP_SIZE
 
     def footprint(nbytes: int) -> int:
         return align_up(nbytes, SHARED_BUFFER_ALIGN_BYTES)
 
     ring = (
-        footprint(nu * stages * groups * m_tile * GROUP_SIZE)
-        + footprint(nu * stages * uw * (block_k // W4A8_LAYOUT.tile_k) * W4A8_LAYOUT.tile_bytes)
-        + footprint(nu * stages * WGMMA_ROWS * uw * groups)
+        footprint(units * stages * groups * m_tile * GROUP_SIZE)
+        + footprint(
+            units
+            * stages
+            * unit_warpgroups
+            * (block_k // W4A8_LAYOUT.tile_k)
+            * W4A8_LAYOUT.tile_bytes
+        )
+        + footprint(units * stages * WGMMA_ROWS * unit_warpgroups * groups)
     )
     staged = (
-        footprint(nw * m_tile * _STAGE_STRIDE * torch.bfloat16.itemsize)
+        footprint(warpgroups * m_tile * _STAGE_STRIDE * torch.bfloat16.itemsize)
         if m_tile >= _STAGED_MIN_TOKENS
         else 0
     )
     slot_bytes = WGMMA_ROWS * m_tile * torch.float32.itemsize
-    slots = footprint(nw * _PARTIAL_SLOTS * slot_bytes) if nu > 1 else 0
+    slots = footprint(warpgroups * _PARTIAL_SLOTS * slot_bytes) if units > 1 else 0
     base = ring + staged + footprint(m_tile * torch.float32.itemsize)
     return base, base + slots
 
 
 def _check_config(m: int, n: int, k: int, cfg: dict, smem_budget: int, sm_count: int) -> str | None:
     """Return why the builder cannot run *cfg* for ``(m, n, k)``, or ``None``."""
-    nt, nw, uw = cfg["block_tokens"], cfg["warpgroups"], cfg["unit_warpgroups"]
-    bk, stages, ctas = cfg["block_k"], cfg["num_stages"], cfg["num_ctas"]
-    if nt not in GEMMW4A8DecodeKernel.token_tiles or nt < m:
-        return f"block_tokens {nt} must be one of {GEMMW4A8DecodeKernel.token_tiles} and at least m={m}"
-    if uw not in (1, 2) or nw not in range(uw, 5, uw):
-        return f"warpgroups {nw} must be 1..4 and a multiple of unit_warpgroups {uw} (1 or 2)"
-    if uw == 2 and n % (2 * WGMMA_ROWS):
+    block_tokens, block_k = cfg["block_tokens"], cfg["block_k"]
+    warpgroups, unit_warpgroups = cfg["warpgroups"], cfg["unit_warpgroups"]
+    stages, ctas = cfg["num_stages"], cfg["num_ctas"]
+    if block_tokens not in GEMMW4A8DecodeKernel.token_tiles or block_tokens < m:
+        return (
+            f"block_tokens {block_tokens} must be one of {GEMMW4A8DecodeKernel.token_tiles}"
+            f" and at least m={m}"
+        )
+    if unit_warpgroups not in (1, 2) or warpgroups not in range(
+        unit_warpgroups, 5, unit_warpgroups
+    ):
+        return (
+            f"warpgroups {warpgroups} must be 1..4 and a multiple of unit_warpgroups"
+            f" {unit_warpgroups} (1 or 2)"
+        )
+    if unit_warpgroups == 2 and n % (2 * WGMMA_ROWS):
         return f"unit_warpgroups 2 needs n a multiple of {2 * WGMMA_ROWS}, got {n}"
     block_ks = tuple(GROUP_SIZE * groups for groups in (1, 2, 4))
-    if bk not in block_ks:
-        return f"block_k {bk} must be one of {block_ks}"
+    if block_k not in block_ks:
+        return f"block_k {block_k} must be one of {block_ks}"
     if stages < 2:
         return f"num_stages {stages} must be at least 2"
-    if _shared_bytes(nt, nw, uw, bk, stages)[0] > smem_budget:
+    if _shared_bytes(block_tokens, warpgroups, unit_warpgroups, block_k, stages)[0] > smem_budget:
         return f"stages of {cfg} exceed {smem_budget} bytes of shared memory"
-    items = -(-n // (WGMMA_ROWS * uw)) * -(-k // bk)
+    items = -(-n // (WGMMA_ROWS * unit_warpgroups)) * -(-k // block_k)
     if not 1 <= ctas <= min(sm_count, items):
         return f"num_ctas {ctas} must be in 1..{min(sm_count, items)}"
     return None
@@ -100,57 +116,54 @@ def _select_config(m: int, n: int, k: int, smem_budget: int, sm_count: int) -> d
             shared memory on the device.
     """
     # The thresholds below are fitted to the H200.
-    # 8-token tiles: a weight past 32 MiB runs three warpgroups on three stages, a smaller
-    # one two on four.
     small_weight_bytes, small_units, small_stages = 32 * 1024 * 1024, (2, 3), (4, 3)
-    # 16-, 32- and 40-token tiles: two warpgroups on three stages.
     wide_units, wide_stages = 2, 3
-    # 512-K chunks where K allows, else 256-K chunks with twice the stages in flight.
     narrow_k, wide_k = 256, GEMMW4A8DecodeKernel._WIDE_ITEM_K
     # A unit's K run up to which each 64-row tile stays in one CTA.
     exchange_free_unit_k = 4 * wide_k
-    nt = next(t for t in GEMMW4A8DecodeKernel.token_tiles if t >= m)
-    if nt == GEMMW4A8DecodeKernel.token_tiles[0]:
+    block_tokens = next(t for t in GEMMW4A8DecodeKernel.token_tiles if t >= m)
+    if block_tokens == GEMMW4A8DecodeKernel.token_tiles[0]:
         large_weight = n * k // 2 > small_weight_bytes
-        nw = small_units[large_weight]
-        uw = 1
+        warpgroups = small_units[large_weight]
+        unit_warpgroups = 1
         stages = small_stages[large_weight]
     else:
-        nw = wide_units
+        warpgroups = wide_units
         pair = GEMMW4A8DecodeKernel._WIDE_UNIT_WARPGROUPS
-        uw = pair if n % (pair * WGMMA_ROWS) == 0 else 1
+        unit_warpgroups = pair if n % (pair * WGMMA_ROWS) == 0 else 1
         stages = wide_stages
-    bk = wide_k if k % wide_k == 0 else narrow_k
-    if bk == narrow_k:
+    block_k = wide_k if k % wide_k == 0 else narrow_k
+    if block_k == narrow_k:
         stages *= wide_k // narrow_k
     # One CTA per 64-row tile, its items split over the CTA's one-warpgroup units, when the
     # tiles fit in one wave and each unit's K run is short enough; the units add their partial
     # sums in shared memory.
     row_tiles = -(-n // WGMMA_ROWS)
-    nchunk = -(-k // bk)
-    unit_items = -(-nchunk // nw)
-    tiles = -(-n // (WGMMA_ROWS * uw))
-    if row_tiles <= sm_count and unit_items * bk <= exchange_free_unit_k:
-        uw = 1
+    nchunk = -(-k // block_k)
+    unit_items = -(-nchunk // warpgroups)
+    tiles = -(-n // (WGMMA_ROWS * unit_warpgroups))
+    if row_tiles <= sm_count and unit_items * block_k <= exchange_free_unit_k:
+        unit_warpgroups = 1
         ctas = row_tiles
     elif 4 * tiles >= 3 * sm_count and tiles <= sm_count:
         # One CTA per tile once the tiles fill three quarters of the SMs within one wave.
         ctas = tiles
     else:
         ctas = min(sm_count, tiles * nchunk)
-    for st in range(stages, 1, -1):
+    for num_stages in range(stages, 1, -1):
         cfg = dict(
-            block_tokens=nt,
-            warpgroups=nw,
-            unit_warpgroups=uw,
-            block_k=bk,
-            num_stages=st,
+            block_tokens=block_tokens,
+            warpgroups=warpgroups,
+            unit_warpgroups=unit_warpgroups,
+            block_k=block_k,
+            num_stages=num_stages,
             num_ctas=ctas,
         )
         # The deepest ring that keeps the units' partial sums in shared memory.
         if (
             _check_config(m, n, k, cfg, smem_budget, sm_count) is None
-            and _shared_bytes(nt, nw, uw, bk, st)[1] <= smem_budget
+            and _shared_bytes(block_tokens, warpgroups, unit_warpgroups, block_k, num_stages)[1]
+            <= smem_budget
         ):
             return cfg
     raise ValueError(f"no legal W4A8 decode config for m={m}, n={n}, k={k}")
@@ -178,44 +191,43 @@ def _gemm_w4a8_decode_kernel(
     when absent. *shared_slots* keeps the in-CTA partial sums in shared memory instead of
     *unit_partials*.
     """
-    nt, nw, uw, bk, st = block_tokens, warpgroups, unit_warpgroups, block_k, num_stages
-    nu = nw // uw
-    groups_per_chunk = bk // GROUP_SIZE
+    units = warpgroups // unit_warpgroups
+    groups_per_chunk = block_k // GROUP_SIZE
     k_groups = k // GROUP_SIZE
     unit_k = W4A8_LAYOUT.unit_k
     k_slices = k // unit_k
-    chunk_slices = bk // unit_k
-    nchunk = -(-k // bk)
+    chunk_slices = block_k // unit_k
+    nchunk = -(-k // block_k)
     full_blocks = n // W4A8_LAYOUT.tile_rows
     compact_units = (n % W4A8_LAYOUT.tile_rows) // W4A8_LAYOUT.unit_rows
     ragged = compact_units > 0
-    # K slices of the last chunk when bk does not divide K, else 0.
+    # K slices of the last chunk when block_k does not divide K, else 0.
     tail_slices = k_slices % chunk_slices
-    tiles = -(-n // (WGMMA_ROWS * uw))
+    tiles = -(-n // (WGMMA_ROWS * unit_warpgroups))
     items = tiles * nchunk
-    unit_scale_rows = WGMMA_ROWS * uw
+    unit_scale_rows = WGMMA_ROWS * unit_warpgroups
     stage_scale_bytes = unit_scale_rows * groups_per_chunk
     # A lane loads the group scales of these rows of its unit's tile, one 32-bit word per row.
     scale_words = unit_scale_rows // WARP_LANES
-    # FP32 accumulator registers per thread of one m64 x nt WGMMA.
-    acc_regs = WGMMA_ROWS * nt // WARPGROUP_THREADS
+    # FP32 accumulator registers per thread of one m64 x block_tokens WGMMA.
+    acc_regs = WGMMA_ROWS * block_tokens // WARPGROUP_THREADS
     # Thread-contiguous FP32 partial sums of one warpgroup.
     slot = WARPGROUP_THREADS * acc_regs
     warps_per_warpgroup = WARPGROUP_THREADS // WARP_LANES
-    threads = WARPGROUP_THREADS * nw + WARP_LANES * nu
-    staged = nt >= _STAGED_MIN_TOKENS
+    threads = WARPGROUP_THREADS * warpgroups + WARP_LANES * units
+    staged = block_tokens >= _STAGED_MIN_TOKENS
     # A staged output row is written in 16-byte pieces.
     piece_rows = VECTOR_ACCESS_BYTES // torch.bfloat16.itemsize
     piece_count = WGMMA_ROWS // piece_rows
     # A one-unit CTA runs its items rotated, the tail it hands to a later CTA first and the head
     # whose earlier parts it receives last.
-    rotated = nu == 1
+    rotated = units == 1
     # WGMMA descriptors address shared memory in 16-byte units.
     desc_unit = 16
-    act_stage16 = groups_per_chunk * nt * GROUP_SIZE // desc_unit
+    act_stage16 = groups_per_chunk * block_tokens * GROUP_SIZE // desc_unit
     # Named barriers: the consumer warpgroups sync on 4, and each consumer warpgroup takes
     # 8 + its index, below the hardware's 16.
-    consumer_bar, consumer_threads = 4, WARPGROUP_THREADS * nw
+    consumer_bar, consumer_threads = 4, WARPGROUP_THREADS * warpgroups
     bar_base = 8
     unit_rows = W4A8_LAYOUT.unit_rows
     # A thread's accumulator rows are srow0 and srow0 + row_pair.
@@ -239,7 +251,7 @@ def _gemm_w4a8_decode_kernel(
     # element over the warpgroup's 32-bit registers.
     frag_regs = 2 * WGMMA_ROWS * mma_k // (WARPGROUP_THREADS * torch.uint32.itemsize)
     # In-CTA partial-sum workspace; a placeholder, never read, when the slots are shared.
-    ws_floats = num_ctas * nw * _PARTIAL_SLOTS * slot if not shared_slots else 4
+    ws_floats = num_ctas * warpgroups * _PARTIAL_SLOTS * slot if not shared_slots else 4
 
     # The kernel orders its shared memory itself, through the ring's mbarriers and its per-role
     # named barriers. Why: TileLang 0.1.16's thread-sync pass adds named barriers inside branches
@@ -254,7 +266,7 @@ def _gemm_w4a8_decode_kernel(
     def build():
         def channel_scale(ch, tile, row):
             # A volatile load, issued where it is written.
-            row = tile * WGMMA_ROWS * uw + row
+            row = tile * WGMMA_ROWS * unit_warpgroups + row
             return T.reinterpret(
                 T.ldg32(ch[T.Cast("uint32", T.min(row, n - 1) if ragged else row)]), "float32"
             )
@@ -262,35 +274,19 @@ def _gemm_w4a8_decode_kernel(
         def prmt(a, b, sel):
             return T.call_extern("uint32", "tileops::prmt", a, b, sel)
 
-        def units_of(item):
-            # A slice of the compact last tile holds only its ragged units.
-            if not ragged:
-                return units_per_block
-            return T.if_then_else(item // nchunk < full_blocks, units_per_block, compact_units)
-
-        def item_of(kk, gb, ge, he, ts):
-            # Rotated order: [ts, ge), then [he, ts), then [gb, he).
-            tail = ge - ts
+        def item_of(kk, item_begin, item_end, head_end, tail_start):
+            # Rotated order: [tail_start, item_end), then [head_end, tail_start), then
+            # [item_begin, head_end).
+            tail = item_end - tail_start
             return T.if_then_else(
                 kk < tail,
-                ts + kk,
-                T.if_then_else(kk < ge - he, he + kk - tail, gb + kk - (ge - he)),
+                tail_start + kk,
+                T.if_then_else(
+                    kk < item_end - head_end,
+                    head_end + kk - tail,
+                    item_begin + kk - (item_end - head_end),
+                ),
             )
-
-        @T.macro
-        def load_slice(v, wwords, stage, atom, s2, units_per_slice, lane):
-            """This lane's 16 bytes of K slice ``s2`` of unit row ``atom``. A stage holds
-            [row block][slice][units_per_slice][unit]; a compact last block has fewer units per
-            slice than ``units_per_block``."""
-            unit = (
-                stage * uw * chunk_units
-                + atom // units_per_block * chunk_units
-                + s2 * units_per_slice
-                + atom % units_per_block
-            )
-            src = flat_view(wwords, (unit * WARP_LANES + lane) * lane_words, extent=lane_words)
-            for q in T.vectorized(lane_words):
-                v[q] = src[q]
 
         @T.macro
         def item_tables(tables, negative, scring, stage, srow0, lane):
@@ -385,7 +381,18 @@ def _gemm_w4a8_decode_kernel(
             lane,
             units_per_slice,
         ):
-            load_slice(vnext, wwords, stage, atom, 0, units_per_slice, lane)
+            # This lane's 16 bytes of K slice 0 of unit row ``atom``. A stage holds
+            # [row block][slice][units_per_slice][unit]; a compact last block has fewer units
+            # per slice than ``units_per_block``.
+            unit = (
+                stage * unit_warpgroups * chunk_units
+                + atom // units_per_block * chunk_units
+                + 0 * units_per_slice
+                + atom % units_per_block
+            )
+            src = flat_view(wwords, (unit * WARP_LANES + lane) * lane_words, extent=lane_words)
+            for q in T.vectorized(lane_words):
+                vnext[q] = src[q]
             for gi in T.unroll(groups_per_chunk):
                 if (not flip) or gi * GROUP_SIZE < kc:
                     # Tables of group gi from the quad lane that built them: {a0, a1, b0, b1,
@@ -409,7 +416,17 @@ def _gemm_w4a8_decode_kernel(
                         for q in T.unroll(lane_words):
                             vcur[q] = vnext[q]
                         if sl + 1 < chunk_slices:
-                            load_slice(vnext, wwords, stage, atom, sl + 1, units_per_slice, lane)
+                            unit = (
+                                stage * unit_warpgroups * chunk_units
+                                + atom // units_per_block * chunk_units
+                                + (sl + 1) * units_per_slice
+                                + atom % units_per_block
+                            )
+                            src = flat_view(
+                                wwords, (unit * WARP_LANES + lane) * lane_words, extent=lane_words
+                            )
+                            for q in T.vectorized(lane_words):
+                                vnext[q] = src[q]
                         for pp in T.unroll(steps_per_slice):
                             dequant_step(
                                 flip,
@@ -426,7 +443,7 @@ def _gemm_w4a8_decode_kernel(
                             boff = (
                                 stage * act_stage16
                                 + (
-                                    (s // steps_per_group) * nt * GROUP_SIZE
+                                    (s // steps_per_group) * block_tokens * GROUP_SIZE
                                     + (s % steps_per_group) * mma_k
                                 )
                                 // desc_unit
@@ -435,7 +452,7 @@ def _gemm_w4a8_decode_kernel(
                             for minus in (False, True):
                                 T.ptx_wgmma_rs(
                                     "float32",
-                                    f"m{WGMMA_ROWS}n{nt}k{mma_k}",
+                                    f"m{WGMMA_ROWS}n{block_tokens}k{mma_k}",
                                     True,
                                     "e4m3",
                                     "e4m3",
@@ -467,11 +484,10 @@ def _gemm_w4a8_decode_kernel(
                 :11
             ]
             atom, srow0, lane = fixed[11:]
-            # Both branches read the tables item_tables fills.
             item_tables(tables, negative, scring, stage, srow0, lane)
             body = (acc, frag, tables, group, vnext, vcur, desc, wwords, empty, stage, atom, kc)
             body += (fresh, release, lane, units_per_slice)
-            if negative[0] == 0 and kc == bk:
+            if negative[0] == 0 and kc == block_k:
                 item_body(False, *body)
             else:
                 item_body(True, *body)
@@ -502,7 +518,7 @@ def _gemm_w4a8_decode_kernel(
             while T.Cast("int64", c0) * items // num_ctas > first_item:
                 c0 = c0 - 1
             for c in T.serial(c0, cid):
-                owner = c * uw + sub
+                owner = c * unit_warpgroups + sub
                 if tw == 0:
                     while T.atomic_load(xf[owner], memory_order="acquire") != 1:
                         pass
@@ -514,15 +530,7 @@ def _gemm_w4a8_decode_kernel(
                         partial[4 * q + v] = partial[4 * q + v] + src[4 * q + v]
 
         @T.macro
-        def park(slots, base, v, tw):
-            """Write a warpgroup's partial sums thread-contiguous at ``slots[base]``."""
-            dst = flat_view(slots, base + tw * acc_regs, extent=acc_regs)
-            for q in T.unroll(acc_regs // 4):
-                for e in T.vectorized(4):
-                    dst[4 * q + e] = v[4 * q + e]
-
-        @T.macro
-        def load_item_scales(r, gs, item, lane):
+        def load_item_scales(scale_words_out, gs, item, lane):
             """Scale bytes of item ``item`` for this lane's rows ``h * 32 + lane`` of its tile, one
             word per row whose byte j is group ``groups_per_chunk * (item % nchunk) + j``, 0 past
             the last group. Rows past N read row N - 1, whose outputs are never stored; the loads
@@ -530,16 +538,18 @@ def _gemm_w4a8_decode_kernel(
             tile = T.truncdiv(item, nchunk)
             g0 = (item - tile * nchunk) * groups_per_chunk
             for h in T.unroll(scale_words):
-                q = flat_view(
+                scale_bytes = flat_view(
                     gs,
                     T.min(tile * unit_scale_rows + h * WARP_LANES + lane, n - 1),
                     g0,
                     extent=groups_per_chunk,
                 )
-                r[h] = T.uint32(0)
+                scale_words_out[h] = T.uint32(0)
                 for j in T.unroll(groups_per_chunk):
                     if j < k_groups - g0:
-                        r[h] = r[h] | (T.Cast("uint32", q[j]) << (8 * j))
+                        scale_words_out[h] = scale_words_out[h] | (
+                            T.Cast("uint32", scale_bytes[j]) << (8 * j)
+                        )
 
         @T.macro
         def drain(acc):
@@ -552,8 +562,8 @@ def _gemm_w4a8_decode_kernel(
             if staged:
                 # Stage the warpgroup's [token][64 rows] bf16 tile between two barriers of its
                 # threads, then write 16-byte row pieces of tokens below m and rows below n.
-                base = wg * nt * _STAGE_STRIDE
-                row0 = tile * WGMMA_ROWS * uw + sub * WGMMA_ROWS
+                base = wg * block_tokens * _STAGE_STRIDE
+                row0 = tile * WGMMA_ROWS * unit_warpgroups + sub * WGMMA_ROWS
                 T.sync_threads(bar_base + wg, WARPGROUP_THREADS)
                 for c in T.unroll(acc_regs):
                     tok = (c // 4) * 8 + 2 * (lane % 4) + c % 2
@@ -562,11 +572,11 @@ def _gemm_w4a8_decode_kernel(
                         v[c] * T.if_then_else((c // 2) % 2 == 1, ch1, ch0) * as_s[tok], "bfloat16"
                     )
                 T.sync_threads(bar_base + wg, WARPGROUP_THREADS)
-                for jj in T.unroll(-(-nt * piece_count // WARPGROUP_THREADS)):
+                for jj in T.unroll(-(-block_tokens * piece_count // WARPGROUP_THREADS)):
                     j = jj * WARPGROUP_THREADS + wi * WARP_LANES + lane
                     tok = j // piece_count
                     piece = j % piece_count
-                    if j < nt * piece_count and tok < m and row0 + piece * piece_rows < n:
+                    if j < block_tokens * piece_count and tok < m and row0 + piece * piece_rows < n:
                         dst = flat_view(out, tok, row0 + piece * piece_rows, extent=piece_rows)
                         src = flat_view(
                             stage_out,
@@ -580,7 +590,7 @@ def _gemm_w4a8_decode_kernel(
                 # token 8 (c >> 2) + 2 t + (c & 1).
                 for c in T.unroll(acc_regs):
                     tok = (c // 4) * 8 + 2 * (lane % 4) + c % 2
-                    row = tile * WGMMA_ROWS * uw + srow0 + row_pair * ((c // 2) % 2)
+                    row = tile * WGMMA_ROWS * unit_warpgroups + srow0 + row_pair * ((c // 2) % 2)
                     if tok < m and row < n:
                         out[tok, row] = T.cast(
                             v[c] * T.if_then_else((c // 2) % 2 == 1, ch1, ch0) * as_s[tok],
@@ -597,7 +607,7 @@ def _gemm_w4a8_decode_kernel(
             parked1: T.Ref,
             ct_cur: T.Ref,
             seg_begin: T.Ref,
-            ib,
+            unit_item_begin,
             pch0: T.Ref,
             pch1: T.Ref,
             stores,
@@ -610,7 +620,7 @@ def _gemm_w4a8_decode_kernel(
             """
             if seg_begin == ct_cur * nchunk and end == (ct_cur + 1) * nchunk:
                 store_tile(acc, ct_cur, pch0, pch1, stores)
-            elif seg_begin == ib:
+            elif seg_begin == unit_item_begin:
                 for q in T.unroll(acc_regs):
                     park0[q] = acc[q]
                 parked0 = 1  # noqa: F841 -- stores through the T.Ref
@@ -629,85 +639,107 @@ def _gemm_w4a8_decode_kernel(
             gs: T.Tensor((n, k_groups), "uint8"),  # type: ignore
             ch: T.Tensor((n,), "float32"),  # type: ignore
             asc: T.Tensor((m,), "float32"),  # type: ignore
-            xs: T.Tensor((num_ctas * uw * slot,), "float32"),  # type: ignore
-            xf: T.Tensor((num_ctas * uw,), "int32"),  # type: ignore
+            xs: T.Tensor((num_ctas * unit_warpgroups * slot,), "float32"),  # type: ignore
+            xf: T.Tensor((num_ctas * unit_warpgroups,), "int32"),  # type: ignore
             ws: T.Tensor((ws_floats,), "float32"),  # type: ignore
             out: T.Tensor((m, n), "bfloat16"),  # type: ignore
         ):
             with T.Kernel(num_ctas, threads=threads) as cid:
-                aring = T.alloc_shared((nu * st * groups_per_chunk, nt, GROUP_SIZE), "float8_e4m3")
-                wring = T.alloc_shared((nu * st, uw, chunk_units, unit_words), "uint64")
-                scring = T.alloc_shared((nu * st * stage_scale_bytes,), "uint8")
+                aring = T.alloc_shared(
+                    (units * num_stages * groups_per_chunk, block_tokens, GROUP_SIZE), "float8_e4m3"
+                )
+                wring = T.alloc_shared(
+                    (units * num_stages, unit_warpgroups, chunk_units, unit_words), "uint64"
+                )
+                scring = T.alloc_shared((units * num_stages * stage_scale_bytes,), "uint8")
                 slots = (
-                    T.alloc_shared((nw * _PARTIAL_SLOTS * slot if not rotated else 4,), "float32")
+                    T.alloc_shared(
+                        (warpgroups * _PARTIAL_SLOTS * slot if not rotated else 4,), "float32"
+                    )
                     if shared_slots
                     else ws
                 )
-                sbase = 0 if shared_slots else cid * (nw * _PARTIAL_SLOTS * slot)
-                stage_out = T.alloc_shared((nw * nt * _STAGE_STRIDE if staged else 8,), "bfloat16")
-                as_s = T.alloc_shared((nt,), "float32")
-                full = T.alloc_barrier([1] * (nu * st))
+                sbase = 0 if shared_slots else cid * (warpgroups * _PARTIAL_SLOTS * slot)
+                stage_out = T.alloc_shared(
+                    (warpgroups * block_tokens * _STAGE_STRIDE if staged else 8,), "bfloat16"
+                )
+                as_s = T.alloc_shared((block_tokens,), "float32")
+                full = T.alloc_barrier([1] * (units * num_stages))
                 # Each consumer warp of the unit arrives once.
-                empty = T.alloc_barrier([warps_per_warpgroup * uw] * (nu * st))
+                empty = T.alloc_barrier(
+                    [warps_per_warpgroup * unit_warpgroups] * (units * num_stages)
+                )
                 T.annotate_layout({aring: tilelang.layout.make_swizzled_layout(aring)})
 
                 tx = T.get_thread_binding()
                 warp = tx // WARP_LANES
                 lane = tx % WARP_LANES
-                gb = T.alloc_var("int32", init=0)
-                ge = T.alloc_var("int32", init=0)
+                item_begin = T.alloc_var("int32", init=0)
+                item_end = T.alloc_var("int32", init=0)
                 count = T.alloc_var("int32", init=0)
-                gb = cid * items // num_ctas
-                ge = (cid + 1) * items // num_ctas
-                count = ge - gb
-                he = T.alloc_var("int32", init=0)
-                ts = T.alloc_var("int32", init=0)
-                he = T.if_then_else(
-                    gb % nchunk == 0 or (gb // nchunk + 1) * nchunk > ge,
-                    gb,
-                    (gb // nchunk + 1) * nchunk,
+                item_begin = cid * items // num_ctas
+                item_end = (cid + 1) * items // num_ctas
+                count = item_end - item_begin
+                head_end = T.alloc_var("int32", init=0)
+                tail_start = T.alloc_var("int32", init=0)
+                head_end = T.if_then_else(
+                    item_begin % nchunk == 0 or (item_begin // nchunk + 1) * nchunk > item_end,
+                    item_begin,
+                    (item_begin // nchunk + 1) * nchunk,
                 )
-                ts = T.if_then_else(
-                    ((ge - 1) // nchunk + 1) * nchunk <= ge,
-                    ge,
-                    T.max(he, ((ge - 1) // nchunk) * nchunk),
+                tail_start = T.if_then_else(
+                    ((item_end - 1) // nchunk + 1) * nchunk <= item_end,
+                    item_end,
+                    T.max(head_end, ((item_end - 1) // nchunk) * nchunk),
                 )
 
                 if tx == 0:
                     for i in T.serial(m):
                         as_s[i] = asc[i]
-                    for i in T.serial(nt - m):
+                    for i in T.serial(block_tokens - m):
                         as_s[m + i] = T.float32(0)
 
-                if warp >= warps_per_warpgroup * nw:
+                if warp >= warps_per_warpgroup * warpgroups:
                     # The warps past the consumer warpgroups are the producers, one per unit.
-                    pu = warp - warps_per_warpgroup * nw
-                    ib = T.alloc_var("int32", init=0)
-                    ie = T.alloc_var("int32", init=0)
-                    ib = gb + pu * count // nu
-                    ie = gb + (pu + 1) * count // nu
-                    nx = T.alloc_local((scale_words,), "uint32")
+                    producer_unit = warp - warps_per_warpgroup * warpgroups
+                    unit_item_begin = T.alloc_var("int32", init=0)
+                    unit_item_end = T.alloc_var("int32", init=0)
+                    unit_item_begin = item_begin + producer_unit * count // units
+                    unit_item_end = item_begin + (producer_unit + 1) * count // units
+                    next_scales = T.alloc_local((scale_words,), "uint32")
                     cur = T.alloc_local((scale_words,), "uint32")
-                    if ib < ie:
+                    if unit_item_begin < unit_item_end:
                         load_item_scales(
-                            nx, gs, item_of(0, gb, ge, he, ts) if rotated else ib, lane
+                            next_scales,
+                            gs,
+                            item_of(0, item_begin, item_end, head_end, tail_start)
+                            if rotated
+                            else unit_item_begin,
+                            lane,
                         )
-                    for kk in T.serial(count // nu + 1):
-                        i = item_of(kk, gb, ge, he, ts) if rotated else ib + kk
-                        if (kk < count) if rotated else (i < ie):
-                            s = kk % st
-                            T.barrier_wait(empty[pu * st + s], ((kk // st) & 1) ^ 1)
+                    for kk in T.serial(count // units + 1):
+                        i = (
+                            item_of(kk, item_begin, item_end, head_end, tail_start)
+                            if rotated
+                            else unit_item_begin + kk
+                        )
+                        if (kk < count) if rotated else (i < unit_item_end):
+                            s = kk % num_stages
+                            T.barrier_wait(
+                                empty[producer_unit * num_stages + s], ((kk // num_stages) & 1) ^ 1
+                            )
                             tile = i // nchunk
                             c = i % nchunk
                             if not ragged or tile < full_blocks:
                                 T.tma_copy(
                                     wfull[
-                                        tile * uw : tile * uw + uw,
+                                        tile * unit_warpgroups : tile * unit_warpgroups
+                                        + unit_warpgroups,
                                         c * chunk_units : c * chunk_units + chunk_units,
                                         0:unit_words,
                                     ],
-                                    wring[pu * st + s, :, :, :],
-                                    barrier=full[pu * st + s],
+                                    wring[producer_unit * num_stages + s, :, :, :],
+                                    barrier=full[producer_unit * num_stages + s],
                                     leader_scope_threads=WARP_LANES,
                                 )
                             else:
@@ -717,39 +749,55 @@ def _gemm_w4a8_decode_kernel(
                                 if tail_slices == 0 or c < k_slices // chunk_slices:
                                     T.tma_copy(
                                         wtail[u0 : u0 + chunk_slices * compact_units, 0:unit_words],
-                                        wring[pu * st + s, 0, 0 : chunk_slices * compact_units, :],
-                                        barrier=full[pu * st + s],
+                                        wring[
+                                            producer_unit * num_stages + s,
+                                            0,
+                                            0 : chunk_slices * compact_units,
+                                            :,
+                                        ],
+                                        barrier=full[producer_unit * num_stages + s],
                                         leader_scope_threads=WARP_LANES,
                                     )
                                 elif tail_slices > 0:
                                     T.tma_copy(
                                         wtail[u0 : u0 + tail_slices * compact_units, 0:unit_words],
-                                        wring[pu * st + s, 0, 0 : tail_slices * compact_units, :],
-                                        barrier=full[pu * st + s],
+                                        wring[
+                                            producer_unit * num_stages + s,
+                                            0,
+                                            0 : tail_slices * compact_units,
+                                            :,
+                                        ],
+                                        barrier=full[producer_unit * num_stages + s],
                                         leader_scope_threads=WARP_LANES,
                                     )
                             for bx in T.unroll(groups_per_chunk):
-                                k0 = c * bk + bx * GROUP_SIZE
+                                k0 = c * block_k + bx * GROUP_SIZE
                                 T.tma_copy(
-                                    act[0:nt, k0 : k0 + GROUP_SIZE],
-                                    aring[(pu * st + s) * groups_per_chunk + bx, :, :],
-                                    barrier=full[pu * st + s],
+                                    act[0:block_tokens, k0 : k0 + GROUP_SIZE],
+                                    aring[
+                                        (producer_unit * num_stages + s) * groups_per_chunk + bx,
+                                        :,
+                                        :,
+                                    ],
+                                    barrier=full[producer_unit * num_stages + s],
                                     leader_scope_threads=WARP_LANES,
                                 )
                             for h in T.unroll(scale_words):
-                                cur[h] = nx[h]
-                            if (kk + 1 < count) if rotated else (i + 1 < ie):
+                                cur[h] = next_scales[h]
+                            if (kk + 1 < count) if rotated else (i + 1 < unit_item_end):
                                 load_item_scales(
-                                    nx,
+                                    next_scales,
                                     gs,
-                                    item_of(kk + 1, gb, ge, he, ts) if rotated else i + 1,
+                                    item_of(kk + 1, item_begin, item_end, head_end, tail_start)
+                                    if rotated
+                                    else i + 1,
                                     lane,
                                 )
                             # The stage's [row][group] scale bytes.
                             word = f"uint{8 * groups_per_chunk}"
                             rows = flat_view(
                                 scring,
-                                (pu * st + s) * stage_scale_bytes,
+                                (producer_unit * num_stages + s) * stage_scale_bytes,
                                 extent=unit_scale_rows,
                                 dtype=word,
                             )
@@ -757,26 +805,25 @@ def _gemm_w4a8_decode_kernel(
                                 rows[h * WARP_LANES + lane] = T.Cast(word, cur[h])
                             T.sync_warp()
                             if lane == 0:
-                                T.barrier_arrive(full[pu * st + s])
+                                T.barrier_arrive(full[producer_unit * num_stages + s])
                 else:
                     # Consumer warpgroup wg computes rows [sub * 64, sub * 64 + 64) of each tile
-                    # of unit ul.
+                    # of unit consumer_unit.
                     wg = T.alloc_var("int32", init=0)
                     # truncdiv, not //: the signed division the kernel's schedule is built from.
                     wg = T.shfl_sync(T.truncdiv(tx, WARPGROUP_THREADS), 0)
-                    ul = wg // uw
-                    sub = wg % uw
+                    consumer_unit = wg // unit_warpgroups
+                    sub = wg % unit_warpgroups
                     wi = warp % warps_per_warpgroup
                     tw = wi * WARP_LANES + lane
                     g = lane // 4
                     srow0 = sub * WGMMA_ROWS + wi * unit_rows + g
-                    ib = T.alloc_var("int32", init=0)
-                    ie = T.alloc_var("int32", init=0)
-                    ib = gb + ul * count // nu
-                    ie = gb + (ul + 1) * count // nu
+                    unit_item_begin = T.alloc_var("int32", init=0)
+                    unit_item_end = T.alloc_var("int32", init=0)
+                    unit_item_begin = item_begin + consumer_unit * count // units
+                    unit_item_end = item_begin + (consumer_unit + 1) * count // units
                     acc = T.alloc_local((acc_regs,), "float32")
                     frag = T.alloc_local((ring * frag_regs,), "uint32")
-                    # The words item_tables and the group shuffles fill.
                     tables = T.alloc_local((5,), "uint32")
                     group = T.alloc_local((8,), "uint32")
                     vnext = T.alloc_local((lane_words,), "uint32")
@@ -787,7 +834,14 @@ def _gemm_w4a8_decode_kernel(
                     T.initialize_wgmma_descriptor(desc, aring.access_ptr("r"), 1, 1, 64)
                     wwords = T.make_tensor_from_addr(
                         T.access_ptr(wring[0, 0, 0, 0], "r"),
-                        (nu * st * uw * chunk_units * WARP_LANES * lane_words,),
+                        (
+                            units
+                            * num_stages
+                            * unit_warpgroups
+                            * chunk_units
+                            * WARP_LANES
+                            * lane_words,
+                        ),
                         "uint32",
                         storage_scope="shared.dyn",
                     )
@@ -820,7 +874,7 @@ def _gemm_w4a8_decode_kernel(
                     if rotated:
                         seg_end = T.alloc_var("int32", init=0)
                         for kk in T.serial(count + 1):
-                            i = item_of(kk, gb, ge, he, ts)
+                            i = item_of(kk, item_begin, item_end, head_end, tail_start)
                             # -2 is no tile and not ct_cur's initial -1: kk == count flushes.
                             ct = T.if_then_else(kk < count, i // nchunk, -2)
                             if ct != ct_cur:
@@ -828,7 +882,7 @@ def _gemm_w4a8_decode_kernel(
                                     drain(acc)
                                     if seg_end < (ct_cur + 1) * nchunk:
                                         # A part of a tile another CTA owns: handed on at once.
-                                        publish(xs, xf, cid * uw + sub, acc, wg, tw)
+                                        publish(xs, xf, cid * unit_warpgroups + sub, acc, wg, tw)
                                     else:
                                         if seg_begin > ct_cur * nchunk:
                                             receive_all(
@@ -842,16 +896,24 @@ def _gemm_w4a8_decode_kernel(
                                     pch1 = channel_scale(ch, ct, srow0 + row_pair)
                                     fresh = 1
                             if kk < count:
-                                s = kk % st
-                                T.barrier_wait(full[s], (kk // st) & 1)
+                                s = kk % num_stages
+                                T.barrier_wait(full[s], (kk // num_stages) & 1)
                                 c = i % nchunk
                                 consume(
                                     consumes,
                                     s,
-                                    T.min(bk, k - c * bk),
+                                    T.min(block_k, k - c * block_k),
                                     fresh,
                                     T.if_then_else(prev_st >= 0, prev_st, -1),
-                                    units_of(i),
+                                    (
+                                        T.if_then_else(
+                                            i // nchunk < full_blocks,
+                                            units_per_block,
+                                            compact_units,
+                                        )
+                                        if ragged
+                                        else units_per_block
+                                    ),
                                 )
                                 fresh = 0
                                 prev_st = s
@@ -860,9 +922,9 @@ def _gemm_w4a8_decode_kernel(
                         if prev_st >= 0 and lane == 0:
                             T.barrier_arrive(empty[prev_st])
                     else:
-                        for kk in T.serial(count // nu + 1):
-                            i = ib + kk
-                            if i < ie:
+                        for kk in T.serial(count // units + 1):
+                            i = unit_item_begin + kk
+                            if i < unit_item_end:
                                 ct = i // nchunk
                                 if ct != ct_cur:
                                     if ct_cur >= 0:
@@ -876,7 +938,7 @@ def _gemm_w4a8_decode_kernel(
                                             parked1,
                                             ct_cur,
                                             seg_begin,
-                                            ib,
+                                            unit_item_begin,
                                             pch0,
                                             pch1,
                                             stores,
@@ -886,25 +948,37 @@ def _gemm_w4a8_decode_kernel(
                                     pch0 = channel_scale(ch, ct, srow0)
                                     pch1 = channel_scale(ch, ct, srow0 + row_pair)
                                     fresh = 1
-                                s = kk % st
-                                T.barrier_wait(full[ul * st + s], (kk // st) & 1)
+                                s = kk % num_stages
+                                T.barrier_wait(
+                                    full[consumer_unit * num_stages + s], (kk // num_stages) & 1
+                                )
                                 c = i % nchunk
                                 consume(
                                     consumes,
-                                    ul * st + s,
-                                    T.min(bk, k - c * bk),
+                                    consumer_unit * num_stages + s,
+                                    T.min(block_k, k - c * block_k),
                                     fresh,
-                                    T.if_then_else(prev_st >= 0, ul * st + prev_st, -1),
-                                    units_of(i),
+                                    T.if_then_else(
+                                        prev_st >= 0, consumer_unit * num_stages + prev_st, -1
+                                    ),
+                                    (
+                                        T.if_then_else(
+                                            i // nchunk < full_blocks,
+                                            units_per_block,
+                                            compact_units,
+                                        )
+                                        if ragged
+                                        else units_per_block
+                                    ),
                                 )
                                 fresh = 0
                                 prev_st = s
                         drain(acc)
                         if ct_cur >= 0 and prev_st >= 0 and lane == 0:
-                            T.barrier_arrive(empty[ul * st + prev_st])
+                            T.barrier_arrive(empty[consumer_unit * num_stages + prev_st])
                         if ct_cur >= 0:
                             store_or_park(
-                                ie,
+                                unit_item_end,
                                 acc,
                                 park0,
                                 park1,
@@ -912,39 +986,63 @@ def _gemm_w4a8_decode_kernel(
                                 parked1,
                                 ct_cur,
                                 seg_begin,
-                                ib,
+                                unit_item_begin,
                                 pch0,
                                 pch1,
                                 stores,
                             )
                         # Each warpgroup parks its head and tail partial sums in its own two slots.
                         if parked0 == 1:
-                            park(slots, sbase + (wg * _PARTIAL_SLOTS) * slot, park0, tw)
+                            dst = flat_view(
+                                slots,
+                                sbase + (wg * _PARTIAL_SLOTS) * slot + tw * acc_regs,
+                                extent=acc_regs,
+                            )
+                            for q in T.unroll(acc_regs // 4):
+                                for e in T.vectorized(4):
+                                    dst[4 * q + e] = park0[4 * q + e]
                         if parked1 == 1:
-                            park(slots, sbase + (wg * _PARTIAL_SLOTS + 1) * slot, park1, tw)
+                            dst = flat_view(
+                                slots,
+                                sbase + (wg * _PARTIAL_SLOTS + 1) * slot + tw * acc_regs,
+                                extent=acc_regs,
+                            )
+                            for q in T.unroll(acc_regs // 4):
+                                for e in T.vectorized(4):
+                                    dst[4 * q + e] = park1[4 * q + e]
                         T.sync_threads(consumer_bar, consumer_threads)
-                        if ib < ie:
-                            cto = ib // nchunk
-                            lfirst = T.max(gb, cto * nchunk)
-                            llast = T.min(ge, (cto + 1) * nchunk) - 1
-                            tl_last = (ge - 1) // nchunk
+                        if unit_item_begin < unit_item_end:
+                            cto = unit_item_begin // nchunk
+                            lfirst = T.max(item_begin, cto * nchunk)
+                            llast = T.min(item_end, (cto + 1) * nchunk) - 1
+                            tl_last = (item_end - 1) // nchunk
                             # This CTA's part of its last tile goes out first; publishing never waits.
-                            if ie == ge and tl_last != cto and (tl_last + 1) * nchunk > ge:
-                                publish(xs, xf, cid * uw + sub, park1, wg, tw)
-                            if llast < ie and (ib > cto * nchunk or (cto + 1) * nchunk > ge):
+                            if (
+                                unit_item_end == item_end
+                                and tl_last != cto
+                                and (tl_last + 1) * nchunk > item_end
+                            ):
+                                publish(xs, xf, cid * unit_warpgroups + sub, park1, wg, tw)
+                            if llast < unit_item_end and (
+                                unit_item_begin > cto * nchunk or (cto + 1) * nchunk > item_end
+                            ):
                                 # This unit holds tile cto's last in-CTA item: add the earlier units'.
-                                for v in T.serial(nu):
-                                    if v < ul:
-                                        vb = gb + v * count // nu
-                                        ve = gb + (v + 1) * count // nu
-                                        if vb < ve and ve > lfirst:
-                                            # Add the partial sums park wrote for unit v.
+                                for v in T.serial(units):
+                                    if v < consumer_unit:
+                                        peer_item_begin = item_begin + v * count // units
+                                        peer_item_end = item_begin + (v + 1) * count // units
+                                        if (
+                                            peer_item_begin < peer_item_end
+                                            and peer_item_end > lfirst
+                                        ):
                                             src = flat_view(
                                                 slots,
                                                 sbase
                                                 + (
-                                                    (v * uw + sub) * _PARTIAL_SLOTS
-                                                    + T.if_then_else(vb >= cto * nchunk, 0, 1)
+                                                    (v * unit_warpgroups + sub) * _PARTIAL_SLOTS
+                                                    + T.if_then_else(
+                                                        peer_item_begin >= cto * nchunk, 0, 1
+                                                    )
                                                 )
                                                 * slot
                                                 + tw * acc_regs,
@@ -956,10 +1054,10 @@ def _gemm_w4a8_decode_kernel(
                                                         park0[4 * q + e] + src[4 * q + e]
                                                     )
                                 # Tile cto starts in an earlier CTA: add every earlier CTA's part.
-                                if (cto + 1) * nchunk <= ge and cto * nchunk < gb:
+                                if (cto + 1) * nchunk <= item_end and cto * nchunk < item_begin:
                                     receive_all(xs, xf, park0, cto * nchunk, cid, sub, wg, tw)
-                                if (cto + 1) * nchunk > ge:
-                                    publish(xs, xf, cid * uw + sub, park0, wg, tw)
+                                if (cto + 1) * nchunk > item_end:
+                                    publish(xs, xf, cid * unit_warpgroups + sub, park0, wg, tw)
                                 else:
                                     c0 = channel_scale(ch, cto, srow0)
                                     c1 = channel_scale(ch, cto, srow0 + row_pair)
@@ -1095,27 +1193,32 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
         reason = _check_config(self.m, self.n, self.k, cfg, self._smem, self.build_target.sm_count)
         if reason is not None:
             raise ValueError(reason)
-        nt, nw, uw, ctas = (
+        block_tokens, warpgroups, unit_warpgroups, ctas = (
             cfg["block_tokens"],
             cfg["warpgroups"],
             cfg["unit_warpgroups"],
             cfg["num_ctas"],
         )
         # Whether the in-CTA partial sums fit in shared memory beside the ring.
-        shared_slots = _shared_bytes(nt, nw, uw, cfg["block_k"], cfg["num_stages"])[1] <= self._smem
+        shared_slots = (
+            _shared_bytes(
+                block_tokens, warpgroups, unit_warpgroups, cfg["block_k"], cfg["num_stages"]
+            )[1]
+            <= self._smem
+        )
         device = self._build_device
-        # FP32 partial sums of one warpgroup's m64 x nt accumulator.
-        slot = WGMMA_ROWS * nt
-        size = ctas * uw * slot
+        # FP32 partial sums of one warpgroup's m64 x block_tokens accumulator.
+        slot = WGMMA_ROWS * block_tokens
+        size = ctas * unit_warpgroups * slot
         partials = self._workspace(
             ("partials", size), lambda: torch.empty(size, dtype=torch.float32, device=device)
         )
         # Zero between launches: a publisher sets its flag to 1 and its one reader clears it.
         flags = self._workspace(
-            ("flags", ctas * uw),
-            lambda: torch.zeros(ctas * uw, dtype=torch.int32, device=device),
+            ("flags", ctas * unit_warpgroups),
+            lambda: torch.zeros(ctas * unit_warpgroups, dtype=torch.int32, device=device),
         )
-        unit_size = 4 if shared_slots else ctas * nw * _PARTIAL_SLOTS * slot
+        unit_size = 4 if shared_slots else ctas * warpgroups * _PARTIAL_SLOTS * slot
         unit_partials = self._workspace(
             ("unit_partials", unit_size),
             lambda: torch.empty(unit_size, dtype=torch.float32, device=device),
@@ -1124,9 +1227,9 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
             self.m,
             self.n,
             self.k,
-            nt,
-            nw,
-            uw,
+            block_tokens,
+            warpgroups,
+            unit_warpgroups,
             cfg["block_k"],
             cfg["num_stages"],
             ctas,

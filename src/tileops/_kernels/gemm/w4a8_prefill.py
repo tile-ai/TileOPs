@@ -72,12 +72,6 @@ LAYOUT = W4A8PrefillLayout()
 assert LAYOUT.block_n == W4A8_LAYOUT.table_rows, "the repack pads tables to the prefill n-tile"
 
 
-def _balanced_wave(workers: int, sms: int) -> bool:
-    # The short-wave policy pays off between five sixths and one full wave.
-    numerator, denominator = 5, 6
-    return numerator * sms <= denominator * workers <= denominator * sms
-
-
 def _schedule(m: int, n: int, k: int, sms: int, cluster: int, stream_k: int, block_m: int) -> dict:
     """Plan the persistent grid: the K-step range of each tile that each worker runs.
 
@@ -97,7 +91,7 @@ def _schedule(m: int, n: int, k: int, sms: int, cluster: int, stream_k: int, blo
         counter per CTA of each stream-K tile, at least one; and ``workspace_floats``: one
         ``block_m x block_n`` FP32 partial per counter and contributor slot.
     """
-    kg = k // W4A8_LAYOUT.tile_k
+    k_groups = k // W4A8_LAYOUT.tile_k
     tiles_m = -(-m // block_m)
     tiles_n = -(-n // LAYOUT.block_n)
     workers = sms // cluster
@@ -107,23 +101,25 @@ def _schedule(m: int, n: int, k: int, sms: int, cluster: int, stream_k: int, blo
     else:
         sk_tiles = tiles % workers + (workers if (stream_k == 2 and tiles > workers) else 0)
     dp_waves = -(-(tiles - sk_tiles) // workers)
-    units_per_tile = (kg + 1) // 2
+    units_per_tile = (k_groups + 1) // 2
     units = sk_tiles * units_per_tile
-
-    def unit_start(u: int) -> int:
-        return 2 * u if kg % 2 == 0 else max(0, 2 * u - 1)
 
     rows = [[] for _ in range(workers)]
     contributors = [[] for _ in range(sk_tiles)]
     if units:
         for w in range(workers):
-            u0, u1 = w * units // workers, (w + 1) * units // workers
-            if u1 <= u0:
+            unit_begin, unit_end = w * units // workers, (w + 1) * units // workers
+            if unit_end <= unit_begin:
                 continue
-            for t in range(u0 // units_per_tile, (u1 - 1) // units_per_tile + 1):
-                gb = max(u0, t * units_per_tile) - t * units_per_tile
-                ge = min(u1, (t + 1) * units_per_tile) - t * units_per_tile
-                rows[w].append((t, unit_start(gb), unit_start(ge), len(contributors[t])))
+            for t in range(unit_begin // units_per_tile, (unit_end - 1) // units_per_tile + 1):
+                tile_unit_begin = max(unit_begin, t * units_per_tile) - t * units_per_tile
+                tile_unit_end = min(unit_end, (t + 1) * units_per_tile) - t * units_per_tile
+                # An odd K-step count makes step 0 a unit of its own.
+                first_step = (
+                    2 * tile_unit_begin if k_groups % 2 == 0 else max(0, 2 * tile_unit_begin - 1)
+                )
+                end_step = 2 * tile_unit_end if k_groups % 2 == 0 else max(0, 2 * tile_unit_end - 1)
+                rows[w].append((t, first_step, end_step, len(contributors[t])))
                 contributors[t].append(w)
     max_segs = max((len(r) for r in rows), default=0)
     max_contributors = max([1] + [len(c) for c in contributors])
@@ -193,7 +189,7 @@ def _check_config(n: int, config: dict, shared_limit: int) -> None:
         )
 
     n_pairs = -(-n // LAYOUT.block_n) // cluster
-    # tile_coords stores group_m and group_m * n_pairs in signed 32-bit TIR indices.
+    # The tile id mapping stores group_m and group_m * n_pairs in signed 32-bit TIR indices.
     group_limit = torch.iinfo(torch.int32).max // n_pairs
     if config["group_m"] > group_limit:
         raise ValueError(f"group_m must be at most {group_limit} for signed 32-bit tile indices")
@@ -233,7 +229,11 @@ def _worker_count(
     if k < 3072 or n % LAYOUT.block_n:
         return sms
     balanced = 2 * (n // LAYOUT.block_n)
-    if _balanced_wave(balanced, sms) and (k // W4A8_LAYOUT.tile_k) * (sms - balanced) <= 22 * sms:
+    # The balanced grid fills between five sixths and one full wave.
+    if (
+        5 * sms <= 6 * balanced <= 6 * sms
+        and (k // W4A8_LAYOUT.tile_k) * (sms - balanced) <= 22 * sms
+    ):
         return balanced
     return sms
 
@@ -241,7 +241,7 @@ def _worker_count(
 @target_cache(maxsize=32)
 def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
     step_k, block_n = W4A8_LAYOUT.tile_k, LAYOUT.block_n
-    kg = k // step_k
+    k_groups = k // step_k
     # An n-tile holds rows past N, whose scale reads clamp, only when block_n does not divide N.
     ragged = n % block_n != 0
     full_blocks = n // W4A8_LAYOUT.tile_rows
@@ -250,10 +250,9 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
     # A tile's 16-row slice: one unit from each 64-K half.
     slice_bytes = 2 * W4A8_LAYOUT.unit_bytes
     rows_per_slice = slice_bytes // LAYOUT.tma_row_bytes
-    # Scale bytes are prefetched four K steps ahead into an eight-register ring per lane,
-    # deep enough to hide their load behind the decode.
+    # K steps the table warps prefetch scale bytes ahead: two ring registers per step.
     depth = 4
-    odd_k = kg % 2 == 1
+    odd_k = k_groups % 2 == 1
     n_rows = W4A8_LAYOUT.table_row_count(n)
     # One producer warpgroup: the TMA warp, then the table warps.
     threads = WARPGROUP_THREADS + LAYOUT.consumer_threads
@@ -312,7 +311,9 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         nsub = block_m // sub_m
         act_boxes = -(-active_tokens // sub_m)
         # A program whose table warps build the tables takes one unread table.
-        table_shape = (kg, n_rows, LAYOUT.table_bytes) if prepacked else (1, 1, LAYOUT.table_bytes)
+        table_shape = (
+            (k_groups, n_rows, LAYOUT.table_bytes) if prepacked else (1, 1, LAYOUT.table_bytes)
+        )
         stmatrix = tvm.ir.Op.get("tl.ptx_stmatrix")
         # Tiles whose table warps build the tables keep the selector constant, so they run
         # the program of a weight without tables.
@@ -321,11 +322,6 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
             if sliced
             else f"tileops::w4a8_decode_mma_whole<{active_tokens}, {str(prepacked).lower()}>"
         )
-
-        def tile_coords(tid, mt, nt):
-            # Tile id -> (M tile, n-tile of the worker): ids run over group_m M tiles first,
-            # then over the n-tiles, then on to the next group_m M tiles.
-            grouped_tile_id(tid, mt, nt, group_size_m=group_m, num_pid_m=tiles_m, num_pid_n=n_pairs)
 
         @T.macro
         def segment(w, s, seg, segments):
@@ -339,7 +335,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
             else:
                 seg[0] = sk_tiles + w + workers * (s - max_segs)
                 seg[1] = 0
-                seg[2] = T.if_then_else(seg[0] < tiles, kg, 0)
+                seg[2] = T.if_then_else(seg[0] < tiles, k_groups, 0)
                 seg[3] = -1
                 seg[4] = 0
 
@@ -363,18 +359,6 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 return (i + num_stages - 1) % num_stages
             slot = stage_slot(i)
             return T.if_then_else(slot == 0, num_stages - 1, slot - 1)
-
-        @T.macro
-        def release_stage(empty, ci):
-            # Frees the stage step ci - 1 read, across the cluster when the activation is shared.
-            if cluster > 1:
-                # Warp c of each consumer warpgroup frees the stage in cluster CTA c.
-                if (T.get_thread_binding() // WARP_LANES) % 4 < cluster:
-                    T.ptx_arrive_cluster_barrier(
-                        empty[prev_slot(ci)], (T.get_thread_binding() // WARP_LANES) % 4
-                    )
-            else:
-                T.barrier_arrive(empty[prev_slot(ci)])
 
         @T.macro
         def count_partials(take, flag_s, cnt, wsi, parts, tx):
@@ -432,7 +416,16 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 T.wait_wgmma(1)
                 T.warpgroup_fence_operand(a_prev, num_regs=16)
                 if kk > kfirst and tx % WARP_LANES == 0:
-                    release_stage(empty, ci)
+                    # Frees the stage step ci - 1 read, across the cluster when the activation
+                    # is shared.
+                    if cluster > 1:
+                        # Warp c of each consumer warpgroup frees the stage in cluster CTA c.
+                        if (T.get_thread_binding() // WARP_LANES) % 4 < cluster:
+                            T.ptx_arrive_cluster_barrier(
+                                empty[prev_slot(ci)], (T.get_thread_binding() // WARP_LANES) % 4
+                            )
+                    else:
+                        T.barrier_arrive(empty[prev_slot(ci)])
 
         @T.macro
         def ring_load(ring, d, gscale, n0, row0, kk, ke, rlim):
@@ -448,13 +441,6 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                     dtype="uint8",
                 )
                 ring[2 * d + j] = T.Cast("uint32", byte[0])
-
-        @T.macro
-        def ring_tables(tab_s, slot, row0, ring, rom_s, d):
-            """Copy the tables of ring slot d from rom_s into the stage's tables."""
-            for j in T.unroll(2):
-                for v in T.vectorized(LAYOUT.table_bytes):
-                    tab_s[slot, row0 + 32 * j, v] = rom_s[ring[2 * d + j] * LAYOUT.table_bytes + v]
 
         @T.macro
         def epilogue(acc, o_buf, wg, p, cs0, cs1, as_s, mlim, tx):
@@ -505,7 +491,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
         def _gemm_w4a8_prefill_main(
             act: T.Tensor((m, k), "float8_e4m3"),  # type: ignore
             wq: T.Tensor(_weight_view(n, k), "uint8"),  # type: ignore
-            gscale: T.Tensor((n, kg), "float8_e4m3"),  # type: ignore
+            gscale: T.Tensor((n, k_groups), "float8_e4m3"),  # type: ignore
             cscale: T.Tensor((n,), "float32"),  # type: ignore
             ascale: T.Tensor((m,), "float32"),  # type: ignore
             tables: T.Tensor(table_shape, "uint8"),  # type: ignore
@@ -584,7 +570,6 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                 tx = T.get_thread_binding()
                 if cluster > 1:
                     T.cluster_sync()
-                # The activation as m rows of k bytes, read in sub_m x step_k boxes.
                 act_desc = tma_2d(
                     TMA_DTYPE_UINT8, act.data, k, m, k, step_k, sub_m, swizzle=TMA_SWIZZLE_128B
                 )
@@ -607,7 +592,16 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                         # TMA warp: the activation and the packed weight of each K step.
                         for s in T.serial(max_segs + dp_waves):
                             segment(w, s, seg, segments)
-                            tile_coords(seg[0], mt, nt)
+                            # Tile id -> (M tile, n-tile of the worker): ids run over group_m M
+                            # tiles first, then over the n-tiles, then the next group_m M tiles.
+                            grouped_tile_id(
+                                seg[0],
+                                mt,
+                                nt,
+                                group_size_m=group_m,
+                                num_pid_m=tiles_m,
+                                num_pid_n=n_pairs,
+                            )
                             m0 = mt[0] * block_m
                             rb0 = (nt[0] * cluster + rank) * LAYOUT.consumer_warpgroups
                             n0 = rb0 * W4A8_LAYOUT.tile_rows
@@ -625,8 +619,8 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                         if rb0 + b < full_blocks:
                                             T.tma_copy(
                                                 wq[
-                                                    ((rb0 + b) * kg + kk) * rows_per_tma : (
-                                                        (rb0 + b) * kg + kk
+                                                    ((rb0 + b) * k_groups + kk) * rows_per_tma : (
+                                                        (rb0 + b) * k_groups + kk
                                                     )
                                                     * rows_per_tma
                                                     + rows_per_tma,
@@ -642,11 +636,11 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                         ):
                                             T.tma_copy(
                                                 wq[
-                                                    full_blocks * kg * rows_per_tma
+                                                    full_blocks * k_groups * rows_per_tma
                                                     + kk
                                                     * ragged_units
                                                     * rows_per_slice : full_blocks
-                                                    * kg
+                                                    * k_groups
                                                     * rows_per_tma
                                                     + (kk + 1) * ragged_units * rows_per_slice,
                                                     0 : LAYOUT.tma_row_bytes,
@@ -710,7 +704,14 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                         row0 = (tx // WARP_LANES - 1) * (block_n // table_warps) + tx % WARP_LANES
                         for s in T.serial(max_segs + dp_waves):
                             segment(w, s, seg, segments)
-                            tile_coords(seg[0], mt, nt)
+                            grouped_tile_id(
+                                seg[0],
+                                mt,
+                                nt,
+                                group_size_m=group_m,
+                                num_pid_m=tiles_m,
+                                num_pid_n=n_pairs,
+                            )
                             n0 = (nt[0] * cluster + rank) * block_n
                             rlim = T.min(n - n0, block_n)
                             if seg[2] > seg[1]:
@@ -725,7 +726,11 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                             slot = stage_slot(p_idx)
                                             T.barrier_wait(empty[slot], stage_phase(p_idx) ^ 1)
                                             # This lane alone writes its two rows; see full.
-                                            ring_tables(tab_s, slot, row0, ring, rom_s, d)
+                                            for j in T.unroll(2):
+                                                for v in T.vectorized(LAYOUT.table_bytes):
+                                                    tab_s[slot, row0 + 32 * j, v] = rom_s[
+                                                        ring[2 * d + j] * LAYOUT.table_bytes + v
+                                                    ]
                                             T.barrier_arrive(full[slot])
                                             ring_load(
                                                 ring,
@@ -743,7 +748,11 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                     slot = stage_slot(p_idx)
                                     T.barrier_wait(empty[slot], stage_phase(p_idx) ^ 1)
                                     # This lane alone writes its two rows; see full.
-                                    ring_tables(tab_s, slot, row0, ring, rom_s, 0)
+                                    for j in T.unroll(2):
+                                        for v in T.vectorized(LAYOUT.table_bytes):
+                                            tab_s[slot, row0 + 32 * j, v] = rom_s[
+                                                ring[j] * LAYOUT.table_bytes + v
+                                            ]
                                     T.barrier_arrive(full[slot])
                                     # Drop slot 0 and load K step kk + depth into the last slot.
                                     for i in T.unroll(2 * (depth - 1)):
@@ -769,7 +778,14 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                         T.sync_warp()
                         segment(w, s, seg, segments)
                         if seg[2] > seg[1]:
-                            tile_coords(seg[0], mt, nt)
+                            grouped_tile_id(
+                                seg[0],
+                                mt,
+                                nt,
+                                group_size_m=group_m,
+                                num_pid_m=tiles_m,
+                                num_pid_n=n_pairs,
+                            )
                             m0 = mt[0] * block_m
                             n0 = (nt[0] * cluster + rank) * block_n
                             nrow = n0 + wg * WGMMA_ROWS + r0
@@ -796,22 +812,21 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                             if sk_tiles > 0 or prepacked:
                                 # Barrier 4 orders no data (barrier 1 orders as_s, barriers 5
                                 # and 6 order flag_s); it starts both consumer warpgroups' K
-                                # loop together, which is faster on kernels with stream-K tiles
-                                # or without table warps. Table-warp kernels without stream-K
-                                # tiles skip it: their full mbarrier, which counts every table
-                                # lane, already gates each stage for both warpgroups.
+                                # loop together. Table-warp kernels without stream-K tiles skip
+                                # it: their full mbarrier, which counts every table lane,
+                                # already gates each stage for both warpgroups.
                                 T.sync_threads(barrier_id=4, arrive_count=consumers)
                             if not odd_k:
-                                if nk == kg:
+                                if nk == k_groups:
                                     # A whole tile runs a compile-time trip count.
-                                    for kp in T.serial(kg // 2):
+                                    for kp in T.serial(k_groups // 2):
                                         k_step(2 * kp, a0, ax, ops, c_idx, 0)
                                         c_idx = c_idx + 1
                                         k_step(2 * kp + 1, ax, a0, ops, c_idx, 0)
                                         c_idx = c_idx + 1
                                 # A stream-K segment has even length; a branch around a single
                                 # WGMMA makes ptxas serialize every WGMMA.
-                                for kp in T.serial(T.if_then_else(nk == kg, 0, nk // 2)):
+                                for kp in T.serial(T.if_then_else(nk == k_groups, 0, nk // 2)):
                                     k_step(seg[1] + 2 * kp, a0, ax, ops, c_idx, seg[1])
                                     c_idx = c_idx + 1
                                     k_step(seg[1] + 2 * kp + 1, ax, a0, ops, c_idx, seg[1])
@@ -819,19 +834,19 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                             else:
                                 # Step 0 runs ahead of the pairs: straight-line for a whole tile,
                                 # a 0/1-trip loop for a segment (odd only when it starts at 0).
-                                if nk == kg:
+                                if nk == k_groups:
                                     k_step(0, ax, a0, ops, c_idx, 0)
                                     c_idx = c_idx + 1
-                                    for kp in T.serial(kg // 2):
+                                    for kp in T.serial(k_groups // 2):
                                         k_step(2 * kp + 1, a0, ax, ops, c_idx, 0)
                                         c_idx = c_idx + 1
                                         k_step(2 * kp + 2, ax, a0, ops, c_idx, 0)
                                         c_idx = c_idx + 1
                                 if sk_tiles > 0:
-                                    for kt in T.serial(T.if_then_else(nk == kg, 0, nk % 2)):
+                                    for kt in T.serial(T.if_then_else(nk == k_groups, 0, nk % 2)):
                                         k_step(seg[1] + kt, ax, a0, ops, c_idx, seg[1])
                                         c_idx = c_idx + 1
-                                    for kp in T.serial(T.if_then_else(nk == kg, 0, nk // 2)):
+                                    for kp in T.serial(T.if_then_else(nk == k_groups, 0, nk // 2)):
                                         k_step(seg[1] + nk % 2 + 2 * kp, a0, ax, ops, c_idx, seg[1])
                                         c_idx = c_idx + 1
                                         k_step(
@@ -840,7 +855,18 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                         c_idx = c_idx + 1
                             T.wait_wgmma(0)
                             if tx % WARP_LANES == 0:
-                                release_stage(empty, c_idx)
+                                # Frees the last step's stage, across the cluster when the
+                                # activation is shared.
+                                if cluster > 1:
+                                    # Warp c of each consumer warpgroup frees the stage in
+                                    # cluster CTA c.
+                                    if (T.get_thread_binding() // WARP_LANES) % 4 < cluster:
+                                        T.ptx_arrive_cluster_barrier(
+                                            empty[prev_slot(c_idx)],
+                                            (T.get_thread_binding() // WARP_LANES) % 4,
+                                        )
+                                else:
+                                    T.barrier_arrive(empty[prev_slot(c_idx)])
                             # Stream-K: contributor 0 holds the tile's first K steps, which end
                             # its range, so it tends to reach the tile last. Finding every other
                             # partial stored, it adds them without storing its own; otherwise it
@@ -852,7 +878,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                 # Read before the counter atomics, which order later loads, and
                                 # on every tile, so no value lives across tiles.
                                 nc = contributor_counts[T.max(seg[3], 0)]
-                            if sk_tiles > 0 and seg[3] >= 0 and (seg[1] > 0 or seg[2] < kg):
+                            if sk_tiles > 0 and seg[3] >= 0 and (seg[1] > 0 or seg[2] < k_groups):
                                 t = seg[3]
                                 wsi = t * cluster + rank
                                 base = wsi * max_contributors * acc_regs * consumers
@@ -1022,7 +1048,7 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
         if (
             k <= short_k
             and n % LAYOUT.block_n == 0
-            and _balanced_wave(balanced, hardware_sms)
+            and 5 * hardware_sms <= 6 * balanced <= 6 * hardware_sms
             and not one_segment
         ):
             trial = next((t for t in self.token_tiles if -(-m // 2) <= t), 256)
@@ -1045,8 +1071,6 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
             # short_dp is false here, so block_m is the one base_workers was counted for.
             sms = base_workers
             stream_k = 2
-            # At most 16 K groups per idle SM: the bound under which both rules below drop
-            # stream-K.
             idle_group_bound = 16 * sms
             # Stream-K is dropped where the idle SMs would leave at most 16 K groups each and
             # it would still split a tile into several segments.
