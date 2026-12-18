@@ -12,12 +12,12 @@ namespace tileops {
 // Cleanup: call TileLang's movmatrix once it has one, and delete this header.
 
 // An 8 x 8 16-bit tile held as one register a lane, transposed across the warp.
-__device__ __forceinline__ uint32_t gdn_transpose8(uint32_t x) {
-  uint32_t y;
+__device__ __forceinline__ uint32_t gdn_transpose8(uint32_t packed_tile) {
+  uint32_t transposed_tile;
   asm volatile("movmatrix.sync.aligned.m8n8.trans.b16 %0, %1;\n"
-               : "=r"(y)
-               : "r"(x));
-  return y;
+               : "=r"(transposed_tile)
+               : "r"(packed_tile));
+  return transposed_tile;
 }
 
 }  // namespace tileops
