@@ -659,21 +659,50 @@ def test_gqa_paged_decode_pool_is_independent_of_table_width(batch: int) -> None
     check(workload, GQAPagedFwdOp(is_causal=True), *workload.gen_inputs())
 
 
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_gqa_paged_pool_views_align_each_operand() -> None:
+    """Exercise the kernel boundary before the Op executor can repair a misaligned view."""
+    from tileops._kernels.attention.gqa.paged_layout import kv_pool_views
+    from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+
+    buf = torch.randn(3, 64, 2, 136, dtype=torch.bfloat16, device=run_device())
+    aligned, shifted = buf[..., :128], buf[..., 1:129]
+    dense = buf.flatten()[1 : 1 + shifted.numel()].view_as(shifted)
+    for k, v in ((shifted, aligned), (aligned, shifted), (dense, dense)):
+        keys, values, layout = kv_pool_views(k, v)
+        assert layout == (64, 0, 0)
+        for rows, source in ((keys, k), (values, v)):
+            assert rows.is_contiguous() and rows.data_ptr() % VECTOR_ACCESS_BYTES == 0
+            assert torch.equal(rows.view_as(source), source)
+
+
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    ("q_lens", "cache_dtype"),
+    ("q_lens", "cache_dtype", "rope"),
     [
-        pytest.param([1, 1], torch.bfloat16, marks=pytest.mark.smoke, id="decode"),
-        pytest.param([1], torch.bfloat16, marks=pytest.mark.full, id="bs1"),
-        pytest.param([64, 1], torch.bfloat16, marks=pytest.mark.full, id="prefill"),
-        pytest.param([1, 1], FP8, marks=(pytest.mark.full, pytest.mark.sm90), id="fp8-decode"),
+        pytest.param([1, 1], torch.bfloat16, False, marks=pytest.mark.smoke, id="decode"),
+        pytest.param([1], torch.bfloat16, False, marks=pytest.mark.full, id="bs1"),
+        pytest.param([64, 1], torch.bfloat16, False, marks=pytest.mark.full, id="prefill"),
+        pytest.param([3, 1], torch.bfloat16, True, marks=pytest.mark.full, id="rope-split"),
+        pytest.param([64, 1], torch.bfloat16, True, marks=pytest.mark.full, id="rope-prefill"),
+        pytest.param(
+            [1, 1], FP8, False, marks=(pytest.mark.full, pytest.mark.sm90), id="fp8-decode"
+        ),
+        pytest.param(
+            [64, 1], FP8, False, marks=(pytest.mark.full, pytest.mark.sm90), id="fp8-prefill"
+        ),
+        pytest.param(
+            [64, 1], FP8, True, marks=(pytest.mark.full, pytest.mark.sm90), id="fp8-rope-prefill"
+        ),
     ],
 )
-def test_gqa_paged_reads_strided_cache(monkeypatch, q_lens, cache_dtype) -> None:
+def test_gqa_paged_reads_strided_cache(monkeypatch, q_lens, cache_dtype, rope) -> None:
     """Read fragmented pages directly as the pool switches layout at fixed shape.
 
     K and V alternate within each head or between pages. The compiled reader must receive
-    both original pointers, including V's offset. Hopper also has a dedicated FP8 reader.
+    both original pointers, including V's offset. On Hopper, FP8 prefill uses the dedicated
+    FP8 reader without RoPE and the 16-bit reader's preparation pass with RoPE.
     """
     from tileops._kernels.kernel_base import CompiledProgram
 
@@ -685,10 +714,17 @@ def test_gqa_paged_reads_strided_cache(monkeypatch, q_lens, cache_dtype) -> None
         return launch(program, q, k, v, *rest)
 
     monkeypatch.setattr(CompiledProgram, "__call__", record)
+    semantics = {"pos_encoding_mode": "rope", "rotary_dim": 64} if rope else {}
     workload = _paged(
-        q_lens, [159, 83][: len(q_lens)], 64, torch.bfloat16, pool_pages=9, cache_dtype=cache_dtype
+        q_lens,
+        [159, 83][: len(q_lens)],
+        64,
+        torch.bfloat16,
+        pool_pages=9,
+        cache_dtype=cache_dtype,
+        **semantics,
     )
-    op = GQAPagedFwdOp(is_causal=True)
+    op = GQAPagedFwdOp(is_causal=True, **semantics)
     q, k, v, *rest = workload.gen_inputs()
     interleaved = torch.cat((k, v), dim=-1).chunk(2, dim=-1)
     paired = torch.stack((k, v), dim=1).unbind(1)

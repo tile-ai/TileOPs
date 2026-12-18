@@ -17,6 +17,12 @@ def kv_pool_views(
     allocation. Zero row and head strides select the original dense tensor declaration.
     """
     pages, size, heads, dim = k.shape
+    # An aligned stride can start at an unaligned channel offset. Even a dense
+    # slice needs a fresh allocation in that case, which contiguous() may skip.
+    if k.data_ptr() % VECTOR_ACCESS_BYTES:
+        k = k.clone(memory_format=torch.contiguous_format)
+    if v.data_ptr() % VECTOR_ACCESS_BYTES:
+        v = v.clone(memory_format=torch.contiguous_format)
     if k.is_contiguous() and v.is_contiguous():
         return k.flatten(0, 1), v.flatten(0, 1), (size, 0, 0)
 
