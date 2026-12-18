@@ -14,6 +14,7 @@ import math
 import tilelang
 import tilelang.language as T
 
+from tileops._kernels.attention.gqa.paged_layout import kv_pool_type
 from tileops._kernels.attention.varlen_rope import rope_channel_pair
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
@@ -43,6 +44,9 @@ def _gqa_paged_rope_prepare_kernel(
     values,
     window_left,
     key_tile,
+    page_rows,
+    row_stride,
+    head_stride,
 ):
     """Rotate Q into QR and live keys into KR's ``key_cols`` leading channels; with *values*,
     copy V into VR, else VR is a one-row placeholder. With *window_left*, keys start at the
@@ -154,8 +158,8 @@ def _gqa_paged_rope_prepare_kernel(
     @T.prim_func
     def main(
         Q: T.Tensor((total_q, heads, dim), q_dtype),
-        K: T.Tensor((pool_rows, heads_kv, dim), kv_dtype),
-        V: T.Tensor((pool_rows, heads_kv, dim), kv_dtype),
+        K: kv_pool_type((pool_rows, heads_kv, dim), kv_dtype, row_stride, head_stride),
+        V: kv_pool_type((pool_rows, heads_kv, dim), kv_dtype, row_stride, head_stride),
         Table: T.Tensor((batch, width), "int32"),
         Lengths: T.Tensor((batch,), "int32"),
         CuQ: T.Tensor((batch + 1,), "int32"),
@@ -221,7 +225,7 @@ def _gqa_paged_rope_prepare_kernel(
                         if key < live_rows:
                             dst = request * capacity + key
                             if key < Lengths[request]:
-                                src = Table[request, key // page] * page + key % page
+                                src = Table[request, key // page] * page_rows + key % page
                                 ks = kv_scale(KS, request, kv_head)
                                 move(KR, dst, K, src, kv_head, kv_unit, key, ks, raw_kv, regs, True)
                                 if values:

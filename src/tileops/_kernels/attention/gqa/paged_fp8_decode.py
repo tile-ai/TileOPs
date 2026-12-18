@@ -20,6 +20,7 @@ from tileops._kernels.attention.call_spec import (
     GQAPagedFwdInterface,
 )
 from tileops._kernels.attention.gqa.fp8_widen import widen_fp8_tile
+from tileops._kernels.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS, WGMMA_ROWS
 from tileops._kernels.grouped_tiling import GroupTiling
@@ -59,6 +60,9 @@ def _gqa_paged_fp8_decode_kernel(
     dtype: str,
     q_dtype: str,
     per_request_kv_scale: bool,
+    page_rows: int,
+    row_stride: int,
+    head_stride: int,
 ):
     """Build the split decode program for one fixed set of call facts."""
     fp8_dtype = "float8_e4m3fn"
@@ -150,7 +154,7 @@ def _gqa_paged_fp8_decode_kernel(
             zeroing discard."""
             for b in T.unroll(boxes):
                 key = key0 + b * box
-                row = page_table[request, T.min(key // page_size, last_page)] * page_size + (
+                row = page_table[request, T.min(key // page_size, last_page)] * page_rows + (
                     key % page_size
                 )
                 T.tma_copy(
@@ -338,8 +342,8 @@ def _gqa_paged_fp8_decode_kernel(
         @T.macro
         def scan(
             Q: T.Tensor(shape_q, q_dtype),
-            K: T.Tensor(shape_kv, fp8_dtype),
-            V: T.Tensor(shape_kv, fp8_dtype),
+            K: kv_pool_type(shape_kv, fp8_dtype, row_stride, head_stride),
+            V: kv_pool_type(shape_kv, fp8_dtype, row_stride, head_stride),
             cache_seqlens: T.Tensor([batch], T.int32),
             page_table: T.Tensor([batch, max_pages_per_req], T.int32),
             cu_seqlens_q: T.Tensor([batch + 1], T.int32),
@@ -689,8 +693,8 @@ def _gqa_paged_fp8_decode_kernel(
         @T.prim_func
         def gqa_paged_fp8_decode(
             Q: T.Tensor(shape_q, q_dtype),
-            K: T.Tensor(shape_kv, fp8_dtype),
-            V: T.Tensor(shape_kv, fp8_dtype),
+            K: kv_pool_type(shape_kv, fp8_dtype, row_stride, head_stride),
+            V: kv_pool_type(shape_kv, fp8_dtype, row_stride, head_stride),
             cache_seqlens: T.Tensor([batch], T.int32),
             page_table: T.Tensor([batch, max_pages_per_req], T.int32),
             cu_seqlens_q: T.Tensor([batch + 1], T.int32),
@@ -971,7 +975,8 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
         # the shapes, because summing the offsets would synchronize with the device.
         tiles = q.shape[0] * group // self.block_m + self.batch
         splits = self.chunks(q.shape[0])
-        program = self.program(self._compile, splits)
+        k_pool, v_pool, layout = kv_pool_views(k_pool, v_pool)
+        program = self.program(self._compile, splits, *layout)
         glse = torch.empty(
             (tiles, self.heads_kv, splits, self.block_m), dtype=torch.float32, device=q.device
         )
@@ -994,9 +999,11 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
             partial,
         )
 
-    def _compile(self, cfg: dict, splits: int):
+    def _compile(self, cfg: dict, splits: int, page_rows: int, row_stride: int, head_stride: int):
         """The program for *cfg* with the key range cut into *splits* chunks."""
-        return _gqa_paged_fp8_decode_kernel(*self._builder_args)(
+        return _gqa_paged_fp8_decode_kernel(
+            *self._builder_args, page_rows, row_stride, head_stride
+        )(
             self.block_m,
             cfg["block_n"],
             splits,

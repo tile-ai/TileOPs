@@ -20,6 +20,7 @@ from tileops._kernels.attention.call_spec import (
     GQAPagedFwdInterface,
     check_head_groups,
 )
+from tileops._kernels.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops._kernels.attention.online_softmax import (
     make_apply_softcap,
     make_online_softmax_with_mask_guard,
@@ -50,6 +51,7 @@ def _make_tile_parts(
     window_size_left,
     window_size_right,
     page_size,
+    page_rows,
     sm_scale,
     softcap,
     dtype,
@@ -151,7 +153,7 @@ def _make_tile_parts(
             # would otherwise survive their zero attention weight.
             for j, freq in T.Parallel(block_N, rotary_dim // 2):
                 key = T.min(key0 + j, kv_len - 1)
-                row = page_table[request, key // page_size] * page_size + key % page_size
+                row = page_table[request, key // page_size] * page_rows + key % page_size
                 d0, d1 = rope_channel_pair(rope_layout, rotary_dim // 2, freq)
                 x0 = T.cast(K[row, kv_head, d0], accum_dtype)
                 x1 = T.cast(K[row, kv_head, d1], accum_dtype)
@@ -162,14 +164,14 @@ def _make_tile_parts(
             if rotary_dim < dim:
                 for j, d in T.Parallel(block_N, dim - rotary_dim):
                     key = T.min(key0 + j, kv_len - 1)
-                    row = page_table[request, key // page_size] * page_size + key % page_size
+                    row = page_table[request, key // page_size] * page_rows + key % page_size
                     k_shared[j, rotary_dim + d] = as_dtype(K[row, kv_head, rotary_dim + d])
             for j, d in T.Parallel(block_N, dim):
                 key = T.min(key0 + j, kv_len - 1)
-                row = page_table[request, key // page_size] * page_size + key % page_size
+                row = page_table[request, key // page_size] * page_rows + key % page_size
                 v_shared[j, d] = as_dtype(V[row, kv_head, d])
         elif one_page_holds_tile:
-            base = page_table[request, key0 // page_size] * page_size + key0 % page_size
+            base = page_table[request, key0 // page_size] * page_rows + key0 % page_size
             T.copy(K[base : base + block_N, kv_head, :], k_shared)
             if cut:
                 for j, d in T.Parallel(block_N, dim):
@@ -179,7 +181,7 @@ def _make_tile_parts(
         else:
             for j, d in T.Parallel(block_N, dim):
                 key = T.min(key0 + j, kv_len - 1)
-                row = page_table[request, key // page_size] * page_size + key % page_size
+                row = page_table[request, key // page_size] * page_rows + key % page_size
                 k_shared[j, d] = as_dtype(K[row, kv_head, d])
                 v_shared[j, d] = as_dtype(V[row, kv_head, d])
 
@@ -398,6 +400,9 @@ def _gqa_paged_varlen_kernel(
     per_request_kv_scale: bool,
     producer_warpgroup: bool,
     split: bool,
+    page_rows: int,
+    row_stride: int,
+    head_stride: int,
 ):
     """Build the paged packed-query attention program for one fixed set of call facts.
 
@@ -441,6 +446,7 @@ def _gqa_paged_varlen_kernel(
             window_size_left,
             window_size_right,
             page_size,
+            page_rows,
             sm_scale,
             softcap,
             dtype,
@@ -596,8 +602,8 @@ def _gqa_paged_varlen_kernel(
             @T.prim_func
             def gqa_paged_varlen(
                 Q: T.Tensor(shape_q, q_dtype),
-                K: T.Tensor(shape_kv, kv_dtype),
-                V: T.Tensor(shape_kv, kv_dtype),
+                K: kv_pool_type(shape_kv, kv_dtype, row_stride, head_stride),
+                V: kv_pool_type(shape_kv, kv_dtype, row_stride, head_stride),
                 cache_seqlens: T.Tensor([batch], T.int32),
                 page_table: T.Tensor([batch, max_pages_per_req], T.int32),
                 cu_seqlens_q: T.Tensor([batch + 1], T.int32),
@@ -719,8 +725,8 @@ def _gqa_paged_varlen_kernel(
         @T.prim_func
         def gqa_paged_varlen_split(
             Q: T.Tensor(shape_q, q_dtype),
-            K: T.Tensor(shape_kv, kv_dtype),
-            V: T.Tensor(shape_kv, kv_dtype),
+            K: kv_pool_type(shape_kv, kv_dtype, row_stride, head_stride),
+            V: kv_pool_type(shape_kv, kv_dtype, row_stride, head_stride),
             cache_seqlens: T.Tensor([batch], T.int32),
             page_table: T.Tensor([batch, max_pages_per_req], T.int32),
             cu_seqlens_q: T.Tensor([batch + 1], T.int32),
@@ -921,9 +927,9 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
     @property
     def kernel(self):
         """The unsplit scan for the configured tile, with the warp roles that tile wants."""
-        return self._unsplit_builder(self.config or self.default_config)
+        return self._unsplit_builder(self.config or self.default_config, self.page_size, 0, 0)
 
-    def _unsplit_builder(self, config: dict):
+    def _unsplit_builder(self, config: dict, page_rows: int, row_stride: int, head_stride: int):
         """The unsplit scan's builder for *config*'s tile, with the warp roles it wants."""
         # TileLang infers a producer warpgroup for the key-tile copy, which doubles the block
         # and takes registers per thread to 240. A single warpgroup scanning a key tile of at
@@ -931,7 +937,9 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         # query tile keep it, and so does the split scan, whose chunk is too short to absorb
         # the copy any other way.
         producer = config["threads"] > WARPGROUP_THREADS or config["block_N"] > WGMMA_ROWS
-        return _gqa_paged_varlen_kernel(*self._builder_args, producer, False)
+        return _gqa_paged_varlen_kernel(
+            *self._builder_args, producer, False, page_rows, row_stride, head_stride
+        )
 
     def _shared_bytes(self, config: dict) -> int:
         """Shared memory the program allocates for *config*: the query rows, a K and a V tile
@@ -1171,7 +1179,8 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         splits = c.get("num_split") or self._splits_for(
             self._tile_estimate(q.shape[0], c["block_M"]), c
         )
-        program = self.program(self._compile, splits)
+        k_pool, v_pool, layout = kv_pool_views(k_pool, v_pool)
+        program = self.program(self._compile, splits, *layout)
         if splits == 1:
             return program(
                 q,
@@ -1210,11 +1219,13 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
             tile_map,
         )
 
-    def _compile(self, cfg: dict, splits: int):
+    def _compile(self, cfg: dict, splits: int, page_rows: int, row_stride: int, head_stride: int):
         """The scan for *cfg*'s tile, unsplit at one split, else cut into *splits* chunks."""
         if splits == 1:
-            builder = self._unsplit_builder(cfg)
+            builder = self._unsplit_builder(cfg, page_rows, row_stride, head_stride)
         else:
             # The split scan keeps its producer warpgroup.
-            builder = _gqa_paged_varlen_kernel(*self._builder_args, True, True)
+            builder = _gqa_paged_varlen_kernel(
+                *self._builder_args, True, True, page_rows, row_stride, head_stride
+            )
         return builder(cfg["block_M"], cfg["block_N"], cfg["num_stages"], cfg["threads"], splits)

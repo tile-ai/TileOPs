@@ -503,14 +503,14 @@ class GQAPagedFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Attend each request's queries, aligned to the end of its cache.
 
-        Every tensor is on ``call.device`` and contiguous but *q*, which comes in the
-        caller's layout; nothing is written in place.
+        All tensors are read-only and on ``call.device``. The query and both cache
+        tensors retain the caller's layout. All other inputs are contiguous.
 
         Args:
             q: ``(total_q, heads, dim)`` in ``call.query_dtype``, requests back to back.
-            k_pool: ``(seqlen_kv, heads_kv, dim)`` in ``call.cache_dtype``, ``page_size`` rows
-                a page.
-            v_pool: The same layout, for the values.
+            k_pool: ``(num_pages, page_size, heads_kv, dim)`` in ``call.cache_dtype``,
+                where ``num_pages * page_size == call.seqlen_kv``.
+            v_pool: The same shape and dtype, for the values.
             cache_seqlens: ``int32`` ``(batch,)``, each cache's length, its queries included.
             page_table: ``int32`` ``(batch, max_pages_per_req)`` pool page of each logical page.
             cu_seqlens_q: ``int32`` ``(batch + 1,)`` request boundaries in *q*. An

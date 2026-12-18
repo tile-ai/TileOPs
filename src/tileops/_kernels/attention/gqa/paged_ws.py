@@ -14,6 +14,7 @@ from tileops._kernels.attention.call_spec import (
     GQAPagedFwdInterface,
     check_head_groups,
 )
+from tileops._kernels.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops._kernels.attention.gqa.paged_rope_prepare import _gqa_paged_rope_prepare_kernel
 from tileops._kernels.attention.online_softmax import (
     make_apply_softcap,
@@ -69,6 +70,9 @@ def _gqa_paged_ws_kernel(
     flat,
     tile_heads,
     q_stride,
+    page_rows,
+    row_stride,
+    head_stride,
 ):
     """A persistent CTA per SM: a TMA producer warp claims work, consumer warpgroups run it.
 
@@ -99,6 +103,7 @@ def _gqa_paged_ws_kernel(
     policy = T.GemmWarpPolicy.FullRow
     total_q = T.dynamic("total_q")
     pool_rows = T.dynamic("pool_rows")
+    shape_kv = (pool_rows, heads_kv, dim)
     rotated_rows = T.dynamic("rotated_rows")
     span = block_m // tile_heads
     sink_scale = make_sink_scale(scale, accum, half, rows_per_head=span)
@@ -321,7 +326,7 @@ def _gqa_paged_ws_kernel(
         for b in T.unroll(boxes):
             key = key0 + b * box
             page = T.min(key // page_size, last_page)
-            rows[b] = page_table[request, page] * page_size + key % page_size
+            rows[b] = page_table[request, page] * page_rows + key % page_size
             if rope_cols > 0:
                 rotated[b] = request * rope_rows + page * page_size + key % page_size
 
@@ -944,8 +949,8 @@ def _gqa_paged_ws_kernel(
         @T.prim_func
         def main(
             Q: q_type,
-            K: T.Tensor([pool_rows, heads_kv, dim], dtype),
-            V: T.Tensor([pool_rows, heads_kv, dim], dtype),
+            K: kv_pool_type(shape_kv, dtype, row_stride, head_stride),
+            V: kv_pool_type(shape_kv, dtype, row_stride, head_stride),
             KR: T.Tensor([rotated_rows, heads_kv, rope_cols], dtype),
             cache_seqlens: T.Tensor([batch], "int32"),
             page_table: T.Tensor([batch, max_pages_per_req], "int32"),
@@ -962,8 +967,8 @@ def _gqa_paged_ws_kernel(
         @T.prim_func
         def main(
             Q: q_type,
-            K: T.Tensor([pool_rows, heads_kv, dim], dtype),
-            V: T.Tensor([pool_rows, heads_kv, dim], dtype),
+            K: kv_pool_type(shape_kv, dtype, row_stride, head_stride),
+            V: kv_pool_type(shape_kv, dtype, row_stride, head_stride),
             cache_seqlens: T.Tensor([batch], "int32"),
             page_table: T.Tensor([batch, max_pages_per_req], "int32"),
             CuQ: T.Tensor([batch + 1], "int32"),
@@ -1236,12 +1241,15 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
     @property
     def kernel(self):
         """The persistent program, which profiling reads."""
-        return self.program(self._compile, None)[0]
+        return self.program(self._compile, None, self.page_size, 0, 0)[0]
 
-    def _compile(self, cfg: dict, q_stride: int | None) -> tuple:
+    def _compile(
+        self, cfg: dict, q_stride: int | None, page_rows: int, row_stride: int, head_stride: int
+    ) -> tuple:
         """The persistent program over Q's tokens *q_stride* elements apart (``None`` where
         they lie back to back), and the RoPE preparation ahead of it or ``None``."""
         # Whole rotated pages replace the cache and its table; rotated leading channels keep both.
+        replace_pool = self.fuse_rope and not self._rope_cols
         attention = _gqa_paged_ws_kernel(
             self.batch,
             self.heads,
@@ -1266,6 +1274,9 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
             flat=self._flat(self.heads, self.heads_kv),
             tile_heads=self._tile_heads(self.heads, self.heads_kv),
             q_stride=q_stride,
+            page_rows=self.page_size if replace_pool else page_rows,
+            row_stride=0 if replace_pool else row_stride,
+            head_stride=0 if replace_pool else head_stride,
         )
         if not self.fuse_rope:
             return CompiledProgram(attention), None
@@ -1289,6 +1300,9 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
             not self._rope_cols,
             self.window_size_left,
             self.block_n_for(self.page_size, self.dim),
+            page_rows,
+            row_stride,
+            head_stride,
         )
         return CompiledProgram(attention), CompiledProgram(prepare)
 
@@ -1328,7 +1342,8 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
         if q.shape[0] == 0:
             return torch.empty(q.shape, dtype=self.dtype, device=q.device)
         q, q_stride = self._query_rows(q)
-        attention, prepare = self.program(self._compile, q_stride)
+        k_pool, v_pool, layout = kv_pool_views(k_pool, v_pool)
+        attention, prepare = self.program(self._compile, q_stride, *layout)
         if prepare is not None:
             q, k_rotated, v_rotated = prepare(
                 q,
