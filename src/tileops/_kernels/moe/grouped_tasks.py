@@ -204,7 +204,7 @@ def task_walk(
         """Store the task's staged ``block_m x block_n`` bfloat16 tile from ``shared_c``, boxes of
         ``box_cols`` columns: one TMA store a box by threads ``tx < box_count``, boxes past N
         skipped; a tight tail tile, by rows, so the next expert's rows stay as they are."""
-        g = T.meta_var(expert(cursor))
+        expert_index = T.meta_var(expert(cursor))
         m_start = T.meta_var(first_row(cursor, tile))
         n_start = T.meta_var(first_col(tile))
         if ragged_n:
@@ -221,7 +221,7 @@ def task_walk(
                     T.access_ptr(shared_c[tx * block_m * box_cols], "r"),
                     n_start + tx * box_cols,
                     m_start,
-                    g,
+                    expert_index,
                     0,
                     0,
                 )
@@ -454,12 +454,6 @@ def table_task_walk(
         row0 = prev_end if tight else T.ceildiv(prev_end, alignment) * alignment
         return row0, T.max(ends[group] - row0, 0)
 
-    def expert_tiles(rows, group):
-        """The row tiles of expert ``group``."""
-        if contiguous:
-            return (run_of(rows, group)[1] + block_m - 1) // block_m
-        return tasks.slab_tiles(rows[group])
-
     @T.macro
     def tile_prefix(rows, tile_ends, tx, threads):
         """Fill ``tile_ends[g]`` with the row tiles of experts ``0 .. g``; the block syncs after
@@ -471,7 +465,10 @@ def table_task_walk(
             group = (step * warps + tx // 32) * 32 + lane
             tiles = 0
             if group < num_groups:
-                tiles = expert_tiles(rows, group)
+                if contiguous:
+                    tiles = (run_of(rows, group)[1] + block_m - 1) // block_m
+                else:
+                    tiles = tasks.slab_tiles(rows[group])
             for offset in (1, 2, 4, 8, 16):
                 shifted = T.shfl_up(tiles, offset)
                 if lane >= offset:
@@ -525,20 +522,15 @@ def table_task_walk(
             tile_prefix(rows, tile_ends, tx, threads)
         return SimpleNamespace(rows=rows, tile_ends=tile_ends)
 
-    def task_count(source):
-        """The tasks of the call: every row tile of every expert, or of the rows under per-row
-        ids, by every column tile."""
-        if rows_walk:
-            return m_tiles * n_tiles
-        return source.tile_ends[num_groups - 1] * n_tiles
-
     def waves(source, worker, grid):
         """The waves CTA ``worker`` of ``grid`` runs, ``worker < grid``: over contiguous rows as
         many as its tasks; over masked slabs ``max_waves``, the walk marking each task past the
         last as not running."""
         if not contiguous:
             return tasks.max_waves
-        count = T.ceildiv(task_count(source) - worker, grid)
+        # Every row tile of every expert, or of the rows under per-row ids, by every column tile.
+        tiles = m_tiles if rows_walk else source.tile_ends[num_groups - 1]
+        count = T.ceildiv(tiles * n_tiles - worker, grid)
         return count if rows_walk else T.alloc_var("int32", init=count)
 
     @T.macro
@@ -581,7 +573,7 @@ def table_task_walk(
         next_task = T.alloc_var("int32", init=task_id)
         walk(source, next_task, cursor)
         if rows_walk:
-            while T.And(cursor[cur.g] >= num_groups, next_task + num_sms < task_count(source)):
+            while T.And(cursor[cur.g] >= num_groups, next_task + num_sms < m_tiles * n_tiles):
                 next_task = next_task + num_sms
                 walk(source, next_task, cursor)
         if cursor[cur.g] < num_groups:

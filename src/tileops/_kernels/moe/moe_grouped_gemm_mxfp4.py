@@ -107,14 +107,6 @@ def _uses_tables(
     )
 
 
-def _config_smem(
-    block_m: int, block_n: int, num_stages: int, scale_bytes: int, scale_k: int, smem_limit: int
-) -> int:
-    """Shared memory of a config, with or without the tables as ``_uses_tables`` picks."""
-    tables = _uses_tables(block_m, block_n, num_stages, scale_bytes, scale_k, smem_limit)
-    return _smem_bytes(block_m, block_n, num_stages, scale_bytes, scale_k, tables)
-
-
 def _token_run(block_m: int) -> int:
     """Floats a lane-quad position's run of a token-table row takes (token 8 i + 2 q + e at
     ``q * run + 2 i + e``):
@@ -193,10 +185,10 @@ def magnitudes(code, ref):
     )
 
 
-def prmt(a, b, selector):
-    """``prmt.b32``: the bytes of {``b``, ``a``} the selector's four nibbles pick, a nibble with
-    bit 3 set filling its byte with the picked byte's top bit."""
-    return T.call_extern("uint32", "tileops::prmt", a, b, selector)
+def prmt(low_word, high_word, selector):
+    """``prmt.b32``: the bytes of {``high_word``, ``low_word``} the selector's four nibbles pick,
+    a nibble with bit 3 set filling its byte with the picked byte's top bit."""
+    return T.call_extern("uint32", "tileops::prmt", low_word, high_word, selector)
 
 
 def scaled_exact(value, row, token):
@@ -262,18 +254,6 @@ def scan_word(word, scan):
     scan[0] = T.max(scan[0], top - low)
     scan[1] = T.max(scan[1], top)
     scan[2] = T.min(scan[2], low)
-
-
-@T.macro
-def scan_chunk(codes, table, row, kk, table_layout, words, scan):
-    """Folds K steps ``kk .. kk + 3`` of row ``row`` of code table ``codes[table]``, one 16-byte
-    chunk loaded into ``words``, into ``scan`` (``scan_word``). ``table_layout`` is
-    ``table_index``'s ``(steps, box_bytes, rows)``."""
-    at = table_index(row, kk, *table_layout)
-    for v in T.vectorized(4):
-        words[v] = codes[table, at + v]
-    for v in T.unroll(4):
-        scan_word(words[v], scan)
 
 
 @T.macro
@@ -728,7 +708,11 @@ def _moe_grouped_gemm_mxfp4_kernel(
                     row = T.min(first + 8 * r, n - 1 - n_start)
                     for j in T.unroll(scale_k // 16):
                         kk = 16 * j + 4 * (lane % 4)
-                        scan_chunk(check_codes, table, row, kk, table_layout, words, scan)
+                        at = table_index(row, kk, *table_layout)
+                        for v in T.vectorized(4):
+                            words[v] = check_codes[table, at + v]
+                        for v in T.unroll(4):
+                            scan_word(words[v], scan)
             elif tables:
                 for r in T.unroll(2):
                     row = T.min(first + 8 * r, n - 1 - n_start)
@@ -790,7 +774,11 @@ def _moe_grouped_gemm_mxfp4_kernel(
                 scan[2] = 255
                 for j in T.unroll(scale_k // 16):
                     kk = 16 * j + 4 * (lane % 4)
-                    scan_chunk(check_codes, table, row, kk, table_layout, words, scan)
+                    at = table_index(row, kk, *table_layout)
+                    for v in T.vectorized(4):
+                        words[v] = check_codes[table, at + v]
+                    for v in T.unroll(4):
+                        scan_word(words[v], scan)
                 top = T.max(scan[1], T.shfl_xor(scan[1], 1))
                 top = T.max(top, T.shfl_xor(top, 2))
                 fast[0] = fast[0] & T.cast(
@@ -1686,7 +1674,13 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
                     scan[1] = 0
                     scan[2] = 255
                     for c in T.unroll(scale_k // 4):
-                        scan_chunk(codes, buf, T.min(row, last), 4 * c, table_layout, words, scan)
+                        chunk_row = T.min(row, last)
+                        chunk_kk = 4 * c
+                        at = table_index(chunk_row, chunk_kk, *table_layout)
+                        for v in T.vectorized(4):
+                            words[v] = codes[buf, at + v]
+                        for v in T.unroll(4):
+                            scan_word(words[v], scan)
                     fast[0] = fast[0] & T.cast(
                         T.And(
                             scan[1] - scan[2] <= ROW_SPAN,
@@ -2206,18 +2200,20 @@ def mxfp4_tuning_operands(
     tuning *call*: e8m0 scales as the bytes of codes 123 to 128, as ``forward`` hands the
     program e8m0 codes, float32 scales in ``[0.5, 1.5)``."""
 
-    def scales(*shape):
-        if call.scale_dtype == torch.float8_e8m0fnu:
-            return torch.randint(123, 129, shape, dtype=torch.uint8, device=device)
-        return torch.rand(*shape, device=device) + 0.5
-
+    e8m0 = call.scale_dtype == torch.float8_e8m0fnu
+    a_scale_shape = (*rows, scale_k)
+    b_scale_shape = (call.num_groups, call.n, call.k // B_SCALE_BLOCK)
     return [
         torch.randn(*rows, call.k, device=device).to(torch.float8_e4m3fn),
-        scales(*rows, scale_k),
+        torch.randint(123, 129, a_scale_shape, dtype=torch.uint8, device=device)
+        if e8m0
+        else torch.rand(*a_scale_shape, device=device) + 0.5,
         torch.randint(
             0, 256, (call.num_groups, call.n, call.k // 2), dtype=torch.uint8, device=device
         ),
-        scales(call.num_groups, call.n, call.k // B_SCALE_BLOCK),
+        torch.randint(123, 129, b_scale_shape, dtype=torch.uint8, device=device)
+        if e8m0
+        else torch.rand(*b_scale_shape, device=device) + 0.5,
     ]
 
 
@@ -2303,11 +2299,11 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
             return f"the prefill program takes block_m in {cls._PREFILL_BLOCK_M}, got {block_m}"
         if prefill and block_n not in cls._PREFILL_BLOCK_N:
             return f"the prefill program takes block_n in {cls._PREFILL_BLOCK_N}, got {block_n}"
-        smem = (
-            _prefill_smem_bytes(block_m, block_n, stages, scale_k)
-            if prefill
-            else _config_smem(block_m, block_n, stages, scale_bytes, scale_k, smem_limit)
-        )
+        if prefill:
+            smem = _prefill_smem_bytes(block_m, block_n, stages, scale_k)
+        else:
+            tables = _uses_tables(block_m, block_n, stages, scale_bytes, scale_k, smem_limit)
+            smem = _smem_bytes(block_m, block_n, stages, scale_bytes, scale_k, tables)
         return cls._smem_refusal(smem, smem_limit)
 
     @classmethod
@@ -2380,8 +2376,13 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
 
     def _footprint(self, block_m: int, block_n: int) -> Callable[[int], int]:
         """The shared memory of a ``block_m`` by ``block_n`` tile, by ring depth."""
-        return lambda stages: _config_smem(
-            block_m, block_n, stages, self.scale_bytes, self.scale_k, self.smem_limit
+        return lambda stages: _smem_bytes(
+            block_m,
+            block_n,
+            stages,
+            self.scale_bytes,
+            self.scale_k,
+            _uses_tables(block_m, block_n, stages, self.scale_bytes, self.scale_k, self.smem_limit),
         )
 
     @property

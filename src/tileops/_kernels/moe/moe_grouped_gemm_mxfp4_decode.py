@@ -53,19 +53,6 @@ from tileops._kernels.moe.moe_grouped_gemm_mxfp4 import (
 __all__ = ["MoEGroupedGEMMMXFP4DecodeKernel"]
 
 
-def _decode_smem_bytes(num_stages: int, scale_k: int) -> int:
-    """Bytes of a config: the ring of row-group and packed-weight stages, its code boxes (a box's
-    K steps' e8m0 codes of the weight tile's rows each), the group's token scales, a box's fold
-    table and row scales, the run lookup, the vote and the barriers."""
-    kernel = MoEGroupedGEMMMXFP4DecodeKernel
-    rows = kernel._ROW_TILE * kernel._ROW_TILES
-    ring = num_stages * (rows * QUANT_SCALE_BLOCK + WGMMA_ROWS * QUANT_SCALE_BLOCK // 2)
-    codes = kernel._CODE_SLOTS * WGMMA_ROWS * kernel._CODE_STEPS * SUB_BLOCKS
-    tokens = rows * scale_k * 4
-    folds = WGMMA_ROWS * kernel._CODE_STEPS * (SUB_BLOCKS * 8 + 4)
-    return ring + codes + tokens + folds + 32 + (2 * num_stages + 1) * 8
-
-
 @target_cache(maxsize=32)
 def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Callable:
     """Build the decode MXFP4 grouped GEMM over tight contiguous rows, ``physical_psum``
@@ -263,19 +250,6 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                             final[4 * t + e] = final[4 * t + e] + scaled_exact(
                                 step[4 * t + e], scales[e // 2 * SUB_BLOCKS + sub], token
                             )
-
-        @T.macro
-        def store(built, C, final, row, column, rows):
-            """The warp-group's 64 x row_tile accumulators of the first ``built`` row tiles in
-            bfloat16 into the first ``rows`` rows of ``C`` from ``row``: token 2 (lane % 4) and
-            the next of each tile at their rows, the thread's weight rows g and g + 8 at columns
-            ``column`` and ``column + 8``."""
-            tx = T.get_thread_binding()
-            for t in T.unroll(built):
-                for e in T.unroll(4):
-                    token = t * row_tile + tx % 4 * 2 + e % 2
-                    if token < rows:
-                        C[row + token, column + e // 2 * 8] = T.cast(final[4 * t + e], "bfloat16")
 
         @T.macro
         def run_step(
@@ -567,11 +541,25 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
                         if folds == 0:
                             T.clear(final)
                             steps(False, row_tiles, 1, *head, split_step, *state)
+                        # Token 2 (lane % 4) and the next of each built row tile at their rows,
+                        # the thread's weight rows g and g + 8 at columns column and column + 8.
                         column = n0 + tx // 32 % 4 * 16 + tx % 32 // 4
                         if tiles == 1:
-                            store(1, C, final, row, column, rows)
+                            for t in T.unroll(1):
+                                for e in T.unroll(4):
+                                    token = t * row_tile + tx % 4 * 2 + e % 2
+                                    if token < rows:
+                                        C[row + token, column + e // 2 * 8] = T.cast(
+                                            final[4 * t + e], "bfloat16"
+                                        )
                         else:
-                            store(row_tiles, C, final, row, column, rows)
+                            for t in T.unroll(row_tiles):
+                                for e in T.unroll(4):
+                                    token = t * row_tile + tx % 4 * 2 + e % 2
+                                    if token < rows:
+                                        C[row + token, column + e // 2 * 8] = T.cast(
+                                            final[4 * t + e], "bfloat16"
+                                        )
 
         return _moe_grouped_gemm_mxfp4_decode_main
 
@@ -632,7 +620,15 @@ class MoEGroupedGEMMMXFP4DecodeKernel(Kernel, MGroupedGEMMMXFP4FwdInterface):
             return f"redoes a tile from the ring's first slot, so needs K a multiple of {ring_k}"
         if call.n % WGMMA_ROWS:
             return f"tiles N by {WGMMA_ROWS} weight rows, got N = {call.n}"
-        least = _decode_smem_bytes(cls._NUM_STAGES, call.k // QUANT_SCALE_BLOCK)
+        # The ring of row-group and packed-weight stages, its code boxes (a box's K steps' e8m0
+        # codes of the weight tile's rows each), the group's token scales, a box's fold table
+        # and row scales, the run lookup, the vote and the barriers.
+        stages = cls._NUM_STAGES
+        ring = stages * (cls._MAX_ROWS * QUANT_SCALE_BLOCK + WGMMA_ROWS * QUANT_SCALE_BLOCK // 2)
+        codes = cls._CODE_SLOTS * WGMMA_ROWS * cls._CODE_STEPS * SUB_BLOCKS
+        tokens = cls._MAX_ROWS * (call.k // QUANT_SCALE_BLOCK) * 4
+        folds = WGMMA_ROWS * cls._CODE_STEPS * (SUB_BLOCKS * 8 + 4)
+        least = ring + codes + tokens + folds + 32 + (2 * stages + 1) * 8
         room = call.smem_budget - cls._SMEM_HEADROOM
         if least > room:
             return f"takes {least} bytes of shared memory on its ring, past {room}"
