@@ -11,18 +11,18 @@ namespace tileops {
 //   without a memory clobber.
 // Cleanup: TileLang gains an opaque register move.
 
-// The WGMMA descriptor of a shared tile at p under swizzle mode Layout (1:
-// 128-byte, 3: 32-byte), with its leading and stride byte offsets in 16-byte
-// units. The opaque copy keeps ptxas from rebuilding the value from the shared
-// window base inside the key loop.
+// The WGMMA descriptor of a shared tile under swizzle mode Layout (1: 128-byte,
+// 3: 32-byte), with its leading and stride byte offsets in 16-byte units. The
+// opaque copy keeps ptxas from rebuilding the value from the shared window base
+// inside the key loop.
 template <int Layout, int LeadingByteOffset, int StrideByteOffset, typename T>
-__device__ __forceinline__ uint64_t attn_desc_swizzled(T* p) {
-  tl::GmmaDescriptor d;
+__device__ __forceinline__ uint64_t attn_desc_swizzled(T* tile) {
+  tl::GmmaDescriptor desc;
   tl::initialize_wgmma_descriptor<Layout, LeadingByteOffset, StrideByteOffset>(
-      d, p);
-  uint64_t v;
-  asm volatile("mov.b64 %0, %1;" : "=l"(v) : "l"(d.desc_));
-  return v;
+      desc, tile);
+  uint64_t opaque;
+  asm volatile("mov.b64 %0, %1;" : "=l"(opaque) : "l"(desc.desc_));
+  return opaque;
 }
 
 }  // namespace tileops

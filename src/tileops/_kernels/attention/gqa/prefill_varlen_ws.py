@@ -27,12 +27,6 @@ from tileops._kernels.tiling import align_up
 __all__ = ["GQAPrefillVarlenWSFwdKernel", "GQAVarlenPackedWSFwdKernel"]
 
 
-def _merge_counters(batch: int, heads_kv: int, tail_n: int) -> int:
-    """Merge counters a splitting program takes: one a warpgroup of each (request, KV head)
-    item and of each split tail item."""
-    return (batch * heads_kv + tail_n) * 2
-
-
 # Channels of a 16-bit TMA box under a 128-byte swizzle: a head splits into such boxes and an
 # edge, and the packed program loads its query positions in boxes no wider.
 _BOX = 64
@@ -43,14 +37,6 @@ def _head_parts(dim: int) -> tuple[int, int]:
     to 16, the K step of a 16-bit WGMMA. A head under one box is one part."""
     width = dim // _BOX * _BOX or align_up(dim, 16)
     return width, align_up(dim - width, 16) if dim > width else 0
-
-
-def _three_consumer_head(dim: int) -> bool:
-    """Whether a head is one 64-channel block and an edge of at most 16 channels: the head the
-    three-consumer program's key-step products take, and whose output fits the registers
-    three consumers hold beside their scores."""
-    width, edge = _head_parts(dim)
-    return width == _BOX and edge <= 16
 
 
 @target_cache(maxsize=32)
@@ -126,7 +112,7 @@ def _gqa_prefill_varlen_ws_kernel(
     step_wgmma = dim == 128 and block_n == 128
     # So do the three consumers' key steps, over a 64-channel block and an edge of at most 16,
     # from descriptors built once an item: an issue turn holds only the products.
-    assert not shared_p or (_three_consumer_head(dim) and block_n == 128 and not pack), (
+    assert not shared_p or (width == _BOX and edge <= 16 and block_n == 128 and not pack), (
         "three consumers take a 64-channel block, an edge of at most 16 and 128-key tiles"
     )
     # A K or V stage's size in descriptor address units (16 bytes): its block, its edge.
@@ -183,36 +169,21 @@ def _gqa_prefill_varlen_ws_kernel(
             return False
         return T.ceildiv(q_len * groups, block_m) < groups * T.ceildiv(q_len, block_m)
 
-    def request_tiles(q_len, packed):
-        """Query tiles of a request; packed, the item heads are KV heads."""
-        if not packs:
-            return T.ceildiv(q_len, block_m)
-        return T.if_then_else(packed, T.ceildiv(q_len * groups, block_m), T.ceildiv(q_len, block_m))
-
     def request_items(q_len):
-        packed = packed_request(q_len)
+        """Work items of a request of *q_len* queries: its query tiles a head; packed, the item
+        heads are KV heads."""
         if not packs:
-            return request_tiles(q_len, packed) * heads
-        return request_tiles(q_len, packed) * T.if_then_else(packed, heads_kv, heads)
-
-    def request_parts(q_len, kv_len, chunk):
-        """Parts each item of a request splits into: a packed request whose rows fit one
-        tile scans every key, in parts of *chunk* key tiles when *chunk* is set."""
-        if not chunks:
-            return 1
-        one_tile = packed_request(q_len) & (q_len * groups <= block_m) & (chunk > 0)
+            return T.ceildiv(q_len, block_m) * heads
+        packed = packed_request(q_len)
         return T.if_then_else(
-            one_tile, T.ceildiv(T.max(1, T.ceildiv(kv_len, block_n)), T.max(chunk, 1)), 1
+            packed, T.ceildiv(q_len * groups, block_m), T.ceildiv(q_len, block_m)
+        ) * T.if_then_else(packed, heads_kv, heads)
+
+    items_prefix = item_tiling.cumsum_by(
+        lambda offsets, request_index: request_items(
+            offsets[request_index + 1] - offsets[request_index]
         )
-
-    def tile_positions(packed):
-        """Query positions a tile spans."""
-        return T.if_then_else(packed, block_m // groups, block_m) if packs else block_m
-
-    def offsets_items(offsets, r):
-        return request_items(offsets[r + 1] - offsets[r])
-
-    items_prefix = item_tiling.cumsum_by(offsets_items)
+    )
     rope_half = rotary_dim // 2
     table_dtype = rope_dtype or dtype
     # Vectorized RoPE loads precede arithmetic to overlap memory latency.
@@ -247,59 +218,56 @@ def _gqa_prefill_varlen_ws_kernel(
     )
 
     @T.macro
-    def load_table_run(dst, at, table, pos, freq0):
-        # The tables are in the call's 16-bit dtype, so a run's entries are one access.
-        for v in T.vectorized(table_vec):
-            dst[at + v] = table[pos, freq0 + v]
-
-    @T.macro
     def rotate_half_tile(Qs, rope_cos, rope_sin, base, slot, wg, xa, xb, ca, sa, packed=False):
         """Rotate warpgroup *wg*'s 64 rows of Qs[slot] in place; row i sits at base + i, or at
         base + i // groups when the tile packs."""
         lane = T.get_thread_binding(0)
         for u in T.unroll(rope_units):
             idx = u * 128 + lane
-            i = idx // rope_runs
-            ch = idx % rope_runs
+            row = idx // rope_runs
+            run = idx % rope_runs
             # Rows past the request hold padding whose rotation is never read.
             pos = T.max(
                 0,
                 T.min(
-                    base + (T.if_then_else(packed, i // groups, i) if packs else i),
+                    base + (T.if_then_else(packed, row // groups, row) if packs else row),
                     max_position - 1,
                 ),
             )
             for v in T.vectorized(rope_vec):
-                xa[u * rope_vec + v] = Qs[slot, wg, i, ch * rope_vec + v]
+                xa[u * rope_vec + v] = Qs[slot, wg, row, run * rope_vec + v]
             if neox:
                 for v in T.vectorized(rope_vec):
-                    xb[u * rope_vec + v] = Qs[slot, wg, i, rope_half + ch * rope_vec + v]
-            load_table_run(ca, u * table_vec, rope_cos, pos, ch * table_vec)
-            load_table_run(sa, u * table_vec, rope_sin, pos, ch * table_vec)
+                    xb[u * rope_vec + v] = Qs[slot, wg, row, rope_half + run * rope_vec + v]
+            # The tables are in the call's 16-bit dtype, so a run's entries are one access.
+            for v in T.vectorized(table_vec):
+                ca[u * table_vec + v] = rope_cos[pos, run * table_vec + v]
+            for v in T.vectorized(table_vec):
+                sa[u * table_vec + v] = rope_sin[pos, run * table_vec + v]
         for u in T.unroll(rope_units):
             idx = u * 128 + lane
-            i = idx // rope_runs
-            ch = idx % rope_runs
+            row = idx // rope_runs
+            run = idx % rope_runs
             if neox:
                 for v in T.unroll(rope_vec):
                     x0 = T.Cast(accum, xa[u * rope_vec + v])
                     x1 = T.Cast(accum, xb[u * rope_vec + v])
-                    c = T.Cast(accum, ca[u * table_vec + v])
-                    s = T.Cast(accum, sa[u * table_vec + v])
-                    xa[u * rope_vec + v] = T.Cast(dtype, x0 * c - x1 * s)
-                    xb[u * rope_vec + v] = T.Cast(dtype, x1 * c + x0 * s)
+                    cos_value = T.Cast(accum, ca[u * table_vec + v])
+                    sin_value = T.Cast(accum, sa[u * table_vec + v])
+                    xa[u * rope_vec + v] = T.Cast(dtype, x0 * cos_value - x1 * sin_value)
+                    xb[u * rope_vec + v] = T.Cast(dtype, x1 * cos_value + x0 * sin_value)
                 for v in T.vectorized(rope_vec):
-                    Qs[slot, wg, i, rope_half + ch * rope_vec + v] = xb[u * rope_vec + v]
+                    Qs[slot, wg, row, rope_half + run * rope_vec + v] = xb[u * rope_vec + v]
             else:
                 for f in T.unroll(table_vec):
                     x0 = T.Cast(accum, xa[u * rope_vec + 2 * f])
                     x1 = T.Cast(accum, xa[u * rope_vec + 2 * f + 1])
-                    c = T.Cast(accum, ca[u * table_vec + f])
-                    s = T.Cast(accum, sa[u * table_vec + f])
-                    xa[u * rope_vec + 2 * f] = T.Cast(dtype, x0 * c - x1 * s)
-                    xa[u * rope_vec + 2 * f + 1] = T.Cast(dtype, x1 * c + x0 * s)
+                    cos_value = T.Cast(accum, ca[u * table_vec + f])
+                    sin_value = T.Cast(accum, sa[u * table_vec + f])
+                    xa[u * rope_vec + 2 * f] = T.Cast(dtype, x0 * cos_value - x1 * sin_value)
+                    xa[u * rope_vec + 2 * f + 1] = T.Cast(dtype, x1 * cos_value + x0 * sin_value)
             for v in T.vectorized(rope_vec):
-                Qs[slot, wg, i, ch * rope_vec + v] = xa[u * rope_vec + v]
+                Qs[slot, wg, row, run * rope_vec + v] = xa[u * rope_vec + v]
 
     @T.macro
     def desc_of(buf, offset, leading_byte_offset):
@@ -311,33 +279,18 @@ def _gqa_prefill_varlen_ws_kernel(
         )
 
     @T.macro
-    def edge_desc_of(buf, offset, leading_byte_offset):
-        """desc_of for an edge tile under the 32-byte swizzle: 8 rows 256 bytes apart."""
-        return T.call_extern(
-            "uint64",
-            f"tileops::attn_desc_swizzled<3, {leading_byte_offset}, 16>",
-            buf.access_ptr("r", offset=offset),
-        )
-
-    # Shared tiles of 16-bit rows of 128 channels hold two 64-channel column blocks under the
-    # 128-byte swizzle, rows * 128 bytes apart; a K step of 16 channels is 32 bytes.
-    def block_step(ki, rows):
-        """Descriptor offset (16-byte units) of K step ki of such a tile of *rows* rows."""
-        return (ki // 4 * rows * 128 + ki % 4 * 32) // 16
-
-    @T.macro
-    def ss_mma(acc, a, a_off, b, b_off, n, b_k_major, accumulate):
+    def ss_mma(acc, a_desc, a_off, b_desc, b_off, cols, b_k_major, accumulate):
         T.ptx_wgmma_ss(
             "float32",
-            f"m64n{n}k16",
+            f"m64n{cols}k16",
             True,
             b_k_major,
             mma_dtype,
             mma_dtype,
             "fp32",
-            a,
+            a_desc,
             a_off,
-            b,
+            b_desc,
             b_off,
             acc.data,
             0,
@@ -347,18 +300,8 @@ def _gqa_prefill_varlen_ws_kernel(
         )
 
     @T.macro
-    def qk_d128(acc_s, q, k):
-        """acc_s = q k^T over 128 channels, q and k given by descriptors."""
-        T.warpgroup_fence_operand(acc_s, num_regs=64)
-        T.warpgroup_arrive()
-        for ki in T.unroll(8):
-            ss_mma(acc_s, q, block_step(ki, 64), k, block_step(ki, 128), 128, True, ki > 0)
-        T.warpgroup_commit_batch()
-        T.warpgroup_fence_operand(acc_s, num_regs=64)
-
-    @T.macro
-    def pv_d128(acc_o, pcast, v):
-        """acc_o += pcast v over 128 keys, pcast in registers, v given by its descriptor."""
+    def pv_d128(acc_o, pcast, v_desc):
+        """acc_o += pcast v over 128 keys, pcast in registers, v given by its descriptor v_desc."""
         T.warpgroup_fence_operand(pcast, num_regs=32)
         T.warpgroup_fence_operand(acc_o, num_regs=64)
         T.warpgroup_arrive()
@@ -372,7 +315,7 @@ def _gqa_prefill_varlen_ws_kernel(
                 "fp32",
                 pcast.data,
                 ki * 8,
-                v,
+                v_desc,
                 ki * 2048 // 16,
                 acc_o.data,
                 0,
@@ -385,30 +328,38 @@ def _gqa_prefill_varlen_ws_kernel(
         T.warpgroup_fence_operand(pcast, num_regs=32)
 
     @T.macro
-    def qk_w64(acc_s, q, k, qe, ke):
-        """acc_s = q k^T over a 64-channel block and its edge, all given by descriptors."""
-        T.warpgroup_fence_operand(acc_s, num_regs=64)
-        T.warpgroup_arrive()
-        for ki in T.unroll(4):
-            ss_mma(acc_s, q, ki * 2, k, ki * 2, 128, True, ki > 0)
-        if edge > 0:
-            ss_mma(acc_s, qe, 0, ke, 0, 128, True, 1)
-        T.warpgroup_commit_batch()
-        T.warpgroup_fence_operand(acc_s, num_regs=64)
-
-    @T.macro
-    def pv_w64(acc_o, acc_e, p, v, ve):
-        """acc_o += P v and acc_e += P ve, with P the 64 x 128 shared tile of descriptor p and
-        v, ve MN-major."""
+    def pv_w64(acc_o, acc_e, p_desc, v_desc, v_edge_desc):
+        """acc_o += P v and acc_e += P ve, with P the 64 x 128 shared tile of descriptor p_desc
+        and v, ve MN-major, of descriptors v_desc and v_edge_desc."""
         T.warpgroup_fence_operand(acc_o, num_regs=32)
         if edge > 0:
             T.warpgroup_fence_operand(acc_e, num_regs=edge // 2)
         T.warpgroup_arrive()
+        # P's 16-bit rows of 128 channels are two 64-channel column blocks under the 128-byte
+        # swizzle, 64 * 128 bytes apart; a K step of 16 channels is 32 bytes.
         for ki in T.unroll(8):
-            ss_mma(acc_o, p, block_step(ki, 64), v, ki * 128, 64, False, 1)
+            ss_mma(
+                acc_o,
+                p_desc,
+                (ki // 4 * 64 * 128 + ki % 4 * 32) // 16,
+                v_desc,
+                ki * 128,
+                64,
+                False,
+                1,
+            )
         if edge > 0:
             for ki in T.unroll(8):
-                ss_mma(acc_e, p, block_step(ki, 64), ve, ki * 32, edge, False, 1)
+                ss_mma(
+                    acc_e,
+                    p_desc,
+                    (ki // 4 * 64 * 128 + ki % 4 * 32) // 16,
+                    v_edge_desc,
+                    ki * 32,
+                    edge,
+                    False,
+                    1,
+                )
         T.warpgroup_commit_batch()
         T.warpgroup_fence_operand(acc_o, num_regs=32)
         if edge > 0:
@@ -452,29 +403,6 @@ def _gqa_prefill_varlen_ws_kernel(
 
     add_partial_sums = make_add_partial_sums(half, block_n)
 
-    @T.macro
-    def scale_out(acc_o, acc_e, alpha):
-        """acc_o, and the edge output acc_e of a split head, times alpha a row."""
-        for i, j in T.Parallel(half, width):
-            acc_o[i, j] *= alpha[i]
-        if acc_e is not None:
-            for i, j in T.Parallel(half, edge):
-                acc_e[i, j] *= alpha[i]
-
-    @T.macro
-    def store_rows(O, acc, alpha, logsum, q_start, row, head, q_len, c0, extent):
-        """Channels c0 onward of the rows of a partial tile, rows with no visible key as zero."""
-        for i, j in T.Parallel(half, extent):
-            if (row + i < q_len) & (c0 + j < dim):
-                if has_sinks:
-                    O[q_start + row + i, head, c0 + j] = T.cast(acc[i, j] * alpha[i], dtype)
-                else:
-                    O[q_start + row + i, head, c0 + j] = T.if_then_else(
-                        logsum[i] > 0,
-                        T.cast(acc[i, j] / logsum[i], dtype),
-                        T.cast(0, dtype),
-                    )
-
     apply_softcap = make_apply_softcap(sm_scale, softcap, accum, half, block_n)
 
     def p_operand(Ps, pcast, wg):
@@ -487,30 +415,7 @@ def _gqa_prefill_varlen_ws_kernel(
         program."""
         return row + i if qpos is None else qpos[i]
 
-    @T.macro
-    def mask(acc_s, key0, row, offset, kv_len, qpos=None):
-        for i, j in T.Parallel(half, block_n):
-            visible = key0 + j < kv_len
-            if is_causal:
-                visible = visible & (key0 + j <= position(row, qpos, i) + offset)
-            if window_left >= 0:
-                visible = visible & (key0 + j >= position(row, qpos, i) + offset - window_left)
-            if window_right >= 0:
-                visible = visible & (key0 + j <= position(row, qpos, i) + offset + window_right)
-            acc_s[i, j] = T.if_then_else(visible, acc_s[i, j], -T.infinity(accum))
-
     ws_online_softmax = make_ws_online_softmax(half, block_n)
-
-    @T.macro
-    def softmax_step(acc_s, sm, smp, alpha, ss, red):
-        """Fold one score tile into the running max, rescale factor, and row sums."""
-        if use_softcap:
-            apply_softcap(acc_s)
-        ws_online_softmax(acc_s, sm, smp, alpha, red, scale)
-        if shared_p:
-            add_partial_sums(acc_s, ss, alpha)
-        else:
-            T.reduce_sum(acc_s, ss, dim=1, batch=2)
 
     @T.macro
     def kv_step(
@@ -524,16 +429,16 @@ def _gqa_prefill_varlen_ws_kernel(
         acc_s,
         pcast,
         acc_o,
-        sm,
-        smp,
+        scores_max,
+        scores_max_prev,
         alpha,
-        ss,
+        row_sums,
         red,
         logsum,
-        my_bar,
-        nxt_bar,
-        k,
-        n,
+        own_barrier,
+        next_barrier,
+        key_tile,
+        tile_count,
         row,
         causal_offset,
         kv_len,
@@ -542,41 +447,66 @@ def _gqa_prefill_varlen_ws_kernel(
         descs=None,
         edges=None,
     ):
-        """QK of KV tile k overlapped with PV of tile k - 1; n counts tiles across work items.
+        """QK of key tile *key_tile* overlapped with PV of the tile before it; *tile_count*
+        counts tiles across work items.
         *edges* holds a split head's edge query tiles, the item's slot and warpgroup in them,
         its key and value stages and its edge output. With P in shared memory, *pcast* is the
         warpgroup's P tile."""
-        sk = n % stages
-        svp = (n - 1) % stages
+        k_stage = tile_count % stages
+        v_stage = (tile_count - 1) % stages
         if step_wgmma:
             # The tile's descriptors of stage 0 plus this step's stage offset.
-            qd, kd0, vd0, anchor = descs
-            kd = kd0 + T.cast(sk, "uint64") * stage_desc
-            vd = vd0 + T.cast(svp, "uint64") * stage_desc
+            q_desc, k_desc0, v_desc0, anchor = descs
+            k_desc = k_desc0 + T.cast(k_stage, "uint64") * stage_desc
+            v_desc = v_desc0 + T.cast(v_stage, "uint64") * stage_desc
         if shared_p:
             # The item's descriptors: its query block and edge, its P tile, and stage 0 of
             # the key and value blocks and edges, which this step offsets by its stages.
-            qd, qed, pd, kd0, ked0, vd0, ved0 = descs
-            kd = kd0 + T.cast(sk, "uint64") * stage_desc
-            ked = ked0 + T.cast(sk, "uint64") * edge_desc
-            vd = vd0 + T.cast(svp, "uint64") * stage_desc
-            ved = ved0 + T.cast(svp, "uint64") * edge_desc
-        T.sync_threads(my_bar, turn)
-        T.mbarrier_wait_parity(kready[sk], (n // stages) % 2)
+            q_desc, q_edge_desc, p_desc, k_desc0, k_edge_desc0, v_desc0, v_edge_desc0 = descs
+            k_desc = k_desc0 + T.cast(k_stage, "uint64") * stage_desc
+            k_edge_desc = k_edge_desc0 + T.cast(k_stage, "uint64") * edge_desc
+            v_desc = v_desc0 + T.cast(v_stage, "uint64") * stage_desc
+            v_edge_desc = v_edge_desc0 + T.cast(v_stage, "uint64") * edge_desc
+        T.sync_threads(own_barrier, turn)
+        T.mbarrier_wait_parity(kready[k_stage], (tile_count // stages) % 2)
         if step_wgmma:
-            qk_d128(acc_s, qd, kd)
+            T.warpgroup_fence_operand(acc_s, num_regs=64)
+            T.warpgroup_arrive()
+            # 16-bit rows of 128 channels are two 64-channel column blocks under the 128-byte
+            # swizzle, 64 * 128 bytes apart for Q and 128 * 128 for K; a K step of 16 channels
+            # is 32 bytes.
+            for ki in T.unroll(8):
+                ss_mma(
+                    acc_s,
+                    q_desc,
+                    (ki // 4 * 64 * 128 + ki % 4 * 32) // 16,
+                    k_desc,
+                    (ki // 4 * 128 * 128 + ki % 4 * 32) // 16,
+                    128,
+                    True,
+                    ki > 0,
+                )
+            T.warpgroup_commit_batch()
+            T.warpgroup_fence_operand(acc_s, num_regs=64)
         elif shared_p:
-            qk_w64(acc_s, qd, kd, qed, ked)
+            T.warpgroup_fence_operand(acc_s, num_regs=64)
+            T.warpgroup_arrive()
+            for ki in T.unroll(4):
+                ss_mma(acc_s, q_desc, ki * 2, k_desc, ki * 2, 128, True, ki > 0)
+            if edge > 0:
+                ss_mma(acc_s, q_edge_desc, 0, k_edge_desc, 0, 128, True, 1)
+            T.warpgroup_commit_batch()
+            T.warpgroup_fence_operand(acc_s, num_regs=64)
         else:
             T.wgmma_gemm(
-                q_tile, Ks[sk, :, :], acc_s, transpose_B=True, policy=policy, clear_accum=True
+                q_tile, Ks[k_stage, :, :], acc_s, transpose_B=True, policy=policy, clear_accum=True
             )
         if edges is not None:
             Qe, slot, wg, Ke, Ve, acc_e = edges
         if edges is not None and not shared_p:
             T.wgmma_gemm(
                 Qe[slot, wg, :, :],
-                Ke[sk, :, :],
+                Ke[k_stage, :, :],
                 acc_s,
                 transpose_B=True,
                 policy=policy,
@@ -587,26 +517,43 @@ def _gqa_prefill_varlen_ws_kernel(
             if alpha[i] != 1.0:
                 rescale = 1
         if rescale == 1:
-            scale_out(acc_o, None if edges is None else acc_e, alpha)
-        T.mbarrier_wait_parity(vready[svp], ((n - 1) // stages) % 2)
+            for i, j in T.Parallel(half, width):
+                acc_o[i, j] *= alpha[i]
+            if edges is not None:
+                for i, j in T.Parallel(half, edge):
+                    acc_e[i, j] *= alpha[i]
+        T.mbarrier_wait_parity(vready[v_stage], ((tile_count - 1) // stages) % 2)
         if step_wgmma:
-            pv_d128(acc_o, pcast, vd)
+            pv_d128(acc_o, pcast, v_desc)
         elif shared_p:
-            pv_w64(acc_o, None if edges is None else acc_e, pd, vd, ved)
+            pv_w64(acc_o, None if edges is None else acc_e, p_desc, v_desc, v_edge_desc)
         else:
-            T.wgmma_gemm(pcast, Vs[svp, :, :], acc_o, policy=policy, clear_accum=False)
+            T.wgmma_gemm(pcast, Vs[v_stage, :, :], acc_o, policy=policy, clear_accum=False)
         if edges is not None and not shared_p:
-            T.wgmma_gemm(pcast, Ve[svp, :, :], acc_e, policy=policy, clear_accum=False)
-        T.named_barrier_arrive(nxt_bar, turn)
+            T.wgmma_gemm(pcast, Ve[v_stage, :, :], acc_e, policy=policy, clear_accum=False)
+        T.named_barrier_arrive(next_barrier, turn)
         # The QK groups are done; the PV groups, one a part, may still run.
         T.wait_wgmma(1 if edges is None or shared_p else 2)
-        T.mbarrier_arrive(kfree[sk])
+        T.mbarrier_arrive(kfree[k_stage])
         if tail:
             if has_window:
-                mask(acc_s, k * block_n, row, causal_offset, kv_len, qpos)
+                key0 = key_tile * block_n
+                for i, j in T.Parallel(half, block_n):
+                    visible = key0 + j < kv_len
+                    if is_causal:
+                        visible = visible & (key0 + j <= position(row, qpos, i) + causal_offset)
+                    if window_left >= 0:
+                        visible = visible & (
+                            key0 + j >= position(row, qpos, i) + causal_offset - window_left
+                        )
+                    if window_right >= 0:
+                        visible = visible & (
+                            key0 + j <= position(row, qpos, i) + causal_offset + window_right
+                        )
+                    acc_s[i, j] = T.if_then_else(visible, acc_s[i, j], -T.infinity(accum))
             elif qpos is not None:
                 if is_causal:
-                    limit = causal_offset - k * block_n
+                    limit = causal_offset - key_tile * block_n
                     for i, j in T.Parallel(half, block_n):
                         acc_s[i, j] = T.if_then_else(
                             limit + qpos[i] >= j, acc_s[i, j], -T.infinity(accum)
@@ -614,11 +561,11 @@ def _gqa_prefill_varlen_ws_kernel(
                 else:
                     for i, j in T.Parallel(half, block_n):
                         acc_s[i, j] = T.if_then_else(
-                            k * block_n + j < kv_len, acc_s[i, j], -T.infinity(accum)
+                            key_tile * block_n + j < kv_len, acc_s[i, j], -T.infinity(accum)
                         )
             else:
                 if is_causal:
-                    limit = row + causal_offset - k * block_n
+                    limit = row + causal_offset - key_tile * block_n
                     for i, j in T.Parallel(half, block_n):
                         acc_s[i, j] = T.if_then_else(
                             limit + i >= j, acc_s[i, j], -T.infinity(accum)
@@ -626,7 +573,7 @@ def _gqa_prefill_varlen_ws_kernel(
                 else:
                     for i, j in T.Parallel(half, block_n):
                         acc_s[i, j] = T.if_then_else(
-                            k * block_n + j < kv_len, acc_s[i, j], -T.infinity(accum)
+                            key_tile * block_n + j < kv_len, acc_s[i, j], -T.infinity(accum)
                         )
         # A call of long requests waits on the 128-channel PV and releases its V stage before
         # the softmax, since ptxas moves a release placed after it to the end of the step,
@@ -636,29 +583,36 @@ def _gqa_prefill_varlen_ws_kernel(
         early_v = step_wgmma and wide and not held
         if early_v:
             T.wait_wgmma(0)
-            T.mbarrier_arrive(vfree[svp])
-        softmax_step(acc_s, sm, smp, alpha, ss, red)
+            T.mbarrier_arrive(vfree[v_stage])
+        if use_softcap:
+            apply_softcap(acc_s)
+        ws_online_softmax(acc_s, scores_max, scores_max_prev, alpha, red, scale)
+        if shared_p:
+            add_partial_sums(acc_s, row_sums, alpha)
+        else:
+            T.reduce_sum(acc_s, row_sums, dim=1, batch=2)
         if held:
             # A store here keeps the exponentials ahead of the value wait. Passed as a read:
             # no async-proxy op reads the anchor, so its store needs no proxy fence.
             T.call_extern("handle", "tileops::value_wait_anchor_slot", T.access_ptr(anchor, "r"))
         if not early_v:
             T.wait_wgmma(0)
-            T.mbarrier_arrive(vfree[svp])
+            T.mbarrier_arrive(vfree[v_stage])
         if shared_p:
             store_p(pcast, acc_s)
         else:
             for i in T.Parallel(half):
-                logsum[i] = logsum[i] * alpha[i] + ss[i]
+                logsum[i] = logsum[i] * alpha[i] + row_sums[i]
             T.copy(acc_s, pcast)
 
     @T.macro
-    def request_key(CuQ, CuKV, r):
-        """Sort key of request *r*: fewer query tiles first, then a longer last tile."""
-        q_len = CuQ[r + 1] - CuQ[r]
-        kv_len = CuKV[r + 1] - CuKV[r]
+    def request_key(CuQ, CuKV, request_index):
+        """Sort key of request *request_index*: fewer query tiles first, then a longer last
+        tile."""
+        q_len = CuQ[request_index + 1] - CuQ[request_index]
+        kv_len = CuKV[request_index + 1] - CuKV[request_index]
         tiles = T.ceildiv(q_len, block_m)
-        # Key tiles the request's last query tile scans, as locate counts them.
+        # Key tiles the request's last query tile scans, as scan_tiles counts them.
         last = T.max(
             1,
             T.min(
@@ -674,23 +628,23 @@ def _gqa_prefill_varlen_ws_kernel(
         """Fill the claim order and its tile prefix sum: a lane ranks each of its requests
         against every request and sums the tiles placed before it."""
         for i in T.unroll(T.ceildiv(batch, 32)):
-            r = i * 32 + lane
-            if r < batch:
-                key = request_key(CuQ, CuKV, r)
+            request_index = i * 32 + lane
+            if request_index < batch:
+                key = request_key(CuQ, CuKV, request_index)
                 rank = T.alloc_var("int32", init=0)
                 start = T.alloc_var("int32", init=0)
                 every = T.alloc_var("int32", init=0)
                 for j in T.serial(batch):
                     other = request_key(CuQ, CuKV, j)
                     tiles = T.ceildiv(CuQ[j + 1] - CuQ[j], block_m)
-                    ahead = (other < key) | ((other == key) & (j < r))
+                    ahead = (other < key) | ((other == key) & (j < request_index))
                     rank += T.if_then_else(ahead, 1, 0)
                     # Items are claimed from the last position backwards.
-                    start += T.if_then_else(ahead | (j == r), 0, tiles)
+                    start += T.if_then_else(ahead | (j == request_index), 0, tiles)
                     every += tiles
-                order[batch - 1 - rank] = r
+                order[batch - 1 - rank] = request_index
                 tile_cum[batch - 1 - rank] = start
-                if r == 0:
+                if request_index == 0:
                     tile_cum[batch] = every
         T.sync_warp()
 
@@ -705,12 +659,12 @@ def _gqa_prefill_varlen_ws_kernel(
                 key_end = T.min(key_end, last_q + 1)
             if window_right >= 0:
                 key_end = T.min(key_end, last_q + window_right + 1)
-            first = T.alloc_var("int32", init=0)
+            first_key_tile = T.alloc_var("int32", init=0)
             if window_left >= 0:
-                first = T.max(0, meta[5] + meta[4] - meta[3] - window_left) // block_n
-            meta[first_at] = first
+                first_key_tile = T.max(0, meta[5] + meta[4] - meta[3] - window_left) // block_n
+            meta[first_at] = first_key_tile
             # The first transfer must still be issued for an entirely masked query tile.
-            meta[6] = T.max(1, T.ceildiv(key_end, block_n) - first)
+            meta[6] = T.max(1, T.ceildiv(key_end, block_n) - first_key_tile)
         else:
             if packs:
                 meta[first_at] = 0
@@ -727,33 +681,24 @@ def _gqa_prefill_varlen_ws_kernel(
                 meta[6] = T.max(1, T.ceildiv(meta[4], block_n))
 
     @T.macro
-    def locate(work, CuQ, CuKV, tile_cum, lo, hi, request, q_row, meta, order=None):
-        """Fill meta (head, q_start, kv_start, q_len, kv_len, q0, eff) for work item *work*."""
-        q_tiling.decode(tile_cum[batch] - 1 - work // heads, tile_cum, lo, hi, request, q_row)
-        if ordered:
-            request[0] = order[request[0]]
-        meta[0] = work % heads
-        meta[1] = CuQ[request[0]]
-        meta[2] = CuKV[request[0]]
-        meta[3] = CuQ[request[0] + 1] - meta[1]
-        meta[4] = CuKV[request[0] + 1] - meta[2]
-        meta[5] = q_row[0]
-        scan_tiles(meta, block_m)
-
-    @T.macro
-    def packed_request_key(CuQ, CuKV, r):
-        """Sort key of request *r*: wide requests before narrow ones, then fewer query tiles,
-        then a longer last tile."""
-        q_len = CuQ[r + 1] - CuQ[r]
-        kv_len = CuKV[r + 1] - CuKV[r]
+    def packed_request_key(CuQ, CuKV, request_index):
+        """Sort key of request *request_index*: wide requests before narrow ones, then fewer
+        query tiles, then a longer last tile."""
+        q_len = CuQ[request_index + 1] - CuQ[request_index]
+        kv_len = CuKV[request_index + 1] - CuKV[request_index]
         packed = packed_request(q_len)
-        tiles = request_tiles(q_len, packed)
-        # Key tiles the request's last query tile scans, as locate counts them.
+        tiles = T.if_then_else(
+            packed, T.ceildiv(q_len * groups, block_m), T.ceildiv(q_len, block_m)
+        )
+        # Key tiles the request's last query tile scans, as scan_tiles counts them.
         last = T.max(
             1,
             T.min(
                 T.ceildiv(kv_len, block_n),
-                T.ceildiv(tiles * tile_positions(packed) + kv_len - q_len, block_n),
+                T.ceildiv(
+                    tiles * T.if_then_else(packed, block_m // groups, block_m) + kv_len - q_len,
+                    block_n,
+                ),
             ),
         )
         # Class in the top bit, tile count below it; the low half falls as the last tile grows.
@@ -763,13 +708,13 @@ def _gqa_prefill_varlen_ws_kernel(
     @T.macro
     def rank_packed_requests(CuQ, CuKV, tile_cum, order, keys, tx, chunk):
         """Rank requests and build the item prefix; reuse keys for split workspace offsets."""
-        r = tx
-        if r < batch:
-            keys[r] = packed_request_key(CuQ, CuKV, r)
+        request_index = tx
+        if request_index < batch:
+            keys[request_index] = packed_request_key(CuQ, CuKV, request_index)
         T.sync_threads()
         slot = T.alloc_var("int32", init=0)
-        if r < batch:
-            key = keys[r]
+        if request_index < batch:
+            key = keys[request_index]
             rank = T.alloc_var("int32", init=0)
             start = T.alloc_var("int32", init=0)
             every = T.alloc_var("int32", init=0)
@@ -777,26 +722,38 @@ def _gqa_prefill_varlen_ws_kernel(
             for j in T.serial(batch):
                 other = keys[j]
                 q_len = CuQ[j + 1] - CuQ[j]
-                parts = request_parts(q_len, CuKV[j + 1] - CuKV[j], chunk)
+                # A packed request whose rows fit one tile scans every key, in parts of
+                # *chunk* key tiles when *chunk* is set.
+                parts = (
+                    T.if_then_else(
+                        packed_request(q_len) & (q_len * groups <= block_m) & (chunk > 0),
+                        T.ceildiv(
+                            T.max(1, T.ceildiv(CuKV[j + 1] - CuKV[j], block_n)), T.max(chunk, 1)
+                        ),
+                        1,
+                    )
+                    if chunks
+                    else 1
+                )
                 items = request_items(q_len) * parts
-                ahead = (other < key) | ((other == key) & (j < r))
+                ahead = (other < key) | ((other == key) & (j < request_index))
                 rank += T.if_then_else(ahead, 1, 0)
                 # Items are claimed from the last position backwards.
-                start += T.if_then_else(ahead | (j == r), 0, items)
+                start += T.if_then_else(ahead | (j == request_index), 0, items)
                 every += items
                 # The narrow class is the top bit of the key.
                 narrow += T.if_then_else(other >= (1 << 30), items, 0)
                 # A split request takes a slot an item, in request order.
-                slot += T.if_then_else((j < r) & (parts > 1), items, 0)
-            order[batch - 1 - rank] = r
+                slot += T.if_then_else((j < request_index) & (parts > 1), items, 0)
+            order[batch - 1 - rank] = request_index
             tile_cum[batch - 1 - rank] = start
-            if r == 0:
+            if request_index == 0:
                 tile_cum[batch] = every
                 tile_cum[batch + 1] = narrow
         if splits:
             T.sync_threads()
-            if r < batch:
-                keys[r] = slot
+            if request_index < batch:
+                keys[request_index] = slot
         T.sync_threads()
 
     def claimed_item(work, tile_cum):
@@ -833,36 +790,37 @@ def _gqa_prefill_varlen_ws_kernel(
         item_index=None,
         tails=True,
     ):
-        """Fill meta (head, q_start, kv_start, q_len, kv_len, q0, eff[, packed][, first]) for
-        work item *work*: a request's items run from its last tile back, heads innermost."""
+        """Fill meta (head, q_start, kv_start, q_len, kv_len, q0, num_key_tiles[, packed]
+        [, first key tile]) for work item *work*: a request's items run from its last tile
+        back, heads innermost."""
         if tail_split and tails:
-            # Claim work maps to an item; a tail claim also to its part tpart and tail index tidx.
+            # Claim work maps to an item; a tail claim also to its part tail_part and tail
+            # index tail_index.
             total = tile_cum[batch]
             narrow = tile_cum[batch + 1]
             wide = total - narrow
             # The call's last tail_nt wide items split (the producer decides tail_nt).
-            nt = tail_nt
-            plain = wide - nt
-            tpart = T.alloc_var("int32", init=-1)
-            tidx = T.alloc_var("int32", init=0)
+            plain = wide - tail_nt
+            tail_part = T.alloc_var("int32", init=-1)
+            tail_index = T.alloc_var("int32", init=0)
             item = T.alloc_var("int32", init=claimed_item(work, tile_cum))
             if item_index is not None:
                 item = item_index
-            elif nt > 0:
+            elif tail_nt > 0:
                 # With a split tail, narrow claims spread evenly over the claims before it.
                 pre = plain + narrow
                 before = T.min(work, pre) * narrow // pre
                 is_wide = (work >= pre) | ((T.min(work, pre) + 1) * narrow // pre == before)
-                u = T.if_then_else(is_wide, work - before, before)
+                kind_rank = T.if_then_else(is_wide, work - before, before)
                 if is_wide:
-                    if u < plain:
-                        item = total - 1 - u
+                    if kind_rank < plain:
+                        item = total - 1 - kind_rank
                     else:
-                        tidx = (u - plain) // tail_p
-                        tpart = (u - plain) % tail_p
-                        item = total - 1 - plain - tidx
+                        tail_index = (kind_rank - plain) // tail_p
+                        tail_part = (kind_rank - plain) % tail_p
+                        item = total - 1 - plain - tail_index
                 else:
-                    item = narrow - 1 - u
+                    item = narrow - 1 - kind_rank
             item_tiling.decode(item, tile_cum, lo, hi, request, q_row)
         else:
             item_tiling.decode(claimed_item(work, tile_cum), tile_cum, lo, hi, request, q_row)
@@ -883,9 +841,17 @@ def _gqa_prefill_varlen_ws_kernel(
         else:
             meta[0] = q_row[0] % heads
             meta[5] = q_row[0] // heads * block_m
-        scan_tiles(meta, tile_positions(packed))
+        scan_tiles(meta, T.if_then_else(packed, block_m // groups, block_m) if packs else block_m)
         if splits:
-            parts = request_parts(meta[3], meta[4], chunk)
+            parts = (
+                T.if_then_else(
+                    packed_request(meta[3]) & (meta[3] * groups <= block_m) & (chunk > 0),
+                    T.ceildiv(T.max(1, T.ceildiv(meta[4], block_n)), T.max(chunk, 1)),
+                    1,
+                )
+                if chunks
+                else 1
+            )
             # A split request has one tile; part p of KV head h is its item p * heads_kv + h.
             part = q_row[0] // heads_kv % parts
             meta[parts_at] = parts
@@ -900,21 +866,23 @@ def _gqa_prefill_varlen_ws_kernel(
             if tail_split and tails:
                 # Each part keeps at least four key tiles; a shorter item runs whole as part 0
                 # and its other parts are void.
-                t_short = meta[6] < tail_min
-                if (tpart > 0) & t_short:
+                too_short = meta[6] < tail_min
+                if (tail_part > 0) & too_short:
                     meta[parts_at + 4] = 2
-                if (tpart >= 0) & ~t_short:
-                    # Part q scans key tiles [q eff // p, (q + 1) eff // p).
-                    t_lo = tpart * meta[6] // tail_p
-                    t_hi = (tpart + 1) * meta[6] // tail_p
+                if (tail_part >= 0) & ~too_short:
+                    # Part q of p scans key tiles [q n // p, (q + 1) n // p) of n.
+                    part_first = tail_part * meta[6] // tail_p
+                    part_end = (tail_part + 1) * meta[6] // tail_p
                     meta[parts_at] = tail_p
-                    meta[parts_at + 1] = batch * heads_kv + tidx
-                    meta[parts_at + 2] = tpart
+                    meta[parts_at + 1] = batch * heads_kv + tail_index
+                    meta[parts_at + 2] = tail_part
                     meta[parts_at + 3] = (
-                        tail_base + tidx // heads_kv * tail_p * heads_kv + tidx % heads_kv
+                        tail_base
+                        + tail_index // heads_kv * tail_p * heads_kv
+                        + tail_index % heads_kv
                     )
-                    meta[first_at] = meta[first_at] + t_lo
-                    meta[6] = t_hi - t_lo
+                    meta[first_at] = meta[first_at] + part_first
+                    meta[6] = part_end - part_first
 
     @T.macro
     def load_packed_q(Q, Qs, slot, q_bar, q_start, q_end, kv_head):
@@ -1027,13 +995,25 @@ def _gqa_prefill_varlen_ws_kernel(
                     tails=tails,
                 )
             else:
-                locate(work[0], CuQ, CuKV, tile_cum, lo, hi, request, q_row, meta, order)
+                # meta: head, q_start, kv_start, q_len, kv_len, q0, num_key_tiles.
+                q_tiling.decode(
+                    tile_cum[batch] - 1 - work[0] // heads, tile_cum, lo, hi, request, q_row
+                )
+                if ordered:
+                    request[0] = order[request[0]]
+                meta[0] = work[0] % heads
+                meta[1] = CuQ[request[0]]
+                meta[2] = CuKV[request[0]]
+                meta[3] = CuQ[request[0] + 1] - meta[1]
+                meta[4] = CuKV[request[0] + 1] - meta[2]
+                meta[5] = q_row[0]
+                scan_tiles(meta, block_m)
             # A void tail part (its item too short to split) loads nothing.
             if (meta[parts_at + 4] != 2) if tail_split and tails else True:
                 head = meta[0]
                 q_start = meta[1] + meta[5]
                 kv_start = meta[2] + (meta[first_at] * block_n if has_window or packs else 0)
-                cv = (
+                kv_head = (
                     T.if_then_else(meta[packed_at] == 1, head, head // groups)
                     if packs
                     else head // groups
@@ -1057,77 +1037,87 @@ def _gqa_prefill_varlen_ws_kernel(
                     # key load never waits behind the release of a value stage.
                     for k in T.serial(meta[6] + 1):
                         if k < meta[6]:
-                            sk = (issued + k) % stages
-                            T.mbarrier_wait_parity(kfree[sk], (((issued + k) // stages) % 2) ^ 1)
+                            k_stage = (issued + k) % stages
+                            T.mbarrier_wait_parity(
+                                kfree[k_stage], (((issued + k) // stages) % 2) ^ 1
+                            )
                             key0 = kv_start + k * block_n
                             T.tma_copy(
-                                K[key0 : key0 + block_n, cv, 0:width],
-                                Ks[sk, :, :],
-                                barrier=kready[sk],
+                                K[key0 : key0 + block_n, kv_head, 0:width],
+                                Ks[k_stage, :, :],
+                                barrier=kready[k_stage],
                             )
                             if edges is not None:
                                 T.tma_copy(
-                                    K[key0 : key0 + block_n, cv, width : width + edge],
-                                    edges[1][sk, :, :],
-                                    barrier=kready[sk],
+                                    K[key0 : key0 + block_n, kv_head, width : width + edge],
+                                    edges[1][k_stage, :, :],
+                                    barrier=kready[k_stage],
                                 )
-                            T.mbarrier_arrive(kready[sk])
+                            T.mbarrier_arrive(kready[k_stage])
                         if k > 0:
-                            sv = (issued + k - 1) % stages
+                            v_stage = (issued + k - 1) % stages
                             T.mbarrier_wait_parity(
-                                vfree[sv], (((issued + k - 1) // stages) % 2) ^ 1
+                                vfree[v_stage], (((issued + k - 1) // stages) % 2) ^ 1
                             )
                             val0 = kv_start + (k - 1) * block_n
                             T.tma_copy(
-                                V[val0 : val0 + block_n, cv, 0:width],
-                                Vs[sv, :, :],
-                                barrier=vready[sv],
+                                V[val0 : val0 + block_n, kv_head, 0:width],
+                                Vs[v_stage, :, :],
+                                barrier=vready[v_stage],
                             )
                             if edges is not None:
                                 T.tma_copy(
-                                    V[val0 : val0 + block_n, cv, width : width + edge],
-                                    edges[2][sv, :, :],
-                                    barrier=vready[sv],
+                                    V[val0 : val0 + block_n, kv_head, width : width + edge],
+                                    edges[2][v_stage, :, :],
+                                    barrier=vready[v_stage],
                                 )
-                            T.mbarrier_arrive(vready[sv])
+                            T.mbarrier_arrive(vready[v_stage])
                 else:
                     for k in T.serial(meta[6]):
-                        n = issued + k
-                        s = n % stages
-                        T.mbarrier_wait_parity(kfree[s], ((n // stages) % 2) ^ 1)
+                        tile = issued + k
+                        stage = tile % stages
+                        T.mbarrier_wait_parity(kfree[stage], ((tile // stages) % 2) ^ 1)
                         T.tma_copy(
-                            K[kv_start + k * block_n : kv_start + (k + 1) * block_n, cv, 0:width],
-                            Ks[s, :, :],
-                            barrier=kready[s],
+                            K[
+                                kv_start + k * block_n : kv_start + (k + 1) * block_n,
+                                kv_head,
+                                0:width,
+                            ],
+                            Ks[stage, :, :],
+                            barrier=kready[stage],
                         )
                         if edges is not None:
                             T.tma_copy(
                                 K[
                                     kv_start + k * block_n : kv_start + (k + 1) * block_n,
-                                    cv,
+                                    kv_head,
                                     width : width + edge,
                                 ],
-                                edges[1][s, :, :],
-                                barrier=kready[s],
+                                edges[1][stage, :, :],
+                                barrier=kready[stage],
                             )
-                        T.mbarrier_arrive(kready[s])
-                        T.mbarrier_wait_parity(vfree[s], ((n // stages) % 2) ^ 1)
+                        T.mbarrier_arrive(kready[stage])
+                        T.mbarrier_wait_parity(vfree[stage], ((tile // stages) % 2) ^ 1)
                         T.tma_copy(
-                            V[kv_start + k * block_n : kv_start + (k + 1) * block_n, cv, 0:width],
-                            Vs[s, :, :],
-                            barrier=vready[s],
+                            V[
+                                kv_start + k * block_n : kv_start + (k + 1) * block_n,
+                                kv_head,
+                                0:width,
+                            ],
+                            Vs[stage, :, :],
+                            barrier=vready[stage],
                         )
                         if edges is not None:
                             T.tma_copy(
                                 V[
                                     kv_start + k * block_n : kv_start + (k + 1) * block_n,
-                                    cv,
+                                    kv_head,
                                     width : width + edge,
                                 ],
-                                edges[2][s, :, :],
-                                barrier=vready[s],
+                                edges[2][stage, :, :],
+                                barrier=vready[stage],
                             )
-                        T.mbarrier_arrive(vready[s])
+                        T.mbarrier_arrive(vready[stage])
                 issued += meta[6]
                 loaded += 1
             claim_work(Sched, lane, work)
@@ -1175,12 +1165,12 @@ def _gqa_prefill_varlen_ws_kernel(
             # A call whose items fill the SMs, with fewer narrow items than SMs, splits its last
             # tail_n wide claims, if the longest of them holds tail_min key tiles.
             narrow = tile_cum[batch + 1]
-            nt0 = T.if_then_else(
+            tail_candidates = T.if_then_else(
                 ((chunk > 0) if chunks else False) | (narrow == 0) | (2 * narrow >= num_ctas),
                 0,
                 T.min(total - narrow, tail_n),
             )
-            if nt0 > 0:
+            if tail_candidates > 0:
                 locate_packed(
                     0,
                     CuQ,
@@ -1196,10 +1186,10 @@ def _gqa_prefill_varlen_ws_kernel(
                     slots,
                     tail_base,
                     0,
-                    total - 1 - (total - narrow - nt0),
+                    total - 1 - (total - narrow - tail_candidates),
                 )
                 if meta[6] >= tail_min:
-                    tail_nt = nt0
+                    tail_nt = tail_candidates
             claims = total + tail_nt * (tail_p - 1)
         claim = (
             Q,
@@ -1266,8 +1256,8 @@ def _gqa_prefill_varlen_ws_kernel(
     ):
         """Consumer warpgroup *wg*: rows ``q0 + wg*64`` onward of each claimed query tile."""
         T.set_max_nreg(consumer_regs, 1)
-        my_bar = 1 + wg
-        nxt_bar = 1 + (wg + 1) % wgs
+        own_barrier = 1 + wg
+        next_barrier = 1 + (wg + 1) % wgs
         acc_s = T.alloc_fragment([half, block_n], accum)
         # P: a register fragment, or the warpgroup's tile of the shared P as flat elements with
         # the 128-byte swizzle explicit: row r's 8-element chunk c of a 64-column block sits at
@@ -1289,11 +1279,11 @@ def _gqa_prefill_varlen_ws_kernel(
         if edges is not None:
             Qe, Ke, Ve, Oe = edges
             acc_e = T.alloc_fragment([half, edge], accum)
-        sm = T.alloc_fragment([half], accum)
-        smp = T.alloc_fragment([half], accum)
+        scores_max = T.alloc_fragment([half], accum)
+        scores_max_prev = T.alloc_fragment([half], accum)
         alpha = T.alloc_fragment([half], accum)
         # A tile's row sums, or with P in shared memory the running per-thread partial sums.
-        ss = T.alloc_fragment([half, 16] if shared_p else [half], accum)
+        row_sums = T.alloc_fragment([half, 16] if shared_p else [half], accum)
         red = T.alloc_fragment([half, 8], accum)
         logsum = T.alloc_fragment([half], accum)
         if vector_rope:
@@ -1320,14 +1310,14 @@ def _gqa_prefill_varlen_ws_kernel(
             kv_len = meta[4]
             causal_offset = meta[4] - meta[3]
             row = meta[5] + wg * half
-            eff = meta[6]
-            first = meta[first_at] if has_window else 0
+            num_key_tiles = meta[6]
+            first_key_tile = meta[first_at] if has_window else 0
             T.fill(acc_o, 0)
             if edges is not None:
                 T.fill(acc_e, 0)
             T.fill(logsum, 0)
             T.fill(alpha, 1.0)
-            T.fill(sm, -T.infinity(accum))
+            T.fill(scores_max, -T.infinity(accum))
             if rope_cos is not None:
                 # Query token i of a request sits at position kv_len - q_len + i. A
                 # warpgroup rotates its own 64 rows, which the named-barrier sync before the
@@ -1350,13 +1340,12 @@ def _gqa_prefill_varlen_ws_kernel(
             if (wg == wgs - 1) & (served == 0):
                 T.named_barrier_arrive(1, turn)  # let warpgroup 0 go first
 
-            # KV tile 0: QK and softmax only.
-            s0 = done % stages
-            T.sync_threads(my_bar, turn)
-            T.mbarrier_wait_parity(kready[s0], (done // stages) % 2)
+            first_stage = done % stages
+            T.sync_threads(own_barrier, turn)
+            T.mbarrier_wait_parity(kready[first_stage], (done // stages) % 2)
             T.wgmma_gemm(
                 Qs[served % 2, wg, :, :],
-                Ks[s0, :, :],
+                Ks[first_stage, :, :],
                 acc_s,
                 transpose_B=True,
                 policy=policy,
@@ -1365,32 +1354,47 @@ def _gqa_prefill_varlen_ws_kernel(
             if edges is not None:
                 T.wgmma_gemm(
                     Qe[served % 2, wg, :, :],
-                    Ke[s0, :, :],
+                    Ke[first_stage, :, :],
                     acc_s,
                     transpose_B=True,
                     policy=policy,
                     clear_accum=False,
                 )
-            T.named_barrier_arrive(nxt_bar, turn)
+            T.named_barrier_arrive(next_barrier, turn)
             T.wait_wgmma(0)
-            T.mbarrier_arrive(kfree[s0])
+            T.mbarrier_arrive(kfree[first_stage])
             if has_window:
                 first_full = 0
                 if window_left >= 0:
                     last_q = T.min(row + half - 1, q_len - 1) + causal_offset
                     first_full = T.min(
-                        eff, T.max(0, T.ceildiv(last_q - window_left, block_n) - first)
+                        num_key_tiles,
+                        T.max(0, T.ceildiv(last_q - window_left, block_n) - first_key_tile),
                     )
-                full = T.min(eff, kv_len // block_n - first)
+                full = T.min(num_key_tiles, kv_len // block_n - first_key_tile)
                 if is_causal:
-                    full = T.min(full, T.max(0, (row + causal_offset + 1) // block_n - first))
+                    full = T.min(
+                        full, T.max(0, (row + causal_offset + 1) // block_n - first_key_tile)
+                    )
                 if window_right >= 0:
                     full = T.min(
-                        full, T.max(0, (row + causal_offset + window_right + 1) // block_n - first)
+                        full,
+                        T.max(
+                            0, (row + causal_offset + window_right + 1) // block_n - first_key_tile
+                        ),
                     )
                 full = T.max(first_full, full)
                 if first_full > 0 or full < 1:
-                    mask(acc_s, first * block_n, row, causal_offset, kv_len)
+                    key0 = first_key_tile * block_n
+                    for i, j in T.Parallel(half, block_n):
+                        visible = key0 + j < kv_len
+                        if is_causal:
+                            visible = visible & (key0 + j <= row + i + causal_offset)
+                        if window_left >= 0:
+                            visible = visible & (key0 + j >= row + i + causal_offset - window_left)
+                        if window_right >= 0:
+                            visible = visible & (key0 + j <= row + i + causal_offset + window_right)
+                        acc_s[i, j] = T.if_then_else(visible, acc_s[i, j], -T.infinity(accum))
             else:
                 if is_causal and row + causal_offset < block_n - 1:
                     limit = row + causal_offset
@@ -1403,73 +1407,108 @@ def _gqa_prefill_varlen_ws_kernel(
                         acc_s[i, j] = T.if_then_else(j < kv_len, acc_s[i, j], -T.infinity(accum))
             if use_softcap:
                 apply_softcap(acc_s)
-            T.reduce_max(acc_s, sm, dim=1, clear=False)
+            T.reduce_max(acc_s, scores_max, dim=1, clear=False)
             if has_window or has_sinks:
                 for i in T.Parallel(half):
-                    sm[i] = T.max(sm[i], max_floor)
+                    scores_max[i] = T.max(scores_max[i], max_floor)
             for i, j in T.Parallel(half, block_n):
-                acc_s[i, j] = T.exp2(acc_s[i, j] * scale - sm[i] * scale)
+                acc_s[i, j] = T.exp2(acc_s[i, j] * scale - scores_max[i] * scale)
             if shared_p:
-                T.fill(ss, 0)
-                add_partial_sums(acc_s, ss)
+                T.fill(row_sums, 0)
+                add_partial_sums(acc_s, row_sums)
                 store_p(pcast, acc_s)
             else:
-                T.reduce_sum(acc_s, ss, dim=1, batch=2)
+                T.reduce_sum(acc_s, row_sums, dim=1, batch=2)
                 for i in T.Parallel(half):
-                    logsum[i] = ss[i]
+                    logsum[i] = row_sums[i]
                 T.copy(acc_s, pcast)
 
             # Only tiles intersecting either window boundary need masking.
             if not has_window:
                 if is_causal:
-                    full = T.max(1, T.min(eff, T.floordiv(row + causal_offset + 1, block_n)))
+                    full = T.max(
+                        1, T.min(num_key_tiles, T.floordiv(row + causal_offset + 1, block_n))
+                    )
                 else:
                     full = T.max(1, T.floordiv(kv_len, block_n))
-            step = (Ks, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm, smp)
+            step = (
+                Ks,
+                Vs,
+                kready,
+                kfree,
+                vready,
+                vfree,
+                acc_s,
+                pcast,
+                acc_o,
+                scores_max,
+                scores_max_prev,
+            )
             descs = None
             if step_wgmma:
-                qd = T.alloc_var("uint64")
-                kd0 = T.alloc_var("uint64")
-                vd0 = T.alloc_var("uint64")
-                qd = desc_of(Qs, ((served % 2) * wgs + wg) * half * dim, 1)
-                kd0 = desc_of(Ks, 0, 1)
-                vd0 = desc_of(Vs, 0, 1024)
-                descs = (qd, kd0, vd0, None if anchor is None else anchor[0])
+                q_desc = T.alloc_var("uint64")
+                k_desc0 = T.alloc_var("uint64")
+                v_desc0 = T.alloc_var("uint64")
+                q_desc = desc_of(Qs, ((served % 2) * wgs + wg) * half * dim, 1)
+                k_desc0 = desc_of(Ks, 0, 1)
+                v_desc0 = desc_of(Vs, 0, 1024)
+                descs = (q_desc, k_desc0, v_desc0, None if anchor is None else anchor[0])
             if shared_p:
                 tile = (served % 2) * wgs + wg
-                qd = T.alloc_var("uint64")
-                pd = T.alloc_var("uint64")
-                kd0 = T.alloc_var("uint64")
-                vd0 = T.alloc_var("uint64")
-                qd = desc_of(Qs, tile * half * width, 1)
-                pd = desc_of(Ps, wg * half * block_n, 1)
-                kd0 = desc_of(Ks, 0, 1)
-                vd0 = desc_of(Vs, 0, 0)
+                q_desc = T.alloc_var("uint64")
+                p_desc = T.alloc_var("uint64")
+                k_desc0 = T.alloc_var("uint64")
+                v_desc0 = T.alloc_var("uint64")
+                q_desc = desc_of(Qs, tile * half * width, 1)
+                p_desc = desc_of(Ps, wg * half * block_n, 1)
+                k_desc0 = desc_of(Ks, 0, 1)
+                v_desc0 = desc_of(Vs, 0, 0)
                 # A head without an edge passes its block's descriptors in the edge's place.
-                descs = (qd, qd, pd, kd0, kd0, vd0, vd0)
+                descs = (q_desc, q_desc, p_desc, k_desc0, k_desc0, v_desc0, v_desc0)
                 if edges is not None:
-                    qed = T.alloc_var("uint64")
-                    ked0 = T.alloc_var("uint64")
-                    ved0 = T.alloc_var("uint64")
-                    qed = edge_desc_of(Qe, tile * half * edge, 1)
-                    ked0 = edge_desc_of(Ke, 0, 1)
-                    ved0 = edge_desc_of(Ve, 0, 0)
-                    descs = (qd, qed, pd, kd0, ked0, vd0, ved0)
+                    q_edge_desc = T.alloc_var("uint64")
+                    k_edge_desc0 = T.alloc_var("uint64")
+                    v_edge_desc0 = T.alloc_var("uint64")
+                    # An edge tile is under the 32-byte swizzle: 8 rows 256 bytes apart.
+                    q_edge_desc = T.call_extern(
+                        "uint64",
+                        "tileops::attn_desc_swizzled<3, 1, 16>",
+                        Qe.access_ptr("r", offset=tile * half * edge),
+                    )
+                    k_edge_desc0 = T.call_extern(
+                        "uint64",
+                        "tileops::attn_desc_swizzled<3, 1, 16>",
+                        Ke.access_ptr("r", offset=0),
+                    )
+                    v_edge_desc0 = T.call_extern(
+                        "uint64",
+                        "tileops::attn_desc_swizzled<3, 0, 16>",
+                        Ve.access_ptr("r", offset=0),
+                    )
+                    descs = (
+                        q_desc,
+                        q_edge_desc,
+                        p_desc,
+                        k_desc0,
+                        k_edge_desc0,
+                        v_desc0,
+                        v_edge_desc0,
+                    )
             step_edges = None if edges is None else (Qe, served % 2, wg, Ke, Ve, acc_e)
             if has_window:
                 # One loop masks the tiles at both window edges: a short scan stays in the
                 # instruction cache.
-                for k in T.serial(1, eff):
+                for k in T.serial(1, num_key_tiles):
                     kv_step(
                         Qs[served % 2, wg, :, :],
                         *step,
                         alpha,
-                        ss,
+                        row_sums,
                         red,
                         logsum,
-                        my_bar,
-                        nxt_bar,
-                        first + k,
+                        own_barrier,
+                        next_barrier,
+                        first_key_tile + k,
                         done + k,
                         row,
                         causal_offset,
@@ -1484,12 +1523,12 @@ def _gqa_prefill_varlen_ws_kernel(
                         Qs[served % 2, wg, :, :],
                         *step,
                         alpha,
-                        ss,
+                        row_sums,
                         red,
                         logsum,
-                        my_bar,
-                        nxt_bar,
-                        first + k,
+                        own_barrier,
+                        next_barrier,
+                        first_key_tile + k,
                         done + k,
                         row,
                         causal_offset,
@@ -1498,17 +1537,17 @@ def _gqa_prefill_varlen_ws_kernel(
                         descs=descs,
                         edges=step_edges,
                     )
-                for k in T.serial(T.max(1, full), eff):
+                for k in T.serial(T.max(1, full), num_key_tiles):
                     kv_step(
                         Qs[served % 2, wg, :, :],
                         *step,
                         alpha,
-                        ss,
+                        row_sums,
                         red,
                         logsum,
-                        my_bar,
-                        nxt_bar,
-                        first + k,
+                        own_barrier,
+                        next_barrier,
+                        first_key_tile + k,
                         done + k,
                         row,
                         causal_offset,
@@ -1520,28 +1559,31 @@ def _gqa_prefill_varlen_ws_kernel(
             # Every QK is done, so the producer may reload Q.
             T.mbarrier_arrive(qfree[served % 2])
 
-            # PV of the last tile, then normalize and store.
-            svp = (done + eff - 1) % stages
-            scale_out(acc_o, acc_e, alpha)
-            T.mbarrier_wait_parity(vready[svp], ((done + eff - 1) // stages) % 2)
+            v_stage = (done + num_key_tiles - 1) % stages
+            for i, j in T.Parallel(half, width):
+                acc_o[i, j] *= alpha[i]
+            if acc_e is not None:
+                for i, j in T.Parallel(half, edge):
+                    acc_e[i, j] *= alpha[i]
+            T.mbarrier_wait_parity(vready[v_stage], ((done + num_key_tiles - 1) // stages) % 2)
             # These products fix the output fragments' layouts, which the helpers share.
             T.wgmma_gemm(
-                p_operand(Ps, pcast, wg), Vs[svp, :, :], acc_o, policy=policy, clear_accum=False
+                p_operand(Ps, pcast, wg), Vs[v_stage, :, :], acc_o, policy=policy, clear_accum=False
             )
             if edges is not None:
                 T.wgmma_gemm(
                     p_operand(Ps, pcast, wg),
-                    Ve[svp, :, :],
+                    Ve[v_stage, :, :],
                     acc_e,
                     policy=policy,
                     clear_accum=False,
                 )
             T.wait_wgmma(0)
-            T.mbarrier_arrive(vfree[svp])
+            T.mbarrier_arrive(vfree[v_stage])
             if shared_p:
-                T.reduce_sum(ss, logsum, dim=1)
+                T.reduce_sum(row_sums, logsum, dim=1)
             if has_sinks:
-                sink_scale(sm, logsum, Sinks, head, alpha)
+                sink_scale(scores_max, logsum, Sinks, head, alpha)
             # Every row sees a key: causal needs kv_len >= q_len, non-causal kv_len > 0.
             if row + half <= q_len and kv_len >= (q_len if is_causal else 1):
                 if not has_sinks:
@@ -1550,7 +1592,11 @@ def _gqa_prefill_varlen_ws_kernel(
                             alpha[i] = T.if_then_else(logsum[i] > 0, 1.0 / logsum[i], 0)
                         else:
                             alpha[i] = 1.0 / logsum[i]
-                scale_out(acc_o, acc_e, alpha)
+                for i, j in T.Parallel(half, width):
+                    acc_o[i, j] *= alpha[i]
+                if acc_e is not None:
+                    for i, j in T.Parallel(half, edge):
+                        acc_e[i, j] *= alpha[i]
                 # The warpgroup has stored the previous item before Os is reused.
                 T.sync_threads(1 + wgs + wg, 128)
                 T.copy(acc_o, Os[wg, :, :])
@@ -1564,10 +1610,31 @@ def _gqa_prefill_varlen_ws_kernel(
                         O[q_start + row : q_start + row + half, head, width : width + edge],
                     )
             else:
-                store_rows(O, acc_o, alpha, logsum, q_start, row, head, q_len, 0, width)
+                # The rows of a partial tile, rows with no visible key as zero.
+                for i, j in T.Parallel(half, width):
+                    if (row + i < q_len) & (j < dim):
+                        if has_sinks:
+                            O[q_start + row + i, head, j] = T.cast(acc_o[i, j] * alpha[i], dtype)
+                        else:
+                            O[q_start + row + i, head, j] = T.if_then_else(
+                                logsum[i] > 0,
+                                T.cast(acc_o[i, j] / logsum[i], dtype),
+                                T.cast(0, dtype),
+                            )
                 if edges is not None:
-                    store_rows(O, acc_e, alpha, logsum, q_start, row, head, q_len, width, edge)
-            done += eff
+                    for i, j in T.Parallel(half, edge):
+                        if (row + i < q_len) & (width + j < dim):
+                            if has_sinks:
+                                O[q_start + row + i, head, width + j] = T.cast(
+                                    acc_e[i, j] * alpha[i], dtype
+                                )
+                            else:
+                                O[q_start + row + i, head, width + j] = T.if_then_else(
+                                    logsum[i] > 0,
+                                    T.cast(acc_e[i, j] / logsum[i], dtype),
+                                    T.cast(0, dtype),
+                                )
+            done += num_key_tiles
             served += 1
             T.mbarrier_wait_parity(q_bar[served % 2], (served // 2) % 2)
             work = item_slot[served % 2, meta_count]
@@ -1587,15 +1654,15 @@ def _gqa_prefill_varlen_ws_kernel(
         acc_s,
         pcast,
         acc_o,
-        sm,
-        smp,
+        scores_max,
+        scores_max_prev,
         alpha,
-        ss,
+        row_sums,
         red,
         logsum,
         done,
-        eff,
-        first,
+        num_key_tiles,
+        first_key_tile,
         q_len,
         kv_len,
         causal_offset,
@@ -1607,104 +1674,137 @@ def _gqa_prefill_varlen_ws_kernel(
     ):
         """The warpgroup's scan of an item's key tiles, through the last product. Its rows'
         positions run from *first_q* to *last_q*."""
-        my_bar = 1 + wg
-        nxt_bar = 2 - wg
+        own_barrier = 1 + wg
+        next_barrier = 2 - wg
         full = T.alloc_var("int32", init=0)
         if has_window:
             first_full = T.alloc_var("int32", init=0)
-        s0 = done % stages
-        T.sync_threads(my_bar, turn)
-        T.mbarrier_wait_parity(kready[s0], (done // stages) % 2)
+        first_stage = done % stages
+        T.sync_threads(own_barrier, turn)
+        T.mbarrier_wait_parity(kready[first_stage], (done // stages) % 2)
         T.wgmma_gemm(
             Qs[slot, wg, :, :],
-            Ks[s0, :, :],
+            Ks[first_stage, :, :],
             acc_s,
             transpose_B=True,
             policy=policy,
             clear_accum=True,
         )
-        T.named_barrier_arrive(nxt_bar, turn)
+        T.named_barrier_arrive(next_barrier, turn)
         T.wait_wgmma(0)
-        T.mbarrier_arrive(kfree[s0])
+        T.mbarrier_arrive(kfree[first_stage])
         if has_window:
             first_full = 0
             if window_left >= 0:
                 first_full = T.min(
-                    eff,
+                    num_key_tiles,
                     T.max(
                         0,
                         T.ceildiv(T.min(last_q, q_len - 1) + causal_offset - window_left, block_n)
-                        - first,
+                        - first_key_tile,
                     ),
                 )
-            full = T.min(eff, kv_len // block_n - first)
+            full = T.min(num_key_tiles, kv_len // block_n - first_key_tile)
             if is_causal:
-                full = T.min(full, T.max(0, (first_q + causal_offset + 1) // block_n - first))
+                full = T.min(
+                    full, T.max(0, (first_q + causal_offset + 1) // block_n - first_key_tile)
+                )
             if window_right >= 0:
                 full = T.min(
                     full,
-                    T.max(0, (first_q + causal_offset + window_right + 1) // block_n - first),
+                    T.max(
+                        0, (first_q + causal_offset + window_right + 1) // block_n - first_key_tile
+                    ),
                 )
             full = T.max(first_full, full)
             if first_full > 0 or full < 1:
-                mask(acc_s, first * block_n, row, causal_offset, kv_len, qpos)
+                key0 = first_key_tile * block_n
+                for i, j in T.Parallel(half, block_n):
+                    visible = key0 + j < kv_len
+                    if is_causal:
+                        visible = visible & (key0 + j <= position(row, qpos, i) + causal_offset)
+                    if window_left >= 0:
+                        visible = visible & (
+                            key0 + j >= position(row, qpos, i) + causal_offset - window_left
+                        )
+                    if window_right >= 0:
+                        visible = visible & (
+                            key0 + j <= position(row, qpos, i) + causal_offset + window_right
+                        )
+                    acc_s[i, j] = T.if_then_else(visible, acc_s[i, j], -T.infinity(accum))
         else:
-            # The scan's first tile is key tile `first`: a split item's part starts past 0.
-            if is_causal and first_q + causal_offset < (first + 1) * block_n - 1:
+            # A split item's part starts its scan past key tile 0.
+            if is_causal and first_q + causal_offset < (first_key_tile + 1) * block_n - 1:
                 for i, j in T.Parallel(half, block_n):
                     acc_s[i, j] = T.if_then_else(
-                        causal_offset + position(row, qpos, i) - first * block_n >= j,
+                        causal_offset + position(row, qpos, i) - first_key_tile * block_n >= j,
                         acc_s[i, j],
                         -T.infinity(accum),
                     )
-            elif not is_causal and kv_len < (first + 1) * block_n:
+            elif not is_causal and kv_len < (first_key_tile + 1) * block_n:
                 for i, j in T.Parallel(half, block_n):
                     acc_s[i, j] = T.if_then_else(
-                        j < kv_len - first * block_n, acc_s[i, j], -T.infinity(accum)
+                        j < kv_len - first_key_tile * block_n, acc_s[i, j], -T.infinity(accum)
                     )
         if use_softcap:
             apply_softcap(acc_s)
-        T.reduce_max(acc_s, sm, dim=1, clear=False)
+        T.reduce_max(acc_s, scores_max, dim=1, clear=False)
         # The store scales rows, so a NaN would survive a zero factor.
         for i in T.Parallel(half):
-            sm[i] = T.max(sm[i], max_floor)
+            scores_max[i] = T.max(scores_max[i], max_floor)
         for i, j in T.Parallel(half, block_n):
-            acc_s[i, j] = T.exp2(acc_s[i, j] * scale - sm[i] * scale)
-        T.reduce_sum(acc_s, ss, dim=1, batch=2)
+            acc_s[i, j] = T.exp2(acc_s[i, j] * scale - scores_max[i] * scale)
+        T.reduce_sum(acc_s, row_sums, dim=1, batch=2)
         for i in T.Parallel(half):
-            logsum[i] = ss[i]
+            logsum[i] = row_sums[i]
         T.copy(acc_s, pcast)
 
         # Only tiles intersecting either window boundary need masking.
         if not has_window:
             if is_causal:
                 full = T.max(
-                    1, T.min(eff, T.floordiv(first_q + causal_offset + 1, block_n) - first)
+                    1,
+                    T.min(
+                        num_key_tiles,
+                        T.floordiv(first_q + causal_offset + 1, block_n) - first_key_tile,
+                    ),
                 )
             else:
-                full = T.max(1, T.floordiv(kv_len, block_n) - first)
-        step = (Ks, Vs, kready, kfree, vready, vfree, acc_s, pcast, acc_o, sm, smp)
+                full = T.max(1, T.floordiv(kv_len, block_n) - first_key_tile)
+        step = (
+            Ks,
+            Vs,
+            kready,
+            kfree,
+            vready,
+            vfree,
+            acc_s,
+            pcast,
+            acc_o,
+            scores_max,
+            scores_max_prev,
+        )
         descs = None
         if step_wgmma:
-            qd = T.alloc_var("uint64")
-            kd0 = T.alloc_var("uint64")
-            vd0 = T.alloc_var("uint64")
-            qd = desc_of(Qs, (slot * 2 + wg) * half * dim, 1)
-            kd0 = desc_of(Ks, 0, 1)
-            vd0 = desc_of(Vs, 0, 1024)
-            descs = (qd, kd0, vd0, None if anchor is None else anchor[0])
+            q_desc = T.alloc_var("uint64")
+            k_desc0 = T.alloc_var("uint64")
+            v_desc0 = T.alloc_var("uint64")
+            q_desc = desc_of(Qs, (slot * 2 + wg) * half * dim, 1)
+            k_desc0 = desc_of(Ks, 0, 1)
+            v_desc0 = desc_of(Vs, 0, 1024)
+            descs = (q_desc, k_desc0, v_desc0, None if anchor is None else anchor[0])
         if has_window:
             for k in T.serial(1, T.max(1, first_full)):
                 kv_step(
                     Qs[slot, wg, :, :],
                     *step,
                     alpha,
-                    ss,
+                    row_sums,
                     red,
                     logsum,
-                    my_bar,
-                    nxt_bar,
-                    first + k,
+                    own_barrier,
+                    next_barrier,
+                    first_key_tile + k,
                     done + k,
                     row,
                     causal_offset,
@@ -1714,19 +1814,20 @@ def _gqa_prefill_varlen_ws_kernel(
                     descs=descs,
                 )
         start = T.max(1, first_full) if has_window else 1
-        # Unmasked tiles run without the mask branch; an idle warpgroup 1 scans only eff tiles.
-        stop = T.min(eff, T.max(1, full))
+        # Unmasked tiles run without the mask branch; an idle warpgroup 1 scans only
+        # num_key_tiles tiles.
+        stop = T.min(num_key_tiles, T.max(1, full))
         for k in T.serial(start, stop):
             kv_step(
                 Qs[slot, wg, :, :],
                 *step,
                 alpha,
-                ss,
+                row_sums,
                 red,
                 logsum,
-                my_bar,
-                nxt_bar,
-                first + k,
+                own_barrier,
+                next_barrier,
+                first_key_tile + k,
                 done + k,
                 row,
                 causal_offset,
@@ -1735,17 +1836,17 @@ def _gqa_prefill_varlen_ws_kernel(
                 qpos,
                 descs=descs,
             )
-        for k in T.serial(stop, eff):
+        for k in T.serial(stop, num_key_tiles):
             kv_step(
                 Qs[slot, wg, :, :],
                 *step,
                 alpha,
-                ss,
+                row_sums,
                 red,
                 logsum,
-                my_bar,
-                nxt_bar,
-                first + k,
+                own_barrier,
+                next_barrier,
+                first_key_tile + k,
                 done + k,
                 row,
                 causal_offset,
@@ -1757,13 +1858,13 @@ def _gqa_prefill_varlen_ws_kernel(
         # Every QK is done, so the producer may reload Q.
         T.mbarrier_arrive(qfree[slot])
 
-        svp = (done + eff - 1) % stages
+        v_stage = (done + num_key_tiles - 1) % stages
         for i, j in T.Parallel(half, dim):
             acc_o[i, j] *= alpha[i]
-        T.mbarrier_wait_parity(vready[svp], ((done + eff - 1) // stages) % 2)
-        T.wgmma_gemm(pcast, Vs[svp, :, :], acc_o, policy=policy, clear_accum=False)
+        T.mbarrier_wait_parity(vready[v_stage], ((done + num_key_tiles - 1) // stages) % 2)
+        T.wgmma_gemm(pcast, Vs[v_stage, :, :], acc_o, policy=policy, clear_accum=False)
         T.wait_wgmma(0)
-        T.mbarrier_arrive(vfree[svp])
+        T.mbarrier_arrive(vfree[v_stage])
 
     @T.macro
     def finish_part(
@@ -1774,10 +1875,10 @@ def _gqa_prefill_varlen_ws_kernel(
         Stat,
         Merge,
         acc_o,
-        sm,
+        scores_max,
         logsum,
-        fa,
-        fb,
+        own_factor,
+        other_factor,
         meta,
         first_q,
         q_len,
@@ -1794,7 +1895,7 @@ def _gqa_prefill_varlen_ws_kernel(
             for i, d in T.Parallel(half, dim):
                 Part[base + own * heads_kv, wg * half + i, d] = acc_o[i, d]
             for i in T.Parallel(half):
-                Stat[base + own * heads_kv, wg * half + i, 0] = sm[i]
+                Stat[base + own * heads_kv, wg * half + i, 0] = scores_max[i]
                 Stat[base + own * heads_kv, wg * half + i, 1] = logsum[i]
             # The barrier orders every thread's stores before the count, which releases them
             # to the part that counts last and acquires the earlier parts' for it.
@@ -1810,34 +1911,47 @@ def _gqa_prefill_varlen_ws_kernel(
                 for c in T.serial(parts):
                     if c != own:
                         for i in T.Parallel(half):
-                            peak = T.max(sm[i], Stat[base + c * heads_kv, wg * half + i, 0])
-                            fa[i] = T.exp2((sm[i] - peak) * scale)
-                            fb[i] = T.exp2(
+                            peak = T.max(scores_max[i], Stat[base + c * heads_kv, wg * half + i, 0])
+                            own_factor[i] = T.exp2((scores_max[i] - peak) * scale)
+                            other_factor[i] = T.exp2(
                                 (Stat[base + c * heads_kv, wg * half + i, 0] - peak) * scale
                             )
                             logsum[i] = (
-                                logsum[i] * fa[i]
-                                + Stat[base + c * heads_kv, wg * half + i, 1] * fb[i]
+                                logsum[i] * own_factor[i]
+                                + Stat[base + c * heads_kv, wg * half + i, 1] * other_factor[i]
                             )
-                            sm[i] = peak
+                            scores_max[i] = peak
                         for i, d in T.Parallel(half, dim):
                             acc_o[i, d] = (
-                                acc_o[i, d] * fa[i]
-                                + Part[base + c * heads_kv, wg * half + i, d] * fb[i]
+                                acc_o[i, d] * own_factor[i]
+                                + Part[base + c * heads_kv, wg * half + i, d] * other_factor[i]
                             )
 
     @T.macro
     def store(
-        Os, O, Sinks, acc_o, sm, logsum, alpha, wg: int, head, q_start, q_len, q0, row, packed
+        Os,
+        O,
+        Sinks,
+        acc_o,
+        scores_max,
+        logsum,
+        alpha,
+        wg: int,
+        head,
+        q_start,
+        q_len,
+        q0,
+        row,
+        packed,
     ):
         """Normalize and store the warpgroup's rows: positions row .. row + 63 of query head
         *head*, or, packed, position q0 + (64 wg + r) // groups of head r % groups of KV head
         *head*'s group for row r. Rows past the request are not stored."""
         if has_sinks:
             if packed:
-                sink_scale_packed(sm, logsum, Sinks, head * groups, alpha)
+                sink_scale_packed(scores_max, logsum, Sinks, head * groups, alpha)
             else:
-                sink_scale(sm, logsum, Sinks, head, alpha)
+                sink_scale(scores_max, logsum, Sinks, head, alpha)
         else:
             # A row with no visible key is written as zero.
             for i in T.Parallel(half):
@@ -1858,13 +1972,13 @@ def _gqa_prefill_varlen_ws_kernel(
             lane = T.get_thread_binding(0)
             runs = dim // 8
             for u in T.serial(half * runs // 128):
-                i = (u * 128 + lane) // runs
-                c = (u * 128 + lane) % runs
-                pos = T.if_then_else(packed, q0 + (wg * half + i) // groups, row + i)
+                tile_row = (u * 128 + lane) // runs
+                run = (u * 128 + lane) % runs
+                pos = T.if_then_else(packed, q0 + (wg * half + tile_row) // groups, row + tile_row)
                 if pos < q_len:
-                    h = T.if_then_else(packed, head * groups + i % groups, head)
+                    out_head = T.if_then_else(packed, head * groups + tile_row % groups, head)
                     for v in T.vectorized(8):
-                        O[q_start + pos, h, c * 8 + v] = Os[wg, i, c * 8 + v]
+                        O[q_start + pos, out_head, run * 8 + v] = Os[wg, tile_row, run * 8 + v]
 
     @T.macro
     def consumer_item(
@@ -1890,10 +2004,10 @@ def _gqa_prefill_varlen_ws_kernel(
         acc_s,
         pcast,
         acc_o,
-        sm,
-        smp,
+        scores_max,
+        scores_max_prev,
         alpha,
-        ss,
+        row_sums,
         red,
         logsum,
         rope_xa,
@@ -1909,8 +2023,8 @@ def _gqa_prefill_varlen_ws_kernel(
         causal_offset,
         q0,
         row,
-        eff,
-        first,
+        num_key_tiles,
+        first_key_tile,
         slot,
         packed,
         qpos,
@@ -1927,7 +2041,7 @@ def _gqa_prefill_varlen_ws_kernel(
         T.fill(acc_o, 0)
         T.fill(logsum, 0)
         T.fill(alpha, 1.0)
-        T.fill(sm, -T.infinity(accum))
+        T.fill(scores_max, -T.infinity(accum))
         if rope_cos is not None:
             # Query token i of a request sits at position kv_len - q_len + i. A
             # warpgroup rotates its own half, which the named-barrier sync before the
@@ -1970,15 +2084,15 @@ def _gqa_prefill_varlen_ws_kernel(
             acc_s,
             pcast,
             acc_o,
-            sm,
-            smp,
+            scores_max,
+            scores_max_prev,
             alpha,
-            ss,
+            row_sums,
             red,
             logsum,
             done,
-            T.if_then_else(idle, 1, eff),
-            first,
+            T.if_then_else(idle, 1, num_key_tiles),
+            first_key_tile,
             q_len,
             kv_len,
             causal_offset,
@@ -1989,15 +2103,30 @@ def _gqa_prefill_varlen_ws_kernel(
             anchor=anchor,
         )
         # The product turns of the key tiles it skips, released without computing.
-        for k in T.serial(1, T.if_then_else(idle, eff, 1)):
-            n = done + k
+        for k in T.serial(1, T.if_then_else(idle, num_key_tiles, 1)):
+            tile_count = done + k
             T.sync_threads(2, turn)
-            T.mbarrier_wait_parity(kready[n % stages], (n // stages) % 2)
+            T.mbarrier_wait_parity(kready[tile_count % stages], (tile_count // stages) % 2)
             T.named_barrier_arrive(1, turn)
-            T.mbarrier_arrive(kfree[n % stages])
-            T.mbarrier_wait_parity(vready[n % stages], (n // stages) % 2)
-            T.mbarrier_arrive(vfree[n % stages])
-        out = (Os, O, Sinks, acc_o, sm, logsum, alpha, wg, head, q_start, q_len, q0, row, packed)
+            T.mbarrier_arrive(kfree[tile_count % stages])
+            T.mbarrier_wait_parity(vready[tile_count % stages], (tile_count // stages) % 2)
+            T.mbarrier_arrive(vfree[tile_count % stages])
+        out = (
+            Os,
+            O,
+            Sinks,
+            acc_o,
+            scores_max,
+            logsum,
+            alpha,
+            wg,
+            head,
+            q_start,
+            q_len,
+            q0,
+            row,
+            packed,
+        )
         if splits:
             if meta[parts_at] > 1:
                 # Only the part that finishes a warpgroup's rows last stores them.
@@ -2009,10 +2138,10 @@ def _gqa_prefill_varlen_ws_kernel(
                     Stat,
                     Merge,
                     acc_o,
-                    sm,
+                    scores_max,
                     logsum,
                     alpha,
-                    ss,
+                    row_sums,
                     meta,
                     first_q,
                     q_len,
@@ -2053,10 +2182,10 @@ def _gqa_prefill_varlen_ws_kernel(
         acc_s = T.alloc_fragment([half, block_n], accum)
         pcast = T.alloc_fragment([half, block_n], dtype)
         acc_o = T.alloc_fragment([half, width], accum)
-        sm = T.alloc_fragment([half], accum)
-        smp = T.alloc_fragment([half], accum)
+        scores_max = T.alloc_fragment([half], accum)
+        scores_max_prev = T.alloc_fragment([half], accum)
         alpha = T.alloc_fragment([half], accum)
-        ss = T.alloc_fragment([half], accum)
+        row_sums = T.alloc_fragment([half], accum)
         red = T.alloc_fragment([half, 8], accum)
         logsum = T.alloc_fragment([half], accum)
         # Query positions repeat across the heads of a packed group.
@@ -2084,8 +2213,8 @@ def _gqa_prefill_varlen_ws_kernel(
             causal_offset = meta[4] - meta[3]
             q0 = meta[5]
             row = q0 + wg * half
-            eff = meta[6]
-            first = meta[first_at]
+            num_key_tiles = meta[6]
+            first_key_tile = meta[first_at]
             slot = served % 2
             packed = meta[packed_at] == 1
             item = (
@@ -2111,10 +2240,10 @@ def _gqa_prefill_varlen_ws_kernel(
                 acc_s,
                 pcast,
                 acc_o,
-                sm,
-                smp,
+                scores_max,
+                scores_max_prev,
                 alpha,
-                ss,
+                row_sums,
                 red,
                 logsum,
                 *rope_regs,
@@ -2127,8 +2256,8 @@ def _gqa_prefill_varlen_ws_kernel(
                 causal_offset,
                 q0,
                 row,
-                eff,
-                first,
+                num_key_tiles,
+                first_key_tile,
                 slot,
             )
             if wide:
@@ -2139,7 +2268,7 @@ def _gqa_prefill_varlen_ws_kernel(
                     consumer_item(*item, False, None, anchor=anchor)
             else:
                 consumer_item(*item, packed, qpos, anchor=anchor)
-            done += eff
+            done += num_key_tiles
             served += 1
             T.mbarrier_wait_parity(q_bar[served % 2], (served // 2) % 2)
             work = item_slot[served % 2, meta_count]
@@ -2190,7 +2319,7 @@ def _gqa_prefill_varlen_ws_kernel(
             shared = shared + (Ps,)
         # The value-wait anchor is static: the dynamic planner could give it tile_cum's bytes,
         # which the producer still reads. No one reads its stores, so the warpgroups share one
-        # slot: two would not fit beside the largest batch's tile_cum.
+        # slot.
         anchor = T.alloc_shared([128], accum, scope="shared") if anchored else None
         T.annotate_layout({buf: make_swizzled_layout(buf) for buf in shared})
         q_bar = T.alloc_barrier([32, 32])
@@ -2308,7 +2437,7 @@ def _gqa_prefill_varlen_ws_kernel(
                 Sinks: T.Tensor([heads], "float32"),
                 Part: T.Tensor([*part_shape, dim], accum),
                 Stat: T.Tensor([*part_shape, 2], accum),
-                Merge: T.Tensor([_merge_counters(batch, heads_kv, tail_n)], "int32"),
+                Merge: T.Tensor([(batch * heads_kv + tail_n) * 2], "int32"),
                 chunk: T.int32,
                 tail_base: T.int32,
             ):
@@ -2345,7 +2474,7 @@ def _gqa_prefill_varlen_ws_kernel(
             Sinks: T.Tensor([heads], "float32"),
             Part: T.Tensor([*part_shape, dim], accum),
             Stat: T.Tensor([*part_shape, 2], accum),
-            Merge: T.Tensor([_merge_counters(batch, heads_kv, tail_n)], "int32"),
+            Merge: T.Tensor([(batch * heads_kv + tail_n) * 2], "int32"),
             chunk: T.int32,
             tail_base: T.int32,
         ):
@@ -2459,7 +2588,8 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
         # takes 64 / W of its two products' tensor time at W channels, so at up to 80 channels
         # one warpgroup's softmax takes as long as the products of one other; the products of a
         # third cover it. A call of short requests keeps two, whose tiles pad it less.
-        three = wide and not self._PACK and _three_consumer_head(self.dim)
+        width, edge = _head_parts(self.dim)
+        three = wide and not self._PACK and width == _BOX and edge <= 16
         return _gqa_prefill_varlen_ws_kernel(
             self.batch,
             self.heads,
@@ -2548,30 +2678,27 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
         """Optional split-key workspace arguments."""
         return ()
 
-    def _wide(self, q: torch.Tensor) -> bool:
-        """Whether the call's mean request holds two 128-row tiles a KV head or more: its
-        work is mostly wide items that every consumer warpgroup scans."""
-        return q.shape[0] * (self.heads // self.heads_kv) >= 2 * self._BLOCK_M * self.batch
+    def _program_facts(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
+        """What selects among this geometry's programs on a call: chunking, width, and the
+        value-wait anchor.
 
-    def _anchored(self, q: torch.Tensor, k: torch.Tensor) -> bool:
-        """Whether the call's key steps wait on the value product after the softmax, held
-        there by the value-wait anchor: a wide call of 128-channel steps whose keys outnumber
-        its queries, unwindowed and without fused rope. The anchor pays on such long key scans;
-        ptxas schedules the anchored steps of other calls slower."""
-        return (
+        A call is wide when its mean request holds two 128-row tiles a KV head or more: its
+        work is mostly wide items that every consumer warpgroup scans. Its key steps wait on
+        the value product after the softmax, held there by the value-wait anchor, when it is a
+        wide call of 128-channel steps whose keys outnumber its queries, unwindowed and without
+        fused rope.
+        """
+        wide = q.shape[0] * (self.heads // self.heads_kv) >= 2 * self._BLOCK_M * self.batch
+        anchored = (
             self.dim == 128
             and self._BLOCK_N == 128
-            and self._wide(q)
+            and wide
             and k.shape[0] > q.shape[0]
             and self.window_size_left < 0
             and self.window_size_right < 0
             and not self.fuse_rope
         )
-
-    def _program_facts(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
-        """What selects among this geometry's programs on a call: chunking, width, and the
-        value-wait anchor."""
-        return (False, self._wide(q), self._anchored(q, k))
+        return (False, wide, anchored)
 
     def _compile(self, cfg: dict, chunked: bool = False, wide: bool = True, anchored: bool = False):
         """Return the persistent program for this geometry."""
@@ -2610,37 +2737,27 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
             return f"packs only a head held in one unpadded tile, got head dim {call.dim}"
         return super().refusal(call)
 
-    @property
-    def _splits(self) -> bool:
-        """Whether the program may split items: causal, unwindowed calls the ranking serves."""
-        return (
-            self.is_causal
-            and self.window_size_left < 0
-            and self.window_size_right < 0
-            # Ranked calls only: the parts follow the ranking's order of key scans.
-            and self.batch <= self._RANKED_MAX_BATCH
-        )
-
-    @property
-    def _tail_n(self) -> int:
-        """How many of a call's last wide claims may split: half the SMs."""
-        return self.build_target.sm_count // 2
-
     def _make_kernel(self, chunked: bool = False, wide: bool = True, anchored: bool = False):
-        return super()._make_kernel(chunked, wide, self._tail_n, self._TAIL_PARTS, anchored)
+        # Half the SMs: how many of a call's last wide claims may split.
+        tail_n = self.build_target.sm_count // 2
+        return super()._make_kernel(chunked, wide, tail_n, self._TAIL_PARTS, anchored)
 
     def _program_facts(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
         """Whether the call may split requests by chunk of keys, whether it is wide, and whether
-        it takes the value-wait anchor. A tile
-        holds at most ``_BLOCK_M`` query rows, so a call has at least
-        ``q.shape[0] * heads / _BLOCK_M`` unsplit items, and it splits only when they number
-        fewer than the SMs."""
+        it takes the value-wait anchor. A tile holds at most ``_BLOCK_M`` query rows, so a call
+        has at least ``q.shape[0] * heads / _BLOCK_M`` unsplit items, and it splits only when
+        they number fewer than the SMs."""
         sms = self.build_target.sm_count
-        return (
-            self._splits and q.shape[0] * self.heads < self._BLOCK_M * sms,
-            self._wide(q),
-            self._anchored(q, k),
+        # Causal, unwindowed calls the ranking serves split: the parts follow the ranking's
+        # order of key scans.
+        splits = (
+            self.is_causal
+            and self.window_size_left < 0
+            and self.window_size_right < 0
+            and self.batch <= self._RANKED_MAX_BATCH
         )
+        _, wide, anchored = super()._program_facts(q, k)
+        return (splits and q.shape[0] * self.heads < self._BLOCK_M * sms, wide, anchored)
 
     def _split_args(self, q: torch.Tensor, k: torch.Tensor) -> tuple:
         """Allocate partial statistics and stream-local merge counters.
@@ -2650,7 +2767,13 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
         per-request rounding. Each (request, KV head, warpgroup) counter resets on
         its last arrival.
         """
-        if not self._splits:
+        splits = (
+            self.is_causal
+            and self.window_size_left < 0
+            and self.window_size_right < 0
+            and self.batch <= self._RANKED_MAX_BATCH
+        )
+        if not splits:
             return ()
         sms = self.build_target.sm_count
         key_tiles = -(-k.shape[0] // self._BLOCK_N)
@@ -2660,14 +2783,13 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
         split = min(self.batch, sms // self.heads_kv)
         slots = self.heads_kv * ((key_tiles + split) // chunk + split)
         # The tail split's slots follow: _TAIL_PARTS a tail item, heads_kv-strided per item block.
-        tail_n = self._tail_n
+        tail_n = sms // 2
         tail_base = slots
         slots += -(-tail_n // self.heads_kv) * self._TAIL_PARTS * self.heads_kv
         part = torch.empty(slots, self._BLOCK_M, self.dim, dtype=torch.float32, device=q.device)
         stat = torch.empty(slots, self._BLOCK_M, 2, dtype=torch.float32, device=q.device)
-        merge = stream_counter(
-            self._merges, q.device, _merge_counters(self.batch, self.heads_kv, tail_n)
-        )
+        # A merge counter a warpgroup of each (request, KV head) item and of each split tail item.
+        merge = stream_counter(self._merges, q.device, (self.batch * self.heads_kv + tail_n) * 2)
         return part, stat, merge, chunk, tail_base
 
     def __init__(self, *args, **kwargs) -> None:
