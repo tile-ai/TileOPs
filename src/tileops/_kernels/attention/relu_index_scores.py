@@ -12,7 +12,7 @@ __all__ = ["ReLUIndexScoresKernel"]
 
 
 @target_cache(maxsize=32)
-def _relu_index_scores_kernel(heads, dim):
+def _relu_index_scores_kernel(heads, dim, weighted):
     padded_heads = 1 << (heads - 1).bit_length()
     padded_dim = max(16, 1 << (dim - 1).bit_length())
     # At least sixteen query-head rows feed the tensor-core contraction.
@@ -25,14 +25,8 @@ def _relu_index_scores_kernel(heads, dim):
         queries = T.dynamic("queries", "int64")
         keys = T.dynamic("keys", "int64")
 
-        @T.prim_func
-        def main(
-            Q: T.Tensor((batch, queries, heads, dim), "bfloat16"),
-            K: T.Tensor((batch, keys, dim), "bfloat16"),
-            Starts: T.Tensor((batch, queries), "int32"),
-            Ends: T.Tensor((batch, queries), "int32"),
-            Scores: T.Tensor((batch, queries, keys), "float32"),
-        ):
+        @T.macro
+        def score(Q, K, Starts, Ends, Weights, Scores):
             key_tiles = T.cast(T.ceildiv(keys, block_n), "uint32")
             query_tiles = T.cast(T.ceildiv(queries, block_q), "uint32")
             # Flatten the grid so long queries are not limited by CUDA's grid.y extent.
@@ -44,6 +38,8 @@ def _relu_index_scores_kernel(heads, dim):
                 b = T.cast(tile32 // (key_tiles * query_tiles), "int64")
                 q_s = T.alloc_shared((block_q * padded_heads, padded_dim), "bfloat16")
                 k_s = T.alloc_shared((block_n, padded_dim), "bfloat16")
+                if weighted:
+                    w_s = T.alloc_shared((block_q, padded_heads), "float32")
                 dots = T.alloc_fragment((block_n, block_q * padded_heads), "float32")
                 rectified = T.reshape(dots, (block_n, block_q, padded_heads))
                 sums = T.alloc_fragment((block_n, block_q), "float32")
@@ -63,12 +59,21 @@ def _relu_index_scores_kernel(heads, dim):
                         q_s[i, d] = T.if_then_else(
                             s < queries and h < heads and d < dim, Q[b, s, h, d], 0
                         )
+                    if weighted:
+                        for i, h in T.Parallel(block_q, padded_heads):
+                            s = bq * block_q + i
+                            w_s[i, h] = T.if_then_else(
+                                s < queries and h < heads, Weights[b, s, h], 0
+                            )
                     for n, d in T.Parallel(block_n, padded_dim):
                         row = bn * block_n + n
                         k_s[n, d] = T.if_then_else(row < keys and d < dim, K[b, row, d], 0)
                     T.gemm(k_s, q_s, dots, transpose_B=True, clear_accum=True)
                     for n, i, h in T.Parallel(block_n, block_q, padded_heads):
-                        rectified[n, i, h] = T.max(rectified[n, i, h], 0)
+                        if weighted:
+                            rectified[n, i, h] = T.max(rectified[n, i, h], 0) * w_s[i, h]
+                        else:
+                            rectified[n, i, h] = T.max(rectified[n, i, h], 0)
                     T.reduce_sum(rectified, sums, dim=2)
                     for i, n in T.Parallel(block_q, block_n):
                         s, key = bq * block_q + i, bn * block_n + n
@@ -83,6 +88,31 @@ def _relu_index_scores_kernel(heads, dim):
                         s, key = bq * block_q + i, bn * block_n + n
                         if s < queries and key < keys:
                             Scores[b, s, key] = -T.infinity("float32")
+
+        if weighted:
+
+            @T.prim_func
+            def weighted_main(
+                Q: T.Tensor((batch, queries, heads, dim), "bfloat16"),
+                K: T.Tensor((batch, keys, dim), "bfloat16"),
+                Starts: T.Tensor((batch, queries), "int32"),
+                Ends: T.Tensor((batch, queries), "int32"),
+                Weights: T.Tensor((batch, queries, heads), "float32"),
+                Scores: T.Tensor((batch, queries, keys), "float32"),
+            ):
+                score(Q, K, Starts, Ends, Weights, Scores)
+
+            return weighted_main
+
+        @T.prim_func
+        def main(
+            Q: T.Tensor((batch, queries, heads, dim), "bfloat16"),
+            K: T.Tensor((batch, keys, dim), "bfloat16"),
+            Starts: T.Tensor((batch, queries), "int32"),
+            Ends: T.Tensor((batch, queries), "int32"),
+            Scores: T.Tensor((batch, queries, keys), "float32"),
+        ):
+            score(Q, K, Starts, Ends, None, Scores)
 
         return main
 
@@ -102,13 +132,13 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
 
     @classmethod
     def entry_for(cls, call: ReLUIndexScoresCall) -> Entry:
-        index = call.device_index
-        return (call.heads, call.dim, index), lambda: cls(call.heads, call.dim, index)
+        args = (call.heads, call.dim, call.device_index, call.weighted)
+        return args, lambda: cls(*args[:3], weighted=call.weighted)
 
-    def __init__(self, heads: int, dim: int, device_index: int) -> None:
+    def __init__(self, heads: int, dim: int, device_index: int, *, weighted: bool = False) -> None:
         super().__init__(device_index=device_index)
-        self.heads, self.dim = heads, dim
-        self.kernel = _relu_index_scores_kernel(heads, dim)
+        self.heads, self.dim, self.weighted = heads, dim, weighted
+        self.kernel = _relu_index_scores_kernel(heads, dim, weighted)
         self.init_config()
 
     @property
@@ -125,7 +155,7 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
             # A fixed decode workload tunes the shared entry independently of its first call.
             batch, queries, keys = 1, 1, 1032
             device = torch.device("cuda", self.device_index)
-            return [
+            inputs = [
                 torch.randn(
                     (batch, queries, self.heads, self.dim), dtype=torch.bfloat16, device=device
                 ),
@@ -133,10 +163,16 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
                 torch.zeros((batch, queries), dtype=torch.int32, device=device),
                 torch.full((batch, queries), keys, dtype=torch.int32, device=device),
             ]
+            if self.weighted:
+                inputs.append(torch.randn((batch, queries, self.heads), device=device))
+            return inputs
 
         return supply
 
-    def forward(self, q, k, starts, ends):
+    def forward(self, q, k, starts, ends, head_weights=None):
         if not q.shape[0] or not q.shape[1] or not k.shape[1]:
             return torch.empty((*q.shape[:2], k.shape[1]), dtype=torch.float32, device=q.device)
-        return self.program(lambda cfg: self.kernel(**cfg))(q, k, starts, ends)
+        inputs = (
+            (q, k, starts, ends) if head_weights is None else (q, k, starts, ends, head_weights)
+        )
+        return self.program(lambda cfg: self.kernel(**cfg))(*inputs)

@@ -316,8 +316,9 @@ def _mix_kernel(eps, streams, hidden, rank, grid, ctas_per_sm):
                             "bfloat16",
                         )
                         red[0] = T.cast(product, "float32")
-                        red[0] += T.shfl_down(red[0], 8, width=32)
+                        # Pair streams (0, 2) and (1, 3) to match MeanFwdOp at BF16 ties.
                         red[0] += T.shfl_down(red[0], 16, width=32)
+                        red[0] += T.shfl_down(red[0], 8, width=32)
                         if lane == 0:
                             mixed[0, row] = red[0] * (1.0 / streams)
 

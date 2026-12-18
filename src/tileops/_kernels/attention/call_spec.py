@@ -1195,6 +1195,7 @@ class ReLUIndexScoresCall(CallSpec):
     heads: int = 0
     dim: int = 0
     keys: int = 0
+    weighted: bool = False
 
 
 class ReLUIndexScoresFwdInterface(KernelInterface):
@@ -1204,13 +1205,19 @@ class ReLUIndexScoresFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(
-        self, q: torch.Tensor, k: torch.Tensor, starts: torch.Tensor, ends: torch.Tensor
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        starts: torch.Tensor,
+        ends: torch.Tensor,
+        head_weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Return fresh FP32 [B, S, N] scores; inputs are read-only and contiguous.
 
         All tensors are on call.device. q is BF16 [B, S, H, D], k BF16 [B, N, D],
         starts/ends int32 [B, S]. For each key inside [starts[b,s], ends[b,s]),
-        sum relu(dot(q[b,s,h], k[b,n])) over h. Every other slot is -inf, including
+        sum relu(dot(q[b,s,h], k[b,n])) over h, each term times head_weights[b,s,h],
+        FP32 [B, S, H], exactly when call.weighted. Every other slot is -inf, including
         all slots of an empty or inverted window. B/S/H/D/N are respectively the
         call's batch/queries/heads/dim/keys. No input is mutated or aliased.
         """
@@ -1422,9 +1429,10 @@ class TopKSelectCall(CallSpec):
     topk: int = 0
     fill_value: int | None = None
     offset_tensor: bool = False
-    append_tail: bool = False
+    tail_len: int = 0
     dtype: torch.dtype | None = None
     out_dtype: torch.dtype | None = None
+    pool_size: int = 1
 
 
 class TopKSelectFwdInterface(KernelInterface):
@@ -1448,6 +1456,9 @@ class TopKSelectFwdInterface(KernelInterface):
         holding fewer than ``call.topk`` positions fills the rest with ``call.fill_value``,
         ``call.seq_len_kv`` when that is ``None``. Each selected position comes back plus
         ``offset``, a filled slot does not. ``call.topk`` may exceed ``call.seq_len_kv``.
+        A ``call.pool_size`` above 1 replaces selected key ``p`` by the adjacent positions
+        ``p * call.pool_size + c``, plus ``offset``, for ``c`` from 0 to ``call.pool_size - 1``,
+        and a filled slot by as many fills, ``call.seq_len_kv * call.pool_size`` by default.
         Nothing is written in place, and the output aliases no input.
 
         Args:
@@ -1461,14 +1472,14 @@ class TopKSelectFwdInterface(KernelInterface):
             offset: Added to each selected position: an ``int``, or, when
                 ``call.offset_tensor``, an ``int32`` ``(call.batch,)`` tensor on
                 ``call.device`` holding each batch row's.
-            tail: When ``call.append_tail``, contiguous int32
-                ``(call.batch, call.seq_len)`` on ``call.device``. Appended unchanged
-                after each group's selected keys, without ranking or offset.
+            tail: When ``call.tail_len`` is above 0, contiguous int32 on ``call.device``
+                holding ``call.tail_len`` entries for each ``(call.batch, call.seq_len)`` row.
+                Appended unchanged after each group's selected keys, without ranking or offset.
 
         Returns:
-            A new contiguous ``(call.batch, call.seq_len, call.kv_group, call.topk)`` tensor
-            in ``call.out_dtype`` on ``call.device``. With ``call.append_tail``, the
-            last axis has ``call.topk + 1`` entries.
+            A new contiguous ``(call.batch, call.seq_len, call.kv_group,
+            call.topk * call.pool_size + call.tail_len)`` tensor in ``call.out_dtype`` on
+            ``call.device``.
         """
 
 

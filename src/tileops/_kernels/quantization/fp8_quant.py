@@ -15,7 +15,7 @@ from tileops._kernels.quantization.group_quant import (
     ue8m0_scale_exponent,
 )
 
-__all__ = ["FP8QuantKernel"]
+__all__ = ["FP8QuantKernel", "fp8_group_scales"]
 
 
 def _load_groups(block_m: int, group_size: int, predicated: bool):
@@ -47,7 +47,7 @@ def _load_groups(block_m: int, group_size: int, predicated: bool):
     return load_groups
 
 
-def _group_scales(block_m: int, eps: float, ue8m0: bool, amax_dtype: str):
+def fp8_group_scales(block_m: int, eps: float, ue8m0: bool, amax_dtype: str):
     """A macro writing each loaded group's scale and the reciprocal its elements are
     multiplied by.
 
@@ -119,7 +119,7 @@ def _fp8_quant_kernel(
         # An e8m0 scale is the exponent byte of its power-of-two float32 scale.
         scale_dtype = T.uint8 if e8m0_scales else T.float32
         load_groups = _load_groups(block_m, group_size, False)
-        group_scales = _group_scales(block_m, eps, ue8m0, in_dtype)
+        group_scales = fp8_group_scales(block_m, eps, ue8m0, in_dtype)
         ue8m0_codes = _ue8m0_codes(block_m, group_size, in_dtype)
         store = store_groups(block_m, group_size, lambda scale, i: scale[i])
         # The group count is a runtime extent, so a new token count builds no program.
@@ -178,7 +178,7 @@ def _fp8_fake_quant_kernel(
     @tilelang.jit(pass_configs=predicated_loads)
     def _fp8_fake_quant_fwd_func(block_m):
         load_groups = _load_groups(block_m, group_size, True)
-        group_scales = _group_scales(block_m, eps, True, in_dtype)
+        group_scales = fp8_group_scales(block_m, eps, True, in_dtype)
         ue8m0_codes = _ue8m0_codes(block_m, group_size, in_dtype)
         width = row_groups * group_size
         rows = T.dynamic("rows")

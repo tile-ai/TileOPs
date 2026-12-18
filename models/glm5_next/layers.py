@@ -258,11 +258,10 @@ class Indexer:
         ring = (1, self.kpool, self.head_dim)
         self.kv_state = torch.zeros(ring, dtype=torch.float32, device=device)
         self.score_state = torch.zeros(ring, dtype=torch.float32, device=device)
-        self.pool_offsets = torch.arange(self.kpool, dtype=torch.int32, device=device)
 
     def pool(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
         """Pool the keys of ``x`` (``[T, hidden]``) into ``keys``; return the queries' head
-        weights, ``[T, index_n_heads, 1]`` float32."""
+        weights, ``[T, index_n_heads]`` float32."""
         k, h, kp = self.head_dim, self.heads, self.kpool
         proj = ops.gemm(x, self.proj)
         key, score, w = proj.split([k, k, h], dim=-1)
@@ -290,34 +289,35 @@ class Indexer:
             closed = entries[first::kp]
             row = (step.start_pos + first + 1) // kp - 1
             self.keys[row : row + closed.shape[0]] = closed
-        return w.float().view(-1, h, 1)
+        return w.float()
+
+    def queries(self, ops: ModelOps, q_resid: torch.Tensor, step: Step) -> torch.Tensor | None:
+        """The index queries, ``[T, index_n_heads, index_head_dim]``, of the low-rank attention
+        queries ``q_resid`` (``[T, q_lora_rank]``); None for a call that sees no closed pool."""
+        if not step.has_pools():
+            return None
+        return ops.gemm(q_resid, self.wq_b).view(-1, self.heads, self.head_dim)
 
     def __call__(
-        self, ops: ModelOps, q_resid: torch.Tensor, weights: torch.Tensor, step: Step
+        self, ops: ModelOps, q: torch.Tensor | None, weights: torch.Tensor, step: Step
     ) -> torch.Tensor:
         """Return ``[1, T, 1, index_topk + kpool - 1]`` int32 key positions, -1 padded, for
-        the queries whose low-rank attention queries are ``q_resid`` (``[T, q_lora_rank]``)
-        and whose head weights ``pool`` returned."""
-        tokens, kp = q_resid.shape[0], self.kpool
-        if step.has_pools():
+        the index queries ``q`` that ``queries`` returned, under the head weights ``pool``
+        returned."""
+        tokens, kp = step.seqlen, self.kpool
+        if q is not None:
             # A decode or incremental step scores every row of ``keys``, the shape its CUDA
             # graph captures; its window reads the closed ones only.
             whole = step.decode or step.incremental
             pools = self.keys if whole else self.keys[: (step.start_pos + tokens) // kp]
-            q = ops.gemm(q_resid, self.wq_b).view(tokens, self.heads, self.head_dim)
-            chunk = max(1, self.score_elements // (self.heads * pools.shape[0]))
-            selected = torch.cat(
-                [
-                    self._select(ops, q, weights, pools, step, slice(i, i + chunk))
-                    for i in range(0, tokens, chunk)
-                ]
-            ).view(tokens, self.top_pools, 1)
-            positions = torch.where(selected >= 0, selected * kp + self.pool_offsets, -1)
-        else:
-            positions = torch.full(
-                (tokens, self.top_pools * kp), -1, dtype=torch.int32, device=q_resid.device
-            )
-        return torch.cat([positions.view(tokens, -1), step.tail], dim=-1).view(1, tokens, 1, -1)
+            chunk = max(1, self.score_elements // pools.shape[0])
+            chunks = [
+                self._select(ops, q, weights, pools, step, slice(i, i + chunk))
+                for i in range(0, tokens, chunk)
+            ]
+            return chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=1)
+        positions = step.tail.new_full((tokens, self.top_pools * kp), -1)
+        return torch.cat([positions, step.tail], dim=-1).view(1, tokens, 1, -1)
 
     def _select(
         self,
@@ -328,17 +328,15 @@ class Indexer:
         step: Step,
         rows: slice,
     ) -> torch.Tensor:
-        """``[R, top_pools]`` int32: the pools the queries ``rows`` of ``q`` (``[T, heads,
-        head_dim]``), under their head ``weights``, select among the keys ``pools`` (``[P,
-        head_dim]``), -1 past the closed ones they see."""
-        q = q[rows]
-        tokens = q.shape[0]
-        scores = ops.relu(ops.gemm_f32(q.reshape(-1, self.head_dim), pools))
-        logits = ops.head_sum(ops.mul(scores.view(tokens, self.heads, -1), weights[rows]))
-        selected = ops.index_topk(
-            logits.view(1, tokens, -1, 1), step.pool_starts[:, rows], step.pools_seen[:, rows]
+        """``[1, R, 1, index_topk + kpool - 1]`` int32: the positions the queries ``rows`` of
+        ``q`` (``[T, heads, head_dim]``), under their head ``weights``, attend to among the
+        pools of the keys ``pools`` (``[P, head_dim]``), -1 past the closed ones they see, and
+        in their unclosed pool."""
+        window = step.pool_starts[:, rows], step.pools_seen[:, rows]
+        scores = ops.index_scores(
+            q[None, rows], pools[None], *window, head_weights=weights[None, rows]
         )
-        return selected.view(tokens, -1)
+        return ops.index_topk(scores.unsqueeze(-1), *window, tail=step.tail[None, rows])
 
 
 class SparseAttention:
@@ -389,8 +387,9 @@ class SparseAttention:
             q = self.wq_b(ops0, q_resid).view(tokens, h, self.nope_dim)
             q_latent = torch.empty(tokens, h, self.kv_rank, dtype=x.dtype, device=x.device)
             ops0.bmm(q.transpose(0, 1), self.w_uk, out=q_latent.transpose(0, 1))
+        q_index = self.indexer.queries(ops, q_resid, step)
         side.join(1)
-        indices = self.indexer(ops, q_resid, weights, step)
+        indices = self.indexer(ops, q_index, weights, step)
         side.join(0)
         side.join(2)
         latent = ops.attention(
@@ -438,21 +437,45 @@ class MoE:
         self.shared = SwiGLU()
 
     def __call__(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
-        codes, scales, _ = ops.act_quant(x)
+        if x.shape[0] == 1:
+            return self._one_token(ops, x)
         side = ops.side
+        # The router reads the unquantized input, so it starts without waiting for the codes,
+        # and the routed experts wait for its routes but not for the shared expert.
         side.fork(True)
         with side.on(0) as ops0:
-            shared = ops0.swiglu(self.shared.gate_up(ops0, (codes, scales)))
-        weights, ids = ops.route(ops.gemm_f32(x, self.gate), self.bias)
+            weights, ids = ops0.route(ops0.gemm_f32(x, self.gate), self.bias)
+        codes, scales, _ = ops.act_quant(x)
+        side.fork(True)
+        with side.on(1) as ops1:
+            shared = ops1.swiglu(self.shared.gate_up(ops1, (codes, scales)))
+        side.join(0)
         a, metadata, inverse, a_scale, _ = ops.permute(codes, ids, hidden_scales=scales)
         gate_up = ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata)
         side.fork(True)
-        with side.on(0) as ops0:
-            shared = self.shared.down(ops0, shared)
+        with side.on(1) as ops1:
+            shared = self.shared.down(ops1, shared)
         a, a_scale, _ = ops.act_quant(ops.swiglu(gate_up))
         out = ops.expert_gemm(a, a_scale, self.w2, self.w2_scale, metadata)
-        side.join(0)
+        side.join(1)
         return ops.unpermute(out, weights, inverse, residual=shared)
+
+    def _one_token(self, ops: ModelOps, x: torch.Tensor) -> torch.Tensor:
+        """The call on one token, whose routed rows stay in route order and read their experts
+        by id; the router starts before the quantization, and the shared expert runs whole
+        beside the routed gate/up."""
+        side = ops.side
+        side.fork(True)
+        with side.on(0) as ops0:
+            weights, ids = ops0.route(ops0.gemm_f32(x, self.gate), self.bias)
+        codes, scales, _ = ops.act_quant(x)
+        side.fork(True)
+        with side.on(1) as ops1:
+            shared = self.shared(ops1, (codes, scales))
+        side.join(0)
+        a, a_scale = ops.indexed_gate_up(codes, scales, self.w13, self.w13_scale, ids)
+        side.join(1)
+        return ops.indexed_down(a, a_scale, self.w2, self.w2_scale, weights, ids, residual=shared)
 
 
 class DecoderLayer:

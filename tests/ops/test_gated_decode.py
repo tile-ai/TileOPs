@@ -11,6 +11,7 @@ from tileops._kernels.sequence_modeling import IndexedAttentionDecodeCall
 from tileops.backend import OpNotAvailableError
 from tileops.manifest import load_manifest
 from tileops.moe import SharedExpertMLPFwdOp
+from tileops.reduction import MeanFwdOp
 from workloads.calls.gated_decode import WORKLOADS
 from workloads.workload_base import manifest_call, with_written_inputs
 
@@ -78,6 +79,22 @@ def test_indexed_attention_decode_padding_and_gate():
     for cache in (keys, values):
         assert cache[:, :4].isnan().all()
         assert cache[:, 5:].isnan().all()
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_gated_residual_mix_stream_rounding():
+    """Match the unfused four-stream mean at a BF16 rounding midpoint."""
+    workload, op = _case("GatedResidualMixFwdOp")
+    residual, norm_weight, joint, up = workload.gen_inputs()
+    for tensor in (norm_weight, joint, up):
+        tensor.zero_()
+    # RMSNorm rounds back to the input in BF16 and zero logits give a gate of 1/2.
+    residual.fill_(1)
+    residual.view(4, -1)[:, 0] = residual.new_tensor([5 * 2**-26, 2**-8, -0.5, 1.5])
+    expected = MeanFwdOp(dim=1)(residual.view(1, 4, -1) * 0.5)
+    actual, _ = op(residual, norm_weight, joint, up)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.smoke

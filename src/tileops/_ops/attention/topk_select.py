@@ -1,3 +1,4 @@
+import math
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -27,7 +28,11 @@ class TopKSelectFwdOp(Op):
       one input select the same positions and may place them in different slots.
     - A window holding fewer than ``top_k`` positions, ``top_k`` above ``seq_len_kv``
       included, selects all of them and fills the rest with ``fill_value``; by default
-      ``seq_len_kv``, one past the last key, which selects nothing.
+      ``seq_len_kv * pool_size``, one past the last position, which selects nothing.
+
+    With ``pool_size`` above 1 a key stands for that many adjacent positions, and a selected
+    key ``p`` comes back as ``p * pool_size`` to ``p * pool_size + pool_size - 1``, in order,
+    where ``p`` itself would: the positions of a sparse attention over pooled index keys.
 
     A call's ``offset`` is added to every selected position and to no filled slot, for a
     caller whose keys follow ``offset`` others: one ``int``, or an ``int32`` tensor of one
@@ -50,6 +55,7 @@ class TopKSelectFwdOp(Op):
         top_k: int,
         *,
         fill_value: int | None = None,
+        pool_size: int = 1,
         target: Target = None,
     ) -> None:
         """Build the op. Shapes and dtype are taken from each call.
@@ -57,12 +63,15 @@ class TopKSelectFwdOp(Op):
         Args:
             top_k: Keys selected per query row.
             fill_value: The index written to the slots a window leaves unselected, such as
-                ``-1``; ``None`` writes each call's ``seq_len_kv``.
+                ``-1``; ``None`` writes each call's ``seq_len_kv * pool_size``, one past
+                the last position.
+            pool_size: Adjacent positions each key stands for, all returned for a selected key.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
         self.top_k = top_k
         self.fill_value = fill_value
+        self.pool_size = pool_size
         self.out_dtype = torch.int32
 
         super().__init__(target=target)
@@ -84,12 +93,14 @@ class TopKSelectFwdOp(Op):
             ends: One past the last key of each row's window [batch, seq_len], ``int32``.
             offset: Added to each selected position: an ``int``, or an ``int32`` tensor
                 [batch] of each batch row's.
-            tail: Optional int32 [batch, seq_len] index appended unchanged after the
-                selected positions of each group; neither ranked nor shifted by offset.
+            tail: Optional int32 [batch, seq_len] index, or [batch, seq_len, R] for R of
+                them, appended unchanged after the selected positions of each group; neither
+                ranked nor shifted by offset.
 
         Returns:
-            Selected key positions plus ``offset`` [batch, seq_len, kv_group, top_k],
-            ``int32``. With ``tail``, the last axis has ``top_k + 1`` entries.
+            Selected positions plus ``offset`` [batch, seq_len, kv_group,
+            top_k * pool_size + R], ``int32``, with R the tail entries of a query row, 0
+            without ``tail``.
         """
         batch, seq_len, seq_len_kv, kv_group = logits.shape
         logits = logits.contiguous()
@@ -106,7 +117,8 @@ class TopKSelectFwdOp(Op):
                 topk=self.top_k,
                 fill_value=self.fill_value,
                 offset_tensor=isinstance(offset, torch.Tensor),
-                append_tail=tail is not None,
+                tail_len=0 if tail is None else math.prod(tail.shape[2:]),
+                pool_size=self.pool_size,
                 dtype=logits.dtype,
                 out_dtype=self.out_dtype,
                 device=logits.device,

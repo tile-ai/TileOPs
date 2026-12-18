@@ -227,17 +227,31 @@ def task_walk(
                 )
                 T.tma_store_arrive()
         elif short_tile:
-            T.call_extern(
-                "handle",
-                f"tileops::moe_fp8_store_rows_bf16_swizzled<{block_m}, {block_n}>",
-                T.address_of(shared_c[0]),
-                T.address_of(C[m_start, n_start]),
-                n,
-                T.min(cursor[cur.rows] - tile[0] * block_m, m - m_start),
-                n - n_start,
-                tx,
-                threads,
+            # 16-byte chunks: chunk c of row r of a box at chunk c ^ (l % row_chunks) of its
+            # byte line l, the swizzle the TMA store reads.
+            row_bytes = box_cols * 2
+            row_chunks = row_bytes // 16
+            chunks = block_n // box_cols * block_m * row_chunks
+            staged = T.make_tensor_from_addr(
+                T.access_ptr(shared_c[0], "r"), (chunks * 4,), "uint32", storage_scope="shared.dyn"
             )
+            out = T.make_tensor_from_addr(
+                T.access_ptr(C[m_start, n_start], "w"), (block_m, n // 2), "uint32"
+            )
+            rows = T.min(cursor[cur.rows] - tile[0] * block_m, m - m_start)
+            for it in T.serial(-(-chunks // threads)):
+                staged_chunk = it * threads + tx
+                chunk = staged_chunk % row_chunks
+                row = staged_chunk // row_chunks % block_m
+                col = staged_chunk // row_chunks // block_m * box_cols + chunk * 8
+                if T.And(staged_chunk < chunks, T.And(row < rows, col < n - n_start)):
+                    byte = row * row_bytes + chunk * 16
+                    line = byte // 128
+                    src = (col // box_cols * block_m * row_bytes + line * 128) // 4 + (
+                        (byte % 128 // 16 ^ line % row_chunks) & 7
+                    ) * 4
+                    for v in T.vectorized(4):
+                        out[row, col // 2 + v] = staged[src + v]
         else:
             if store_box:
                 T.call_intrin(

@@ -396,9 +396,9 @@ def _check_selections(mine: list, theirs: list, starts: list[int], kpool: int, p
 @pytest.mark.parametrize(("chunks", "decode_steps"), list(_REQUESTS.values()), ids=list(_REQUESTS))
 def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, monkeypatch):
     """Every layer's output streams and the logits over every call, the indexers' selections,
-    then the decoding state. The indexers score at most 2^22 values at once, so the 2100-token
+    then the decoding state. The indexers score at most 2^17 values at once, so the 2100-token
     prefill's 525 pools take its queries in chunks of 249."""
-    monkeypatch.setattr(Indexer, "score_elements", 1 << 22)
+    monkeypatch.setattr(Indexer, "score_elements", 1 << 17)
     # Holds the longest request, 2104 tokens: the 2100-token prefill and four decode steps.
     mine = Glm5NextForCausalLM.from_pretrained(
         checkpoint, device=run_device(), max_seq_len=2304, cuda_graph=False
@@ -713,7 +713,7 @@ def _verified(model: Glm5NextForCausalLM, tokens: torch.Tensor, start: int) -> t
 def test_verify_gives_hf_logits_at_the_accepted_tokens(mtp_checkpoint, monkeypatch):
     """Over the calls of ``_VERIFIED``, the logits of every token the next call starts after
     match HF's, which runs those tokens alone, as if no rejected draft was ever passed."""
-    monkeypatch.setattr(Indexer, "score_elements", 1 << 22)
+    monkeypatch.setattr(Indexer, "score_elements", 1 << 17)
     mine = Glm5NextForCausalLM.from_pretrained(
         mtp_checkpoint, device=run_device(), max_seq_len=64, cuda_graph=False, mtp=True
     )

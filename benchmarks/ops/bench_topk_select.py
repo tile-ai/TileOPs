@@ -158,16 +158,26 @@ def test_topk_select_bench(case) -> None:
         "torch": case.reference,
         TORCH_COMPILE_TAG: compiled_reference(case.reference),
     }
-    # The external selectors return only top-k; include their tail concatenation in timing.
-    tail = inputs[4]
+    # The external selectors return only top-k; include the pools' expansion to positions and
+    # the tail concatenation in timing.
+    tail, pool, offset = inputs[4], case.workload.pool_size, inputs[3]
+    members = torch.arange(pool, dtype=torch.int32, device=inputs[0].device)
+    # The selectors return key p shifted to p + offset; its pool starts at p * pool + offset.
+    shift = offset.view(-1, 1, 1, 1, 1) if isinstance(offset, torch.Tensor) else offset
+    members = members - shift * (pool - 1)
+
+    tails = () if tail is None else (case.workload.group_tail(tail),)
 
     def with_tail(fn):
-        if fn is None or tail is None:
+        if fn is None or (tail is None and pool == 1):
             return fn
 
         def appended(*args):
             indices = fn(*args)
-            return torch.cat((indices, tail[:, :, None, None].expand(*indices.shape[:-1], 1)), -1)
+            if pool > 1:
+                slots = indices[..., None]
+                indices = torch.where(slots >= 0, slots * pool + members, slots).flatten(-2)
+            return torch.cat((indices, *tails), -1)
 
         return appended
 

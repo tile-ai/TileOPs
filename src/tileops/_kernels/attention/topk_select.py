@@ -46,20 +46,44 @@ def shifted(position, offset, offsets, batch_row):
     return position + (offset if offsets is None else offsets[batch_row])
 
 
+@T.macro
+def store_tail(index, tail, bx, by, g, tx, width, tail_len, block_size):
+    """Copy a query row's ``tail_len`` tail entries after its ``width`` selected positions."""
+    # One thread stores a single entry, a store the loop's form leaves slower.
+    if tail_len == 1:
+        if tx == 0:
+            index[bx, by, g, width] = tail[bx, by, 0]
+    elif tail_len:
+        for j in T.serial(T.ceildiv(tail_len, block_size)):
+            slot = j * block_size + tx
+            if slot < tail_len:
+                index[bx, by, g, width + slot] = tail[bx, by, slot]
+
+
 def _select_with_tail(
-    select, batch, seq_len, seq_len_kv, kv_group, topk, offset_tensor, in_dtype, out_dtype
+    select,
+    batch,
+    seq_len,
+    seq_len_kv,
+    kv_group,
+    width,
+    offset_tensor,
+    in_dtype,
+    out_dtype,
+    tail_len,
 ):
-    """Build the same tail-output signature for both selection algorithms."""
+    """Build the same tail-output signature for both selection algorithms: rows of ``width``
+    selected positions, then ``tail_len`` tail entries."""
     if offset_tensor:
 
         @T.prim_func
         def _topk_tail_offsets_main(
             index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-            index: T.Tensor[(batch, seq_len, kv_group, topk + 1), out_dtype],
+            index: T.Tensor[(batch, seq_len, kv_group, width + tail_len), out_dtype],
             starts: T.Tensor[(batch, seq_len), out_dtype],
             ends: T.Tensor[(batch, seq_len), out_dtype],
             offsets: T.Tensor[(batch,), out_dtype],
-            tail: T.Tensor[(batch, seq_len), out_dtype],
+            tail: T.Tensor[(batch, seq_len, tail_len), out_dtype],
         ):
             select(index_score, index, starts, ends, 0, offsets, tail)
 
@@ -68,11 +92,11 @@ def _select_with_tail(
     @T.prim_func
     def _topk_tail_main(
         index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-        index: T.Tensor[(batch, seq_len, kv_group, topk + 1), out_dtype],
+        index: T.Tensor[(batch, seq_len, kv_group, width + tail_len), out_dtype],
         starts: T.Tensor[(batch, seq_len), out_dtype],
         ends: T.Tensor[(batch, seq_len), out_dtype],
         offset: T.int32,
-        tail: T.Tensor[(batch, seq_len), out_dtype],
+        tail: T.Tensor[(batch, seq_len, tail_len), out_dtype],
     ):
         select(index_score, index, starts, ends, offset, None, tail)
 
@@ -92,7 +116,8 @@ def _topk_select_kernel(
     out_dtype,
     bin_cache,
     stage_size,
-    append_tail=False,
+    tail_len=0,
+    pool_size=1,
 ):
     # Keys a thread loads at once, adjacent.
     VEC = 4 if kv_group == 1 and seq_len_kv % 4 == 0 else 1
@@ -123,7 +148,7 @@ def _topk_select_kernel(
         # Dynamic: a static extent lets index arithmetic over 2^31 elements fold into int32.
         seq_len_kv = T.dynamic("seq_len_kv")
         # The index a slot no candidate fills holds.
-        FILL = seq_len_kv if fill_value is None else fill_value
+        FILL = seq_len_kv * pool_size if fill_value is None else fill_value
         RADIX = 1 << 8
         # Threshold-bin candidates a round stages, each with its 32-bit key so the next
         # round reads shared memory, not the scores; more re-read the window instead.
@@ -146,8 +171,7 @@ def _topk_select_kernel(
                     # Rows start 16-byte aligned: the stage-1 loads go four keys at a time.
                     T.assume(seq_len_kv % 4 == 0)
                 tx = T.get_thread_binding()
-                if append_tail and tx == 0:
-                    index[bx, by, g, topk] = tail[bx, by]
+                store_tail(index, tail, bx, by, g, tx, topk * pool_size, tail_len, BLOCK_SIZE)
                 # by is the seq row index (one block per row; no m_i loop)
                 seq_row = by
 
@@ -215,11 +239,14 @@ def _topk_select_kernel(
                     for j in T.serial(T.ceildiv(topk, BLOCK_SIZE)):
                         slot = j * BLOCK_SIZE + tx
                         if slot < topk:
-                            index[bx, seq_row, g, slot] = T.if_then_else(
-                                slot < l_end_idx - l_start_idx,
-                                shifted(l_start_idx + slot, offset, offsets, bx),
-                                FILL,
-                            )
+                            for c in T.unroll(pool_size):
+                                index[bx, seq_row, g, slot * pool_size + c] = T.if_then_else(
+                                    slot < l_end_idx - l_start_idx,
+                                    shifted(
+                                        (l_start_idx + slot) * pool_size + c, offset, offsets, bx
+                                    ),
+                                    FILL,
+                                )
                 else:
                     # Stage 1: count each key's 8-bit bin.
 
@@ -335,9 +362,15 @@ def _topk_select_kernel(
                                         if l_bin_id32 > l_threshold_bin_id:
                                             l_pos = shared_add(s_hist[0, l_bin_id32 + 1], 1)
                                             if l_pos < topk:
-                                                index[bx, seq_row, g, l_pos] = shifted(
-                                                    input_idx, offset, offsets, bx
-                                                )
+                                                for c in T.unroll(pool_size):
+                                                    index[bx, seq_row, g, l_pos * pool_size + c] = (
+                                                        shifted(
+                                                            input_idx * pool_size + c,
+                                                            offset,
+                                                            offsets,
+                                                            bx,
+                                                        )
+                                                    )
                                         elif l_new_topk > 0:
                                             l_pos = shared_add(s_num_input[0], 1)
                                             if l_pos < SMEM_INPUT_SIZE:
@@ -540,9 +573,13 @@ def _topk_select_kernel(
                                 ),
                             )
                             if l_p != 0:
-                                index[bx, seq_row, g, l_start_pos + l_base + l_rank] = shifted(
-                                    l_cand, offset, offsets, bx
-                                )
+                                for c in T.unroll(pool_size):
+                                    index[
+                                        bx,
+                                        seq_row,
+                                        g,
+                                        (l_start_pos + l_base + l_rank) * pool_size + c,
+                                    ] = shifted(l_cand * pool_size + c, offset, offsets, bx)
                             if last:
                                 l_p = T.Cast(
                                     T.int32, l_bin_id32 == l_threshold_bin_id and l_new_topk > 0
@@ -566,9 +603,13 @@ def _topk_select_kernel(
                                     ),
                                 )
                                 if l_p != 0 and l_out_pos + l_base + l_rank < topk:
-                                    index[bx, seq_row, g, l_out_pos + l_base + l_rank] = shifted(
-                                        l_cand, offset, offsets, bx
-                                    )
+                                    for c in T.unroll(pool_size):
+                                        index[
+                                            bx,
+                                            seq_row,
+                                            g,
+                                            (l_out_pos + l_base + l_rank) * pool_size + c,
+                                        ] = shifted(l_cand * pool_size + c, offset, offsets, bx)
                             else:
                                 l_p = T.Cast(
                                     T.int32, l_bin_id32 == l_threshold_bin_id and l_new_topk > 0
@@ -612,17 +653,18 @@ def _topk_select_kernel(
                         if last:
                             l_new_topk = 0
 
-        if append_tail:
+        if tail_len:
             return _select_with_tail(
                 select,
                 batch,
                 seq_len,
                 seq_len_kv,
                 kv_group,
-                topk,
+                topk * pool_size,
                 offset_tensor,
                 in_dtype,
                 out_dtype,
+                tail_len,
             )
 
         if offset_tensor:
@@ -630,7 +672,7 @@ def _topk_select_kernel(
             @T.prim_func
             def _topk_select_offsets_main(
                 index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-                index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
+                index: T.Tensor[(batch, seq_len, kv_group, topk * pool_size), out_dtype],
                 starts: T.Tensor[(batch, seq_len), out_dtype],
                 ends: T.Tensor[(batch, seq_len), out_dtype],
                 offsets: T.Tensor[(batch,), out_dtype],
@@ -642,7 +684,7 @@ def _topk_select_kernel(
         @T.prim_func
         def _topk_select_kernel_main(
             index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-            index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
+            index: T.Tensor[(batch, seq_len, kv_group, topk * pool_size), out_dtype],
             starts: T.Tensor[(batch, seq_len), out_dtype],
             ends: T.Tensor[(batch, seq_len), out_dtype],
             offset: T.int32,
@@ -665,7 +707,8 @@ def _topk_select_regs_kernel(
     offset_tensor,
     in_dtype,
     out_dtype,
-    append_tail=False,
+    tail_len=0,
+    pool_size=1,
 ):
     """The top-k of a row whose keys fit the block's registers, read from global memory once.
 
@@ -686,7 +729,7 @@ def _topk_select_regs_kernel(
             return (half_key(x) >> 4) + 2048
 
         batch = T.dynamic("batch")
-        FILL = seq_len_kv if fill_value is None else fill_value
+        FILL = seq_len_kv * pool_size if fill_value is None else fill_value
         # A thread's keys load as VEC-wide vectors: positions (v * BLOCK_SIZE + tx) * VEC + e.
         VEC = 4 if kv_group == 1 and seq_len_kv % 4 == 0 else 1
         # Vectors a thread loads; an even count of keys packs their bins two to a register.
@@ -712,15 +755,15 @@ def _topk_select_regs_kernel(
             return T.Cast(T.int32, (pk[i // 2] >> (16 * (i % 2))) & T.Cast(T.uint32, 0xFFFF))
 
         # Slots a thread copies out at once.
-        # Appending a tail makes a multiple-of-four top-k row unaligned.
-        OVEC = 4 if topk % 4 == 0 and not append_tail else 1
+        # Appending a tail makes a multiple-of-four top-k row unaligned, and a slot holding a
+        # pool stores that pool's positions.
+        OVEC = 4 if topk % 4 == 0 and not tail_len and pool_size == 1 else 1
 
         @T.macro
         def select(index_score, index, starts, ends, offset, offsets, tail):
             with T.Kernel(batch, seq_len, kv_group, threads=BLOCK_SIZE) as (bx, by, g):
                 tx = T.get_thread_binding()
-                if append_tail and tx == 0:
-                    index[bx, by, g, topk] = tail[bx, by]
+                store_tail(index, tail, bx, by, g, tx, topk * pool_size, tail_len, BLOCK_SIZE)
                 lane = tx % 32
                 warp = tx // 32
 
@@ -777,9 +820,12 @@ def _topk_select_regs_kernel(
                     for j in T.serial(T.ceildiv(topk, BLOCK_SIZE)):
                         slot = j * BLOCK_SIZE + tx
                         if slot < topk:
-                            index[bx, by, g, slot] = T.if_then_else(
-                                slot < l_n, shifted(l_start + slot, offset, offsets, bx), FILL
-                            )
+                            for c in T.unroll(pool_size):
+                                index[bx, by, g, slot * pool_size + c] = T.if_then_else(
+                                    slot < l_n,
+                                    shifted((l_start + slot) * pool_size + c, offset, offsets, bx),
+                                    FILL,
+                                )
                 else:
                     for i in T.unroll(BINS):
                         s_hist[i * BLOCK_SIZE + tx] = 0
@@ -955,22 +1001,30 @@ def _topk_select_regs_kernel(
                         T.sync_threads()
                     for j in T.serial(T.ceildiv(topk, BLOCK_SIZE * OVEC)):
                         if (j * BLOCK_SIZE + tx) * OVEC < topk:
-                            for e in T.vectorized(OVEC):
-                                index[bx, by, g, (j * BLOCK_SIZE + tx) * OVEC + e] = shifted(
-                                    s_out[(j * BLOCK_SIZE + tx) * OVEC + e], offset, offsets, bx
-                                )
+                            if pool_size > 1:
+                                slot = j * BLOCK_SIZE + tx
+                                for c in T.unroll(pool_size):
+                                    index[bx, by, g, slot * pool_size + c] = shifted(
+                                        s_out[slot] * pool_size + c, offset, offsets, bx
+                                    )
+                            else:
+                                for e in T.vectorized(OVEC):
+                                    index[bx, by, g, (j * BLOCK_SIZE + tx) * OVEC + e] = shifted(
+                                        s_out[(j * BLOCK_SIZE + tx) * OVEC + e], offset, offsets, bx
+                                    )
 
-        if append_tail:
+        if tail_len:
             return _select_with_tail(
                 select,
                 batch,
                 seq_len,
                 seq_len_kv,
                 kv_group,
-                topk,
+                topk * pool_size,
                 offset_tensor,
                 in_dtype,
                 out_dtype,
+                tail_len,
             )
 
         if offset_tensor:
@@ -978,7 +1032,7 @@ def _topk_select_regs_kernel(
             @T.prim_func
             def _topk_select_regs_offsets_main(
                 index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-                index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
+                index: T.Tensor[(batch, seq_len, kv_group, topk * pool_size), out_dtype],
                 starts: T.Tensor[(batch, seq_len), out_dtype],
                 ends: T.Tensor[(batch, seq_len), out_dtype],
                 offsets: T.Tensor[(batch,), out_dtype],
@@ -990,7 +1044,7 @@ def _topk_select_regs_kernel(
         @T.prim_func
         def _topk_select_regs_main(
             index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-            index: T.Tensor[(batch, seq_len, kv_group, topk), out_dtype],
+            index: T.Tensor[(batch, seq_len, kv_group, topk * pool_size), out_dtype],
             starts: T.Tensor[(batch, seq_len), out_dtype],
             ends: T.Tensor[(batch, seq_len), out_dtype],
             offset: T.int32,
@@ -1018,7 +1072,8 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         self.topk = call.topk
         self.fill_value = call.fill_value
         self.offset_tensor = call.offset_tensor
-        self.append_tail = call.append_tail
+        self.tail_len = call.tail_len
+        self.pool_size = call.pool_size
         self.dtype = call.dtype
         self.out_dtype = call.out_dtype
         self.out_dtype_str = self.dtype_to_str(self.out_dtype)
@@ -1038,7 +1093,8 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                 self.offset_tensor,
                 self.dtype_str,
                 self.out_dtype_str,
-                append_tail=self.append_tail,
+                tail_len=self.tail_len,
+                pool_size=self.pool_size,
             )
         else:
             # The bins of 65536 keys bring a block to about 97 KB of shared memory. An SM80 SM
@@ -1059,7 +1115,8 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                 self.out_dtype_str,
                 min(32768 if self.build_target.arch == 80 else 65536, width),
                 min(2048, width),
-                append_tail=self.append_tail,
+                tail_len=self.tail_len,
+                pool_size=self.pool_size,
             )
         self._supply_prog = self._make_supply_prog()
         self.init_config()
@@ -1138,6 +1195,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         tail: torch.Tensor | None = None,
     ) -> torch.Tensor:
         program = self.program(self._compile)
-        if self.append_tail:
+        if self.tail_len:
+            tail = tail.view(self.batch, self.seq_len, self.tail_len)
             return program(index_score, starts, ends, offset, tail)
         return program(index_score, starts, ends, offset)

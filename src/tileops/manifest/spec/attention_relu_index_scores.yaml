@@ -4,6 +4,8 @@ ReLUIndexScoresFwdOp:
   # Qwen4ExpTextQSAIndexer.forward's scoring expression before its sqrt(D) division
   # and top-k. Window bounds generalize its complete-block prefix; values outside
   # the window are -inf. Keys have already been pooled, normalized and rotated.
+  # head_weights, which that reference lacks, is the weights_proj output that scales each
+  # head's rectified product in DeepSeek-V3.2's Indexer.forward, inference/model.py.
   ref_api: transformers.models.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextQSAIndexer.forward
   signature:
     forall: {B: Dim, S: Dim, H: Dim, D: Dim, N: Dim, live_keys: Dim}
@@ -13,6 +15,7 @@ ReLUIndexScoresFwdOp:
       k: {dtype: bfloat16, shape: "[B, N, D]"}
       starts: {dtype: int32, shape: "[B, S]", values: "full((B, S), 0)", requires: ["in_range(0, N + 1)"]}
       ends: {dtype: int32, shape: "[B, S]", values: "full((B, S), live_keys)", requires: ["in_range(0, N + 1)"]}
+      head_weights: {type: "Tensor | None", dtype: float32, shape: "[B, S, H]", default: null, kw_only: true}
     outputs:
       scores: {dtype: float32, shape: "[B, S, N]"}
     shape_rules:
@@ -26,5 +29,9 @@ ReLUIndexScoresFwdOp:
   - {B: 1, S: 4096, H: 4, D: 128, N: 1024, live_keys: 1024, label: prefill-4096}
   - {B: 1, S: 1, H: 4, D: 128, N: 1032, live_keys: 128, label: decode-short-window}
   - {B: 1, S: 1, H: 4, D: 128, N: 65536, live_keys: 128, label: decode-large-capacity}
+  # GLM-5.3-Flash: 32 weighted heads over the keys of four-token pools.
+  - {B: 1, S: 1, H: 32, D: 128, N: 1032, live_keys: 1024, some: [head_weights], label: glm-5.3-flash-decode}
+  - {B: 1, S: 512, H: 32, D: 128, N: 128, live_keys: 128, some: [head_weights], label: glm-5.3-flash-pf512}
+  - {B: 1, S: 4096, H: 32, D: 128, N: 1024, live_keys: 1024, some: [head_weights], label: glm-5.3-flash-pf4k}
   roofline:
     func: tileops._perf.formulas.relu_index_scores_roofline
