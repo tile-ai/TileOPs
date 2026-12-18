@@ -164,7 +164,7 @@ No performance exploration, autotune sweep or duplicate code path.
 - The repository-root `conftest.py` owns `--tileops-target` and `--tileops-device` for tests and benchmarks alike. A benchmark run defaults to `BUILTIN`; a backend measuring itself names its target.
 - A benchmark runs on CUDA or on the process's accelerator, and times every implementation in a row on that device.
 - Every measurement starts from a consistent cache state. Cache preparation is excluded from the timed work and recorded with the result. Historical comparisons require matching preparation.
-- A row records how it was timed: CUPTI on CUDA; CUDA events where CUPTI fails and the run allows the fallback; device events on another accelerator. An event-timed row's `device_busy_ms` equals its `latency_ms`, because events cannot separate execution from gaps.
+- A row records how it was timed: CUPTI on CUDA; CANN FFTS/STARS hardware traces (`msprof` or `msprof-isolated`) on Ascend NPU; device events where hardware profiling fails and the run allows the fallback (`cuda-events` or `npu-events`); device events (`events`) on another accelerator. An event-timed row's `device_busy_ms` equals its `latency_ms`, because events cannot separate execution from gaps.
 - A baseline library unavailable on the run device skips a row that selects it and drops the tag of one that prefers it. On CUDA, a missing selected library fails the row. Why: the runner image installs every selected baseline.
 - `torch-compile` is part of torch, not a selected library. Off CUDA, on a device Inductor cannot compile for, the tag is left out with a pytest warning and the rest of the row is recorded. On CUDA, a torch-compile failure fails the row.
 
