@@ -202,6 +202,69 @@ def test_partition_session_attributes_bracketed_repeats_with_union_and_span(tmp_
     )
 
 
+def test_partition_session_fails_closed_on_invalid_windows(tmp_path):
+    """Missing markers, non-monotonic IDs, empty windows, and out-of-bracket ticks fail closed."""
+    missing_marker = _write_trace(
+        tmp_path / "missing_marker",
+        names={1: (0, _MARKER_NAME), 2: (0, "op_a"), 3: (0, _MARKER_NAME), 4: (0, _MARKER_NAME)},
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 2_000),
+            (2, 0, "AIV", 10, 3_000, 5_000),
+            (3, 0, "AIV", 10, 6_000, 7_000),
+            (4, 0, "AIV", 10, 8_000, 9_000),
+        ],
+    )
+    with pytest.raises(MsprofAttributionError, match="Expected 4 flush markers"):
+        partition_session(missing_marker, n_repeat=2)
+
+    non_monotonic = _write_trace(
+        tmp_path / "non_monotonic",
+        names={10: (0, _MARKER_NAME), 5: (0, _MARKER_NAME), 7: (0, "op_a")},
+        ffts_records=[
+            (10, 0, "AIV", 10, 1_000, 2_000),
+            (7, 0, "AIV", 10, 3_000, 4_000),
+            (5, 0, "AIV", 10, 5_000, 6_000),
+        ],
+    )
+    with pytest.raises(MsprofAttributionError, match="Non-monotonic"):
+        partition_session(non_monotonic, n_repeat=1)
+
+    empty_window = _write_trace(
+        tmp_path / "empty_window",
+        names={1: (0, _MARKER_NAME), 2: (0, _MARKER_NAME)},
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 2_000),
+            (2, 0, "AIV", 10, 3_000, 4_000),
+        ],
+    )
+    with pytest.raises(MsprofAttributionError, match="Empty measurement window"):
+        partition_session(empty_window, n_repeat=1)
+
+    past_right = _write_trace(
+        tmp_path / "past_right",
+        names={1: (0, _MARKER_NAME), 2: (0, "op_a"), 3: (0, _MARKER_NAME)},
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 2_000),
+            (2, 0, "AIV", 10, 3_000, 7_500),
+            (3, 0, "AIV", 10, 6_000, 7_000),
+        ],
+    )
+    with pytest.raises(MsprofAttributionError, match="Timestamp/sequence disagreement"):
+        partition_session(past_right, n_repeat=1)
+
+    before_left = _write_trace(
+        tmp_path / "before_left",
+        names={1: (0, _MARKER_NAME), 2: (0, "op_a"), 3: (0, _MARKER_NAME)},
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 3_000),
+            (2, 0, "AIV", 10, 2_500, 4_000),
+            (3, 0, "AIV", 10, 6_000, 7_000),
+        ],
+    )
+    with pytest.raises(MsprofAttributionError, match="Timestamp/sequence disagreement"):
+        partition_session(before_left, n_repeat=1)
+
+
 def test_partition_session_raises_unsupported_topology_for_multistream_and_aicpu(tmp_path):
     """Multi-stream or named AICPU traces trigger fallback to isolated per-repeat capture."""
     multi_stream = _write_trace(

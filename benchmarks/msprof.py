@@ -55,7 +55,9 @@ L2_FLUSH_ISOLATED = "msprof-flush-1gib-isolated"
 _FLUSH_KERNEL_NAME_MARKER = "_tilelang_profiler_cache_flush"
 # 1 GiB int32 buffer saturates Ascend 950 L2 eviction; larger buffers yield no further change.
 _FLUSH_BUFFER_BYTES = 1 << 30
-# Small flush launch used as the closing bracket after each repeat in a single session.
+# Smallest valid closing-marker size for ``get_msprof_cache_flush_kernel(..., "int32")``:
+# the kernel splits work across 64 cores in 32 KiB (8192-element) tiles and computes
+# ``tiles_per_core = numel // 8192 // 64``, so smaller buffers yield zero tile iterations.
 _END_MARKER_NUMEL = 524_288
 # CANN FFTS record function code for AIC/AIV kernel execution packets.
 _FFTS_KERNEL_FUNC = 0x2A
