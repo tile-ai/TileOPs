@@ -48,8 +48,7 @@ from tileops._kernels.warp_reduce import warp_reduce
 __all__ = ["HyperConnectionPostPreKernel", "HyperConnectionPreKernel"]
 
 # Channels of one projection step, the k extent of ``load_a_64x64`` and
-# ``wgmma_64xn_k64_rs``; the shared buffers, the projection and the launch's
-# shared-memory count agree on it.
+# ``wgmma_64xn_k64_rs``.
 _STEP = 64
 
 # Channels one block of the one-launch program multiplies by ``fn``. The last block sums
@@ -58,7 +57,7 @@ _STEP = 64
 # many blocks.
 _DECODE_SPAN = 256
 
-# Warps of a one-launch block, each multiplying an eighth of ``fn``'s rows.
+# Warps of a one-launch block, each multiplying its share of ``fn``'s rows.
 _DECODE_WARPS = 8
 
 # Threads of a one-launch block that write the stream sum, the second half of the block.
@@ -69,62 +68,49 @@ _DECODE_WRITERS = _DECODE_WARPS * WARP_LANES // 2
 _EMPTY_SLOT = -1
 
 
-def _projection_smem(block_m: int, num_stages: int, q: int) -> int:
+def _projection_smem(block_m: int, num_stages: int, mix_rows: int) -> int:
     """Shared bytes of a projection of ``block_m``-token tiles and ``num_stages`` slots, each
-    slot holding ``_STEP`` channels of the tokens and of the ``3 * q`` terms in bfloat16 and
-    of the ``q`` rows of ``fn`` in float32, plus the barriers' aligned slot."""
-    return SHARED_BUFFER_ALIGN_BYTES + num_stages * _STEP * (2 * block_m + 2 * 3 * q + 4 * q)
+    slot holding ``_STEP`` channels of the tokens and of the ``3 * mix_rows`` terms in bfloat16
+    and of the ``mix_rows`` rows of ``fn`` in float32, plus the barriers' aligned slot."""
+    return SHARED_BUFFER_ALIGN_BYTES + num_stages * _STEP * (
+        2 * block_m + 2 * 3 * mix_rows + 4 * mix_rows
+    )
 
 
 @T.macro
-def _split_terms(fn_s, terms, slot, tid, q):
-    # Splits slot ``slot`` of ``fn_s`` (q x 64 float32) into three bfloat16 terms summing to
-    # each value; term t of row r goes to row (slot * 3 + t) * q + r of the 128-byte-swizzled
-    # ``terms``. Thread ``tid`` takes 4-value units tid, tid + 128, ... of a row's 16.
-    units = q * 16 // WARPGROUP_THREADS
-    v = T.alloc_local((units, 4), "float32")
+def _split_terms(fn_s, terms, slot, tid, mix_rows):
+    # Splits slot ``slot`` of ``fn_s`` (mix_rows x 64 float32) into three bfloat16 terms
+    # summing to each value; term t of row r goes to row (slot * 3 + t) * mix_rows + r of the
+    # 128-byte-swizzled ``terms``. Thread ``tid`` takes 4-value units tid, tid + 128, ... of a
+    # row's 16.
+    units = mix_rows * 16 // WARPGROUP_THREADS
+    values = T.alloc_local((units, 4), "float32")
     word = T.alloc_local((3, 4), "uint32")
     packed = T.alloc_local((3, 2), "uint32")
     for j in T.unroll(units):
         for e in T.vectorized(4):
-            v[j, e] = fn_s[slot, (tid + j * WARPGROUP_THREADS) // 16, tid % 16 * 4 + e]
+            values[j, e] = fn_s[slot, (tid + j * WARPGROUP_THREADS) // 16, tid % 16 * 4 + e]
     for j in T.unroll(units):
         for e in T.unroll(4):
-            word[0, e] = T.reinterpret(v[j, e], "uint32") & T.uint32(0xFFFF0000)
-            rest = v[j, e] - T.reinterpret(word[0, e], "float32")
+            word[0, e] = T.reinterpret(values[j, e], "uint32") & T.uint32(0xFFFF0000)
+            rest = values[j, e] - T.reinterpret(word[0, e], "float32")
             word[1, e] = T.reinterpret(rest, "uint32") & T.uint32(0xFFFF0000)
             word[2, e] = T.reinterpret(rest - T.reinterpret(word[1, e], "float32"), "uint32")
         for t in T.unroll(3):
             for h in T.unroll(2):
                 packed[t, h] = (word[t, 2 * h] >> 16) | (word[t, 2 * h + 1] & T.uint32(0xFFFF0000))
-            row = (slot * 3 + t) * q + (tid + j * WARPGROUP_THREADS) // 16
+            row = (slot * 3 + t) * mix_rows + (tid + j * WARPGROUP_THREADS) // 16
             for h in T.vectorized(2):
                 terms[row * 32 + (tid % 16 // 2 ^ row % 8) * 4 + tid % 2 * 2 + h] = packed[t, h]
 
 
 @T.macro
-def _add_squares(a, squares):
-    # Adds the squares of ``a``'s bfloat16 pairs (``load_a_64x64`` layout) to
-    # ``squares[0]`` (upper row) and ``squares[1]`` (8 rows below).
-    step = T.alloc_local((2,), "float32")
-    step[0] = 0.0
-    step[1] = 0.0
-    for i in T.unroll(16):
-        lo = T.reinterpret(a[i] << T.uint32(16), "float32")
-        hi = T.reinterpret(a[i] & T.uint32(0xFFFF0000), "float32")
-        step[i % 2] += lo * lo
-        step[i % 2] += hi * hi
-    squares[0] += step[0]
-    squares[1] += step[1]
-
-
-@T.macro
 def _sum4(value, bits):
     # The sum of ``value`` over the four lanes differing in lane bits ``bits`` and ``2 * bits``.
-    a = T.alloc_var("float32", init=T.shfl_xor(value, bits))
-    b = T.alloc_var("float32", init=T.shfl_xor(value, 2 * bits))
-    c = T.alloc_var("float32", init=T.shfl_xor(value, 3 * bits))
-    return (value + a) + (b + c)
+    peer1 = T.alloc_var("float32", init=T.shfl_xor(value, bits))
+    peer2 = T.alloc_var("float32", init=T.shfl_xor(value, 2 * bits))
+    peer3 = T.alloc_var("float32", init=T.shfl_xor(value, 3 * bits))
+    return (value + peer1) + (peer2 + peer3)
 
 
 def _rcp(y):
@@ -141,15 +127,17 @@ def _sinkhorn4(logit, repeat, eps):
     # Sinkhorn on a 4 x 4 matrix, entry (i, j) on the lane whose bits 3..0 are 4 * i + j: a
     # row softmax plus ``eps``, a column normalization, then ``repeat - 1`` row-then-column
     # normalizations.
-    x = T.alloc_var("float32", init=logit)
-    row_max = T.max(T.max(x, T.shfl_xor(x, 1)), T.max(T.shfl_xor(x, 2), T.shfl_xor(x, 3)))
-    v = T.alloc_var("float32", init=T.exp(x - row_max))
-    v = v * _rcp(_sum4(v, 1)) + eps
-    v = v * _rcp(_sum4(v, 4) + eps)
+    held = T.alloc_var("float32", init=logit)
+    row_max = T.max(
+        T.max(held, T.shfl_xor(held, 1)), T.max(T.shfl_xor(held, 2), T.shfl_xor(held, 3))
+    )
+    entry = T.alloc_var("float32", init=T.exp(held - row_max))
+    entry = entry * _rcp(_sum4(entry, 1)) + eps
+    entry = entry * _rcp(_sum4(entry, 4) + eps)
     for _ in T.serial(repeat - 1):
-        v = v * _rcp(_sum4(v, 1) + eps)
-        v = v * _rcp(_sum4(v, 4) + eps)
-    return v
+        entry = entry * _rcp(_sum4(entry, 1) + eps)
+        entry = entry * _rcp(_sum4(entry, 4) + eps)
+    return entry
 
 
 @target_cache(maxsize=32)
@@ -180,8 +168,8 @@ def _prenorm_gemm_kernel(
     order reuse of each slot.
     """
     k_total = n * c
-    q = n * n + 2 * n
-    rows = 3 * q
+    mix_rows = n * n + 2 * n
+    rows = 3 * mix_rows
     steps = k_total // _STEP
     workers = block_m // WGMMA_ROWS * WARPGROUP_THREADS
     threads = workers + WARPGROUP_THREADS + WARP_LANES
@@ -197,18 +185,18 @@ def _prenorm_gemm_kernel(
         @T.prim_func
         def main(
             x: T.Tensor((tokens, streams * c), "bfloat16"),
-            fn: T.Tensor((q, k_total), "float32"),
-            partial: T.Tensor((splits, tokens, q), "float32"),
+            fn: T.Tensor((mix_rows, k_total), "float32"),
+            partial: T.Tensor((splits, tokens, mix_rows), "float32"),
             sqr: T.Tensor((splits, tokens), "float32"),
         ):
             with T.Kernel(T.ceildiv(tokens, block_m), splits, threads=threads) as (bm, bs):
                 x_s = T.alloc_shared((num_stages, block_m, _STEP), "bfloat16")
-                fn_s = T.alloc_shared((num_stages, q, _STEP), "float32")
-                w_s = T.alloc_shared((num_stages, rows, _STEP), "bfloat16")
+                fn_s = T.alloc_shared((num_stages, mix_rows, _STEP), "float32")
+                terms_s = T.alloc_shared((num_stages, rows, _STEP), "bfloat16")
                 T.annotate_layout(
                     {
                         x_s: tilelang.layout.make_swizzled_layout(x_s),
-                        w_s: tilelang.layout.make_swizzled_layout(w_s),
+                        terms_s: tilelang.layout.make_swizzled_layout(terms_s),
                     }
                 )
                 # A slot is full once the loader's tokens land and the splitter's terms are
@@ -216,7 +204,7 @@ def _prenorm_gemm_kernel(
                 full = T.alloc_barrier([WARP_LANES + WARPGROUP_THREADS] * num_stages)
                 sliced = T.alloc_barrier([WARP_LANES] * num_stages)
                 empty = T.alloc_barrier([workers] * num_stages)
-                a = T.alloc_local((16,), "uint32")
+                x_frag = T.alloc_local((16,), "uint32")
                 tile = T.alloc_local((regs,), "float32")
                 total = T.alloc_local((regs,), "float32")
                 squares = T.alloc_local((2,), "float32")
@@ -231,18 +219,20 @@ def _prenorm_gemm_kernel(
                         slot = g % num_stages
                         T.barrier_wait(empty[slot], ((g // num_stages) & 1) ^ 1)
                         k0 = (first + g) * _STEP
-                        xk = k0 % c if streams == 1 else k0
+                        x_k0 = k0 % c if streams == 1 else k0
                         T.tma_copy(
-                            x[m0 : m0 + block_m, xk : xk + _STEP],
+                            x[m0 : m0 + block_m, x_k0 : x_k0 + _STEP],
                             x_s[slot, :, :],
                             barrier=full[slot],
                         )
-                        T.tma_copy(fn[0:q, k0 : k0 + _STEP], fn_s[slot, :, :], barrier=sliced[slot])
+                        T.tma_copy(
+                            fn[0:mix_rows, k0 : k0 + _STEP], fn_s[slot, :, :], barrier=sliced[slot]
+                        )
                         T.barrier_arrive(sliced[slot])
                         T.barrier_arrive(full[slot])
                 elif tx >= workers:
                     terms = T.make_tensor_from_addr(
-                        T.access_ptr(w_s[0, 0, 0], "w"),
+                        T.access_ptr(terms_s[0, 0, 0], "w"),
                         (num_stages * rows * _STEP // 2,),
                         "uint32",
                         storage_scope="shared.dyn",
@@ -250,12 +240,12 @@ def _prenorm_gemm_kernel(
                     for g in T.serial(count):
                         slot = g % num_stages
                         T.barrier_wait(sliced[slot], (g // num_stages) & 1)
-                        _split_terms(fn_s, terms, slot, tx - workers, q)
+                        _split_terms(fn_s, terms, slot, tx - workers, mix_rows)
                         T.fence_proxy_async()
                         T.barrier_arrive(full[slot])
                 else:
                     wg = tx // WARPGROUP_THREADS
-                    wt = tx % WARPGROUP_THREADS
+                    wg_thread = tx % WARPGROUP_THREADS
                     for r in T.unroll(regs):
                         total[r] = 0.0
                     squares[0] = 0.0
@@ -264,13 +254,25 @@ def _prenorm_gemm_kernel(
                         slot = g % num_stages
                         T.barrier_wait(full[slot], (g // num_stages) & 1)
                         load_a_64x64(
-                            T.access_ptr(x_s[slot, wg * WGMMA_ROWS, 0], "r", WGMMA_ROWS * _STEP), a
+                            T.access_ptr(x_s[slot, wg * WGMMA_ROWS, 0], "r", WGMMA_ROWS * _STEP),
+                            x_frag,
                         )
-                        _add_squares(a, squares)
+                        # Even registers of the ``load_a_64x64`` layout hold the thread's upper
+                        # row, odd ones the row 8 below.
+                        step_squares = T.alloc_local((2,), "float32")
+                        step_squares[0] = 0.0
+                        step_squares[1] = 0.0
+                        for i in T.unroll(16):
+                            lo = T.reinterpret(x_frag[i] << T.uint32(16), "float32")
+                            hi = T.reinterpret(x_frag[i] & T.uint32(0xFFFF0000), "float32")
+                            step_squares[i % 2] += lo * lo
+                            step_squares[i % 2] += hi * hi
+                        squares[0] += step_squares[0]
+                        squares[1] += step_squares[1]
                         wgmma_64xn_k64_rs(
                             tile,
-                            a,
-                            T.access_ptr(w_s[slot, 0, 0], "r", rows * _STEP),
+                            x_frag,
+                            T.access_ptr(terms_s[slot, 0, 0], "r", rows * _STEP),
                             rows,
                             "bfloat16",
                         )
@@ -280,23 +282,29 @@ def _prenorm_gemm_kernel(
                         for r in T.unroll(regs):
                             total[r] += tile[r]
                     # A thread holds rows ``row`` and ``row + 8`` of its warpgroup's 64.
-                    row = m0 + wg * WGMMA_ROWS + wt // WARP_LANES * 16 + wt % WARP_LANES // 4
+                    row = (
+                        m0
+                        + wg * WGMMA_ROWS
+                        + wg_thread // WARP_LANES * 16
+                        + wg_thread % WARP_LANES // 4
+                    )
                     # A quad's four lanes hold parts of the same two rows' sums of squares.
                     warp_reduce(squares, operator.add, count=2, lanes=4)
-                    if wt % 4 == 0:
+                    if wg_thread % 4 == 0:
                         if row < tokens:
                             sqr[bs, row] = squares[0]
                         if row + 8 < tokens:
                             sqr[bs, row + 8] = squares[1]
-                    for cg in T.unroll(q // 8):
+                    for cg in T.unroll(mix_rows // 8):
                         for h in T.unroll(2):
                             for e in T.unroll(2):
                                 if row + 8 * h < tokens:
-                                    partial[bs, row + 8 * h, 8 * cg + 2 * (wt % 4) + e] = total[
-                                        4 * cg + 2 * h + e
-                                    ] + (
-                                        total[4 * (cg + q // 8) + 2 * h + e]
-                                        + total[4 * (cg + q // 4) + 2 * h + e]
+                                    partial[bs, row + 8 * h, 8 * cg + 2 * (wg_thread % 4) + e] = (
+                                        total[4 * cg + 2 * h + e]
+                                        + (
+                                            total[4 * (cg + mix_rows // 8) + 2 * h + e]
+                                            + total[4 * (cg + mix_rows // 4) + 2 * h + e]
+                                        )
                                     )
 
         return main
@@ -305,23 +313,24 @@ def _prenorm_gemm_kernel(
 
 
 @T.macro
-def _share_splits(partial, sqr, part_s, t, tx, q, splits, parts):
-    # Thread tx sums part tx // q of the splits of mix tx % q, part p being splits
-    # [p * splits // parts, (p + 1) * splits // parts), and each of the first `parts`
+def _share_splits(partial, sqr, part_s, t, tx, mix_rows, splits, parts):
+    # Thread tx sums part tx // mix_rows of the splits of mix tx % mix_rows, part p being
+    # splits [p * splits // parts, (p + 1) * splits // parts), and each of the first `parts`
     # threads part tx of the squares. A part one split short reads its last split
     # again and adds it as zero, so no load waits on a branch. The splits are the
     # projection's output, so the wait for it comes first.
     T.pdl_sync()
-    if tx < parts * q:
-        lo = tx // q * splits // parts
-        hi = (tx // q + 1) * splits // parts
+    if tx < parts * mix_rows:
+        lo = tx // mix_rows * splits // parts
+        hi = (tx // mix_rows + 1) * splits // parts
         acc = T.alloc_var("float32")
         acc = 0.0
         for sp in T.unroll(-(-splits // parts)):
             acc += (
-                T.if_then_else(lo + sp < hi, 1.0, 0.0) * partial[T.min(lo + sp, hi - 1), t, tx % q]
+                T.if_then_else(lo + sp < hi, 1.0, 0.0)
+                * partial[T.min(lo + sp, hi - 1), t, tx % mix_rows]
             )
-        part_s[tx // q, tx % q] = acc
+        part_s[tx // mix_rows, tx % mix_rows] = acc
     if tx < parts:
         lo = tx * splits // parts
         hi = (tx + 1) * splits // parts
@@ -329,20 +338,7 @@ def _share_splits(partial, sqr, part_s, t, tx, q, splits, parts):
         acc = 0.0
         for sp in T.unroll(-(-splits // parts)):
             acc += T.if_then_else(lo + sp < hi, 1.0, 0.0) * sqr[T.min(lo + sp, hi - 1), t]
-        part_s[tx, q] = acc
-
-
-@T.macro
-def _split_mix(part_s, j, parts, q, k_total, rms_eps):
-    # Mix j of the token, from the parts the block summed.
-    whole = T.alloc_var("float32")
-    squares = T.alloc_var("float32")
-    whole = 0.0
-    squares = 0.0
-    for p in T.unroll(parts):
-        whole += part_s[p, j]
-        squares += part_s[p, q]
-    return whole * T.rsqrt(squares / k_total + rms_eps)
+        part_s[tx, mix_rows] = acc
 
 
 @T.macro
@@ -357,7 +353,7 @@ def _token_mixes(
     t,
     tx,
     n,
-    q,
+    mix_rows,
     splits,
     parts,
     k_total,
@@ -371,21 +367,33 @@ def _token_mixes(
 ):
     # The first warp of a mix block: its share of the splits, then the token's post and comb
     # mixes, Sinkhorn in the warp, rounded to mix_dtype.
-    _share_splits(partial, sqr, part_s, t, tx, q, splits, parts)
+    _share_splits(partial, sqr, part_s, t, tx, mix_rows, splits, parts)
     T.sync_threads(barrier_id=summed, arrive_count=threads)
     if tx < n:
+        post_sum = T.alloc_var("float32")
+        post_squares = T.alloc_var("float32")
+        post_sum = 0.0
+        post_squares = 0.0
+        for p in T.unroll(parts):
+            post_sum += part_s[p, n + tx]
+            post_squares += part_s[p, mix_rows]
         post_mix[t, tx] = T.cast(
             T.sigmoid(
-                _split_mix(part_s, n + tx, parts, q, k_total, rms_eps) * hc_scale[1]
-                + hc_base[n + tx]
+                post_sum * T.rsqrt(post_squares / k_total + rms_eps) * hc_scale[1] + hc_base[n + tx]
             )
             * hc_post_mult_value,
             mix_dtype,
         )
     lane = tx % (n * n)
+    comb_sum = T.alloc_var("float32")
+    comb_squares = T.alloc_var("float32")
+    comb_sum = 0.0
+    comb_squares = 0.0
+    for p in T.unroll(parts):
+        comb_sum += part_s[p, 2 * n + lane]
+        comb_squares += part_s[p, mix_rows]
     comb = _sinkhorn4(
-        _split_mix(part_s, 2 * n + lane, parts, q, k_total, rms_eps) * hc_scale[2]
-        + hc_base[2 * n + lane],
+        comb_sum * T.rsqrt(comb_squares / k_total + rms_eps) * hc_scale[2] + hc_base[2 * n + lane],
         sinkhorn_repeat,
         hc_sinkhorn_eps,
     )
@@ -409,7 +417,7 @@ def _weighted_streams(
     streams,
     c,
     block,
-    q,
+    mix_rows,
     splits,
     parts,
     rms_eps,
@@ -423,35 +431,35 @@ def _weighted_streams(
     # shares of the splits.
     pre = T.alloc_shared((n,), "float32")
     for b in T.Pipelined(c // block, num_stages=3):
-        xs = T.alloc_shared((streams, block), "bfloat16")
-        xl = T.alloc_fragment((streams, block), "float32")
-        T.copy(x[t, 0, b * block], xs)
+        x_s = T.alloc_shared((streams, block), "bfloat16")
+        x_frag = T.alloc_fragment((streams, block), "float32")
+        T.copy(x[t, 0, b * block], x_s)
         if b == 0:
-            _share_splits(partial, sqr, part_s, t, tx, q, splits, parts)
+            _share_splits(partial, sqr, part_s, t, tx, mix_rows, splits, parts)
             T.sync_threads(barrier_id=summed, arrive_count=threads)
             if tx < WARP_LANES + n:
-                i = tx - WARP_LANES
-                pre[i] = (
+                stream = tx - WARP_LANES
+                whole = T.alloc_var("float32")
+                squares = T.alloc_var("float32")
+                whole = 0.0
+                squares = 0.0
+                for p in T.unroll(parts):
+                    whole += part_s[p, stream]
+                    squares += part_s[p, mix_rows]
+                pre[stream] = (
                     T.sigmoid(
-                        _split_mix(part_s, i, parts, q, n * c, rms_eps) * hc_scale[0] + hc_base[i]
+                        whole * T.rsqrt(squares / (n * c) + rms_eps) * hc_scale[0] + hc_base[stream]
                     )
                     + hc_pre_eps
                 )
             T.sync_threads(barrier_id=weighed, arrive_count=threads - WARP_LANES)
-        T.copy(xs, xl)
+        T.copy(x_s, x_frag)
         part = T.alloc_fragment((block,), "float32")
         T.clear(part)
         for i in T.serial(n):
             for k in T.Parallel(block):
-                part[k] += pre[i] * xl[0 if streams == 1 else i, k]
+                part[k] += pre[i] * x_frag[0 if streams == 1 else i, k]
         T.copy(part, dst[dst_t, b * block])
-
-
-def _mix_block(q: int, splits: int) -> tuple[int, int]:
-    """A mix block's threads, a mix warp and two stream warps, and the parts it sums the
-    splits in, a thread each (part, mix) pair."""
-    threads = 3 * WARP_LANES
-    return threads, min(threads // q, splits)
 
 
 @target_cache(maxsize=32)
@@ -472,8 +480,10 @@ def _pre_mix_kernel(
     before the projection ends: once every projection block has started when the projection
     triggers it, else as the projection drains. Only the shares wait for the projection, and
     the two stream warps issue their first loads before summing theirs."""
-    q = n * n + 2 * n
-    threads, parts = _mix_block(q, splits)
+    mix_rows = n * n + 2 * n
+    # A mix warp and two stream warps; a thread sums each (part, mix) pair of the splits.
+    threads = 3 * WARP_LANES
+    parts = min(threads // mix_rows, splits)
     block = math.gcd(512, c)
     tokens = T.dynamic("tokens", "int64")
 
@@ -489,17 +499,17 @@ def _pre_mix_kernel(
         @T.prim_func
         def main(
             x: T.Tensor((tokens, streams, c), "bfloat16"),
-            partial: T.Tensor((splits, tokens, q), "float32"),
+            partial: T.Tensor((splits, tokens, mix_rows), "float32"),
             sqr: T.Tensor((splits, tokens), "float32"),
             hc_scale: T.Tensor((3,), "float32"),
-            hc_base: T.Tensor((q,), "float32"),
+            hc_base: T.Tensor((mix_rows,), "float32"),
             post_mix: T.Tensor((tokens, n), "float32"),
             comb_mix: T.Tensor((tokens, n * n), "float32"),
             layer_input: T.Tensor((tokens, c), "bfloat16"),
         ):
             with T.Kernel(tokens, threads=threads) as t:
                 tx = T.get_thread_binding()
-                part_s = T.alloc_shared((parts, q + 1), "float32")
+                part_s = T.alloc_shared((parts, mix_rows + 1), "float32")
                 # Every share is in ``part_s`` once all three warps arrive; the two stream warps
                 # then wait for the pre weights.
                 summed = 1
@@ -516,7 +526,7 @@ def _pre_mix_kernel(
                         t,
                         tx,
                         n,
-                        q,
+                        mix_rows,
                         splits,
                         parts,
                         n * c,
@@ -544,7 +554,7 @@ def _pre_mix_kernel(
                         streams,
                         c,
                         block,
-                        q,
+                        mix_rows,
                         splits,
                         parts,
                         rms_eps,
@@ -577,8 +587,9 @@ def _post_pre_mix_kernel(
     shared memory, sum its squares, a thread every 64th vector's in order, then the
     two warp sums in warp order, and scale it by the root and the weight, 16 bytes a load
     and a store."""
-    q = n * n + 2 * n
-    threads, parts = _mix_block(q, splits)
+    mix_rows = n * n + 2 * n
+    threads = 3 * WARP_LANES
+    parts = min(threads // mix_rows, splits)
     writers = threads - WARP_LANES
     block = math.gcd(512, c)
     vec = 8
@@ -599,10 +610,10 @@ def _post_pre_mix_kernel(
         @T.prim_func
         def main(
             x: T.Tensor((tokens, n, c), "bfloat16"),
-            partial: T.Tensor((splits, tokens, q), "float32"),
+            partial: T.Tensor((splits, tokens, mix_rows), "float32"),
             sqr: T.Tensor((splits, tokens), "float32"),
             hc_scale: T.Tensor((3,), "float32"),
-            hc_base: T.Tensor((q,), "float32"),
+            hc_base: T.Tensor((mix_rows,), "float32"),
             norm_weight: T.Tensor((c,), "bfloat16"),
             post_mix: T.Tensor((tokens, n), mix_dtype),
             comb_mix: T.Tensor((tokens, n * n), mix_dtype),
@@ -610,7 +621,7 @@ def _post_pre_mix_kernel(
         ):
             with T.Kernel(tokens, threads=threads) as t:
                 tx = T.get_thread_binding()
-                part_s = T.alloc_shared((parts, q + 1), "float32")
+                part_s = T.alloc_shared((parts, mix_rows + 1), "float32")
                 summed = 1
                 weighed = 2
                 normed = 3
@@ -626,7 +637,7 @@ def _post_pre_mix_kernel(
                         t,
                         tx,
                         n,
-                        q,
+                        mix_rows,
                         splits,
                         parts,
                         n * c,
@@ -656,7 +667,7 @@ def _post_pre_mix_kernel(
                         n,
                         c,
                         block,
-                        q,
+                        mix_rows,
                         splits,
                         parts,
                         rms_eps,
@@ -666,16 +677,16 @@ def _post_pre_mix_kernel(
                         threads,
                     )
                     T.sync_threads(barrier_id=normed, arrive_count=writers)
-                    # Thread u holds vectors k * writers + u of the staged row.
-                    u = tx - WARP_LANES
+                    # Thread ``writer`` holds vectors k * writers + writer of the staged row.
+                    writer = tx - WARP_LANES
                     held = T.alloc_local((vecs, vec), "bfloat16")
                     weight = T.alloc_local((vecs, vec), "bfloat16")
                     squares = T.alloc_local((1,), "float32")
                     for k in T.unroll(vecs):
                         for e in T.vectorized(vec):
-                            held[k, e] = row[0, (k * writers + u) * vec + e]
+                            held[k, e] = row[0, (k * writers + writer) * vec + e]
                         for e in T.vectorized(vec):
-                            weight[k, e] = norm_weight[(k * writers + u) * vec + e]
+                            weight[k, e] = norm_weight[(k * writers + writer) * vec + e]
                     squares[0] = 0.0
                     for k in T.unroll(vecs):
                         for e in T.unroll(vec):
@@ -683,8 +694,8 @@ def _post_pre_mix_kernel(
                                 held[k, e], "float32"
                             )
                     warp_reduce(squares, operator.add)
-                    if u % WARP_LANES == 0:
-                        warp_sum[u // WARP_LANES] = squares[0]
+                    if writer % WARP_LANES == 0:
+                        warp_sum[writer // WARP_LANES] = squares[0]
                     T.sync_threads(barrier_id=normed, arrive_count=writers)
                     squares[0] = warp_sum[0]
                     for v in T.unroll(1, writers // WARP_LANES):
@@ -699,7 +710,7 @@ def _post_pre_mix_kernel(
                                 "bfloat16",
                             )
                         for e in T.vectorized(vec):
-                            layer_input[t, (k * writers + u) * vec + e] = held[k, e]
+                            layer_input[t, (k * writers + writer) * vec + e] = held[k, e]
 
         return main
 
@@ -707,46 +718,49 @@ def _post_pre_mix_kernel(
 
 
 @T.macro
-def _put_slot(partial, b, t, j, value):
-    # A slot holds float32 bits; the store is relaxed, as the last block polls each slot.
-    T.atomic_store(partial[b, t, j], T.reinterpret(value, "int32"), memory_order="relaxed")
-
-
-@T.macro
-def _project_span(xb, f, xf, acc, sq, partial, b, w, lane, tokens, rows, lane_channels, q):
-    # Warp w's rows of fn times the lane's channels of each token, and the token's squares,
-    # summed over the warp and written to block b's partial slots.
+def _project_span(
+    x_lane,
+    fn_lane,
+    x_value,
+    acc,
+    squares,
+    partial,
+    b,
+    warp,
+    lane,
+    tokens,
+    rows,
+    lane_channels,
+    mix_rows,
+):
+    # The warp's rows of fn times the lane's channels of each token, and the token's squares,
+    # summed over the warp and written to block b's partial slots. A slot holds float32 bits;
+    # the stores are relaxed, as the last block polls each slot.
     for t in T.unroll(tokens):
-        sq[t] = 0.0
+        squares[t] = 0.0
         for r in T.unroll(rows):
             acc[t * rows + r] = 0.0
         for i in T.unroll(lane_channels):
-            xf[0] = T.cast(xb[t, i], "float32")
-            sq[t] += xf[0] * xf[0]
+            x_value[0] = T.cast(x_lane[t, i], "float32")
+            squares[t] += x_value[0] * x_value[0]
             for r in T.unroll(rows):
-                acc[t * rows + r] += xf[0] * f[r, i]
+                acc[t * rows + r] += x_value[0] * fn_lane[r, i]
     warp_reduce(acc, operator.add, count=tokens * rows)
-    warp_reduce(sq, operator.add, count=tokens)
+    warp_reduce(squares, operator.add, count=tokens)
     if lane == 0:
         for t in T.unroll(tokens):
             for r in T.unroll(rows):
-                _put_slot(partial, b, t, w * rows + r, acc[t * rows + r])
-            if w == 0:
-                _put_slot(partial, b, t, q, sq[t])
-
-
-@T.macro
-def _count_in(counter, blocks, memory_order):
-    # Count the block in; the block that counts last resets the counter for the next call.
-    # Returns whether this block is the last.
-    last = T.alloc_var("int32")
-    last = T.Cast(
-        "int32",
-        T.atomic_add(counter[0], 1, memory_order=memory_order, return_prev=True) == blocks - 1,
-    )
-    if last:
-        counter[0] = 0
-    return last
+                T.atomic_store(
+                    partial[b, t, warp * rows + r],
+                    T.reinterpret(acc[t * rows + r], "int32"),
+                    memory_order="relaxed",
+                )
+            if warp == 0:
+                T.atomic_store(
+                    partial[b, t, mix_rows],
+                    T.reinterpret(squares[t], "int32"),
+                    memory_order="relaxed",
+                )
 
 
 @T.macro
@@ -783,10 +797,10 @@ def _post_comb_mixes(
     consts,
     post_mix,
     comb_mix,
-    w,
+    warp,
     lane,
     n,
-    q,
+    mix_rows,
     width,
     parts,
     k_total,
@@ -796,59 +810,28 @@ def _post_comb_mixes(
     sinkhorn_repeat,
     mix_dtype,
 ):
-    # Warp w, one a token, writes the token's post mixes and runs Sinkhorn on its comb
+    # Warp ``warp``, one a token, writes the token's post mixes and runs Sinkhorn on its comb
     # logits, a lane an entry; consts holds the post and comb scales and the lane's biases.
-    j = lane % (n * n)
+    comb_index = lane % (n * n)
     total = T.alloc_var("float32")
     squares = T.alloc_var("float32")
     total = 0.0
     squares = 0.0
     for p in T.unroll(parts):
-        total += part_s[p, w * width + 2 * n + j]
-        squares += part_s[p, w * width + q]
+        total += part_s[p, warp * width + 2 * n + comb_index]
+        squares += part_s[p, warp * width + mix_rows]
     norm = T.rsqrt(squares / k_total + rms_eps)
     if lane < n:
         post = T.alloc_var("float32")
         post = 0.0
         for p in T.unroll(parts):
-            post += part_s[p, w * width + n + lane]
-        post_mix[w, lane] = T.cast(
+            post += part_s[p, warp * width + n + lane]
+        post_mix[warp, lane] = T.cast(
             T.sigmoid(post * norm * consts[0] + consts[2]) * hc_post_mult_value, mix_dtype
         )
     comb = _sinkhorn4(total * norm * consts[1] + consts[3], sinkhorn_repeat, hc_sinkhorn_eps)
     if lane < n * n:
-        comb_mix[w, j] = T.cast(comb, mix_dtype)
-
-
-@T.macro
-def _decode_consts(consts, hc_scale, hc_base, w, lane, n, tokens):
-    # A token warp's post and comb scales and its lane's biases, for _post_comb_mixes; the
-    # other warps' pre biases, then the pre scale, for _pre_weights.
-    if w < tokens:
-        consts[0] = hc_scale[1]
-        consts[1] = hc_scale[2]
-        consts[2] = hc_base[n + lane % n]
-        consts[3] = hc_base[2 * n + lane % (n * n)]
-    else:
-        consts[n] = hc_scale[0]
-        for i in T.unroll(n):
-            consts[i] = hc_base[i]
-
-
-@T.macro
-def _pre_weights(part_s, consts, mixes, t, n, q, width, parts, k_total, rms_eps, hc_pre_eps):
-    # Token t's pre weights into mixes[:n]; consts holds the pre biases, then the pre scale.
-    for i in T.unroll(n + 1):
-        mixes[i] = 0.0
-    for p in T.unroll(parts):
-        for i in T.unroll(n):
-            mixes[i] += part_s[p, t * width + i]
-        mixes[n] += part_s[p, t * width + q]
-    for i in T.unroll(n):
-        mixes[i] = (
-            T.sigmoid(mixes[i] * T.rsqrt(mixes[n] / k_total + rms_eps) * consts[n] + consts[i])
-            + hc_pre_eps
-        )
+        comb_mix[warp, comb_index] = T.cast(comb, mix_dtype)
 
 
 def _decode_shape(n: int, c: int, tokens: int) -> tuple[int, int, int, int, int, int]:
@@ -856,23 +839,30 @@ def _decode_shape(n: int, c: int, tokens: int) -> tuple[int, int, int, int, int,
     *tokens* tokens: its blocks, the rows of ``fn`` a warp multiplies, the channels a lane
     takes, the slots a token's sums take, the shares the last block sums each in and the
     blocks a share takes."""
-    q = n * n + 2 * n
+    mix_rows = n * n + 2 * n
     k_total = n * c
     blocks = k_total // _DECODE_SPAN
     threads = _DECODE_WARPS * WARP_LANES
-    width = q + 1
+    width = mix_rows + 1
     sums = tokens * width
     parts = 1
     while 2 * parts * sums <= threads and blocks % (2 * parts) == 0:
         parts *= 2
-    if k_total % _DECODE_SPAN or q % _DECODE_WARPS:
+    if k_total % _DECODE_SPAN or mix_rows % _DECODE_WARPS:
         raise ValueError(
-            f"n * c = {k_total} must split into {_DECODE_SPAN}-channel blocks and the {q} rows "
-            f"over {_DECODE_WARPS} warps"
+            f"n * c = {k_total} must split into {_DECODE_SPAN}-channel blocks and the "
+            f"{mix_rows} rows over {_DECODE_WARPS} warps"
         )
     if sums > threads:
         raise ValueError(f"tokens = {tokens} needs a thread for each of its {sums} sums")
-    return blocks, q // _DECODE_WARPS, _DECODE_SPAN // WARP_LANES, width, parts, blocks // parts
+    return (
+        blocks,
+        mix_rows // _DECODE_WARPS,
+        _DECODE_SPAN // WARP_LANES,
+        width,
+        parts,
+        blocks // parts,
+    )
 
 
 @target_cache(maxsize=32)
@@ -898,7 +888,7 @@ def _pre_decode_kernel(
     arrives and writes the weighted sum, 16 bytes a store. ``partial`` holds float32 bits and
     must hold ``_EMPTY_SLOT`` and ``counter`` zero, as each launch leaves them.
     """
-    q = n * n + 2 * n
+    mix_rows = n * n + 2 * n
     k_total = n * c
     blocks, rows, lane_channels, width, parts, share = _decode_shape(n, c, tokens)
     threads = _DECODE_WARPS * WARP_LANES
@@ -921,9 +911,9 @@ def _pre_decode_kernel(
         @T.prim_func
         def main(
             x: T.Tensor((tokens, streams * c), "bfloat16"),
-            fn: T.Tensor((q, k_total), "float32"),
+            fn: T.Tensor((mix_rows, k_total), "float32"),
             hc_scale: T.Tensor((3,), "float32"),
-            hc_base: T.Tensor((q,), "float32"),
+            hc_base: T.Tensor((mix_rows,), "float32"),
             partial: T.Tensor((blocks, tokens, width), "int32"),
             counter: T.Tensor((1,), "int32"),
             post_mix: T.Tensor((tokens, n), "float32"),
@@ -932,16 +922,16 @@ def _pre_decode_kernel(
         ):
             with T.Kernel(blocks, threads=threads) as b:
                 tx = T.get_thread_binding()
-                w = tx // WARP_LANES
+                warp = tx // WARP_LANES
                 lane = tx % WARP_LANES
-                f = T.alloc_local((rows, lane_channels), "float32")
-                xb = T.alloc_local((tokens, lane_channels), "bfloat16")
-                xf = T.alloc_local((1,), "float32")
+                fn_lane = T.alloc_local((rows, lane_channels), "float32")
+                x_lane = T.alloc_local((tokens, lane_channels), "bfloat16")
+                x_value = T.alloc_local((1,), "float32")
                 acc = T.alloc_local((tokens * rows,), "float32")
-                sq = T.alloc_local((tokens,), "float32")
+                token_squares = T.alloc_local((tokens,), "float32")
                 consts = T.alloc_local((n + 1,), "float32")
                 mixes = T.alloc_local((n + 1,), "float32")
-                xs = T.alloc_local((tokens, vecs, streams, vec), "bfloat16")
+                streams_in = T.alloc_local((tokens, vecs, streams, vec), "bfloat16")
                 out = T.alloc_local((vec,), "float32")
                 part_s = T.alloc_shared((parts, sums), "float32")
                 arrived = T.alloc_var("int32")
@@ -949,40 +939,68 @@ def _pre_decode_kernel(
                 ch = b * _DECODE_SPAN + lane_channels * lane
                 for r in T.unroll(rows):
                     for i in T.vectorized(lane_channels):
-                        f[r, i] = fn[w * rows + r, ch + i]
-                _decode_consts(consts, hc_scale, hc_base, w, lane, n, tokens)
+                        fn_lane[r, i] = fn[warp * rows + r, ch + i]
+                # A token warp's post and comb scales and its lane's biases; the other warps'
+                # pre biases, then the pre scale.
+                if warp < tokens:
+                    consts[0] = hc_scale[1]
+                    consts[1] = hc_scale[2]
+                    consts[2] = hc_base[n + lane % n]
+                    consts[3] = hc_base[2 * n + lane % (n * n)]
+                else:
+                    consts[n] = hc_scale[0]
+                    for i in T.unroll(n):
+                        consts[i] = hc_base[i]
                 for t in T.unroll(tokens):
                     for i in T.vectorized(lane_channels):
-                        xb[t, i] = x[t, ch % c + i] if streams == 1 else x[t, ch + i]
+                        x_lane[t, i] = x[t, ch % c + i] if streams == 1 else x[t, ch + i]
                 _project_span(
-                    xb, f, xf, acc, sq, partial, b, w, lane, tokens, rows, lane_channels, q
+                    x_lane,
+                    fn_lane,
+                    x_value,
+                    acc,
+                    token_squares,
+                    partial,
+                    b,
+                    warp,
+                    lane,
+                    tokens,
+                    rows,
+                    lane_channels,
+                    mix_rows,
                 )
                 # The add is relaxed: a slot written before it may not show yet, so the last
                 # block polls each slot.
                 arrived = 0
                 if tx == 0:
-                    arrived = _count_in(counter, blocks, None)
+                    last = T.alloc_var("int32")
+                    last = T.Cast(
+                        "int32", T.atomic_add(counter[0], 1, return_prev=True) == blocks - 1
+                    )
+                    if last:
+                        counter[0] = 0
+                    arrived = last
                 if T.syncthreads_or(arrived):
                     if tx >= writers:
                         for t in T.unroll(tokens):
                             for v in T.unroll(vecs):
-                                k = (tx - writers + v * writers) * vec
-                                if not tail or k < c:
+                                channel = (tx - writers + v * writers) * vec
+                                if not tail or channel < c:
                                     for s in T.unroll(streams):
                                         for e in T.vectorized(vec):
-                                            xs[t, v, s, e] = x[t, s * c + k + e]
+                                            streams_in[t, v, s, e] = x[t, s * c + channel + e]
                     _take_partials(partial, part_s, bits, tx, parts, sums, share, width)
                     T.sync_threads()
-                    if w < tokens:
+                    if warp < tokens:
                         _post_comb_mixes(
                             part_s,
                             consts,
                             post_mix,
                             comb_mix,
-                            w,
+                            warp,
                             lane,
                             n,
-                            q,
+                            mix_rows,
                             width,
                             parts,
                             k_total,
@@ -994,30 +1012,34 @@ def _pre_decode_kernel(
                         )
                     elif tx >= writers:
                         for t in T.unroll(tokens):
-                            _pre_weights(
-                                part_s,
-                                consts,
-                                mixes,
-                                t,
-                                n,
-                                q,
-                                width,
-                                parts,
-                                k_total,
-                                rms_eps,
-                                hc_pre_eps,
-                            )
+                            # Token t's pre weights into mixes[:n]; consts holds the pre
+                            # biases, then the pre scale.
+                            for i in T.unroll(n + 1):
+                                mixes[i] = 0.0
+                            for p in T.unroll(parts):
+                                for i in T.unroll(n):
+                                    mixes[i] += part_s[p, t * width + i]
+                                mixes[n] += part_s[p, t * width + mix_rows]
+                            for i in T.unroll(n):
+                                mixes[i] = (
+                                    T.sigmoid(
+                                        mixes[i] * T.rsqrt(mixes[n] / k_total + rms_eps) * consts[n]
+                                        + consts[i]
+                                    )
+                                    + hc_pre_eps
+                                )
                             for v in T.unroll(vecs):
-                                k = (tx - writers + v * writers) * vec
-                                if not tail or k < c:
+                                channel = (tx - writers + v * writers) * vec
+                                if not tail or channel < c:
                                     for e in T.unroll(vec):
                                         out[e] = 0.0
                                         for i in T.unroll(n):
                                             out[e] += mixes[i] * T.cast(
-                                                xs[t, v, 0 if streams == 1 else i, e], "float32"
+                                                streams_in[t, v, 0 if streams == 1 else i, e],
+                                                "float32",
                                             )
                                     for e in T.vectorized(vec):
-                                        layer_input[t, k + e] = out[e]
+                                        layer_input[t, channel + e] = out[e]
 
         return main
 
@@ -1052,7 +1074,7 @@ def _post_pre_decode_kernel(
     program's order. ``partial`` holds float32 bits and must hold ``_EMPTY_SLOT`` and
     ``counter`` zero, as each launch leaves them.
     """
-    q = n * n + 2 * n
+    mix_rows = n * n + 2 * n
     k_total = n * c
     blocks, rows, lane_channels, width, parts, share = _decode_shape(n, c, tokens)
     threads = _DECODE_WARPS * WARP_LANES
@@ -1081,9 +1103,9 @@ def _post_pre_decode_kernel(
             residual: T.Tensor((tokens, n * c), "bfloat16"),
             post_layer_mix: T.Tensor((tokens, n), mix_dtype),
             comb_res_mix: T.Tensor((tokens, n * n), mix_dtype),
-            fn: T.Tensor((q, k_total), "float32"),
+            fn: T.Tensor((mix_rows, k_total), "float32"),
             hc_scale: T.Tensor((3,), "float32"),
-            hc_base: T.Tensor((q,), "float32"),
+            hc_base: T.Tensor((mix_rows,), "float32"),
             norm_weight: T.Tensor((c,), "bfloat16"),
             partial: T.Tensor((blocks, tokens, width), "int32"),
             counter: T.Tensor((1,), "int32"),
@@ -1094,16 +1116,16 @@ def _post_pre_decode_kernel(
         ):
             with T.Kernel(blocks, threads=threads) as b:
                 tx = T.get_thread_binding()
-                w = tx // WARP_LANES
+                warp = tx // WARP_LANES
                 lane = tx % WARP_LANES
-                f = T.alloc_local((rows, lane_channels), "float32")
-                xo = T.alloc_local((tokens, lane_channels), "bfloat16")
-                ho = T.alloc_local((tokens, n, lane_channels), "bfloat16")
+                fn_lane = T.alloc_local((rows, lane_channels), "float32")
+                block_out = T.alloc_local((tokens, lane_channels), "bfloat16")
+                old_streams = T.alloc_local((tokens, n, lane_channels), "bfloat16")
                 mix_in = T.alloc_local((tokens, n + 1), "float32")
-                xb = T.alloc_local((tokens, lane_channels), "bfloat16")
-                xf = T.alloc_local((1,), "float32")
+                x_lane = T.alloc_local((tokens, lane_channels), "bfloat16")
+                x_value = T.alloc_local((1,), "float32")
                 acc = T.alloc_local((tokens * rows,), "float32")
-                sq = T.alloc_local((tokens,), "float32")
+                token_squares = T.alloc_local((tokens,), "float32")
                 consts = T.alloc_local((n + 1,), "float32")
                 mixes = T.alloc_local((n + 1,), "float32")
                 streams_in = T.alloc_local((tokens, n, stand_ins * held_n), "bfloat16")
@@ -1122,44 +1144,76 @@ def _post_pre_decode_kernel(
                 k0 = ch % c
                 for r in T.unroll(rows):
                     for i in T.vectorized(lane_channels):
-                        f[r, i] = fn[w * rows + r, ch + i]
+                        fn_lane[r, i] = fn[warp * rows + r, ch + i]
                 for t in T.unroll(tokens):
                     mix_in[t, 0] = T.cast(post_layer_mix[t, j_out], "float32")
                     for i in T.unroll(n):
                         mix_in[t, 1 + i] = T.cast(comb_res_mix[t, i * n + j_out], "float32")
                     for i in T.vectorized(lane_channels):
-                        xo[t, i] = x[t, k0 + i]
+                        block_out[t, i] = x[t, k0 + i]
                     for s in T.unroll(n):
                         for i in T.vectorized(lane_channels):
-                            ho[t, s, i] = residual[t, s * c + k0 + i]
-                _decode_consts(consts, hc_scale, hc_base, w, lane, n, tokens)
+                            old_streams[t, s, i] = residual[t, s * c + k0 + i]
+                # A token warp's post and comb scales and its lane's biases; the other warps'
+                # pre biases, then the pre scale.
+                if warp < tokens:
+                    consts[0] = hc_scale[1]
+                    consts[1] = hc_scale[2]
+                    consts[2] = hc_base[n + lane % n]
+                    consts[3] = hc_base[2 * n + lane % (n * n)]
+                else:
+                    consts[n] = hc_scale[0]
+                    for i in T.unroll(n):
+                        consts[i] = hc_base[i]
                 # HyperConnectionPostFwdOp's chain: post times x, then each stream's product
                 # added in stream order, rounded once.
                 for t in T.unroll(tokens):
                     for i in T.unroll(lane_channels):
                         mixed = T.alloc_var("float32")
-                        mixed = mix_in[t, 0] * T.cast(xo[t, i], "float32")
+                        mixed = mix_in[t, 0] * T.cast(block_out[t, i], "float32")
                         for s in T.unroll(n):
-                            mixed = mixed + mix_in[t, 1 + s] * T.cast(ho[t, s, i], "float32")
-                        xb[t, i] = T.cast(mixed, "bfloat16")
-                if w == 0:
+                            mixed = mixed + mix_in[t, 1 + s] * T.cast(
+                                old_streams[t, s, i], "float32"
+                            )
+                        x_lane[t, i] = T.cast(mixed, "bfloat16")
+                if warp == 0:
                     for t in T.unroll(tokens):
                         for i in T.vectorized(lane_channels):
-                            residual_out[t, ch + i] = xb[t, i]
+                            residual_out[t, ch + i] = x_lane[t, i]
                     # The lanes' stores precede lane 0's release below.
                     T.sync_warp()
                 _project_span(
-                    xb, f, xf, acc, sq, partial, b, w, lane, tokens, rows, lane_channels, q
+                    x_lane,
+                    fn_lane,
+                    x_value,
+                    acc,
+                    token_squares,
+                    partial,
+                    b,
+                    warp,
+                    lane,
+                    tokens,
+                    rows,
+                    lane_channels,
+                    mix_rows,
                 )
                 # The release publishes the block's new streams to the last block, whose
                 # acquire the barrier below extends to its threads. The partial slots it
                 # polls are relaxed atomics that need no ordering.
                 arrived = 0
                 if tx == 0:
-                    arrived = _count_in(counter, blocks, "acq_rel")
+                    last = T.alloc_var("int32")
+                    last = T.Cast(
+                        "int32",
+                        T.atomic_add(counter[0], 1, memory_order="acq_rel", return_prev=True)
+                        == blocks - 1,
+                    )
+                    if last:
+                        counter[0] = 0
+                    arrived = last
                 if T.syncthreads_or(arrived):
                     if tx >= writers:
-                        u = tx - writers
+                        writer = tx - writers
                         for t in T.unroll(tokens):
                             for h in T.unroll(stand_ins):
                                 for k in T.unroll(steps):
@@ -1169,7 +1223,8 @@ def _post_pre_decode_kernel(
                                                 residual_out[
                                                     t,
                                                     s * c
-                                                    + (k * norm_threads + u + h * writers) * vec
+                                                    + (k * norm_threads + writer + h * writers)
+                                                    * vec
                                                     + e,
                                                 ]
                                             )
@@ -1177,20 +1232,20 @@ def _post_pre_decode_kernel(
                             for k in T.unroll(steps):
                                 for e in T.vectorized(vec):
                                     scale[h * held_n + k * vec + e] = norm_weight[
-                                        (k * norm_threads + u + h * writers) * vec + e
+                                        (k * norm_threads + writer + h * writers) * vec + e
                                     ]
                     _take_partials(partial, part_s, bits, tx, parts, sums, share, width)
                     T.sync_threads()
-                    if w < tokens:
+                    if warp < tokens:
                         _post_comb_mixes(
                             part_s,
                             consts,
                             post_mix,
                             comb_mix,
-                            w,
+                            warp,
                             lane,
                             n,
-                            q,
+                            mix_rows,
                             width,
                             parts,
                             k_total,
@@ -1201,21 +1256,24 @@ def _post_pre_decode_kernel(
                             mix_dtype,
                         )
                     elif tx >= writers:
-                        u = tx - writers
+                        writer = tx - writers
                         for t in T.unroll(tokens):
-                            _pre_weights(
-                                part_s,
-                                consts,
-                                mixes,
-                                t,
-                                n,
-                                q,
-                                width,
-                                parts,
-                                k_total,
-                                rms_eps,
-                                hc_pre_eps,
-                            )
+                            # Token t's pre weights into mixes[:n]; consts holds the pre
+                            # biases, then the pre scale.
+                            for i in T.unroll(n + 1):
+                                mixes[i] = 0.0
+                            for p in T.unroll(parts):
+                                for i in T.unroll(n):
+                                    mixes[i] += part_s[p, t * width + i]
+                                mixes[n] += part_s[p, t * width + mix_rows]
+                            for i in T.unroll(n):
+                                mixes[i] = (
+                                    T.sigmoid(
+                                        mixes[i] * T.rsqrt(mixes[n] / k_total + rms_eps) * consts[n]
+                                        + consts[i]
+                                    )
+                                    + hc_pre_eps
+                                )
                             for h in T.unroll(stand_ins):
                                 base = (t * stand_ins + h) * held_n
                                 for e in T.unroll(held_n):
@@ -1235,16 +1293,17 @@ def _post_pre_decode_kernel(
                                     squares[t * stand_ins + h] += widened_square(
                                         held, base // 2 + p, 1, "bfloat16"
                                     )
-                        # Thread u + h * writers of the held row is in warp u // 32 + 4 * h.
+                        # Thread writer + h * writers of the held row is in warp
+                        # writer // 32 + 4 * h.
                         warp_reduce(
                             squares, operator.add, count=tokens * stand_ins, high_first=True
                         )
                         if lane == 0:
                             for t in T.unroll(tokens):
                                 for h in T.unroll(stand_ins):
-                                    warp_sum[t, u // WARP_LANES + h * (writers // WARP_LANES)] = (
-                                        squares[t * stand_ins + h]
-                                    )
+                                    warp_sum[
+                                        t, writer // WARP_LANES + h * (writers // WARP_LANES)
+                                    ] = squares[t * stand_ins + h]
                         T.sync_threads(barrier_id=1, arrive_count=writers)
                         for t in T.unroll(tokens):
                             rrms[0] = warp_sum[t, 0]
@@ -1278,7 +1337,7 @@ def _post_pre_decode_kernel(
                                 for k in T.unroll(steps):
                                     for e in T.vectorized(vec):
                                         layer_input[
-                                            t, (k * norm_threads + u + h * writers) * vec + e
+                                            t, (k * norm_threads + writer + h * writers) * vec + e
                                         ] = out[h * held_n + k * vec + e]
 
         return main
@@ -1310,14 +1369,13 @@ def projection_launch(
     tokens launches with on a device of *sm_count* SMs and *smem_budget* bytes a block;
     *tokens* is positive. A call within one WGMMA's rows triggers: it is short enough that the
     mix launch's start shows."""
-    # A call within one WGMMA's rows would leave a second warpgroup idle; its splits run a few
-    # steps, which four slots cover, and six cover a 128-token tile's load latency.
+    # A call within one WGMMA's rows would leave a second warpgroup idle.
     small = tokens <= WGMMA_ROWS
     block_m, num_stages = (WGMMA_ROWS, 4) if small else (2 * WGMMA_ROWS, 6)
     # A device whose blocks take less shared memory runs fewer slots; the kernel's refusal saw
     # that the fewest fit.
-    q = n * n + 2 * n
-    while _projection_smem(block_m, num_stages, q) > smem_budget:
+    mix_rows = n * n + 2 * n
+    while _projection_smem(block_m, num_stages, mix_rows) > smem_budget:
         num_stages -= 1
     # The splits fill the SMs the token tiles leave. The projection lasts as long as its
     # longest split, and of the counts with that longest split the fewest leave the mix launch
@@ -1347,9 +1405,8 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
     # before is consumed. ``refusal`` refuses a device that cannot hold them; ``_launch``
     # lowers the ring to what the device holds.
     _MIN_STAGES = 2
-    # The one-launch program's writer threads keep every token's streams in registers and
-    # its last block runs one warp per token, so its cost grows with the tokens; it serves
-    # decode's one or two, and longer calls take the projection program.
+    # The one-launch program keeps every token's streams in registers and runs one warp per
+    # token, so it serves decode's one or two tokens.
     _DECODE_TOKENS = 2
 
     @classmethod

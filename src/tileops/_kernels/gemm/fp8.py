@@ -32,27 +32,14 @@ __all__ = ["GEMMFP8BlockScaleKernel", "GEMMFP8TensorScaleKernel"]
 class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
     """Shared body of the two FP8 GEMM kernels; ``BLOCK_SCALED`` picks the scale grid.
 
-    Takes :func:`_gemm_fp8_ws_kernel`, or :func:`_gemm_fp8_kernel` on a call
-    :meth:`_ws_refusal` rejects.
+    Takes :func:`_gemm_fp8_ws_kernel`, or :func:`_gemm_fp8_kernel` on a call whose
+    ``ws_refusal`` is set.
     """
 
     supported_archs: list[int] = [89, 90]
 
     # Whether this kernel reads block128 scale grids rather than per-tensor scalars.
     BLOCK_SCALED = False
-
-    @staticmethod
-    def _ws_refusal(m: int, n: int, k: int, dtype: torch.dtype, arch: int) -> str | None:
-        """Why the warp-specialized variant cannot serve this call, or ``None``.
-
-        It loads through TMA, and its epilogue releases a ring slot the mainloop
-        named, so it needs at least one K-tile. The fallback carries neither.
-        """
-        if arch != 90:
-            return f"TMA and WGMMA are SM90 instructions, the device is sm{arch}"
-        if k == 0:
-            return "the warp-specialized mainloop has no K-tile to run at k=0"
-        return tma_misalignment(m, n, k, dtype, trans_a=False, trans_b=True)
 
     @classmethod
     def entry_for(cls, call: GEMMFP8Call) -> Entry:
@@ -95,7 +82,16 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
         self.dtype = dtype
         self.out_dtype = out_dtype
         self.sm_count = self.build_target.sm_count
-        self.ws_refusal = self._ws_refusal(m, n, k, dtype, self.build_target.arch)
+        # Why the warp-specialized variant cannot serve this call, or ``None``. It loads
+        # through TMA, and its epilogue releases a ring slot the mainloop named, so it
+        # needs at least one K-tile.
+        arch = self.build_target.arch
+        if arch != 90:
+            self.ws_refusal = f"TMA and WGMMA are SM90 instructions, the device is sm{arch}"
+        elif k == 0:
+            self.ws_refusal = "the warp-specialized mainloop has no K-tile to run at k=0"
+        else:
+            self.ws_refusal = tma_misalignment(m, n, k, dtype, trans_a=False, trans_b=True)
         self.init_config()
 
     def _split_k_launcher(self, has_bias: bool, split_k: int, tile_config: dict) -> Callable:
@@ -221,16 +217,6 @@ class GEMMFP8BlockScaleKernel(_GEMMFP8Kernel):
         return super().refusal(call)
 
 
-def _fp8_scale_shapes(
-    m: int, n: int, k: int, block_scaled: bool, b_scale_rows: int
-) -> tuple[tuple[int, int], tuple[int, int]]:
-    """The shapes of ``scale_a`` and ``scale_b``: block128 grids, or one scalar each."""
-    if not block_scaled:
-        return (1, 1), (1, 1)
-    scale_k = -(-k // QUANT_SCALE_BLOCK)
-    return (m, scale_k), (-(-n // b_scale_rows), scale_k)
-
-
 @target_cache(maxsize=32)
 def _fp8_ws_splitk_pair(
     m: int,
@@ -299,7 +285,9 @@ def _gemm_fp8_kernel(
     ) -> Callable:
         if block_scaled and QUANT_SCALE_BLOCK % block_k:
             raise ValueError(f"block_k must divide {QUANT_SCALE_BLOCK} for block128 scaling")
-        scale_a_shape, scale_b_shape = _fp8_scale_shapes(m, n, k, block_scaled, b_scale_rows)
+        scale_k = -(-k // QUANT_SCALE_BLOCK)
+        scale_a_shape = (m, scale_k) if block_scaled else (1, 1)
+        scale_b_shape = (-(-n // b_scale_rows), scale_k) if block_scaled else (1, 1)
 
         def _epilogue(acc, scale_a, scale_b, bias, col):
             """One output: the per-tensor scales applied, then the bias added."""
@@ -317,8 +305,6 @@ def _gemm_fp8_kernel(
                 c_local = T.alloc_fragment((block_m, block_n), accum_dtype)
                 partial = T.alloc_fragment((block_m, block_n), accum_dtype)
                 if block_scaled:
-                    # Reuse each row/column scale across the complete output tile instead
-                    # of reloading it for every scaled partial element.
                     scale_a_local = T.alloc_fragment((block_m,), accum_dtype)
                     scale_b_local = T.alloc_fragment((block_n,), accum_dtype)
 
@@ -427,7 +413,7 @@ def _fp8_ws_stage(
     sb_stage,
     ab_full,
     slot,
-    kb,
+    k_block,
     m_start,
     n_start,
     *,
@@ -452,7 +438,7 @@ def _fp8_ws_stage(
         b_smem,
         ab_full,
         slot,
-        kb,
+        k_block,
         m_start,
         n_start,
         top_rows=WGMMA_ROWS,
@@ -463,9 +449,9 @@ def _fp8_ws_stage(
     )
     if block_scaled:
         for i in T.Parallel(block_m):
-            sa_stage[slot, i] = scale_a[T.min(m_start + i, m - 1), kb]
+            sa_stage[slot, i] = scale_a[T.min(m_start + i, m - 1), k_block]
         for j in T.Parallel(block_n):
-            sb_stage[slot, j] = scale_b[T.min(n_start + j, n - 1) // b_scale_rows, kb]
+            sb_stage[slot, j] = scale_b[T.min(n_start + j, n - 1) // b_scale_rows, k_block]
         T.fence_proxy_async()
     T.barrier_arrive(ab_full[slot])
 
@@ -480,8 +466,8 @@ def _fp8_ws_scaled_step(
     ab_empty,
     acc,
     part,
-    sa_f,
-    sb_f,
+    scale_a_frag,
+    scale_b_frag,
     slot,
     phase,
     *,
@@ -500,11 +486,11 @@ def _fp8_ws_scaled_step(
         policy=T.GemmWarpPolicy.FullRow,
         clear_accum=True,
     )
-    T.copy(sa_stage[slot, row_base : row_base + WGMMA_ROWS], sa_f)
-    T.copy(sb_stage[slot, :], sb_f)
+    T.copy(sa_stage[slot, row_base : row_base + WGMMA_ROWS], scale_a_frag)
+    T.copy(sb_stage[slot, :], scale_b_frag)
     T.wait_wgmma(0)
     for i, j in T.Parallel(WGMMA_ROWS, block_n):
-        acc[i, j] += part[i, j] * sa_f[i] * sb_f[j]
+        acc[i, j] += part[i, j] * scale_a_frag[i] * scale_b_frag[j]
     T.barrier_arrive(ab_empty[slot])
 
 
@@ -540,14 +526,6 @@ def _fp8_ws_plain_step(
     prev[0] = slot
 
 
-@T.macro
-def _fp8_ws_plain_drain(ab_empty, acc, prev, scale_a, scale_b, *, num_regs: int, block_n: int):
-    """Close a per-tensor consumer's mainloop and apply the two scalars."""
-    ws_mma_drain(ab_empty, acc, prev, num_regs=num_regs)
-    for i, j in T.Parallel(WGMMA_ROWS, block_n):
-        acc[i, j] *= scale_a[0, 0] * scale_b[0, 0]
-
-
 @target_cache(maxsize=32)
 def _gemm_fp8_ws_kernel(
     m: int,
@@ -571,7 +549,9 @@ def _gemm_fp8_ws_kernel(
     accum_dtype = "float"
     # One consumer warpgroup's rows; the K tile is the block128 scale grid's.
     half_m, block_k = WGMMA_ROWS, QUANT_SCALE_BLOCK
-    scale_a_shape, scale_b_shape = _fp8_scale_shapes(m, n, k, block_scaled, b_scale_rows)
+    scale_k = -(-k // QUANT_SCALE_BLOCK)
+    scale_a_shape = (m, scale_k) if block_scaled else (1, 1)
+    scale_b_shape = (-(-n // b_scale_rows), scale_k) if block_scaled else (1, 1)
 
     @tilelang.jit(
         out_idx=[-1],
@@ -600,7 +580,7 @@ def _gemm_fp8_ws_kernel(
                 buf, half_m, block_n, block_k, T.float8_e4m3fn, T.float32, first_thread
             )
 
-        nr = (half_m * block_n) // WARPGROUP_THREADS
+        num_regs = (half_m * block_n) // WARPGROUP_THREADS
         num_pid_m = -(-m // block_m)
         num_pid_n = -(-n // block_n)
         total_tiles = num_pid_m * num_pid_n
@@ -618,12 +598,12 @@ def _gemm_fp8_ws_kernel(
             a_smem,
             acc,
             part,
-            sa,
-            sb,
+            scale_a_frag,
+            scale_b_frag,
             out,
             c_smem,
             prev,
-            gi: T.Ref,
+            k_step: T.Ref,
             c,
             bias,
             scale_a,
@@ -633,8 +613,8 @@ def _gemm_fp8_ws_kernel(
             sb_stage,
             ab_full,
             ab_empty,
-            mt,
-            nt,
+            tile_m,
+            tile_n,
             pid,
         ):
             """Consumer warpgroup *wg*: the ``half_m`` rows from ``wg * half_m`` of each tile."""
@@ -644,14 +624,14 @@ def _gemm_fp8_ws_kernel(
                 if flat_id < total_tiles:
                     grouped_tile_id(
                         flat_id,
-                        mt,
-                        nt,
+                        tile_m,
+                        tile_n,
                         group_size_m=group_size_m,
                         num_pid_m=num_pid_m,
                         num_pid_n=num_pid_n,
                     )
-                    m_start = mt[0] * block_m + half_m if wg else mt[0] * block_m
-                    n_start = nt[0] * block_n
+                    m_start = tile_m[0] * block_m + half_m if wg else tile_m[0] * block_m
+                    n_start = tile_n[0] * block_n
                     # The second consumer of a tile ending inside the first's rows holds none.
                     rows = (
                         T.max(T.int32(0), T.min(T.int32(half_m), T.int32(m) - m_start))
@@ -662,7 +642,7 @@ def _gemm_fp8_ws_kernel(
                     if block_scaled:
                         T.clear(acc)
                         for _ki in T.Pipelined(k_iters, num_stages=0):
-                            slot = gi % num_stages
+                            slot = k_step % num_stages
                             _fp8_ws_scaled_step(
                                 a_smem,
                                 b_smem,
@@ -672,17 +652,17 @@ def _gemm_fp8_ws_kernel(
                                 ab_empty,
                                 acc,
                                 part,
-                                sa,
-                                sb,
+                                scale_a_frag,
+                                scale_b_frag,
                                 slot,
-                                (gi // num_stages) & 1,
+                                (k_step // num_stages) & 1,
                                 row_base=wg * half_m,
                                 block_n=block_n,
                             )
-                            gi = gi + 1
+                            k_step = k_step + 1
                     else:
                         for ki in T.Pipelined(k_iters, num_stages=0):
-                            slot = gi % num_stages
+                            slot = k_step % num_stages
                             _fp8_ws_plain_step(
                                 a_smem,
                                 b_smem,
@@ -691,20 +671,14 @@ def _gemm_fp8_ws_kernel(
                                 acc,
                                 prev,
                                 slot,
-                                (gi // num_stages) & 1,
+                                (k_step // num_stages) & 1,
                                 ki,
                                 native_n=native_n,
                             )
-                            gi = gi + 1
-                        _fp8_ws_plain_drain(
-                            ab_empty,
-                            acc,
-                            prev,
-                            scale_a,
-                            scale_b,
-                            num_regs=nr,
-                            block_n=block_n,
-                        )
+                            k_step = k_step + 1
+                        ws_mma_drain(ab_empty, acc, prev, num_regs=num_regs)
+                        for i, j in T.Parallel(WGMMA_ROWS, block_n):
+                            acc[i, j] *= scale_a[0, 0] * scale_b[0, 0]
                     if has_bias:
                         for i, j in T.Parallel(half_m, block_n):
                             out[i, j] = T.cast(
@@ -757,10 +731,10 @@ def _gemm_fp8_ws_kernel(
                 part_1 = T.alloc_fragment((half_m, block_n), accum_dtype)
                 out_0 = T.alloc_fragment((half_m, block_n), out_dtype)
                 out_1 = T.alloc_fragment((half_m, block_n), out_dtype)
-                sa_0 = T.alloc_fragment((half_m,), accum_dtype)
-                sa_1 = T.alloc_fragment((half_m,), accum_dtype)
-                sb_0 = T.alloc_fragment((block_n,), accum_dtype)
-                sb_1 = T.alloc_fragment((block_n,), accum_dtype)
+                scale_a_frag_0 = T.alloc_fragment((half_m,), accum_dtype)
+                scale_a_frag_1 = T.alloc_fragment((half_m,), accum_dtype)
+                scale_b_frag_0 = T.alloc_fragment((block_n,), accum_dtype)
+                scale_b_frag_1 = T.alloc_fragment((block_n,), accum_dtype)
 
                 layouts = {
                     a_top: tilelang.layout.make_swizzled_layout(a_top),
@@ -782,13 +756,13 @@ def _gemm_fp8_ws_kernel(
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
                 ab_empty = T.alloc_barrier([WARPGROUP_THREADS * consumers] * num_stages)
 
-                gi_prod = T.alloc_var("int32", init=0)
-                gi_cons_0 = T.alloc_var("int32", init=0)
-                gi_cons_1 = T.alloc_var("int32", init=0)
-                ps0 = T.alloc_local((1,), "int32")
-                ps1 = T.alloc_local((1,), "int32")
-                mt = T.alloc_local((1,), "int32")
-                nt = T.alloc_local((1,), "int32")
+                producer_k_step = T.alloc_var("int32", init=0)
+                consumer_k_step_0 = T.alloc_var("int32", init=0)
+                consumer_k_step_1 = T.alloc_var("int32", init=0)
+                prev_slot_0 = T.alloc_local((1,), "int32")
+                prev_slot_1 = T.alloc_local((1,), "int32")
+                tile_m = T.alloc_local((1,), "int32")
+                tile_n = T.alloc_local((1,), "int32")
 
                 tx = T.get_thread_binding()
 
@@ -799,17 +773,19 @@ def _gemm_fp8_ws_kernel(
                         if flat_id < total_tiles:
                             grouped_tile_id(
                                 flat_id,
-                                mt,
-                                nt,
+                                tile_m,
+                                tile_n,
                                 group_size_m=group_size_m,
                                 num_pid_m=num_pid_m,
                                 num_pid_n=num_pid_n,
                             )
-                            m_start = mt[0] * block_m
-                            n_start = nt[0] * block_n
+                            m_start = tile_m[0] * block_m
+                            n_start = tile_n[0] * block_n
                             for ki in T.Pipelined(k_iters, num_stages=0):
-                                slot = gi_prod % num_stages
-                                T.barrier_wait(ab_empty[slot], ((gi_prod // num_stages) & 1) ^ 1)
+                                slot = producer_k_step % num_stages
+                                T.barrier_wait(
+                                    ab_empty[slot], ((producer_k_step // num_stages) & 1) ^ 1
+                                )
                                 _fp8_ws_stage(
                                     a,
                                     b,
@@ -832,7 +808,7 @@ def _gemm_fp8_ws_kernel(
                                     b_scale_rows=b_scale_rows,
                                     block_m=block_m,
                                 )
-                                gi_prod = gi_prod + 1
+                                producer_k_step = producer_k_step + 1
 
                 elif tx < 2 * WARPGROUP_THREADS:
                     consumer(
@@ -840,12 +816,12 @@ def _gemm_fp8_ws_kernel(
                         a_top,
                         acc_0,
                         part_0,
-                        sa_0,
-                        sb_0,
+                        scale_a_frag_0,
+                        scale_b_frag_0,
                         out_0,
                         c_smem_0,
-                        ps0,
-                        gi_cons_0,
+                        prev_slot_0,
+                        consumer_k_step_0,
                         c,
                         bias,
                         scale_a,
@@ -855,8 +831,8 @@ def _gemm_fp8_ws_kernel(
                         sb_stage,
                         ab_full,
                         ab_empty,
-                        mt,
-                        nt,
+                        tile_m,
+                        tile_n,
                         pid,
                     )
                 elif consumers == 2:
@@ -865,12 +841,12 @@ def _gemm_fp8_ws_kernel(
                         a_bot,
                         acc_1,
                         part_1,
-                        sa_1,
-                        sb_1,
+                        scale_a_frag_1,
+                        scale_b_frag_1,
                         out_1,
                         c_smem_1,
-                        ps1,
-                        gi_cons_1,
+                        prev_slot_1,
+                        consumer_k_step_1,
                         c,
                         bias,
                         scale_a,
@@ -880,8 +856,8 @@ def _gemm_fp8_ws_kernel(
                         sb_stage,
                         ab_full,
                         ab_empty,
-                        mt,
-                        nt,
+                        tile_m,
+                        tile_n,
                         pid,
                     )
 
@@ -913,7 +889,9 @@ def _gemm_fp8_ws_splitk_kernel(
     accum_dtype = "float"
     half_m, block_k = WGMMA_ROWS, QUANT_SCALE_BLOCK
     block_m = 2 * half_m
-    scale_a_shape, scale_b_shape = _fp8_scale_shapes(m, n, k, block_scaled, b_scale_rows)
+    scale_k = -(-k // QUANT_SCALE_BLOCK)
+    scale_a_shape = (m, scale_k) if block_scaled else (1, 1)
+    scale_b_shape = (-(-n // b_scale_rows), scale_k) if block_scaled else (1, 1)
     k_iters_total = -(-k // block_k)
     if k_iters_total % split_k:
         raise ValueError(
@@ -930,7 +908,7 @@ def _gemm_fp8_ws_splitk_kernel(
         num_stages: int = 5,
         group_size_m: int = 8,
     ) -> Callable:
-        nr = (half_m * block_n) // WARPGROUP_THREADS
+        num_regs = (half_m * block_n) // WARPGROUP_THREADS
         num_pid_m = -(-m // block_m)
         num_pid_n = -(-n // block_n)
         total_tiles = num_pid_m * num_pid_n
@@ -944,8 +922,8 @@ def _gemm_fp8_ws_splitk_kernel(
             a_smem,
             acc,
             part,
-            sa,
-            sb,
+            scale_a_frag,
+            scale_b_frag,
             prev,
             scale_a,
             scale_b,
@@ -980,8 +958,8 @@ def _gemm_fp8_ws_splitk_kernel(
                         ab_empty,
                         acc,
                         part,
-                        sa,
-                        sb,
+                        scale_a_frag,
+                        scale_b_frag,
                         ki % num_stages,
                         (ki // num_stages) & 1,
                         row_base=wg * half_m,
@@ -1000,15 +978,9 @@ def _gemm_fp8_ws_splitk_kernel(
                         (ki // num_stages) & 1,
                         ki,
                     )
-                _fp8_ws_plain_drain(
-                    ab_empty,
-                    acc,
-                    prev,
-                    scale_a,
-                    scale_b,
-                    num_regs=nr,
-                    block_n=block_n,
-                )
+                ws_mma_drain(ab_empty, acc, prev, num_regs=num_regs)
+                for i, j in T.Parallel(WGMMA_ROWS, block_n):
+                    acc[i, j] *= scale_a[0, 0] * scale_b[0, 0]
             if has_bias and bz == 0:
                 for i, j in T.Parallel(half_m, block_n):
                     acc[i, j] += T.cast(bias[T.min(n_start + j, n - 1)], accum_dtype)
@@ -1035,10 +1007,10 @@ def _gemm_fp8_ws_splitk_kernel(
                 acc_1 = T.alloc_fragment((half_m, block_n), accum_dtype)
                 part_0 = T.alloc_fragment((half_m, block_n), accum_dtype)
                 part_1 = T.alloc_fragment((half_m, block_n), accum_dtype)
-                sa_0 = T.alloc_fragment((half_m,), accum_dtype)
-                sa_1 = T.alloc_fragment((half_m,), accum_dtype)
-                sb_0 = T.alloc_fragment((block_n,), accum_dtype)
-                sb_1 = T.alloc_fragment((block_n,), accum_dtype)
+                scale_a_frag_0 = T.alloc_fragment((half_m,), accum_dtype)
+                scale_a_frag_1 = T.alloc_fragment((half_m,), accum_dtype)
+                scale_b_frag_0 = T.alloc_fragment((block_n,), accum_dtype)
+                scale_b_frag_1 = T.alloc_fragment((block_n,), accum_dtype)
 
                 T.annotate_layout(
                     {
@@ -1051,21 +1023,21 @@ def _gemm_fp8_ws_splitk_kernel(
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
                 ab_empty = T.alloc_barrier([2 * WARPGROUP_THREADS] * num_stages)
 
-                ps0 = T.alloc_local((1,), "int32")
-                ps1 = T.alloc_local((1,), "int32")
-                mt = T.alloc_local((1,), "int32")
-                nt = T.alloc_local((1,), "int32")
+                prev_slot_0 = T.alloc_local((1,), "int32")
+                prev_slot_1 = T.alloc_local((1,), "int32")
+                tile_m = T.alloc_local((1,), "int32")
+                tile_n = T.alloc_local((1,), "int32")
 
                 grouped_tile_id(
                     pid,
-                    mt,
-                    nt,
+                    tile_m,
+                    tile_n,
                     group_size_m=group_size_m,
                     num_pid_m=num_pid_m,
                     num_pid_n=num_pid_n,
                 )
-                m_start = mt[0] * block_m
-                n_start = nt[0] * block_n
+                m_start = tile_m[0] * block_m
+                n_start = tile_n[0] * block_n
                 tx = T.get_thread_binding()
 
                 if tx < WARPGROUP_THREADS:
@@ -1102,9 +1074,9 @@ def _gemm_fp8_ws_splitk_kernel(
                         a_top,
                         acc_0,
                         part_0,
-                        sa_0,
-                        sb_0,
-                        ps0,
+                        scale_a_frag_0,
+                        scale_b_frag_0,
+                        prev_slot_0,
                         scale_a,
                         scale_b,
                         bias,
@@ -1124,9 +1096,9 @@ def _gemm_fp8_ws_splitk_kernel(
                         a_bot,
                         acc_1,
                         part_1,
-                        sa_1,
-                        sb_1,
-                        ps1,
+                        scale_a_frag_1,
+                        scale_b_frag_1,
+                        prev_slot_1,
                         scale_a,
                         scale_b,
                         bias,

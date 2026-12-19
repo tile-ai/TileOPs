@@ -147,17 +147,10 @@ def _stage_meta_per_tile(
     of more rows, and the 256-row variant, exceed assembler constraints.
     """
     if threads == 256:
-        return block_m <= 128 and (block_k == 128 or _defers_scale(block_m))
+        return block_m <= 128 and (block_k == 128 or block_m <= 32)
     return threads == 128 and (
         block_k <= 256 or block_n * all_groups * 3 > _CALIBRATION.meta_staging_crossover_bytes
     )
-
-
-def _ring_refills(k: int, block_k: int, split_k: int, num_stages: int, stream_ctas: int) -> bool:
-    """Whether the producer refills a stage while a CTA runs: its longest slice has more K tiles
-    than the ring has stages, or it streams a varying K range."""
-    k_tiles = -(-k // block_k)
-    return stream_ctas > 0 or -(-k_tiles // split_k) > num_stages
 
 
 def _meta_window(
@@ -181,16 +174,12 @@ def _meta_window(
     """
     window = 4
     per_tile_meta = _stage_meta_per_tile(threads, block_m, block_k, block_n, k // group_size)
-    unrefilled = not _ring_refills(k, block_k, split_k, num_stages, stream_ctas)
+    k_tiles = -(-k // block_k)
+    # The producer refills a stage when the longest slice has more K tiles than the ring has
+    # stages, or when the CTA streams a varying K range.
+    unrefilled = stream_ctas <= 0 and -(-k_tiles // split_k) <= num_stages
     aligned = (k // group_size) % window == 0 and window % (block_k // group_size) == 0
     return window if threads == 128 and per_tile_meta and unrefilled and aligned else 0
-
-
-def _defers_scale(block_m: int) -> bool:
-    """Whether a tile applies group scales to FP32 partials instead of to the FP16 weight:
-    a tile of at most 32 rows is bound by the instructions its consumer issues, and
-    scaling its partials takes fewer of them than scaling every decoded weight."""
-    return block_m <= 32
 
 
 def _narrow_tile(block_m: int) -> bool:
@@ -199,17 +188,6 @@ def _narrow_tile(block_m: int) -> bool:
     It uses the logical M extent. Wider tiles use a whole-tile M.
     """
     return block_m == 8
-
-
-def _two_warpgroup_pair(threads: int, block_n: int, split_k: int) -> bool:
-    """Whether a split is the two-consumer-warpgroup pair: 128 weight rows split two ways, whose
-    CTAs swap halves of the tile over distributed shared memory."""
-    return split_k == 2 and threads == 256 and block_n == 128
-
-
-def _landing_bytes(block_m: int, block_n: int, threads: int) -> int:
-    """Shared memory a pair's landing area takes: one consumer warpgroup's FP32 partial."""
-    return block_n * block_m // threads * 128 * 4
 
 
 def _pair_reduced(m: int, n: int, k: int, group_size: int, sms: int, cfg: dict) -> bool:
@@ -221,7 +199,7 @@ def _pair_reduced(m: int, n: int, k: int, group_size: int, sms: int, cfg: dict) 
     keeps the reduction launch."""
     block_m, block_n = cfg["block_m"], cfg["block_n"]
     threads, split_k = cfg["threads"], cfg["split_k"]
-    if _two_warpgroup_pair(threads, block_n, split_k):
+    if split_k == 2 and threads == 256 and block_n == 128:
         return True
     if split_k != 2 or threads != 128 or block_n != 64:
         return False
@@ -229,16 +207,9 @@ def _pair_reduced(m: int, n: int, k: int, group_size: int, sms: int, cfg: dict) 
     ring = _pipelined_smem_bytes(
         block_m, block_n, cfg["block_k"], cfg["num_stages"], threads, k, group_size, split_k
     )
-    landing = _landing_bytes(block_m, block_n, threads)
+    # A pair's landing area holds one consumer warpgroup's FP32 partial.
+    landing = block_n * block_m // threads * 128 * 4
     return ctas <= sms and ring + landing <= _CONFIG_SPACE.smem_bytes
-
-
-def _cross_tile_meta_cols(k: int, block_k: int, split_k: int) -> int:
-    """Groups of metadata the cross-tile mainloop stages for a slice, rounded up to even so
-    that 128 weight rows of them split evenly over its 256 consumer threads."""
-    k_tiles = -(-k // block_k)
-    k_slice = -(-k_tiles // split_k)
-    return k_slice + k_slice % 2
 
 
 def _cross_tile_smem_bytes(
@@ -246,10 +217,15 @@ def _cross_tile_smem_bytes(
 ) -> int:
     """Shared memory of the cross-tile mainloop: the ring, the slice's metadata held whole,
     and a pair's landing area. Its output is staged in the drained ring."""
+    k_tiles = -(-k // block_k)
+    k_slice = -(-k_tiles // split_k)
+    # The slice's metadata groups, rounded up to even so that 128 weight rows of them split
+    # evenly over 256 consumer threads.
+    meta_cols = k_slice + k_slice % 2
     total = num_stages * (block_m * block_k * 2 + block_n * block_k // 2)
-    total += block_n * _cross_tile_meta_cols(k, block_k, split_k) * 3
+    total += block_n * meta_cols * 3
     if split_k == 2:
-        total += _landing_bytes(block_m, block_n, 256)
+        total += block_n * block_m // 256 * 128 * 4
     return total
 
 
@@ -356,8 +332,8 @@ def _smem_bytes(
     )
     # A two-warpgroup pair's landing area. A one-warpgroup split pairs only where its landing
     # fits (`_pair_reduced`), so the landing never decides its legality.
-    if _two_warpgroup_pair(threads, block_n, split_k):
-        total += _landing_bytes(block_m, block_n, threads)
+    if split_k == 2 and threads == 256 and block_n == 128:
+        total += block_n * block_m // threads * 128 * 4
     return total
 
 
@@ -493,7 +469,7 @@ def _select_config(m: int, n: int, k: int, group_size: int, sms: int) -> dict:
         block_m, block_n = cfg["block_m"], cfg["block_n"]
         block_k, num_stages, threads = cfg["block_k"], cfg["num_stages"], cfg["threads"]
         split_k = cfg["split_k"]
-        c = _CALIBRATION
+        fit = _CALIBRATION
         # A split that does not divide the K tiles runs as long as its longest slice.
         k_tiles = -(-k // block_k)
         k_eff = -(-k_tiles // split_k) * block_k
@@ -503,19 +479,19 @@ def _select_config(m: int, n: int, k: int, group_size: int, sms: int) -> dict:
         warp_specialized = threads > 128
         # A deeper ring hides more of each K tile's latency but takes longer to fill.
         cost = waves * (
-            rows_per_warpgroup * k_eff * (c.dequant + c.dequant_ws * warp_specialized)
-            + rows_per_warpgroup * block_m * k_eff * c.mma
-            + (k_eff / block_k) * c.iter_ns / num_stages
-            + num_stages * c.stage_fill
-            + c.wave
+            rows_per_warpgroup * k_eff * (fit.dequant + fit.dequant_ws * warp_specialized)
+            + rows_per_warpgroup * block_m * k_eff * fit.mma
+            + (k_eff / block_k) * fit.iter_ns / num_stages
+            + num_stages * fit.stage_fill
+            + fit.wave
         )
         if split_k > 1:
-            cost += (split_k * m * n * 4 + m * n * 2) / c.reduce_bytes_per_ms
+            cost += (split_k * m * n * 4 + m * n * 2) / fit.reduce_bytes_per_ms
         if cfg["stream_ctas"]:
             ctas = -(-m // block_m) * -(-n // block_n)
             cost *= ctas / cfg["stream_ctas"]
             reduce_bytes = _CONFIG_SPACE.stream_slots * m * n * 4 + m * n * 2
-            cost += reduce_bytes / c.reduce_bytes_per_ms
+            cost += reduce_bytes / fit.reduce_bytes_per_ms
         return cost
 
     legal = list(_legal_configs(m, n, k, group_size, sms))
@@ -523,7 +499,7 @@ def _select_config(m: int, n: int, k: int, group_size: int, sms: int) -> dict:
         raise ValueError(f"no legal W4A16 tile for m={m}, n={n}, k={k}")
     best = min(legal, key=lambda cfg: _config_cost(m, n, k, cfg, sms))
     # Half as many N tiles, each split over twice the K slices: at most the pick's CTAs.
-    if best["threads"] == 128 and _defers_scale(best["block_m"]) and n % (2 * best["block_n"]) == 0:
+    if best["threads"] == 128 and best["block_m"] <= 32 and n % (2 * best["block_n"]) == 0:
         tiles = -(-m // best["block_m"]) * (n // best["block_n"])
         ctas = best["stream_ctas"] or tiles * best["split_k"]
         paired = {
@@ -538,7 +514,7 @@ def _select_config(m: int, n: int, k: int, group_size: int, sms: int) -> dict:
         k_iters = -(-k // best["block_k"])
         k_slice = -(-k_iters // paired["split_k"])
         pick_slice = -(-k_iters // best["split_k"])
-        cluster = _two_warpgroup_pair(paired["threads"], paired["block_n"], paired["split_k"])
+        cluster = paired["split_k"] == 2 and paired["threads"] == 256 and paired["block_n"] == 128
         # The second warpgroup doubles the rate the consumers free ring stages at, which a
         # paired slice longer than the ring keeps on the path. A slice the ring holds has
         # every K tile in flight from the start: the pair then pays only if it adds no K
@@ -636,7 +612,7 @@ def _gemm_w4a16_kernel(
         per_tile_meta = _stage_meta_per_tile(threads, block_m, block_k, block_n, all_groups)
         stream_k = stream_ctas > 0
         # Only a refilled stage's release must wait for the WGMMAs reading it.
-        refills = _ring_refills(k, block_k, split_k, num_stages, stream_ctas)
+        refills = stream_k or k_slice > num_stages
         meta_window = _meta_window(
             block_m, block_n, block_k, num_stages, threads, split_k, stream_ctas, k, group_size
         )
@@ -649,7 +625,9 @@ def _gemm_w4a16_kernel(
             if has_k_tail
             else math.gcd(16, meta_groups, all_groups, meta_groups if even_slices else tile_groups)
         )
-        defer_scale = _defers_scale(block_m)
+        # A tile of at most 32 rows is bound by the instructions its consumer issues, and
+        # scaling its FP32 partials takes fewer of them than scaling every decoded weight.
+        defer_scale = block_m <= 32
         # A two-stage ring refills a stage while the consumer runs only the next K tile, so the
         # wait for the last WGMMA before its release reaches the consumer; there the last
         # sub-step's columns get a buffer of their own and the rest is released before it.
@@ -662,39 +640,36 @@ def _gemm_w4a16_kernel(
         # boundary, so the streamed kernel has no second accumulator to infer.
         stream_two_way = stream_k and stream_ctas == 2 * tiles_n
 
-        @T.macro
-        def set_bias(bias, zero):
-            """Both FP16s of ``bias[0:2]`` to 1024 + ``zero``; on the decode tile, both of
-            ``bias[2:4]`` to 64 + ``zero``, the odd pairs' bias."""
-            bias[0] = T.cast(fp16_nibble_bias + T.cast(zero, "int32"), dtype)
-            bias[1] = bias[0]
-            if _narrow_tile(block_m):
-                # (1024 + 16q) / 16 - (64 + zero); 960 = 1024 - 1024 / 16.
-                bias[2] = bias[0] - T.cast(960, dtype)
-                bias[3] = bias[2]
-
         def centered_pair(word, bias, j):
             """Weights ``j`` and ``j + 4`` of ``word``, minus their zero point, as two FP16s.
 
-            ``bias`` holds the FP16 pairs of :func:`set_bias`. The FP16 pattern 0x6400 ORed with an
-            unsigned nibble ``q`` reads back as 1024 + q. ``repack_w4a16_weight`` arranges the
-            nibble order.
+            ``bias[0:2]`` holds 1024 + zero and, on the decode tile, ``bias[2:4]`` the odd pairs'
+            64 + zero. The FP16 pattern 0x6400 ORed with an unsigned nibble ``q`` reads back as
+            1024 + q. ``repack_w4a16_weight`` arranges the nibble order.
 
             The decode tile shifts a word once: odd pairs are masked four bits up, read back as
             1024 + 16q, and one FMA by 1/16 centers them. Wider tiles shift per pair.
             """
             low = T.uint32(0x000F000F)
-
-            def nibbles(src, mask):
-                """``src & mask`` with the pattern 0x6400 in both halves."""
-                return T.call_extern("uint32", "tileops::and_or", src, mask, T.uint32(0x64006400))
-
+            # ``tileops::and_or`` keeps the masked nibbles and ORs in 0x6400 in both halves.
             if not _narrow_tile(block_m):
-                bits = nibbles(word >> T.cast(4 * j, "uint32"), low)
+                bits = T.call_extern(
+                    "uint32",
+                    "tileops::and_or",
+                    word >> T.cast(4 * j, "uint32"),
+                    low,
+                    T.uint32(0x64006400),
+                )
                 return T.reinterpret(bits, f"{dtype}x2") - bias[T.Ramp(0, 1, 2)]
             odd = j % 2 == 1
             src = T.if_then_else(j < 2, word, word >> T.uint32(8))
-            bits = nibbles(src, T.if_then_else(odd, T.uint32(0x00F000F0), low))
+            bits = T.call_extern(
+                "uint32",
+                "tileops::and_or",
+                src,
+                T.if_then_else(odd, T.uint32(0x00F000F0), low),
+                T.uint32(0x64006400),
+            )
             step = T.if_then_else(odd, T.cast(0.0625, dtype), T.cast(1, dtype))
             shift = bias[T.Ramp(T.if_then_else(odd, 2, 0), 1, 2)]
             return T.reinterpret(bits, f"{dtype}x2") * T.Broadcast(step, 2) - shift
@@ -715,7 +690,13 @@ def _gemm_w4a16_kernel(
                     run_local[v] = packed_shared[i, ks * (step_k // 8) + c * (run // 4) + v]
                 if not defer_scale:
                     scale_scalar[0] = scale_shared[i, group]
-                set_bias(bias, zero_shared[i, group])
+                zero = zero_shared[i, group]
+                bias[0] = T.cast(fp16_nibble_bias + T.cast(zero, "int32"), dtype)
+                bias[1] = bias[0]
+                if _narrow_tile(block_m):
+                    # (1024 + 16q) / 16 - (64 + zero); 960 = 1024 - 1024 / 16.
+                    bias[2] = bias[0] - T.cast(960, dtype)
+                    bias[3] = bias[2]
                 for wd in T.serial(run // 4):
                     for j in T.serial(4):
                         weights = centered_pair(run_local[wd], bias, j)
@@ -740,11 +721,6 @@ def _gemm_w4a16_kernel(
                 buf.scales[ks][i, j] = T.cast(buf.scale_shared[i, group], "float32")
 
         @T.macro
-        def release_after(stage_buffer, anchor):
-            """Read ``stage_buffer`` here, so the pipeline releases its stage at this point."""
-            anchor[0] = stage_buffer[0, 0]
-
-        @T.macro
         def sub_step(ks, weight_frag, act, meta_k, buf):
             """Decode one K sub-step and issue its WGMMA on ``act``, its slice of the K tile.
 
@@ -753,7 +729,7 @@ def _gemm_w4a16_kernel(
             WGMMA is asynchronous but the last one of a scale-in-decode tile, which waits for
             all of them before its stage is released. With ``split_last``, the earlier
             sub-steps' WGMMAs retire during the last decode, and ``activation_shared`` is
-            released before the last WGMMA. A deferred-scale tile drains in ``drain_defer``.
+            released before the last WGMMA. A deferred-scale tile drains in ``tile_body``.
             """
             last = ks == steps - 1
             group = meta_group(meta_k, ks)
@@ -766,7 +742,8 @@ def _gemm_w4a16_kernel(
                     buf.anchor[0] = T.cast(buf.packed_shared[0, 0], dtype)
             if last and split_last:
                 T.wait_wgmma(0)
-                release_after(buf.activation_shared, buf.anchor)
+                # The read releases the stage at this point.
+                buf.anchor[0] = buf.activation_shared[0, 0]
             policy = T.GemmWarpPolicy.FullRow
             if defer_scale:
                 # Kept next to the WGMMA: TileLang drops a clear moved out of this scope.
@@ -842,40 +819,6 @@ def _gemm_w4a16_kernel(
                 )
 
         @T.macro
-        def accumulate_defer_scale(target_local, tmps, scales, first, count):
-            """Add sub-steps ``first .. first + count``'s scaled partials into ``target_local``."""
-            for ks in tuple(range(first, first + count)):
-                for i, j in T.Parallel(block_n, block_m):
-                    target_local[i, j] += tmps[ks][i, j] * scales[ks][i, j]
-
-        @T.macro
-        def release_last(buf):
-            """Release the buffer the K tile's last WGMMA reads; call once it has retired."""
-            if split_last:
-                release_after(buf.activation_last, buf.anchor)
-            elif refills:
-                release_after(buf.activation_shared, buf.anchor)
-
-        @T.macro
-        def drain_defer(target_local, buf):
-            """Accumulate a deferred-scale K tile's partials as their WGMMAs retire.
-
-            The earlier sub-steps' partials are added while the last WGMMA runs; its stage
-            is released once it has retired.
-            """
-            if not refills:
-                # No stage is refilled, so no release waits on a WGMMA: drain once.
-                T.wait_wgmma(0)
-                accumulate_defer_scale(target_local, buf.tmps, buf.scales, 0, steps)
-            else:
-                if steps > 1:
-                    T.wait_wgmma(1)
-                    accumulate_defer_scale(target_local, buf.tmps, buf.scales, 0, steps - 1)
-                T.wait_wgmma(0)
-                release_last(buf)
-                accumulate_defer_scale(target_local, buf.tmps, buf.scales, steps - 1, 1)
-
-        @T.macro
         def tile_body(kk_first, kk_count, tensors, buf, m_start, n_start):
             """Accumulate K tiles ``kk_first .. kk_first + kk_count`` into ``buf.output_local``."""
             _, _, weight_scale, weight_zero = tensors
@@ -900,8 +843,31 @@ def _gemm_w4a16_kernel(
                     kk * block_k % (meta_window * group_size) if meta_window else kk_local * block_k
                 )
                 k_tile_decode(kk * block_k, meta_k, n_start, m_start, tensors, buf)
+                # A deferred-scale K tile adds the earlier sub-steps' partials while the last
+                # WGMMA runs and releases the last WGMMA's stage once it has retired.
                 if defer_scale:
-                    drain_defer(buf.output_local, buf)
+                    if not refills:
+                        # No stage is refilled, so no release waits on a WGMMA: drain once.
+                        T.wait_wgmma(0)
+                        for ks in tuple(range(steps)):
+                            for i, j in T.Parallel(block_n, block_m):
+                                buf.output_local[i, j] += buf.tmps[ks][i, j] * buf.scales[ks][i, j]
+                    else:
+                        if steps > 1:
+                            T.wait_wgmma(1)
+                            for ks in tuple(range(steps - 1)):
+                                for i, j in T.Parallel(block_n, block_m):
+                                    buf.output_local[i, j] += (
+                                        buf.tmps[ks][i, j] * buf.scales[ks][i, j]
+                                    )
+                        T.wait_wgmma(0)
+                        if split_last:
+                            buf.anchor[0] = buf.activation_last[0, 0]
+                        elif refills:
+                            buf.anchor[0] = buf.activation_shared[0, 0]
+                        for ks in tuple(range(steps - 1, steps)):
+                            for i, j in T.Parallel(block_n, block_m):
+                                buf.output_local[i, j] += buf.tmps[ks][i, j] * buf.scales[ks][i, j]
 
         @T.macro
         def name_tile_buffers(buf):
@@ -944,7 +910,6 @@ def _gemm_w4a16_kernel(
             activation_shared = T.alloc_shared((block_m, lead_k), dtype)
             activation_last = T.alloc_shared((block_m, step_k), dtype) if split_last else None
             packed_shared = T.alloc_shared((block_n, packed_k // 4), "uint32")
-            # Metadata covers one K tile or the CTA's complete split-K slice.
             scale_shared = T.alloc_shared((block_n, meta_groups), dtype)
             zero_shared = T.alloc_shared((block_n, meta_groups), "uint8")
             # One per sub-step, so none is overwritten while its WGMMA is
@@ -954,7 +919,6 @@ def _gemm_w4a16_kernel(
             frag_c = T.alloc_fragment((block_n, step_k), dtype)
             frag_d = T.alloc_fragment((block_n, step_k), dtype)
             output_local = T.alloc_fragment((block_n, block_m), "float")
-            # Deferred scale: one FP32 partial and its scales per sub-step.
             deferred = steps if defer_scale else 0
             tmps = tuple(T.alloc_fragment((block_n, block_m), "float") for _ in range(deferred))
             scales = tuple(T.alloc_fragment((block_n, block_m), "float") for _ in range(deferred))
@@ -989,18 +953,6 @@ def _gemm_w4a16_kernel(
                 if split_last or (defer_scale and refills)
                 else None,
             )
-
-        @T.macro
-        def store_stream_tile(partials, tile_ctas, cta, tile, output_local):
-            """Store CTA ``cta``'s stream-K segment of N tile ``tile`` in its slot, and zero the
-            slots no CTA of the tile writes, which every CTA of the tile zeroes alike.
-            ``tile_ctas`` holds each tile's first CTA and its count of CTAs."""
-            for i, j in T.Parallel(block_n, block_m):
-                if j < m:
-                    partials[tile, cta - tile_ctas[0, tile], j, i] = output_local[i, j]
-            for unused, i, j in T.Parallel(stream_slots, block_n, block_m):
-                if unused >= tile_ctas[1, tile] and j < m:
-                    partials[tile, unused, j, i] = T.float32(0)
 
         @T.macro
         def split_registers():
@@ -1102,30 +1054,6 @@ def _gemm_w4a16_kernel(
             """``received`` as an mbarrier word the thread-sync pass does not track."""
             return T.make_tensor_from_addr(received.data, (1,), "uint64", storage_scope="local")
 
-        @T.macro
-        def expect_peer(received, landing):
-            """Initialize the peer barrier ``received`` for one arrival and arrive on it
-            expecting a peer warpgroup's partials into ``landing``."""
-            T.call_extern(  # lint: extern-target allow: received is not a Barrier
-                "handle", "tl::mbarrier_init", barrier_word(received)[0], 1
-            )
-            T.ptx_fence_barrier_init()
-            T.call_extern(
-                "handle",
-                f"tileops::expect_peer_partials<{wg_regs}>",
-                received.data,
-                T.access_ptr(landing[0, 0, 0], "r"),
-            )
-
-        @T.macro
-        def wait_peer(received):
-            """Spin on phase 0 of the peer barrier ``received`` until the partials land."""
-            landed = T.alloc_var("uint32", init=0)
-            while landed == 0:
-                landed = T.call_extern(  # lint: extern-target allow: received is not a Barrier
-                    "uint32", "tl::mbarrier_try_wait", barrier_word(received)[0], 0
-                )
-
         if split_k > 1 and not cross_tile:
 
             @T.prim_func
@@ -1153,7 +1081,18 @@ def _gemm_w4a16_kernel(
                     split_registers()
                     tx = T.get_thread_binding()
                     if tx == 0:
-                        expect_peer(received, landing)
+                        # Initialize the peer barrier for one arrival and arrive on it expecting a
+                        # peer warpgroup's partials into ``landing``.
+                        T.call_extern(  # lint: extern-target allow: received is not a Barrier
+                            "handle", "tl::mbarrier_init", barrier_word(received)[0], 1
+                        )
+                        T.ptx_fence_barrier_init()
+                        T.call_extern(
+                            "handle",
+                            f"tileops::expect_peer_partials<{wg_regs}>",
+                            received.data,
+                            T.access_ptr(landing[0, 0, 0], "r"),
+                        )
                     T.cluster_arrive_relaxed()
                     m_start = bx * block_m
                     n_start = by * block_n
@@ -1161,7 +1100,12 @@ def _gemm_w4a16_kernel(
                     slice_body(bz, tensors, buf, m_start, n_start)
                     wg = tx // 128
                     if wg == bz:
-                        wait_peer(received)
+                        # Spin on phase 0 of the peer barrier until the partials land.
+                        landed = T.alloc_var("uint32", init=0)
+                        while landed == 0:
+                            landed = T.call_extern(  # lint: extern-target allow: received is not a Barrier
+                                "uint32", "tl::mbarrier_try_wait", barrier_word(received)[0], 0
+                            )
                         T.call_extern(
                             "handle",
                             f"tileops::add_partials<{wg_regs}>",
@@ -1207,7 +1151,7 @@ def _gemm_w4a16_kernel(
             return sliced_pair
 
         consumer_warps = threads // 32
-        meta_cols = _cross_tile_meta_cols(k, block_k, split_k)
+        meta_cols = k_slice + k_slice % 2
 
         def ring_buffers():
             """The ring stages and the slice's metadata a hand-written ring holds in shared memory,
@@ -1244,7 +1188,13 @@ def _gemm_w4a16_kernel(
                 for v in T.vectorized(run // 4):
                     run_local[v] = packed_s[slot, r0 + i, c * (run // 4) + v]
                 scale[0] = scale_s[r0 + i, group]
-                set_bias(bias, zero_s[r0 + i, group])
+                zero = zero_s[r0 + i, group]
+                bias[0] = T.cast(fp16_nibble_bias + T.cast(zero, "int32"), dtype)
+                bias[1] = bias[0]
+                if _narrow_tile(block_m):
+                    # (1024 + 16q) / 16 - (64 + zero); 960 = 1024 - 1024 / 16.
+                    bias[2] = bias[0] - T.cast(960, dtype)
+                    bias[3] = bias[2]
                 for wd in T.serial(run // 4):
                     for j in T.serial(4):
                         centered[T.Ramp(0, 1, 2)] = centered_pair(
@@ -1315,7 +1265,14 @@ def _gemm_w4a16_kernel(
             partial of them and stages them; the other CTA sends its partial to the peer."""
             if (tx - 128) // 128 == wg:
                 if bz == wg:
-                    wait_peer(received)
+                    # Spin on phase 0 of the peer barrier until the partials land.
+                    landed = T.alloc_var("uint32", init=0)
+                    while landed == 0:
+                        landed = (
+                            T.call_extern(  # lint: extern-target allow: received is not a Barrier
+                                "uint32", "tl::mbarrier_try_wait", barrier_word(received)[0], 0
+                            )
+                        )
                     T.call_extern(
                         "handle",
                         f"tileops::add_partials<{wg_regs}>",
@@ -1378,7 +1335,18 @@ def _gemm_w4a16_kernel(
                     tx = T.get_thread_binding()
                     if pair:
                         if tx == 0:
-                            expect_peer(received, landing)
+                            # Initialize the peer barrier for one arrival and arrive on it expecting
+                            # a peer warpgroup's partials into ``landing``.
+                            T.call_extern(  # lint: extern-target allow: received is not a Barrier
+                                "handle", "tl::mbarrier_init", barrier_word(received)[0], 1
+                            )
+                            T.ptx_fence_barrier_init()
+                            T.call_extern(
+                                "handle",
+                                f"tileops::expect_peer_partials<{wg_regs}>",
+                                received.data,
+                                T.access_ptr(landing[0, 0, 0], "r"),
+                            )
                         T.cluster_arrive_relaxed()
                     m_start = bx * block_m
                     n_start = by * block_n
@@ -1565,7 +1533,6 @@ def _gemm_w4a16_kernel(
 
             return drained_main
 
-        # Every other tile has returned: this one streams K.
         @T.prim_func
         def streamed(
             activation: T.Tensor((m, k), dtype),  # type: ignore
@@ -1600,7 +1567,7 @@ def _gemm_w4a16_kernel(
                     k_tile_decode(k_start, k_start, n_start, 0, tensors, buf)
                     # A CTA may cross one N-tile boundary; route both segments
                     # through one accumulation loop. The earlier sub-steps are added while
-                    # the last WGMMA runs (`drain_defer`).
+                    # the last WGMMA runs.
                     tmps, scales = buf.tmps, buf.scales
                     T.wait_wgmma(1)
                     for i, j in T.Parallel(block_n, block_m):
@@ -1611,16 +1578,36 @@ def _gemm_w4a16_kernel(
                             for ks in tuple(range(steps - 1)):
                                 output_local_b[i, j] += tmps[ks][i, j] * scales[ks][i, j]
                     T.wait_wgmma(0)
-                    release_last(buf)
+                    if split_last:
+                        buf.anchor[0] = buf.activation_last[0, 0]
+                    elif refills:
+                        buf.anchor[0] = buf.activation_shared[0, 0]
                     last = steps - 1
                     for i, j in T.Parallel(block_n, block_m):
                         if unit < boundary:
                             buf.output_local[i, j] += tmps[last][i, j] * scales[last][i, j]
                         else:
                             output_local_b[i, j] += tmps[last][i, j] * scales[last][i, j]
-                store_stream_tile(partials, tile_ctas, bx, first_tile, buf.output_local)
+                # Each segment goes to this CTA's slot of its N tile; ``tile_ctas`` holds each
+                # tile's first CTA and its count of CTAs. Every CTA of a tile zeroes the slots
+                # no CTA of the tile writes.
+                for i, j in T.Parallel(block_n, block_m):
+                    if j < m:
+                        partials[first_tile, bx - tile_ctas[0, first_tile], j, i] = (
+                            buf.output_local[i, j]
+                        )
+                for unused, i, j in T.Parallel(stream_slots, block_n, block_m):
+                    if unused >= tile_ctas[1, first_tile] and j < m:
+                        partials[first_tile, unused, j, i] = T.float32(0)
                 if end_unit > boundary:
-                    store_stream_tile(partials, tile_ctas, bx, first_tile + 1, output_local_b)
+                    for i, j in T.Parallel(block_n, block_m):
+                        if j < m:
+                            partials[first_tile + 1, bx - tile_ctas[0, first_tile + 1], j, i] = (
+                                output_local_b[i, j]
+                            )
+                    for unused, i, j in T.Parallel(stream_slots, block_n, block_m):
+                        if unused >= tile_ctas[1, first_tile + 1] and j < m:
+                            partials[first_tile + 1, unused, j, i] = T.float32(0)
 
         return streamed
 
@@ -1643,24 +1630,24 @@ def _two_group_gemm(rows: int, cols: int, groups: int):
         C: T.Tensor((rows, cols), "float16"),
     ):
         with T.Kernel(cols // 16, rows // 16, threads=64) as (bx, by):
-            a = T.alloc_shared((16, 128), "float16")
-            b = T.alloc_fragment((16, 128), "float16")
-            c = T.alloc_fragment((16, 16), "float32")
-            T.clear(c)
+            activation_shared = T.alloc_shared((16, 128), "float16")
+            weight_frag = T.alloc_fragment((16, 128), "float16")
+            acc = T.alloc_fragment((16, 16), "float32")
+            T.clear(acc)
             partial = T.alloc_fragment((16, 16), "float32")
             for g in T.unroll(groups):
                 T.clear(partial)
-                T.copy(A[by * 16, g * 128], a)
+                T.copy(A[by * 16, g * 128], activation_shared)
                 for n, j in T.Parallel(16, 128):
                     row = bx * 16 + n
                     byte = (j // 2 % 4) * 16 + (j // 32) * 4 + j % 2 * 2 + j // 16 % 2
                     packed = T.cast(W[row, g * 64 + byte], "int32")
-                    q = (packed >> (j // 8 % 2 * 4)) & 15
-                    b[n, j] = T.cast(q - T.cast(Z[row, g], "int32"), "float16")
-                T.gemm(a, b, partial, transpose_B=True)
+                    nibble = (packed >> (j // 8 % 2 * 4)) & 15
+                    weight_frag[n, j] = T.cast(nibble - T.cast(Z[row, g], "int32"), "float16")
+                T.gemm(activation_shared, weight_frag, partial, transpose_B=True)
                 for m, n in T.Parallel(16, 16):
-                    c[m, n] += partial[m, n] * T.cast(S[bx * 16 + n, g], "float32")
-            T.copy(c, C[by * 16, bx * 16])
+                    acc[m, n] += partial[m, n] * T.cast(S[bx * 16 + n, g], "float32")
+            T.copy(acc, C[by * 16, bx * 16])
 
     return main
 
@@ -1884,31 +1871,39 @@ def _gemm_w4a16_mma_kernel(m: int, n: int, k: int, dtype: str) -> Callable:
                 bx,
                 by,
             ):
-                a_s = T.alloc_shared((block_m, step_k), dtype)
-                w_s = T.alloc_shared((block_n, words), "uint32")
-                b_s = T.alloc_shared((block_n, step_k), dtype)
+                activation_shared = T.alloc_shared((block_m, step_k), dtype)
+                packed_shared = T.alloc_shared((block_n, words), "uint32")
+                weight_shared = T.alloc_shared((block_n, step_k), dtype)
                 acc = T.alloc_fragment((block_m, block_n), accum_dtype)
-                m0 = by * block_m
-                n0 = bx * block_n
+                m_start = by * block_m
+                n_start = bx * block_n
                 T.clear(acc)
                 for s in T.Pipelined(k // step_k, num_stages=num_stages):
-                    T.copy(activation[m0 : m0 + block_m, s * step_k : (s + 1) * step_k], a_s)
-                    T.copy(packed[n0 : n0 + block_n, s * words : (s + 1) * words], w_s)
+                    T.copy(
+                        activation[m_start : m_start + block_m, s * step_k : (s + 1) * step_k],
+                        activation_shared,
+                    )
+                    T.copy(
+                        packed[n_start : n_start + block_n, s * words : (s + 1) * words],
+                        packed_shared,
+                    )
                     for j, kk in T.Parallel(block_n, step_k):
                         byte = kk // 2
                         word = byte % W4A16_LAYOUT.lanes * words_per_lane + byte // 16
                         shift = 4 * (byte % 16 // 4) + 16 * (kk % 2)
-                        q = T.cast((w_s[j, word] >> shift) & T.uint32(0xF), accum_dtype)
-                        if n0 + j < n:
-                            b_s[j, kk] = T.cast(
-                                (q - T.cast(zero[n0 + j, s], accum_dtype))
-                                * T.cast(scale[n0 + j, s], accum_dtype),
+                        nibble = T.cast(
+                            (packed_shared[j, word] >> shift) & T.uint32(0xF), accum_dtype
+                        )
+                        if n_start + j < n:
+                            weight_shared[j, kk] = T.cast(
+                                (nibble - T.cast(zero[n_start + j, s], accum_dtype))
+                                * T.cast(scale[n_start + j, s], accum_dtype),
                                 dtype,
                             )
                         else:
-                            b_s[j, kk] = T.cast(0, dtype)
-                    T.gemm(a_s, b_s, acc, transpose_B=True)
-                T.copy(acc, out[m0 : m0 + block_m, n0 : n0 + block_n])
+                            weight_shared[j, kk] = T.cast(0, dtype)
+                    T.gemm(activation_shared, weight_shared, acc, transpose_B=True)
+                T.copy(acc, out[m_start : m_start + block_m, n_start : n_start + block_n])
 
         return _gemm_w4a16_mma_main
 
@@ -1977,9 +1972,10 @@ class GEMMW4A16MMAKernel(Kernel, GEMMW4A16FwdInterface):
         # Shared memory: staged activation and packed weight tiles plus one dequantized
         # weight tile.
         return [
-            {"block_m": bm, "block_n": bn, "num_stages": s, "threads": 128}
-            for bm, bn, s in itertools.product([16, 64], [64, 128], [2, 3])
-            if s * (bm * step_k * 2 + bn * step_k // 2) + bn * step_k * 2 <= limit
+            {"block_m": block_m, "block_n": block_n, "num_stages": stages, "threads": 128}
+            for block_m, block_n, stages in itertools.product([16, 64], [64, 128], [2, 3])
+            if stages * (block_m * step_k * 2 + block_n * step_k // 2) + block_n * step_k * 2
+            <= limit
         ]
 
     def forward(

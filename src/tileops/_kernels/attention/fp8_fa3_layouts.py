@@ -47,13 +47,13 @@ def fa3_acc_fragment(cols: int, thread_offset: int) -> tilelang.layout.Fragment:
     return tilelang.layout.Fragment([64, cols], forward_fn=forward_fn)
 
 
-def _acc_index(cols: int, t, r: int) -> tuple:
-    """The (row, column) of :func:`fa3_acc_fragment` that warpgroup thread *t* holds in
-    register *r*: the PTX register ``4 g + 2 h + x`` of column group g, row half h and pair
+def _acc_index(cols: int, thread, reg: int) -> tuple:
+    """The (row, column) of :func:`fa3_acc_fragment` that warpgroup thread *thread* holds in
+    register *reg*: the PTX register ``4 g + 2 h + x`` of column group g, row half h and pair
     element x."""
-    lane = t % 32
-    row = t // 32 * 16 + r % 4 // 2 * 8 + lane // 4
-    return row, lane % 4 + 4 * (r // 4 + cols // 8 * (r % 2))
+    lane = thread % 32
+    row = thread // 32 * 16 + reg % 4 // 2 * 8 + lane // 4
+    return row, lane % 4 + 4 * (reg // 4 + cols // 8 * (reg % 2))
 
 
 def fa3_qk_acc_column(j: int) -> int:
@@ -116,7 +116,7 @@ def fa3_qk(q_tile, k_tile, acc_s):
 
 
 @T.macro
-def fa3_pv(p, v_tile, acc_o):
+def fa3_pv(p_regs, v_tile, acc_o):
     """Issue acc_o += P V as one WGMMA group: P in the registers :func:`fa3_pack_p` fills,
     V the operand :func:`fa3_transpose_v` writes. The caller keeps P live until the group
     completes."""
@@ -124,7 +124,7 @@ def fa3_pv(p, v_tile, acc_o):
         T.reads()
         T.writes()
         T.sblock_attr({"lexical_alloc_scope": 1})
-        block_n, dim = int(p.shape[0]) * 2, int(acc_o.shape[1])
+        block_n, dim = int(p_regs.shape[0]) * 2, int(acc_o.shape[1])
         desc_v = T.alloc_wgmma_desc()
         # 8 channel rows of 32 keys are one 32-byte swizzle atom; channel blocks sit 256
         # bytes apart and 32-key steps 16 blocks apart.
@@ -138,7 +138,7 @@ def fa3_pv(p, v_tile, acc_o):
                 "e4m3",
                 "e4m3",
                 "fp32",
-                p.data,
+                p_regs.data,
                 ki * 16,
                 desc_v.data,
                 ki * dim * 32 // 16,
@@ -152,21 +152,21 @@ def fa3_pv(p, v_tile, acc_o):
 
 
 @T.macro
-def fa3_pack_p(acc_s, p):
-    """Pack the probabilities in acc_s into p [112] FP8, the A registers of :func:`fa3_pv`:
+def fa3_pack_p(acc_s, p_regs):
+    """Pack the probabilities in acc_s into p_regs [112] FP8, the A registers of :func:`fa3_pv`:
     of each 8 accumulator registers, bytes 0-7 take registers 0, 1, 4, 5, 2, 3, 6, 7, the key
     order of the transposed value tile."""
-    t = T.get_thread_binding() % 128
+    thread = T.get_thread_binding() % 128
     block_n = int(acc_s.shape[1])
     pair = T.alloc_local([2], "float32")
     for q in T.unroll(block_n // 16):
         for e in T.unroll(2):
             for h in T.unroll(2):
                 for v in T.unroll(2):
-                    row, col = _acc_index(block_n, t, q * 8 + e * 2 + h * 4 + v)
+                    row, col = _acc_index(block_n, thread, q * 8 + e * 2 + h * 4 + v)
                     pair[v] = acc_s[row, col]
                 for v in T.vectorized(2):
-                    p[q * 8 + e * 4 + h * 2 + v] = T.cast(pair[v], "float8_e4m3fn")
+                    p_regs[q * 8 + e * 4 + h * 2 + v] = T.cast(pair[v], "float8_e4m3fn")
 
 
 def make_fa3_row_sum(chains: int = 1):
@@ -175,7 +175,7 @@ def make_fa3_row_sum(chains: int = 1):
 
     @T.macro
     def fa3_row_sum(acc_s, row_sum):
-        t = T.get_thread_binding() % 128
+        thread = T.get_thread_binding() % 128
         block_n = int(acc_s.shape[1])
         sums = T.alloc_local([chains], "float32")
         rows = T.alloc_local([2], "float32")
@@ -183,7 +183,7 @@ def make_fa3_row_sum(chains: int = 1):
             for k in T.unroll(chains):
                 sums[k] = 0.0
             for rv in T.unroll(block_n // 4):
-                row, col = _acc_index(block_n, t, rv % 28 * 4 + h * 2 + rv // 28)
+                row, col = _acc_index(block_n, thread, rv % 28 * 4 + h * 2 + rv // 28)
                 sums[rv % chains] += acc_s[row, col]
             if chains == 4:
                 for k in T.unroll(2):
@@ -200,13 +200,13 @@ def make_fa3_row_sum(chains: int = 1):
 def fa3_row_max(acc_s, row_max):
     """Row maxima of the score tile into row_max, reduced across the quad. A thread's 56
     scores of a row run as eight independent chains."""
-    t = T.get_thread_binding() % 128
+    thread = T.get_thread_binding() % 128
     block_n = int(acc_s.shape[1])
     part = T.alloc_local([8], "float32")
     rows = T.alloc_local([2], "float32")
     for h in T.unroll(2):
         for rv in T.unroll(block_n // 4):
-            row, col = _acc_index(block_n, t, rv % 28 * 4 + h * 2 + rv // 28)
+            row, col = _acc_index(block_n, thread, rv % 28 * 4 + h * 2 + rv // 28)
             if rv < 8:
                 part[rv] = acc_s[row, col]
             else:
@@ -232,19 +232,19 @@ def fa3_transpose_v(src, src_at, dst, dst_at, in_place: bool):
     threads sync on named barrier 15 between each read and the write that overwrites it.
     """
     block_n, dim = 224, 128
-    t = T.get_thread_binding() % 128
-    w = t // 32
-    lane = t % 32
+    thread = T.get_thread_binding() % 128
+    warp = thread // 32
+    lane = thread % 32
     regs = T.alloc_local([8], "uint32")
     # A lane names key row lane + 32 i of both tiles' channel blocks 64 j onward, 16
     # channels a matrix, and stores its 8 channel rows of 16 keys; i and j add constants.
     src_base = T.alloc_local([2], "int32")
     for j in T.unroll(2):
-        src_base[j] = src_at + lane * dim + ((w + 4 * j) ^ (lane % 8)) * 16
+        src_base[j] = src_at + lane * dim + ((warp + 4 * j) ^ (lane % 8)) * 16
     dst_base = T.alloc_var(
         "int32",
         init=dst_at
-        + (lane // 8 % 2 + w * 2) * 256
+        + (lane // 8 % 2 + warp * 2) * 256
         + lane % 8 * 32
         + ((lane // 16) ^ (lane % 8 // 4)) * 16,
     )
@@ -262,10 +262,10 @@ def fa3_transpose_v(src, src_at, dst, dst_at, in_place: bool):
             T.sync_threads(15, 128)
         # A register holds 2 keys of 2 channels; regroup a pair into 4 keys of one channel.
         for r in T.unroll(4):
-            x = T.alloc_var("uint32", init=regs[r * 2])
-            y = T.alloc_var("uint32", init=regs[r * 2 + 1])
-            regs[r * 2] = T.call_extern("uint32", "tileops::prmt", x, y, 0x6420)
-            regs[r * 2 + 1] = T.call_extern("uint32", "tileops::prmt", x, y, 0x7531)
+            even = T.alloc_var("uint32", init=regs[r * 2])
+            odd = T.alloc_var("uint32", init=regs[r * 2 + 1])
+            regs[r * 2] = T.call_extern("uint32", "tileops::prmt", even, odd, 0x6420)
+            regs[r * 2 + 1] = T.call_extern("uint32", "tileops::prmt", even, odd, 0x7531)
         for j in T.unroll(2):
             T.call_intrin(
                 "handle",
@@ -285,22 +285,22 @@ def fa3_transpose_v(src, src_at, dst, dst_at, in_place: bool):
 
 
 def make_fa3_stage_output(out_dtype: str):
-    """Build ``fa3_stage_output(acc_o, ls, scale, o_shared)``: write ``acc_o * scale / ls``
+    """Build ``fa3_stage_output(acc_o, logsum, scale, o_shared)``: write ``acc_o * scale / logsum``
     in channel order to the flat o_shared [64 * 128] in *out_dtype*: the 64 x 128 tile as two
     64-column halves under the 128-byte swizzle, the box a 128-byte-swizzled tensor map reads."""
 
     @T.macro
-    def fa3_stage_output(acc_o, ls, scale, o_shared):
-        t = T.get_thread_binding() % 128
-        lane = t % 32
+    def fa3_stage_output(acc_o, logsum, scale, o_shared):
+        thread = T.get_thread_binding() % 128
+        lane = thread % 32
         dim = int(acc_o.shape[1])
         out = T.alloc_local([dim // 2], out_dtype)
         for g in T.unroll(dim // 16):
             for p in T.unroll(8):
                 # Registers 1, 4 and 3, 6 of each 8 trade places: bits 0 and 2 swap.
-                src = p & 2 | (p & 1) << 2 | p >> 2
-                row, col = _acc_index(dim, t, g * 8 + src)
-                out[g * 8 + p] = T.cast(acc_o[row, col] * scale / ls[row], out_dtype)
+                src_reg = p & 2 | (p & 1) << 2 | p >> 2
+                row, col = _acc_index(dim, thread, g * 8 + src_reg)
+                out[g * 8 + p] = T.cast(acc_o[row, col] * scale / logsum[row], out_dtype)
         # Lanes 0 and 3 of a quad keep a word pair's order and lanes 1 and 2 swap it; lane q
         # takes the first word from lane (0, 2, 3, 1)[q] of its quad and the second from the
         # lane opposite that one.
@@ -330,7 +330,7 @@ def make_fa3_stage_output(out_dtype: str):
                 o_shared.access_ptr(
                     "w",
                     offset=i // 4 * 4096
-                    + (t // 32 * 16 + lane % 16) * 64
+                    + (thread // 32 * 16 + lane % 16) * 64
                     + ((i % 4 * 2 + lane // 16) ^ (lane % 8)) * 8,
                     extent=8,
                 ),

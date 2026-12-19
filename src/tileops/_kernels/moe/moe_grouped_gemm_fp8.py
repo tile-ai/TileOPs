@@ -242,7 +242,7 @@ def _moe_grouped_gemm_fp8_kernel(
             # Unrolling whole boxes keeps each step's box column a compile-time constant.
             k_unroll = math.lcm(num_stages, _A_SCALE_GROUP)
         # The staged tile is boxes of 64 bfloat16 columns under a 128B swizzle, or 32 under
-        # a 64B one when the row is no multiple of 128 bytes (160), one TMA store each.
+        # a 64B one when the row is no multiple of 128 bytes, one TMA store each.
         epilogue_swizzle_bytes = 128 if block_n * 2 % 128 == 0 else 64
         epilogue_swizzle = {64: TMA_SWIZZLE_64B, 128: TMA_SWIZZLE_128B}[epilogue_swizzle_bytes]
         epilogue_block_n = epilogue_swizzle_bytes // 2

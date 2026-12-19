@@ -30,20 +30,6 @@ from tileops._kernels.tiling import align_up
 __all__ = ["GQAPagedFP8DecodeKernel"]
 
 
-def _threads(block_m: int) -> int:
-    """Threads a CTA of *block_m*-row tiles runs: the consumer warpgroup and, with the rows on M,
-    a producer warpgroup whose first warp copies and whose others widen the keys; with the keys
-    on M, one copying warp, the keys widening in the consumer's registers."""
-    return WARPGROUP_THREADS + (WARPGROUP_THREADS if block_m == WGMMA_ROWS else 32)
-
-
-def _value_stages(block_m: int) -> int:
-    """Widened value stages a program of *block_m*-row tiles holds: two with the rows on M, so
-    one tile's value product runs while the next one's values widen; one with the keys on M,
-    whose consumer waits for its value product, so more CTAs share a multiprocessor."""
-    return 2 if block_m == WGMMA_ROWS else 1
-
-
 @target_cache(maxsize=32)
 def _gqa_paged_fp8_decode_kernel(
     batch: int,
@@ -109,9 +95,15 @@ def _gqa_paged_fp8_decode_kernel(
         resident: int,
     ):
         rows_on_m = block_m == WGMMA_ROWS
-        vstages = _value_stages(block_m)
+        # Widened value stages: two with the rows on M, so one tile's value product runs while
+        # the next one's values widen; one with the keys on M, whose consumer waits for its
+        # value product, so more CTAs share a multiprocessor.
+        vstages = 2 if rows_on_m else 1
         converters = WARPGROUP_THREADS - 32
-        threads = _threads(block_m)
+        # The consumer warpgroup and, with the rows on M, a producer warpgroup whose first warp
+        # copies and whose others widen the keys; with the keys on M, one copying warp, the
+        # keys widening in the consumer's registers.
+        threads = WARPGROUP_THREADS + (WARPGROUP_THREADS if rows_on_m else 32)
         total_q = T.dynamic("total_q")
         pool_rows = T.dynamic("pool_rows")
         tiles = T.dynamic("tiles")
@@ -125,70 +117,6 @@ def _gqa_paged_fp8_decode_kernel(
         box = min(block_n, page_size)
         boxes = block_n // box
         split = num_split > 1
-
-        def hidden(key, q_pos, kv_len):
-            """Whether *key* is outside what the row at *q_pos* sees."""
-            out = key >= kv_len
-            if is_causal:
-                out = out | (key > q_pos)
-            if window_size_left >= 0:
-                out = out | (key < q_pos - window_size_left)
-            if window_size_right >= 0:
-                out = out | (key > q_pos + window_size_right)
-            return out
-
-        @T.macro
-        def advance_max(m, m_prev, rescale):
-            """Keep each row's maximum until it grows by 2^8, so its probabilities stay below
-            256, exact in either 16-bit type, and most tiles skip the rescale; rescale holds the
-            factor that brings earlier tiles to the kept maximum."""
-            for i in T.Parallel(block_m):
-                m[i] = T.max(m[i], T.cast(-1e38, accum))
-                m[i] = T.if_then_else(m[i] - m_prev[i] > 8.0, m[i], m_prev[i])
-                rescale[i] = T.exp2(m_prev[i] - m[i])
-
-        @T.macro
-        def load_tile(pool, dst, s, bars, page_table, request, key0, last_page, kv_head):
-            """TMA the key tile at *key0* into stage *s* of *dst*, one copy a page; a page
-            past the cache end repeats the last one, whose rows the mask and the value
-            zeroing discard."""
-            for b in T.unroll(boxes):
-                key = key0 + b * box
-                row = page_table[request, T.min(key // page_size, last_page)] * page_rows + (
-                    key % page_size
-                )
-                T.tma_copy(
-                    pool[row : row + box, kv_head, :],
-                    dst[s, b * box : (b + 1) * box, :],
-                    barrier=bars[s],
-                )
-
-        @T.macro
-        def key_product(q_f, k_c, acc_s, kc_ready, t):
-            """Issue the key product of tile *t* once its keys are widened."""
-            T.mbarrier_wait_parity(kc_ready[t % cstages], (t // cstages) % 2)
-            T.wgmma_gemm(
-                q_f,
-                k_c[t % cstages, :, :],
-                acc_s,
-                transpose_B=True,
-                policy=policy,
-                clear_accum=True,
-            )
-
-        @T.macro
-        def widen_values(v_r, v_c, valid, vr_ready, vr_free, t, tx):
-            """Widen tile *t*'s values into stage t % vstages, once no warp's value product reads
-            it, and publish them to the consumer's async proxy."""
-            s = t % stages
-            T.mbarrier_wait_parity(vr_ready[s], (t // stages) % 2)
-            # A warp's WGMMA wait retires only its own share of a value product: every warp
-            # passes its wait for the one that read the stage before any warp writes it.
-            T.sync_threads(1, consumers)
-            widen_fp8_tile(v_r, s, v_c, t % vstages, tx, valid[s], consumers, dim == 128)
-            T.mbarrier_arrive(vr_free[s])
-            T.fence_proxy_async()
-            T.sync_threads(1, consumers)
 
         @T.macro
         def cap_and_mask(
@@ -231,20 +159,25 @@ def _gqa_paged_fp8_decode_kernel(
             if functools.reduce(operator.or_, bounds):
                 for i, j in T.Parallel(block_m, block_n):
                     at = (j, i) if keys_on_m else (i, j)
+                    hidden = [key0 + j >= kv_len]
+                    if is_causal:
+                        hidden.append(key0 + j > (row0 + i) // group + align)
+                    if window_size_left >= 0:
+                        hidden.append(key0 + j < (row0 + i) // group + align - window_size_left)
+                    if window_size_right >= 0:
+                        hidden.append(key0 + j > (row0 + i) // group + align + window_size_right)
                     scores[at] = T.if_then_else(
-                        hidden(key0 + j, (row0 + i) // group + align, kv_len),
-                        -T.infinity(accum),
-                        scores[at],
+                        functools.reduce(operator.or_, hidden), -T.infinity(accum), scores[at]
                     )
 
         @T.macro
         def softmax(
             acc_s,
             red,
-            m,
-            m_prev,
+            row_max,
+            row_max_prev,
             rescale,
-            lp,
+            partial_sums,
             key0,
             kv_len,
             first_q,
@@ -260,47 +193,33 @@ def _gqa_paged_fp8_decode_kernel(
             cap_and_mask(
                 acc_s, False, key0, kv_len, first_q, last_q, row0, align, qk_descale, item_scale
             )
-            T.copy(m, m_prev)
+            T.copy(row_max, row_max_prev)
             # Two levels, so each thread's maximum is a tree, not one chain of block_n.
             T.reduce_max(T.reshape(acc_s, [block_m, block_n // 8, 8]), red, dim=1, clear=True)
-            T.reduce_max(red, m, dim=1, clear=False)
-            advance_max(m, m_prev, rescale)
+            T.reduce_max(red, row_max, dim=1, clear=False)
+            # Keep each row's maximum until it grows by 2^8, so its probabilities stay below 256,
+            # exact in either 16-bit type, and most tiles skip the rescale; rescale holds the factor
+            # that brings earlier tiles to the kept maximum.
+            for i in T.Parallel(block_m):
+                row_max[i] = T.max(row_max[i], T.cast(-1e38, accum))
+                row_max[i] = T.if_then_else(
+                    row_max[i] - row_max_prev[i] > 8.0, row_max[i], row_max_prev[i]
+                )
+                rescale[i] = T.exp2(row_max_prev[i] - row_max[i])
             for i, j in T.Parallel(block_m, block_n):
-                acc_s[i, j] = T.exp2(acc_s[i, j] - m[i])
+                acc_s[i, j] = T.exp2(acc_s[i, j] - row_max[i])
             # Each thread sums the columns it holds; the rows reduce once, after the last tile.
             for i, j in T.Parallel(block_m, 16):
-                lp[i, j] *= rescale[i]
+                partial_sums[i, j] *= rescale[i]
             for u in T.unroll(block_n // 16):
                 for i, j in T.Parallel(block_m, 16):
-                    lp[i, j] += acc_s[i, j + u * 16]
-
-        @T.macro
-        def rescale_rows(acc_o, rescale):
-            """Scale the output rows whose maximum moved; a thread skips it when none of its
-            rows did."""
-            moved = T.alloc_var("int32", init=0)
-            for i in T.Parallel(block_m):
-                if rescale[i] != 1.0:
-                    moved = 1
-            if moved == 1:
-                for i, d in T.Parallel(block_m, dim):
-                    acc_o[i, d] *= rescale[i]
-
-        @T.macro
-        def gather_query(Q, dst, q_start, row0, rows, kv_head):
-            """The tile's query rows into *dst*, zero past the request's rows."""
-            for i, d in T.Parallel(block_m, dim):
-                r = T.min(row0 + i, rows - 1)
-                x = Q[q_start + r // group, kv_head * group + r % group, d]
-                dst[i, d] = T.if_then_else(
-                    row0 + i < rows, T.cast(x, wide) if q_fp8 else x, T.cast(0, wide)
-                )
+                    partial_sums[i, j] += acc_s[i, j + u * 16]
 
         @T.macro
         def store(
             acc,
             keys_on_m: bool,
-            m,
+            row_max,
             logsum,
             row_sum,
             glse,
@@ -328,14 +247,14 @@ def _gqa_paged_fp8_decode_kernel(
                     glse[bx, by, bz, i] = T.if_then_else(
                         logsum[i] == 0,
                         -T.infinity(accum),
-                        T.log2(T.if_then_else(logsum[i] == 0, 1, logsum[i])) + m[i],
+                        T.log2(T.if_then_else(logsum[i] == 0, 1, logsum[i])) + row_max[i],
                     )
             else:
                 for i, d in T.Parallel(block_m, dim):
                     if row0 + i < rows:
-                        r = row0 + i
+                        row = row0 + i
                         held = acc[d, i] if keys_on_m else acc[i, d]
-                        Output[q_start + r // group, by * group + r % group, d] = T.cast(
+                        Output[q_start + row // group, by * group + row % group, d] = T.cast(
                             held * row_sum[i], dtype
                         )
 
@@ -414,12 +333,13 @@ def _gqa_paged_fp8_decode_kernel(
                     span = T.max(0, T.ceildiv(key_end, block_n) - tile0)
                     # Whole key tiles per chunk, so a chunk boundary never splits one.
                     per_split = T.ceildiv(span, num_split)
-                    mine = T.max(0, T.min(per_split, span - bz * per_split))
-                    first = tile0 + bz * per_split
+                    chunk_tiles = T.max(0, T.min(per_split, span - bz * per_split))
+                    first_tile = tile0 + bz * per_split
                     last_page = T.max(0, (kv_len - 1) // page_size)
                     kv_at = (request, by) if per_request_kv_scale else (0,)
                     qk_descale = T.alloc_var(
-                        accum, init=KS[kv_at] * QS[request, by] if q_fp8 else KS[kv_at]
+                        accum,
+                        init=KS[kv_at] * QS[request, by] if q_fp8 else KS[kv_at],
                     )
                     v_descale = T.alloc_var(accum, init=VS[kv_at])
                     # A softcap reads the dequantized score; otherwise the descale joins the
@@ -431,37 +351,57 @@ def _gqa_paged_fp8_decode_kernel(
                     if rows_on_m and tx >= consumers:
                         T.set_max_nreg(producer_regs, 0)
                     if tx >= consumers and tx < consumers + 32:
-                        for t in T.serial(mine):
-                            s = t % stages
+                        for t in T.serial(chunk_tiles):
+                            stage = t % stages
                             phase = (t // stages) % 2
-                            key0 = (first + t) * block_n
-                            T.mbarrier_wait_parity(kr_free[s], phase ^ 1)
-                            load_tile(K, k_r, s, kr_ready, page_table, request, key0, last_page, by)
-                            T.mbarrier_arrive(kr_ready[s])
-                            T.mbarrier_wait_parity(vr_free[s], phase ^ 1)
+                            key0 = (first_tile + t) * block_n
+                            T.mbarrier_wait_parity(kr_free[stage], phase ^ 1)
+                            # One copy a page; a page past the cache end repeats the last
+                            # one, whose rows the mask and the value zeroing discard.
+                            for b in T.unroll(boxes):
+                                key = key0 + b * box
+                                row = page_table[
+                                    request, T.min(key // page_size, last_page)
+                                ] * page_rows + (key % page_size)
+                                T.tma_copy(
+                                    K[row : row + box, by, :],
+                                    k_r[stage, b * box : (b + 1) * box, :],
+                                    barrier=kr_ready[stage],
+                                )
+                            T.mbarrier_arrive(kr_ready[stage])
+                            T.mbarrier_wait_parity(vr_free[stage], phase ^ 1)
                             if tx == consumers:
-                                valid[s] = kv_len - key0
-                            load_tile(V, v_r, s, vr_ready, page_table, request, key0, last_page, by)
-                            T.mbarrier_arrive(vr_ready[s])
+                                valid[stage] = kv_len - key0
+                            for b in T.unroll(boxes):
+                                key = key0 + b * box
+                                row = page_table[
+                                    request, T.min(key // page_size, last_page)
+                                ] * page_rows + (key % page_size)
+                                T.tma_copy(
+                                    V[row : row + box, by, :],
+                                    v_r[stage, b * box : (b + 1) * box, :],
+                                    barrier=vr_ready[stage],
+                                )
+                            T.mbarrier_arrive(vr_ready[stage])
                     if rows_on_m and tx >= consumers + 32:
-                        for t in T.serial(mine):
-                            s = t % stages
+                        for t in T.serial(chunk_tiles):
+                            stage = t % stages
                             phase = (t // stages) % 2
-                            c = t % cstages
-                            cphase = (t // cstages) % 2
-                            ct = tx - consumers - 32
-                            T.mbarrier_wait_parity(kr_ready[s], phase)
-                            T.mbarrier_wait_parity(kc_free[c], cphase ^ 1)
-                            widen_fp8_tile(k_r, s, k_c, c, ct, None, converters, False)
-                            T.mbarrier_arrive(kr_free[s])
+                            key_stage = t % cstages
+                            key_phase = (t // cstages) % 2
+                            converter = tx - consumers - 32
+                            T.mbarrier_wait_parity(kr_ready[stage], phase)
+                            T.mbarrier_wait_parity(kc_free[key_stage], key_phase ^ 1)
+                            widen_fp8_tile(
+                                k_r, stage, k_c, key_stage, converter, None, converters, False
+                            )
+                            T.mbarrier_arrive(kr_free[stage])
                             # The consumer reads the tile through the async proxy.
                             T.fence_proxy_async()
-                            T.mbarrier_arrive(kc_ready[c])
+                            T.mbarrier_arrive(kc_ready[key_stage])
                     with T.ws(0):
-                        # Each row's running maximum, its previous value, the factor that
-                        # rescales earlier tiles, the row sum and the output scale.
-                        m = T.alloc_fragment([block_m], accum)
-                        m_prev = T.alloc_fragment([block_m], accum)
+                        row_max = T.alloc_fragment([block_m], accum)
+                        row_max_prev = T.alloc_fragment([block_m], accum)
                         rescale = T.alloc_fragment([block_m], accum)
                         logsum = T.alloc_fragment([block_m], accum)
                         row_sum = T.alloc_fragment([block_m], accum)
@@ -472,26 +412,50 @@ def _gqa_paged_fp8_decode_kernel(
                             p_f = T.alloc_fragment([block_m, block_n], wide)
                             acc_o = T.alloc_fragment([block_m, dim], accum)
                             red = T.alloc_fragment([block_m, 8], accum)
-                            lp = T.alloc_fragment([block_m, 16], accum)
+                            partial_sums = T.alloc_fragment([block_m, 16], accum)
                             # The query is the register operand of every key product.
-                            gather_query(Q, q_f, q_start, row0, rows, by)
+                            # The tile's query rows, zero past the request's rows.
+                            for i, d in T.Parallel(block_m, dim):
+                                row = T.min(row0 + i, rows - 1)
+                                query = Q[q_start + row // group, by * group + row % group, d]
+                                q_f[i, d] = T.if_then_else(
+                                    row0 + i < rows,
+                                    T.cast(query, wide) if q_fp8 else query,
+                                    T.cast(0, wide),
+                                )
                             T.clear(acc_o)
-                            T.clear(lp)
-                            T.fill(m, -T.infinity(accum))
-                            if mine > 0:
-                                # Tile 0: key product, value widening and softmax.
-                                key_product(q_f, k_c, acc_s, kc_ready, 0)
-                                widen_values(v_r, v_c, valid, vr_ready, vr_free, 0, tx)
+                            T.clear(partial_sums)
+                            T.fill(row_max, -T.infinity(accum))
+                            if chunk_tiles > 0:
+                                T.mbarrier_wait_parity(kc_ready[0], 0)
+                                T.wgmma_gemm(
+                                    q_f,
+                                    k_c[0, :, :],
+                                    acc_s,
+                                    transpose_B=True,
+                                    policy=policy,
+                                    clear_accum=True,
+                                )
+                                # Tile 0's values widen into stage 0 once no warp's value
+                                # product reads it. A warp's WGMMA wait retires only its own
+                                # share of a value product: every warp passes its wait for the
+                                # one that read the stage before any warp writes it.
+                                T.mbarrier_wait_parity(vr_ready[0], 0)
+                                T.sync_threads(1, consumers)
+                                widen_fp8_tile(v_r, 0, v_c, 0, tx, valid[0], consumers, dim == 128)
+                                T.mbarrier_arrive(vr_free[0])
+                                T.fence_proxy_async()
+                                T.sync_threads(1, consumers)
                                 T.wait_wgmma(0)
                                 T.mbarrier_arrive(kc_free[0])
                                 softmax(
                                     acc_s,
                                     red,
-                                    m,
-                                    m_prev,
+                                    row_max,
+                                    row_max_prev,
                                     rescale,
-                                    lp,
-                                    first * block_n,
+                                    partial_sums,
+                                    first_tile * block_n,
                                     kv_len,
                                     first_q,
                                     last_q,
@@ -503,9 +467,26 @@ def _gqa_paged_fp8_decode_kernel(
                                 T.copy(acc_s, p_f)
                                 # Tile t's key product and value widening run beside tile t - 1's
                                 # value product; tile t's softmax follows while the latter ends.
-                                for t in T.serial(1, mine):
-                                    key_product(q_f, k_c, acc_s, kc_ready, t)
-                                    rescale_rows(acc_o, rescale)
+                                for t in T.serial(1, chunk_tiles):
+                                    T.mbarrier_wait_parity(
+                                        kc_ready[t % cstages], (t // cstages) % 2
+                                    )
+                                    T.wgmma_gemm(
+                                        q_f,
+                                        k_c[t % cstages, :, :],
+                                        acc_s,
+                                        transpose_B=True,
+                                        policy=policy,
+                                        clear_accum=True,
+                                    )
+                                    # A thread skips the rescale when no row's maximum moved.
+                                    moved = T.alloc_var("int32", init=0)
+                                    for i in T.Parallel(block_m):
+                                        if rescale[i] != 1.0:
+                                            moved = 1
+                                    if moved == 1:
+                                        for i, d in T.Parallel(block_m, dim):
+                                            acc_o[i, d] *= rescale[i]
                                     T.wgmma_gemm(
                                         p_f,
                                         v_c[(t - 1) % vstages, :, :],
@@ -513,17 +494,32 @@ def _gqa_paged_fp8_decode_kernel(
                                         policy=policy,
                                         clear_accum=False,
                                     )
-                                    widen_values(v_r, v_c, valid, vr_ready, vr_free, t, tx)
+                                    value_stage = t % stages
+                                    T.mbarrier_wait_parity(vr_ready[value_stage], (t // stages) % 2)
+                                    T.sync_threads(1, consumers)
+                                    widen_fp8_tile(
+                                        v_r,
+                                        value_stage,
+                                        v_c,
+                                        t % vstages,
+                                        tx,
+                                        valid[value_stage],
+                                        consumers,
+                                        dim == 128,
+                                    )
+                                    T.mbarrier_arrive(vr_free[value_stage])
+                                    T.fence_proxy_async()
+                                    T.sync_threads(1, consumers)
                                     T.wait_wgmma(1)
                                     T.mbarrier_arrive(kc_free[t % cstages])
                                     softmax(
                                         acc_s,
                                         red,
-                                        m,
-                                        m_prev,
+                                        row_max,
+                                        row_max_prev,
                                         rescale,
-                                        lp,
-                                        (first + t) * block_n,
+                                        partial_sums,
+                                        (first_tile + t) * block_n,
                                         kv_len,
                                         first_q,
                                         last_q,
@@ -534,21 +530,26 @@ def _gqa_paged_fp8_decode_kernel(
                                     )
                                     T.wait_wgmma(0)
                                     T.copy(acc_s, p_f)
-                                # The value product of the last tile.
-                                rescale_rows(acc_o, rescale)
+                                moved = T.alloc_var("int32", init=0)
+                                for i in T.Parallel(block_m):
+                                    if rescale[i] != 1.0:
+                                        moved = 1
+                                if moved == 1:
+                                    for i, d in T.Parallel(block_m, dim):
+                                        acc_o[i, d] *= rescale[i]
                                 T.wgmma_gemm(
                                     p_f,
-                                    v_c[(mine - 1) % vstages, :, :],
+                                    v_c[(chunk_tiles - 1) % vstages, :, :],
                                     acc_o,
                                     policy=policy,
                                     clear_accum=False,
                                 )
                                 T.wait_wgmma(0)
-                            T.reduce_sum(lp, logsum, dim=1)
+                            T.reduce_sum(partial_sums, logsum, dim=1)
                             store(
                                 acc_o,
                                 False,
-                                m,
+                                row_max,
                                 logsum,
                                 row_sum,
                                 glse,
@@ -564,37 +565,65 @@ def _gqa_paged_fp8_decode_kernel(
                             )
                         else:
                             k_f = T.alloc_fragment([block_n, dim], wide)
-                            st = T.alloc_fragment([block_n, block_m], accum)
-                            lt = T.alloc_fragment([block_n, block_m], accum)
+                            key_scores = T.alloc_fragment([block_n, block_m], accum)
+                            key_sums = T.alloc_fragment([block_n, block_m], accum)
                             acc_ot = T.alloc_fragment([dim, block_m], accum)
-                            gather_query(Q, q_s, q_start, row0, rows, by)
+                            # The tile's query rows, zero past the request's rows.
+                            for i, d in T.Parallel(block_m, dim):
+                                row = T.min(row0 + i, rows - 1)
+                                query = Q[q_start + row // group, by * group + row % group, d]
+                                q_s[i, d] = T.if_then_else(
+                                    row0 + i < rows,
+                                    T.cast(query, wide) if q_fp8 else query,
+                                    T.cast(0, wide),
+                                )
                             T.fence_proxy_async()
                             T.sync_threads(1, consumers)
                             T.clear(acc_ot)
-                            T.clear(lt)
-                            T.fill(m, -T.infinity(accum))
+                            T.clear(key_sums)
+                            T.fill(row_max, -T.infinity(accum))
                             # Tile t's key product and value widening run beside tile t - 1's
                             # value product.
-                            for t in T.serial(mine):
-                                s = t % stages
+                            for t in T.serial(chunk_tiles):
+                                stage = t % stages
                                 # The keys widen into the register operand of their product.
-                                T.mbarrier_wait_parity(kr_ready[s], (t // stages) % 2)
+                                T.mbarrier_wait_parity(kr_ready[stage], (t // stages) % 2)
                                 for j, d in T.Parallel(block_n, dim):
-                                    k_f[j, d] = T.cast(k_r[s, j, d], wide)
-                                T.mbarrier_arrive(kr_free[s])
+                                    k_f[j, d] = T.cast(k_r[stage, j, d], wide)
+                                T.mbarrier_arrive(kr_free[stage])
                                 T.wgmma_gemm(
-                                    k_f, q_s, st, transpose_B=True, policy=policy, clear_accum=True
+                                    k_f,
+                                    q_s,
+                                    key_scores,
+                                    transpose_B=True,
+                                    policy=policy,
+                                    clear_accum=True,
                                 )
                                 # The previous value product reads the one value stage; the key
                                 # product just issued runs on while the values widen.
                                 T.wait_wgmma(1)
-                                widen_values(v_r, v_c, valid, vr_ready, vr_free, t, tx)
+                                value_stage = t % stages
+                                T.mbarrier_wait_parity(vr_ready[value_stage], (t // stages) % 2)
+                                T.sync_threads(1, consumers)
+                                widen_fp8_tile(
+                                    v_r,
+                                    value_stage,
+                                    v_c,
+                                    t % vstages,
+                                    tx,
+                                    valid[value_stage],
+                                    consumers,
+                                    dim == 128,
+                                )
+                                T.mbarrier_arrive(vr_free[value_stage])
+                                T.fence_proxy_async()
+                                T.sync_threads(1, consumers)
                                 T.wait_wgmma(0)
                                 # The softmax over the keys, the tile's first axis; the sums stay
                                 # per element until the last tile.
-                                key0 = (first + t) * block_n
+                                key0 = (first_tile + t) * block_n
                                 cap_and_mask(
-                                    st,
+                                    key_scores,
                                     True,
                                     key0,
                                     kv_len,
@@ -605,16 +634,24 @@ def _gqa_paged_fp8_decode_kernel(
                                     qk_descale,
                                     item_scale,
                                 )
-                                T.copy(m, m_prev)
-                                T.reduce_max(st, m, dim=0, clear=False)
-                                advance_max(m, m_prev, rescale)
+                                T.copy(row_max, row_max_prev)
+                                T.reduce_max(key_scores, row_max, dim=0, clear=False)
+                                # The softmax's lazy maximum, over the keys on M.
+                                for i in T.Parallel(block_m):
+                                    row_max[i] = T.max(row_max[i], T.cast(-1e38, accum))
+                                    row_max[i] = T.if_then_else(
+                                        row_max[i] - row_max_prev[i] > 8.0,
+                                        row_max[i],
+                                        row_max_prev[i],
+                                    )
+                                    rescale[i] = T.exp2(row_max_prev[i] - row_max[i])
                                 for j, i in T.Parallel(block_n, block_m):
-                                    st[j, i] = T.exp2(st[j, i] - m[i])
-                                    lt[j, i] = lt[j, i] * rescale[i] + st[j, i]
+                                    key_scores[j, i] = T.exp2(key_scores[j, i] - row_max[i])
+                                    key_sums[j, i] = key_sums[j, i] * rescale[i] + key_scores[j, i]
                                 for d, i in T.Parallel(dim, block_m):
                                     acc_ot[d, i] *= rescale[i]
                                 for j, i in T.Parallel(block_n, block_m):
-                                    p_s[i, j] = T.cast(st[j, i], wide)
+                                    p_s[i, j] = T.cast(key_scores[j, i], wide)
                                 T.fence_proxy_async()
                                 T.sync_threads(1, consumers)
                                 T.wgmma_gemm(
@@ -627,11 +664,11 @@ def _gqa_paged_fp8_decode_kernel(
                                     clear_accum=False,
                                 )
                             T.wait_wgmma(0)
-                            T.reduce_sum(lt, logsum, dim=0)
+                            T.reduce_sum(key_sums, logsum, dim=0)
                             store(
                                 acc_ot,
                                 True,
-                                m,
+                                row_max,
                                 logsum,
                                 row_sum,
                                 glse,
@@ -684,9 +721,9 @@ def _gqa_paged_fp8_decode_kernel(
                                 weight = T.exp2(glse[bx, by, k, i] - total[0])
                                 for d in T.Parallel(dim):
                                     o_acc[d] += partial[bx, by, k, i, d] * weight
-                            r = row0 + i
+                            row = row0 + i
                             for d in T.Parallel(dim):
-                                Output[q_start + r // group, by * group + r % group, d] = (
+                                Output[q_start + row // group, by * group + row % group, d] = (
                                     T.if_then_else(lse_max[0] < T.cast(no_key, accum), 0, o_acc[d])
                                 )
 
@@ -706,7 +743,18 @@ def _gqa_paged_fp8_decode_kernel(
             Output: T.Tensor(shape_q, dtype),
         ):
             scan(
-                Q, K, V, cache_seqlens, page_table, cu_seqlens_q, QS, KS, VS, glse, partial, Output
+                Q,
+                K,
+                V,
+                cache_seqlens,
+                page_table,
+                cu_seqlens_q,
+                QS,
+                KS,
+                VS,
+                glse,
+                partial,
+                Output,
             )
             if split:
                 combine(cu_seqlens_q, glse, partial, Output)
@@ -740,19 +788,6 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
     _STAGES: int = 2
     _KEY_STAGES: int = 2
 
-    @staticmethod
-    def block_n_for(page_size: int) -> int | None:
-        """The key tile: one WGMMA's 64 rows, part of one page or a run of whole pages."""
-        if page_size % WGMMA_ROWS == 0 or WGMMA_ROWS % page_size == 0:
-            return WGMMA_ROWS
-        return None
-
-    @classmethod
-    def rows_for(cls, call: AttentionCall) -> int:
-        """Rows a tile holds: the packed rows a request averages, in steps of eight."""
-        rows = -(-call.max_seqlen_q * (call.heads // call.heads_kv) // max(1, call.batch))
-        return max(8, align_up(rows, 8))
-
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
         """Why *call* is outside this implementation's region, or ``None`` when it is inside."""
@@ -768,7 +803,10 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
             return "requires heads to be a multiple of heads_kv"
         if call.nonpositive_scale_refusal is not None:
             return call.nonpositive_scale_refusal
-        if call.page_size <= 0 or cls.block_n_for(call.page_size) is None:
+        # The key tile is one WGMMA's 64 rows, part of one page or a run of whole pages.
+        if call.page_size <= 0 or (
+            call.page_size % WGMMA_ROWS != 0 and WGMMA_ROWS % call.page_size != 0
+        ):
             return f"requires a page size that is a multiple or a divisor of {WGMMA_ROWS} rows"
         # Each page's TMA copy lands at a multiple of its bytes, and TMA needs 128-byte aligned
         # shared memory.
@@ -778,10 +816,13 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
             return "does not serve RoPE"
         if call.has_sinks:
             return "does not serve sinks"
-        if cls.rows_for(call) > cls._MAX_ROWS:
+        # Rows a tile holds: the packed rows a request averages, in steps of eight.
+        rows = -(-call.max_seqlen_q * (call.heads // call.heads_kv) // max(1, call.batch))
+        rows = max(8, align_up(rows, 8))
+        if rows > cls._MAX_ROWS:
             return f"serves packings of at most {cls._MAX_ROWS} rows a request"
         need = cls.shared_bytes(
-            cls.rows_for(call), call.dim, call.batch, WGMMA_ROWS, cls._STAGES, cls._KEY_STAGES
+            rows, call.dim, call.batch, WGMMA_ROWS, cls._STAGES, cls._KEY_STAGES
         )
         if need > call.smem_budget:
             return (
@@ -795,11 +836,13 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
         """The device index is in the identity: the kernel is compiled for its architecture,
         and the split count reads its multiprocessors."""
         index = call.device_index
+        # Rows a tile holds: the packed rows a request averages, in steps of eight.
+        rows = -(-call.max_seqlen_q * (call.heads // call.heads_kv) // max(1, call.batch))
         args = dict(
             **call.paged_args,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
-            block_m=cls.rows_for(call),
+            block_m=max(8, align_up(rows, 8)),
         )
         return (*args.values(), index), lambda: cls(**args, device_index=index)
 
@@ -867,7 +910,10 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
         widened_keys = {"cstages": self._KEY_STAGES} if rows_on_m else {}
         return {
             **widened_keys,
-            "block_n": self.block_n_for(self.page_size),
+            # The key tile: one WGMMA's 64 rows, part of one page or a run of whole pages.
+            "block_n": WGMMA_ROWS
+            if self.page_size % WGMMA_ROWS == 0 or WGMMA_ROWS % self.page_size == 0
+            else None,
             "num_split": 0,
             "stages": self._STAGES,
             # The copying warp and the widening helper's 16-byte loads and stores fit without
@@ -881,18 +927,16 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
     ) -> int:
         """Shared memory a scan CTA of *block_m*-row tiles takes, at most."""
 
-        def kb(nbytes: int) -> int:
-            return align_up(nbytes, 1024)
-
         tile = block_n * dim
-        buffers = [4 * (batch + 1), stages * tile, stages * tile, _value_stages(block_m) * tile * 2]
+        value_stages = 2 if block_m == WGMMA_ROWS else 1
+        buffers = [4 * (batch + 1), stages * tile, stages * tile, value_stages * tile * 2]
         if block_m == WGMMA_ROWS:
             buffers.append(cstages * tile * 2)
             small = 2
         else:
             buffers += [block_m * dim * 2, block_m * block_n * 2]
             small = 3
-        return sum(kb(b) for b in buffers) + small * 1024
+        return sum(align_up(b, 1024) for b in buffers) + small * 1024
 
     def resident_ctas(self, cfg: dict) -> int:
         """CTAs a multiprocessor holds: as many as both its shared memory and its registers
@@ -911,48 +955,34 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
             rows, dim, self.batch, block_n, cfg["stages"], cfg.get("cstages", 0)
         )
         footprint = shared + self._cta_reserved_bytes
-        by_registers = self._sm_registers // (_threads(rows) * regs)
+        threads = WARPGROUP_THREADS + (WARPGROUP_THREADS if rows == WGMMA_ROWS else 32)
+        by_registers = self._sm_registers // (threads * regs)
         return max(1, min(self._sm_shared_bytes // footprint, by_registers))
-
-    def _consumer_regs(self, cfg: dict) -> int:
-        """Registers a rows-on-M consumer thread raises its count to: the launch bound's share of
-        the register file for the CTA, less what the producer warpgroup keeps, at most the 256
-        `setmaxnreg` takes."""
-        threads = _threads(self.block_m)
-        launch = self._sm_registers // (self.resident_ctas(cfg) * threads) // 8 * 8
-        spare = launch * threads - cfg["producer_regs"] * (threads - WARPGROUP_THREADS)
-        return min(256, spare // WARPGROUP_THREADS // 8 * 8)
-
-    def _splits_for(self, tiles: int) -> int:
-        """Chunks to cut each row tile's key range into: the count that minimizes the launch's
-        waves times one CTA's key tiles plus the ring it fills before its first tile.
-
-        A wave is the CTAs the multiprocessors hold at once; the key range is the table's, the
-        longest any request can read.
-        """
-        cfg = self.config
-        slots = self.resident_ctas(cfg) * self._processors
-        items = tiles * self.heads_kv
-        span = max(1, -(-self.max_pages_per_req * self.page_size // cfg["block_n"]))
-
-        def cost(splits: int) -> int:
-            return -(-items * splits // slots) * (-(-span // splits) + cfg["stages"])
-
-        # A chunk runs more key tiles than its ring fills and drains, so it spends longer
-        # streaming than starting and stopping.
-        steady = [n for n in range(2, span + 1) if -(-span // n) > 2 * cfg["stages"]]
-        return min([1, *steady], key=lambda n: (cost(n), n))
 
     def chunks(self, total_q: int) -> int:
         """The chunk count a call of *total_q* packed query tokens launches: the pinned one, else
-        the one `_splits_for` picks for the row tiles the packing owns at least.
+        the count that minimizes the launch's waves times one CTA's key tiles plus the ring it
+        fills before its first tile.
 
-        A request owning tokens owns at least one tile, and no packing owns fewer than its rows
-        need: exact for packings whose requests fit one tile.
+        A wave is the CTAs the multiprocessors hold at once; the key range is the table's, the
+        longest any request can read. A request owning tokens owns at least one tile, and no
+        packing owns fewer than its rows need: exact for packings whose requests fit one tile.
         """
+        if self.config["num_split"]:
+            return self.config["num_split"]
         group = self.heads // self.heads_kv
-        tiles = max(min(self.batch, total_q), -(-total_q * group // self.block_m), 1)
-        return self.config["num_split"] or self._splits_for(tiles)
+        cfg = self.config
+        slots = self.resident_ctas(cfg) * self._processors
+        items = max(min(self.batch, total_q), -(-total_q * group // self.block_m), 1)
+        items *= self.heads_kv
+        span = max(1, -(-self.max_pages_per_req * self.page_size // cfg["block_n"]))
+        # A chunk runs more key tiles than its ring fills and drains, so it spends longer
+        # streaming than starting and stopping.
+        steady = [n for n in range(2, span + 1) if -(-span // n) > 2 * cfg["stages"]]
+        return min(
+            [1, *steady],
+            key=lambda n: (-(-items * n // slots) * (-(-span // n) + cfg["stages"]), n),
+        )
 
     def forward(
         self,
@@ -1001,6 +1031,15 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
 
     def _compile(self, cfg: dict, splits: int, page_rows: int, row_stride: int, head_stride: int):
         """The program for *cfg* with the key range cut into *splits* chunks."""
+        consumer_regs = 0
+        if self.block_m == WGMMA_ROWS:
+            # A rows-on-M consumer thread raises its count to the launch bound's share of the
+            # register file for the CTA, less what the producer warpgroup keeps, at most the
+            # 256 `setmaxnreg` takes.
+            threads = 2 * WARPGROUP_THREADS
+            launch = self._sm_registers // (self.resident_ctas(cfg) * threads) // 8 * 8
+            spare = launch * threads - cfg["producer_regs"] * (threads - WARPGROUP_THREADS)
+            consumer_regs = min(256, spare // WARPGROUP_THREADS // 8 * 8)
         return _gqa_paged_fp8_decode_kernel(
             *self._builder_args, page_rows, row_stride, head_stride
         )(
@@ -1011,6 +1050,6 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
             # Keys on M widen no key tile and raise no register count.
             cfg.get("cstages", 0),
             cfg["producer_regs"],
-            self._consumer_regs(cfg) if self.block_m == WGMMA_ROWS else 0,
+            consumer_regs,
             self.resident_ctas(cfg),
         )

@@ -64,8 +64,8 @@ def _widen(buf, pair: int, half: int, dtype: str):
 
 def widened_square(buf, pair: int, half: int, dtype: str):
     """The f32 square of element ``2 * pair + half`` of the local *buf*."""
-    v = _widen(buf, pair, half, dtype)
-    return v * v
+    value = _widen(buf, pair, half, dtype)
+    return value * value
 
 
 def scaled_element(
@@ -81,10 +81,10 @@ def scaled_element(
 ):
     """Element ``2 * pair + half`` of *held* times *rrms*, times the matching element of *scale*
     where *has_weight*, or one plus it where *zero_centered*, rounded once to *dtype*."""
-    v = _widen(held, pair, half, dtype) * rrms
+    value = _widen(held, pair, half, dtype) * rrms
     if has_weight:
-        v = v * rms_scale(_widen(scale, scale_pair, half, dtype), zero_centered)
-    return T.cast(v, dtype)
+        value = value * rms_scale(_widen(scale, scale_pair, half, dtype), zero_centered)
+    return T.cast(value, dtype)
 
 
 def _two_pass_shape(n: int, elem_bytes: int, threads_per_sm: int) -> tuple:

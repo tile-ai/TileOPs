@@ -48,20 +48,6 @@ _WAVE_SCALE_BUFFERS = 2
 _WAVE_SCALE_B_SPAN = 32
 
 
-def _scale_a_group(scale_k: int) -> int:
-    """The K steps one ``scale_a`` staging of the 1D2D program covers, which its shared-memory
-    model must count the same way, for ``scale_k`` K steps.
-
-    Sixteen where they are all of K, so one staging serves the contraction with no loop around
-    it; a looped 16-step group issues more instructions per K step than an 8-step one. Else the
-    most of eight and four that divides ``scale_k``: eight fp32 of a row-major ``scale_a`` row
-    fill one 32-byte sector, four are TMA's 16-byte unit.
-    """
-    if scale_k == 16:
-        return 16
-    return next(g for g in (8, 4) if scale_k % g == 0)
-
-
 def _wave_scale_group(n: int, k: int, scale_b_per_row: bool) -> "int | str":
     """The K blocks one scale staging of the wave program covers, or why it cannot address
     ``n`` and ``k``.
@@ -82,41 +68,6 @@ def _wave_scale_group(n: int, k: int, scale_b_per_row: bool) -> "int | str":
             f"got {k_blocks}"
         )
     return next(g for g in scale_groups if k_blocks % g == 0)
-
-
-def _wave_deepest_ring(waves: int, block_n: int, scale_group: int) -> int:
-    """The most K steps in flight the shared-memory budget holds for a 64- or 128-wide wave
-    tile under 128x128 ``scale_b`` blocks, at most one past a scale group as the program
-    requires.
-
-    Beside the ring of fp8 ``A`` waves and ``B`` tiles live the ``scale_a`` buffers of
-    ``scale_group`` K blocks, the ``scale_b`` buffers of one staging row each and one bf16
-    output staging tile per wave, each aligned to ``SHARED_BUFFER_ALIGN_BYTES``, after the
-    mbarriers' one aligned unit.
-    """
-    align = SHARED_BUFFER_ALIGN_BYTES
-    block_k = 128
-    block_m = _WAVE_M * waves
-    fixed = align
-    fixed += align_up(_WAVE_SCALE_BUFFERS * block_m * scale_group * 4, align)
-    fixed += align_up(_WAVE_SCALE_BUFFERS * _WAVE_SCALE_B_SPAN * 4, align)
-    fixed += waves * align_up(_WAVE_M * block_n * 2, align)
-    per_stage = (block_m + block_n) * block_k
-    return min(scale_group + 1, (BLOCK_SHARED_BYTES_OPT_IN[90] - fixed) // per_stage)
-
-
-@T.macro
-def _promote(final, partial, scale_row0, scale_row1, scale_b, block_n: int):
-    """Add one 64 x ``block_n`` WGMMA partial, in its per-thread accumulator registers, to
-    ``final`` under the thread's two rows' A scales and the K block's B scale."""
-    scale0 = scale_row0 * scale_b
-    scale1 = scale_row1 * scale_b
-    for i in T.unroll(block_n // 8):
-        for v in T.unroll(2):
-            final[4 * i + v] += scale0 * partial[4 * i + v]
-    for i in T.unroll(block_n // 8):
-        for v in T.unroll(2):
-            final[4 * i + 2 + v] += scale1 * partial[4 * i + 2 + v]
 
 
 @T.macro
@@ -193,7 +144,10 @@ def _gemm_fp8_1d2d_kernel(
     block_k = 128
     dtype, out_dtype, accum_dtype = "float8_e4m3fn", "bfloat16", "float"
     scale_k = (k + block_k - 1) // block_k
-    scale_a_group = _scale_a_group(scale_k)
+    # The K steps one scale_a staging covers, counted the same way by the shared-memory model:
+    # all of K at 16 steps, else the most of eight (fp32 filling one 32-byte sector of a
+    # scale_a row) and four (TMA's 16-byte unit) that divides scale_k.
+    scale_a_group = 16 if scale_k == 16 else next(g for g in (8, 4) if scale_k % g == 0)
 
     @tilelang.jit(
         out_idx=[-1],
@@ -202,7 +156,7 @@ def _gemm_fp8_1d2d_kernel(
             tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         # Not CUDA_COMPILE_FLAGS: its -DNDEBUG changes ptxas's register allocation and
-        # schedule for the 64x16 tile.
+        # schedule.
         compile_flags=[
             "-O3",
             "--use_fast_math",
@@ -240,11 +194,6 @@ def _gemm_fp8_1d2d_kernel(
         # speaks for its warp.
         consumer_warps = consumer_threads // 32
 
-        def decode(flat_id, mt, nt):
-            grouped_tile_id(
-                flat_id, mt, nt, group_size_m=group_size_m, num_pid_m=num_pid_m, num_pid_n=num_pid_n
-            )
-
         @T.macro
         def consume(
             wg, consumer_index: T.Ref, scale_a_consumer: T.Ref, partial, final, shared, local
@@ -256,21 +205,28 @@ def _gemm_fp8_1d2d_kernel(
             """
             a_shared, b_shared, scale_a_ring, one_scale_b, shared_c = shared[:5]
             full, empty, scale_a_full, scale_a_empty = shared[5:]
-            scales, mt, nt, pid, tx, acc_row0, acc_row1, c = local
+            scales, tile_m, tile_n, pid, tx, acc_row0, acc_row1, c = local
             row = wg * half_m
             T.inc_max_nreg(240)
             for wave in T.serial(max_waves):
                 flat_id = T.int32(sm_count) * wave + pid
                 if flat_id < total_tiles:
-                    decode(flat_id, mt, nt)
-                    m_start = mt[0] * block_m
-                    n_start = nt[0] * block_n
+                    grouped_tile_id(
+                        flat_id,
+                        tile_m,
+                        tile_n,
+                        group_size_m=group_size_m,
+                        num_pid_m=num_pid_m,
+                        num_pid_n=num_pid_n,
+                    )
+                    m_start = tile_m[0] * block_m
+                    n_start = tile_n[0] * block_n
                     if not stage_1d2d_b_per_k and scale_k < 16:
                         T.sync_threads(barrier_id=10, arrive_count=threads)
                     T.clear(final)
                     for group in T.unroll(num_groups, unroll_factor=group_unroll):
                         for col in T.unroll(scale_a_group):
-                            kk = group * scale_a_group + col
+                            k_block = group * scale_a_group + col
                             slot = consumer_index % num_stages
                             T.barrier_wait(full[slot], (consumer_index // num_stages) & 1)
                             buf = scale_a_consumer % _SCALE_A_BUFFERS
@@ -288,7 +244,7 @@ def _gemm_fp8_1d2d_kernel(
                             if stage_1d2d_b_per_k:
                                 scales[2] = one_scale_b[slot, 0]
                             else:
-                                scales[2] = one_scale_b[0, kk]
+                                scales[2] = one_scale_b[0, k_block]
                             # T.wgmma_gemm re-offsets both descriptors from the ring base, adding R2UR moves.
                             wgmma_8bit_64xn(
                                 partial,
@@ -304,7 +260,16 @@ def _gemm_fp8_1d2d_kernel(
                             # the promotion overlaps the next TMA with it.
                             if tx % 32 == 0:
                                 T.barrier_arrive(empty[slot])
-                            _promote(final, partial, scales[0], scales[1], scales[2], block_n)
+                            # Fold the partial, in its per-thread accumulator registers, into
+                            # ``final`` under the thread's two rows' A scales and the B scale.
+                            scale0 = scales[0] * scales[2]
+                            scale1 = scales[1] * scales[2]
+                            for i in T.unroll(block_n // 8):
+                                for v in T.unroll(2):
+                                    final[4 * i + v] += scale0 * partial[4 * i + v]
+                            for i in T.unroll(block_n // 8):
+                                for v in T.unroll(2):
+                                    final[4 * i + 2 + v] += scale1 * partial[4 * i + 2 + v]
                             consumer_index = consumer_index + 1
                     if shared_epilogue:
                         # Warpgroup 0 issues the TMA store of the whole tile. The previous
@@ -379,8 +344,8 @@ def _gemm_fp8_1d2d_kernel(
                 scale_a_producer = T.alloc_var("int32", init=0)
                 scale_a_consumer_0 = T.alloc_var("int32", init=0)
                 scale_a_consumer_1 = T.alloc_var("int32", init=0)
-                mt = T.alloc_local((1,), "int32")
-                nt = T.alloc_local((1,), "int32")
+                tile_m = T.alloc_local((1,), "int32")
+                tile_n = T.alloc_local((1,), "int32")
                 # A consumer thread's three scales for one K-step, read before the WGMMA
                 # so the stage is released before the promotion.
                 scales = T.alloc_local((3,), accum_dtype)
@@ -395,9 +360,16 @@ def _gemm_fp8_1d2d_kernel(
                     for wave in T.serial(max_waves):
                         flat_id = T.int32(sm_count) * wave + pid
                         if flat_id < total_tiles:
-                            decode(flat_id, mt, nt)
-                            m_start = mt[0] * block_m
-                            n_start = nt[0] * block_n
+                            grouped_tile_id(
+                                flat_id,
+                                tile_m,
+                                tile_n,
+                                group_size_m=group_size_m,
+                                num_pid_m=num_pid_m,
+                                num_pid_n=num_pid_n,
+                            )
+                            m_start = tile_m[0] * block_m
+                            n_start = tile_n[0] * block_n
                             if not stage_1d2d_b_per_k and scale_k < 16:
                                 for i in T.Parallel(scale_k):
                                     scale_row = T.min(n_start // 128, (n + 127) // 128 - 1)
@@ -410,18 +382,18 @@ def _gemm_fp8_1d2d_kernel(
                             if tx < producer_threads:
                                 for group in T.unroll(num_groups, unroll_factor=group_unroll):
                                     for col in T.unroll(scale_a_group):
-                                        kk = group * scale_a_group + col
+                                        k_block = group * scale_a_group + col
                                         slot = producer_index % num_stages
                                         T.barrier_wait(
                                             empty[slot], ((producer_index // num_stages) & 1) ^ 1
                                         )
                                         if stage_1d2d_b_per_k and tx == 0:
                                             scale_row = T.min(n_start // 128, (n + 127) // 128 - 1)
-                                            one_scale_b[slot, 0] = scale_b[scale_row, kk]
+                                            one_scale_b[slot, 0] = scale_b[scale_row, k_block]
                                         T.tma_copy(
                                             a[
                                                 m_start : m_start + block_m,
-                                                kk * block_k : (kk + 1) * block_k,
+                                                k_block * block_k : (k_block + 1) * block_k,
                                             ],
                                             a_shared[slot, :, :],
                                             barrier=full[slot],
@@ -437,7 +409,7 @@ def _gemm_fp8_1d2d_kernel(
                                             T.tma_copy(
                                                 scale_a[
                                                     m_start : m_start + block_m,
-                                                    kk : kk + scale_a_group,
+                                                    k_block : k_block + scale_a_group,
                                                 ],
                                                 scale_a_ring[buf, :, :],
                                                 barrier=scale_a_full[buf],
@@ -445,7 +417,7 @@ def _gemm_fp8_1d2d_kernel(
                                             if tx == 0:
                                                 T.barrier_arrive(scale_a_full[buf])
                                             scale_a_producer = scale_a_producer + 1
-                                        if scale_k >= 16 and max_waves == 1 and kk == 0:
+                                        if scale_k >= 16 and max_waves == 1 and k_block == 0:
                                             scale_row = T.min(
                                                 n_start // 128,
                                                 (n + 127) // 128 - 1,
@@ -458,7 +430,7 @@ def _gemm_fp8_1d2d_kernel(
                                         T.tma_copy(
                                             b[
                                                 n_start : n_start + block_n,
-                                                kk * block_k : (kk + 1) * block_k,
+                                                k_block * block_k : (k_block + 1) * block_k,
                                             ],
                                             b_shared[slot, :, :],
                                             barrier=full[slot],
@@ -470,7 +442,7 @@ def _gemm_fp8_1d2d_kernel(
                 else:
                     shared = (a_shared, b_shared, scale_a_ring, one_scale_b, shared_c)
                     shared += (full, empty, scale_a_full, scale_a_empty)
-                    local = (scales, mt, nt, pid, tx, acc_row0, acc_row1, c)
+                    local = (scales, tile_m, tile_n, pid, tx, acc_row0, acc_row1, c)
                     if tx < 256:
                         consume(
                             0,
@@ -504,7 +476,7 @@ def _gemm_fp8_block128_wave_kernel(
     """Persistent block-scaled FP8 GEMM whose output tile is ``waves`` x 128 rows by ``block_n``.
 
     Each K block's product of a 128-row wave is folded into that wave's accumulator under
-    the row scale ``scale_a[row, kb] * scale_b[n_block, kb]``. With ``scale_b_per_row``,
+    the row scale ``scale_a[row, k_block] * scale_b[n_block, k_block]``. With ``scale_b_per_row``,
     ``scale_b`` is per 1x128 block, ``[n, ceil(k / 128)]``, and each column takes its own
     entry. With ``k_split`` = 2 a tile runs on a two-CTA cluster, each CTA over half of the
     K blocks, and the halves are summed over distributed shared memory.
@@ -613,30 +585,29 @@ def _gemm_fp8_block128_wave_kernel(
                 f"m={m} and {k_blocks} K blocks"
             )
 
-        def buf_a(buf):
-            """The ``scale_a`` ring buffer of scale group ``buf``'s ring position."""
-            return 0 if scale_span else buf
-
         if group_size_m < 1:
             raise ValueError(f"group_size_m must be positive, got {group_size_m}")
         if num_stages < 1:
             raise ValueError(f"num_stages must be positive, got {num_stages}")
-        # The widths the wave kernel takes. A 64- or
-        # 128-wide tile reads one B-scale block; a 192-wide tile starts at a multiple
-        # of 64 and spans two: columns below ``former`` take the first, the rest the
-        # second. A 112-wide tile starts at a multiple of 16 in a B-scale block and spans
-        # two when it crosses a block boundary, with the same ``former`` split. A 176-wide
-        # tile starts at a multiple of 16 and spans up to three: below ``former``, the
-        # next 128 columns, then the rest.
+        # The widths the wave kernel takes. A 64- or 128-wide tile reads one B-scale block; a
+        # 192-wide tile starts at a multiple of 64 and spans two: columns below ``former`` take
+        # the first, the rest the second. A 112-wide tile starts at a multiple of 16 in a
+        # B-scale block and spans two when it crosses a block boundary, with the same
+        # ``former`` split. A 176-wide tile starts at a multiple of 16 and spans up to three:
+        # below ``former``, the next 128 columns, then the rest.
         if block_n not in (64, 112, 128, 176, 192):
             raise ValueError(f"block_n must be one of 64/112/128/176/192, got {block_n}")
         if block_n in (112, 176) and scale_b_per_row:
             raise ValueError(f"a {block_n}-wide tile folds 128x128 scale_b blocks only")
-        two_sb = block_n == 192 and not scale_b_per_row
-        split_sb = block_n < scale_block_n and scale_block_n % block_n != 0 and not scale_b_per_row
-        three_sb = block_n == 176
-        sb_rows = 3 if three_sb else 2 if two_sb or split_sb else 1
-        # Eight copies of a fully unrolled scale group overflow the instruction cache.
+        two_scale_b_blocks = block_n == 192 and not scale_b_per_row
+        split_scale_b_block = (
+            block_n < scale_block_n and scale_block_n % block_n != 0 and not scale_b_per_row
+        )
+        three_scale_b_blocks = block_n == 176
+        scale_b_rows = (
+            3 if three_scale_b_blocks else 2 if two_scale_b_blocks or split_scale_b_block else 1
+        )
+        # Bounds the unrolled dispatch's instruction footprint.
         dispatch_unroll = 4
         # The scale ring has no barriers of its own (see the producer), which holds only
         # while a stage is released before the scale buffer it shares is refilled.
@@ -719,12 +690,12 @@ def _gemm_fp8_block128_wave_kernel(
         run_cols = num_pid_n // column_run
 
         @T.macro
-        def decode(flat_id, mt, nt):
+        def decode(flat_id, tile_m, tile_n):
             if column_run == 1:
                 grouped_tile_id(
                     flat_id,
-                    mt,
-                    nt,
+                    tile_m,
+                    tile_n,
                     group_size_m=group_size_m,
                     num_pid_m=num_pid_m,
                     num_pid_n=num_pid_n,
@@ -734,8 +705,8 @@ def _gemm_fp8_block128_wave_kernel(
                 runs_per_group = T.int32(group_size_m * run_cols)
                 first_m = run_id // runs_per_group * T.int32(group_size_m)
                 group_m = T.min(T.int32(group_size_m), T.int32(num_pid_m) - first_m)
-                mt[0] = first_m + (run_id % runs_per_group) % group_m
-                nt[0] = (run_id % runs_per_group) // group_m * column_run + flat_id % column_run
+                tile_m[0] = first_m + (run_id % runs_per_group) % group_m
+                tile_n[0] = (run_id % runs_per_group) // group_m * column_run + flat_id % column_run
 
         @T.macro
         def wave_wgmma(partial, a_wave, b_smem, slot, consumer_wg):
@@ -761,99 +732,74 @@ def _gemm_fp8_block128_wave_kernel(
             """
             for i in T.Parallel(wave_m):
                 if scale_b_per_row:
-                    row_scales[0][i] = scale_a_ring[buf_a(buf), wave * wave_m + i, col]
+                    row_scales[0][i] = scale_a_ring[
+                        0 if scale_span else buf, wave * wave_m + i, col
+                    ]
                 else:
                     row_scales[0][i] = (
-                        scale_a_ring[buf_a(buf), wave * wave_m + i, col] * scale_b_ring[buf, 0, col]
+                        scale_a_ring[0 if scale_span else buf, wave * wave_m + i, col]
+                        * scale_b_ring[buf, 0, col]
                     )
-                if sb_rows > 1:
+                if scale_b_rows > 1:
                     row_scales[1][i] = (
-                        scale_a_ring[buf_a(buf), wave * wave_m + i, col] * scale_b_ring[buf, 1, col]
+                        scale_a_ring[0 if scale_span else buf, wave * wave_m + i, col]
+                        * scale_b_ring[buf, 1, col]
                     )
-                if sb_rows > 2:
+                if scale_b_rows > 2:
                     row_scales[2][i] = (
-                        scale_a_ring[buf_a(buf), wave * wave_m + i, col] * scale_b_ring[buf, 2, col]
+                        scale_a_ring[0 if scale_span else buf, wave * wave_m + i, col]
+                        * scale_b_ring[buf, 2, col]
                     )
-                if two_sb:
+                if two_scale_b_blocks:
                     # Columns 64..127 take the first B scale when the tile starts a 128 block.
                     row_scales[2][i] = T.if_then_else(
                         former[0] == scale_block_n, row_scales[0][i], row_scales[1][i]
                     )
 
         @T.macro
-        def wave_step(
-            partial,
-            row_scales,
-            former,
-            a_wave,
-            b_smem,
-            scale_a_ring,
-            scale_b_ring,
-            slot,
-            buf,
-            col,
-            wave,
-            consumer_wg,
-        ):
-            """Multiply one 128-row wave of a K block into ``partial``; form its row scales.
-
-            With ``scales_under_wgmma`` the WGMMA is issued first and the row scales are
-            formed while it runs; otherwise they are formed first.
-            """
-            if scales_under_wgmma:
-                wave_wgmma(partial, a_wave, b_smem, slot, consumer_wg)
-                wave_row_scales(row_scales, former, scale_a_ring, scale_b_ring, buf, col, wave)
-            else:
-                wave_row_scales(row_scales, former, scale_a_ring, scale_b_ring, buf, col, wave)
-                wave_wgmma(partial, a_wave, b_smem, slot, consumer_wg)
-            T.wait_wgmma(0)
-
-        @T.macro
         def wave_fold(final, partial, row_scales, former, scale_b_ring, buf, col, split):
             """Fold one wave's K-block product into its accumulator under its scales.
 
             A per-row ``scale_b`` and a tile that can cross a B-scale block fold by the
-            thread's registers: the former reads each of its column scales once, where an
-            element-wise read costs a shared-memory load per accumulator element; the latter
+            thread's registers: the former reads each of its column scales once; the latter
             picks each 8-column chunk's row scales once, at compile time for a 176-wide
             tile, whose ``split`` is its ``former``.
             """
-            if three_sb or split_sb or scale_b_per_row:
+            if three_scale_b_blocks or split_scale_b_block or scale_b_per_row:
                 acc = registers(final, block_n // 2)
                 part = registers(partial, block_n // 2)
                 scale = [registers(rs, 2) for rs in row_scales]
                 lane = T.get_thread_binding() % 32
                 for i in T.unroll(block_n // 8):
-                    # This thread's column pair of the chunk and its two rows' scales.
-                    j = i * 8 + lane % 4 * 2
-                    if not (three_sb or split_sb):
-                        b0 = scale_b_ring[buf, j, col]
-                        b1 = scale_b_ring[buf, j + 1, col]
-                        acc[4 * i] += part[4 * i] * (scale[0][0] * b0)
-                        acc[4 * i + 1] += part[4 * i + 1] * (scale[0][0] * b1)
-                        acc[4 * i + 2] += part[4 * i + 2] * (scale[0][1] * b0)
-                        acc[4 * i + 3] += part[4 * i + 3] * (scale[0][1] * b1)
+                    # This thread's column pair of the chunk.
+                    pair_col = i * 8 + lane % 4 * 2
+                    if not (three_scale_b_blocks or split_scale_b_block):
+                        scale_b0 = scale_b_ring[buf, pair_col, col]
+                        scale_b1 = scale_b_ring[buf, pair_col + 1, col]
+                        acc[4 * i] += part[4 * i] * (scale[0][0] * scale_b0)
+                        acc[4 * i + 1] += part[4 * i + 1] * (scale[0][0] * scale_b1)
+                        acc[4 * i + 2] += part[4 * i + 2] * (scale[0][1] * scale_b0)
+                        acc[4 * i + 3] += part[4 * i + 3] * (scale[0][1] * scale_b1)
                     else:
-                        # The chunk's row scales; ``split`` is compile-time for a 176-wide tile.
-                        if three_sb:
+                        if three_scale_b_blocks:
                             first, second = i * 8 < split, i * 8 < split + 128
-                            s0 = T.Select(
+                            row0_scale = T.Select(
                                 first, scale[0][0], T.Select(second, scale[1][0], scale[2][0])
                             )
-                            s1 = T.Select(
+                            row1_scale = T.Select(
                                 first, scale[0][1], T.Select(second, scale[1][1], scale[2][1])
                             )
                         else:
                             first = i * 8 < former[0]
-                            s0 = T.Select(first, scale[0][0], scale[1][0])
-                            s1 = T.Select(first, scale[0][1], scale[1][1])
-                        acc[4 * i] += part[4 * i] * s0
-                        acc[4 * i + 1] += part[4 * i + 1] * s0
-                        acc[4 * i + 2] += part[4 * i + 2] * s1
-                        acc[4 * i + 3] += part[4 * i + 3] * s1
+                            row0_scale = T.Select(first, scale[0][0], scale[1][0])
+                            row1_scale = T.Select(first, scale[0][1], scale[1][1])
+                        acc[4 * i] += part[4 * i] * row0_scale
+                        acc[4 * i + 1] += part[4 * i + 1] * row0_scale
+                        acc[4 * i + 2] += part[4 * i + 2] * row1_scale
+                        acc[4 * i + 3] += part[4 * i + 3] * row1_scale
             else:
                 for i, j in T.Parallel(wave_m, block_n):
-                    if two_sb:
+                    if two_scale_b_blocks:
                         final[i, j] += partial[i, j] * T.if_then_else(
                             j < scale_block_n // 2,
                             row_scales[0][i],
@@ -880,40 +826,31 @@ def _gemm_fp8_block128_wave_kernel(
                     buf = T.shfl_sync(T.cast(counters[1] % scale_buffers, "int32"), 0)
                     buf_b = T.shfl_sync(T.cast(counters[1] % scale_b_buffers, "int32"), 0)
                     T.barrier_wait(full[slot], (counters[0] // num_stages) & 1)
-                    wave_step(
-                        partial,
-                        row_scales,
-                        former,
-                        a_wave0,
-                        b_smem,
-                        scale_a_ring,
-                        scale_b_ring,
-                        slot,
-                        buf,
-                        col,
-                        0,
-                        consumer_wg,
-                    )
+                    # With ``scales_under_wgmma`` the row scales are formed while the WGMMA runs.
+                    if scales_under_wgmma:
+                        wave_wgmma(partial, a_wave0, b_smem, slot, consumer_wg)
+                        wave_row_scales(row_scales, former, scale_a_ring, scale_b_ring, buf, col, 0)
+                    else:
+                        wave_row_scales(row_scales, former, scale_a_ring, scale_b_ring, buf, col, 0)
+                        wave_wgmma(partial, a_wave0, b_smem, slot, consumer_wg)
+                    T.wait_wgmma(0)
                     # The stage and, after its last K step, the scale group are released
                     # once the tile's last wave has read them.
                     if waves == 1 and tx % 32 == 0:
                         T.barrier_arrive(empty[slot])
                     wave_fold(final0, partial, row_scales, former, scale_b_ring, buf_b, col, split)
                     if waves == 2:
-                        wave_step(
-                            partial,
-                            row_scales,
-                            former,
-                            a_wave1,
-                            b_smem,
-                            scale_a_ring,
-                            scale_b_ring,
-                            slot,
-                            buf,
-                            col,
-                            1,
-                            consumer_wg,
-                        )
+                        if scales_under_wgmma:
+                            wave_wgmma(partial, a_wave1, b_smem, slot, consumer_wg)
+                            wave_row_scales(
+                                row_scales, former, scale_a_ring, scale_b_ring, buf, col, 1
+                            )
+                        else:
+                            wave_row_scales(
+                                row_scales, former, scale_a_ring, scale_b_ring, buf, col, 1
+                            )
+                            wave_wgmma(partial, a_wave1, b_smem, slot, consumer_wg)
+                        T.wait_wgmma(0)
                         if tx % 32 == 0:
                             T.barrier_arrive(empty[slot])
                         wave_fold(
@@ -999,9 +936,10 @@ def _gemm_fp8_block128_wave_kernel(
                         (scale_b_buffers, block_n, scale_group), "float32"
                     )
                 else:
-                    scale_b_ring = T.alloc_shared((scale_buffers, sb_rows, scale_b_span), "float32")
-                # One output staging tile per wave: a 128-row tile is what T.copy writes
-                # with stmatrix, where a slice of a 256-row tile takes 4-byte stores.
+                    scale_b_ring = T.alloc_shared(
+                        (scale_buffers, scale_b_rows, scale_b_span), "float32"
+                    )
+                # One output staging tile per wave, which T.copy writes with stmatrix.
                 c_smem0 = T.alloc_shared((wave_m, block_n), "bfloat16")
                 c_smem1 = T.alloc_shared((wave_m, block_n), "bfloat16") if waves == 2 else None
                 if k_split == 2:
@@ -1057,8 +995,8 @@ def _gemm_fp8_block128_wave_kernel(
                 scale_producer = T.alloc_var("uint32", init=0)
                 # The consumer's ring position and scale-group count.
                 counters = T.alloc_local((2,), "uint32")
-                mt = T.alloc_local((1,), "int32")
-                nt = T.alloc_local((1,), "int32")
+                tile_m = T.alloc_local((1,), "int32")
+                tile_n = T.alloc_local((1,), "int32")
                 tx = T.get_thread_binding()
                 if k_split == 2:
                     if tx == 0:
@@ -1080,14 +1018,14 @@ def _gemm_fp8_block128_wave_kernel(
                         for w in T.serial(max_tiles):
                             flat_id = T.int32(positions) * w + position
                             if flat_id < total_tiles:
-                                decode(flat_id, mt, nt)
-                                m_start = mt[0] * block_m
-                                n_start = nt[0] * block_n
+                                decode(flat_id, tile_m, tile_n)
+                                m_start = tile_m[0] * block_m
+                                n_start = tile_n[0] * block_n
                                 scale_row = n_start // scale_block_n
                                 for group in T.serial(num_scale_groups):
                                     for col in T.unroll(scale_group):
-                                        kb = k_first + group * scale_group + col
-                                        ks = kb * block_k
+                                        k_block = k_first + group * scale_group + col
+                                        k_offset = k_block * block_k
                                         slot = T.cast(producer_index % num_stages, "int32")
                                         T.barrier_wait(
                                             empty[slot], ((producer_index // num_stages) & 1) ^ 1
@@ -1096,7 +1034,7 @@ def _gemm_fp8_block128_wave_kernel(
                                             buf = T.cast(scale_producer % scale_buffers, "int32")
                                             # The group's scales ride the full barrier of
                                             # its first K step. Group g + 2 reuses this
-                                            # buffer once stage (kb - num_stages) is
+                                            # buffer once stage (k_block - num_stages) is
                                             # released, at or after group g's last K step
                                             # since num_stages <= scale_group + 1. Rows
                                             # past m and columns past ceil(k/128) are
@@ -1116,7 +1054,7 @@ def _gemm_fp8_block128_wave_kernel(
                                                 T.tma_copy(
                                                     scale_a[
                                                         m_start : m_start + block_m,
-                                                        kb : kb + scale_group,
+                                                        k_block : k_block + scale_group,
                                                     ],
                                                     scale_a_ring[buf, :, :],
                                                     barrier=full[slot],
@@ -1128,7 +1066,7 @@ def _gemm_fp8_block128_wave_kernel(
                                                 T.tma_copy(
                                                     scale_b[
                                                         n_start : n_start + block_n,
-                                                        kb : kb + scale_group,
+                                                        k_block : k_block + scale_group,
                                                     ],
                                                     scale_b_ring[buf_b, :, :],
                                                     barrier=full[slot],
@@ -1136,15 +1074,18 @@ def _gemm_fp8_block128_wave_kernel(
                                             else:
                                                 T.tma_copy(
                                                     scale_b[
-                                                        scale_row : scale_row + sb_rows,
-                                                        kb : kb + scale_b_span,
+                                                        scale_row : scale_row + scale_b_rows,
+                                                        k_block : k_block + scale_b_span,
                                                     ],
                                                     scale_b_ring[buf, :, :],
                                                     barrier=full[slot],
                                                 )
                                             scale_producer = scale_producer + 1
                                         T.tma_copy(
-                                            a[m_start : m_start + wave_m, ks : ks + block_k],
+                                            a[
+                                                m_start : m_start + wave_m,
+                                                k_offset : k_offset + block_k,
+                                            ],
                                             a_wave0[slot, :, :],
                                             barrier=full[slot],
                                         )
@@ -1152,20 +1093,23 @@ def _gemm_fp8_block128_wave_kernel(
                                             T.tma_copy(
                                                 a[
                                                     m_start + wave_m : m_start + 2 * wave_m,
-                                                    ks : ks + block_k,
+                                                    k_offset : k_offset + block_k,
                                                 ],
                                                 a_wave1[slot, :, :],
                                                 barrier=full[slot],
                                             )
                                         T.tma_copy(
-                                            b[n_start : n_start + block_n, ks : ks + block_k],
+                                            b[
+                                                n_start : n_start + block_n,
+                                                k_offset : k_offset + block_k,
+                                            ],
                                             b_smem[slot, :, :],
                                             barrier=full[slot],
                                         )
                                         if prefetch_b:  # noqa: SIM102 -- a trace-time switch
                                             # Pull the next K block of B into L2 now, so its
                                             # TMA load a stage later does not wait on DRAM.
-                                            if tx == consumer_threads and ks + block_k < k:
+                                            if tx == consumer_threads and k_offset + block_k < k:
                                                 b_prefetch = tma_2d(
                                                     TMA_DTYPE_UINT8,
                                                     b.data,
@@ -1179,7 +1123,7 @@ def _gemm_fp8_block128_wave_kernel(
                                                     "handle",
                                                     "tileops::fp8_tma_prefetch_2d",
                                                     b_prefetch,
-                                                    ks + block_k,
+                                                    k_offset + block_k,
                                                     n_start,
                                                 )
                                         if scale_span and col == 0:
@@ -1207,10 +1151,10 @@ def _gemm_fp8_block128_wave_kernel(
                     for w in T.serial(max_tiles):
                         flat_id = T.int32(positions) * w + position
                         if flat_id < total_tiles:
-                            decode(flat_id, mt, nt)
-                            m_start = mt[0] * block_m
-                            n_start = nt[0] * block_n
-                            if two_sb or split_sb or three_sb:
+                            decode(flat_id, tile_m, tile_n)
+                            m_start = tile_m[0] * block_m
+                            n_start = tile_n[0] * block_n
+                            if two_scale_b_blocks or split_scale_b_block or three_scale_b_blocks:
                                 former[0] = T.min(
                                     T.int32(block_n), scale_block_n - n_start % scale_block_n
                                 )
@@ -1221,7 +1165,7 @@ def _gemm_fp8_block128_wave_kernel(
                             ops = (final0, final1, partial, row_scales, former, a_wave0, a_wave1)
                             ops += (b_smem, scale_a_ring, scale_b_ring, full, empty)
                             ops += (consumer_wg, counters, tx)
-                            if three_sb:
+                            if three_scale_b_blocks:
                                 tile_mainloop_from(16, ops)
                             else:
                                 tile_mainloop(ops, 0)
@@ -1360,16 +1304,6 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         },
     }
 
-    @classmethod
-    def _calibrated_epilogue(cls, m: int, n: int, k: int, calibration: str | None) -> bool:
-        """Whether the schedule calibrated on *calibration*'s board stores through shared memory.
-
-        False off a calibrated board or shape: the packed global store has the
-        smaller unit, so it addresses every shape the other one does.
-        """
-        tuned = cls._FP8_1D2D_CONFIGS.get(calibration, {}).get((m, n, k))
-        return bool(tuned["shared_epilogue"]) if tuned is not None else False
-
     @staticmethod
     def _shape_refusal(m: int, n: int, k: int, *, shared_epilogue: bool) -> str | None:
         """Why this schedule cannot address these shapes, or ``None`` when it can."""
@@ -1403,11 +1337,12 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         reason = cls._dtype_refusal(call)
         if reason is not None:
             return reason
+        tuned = cls._FP8_1D2D_CONFIGS.get(call.calibration, {}).get((call.m, call.n, call.k))
         reason = cls._shape_refusal(
             call.m,
             call.n,
             call.k,
-            shared_epilogue=cls._calibrated_epilogue(call.m, call.n, call.k, call.calibration),
+            shared_epilogue=bool(tuned["shared_epilogue"]) if tuned is not None else False,
         )
         return reason or super().refusal(call)
 
@@ -1439,7 +1374,11 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         self._calibrated = self._FP8_1D2D_CONFIGS.get(calibration, {}).get((m, n, k))
         if self._calibrated is not None:
             self.sm_count = int(self._calibrated.get("sm_count", self.sm_count))
-        self.shared_epilogue = self._calibrated_epilogue(m, n, k, calibration)
+        # Off a calibrated board or shape the packed global store, which has the smaller
+        # unit, addresses every shape the shared-memory store does.
+        self.shared_epilogue = (
+            bool(self._calibrated["shared_epilogue"]) if self._calibrated is not None else False
+        )
         self.kernel = _gemm_fp8_1d2d_kernel(
             m, n, k, sm_count=self.sm_count, shared_epilogue=self.shared_epilogue
         )
@@ -1495,10 +1434,8 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         block_k = 128
         align = SHARED_BUFFER_ALIGN_BYTES
         scale_k = -(-self.k // block_k)
-        scale_a_group = _scale_a_group(scale_k)
+        scale_a_group = 16 if scale_k == 16 else next(g for g in (8, 4) if scale_k % g == 0)
         per_stage = (block_m + block_n) * block_k
-        # The mbarriers' unit, the two ``scale_a`` buffers and the ``scale_b`` row, each
-        # rounded up to whole units.
         fixed = align
         fixed += align_up(_SCALE_A_BUFFERS * block_m * scale_a_group * 4, align)
         fixed += align_up(scale_k * 4, align)
@@ -1652,8 +1589,8 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
 
         Of ``tiles`` (waves, width, time per output element relative to the two-wave tile),
         the one whose rounds of ``sm_count`` tiles times elements times relative time is
-        least, on the fewest CTAs that take as many rounds and the ring
-        :func:`_wave_deepest_ring` holds, prefetching B into L2 below ``prefetch_below`` K
+        least, on the fewest CTAs that take as many rounds and the deepest ring shared memory
+        holds, prefetching B into L2 below ``prefetch_below`` K
         blocks. It refuses a call of at most one wave, a shape ``_wave_scale_group`` refuses,
         and a call that one round of its tiles holds where one round of the 1D2D kernel's
         tiles, which load fewer rows of A and B per K step, holds it too.
@@ -1692,10 +1629,23 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
                 f"m={m}, n={n}: one round of {block_m_1d2d}x{block_n_1d2d} 1D2D tiles, which "
                 "load fewer rows per K step, serves it"
             )
+        # The most K steps in flight the shared-memory budget holds, at most one past a scale
+        # group as the program requires. Beside the ring of fp8 ``A`` waves and ``B`` tiles live
+        # the ``scale_a`` buffers of ``scale_group`` K blocks, the ``scale_b`` buffers of one
+        # staging row each and one bf16 output staging tile per wave, each aligned to
+        # ``SHARED_BUFFER_ALIGN_BYTES``, after the mbarriers' one aligned unit.
+        align = SHARED_BUFFER_ALIGN_BYTES
+        block_m = _WAVE_M * waves
+        fixed = align
+        fixed += align_up(_WAVE_SCALE_BUFFERS * block_m * scale_group * 4, align)
+        fixed += align_up(_WAVE_SCALE_BUFFERS * _WAVE_SCALE_B_SPAN * 4, align)
+        fixed += waves * align_up(_WAVE_M * block_n * 2, align)
+        per_stage = (block_m + block_n) * 128
+        num_stages = min(scale_group + 1, (BLOCK_SHARED_BYTES_OPT_IN[90] - fixed) // per_stage)
         return {
             "kernel": {
                 "block_n": block_n,
-                "num_stages": _wave_deepest_ring(waves, block_n, scale_group),
+                "num_stages": num_stages,
                 "group_size_m": 8,
                 "waves": waves,
                 "prefetch_b": int(-(-k // 128) < prefetch_below),

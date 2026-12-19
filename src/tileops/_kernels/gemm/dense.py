@@ -87,26 +87,16 @@ def _add_bias(acc, bias, start, n, *, by_row=False, native_layout=False):
             acc[i, j] += T.cast(bias[T.min(start + (i if by_row else j), n - 1)], acc.dtype)
 
 
-def _a_row_load(m: int, block_m: int, block_k: int, dtype: str) -> tuple[int, int]:
-    """Rows of a K-major A that one K step loads into a ``block_m``-row tile, and the K
-    elements each TMA copy of them covers.
+@T.macro
+def _load_a(a, a_smem, ab_full, slot, m_start, k_start, block_m, block_k, rows, atom, trans_a):
+    """TMA-load one K step of A into ring slot *slot*: ``rows`` rows of a K-major A, ``atom``
+    K elements a copy.
 
     A grid of one M tile loads only A's rows, rounded up to an 8-row swizzle atom, because TMA's
     zero fill of rows past ``m`` costs more than loading real rows. The tile's other rows keep
     stale data, and their outputs are never stored. Fewer rows than the tile are copied one
     128-byte swizzle atom of K at a time, so each copy fills a contiguous shared region; a
-    ``block_k`` the atom does not divide loads the full tile.
-    """
-    atom = min(block_k, 128 // getattr(torch, dtype).itemsize)
-    if -(-m // block_m) > 1 or block_k % atom:
-        return block_m, atom
-    return min(block_m, align_up(m, 8)), atom
-
-
-@T.macro
-def _load_a(a, a_smem, ab_full, slot, m_start, k_start, block_m, block_k, rows, atom, trans_a):
-    """TMA-load one K step of A into ring slot *slot*: ``rows`` rows of a K-major A, ``atom``
-    K elements a copy (see :func:`_a_row_load`)."""
+    ``block_k`` the atom does not divide loads the full tile."""
     if trans_a:
         T.tma_copy(
             a[k_start : k_start + block_k, m_start : m_start + block_m],
@@ -279,7 +269,11 @@ def _gemm_kernel(
         a_tile = (block_k, block_m) if trans_a else (block_m, block_k)
         b_tile = (block_n, block_k) if trans_b else (block_k, block_n)
         b_evict = _b_eviction(m, block_m)
-        a_rows, a_atom = _a_row_load(m, block_m, block_k, dtype)
+        a_atom = min(block_k, 128 // getattr(torch, dtype).itemsize)
+        if -(-m // block_m) > 1 or block_k % a_atom:
+            a_rows = block_m
+        else:
+            a_rows = min(block_m, align_up(m, 8))
         # TMA stores the output where its rows are a whole number of 16-byte units.
         tma_epilogue = (n * getattr(torch, c_dtype).itemsize) % 16 == 0
         if cluster_m > 1 and (-(-m // block_m) % cluster_m or panel_size > 0):
@@ -313,7 +307,7 @@ def _gemm_kernel(
                 f"cluster_k={cluster_k} must be 1, or 2 on the 64-row native WGMMA tile with a "
                 "float32 C, whole 8-column halves and an even K-step count, without cluster_m"
             )
-        # The first thread of the native accumulator's layout; see its annotation.
+        # The first thread of the native accumulator's layout.
         acc_first = WARPGROUP_THREADS if c_dtype == "float32" else 0
 
         def _launch():
@@ -363,8 +357,6 @@ def _gemm_kernel(
                 # The pair rank: rank r runs the r-th half of K and stores column half r.
                 rank = ids[2] if cluster_k > 1 else 0
                 T.use_swizzle(panel_size, enable=panel_size > 0)
-                # A ring of num_stages A/B slots: K step ki takes slot ki % num_stages, whose
-                # barrier phase flips every num_stages steps.
                 a_smem = T.alloc_shared((num_stages,) + a_tile, dtype)
                 b_smem = T.alloc_shared((num_stages,) + b_tile, dtype)
                 c_local = T.alloc_fragment((block_m, block_n), accum_dtype)
@@ -391,8 +383,6 @@ def _gemm_kernel(
                     bias_smem = T.alloc_shared((block_n,), dtype)
                     bias_full = T.alloc_barrier([WARPGROUP_THREADS])
 
-                # One full (producer to consumer) and one empty (consumer to producer)
-                # barrier per ring slot, each arrived on by one warpgroup.
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
                 ab_empty = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
                 if cluster_k > 1:
@@ -403,7 +393,7 @@ def _gemm_kernel(
                 n_start = bx * block_n
                 ki_base = rank * k_slice
 
-                ps = T.alloc_local((1,), "int32")
+                prev_slot = T.alloc_local((1,), "int32")
 
                 tx = T.get_thread_binding()
                 if cluster_k > 1:
@@ -419,7 +409,7 @@ def _gemm_kernel(
                     T.cluster_arrive_relaxed()
 
                 if tx < WARPGROUP_THREADS:
-                    # Producer warpgroup. Intern the "producer" group first so it gets gid 0.
+                    # Intern the "producer" group first so it gets gid 0.
                     T.dec_max_nreg(24)
                     with trace.group("producer", lead=0):
                         for ki in T.serial(k_slice):
@@ -447,15 +437,12 @@ def _gemm_kernel(
                             with trace.range("arrive", lane="barrier"):
                                 T.barrier_arrive(ab_full[slot])
                     if has_bias:
-                        # Stage the tile's bias in SMEM after the last loads; the epilogue
-                        # reads it from there.
                         for j in T.serial(T.ceildiv(block_n, WARPGROUP_THREADS)):
                             col = j * WARPGROUP_THREADS + tx
                             if col < block_n:
                                 bias_smem[col] = bias[T.min(n_start + col, n - 1)]
                         T.barrier_arrive(bias_full[0])
                 else:
-                    # Consumer warpgroup.
                     T.inc_max_nreg(240)
                     with trace.group("consumer", lead=WARPGROUP_THREADS):
                         for ki in T.serial(k_slice):
@@ -486,12 +473,12 @@ def _gemm_kernel(
                             if ki > 0:
                                 T.wait_wgmma(1)
                                 T.warpgroup_fence_operand(c_local, num_regs=num_accum_regs)
-                                T.barrier_arrive(ab_empty[ps[0]])
-                            ps[0] = slot
+                                T.barrier_arrive(ab_empty[prev_slot[0]])
+                            prev_slot[0] = slot
 
                         T.wait_wgmma(0)
                         T.warpgroup_fence_operand(c_local, num_regs=num_accum_regs)
-                        T.barrier_arrive(ab_empty[ps[0]])
+                        T.barrier_arrive(ab_empty[prev_slot[0]])
                         if cluster_k > 1:
                             T.cluster_wait()
                             if rank == 0:
@@ -570,7 +557,11 @@ def _gemm_splitk_kernel(
                 f"(k={k}, block_k={block_k} -> {k_iters} tiles)"
             )
         k_slice = k_iters // split_k
-        a_rows, a_atom = _a_row_load(m, block_m, block_k, dtype)
+        a_atom = min(block_k, 128 // getattr(torch, dtype).itemsize)
+        if -(-m // block_m) > 1 or block_k % a_atom:
+            a_rows = block_m
+        else:
+            a_rows = min(block_m, align_up(m, 8))
         a_tile = (block_k, block_m) if trans_a else (block_m, block_k)
         b_tile = (block_n, block_k) if trans_b else (block_k, block_n)
         b_evict = _b_eviction(m, block_m)
@@ -598,7 +589,7 @@ def _gemm_splitk_kernel(
 
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
                 ab_empty = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
-                ps = T.alloc_local((1,), "int32")
+                prev_slot = T.alloc_local((1,), "int32")
 
                 m_start = by * block_m
                 n_start = bx * block_n
@@ -647,12 +638,12 @@ def _gemm_splitk_kernel(
                         if ki > 0:
                             T.wait_wgmma(1)
                             T.warpgroup_fence_operand(c_local, num_regs=num_accum_regs)
-                            T.barrier_arrive(ab_empty[ps[0]])
-                        ps[0] = slot
+                            T.barrier_arrive(ab_empty[prev_slot[0]])
+                        prev_slot[0] = slot
 
                     T.wait_wgmma(0)
                     T.warpgroup_fence_operand(c_local, num_regs=num_accum_regs)
-                    T.barrier_arrive(ab_empty[ps[0]])
+                    T.barrier_arrive(ab_empty[prev_slot[0]])
                     for i, j in T.Parallel(block_m, block_n):
                         if m_start + i < m and n_start + j < n:
                             w[bz, m_start + i, n_start + j] = c_local[i, j]
@@ -660,16 +651,6 @@ def _gemm_splitk_kernel(
         return _gemm_splitk_main
 
     return _gemm_splitk_func
-
-
-def _persistent_ctas(total_tiles: int, sm_count: int) -> int:
-    """The fewest CTAs that run ``total_tiles`` uniform tiles in as many waves as
-    ``sm_count`` CTAs do.
-
-    The busiest CTA runs as many tiles either way, while each wave reads fewer distinct
-    panels.
-    """
-    return -(-total_tiles // -(-total_tiles // sm_count))
 
 
 @target_cache(maxsize=32)
@@ -718,19 +699,19 @@ def _gemm_coop2_kernel(
     ) -> Callable:
         half_m = block_m // 2
         b_evict = _b_eviction(m, block_m)
-        nr = (half_m * block_n) // WARPGROUP_THREADS
-        sn = block_n if stage_n <= 0 else stage_n
-        # The epilogue stores the tile ``sn`` columns at a time, so a chunk that does not
+        num_accum_regs = (half_m * block_n) // WARPGROUP_THREADS
+        chunk_n = block_n if stage_n <= 0 else stage_n
+        # The epilogue stores the tile ``chunk_n`` columns at a time, so a chunk that does not
         # divide the tile would drop its last columns.
-        if block_n % sn or sn % 8:
-            raise ValueError(f"stage_n must divide block_n and be a multiple of 8, got {sn}")
-        n_chunks = block_n // sn
+        if block_n % chunk_n or chunk_n % 8:
+            raise ValueError(f"stage_n must divide block_n and be a multiple of 8, got {chunk_n}")
+        n_chunks = block_n // chunk_n
         grid = narrow_grid(m, n, block_n, narrow_n, narrow_rows, narrow_cols)
         mixed = narrow_n > 0
         # Narrow tiles leave through whole TMA-stored chunks over 64-wide K steps.
-        if mixed and not (narrow_n >= sn and n % 8 == 0 and block_k == 64):
+        if mixed and not (narrow_n >= chunk_n and n % 8 == 0 and block_k == 64):
             raise ValueError(
-                f"narrow_n {narrow_n} needs n % 8 == 0, {sn}-wide chunks at most and "
+                f"narrow_n {narrow_n} needs n % 8 == 0, {chunk_n}-wide chunks at most and "
                 f"64-wide K steps"
             )
         if (trans_a or not trans_b) and (256 % block_n or mixed):
@@ -740,15 +721,14 @@ def _gemm_coop2_kernel(
         a_tile = (block_k, half_m) if trans_a else (half_m, block_k)
         b_tile = (block_n, block_k) if trans_b else (block_k, block_n)
         total_tiles = grid.total_tiles
-        ctas = sm_count if mixed else _persistent_ctas(total_tiles, sm_count)
+        # The fewest CTAs that run the tiles in as many waves as sm_count CTAs: the busiest
+        # CTA runs as many tiles, while each wave reads fewer distinct panels.
+        ctas = sm_count if mixed else -(-total_tiles // -(-total_tiles // sm_count))
         max_waves = -(-total_tiles // ctas) + 1
         k_iters = T.ceildiv(k, block_k)
         # A width that does not divide 256, and a narrow tile's, issue one N-wide WGMMA per 16
         # of K over 64-wide K steps; other K steps keep T.wgmma_gemm.
         wide_wgmma = (256 % block_n or mixed) and block_k == 64
-
-        def step_width(narrow):
-            return narrow_n if narrow else block_n if wide_wgmma else 0
 
         # The accumulator layout T.wgmma_gemm gives one consumer's 64 x block_n tile; the
         # native WGMMA writes the same registers. TileLang places the warpgroup by the branch's
@@ -762,24 +742,24 @@ def _gemm_coop2_kernel(
         tma_rows = (n * getattr(torch, c_dtype).itemsize) % 16 == 0
 
         # A last chunk overlapping the one before waits for its global writes.
-        narrow_chunks = -(-narrow_n // sn)
-        narrow_overlap = mixed and narrow_n % sn != 0
+        narrow_chunks = -(-narrow_n // chunk_n)
+        narrow_overlap = mixed and narrow_n % chunk_n != 0
 
         @T.macro
         def store_half_narrow(c, c_cast, c_smem, row_start, n_start, bar):
             for i in T.unroll(narrow_chunks):
-                c0 = T.min(i * sn, narrow_n - sn)
+                c0 = T.min(i * chunk_n, narrow_n - chunk_n)
                 if narrow_overlap and i == narrow_chunks - 1:
                     T.tma_store_wait(0, read=False)
                 else:
                     T.tma_store_wait(0)
                 T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
-                T.copy(c_cast[:, c0 : c0 + sn], c_smem)
+                T.copy(c_cast[:, c0 : c0 + chunk_n], c_smem)
                 T.fence_proxy_async()
                 T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
                 T.tma_copy(
                     c_smem,
-                    c[row_start : row_start + half_m, n_start + c0 : n_start + c0 + sn],
+                    c[row_start : row_start + half_m, n_start + c0 : n_start + c0 + chunk_n],
                 )
 
         @T.macro
@@ -787,18 +767,16 @@ def _gemm_coop2_kernel(
             """Store one consumer's ``rows`` (at most ``half_m``) of the tile."""
             if tma_rows:
                 for ch in range(n_chunks):
-                    c0 = ch * sn
-                    # The previous store may still read c_smem; waiting here rather
-                    # than after issuing it lets that store overlap the mainloop
-                    # that ran since.
+                    c0 = ch * chunk_n
+                    # The previous store may still read c_smem; it overlapped the mainloop since.
                     T.tma_store_wait(0)
                     T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
-                    T.copy(c_cast[:, c0 : c0 + sn], c_smem)
+                    T.copy(c_cast[:, c0 : c0 + chunk_n], c_smem)
                     T.fence_proxy_async()
                     T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
                     T.tma_copy(
                         c_smem,
-                        c[row_start : row_start + half_m, n_start + c0 : n_start + c0 + sn],
+                        c[row_start : row_start + half_m, n_start + c0 : n_start + c0 + chunk_n],
                     )
             else:
                 # A warp stores one row at a time, its lanes on consecutive columns. The
@@ -807,15 +785,15 @@ def _gemm_coop2_kernel(
                 lane = T.get_thread_binding() % 32
                 warp = T.get_thread_binding() % WARPGROUP_THREADS // 32
                 for ch in range(n_chunks):
-                    c0 = ch * sn
-                    cols = T.min(T.int32(sn), T.int32(n) - n_start - c0)
+                    c0 = ch * chunk_n
+                    cols = T.min(T.int32(chunk_n), T.int32(n) - n_start - c0)
                     T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
-                    T.copy(c_cast[:, c0 : c0 + sn], c_smem)
+                    T.copy(c_cast[:, c0 : c0 + chunk_n], c_smem)
                     T.sync_threads(barrier_id=bar, arrive_count=WARPGROUP_THREADS)
                     for r in T.serial(half_m // 4):
                         i = r * 4 + warp
                         if i < rows:
-                            for t in T.unroll(-(-sn // 32)):
+                            for t in T.unroll(-(-chunk_n // 32)):
                                 j = t * 32 + lane
                                 if j < cols:
                                     c[row_start + i, n_start + c0 + j] = c_smem[i, j]
@@ -857,7 +835,16 @@ def _gemm_coop2_kernel(
             for ki in T.Pipelined(k_iters, num_stages=0):
                 slot = gi % num_stages
                 T.barrier_wait(ab_full[slot], (gi // num_stages) & 1)
-                _wgmma_step(a_smem, b_smem, slot, acc, ki, step_width(narrow), trans_a, trans_b)
+                _wgmma_step(
+                    a_smem,
+                    b_smem,
+                    slot,
+                    acc,
+                    ki,
+                    narrow_n if narrow else block_n if wide_wgmma else 0,
+                    trans_a,
+                    trans_b,
+                )
                 if ki > 0:
                     T.wait_wgmma(1)
                     T.barrier_arrive(ab_empty[prev[0]])
@@ -894,7 +881,7 @@ def _gemm_coop2_kernel(
                     if wg:
                         # Rows the second consumer holds; none in a tile ending inside the
                         # first consumer's half.
-                        arows = T.int32(m) - m_start - T.int32(half_m)
+                        bot_rows = T.int32(m) - m_start - T.int32(half_m)
                     # One mainloop per width, so a K step tests nothing.
                     if mixed and nt[1] == 1:
                         mainloop(a_smem, b_smem, ab_full, ab_empty, acc, prev, gi, 1)
@@ -902,7 +889,7 @@ def _gemm_coop2_kernel(
                         mainloop(a_smem, b_smem, ab_full, ab_empty, acc, prev, gi, 0)
                     T.wait_wgmma(0)
                     T.barrier_arrive(ab_empty[prev[0]])
-                    T.warpgroup_fence_operand(acc, num_regs=nr)
+                    T.warpgroup_fence_operand(acc, num_regs=num_accum_regs)
                     if has_bias:
                         _add_bias(acc, bias, n_start, n, native_layout=wide_wgmma)
                     if cast:
@@ -921,8 +908,8 @@ def _gemm_coop2_kernel(
                             n_start,
                             bar,
                         )
-                    elif arows > T.int32(0):
-                        store_half(c, acc_cast, c_smem, m_start + half_m, arows, n_start, bar)
+                    elif bot_rows > T.int32(0):
+                        store_half(c, acc_cast, c_smem, m_start + half_m, bot_rows, n_start, bar)
             # Drain the last store before the CTA's shared memory goes.
             T.tma_store_wait(0)
 
@@ -936,8 +923,8 @@ def _gemm_coop2_kernel(
                 c_local_1 = T.alloc_fragment((half_m, block_n), accum_dtype)
                 c_cast_0 = T.alloc_fragment((half_m, block_n), c_dtype) if cast else c_local_0
                 c_cast_1 = T.alloc_fragment((half_m, block_n), c_dtype) if cast else c_local_1
-                c_smem_0 = T.alloc_shared((half_m, sn), c_dtype)
-                c_smem_1 = T.alloc_shared((half_m, sn), c_dtype)
+                c_smem_0 = T.alloc_shared((half_m, chunk_n), c_dtype)
+                c_smem_1 = T.alloc_shared((half_m, chunk_n), c_dtype)
 
                 T.annotate_layout(
                     {
@@ -972,8 +959,8 @@ def _gemm_coop2_kernel(
                 gi_prod = T.alloc_var("int32", init=0)
                 gi_cons_0 = T.alloc_var("int32", init=0)
                 gi_cons_1 = T.alloc_var("int32", init=0)
-                ps0 = T.alloc_local((1,), "int32")
-                ps1 = T.alloc_local((1,), "int32")
+                prev_0 = T.alloc_local((1,), "int32")
+                prev_1 = T.alloc_local((1,), "int32")
                 mt = T.alloc_local((1,), "int32")
                 # nt[0]: column tile, or first column under narrow tiles; nt[1]: narrow.
                 nt = T.alloc_local((2 if mixed else 1,), "int32")
@@ -1014,7 +1001,7 @@ def _gemm_coop2_kernel(
                         c_local_0,
                         c_cast_0,
                         c_smem_0,
-                        ps0,
+                        prev_0,
                         gi_cons_0,
                         c,
                         bias,
@@ -1032,7 +1019,7 @@ def _gemm_coop2_kernel(
                         c_local_1,
                         c_cast_1,
                         c_smem_1,
-                        ps1,
+                        prev_1,
                         gi_cons_1,
                         c,
                         bias,
@@ -1150,31 +1137,28 @@ def _gemm_coop2_swap_kernel(
             segs = tuple(segs)
         else:
             total_tiles = rows * cols
-        ctas = sm_count if narrow_n else _persistent_ctas(total_tiles, sm_count)
+        # The fewest CTAs that run the tiles in as many waves as sm_count CTAs.
+        ctas = sm_count if narrow_n else -(-total_tiles // -(-total_tiles // sm_count))
         max_waves = -(-total_tiles // ctas) + 1
         k_iters = T.ceildiv(k, block_k)
         a_half = (128, block_k) if trans_b else (block_k, 128)
         b_tile = (block_k, block_n) if trans_a else (block_n, block_k)
 
         @T.macro
-        def run_tile(flat_id, mt, nt, run):
-            first, row0, blocks, per_row, col0, width, narrow = run
-            grouped_tile_id(
-                flat_id - first,
-                mt,
-                nt,
-                group_size_m=group_size_m,
-                num_pid_m=blocks,
-                num_pid_n=per_row,
-                row0=row0,
-            )
-            nt[0] = col0 + nt[0] * width
-            nt[1] = narrow
-
-        @T.macro
         def mixed_tile(flat_id, mt, nt, runs):
             if len(runs) == 1 or flat_id < runs[1][0]:
-                run_tile(flat_id, mt, nt, runs[0])
+                first, row0, blocks, per_row, col0, width, narrow = runs[0]
+                grouped_tile_id(
+                    flat_id - first,
+                    mt,
+                    nt,
+                    group_size_m=group_size_m,
+                    num_pid_m=blocks,
+                    num_pid_n=per_row,
+                    row0=row0,
+                )
+                nt[0] = col0 + nt[0] * width
+                nt[1] = narrow
             else:
                 mixed_tile(flat_id, mt, nt, runs[1:])
 
@@ -1221,7 +1205,7 @@ def _gemm_coop2_swap_kernel(
                 )
 
         @T.macro
-        def mainloop(a_smem, b_smem, full, empty, lo, hi, gi, ps, width):
+        def mainloop(a_smem, b_smem, full, empty, lo, hi, gi, prev_slot, width):
             for ki in T.Pipelined(k_iters, num_stages=0):
                 slot = gi[0] % num_stages
                 T.barrier_wait(full[slot], (gi[0] // num_stages) & 1)
@@ -1239,11 +1223,11 @@ def _gemm_coop2_swap_kernel(
                 )
                 if ki > 0:
                     T.wait_wgmma(1)
-                    T.barrier_arrive(empty[ps[0]])
-                ps[0] = slot
+                    T.barrier_arrive(empty[prev_slot[0]])
+                prev_slot[0] = slot
                 gi[0] = gi[0] + 1
             T.wait_wgmma(0)
-            T.barrier_arrive(empty[ps[0]])
+            T.barrier_arrive(empty[prev_slot[0]])
             T.warpgroup_fence_operand(lo, num_regs=width // 2)
             T.warpgroup_fence_operand(hi, num_regs=width // 2)
 
@@ -1272,7 +1256,22 @@ def _gemm_coop2_swap_kernel(
 
         @T.macro
         def consumer(
-            c, bias, a_smem, b_smem, full, empty, lo, hi, c_smem, gi, ps, pid, mt, nt, half, bar
+            c,
+            bias,
+            a_smem,
+            b_smem,
+            full,
+            empty,
+            lo,
+            hi,
+            c_smem,
+            gi,
+            prev_slot,
+            pid,
+            mt,
+            nt,
+            half,
+            bar,
         ):
             """One consumer's 128 rows of every tile it owns, mainloop then transposed store."""
             for w in T.serial(max_waves):
@@ -1282,9 +1281,9 @@ def _gemm_coop2_swap_kernel(
                     row_start = mt[0] * 256 + half * 128
                     col_start = nt[0]
                     if narrow_n and nt[1] == 1:
-                        mainloop(a_smem, b_smem, full, empty, lo, hi, gi, ps, narrow_n)
+                        mainloop(a_smem, b_smem, full, empty, lo, hi, gi, prev_slot, narrow_n)
                     else:
-                        mainloop(a_smem, b_smem, full, empty, lo, hi, gi, ps, block_n)
+                        mainloop(a_smem, b_smem, full, empty, lo, hi, gi, prev_slot, block_n)
                     if has_bias:
                         _add_bias(lo, bias, row_start, n, by_row=True, native_layout=True)
                         _add_bias(hi, bias, row_start + 64, n, by_row=True, native_layout=True)
@@ -1314,8 +1313,8 @@ def _gemm_coop2_swap_kernel(
                         c_smem_0: tilelang.layout.make_swizzled_layout(c_smem_0),
                         c_smem_1: tilelang.layout.make_swizzled_layout(c_smem_1),
                         **{
-                            f: wgmma_acc_layout(f, 64, block_n, block_k, dtype, "float32")
-                            for f in (lo_0, hi_0, lo_1, hi_1)
+                            frag: wgmma_acc_layout(frag, 64, block_n, block_k, dtype, "float32")
+                            for frag in (lo_0, hi_0, lo_1, hi_1)
                         },
                     }
                 )
@@ -1324,8 +1323,8 @@ def _gemm_coop2_swap_kernel(
                 gi_prod = T.alloc_var("int32", init=0)
                 gi_cons_0 = T.alloc_local((1,), "int32")
                 gi_cons_1 = T.alloc_local((1,), "int32")
-                ps0 = T.alloc_local((1,), "int32")
-                ps1 = T.alloc_local((1,), "int32")
+                prev_0 = T.alloc_local((1,), "int32")
+                prev_1 = T.alloc_local((1,), "int32")
                 mt = T.alloc_local((1,), "int32")
                 nt = T.alloc_local((2 if narrow_n else 1,), "int32")
 
@@ -1362,7 +1361,7 @@ def _gemm_coop2_swap_kernel(
                         hi_0,
                         c_smem_0,
                         gi_cons_0,
-                        ps0,
+                        prev_0,
                         pid,
                         mt,
                         nt,
@@ -1383,7 +1382,7 @@ def _gemm_coop2_swap_kernel(
                         hi_1,
                         c_smem_1,
                         gi_cons_1,
-                        ps1,
+                        prev_1,
                         pid,
                         mt,
                         nt,
@@ -1457,20 +1456,20 @@ def _gemm_pingpong_kernel(
         # columns the accumulators spill.
         if block_n > 192:
             raise ValueError(f"block_n must be at most 192, got {block_n}")
-        # The epilogue casts and stages the tile ``sn`` columns at a time, straight from
+        # The epilogue casts and stages the tile ``chunk_n`` columns at a time, straight from
         # the accumulators; a TMA store box row is a multiple of 16 bytes.
-        sn = block_n if stage_n <= 0 else stage_n
-        if block_n % sn or sn % 8:
-            raise ValueError(f"stage_n must divide block_n and be a multiple of 8, got {sn}")
-        n_chunks = block_n // sn
+        chunk_n = block_n if stage_n <= 0 else stage_n
+        if block_n % chunk_n or chunk_n % 8:
+            raise ValueError(f"stage_n must divide block_n and be a multiple of 8, got {chunk_n}")
+        n_chunks = block_n // chunk_n
         b_evict = _b_eviction(m, block_m)
-        nr = (half_m * block_n) // WARPGROUP_THREADS
+        num_accum_regs = (half_m * block_n) // WARPGROUP_THREADS
         grid = narrow_grid(m, n, block_n, narrow_n, narrow_rows, narrow_cols)
         mixed = narrow_n > 0
-        if mixed and narrow_n % sn:
-            raise ValueError(f"narrow_n {narrow_n} must be whole {sn}-wide epilogue chunks")
+        if mixed and narrow_n % chunk_n:
+            raise ValueError(f"narrow_n {narrow_n} must be whole {chunk_n}-wide epilogue chunks")
         total_tiles = grid.total_tiles
-        narrow_chunks = narrow_n // sn
+        narrow_chunks = narrow_n // chunk_n
         max_waves = -(-total_tiles // sm_count)
         # Each consumer takes every other wave.
         consumer_waves = -(-max_waves // 2)
@@ -1478,9 +1477,6 @@ def _gemm_pingpong_kernel(
         wide_wgmma = block_n in (176, 192) and block_k == 64
         if mixed and not wide_wgmma:
             raise ValueError("narrow tiles run on 64-wide K steps")
-
-        def step_width(narrow):
-            return narrow_n if narrow else block_n if wide_wgmma else 0
 
         @T.macro
         def load_b(b, b_smem, ab_full, slot, n_start, ks, width):
@@ -1492,30 +1488,44 @@ def _gemm_pingpong_kernel(
             )
 
         @T.macro
-        def advance(pos):
-            # The next ring position (slot, phase), without dividing by num_stages.
-            pos[0] = pos[0] + 1
-            if pos[0] == num_stages:
-                pos[0] = 0
-                pos[1] = pos[1] ^ 1
-
-        @T.macro
         def mainloop(a_top, a_bot, b_smem, ab_full, ab_empty, acc_top, acc_bot, prev, pos, narrow):
             for ki in T.Pipelined(k_iters, num_stages=0):
                 slot = pos[0]
                 T.barrier_wait(ab_full[slot], pos[1])
                 # A narrow WGMMA writes a prefix of the wide one's accumulator registers.
-                _wgmma_step(a_top, b_smem, slot, acc_top, ki, step_width(narrow), False, True)
-                _wgmma_step(a_bot, b_smem, slot, acc_bot, ki, step_width(narrow), False, True)
+                _wgmma_step(
+                    a_top,
+                    b_smem,
+                    slot,
+                    acc_top,
+                    ki,
+                    narrow_n if narrow else block_n if wide_wgmma else 0,
+                    False,
+                    True,
+                )
+                _wgmma_step(
+                    a_bot,
+                    b_smem,
+                    slot,
+                    acc_bot,
+                    ki,
+                    narrow_n if narrow else block_n if wide_wgmma else 0,
+                    False,
+                    True,
+                )
                 if ki > 0:
                     T.wait_wgmma(2)
                     T.barrier_arrive(ab_empty[prev[0]])
                 prev[0] = slot
-                advance(pos)
+                # The next ring position, without dividing by num_stages.
+                pos[0] = pos[0] + 1
+                if pos[0] == num_stages:
+                    pos[0] = 0
+                    pos[1] = pos[1] ^ 1
 
         @T.macro
         def store_chunk(acc_top, acc_bot, c_smem, c, m_start, n_start, ch, epilogue_bar):
-            c0 = ch * sn
+            c0 = ch * chunk_n
             # A buffer is free with epi_bufs - 1 stores in flight; the first chunk waits
             # for all, since the previous tile's stores may hold any buffer.
             if ch == 0:
@@ -1523,13 +1533,13 @@ def _gemm_pingpong_kernel(
             else:
                 T.tma_store_wait(epi_bufs - 1)
             T.sync_threads(barrier_id=epilogue_bar, arrive_count=WARPGROUP_THREADS)
-            T.copy(acc_top[:, c0 : c0 + sn], c_smem[ch % epi_bufs, 0:half_m, :])
-            T.copy(acc_bot[:, c0 : c0 + sn], c_smem[ch % epi_bufs, half_m:block_m, :])
+            T.copy(acc_top[:, c0 : c0 + chunk_n], c_smem[ch % epi_bufs, 0:half_m, :])
+            T.copy(acc_bot[:, c0 : c0 + chunk_n], c_smem[ch % epi_bufs, half_m:block_m, :])
             T.fence_proxy_async()
             T.sync_threads(barrier_id=epilogue_bar, arrive_count=WARPGROUP_THREADS)
             T.tma_copy(
                 c_smem[ch % epi_bufs, :, :],
-                c[m_start : m_start + block_m, n_start + c0 : n_start + c0 + sn],
+                c[m_start : m_start + block_m, n_start + c0 : n_start + c0 + chunk_n],
             )
 
         @T.macro
@@ -1579,8 +1589,8 @@ def _gemm_pingpong_kernel(
                         T.barrier_arrive(turn[1 - wg])
                     T.wait_wgmma(0)
                     T.barrier_arrive(ab_empty[prev[0]])
-                    T.warpgroup_fence_operand(acc_top, num_regs=nr)
-                    T.warpgroup_fence_operand(acc_bot, num_regs=nr)
+                    T.warpgroup_fence_operand(acc_top, num_regs=num_accum_regs)
+                    T.warpgroup_fence_operand(acc_bot, num_regs=num_accum_regs)
                     if has_bias:
                         _add_bias(acc_top, bias, n_start, n, native_layout=wide_wgmma)
                         _add_bias(acc_bot, bias, n_start, n, native_layout=wide_wgmma)
@@ -1608,8 +1618,8 @@ def _gemm_pingpong_kernel(
                 acc_bot_0 = T.alloc_fragment((half_m, block_n), accum_dtype)
                 acc_top_1 = T.alloc_fragment((half_m, block_n), accum_dtype)
                 acc_bot_1 = T.alloc_fragment((half_m, block_n), accum_dtype)
-                c_smem_0 = T.alloc_shared((epi_bufs, block_m, sn), c_dtype)
-                c_smem_1 = T.alloc_shared((epi_bufs, block_m, sn), c_dtype)
+                c_smem_0 = T.alloc_shared((epi_bufs, block_m, chunk_n), c_dtype)
+                c_smem_1 = T.alloc_shared((epi_bufs, block_m, chunk_n), c_dtype)
                 T.annotate_layout(
                     {
                         a_top: tilelang.layout.make_swizzled_layout(a_top),
@@ -1622,8 +1632,8 @@ def _gemm_pingpong_kernel(
                 if wide_wgmma:
                     T.annotate_layout(
                         {
-                            f: wgmma_acc_layout(f, half_m, block_n, block_k, dtype, "float32")
-                            for f in (acc_top_0, acc_bot_0, acc_top_1, acc_bot_1)
+                            frag: wgmma_acc_layout(frag, half_m, block_n, block_k, dtype, "float32")
+                            for frag in (acc_top_0, acc_bot_0, acc_top_1, acc_bot_1)
                         }
                     )
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
@@ -1632,11 +1642,11 @@ def _gemm_pingpong_kernel(
                 # the tensor cores.
                 turn = T.alloc_barrier([WARPGROUP_THREADS] * 2)
                 # Ring positions (slot, phase): the producer's, and each consumer's.
-                rp = T.alloc_local((2,), "int32")
+                producer_pos = T.alloc_local((2,), "int32")
                 pos_0 = T.alloc_local((2,), "int32")
                 pos_1 = T.alloc_local((2,), "int32")
-                rp[0] = 0
-                rp[1] = 0
+                producer_pos[0] = 0
+                producer_pos[1] = 0
                 prev_0 = T.alloc_local((1,), "int32")
                 prev_1 = T.alloc_local((1,), "int32")
                 mt = T.alloc_local((1,), "int32")
@@ -1653,16 +1663,19 @@ def _gemm_pingpong_kernel(
                             m_start = mt[0] * block_m
                             n_start = nt[0] if mixed else nt[0] * block_n
                             for ki in T.Pipelined(k_iters, num_stages=0):
-                                slot = rp[0]
+                                slot = producer_pos[0]
                                 ks = ki * block_k
-                                T.barrier_wait(ab_empty[slot], rp[1] ^ 1)
+                                T.barrier_wait(ab_empty[slot], producer_pos[1] ^ 1)
                                 _load_a_halves(a, a_top, a_bot, ab_full, slot, m_start, ks)
                                 if mixed and nt[1] == 1:
                                     load_b(b, b_smem, ab_full, slot, n_start, ks, narrow_n)
                                 else:
                                     load_b(b, b_smem, ab_full, slot, n_start, ks, block_n)
                                 T.barrier_arrive(ab_full[slot])
-                                advance(rp)
+                                producer_pos[0] = producer_pos[0] + 1
+                                if producer_pos[0] == num_stages:
+                                    producer_pos[0] = 0
+                                    producer_pos[1] = producer_pos[1] ^ 1
                 elif tx < 2 * WARPGROUP_THREADS:
                     T.inc_max_nreg(240)
                     consumer(
@@ -1748,7 +1761,7 @@ def _gemm_coop2_splitk_kernel(
     ) -> Callable:
         half_m = block_m // 2
         b_evict = _b_eviction(m, block_m)
-        nr = (half_m * block_n) // WARPGROUP_THREADS
+        num_accum_regs = (half_m * block_n) // WARPGROUP_THREADS
         k_iters_total = T.ceildiv(k, block_k)
         if k_iters_total % split_k != 0:
             raise ValueError(
@@ -1778,7 +1791,7 @@ def _gemm_coop2_splitk_kernel(
                 prev[0] = slot
             T.wait_wgmma(0)
             T.barrier_arrive(ab_empty[prev[0]])
-            T.warpgroup_fence_operand(acc, num_regs=nr)
+            T.warpgroup_fence_operand(acc, num_regs=num_accum_regs)
             for i, j in T.Parallel(half_m, block_n):
                 if m_start + wg * half_m + i < m and n_start + j < n:
                     w[bz, m_start + wg * half_m + i, n_start + j] = acc[i, j]
@@ -1811,8 +1824,8 @@ def _gemm_coop2_splitk_kernel(
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
                 ab_empty = T.alloc_barrier([2 * WARPGROUP_THREADS] * num_stages)
 
-                ps0 = T.alloc_local((1,), "int32")
-                ps1 = T.alloc_local((1,), "int32")
+                prev_0 = T.alloc_local((1,), "int32")
+                prev_1 = T.alloc_local((1,), "int32")
 
                 m_start = by * block_m
                 n_start = bx * block_n
@@ -1838,7 +1851,7 @@ def _gemm_coop2_splitk_kernel(
                         0,
                         a_smem_top,
                         c_local_0,
-                        ps0,
+                        prev_0,
                         b_smem,
                         ab_full,
                         ab_empty,
@@ -1852,7 +1865,7 @@ def _gemm_coop2_splitk_kernel(
                         1,
                         a_smem_bot,
                         c_local_1,
-                        ps1,
+                        prev_1,
                         b_smem,
                         ab_full,
                         ab_empty,
@@ -1953,16 +1966,15 @@ def _gemm_simple_kernel(
         # A cluster multicasts one B tile to all cluster_m of its M-tiles.
         b_evict = _b_eviction(m, block_m * cluster_m)
 
-        def _launch():
-            if cluster_m > 1:
-                return T.ClusterKernel(
-                    n // block_n, m // block_m, cluster_dims=(1, cluster_m, 1), threads=threads
-                )
-            return T.Kernel(n // block_n, m // block_m, threads=threads)
-
         @T.macro
         def _gemm_simple_body(a, b, bias, c):
-            with _launch() as (bx, by):
+            with (
+                T.ClusterKernel(
+                    n // block_n, m // block_m, cluster_dims=(1, cluster_m, 1), threads=threads
+                )
+                if cluster_m > 1
+                else T.Kernel(n // block_n, m // block_m, threads=threads)
+            ) as (bx, by):
                 T.use_swizzle(panel_size, enable=panel_size > 0)
                 a_smem = T.alloc_shared((block_m, block_k), dtype)
                 b_smem = T.alloc_shared(b_tile, dtype)
@@ -1978,7 +1990,6 @@ def _gemm_simple_kernel(
                     T.gemm(a_smem, b_smem, c_local, transpose_B=trans_b)
                 if has_bias:
                     _add_bias(c_local, bias, bx * block_n, n)
-                # One TMA store from shared memory, not per-thread global stores.
                 T.copy(c_local, c_smem)
                 T.copy(c_smem, c[by * block_m, bx * block_n])
 
@@ -2043,7 +2054,6 @@ def _gemm_swap_ab_kernel(
                     _add_bias(ct_local, bias, bx * block_nn, n, by_row=True)
                 if cast:
                     T.copy(ct_local, ct_cast)
-                # The cast tile is written back transposed, through shared memory.
                 T.copy(ct_cast, ct_smem)
                 for mi, j in T.Parallel(mpad, block_nn):
                     if mi < m and bx * block_nn + j < n:
@@ -2120,8 +2130,8 @@ def _gemm_stream_kernel(
                 if native_wgmma:
                     ct_smem = T.alloc_shared((rows, mpad), c_dtype)
                     # The accumulator layout T.wgmma_gemm gives a 64 x mpad tile; the native
-                    # WGMMA writes the same registers. Its first thread follows the copy below, as
-                    # in _gemm_kernel: 0 for stmatrix, the consumer's 128 for a float32 loop.
+                    # WGMMA writes the same registers. Its first thread follows the copy below:
+                    # 0 for stmatrix, the consumer's 128 for a float32 loop.
                     T.annotate_layout(
                         {ct: native_acc_layout(ct, rows, mpad, 64, dtype, "float32", acc_first)}
                     )
@@ -2137,7 +2147,7 @@ def _gemm_stream_kernel(
                 )
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
                 ab_empty = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
-                ps = T.alloc_local((1,), "int32")
+                prev_slot = T.alloc_local((1,), "int32")
                 tx = T.get_thread_binding()
 
                 if tx < WARPGROUP_THREADS:
@@ -2198,11 +2208,11 @@ def _gemm_stream_kernel(
                             if ki > 0:
                                 T.wait_wgmma(block_k // 64 if native_wgmma else 1)
                                 T.warpgroup_fence_operand(ct, num_regs=num_accum_regs)
-                                T.barrier_arrive(ab_empty[ps[0]])
-                            ps[0] = slot
+                                T.barrier_arrive(ab_empty[prev_slot[0]])
+                            prev_slot[0] = slot
                         T.wait_wgmma(0)
                         T.warpgroup_fence_operand(ct, num_regs=num_accum_regs)
-                        T.barrier_arrive(ab_empty[ps[0]])
+                        T.barrier_arrive(ab_empty[prev_slot[0]])
                         if has_bias:
                             _add_bias(ct, bias, n_start, n, by_row=True, native_layout=native_wgmma)
                         if native_wgmma:
@@ -2282,7 +2292,7 @@ def _gemm_coop2s_kernel(
             )
         half_m = block_m // 2
         b_evict = _b_eviction(m, block_m)
-        nr = (half_m * block_n) // WARPGROUP_THREADS
+        num_accum_regs = (half_m * block_n) // WARPGROUP_THREADS
         k_iters = k // block_k
 
         @T.macro
@@ -2319,10 +2329,10 @@ def _gemm_coop2s_kernel(
                 if ki > 0:
                     T.wait_wgmma(1)
                     T.barrier_arrive(ab_empty[prev[0]])
-                    T.warpgroup_fence_operand(acc, num_regs=nr)
+                    T.warpgroup_fence_operand(acc, num_regs=num_accum_regs)
                 prev[0] = slot
             T.wait_wgmma(0)
-            T.warpgroup_fence_operand(acc, num_regs=nr)
+            T.warpgroup_fence_operand(acc, num_regs=num_accum_regs)
             T.barrier_arrive(ab_empty[prev[0]])
             if has_bias:
                 _add_bias(acc, bias, n_start, n)
@@ -2361,8 +2371,8 @@ def _gemm_coop2s_kernel(
                 ab_empty = T.alloc_barrier([2 * WARPGROUP_THREADS] * num_stages)
                 m_start = by * block_m
                 n_start = bx * block_n
-                ps0 = T.alloc_local((1,), "int32")
-                ps1 = T.alloc_local((1,), "int32")
+                prev_0 = T.alloc_local((1,), "int32")
+                prev_1 = T.alloc_local((1,), "int32")
 
                 tx = T.get_thread_binding()
 
@@ -2388,7 +2398,7 @@ def _gemm_coop2s_kernel(
                         c_local_0,
                         c_cast_0,
                         c_smem_0,
-                        ps0,
+                        prev_0,
                         b_smem,
                         ab_full,
                         ab_empty,
@@ -2404,7 +2414,7 @@ def _gemm_coop2s_kernel(
                         c_local_1,
                         c_cast_1,
                         c_smem_1,
-                        ps1,
+                        prev_1,
                         b_smem,
                         ab_full,
                         ab_empty,
@@ -2761,10 +2771,10 @@ def _gemm_small_batch_kernel(
                 T.clear(c_accum)
                 if bias_len:
                     col = 0 if bias_len == 1 else T.min(bn * block_n + tn, n - 1)
-                    bias_f = T.alloc_local((1,), accum_dtype)
-                    bias_f[0] = T.cast(0, accum_dtype)
+                    bias_value = T.alloc_local((1,), accum_dtype)
+                    bias_value[0] = T.cast(0, accum_dtype)
                     if tk == 0:
-                        bias_f[0] = T.call_extern(
+                        bias_value[0] = T.call_extern(
                             accum_dtype, "tileops::load_before_barrier_f32", T.address_of(bias[col])
                         )
                 b_shared = T.alloc_shared((block_n, block_k), dtype)
@@ -2802,7 +2812,7 @@ def _gemm_small_batch_kernel(
                     if bn * block_n + tn < n:
                         if bias_len:
                             if tk == 0:
-                                c[mi, bn * block_n + tn] = c_reduced[0] + bias_f[0]
+                                c[mi, bn * block_n + tn] = c_reduced[0] + bias_value[0]
                         else:
                             c[mi, bn * block_n + tn] = c_reduced[0]
 
@@ -2992,11 +3002,11 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
     BANDS: tuple[str, ...] = ("lhs_row", "rhs_col", "lhs_rows")
 
     @classmethod
-    def _vector_operand(cls, call: GEMMCall) -> str | None:
-        """Which operand is the vector: ``"lhs_row"``, ``"rhs_col"``, or neither.
+    def band_for(cls, call: GEMMCall) -> str | None:
+        """The band serving *call*, or ``None`` when this class does not serve it.
 
-        ``a`` is a single row with ``b`` transposed, or ``b`` is a single column with
-        neither transposed; the other two layouts have no GEMV form here.
+        A vector operand is ``a`` as a single row with ``b`` transposed, or ``b`` as a
+        single column with neither transposed; the other two layouts have no GEMV form.
         """
         if call.trans_a:
             return None
@@ -3004,16 +3014,8 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
             return "lhs_row"
         if call.n == 1 and not call.trans_b:
             return "rhs_col"
-        return None
-
-    @classmethod
-    def band_for(cls, call: GEMMCall) -> str | None:
-        """The band serving *call*, or ``None`` when this class does not serve it."""
-        vector = cls._vector_operand(call)
-        if vector is not None:
-            return vector
         # The two-row crossover is calibrated on SM90 only.
-        if call.arch != 90 or call.trans_a or not call.trans_b or call.m != 2:
+        if call.arch != 90 or not call.trans_b or call.m != 2:
             return None
         if not two_row_gemv_wins(call.n, call.k, call.sm_count, call.calibration):
             return None
@@ -3115,9 +3117,13 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         registers a row is split over its ``reduce_threads / 32`` warps or held whole by
         one; two rows a warp take bursts of 8 slices, as deeper ones reach the register cap."""
         if self.band == "lhs_rows":
-            rts, bns, nss = (32, 64, 128), (1, 2, 4), (2, 3, 4, 5)
+            thread_counts, block_ns, stage_counts = (32, 64, 128), (1, 2, 4), (2, 3, 4, 5)
         elif self.staged:
-            rts, bns, nss = (32, 64, 128, 256), (1, 2, 4, 8, 16), (1, 2, 3, 4, 5, 6)
+            thread_counts, block_ns, stage_counts = (
+                (32, 64, 128, 256),
+                (1, 2, 4, 8, 16),
+                (1, 2, 3, 4, 5, 6),
+            )
         else:
             return [
                 {"reduce_threads": rt, "warps": w, "rows": rows, "depth": depth, "split": split}
@@ -3130,10 +3136,10 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         smem_cap = self.build_target.smem_budget
         return [
             {"block_n": bn, "reduce_threads": rt, "num_stages": ns}
-            for rt in rts
-            for bn in bns
+            for rt in thread_counts
+            for bn in block_ns
             if rt * bn <= MAX_BLOCK_THREADS
-            for ns in nss
+            for ns in stage_counts
             if bn * rt * 8 * 2 * ns <= smem_cap
         ]
 
@@ -3228,7 +3234,6 @@ def _gemm_basic_kernel(
                     smem.append(c_smem)
                 T.annotate_layout({buf: tilelang.layout.make_swizzled_layout(buf) for buf in smem})
 
-                # Panel-swizzled raster for L2 reuse.
                 T.use_swizzle(10, enable=True)
 
                 T.clear(c_local)
@@ -3388,7 +3393,9 @@ class GEMMCpAsyncKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         return {
             "block_m": 64,
             "block_n": 64,
-            "block_k": self._block_ks()[0],
+            # The widest K step that divides k; otherwise 16, the mma.sync floor, whose K
+            # tail the loads zero-fill.
+            "block_k": ([bk for bk in (64, 32) if self.k % bk == 0] or [16])[0],
             "num_stages": 2,
             "threads": 128,
             "split_k": 1,
@@ -3407,14 +3414,9 @@ class GEMMCpAsyncKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
             }
             for bm in [64, 128]
             for bn in [64, 128]
-            for bk in self._block_ks()
+            for bk in ([step for step in (64, 32) if self.k % step == 0] or [16])
             for ns in [2, 3, 4]
         ]
-
-    def _block_ks(self) -> list[int]:
-        """The K steps that divide k, widest first; otherwise 16, the mma.sync floor, whose
-        K tail the loads zero-fill."""
-        return [bk for bk in (64, 32) if self.k % bk == 0] or [16]
 
     def forward(
         self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None

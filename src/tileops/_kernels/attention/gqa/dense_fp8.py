@@ -184,19 +184,24 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
         @T.macro
         def store_full_tile(o_shared, output, tile_b, row_start, tile_h):
             """Copy the staged tile to its 64 output rows, 16 bytes a thread a step."""
-            t = T.get_thread_binding() % 128
+            thread = T.get_thread_binding() % 128
             rows = T.alloc_local([half_m], out_dtype)
-            # Thread t copies 8 columns of rows t // 8 + 16 a in each 64-column half b.
-            at = T.alloc_var("int32", init=t // 8 * 64 + ((t % 8) ^ (t // 8 % 8)) * 8)
+            # A thread copies 8 columns of rows thread // 8 + 16 a in each 64-column half b.
+            src_offset = T.alloc_var(
+                "int32", init=thread // 8 * 64 + ((thread % 8) ^ (thread // 8 % 8)) * 8
+            )
             for a in T.unroll(4):
                 for b in T.unroll(2):
                     for v in T.vectorized(8):
-                        rows[(a * 2 + b) * 8 + v] = o_shared[at + b * 4096 + a * 1024 + v]
+                        rows[(a * 2 + b) * 8 + v] = o_shared[src_offset + b * 4096 + a * 1024 + v]
             for a in T.unroll(4):
                 for b in T.unroll(2):
                     for v in T.vectorized(8):
                         output[
-                            tile_b, row_start + t // 8 + a * 16, tile_h, b * 64 + t % 8 * 8 + v
+                            tile_b,
+                            row_start + thread // 8 + a * 16,
+                            tile_h,
+                            b * 64 + thread % 8 * 8 + v,
                         ] = rows[(a * 2 + b) * 8 + v]
 
         @T.macro
@@ -207,15 +212,28 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                 if row_start + half_m <= seq_len_q:
                     store_full_tile(o_shared, output, tile_b, row_start, tile_h)
                 elif row_start < seq_len_q:
-                    t = T.get_thread_binding() % 128
+                    column = T.get_thread_binding() % 128
                     for r in T.unroll(half_m):
                         if r < seq_len_q - row_start:
-                            output[tile_b, row_start + r, tile_h, t] = o_shared[
-                                t // 64 * 4096 + r * 64 + ((t % 64 // 8) ^ (r % 8)) * 8 + t % 8
+                            output[tile_b, row_start + r, tile_h, column] = o_shared[
+                                column // 64 * 4096
+                                + r * 64
+                                + ((column % 64 // 8) ^ (r % 8)) * 8
+                                + column % 8
                             ]
 
         @T.macro
-        def scores(acc_s, sm, smp, ss, ssum, ls, qk_descale, n_idx, row_base):
+        def scores(
+            acc_s,
+            scores_max,
+            scores_max_prev,
+            scores_scale,
+            scores_sum,
+            logsum,
+            qk_descale,
+            n_idx,
+            row_base,
+        ):
             if use_softcap:
                 score_to_cap = qk_descale * attention_scale / softcap
                 for i, j in T.Parallel(half_m, 224):
@@ -234,59 +252,51 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         -T.infinity(accum_dtype),
                     )
             if full_row_sum_softmax is not None:
-                full_row_sum_softmax(acc_s, sm, smp, ss, ssum, ls, qk_descale)
+                full_row_sum_softmax(
+                    acc_s, scores_max, scores_max_prev, scores_scale, scores_sum, logsum, qk_descale
+                )
             elif is_causal and not overlap_softmax_pv:
                 # A tile wholly below the diagonal has a key in every row.
                 if (n_idx + 1) * 224 <= causal_offset + row_base + 1:
-                    online_softmax_partial_sum(acc_s, sm, smp, ss, ssum, ls, qk_descale, False)
+                    online_softmax_partial_sum(
+                        acc_s,
+                        scores_max,
+                        scores_max_prev,
+                        scores_scale,
+                        scores_sum,
+                        logsum,
+                        qk_descale,
+                        False,
+                    )
                 else:
-                    online_softmax_partial_sum(acc_s, sm, smp, ss, ssum, ls, qk_descale, True)
+                    online_softmax_partial_sum(
+                        acc_s,
+                        scores_max,
+                        scores_max_prev,
+                        scores_scale,
+                        scores_sum,
+                        logsum,
+                        qk_descale,
+                        True,
+                    )
             else:
-                online_softmax_partial_sum(acc_s, sm, smp, ss, ssum, ls, qk_descale, is_causal)
-
-        @T.macro
-        def issue_qk(q_tile, k0, k1, acc_s, step):
-            if step % 2 == 0:
-                fa3_qk(q_tile.access_ptr("r"), k0.access_ptr("r"), acc_s)
-            else:
-                fa3_qk(q_tile.access_ptr("r"), k1.access_ptr("r"), acc_s)
-
-        @T.macro
-        def issue_pv(p_regs, v0, v1, acc_o, step):
-            if step % 2 == 0:
-                fa3_pv(p_regs, v0.access_ptr("r"), acc_o)
-            else:
-                fa3_pv(p_regs, v1.access_ptr("r"), acc_o)
-
-        @T.macro
-        def wait_v_full(v_full_0, v_full_1, step):
-            if step % 2 == 0:
-                T.barrier_wait(v_full_0, (step // 2) % 2)
-            else:
-                T.barrier_wait(v_full_1, (step // 2) % 2)
-
-        @T.macro
-        def release_v(v_empty_0, v_empty_1, step):
-            if step % 2 == 0:
-                T.barrier_arrive(v_empty_0)
-            else:
-                T.barrier_arrive(v_empty_1)
-
-        @T.macro
-        def wait_v_empty(v_empty_0, v_empty_1, step):
-            """Wait until both consumers have released the V stage that ``step`` reuses."""
-            if step >= 2:
-                if step % 2 == 0:
-                    T.barrier_wait(v_empty_0, (step // 2 - 1) % 2)
-                else:
-                    T.barrier_wait(v_empty_1, (step // 2 - 1) % 2)
+                online_softmax_partial_sum(
+                    acc_s,
+                    scores_max,
+                    scores_max_prev,
+                    scores_scale,
+                    scores_sum,
+                    logsum,
+                    qk_descale,
+                    is_causal,
+                )
 
         @T.macro
         def transform_v(
-            v_vt_smem_0,
-            v_vt_smem_1,
-            v_tc_smem_0,
-            v_tc_smem_1,
+            v_raw_0,
+            v_raw_1,
+            v_operand_0,
+            v_operand_1,
             v_raw_full,
             v_full_0,
             v_full_1,
@@ -295,13 +305,18 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
             step,
         ):
             """Transpose the loaded V tile of ``step`` into its WGMMA operand and publish it."""
-            wait_v_empty(v_empty_0, v_empty_1, step)
+            # Both consumers must have released the V stage that ``step`` reuses.
+            if step >= 2:
+                if step % 2 == 0:
+                    T.barrier_wait(v_empty_0, (step // 2 - 1) % 2)
+                else:
+                    T.barrier_wait(v_empty_1, (step // 2 - 1) % 2)
             if step % 2 == 0:
                 T.barrier_wait(v_raw_full, step % 2)
-                fa3_transpose_v(v_vt_smem_0, 0, v_tc_smem_0, 0, not use_out_of_place_v)
+                fa3_transpose_v(v_raw_0, 0, v_operand_0, 0, not use_out_of_place_v)
             else:
                 T.barrier_wait(v_raw_full, step % 2)
-                fa3_transpose_v(v_vt_smem_1, 0, v_tc_smem_1, 0, not use_out_of_place_v)
+                fa3_transpose_v(v_raw_1, 0, v_operand_1, 0, not use_out_of_place_v)
             if step % 2 == 0:
                 T.barrier_arrive(v_full_0)
             else:
@@ -318,19 +333,19 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
             output,
             q_shared,
             o_shared,
-            ls_shared,
+            logsum_shared,
             p_regs,
             acc_s,
             acc_o,
-            sm,
-            smp,
-            ss,
-            ssum,
-            ls,
+            scores_max,
+            scores_max_prev,
+            scores_scale,
+            scores_sum,
+            logsum,
             k_smem_0,
             k_smem_1,
-            v_tc_smem_0,
-            v_tc_smem_1,
+            v_operand_0,
+            v_operand_1,
             k_full,
             k_empty,
             v_full_0,
@@ -342,15 +357,15 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
         ):
             """Compute warpgroup ``wg``: the 64 query rows ``64 wg`` onward of each tile. With
             ``overlap_softmax_pv`` the two groups pass the turn to issue between them."""
-            my_bar = 8 + wg
-            nxt_bar = 9 - wg
+            own_barrier = 8 + wg
+            peer_barrier = 9 - wg
             row_offset = wg * half_m
             T.inc_max_nreg(240)
-            gi_kc = T.alloc_var("int32", init=0)
-            gi_vc = T.alloc_var("int32", init=0)
-            gi_q = T.alloc_var("int32", init=0)
+            k_consumed = T.alloc_var("int32", init=0)
+            v_consumed = T.alloc_var("int32", init=0)
+            q_loaded = T.alloc_var("int32", init=0)
             if overlap_softmax_pv and wg == 1:
-                T.named_barrier_arrive(nxt_bar, 256)
+                T.named_barrier_arrive(peer_barrier, 256)
             for tile_b, tile_hkv, tile_m, tile_g in T.Persistent(
                 [batch, heads_kv, T.ceildiv(seq_len_q, block_m), groups],
                 wave_size=num_sms,
@@ -377,79 +392,145 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                     barrier=q_full,
                 )
                 T.barrier_arrive(q_full)
-                T.barrier_wait(q_full, gi_q % 2)
-                gi_q = gi_q + 1
+                T.barrier_wait(q_full, q_loaded % 2)
+                q_loaded = q_loaded + 1
                 T.clear(acc_o)
-                T.clear(ls)
-                T.fill(sm, -T.infinity(accum_dtype))
+                T.clear(logsum)
+                T.fill(scores_max, -T.infinity(accum_dtype))
                 if overlap_softmax_pv:
-                    T.sync_threads(my_bar, 256)
-                    T.barrier_wait(k_full[gi_kc % k_stages], (gi_kc // k_stages) % 2)
-                    issue_qk(q_shared, k_smem_0, k_smem_1, acc_s, gi_kc)
-                    T.named_barrier_arrive(nxt_bar, 256)
+                    T.sync_threads(own_barrier, 256)
+                    T.barrier_wait(k_full[k_consumed % k_stages], (k_consumed // k_stages) % 2)
+                    if k_consumed % 2 == 0:
+                        fa3_qk(q_shared.access_ptr("r"), k_smem_0.access_ptr("r"), acc_s)
+                    else:
+                        fa3_qk(q_shared.access_ptr("r"), k_smem_1.access_ptr("r"), acc_s)
+                    T.named_barrier_arrive(peer_barrier, 256)
                     T.wait_wgmma(0)
                     T.warpgroup_fence_operand(acc_s, num_regs=112)
-                    T.barrier_arrive(k_empty[gi_kc % k_stages])
-                    gi_kc = gi_kc + 1
-                    scores(acc_s, sm, smp, ss, ssum, ls, qk_descale, 0, row_base)
-                    rescale(acc_o, ss)
+                    T.barrier_arrive(k_empty[k_consumed % k_stages])
+                    k_consumed = k_consumed + 1
+                    scores(
+                        acc_s,
+                        scores_max,
+                        scores_max_prev,
+                        scores_scale,
+                        scores_sum,
+                        logsum,
+                        qk_descale,
+                        0,
+                        row_base,
+                    )
+                    rescale(acc_o, scores_scale)
                     fa3_pack_p(acc_s, p_regs)
                     for n_idx in T.serial(1, loop_range):
-                        T.sync_threads(my_bar, 256)
-                        T.barrier_wait(k_full[gi_kc % k_stages], (gi_kc // k_stages) % 2)
-                        issue_qk(q_shared, k_smem_0, k_smem_1, acc_s, gi_kc)
-                        wait_v_full(v_full_0, v_full_1, gi_vc)
-                        issue_pv(p_regs, v_tc_smem_0, v_tc_smem_1, acc_o, gi_vc)
-                        T.named_barrier_arrive(nxt_bar, 256)
+                        T.sync_threads(own_barrier, 256)
+                        T.barrier_wait(k_full[k_consumed % k_stages], (k_consumed // k_stages) % 2)
+                        if k_consumed % 2 == 0:
+                            fa3_qk(q_shared.access_ptr("r"), k_smem_0.access_ptr("r"), acc_s)
+                        else:
+                            fa3_qk(q_shared.access_ptr("r"), k_smem_1.access_ptr("r"), acc_s)
+                        if v_consumed % 2 == 0:
+                            T.barrier_wait(v_full_0, (v_consumed // 2) % 2)
+                        else:
+                            T.barrier_wait(v_full_1, (v_consumed // 2) % 2)
+                        if v_consumed % 2 == 0:
+                            fa3_pv(p_regs, v_operand_0.access_ptr("r"), acc_o)
+                        else:
+                            fa3_pv(p_regs, v_operand_1.access_ptr("r"), acc_o)
+                        T.named_barrier_arrive(peer_barrier, 256)
                         T.wait_wgmma(1)
                         T.warpgroup_fence_operand(acc_s, num_regs=112)
-                        T.barrier_arrive(k_empty[gi_kc % k_stages])
-                        gi_kc = gi_kc + 1
-                        scores(acc_s, sm, smp, ss, ssum, ls, qk_descale, n_idx, row_base)
+                        T.barrier_arrive(k_empty[k_consumed % k_stages])
+                        k_consumed = k_consumed + 1
+                        scores(
+                            acc_s,
+                            scores_max,
+                            scores_max_prev,
+                            scores_scale,
+                            scores_sum,
+                            logsum,
+                            qk_descale,
+                            n_idx,
+                            row_base,
+                        )
                         T.wait_wgmma(0)
                         T.warpgroup_fence_operand(acc_o, num_regs=64)
                         T.warpgroup_fence_operand(p_regs, num_regs=28)
-                        release_v(v_empty_0, v_empty_1, gi_vc)
-                        gi_vc = gi_vc + 1
-                        rescale(acc_o, ss)
+                        if v_consumed % 2 == 0:
+                            T.barrier_arrive(v_empty_0)
+                        else:
+                            T.barrier_arrive(v_empty_1)
+                        v_consumed = v_consumed + 1
+                        rescale(acc_o, scores_scale)
                         fa3_pack_p(acc_s, p_regs)
                 else:
                     for n_idx in T.Pipelined(loop_range, num_stages=0):
-                        T.barrier_wait(k_full[gi_kc % k_stages], (gi_kc // k_stages) % 2)
-                        issue_qk(q_shared, k_smem_0, k_smem_1, acc_s, gi_kc)
+                        T.barrier_wait(k_full[k_consumed % k_stages], (k_consumed // k_stages) % 2)
+                        if k_consumed % 2 == 0:
+                            fa3_qk(q_shared.access_ptr("r"), k_smem_0.access_ptr("r"), acc_s)
+                        else:
+                            fa3_qk(q_shared.access_ptr("r"), k_smem_1.access_ptr("r"), acc_s)
                         if n_idx > 0:
                             T.wait_wgmma(1)
                             T.warpgroup_fence_operand(acc_o, num_regs=64)
                             T.warpgroup_fence_operand(p_regs, num_regs=28)
-                            release_v(v_empty_0, v_empty_1, gi_vc)
-                            gi_vc = gi_vc + 1
+                            if v_consumed % 2 == 0:
+                                T.barrier_arrive(v_empty_0)
+                            else:
+                                T.barrier_arrive(v_empty_1)
+                            v_consumed = v_consumed + 1
                         T.wait_wgmma(0)
                         T.warpgroup_fence_operand(acc_s, num_regs=112)
-                        T.barrier_arrive(k_empty[gi_kc % k_stages])
-                        gi_kc = gi_kc + 1
-                        scores(acc_s, sm, smp, ss, ssum, ls, qk_descale, n_idx, row_base)
-                        rescale(acc_o, ss)
-                        wait_v_full(v_full_0, v_full_1, gi_vc)
+                        T.barrier_arrive(k_empty[k_consumed % k_stages])
+                        k_consumed = k_consumed + 1
+                        scores(
+                            acc_s,
+                            scores_max,
+                            scores_max_prev,
+                            scores_scale,
+                            scores_sum,
+                            logsum,
+                            qk_descale,
+                            n_idx,
+                            row_base,
+                        )
+                        rescale(acc_o, scores_scale)
+                        if v_consumed % 2 == 0:
+                            T.barrier_wait(v_full_0, (v_consumed // 2) % 2)
+                        else:
+                            T.barrier_wait(v_full_1, (v_consumed // 2) % 2)
                         fa3_pack_p(acc_s, p_regs)
-                        issue_pv(p_regs, v_tc_smem_0, v_tc_smem_1, acc_o, gi_vc)
+                        if v_consumed % 2 == 0:
+                            fa3_pv(p_regs, v_operand_0.access_ptr("r"), acc_o)
+                        else:
+                            fa3_pv(p_regs, v_operand_1.access_ptr("r"), acc_o)
                 if overlap_softmax_pv:
-                    wait_v_full(v_full_0, v_full_1, gi_vc)
-                    issue_pv(p_regs, v_tc_smem_0, v_tc_smem_1, acc_o, gi_vc)
+                    if v_consumed % 2 == 0:
+                        T.barrier_wait(v_full_0, (v_consumed // 2) % 2)
+                    else:
+                        T.barrier_wait(v_full_1, (v_consumed // 2) % 2)
+                    if v_consumed % 2 == 0:
+                        fa3_pv(p_regs, v_operand_0.access_ptr("r"), acc_o)
+                    else:
+                        fa3_pv(p_regs, v_operand_1.access_ptr("r"), acc_o)
                 T.wait_wgmma(0)
                 T.warpgroup_fence_operand(p_regs, num_regs=28)
                 T.warpgroup_fence_operand(acc_o, num_regs=64)
-                release_v(v_empty_0, v_empty_1, gi_vc)
-                gi_vc = gi_vc + 1
+                if v_consumed % 2 == 0:
+                    T.barrier_arrive(v_empty_0)
+                else:
+                    T.barrier_arrive(v_empty_1)
+                v_consumed = v_consumed + 1
                 if defer_row_sum:
                     for i in T.Parallel(half_m):
-                        ls[i] = ls[i] + T.shfl_xor(ls[i], 1)
-                        ls[i] = ls[i] + T.shfl_xor(ls[i], 2)
+                        logsum[i] = logsum[i] + T.shfl_xor(logsum[i], 1)
+                        logsum[i] = logsum[i] + T.shfl_xor(logsum[i], 2)
                 if has_sinks:
-                    sink_scale(ls, sm, sinks, ss, tile_h, 0, half_m)
-                    rescale(acc_o, ss)
-                T.copy(ls, ls_shared)
+                    sink_scale(logsum, scores_max, sinks, scores_scale, tile_h, 0, half_m)
+                    rescale(acc_o, scores_scale)
+                T.copy(logsum, logsum_shared)
                 T.sync_threads(barrier_id=6 + wg, arrive_count=128)
-                stage_output(acc_o, ls_shared, value_descale, o_shared)
+                stage_output(acc_o, logsum_shared, value_descale, o_shared)
                 T.fence_proxy_async()
                 T.sync_threads(barrier_id=3 + wg, arrive_count=128)
                 store_output_tile(o_shared, output, tile_b, row_base, tile_h)
@@ -474,34 +555,34 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                 q_shared_2 = T.alloc_shared([half_m, dim], fp8_dtype)
                 k_smem_0 = T.alloc_shared([224, dim], fp8_dtype)
                 k_smem_1 = T.alloc_shared([224, dim], fp8_dtype)
-                v_vt_smem_0 = T.alloc_shared([dim, 224], fp8_dtype)
-                v_vt_smem_1 = T.alloc_shared([dim, 224], fp8_dtype)
+                v_raw_0 = T.alloc_shared([dim, 224], fp8_dtype)
+                v_raw_1 = T.alloc_shared([dim, 224], fp8_dtype)
                 if use_out_of_place_v:
-                    v_tc_smem_0 = T.alloc_shared([dim, 224], fp8_dtype)
-                    v_tc_smem_1 = T.alloc_shared([dim, 224], fp8_dtype)
+                    v_operand_0 = T.alloc_shared([dim, 224], fp8_dtype)
+                    v_operand_1 = T.alloc_shared([dim, 224], fp8_dtype)
                 else:
-                    v_tc_smem_0 = v_vt_smem_0
-                    v_tc_smem_1 = v_vt_smem_1
+                    v_operand_0 = v_raw_0
+                    v_operand_1 = v_raw_1
                 o_shared_1 = T.alloc_shared([half_m * dim], out_dtype)
                 o_shared_2 = T.alloc_shared([half_m * dim], out_dtype)
-                ls_shared_1 = T.alloc_shared([half_m], accum_dtype)
-                ls_shared_2 = T.alloc_shared([half_m], accum_dtype)
+                logsum_shared_1 = T.alloc_shared([half_m], accum_dtype)
+                logsum_shared_2 = T.alloc_shared([half_m], accum_dtype)
                 p_regs_1 = T.alloc_local([112], fp8_dtype)
                 acc_s_1 = T.alloc_fragment([half_m, 224], accum_dtype)
                 acc_o_1 = T.alloc_fragment([half_m, dim], accum_dtype)
-                sm_1 = T.alloc_fragment([half_m], accum_dtype)
-                smp_1 = T.alloc_fragment([half_m], accum_dtype)
-                ss_1 = T.alloc_fragment([half_m], accum_dtype)
-                ssum_1 = T.alloc_fragment([half_m], accum_dtype)
-                ls_1 = T.alloc_fragment([half_m], accum_dtype)
+                scores_max_1 = T.alloc_fragment([half_m], accum_dtype)
+                scores_max_prev_1 = T.alloc_fragment([half_m], accum_dtype)
+                scores_scale_1 = T.alloc_fragment([half_m], accum_dtype)
+                scores_sum_1 = T.alloc_fragment([half_m], accum_dtype)
+                logsum_1 = T.alloc_fragment([half_m], accum_dtype)
                 p_regs_2 = T.alloc_local([112], fp8_dtype)
                 acc_s_2 = T.alloc_fragment([half_m, 224], accum_dtype)
                 acc_o_2 = T.alloc_fragment([half_m, dim], accum_dtype)
-                sm_2 = T.alloc_fragment([half_m], accum_dtype)
-                smp_2 = T.alloc_fragment([half_m], accum_dtype)
-                ss_2 = T.alloc_fragment([half_m], accum_dtype)
-                ssum_2 = T.alloc_fragment([half_m], accum_dtype)
-                ls_2 = T.alloc_fragment([half_m], accum_dtype)
+                scores_max_2 = T.alloc_fragment([half_m], accum_dtype)
+                scores_max_prev_2 = T.alloc_fragment([half_m], accum_dtype)
+                scores_scale_2 = T.alloc_fragment([half_m], accum_dtype)
+                scores_sum_2 = T.alloc_fragment([half_m], accum_dtype)
+                logsum_2 = T.alloc_fragment([half_m], accum_dtype)
                 k_full = T.alloc_barrier([128] * k_stages)
                 k_empty = T.alloc_barrier([256] * k_stages)
                 v_raw_full = T.alloc_barrier(arrive_count=128)
@@ -519,16 +600,16 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         k_smem_1: tilelang.layout.make_swizzled_layout(k_smem_1),
                         acc_s_1: fa3_acc_fragment(224, 128),
                         acc_s_2: fa3_acc_fragment(224, 256),
-                        sm_1: fa3_qk_row_fragment(128),
-                        smp_1: fa3_qk_row_fragment(128),
-                        ss_1: fa3_qk_row_fragment(128),
-                        ssum_1: fa3_qk_row_fragment(128),
-                        ls_1: fa3_qk_row_fragment(128),
-                        sm_2: fa3_qk_row_fragment(256),
-                        smp_2: fa3_qk_row_fragment(256),
-                        ss_2: fa3_qk_row_fragment(256),
-                        ssum_2: fa3_qk_row_fragment(256),
-                        ls_2: fa3_qk_row_fragment(256),
+                        scores_max_1: fa3_qk_row_fragment(128),
+                        scores_max_prev_1: fa3_qk_row_fragment(128),
+                        scores_scale_1: fa3_qk_row_fragment(128),
+                        scores_sum_1: fa3_qk_row_fragment(128),
+                        logsum_1: fa3_qk_row_fragment(128),
+                        scores_max_2: fa3_qk_row_fragment(256),
+                        scores_max_prev_2: fa3_qk_row_fragment(256),
+                        scores_scale_2: fa3_qk_row_fragment(256),
+                        scores_sum_2: fa3_qk_row_fragment(256),
+                        logsum_2: fa3_qk_row_fragment(256),
                         acc_o_1: fa3_acc_fragment(dim, 128),
                         acc_o_2: fa3_acc_fragment(dim, 256),
                     }
@@ -537,8 +618,8 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                 tx = T.get_thread_binding()
                 if tx < 128:
                     T.dec_max_nreg(24)
-                    gi_kp = T.alloc_var("int32", init=0)
-                    gi_vp = T.alloc_var("int32", init=0)
+                    k_produced = T.alloc_var("int32", init=0)
+                    v_produced = T.alloc_var("int32", init=0)
                     for tile_b, tile_hkv, tile_m, _tile_g in T.Persistent(
                         [batch, heads_kv, T.ceildiv(seq_len_q, block_m), groups],
                         wave_size=num_sms,
@@ -556,21 +637,24 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         for n_idx in T.Pipelined(loop_range, num_stages=0):
                             if n_idx > 0:
                                 transform_v(
-                                    v_vt_smem_0,
-                                    v_vt_smem_1,
-                                    v_tc_smem_0,
-                                    v_tc_smem_1,
+                                    v_raw_0,
+                                    v_raw_1,
+                                    v_operand_0,
+                                    v_operand_1,
                                     v_raw_full,
                                     v_full_0,
                                     v_full_1,
                                     v_empty_0,
                                     v_empty_1,
-                                    gi_vp,
+                                    v_produced,
                                 )
-                                gi_vp = gi_vp + 1
-                            if not use_out_of_place_v:
-                                # Aliased V cannot be overwritten until the preceding PV completes.
-                                wait_v_empty(v_empty_0, v_empty_1, gi_vp)
+                                v_produced = v_produced + 1
+                            # Aliased V cannot be overwritten until the preceding PV completes.
+                            if (v_produced >= 2) if not use_out_of_place_v else False:
+                                if v_produced % 2 == 0:
+                                    T.barrier_wait(v_empty_0, (v_produced // 2 - 1) % 2)
+                                else:
+                                    T.barrier_wait(v_empty_1, (v_produced // 2 - 1) % 2)
                             if tx == 0:
                                 T.mbarrier_expect_tx(v_raw_full, dim * 224)
                                 v_desc = T.create_tma_descriptor(
@@ -598,11 +682,11 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                                     TMA_L2_PROMOTION_128B,
                                     TMA_OOB_FILL_NONE,
                                 )
-                                if gi_vp % 2 == 0:
+                                if v_produced % 2 == 0:
                                     T.tma_load(
                                         v_desc,
                                         v_raw_full[0],
-                                        T.access_ptr(v_vt_smem_0, "w"),
+                                        T.access_ptr(v_raw_0, "w"),
                                         0,
                                         head_kv,
                                         n_idx * 224,
@@ -613,7 +697,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                                     T.tma_load(
                                         v_desc,
                                         v_raw_full[0],
-                                        T.access_ptr(v_vt_smem_1, "w"),
+                                        T.access_ptr(v_raw_1, "w"),
                                         0,
                                         head_kv,
                                         n_idx * 224,
@@ -621,34 +705,36 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                                         0,
                                     )
                             T.barrier_arrive(v_raw_full)
-                            T.barrier_wait(k_empty[gi_kp % k_stages], (gi_kp // k_stages + 1) % 2)
-                            if gi_kp % 2 == 0:
+                            T.barrier_wait(
+                                k_empty[k_produced % k_stages], (k_produced // k_stages + 1) % 2
+                            )
+                            if k_produced % 2 == 0:
                                 T.tma_copy(
                                     k[tile_b, n_idx * 224 : (n_idx + 1) * 224, head_kv, :],
                                     k_smem_0,
-                                    barrier=k_full[gi_kp % k_stages],
+                                    barrier=k_full[k_produced % k_stages],
                                 )
                             else:
                                 T.tma_copy(
                                     k[tile_b, n_idx * 224 : (n_idx + 1) * 224, head_kv, :],
                                     k_smem_1,
-                                    barrier=k_full[gi_kp % k_stages],
+                                    barrier=k_full[k_produced % k_stages],
                                 )
-                            T.barrier_arrive(k_full[gi_kp % k_stages])
-                            gi_kp = gi_kp + 1
+                            T.barrier_arrive(k_full[k_produced % k_stages])
+                            k_produced = k_produced + 1
                         transform_v(
-                            v_vt_smem_0,
-                            v_vt_smem_1,
-                            v_tc_smem_0,
-                            v_tc_smem_1,
+                            v_raw_0,
+                            v_raw_1,
+                            v_operand_0,
+                            v_operand_1,
                             v_raw_full,
                             v_full_0,
                             v_full_1,
                             v_empty_0,
                             v_empty_1,
-                            gi_vp,
+                            v_produced,
                         )
-                        gi_vp = gi_vp + 1
+                        v_produced = v_produced + 1
                         if groups == 8 and defer_row_sum:
                             T.sync_threads(barrier_id=5, arrive_count=384)
                 elif tx < 256:
@@ -662,19 +748,19 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         output,
                         q_shared_1,
                         o_shared_1,
-                        ls_shared_1,
+                        logsum_shared_1,
                         p_regs_1,
                         acc_s_1,
                         acc_o_1,
-                        sm_1,
-                        smp_1,
-                        ss_1,
-                        ssum_1,
-                        ls_1,
+                        scores_max_1,
+                        scores_max_prev_1,
+                        scores_scale_1,
+                        scores_sum_1,
+                        logsum_1,
                         k_smem_0,
                         k_smem_1,
-                        v_tc_smem_0,
-                        v_tc_smem_1,
+                        v_operand_0,
+                        v_operand_1,
                         k_full,
                         k_empty,
                         v_full_0,
@@ -695,19 +781,19 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         output,
                         q_shared_2,
                         o_shared_2,
-                        ls_shared_2,
+                        logsum_shared_2,
                         p_regs_2,
                         acc_s_2,
                         acc_o_2,
-                        sm_2,
-                        smp_2,
-                        ss_2,
-                        ssum_2,
-                        ls_2,
+                        scores_max_2,
+                        scores_max_prev_2,
+                        scores_scale_2,
+                        scores_sum_2,
+                        logsum_2,
                         k_smem_0,
                         k_smem_1,
-                        v_tc_smem_0,
-                        v_tc_smem_1,
+                        v_operand_0,
+                        v_operand_1,
                         k_full,
                         k_empty,
                         v_full_0,

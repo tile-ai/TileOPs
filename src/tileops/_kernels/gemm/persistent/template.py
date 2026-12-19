@@ -99,7 +99,7 @@ def _make_prim_func(
     fused = activation != "none"
     # An interleaved B is taken as its [.., N / 2, 2, K] view.
     interleaved = activation in INTERLEAVED_ACTIVATIONS
-    c_tile_n = block_n // 2 if fused else block_n  # output columns per tile
+    c_tile_n = block_n // 2 if fused else block_n
     staged_n = epilogue_stage_n or c_tile_n
     epilogue_chunks = c_tile_n // staged_n
 
@@ -224,9 +224,6 @@ def _make_prim_func(
             index = (T.min(col0 + j, c_cols - 1),)
         return Bias[(group,) + index]
 
-    def align_up(x):
-        return ((x + T.int32(block_m - 1)) // T.int32(block_m)) * T.int32(block_m)
-
     def group_start(ends, g):
         """First row of a psum group *g*: the previous group's end, or its own entry where
         the layout holds starts."""
@@ -288,7 +285,11 @@ def _make_prim_func(
             if masked:
                 rows = T.max(T.min(ends[g], m), T.int32(0))
             elif aligned_psum:
-                rows = T.max(ends[g] - align_up(prev_end), T.int32(0))
+                rows = T.max(
+                    ends[g]
+                    - ((prev_end + T.int32(block_m - 1)) // T.int32(block_m)) * T.int32(block_m),
+                    T.int32(0),
+                )
             elif group_starts:
                 rows = T.max(group_end(ends, g) - group_start(ends, g), T.int32(0))
             else:
@@ -379,7 +380,9 @@ def _make_prim_func(
             else:
                 prev_end = group_start(ends, lo)
                 if aligned_psum:
-                    t_row0[0] = align_up(prev_end) + m_blk[0] * T.int32(block_m)
+                    t_row0[0] = ((prev_end + T.int32(block_m - 1)) // T.int32(block_m)) * T.int32(
+                        block_m
+                    ) + m_blk[0] * T.int32(block_m)
                     t_rows[0] = T.int32(block_m)
                 else:
                     t_row0[0] = prev_end + m_blk[0] * T.int32(block_m)
@@ -464,23 +467,6 @@ def _make_prim_func(
             T.tma_copy(b_region(B, group, n0, k0), dst[slot, :, :], barrier=full[slot])
 
     @T.macro
-    def stage_bias(Bias, bias_s, group, col0, tx):
-        """Copy the tile's ``block_n`` bias values into the warp-group's shared row; the
-        previous tile's readers of the row are past the barrier that opens its epilogue
-        (``store_tile`` or ``store_chunk``)."""
-        for step in range(-(-block_n // WARPGROUP_THREADS)):
-            j = step * WARPGROUP_THREADS + tx % WARPGROUP_THREADS
-            if j < block_n:
-                bias_s[j] = bias_at(Bias, group, col0, j)
-
-    @T.macro
-    def add_bias(C_l, bias_s, wg):
-        """Add the bias of each accumulator column, in fp32, before the activation and cast."""
-        T.sync_threads(barrier_id=epilogue_barrier_base + wg, arrive_count=WARPGROUP_THREADS)
-        for i, j in T.Parallel(wg_rows, block_n):
-            C_l[i, j] = C_l[i, j] + T.cast(bias_s[j], accum_dtype)
-
-    @T.macro
     def gate_multiply(C_l, C_up, C_s):
         """The fused epilogue: ``C_s[i, j] = act(C_l[i, j], C_l[i, j + block_n / 2])``.
 
@@ -502,7 +488,7 @@ def _make_prim_func(
                 th = T.call_extern(accum_dtype, "tileops::approx_tanh", half * g)
                 C_s[i, j] = T.cast(g * (half + half * th) * u, cd_dtype)
             elif activation == "silu_and_mul":
-                # sigmoid(g) as 0.5 + 0.5 * tanh(g / 2), cheaper on SM90 than expf + division.
+                # sigmoid(g) as 0.5 + 0.5 * tanh(g / 2).
                 half = T.cast(0.5, accum_dtype)
                 C_s[i, j] = T.cast(g * (half + half * T.tanh(half * g)) * u, cd_dtype)
             elif activation == "swigluoai":
@@ -623,11 +609,6 @@ def _make_prim_func(
         for chunk in range(epilogue_chunks):
             store_chunk(C, C_l, bufs[chunk % 2], group, row0, col0, chunk * staged_n, rows, wg)
 
-    def native_acc_layout(buf, width):
-        """The layout ``T.wgmma_gemm`` gives a math warp-group's ``64 x width`` accumulator,
-        which the native-width WGMMA writes register for register."""
-        return wgmma_acc_layout(buf, wg_rows, width, block_k, dtype, "float32")
-
     @T.macro
     def mma(A_s, B_s, C_l, slot, ki):
         """One K block of the warp-group's tile into ``C_l``."""
@@ -650,12 +631,6 @@ def _make_prim_func(
                 policy=T.GemmWarpPolicy.FullRow,
                 clear_accum=(ki == 0),
             )
-
-    @T.macro
-    def release_stage(empty, slot, lane):
-        """Lane 0 of each math warp arrives on the stage's empty barrier."""
-        if lane == 0:
-            T.mbarrier_arrive(empty[slot])
 
     def tile_owned(block_idx, num_blocks, w, wg):
         """Whether math warp-group *wg* runs the CTA's tile *w*: every live tile, or under
@@ -726,7 +701,12 @@ def _make_prim_func(
                     t_khead,
                 )
                 if has_bias:
-                    stage_bias(Bias, bias_s, t_group[0], t_col0[0], tx)
+                    # The previous tile's readers of the shared bias row are past the barrier
+                    # that opens its epilogue (``store_tile`` or ``store_chunk``).
+                    for step in range(-(-block_n // WARPGROUP_THREADS)):
+                        bias_col = step * WARPGROUP_THREADS + tx % WARPGROUP_THREADS
+                        if bias_col < block_n:
+                            bias_s[bias_col] = bias_at(Bias, t_group[0], t_col0[0], bias_col)
                 k_iters = tile_k_iters(t_klen)
                 if pingpong:
                     # The producer fills the ring with every tile of the CTA in turn, so tile
@@ -759,16 +739,22 @@ def _make_prim_func(
                     # Drain the previous WGMMA before releasing its pipeline stage.
                     if ki > 0:
                         T.wait_wgmma(1)
-                        release_stage(empty, prev_slot[0], lane)
+                        if lane == 0:
+                            T.mbarrier_arrive(empty[prev_slot[0]])
                     prev_slot[0] = slot
                     gi = gi + 1
                 if pingpong and lane == 0:
                     T.mbarrier_arrive(turn[wg])
                 T.wait_wgmma(0)
-                release_stage(empty, prev_slot[0], lane)
+                if lane == 0:
+                    T.mbarrier_arrive(empty[prev_slot[0]])
                 T.warpgroup_fence_operand(C_l, num_regs=(wg_rows * block_n) // WARPGROUP_THREADS)
                 if has_bias:
-                    add_bias(C_l, bias_s, wg)
+                    T.sync_threads(
+                        barrier_id=epilogue_barrier_base + wg, arrive_count=WARPGROUP_THREADS
+                    )
+                    for i, j in T.Parallel(wg_rows, block_n):
+                        C_l[i, j] = C_l[i, j] + T.cast(bias_s[j], accum_dtype)
 
                 row_offset = 0 if pingpong else wg * wg_rows
                 row0 = t_row0[0] + T.int32(row_offset)
@@ -870,10 +856,11 @@ def _make_prim_func(
             if not pingpong:
                 add_swizzled(swizzled, C_s1)
         if native_wgmma:
-            # The native-width WGMMA has no T.wgmma_gemm to infer the accumulators' layout.
-            swizzled[C_l0] = native_acc_layout(C_l0, block_n)
+            # The native-width WGMMA has no T.wgmma_gemm to infer the accumulators' layout; it
+            # writes the layout T.wgmma_gemm gives them register for register.
+            swizzled[C_l0] = wgmma_acc_layout(C_l0, wg_rows, block_n, block_k, dtype, "float32")
             if num_math_wgs > 1:
-                swizzled[C_l1] = native_acc_layout(C_l1, block_n)
+                swizzled[C_l1] = wgmma_acc_layout(C_l1, wg_rows, block_n, block_k, dtype, "float32")
         T.annotate_layout(swizzled)
 
         # full tracks the producer warp's arrivals; empty tracks consumer releases.
@@ -1178,8 +1165,6 @@ class GEMMTemplate(Kernel):
     """
 
     supported_archs: list[int] = [90]
-    # The config keys that make the tile; the selector's ring and staging fit only its own tile.
-    _TILE_KEYS = ("block_m", "block_n", "block_k")
 
     @staticmethod
     def _major_of(t: torch.Tensor, k_dim: int) -> Major:
@@ -1275,10 +1260,6 @@ class GEMMTemplate(Kernel):
     def _a_has_group(self) -> bool:
         return self.gemm_type in (GEMMType.M_GROUPED_MASKED, GEMMType.BATCHED)
 
-    @property
-    def _c_has_group(self) -> bool:
-        return self._a_has_group or self.gemm_type is GEMMType.K_GROUPED_CONTIGUOUS
-
     def describe(self, a: torch.Tensor, b: torch.Tensor, has_bias: bool = False) -> GEMMDesc:
         """The selector's view of a call; see the class docstring for the shapes."""
         if self.gemm_type in (GEMMType.K_GROUPED_CONTIGUOUS, GEMMType.DENSE):
@@ -1311,7 +1292,7 @@ class GEMMTemplate(Kernel):
             major_a=GEMMTemplate._major_of(a, a.ndim - 1),
             major_b=GEMMTemplate._major_of(b, b.ndim - 1),
             ab_dtype=self.dtype_to_str(a.dtype),
-            cd_dtype=self.dtype_to_str(self.output_dtype(a)),
+            cd_dtype=self.dtype_to_str(a.dtype if self.cd_dtype is None else self.cd_dtype),
             num_sms=self.sm_count,
             static_dims=self.static_dims,
             m_alignment=self.m_alignment,
@@ -1333,18 +1314,15 @@ class GEMMTemplate(Kernel):
 
         Why: the selector's ring depth and epilogue staging are fitted to its own tile.
         """
+        tile_keys = ("block_m", "block_n", "block_k")
         selected = get_best_config(desc)
         stated = {key: value for key, value in cfg.items() if value is not None}
         if not stated:
             return selected
-        tile = {key: stated.get(key, getattr(selected, key)) for key in GEMMTemplate._TILE_KEYS}
-        if all(tile[key] == getattr(selected, key) for key in GEMMTemplate._TILE_KEYS):
+        tile = {key: stated.get(key, getattr(selected, key)) for key in tile_keys}
+        if all(tile[key] == getattr(selected, key) for key in tile_keys):
             return spec_from_config(desc, {**config_from_spec(selected), **stated})
         return spec_from_config(desc, {**stated, **tile})
-
-    def output_dtype(self, a: torch.Tensor) -> torch.dtype:
-        """The dtype ``C`` is written in: ``cd_dtype`` when set, else the operand dtype."""
-        return a.dtype if self.cd_dtype is None else self.cd_dtype
 
     @staticmethod
     def refusal_for(a: torch.Tensor, b: torch.Tensor) -> str | None:
@@ -1387,12 +1365,6 @@ class GEMMTemplate(Kernel):
                 f"({self.m_alignment})"
             )
 
-    def _check_bias(self, b: torch.Tensor, bias: torch.Tensor) -> None:
-        n = b.shape[-2] if GEMMTemplate._major_of(b, b.ndim - 1) is Major.K else b.shape[-1]
-        shape = (self.num_groups, n)
-        if tuple(bias.shape) != shape or bias.dtype != b.dtype or not bias.is_contiguous():
-            raise ValueError(f"bias must be a contiguous {list(shape)} {b.dtype}")
-
     def forward(
         self,
         a: torch.Tensor,
@@ -1425,7 +1397,10 @@ class GEMMTemplate(Kernel):
         if why is not None:
             raise ValueError(f"{type(self).__name__}: {why}")
         if bias is not None:
-            self._check_bias(b, bias)
+            n = b.shape[-2] if GEMMTemplate._major_of(b, b.ndim - 1) is Major.K else b.shape[-1]
+            bias_shape = (self.num_groups, n)
+            if tuple(bias.shape) != bias_shape or bias.dtype != b.dtype or not bias.is_contiguous():
+                raise ValueError(f"bias must be a contiguous {list(bias_shape)} {b.dtype}")
         desc = self.describe(a, b, bias is not None)
         self._check_layout(desc, grouped_layout)
         a_phys = a if desc.major_a is Major.K else a.transpose(-2, -1)
@@ -1440,8 +1415,9 @@ class GEMMTemplate(Kernel):
                 self._empty_layout = torch.zeros(1, dtype=torch.int32, device=a.device)
             grouped_layout = self._empty_layout
         c_cols = desc.c_cols
-        c_shape = (self.num_groups, desc.m, c_cols) if self._c_has_group else (desc.m, c_cols)
-        cd_dtype = self.output_dtype(a)
+        c_has_group = self._a_has_group or self.gemm_type is GEMMType.K_GROUPED_CONTIGUOUS
+        c_shape = (self.num_groups, desc.m, c_cols) if c_has_group else (desc.m, c_cols)
+        cd_dtype = a.dtype if self.cd_dtype is None else self.cd_dtype
         if out is None:
             out = torch.empty(c_shape, dtype=cd_dtype, device=a.device)
             c_strides = ()

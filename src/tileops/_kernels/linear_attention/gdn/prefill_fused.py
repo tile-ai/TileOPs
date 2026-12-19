@@ -39,16 +39,8 @@ __all__ = [
 ]
 
 # Key and value width the kernel is written for: the 128-byte swizzle holds 64 of the 128
-# columns an atom, and two state warp groups hold 64 value rows each. The dispatcher reads it
-# to route a call here.
+# columns an atom, and two state warp groups hold 64 value rows each.
 FUSED_PREFILL_DIM = 128
-
-
-def _flat(element, extent):
-    """*extent* elements of a shared tile from *element* on, addressed as laid out."""
-    return T.make_tensor_from_addr(
-        T.access_ptr(element, "w"), (extent,), element.buffer.dtype, storage_scope="shared.dyn"
-    )
 
 
 def _swizzled(row, group, row8):
@@ -72,12 +64,6 @@ class _FactorRow:
     kernel) and e^gl; ``COUNT`` of them."""
 
     EG, EGQ, GREV, GLAST, COUNT = range(5)
-
-
-def _transpose8(x):
-    """An 8 x 8 16-bit tile held as one register a lane, transposed across the warp, by the
-    movmatrix gdn_inverse_helper.h issues."""
-    return T.call_extern("uint32", "tileops::gdn_transpose8", x)
 
 
 @T.macro
@@ -104,11 +90,11 @@ def _mma16(c, c_offset, a, a_offset, b):
 
 
 @T.macro
-def _pack16(f, f_offset, a, a_offset):
-    """Eight accumulator floats from *f_offset* into the float16 A operand at *a_offset*."""
+def _pack16(acc, acc_offset, a, a_offset):
+    """Eight accumulator floats from *acc_offset* into the float16 A operand at *a_offset*."""
     for i in T.unroll(4):
         for e in T.vectorized(2):
-            a[a_offset + i * 2 + e] = T.cast(f[f_offset + i * 2 + e], "float16")
+            a[a_offset + i * 2 + e] = T.cast(acc[acc_offset + i * 2 + e], "float16")
 
 
 @T.macro
@@ -117,7 +103,7 @@ def _as_b16(a, a_offset, b):
     transposed."""
     words = T.view(a, (int(a.shape[0]) // 2,), "uint32")
     for i in T.unroll(4):
-        b[i] = _transpose8(words[a_offset // 2 + i])
+        b[i] = T.call_extern("uint32", "tileops::gdn_transpose8", words[a_offset // 2 + i])
 
 
 @T.macro
@@ -133,12 +119,16 @@ def _block_mma(c, c_offset, a, a_offset, tile, rb, cb, lane):
     """c[c_offset:] (16 x 16) += a times block (rb, cb) of a 64 x 64 float16 tile in the 128-byte
     swizzle, read transposed into the B operand."""
     b = T.alloc_local((4,), "uint32")
-    m = lane // 8
+    lane_group = lane // 8
     T.ptx_ldmatrix(
         True,
         4,
         T.access_ptr(
-            tile[_swizzled(rb * 16 + m % 2 * 8 + lane % 8, cb * 2 + m // 2, lane % 8)],
+            tile[
+                _swizzled(
+                    rb * 16 + lane_group % 2 * 8 + lane % 8, cb * 2 + lane_group // 2, lane % 8
+                )
+            ],
             "r",
             extent=8,
         ),
@@ -151,7 +141,7 @@ def _block_mma(c, c_offset, a, a_offset, tile, rb, cb, lane):
 def _store_block(tile, rb, cb, a, a_offset, lane):
     """The 16 x 16 block held as the float16 A operand at *a_offset* to block (rb, cb) of a
     64 x 64 tile in the 128-byte swizzle."""
-    m = lane // 8
+    lane_group = lane // 8
     pack = tvm.ir.Op.get("tl.pack_b16")
     T.call_intrin(
         "handle",
@@ -159,7 +149,11 @@ def _store_block(tile, rb, cb, a, a_offset, lane):
         0,
         4,
         T.access_ptr(
-            tile[_swizzled(rb * 16 + m % 2 * 8 + lane % 8, cb * 2 + m // 2, lane % 8)],
+            tile[
+                _swizzled(
+                    rb * 16 + lane_group % 2 * 8 + lane % 8, cb * 2 + lane_group // 2, lane % 8
+                )
+            ],
             "w",
             extent=8,
         ),
@@ -210,8 +204,8 @@ def _chunk_inverse(l, beta, row, nb, xb, out, stage, t, barrier, dtype):
                 for e in T.vectorized(4):
                     lo[e] = T.cast(l[(j * 2 + h) * 4 + e], "float16")
                 words = T.view(lo, (2,), "uint32")
-                lb[j * 4 + h * 2] = _transpose8(words[0])
-                lb[j * 4 + h * 2 + 1] = _transpose8(words[1])
+                lb[j * 4 + h * 2] = T.call_extern("uint32", "tileops::gdn_transpose8", words[0])
+                lb[j * 4 + h * 2 + 1] = T.call_extern("uint32", "tileops::gdn_transpose8", words[1])
     # Xd = (I + D)^-1 for the diagonal block D, exact since D^16 = 0:
     # Xd = (I - D + D^2 - D^3)(I + D^4)(I + D^8), D^3 and D^4 both from D^2.
     x = T.alloc_local((8,), "float32")
@@ -337,7 +331,12 @@ def _chunk_inverse(l, beta, row, nb, xb, out, stage, t, barrier, dtype):
         for i in T.unroll(8):
             tt[w * 8 + i] = T.Select(warp == w, T.cast(axs[i], "float32"), tt[w * 8 + i])
     # Row block w of T to the 64 x 64 tile in the 128-byte swizzle.
-    tile = _flat(out[stage, 0, 0], WGMMA_ROWS * WGMMA_ROWS)
+    tile = T.make_tensor_from_addr(
+        T.access_ptr(out[stage, 0, 0], "w"),
+        (WGMMA_ROWS * WGMMA_ROWS,),
+        out[stage, 0, 0].buffer.dtype,
+        storage_scope="shared.dyn",
+    )
     acc16 = T.alloc_local((32,), dtype)
     for r2 in T.unroll(16):
         for e in T.vectorized(2):
@@ -466,13 +465,18 @@ def _chunk_products(
     gc = T.alloc_local((2,), "float32")
     kc = T.alloc_local((2,), "float32")
     qc = T.alloc_local((2,), "float32")
-    f = T.alloc_local((2,), "float32")
+    decay = T.alloc_local((2,), "float32")
     # P^T's 8 x 8 tile (rows 16 w + 8 m, columns 8 j) lands transposed at P's rows 8 j,
     # columns 16 w + 8 m, as soon as its column block is scaled; w and m come from *t*, the
     # thread's index in its warp group.
     pt16 = T.alloc_local((32,), dtype)
     words = T.view(pt16, (16,), "uint32")
-    p_flat = _flat(p_out[tp, 0, 0], WGMMA_ROWS * WGMMA_ROWS)
+    p_flat = T.make_tensor_from_addr(
+        T.access_ptr(p_out[tp, 0, 0], "w"),
+        (WGMMA_ROWS * WGMMA_ROWS,),
+        p_out[tp, 0, 0].buffer.dtype,
+        storage_scope="shared.dyn",
+    )
     for j in T.unroll(8):
         col0 = j * 8 + lane % 4 * 2
         for e in T.vectorized(2):
@@ -486,12 +490,12 @@ def _chunk_products(
             col = col0 + e
             kcol = 1.0 if norm is None else kc[e]
             qcol = 1.0 if norm is None else qc[e]
-            f[0] = T.exp2(T.min(T.Select(r0 > col, g0 - gc[e], gc[e] - g0), 0.0))
-            f[1] = T.exp2(T.min(T.Select(r0 + 8 > col, g1 - gc[e], gc[e] - g1), 0.0))
-            kk[j * 4 + e] *= T.Select(r0 > col, b0 * f[0] * k0 * kcol, 0.0)
-            kk[j * 4 + 2 + e] *= T.Select(r0 + 8 > col, b1 * f[1] * k1 * kcol, 0.0)
-            pt[j * 4 + e] *= T.Select(r0 > col, 0.0, scale * f[0] * k0 * qcol)
-            pt[j * 4 + 2 + e] *= T.Select(r0 + 8 > col, 0.0, scale * f[1] * k1 * qcol)
+            decay[0] = T.exp2(T.min(T.Select(r0 > col, g0 - gc[e], gc[e] - g0), 0.0))
+            decay[1] = T.exp2(T.min(T.Select(r0 + 8 > col, g1 - gc[e], gc[e] - g1), 0.0))
+            kk[j * 4 + e] *= T.Select(r0 > col, b0 * decay[0] * k0 * kcol, 0.0)
+            kk[j * 4 + 2 + e] *= T.Select(r0 + 8 > col, b1 * decay[1] * k1 * kcol, 0.0)
+            pt[j * 4 + e] *= T.Select(r0 > col, 0.0, scale * decay[0] * k0 * qcol)
+            pt[j * 4 + 2 + e] *= T.Select(r0 + 8 > col, 0.0, scale * decay[1] * k1 * qcol)
         for r2 in T.unroll(2):
             for e in T.vectorized(2):
                 pt16[j * 4 + r2 * 2 + e] = T.cast(pt[j * 4 + r2 * 2 + e], dtype)
@@ -511,21 +515,6 @@ def _chunk_products(
     _chunk_inverse(kk, beta, row, nb, xb, t_out, tp, t, barrier, dtype)
     # T and P are read by WGMMA, through the async proxy.
     T.fence_proxy_async()
-
-
-def gate_factors(gate, last, valid, step):
-    """What one token gives its chunk's products and walk, from its cumulative log gate
-    *gate*, the chunk's last *last*, whether it lies inside its sequence, and its step size:
-    the gate in log2 units, the step size, e^gc, e^(gl - gc) and e^gl. A token past the
-    sequence's end takes a zero step size and a zero e^(gl - gc), so it moves neither the state
-    nor a valid output."""
-    return (
-        gate * LOG2E,
-        T.if_then_else(valid, step, 0.0),
-        T.exp2(gate * LOG2E),
-        T.if_then_else(valid, T.exp2((last - gate) * LOG2E), 0.0),
-        T.exp2(last * LOG2E),
-    )
 
 
 @target_cache(maxsize=32)
@@ -600,9 +589,6 @@ def _build_fused_prefill_kernel(
         x1_type = T.Tensor((1, num_tokens, heads), gate_dtype)
         x2_type = token_tensor((1, num_tokens, heads), b_stride, beta_dtype)
 
-    def inputs(x1, x2):
-        return (None, None, x1, x2) if products else (x1, x2, None, None)
-
     # Value rows of S^T one state group holds.
     rows = dim // 2
     groups = 1 if products else 2
@@ -619,9 +605,9 @@ def _build_fused_prefill_kernel(
 
     # Registers a thread of each group may hold. A state group keeps S^T (64 floats), its
     # bfloat16 copy and three 64 x 64 accumulators live at once; the auxiliary group's inverse
-    # fits in 104, spilling a few registers with Q/K normalized in kernel; the producer only
-    # issues copies and scalar work. Under products the lone state group and the output group,
-    # which holds one accumulator, share what the second state group and the inverse leave.
+    # fits in 104; the producer only issues copies and scalar work. Under products the lone
+    # state group and the output group, which holds one accumulator, share what the second
+    # state group and the inverse leave.
     state_regs, aux_regs, producer_regs = 192, 104, 24
     if products:
         state_regs, aux_regs, producer_regs = 232, 160, 40
@@ -650,25 +636,28 @@ def _build_fused_prefill_kernel(
         grev_shared,
         glast_shared,
         data_ready,
-        ptx,
+        producer_tx,
     ):
-        gate = T.cast(g[0, T.min(left + ptx, seq_end - 1), bh], accum_dtype)
+        gate = T.cast(g[0, T.min(left + producer_tx, seq_end - 1), bh], accum_dtype)
         last = T.cast(g[0, T.min(left + chunk, seq_end) - 1, bh], accum_dtype)
-        factors = gate_factors(
-            gate,
-            last,
-            left + ptx < seq_end,
+        # A token past the sequence's end takes a zero step size and a zero e^(gl - gc).
+        g_shared[ds, producer_tx] = gate * LOG2E
+        b_shared[ds, producer_tx] = T.if_then_else(
+            left + producer_tx < seq_end,
             T.cast(
-                step_size(b[0, T.min(left + ptx, seq_end - 1), bh], beta_sigmoid, allow_neg_eigval),
+                step_size(
+                    b[0, T.min(left + producer_tx, seq_end - 1), bh], beta_sigmoid, allow_neg_eigval
+                ),
                 accum_dtype,
             ),
+            0.0,
         )
-        g_shared[ds, ptx] = factors[0]
-        b_shared[ds, ptx] = factors[1]
-        eg_shared[ds, ptx] = factors[2]
-        grev_shared[ds, ptx] = factors[3]
-        if ptx == 0:
-            glast_shared[ds, 0] = factors[4]
+        eg_shared[ds, producer_tx] = T.exp2(gate * LOG2E)
+        grev_shared[ds, producer_tx] = T.if_then_else(
+            left + producer_tx < seq_end, T.exp2((last - gate) * LOG2E), 0.0
+        )
+        if producer_tx == 0:
+            glast_shared[ds, 0] = T.exp2(last * LOG2E)
         T.barrier_arrive(data_ready[ds])
 
     @T.macro
@@ -694,10 +683,10 @@ def _build_fused_prefill_kernel(
         glast_shared,
         data_ready,
         data_free,
-        ptx,
+        producer_tx,
         tile,
         tp,
-        f,
+        factors,
         t_shared,
         p_shared,
         egq_shared,
@@ -708,7 +697,7 @@ def _build_fused_prefill_kernel(
         left = seq_start + i_s * chunk
         ds = i_s % stages
         T.barrier_wait(data_free[ds], ((i_s // stages) % 2) ^ 1)
-        if ptx < 32:
+        if producer_tx < 32:
             T.tma_copy(
                 q[0, left : left + chunk, bhg, 0:dim],
                 q_shared[ds, :, :],
@@ -747,7 +736,7 @@ def _build_fused_prefill_kernel(
                     (_FactorRow.GLAST, glast_shared),
                 ):
                     T.tma_copy(
-                        f[tile + i_s, bh, row, :],
+                        factors[tile + i_s, bh, row, :],
                         buf[ds, :],
                         barrier=data_ready[ds],
                         leader_scope_threads=32,
@@ -767,7 +756,7 @@ def _build_fused_prefill_kernel(
                 grev_shared,
                 glast_shared,
                 data_ready,
-                ptx,
+                producer_tx,
             )
 
     @T.macro
@@ -785,7 +774,6 @@ def _build_fused_prefill_kernel(
             )
             T.tma_store_wait()
         else:
-            # The sequence's last rows by the warp, eight lanes a row and 16 bytes a lane.
             for i in T.serial(chunk // 4):
                 r = i * 4 + lane // 8
                 c = half * rows + lane % 8 * 8
@@ -976,7 +964,9 @@ def _build_fused_prefill_kernel(
                     ht[raw_idx, bh, j, row + i] = s_fragment[i, j]
 
     @T.macro
-    def prefill(q, k, v, g, b, tp, f, h0, slots, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, ht):
+    def prefill(
+        q, k, v, g, b, tp, factors, h0, slots, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, ht
+    ):
         with T.Kernel(batch_size * heads * value_split, threads=threads) as (bbhp,):
             bbh, part = bbhp // value_split, bbhp % value_split
             bb, bh = bbh // heads, bbh % heads
@@ -1203,8 +1193,8 @@ def _build_fused_prefill_kernel(
                 # Copies in by the first two warps, or the first under products, the output's
                 # copies out by the next.
                 T.set_max_nreg(producer_regs, 0)
-                ptx = tx - state_threads - aux_threads
-                if ptx < producer_lanes:
+                producer_tx = tx - state_threads - aux_threads
+                if producer_tx < producer_lanes:
                     for i_s in T.serial(num_iters):
                         produce(
                             i_s,
@@ -1228,15 +1218,15 @@ def _build_fused_prefill_kernel(
                             glast_shared,
                             data_ready,
                             data_free,
-                            ptx,
+                            producer_tx,
                             tile,
                             tp,
-                            f,
+                            factors,
                             t_shared,
                             p_shared,
                             egq_shared,
                         )
-                elif ptx < producer_lanes + 32:
+                elif producer_tx < producer_lanes + 32:
                     for i_s in T.serial(num_iters):
                         store_output(
                             i_s,
@@ -1249,7 +1239,7 @@ def _build_fused_prefill_kernel(
                             o_full,
                             o_empty,
                             0,
-                            ptx - producer_lanes,
+                            producer_tx - producer_lanes,
                         )
                         if groups == 2:
                             store_output(
@@ -1263,7 +1253,7 @@ def _build_fused_prefill_kernel(
                                 o_full,
                                 o_empty,
                                 1,
-                                ptx - producer_lanes,
+                                producer_tx - producer_lanes,
                             )
 
     if pooled:
@@ -1285,7 +1275,17 @@ def _build_fused_prefill_kernel(
             o: T.Tensor((1, num_tokens, heads, dim), dtype),
         ):
             prefill(
-                q, k, v, *inputs(x1, x2), h0, slots, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, h0
+                q,
+                k,
+                v,
+                *((None, None, x1, x2) if products else (x1, x2, None, None)),
+                h0,
+                slots,
+                cu_seqlens,
+                cp_seq_map,
+                raw_cu_seqlens,
+                o,
+                h0,
             )
 
     else:
@@ -1305,7 +1305,17 @@ def _build_fused_prefill_kernel(
             ht: T.Tensor(final_shape, accum_dtype),
         ):
             prefill(
-                q, k, v, *inputs(x1, x2), h0, None, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, ht
+                q,
+                k,
+                v,
+                *((None, None, x1, x2) if products else (x1, x2, None, None)),
+                h0,
+                None,
+                cu_seqlens,
+                cp_seq_map,
+                raw_cu_seqlens,
+                o,
+                ht,
             )
 
     return fused_gdr_prefill_kernel
@@ -1343,9 +1353,9 @@ def _build_chunk_products_kernel(
 
     The CTA accumulates the chunk's log-space decays itself, in float32, forming them from the
     raw gate under *gate_in_kernel*. ``tp[c, h]`` holds T and P of chunk ``c`` for value head
-    ``h``; ``f[c, h]`` holds e^gc, e^gc (both times the key's or the query's reciprocal norm
-    under *l2norm*), e^(gl - gc) (times the key's reciprocal norm, zero past the sequence's end)
-    and e^gl. The chunks are numbered sequence by sequence, each sequence's from its first
+    ``h``; ``factors[c, h]`` holds e^gc, e^gc (both times the key's or the query's reciprocal
+    norm under *l2norm*), e^(gl - gc) (times the key's reciprocal norm, zero past the sequence's
+    end) and e^gl. The chunks are numbered sequence by sequence, each sequence's from its first
     token.
     """
     num_tokens = T.dynamic("num_tokens")
@@ -1366,7 +1376,7 @@ def _build_chunk_products_kernel(
     b_type = token_tensor((1, num_tokens, heads), b_stride, beta_dtype)
 
     @T.macro
-    def products(q, k, g, b, a_log, dt_bias, cu_seqlens, tp, f):
+    def products(q, k, g, b, a_log, dt_bias, cu_seqlens, tp, factors):
         with T.Kernel(num_tiles, heads // heads_per_cta, threads=WARPGROUP_THREADS) as (cid, hid):
             tile_cum = T.alloc_shared([num_sequences + 1], "int32")
             # One stage of the walk's layout, so the walk's product code reads them.
@@ -1432,9 +1442,10 @@ def _build_chunk_products_kernel(
                 if tx < chunk:
                     for i_h in T.unroll(heads_per_cta):
                         bh = first_head + i_h
-                        factors = gate_factors(
-                            gc_shared[i_h, tx],
-                            gc_shared[i_h, chunk - 1],
+                        # A token past the sequence's end takes a zero step size and a zero
+                        # e^(gl - gc).
+                        g_shared[i_h, tx] = gc_shared[i_h, tx] * LOG2E
+                        b_shared[i_h, tx] = T.if_then_else(
                             left + tx < seq_end,
                             T.cast(
                                 step_size(
@@ -1444,13 +1455,18 @@ def _build_chunk_products_kernel(
                                 ),
                                 accum_dtype,
                             ),
+                            0.0,
                         )
-                        g_shared[i_h, tx] = factors[0]
-                        b_shared[i_h, tx] = factors[1]
-                        eg_shared[i_h, tx] = factors[2]
-                        egq_shared[i_h, tx] = factors[2]
-                        grev_shared[i_h, tx] = factors[3]
-                        f[cid, bh, _FactorRow.GLAST, tx] = factors[4]
+                        eg_shared[i_h, tx] = T.exp2(gc_shared[i_h, tx] * LOG2E)
+                        egq_shared[i_h, tx] = T.exp2(gc_shared[i_h, tx] * LOG2E)
+                        grev_shared[i_h, tx] = T.if_then_else(
+                            left + tx < seq_end,
+                            T.exp2((gc_shared[i_h, chunk - 1] - gc_shared[i_h, tx]) * LOG2E),
+                            0.0,
+                        )
+                        factors[cid, bh, _FactorRow.GLAST, tx] = T.exp2(
+                            gc_shared[i_h, chunk - 1] * LOG2E
+                        )
                 T.barrier_wait(tiles_ready, 0)
                 T.sync_threads()
                 for i_h in T.serial(heads_per_cta):
@@ -1489,12 +1505,12 @@ def _build_chunk_products_kernel(
                         tp[cid, bh, _ProductTile.SCORES, i, j] = p_shared[0, i, j]
                     T.sync_threads()
                     if tx < chunk:
-                        f[cid, bh, _FactorRow.EG, tx] = eg_shared[i_h, tx]
-                        f[cid, bh, _FactorRow.EGQ, tx] = egq_shared[i_h, tx]
-                        f[cid, bh, _FactorRow.GREV, tx] = grev_shared[i_h, tx]
+                        factors[cid, bh, _FactorRow.EG, tx] = eg_shared[i_h, tx]
+                        factors[cid, bh, _FactorRow.EGQ, tx] = egq_shared[i_h, tx]
+                        factors[cid, bh, _FactorRow.GREV, tx] = grev_shared[i_h, tx]
 
     tp_type = T.Tensor((num_tiles, heads, _ProductTile.COUNT, chunk, chunk), dtype)
-    f_type = T.Tensor((num_tiles, heads, _FactorRow.COUNT, chunk), accum_dtype)
+    factors_type = T.Tensor((num_tiles, heads, _FactorRow.COUNT, chunk), accum_dtype)
     offsets_type = T.Tensor([num_sequences + 1], seqlen_dtype)
 
     if gate_in_kernel:
@@ -1509,9 +1525,9 @@ def _build_chunk_products_kernel(
             dt_bias: T.Tensor([heads], accum_dtype),
             cu_seqlens: offsets_type,
             tp: tp_type,
-            f: f_type,
+            factors: factors_type,
         ):
-            products(q, k, g, b, a_log, dt_bias, cu_seqlens, tp, f)
+            products(q, k, g, b, a_log, dt_bias, cu_seqlens, tp, factors)
 
     else:
 
@@ -1523,9 +1539,9 @@ def _build_chunk_products_kernel(
             b: b_type,
             cu_seqlens: offsets_type,
             tp: tp_type,
-            f: f_type,
+            factors: factors_type,
         ):
-            products(q, k, g, b, None, None, cu_seqlens, tp, f)
+            products(q, k, g, b, None, None, cu_seqlens, tp, factors)
 
     return gdn_chunk_products_kernel
 
@@ -1685,8 +1701,8 @@ def fused_gdr_prefill(
     dim = k.shape[3]
     heads = v.shape[2]
     rows = cu_seqlens.shape[0] - 1
-    # The program still takes a row-to-sequence map and the sequences' offsets but no longer
-    # reads them; every row is a whole sequence.
+    # The program takes a row-to-sequence map and the sequences' offsets it does not read;
+    # every row is a whole sequence.
     cp_seq_map, raw_cu_seqlens = cu_seqlens[:-1], cu_seqlens
     o = torch.empty(v.shape, dtype=v.dtype, device=v.device)
     if products is not None:
@@ -1696,11 +1712,11 @@ def fused_gdr_prefill(
             dtype=q.dtype,
             device=q.device,
         )
-        f = torch.empty(
+        factors = torch.empty(
             (tiles, heads, _FactorRow.COUNT, WGMMA_ROWS), dtype=torch.float32, device=q.device
         )
-        products(q, k, g, b, *gate_parameters, cu_seqlens, tp, f)
-        g, b = tp, f
+        products(q, k, g, b, *gate_parameters, cu_seqlens, tp, factors)
+        g, b = tp, factors
     if state_indices is not None:
         program(
             q, k, v, g, b, initial_state, state_indices, cu_seqlens, cp_seq_map, raw_cu_seqlens, o
