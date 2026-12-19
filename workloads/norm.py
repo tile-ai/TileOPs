@@ -529,6 +529,23 @@ class NormCall(CallWorkload):
         )
 
 
+class FusedAddRMSNormRoundingCall(NormCall):
+    """All sums round to one. Keeping the residual shifts the RMS enough that
+    every fourth normalized value rounds to the representable value below one.
+    """
+
+    def gen_inputs(self) -> tuple:
+        x, residual, weight = super().gen_inputs()
+        x.fill_(1)
+        residual.fill_(7 / 16 * torch.finfo(x.dtype).eps)
+        residual[:, ::4] = 0
+        weight.fill_(0 if self.call.params["zero_centered"] else 1)
+        return x, residual, weight
+
+    def verification(self, *inputs):
+        return Exact(atol=0, rtol=0)
+
+
 class RMSNormGroupedCall(NormCall):
     """Groups with different magnitudes expose a reduction across group boundaries."""
 
@@ -740,9 +757,14 @@ def _norm_reference(name, inputs, p, native=False):
         out = wide(scale) * normed + wide(shift)
         return (out * wide(gate[0]) if gate else out).to(x.dtype)
     fused = name in ("FusedAddRMSNormFwdOp", "FusedAddLayerNormFwdOp")
+    input_dtype = x.dtype
     if fused:
-        x = (wide(x) + wide(inputs[1])).to(x.dtype)
         weight, *bias = inputs[2:]
+        if name == "FusedAddRMSNormFwdOp" and not p.get("round_before_norm", True):
+            x = x.float() + inputs[1].float()
+            weight = weight.float()
+        else:
+            x = (wide(x) + wide(inputs[1])).to(input_dtype)
     else:
         weight, *bias = inputs[1:]
     shape = tuple(p.get("normalized_shape", (x.shape[-1],)))
@@ -758,11 +780,11 @@ def _norm_reference(name, inputs, p, native=False):
             rows = h.flatten(-len(shape)).unflatten(-1, (-1, group))
             normed = F.rms_norm(rows, (group,), None, eps).flatten(-2).view(x.shape)
             out = normed if scale is None else normed * scale
-        out = out.to(x.dtype)
+        out = out.to(input_dtype)
     else:
         b = wide(bias[0]) if bias else None
         out = F.layer_norm(wide(x), shape, wide(weight), b, eps).to(x.dtype)
-    return (out, x) if fused else out
+    return (out, x.to(input_dtype)) if fused else out
 
 
 def fused_qk_norm_rope_heads(
