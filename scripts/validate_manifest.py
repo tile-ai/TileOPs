@@ -469,7 +469,7 @@ def validate_manifest(
         ops = _load_yaml(Path(manifest_path)) or {}
         if not isinstance(ops, dict):
             return [
-                f"{manifest_path} must contain a top-level "
+                f"--manifest-path: {manifest_path} must contain a top-level "
                 f"mapping of op name -> entry, got {type(ops).__name__}"
             ], []
 

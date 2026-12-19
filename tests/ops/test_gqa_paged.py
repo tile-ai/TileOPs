@@ -2099,8 +2099,8 @@ def test_gqa_paged_fp8_decode_refuses_a_tile_prefix_past_shared_memory(
     batch: int, served: bool
 ) -> None:
     """The FP8 decode kernel holds a per-request tile prefix in shared memory beside its tiles.
-    The prefix grows with the batch, so a block's shared memory bounds the requests the kernel
-    serves and larger batches go to another kernel."""
+    An 8-row tile at head dimension 128 takes 54 KB beside the prefix, so SM90's 227 KB block
+    serves at most 44287 requests and leaves larger batches to another kernel."""
     from tileops._kernels.attention.gqa.paged_fp8_decode import GQAPagedFP8DecodeKernel
     from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 

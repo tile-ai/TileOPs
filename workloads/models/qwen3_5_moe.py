@@ -15,13 +15,14 @@ from pathlib import Path
 
 import torch
 
-from workloads.models.checkpoint import qwen3_5_mixer, random_weights, read_tensors
+from workloads.models.checkpoint import random_weights, read_tensors
 from workloads.models.reference_request import ReferenceRequest
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
 __all__ = [
     "QWEN3_6_35B_A3B_CONFIG",
     "ReferenceRequest",
+    "qwen3_5_mixer",
     "random_checkpoint",
     "reference_model",
     "torch_paths",
@@ -81,6 +82,42 @@ QWEN3_6_35B_A3B_CONFIG = {
 }
 
 _PREFIX = "model.language_model."
+
+
+def qwen3_5_mixer(c: dict, kind: str, g: torch.Generator) -> dict[str, torch.Tensor]:
+    """Random bfloat16 tensors of the mixer of one ``qwen3_5`` text layer of ``kind`` under the
+    ``text_config`` ``c``, drawn from ``g`` and named from the layer: ``linear_attn.*`` for
+    ``linear_attention``, ``self_attn.*`` otherwise."""
+    randn, linear = random_weights(g)
+    hidden, heads, kv_heads, head_dim = (
+        c["hidden_size"],
+        c["num_attention_heads"],
+        c["num_key_value_heads"],
+        c["head_dim"],
+    )
+    if kind != "linear_attention":
+        return {
+            "self_attn.q_proj.weight": linear(2 * heads * head_dim, hidden),
+            "self_attn.k_proj.weight": linear(kv_heads * head_dim, hidden),
+            "self_attn.v_proj.weight": linear(kv_heads * head_dim, hidden),
+            "self_attn.q_norm.weight": randn(head_dim, std=0.1),
+            "self_attn.k_norm.weight": randn(head_dim, std=0.1),
+            "self_attn.o_proj.weight": linear(hidden, heads * head_dim),
+        }
+    hk, hv = c["linear_num_key_heads"], c["linear_num_value_heads"]
+    key_dim, value_dim = hk * c["linear_key_head_dim"], hv * c["linear_value_head_dim"]
+    conv_dim, width = 2 * key_dim + value_dim, c["linear_conv_kernel_dim"]
+    return {
+        "linear_attn.in_proj_qkv.weight": linear(conv_dim, hidden),
+        "linear_attn.in_proj_z.weight": linear(value_dim, hidden),
+        "linear_attn.in_proj_b.weight": linear(hv, hidden),
+        "linear_attn.in_proj_a.weight": linear(hv, hidden),
+        "linear_attn.conv1d.weight": randn(conv_dim, 1, width, std=width**-0.5),
+        "linear_attn.A_log": (torch.rand(hv, generator=g) * 6 - 4).to(torch.bfloat16),
+        "linear_attn.dt_bias": randn(hv, std=0.5),
+        "linear_attn.norm.weight": randn(c["linear_value_head_dim"], std=0.1, mean=1.0),
+        "linear_attn.out_proj.weight": linear(hidden, value_dim),
+    }
 
 
 def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:

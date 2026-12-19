@@ -462,8 +462,8 @@ def generate_report(
         )
         lines.append("")
         ranked = sorted(baseline_alerts, key=lambda x: x.get("ratio", 1))
-        # The ten worst alerts are shown open; the rest collapse.
-        worst, rest = ranked[:10], ranked[10:]
+        shown = 10  # worst alerts shown open; the rest collapse
+        worst, rest = ranked[:shown], ranked[shown:]
         lines.extend(_alert_rows(worst))
         if rest:
             lines.append("<details>")

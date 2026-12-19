@@ -40,7 +40,7 @@ TopKTopPMaskFwdOp:
   # top_p alone keeps the nucleus of row b: a token survives while the probability of the
   # tokens strictly more probable than it is below top_p[b], so tokens of equal probability
   # are kept or masked together and the kept set can be larger than the smallest set
-  # reaching top_p[b] (FlashInfer top_p_renorm_probs).
+  # reaching top_p[b] (workloads/sampling.py::top_p_mask, FlashInfer top_p_renorm_probs).
   # 0 <= top_p <= 1 is the caller's obligation: top_p = 0 masks the row whole, and
   # top_p = 1 keeps every token of positive probability, so the row passes through whole.
   # Both: top-p's probabilities are renormalized over the tokens top-k keeps. 0 < top_p < 1
