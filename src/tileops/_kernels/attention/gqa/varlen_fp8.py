@@ -1070,7 +1070,7 @@ class GQAVarlenFP8FwdKernel(VarlenKernel):
     @staticmethod
     def _fitting_config(batch: int, dim: int, element: int, budget: int) -> dict | None:
         """The first default candidate *budget* bytes of shared memory hold, or ``None``."""
-        # Keep the conservative estimate that chooses the untuned schedule.
+        # Without ``arch`` the estimate reserves a K/V buffer per stage on every arch.
         wide = {"block_m": 128, "block_n": 128, "num_stages": 2, "threads": 256}
         candidates = [
             wide,

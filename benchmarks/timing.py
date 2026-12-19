@@ -289,17 +289,21 @@ def _bench_kernel(
         return fn(*args)
 
     if instrument == "msprof":
-        return _bench_npu(
-            device,
-            _call_raw,
-            dry_run_ms,
-            repeat_ms,
-            max_iters,
-            min_iters,
-            count_copies,
-            allow_fallback,
-            reset,
-        )
+        from benchmarks.msprof import MsprofAttributionError, MsprofError
+
+        try:
+            return _bench_npu(
+                device, _call_raw, dry_run_ms, repeat_ms, max_iters, min_iters, count_copies, reset
+            )
+        except (MsprofAttributionError, MsprofError) as exc:
+            if not allow_fallback:
+                raise RuntimeError(
+                    f"Ascend msprof profiling failed: {exc}. NPU-events fallback is disabled "
+                    "(pass --tileops-allow-events-fallback to allow it), which keeps the run "
+                    "from silently mixing two timing methods."
+                ) from exc
+            _bench_meta.fallback_reason = str(exc)
+            _logger.warning("Ascend msprof timing failed (%s); falling back to NPU events.", exc)
 
     cache = l2_flush_buffer(device)
 
@@ -320,12 +324,12 @@ def _bench_kernel(
         _call_raw, _reset_and_flush, dry_run_ms, repeat_ms, max_iters, min_iters
     )
 
-    if instrument == "events":
+    if not on_cuda:
         for _ in range(n_warmup):
             _reset_and_flush()
             _call_raw()
         torch.accelerator.synchronize()
-        _bench_meta.timing = "events"
+        _bench_meta.timing = "npu-events" if instrument == "msprof" else "events"
         _bench_meta.l2_flush = _L2_FLUSH_OTHER
         samples = _event_samples(_call_raw, n_repeat, lambda i: _reset_and_flush())
         torch.accelerator.empty_cache()
@@ -471,70 +475,29 @@ def _bench_npu(
     max_iters: int,
     min_iters: int,
     count_copies: bool,
-    allow_fallback: bool,
     reset: Callable[[], None] | None,
 ) -> list[Sample]:
     """Time *call_raw* on an Ascend NPU through CANN FFTS/STARS hardware traces.
 
-    Parallel to the CUDA CUPTI branch: calibrates warm-up and repeat counts over flushed
-    iterations, collects hardware-attributed samples via :func:`benchmarks.msprof.collect_msprof`,
-    and fails closed unless *allow_fallback* permits ``npu-events``.
+    Raises ``MsprofError`` or ``MsprofAttributionError`` where the traces cannot time it.
     """
-    from benchmarks.msprof import (
-        MsprofAttributionError,
-        MsprofError,
-        collect_msprof,
-        flush_cache,
-    )
+    from benchmarks.msprof import collect_msprof, flush_cache
 
     def _prepare_npu() -> None:
         if reset is not None:
             reset()
         flush_cache(device)
 
-    n_warmup: int | None = None
-    n_repeat: int | None = None
-    try:
-        n_warmup, n_repeat = _calibrate_iters(
-            call_raw, _prepare_npu, dry_run_ms, repeat_ms, max_iters, min_iters
-        )
-        for _ in range(n_warmup):
-            _prepare_npu()
-            call_raw(0)
-        torch.accelerator.synchronize()
-        samples, timing_label, flush_label = collect_msprof(
-            call_raw, n_repeat, reset, device, count_copies=count_copies
-        )
-        _bench_meta.timing = timing_label
-        _bench_meta.l2_flush = flush_label
-    except (MsprofAttributionError, MsprofError) as exc:
-        if not allow_fallback:
-            raise RuntimeError(
-                f"Ascend msprof profiling failed: {exc}. NPU-events fallback is disabled "
-                "(pass --tileops-allow-events-fallback to allow it), which keeps the run "
-                "from silently mixing two timing methods."
-            ) from exc
-        _bench_meta.timing = "npu-events"
-        _bench_meta.fallback_reason = str(exc)
-        _bench_meta.l2_flush = _L2_FLUSH_OTHER
-        _logger.warning("Ascend msprof timing failed (%s); falling back to NPU events.", exc)
-        cache = l2_flush_buffer(device)
-
-        def _fallback_prepare(_i: int = 0) -> None:
-            if reset is not None:
-                reset()
-            cache.max()
-
-        if n_warmup is None or n_repeat is None:
-            n_warmup, n_repeat = _calibrate_iters(
-                call_raw, _fallback_prepare, dry_run_ms, repeat_ms, max_iters, min_iters
-            )
-        for _ in range(n_warmup):
-            _fallback_prepare()
-            call_raw(0)
-        torch.accelerator.synchronize()
-        samples = _event_samples(call_raw, n_repeat, _fallback_prepare)
-
+    n_warmup, n_repeat = _calibrate_iters(
+        call_raw, _prepare_npu, dry_run_ms, repeat_ms, max_iters, min_iters
+    )
+    for _ in range(n_warmup):
+        _prepare_npu()
+        call_raw(0)
+    torch.accelerator.synchronize()
+    samples, _bench_meta.timing, _bench_meta.l2_flush = collect_msprof(
+        call_raw, n_repeat, reset, device, count_copies=count_copies
+    )
     torch.accelerator.empty_cache()
     return samples
 

@@ -1078,7 +1078,9 @@ def relu_index_scores_roofline(call: CallView) -> tuple[int, int]:
     weighted = int(call.present("head_weights"))
     flops = pairs * (2 * c["D"] * c["H"] + (2 + weighted) * c["H"] - 1)
     moved = call.bytes("starts") + call.bytes("ends") + call.bytes("scores")
-    moved += 2 * c["D"] * (queries * c["H"] + keys) + 4 * weighted * queries * c["H"]
+    moved += c["D"] * (queries * c["H"] * _elem_bytes(call, "q") + keys * _elem_bytes(call, "k"))
+    if weighted:
+        moved += queries * c["H"] * _elem_bytes(call, "head_weights")
     return flops, moved
 
 
@@ -1675,15 +1677,11 @@ def block_index_prepare_roofline(call: CallView) -> tuple[int, int]:
     rows = b * h + closing
     flops = rows * (5 * d + 2 + 3 * r) + closing * c * d
     table_rows = set(pos) | {p - c + 1 for p in pos if (p + 1) % c == 0}
-    moved = 2 * (2 * b * h * d + b * d + closing * (c - 1) * d)
-    moved += sum(block_index_prepare_writes(call).values())
-    moved += (
-        2 * d * (1 + bool(closing))
-        + _elem_bytes(call, "cos_sin") * len(table_rows) * r
-        + 8 * b
-        + 12 * b
-    )
-    return flops, moved
+    read = ["q", "raw_key", "q_weight", "positions"] + ["k_weight"] * bool(closing)
+    moved = sum(call.bytes(t) for t in (*read, "query", "starts", "ends", "tail"))
+    moved += closing * (c - 1) * d * _elem_bytes(call, "raw_ring")
+    moved += _elem_bytes(call, "cos_sin") * len(table_rows) * r
+    return flops, moved + sum(block_index_prepare_writes(call).values())
 
 
 def block_index_prepare_writes(call: CallView) -> dict[str, int]:

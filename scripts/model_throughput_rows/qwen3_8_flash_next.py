@@ -27,7 +27,7 @@ from scripts.model_throughput_rows.common import (
     RunSizes,
     captured,
     check_finite,
-    replay_seconds,
+    median_of_three,
     stream_layers,
 )
 from workloads.models import qwen3_8_flash_next as flash_next_reference
@@ -131,6 +131,24 @@ def flash_next_component(
         return out[0] if kind == "qwen_atten" else out
 
     return component, call, getattr(component, "reset", lambda: None)
+
+
+def replay_seconds(graph: torch.cuda.CUDAGraph, prepare: Callable[[], object]) -> float:
+    """The median of three device seconds of a replay of ``graph``, measured by CUDA events
+    around it, each after an untimed ``prepare()``; a first replay uploads the graph."""
+    prepare()
+    graph.replay()
+
+    def reading() -> float:
+        prepare()
+        start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        start.record()
+        graph.replay()
+        end.record()
+        end.synchronize()
+        return start.elapsed_time(end) / 1e3
+
+    return median_of_three(reading)
 
 
 def time_component(

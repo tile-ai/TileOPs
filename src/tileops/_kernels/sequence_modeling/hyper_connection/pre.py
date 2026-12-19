@@ -163,9 +163,9 @@ def _prenorm_gemm_kernel(
     block releases the dependent mix launch as it starts, so the mix's blocks may start while
     the projection runs.
 
-    The helper pointers mark the shared inputs read-only, with extents covering all
-    participating threads. The splitter writes the separate terms tile; pipeline barriers
-    order reuse of each slot.
+    ``load_a_64x64`` and ``wgmma_64xn_k64_rs`` take read-only shared pointers whose extents
+    cover all participating threads. The splitter writes the separate terms tile; pipeline
+    barriers order reuse of each slot.
     """
     k_total = n * c
     mix_rows = n * n + 2 * n

@@ -56,7 +56,7 @@ def test_topk_select_tail_windows_and_tuning(keys, groups, tensor_offset, tied):
     for actual, before in zip(inputs, copies, strict=True):
         if isinstance(actual, torch.Tensor):
             assert torch.equal(actual, before)
-    # The same op must also dispatch the original, top-k-only ABI.
+    # The same op also serves a call without a tail.
     check(workload, op, scores, starts, ends, offset)
 
 

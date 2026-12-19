@@ -39,7 +39,7 @@ __all__ = ["GEMMINT8W8A8Kernel", "GEMMINT8W8A8PingPongKernel", "GEMMINT8W8A8Simp
 @T.macro
 def _mma_step(a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, native_n: int = 0):
     """Issue the WGMMA for ``slot``, then release ``prev`` after ``wait_wgmma(1)``; a nonzero
-    ``native_n`` uses the native-width helper."""
+    ``native_n`` issues ``wgmma_8bit_64xn`` at that width."""
     T.barrier_wait(ab_full[slot], phase)
     if native_n:
         wgmma_8bit_64xn(
@@ -583,7 +583,7 @@ def _gemm_int8_pingpong_kernel(
         def accumulator_layouts(acc_top, acc_bot, scale_a_top, scale_a_bot, first_thread):
             """The native-width WGMMA layouts of one consumer's accumulators and row scales.
 
-            The helper's accumulator is not inferred from a ``T.wgmma_gemm``.
+            ``wgmma_8bit_64xn``'s accumulator is not inferred from a ``T.wgmma_gemm``.
             """
             # Each row scale is shared by the four lanes holding the row.
             row_layout = T.Fragment(
