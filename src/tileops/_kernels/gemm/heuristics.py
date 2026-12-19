@@ -340,6 +340,22 @@ def _enumerate(
         fits = [w for w in widths if rows * math.ceil(n / w) <= sm_count]
         if fits and rows * math.ceil(n / fits[0]) >= wave_15_16:
             one_wave = fits[0]
+    # With one full row tile, just past a wave of 256 columns per SM, a 128-wide
+    # grid spills into a third wave. The next native width fills two waves more
+    # evenly than 192 and fits five stages with the whole output tile in SMEM.
+    # Allow 16 K steps to amortize the extra CTAs. At N = 33800 on H200 the
+    # narrower tile loses to 192 at 1, 4 and 8 steps and wins at 16.
+    two_wave_n, two_wave_k = 144, 64
+    if (
+        nt
+        and m == 128
+        and out_bytes == 2
+        and 256 * sm_count < n <= 2 * two_wave_n * sm_count
+        and n % 8 == 0
+        and k >= 16 * two_wave_k
+        and k % two_wave_k == 0
+    ):
+        out.append(_Cand("coop2", 128, two_wave_n, two_wave_k, 5))
     for bn in sorted({64, 128, 176, 192, 256, one_wave or 256}):
         for bk in (32, 64, 128):
             # 176 is offered as whole tiles only (an N tail's epilogues are not scored), unless
@@ -626,13 +642,19 @@ def _group_size_m(m: int, n: int, k: int, block_n: int, l2_bytes: int, block_m: 
 _GEMV = {"gemv": True}
 
 
-def _tiny_m_candidates(k: int, gemv: bool) -> list[dict]:
+def _tiny_m_candidates(n: int, k: int, sm_count: int, gemv: bool) -> list[dict]:
     """The m <= 8 NT configs :func:`_tiny_m_score_us` ranks, fewest stages first.
 
     The operand-swapped kernel at each ring depth, the 64 x 128 tile at each split
     dividing the K-tile count, and with *gemv* the ``GemvKernel`` stand-in ``_GEMV``.
     """
     out = [{"swap_ab": True, "block_nn": 64, "block_k": 128, "num_stages": ns} for ns in (6, 8, 10)]
+    # The DRAM floor ties the steps even on small grids. At M = 4, K = 5120
+    # on H200 the longer step breaks even at two full waves and wins at three.
+    # Require enough whole steps to cycle the four-stage ring four times.
+    block_nn, block_k = 64, 256
+    if n >= 3 * sm_count * block_nn and k >= 16 * block_k and k % block_k == 0:
+        out.insert(0, {"swap_ab": True, "block_nn": block_nn, "block_k": block_k, "num_stages": 4})
     out += [
         {
             "block_m": 64,
@@ -675,7 +697,8 @@ def _tiny_m_score_us(cfg: dict, n: int, k: int, sm_count: int, cal: _TinyMCalibr
 @functools.lru_cache(maxsize=512)  # lint: target-cache allow: facts are arguments
 def _tiny_m_config(n: int, k: int, sm_count: int, gemv: bool, cal: _TinyMCalibration) -> dict:
     """The lowest-scoring of :func:`_tiny_m_candidates`; a tie keeps the fewer stages."""
-    return min(_tiny_m_candidates(k, gemv), key=lambda c: _tiny_m_score_us(c, n, k, sm_count, cal))
+    candidates = _tiny_m_candidates(n, k, sm_count, gemv)
+    return min(candidates, key=lambda c: _tiny_m_score_us(c, n, k, sm_count, cal))
 
 
 def two_row_gemv_wins(n: int, k: int, sm_count: int, calibration: str | None) -> bool:
