@@ -241,16 +241,16 @@ def detect_previous_run_shifts(bench_ops: dict, history_runs: list[dict]) -> lis
     return out
 
 
-def _unverified_rows(bench_ops: dict) -> list[tuple[str, str, str]]:
-    """Rows no reference checked, as (op, config, note).
+def _unverified_count(bench_ops: dict) -> int:
+    """The number of rows no reference checked.
 
     A row carries ``no_ratio`` where nothing established it: the workload has no reference,
     the baseline computes a different function, or no reference runs at this shape. A
     `Partial` row is excluded; its reference checked part of the result and its note names
     what that leaves open.
     """
-    found = []
-    for op, data in bench_ops.items():
+    count = 0
+    for data in bench_ops.values():
         for cfg in data["configs"]:
             for key in cfg:
                 if not key.endswith("_no_ratio") or not cfg[key]:
@@ -259,10 +259,8 @@ def _unverified_rows(bench_ops: dict) -> list[tuple[str, str, str]]:
                 # The alias conftest writes beside the first baseline's own tag.
                 if tag == "baseline" and f"{cfg.get('baseline_tag', '')}_no_ratio" in cfg:
                     continue
-                found.append(
-                    (op, cfg.get("config", ""), cfg.get(f"{tag}_unverified", "unestablished"))
-                )
-    return found
+                count += 1
+    return count
 
 
 def _rated_configs(bench_ops: dict):

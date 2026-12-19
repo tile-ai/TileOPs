@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from scripts.nightly.history import BASELINE_RATIO_ALERT, _unverified_rows, baseline_standing
+from scripts.nightly.history import BASELINE_RATIO_ALERT, _unverified_count, baseline_standing
 from scripts.nightly.parse import _coverage_signals
 from scripts.nightly.window import _delta, _get_gpu_name, _ops_verified, git_commit
 
@@ -264,9 +264,9 @@ def generate_report(
             f"| **vs Baseline** | {_UP} {ahead_or_level} &ensp;·&ensp; {_DOWN} {behind}"
             f" &ensp;/&ensp; {ahead_or_level + behind} rows |"
         )
-    unverified = _unverified_rows(bench_ops or {})
+    unverified = _unverified_count(bench_ops or {})
     if unverified:
-        lines.append(f"| **Rows no reference checked** | {_WARN} {len(unverified)} |")
+        lines.append(f"| **Rows no reference checked** | {_WARN} {unverified} |")
     lines.append(f"| **History window** | {history_window} |")
     if have_gpu_profile:
         sol_icon = (

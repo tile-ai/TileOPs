@@ -70,7 +70,7 @@ def benchmark_case(layer_id: int, context: int, seed: int, args) -> dict:
     cfg = Qwen3_8FlashNextConfig()
     inputs, ids = decoder_inputs(seed, context, args.steps)
     device = inputs.device
-    layer = DecoderLayer(cfg, layer_id, context + args.steps, device)
+    layer = DecoderLayer(cfg, layer_id, context + args.steps, device, pack_experts=True)
     load_layer(layer, random_layer(QWEN3_8_FLASH_NEXT_CONFIG, layer_id, seed, device))
     table = rope_cos_sin(cfg, context + args.steps, device)
     prefill = Step.build(0, context, table)
