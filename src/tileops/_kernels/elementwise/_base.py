@@ -61,7 +61,6 @@ __all__ = [
     "FloatPredicateKernel",
     "FloatUnaryKernel",
     "FusedGatedKernel",
-    "GeneratorKernel",
     "LogicalUnaryKernel",
     "MultiInputElementwiseKernel",
     "ScalarParamUnaryKernel",
@@ -669,31 +668,6 @@ class MultiInputElementwiseKernel(_ElementwiseKernel):
             cfg["threads"],
             cfg["num_per_thread"],
         )
-
-
-class GeneratorKernel(Kernel):
-    """A program that takes no input and writes one float tensor; a subclass sets
-    ``self.kernel``."""
-
-    supported_archs: list[int] = [80, 86, 89, 90]
-    SUPPORTED_DTYPES = FLOAT_DTYPES
-
-    @classmethod
-    def refusal(cls, call) -> str | None:
-        return dtype_refusal(cls.SUPPORTED_DTYPES, call.dtype) or super().refusal(call)
-
-    def init_config(self, config=None):
-        """Set the config and compile the program ``forward`` launches from it."""
-        super().init_config(config)
-        self.program(self._compile)
-
-    def _generate(self) -> torch.Tensor:
-        """Run the program on the kernel's device and return its flat output."""
-        compiled = self.program(self._compile)
-        if self.device_index is None:
-            return compiled()
-        with torch.cuda.device(self.device_index):
-            return compiled()
 
 
 class TorchFallbackKernel(Kernel):
