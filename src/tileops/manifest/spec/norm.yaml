@@ -162,8 +162,8 @@ FusedAddLayerNormFwdOp:
     flops: "8 * prod(B) * N"
 
 FusedAddRMSNormFwdOp:
-  # zero_centered scales by 1 + weight in float32, the output rounded once, as
-  # flashinfer.norm.gemma_fused_add_rmsnorm does.
+  # round_before_norm controls the residual sum used for normalization.
+  # zero_centered independently scales by 1 + weight in float32.
   family: norm
   status: implemented
   ref_api: flashinfer.norm.fused_add_rmsnorm
@@ -172,6 +172,7 @@ FusedAddRMSNormFwdOp:
     params:
       eps: {type: float, default: 1.0e-6}
       zero_centered: {type: bool, default: false, kw_only: true}
+      round_before_norm: {type: bool, default: true, kw_only: true}
     inputs:
       input: {dtype: T, shape: "[*B, N]"}
       residual: {dtype: T, shape: "[*B, N]"}

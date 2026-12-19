@@ -189,7 +189,7 @@ class FusedAddLayerNormKernel(_LayerNormRowsKernel, FusedAddLayerNormFwdInterfac
 
 
 @target_cache(maxsize=32)
-def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered):
+def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, round_before_norm):
     """Return the factory for one CTA per ``(row, chunk)`` pair.
 
     A CTA reduces a whole row and writes one chunk of it. Nothing is written until the
@@ -201,6 +201,7 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered):
     """
     N_padded = align_up(N, ALIGNMENT)
     chunk = N_padded // splits
+    sum_dtype = dtype if round_before_norm else "float32"
 
     @tilelang.jit(out_idx=[3, 4])
     def _func(threads):
@@ -238,7 +239,8 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered):
                 tx = T.get_thread_binding()
                 a = T.alloc_local([vec], dtype)
                 b = T.alloc_local([vec], dtype)
-                summed = T.alloc_shared([chunk], dtype)
+                s = T.alloc_local([vec], sum_dtype)
+                summed = T.alloc_shared([chunk], sum_dtype)
                 acc = T.alloc_local([1], "float32")
                 warp_sums = T.alloc_shared([warps], "float32")
                 rrms = T.alloc_shared([1], "float32")
@@ -251,13 +253,11 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered):
                     for i in T.vectorized(vec):
                         b[i] = residual[row, mine + base + i]
                     for i in T.serial(vec):
-                        # Adding in the storage dtype is bit-identical to rounding the
-                        # f32 sum: f32 holds the exact sum of two 16-bit floats.
-                        b[i] = a[i] + b[i]
-                        v = T.cast(b[i], "float32")
+                        s[i] = T.cast(a[i], sum_dtype) + T.cast(b[i], sum_dtype)
+                        v = T.cast(s[i], "float32")
                         acc[0] += v * v
                     for i in T.vectorized(vec):
-                        summed[base + i] = b[i]
+                        summed[base + i] = s[i]
 
                 # The rest of the row, reduced but not written. Starting past this CTA's
                 # own chunk keeps the CTAs sharing a row off the same lines at once.
@@ -268,7 +268,8 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered):
                     for i in T.vectorized(vec):
                         b[i] = residual[row, base + i]
                     for i in T.serial(vec):
-                        v = T.cast(a[i] + b[i], "float32")
+                        s[i] = T.cast(a[i], sum_dtype) + T.cast(b[i], sum_dtype)
+                        v = T.cast(s[i], "float32")
                         acc[0] += v * v
 
                 block_rsqrt(tx, acc, warp_sums, rrms)
@@ -277,18 +278,18 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered):
                 for step in T.serial(own):
                     base = (step * threads + tx) * vec
                     for i in T.vectorized(vec):
-                        a[i] = summed[base + i]
+                        s[i] = summed[base + i]
                     for i in T.vectorized(vec):
                         b[i] = weight[mine + base + i]
                     for i in T.serial(vec):
                         b[i] = T.cast(
-                            T.cast(a[i], "float32")
+                            T.cast(s[i], "float32")
                             * scale
                             * rms_scale(T.cast(b[i], "float32"), zero_centered),
                             dtype,
                         )
                     for i in T.vectorized(vec):
-                        residual_out[row, mine + base + i] = a[i]
+                        residual_out[row, mine + base + i] = T.cast(s[i], dtype)
                     for i in T.vectorized(vec):
                         y[row, mine + base + i] = b[i]
 
@@ -312,8 +313,14 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
 
     @classmethod
     def entry_for(cls, call: RMSNormCall) -> Entry:
-        identity = (call.n, call.eps, call.dtype, call.zero_centered)
-        return identity, lambda: cls(call.n, call.eps, call.dtype, zero_centered=call.zero_centered)
+        identity = (call.n, call.eps, call.dtype, call.zero_centered, call.round_before_norm)
+        return identity, lambda: cls(
+            call.n,
+            call.eps,
+            call.dtype,
+            zero_centered=call.zero_centered,
+            round_before_norm=call.round_before_norm,
+        )
 
     def _widest_dividing(self, target: int) -> int:
         """The widest block at or below *target* cutting the row into whole accesses.
@@ -366,12 +373,14 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         dtype: torch.dtype,
         *,
         zero_centered: bool = False,
+        round_before_norm: bool = True,
     ):
         super().__init__()
         self.N = N
         self.eps = eps
         self.dtype = dtype
         self.zero_centered = zero_centered
+        self.round_before_norm = round_before_norm
         self._vec = VECTOR_ACCESS_BYTES // 2  # Eight 16-bit elements per access.
         self.N_padded = align_up(N, ALIGNMENT)
         self.init_config()
@@ -417,6 +426,13 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         splits = self._row_splits(threads, m)
 
         self.kernel = kernel = _fused_add_rms_norm_kernel(
-            m, self.N, self.eps, self.dtype_str, splits, self._vec, self.zero_centered
+            m,
+            self.N,
+            self.eps,
+            self.dtype_str,
+            splits,
+            self._vec,
+            self.zero_centered,
+            self.round_before_norm,
         )
         return kernel(threads)

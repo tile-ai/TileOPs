@@ -25,6 +25,7 @@ from tileops._utils import device_facts
 from tileops.backend._dispatch import device_facts_of
 from workloads.device import run_device
 from workloads.norm import (
+    FusedAddRMSNormRoundingCall,
     FusedAddRMSNormWorkload,
     FusedAddRMSNormZeroCenteredOffsetWorkload,
     NormCall,
@@ -597,6 +598,25 @@ def test_fused_add_rms_norm_zero_centered() -> None:
 def test_fused_add_rms_norm_zero_centered_float16() -> None:
     workload = FusedAddRMSNormWorkload(1024, 4096, torch.float16, zero_centered=True)
     check(workload, FusedAddRMSNormFwdOp(zero_centered=True), *workload.gen_inputs())
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "dtype, rows, n, centered",
+    [
+        pytest.param("bfloat16", 1, 4096, True, id="bf16-split-centered"),
+        pytest.param("float16", 4, 5120, False, id="fp16-whole-row"),
+    ],
+)
+def test_fused_add_rms_norm_residual_rounding(dtype, rows, n, centered) -> None:
+    """Changing only the rounding policy must select a separate kernel."""
+    for options in ({}, {"round_before_norm": False}):
+        call = manifest_call(
+            "FusedAddRMSNormFwdOp", {"T": dtype}, B=[rows], N=n, zero_centered=centered, **options
+        )
+        workload = FusedAddRMSNormRoundingCall(call)
+        op = FusedAddRMSNormFwdOp(zero_centered=centered, **options)
+        check(workload, op, *workload.gen_inputs())
 
 
 @pytest.mark.sm90
