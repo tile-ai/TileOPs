@@ -343,16 +343,19 @@ def _enumerate(
     # With one full row tile, just past a wave of 256 columns per SM, a 128-wide
     # grid spills into a third wave. The next native width fills two waves more
     # evenly than 192 and fits five stages with the whole output tile in SMEM.
+    # Keep the five-stage ring for long reductions. At N = 34816 on H200 the
+    # saving over 192 grows from 5% at 16 K steps to 7-9% at 64-128 steps.
+    two_wave_n, two_wave_k = 144, 64
     if (
         nt
         and m == 128
         and out_bytes == 2
-        and 256 * sm_count < n <= 2 * 144 * sm_count
+        and 256 * sm_count < n <= 2 * two_wave_n * sm_count
         and n % 8 == 0
-        and k >= 64 * 64
-        and k % 64 == 0
+        and k >= 64 * two_wave_k
+        and k % two_wave_k == 0
     ):
-        out.append(_Cand("coop2", 128, 144, 64, 5))
+        out.append(_Cand("coop2", 128, two_wave_n, two_wave_k, 5))
     for bn in sorted({64, 128, 176, 192, 256, one_wave or 256}):
         for bk in (32, 64, 128):
             # 176 is offered as whole tiles only (an N tail's epilogues are not scored), unless
@@ -646,10 +649,12 @@ def _tiny_m_candidates(n: int, k: int, sm_count: int, gemv: bool) -> list[dict]:
     dividing the K-tile count, and with *gemv* the ``GemvKernel`` stand-in ``_GEMV``.
     """
     out = [{"swap_ab": True, "block_nn": 64, "block_k": 128, "num_stages": ns} for ns in (6, 8, 10)]
-    # On wide grids that saturate DRAM, break ties in favor of halving the
-    # number of K steps. Keep the shorter step on short or partial K tiles.
-    if n >= 3 * sm_count * 64 and k >= 16 * 256 and k % 256 == 0:
-        out.insert(0, {"swap_ab": True, "block_nn": 64, "block_k": 256, "num_stages": 4})
+    # The DRAM floor ties the steps even on small grids. At M = 4, K = 5120
+    # on H200 the longer step breaks even at two full waves and wins at three.
+    # Require enough whole steps to cycle the four-stage ring four times.
+    block_nn, block_k = 64, 256
+    if n >= 3 * sm_count * block_nn and k >= 16 * block_k and k % block_k == 0:
+        out.insert(0, {"swap_ab": True, "block_nn": block_nn, "block_k": block_k, "num_stages": 4})
     out += [
         {
             "block_m": 64,
