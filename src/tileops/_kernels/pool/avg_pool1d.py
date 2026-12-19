@@ -179,8 +179,8 @@ def _avg_pool1d_kernel(window: AvgPoolWindow, dtype: str):
 
             @T.prim_func
             def _avg_pool1d_main(
-                x: T.Tensor(x_shape, dtype),  # type: ignore
-                out: T.Tensor(out_shape, dtype),  # type: ignore
+                x: T.Tensor(x_shape, dtype),
+                out: T.Tensor(out_shape, dtype),
             ):
                 with T.Kernel(blocks_per_row * chunk, chunks, threads=threads) as (b, c):
                     row = T.cast(c, row_dtype) * chunk + T.cast(b, row_dtype) // blocks_per_row
@@ -194,8 +194,8 @@ def _avg_pool1d_kernel(window: AvgPoolWindow, dtype: str):
 
             @T.prim_func
             def _avg_pool1d_main(
-                x: T.Tensor(x_shape, dtype),  # type: ignore
-                out: T.Tensor(out_shape, dtype),  # type: ignore
+                x: T.Tensor(x_shape, dtype),
+                out: T.Tensor(out_shape, dtype),
             ):
                 with T.Kernel(blocks_per_row, rows, threads=threads) as (bx, by):
                     _pool_tile(x, out, bx, by)

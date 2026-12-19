@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import torch
 
+from tileops._kernels.constants import MAX_BLOCK_THREADS
 from tileops._kernels.elementwise._broadcast import row_tile_leaves_tail, takes_flat_grid
 from tileops._kernels.elementwise._dtype import BOOL_STORAGE_DTYPE
 from tileops._kernels.kernel_base import Kernel
@@ -64,8 +65,7 @@ def default_launch_config(
         bool_output_max_npt = 4  # elements per thread a bool store is capped at
         capped = min(npt, bool_output_max_npt)
         if strategy != "direct":  # a direct block spans `threads` whatever npt says
-            max_threads = 1024  # CUDA's cap on threads per block
-            threads = min(max_threads, threads * npt // capped)
+            threads = min(MAX_BLOCK_THREADS, threads * npt // capped)
         npt = capped
     else:
         if output_dtype.itemsize < elem_bytes and not _tail_dominated(

@@ -834,11 +834,6 @@ def test_grouped_gemm_runs_tight_pingpong_tiles_of_one_k_block(sizes, activation
     assert -(-64 // spec.block_k) == 1
 
 
-# Experts ending inside the first 16-row box, on a box edge, one row past it and past three
-# boxes, so tiles issue one to four boxes; one expert spans two 64-row tiles.
-_BOXED = [2, 0, 7, 16, 17, 33, 64, 70, 1] * 4
-
-
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
@@ -849,12 +844,15 @@ _BOXED = [2, 0, 7, 16, 17, 33, 64, 70, 1] * 4
     ],
 )
 def test_grouped_gemm_loads_a_in_boxes_of_the_live_rows(activation, n):
-    """Short tight experts on H200: a tile loads A in 16-row boxes and skips those past its
+    """Short tight experts on H200: a tile loads A in row boxes and skips those past its
     live rows, the stale rows of skipped boxes reaching no stored row while each CTA runs
     several tiles of different experts."""
     skip_off_a_132_sm_h200()
+    # Experts ending inside the first 16-row box, on a box edge, one row past it and past three
+    # boxes, so tiles issue one to four boxes; one expert spans two 64-row tiles.
+    boxed = [2, 0, 7, 16, 17, 33, 64, 70, 1] * 4
     _, specs = _check_every_defined_row_written(
-        _TIGHT_MOE_GROUPED_GEMM, _BOXED, activation, (), n=n, k=1024
+        _TIGHT_MOE_GROUPED_GEMM, boxed, activation, (), n=n, k=1024
     )
     _assert_spec(_spec_reached(specs), {"a_box_rows": 16, "block_m": 64})
 

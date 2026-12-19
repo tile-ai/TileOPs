@@ -16,8 +16,6 @@ from tileops._ops.op_base import Op
 
 pytestmark = pytest.mark.smoke
 
-_CPU = torch.device("cpu")
-
 
 @dataclasses.dataclass(frozen=True)
 class _Call(CallSpec):
@@ -160,7 +158,7 @@ class _SlottedOp(Op):
         return None
 
     def build(self, role: str, key, name: str):
-        return self.kernel_for(role, lambda: _Call(device=_CPU, key=key, name=name))
+        return self.kernel_for(role, lambda: _Call(device=torch.device("cpu"), key=key, name=name))
 
 
 class _CompositeOp(_SlottedOp):

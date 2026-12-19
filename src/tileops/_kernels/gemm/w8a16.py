@@ -185,10 +185,10 @@ def _bmm_w8a16_kernel(
 
         @T.prim_func
         def _bmm_w8a16_main(
-            a: a_param,  # type: ignore
-            b: T.Tensor((batch, n, k), "float8_e4m3fn"),  # type: ignore
-            scale: T.Tensor((batch, scale_rows, k_steps), "float32"),  # type: ignore
-            c: c_param,  # type: ignore
+            a: a_param,
+            b: T.Tensor((batch, n, k), "float8_e4m3fn"),
+            scale: T.Tensor((batch, scale_rows, k_steps), "float32"),
+            c: c_param,
         ) -> None:
             with T.Kernel(ctas, threads=consumers + threads) as bx:
                 codes = T.alloc_shared((num_stages, rows, QUANT_SCALE_BLOCK), "float8_e4m3fn")
@@ -378,11 +378,11 @@ class BMMW8A16Kernel(Kernel, BMMW8A16FwdInterface):
     """Batched W8A16 NT GEMM on SM90: ``c[i] = a[i] @ dequant(b[i])^T``, with ``m``
     activation rows and ``n`` weight rows per item."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     general = True
 
     @classmethod
-    def refusal(cls, call: BMMW8A16Call) -> "str | None":
+    def refusal(cls, call: BMMW8A16Call) -> str | None:
         if call.k == 0 or call.k % QUANT_SCALE_BLOCK:
             return f"k={call.k} is not a positive multiple of {QUANT_SCALE_BLOCK}, the scale block"
         if call.n % 8:

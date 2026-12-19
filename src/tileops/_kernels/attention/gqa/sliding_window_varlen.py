@@ -97,17 +97,17 @@ def _gqa_sw_fwd_varlen_wgmma_pipelined_kernel(
 
         @T.macro
         def mma0(
-            k: T.Tensor(kv_shape, dtype),  # type: ignore
-            q_shared: T.SharedBuffer([block_m, dim], dtype),  # type: ignore
-            k_shared: T.SharedBuffer([block_n, dim], dtype),  # type: ignore
-            acc_s: T.FragmentBuffer([block_m, block_n], accum_dtype),  # type: ignore
-            k_idx: T.int32,  # type: ignore
-            bx: T.int32,  # type: ignore
-            by: T.int32,  # type: ignore
-            kv_start: T.int32,  # type: ignore
-            q_len: T.int32,  # type: ignore
-            kv_len: T.int32,  # type: ignore
-            offset: T.int32,  # type: ignore
+            k: T.Tensor(kv_shape, dtype),
+            q_shared: T.SharedBuffer([block_m, dim], dtype),
+            k_shared: T.SharedBuffer([block_n, dim], dtype),
+            acc_s: T.FragmentBuffer([block_m, block_n], accum_dtype),
+            k_idx: T.int32,
+            bx: T.int32,
+            by: T.int32,
+            kv_start: T.int32,
+            q_len: T.int32,
+            kv_len: T.int32,
+            offset: T.int32,
         ) -> None:
             T.copy(
                 k[kv_start + k_idx * block_n : kv_start + (k_idx + 1) * block_n, by // groups, :],
@@ -118,13 +118,13 @@ def _gqa_sw_fwd_varlen_wgmma_pipelined_kernel(
 
         @T.macro
         def mma1(
-            v: T.Tensor(kv_shape, dtype),  # type: ignore
-            v_shared: T.SharedBuffer([block_n, dim], dtype),  # type: ignore
-            acc_s_cast: T.FragmentBuffer([block_m, block_n], dtype),  # type: ignore
-            acc_o: T.FragmentBuffer([block_m, dim], accum_dtype),  # type: ignore
-            k_idx: T.int32,  # type: ignore
-            by: T.int32,  # type: ignore
-            kv_start: T.int32,  # type: ignore
+            v: T.Tensor(kv_shape, dtype),
+            v_shared: T.SharedBuffer([block_n, dim], dtype),
+            acc_s_cast: T.FragmentBuffer([block_m, block_n], dtype),
+            acc_o: T.FragmentBuffer([block_m, dim], accum_dtype),
+            k_idx: T.int32,
+            by: T.int32,
+            kv_start: T.int32,
         ) -> None:
             T.copy(
                 v[kv_start + k_idx * block_n : kv_start + (k_idx + 1) * block_n, by // groups, :],
@@ -134,12 +134,12 @@ def _gqa_sw_fwd_varlen_wgmma_pipelined_kernel(
 
         @T.prim_func
         def _gqa_sw_fwd_varlen_wgmma_pipelined_main(
-            q: T.Tensor(q_shape, dtype),  # type: ignore
-            k: T.Tensor(kv_shape, dtype),  # type: ignore
-            v: T.Tensor(kv_shape, dtype),  # type: ignore
-            cu_seqlens_q: T.Tensor([batch + 1], T.int32),  # type: ignore
-            cu_seqlens_k: T.Tensor([batch + 1], T.int32),  # type: ignore
-            output: T.Tensor(q_shape, dtype),  # type: ignore
+            q: T.Tensor(q_shape, dtype),
+            k: T.Tensor(kv_shape, dtype),
+            v: T.Tensor(kv_shape, dtype),
+            cu_seqlens_q: T.Tensor([batch + 1], T.int32),
+            cu_seqlens_k: T.Tensor([batch + 1], T.int32),
+            output: T.Tensor(q_shape, dtype),
         ) -> None:
             with T.Kernel(num_q_tiles, heads, threads=threads) as (q_tile, by):
                 q_shared = T.alloc_shared([block_m, dim], dtype)
@@ -258,7 +258,7 @@ class GQASlidingWindowVarlenFwdWGMMAPipelinedKernel(VarlenKernel):
         return super()._make_supply_prog(with_sink_input=False)
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         if not call.uses_sliding_window:
             return "serves a sliding window only"
         if call.dim > 128:

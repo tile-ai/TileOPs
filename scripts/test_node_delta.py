@@ -27,8 +27,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-BASE_BRANCH = "main"
-
 
 def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(["git", *args], capture_output=True, cwd=cwd)
@@ -114,7 +112,7 @@ def _changed_test_files(root: Path, commit: str) -> list[str]:
     ]
 
 
-def main(argv: list[str] | None = None) -> None:
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "files",
@@ -123,10 +121,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--base",
-        default=BASE_BRANCH,
-        help=f"Base branch for comparison (default: {BASE_BRANCH})",
+        default="main",
+        help="Base branch for comparison (default: %(default)s)",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
 
     top = _git("rev-parse", "--show-toplevel")
     if top.returncode != 0:

@@ -179,13 +179,6 @@ def _burst_gemm(launch, flops, ms_per_launch):
     return statistics.median(rates)
 
 
-def _enable_tf32():
-    if hasattr(torch.backends.cuda.matmul, "fp32_precision"):
-        torch.backends.cuda.matmul.fp32_precision = "tf32"
-    else:
-        torch.backends.cuda.matmul.allow_tf32 = True
-
-
 def _measure_dtype(dtype_name, operands, sizes, runs, device, gpu_index, theo_tflops):
     """Sweep *sizes* for one dtype and operand set; return (best, best_burst, telemetry).
 
@@ -252,7 +245,10 @@ def main():
         )
         sys.exit(1)
 
-    _enable_tf32()
+    if hasattr(torch.backends.cuda.matmul, "fp32_precision"):
+        torch.backends.cuda.matmul.fp32_precision = "tf32"
+    else:
+        torch.backends.cuda.matmul.allow_tf32 = True
     device = torch.device("cuda")
     gpu_index = _telemetry_index()
     print(

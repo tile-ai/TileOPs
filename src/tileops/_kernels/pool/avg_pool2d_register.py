@@ -54,8 +54,8 @@ def _avg_pool2d_register_kernel(spec: AvgPoolWindow, dtype: str):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(planes, h_in, w_in), dtype],
-            y: T.Tensor[(planes, out_h, out_w), dtype],
+            x: T.Tensor((planes, h_in, w_in), dtype),
+            y: T.Tensor((planes, out_h, out_w), dtype),
         ):
             with T.Kernel(T.ceildiv(total, threads), threads=threads) as bx:
                 tx = T.get_thread_binding()

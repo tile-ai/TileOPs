@@ -43,14 +43,14 @@ class SSDDecodeWorkload(WorkloadBase):
         return Exact(atol=1e-3, rtol=1e-3)
 
 
-def ssd_chunk_cumsum_fwd_ref(
+def _ssd_chunk_cumsum_fwd_ref(
     dt: torch.Tensor,
     A: torch.Tensor,
     num_chunks: int,
     chunk_len: int,
-    dt_bias: torch.Tensor | None = None,
-    dt_softplus: bool = False,
-    dt_limit: tuple[float, float] = (0.0, float("inf")),
+    dt_bias: torch.Tensor | None,
+    dt_softplus: bool,
+    dt_limit: tuple[float, float],
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``dt`` plus ``dt_bias``, softplus-ed and clamped to ``dt_limit``, and the chunk-local
     inclusive prefix sum of ``dA = dt_out * A``.
@@ -74,7 +74,7 @@ def ssd_chunk_cumsum_fwd_ref(
     return dt_out, dA_cumsum
 
 
-def ssd_chunk_scan_fwd_ref(x, cb, dA_cumsum, C, prev_states, dt, n_groups):
+def _ssd_chunk_scan_fwd_ref(x, cb, dA_cumsum, C, prev_states, dt, n_groups):
     """Float32 chunk scan in mamba_ssm's ``_chunk_scan_fwd`` layouts.
 
     ``out[l] = exp(dA[l]) * C[l] @ prev_state + sum_{s<=l} cb[l, s] * exp(dA[l] - dA[s])
@@ -108,7 +108,7 @@ def ssd_chunk_scan_fwd_ref(x, cb, dA_cumsum, C, prev_states, dt, n_groups):
     return (y_off + y_diag).reshape(b, S, h, p)
 
 
-def ssd_chunk_state_fwd_ref(
+def _ssd_chunk_state_fwd_ref(
     x: torch.Tensor,
     Bmat: torch.Tensor,
     dt: torch.Tensor,
@@ -133,10 +133,10 @@ def ssd_chunk_state_fwd_ref(
     return torch.einsum("bcqhp,bcqhn->bchpn", wx, B_heads)
 
 
-def ssd_state_passing_fwd_ref(
+def _ssd_state_passing_fwd_ref(
     states: torch.Tensor,
     dA_chunk_cumsum: torch.Tensor,
-    initial_states: torch.Tensor | None = None,
+    initial_states: torch.Tensor | None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Float32 inter-chunk scan over ``states [B, C, H, ...]``: ``(prev_states, final)``.
 
@@ -188,7 +188,7 @@ def ssd_decode_ref(
     return torch.einsum("bhpn,bhn->bhp", state.float(), C_heads)
 
 
-def ssd_chunk_coupling_fwd_ref(
+def _ssd_chunk_coupling_fwd_ref(
     C_mat: torch.Tensor,
     B_mat: torch.Tensor,
     num_chunks: int,
@@ -248,15 +248,15 @@ def mamba2_fwd_ref(
     states ``[B, H, P, N]``.
     """
     num_chunks, groups = x.shape[1] // chunk_size, B.shape[2]
-    dt, dA_cumsum = ssd_chunk_cumsum_fwd_ref(
+    dt, dA_cumsum = _ssd_chunk_cumsum_fwd_ref(
         dt, A, num_chunks, chunk_size, dt_bias=dt_bias, dt_softplus=dt_softplus, dt_limit=dt_limit
     )
-    cb = ssd_chunk_coupling_fwd_ref(C, B, num_chunks, chunk_size)
-    chunk_states = ssd_chunk_state_fwd_ref(x, B, dt, dA_cumsum, groups)
-    prev_states, final_states = ssd_state_passing_fwd_ref(
+    cb = _ssd_chunk_coupling_fwd_ref(C, B, num_chunks, chunk_size)
+    chunk_states = _ssd_chunk_state_fwd_ref(x, B, dt, dA_cumsum, groups)
+    prev_states, final_states = _ssd_state_passing_fwd_ref(
         chunk_states, dA_cumsum[..., -1], initial_states
     )
-    return ssd_chunk_scan_fwd_ref(x, cb, dA_cumsum, C, prev_states, dt, groups), final_states
+    return _ssd_chunk_scan_fwd_ref(x, cb, dA_cumsum, C, prev_states, dt, groups), final_states
 
 
 class Mamba2FwdCall(CallWorkload):

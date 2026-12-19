@@ -103,8 +103,8 @@ def _w4a16_streamk_reduce_kernel(
 
         @T.prim_func
         def main(
-            partials: T.Tensor((tiles_n, slots, m, block_n), "float"),  # type: ignore
-            output: T.Tensor((m, n), dtype),  # type: ignore
+            partials: T.Tensor((tiles_n, slots, m, block_n), "float"),
+            output: T.Tensor((m, n), dtype),
         ) -> None:
             total = m * n
             with T.Kernel(T.ceildiv(total, elems_per_cta), threads=256) as bx:
@@ -993,11 +993,11 @@ def _gemm_w4a16_kernel(
 
             @T.prim_func
             def main(
-                activation: T.Tensor((m, k), dtype),  # type: ignore
-                packed_weight: T.Tensor((n, k // 8), "uint32"),  # type: ignore
-                weight_scale: T.Tensor((n, all_groups), dtype),  # type: ignore
-                weight_zero: T.Tensor((n, all_groups), "uint8"),  # type: ignore
-                output: T.Tensor((m, n), dtype),  # type: ignore
+                activation: T.Tensor((m, k), dtype),
+                packed_weight: T.Tensor((n, k // 8), "uint32"),
+                weight_scale: T.Tensor((n, all_groups), dtype),
+                weight_zero: T.Tensor((n, all_groups), "uint8"),
+                output: T.Tensor((m, n), dtype),
             ) -> None:
                 with T.Kernel(tiles_m, tiles_n, threads=threads) as (bx, by):
                     buf = _tile_buffers(dtype)
@@ -1020,11 +1020,11 @@ def _gemm_w4a16_kernel(
 
             @T.prim_func
             def sliced(
-                activation: T.Tensor((m, k), dtype),  # type: ignore
-                packed_weight: T.Tensor((n, k // 8), "uint32"),  # type: ignore
-                weight_scale: T.Tensor((n, all_groups), dtype),  # type: ignore
-                weight_zero: T.Tensor((n, all_groups), "uint8"),  # type: ignore
-                partials: T.Tensor((split_k, m, n), "float"),  # type: ignore
+                activation: T.Tensor((m, k), dtype),
+                packed_weight: T.Tensor((n, k // 8), "uint32"),
+                weight_scale: T.Tensor((n, all_groups), dtype),
+                weight_zero: T.Tensor((n, all_groups), "uint8"),
+                partials: T.Tensor((split_k, m, n), "float"),
             ) -> None:
                 """`main` over one K slice per grid-z index, leaving fp32 partials to reduce."""
                 with T.Kernel(tiles_m, tiles_n, split_k, threads=threads) as (bx, by, bz):
@@ -1058,11 +1058,11 @@ def _gemm_w4a16_kernel(
 
             @T.prim_func
             def sliced_pair(
-                activation: T.Tensor((m, k), dtype),  # type: ignore
-                packed_weight: T.Tensor((n, k // 8), "uint32"),  # type: ignore
-                weight_scale: T.Tensor((n, all_groups), dtype),  # type: ignore
-                weight_zero: T.Tensor((n, all_groups), "uint8"),  # type: ignore
-                output: T.Tensor((m, n), dtype),  # type: ignore
+                activation: T.Tensor((m, k), dtype),
+                packed_weight: T.Tensor((n, k // 8), "uint32"),
+                weight_scale: T.Tensor((n, all_groups), dtype),
+                weight_zero: T.Tensor((n, all_groups), "uint8"),
+                output: T.Tensor((m, n), dtype),
             ) -> None:
                 """`sliced` over a two-CTA cluster: CTA ``bz`` keeps consumer warpgroup ``bz``'s
                 rows, adds the peer's partial of them from ``landing``, and stores them. With one
@@ -1298,11 +1298,11 @@ def _gemm_w4a16_kernel(
 
             @T.prim_func
             def cross_tile_main(
-                activation: T.Tensor((m, k), dtype),  # type: ignore
-                packed_weight: T.Tensor((n, k // 8), "uint32"),  # type: ignore
-                weight_scale: T.Tensor((n, all_groups), dtype),  # type: ignore
-                weight_zero: T.Tensor((n, all_groups), "uint8"),  # type: ignore
-                output: T.Tensor((m, n), dtype),  # type: ignore
+                activation: T.Tensor((m, k), dtype),
+                packed_weight: T.Tensor((n, k // 8), "uint32"),
+                weight_scale: T.Tensor((n, all_groups), dtype),
+                weight_zero: T.Tensor((n, all_groups), "uint8"),
+                output: T.Tensor((m, n), dtype),
             ) -> None:
                 """A producer warpgroup feeds a ring that two consumer warpgroups, 64 weight rows
                 each, drain with one WGMMA in flight across K tiles. Split two ways, the slices
@@ -1466,11 +1466,11 @@ def _gemm_w4a16_kernel(
 
             @T.prim_func
             def drained_main(
-                activation: T.Tensor((m, k), dtype),  # type: ignore
-                packed_weight: T.Tensor((n, k // 8), "uint32"),  # type: ignore
-                weight_scale: T.Tensor((n, all_groups), dtype),  # type: ignore
-                weight_zero: T.Tensor((n, all_groups), "uint8"),  # type: ignore
-                output: T.Tensor((m, n), dtype),  # type: ignore
+                activation: T.Tensor((m, k), dtype),
+                packed_weight: T.Tensor((n, k // 8), "uint32"),
+                weight_scale: T.Tensor((n, all_groups), dtype),
+                weight_zero: T.Tensor((n, all_groups), "uint8"),
+                output: T.Tensor((m, n), dtype),
             ) -> None:
                 """A producer warp issues the ring's loads from the kernel's start while two
                 consumer warpgroups, 64 weight rows each, stage the metadata, then drain one K tile
@@ -1535,12 +1535,12 @@ def _gemm_w4a16_kernel(
 
         @T.prim_func
         def streamed(
-            activation: T.Tensor((m, k), dtype),  # type: ignore
-            packed_weight: T.Tensor((n, k // 8), "uint32"),  # type: ignore
-            weight_scale: T.Tensor((n, all_groups), dtype),  # type: ignore
-            weight_zero: T.Tensor((n, all_groups), "uint8"),  # type: ignore
-            tile_ctas: T.Tensor((2, tiles_n), "int32"),  # type: ignore
-            partials: T.Tensor((tiles_n, stream_slots, m, block_n), "float"),  # type: ignore
+            activation: T.Tensor((m, k), dtype),
+            packed_weight: T.Tensor((n, k // 8), "uint32"),
+            weight_scale: T.Tensor((n, all_groups), dtype),
+            weight_zero: T.Tensor((n, all_groups), "uint8"),
+            tile_ctas: T.Tensor((2, tiles_n), "int32"),
+            partials: T.Tensor((tiles_n, stream_slots, m, block_n), "float"),
         ) -> None:
             with T.Kernel(stream_ctas, threads=threads) as bx:
                 buf = _tile_buffers("float")
@@ -1655,7 +1655,7 @@ def _two_group_gemm(rows: int, cols: int, groups: int):
 class GEMMW4A16TwoGroupKernel(Kernel, GEMMW4A16FwdInterface):
     """Accumulate the two 128-column groups separately, applying their per-row scales."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"gemm_w4a16"})
 
     @classmethod
@@ -1861,11 +1861,11 @@ def _gemm_w4a16_mma_kernel(m: int, n: int, k: int, dtype: str) -> Callable:
     def _gemm_w4a16_mma_func(block_m: int, block_n: int, num_stages: int, threads: int):
         @T.prim_func
         def _gemm_w4a16_mma_main(
-            activation: T.Tensor((m, k), dtype),  # type: ignore
-            packed: T.Tensor((n, k // 8), "uint32"),  # type: ignore
-            scale: T.Tensor((n, k // step_k), dtype),  # type: ignore
-            zero: T.Tensor((n, k // step_k), "uint8"),  # type: ignore
-            out: T.Tensor((m, n), dtype),  # type: ignore
+            activation: T.Tensor((m, k), dtype),
+            packed: T.Tensor((n, k // 8), "uint32"),
+            scale: T.Tensor((n, k // step_k), dtype),
+            zero: T.Tensor((n, k // step_k), "uint8"),
+            out: T.Tensor((m, n), dtype),
         ) -> None:
             with T.Kernel(T.ceildiv(n, block_n), T.ceildiv(m, block_m), threads=threads) as (
                 bx,

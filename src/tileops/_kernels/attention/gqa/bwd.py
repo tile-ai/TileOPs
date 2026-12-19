@@ -81,13 +81,13 @@ def _flashattn_bwd_preprocess_kernel(
 
         @T.prim_func
         def flash_bwd_prep(
-            o: T.Tensor(shape, dtype),  # type: ignore
-            do: T.Tensor(shape, dtype),  # type: ignore
-            lse: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
-            delta: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
-            lse_log2: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
+            o: T.Tensor(shape, dtype),
+            do: T.Tensor(shape, dtype),
+            lse: T.Tensor([batch, heads, seq_len], accum_dtype),
+            delta: T.Tensor([batch, heads, seq_len], accum_dtype),
+            lse_log2: T.Tensor([batch, heads, seq_len], accum_dtype),
             # Zeroed in head-major order, so each block clears one contiguous span.
-            dq_accum: T.Tensor([batch, heads, seq_len, dim], accum_dtype),  # type: ignore
+            dq_accum: T.Tensor([batch, heads, seq_len, dim], accum_dtype),
         ) -> None:
             with T.Kernel(heads, T.ceildiv(seq_len, blk), batch, threads=128) as (bx, by, bz):
                 row_delta(o, do, lse, delta, lse_log2, dq_accum, bx, by, bz)
@@ -96,11 +96,11 @@ def _flashattn_bwd_preprocess_kernel(
 
         @T.prim_func
         def flash_bwd_prep(
-            o: T.Tensor(shape, dtype),  # type: ignore
-            do: T.Tensor(shape, dtype),  # type: ignore
-            lse: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
-            delta: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
-            lse_log2: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
+            o: T.Tensor(shape, dtype),
+            do: T.Tensor(shape, dtype),
+            lse: T.Tensor([batch, heads, seq_len], accum_dtype),
+            delta: T.Tensor([batch, heads, seq_len], accum_dtype),
+            lse_log2: T.Tensor([batch, heads, seq_len], accum_dtype),
         ) -> None:
             with T.Kernel(heads, T.ceildiv(seq_len, blk), batch, threads=128) as (bx, by, bz):
                 row_delta(o, do, lse, delta, lse_log2, None, bx, by, bz)
@@ -196,8 +196,8 @@ def _flashattn_bwd_postprocess_kernel(
 
     @T.prim_func
     def flash_bwd_post(
-        dq_accum: T.Tensor(shape, "float"),  # type: ignore
-        dq: T.Tensor(shape, dtype),  # type: ignore
+        dq_accum: T.Tensor(shape, "float"),
+        dq: T.Tensor(shape, dtype),
     ) -> None:
         with T.Kernel(heads, T.ceildiv(seq_len, blk), batch, threads=128) as (bx, by, bz):
             acc = T.alloc_fragment([blk, dim], "float")
@@ -254,15 +254,15 @@ def _gqa_bwd_kernel(
 
         @T.prim_func
         def _gqa_bwd_main(
-            q: T.Tensor(q_shape, dtype),  # type: ignore
-            k: T.Tensor(kv_shape, dtype),  # type: ignore
-            v: T.Tensor(kv_shape, dtype),  # type: ignore
+            q: T.Tensor(q_shape, dtype),
+            k: T.Tensor(kv_shape, dtype),
+            v: T.Tensor(kv_shape, dtype),
             do: T.Tensor(q_shape, dtype),
-            lse: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
-            delta: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
-            dq: T.Tensor(q_shape, accum_dtype),  # type: ignore
-            dk: T.Tensor(kv_shape, dkv_dtype),  # type: ignore
-            dv: T.Tensor(kv_shape, dkv_dtype),  # type: ignore
+            lse: T.Tensor([batch, heads, seq_len], accum_dtype),
+            delta: T.Tensor([batch, heads, seq_len], accum_dtype),
+            dq: T.Tensor(q_shape, accum_dtype),
+            dk: T.Tensor(kv_shape, dkv_dtype),
+            dv: T.Tensor(kv_shape, dkv_dtype),
         ) -> None:
             with T.Kernel(heads, T.ceildiv(seq_len, block_m), batch, threads=threads) as (
                 bx,

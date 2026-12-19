@@ -43,7 +43,8 @@ class BlockIndexPrepareFwdOp(Op):
 
         Args:
             eps: Positive epsilon added to the mean square.
-            target: Implementation target; None selects from the input device.
+            target: Which set of kernels serves this op — a target name, ``BUILTIN``
+                for the in-tree kernels, or ``None`` to decide from the input device.
         """
         self.eps = eps
         super().__init__(target=target)

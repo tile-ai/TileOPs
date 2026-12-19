@@ -53,13 +53,13 @@ def _ssd_decode_kernel(
 
         @T.prim_func
         def main(
-            A: T.Tensor((H, P, N), accum_dtype),  # type: ignore
-            dt: T.Tensor((B, H, P), accum_dtype),  # type: ignore
-            x: T.Tensor((B, H, P), dtype),  # type: ignore
-            B_in: T.Tensor((B, G, N), dtype),  # type: ignore
-            C_in: T.Tensor((B, G, N), dtype),  # type: ignore
-            state: T.Tensor((B, H, P, N), accum_dtype),  # type: ignore  in-place
-            y_out: T.Tensor((B, H, P), accum_dtype),  # type: ignore
+            A: T.Tensor((H, P, N), accum_dtype),
+            dt: T.Tensor((B, H, P), accum_dtype),
+            x: T.Tensor((B, H, P), dtype),
+            B_in: T.Tensor((B, G, N), dtype),
+            C_in: T.Tensor((B, G, N), dtype),
+            state: T.Tensor((B, H, P, N), accum_dtype),  # in-place
+            y_out: T.Tensor((B, H, P), accum_dtype),
         ):
             # A CTA owns `rows` rows of one (batch, head), and the row tile is the fastest
             # grid index, so neighbouring CTAs stream neighbouring state. Thread `slot` takes

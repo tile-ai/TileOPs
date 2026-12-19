@@ -386,7 +386,7 @@ class _PartitionFit(NamedTuple):
 class GLADensePrefillPartitionedKernel(_GLADensePrefillKernel):
     """GLA prefill with parallel partition summaries and fused output replay."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     # A partition creates enough independent CTAs only for long calls. A board without an
     # entry keeps the serial-state kernel.

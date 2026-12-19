@@ -55,9 +55,9 @@ def _logsumexp_split_fold_kernel(M: int, N: int, dtype: str, seg_n: int):
     def _func():
         @T.prim_func
         def main(
-            seg_max: T.Tensor[(M * num_segs,), "float32"],  # noqa: F821
-            seg_sum: T.Tensor[(M * num_segs,), "float32"],  # noqa: F821
-            y: T.Tensor[(M,), dtype],
+            seg_max: T.Tensor((M * num_segs,), "float32"),
+            seg_sum: T.Tensor((M * num_segs,), "float32"),
+            y: T.Tensor((M,), dtype),
         ):
             with T.Kernel(M, threads=lanes) as pid_m:
                 part_max = T.alloc_fragment((1, lanes), "float32")
@@ -85,8 +85,8 @@ def _logsumexp_kernel_single(M: int, N: int, dtype: str):
     def _func(block_m, threads):
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            y: T.Tensor[(M,), dtype],
+            x: T.Tensor((M, N), dtype),
+            y: T.Tensor((M,), dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 shared_buf = T.alloc_shared((block_m, N_padded), dtype)
@@ -153,8 +153,8 @@ def _logsumexp_kernel_tiled(M: int, N: int, dtype: str, tile_n: int):
     def _func(block_m, threads):
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            y: T.Tensor[(M,), dtype],
+            x: T.Tensor((M, N), dtype),
+            y: T.Tensor((M,), dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 shared_buf = T.alloc_shared((block_m, tile_n), dtype)
@@ -281,8 +281,8 @@ def _logsumexp_kernel_streaming(M: int, N: int, dtype: str, threads: int, cols_p
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            y: T.Tensor[(M,), dtype],
+            x: T.Tensor((M, N), dtype),
+            y: T.Tensor((M,), dtype),
         ):
             with T.Kernel(M, threads=threads) as row:
                 tx = T.get_thread_binding()
@@ -367,13 +367,13 @@ class LogSumExpEdgeSplitKernel(_LogSumExpKernelBase):
     preferred_over = frozenset({"logsumexp_streaming"})
 
     @classmethod
-    def edge_view(cls, call: LogSumExpCall) -> "tuple[int, int, int] | None":
+    def edge_view(cls, call: LogSumExpCall) -> tuple[int, int, int] | None:
         """The ``(outer, kept, inner)`` view an edge-axis reduction reads in place, or None."""
         k, j = edge_axis_split(len(call.shape), call.axes)
         return edge_split_view(call.shape, k, j, DEFAULT_THREADS) if k else None
 
     @classmethod
-    def refusal(cls, call: LogSumExpCall) -> "str | None":
+    def refusal(cls, call: LogSumExpCall) -> str | None:
         if cls.edge_view(call) is None:
             return "serves kept axes between a reduced prefix and suffix"
         return super().refusal(call)
@@ -422,7 +422,7 @@ class LogSumExpStreamingKernel(_LogSumExpKernelBase):
     MIN_COLS = 16384
 
     @classmethod
-    def refusal(cls, call: LogSumExpCall) -> "str | None":
+    def refusal(cls, call: LogSumExpCall) -> str | None:
         if call.dtype not in (torch.float16, torch.bfloat16):
             return f"requires float16 or bfloat16, got {call.dtype}"
         if call.m < cls.MIN_ROWS or call.n < cls.MIN_COLS:
@@ -455,7 +455,7 @@ class LogSumExpSplitKernel(_LogSumExpKernelBase):
     """
 
     @classmethod
-    def refusal(cls, call: LogSumExpCall) -> "str | None":
+    def refusal(cls, call: LogSumExpCall) -> str | None:
         if cls.split_seg_n(call) <= 0:
             return "the row grid fills the device without a split"
         return super().refusal(call)

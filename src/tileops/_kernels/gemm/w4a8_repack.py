@@ -86,8 +86,8 @@ def _w4a8_repack_kernel(n: int, k: int) -> Callable:
 
         @T.prim_func
         def main(
-            packed_weight: T.Tensor((n, k // 2), "uint8"),  # type: ignore
-            prepacked: T.Tensor((n * k // 8,), "uint32"),  # type: ignore
+            packed_weight: T.Tensor((n, k // 2), "uint8"),
+            prepacked: T.Tensor((n * k // 8,), "uint32"),
         ) -> None:
             with T.Kernel(n // unit_rows, k // unit_k, threads=words_per_unit) as (
                 unit,
@@ -145,7 +145,7 @@ def store_scale_table(dst, scale_byte):
         dst[v] = table[v]
 
 
-def stored_scale_tables(weight: torch.Tensor) -> "torch.Tensor | None":
+def stored_scale_tables(weight: torch.Tensor) -> torch.Tensor | None:
     """The ``[K/128, table_row_count(N), 16]`` decode tables stored after the bytes of a
     ``[N, K/2]`` prepacked weight, or None when its storage holds no tables.
 
@@ -180,8 +180,8 @@ def _w4a8_table_kernel(n: int, k_groups: int, n_rows: int) -> Callable:
     def _table_func():
         @T.prim_func
         def _w4a8_tables(
-            gscale: T.Tensor((n, k_groups), "uint8"),  # type: ignore
-            tables: T.Tensor((k_groups, n_rows, W4A8_LAYOUT.table_bytes), "uint8"),  # type: ignore
+            gscale: T.Tensor((n, k_groups), "uint8"),
+            tables: T.Tensor((k_groups, n_rows, W4A8_LAYOUT.table_bytes), "uint8"),
         ) -> None:
             with T.Kernel(n_rows // rows, T.ceildiv(k_groups, groups), threads=threads) as (
                 row_block,
@@ -215,7 +215,7 @@ class W4A8RepackKernel(Kernel, W4A8RepackFwdInterface):
     supported_archs: list[int] = [90]
 
     @classmethod
-    def refusal(cls, call: W4A8RepackCall) -> "str | None":
+    def refusal(cls, call: W4A8RepackCall) -> str | None:
         n, k = call.n, call.k
         if n <= 0 or k <= 0:
             return f"repack needs positive N and K, got N={n}, K={k}"

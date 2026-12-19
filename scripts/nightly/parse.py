@@ -12,12 +12,9 @@ from benchmarks.outcomes import UNAVAILABLE_PROPERTY
 _PERF_KEYS = (
     "tileops_device_busy_ms",
     "tileops_latency_ms",
-    "tileops_gap_ms",
-    "tileops_n_kernels",
     "tileops_tflops",
     "tileops_flops",
     "tileops_bytes",
-    "tileops_bandwidth_tbs",
     "tileops_roof_key",
     "tileops_roofline_data_terms",
     "tileops_uncounted_copy_ms",
@@ -25,7 +22,6 @@ _PERF_KEYS = (
     "tileops_l2_flush",
     "tileops_device_busy_p10_ms",
     "tileops_device_busy_p90_ms",
-    "tileops_n_samples",
     "baseline_tag",
     "baseline_device_busy_ms",
     "baseline_latency_ms",
@@ -37,11 +33,6 @@ _EVIDENCE_SUFFIXES = ("_no_ratio", "_unverified")
 
 # A dtype name as a case id spells it: the id ends in its dtype cases and dtype parameters.
 _DTYPE_TOKEN = re.compile(r"bfloat16|bool|u?int\d+|float\d+(?:_[a-z0-9]+)?|complex\d+")
-# A kernel file below this share of executed lines was never constructed by any test.
-_KERNEL_BUILT_PCT = 25
-
-# Below this, one statement swings the percentage too far to read.
-_COVERAGE_MIN_STMTS = 20
 
 
 def testcase_properties(testcase: ET.Element) -> dict[str, str]:
@@ -232,14 +223,12 @@ def aggregate_model_results(results: list[dict]) -> dict[str, dict]:
 
 def aggregate_bench_results(results: list[dict]) -> dict:
     """Group bench results by Op, keeping per-config perf data."""
-    ops = defaultdict(lambda: {"module": None, "configs": []})
+    ops = defaultdict(lambda: {"configs": []})
     for r in results:
         op = r.get("op")
         if not op or r["outcome"] != "passed":
             continue
         d = ops[op]
-        if not d["module"]:
-            d["module"] = r.get("op_module")
         config_entry = {"name": r["name"]}
         config_entry |= {
             key: value
@@ -292,13 +281,16 @@ def _coverage_signals(files: list[dict]) -> dict:
     """
     kernels = [f for f in files if f["path"].startswith("kernels/")]
     pure = [f for f in files if not f["path"].startswith("kernels/")]
+    # A kernel file below this share of executed lines was never constructed by any test.
+    kernel_built_pct = 25
+    # Below this, one statement swings the percentage too far to read.
+    min_stmts = 20
 
     never_built = sorted(
         (
             f
             for f in kernels
-            if f["stmts"] >= _COVERAGE_MIN_STMTS
-            and 100 * f["covered"] / f["stmts"] < _KERNEL_BUILT_PCT
+            if f["stmts"] >= min_stmts and 100 * f["covered"] / f["stmts"] < kernel_built_pct
         ),
         key=lambda f: f["covered"] / f["stmts"],
     )
@@ -314,7 +306,7 @@ def _coverage_signals(files: list[dict]) -> dict:
         "untested_lines": sum(f["stmts"] - f["covered"] for f in pure),
         "roofline_untested": sum(f["stmts"] - f["covered"] for f in roofline),
         "roofline_worst": min(
-            (f for f in roofline if f["stmts"] >= _COVERAGE_MIN_STMTS),
+            (f for f in roofline if f["stmts"] >= min_stmts),
             key=lambda f: f["covered"] / f["stmts"],
             default=None,
         ),

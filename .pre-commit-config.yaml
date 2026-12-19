@@ -24,9 +24,6 @@ repos:
       - id: check-ast
         fail_fast: true
       - id: debug-statements
-      - id: file-contents-sorter
-        args: [--ignore-case]
-        files: ^docs/spelling_wordlist\.txt$
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.0

@@ -7,6 +7,7 @@ import torch.nn.functional as F
 
 from benchmarks import api as bench
 from benchmarks.baselines import (
+    FLA_TAG,
     FLASHINFER_TAG,
     TORCH_COMPILE_TAG,
     VLLM_TAG,
@@ -248,7 +249,7 @@ def test_gdn_fwd_bench(case) -> None:
             final = final.transpose(-1, -2).contiguous()
         return out[..., :dim].to(q.dtype), final[..., :dim, :dim].contiguous()
 
-    implementations = {"fla": fla_fn, FLASHINFER_TAG: flashinfer_fn}
+    implementations = {FLA_TAG: fla_fn, FLASHINFER_TAG: flashinfer_fn}
     if inputs[0].shape[1] == 1:
         # A decode step is checked against the FP32 recurrence; both FlashInfer
         # paths carry BF16- or FP16-grade error into the FP32 state.

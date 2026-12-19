@@ -111,11 +111,11 @@ def _hyper_connection_head_resident_kernel(
 
         @T.prim_func
         def _hyper_connection_head_resident_fwd_main(
-            hidden_states: T.Tensor[(rows, n, c), T.bfloat16],
-            hc_fn: T.Tensor[(n, n * c), T.float32],
-            hc_scale: T.Tensor[(1,), T.float32],
-            hc_base: T.Tensor[(n,), T.float32],
-            output: T.Tensor[(rows, c), T.bfloat16],
+            hidden_states: T.Tensor((rows, n, c), T.bfloat16),
+            hc_fn: T.Tensor((n, n * c), T.float32),
+            hc_scale: T.Tensor((1,), T.float32),
+            hc_base: T.Tensor((n,), T.float32),
+            output: T.Tensor((rows, c), T.bfloat16),
         ):
             # A CTA owns bt tokens; thread tid holds column vectors j * threads + tid of
             # every stream of them, loaded once for both the dots and the weighted sum.
@@ -202,11 +202,11 @@ def _hyper_connection_head_streamed_kernel(
 
         @T.prim_func
         def _hyper_connection_head_streamed_fwd_main(
-            hidden_states: T.Tensor[(rows, n * c), T.bfloat16],
-            hc_fn: T.Tensor[(n, n * c), T.float32],
-            hc_scale: T.Tensor[(1,), T.float32],
-            hc_base: T.Tensor[(n,), T.float32],
-            output: T.Tensor[(rows, c), T.bfloat16],
+            hidden_states: T.Tensor((rows, n * c), T.bfloat16),
+            hc_fn: T.Tensor((n, n * c), T.float32),
+            hc_scale: T.Tensor((1,), T.float32),
+            hc_base: T.Tensor((n,), T.float32),
+            output: T.Tensor((rows, c), T.bfloat16),
         ):
             # A CTA owns bt tokens and walks their n * c values a vector a thread, each
             # hc_fn vector serving all bt tokens; the weighted sum reads the streams again.

@@ -104,7 +104,7 @@ def _deltanet_decode_column_kernel(heads: int):
 class DeltaNetDecodeColumnKernel(Kernel, DeltaNetDecodeFwdInterface):
     """Use a four-warp column reduction for single-request BF16 Hopper decode."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"deltanet_decode_warp"})
 
     @classmethod

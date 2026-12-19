@@ -464,10 +464,10 @@ def _row_program(body, M, D, dtype, channels, affine):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, D), dtype],
-            weight: T.Tensor[(channels,), dtype],
-            bias: T.Tensor[(channels,), dtype],
-            y: T.Tensor[(M, D), dtype],
+            x: T.Tensor((M, D), dtype),
+            weight: T.Tensor((channels,), dtype),
+            bias: T.Tensor((channels,), dtype),
+            y: T.Tensor((M, D), dtype),
         ):
             body(x, weight, bias, y)
 
@@ -475,8 +475,8 @@ def _row_program(body, M, D, dtype, channels, affine):
 
     @T.prim_func
     def main_no_affine(
-        x: T.Tensor[(M, D), dtype],
-        y: T.Tensor[(M, D), dtype],
+        x: T.Tensor((M, D), dtype),
+        y: T.Tensor((M, D), dtype),
     ):
         body(x, None, None, y)
 
@@ -799,7 +799,7 @@ class GroupNormKernel(_RowNormKernel, GroupNormFwdInterface):
     """
 
     @classmethod
-    def refusal(cls, call: GroupNormCall) -> "str | None":
+    def refusal(cls, call: GroupNormCall) -> str | None:
         if not call.passes_affine:
             return "requires the affine weight and bias"
         return super().refusal(call)
@@ -833,7 +833,7 @@ class GroupNormNoAffineKernel(_RowNormKernel, GroupNormFwdInterface):
     _affine = False
 
     @classmethod
-    def refusal(cls, call: GroupNormCall) -> "str | None":
+    def refusal(cls, call: GroupNormCall) -> str | None:
         if call.passes_affine:
             return "serves a call without the affine weight and bias"
         return super().refusal(call)

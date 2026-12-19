@@ -349,10 +349,10 @@ def _dsa_decode_kernel(
 
         @T.prim_func
         def _dsa_decode_fwd_main(
-            q: T.Tensor(q_shape, dtype),  # type: ignore
-            kv: T.Tensor(kv_shape, dtype),  # type: ignore
-            indices: T.Tensor(indices_shape, indices_dtype),  # type: ignore
-            output: T.Tensor(o_shape, dtype),  # type: ignore
+            q: T.Tensor(q_shape, dtype),
+            kv: T.Tensor(kv_shape, dtype),
+            indices: T.Tensor(indices_shape, indices_dtype),
+            output: T.Tensor(o_shape, dtype),
         ) -> None:
             with T.Kernel(
                 seq_len * replicate_h,
@@ -611,10 +611,10 @@ def _dsa_decode_basic_kernel(
 
         @T.prim_func
         def _dsa_decode_basic_fwd_main(
-            q: T.Tensor(q_shape, dtype),  # type: ignore
-            kv: T.Tensor(kv_shape, dtype),  # type: ignore
-            indices: T.Tensor(indices_shape, indices_dtype),  # type: ignore
-            output: T.Tensor(o_shape, dtype),  # type: ignore
+            q: T.Tensor(q_shape, dtype),
+            kv: T.Tensor(kv_shape, dtype),
+            indices: T.Tensor(indices_shape, indices_dtype),
+            output: T.Tensor(o_shape, dtype),
         ) -> None:
             with T.Kernel(
                 seq_len * replicate_h,

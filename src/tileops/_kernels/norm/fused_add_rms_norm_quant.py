@@ -257,12 +257,12 @@ def _fused_add_rms_norm_quant_kernel(M, N, eps, dtype, quant_dtype, scale_ub, ve
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M * cluster, chunk), dtype],
-            residual: T.Tensor[(M * cluster, chunk), dtype],
-            weight: T.Tensor[(cluster, chunk), dtype],
-            q: T.Tensor[(M * cluster, chunk), quant_dtype],
-            scale: T.Tensor[(M, 1), T.float32],
-            residual_out: T.Tensor[(M * cluster, chunk), dtype],
+            x: T.Tensor((M * cluster, chunk), dtype),
+            residual: T.Tensor((M * cluster, chunk), dtype),
+            weight: T.Tensor((cluster, chunk), dtype),
+            q: T.Tensor((M * cluster, chunk), quant_dtype),
+            scale: T.Tensor((M, 1), T.float32),
+            residual_out: T.Tensor((M * cluster, chunk), dtype),
         ):
             with (
                 T.Kernel(M, threads=threads)
@@ -381,12 +381,12 @@ def _fused_add_rms_norm_quant_stream_kernel(M, N, eps, dtype, quant_dtype, scale
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            residual: T.Tensor[(M, N), dtype],
-            weight: T.Tensor[(N,), dtype],
-            q: T.Tensor[(M, N), quant_dtype],
-            scale: T.Tensor[(M, 1), T.float32],
-            residual_out: T.Tensor[(M, N), dtype],
+            x: T.Tensor((M, N), dtype),
+            residual: T.Tensor((M, N), dtype),
+            weight: T.Tensor((N,), dtype),
+            q: T.Tensor((M, N), quant_dtype),
+            scale: T.Tensor((M, 1), T.float32),
+            residual_out: T.Tensor((M, N), dtype),
         ):
             with T.Kernel(M, threads=threads) as row:
                 tx = T.get_thread_binding()
@@ -561,7 +561,7 @@ class FusedAddRMSNormPerTokenQuantKernel(_FusedAddRMSNormPerTokenQuantBase):
     """
 
     @classmethod
-    def refusal(cls, call: RMSNormQuantCall) -> "str | None":
+    def refusal(cls, call: RMSNormQuantCall) -> str | None:
         if _held_cluster(call.n, call.rows, call.arch, call.sm_count) is None:
             return f"no cluster on SM{call.arch} holds a row of {call.n} in registers"
         return super().refusal(call)
@@ -628,7 +628,7 @@ class FusedAddRMSNormPerTokenQuantStreamKernel(_FusedAddRMSNormPerTokenQuantBase
     """
 
     @classmethod
-    def refusal(cls, call: RMSNormQuantCall) -> "str | None":
+    def refusal(cls, call: RMSNormQuantCall) -> str | None:
         if _held_cluster(call.n, call.rows, call.arch, call.sm_count) is not None:
             return f"a row of {call.n} fits the registers of a CTA or a cluster on SM{call.arch}"
         return super().refusal(call)

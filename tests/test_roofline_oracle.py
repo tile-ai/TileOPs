@@ -1711,13 +1711,6 @@ HAND_WRITTEN = {
 }
 
 
-def _entries() -> list[str]:
-    """Every entry: a spec-only one is recounted from its signature, needing no implementation."""
-    from tileops.manifest import load_manifest
-
-    return sorted(load_manifest())
-
-
 def _draws_metadata(op_name: str) -> bool:
     """Whether an entry generates some metadata tensor at random."""
     from tileops.manifest import load_manifest
@@ -1757,9 +1750,11 @@ class TestCoverageLevels:
         side the signature settles off its `bytes`. Where the binder recounts the op, the
         total and the read half both have to agree."""
         from tests.roofline_binder import manifest_cases
+        from tileops.manifest import load_manifest
 
         checked = 0
-        for op_name in _entries():
+        # Every entry: a spec-only one is recounted from its signature, needing no implementation.
+        for op_name in sorted(load_manifest()):
             if op_name in HAND_WRITTEN:
                 continue
             for label, dtype, op, oracle, reads in manifest_cases(op_name):

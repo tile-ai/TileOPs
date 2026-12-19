@@ -558,7 +558,6 @@ def test_nsa_topk_varlen_op(
 @pytest.mark.smoke
 def test_nsa_topk_reference_keeps_fp32_dot_products() -> None:
     """Promoting a rounded half matmul is too late to rank close candidates."""
-    torch.manual_seed(1235)
     workload = NSATopKWorkload(1, 512, 32, 64, 16, 1.0, 16, 32, torch.float16)
     q, k, *metadata = workload.gen_inputs()
     assert torch.equal(

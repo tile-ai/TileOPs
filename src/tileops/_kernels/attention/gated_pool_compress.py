@@ -589,7 +589,7 @@ def _gated_pool_compress_kernel(
                     score_state[slot, q % SPAN, h * dim + col + e] = l_wsc[h * vec + e]
 
         kv_param, score_param = (
-            T.Tensor[(t_q, WIDTH), in_dtype]
+            T.Tensor((t_q, WIDTH), in_dtype)
             if stride is None
             else T.StridedTensor[(t_q, WIDTH), (stride, 1), in_dtype]
             for stride in (kv_stride, score_stride)
@@ -599,14 +599,14 @@ def _gated_pool_compress_kernel(
         def gated_pool_compress_main(
             kv: kv_param,
             score: score_param,
-            ape: T.Tensor[(ratio, WIDTH), in_dtype],
-            kv_state: T.Tensor[(n_slots, SPAN, WIDTH), T.float32],
-            score_state: T.Tensor[(n_slots, SPAN, WIDTH), T.float32],
-            cu_seqlens: T.Tensor[(n_req + 1,), T.int32],
-            start_pos: T.Tensor[(n_req,), T.int32],
-            state_slots: T.Tensor[(n_req,), T.int32],
-            entries: T.Tensor[(t_q, dim), T.bfloat16],
-            valid: T.Tensor[(t_q,), T.bool],
+            ape: T.Tensor((ratio, WIDTH), in_dtype),
+            kv_state: T.Tensor((n_slots, SPAN, WIDTH), T.float32),
+            score_state: T.Tensor((n_slots, SPAN, WIDTH), T.float32),
+            cu_seqlens: T.Tensor((n_req + 1,), T.int32),
+            start_pos: T.Tensor((n_req,), T.int32),
+            state_slots: T.Tensor((n_req,), T.int32),
+            entries: T.Tensor((t_q, dim), T.bfloat16),
+            valid: T.Tensor((t_q,), T.bool),
         ):
             # Blocks 0 .. N * CHUNKS - 1 each own a request's windows that read its ring, a
             # chunk of their channels, and then write those channels of the ring (a later
@@ -1113,7 +1113,7 @@ class GatedPoolCompressKernel(Kernel, GatedPoolCompressFwdInterface):
         )
 
     @staticmethod
-    def _row_stride(t: torch.Tensor) -> "int | None":
+    def _row_stride(t: torch.Tensor) -> int | None:
         """The row stride the program declares for *t*, ``None`` for contiguous rows."""
         return None if t.is_contiguous() else t.stride(0)
 
@@ -1138,8 +1138,8 @@ class GatedPoolCompressKernel(Kernel, GatedPoolCompressFwdInterface):
         cfg: dict,
         one_token: bool,
         long_warps: int,
-        kv_stride: "int | None",
-        score_stride: "int | None",
+        kv_stride: int | None,
+        score_stride: int | None,
     ):
         """The program for ``_program_facts`` over ``kv`` and ``score`` rows of the strides
         ``_row_stride`` declares; the kernel takes no configuration."""

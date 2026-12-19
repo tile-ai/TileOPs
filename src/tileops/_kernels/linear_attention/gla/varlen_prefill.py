@@ -498,7 +498,7 @@ class _GLAVarlenPrefillKernel(StateInput, Kernel, GLAFwdInterface):
     its launches in ``_programs``.
     """
 
-    supported_archs = [80, 89, 90]
+    supported_archs: list[int] = [80, 89, 90]
 
     @classmethod
     def _partitions(cls, dim_k: int, dim_v: int) -> tuple[int, int]:

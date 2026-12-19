@@ -366,7 +366,7 @@ class MHADecodePagedWSKernel(Kernel, MHAPagedDecodeFwdInterface):
     _MAX_MULTI_QUERY_MACS = 2**27
 
     @classmethod
-    def refusal(cls, call: AttentionCall) -> "str | None":
+    def refusal(cls, call: AttentionCall) -> str | None:
         """A 16-bit call without softcap or window, a head dim a warp spans, a page some
         tile height divides, and several query rows only below the work bound."""
         macs = call.batch * call.heads * call.max_seqlen_q * call.seqlen_kv * call.dim

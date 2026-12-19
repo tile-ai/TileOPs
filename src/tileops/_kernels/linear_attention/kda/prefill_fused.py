@@ -23,7 +23,7 @@ class KDAFusedPrefillFwdKernel(Kernel, KDAFwdInterface):
     memory. The launch is one block per (sequence, value head).
     """
 
-    supported_archs = [89, 90]
+    supported_archs: list[int] = [89, 90]
     preferred_over = frozenset({"kda_chunk_prefill"})
 
     @classmethod

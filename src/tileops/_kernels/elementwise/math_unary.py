@@ -106,7 +106,7 @@ class ReciprocalFwdKernel(FloatUnaryKernel, ReciprocalFwdInterface):
     REGISTER_COPY_NUM_PER_THREAD = QUOTIENT_NUM_PER_THREAD
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         return None if call.dtype in INT_DTYPES else super().refusal(call)
 
     @classmethod
@@ -229,7 +229,7 @@ class RoundFwdKernel(FloatUnaryKernel, RoundFwdInterface):
     ``hnearbyint``."""
 
     @classmethod
-    def refusal(cls, call: RoundCall) -> "str | None":
+    def refusal(cls, call: RoundCall) -> str | None:
         if call.decimals != 0:
             return f"rounds to whole numbers, not {call.decimals} decimal places"
         return super().refusal(call)
@@ -322,7 +322,7 @@ class IntIdentityFwdKernel(TorchFallbackKernel, UnaryElementwiseFwdInterface, Ro
     handler = staticmethod(torch.Tensor.clone)
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         if getattr(call, "decimals", 0) != 0:
             return f"leaves whole numbers alone, which {call.decimals} decimal places do not"
         return super().refusal(call)
@@ -334,7 +334,7 @@ class RoundDecimalsFwdKernel(Kernel, RoundFwdInterface):
     SUPPORTED_DTYPES = FLOAT_DTYPES + INT_DTYPES
 
     @classmethod
-    def refusal(cls, call: RoundCall) -> "str | None":
+    def refusal(cls, call: RoundCall) -> str | None:
         if call.decimals == 0:
             return "rounds to a non-zero number of decimal places"
         return dtype_refusal(cls.SUPPORTED_DTYPES, call.dtype) or super().refusal(call)

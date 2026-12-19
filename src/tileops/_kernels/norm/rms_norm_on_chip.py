@@ -57,9 +57,9 @@ def _rms_norm_on_chip_kernel(M, N, eps, dtype, has_weight, cluster, held_vectors
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M * cluster, chunk), dtype],
-            weight: T.Tensor[(cluster if has_weight else 1, chunk if has_weight else 1), dtype],
-            y: T.Tensor[(M * cluster, chunk), dtype],
+            x: T.Tensor((M * cluster, chunk), dtype),
+            weight: T.Tensor((cluster if has_weight else 1, chunk if has_weight else 1), dtype),
+            y: T.Tensor((M * cluster, chunk), dtype),
         ):
             with T.ClusterKernel(M * cluster, threads=threads, cluster_dims=cluster) as cta:
                 tx = T.get_thread_binding()
@@ -167,7 +167,7 @@ class RMSNormOnChipKernel(Kernel, RMSNormFwdInterface):
     CTAs can, at most a portable cluster wide.
     """
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"rms_norm_streaming", "rms_norm_two_pass"})
 
     @classmethod
@@ -201,7 +201,7 @@ class RMSNormOnChipKernel(Kernel, RMSNormFwdInterface):
         return None
 
     @classmethod
-    def refusal(cls, call: RMSNormCall) -> "str | None":
+    def refusal(cls, call: RMSNormCall) -> str | None:
         if (reason := whole_row_scale_refusal(call)) is not None:
             return reason
         if cls._plan(call.n, call.dtype, call.smem_budget) is None:

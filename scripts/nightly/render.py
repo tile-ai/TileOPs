@@ -2,11 +2,14 @@
 
 from datetime import datetime
 
-from scripts.nightly.history import BASELINE_RATIO_ALERT, _unverified_count, baseline_standing
+from scripts.nightly.history import (
+    BASELINE_RATIO_ALERT,
+    HISTORY_RETENTION_DAYS,
+    _unverified_count,
+    baseline_standing,
+)
 from scripts.nightly.parse import _coverage_signals
 from scripts.nightly.window import _delta, _get_gpu_name, _ops_verified, git_commit
-
-BASELINE_ALERT_WORST_N = 10  # alerts shown open; the rest collapse
 
 # ── Emoji constants ───────────────────────────────────────────────────────
 _PASS = "\u2705"  # ✅
@@ -20,12 +23,6 @@ _NEW = "\U0001f195"  # 🆕
 _GREEN = "\U0001f7e2"  # 🟢
 _UP = "\u2191"  # ↑
 _DOWN = "\u2193"  # ↓
-
-# Unattributed failures listed before the table says how many it left out. The
-# attributed table above caps its per-op test names at three for the same reason.
-_UNATTRIBUTED_SHOWN = 10
-
-_COVERAGE_WORST_N = 15  # rows in the least-covered file list
 
 
 def _table_cell(text: str) -> str:
@@ -171,6 +168,7 @@ def generate_report(
     throughput: dict[str, dict] | None = None,
 ) -> str:
     """Generate markdown report."""
+    window = f"{HISTORY_RETENTION_DAYS}-day"
     lines = []
     commit = git_commit()
     gpu = _get_gpu_name()
@@ -254,7 +252,7 @@ def generate_report(
         )
     lines.append(f"| **Benchmarked Ops** | {n_bench_ops} |")
     lines.append(f"| **Benchmark Failures** | {bench_fail_icon} |")
-    lines.append(f"| **Regressions** (vs 14-day median) | {reg_icon} |")
+    lines.append(f"| **Regressions** (vs {window} median) | {reg_icon} |")
     lines.append(f"| **Baseline Alerts** (< {BASELINE_RATIO_ALERT:.0%}) | {alert_icon} |")
     # The total is stated because it is not the workload count above it: a workload is
     # benchmarked once per dtype it declares.
@@ -278,11 +276,11 @@ def generate_report(
         )
         lines.append(f"| **Roofline anomalies** | {sol_icon} |")
     if improvements:
-        lines.append(f"| **Improvements** (vs 14-day best) | {_PARTY} {len(improvements)} |")
+        lines.append(f"| **Improvements** (vs {window} best) | {_PARTY} {len(improvements)} |")
     if new_ops:
         n_ops = len({r["op"] for r in new_ops})
         lines.append(
-            f"| **New ops** (no 14-day history) | {_NEW} {n_ops} ops · {len(new_ops)} rows |"
+            f"| **New ops** (no {window} history) | {_NEW} {n_ops} ops · {len(new_ops)} rows |"
         )
     if previous_run_shifts:
         lines.append(f"| **Moved since previous run** | {_BLUE} {len(previous_run_shifts)} |")
@@ -373,15 +371,18 @@ def generate_report(
     # behind it: the reader sees N failed and a table that does not hold N rows.
     unattributed = [r for r in (test_results or []) if r["outcome"] == "failed" and not r.get("op")]
     if unattributed:
+        # Rows listed before the table says how many it left out. The attributed table
+        # above caps its per-op test names at three for the same reason.
+        shown = 10
         lines.append(f"## {_FAIL} Test Failures (no op attributed)")
         lines.append("")
         lines.append("| Test | Message |")
         lines.append("|:-----|:--------|")
-        for r in sorted(unattributed, key=lambda r: r["nodeid"])[:_UNATTRIBUTED_SHOWN]:
+        for r in sorted(unattributed, key=lambda r: r["nodeid"])[:shown]:
             message = _table_cell(r.get("failure_message") or "")
             lines.append(f"| `{r['nodeid']}` | {message} |")
-        if len(unattributed) > _UNATTRIBUTED_SHOWN:
-            lines.append(f"| ... | (+{len(unattributed) - _UNATTRIBUTED_SHOWN} more) |")
+        if len(unattributed) > shown:
+            lines.append(f"| ... | (+{len(unattributed) - shown} more) |")
         lines.append("")
 
     # ── Benchmark Failures (only if any) ─────────────────────────────────
@@ -397,7 +398,7 @@ def generate_report(
     # ── Movement tables ───────────────────────────────────────────────────
     if regressions:
         lines += _shift_table(
-            f"## {_WARN} Performance Regressions (vs 14-day median)",
+            f"## {_WARN} Performance Regressions (vs {window} median)",
             "Median",
             regressions,
             lambda x: -x["delta_pct"],
@@ -405,14 +406,14 @@ def generate_report(
         )
     if improvements:
         lines += _shift_table(
-            f"## {_PARTY} Performance Improvements (vs 14-day best)",
+            f"## {_PARTY} Performance Improvements (vs {window} best)",
             "Prev Best",
             improvements,
             lambda x: x["delta_pct"],
             "{:.1f}%",
         )
     if new_ops:
-        lines.append(f"## {_NEW} New Ops (no 14-day history)")
+        lines.append(f"## {_NEW} New Ops (no {window} history)")
         lines.append("")
         lines.append("| Op | Config | Current (ms) | TFLOPS |")
         lines.append("|:---|:-------|-----------:|-------:|")
@@ -429,7 +430,7 @@ def generate_report(
             "{:+.1f}%",
             note=(
                 "> Moves against the most recent reading. A row restored to its"
-                " old level appears only here: returning is not a new 14-day record."
+                f" old level appears only here: returning is not a new {window} record."
             ),
         )
 
@@ -461,7 +462,8 @@ def generate_report(
         )
         lines.append("")
         ranked = sorted(baseline_alerts, key=lambda x: x.get("ratio", 1))
-        worst, rest = ranked[:BASELINE_ALERT_WORST_N], ranked[BASELINE_ALERT_WORST_N:]
+        # The ten worst alerts are shown open; the rest collapse.
+        worst, rest = ranked[:10], ranked[10:]
         lines.extend(_alert_rows(worst))
         if rest:
             lines.append("<details>")
@@ -482,7 +484,7 @@ def _pct(hit: int, total: int) -> str:
     return f"{100 * hit / total:.1f}%" if total else "-"
 
 
-def _coverage_section(signals: dict, worst_n: int = _COVERAGE_WORST_N) -> list[str]:
+def _coverage_section(signals: dict) -> list[str]:
     """Three explicit signals, each with what it means and what to do about it."""
     s = signals
     lines = ["## Coverage", ""]
@@ -523,6 +525,7 @@ def _coverage_section(signals: dict, worst_n: int = _COVERAGE_WORST_N) -> list[s
         lines.append("")
 
     if s["untested"]:
+        worst_n = 15
         lines.append("<details>")
         lines.append(f"<summary>Untested pure Python, worst {worst_n} files</summary>")
         lines.append("")

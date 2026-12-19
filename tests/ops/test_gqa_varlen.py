@@ -12,6 +12,7 @@ from tileops._perf.formulas import visible_scores
 from tileops.attention import GQAVarlenFwdOp
 from tileops.backend import OpNotAvailableError
 from workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
+from workloads.device import run_device
 
 
 def _padded(inputs: tuple) -> tuple:
@@ -223,9 +224,8 @@ class GQAVarlenFwdFixture(FixtureBase):
                     marks=pytest.mark.full,
                     id="2-seqlens_q14-seqlens_k14-8-2-64-True-0--1-dtype14",
                 ),  # wl=0
-                # Regression: a window at D=256 reached the sliding-window kernel, whose
-                # tiles need 394240 bytes of shared memory, and failed at launch; the
-                # general kernel serves it
+                # A window at D=256: the sliding-window kernel's tiles pass a block's
+                # shared memory, so the general kernel serves it
                 pytest.param(
                     2,
                     [300, 129],
@@ -1075,9 +1075,9 @@ def test_varlen_selects_the_packed_program_for_groups_dividing_a_warpgroup(
 ) -> None:
     """On SM90 a call whose group divides a warpgroup's 64 rows runs the program that packs a
     KV head's group into its tiles; other calls keep one head a tile."""
-    q = torch.empty(sum(q_lens), heads, 128, device="cuda", dtype=torch.bfloat16)
-    k = torch.empty(keys, heads_kv, 128, device="cuda", dtype=torch.bfloat16)
-    cu = torch.zeros(len(q_lens) + 1, device="cuda", dtype=torch.int32)
+    q = torch.empty(sum(q_lens), heads, 128, device=run_device(), dtype=torch.bfloat16)
+    k = torch.empty(keys, heads_kv, 128, device=run_device(), dtype=torch.bfloat16)
+    cu = torch.zeros(len(q_lens) + 1, device=run_device(), dtype=torch.int32)
     op = GQAVarlenFwdOp(is_causal=True)
     call = op._varlen_call((q, k, k, cu, cu, *([None] * 6)))
     assert op.key_for("gqa_varlen", call) == key

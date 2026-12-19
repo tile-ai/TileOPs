@@ -208,7 +208,7 @@ class ReduceFoldKernel(
     _UNROLL = 16
 
     @classmethod
-    def refusal(cls, call: ReduceCall) -> "str | None":
+    def refusal(cls, call: ReduceCall) -> str | None:
         segment = cls.edge_plan(call)[2] if cls.reduces_edge_axes(call) else call.n
         if segment * call.dtype.itemsize % VECTOR_ACCESS_BYTES:
             return f"requires a row of whole {VECTOR_ACCESS_BYTES}-byte vectors"
@@ -360,7 +360,7 @@ class ReduceLeadingKernel(ReduceKernelBase, ReduceFwdInterface, ProdFwdInterface
     preferred_over = frozenset({"reduce_fold"})
 
     @classmethod
-    def refusal(cls, call: ReduceCall) -> "str | None":
+    def refusal(cls, call: ReduceCall) -> str | None:
         if not 0 < len(call.axes) < len(call.shape) or call.axes != tuple(range(len(call.axes))):
             return "serves a reduction over leading axes that keeps at least one"
         return super().refusal(call)
@@ -395,7 +395,7 @@ class ReduceMiddleMeanKernel(ReduceKernelBase, ReduceFwdInterface):
     _VECTOR_WIDTH = 4
 
     @classmethod
-    def refusal(cls, call: ReduceCall) -> "str | None":
+    def refusal(cls, call: ReduceCall) -> str | None:
         if call.op_kind != "mean" or call.n not in (2, 4):
             return "requires a mean of two or four elements"
         if call.dtype != torch.bfloat16 or call.out_dtype not in (None, torch.bfloat16):
@@ -427,13 +427,13 @@ class EdgeReduceKernelBase(ReduceKernelBase):
     """
 
     @classmethod
-    def refusal(cls, call: ReduceCall) -> "str | None":
+    def refusal(cls, call: ReduceCall) -> str | None:
         if not cls.reduces_edge_axes(call):
             return "serves a reduced prefix and suffix around kept axes"
         return cls._edge_refusal(call) or super().refusal(call)
 
     @classmethod
-    def _edge_refusal(cls, call: ReduceCall) -> "str | None":
+    def _edge_refusal(cls, call: ReduceCall) -> str | None:
         """Why this implementation declines an edge-axis *call*, or None."""
         if ReduceFoldKernel.holds_edge_row_in_flight(call):
             return "leaves a row ReduceFoldKernel holds in flight to its one launch"
@@ -514,7 +514,7 @@ class WelfordEdgeKernel(EdgeReduceKernelBase, VarianceFwdInterface, VarMeanFwdIn
     """
 
     @classmethod
-    def _edge_refusal(cls, call: ReduceCall) -> "str | None":
+    def _edge_refusal(cls, call: ReduceCall) -> str | None:
         # The merge folds counts in fp32, whose weights drift past its integer range.
         if call.n > FP32_EXACT_INT_LIMIT:
             return f"folds counts in float32, exact up to {FP32_EXACT_INT_LIMIT}"
@@ -558,8 +558,8 @@ def _middle_mean_kernel(outer, rows, inner, width):
     def _func():
         @T.prim_func
         def main(
-            x: T.Tensor[(outer, rows, inner), dtype],
-            out: T.Tensor[(outer, inner), dtype],
+            x: T.Tensor((outer, rows, inner), dtype),
+            out: T.Tensor((outer, inner), dtype),
         ):
             with T.Kernel(outer * tiles, threads=threads) as pid:
                 batch = pid // tiles
@@ -648,8 +648,8 @@ def _simple_reduce_kernel(M, N, op_kind, dtype, out_dtype):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            out: T.Tensor[(M,), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            out: T.Tensor((M,), out_dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 shared_buf = T.alloc_shared((block_m, N_padded), dtype)
@@ -689,8 +689,8 @@ def _simple_reduce_kernel_tiled(M, N, op_kind, dtype, tile_n, out_dtype):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            out: T.Tensor[(M,), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            out: T.Tensor((M,), out_dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 shared_buf = T.alloc_shared((block_m, tile_n), dtype)
@@ -806,8 +806,8 @@ def _extrema_rows_kernel(M, N, op_kind, dtype, out_dtype, tile_n):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            out: T.Tensor[(M,), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            out: T.Tensor((M,), out_dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 tx = T.get_thread_binding()
@@ -863,8 +863,8 @@ def _prod_reduce_kernel(
     def _func():
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            out: T.Tensor[(M,), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            out: T.Tensor((M,), out_dtype),
         ):
             with T.Kernel(M, threads=threads) as row:
                 tx = T.get_thread_binding()
@@ -921,9 +921,9 @@ def _welford_program(M, N, op_kind, correction, dtype, block_m, threads, moments
 
         @T.prim_func
         def pair(
-            x: T.Tensor[(M, N), dtype],
-            out_var: T.Tensor[(M,), out_dtype],
-            out_mean: T.Tensor[(M,), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            out_var: T.Tensor((M,), out_dtype),
+            out_mean: T.Tensor((M,), out_dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 mean_val = T.alloc_fragment((block_m,), "float32")
@@ -947,8 +947,8 @@ def _welford_program(M, N, op_kind, correction, dtype, block_m, threads, moments
 
     @T.prim_func
     def single(
-        x: T.Tensor[(M, N), dtype],
-        out: T.Tensor[(M,), dtype],
+        x: T.Tensor((M, N), dtype),
+        out: T.Tensor((M,), dtype),
     ):
         with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
             mean_val = T.alloc_fragment((block_m,), "float32")
@@ -1067,10 +1067,10 @@ def _welford_merge_kernel(A, B, op_kind, correction, count_per, out_dtype, threa
     def _func():
         @T.prim_func
         def main(
-            mean_in: T.Tensor[(A, B), "float32"],  # noqa: F821
-            m2_in: T.Tensor[(A, B), "float32"],  # noqa: F821
-            out_stat: T.Tensor[(B,), out_dtype],
-            out_mean: T.Tensor[(B,), out_dtype],
+            mean_in: T.Tensor((A, B), "float32"),
+            m2_in: T.Tensor((A, B), "float32"),
+            out_stat: T.Tensor((B,), out_dtype),
+            out_mean: T.Tensor((B,), out_dtype),
         ):
             with T.Kernel(T.ceildiv(B, threads), threads=threads) as pid_b:
                 tx = T.get_thread_binding()

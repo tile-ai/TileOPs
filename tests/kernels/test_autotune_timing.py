@@ -22,7 +22,6 @@ from tileops._utils import cupti
 from workloads.device import run_device
 
 _EXTENT = 1 << 20
-_BLOCK = 256
 # Above any candidate's real kernel time; a candidate's inverted reading is this less it.
 _CEILING_NS = 10_000_000
 
@@ -34,7 +33,7 @@ _CUDA_TARGET = {"kind": "cuda", "arch": "sm_90"}  # lint: device-literal allow: 
 
 def _accumulating_builder(target: "str | dict" = "auto"):
     """A program whose kernel takes longer the more ``loops`` it runs."""
-    extent, block = _EXTENT, _BLOCK
+    extent, block = _EXTENT, 256
 
     @tilelang.jit(out_idx=[1], target=target)
     def program(loops: int = 1):

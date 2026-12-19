@@ -264,12 +264,12 @@ def _moe_grouped_gemm_fp8_kernel(
 
         @T.prim_func
         def _moe_grouped_gemm_fp8_main(
-            A: T.Tensor((*rows_shape, k), ab_dtype),  # type: ignore
-            A_scale: T.Tensor((*rows_shape, scale_k), "float32"),  # type: ignore
-            B: T.Tensor((num_groups, n, k), ab_dtype),  # type: ignore
-            B_scale: T.Tensor((num_groups, last_scale_b_row + 1, scale_k), "float32"),  # type: ignore
-            layout: T.Tensor((m,) if metadata_kind == "per_row" else (num_groups,), "int32"),  # type: ignore
-            C: T.Tensor((*rows_shape, n), cd_dtype),  # type: ignore
+            A: T.Tensor((*rows_shape, k), ab_dtype),
+            A_scale: T.Tensor((*rows_shape, scale_k), "float32"),
+            B: T.Tensor((num_groups, n, k), ab_dtype),
+            B_scale: T.Tensor((num_groups, last_scale_b_row + 1, scale_k), "float32"),
+            layout: T.Tensor((m,) if metadata_kind == "per_row" else (num_groups,), "int32"),
+            C: T.Tensor((*rows_shape, n), cd_dtype),
         ) -> None:
             with T.Kernel(num_sms, threads=math_threads + WARPGROUP_THREADS) as (pid,):
                 a_shared = T.alloc_shared((num_stages, block_m, block_k), ab_dtype)

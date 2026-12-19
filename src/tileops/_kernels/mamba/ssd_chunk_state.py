@@ -53,11 +53,11 @@ def _ssd_chunk_state_fwd_kernel(
     ):
         @T.prim_func
         def main(
-            x: T.Tensor((B, S, H, P), dtype),  # type: ignore
-            Bmat: T.Tensor((B, S, G, N), dtype),  # type: ignore
-            dt: T.Tensor((B, H, C, Q), dtype),  # type: ignore
-            dA_cumsum: T.Tensor((B, H, C, Q), accum_dtype),  # type: ignore
-            out: T.Tensor((B, C, H, P, N), accum_dtype),  # type: ignore
+            x: T.Tensor((B, S, H, P), dtype),
+            Bmat: T.Tensor((B, S, G, N), dtype),
+            dt: T.Tensor((B, H, C, Q), dtype),
+            dA_cumsum: T.Tensor((B, H, C, Q), accum_dtype),
+            out: T.Tensor((B, C, H, P, N), accum_dtype),
         ):
             with T.Kernel(
                 B * H * C,

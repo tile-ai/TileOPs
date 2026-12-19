@@ -87,8 +87,8 @@ class _MaxPoolFwdOpBase(_WindowPoolFwdOpBase):
         """
         return self._pool(input)
 
-    def _window_fields(self, ndim: int) -> dict[str, object]:
-        return {"dilation": per_axis_values(self.dilation, ndim), "ceil_mode": self.ceil_mode}
+    def _window_fields(self) -> dict[str, object]:
+        return {"dilation": per_axis_values(self.dilation, self.ndim), "ceil_mode": self.ceil_mode}
 
 
 class _MaxPoolIndicesFwdOpBase(_MaxPoolFwdOpBase):

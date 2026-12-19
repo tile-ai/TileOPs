@@ -15,16 +15,6 @@ from benchmarks.baselines import (
 from tileops.sampling import ChainSpeculativeSamplingFwdOp
 
 
-def _accepted_lengths(result, num_draft: int) -> torch.Tensor:
-    """The accepted prefix length of each row of an ``[B, N + 1]`` output padded after the draw.
-
-    Each implementation returns that tensor first and its own extra counts after it; the
-    padding is the only mark of where the chain stopped that all of them carry.
-    """
-    tokens = result[0] if isinstance(result, tuple) else result
-    return (tokens >= 0).sum(-1).clamp(max=num_draft + 1) - 1
-
-
 @pytest.mark.parametrize("case", bench.cases(ChainSpeculativeSamplingFwdOp))
 def test_chain_speculative_sampling_bench(case) -> None:
     op = ChainSpeculativeSamplingFwdOp(**case.arguments)
@@ -33,8 +23,10 @@ def test_chain_speculative_sampling_bench(case) -> None:
     flashinfer_chain = flashinfer_op("sampling.chain_speculative_sampling")
 
     def flashinfer_verify(draft, draft_ids, target, seed, offset):
-        result = flashinfer_chain(draft, draft_ids, target, seed=seed, offset=offset)
-        return result[0], _accepted_lengths(result, draft.shape[1]).to(torch.int32)
+        tokens = flashinfer_chain(draft, draft_ids, target, seed=seed, offset=offset)[0]
+        # The ``[B, N + 1]`` output is padded after the draw, which marks where the chain stopped.
+        accepted = (tokens >= 0).sum(-1).clamp(max=draft.shape[1] + 1) - 1
+        return tokens, accepted.to(torch.int32)
 
     implementations[FLASHINFER_TAG] = flashinfer_verify
     rejection_sample = vllm_op(

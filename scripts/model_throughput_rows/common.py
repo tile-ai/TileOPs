@@ -82,6 +82,16 @@ def check_finite(logits: Sequence[torch.Tensor]) -> None:
         raise ValueError("the random-weight run produced non-finite logits")
 
 
+def layer_by_layer_row(prefill: dict[int, float], decode: float, total: int) -> dict:
+    """The row of a layer-by-layer run: tokens/s of each prefill length from its seconds, and
+    of one decode step after ``total`` tokens from its seconds."""
+    return {
+        "run": "layer by layer",
+        "prefill_tokens_per_s": {str(n): n / s for n, s in prefill.items()},
+        "decode_tokens_per_s": {str(total): 1 / decode},
+    }
+
+
 def sample_layer(sample: dict[str, torch.Tensor], j: int, device: torch.device) -> dict:
     """Layer ``j``'s tensors of ``sample`` on ``device``, named relative to ``layers.<j>.``."""
     key = f"layers.{j}."

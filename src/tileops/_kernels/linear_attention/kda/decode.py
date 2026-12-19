@@ -19,7 +19,7 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
     slots of a state pool; with ``num_accepted_tokens``, each sequence's tokens in turn,
     equal-length or packed, a slot a token."""
 
-    supported_archs = [80, 89, 90]
+    supported_archs: list[int] = [80, 89, 90]
 
     @classmethod
     def refusal(cls, call: KDACall) -> str | None:

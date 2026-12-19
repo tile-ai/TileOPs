@@ -631,18 +631,18 @@ def _gemm_w4a8_decode_kernel(
 
         @T.prim_func
         def main(
-            act: T.Tensor((m, k), "float8_e4m3"),  # type: ignore
+            act: T.Tensor((m, k), "float8_e4m3"),
             wfull: T.Tensor(
                 (max(full_blocks, 1), k_slices * units_per_block, unit_words), "uint64"
-            ),  # type: ignore
-            wtail: T.Tensor((max(compact_units, 1) * k_slices, unit_words), "uint64"),  # type: ignore
-            gs: T.Tensor((n, k_groups), "uint8"),  # type: ignore
-            ch: T.Tensor((n,), "float32"),  # type: ignore
-            asc: T.Tensor((m,), "float32"),  # type: ignore
-            xs: T.Tensor((num_ctas * unit_warpgroups * slot,), "float32"),  # type: ignore
-            xf: T.Tensor((num_ctas * unit_warpgroups,), "int32"),  # type: ignore
-            ws: T.Tensor((ws_floats,), "float32"),  # type: ignore
-            out: T.Tensor((m, n), "bfloat16"),  # type: ignore
+            ),
+            wtail: T.Tensor((max(compact_units, 1) * k_slices, unit_words), "uint64"),
+            gs: T.Tensor((n, k_groups), "uint8"),
+            ch: T.Tensor((n,), "float32"),
+            asc: T.Tensor((m,), "float32"),
+            xs: T.Tensor((num_ctas * unit_warpgroups * slot,), "float32"),
+            xf: T.Tensor((num_ctas * unit_warpgroups,), "int32"),
+            ws: T.Tensor((ws_floats,), "float32"),
+            out: T.Tensor((m, n), "bfloat16"),
         ):
             with T.Kernel(num_ctas, threads=threads) as cid:
                 aring = T.alloc_shared(

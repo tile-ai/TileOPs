@@ -112,7 +112,7 @@ def silu_and_mul(gate, value, dtype, limit):
     return _wide_silu(g, dtype, quartered_fdiv) * u
 
 
-def _approximate_refusal(call, approximate: str, form: str) -> "str | None":
+def _approximate_refusal(call, approximate: str, form: str) -> str | None:
     """The refusal of a GELU kernel that evaluates *form*, the ``approximate`` it names."""
     if call.approximate != approximate:
         return f"evaluates {form}, not approximate={call.approximate!r}"

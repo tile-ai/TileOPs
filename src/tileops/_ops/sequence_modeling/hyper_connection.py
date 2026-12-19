@@ -1,4 +1,4 @@
-"""Manifold hyper-connection operators (L2 Op layer).
+"""Manifold hyper-connection operators.
 
 Provides:
   - HyperConnectionHeadFwdOp: output = sum_i pre_i * hidden_states[i], pre from the streams'

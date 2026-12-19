@@ -127,9 +127,9 @@ def _fp8_quant_kernel(
 
         @T.prim_func
         def _fp8_quant_fwd_main(
-            input_tensor: T.Tensor[(rows, group_size), in_dtype],
-            scale_tensor: T.Tensor[(rows,), scale_dtype],
-            output_tensor: T.Tensor[(rows, group_size), out_dtype],
+            input_tensor: T.Tensor((rows, group_size), in_dtype),
+            scale_tensor: T.Tensor((rows,), scale_dtype),
+            output_tensor: T.Tensor((rows, group_size), out_dtype),
         ):
             with T.Kernel(T.ceildiv(rows, block_m), threads=threads) as pid_m:
                 input_local = T.alloc_fragment((block_m, group_size), in_dtype)

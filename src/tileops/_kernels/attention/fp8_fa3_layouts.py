@@ -25,7 +25,7 @@ __all__ = [
     "make_fa3_stage_output",
 ]
 
-# The register maps here are fixed to a 224-key, 128-channel tile; the helpers take no other.
+# The register maps here are fixed to a 224-key, 128-channel tile; the fa3_* functions take no other.
 
 
 def fa3_acc_fragment(cols: int, thread_offset: int) -> tilelang.layout.Fragment:

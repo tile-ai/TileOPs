@@ -61,7 +61,7 @@ RUN uv pip install pytest pytest-xdist ruff pytest-timeout pytest-cov py-spy
 # FA2 builds from it too: every 2.8.3 release compiles as C++17, which torch 2.14 rejects.
 # Only csrc/cutlass: --recursive also pulls AMD composable_kernel, unused at sm_90 and slow.
 ARG FLASH_ATTENTION_GIT_SHA=616b0e8abab13b87b01525b3916d5a863ab02ae0
-# Fatal, unlike the bench baselines below: eleven attention benchmarks name `fa3` and
+# Fatal, unlike the bench baselines below: the attention benchmarks name `fa3` and
 # lose the column without it. Imported here because a returned 0 has meant an installed
 # wrapper with no compiled extension behind it.
 RUN set -e; \

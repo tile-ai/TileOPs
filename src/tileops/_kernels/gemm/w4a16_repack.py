@@ -25,8 +25,8 @@ def _w4a16_repack_kernel(n: int, packed_k: int) -> Callable:
     def build(block_n: int = 64, threads: int = 128) -> Callable:
         @T.prim_func
         def main(
-            packed_weight: T.Tensor((n, packed_k), "uint8"),  # type: ignore
-            prepacked: T.Tensor((n, packed_k // 4), "uint32"),  # type: ignore
+            packed_weight: T.Tensor((n, packed_k), "uint8"),
+            prepacked: T.Tensor((n, packed_k // 4), "uint32"),
         ) -> None:
             with T.Kernel(T.ceildiv(n, block_n), n_steps, threads=threads) as (bn, bs):
                 for row, word in T.Parallel(block_n, words_per_step):
@@ -59,7 +59,7 @@ class W4A16RepackKernel(Kernel, W4A16RepackFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     @classmethod
-    def refusal(cls, call: W4A16RepackCall) -> "str | None":
+    def refusal(cls, call: W4A16RepackCall) -> str | None:
         step = W4A16_LAYOUT.mma_step_k // 2
         if call.packed_k % step:
             return (

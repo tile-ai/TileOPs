@@ -213,8 +213,8 @@ def prim_main(
 
             @T.prim_func
             def main(
-                w: T.Tensor(w_shape, w_dtype),  # type: ignore
-                c: T.Tensor(c_shape, c_dtype),  # type: ignore
+                w: T.Tensor(w_shape, w_dtype),
+                c: T.Tensor(c_shape, c_dtype),
             ) -> None:
                 body(w, None, c)
 
@@ -223,9 +223,9 @@ def prim_main(
 
             @T.prim_func
             def main(
-                w: T.Tensor(w_shape, w_dtype),  # type: ignore
-                bias: T.Tensor(bias_shape, bias_dtype),  # type: ignore
-                c: T.Tensor(c_shape, c_dtype),  # type: ignore
+                w: T.Tensor(w_shape, w_dtype),
+                bias: T.Tensor(bias_shape, bias_dtype),
+                c: T.Tensor(c_shape, c_dtype),
             ) -> None:
                 body(w, bias, c)
 
@@ -235,9 +235,9 @@ def prim_main(
 
             @T.prim_func
             def main(
-                a: T.Tensor(a_shape, a_dtype),  # type: ignore
-                b: T.Tensor(b_shape, b_dtype),  # type: ignore
-                c: T.Tensor(c_shape, c_dtype),  # type: ignore
+                a: T.Tensor(a_shape, a_dtype),
+                b: T.Tensor(b_shape, b_dtype),
+                c: T.Tensor(c_shape, c_dtype),
             ) -> None:
                 body(a, b, None, c)
 
@@ -246,10 +246,10 @@ def prim_main(
 
             @T.prim_func
             def main(
-                a: T.Tensor(a_shape, a_dtype),  # type: ignore
-                b: T.Tensor(b_shape, b_dtype),  # type: ignore
-                bias: T.Tensor(bias_shape, bias_dtype),  # type: ignore
-                c: T.Tensor(c_shape, c_dtype),  # type: ignore
+                a: T.Tensor(a_shape, a_dtype),
+                b: T.Tensor(b_shape, b_dtype),
+                bias: T.Tensor(bias_shape, bias_dtype),
+                c: T.Tensor(c_shape, c_dtype),
             ) -> None:
                 body(a, b, bias, c)
 

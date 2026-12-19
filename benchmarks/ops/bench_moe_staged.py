@@ -84,27 +84,6 @@ def _tight_psum(op) -> bool:
     return layout.kind == "contiguous" and layout.selection_key == "tight_physical_psum"
 
 
-def _row_bias(bias, ends: torch.Tensor):
-    """Each tight row's expert bias in fp32, or ``None``; built outside the timed callable."""
-    if bias is None:
-        return None
-    counts = torch.diff(ends.long(), prepend=ends.new_zeros(1, dtype=torch.long))
-    return bias.float().repeat_interleave(counts, dim=0)
-
-
-def _bias_after_rounding(*biases) -> "str | None":
-    """Why a torch._grouped_mm row has no ratio when the call passes a bias: the op adds a bias to
-    the fp32 product, and torch._grouped_mm writes the product in the operand dtype."""
-    if all(bias is None for bias in biases):
-        return None
-    return "adds the bias to the GEMM product after rounding it to the operand dtype"
-
-
-def _biased(output: torch.Tensor, row_bias) -> torch.Tensor:
-    """*output* plus its rows' bias, added in fp32 as the op adds it."""
-    return output if row_bias is None else (output.float() + row_bias).to(output.dtype)
-
-
 @pytest.mark.parametrize("case", bench.cases(MoEGroupedGEMMFwdOp))
 def test_moe_grouped_gemm_bench(case) -> None:
     # The optional per-expert bias follows the metadata.
@@ -114,13 +93,25 @@ def test_moe_grouped_gemm_bench(case) -> None:
     # torch._grouped_mm writes only the operand dtype, so an fp32 out_dtype has no torch row.
     if _tight_psum(op) and op.out_dtype is None:
         b_kn = b.transpose(1, 2).contiguous()
-        row_bias = _row_bias(bias, metadata)
+        # Each tight row's expert bias in fp32, built outside the timed callable.
+        row_bias = None
+        # The op adds a bias to the fp32 product; torch._grouped_mm writes the product in
+        # the operand dtype, so a biased row has no ratio.
+        after_rounding = None
+        if bias is not None:
+            counts = torch.diff(metadata.long(), prepend=metadata.new_zeros(1, dtype=torch.long))
+            row_bias = bias.float().repeat_interleave(counts, dim=0)
+            after_rounding = (
+                "adds the bias to the GEMM product after rounding it to the operand dtype"
+            )
 
         def _torch_grouped_mm(a_, _b, ends, _bias):
-            output = _biased(torch._grouped_mm(a_, b_kn, offs=ends), row_bias)
+            output = torch._grouped_mm(a_, b_kn, offs=ends)
+            if row_bias is not None:
+                output = (output.float() + row_bias).to(output.dtype)
             return output if op.activation is None else gated_activation(output, op.activation)
 
         implementations["torch-grouped-mm"] = bench.Implementation(
-            run=_torch_grouped_mm, noncomparable_reason=_bias_after_rounding(bias)
+            run=_torch_grouped_mm, noncomparable_reason=after_rounding
         )
     bench.Runner(op, case).compare(implementations)

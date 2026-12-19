@@ -224,11 +224,11 @@ def _bmm_fp8_kernel(
 
         @T.prim_func
         def _bmm_fp8_main(
-            a: T.Tensor((batch, m, k), dtype),  # type: ignore
-            b: T.Tensor((batch, n, k), dtype),  # type: ignore  # N-major B
-            scale_a: T.Tensor((1,), "float32"),  # type: ignore
-            scale_b: T.Tensor((1,), "float32"),  # type: ignore
-            c: T.Tensor((batch, m, n), out_dtype),  # type: ignore
+            a: T.Tensor((batch, m, k), dtype),
+            b: T.Tensor((batch, n, k), dtype),  # N-major B
+            scale_a: T.Tensor((1,), "float32"),
+            scale_b: T.Tensor((1,), "float32"),
+            c: T.Tensor((batch, m, n), out_dtype),
         ) -> None:
             with T.Kernel(T.ceildiv(n, block_n), T.ceildiv(m, block_m), batch, threads=threads) as (
                 bx,
@@ -315,11 +315,11 @@ def _bmm_fp8_persistent_kernel(
     ) -> Callable:
         @T.prim_func
         def _bmm_fp8_persistent_main(
-            a: T.Tensor((batch, m, k), dtype),  # type: ignore
-            b: T.Tensor((batch, n, k), dtype),  # type: ignore  # N-major B
-            scale_a: T.Tensor((1,), "float32"),  # type: ignore
-            scale_b: T.Tensor((1,), "float32"),  # type: ignore
-            c: T.Tensor((batch, m, n), out_dtype),  # type: ignore
+            a: T.Tensor((batch, m, k), dtype),
+            b: T.Tensor((batch, n, k), dtype),  # N-major B
+            scale_a: T.Tensor((1,), "float32"),
+            scale_b: T.Tensor((1,), "float32"),
+            c: T.Tensor((batch, m, n), out_dtype),
         ) -> None:
             with T.Kernel(sm_count, 1, 1, threads=threads) as (bx, _by, _bz):
                 a_shared, b_shared, c_shared, c_local = _fp8_tile_buffers(
@@ -474,11 +474,11 @@ def _bmm_fp8_persistent_ws_kernel(
 
         @T.prim_func
         def _bmm_fp8_persistent_ws_main(
-            a: T.Tensor((batch, m, k), dtype),  # type: ignore
-            b: T.Tensor((batch, n, k), dtype),  # type: ignore  # N-major B
-            scale_a: T.Tensor((1,), "float32"),  # type: ignore
-            scale_b: T.Tensor((1,), "float32"),  # type: ignore
-            c: T.Tensor((batch, m, n), out_dtype),  # type: ignore
+            a: T.Tensor((batch, m, k), dtype),
+            b: T.Tensor((batch, n, k), dtype),  # N-major B
+            scale_a: T.Tensor((1,), "float32"),
+            scale_b: T.Tensor((1,), "float32"),
+            c: T.Tensor((batch, m, n), out_dtype),
         ) -> None:
             with T.Kernel(grid_cta, threads=threads) as (pid,):
                 A_smem_top = T.alloc_shared((num_stages, half_m, block_k), dtype)
@@ -612,8 +612,8 @@ def _bmm_fp8_transpose_kernel(batch: int, rows: int, cols: int, dtype: str) -> C
 
         @T.prim_func
         def _bmm_fp8_transpose_main(
-            src: T.Tensor((batch, rows, cols), dtype),  # type: ignore
-            dst: T.Tensor((batch, cols, rows), dtype),  # type: ignore
+            src: T.Tensor((batch, rows, cols), dtype),
+            dst: T.Tensor((batch, cols, rows), dtype),
         ) -> None:
             with T.Kernel(
                 T.ceildiv(cols, block), T.ceildiv(rows, block), batch, threads=threads
@@ -1043,7 +1043,7 @@ class BMMFP8WSKernel(_BMMFP8Kernel):
         return block_k <= k and k % block_k == 0 and k // block_k >= 2
 
     @classmethod
-    def refusal(cls, call: BMMFP8Call) -> "str | None":
+    def refusal(cls, call: BMMFP8Call) -> str | None:
         reason = super().refusal(call)
         if reason is not None:
             return reason
@@ -1119,7 +1119,7 @@ class BMMFP8PersistentKernel(_BMMFP8Kernel):
     supported_archs: list[int] = [90]
 
     @classmethod
-    def refusal(cls, call: BMMFP8Call) -> "str | None":
+    def refusal(cls, call: BMMFP8Call) -> str | None:
         if call.m % 128 or call.n % 128 or call.k % 128:
             return f"requires m, n and k multiples of 128, got {call.m}, {call.n}, {call.k}"
         return super().refusal(call)

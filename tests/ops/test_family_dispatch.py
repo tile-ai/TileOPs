@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from tileops._kernels.attention.call_spec import AttentionCall
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm.call_spec import GEMMCall
 from tileops._kernels.linear_attention import (
     DeltaNetCall,
@@ -401,7 +402,7 @@ def test_gqa_dense_refuses_what_no_kernel_serves(
     call = AttentionCall(
         arch=_SM90,
         sm_count=_SM_COUNT,
-        smem_budget=232448,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
         dtype=torch.float16,
         batch=1,
         heads=heads,

@@ -3,7 +3,6 @@
 import torch
 
 from workloads.device import run_device
-from workloads.numerics import Exact
 from workloads.sequence_metadata import make_cu_seqlens, segment_lengths
 from workloads.workload_base import CallWorkload, WorkloadBase
 
@@ -234,9 +233,6 @@ class NGramHashWorkload(WorkloadBase):
             num_accepted_tokens,
         )
         return ids, context
-
-    def verification(self, *inputs):
-        return Exact()
 
 
 class NGramHashWorkloadCall(CallWorkload, NGramHashWorkload):

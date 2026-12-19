@@ -1,4 +1,4 @@
-"""Kimi Delta Attention (KDA) operator (L2 Op layer)."""
+"""Kimi Delta Attention (KDA) operator."""
 
 from collections.abc import Mapping
 from typing import ClassVar

@@ -6,6 +6,7 @@ import pytest
 
 from benchmarks import api as bench
 from benchmarks.baselines import (
+    FLA_TAG,
     TORCH_COMPILE_TAG,
     backward_of,
     baseline_module,
@@ -33,7 +34,7 @@ def test_gla_chunk_fwd_bench(case) -> None:
         )
 
     fla = bench.Implementation(run=fla_fwd, args=(), evidence=fla_chunkwise_verification(q.dtype))
-    bench.Runner(op, case).compare({"fla": fla})
+    bench.Runner(op, case).compare({FLA_TAG: fla})
 
 
 @pytest.mark.parametrize("case", bench.cases(GLAChunkBwdOp))
@@ -55,13 +56,13 @@ def test_gla_bwd_bench(case) -> None:
         grads = fla_backward(do_fla, None)
         return (*grads[:4], grads[5] if seeded else None)
 
-    bench.Runner(bwd_op, case).compare({"fla": bench.Implementation(run=fla_bwd, args=())})
+    bench.Runner(bwd_op, case).compare({FLA_TAG: bench.Implementation(run=fla_bwd, args=())})
 
 
 @pytest.mark.parametrize("case", bench.cases(GLAFwdOp))
 def test_gla_fwd_bench(case) -> None:
     op = GLAFwdOp(**case.arguments)
-    bench.Runner(op, case).compare({"fla": case.reference})
+    bench.Runner(op, case).compare({FLA_TAG: case.reference})
 
 
 # Decode: against FLA's fused_recurrent_gla at T=1 when it is installed, and torch.
@@ -88,7 +89,7 @@ def test_gla_decode_bench(case) -> None:
             )
             return o.squeeze(1), new_state.to(state.dtype)
 
-        implementations["fla"] = bench.Implementation(run=fla_decode, args=())
+        implementations[FLA_TAG] = bench.Implementation(run=fla_decode, args=())
 
     implementations["torch"] = case.reference
     implementations[TORCH_COMPILE_TAG] = compiled_reference(case.reference)

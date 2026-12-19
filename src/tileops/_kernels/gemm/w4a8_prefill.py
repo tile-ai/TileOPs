@@ -165,11 +165,9 @@ def _check_config(n: int, config: dict, shared_limit: int) -> None:
         raise ValueError(
             f"block_m must be one of {GEMMW4A8PrefillKernel.token_tiles}, got {block_m}"
         )
-    if (
-        config["epilogue_tokens"] not in (32, 48, 64, 80, 96, 128)
-        or block_m % config["epilogue_tokens"]
-    ):
-        raise ValueError(f"epilogue_tokens must be 32, 48, 64, 80, 96 or 128 and divide {block_m}")
+    epilogue_tiles = (32, 48, 64, 80, 96, 128)
+    if config["epilogue_tokens"] not in epilogue_tiles or block_m % config["epilogue_tokens"]:
+        raise ValueError(f"epilogue_tokens must be one of {epilogue_tiles} and divide {block_m}")
     if config["epilogue_buffers"] not in (1, 2) or config["stream_k"] not in (0, 1, 2):
         raise ValueError("epilogue_buffers must be 1 or 2 and stream_k 0, 1 or 2")
     if config["num_stages"] < 2 or config["group_m"] < 1:
@@ -213,6 +211,14 @@ def _check_config(n: int, config: dict, shared_limit: int) -> None:
         raise ValueError(f"config needs {need} bytes of shared memory, over {shared_limit}")
 
 
+def _balanced_grid(n: int, sms: int) -> int | None:
+    """Two CTAs per N tile when that fills between five sixths and one full wave, else None."""
+    if n % LAYOUT.block_n:
+        return None
+    balanced = 2 * (n // LAYOUT.block_n)
+    return balanced if 5 * sms <= 6 * balanced <= 6 * sms else None
+
+
 def _worker_count(
     m: int, n: int, k: int, sms: int, block_m: int, cluster: int, stream_k: int
 ) -> int:
@@ -226,14 +232,10 @@ def _worker_count(
         and stream_k != 0
     ):
         return sms
-    if k < 3072 or n % LAYOUT.block_n:
+    if k < 3072:
         return sms
-    balanced = 2 * (n // LAYOUT.block_n)
-    # The balanced grid fills between five sixths and one full wave.
-    if (
-        5 * sms <= 6 * balanced <= 6 * sms
-        and (k // W4A8_LAYOUT.tile_k) * (sms - balanced) <= 22 * sms
-    ):
+    balanced = _balanced_grid(n, sms)
+    if balanced is not None and (k // W4A8_LAYOUT.tile_k) * (sms - balanced) <= 22 * sms:
         return balanced
     return sms
 
@@ -386,7 +388,7 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
             acc, a_s, w_s, tab_s, full, empty, wg, tx, hs = ops
             slot = stage_slot(ci)
             T.barrier_wait(full[slot], stage_phase(ci))
-            # The helper writes registers, but only reads shared weights, tables
+            # The mma extern writes registers, but only reads shared weights, tables
             # and activations. The activation pointer spans the ring because its
             # stage offset is passed separately.
             T.call_extern(
@@ -489,17 +491,17 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
 
         @T.prim_func
         def _gemm_w4a8_prefill_main(
-            act: T.Tensor((m, k), "float8_e4m3"),  # type: ignore
-            wq: T.Tensor(_weight_view(n, k), "uint8"),  # type: ignore
-            gscale: T.Tensor((n, k_groups), "float8_e4m3"),  # type: ignore
-            cscale: T.Tensor((n,), "float32"),  # type: ignore
-            ascale: T.Tensor((m,), "float32"),  # type: ignore
-            tables: T.Tensor(table_shape, "uint8"),  # type: ignore
-            ws: T.Tensor((plan["workspace_floats"],), "float32"),  # type: ignore
-            cnt: T.Tensor((partial_tiles,), "int32"),  # type: ignore
-            segments: T.Tensor((workers, max(1, max_segs), 4), "int32"),  # type: ignore
-            contributor_counts: T.Tensor((max(1, sk_tiles),), "int32"),  # type: ignore
-            out: T.Tensor((m, n), "bfloat16"),  # type: ignore
+            act: T.Tensor((m, k), "float8_e4m3"),
+            wq: T.Tensor(_weight_view(n, k), "uint8"),
+            gscale: T.Tensor((n, k_groups), "float8_e4m3"),
+            cscale: T.Tensor((n,), "float32"),
+            ascale: T.Tensor((m,), "float32"),
+            tables: T.Tensor(table_shape, "uint8"),
+            ws: T.Tensor((plan["workspace_floats"],), "float32"),
+            cnt: T.Tensor((partial_tiles,), "int32"),
+            segments: T.Tensor((workers, max(1, max_segs), 4), "int32"),
+            contributor_counts: T.Tensor((max(1, sk_tiles),), "int32"),
+            out: T.Tensor((m, n), "bfloat16"),
         ) -> None:
             with T.ClusterKernel(sms, cluster_dims=cluster, threads=threads) as pid:
                 rank = pid % cluster
@@ -1044,14 +1046,8 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
         if block_m < 192 and k <= short_k:
             one_segment = _schedule(m, n, k, base_workers, 1, 2, block_m)["max_segs"] <= 1
         short_dp = False
-        balanced = 2 * -(-n // LAYOUT.block_n)
-        if (
-            k <= short_k
-            and n % LAYOUT.block_n == 0
-            and 5 * hardware_sms <= 6 * balanced <= 6 * hardware_sms
-            and not one_segment
-        ):
-            trial = next((t for t in self.token_tiles if -(-m // 2) <= t), 256)
+        if k <= short_k and _balanced_grid(n, hardware_sms) is not None and not one_segment:
+            trial = next((t for t in self.token_tiles if -(-m // 2) <= t), self.token_tiles[-1])
             if trial <= 128 and -(-m // trial) == 2:
                 block_m, short_dp = trial, True
         # Larger token tiles leave shared memory for fewer stages.

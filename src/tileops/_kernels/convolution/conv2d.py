@@ -148,10 +148,10 @@ def _conv2d_1x1_kernel(
 
         @T.prim_func
         def _conv2d_1x1_main(
-            x: T.Tensor((n, c_in, h, w), dtype),  # type: ignore
-            weight: T.Tensor((c_out, c_in), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, h, w), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, h, w), dtype),
+            weight: T.Tensor((c_out, c_in), dtype),
+            out: T.Tensor((n, c_out, h, w), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv2d_1x1_body(x, weight, out, bias if has_bias else None)
 
@@ -258,10 +258,10 @@ def _conv2d_kernel(
 
         @T.prim_func
         def _conv2d_main(
-            x: T.Tensor((n, c_in, h, w), dtype),  # type: ignore
-            weight: T.Tensor((c_out, c_in, kernel_h, kernel_w), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_h, out_w), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, h, w), dtype),
+            weight: T.Tensor((c_out, c_in, kernel_h, kernel_w), dtype),
+            out: T.Tensor((n, c_out, out_h, out_w), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv2d_body(x, weight, out, bias if has_bias else None)
 
@@ -390,10 +390,10 @@ def _conv2d_group_kernel(
 
         @T.prim_func
         def _conv2d_group_main(
-            x: T.Tensor((n, c_in, h, w), dtype),  # type: ignore
-            weight: T.Tensor((c_out, c_in_g, kernel_h, kernel_w), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_h, out_w), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, h, w), dtype),
+            weight: T.Tensor((c_out, c_in_g, kernel_h, kernel_w), dtype),
+            out: T.Tensor((n, c_out, out_h, out_w), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv2d_group_body(x, weight, out, bias if has_bias else None)
 
@@ -484,10 +484,10 @@ def _conv2d_depthwise_kernel(
 
         @T.prim_func
         def _conv2d_depthwise_main(
-            x: T.Tensor((n, c_in, h, w), dtype),  # type: ignore
-            weight: T.Tensor((c_out, 1, kernel_h, kernel_w), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_h, out_w), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, h, w), dtype),
+            weight: T.Tensor((c_out, 1, kernel_h, kernel_w), dtype),
+            out: T.Tensor((n, c_out, out_h, out_w), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv2d_depthwise_body(x, weight, out, bias if has_bias else None)
 
@@ -1115,10 +1115,10 @@ def _conv2d_depthwise_warp_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(n, channels, h, w), dtype],
-            weight: T.Tensor[(channels, 1, 3, 3), dtype],
-            y: T.Tensor[(n, channels, h, w), dtype],
-            bias: T.Tensor[(channels,), dtype] if has_bias else None = None,
+            x: T.Tensor((n, channels, h, w), dtype),
+            weight: T.Tensor((channels, 1, 3, 3), dtype),
+            y: T.Tensor((n, channels, h, w), dtype),
+            bias: T.Tensor((channels,), dtype) if has_bias else None = None,
         ):
             convolve(x, weight, y, bias if has_bias else None)
 
@@ -1130,7 +1130,7 @@ def _conv2d_depthwise_warp_kernel(
 class DepthwiseConv2dWarpKernel(LaunchForward, Kernel, Conv2dFwdInterface):
     """Reuse overlapping 3-by-3 depthwise windows across registers and warp lanes."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"depthwise_conv2d"})
 
     @classmethod

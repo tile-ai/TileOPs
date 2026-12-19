@@ -50,9 +50,9 @@ def _grouped_gemm_kernel(batch_sum, batch_count, N, K, transpose_a, transpose_b,
 
             @T.prim_func
             def _grouped_gemm_main(
-                A: T.Tensor(A_shape, dtype),  # type: ignore
-                B: T.Tensor(B_shape, dtype),  # type: ignore
-                C: T.Tensor(C_shape, dtype),  # type: ignore
+                A: T.Tensor(A_shape, dtype),
+                B: T.Tensor(B_shape, dtype),
+                C: T.Tensor(C_shape, dtype),
                 batch_sizes: T.Tensor([batch_count], "int32"),
                 batch_offsets: T.Tensor([batch_count], "int32"),
             ):
@@ -119,9 +119,9 @@ def _grouped_gemm_kernel(batch_sum, batch_count, N, K, transpose_a, transpose_b,
 
             @T.prim_func
             def _grouped_gemm_main(
-                A: T.Tensor(A_shape, dtype),  # type: ignore
-                B: T.Tensor(B_shape, dtype),  # type: ignore
-                C: T.Tensor(C_shape, dtype),  # type: ignore
+                A: T.Tensor(A_shape, dtype),
+                B: T.Tensor(B_shape, dtype),
+                C: T.Tensor(C_shape, dtype),
                 batch_sizes: T.Tensor([batch_count], "int32"),
                 batch_offsets: T.Tensor([batch_count], "int32"),
             ):

@@ -125,7 +125,7 @@ def _gla_dense_decode_tl(
 class GLADenseDecodeFwdKernel(StateInput, Kernel, GLAFwdInterface):
     """Fuse one GLA recurrence step and output projection in one state pass."""
 
-    supported_archs = [80, 89, 90]
+    supported_archs: list[int] = [80, 89, 90]
 
     @classmethod
     def refusal(cls, call: GLACall) -> str | None:

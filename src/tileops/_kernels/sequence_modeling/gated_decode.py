@@ -598,12 +598,12 @@ def _merge_kernel(hidden, streams):
 class GatedResidualMixKernel(Kernel, GatedResidualMixFwdInterface):
     """Hopper single-token specialization of GatedResidualMix."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     min_sms = 132
     ctas_per_sm = 2
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: GatedResidualMixCall) -> str | None:
         hidden, rank = call.hidden, call.rank
         if call.batch != 1 or call.streams != 4 or hidden % 512 or not 512 <= hidden <= 4096:
             return (
@@ -645,10 +645,10 @@ class GatedResidualMixKernel(Kernel, GatedResidualMixFwdInterface):
 class GatedResidualProjectionKernel(Kernel, GatedResidualProjectionFwdInterface):
     """Hopper single-token specialization of GatedResidualProjection."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: GatedResidualProjectionCall) -> str | None:
         if call.batch != 1 or call.hidden % 4:
             return "requires single-token projection with D divisible by four"
         return super().refusal(call)
@@ -670,10 +670,10 @@ class GatedResidualProjectionKernel(Kernel, GatedResidualProjectionFwdInterface)
 class FusedGatedDeltaNetDecodeKernel(Kernel, FusedGatedDeltaNetDecodeFwdInterface):
     """Hopper single-token specialization of FusedGatedDeltaNetDecode."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: FusedGatedDeltaNetDecodeCall) -> str | None:
         if call.batch != 1 or call.hidden % 8 or call.heads % 2 or call.head_dim != 128:
             return "requires single-token GDN with D divisible by eight, even H and K=128"
         return super().refusal(call)
@@ -707,10 +707,10 @@ class FusedGatedDeltaNetDecodeKernel(Kernel, FusedGatedDeltaNetDecodeFwdInterfac
 class MoEResidualMergeKernel(Kernel, MoEResidualMergeFwdInterface):
     """Hopper single-token specialization of MoEResidualMerge."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: MoEResidualMergeCall) -> str | None:
         if call.batch != 1 or call.hidden % 256:
             return "requires single-token merge with D divisible by 256"
         return super().refusal(call)

@@ -62,8 +62,8 @@ def _max_pool2d_kernel(call: MaxPoolCall, dtype: str):
 
         @T.prim_func
         def _max_pool2d_main(
-            x: T.Tensor((rows, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_h, out_w), dtype),  # type: ignore
+            x: T.Tensor((rows, h_in, w_in), dtype),
+            out: T.Tensor((rows, out_h, out_w), dtype),
         ):
             with T.Kernel(T.ceildiv(total, block_m), threads=threads) as tile:
                 for i in T.Parallel(block_m):
@@ -152,9 +152,9 @@ def _max_pool2d_with_indices_kernel(call: MaxPoolCall, dtype: str):
 
         @T.prim_func
         def _max_pool2d_with_indices_main(
-            x: T.Tensor((rows, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_h, out_w), dtype),  # type: ignore
-            indices: T.Tensor((rows, out_h, out_w), "int64"),  # type: ignore
+            x: T.Tensor((rows, h_in, w_in), dtype),
+            out: T.Tensor((rows, out_h, out_w), dtype),
+            indices: T.Tensor((rows, out_h, out_w), "int64"),
         ):
             with T.Kernel(T.ceildiv(total, block_m), threads=threads) as tile:
                 for i in T.Parallel(block_m):
@@ -214,8 +214,8 @@ def _max_pool2d_warp_kernel(planes: int, h_in: int, w_in: int, dtype: str):
     def build():
         @T.prim_func
         def main(
-            x: T.Tensor[(planes, h_in, w_in), dtype],
-            y: T.Tensor[(planes, out_h, out_w), dtype],
+            x: T.Tensor((planes, h_in, w_in), dtype),
+            y: T.Tensor((planes, out_h, out_w), dtype),
         ):
             with T.Kernel(planes, threads=96) as plane:
                 thread = T.get_thread_binding()
@@ -252,8 +252,8 @@ def _max_pool2d_half_warp_kernel(planes: int):
     def build():
         @T.prim_func
         def main(
-            x: T.Tensor[(planes, 33, 33), dtype],
-            y: T.Tensor[(planes, 16, 16), dtype],
+            x: T.Tensor((planes, 33, 33), dtype),
+            y: T.Tensor((planes, 16, 16), dtype),
         ):
             with T.Kernel(planes, threads=128) as plane:
                 thread = T.get_thread_binding()
@@ -280,7 +280,7 @@ def _max_pool2d_half_warp_kernel(planes: int):
 class MaxPool2dWarpKernel(Kernel, MaxPool2dFwdInterface):
     """Share adjacent, unpadded 3-by-3 FP16 or BF16 pooling windows within a warp."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"max_pool2d_kernel"})
 
     @classmethod

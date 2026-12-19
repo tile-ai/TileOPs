@@ -207,10 +207,10 @@ def _reduce(hidden, top_k, streams):
 class IndexedMoEResidualKernel(Kernel, IndexedMoEResidualFwdInterface):
     """Joint routed and shared projections with an in-order FP32 route reduction."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: IndexedMoEResidualCall) -> str | None:
         if call.batch != 1 or call.hidden % 256 or call.ffn % 128:
             return "requires single-token decode with D divisible by 256 and F divisible by 128"
         return super().refusal(call)

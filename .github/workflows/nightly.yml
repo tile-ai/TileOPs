@@ -24,7 +24,7 @@ env:
 
 jobs:
   validate-refs:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     timeout-minutes: 15
     runs-on: [self-hosted, tile-ops, shared]
     steps:
@@ -45,7 +45,7 @@ jobs:
   # Off-CUDA suite on a PrivateUse1 test backend; needs no GPU. Step env replaces the
   # self-hosted /ci-cache paths.
   off-cuda-suite:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
@@ -102,7 +102,7 @@ jobs:
   # cache, run scripts/warmup_kernel_cache.py manually.
   # =========================================================================
   benchmark:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     # Ten-hour safety ceiling, plus time to retain reports and artifacts.
     timeout-minutes: 620
     runs-on: [self-hosted, tile-ops, bench]
@@ -255,7 +255,7 @@ jobs:
   # regression / environment-drift net.
   # =========================================================================
   op-test:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     timeout-minutes: 180
     runs-on: [self-hosted, tile-ops, shared]
     steps:
@@ -313,7 +313,7 @@ jobs:
         shell: bash
 
   model-test:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     timeout-minutes: 90
     runs-on: [self-hosted, tile-ops, shared]
     steps:
@@ -361,7 +361,7 @@ jobs:
   # in a job of its own so it can be re-run without the benchmark
   # =========================================================================
   model-throughput:
-    if: ${{ !cancelled() && github.repository == 'tile-ai/TileOPs' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ !cancelled() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     needs: [benchmark]
     continue-on-error: true
     timeout-minutes: 60
@@ -409,7 +409,7 @@ jobs:
   # throughput results
   # =========================================================================
   nightly-report:
-    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     needs: [benchmark, op-test, model-test, model-throughput]
     timeout-minutes: 30
     runs-on: [self-hosted, tile-ops, shared]
@@ -539,7 +539,7 @@ jobs:
   # the README badge and the docs Benchmarks page read it.
   # =========================================================================
   publish-bench-data:
-    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     needs: [nightly-report]
     runs-on: ubuntu-latest
     permissions:
@@ -627,8 +627,7 @@ jobs:
         shell: bash
 
       # One commit per run, kept. On a branch of this repository the history
-      # would cost 314 KB a night packed — 112 MB a year against a 9 MB
-      # repository that everyone clones.
+      # would grow a repository that everyone clones.
       - name: Publish the snapshot to TileOPs-nightly
         if: ${{ steps.assemble.outputs.ok == '1' && steps.newest.outputs.stale != '1' }}
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
@@ -746,7 +745,7 @@ jobs:
   # Phase 3 — Packaging and smoke test
   # =========================================================================
   packaging:
-    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     needs: [op-test]
     runs-on: [self-hosted, tile-ops, shared]
     steps:

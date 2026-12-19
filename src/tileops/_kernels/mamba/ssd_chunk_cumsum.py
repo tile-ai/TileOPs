@@ -73,11 +73,11 @@ def _ssd_chunk_cumsum_fwd_kernel(
 
         @T.prim_func
         def ssd_chunk_cumsum_fwd_main(
-            dt: T.Tensor((B, S, H), accum_dtype),  # type: ignore
-            A: T.Tensor((H,), accum_dtype),  # type: ignore
-            dt_bias: T.Tensor((H,), accum_dtype),  # type: ignore
-            dt_out: T.Tensor((B, H, C, Q), dtype),  # type: ignore
-            dA_cumsum: T.Tensor((B, H, C, Q), accum_dtype),  # type: ignore
+            dt: T.Tensor((B, S, H), accum_dtype),
+            A: T.Tensor((H,), accum_dtype),
+            dt_bias: T.Tensor((H,), accum_dtype),
+            dt_out: T.Tensor((B, H, C, Q), dtype),
+            dA_cumsum: T.Tensor((B, H, C, Q), accum_dtype),
         ):
             with T.Kernel(B * C, T.ceildiv(H, block_h), threads=threads) as (bc, bh_tile):
                 row_shared = T.alloc_shared((block_h, row_stride), accum_dtype)

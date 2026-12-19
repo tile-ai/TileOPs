@@ -96,9 +96,9 @@ class BenchmarkReport:
         op,
         params: dict,
         result: dict,
-        tag: str = "tileops",
-        unverified: str = "",
-        ratio: bool = True,
+        tag: str,
+        unverified: str,
+        ratio: bool,
     ) -> None:
         """Record a benchmark result.
 
@@ -195,9 +195,6 @@ class BenchmarkReport:
         ]
 
         for name, entries in BenchmarkReport._records.items():
-            if not entries:
-                continue
-
             lines.append(f"## {name}")
             lines.append("")
 

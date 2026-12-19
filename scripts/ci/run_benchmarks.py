@@ -20,10 +20,6 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-LOG_TAIL_LINES = 80
-PY_SPY_TIMEOUT_S = 120
-TEARDOWN_TIMEOUT_S = 120
-
 # Child preamble; argv[1] = status pipe fd, argv[2:] = pytest args, argv[3]
 # = the bench file. prctl(PR_SET_PTRACER, parent) lets py-spy attach under
 # yama ptrace_scope=1. The collect-only pass finishes before the child receives
@@ -165,7 +161,7 @@ def _dump_stack(pid: int, dump_path: Path) -> None:
                 [py_spy, "dump", "--pid", str(pid), *extra],
                 capture_output=True,
                 text=True,
-                timeout=PY_SPY_TIMEOUT_S,
+                timeout=120,
             )
         except subprocess.TimeoutExpired:
             errors.append(f"py-spy dump {' '.join(extra)} timed out")
@@ -210,11 +206,6 @@ def _whole_file_suite(rel: str, kind: str, message: str, text: str = "") -> ET.E
     return suite
 
 
-def _fragment_suites(fragment: Path) -> list[ET.Element]:
-    root = ET.parse(fragment).getroot()
-    return list(root) if root.tag == "testsuites" else [root]
-
-
 def _collect_outcome(status_path: Path) -> str | None:
     """Describe the collect-only pass, or None if it exited 0 or 5 (nothing collected)."""
     try:
@@ -229,7 +220,7 @@ def _collect_outcome(status_path: Path) -> str | None:
 
 
 def _log_tail(log_path: Path) -> str:
-    return "".join(log_path.read_text(errors="replace").splitlines(keepends=True)[-LOG_TAIL_LINES:])
+    return "".join(log_path.read_text(errors="replace").splitlines(keepends=True)[-80:])
 
 
 def _absorb_profile_log(parts: list[str]) -> None:
@@ -286,7 +277,7 @@ def main() -> int:
     parser.add_argument(
         "--teardown-timeout",
         type=float,
-        default=TEARDOWN_TIMEOUT_S,
+        default=120,
         help="seconds a reported child may spend in interpreter teardown",
     )
     args = parser.parse_args()
@@ -444,7 +435,8 @@ def main() -> int:
                         message = f"killed by signal {sig.value} ({sig.name})"
                         fail_file(rel, "CRASH", message, _log_tail(log_path))
                     elif fragment.exists():
-                        suites.extend(_fragment_suites(fragment))
+                        root = ET.parse(fragment).getroot()
+                        suites.extend(root if root.tag == "testsuites" else [root])
                         # 0 = all passed, 5 = nothing collected (e.g. all skipped).
                         if rc not in (0, 5):
                             mark_failed(rel)

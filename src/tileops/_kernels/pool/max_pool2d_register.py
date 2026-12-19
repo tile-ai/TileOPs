@@ -173,9 +173,9 @@ def _max_pool2d_register_kernel(
 
             @T.prim_func
             def main(
-                x: T.Tensor[(planes, h_in, w_in), dtype],
-                y: T.Tensor[(planes, out_h, out_w), dtype],
-                indices: T.Tensor[(planes * out_h * out_w,), index_dtype],
+                x: T.Tensor((planes, h_in, w_in), dtype),
+                y: T.Tensor((planes, out_h, out_w), dtype),
+                indices: T.Tensor((planes * out_h * out_w,), index_dtype),
             ):
                 with T.Kernel(T.ceildiv(total, threads), threads=threads) as bx:
                     pool(x, y, indices, bx)
@@ -184,8 +184,8 @@ def _max_pool2d_register_kernel(
 
             @T.prim_func
             def main(
-                x: T.Tensor[(planes, h_in, w_in), dtype],
-                y: T.Tensor[(planes, out_h, out_w), dtype],
+                x: T.Tensor((planes, h_in, w_in), dtype),
+                y: T.Tensor((planes, out_h, out_w), dtype),
             ):
                 with T.Kernel(T.ceildiv(total, threads), threads=threads) as bx:
                     pool(x, y, None, bx)
