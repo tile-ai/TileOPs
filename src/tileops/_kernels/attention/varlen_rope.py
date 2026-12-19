@@ -201,11 +201,11 @@ def _varlen_rope_keys_kernel(
 
         @T.prim_func
         def _varlen_rope_keys_main(
-            k: T.Tensor(kv_shape, dtype),  # type: ignore
-            cu_seqlens_kv: T.Tensor([batch + 1], T.int32),  # type: ignore
-            rope_cos: T.Tensor([max_position, half], rope_dtype),  # type: ignore
-            rope_sin: T.Tensor([max_position, half], rope_dtype),  # type: ignore
-            k_rot: T.Tensor(kv_shape, dtype),  # type: ignore
+            k: T.Tensor(kv_shape, dtype),
+            cu_seqlens_kv: T.Tensor([batch + 1], T.int32),
+            rope_cos: T.Tensor([max_position, half], rope_dtype),
+            rope_sin: T.Tensor([max_position, half], rope_dtype),
+            k_rot: T.Tensor(kv_shape, dtype),
         ) -> None:
             with T.Kernel(num_tiles, heads_kv, threads=threads) as (row_tile, head):
                 tile_cum = T.alloc_shared([batch + 1], "int32")

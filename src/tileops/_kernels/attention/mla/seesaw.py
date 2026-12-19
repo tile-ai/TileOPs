@@ -625,12 +625,12 @@ def _mla_seesaw_program(
 
         @T.prim_func
         def main(
-            Q: T.Tensor((batch, rows, dim_v), dtype),  # type: ignore
-            Qpe: T.Tensor((batch, rows, pe), dtype),  # type: ignore
-            K: T.Tensor((batch, seqlen, dim_v), dtype),  # type: ignore
-            Kpe: T.Tensor((batch, seqlen, pe), dtype),  # type: ignore
-            O: T.Tensor(out_shape, out_dtype),  # type: ignore
-            Lse: T.Tensor(lse_shape, accum),  # type: ignore
+            Q: T.Tensor((batch, rows, dim_v), dtype),
+            Qpe: T.Tensor((batch, rows, pe), dtype),
+            K: T.Tensor((batch, seqlen, dim_v), dtype),
+            Kpe: T.Tensor((batch, seqlen, pe), dtype),
+            O: T.Tensor(out_shape, out_dtype),
+            Lse: T.Tensor(lse_shape, accum),
         ):
             attend(Q, Qpe, K, Kpe, None, seqlen, None, O, Lse)
 
@@ -641,13 +641,13 @@ def _mla_seesaw_program(
 
     @T.prim_func
     def main(
-        Q: T.Tensor((batch, rows, dim), dtype),  # type: ignore
-        KV: T.Tensor((pool_rows, dim), cache_dtype),  # type: ignore
-        Table: T.Tensor((batch, width), "int32"),  # type: ignore
-        Lens: T.Tensor((batch,), "int32"),  # type: ignore
-        KvScale: T.Tensor((1,), accum),  # type: ignore
-        O: T.Tensor(out_shape, out_dtype),  # type: ignore
-        Lse: T.Tensor(lse_shape, accum),  # type: ignore
+        Q: T.Tensor((batch, rows, dim), dtype),
+        KV: T.Tensor((pool_rows, dim), cache_dtype),
+        Table: T.Tensor((batch, width), "int32"),
+        Lens: T.Tensor((batch,), "int32"),
+        KvScale: T.Tensor((1,), accum),
+        O: T.Tensor(out_shape, out_dtype),
+        Lse: T.Tensor(lse_shape, accum),
     ):
         attend(Q, Q, KV, KV, Table, Lens, KvScale, O, Lse)
 
@@ -705,10 +705,10 @@ def _mla_seesaw_combine_kernel(heads, s_q, dim_v, num_splits, dtype, partial_dty
 
     @T.prim_func
     def main(
-        Opart: T.Tensor((batch, num_splits, rows, dim_v), partial_dtype),  # type: ignore
-        Lpart: T.Tensor((batch, num_splits, rows), accum),  # type: ignore
-        O: T.Tensor((batch, rows, dim_v), dtype),  # type: ignore
-        Lse: T.Tensor((batch, heads, s_q), accum),  # type: ignore
+        Opart: T.Tensor((batch, num_splits, rows, dim_v), partial_dtype),
+        Lpart: T.Tensor((batch, num_splits, rows), accum),
+        O: T.Tensor((batch, rows, dim_v), dtype),
+        Lse: T.Tensor((batch, heads, s_q), accum),
     ):
         with T.Kernel(rows, batch, threads=128) as (r, b):
             acc = T.alloc_fragment([dim_v], accum)

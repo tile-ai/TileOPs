@@ -117,7 +117,7 @@ class _CublasLtBestGEMM:
         return matmul_fp32_reduction(a, rhs, bias)
 
     def free(self) -> None:
-        """Release the plan and its 256 MB workspace, one per workload row."""
+        """Release the plan and its workspace, one per workload row."""
         mm = getattr(self, "_mm", None)
         if mm is not None:
             mm.free()
@@ -444,9 +444,6 @@ def _prepare_vllm_w4a8_baseline(
     reorders run here, outside the timed call.
     """
     m, n = activation.shape[0], packed_weight.shape[0]
-    reason = _vllm_w4a8_unsupported_reason(n, activation.shape[1], group_size)
-    if reason is not None:
-        raise ValueError(reason)
     # The row-major bytes read as int32 put K 8j + i in bits 4i..4i+3 of word j, the
     # signed INT4 packing the reorder takes; transposed, the [N, K/8] buffer is the
     # column-major [K/8, N] operand.

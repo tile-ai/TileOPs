@@ -78,12 +78,12 @@ def _select_with_tail(
 
         @T.prim_func
         def _topk_tail_offsets_main(
-            index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-            index: T.Tensor[(batch, seq_len, kv_group, width + tail_len), out_dtype],
-            starts: T.Tensor[(batch, seq_len), out_dtype],
-            ends: T.Tensor[(batch, seq_len), out_dtype],
-            offsets: T.Tensor[(batch,), out_dtype],
-            tail: T.Tensor[(batch, seq_len, tail_len), out_dtype],
+            index_score: T.Tensor((batch, seq_len, seq_len_kv, kv_group), in_dtype),
+            index: T.Tensor((batch, seq_len, kv_group, width + tail_len), out_dtype),
+            starts: T.Tensor((batch, seq_len), out_dtype),
+            ends: T.Tensor((batch, seq_len), out_dtype),
+            offsets: T.Tensor((batch,), out_dtype),
+            tail: T.Tensor((batch, seq_len, tail_len), out_dtype),
         ):
             select(index_score, index, starts, ends, 0, offsets, tail)
 
@@ -91,12 +91,12 @@ def _select_with_tail(
 
     @T.prim_func
     def _topk_tail_main(
-        index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-        index: T.Tensor[(batch, seq_len, kv_group, width + tail_len), out_dtype],
-        starts: T.Tensor[(batch, seq_len), out_dtype],
-        ends: T.Tensor[(batch, seq_len), out_dtype],
+        index_score: T.Tensor((batch, seq_len, seq_len_kv, kv_group), in_dtype),
+        index: T.Tensor((batch, seq_len, kv_group, width + tail_len), out_dtype),
+        starts: T.Tensor((batch, seq_len), out_dtype),
+        ends: T.Tensor((batch, seq_len), out_dtype),
         offset: T.int32,
-        tail: T.Tensor[(batch, seq_len, tail_len), out_dtype],
+        tail: T.Tensor((batch, seq_len, tail_len), out_dtype),
     ):
         select(index_score, index, starts, ends, offset, None, tail)
 
@@ -671,11 +671,11 @@ def _topk_select_kernel(
 
             @T.prim_func
             def _topk_select_offsets_main(
-                index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-                index: T.Tensor[(batch, seq_len, kv_group, topk * pool_size), out_dtype],
-                starts: T.Tensor[(batch, seq_len), out_dtype],
-                ends: T.Tensor[(batch, seq_len), out_dtype],
-                offsets: T.Tensor[(batch,), out_dtype],
+                index_score: T.Tensor((batch, seq_len, seq_len_kv, kv_group), in_dtype),
+                index: T.Tensor((batch, seq_len, kv_group, topk * pool_size), out_dtype),
+                starts: T.Tensor((batch, seq_len), out_dtype),
+                ends: T.Tensor((batch, seq_len), out_dtype),
+                offsets: T.Tensor((batch,), out_dtype),
             ):
                 select(index_score, index, starts, ends, 0, offsets, None)
 
@@ -683,10 +683,10 @@ def _topk_select_kernel(
 
         @T.prim_func
         def _topk_select_kernel_main(
-            index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-            index: T.Tensor[(batch, seq_len, kv_group, topk * pool_size), out_dtype],
-            starts: T.Tensor[(batch, seq_len), out_dtype],
-            ends: T.Tensor[(batch, seq_len), out_dtype],
+            index_score: T.Tensor((batch, seq_len, seq_len_kv, kv_group), in_dtype),
+            index: T.Tensor((batch, seq_len, kv_group, topk * pool_size), out_dtype),
+            starts: T.Tensor((batch, seq_len), out_dtype),
+            ends: T.Tensor((batch, seq_len), out_dtype),
             offset: T.int32,
         ):
             select(index_score, index, starts, ends, offset, None, None)
@@ -1031,11 +1031,11 @@ def _topk_select_regs_kernel(
 
             @T.prim_func
             def _topk_select_regs_offsets_main(
-                index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-                index: T.Tensor[(batch, seq_len, kv_group, topk * pool_size), out_dtype],
-                starts: T.Tensor[(batch, seq_len), out_dtype],
-                ends: T.Tensor[(batch, seq_len), out_dtype],
-                offsets: T.Tensor[(batch,), out_dtype],
+                index_score: T.Tensor((batch, seq_len, seq_len_kv, kv_group), in_dtype),
+                index: T.Tensor((batch, seq_len, kv_group, topk * pool_size), out_dtype),
+                starts: T.Tensor((batch, seq_len), out_dtype),
+                ends: T.Tensor((batch, seq_len), out_dtype),
+                offsets: T.Tensor((batch,), out_dtype),
             ):
                 select(index_score, index, starts, ends, 0, offsets, None)
 
@@ -1043,10 +1043,10 @@ def _topk_select_regs_kernel(
 
         @T.prim_func
         def _topk_select_regs_main(
-            index_score: T.Tensor[(batch, seq_len, seq_len_kv, kv_group), in_dtype],
-            index: T.Tensor[(batch, seq_len, kv_group, topk * pool_size), out_dtype],
-            starts: T.Tensor[(batch, seq_len), out_dtype],
-            ends: T.Tensor[(batch, seq_len), out_dtype],
+            index_score: T.Tensor((batch, seq_len, seq_len_kv, kv_group), in_dtype),
+            index: T.Tensor((batch, seq_len, kv_group, topk * pool_size), out_dtype),
+            starts: T.Tensor((batch, seq_len), out_dtype),
+            ends: T.Tensor((batch, seq_len), out_dtype),
             offset: T.int32,
         ):
             select(index_score, index, starts, ends, offset, None, None)

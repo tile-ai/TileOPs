@@ -107,9 +107,9 @@ def _fp4_quant_kernel(block_size: int, in_dtype: str, threads: int, vector: int)
 
         @T.prim_func
         def _fp4_quant_fwd_main(
-            input_tensor: T.Tensor[(rows, block_size), in_dtype],
-            scale_tensor: T.Tensor[(rows,), T.uint8],
-            output_tensor: T.Tensor[(rows, runs), packed_dtype],
+            input_tensor: T.Tensor((rows, block_size), in_dtype),
+            scale_tensor: T.Tensor((rows,), T.uint8),
+            output_tensor: T.Tensor((rows, runs), packed_dtype),
         ):
             with T.Kernel(T.ceildiv(rows, block_m), threads=threads) as pid_m:
                 input_local = T.alloc_fragment((block_m, runs, vector), in_dtype)

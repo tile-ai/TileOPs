@@ -1,4 +1,4 @@
-"""Gated RMS normalization operator (L2 Op layer).
+"""Gated RMS normalization operator.
 
 Provides:
   - RMSNormGatedFwdOp: y = rmsnorm(x) * w + b, gated by silu(z) or sigmoid(z) after or

@@ -13,6 +13,7 @@ from tests.state_pool_guard import (
     pooled_call,
 )
 from tests.workload_test_base import check
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention import (
     KDACall,
@@ -315,7 +316,9 @@ def test_kda_sm90_chunk_prefill_splits_the_preparation_of_raw_and_fp16_gates(
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 # Each architecture's budget at the wider state: the chunk plan's bytes grow with the width.
-@pytest.mark.parametrize("arch,budget", [(80, 166912), (89, 101376), (90, 232448)])
+@pytest.mark.parametrize(
+    "arch,budget", [(arch, BLOCK_SHARED_BYTES_OPT_IN[arch]) for arch in (80, 89, 90)]
+)
 def test_kda_raw_gate_prefill_uses_chunk_path(arch: int, budget: int) -> None:
     (in_tree,) = Kernel.devices
     dim = 128
@@ -357,7 +360,7 @@ def test_kda_raw_gate_prefill_refuses_more_sequences_than_its_state_walk_holds()
         gate_in_kernel=True,
         sm_count=132,
         arch=90,
-        smem_budget=232448,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
         device=torch.device(in_tree),
     )
     with pytest.raises(OpNotAvailableError):
@@ -1161,7 +1164,7 @@ def test_kda_sm90_given_gate_prefill_walks_one_cta_for_one_chunk_in_one_wave(
         sm_count=132,
         arch=90,
         calibration=None,
-        smem_budget=232448,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
         device=torch.device(*Kernel.devices),
     )
     assert KDAFwdOp(use_qk_l2norm_in_kernel=True).key_for("kda", call) == key

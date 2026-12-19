@@ -142,7 +142,7 @@ try:
     assert flash_attn_interface.flash_attn_func is not None
 except Exception as exc:
     sys.exit(
-        f"FAIL: flash_attn_interface does not import ({exc}). Eleven attention "
+        f"FAIL: flash_attn_interface does not import ({exc}). The attention "
         "benchmarks name `fa3` and would silently drop the column."
     )
 

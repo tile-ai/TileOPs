@@ -151,8 +151,8 @@ def _avg_pool1d_register_kernel(spec: AvgPoolWindow, dtype: str):
 
             @T.prim_func
             def main(
-                x: T.Tensor[x_shape, dtype],
-                y: T.Tensor[y_shape, dtype],
+                x: T.Tensor(x_shape, dtype),
+                y: T.Tensor(y_shape, dtype),
             ):
                 with T.Kernel(-(-span // threads), threads=threads) as bx:
                     tx = T.get_thread_binding()
@@ -178,8 +178,8 @@ def _avg_pool1d_register_kernel(spec: AvgPoolWindow, dtype: str):
 
             @T.prim_func
             def main(
-                x: T.Tensor[x_shape, dtype],
-                y: T.Tensor[y_shape, dtype],
+                x: T.Tensor(x_shape, dtype),
+                y: T.Tensor(y_shape, dtype),
             ):
                 with T.Kernel(-(-groups // threads), rows, threads=threads) as (bx, row):
                     tx = T.get_thread_binding()

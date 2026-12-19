@@ -266,7 +266,7 @@ def _weighted_reduce(
 class IndexedRouteStatsKernel(Kernel, IndexedRouteStatsFwdInterface):
     """Describe same-expert route groups on device."""
 
-    supported_archs = [80, 86, 89, 90]
+    supported_archs: list[int] = [80, 86, 89, 90]
 
     @classmethod
     def entry_for(cls, call: IndexedExpertCall) -> Entry:
@@ -306,7 +306,7 @@ class IndexedExpertGEMMTemplate(Kernel):
     ``[E,2N,K]`` for a gated activation; output is ``[T,top_k,N]``.
     """
 
-    supported_archs = [80, 86, 89, 90]
+    supported_archs: list[int] = [80, 86, 89, 90]
 
     def __init__(
         self,
@@ -406,7 +406,7 @@ class IndexedExpertGEMMTemplate(Kernel):
 class IndexedWeightedReduceKernel(Kernel, IndexedWeightedReduceFwdInterface):
     """Apply routing weights, reduce route-major expert output to tokens and add the residual."""
 
-    supported_archs = [80, 86, 89, 90]
+    supported_archs: list[int] = [80, 86, 89, 90]
 
     @classmethod
     def entry_for(cls, call: IndexedExpertCall) -> Entry:

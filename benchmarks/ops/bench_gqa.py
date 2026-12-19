@@ -488,12 +488,7 @@ def _varlen_rope(workload: GQAVarlenCall, *inputs: torch.Tensor):
     return rotate
 
 
-def _fa3_gqa_varlen(
-    workload: GQAVarlenCall,
-    window_size_left: int,
-    window_size_right: int,
-    rotate=None,
-):
+def _fa3_gqa_varlen(workload: GQAVarlenCall, rotate=None):
     """FlashAttention-3 over the same packed-varlen layout; it has no kernel above head dim 256.
 
     An FP8 call hands it the same ``[batch, heads_kv]`` descales the op takes, which its
@@ -522,7 +517,7 @@ def _fa3_gqa_varlen(
             workload.max_seqlen_q,
             workload.max_seqlen_kv,
             causal=workload.is_causal,
-            window_size=(window_size_left, window_size_right),
+            window_size=(workload.wl, workload.wr),
             q_descale=q_scale,
             k_descale=k_scale,
             v_descale=v_scale,
@@ -532,16 +527,10 @@ def _fa3_gqa_varlen(
     return _run
 
 
-def _flashinfer_gqa_varlen(
-    workload: GQAVarlenCall,
-    window_size_left: int,
-    window_size_right: int,
-    *inputs: torch.Tensor,
-    rotate=None,
-):
+def _flashinfer_gqa_varlen(workload: GQAVarlenCall, *inputs: torch.Tensor, rotate=None):
     """FlashInfer ragged prefill; no right window, and its kernels dispatch head dims 64, 128
     and 256 only."""
-    if window_size_right >= 0 or workload.dim not in (64, 128, 256):
+    if workload.wr >= 0 or workload.dim not in (64, 128, 256):
         return None
     if workload.has_sinks:
         return _flashinfer_varlen_sinks(workload, inputs, rotate)
@@ -556,7 +545,7 @@ def _flashinfer_gqa_varlen(
         num_kv_heads=workload.heads_kv,
         head_dim_qk=workload.dim,
         causal=workload.is_causal,
-        window_left=window_size_left,
+        window_left=workload.wl,
         q_data_type=q.dtype,
     )
 
@@ -628,17 +617,15 @@ def test_gqa_varlen_fwd_bench(case) -> None:
     implementations = {"torch-ref": case.reference}
     rotate = None
     if scaled:
-        fa3_fn = _fa3_gqa_varlen(workload, workload.wl, workload.wr)
+        fa3_fn = _fa3_gqa_varlen(workload)
         if fa3_fn is not None:
             implementations["fa3"] = bench.Implementation(run=fa3_fn, args=inputs[:8])
     else:
         rotate = _varlen_rope(workload, *inputs)
-        fa3_fn = _fa3_gqa_varlen(workload, workload.wl, workload.wr, rotate)
+        fa3_fn = _fa3_gqa_varlen(workload, rotate)
         if fa3_fn is not None:
             implementations["fa3"] = fa3_fn
-        flashinfer_fn = _flashinfer_gqa_varlen(
-            workload, workload.wl, workload.wr, *inputs, rotate=rotate
-        )
+        flashinfer_fn = _flashinfer_gqa_varlen(workload, *inputs, rotate=rotate)
         if flashinfer_fn is not None:
             tag = "flashinfer-paged-sink" if workload.has_sinks else FLASHINFER_TAG
             implementations[tag] = flashinfer_fn

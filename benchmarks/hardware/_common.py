@@ -6,7 +6,7 @@ import sys
 import threading
 
 
-def compile_cuda(cu_path, binary_path, arch="sm_90"):
+def compile_cuda(cu_path, binary_path, arch):
     """Compile the CUDA source; exit the process on failure."""
     cmd = [
         "nvcc",

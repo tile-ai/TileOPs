@@ -28,7 +28,7 @@ class GroupedGEMMPersistentKernel(TemplateKernel, GroupedGEMMFwdInterface):
     supported_archs: list[int] = [90]
 
     @classmethod
-    def refusal(cls, call: GroupedGEMMCall) -> "str | None":
+    def refusal(cls, call: GroupedGEMMCall) -> str | None:
         if call.dtype not in (torch.bfloat16, torch.float16):
             return f"requires float16 or bfloat16, got {call.dtype}"
         # ``call.n`` is a's non-group extent, ``call.k`` b's; TT also strides b by numel.

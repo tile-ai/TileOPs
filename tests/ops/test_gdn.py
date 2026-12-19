@@ -12,6 +12,7 @@ from tests.state_pool_guard import (
     pooled_call,
 )
 from tests.workload_test_base import check
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention import GDNCall
 from tileops._utils.utils import device_facts
@@ -1135,7 +1136,7 @@ def test_gdn_refuses_a_pooled_call_no_kernel_serves():
     call = GDNCall(
         arch=89,
         sm_count=128,
-        smem_budget=101376,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[89],
         batch=1,
         seq_len=256,
         heads=2,

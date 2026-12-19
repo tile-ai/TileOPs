@@ -5,7 +5,6 @@ import math
 import torch
 
 from workloads.device import run_device
-from workloads.numerics import Exact
 from workloads.workload_base import CallWorkload, WorkloadBase
 
 
@@ -82,9 +81,6 @@ class MergeAttentionStatesWorkload(WorkloadBase):
         vb = torch.where((s_b == -float("inf"))[..., None], 0, v_b.float())
         v = va * (a / total.clamp_min(1))[..., None] + vb * (b / total.clamp_min(1))[..., None]
         return v.to(v_a.dtype), log(total) + maximum
-
-    def verification(self, *inputs):
-        return Exact()
 
 
 class MergeAttentionStatesCall(CallWorkload, MergeAttentionStatesWorkload):

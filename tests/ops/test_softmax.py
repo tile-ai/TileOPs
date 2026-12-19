@@ -376,7 +376,6 @@ def test_large_row_shifts_its_maximum_to_exactly_one() -> None:
     divides it out and logsumexp's own magnitude hides it.
     """
     device = run_device()
-    torch.manual_seed(1235)
     x = torch.randn((2, 4096), dtype=torch.float32, device=device) * 1e5
     x[1, ::512] = x[1].max()
 
@@ -416,7 +415,6 @@ def test_leading_tiles_of_only_neg_inf_do_not_poison_a_row(
     ``-inf`` throughout and comes back as torch returns it.
     """
     device = run_device()
-    torch.manual_seed(1235)
     # Too few rows dispatch to the split kernel instead.
     x = torch.randn((264, width), dtype=dtype, device=device)
     x[0, :prefix] = float("-inf")
@@ -443,7 +441,6 @@ def test_leading_tiles_of_only_neg_inf_do_not_poison_a_row(
 )
 def test_rows_read_once_across_a_cluster(op, reference, shape: tuple, dtype) -> None:
     """Rows the on-chip kernel splits across a cluster match torch."""
-    torch.manual_seed(1235)
     x = torch.randn(shape, dtype=dtype, device=run_device()) * 4
     compare_outputs(
         op(dim=-1)(x),

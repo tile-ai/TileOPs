@@ -62,12 +62,12 @@ def _fused_add_layer_norm_kernel(M, N, eps, dtype):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N_padded), dtype],
-            residual: T.Tensor[(M, N_padded), dtype],
-            weight: T.Tensor[(N_padded,), dtype],
-            bias: T.Tensor[(N_padded,), dtype],
-            y: T.Tensor[(M, N_padded), dtype],
-            residual_out: T.Tensor[(M, N_padded), dtype],
+            x: T.Tensor((M, N_padded), dtype),
+            residual: T.Tensor((M, N_padded), dtype),
+            weight: T.Tensor((N_padded,), dtype),
+            bias: T.Tensor((N_padded,), dtype),
+            y: T.Tensor((M, N_padded), dtype),
+            residual_out: T.Tensor((M, N_padded), dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 x_local = T.alloc_fragment((block_m, N_padded), dtype)
@@ -226,11 +226,11 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N_padded), dtype],
-            residual: T.Tensor[(M, N_padded), dtype],
-            weight: T.Tensor[(N_padded,), dtype],
-            y: T.Tensor[(M, N_padded), dtype],
-            residual_out: T.Tensor[(M, N_padded), dtype],
+            x: T.Tensor((M, N_padded), dtype),
+            residual: T.Tensor((M, N_padded), dtype),
+            weight: T.Tensor((N_padded,), dtype),
+            y: T.Tensor((M, N_padded), dtype),
+            residual_out: T.Tensor((M, N_padded), dtype),
         ):
             with T.Kernel(M * splits, threads=threads) as pid:
                 row = pid // splits

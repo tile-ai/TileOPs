@@ -104,12 +104,6 @@ runs:
         # (which only pulls `.github/actions`) still picks them up.
         # This composite action is a thin policy wrapper — gating (when
         # to run), not mechanism (how to trim).
-        #
-        # ${GITHUB_ACTION_PATH} resolves to
-        #   .../.github/actions/reclaim-runner-disk
-        # and the script sits alongside action.yml so the trusted-action
-        # sparse-checkout (which only pulls .github/actions) still picks
-        # it up on the gpu-smoke job.
         RECLAIM_SCRIPT="${GITHUB_ACTION_PATH}/reclaim_cache.sh"
         if [[ ! -f "${RECLAIM_SCRIPT}" || ! -r "${RECLAIM_SCRIPT}" ]]; then
           echo "::error::reclaim-runner-disk: expected ${RECLAIM_SCRIPT} to exist and be readable"

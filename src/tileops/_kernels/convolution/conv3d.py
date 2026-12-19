@@ -188,10 +188,10 @@ def _conv3d_kernel(
 
         @T.prim_func
         def _conv3d_main(
-            x: T.Tensor((n, c_in, d_in, h_in, w_in), dtype),  # type: ignore
-            weight: T.Tensor((c_out, c_in, kernel_d, kernel_h, kernel_w), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_d, out_h, out_w), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, d_in, h_in, w_in), dtype),
+            weight: T.Tensor((c_out, c_in, kernel_d, kernel_h, kernel_w), dtype),
+            out: T.Tensor((n, c_out, out_d, out_h, out_w), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv3d_body(x, weight, out, bias if has_bias else None)
 
@@ -327,10 +327,10 @@ def _conv3d_group_kernel(
 
         @T.prim_func
         def _conv3d_group_main(
-            x: T.Tensor((n, c_in, d_in, h_in, w_in), dtype),  # type: ignore
-            weight: T.Tensor((c_out, c_in_g, kernel_d, kernel_h, kernel_w), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_d, out_h, out_w), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, d_in, h_in, w_in), dtype),
+            weight: T.Tensor((c_out, c_in_g, kernel_d, kernel_h, kernel_w), dtype),
+            out: T.Tensor((n, c_out, out_d, out_h, out_w), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv3d_group_body(x, weight, out, bias if has_bias else None)
 
@@ -530,12 +530,12 @@ def _conv3d_ndhwc_kernel(
 
         @T.prim_func
         def _conv3d_ndhwc_main(
-            x: T.Tensor((n, c_in, d, h, w), dtype),  # type: ignore
-            weight: T.Tensor((c_out, c_in, kernel_d, kernel_h, kernel_w), dtype),  # type: ignore
-            x_ndhwc: T.Tensor((n, d, h, w, c_in), dtype),  # type: ignore
-            weight_kdrsc: T.Tensor((c_out, kernel_d, kernel_h, kernel_w, c_in), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_d, out_h, out_w), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, d, h, w), dtype),
+            weight: T.Tensor((c_out, c_in, kernel_d, kernel_h, kernel_w), dtype),
+            x_ndhwc: T.Tensor((n, d, h, w, c_in), dtype),
+            weight_kdrsc: T.Tensor((c_out, kernel_d, kernel_h, kernel_w, c_in), dtype),
+            out: T.Tensor((n, c_out, out_d, out_h, out_w), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv3d_ndhwc_body(x, weight, x_ndhwc, weight_kdrsc, out, bias if has_bias else None)
 

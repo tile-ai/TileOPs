@@ -78,11 +78,11 @@ def _hyper_connection_post_kernel(n: int, c: int, mix_dtype: str, vector: int):
 
         @T.prim_func
         def _hyper_connection_post_fwd_main(
-            x: T.Tensor[(rows, c), T.bfloat16],
-            residual: T.Tensor[(rows, n, c), T.bfloat16],
-            post_layer_mix: T.Tensor[(rows, n), mix_dtype],
-            comb_res_mix: T.Tensor[(rows, n, n), mix_dtype],
-            output: T.Tensor[(rows, n, c), T.bfloat16],
+            x: T.Tensor((rows, c), T.bfloat16),
+            residual: T.Tensor((rows, n, c), T.bfloat16),
+            post_layer_mix: T.Tensor((rows, n), mix_dtype),
+            comb_res_mix: T.Tensor((rows, n, n), mix_dtype),
+            output: T.Tensor((rows, n, c), T.bfloat16),
         ):
             # A CTA owns one token's block_runs runs.
             with T.Kernel(rows, column_blocks, threads=lanes) as (token, pid_c):

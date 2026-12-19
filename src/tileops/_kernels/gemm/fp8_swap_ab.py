@@ -174,11 +174,11 @@ def _gemm_fp8_stream_kernel(
 
         @T.prim_func
         def _gemm_fp8_stream_main(
-            a: T.Tensor((m, k), "float8_e4m3fn"),  # type: ignore
-            b: T.Tensor((n, k), "float8_e4m3fn"),  # type: ignore
-            scale_a: T.Tensor(scale_a_shape, "float32"),  # type: ignore
-            scale_b: T.Tensor(scale_b_shape, "float32"),  # type: ignore
-            c: T.Tensor(c_shape, c_dtype),  # type: ignore
+            a: T.Tensor((m, k), "float8_e4m3fn"),
+            b: T.Tensor((n, k), "float8_e4m3fn"),
+            scale_a: T.Tensor(scale_a_shape, "float32"),
+            scale_b: T.Tensor(scale_b_shape, "float32"),
+            c: T.Tensor(c_shape, c_dtype),
         ) -> None:
             # One consumer warpgroup (threads 0..127) and one producer warpgroup.
             with (
@@ -461,11 +461,11 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         block_scaled: Whether the scales form the 1D2D block128 grid rather than two scalars.
     """
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"gemm_fp8_tensor_scale"})
 
     @classmethod
-    def refusal(cls, call: GEMMFP8Call) -> "str | None":
+    def refusal(cls, call: GEMMFP8Call) -> str | None:
         per_tensor = call.scale_a_shape == (1, 1) and call.scale_b_shape == (1, 1)
         if not per_tensor and cls.block_scale_grid(call) != "1d2d":
             return "requires one scale per tensor, or 1x128 scales of a with 128x128 of b"

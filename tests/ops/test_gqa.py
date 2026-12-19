@@ -17,6 +17,7 @@ from tileops._kernels.attention import (
     GQAVarlenFP8FwdKernel,
 )
 from tileops._kernels.attention.call_spec import AttentionCall
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
 from tileops.attention import GQADenseBwdOp, GQADenseFwdOp, GQADenseWithLSEFwdOp, GQAVarlenFwdOp
 from tileops.backend import BUILTIN, OpNotAvailableError
@@ -1693,7 +1694,7 @@ def _sm89_fp8_call(**fields) -> AttentionCall:
     defaults = dict(
         arch=89,
         sm_count=128,
-        smem_budget=101376,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[89],
         dtype=torch.bfloat16,
         batch=2,
         heads=16,

@@ -441,7 +441,7 @@ class GEMMDesc:
     expected_m: int = 0
     activation: str = "none"
     # The board's calibration key (``tileops._utils.calibration_key``), or ``None``.
-    calibration: "str | None" = None
+    calibration: str | None = None
     has_bias: bool = False
     # ``GroupedGEMMSpec.group_starts``: what the call's tight psum metadata holds.
     group_starts: bool = False
@@ -465,7 +465,7 @@ class GEMMDesc:
         return self.activation != "none"
 
     @property
-    def bands(self) -> "_CalibratedBands | None":
+    def bands(self) -> _CalibratedBands | None:
         """The bands fitted on this device's calibrated board, or ``None`` without one."""
         return self._CALIBRATED_BANDS.get(self.calibration)
 
@@ -934,7 +934,7 @@ def complete_config(desc: GEMMDesc, config: dict) -> dict:
     return config_from_spec(spec_from_config(desc, stated))
 
 
-def legal_configs(desc: GEMMDesc, configs: "list[dict] | None" = None) -> list[dict]:
+def legal_configs(desc: GEMMDesc, configs: list[dict] | None = None) -> list[dict]:
     """The configs of *configs* that ``spec_from_config`` accepts for *desc*, each completed by
     ``complete_config``.
 

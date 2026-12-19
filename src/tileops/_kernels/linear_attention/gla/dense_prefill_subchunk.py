@@ -437,7 +437,7 @@ class _GLADensePrefillKernel(StateInput, Kernel, GLAFwdInterface):
     """A dense GLA prefill over whole chunks: the call's extents, one build per presence of an
     initial state, and the zero state handed to a build that reads none."""
 
-    supported_archs = [80, 89, 90]
+    supported_archs: list[int] = [80, 89, 90]
     # The tokens one chunk of the recurrence contracts over; every launch is laid out on it.
     chunk_size = 64
 

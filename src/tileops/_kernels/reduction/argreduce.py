@@ -244,8 +244,8 @@ def _argreduce_warp_kernel(M: int, N: int, op_kind: str, dtype: str, num_accumul
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            out: T.Tensor[(M,), "int64"],  # noqa: F821
+            x: T.Tensor((M, N), dtype),
+            out: T.Tensor((M,), "int64"),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid:
                 tx = T.get_thread_binding()
@@ -314,8 +314,8 @@ def _argreduce_output_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M * N,), dtype],
-            out: T.Tensor[(M,), "int64"],  # noqa: F821
+            x: T.Tensor((M * N,), dtype),
+            out: T.Tensor((M,), "int64"),
         ):
             with T.Kernel(T.ceildiv(M, span), threads=threads) as pid:
                 tx = T.get_thread_binding()
@@ -441,8 +441,8 @@ def _argreduce_cta_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            out: T.Tensor[(M,), "int64"],  # noqa: F821
+            x: T.Tensor((M, N), dtype),
+            out: T.Tensor((M,), "int64"),
         ):
             with T.Kernel(M * cluster, threads=threads, cluster_dims=cluster) as cta:
                 tx = T.get_thread_binding()
@@ -597,9 +597,9 @@ def _argreduce_multicta_partial_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            partial_keys: T.Tensor[(num_partials,), "int32"],  # noqa: F821
-            partial_indices: T.Tensor[(num_partials,), "int32"],  # noqa: F821
+            x: T.Tensor((M, N), dtype),
+            partial_keys: T.Tensor((num_partials,), "int32"),
+            partial_indices: T.Tensor((num_partials,), "int32"),
         ):
             with T.Kernel(num_partials, threads=threads) as partial:
                 tx = T.get_thread_binding()
@@ -668,9 +668,9 @@ def _argreduce_multicta_final_kernel(
 
         @T.prim_func
         def main(
-            partial_keys: T.Tensor[(num_partials,), "int32"],  # noqa: F821
-            partial_indices: T.Tensor[(num_partials,), "int32"],  # noqa: F821
-            out: T.Tensor[(M,), "int64"],  # noqa: F821
+            partial_keys: T.Tensor((num_partials,), "int32"),
+            partial_indices: T.Tensor((num_partials,), "int32"),
+            out: T.Tensor((M,), "int64"),
         ):
             with T.Kernel(T.ceildiv(M, rows_per_block), threads=threads) as pid:
                 tx = T.get_thread_binding()
@@ -846,7 +846,7 @@ class ArgreduceClusterKernel(_ArgreduceKernelBase):
     preferred_over = frozenset({"argreduce_split"})
 
     @classmethod
-    def refusal(cls, call: ArgreduceCall) -> "str | None":
+    def refusal(cls, call: ArgreduceCall) -> str | None:
         vec = VECTOR_ACCESS_BYTES // call.dtype.itemsize
         cluster = MAX_CLUSTER_BLOCKS[call.arch]
         longest = MAX_BLOCK_THREADS * FRAGMENT_ELEMS_PER_THREAD
@@ -895,7 +895,7 @@ class ArgreduceSplitKernel(_ArgreduceKernelBase):
     """
 
     @classmethod
-    def refusal(cls, call: ArgreduceCall) -> "str | None":
+    def refusal(cls, call: ArgreduceCall) -> str | None:
         # A row shorter than 32768 is a handful of passes, so splitting cannot save more
         # than the second pass costs; past 512 rows the blocks already queue, and
         # splitting only adds the final pass.
@@ -948,7 +948,7 @@ class ArgreduceStridedKernel(_ArgreduceKernelBase):
     """
 
     @classmethod
-    def refusal(cls, call: ArgreduceCall) -> "str | None":
+    def refusal(cls, call: ArgreduceCall) -> str | None:
         # A thread walks the whole axis, which pays only while the walk is short; it loses
         # from 32 positions up.
         if call.inner_stride <= 1 or call.n > 16:

@@ -510,12 +510,12 @@ def _held_layer_norm_kernel(
 
             @T.prim_func
             def main(
-                x: T.Tensor[(M * cluster, chunk), dtype],
-                residual: T.Tensor[(M * cluster, chunk), dtype],
-                weight: T.Tensor[(cluster, chunk), dtype],
-                bias: T.Tensor[(cluster, chunk), dtype],
-                y: T.Tensor[(M * cluster, chunk), dtype],
-                residual_out: T.Tensor[(M * cluster, chunk), dtype],
+                x: T.Tensor((M * cluster, chunk), dtype),
+                residual: T.Tensor((M * cluster, chunk), dtype),
+                weight: T.Tensor((cluster, chunk), dtype),
+                bias: T.Tensor((cluster, chunk), dtype),
+                y: T.Tensor((M * cluster, chunk), dtype),
+                residual_out: T.Tensor((M * cluster, chunk), dtype),
             ):
                 body(x, residual, weight, bias, None, y, residual_out)
 
@@ -525,11 +525,11 @@ def _held_layer_norm_kernel(
 
             @T.prim_func
             def main_gated(
-                x: T.Tensor[(M * cluster, chunk), dtype],
-                scale: T.Tensor[(M * cluster, chunk), dtype],
-                shift: T.Tensor[(M * cluster, chunk), dtype],
-                gate: T.Tensor[(M * cluster, chunk), dtype],
-                y: T.Tensor[(M * cluster, chunk), dtype],
+                x: T.Tensor((M * cluster, chunk), dtype),
+                scale: T.Tensor((M * cluster, chunk), dtype),
+                shift: T.Tensor((M * cluster, chunk), dtype),
+                gate: T.Tensor((M * cluster, chunk), dtype),
+                y: T.Tensor((M * cluster, chunk), dtype),
             ):
                 body(x, None, scale, shift, gate, y, None)
 
@@ -539,10 +539,10 @@ def _held_layer_norm_kernel(
 
         @T.prim_func
         def main_layer_norm(
-            x: T.Tensor[(M * cluster, chunk), dtype],
-            weight: T.Tensor[(pair_rows, chunk) if has_weight else (1,), dtype],
-            bias: T.Tensor[(pair_rows, chunk) if has_bias else (1,), dtype],
-            y: T.Tensor[(M * cluster, chunk), dtype],
+            x: T.Tensor((M * cluster, chunk), dtype),
+            weight: T.Tensor((pair_rows, chunk) if has_weight else (1,), dtype),
+            bias: T.Tensor((pair_rows, chunk) if has_bias else (1,), dtype),
+            y: T.Tensor((M * cluster, chunk), dtype),
         ):
             body(x, None, weight, bias, None, y, None)
 
@@ -692,13 +692,13 @@ class _HeldLayerNormKernel(_LayerNormKernelBase):
         return rows * cluster > sm_count and held_bytes > register_bytes
 
     @classmethod
-    def refusal(cls, call: LayerNormCall) -> "str | None":
+    def refusal(cls, call: LayerNormCall) -> str | None:
         if cls._queued_past_registers(call.n, call.dtype, call.rows, call.arch, call.sm_count):
             return f"{call.rows} rows of {call.n} queue on every SM past a thread's registers"
         return super().refusal(call)
 
     @classmethod
-    def fragment_refusal(cls, call: LayerNormCall) -> "str | None":
+    def fragment_refusal(cls, call: LayerNormCall) -> str | None:
         """Why the class's fragment kernel does not serve *call*: the calls this class serves."""
         if not cls._queued_past_registers(call.n, call.dtype, call.rows, call.arch, call.sm_count):
             return f"{call.rows} rows of {call.n} fit a thread's registers or leave SMs idle"

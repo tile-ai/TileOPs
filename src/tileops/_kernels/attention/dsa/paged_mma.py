@@ -6,6 +6,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
+from tileops._kernels.attention.call_spec import DSAPagedCall
 from tileops._kernels.attention.dsa.combine import dsa_paged_combine_kernel
 from tileops._kernels.attention.dsa.paged import DSAPagedKernelBase
 from tileops._kernels.attention.online_softmax import (
@@ -130,7 +131,7 @@ class DSAPagedMMAKernel(DSAPagedKernelBase):
     cluster: ClassVar[int] = 1
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: DSAPagedCall) -> str | None:
         if call.cache_dtype != torch.uint8:
             return "reads the FP8 656-byte cache row only"
         return super().refusal(call)

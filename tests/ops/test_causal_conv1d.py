@@ -6,6 +6,7 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.state_pool_guard import check_padded_slots_skipped
 from tests.workload_test_base import check, misaligned
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.mamba import CausalConv1dCall, CausalConv1dUpdateCall
 from tileops.backend import OpNotAvailableError
@@ -694,7 +695,7 @@ def test_causal_conv1d_prefill_refuses_a_ring_past_shared_memory() -> None:
     call = CausalConv1dCall(
         arch=89,
         sm_count=142,
-        smem_budget=101376,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[89],
         dim=256,
         width=4,
         dtype=torch.bfloat16,
@@ -704,7 +705,9 @@ def test_causal_conv1d_prefill_refuses_a_ring_past_shared_memory() -> None:
         x_stride=256,
         device=torch.device(in_tree),
     )
-    with pytest.raises(OpNotAvailableError, match="bytes of tokens, past the 101376"):
+    with pytest.raises(
+        OpNotAvailableError, match=f"bytes of tokens, past the {BLOCK_SHARED_BYTES_OPT_IN[89]}"
+    ):
         CausalConv1dFwdOp(dilation=70).key_for("causal_conv1d", call)
 
 
@@ -781,7 +784,7 @@ def test_causal_conv1d_update_refuses_a_state_past_shared_memory() -> None:
     call = CausalConv1dUpdateCall(
         arch=90,
         sm_count=132,
-        smem_budget=232448,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
         dim=256,
         width=4,
         dtype=torch.bfloat16,
@@ -792,7 +795,9 @@ def test_causal_conv1d_update_refuses_a_state_past_shared_memory() -> None:
         rollback=True,
         device=torch.device(in_tree),
     )
-    with pytest.raises(OpNotAvailableError, match="bytes of state, past the 232448"):
+    with pytest.raises(
+        OpNotAvailableError, match=f"bytes of state, past the {BLOCK_SHARED_BYTES_OPT_IN[90]}"
+    ):
         CausalConv1dUpdateFwdOp().key_for("causal_conv1d_update", call)
 
 
@@ -805,7 +810,7 @@ def test_causal_conv1d_update_stages_rows_of_one_cache_line() -> None:
     spec = CausalConv1dUpdateCall(
         arch=90,
         sm_count=132,
-        smem_budget=232448,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
         dim=256,
         width=4,
         dtype=torch.bfloat16,
@@ -855,7 +860,7 @@ def test_causal_conv1d_update_holds_a_long_state_in_registers(
     spec = CausalConv1dUpdateCall(
         arch=90,
         sm_count=132,
-        smem_budget=232448,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
         dim=dim,
         width=width,
         dtype=getattr(torch, dtype),

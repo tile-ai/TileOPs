@@ -37,7 +37,8 @@ class ReLUIndexScoresFwdOp(Op):
         """Build the indexer; shapes arrive with each call.
 
         Args:
-            target: Implementation target; None selects from the input device.
+            target: Which set of kernels serves this op — a target name, ``BUILTIN``
+                for the in-tree kernels, or ``None`` to decide from the input device.
         """
         super().__init__(target=target)
 

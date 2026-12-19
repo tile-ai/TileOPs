@@ -226,11 +226,11 @@ def _moe_grouped_gemm_mma_kernel(
 
             @T.prim_func
             def _moe_grouped_gemm_mma_main(
-                A: T.Tensor(a_shape, ab_dtype),  # type: ignore
-                B: T.Tensor(b_shape, ab_dtype),  # type: ignore
-                layout: T.Tensor(layout_shape, "int32"),  # type: ignore
-                C: T.Tensor(c_shape, cd_dtype),  # type: ignore
-                Bias: T.Tensor(bias_shape, ab_dtype),  # type: ignore
+                A: T.Tensor(a_shape, ab_dtype),
+                B: T.Tensor(b_shape, ab_dtype),
+                layout: T.Tensor(layout_shape, "int32"),
+                C: T.Tensor(c_shape, cd_dtype),
+                Bias: T.Tensor(bias_shape, ab_dtype),
             ) -> None:
                 # M tiles vary fastest, so the blocks reading one group's weight tile run
                 # together.
@@ -241,10 +241,10 @@ def _moe_grouped_gemm_mma_kernel(
 
             @T.prim_func
             def _moe_grouped_gemm_mma_main(
-                A: T.Tensor(a_shape, ab_dtype),  # type: ignore
-                B: T.Tensor(b_shape, ab_dtype),  # type: ignore
-                layout: T.Tensor(layout_shape, "int32"),  # type: ignore
-                C: T.Tensor(c_shape, cd_dtype),  # type: ignore
+                A: T.Tensor(a_shape, ab_dtype),
+                B: T.Tensor(b_shape, ab_dtype),
+                layout: T.Tensor(layout_shape, "int32"),
+                C: T.Tensor(c_shape, cd_dtype),
             ) -> None:
                 # M tiles vary fastest, so the blocks reading one group's weight tile run
                 # together.

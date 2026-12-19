@@ -81,7 +81,7 @@ def store_bool_as_int8(op_func):
     return wrapped
 
 
-def body_operations(op_func: Callable, *dtypes: str) -> "list | None":
+def body_operations(op_func: Callable, *dtypes: str) -> list | None:
     """The TIR operations *op_func* builds on one operand of each of *dtypes*, leaves left out.
 
     ``None`` where the body does not trace to one expression.

@@ -103,8 +103,8 @@ def _softmax_on_chip_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M * cluster, chunk), dtype],
-            y: T.Tensor[(M * cluster, chunk), out_dtype],
+            x: T.Tensor((M * cluster, chunk), dtype),
+            y: T.Tensor((M * cluster, chunk), out_dtype),
         ):
             with T.ClusterKernel(M * cluster, threads=threads, cluster_dims=cluster) as cta:
                 T.annotate_min_blocks_per_sm(ctas_per_sm)
@@ -233,7 +233,7 @@ class SoftmaxOnChipKernel(PlannedSoftmaxKernel):
     the other kernels.
     """
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"softmax_streaming"})
 
     @classmethod
@@ -269,7 +269,7 @@ class SoftmaxOnChipKernel(PlannedSoftmaxKernel):
         return cluster, threads, held_bytes // (threads * VECTOR_ACCESS_BYTES), ctas_per_sm
 
     @classmethod
-    def refusal(cls, call: SoftmaxCall) -> "str | None":
+    def refusal(cls, call: SoftmaxCall) -> str | None:
         if cls._plan(call) is None:
             return f"no plan of this kernel holds a row of {call.n}"
         return super().refusal(call)
@@ -361,8 +361,8 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M * cluster, chunk), dtype],
-            y: T.Tensor[(M * cluster, chunk), out_dtype],
+            x: T.Tensor((M * cluster, chunk), dtype),
+            y: T.Tensor((M * cluster, chunk), out_dtype),
         ):
             with T.ClusterKernel(M * cluster, threads=threads, cluster_dims=cluster) as cta:
                 if min_blocks > 0:
@@ -493,7 +493,7 @@ class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
     held whole; see :meth:`_plan`.
     """
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"softmax_split", "softmax_on_chip"})
 
     @classmethod
@@ -558,7 +558,7 @@ class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
         return row_bytes // share, threads, resident
 
     @classmethod
-    def refusal(cls, call: SoftmaxCall) -> "str | None":
+    def refusal(cls, call: SoftmaxCall) -> str | None:
         if cls._plan(call) is None:
             return (
                 "not a same-dtype softmax split of whole vectors and at most 48 KB a CTA, "

@@ -224,7 +224,7 @@ def _gqa_bwd_ws_kernel(
         @T.macro
         def write_dkv(dv_acc, dk_acc, dk, dv, b, rows, hk):
             """Write a consumer warpgroup's 64 rows of dV and dK straight from registers."""
-            # T.copy from this fragment stores 4 bytes per lane and row; the helper exchanges
+            # T.copy from this fragment stores 4 bytes per lane and row; store_acc_rows exchanges
             # values within each lane quad so every lane stores 16 contiguous bytes.
             T.call_extern(
                 "handle",
@@ -461,19 +461,19 @@ def _gqa_bwd_ws_kernel(
 
         @T.prim_func
         def _gqa_bwd_ws_main(
-            q: T.Tensor(shape, dtype),  # type: ignore
-            k: T.Tensor(kv_shape, dtype),  # type: ignore
-            v: T.Tensor(kv_shape, dtype),  # type: ignore
-            do: T.Tensor(shape, dtype),  # type: ignore
-            lse: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
-            delta: T.Tensor([batch, heads, seq_len], accum_dtype),  # type: ignore
-            dq_acc: T.Tensor([2, batch * heads, n_ed, 2, dq_rows, dq_row], accum_dtype),  # type: ignore
-            head_cnt: T.Tensor([batch * heads], "int32"),  # type: ignore
-            dk: T.Tensor(kv_shape, dtype),  # type: ignore
-            dv: T.Tensor(kv_shape, dtype),  # type: ignore
-            dkv_g: T.Tensor(dkv_shape, accum_dtype),  # type: ignore
-            sched: T.Tensor([4], "int32"),  # type: ignore
-            dkv_cnt: T.Tensor([batch * heads_kv * kv_blocks], "int32"),  # type: ignore
+            q: T.Tensor(shape, dtype),
+            k: T.Tensor(kv_shape, dtype),
+            v: T.Tensor(kv_shape, dtype),
+            do: T.Tensor(shape, dtype),
+            lse: T.Tensor([batch, heads, seq_len], accum_dtype),
+            delta: T.Tensor([batch, heads, seq_len], accum_dtype),
+            dq_acc: T.Tensor([2, batch * heads, n_ed, 2, dq_rows, dq_row], accum_dtype),
+            head_cnt: T.Tensor([batch * heads], "int32"),
+            dk: T.Tensor(kv_shape, dtype),
+            dv: T.Tensor(kv_shape, dtype),
+            dkv_g: T.Tensor(dkv_shape, accum_dtype),
+            sched: T.Tensor([4], "int32"),
+            dkv_cnt: T.Tensor([batch * heads_kv * kv_blocks], "int32"),
         ) -> None:
             with T.Kernel(ctas, threads=384) as bid:
                 k_s = T.alloc_shared([2, half_m, dim], dtype)
@@ -715,11 +715,11 @@ def _gqa_bwd_ws_post_kernel(
     def _gqa_bwd_ws_post_func() -> Callable:
         @T.prim_func
         def _gqa_bwd_ws_post(
-            dq_acc: T.Tensor([2, batch * heads, seq_len // block_n, 2, dq_rows, dq_row], "float"),  # type: ignore
-            dq: T.Tensor([batch, seq_len, heads, dim], dtype),  # type: ignore
-            sched: T.Tensor([4], "int32"),  # type: ignore
-            head_cnt: T.Tensor([batch * heads], "int32"),  # type: ignore
-            conv_cnt: T.Tensor([batch * heads], "int32"),  # type: ignore
+            dq_acc: T.Tensor([2, batch * heads, seq_len // block_n, 2, dq_rows, dq_row], "float"),
+            dq: T.Tensor([batch, seq_len, heads, dim], dtype),
+            sched: T.Tensor([4], "int32"),
+            head_cnt: T.Tensor([batch * heads], "int32"),
+            conv_cnt: T.Tensor([batch * heads], "int32"),
         ) -> None:
             # Heads in the order the backward finishes them, query blocks fastest.
             with T.Kernel(seq_len // block_n, batch * heads, threads=256) as (m, bh):
@@ -790,7 +790,7 @@ class GQABwdWSKernel(_GQABwdBase, GQABwdInterface):
     _DQ_ROW = 128
 
     @classmethod
-    def refusal(cls, call: AttentionCall) -> "str | None":
+    def refusal(cls, call: AttentionCall) -> str | None:
         """16-bit inputs at head dim 128, and a sequence of whole ``_BLOCK_M``-row key
         blocks."""
         if call.dim != cls._HEAD_DIM:

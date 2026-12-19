@@ -183,13 +183,13 @@ def _instance_norm_train_warp_rows(
 
     @T.prim_func
     def main(
-        x: T.Tensor[(N * C, D), dtype],
-        running_mean: T.Tensor[(C,), accum_dtype],
-        running_var: T.Tensor[(C,), accum_dtype],
-        weight: T.Tensor[(C,), dtype],
-        bias: T.Tensor[(C,), dtype],
-        partial: T.Tensor[(splits, 4, C), accum_dtype],
-        y: T.Tensor[(N * C, D), dtype],
+        x: T.Tensor((N * C, D), dtype),
+        running_mean: T.Tensor((C,), accum_dtype),
+        running_var: T.Tensor((C,), accum_dtype),
+        weight: T.Tensor((C,), dtype),
+        bias: T.Tensor((C,), dtype),
+        partial: T.Tensor((splits, 4, C), accum_dtype),
+        y: T.Tensor((N * C, D), dtype),
     ):
         # One grid dimension: a second one holds at most 65535 blocks, fewer than a large
         # batch's splits.
@@ -286,13 +286,13 @@ def _instance_norm_train_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(N, C, D), dtype],
-            running_mean: T.Tensor[(C,), accum_dtype],
-            running_var: T.Tensor[(C,), accum_dtype],
-            weight: T.Tensor[(C,), dtype],
-            bias: T.Tensor[(C,), dtype],
-            partial: T.Tensor[(splits, 4, C), accum_dtype],
-            y: T.Tensor[(N, C, D), dtype],
+            x: T.Tensor((N, C, D), dtype),
+            running_mean: T.Tensor((C,), accum_dtype),
+            running_var: T.Tensor((C,), accum_dtype),
+            weight: T.Tensor((C,), dtype),
+            bias: T.Tensor((C,), dtype),
+            partial: T.Tensor((splits, 4, C), accum_dtype),
+            y: T.Tensor((N, C, D), dtype),
         ):
             # One grid dimension, as `_instance_norm_train_warp_rows` takes.
             with T.Kernel(C * splits, threads=threads) as b:
@@ -397,9 +397,9 @@ def _instance_norm_stats_kernel(N, C, splits, dtype):
     def _func(threads):
         @T.prim_func
         def main(
-            partial: T.Tensor[(splits, 4, C), accum_dtype],
-            running_mean: T.Tensor[(C,), accum_dtype],
-            running_var: T.Tensor[(C,), accum_dtype],
+            partial: T.Tensor((splits, 4, C), accum_dtype),
+            running_mean: T.Tensor((C,), accum_dtype),
+            running_var: T.Tensor((C,), accum_dtype),
         ):
             with T.Kernel(T.ceildiv(C, threads), threads=threads) as bx:
                 c = bx * threads + T.get_thread_binding()
@@ -553,7 +553,7 @@ class InstanceNormFwdTrainSingleKernel(_InstanceNormTrainKernel):
     """InstanceNorm training forward in one launch: one block per channel holds the batch."""
 
     @classmethod
-    def refusal(cls, call: BatchNormCall) -> "str | None":
+    def refusal(cls, call: BatchNormCall) -> str | None:
         if cls._block_m(call.n, call.spatial, call.dtype) < call.n:
             return f"one block does not hold all {call.n} rows of a channel"
         # The region replaces GroupNormNoAffineKernel's: an instance-norm call is no group-norm one.
@@ -569,7 +569,7 @@ class InstanceNormFwdTrainKernel(_InstanceNormTrainKernel):
     general = True
 
     @classmethod
-    def refusal(cls, call: BatchNormCall) -> "str | None":
+    def refusal(cls, call: BatchNormCall) -> str | None:
         if cls._block_m(call.n, call.spatial, call.dtype) >= call.n:
             return f"one block holds all {call.n} rows of a channel"
         # The region replaces GroupNormNoAffineKernel's: an instance-norm call is no group-norm one.

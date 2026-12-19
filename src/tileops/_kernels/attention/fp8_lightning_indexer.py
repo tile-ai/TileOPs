@@ -42,13 +42,13 @@ def _fp8_lightning_indexer_kernel(batch, heads, index_dim, kv_group, check_scale
 
         @T.prim_func
         def _fp8_lightning_indexer_main(
-            IndexQ: T.Tensor(index_q_shape, dtype),  # type: ignore
-            IndexK: T.Tensor(index_k_shape, dtype),  # type: ignore
-            IndexKScale: T.Tensor(index_k_scale_shape, accum_dtype),  # type: ignore
-            Logits: T.Tensor(logits_shape, accum_dtype),  # type: ignore
-            Weights: T.Tensor([seq_len, heads], accum_dtype),  # type: ignore
-            CuSeqLenKS: T.Tensor([seq_len], index_dtype),  # type: ignore
-            CuSeqLenKE: T.Tensor([seq_len], index_dtype),  # type: ignore
+            IndexQ: T.Tensor(index_q_shape, dtype),
+            IndexK: T.Tensor(index_k_shape, dtype),
+            IndexKScale: T.Tensor(index_k_scale_shape, accum_dtype),
+            Logits: T.Tensor(logits_shape, accum_dtype),
+            Weights: T.Tensor([seq_len, heads], accum_dtype),
+            CuSeqLenKS: T.Tensor([seq_len], index_dtype),
+            CuSeqLenKE: T.Tensor([seq_len], index_dtype),
         ):
             heads_per_group = heads // kv_group
             with T.Kernel(T.ceildiv(seq_len, block_Q), batch, threads=threads) as (bx, by):
@@ -173,9 +173,9 @@ def _clean_logits_(
 
     @T.prim_func
     def clean_logits_kernel(
-        Logits: T.Tensor([batch, seq_len, seq_len_kv, kv_group], dtype),  # type: ignore
-        CuSeqLenKS: T.Tensor([seq_len], indices_dtype),  # type: ignore
-        CuSeqLenKE: T.Tensor([seq_len], indices_dtype),  # type: ignore
+        Logits: T.Tensor([batch, seq_len, seq_len_kv, kv_group], dtype),
+        CuSeqLenKS: T.Tensor([seq_len], indices_dtype),
+        CuSeqLenKE: T.Tensor([seq_len], indices_dtype),
     ):
         with T.Kernel(seq_len, batch, threads=threads) as (bx, by):
             tx = T.get_thread_binding()
@@ -306,12 +306,12 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
 
     def forward(
         self,
-        IndexQ: torch.Tensor,  # type: ignore
-        IndexK: torch.Tensor,  # type: ignore
-        IndexKScale: torch.Tensor,  # type: ignore
-        Weights: torch.Tensor,  # type: ignore
-        CuSeqLenKS: torch.Tensor,  # type: ignore
-        CuSeqLenKE: torch.Tensor,  # type: ignore
+        IndexQ: torch.Tensor,
+        IndexK: torch.Tensor,
+        IndexKScale: torch.Tensor,
+        Weights: torch.Tensor,
+        CuSeqLenKS: torch.Tensor,
+        CuSeqLenKE: torch.Tensor,
     ) -> torch.Tensor:
         Logits = torch.empty(
             [self.batch, self.seq_len, self.seq_len_kv, self.kv_group],
@@ -593,13 +593,13 @@ def _fp8_lightning_indexer_ws_kernel(
 
     @T.prim_func
     def main(
-        IndexQ: T.Tensor([batch, seq_len * heads, index_dim], dtype),  # type: ignore
-        IndexK: T.Tensor([batch, seq_len_kv, index_dim], dtype),  # type: ignore
-        IndexKScale: T.Tensor([batch, seq_len_kv], accum),  # type: ignore
-        Logits: T.Tensor([batch, seq_len, seq_len_kv], accum),  # type: ignore
-        Weights: T.Tensor([seq_len, heads], accum),  # type: ignore
-        CuSeqLenKS: T.Tensor([seq_len], "int32"),  # type: ignore
-        CuSeqLenKE: T.Tensor([seq_len], "int32"),  # type: ignore
+        IndexQ: T.Tensor([batch, seq_len * heads, index_dim], dtype),
+        IndexK: T.Tensor([batch, seq_len_kv, index_dim], dtype),
+        IndexKScale: T.Tensor([batch, seq_len_kv], accum),
+        Logits: T.Tensor([batch, seq_len, seq_len_kv], accum),
+        Weights: T.Tensor([seq_len, heads], accum),
+        CuSeqLenKS: T.Tensor([seq_len], "int32"),
+        CuSeqLenKE: T.Tensor([seq_len], "int32"),
         whole: T.int32,
         shift: T.int32,
         per: T.int32,

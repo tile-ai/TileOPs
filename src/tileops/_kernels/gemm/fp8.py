@@ -191,7 +191,7 @@ class GEMMFP8TensorScaleKernel(_GEMMFP8Kernel):
     BLOCK_SCALED = False
 
     @classmethod
-    def refusal(cls, call: GEMMFP8Call) -> "str | None":
+    def refusal(cls, call: GEMMFP8Call) -> str | None:
         if call.scale_a_shape != (1, 1) or call.scale_b_shape != (1, 1):
             return "requires one scale per tensor"
         return super().refusal(call)
@@ -208,7 +208,7 @@ class GEMMFP8BlockScaleKernel(_GEMMFP8Kernel):
     general = True
 
     @classmethod
-    def refusal(cls, call: GEMMFP8Call) -> "str | None":
+    def refusal(cls, call: GEMMFP8Call) -> str | None:
         if cls.block_scale_grid(call) is None:
             return (
                 f"scales of shape {call.scale_a_shape} and {call.scale_b_shape} form no "
@@ -374,12 +374,12 @@ def _gemm_fp8_kernel(
 
             @T.prim_func
             def _gemm_fp8_bias_main(
-                a: T.Tensor((m, k), dtype),  # type: ignore
-                b: T.Tensor((n, k), dtype),  # type: ignore
-                scale_a: T.Tensor(scale_a_shape, "float32"),  # type: ignore
-                scale_b: T.Tensor(scale_b_shape, "float32"),  # type: ignore
-                bias: T.Tensor((n,), out_dtype),  # type: ignore
-                c: T.Tensor((m, n), out_dtype),  # type: ignore
+                a: T.Tensor((m, k), dtype),
+                b: T.Tensor((n, k), dtype),
+                scale_a: T.Tensor(scale_a_shape, "float32"),
+                scale_b: T.Tensor(scale_b_shape, "float32"),
+                bias: T.Tensor((n,), out_dtype),
+                c: T.Tensor((m, n), out_dtype),
             ) -> None:
                 _gemm_fp8_body(a, b, scale_a, scale_b, bias, c)
 
@@ -387,11 +387,11 @@ def _gemm_fp8_kernel(
 
         @T.prim_func
         def _gemm_fp8_main(
-            a: T.Tensor((m, k), dtype),  # type: ignore
-            b: T.Tensor((n, k), dtype),  # type: ignore
-            scale_a: T.Tensor(scale_a_shape, "float32"),  # type: ignore
-            scale_b: T.Tensor(scale_b_shape, "float32"),  # type: ignore
-            c: T.Tensor((m, n), out_dtype),  # type: ignore
+            a: T.Tensor((m, k), dtype),
+            b: T.Tensor((n, k), dtype),
+            scale_a: T.Tensor(scale_a_shape, "float32"),
+            scale_b: T.Tensor(scale_b_shape, "float32"),
+            c: T.Tensor((m, n), out_dtype),
         ) -> None:
             _gemm_fp8_body(a, b, scale_a, scale_b, None, c)
 
@@ -704,12 +704,12 @@ def _gemm_fp8_ws_kernel(
 
         @T.prim_func
         def _gemm_fp8_ws_main(
-            a: T.Tensor((m, k), dtype),  # type: ignore
-            b: T.Tensor((n, k), dtype),  # type: ignore
-            scale_a: T.Tensor(scale_a_shape, "float32"),  # type: ignore
-            scale_b: T.Tensor(scale_b_shape, "float32"),  # type: ignore
-            bias: T.Tensor(bias_shape, out_dtype),  # type: ignore
-            c: T.Tensor((m, n), out_dtype),  # type: ignore
+            a: T.Tensor((m, k), dtype),
+            b: T.Tensor((n, k), dtype),
+            scale_a: T.Tensor(scale_a_shape, "float32"),
+            scale_b: T.Tensor(scale_b_shape, "float32"),
+            bias: T.Tensor(bias_shape, out_dtype),
+            c: T.Tensor((m, n), out_dtype),
         ) -> None:
             with T.Kernel(grid, threads=WARPGROUP_THREADS * (1 + consumers)) as (pid,):
                 a_top = T.alloc_shared((num_stages, half_m, block_k), dtype)
@@ -990,12 +990,12 @@ def _gemm_fp8_ws_splitk_kernel(
 
         @T.prim_func
         def _gemm_fp8_ws_splitk_main(
-            a: T.Tensor((m, k), dtype),  # type: ignore
-            b: T.Tensor((n, k), dtype),  # type: ignore
-            scale_a: T.Tensor(scale_a_shape, "float32"),  # type: ignore
-            scale_b: T.Tensor(scale_b_shape, "float32"),  # type: ignore
-            bias: T.Tensor(bias_shape, out_dtype),  # type: ignore
-            slices: T.Tensor((split_k, m, n), accum_dtype),  # type: ignore
+            a: T.Tensor((m, k), dtype),
+            b: T.Tensor((n, k), dtype),
+            scale_a: T.Tensor(scale_a_shape, "float32"),
+            scale_b: T.Tensor(scale_b_shape, "float32"),
+            bias: T.Tensor(bias_shape, out_dtype),
+            slices: T.Tensor((split_k, m, n), accum_dtype),
         ) -> None:
             with T.Kernel(total_tiles, split_k, threads=3 * WARPGROUP_THREADS) as (pid, bz):
                 a_top = T.alloc_shared((num_stages, half_m, block_k), dtype)

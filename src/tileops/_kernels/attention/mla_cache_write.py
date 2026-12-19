@@ -233,13 +233,13 @@ def _mla_cache_write_kernel(
 
             @T.prim_func
             def _mla_cache_write_fp8_rope(
-                KvC: T.Tensor((tokens, latent_dim), in_dtype),  # type: ignore
-                KPe: T.Tensor((tokens, rope_dim), in_dtype),  # type: ignore
-                Cache: T.Tensor((physical_tokens, width), cache_dtype),  # type: ignore
-                Slots: T.Tensor((tokens,), "int64"),  # type: ignore
-                Scale: T.Tensor((1,), "float32"),  # type: ignore
-                Positions: T.Tensor((tokens,), "int64"),  # type: ignore
-                CosSin: T.Tensor((max_position, rope_dim), cos_sin_dtype),  # type: ignore
+                KvC: T.Tensor((tokens, latent_dim), in_dtype),
+                KPe: T.Tensor((tokens, rope_dim), in_dtype),
+                Cache: T.Tensor((physical_tokens, width), cache_dtype),
+                Slots: T.Tensor((tokens,), "int64"),
+                Scale: T.Tensor((1,), "float32"),
+                Positions: T.Tensor((tokens,), "int64"),
+                CosSin: T.Tensor((max_position, rope_dim), cos_sin_dtype),
             ) -> None:
                 _write(KvC, KPe, Cache, Slots, Scale, Positions, CosSin)
 
@@ -249,12 +249,12 @@ def _mla_cache_write_kernel(
 
             @T.prim_func
             def _mla_cache_write_rope(
-                KvC: T.Tensor((tokens, latent_dim), in_dtype),  # type: ignore
-                KPe: T.Tensor((tokens, rope_dim), in_dtype),  # type: ignore
-                Cache: T.Tensor((physical_tokens, width), cache_dtype),  # type: ignore
-                Slots: T.Tensor((tokens,), "int64"),  # type: ignore
-                Positions: T.Tensor((tokens,), "int64"),  # type: ignore
-                CosSin: T.Tensor((max_position, rope_dim), cos_sin_dtype),  # type: ignore
+                KvC: T.Tensor((tokens, latent_dim), in_dtype),
+                KPe: T.Tensor((tokens, rope_dim), in_dtype),
+                Cache: T.Tensor((physical_tokens, width), cache_dtype),
+                Slots: T.Tensor((tokens,), "int64"),
+                Positions: T.Tensor((tokens,), "int64"),
+                CosSin: T.Tensor((max_position, rope_dim), cos_sin_dtype),
             ) -> None:
                 _write(KvC, KPe, Cache, Slots, None, Positions, CosSin)
 
@@ -264,11 +264,11 @@ def _mla_cache_write_kernel(
 
             @T.prim_func
             def _mla_cache_write_fp8(
-                KvC: T.Tensor((tokens, latent_dim), in_dtype),  # type: ignore
-                KPe: T.Tensor((tokens, rope_dim), in_dtype),  # type: ignore
-                Cache: T.Tensor((physical_tokens, width), cache_dtype),  # type: ignore
-                Slots: T.Tensor((tokens,), "int64"),  # type: ignore
-                Scale: T.Tensor((1,), "float32"),  # type: ignore
+                KvC: T.Tensor((tokens, latent_dim), in_dtype),
+                KPe: T.Tensor((tokens, rope_dim), in_dtype),
+                Cache: T.Tensor((physical_tokens, width), cache_dtype),
+                Slots: T.Tensor((tokens,), "int64"),
+                Scale: T.Tensor((1,), "float32"),
             ) -> None:
                 _write(KvC, KPe, Cache, Slots, Scale, None, None)
 
@@ -276,10 +276,10 @@ def _mla_cache_write_kernel(
 
         @T.prim_func
         def _mla_cache_write_16bit(
-            KvC: T.Tensor((tokens, latent_dim), in_dtype),  # type: ignore
-            KPe: T.Tensor((tokens, rope_dim), in_dtype),  # type: ignore
-            Cache: T.Tensor((physical_tokens, width), cache_dtype),  # type: ignore
-            Slots: T.Tensor((tokens,), "int64"),  # type: ignore
+            KvC: T.Tensor((tokens, latent_dim), in_dtype),
+            KPe: T.Tensor((tokens, rope_dim), in_dtype),
+            Cache: T.Tensor((physical_tokens, width), cache_dtype),
+            Slots: T.Tensor((tokens,), "int64"),
         ) -> None:
             _write(KvC, KPe, Cache, Slots, None, None, None)
 

@@ -39,9 +39,6 @@ OVER = 1.5  # informational ceiling above the formula
 NVTX_RANGE = "tileops_roofline"
 # Verdicts a green run may contain; see exit_code().
 GREEN_VERDICTS = frozenset({"PASS", "WARN", "EXEMPT", "SKIPPED"})
-METRICS = "dram__bytes_read.sum,dram__bytes_write.sum"
-# Workloads at least this large keep fixed sector/TLB overheads inside EPS.
-SMALL_WORKLOAD_BYTES = 32 * 2**20
 # The read-side bound holds only under cold-cache replay. Every judged row
 # carries it, so a row copied out of results.json cannot be read as an
 # unconditional hardware measurement.
@@ -103,10 +100,7 @@ def _declared_read_bytes(op) -> int | None:
 
     The input tensors' total is no stand-in: a routed MoE reads only the experts it selects.
     """
-    declared = getattr(op, "eval_roofline_read_bytes", None)
-    if not callable(declared):
-        return None
-    value = declared()
+    value = op.eval_roofline_read_bytes()
     return None if value is None else int(value)
 
 
@@ -225,7 +219,7 @@ def audit_one(op_name: str, entry: dict, out_dir: Path) -> list[dict]:
             "--nvtx",
             f"--nvtx-include={NVTX_RANGE}/",
             "--metrics",
-            METRICS,
+            "dram__bytes_read.sum,dram__bytes_write.sum",
             "--cache-control",
             "all",
             "--target-processes",
@@ -275,7 +269,8 @@ def audit_one(op_name: str, entry: dict, out_dir: Path) -> list[dict]:
             "measured_write_bytes": int(measured_write),
             "kernels": n_kernels,
             "measured_under": COLD_CACHE_PREMISE,
-            "note": "small workload" if formula < SMALL_WORKLOAD_BYTES else "",
+            # Workloads at least this large keep fixed sector/TLB overheads inside EPS.
+            "note": "small workload" if formula < 32 * 2**20 else "",
         }
         if verdict == "EXEMPT":
             row_out["reason"] = waived

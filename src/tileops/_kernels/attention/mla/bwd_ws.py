@@ -59,9 +59,9 @@ def _dq_land_kernel(
 
         @T.prim_func
         def _dq_land_main(
-            dq_acc: T.Tensor((heads, q_tiles, tile), "float32"),  # type: ignore
-            cu_seqlens_q: T.Tensor([batch + 1], T.int32),  # type: ignore
-            dq: T.Tensor((total, heads, dim_qk), dtype),  # type: ignore
+            dq_acc: T.Tensor((heads, q_tiles, tile), "float32"),
+            cu_seqlens_q: T.Tensor([batch + 1], T.int32),
+            dq: T.Tensor((total, heads, dim_qk), dtype),
         ) -> None:
             with T.Kernel(q_tiles, heads, threads=256) as (qt, h):
                 out_s = T.alloc_shared([block_m, dim_qk], dtype)
@@ -582,18 +582,18 @@ def _bwd_ws_kernel(
 
         @T.prim_func
         def _bwd_ws_main(
-            q: T.Tensor((total_q, heads, dim_qk), dtype),  # type: ignore
-            k: T.Tensor((total_kv, heads, dim_qk), dtype),  # type: ignore
-            v: T.Tensor((total_kv, heads, dim_v), dtype),  # type: ignore
-            do: T.Tensor((total_q, heads, dim_v), dtype),  # type: ignore
-            lse: T.Tensor(stat_shape, accum),  # type: ignore
-            delta: T.Tensor(stat_shape, accum),  # type: ignore
-            cu_q: T.Tensor([batch + 1], T.int32),  # type: ignore
-            cu_kv: T.Tensor([batch + 1], T.int32),  # type: ignore
-            dq_acc: T.Tensor((heads, q_tiles, tile), accum),  # type: ignore
-            dk: T.Tensor((total_kv, heads, dim_qk), dtype),  # type: ignore
-            dv: T.Tensor((total_kv, heads, dim_v), dtype),  # type: ignore
-            sched: T.Tensor([2], "int32"),  # type: ignore
+            q: T.Tensor((total_q, heads, dim_qk), dtype),
+            k: T.Tensor((total_kv, heads, dim_qk), dtype),
+            v: T.Tensor((total_kv, heads, dim_v), dtype),
+            do: T.Tensor((total_q, heads, dim_v), dtype),
+            lse: T.Tensor(stat_shape, accum),
+            delta: T.Tensor(stat_shape, accum),
+            cu_q: T.Tensor([batch + 1], T.int32),
+            cu_kv: T.Tensor([batch + 1], T.int32),
+            dq_acc: T.Tensor((heads, q_tiles, tile), accum),
+            dk: T.Tensor((total_kv, heads, dim_qk), dtype),
+            dv: T.Tensor((total_kv, heads, dim_v), dtype),
+            sched: T.Tensor([2], "int32"),
         ) -> None:
             with T.Kernel(num_ctas, threads=384) as bid:
                 k_s = T.alloc_shared([2, hn, dim_qk], dtype)

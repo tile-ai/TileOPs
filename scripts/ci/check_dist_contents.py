@@ -92,9 +92,10 @@ def check_wheel(wheel_path: Path, required: list[str]) -> list[str]:
     with zipfile.ZipFile(wheel_path) as zf:
         names = set(zf.namelist())
     # A wheel is unpacked into site-packages, so its paths carry no `src/`.
+    src_prefix = f"{SOURCE_PACKAGE_DIR.split('/', 1)[0]}/"
     errors = [
         f"wheel {wheel_path.name}: missing {wheel_entry}"
-        for wheel_entry in (_strip_src(entry) for entry in required)
+        for wheel_entry in (entry.removeprefix(src_prefix) for entry in required)
         if wheel_entry not in names
     ]
     tops = {name.split("/", 1)[0] for name in names if name}
@@ -136,12 +137,6 @@ def check_sdist(sdist_path: Path, required: list[str]) -> list[str]:
             f"(prune it in MANIFEST.in, or add it to the sdist whitelist)"
         )
     return errors
-
-
-def _strip_src(path: str) -> str:
-    """Map a repo-relative package path to its position inside the wheel."""
-    prefix = f"{SOURCE_PACKAGE_DIR.split('/', 1)[0]}/"
-    return path[len(prefix) :] if path.startswith(prefix) else path
 
 
 def main(argv: list[str] | None = None) -> int:

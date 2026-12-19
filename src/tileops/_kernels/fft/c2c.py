@@ -24,7 +24,7 @@ class _FFTC2CKernel(Kernel, FFTC2CFwdInterface):
     decomposed: bool
 
     @classmethod
-    def refusal(cls, call: FFTC2CCall) -> "str | None":
+    def refusal(cls, call: FFTC2CCall) -> str | None:
         """Refuse a call no plan of this kernel's launch count serves."""
         dtype = cls.dtype_to_str(call.dtype)
         if _plan_for(call.n, dtype, call.arch, cls.decomposed) is None:

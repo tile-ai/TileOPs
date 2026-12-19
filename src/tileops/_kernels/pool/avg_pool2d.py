@@ -45,8 +45,8 @@ def _avg_pool2d_kernel(window: AvgPoolWindow, dtype: str):
 
         @T.prim_func
         def _avg_pool2d_main(
-            x: T.Tensor((rows, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_h, out_w), dtype),  # type: ignore
+            x: T.Tensor((rows, h_in, w_in), dtype),
+            out: T.Tensor((rows, out_h, out_w), dtype),
         ):
             with T.Kernel(T.ceildiv(total, threads), threads=threads) as tile:
                 for i in T.Parallel(threads):

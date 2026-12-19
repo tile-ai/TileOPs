@@ -3,11 +3,6 @@
 # Algorithmic speed-of-light (SOL) efficiency is sol_time / measured_time against the
 # calibrated (effective) ceilings; see docs/design/roofline.md §1.2 and §4.3.
 SOL_ANOMALY = 1.05  # above the effective ceiling: formula or profile is wrong
-# Below both floors the roofline has no traction: launch overhead and wave
-# quantization dominate, so the row is labeled instead of judged. Regression
-# detection still covers it.
-LATENCY_BOUND_SOL_MS = 0.003
-LATENCY_BOUND_MEASURED_MS = 0.020
 
 
 def load_gpu_profile(gpu_name: str) -> dict | None:
@@ -55,7 +50,10 @@ def _compute_sol(cfg: dict, profile: dict) -> dict | None:
     return {
         "efficiency": sol_ms / denom_ms,
         "bound": "memory" if mem_ms >= comp_ms else "compute",
-        "latency_bound": (sol_ms < LATENCY_BOUND_SOL_MS and denom_ms < LATENCY_BOUND_MEASURED_MS),
+        # Below both floors the roofline has no traction: launch overhead and wave
+        # quantization dominate, so the row is labeled instead of judged. Regression
+        # detection still covers it.
+        "latency_bound": sol_ms < 0.003 and denom_ms < 0.020,
         "roof": roof_key,
         # Physically impossible rates: the formula (or roof) is wrong, not fast.
         "impossible": [

@@ -111,13 +111,13 @@ def _paged_cache_write_kernel(
 
             @T.prim_func
             def _paged_cache_write_fp8(
-                K: T.StridedTensor((tokens, row_width), (k_stride, 1), in_dtype),  # type: ignore
-                V: T.StridedTensor((tokens, row_width), (v_stride, 1), in_dtype),  # type: ignore
-                KPages: T.Tensor((physical_tokens, row_width), cache_dtype),  # type: ignore
-                VPages: T.Tensor((physical_tokens, row_width), cache_dtype),  # type: ignore
-                Slots: T.Tensor((tokens,), "int64"),  # type: ignore
-                KScale: T.Tensor((1,), "float32"),  # type: ignore
-                VScale: T.Tensor((1,), "float32"),  # type: ignore
+                K: T.StridedTensor((tokens, row_width), (k_stride, 1), in_dtype),
+                V: T.StridedTensor((tokens, row_width), (v_stride, 1), in_dtype),
+                KPages: T.Tensor((physical_tokens, row_width), cache_dtype),
+                VPages: T.Tensor((physical_tokens, row_width), cache_dtype),
+                Slots: T.Tensor((tokens,), "int64"),
+                KScale: T.Tensor((1,), "float32"),
+                VScale: T.Tensor((1,), "float32"),
             ) -> None:
                 write_rows(K, V, KPages, VPages, Slots, KScale, VScale)
 
@@ -125,11 +125,11 @@ def _paged_cache_write_kernel(
 
         @T.prim_func
         def _paged_cache_write_16bit(
-            K: T.StridedTensor((tokens, row_width), (k_stride, 1), in_dtype),  # type: ignore
-            V: T.StridedTensor((tokens, row_width), (v_stride, 1), in_dtype),  # type: ignore
-            KPages: T.Tensor((physical_tokens, row_width), cache_dtype),  # type: ignore
-            VPages: T.Tensor((physical_tokens, row_width), cache_dtype),  # type: ignore
-            Slots: T.Tensor((tokens,), "int64"),  # type: ignore
+            K: T.StridedTensor((tokens, row_width), (k_stride, 1), in_dtype),
+            V: T.StridedTensor((tokens, row_width), (v_stride, 1), in_dtype),
+            KPages: T.Tensor((physical_tokens, row_width), cache_dtype),
+            VPages: T.Tensor((physical_tokens, row_width), cache_dtype),
+            Slots: T.Tensor((tokens,), "int64"),
         ) -> None:
             write_rows(K, V, KPages, VPages, Slots, None, None)
 

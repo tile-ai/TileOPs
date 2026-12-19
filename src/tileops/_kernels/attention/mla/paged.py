@@ -54,13 +54,13 @@ def _mla_paged_kernel(heads, s_q, dim, dim_v, page_size, is_causal, sm_scale, dt
 
         @T.prim_func
         def main(
-            Q: T.Tensor((batch, rows, dim), dtype),  # type: ignore
-            KV: T.Tensor((pool_rows, dim), cache_dtype),  # type: ignore
-            Table: T.Tensor((batch, width), "int32"),  # type: ignore
-            Lens: T.Tensor((batch,), "int32"),  # type: ignore
-            KvScale: T.Tensor((1,), accum),  # type: ignore
-            O: T.Tensor((batch, rows, dim_v), dtype),  # type: ignore
-            Lse: T.Tensor((batch, heads, s_q), accum),  # type: ignore
+            Q: T.Tensor((batch, rows, dim), dtype),
+            KV: T.Tensor((pool_rows, dim), cache_dtype),
+            Table: T.Tensor((batch, width), "int32"),
+            Lens: T.Tensor((batch,), "int32"),
+            KvScale: T.Tensor((1,), accum),
+            O: T.Tensor((batch, rows, dim_v), dtype),
+            Lse: T.Tensor((batch, heads, s_q), accum),
         ):
             with T.Kernel(T.ceildiv(rows, block_h), batch, threads=threads) as (hb, b):
                 Q_s = T.alloc_shared([block_h, dv_pad], dtype)

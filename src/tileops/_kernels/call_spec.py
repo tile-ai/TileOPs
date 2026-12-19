@@ -80,12 +80,12 @@ class CallSpec:
     arch: int = dataclasses.field(default=_DeviceFact("arch"), compare=False)
     # The key of the calibrated board the device belongs to (``tileops._utils.calibration_key``),
     # or ``None``. A family's fitted tuning data is keyed by it.
-    calibration: "str | None" = dataclasses.field(default=_DeviceFact("calibration"), compare=False)
+    calibration: str | None = dataclasses.field(default=_DeviceFact("calibration"), compare=False)
     sm_count: int = dataclasses.field(default=_DeviceFact("sm_count"), compare=False)
     # Shared memory one block may take after opting in, in bytes.
     smem_budget: int = dataclasses.field(default=_DeviceFact("smem_budget"), compare=False)
     # The device whose facts decide selection. ``None`` reads the current device.
-    device: "torch.device | None" = None
+    device: torch.device | None = None
     # CUDA tuning facts, keyword-only because the positional fields are public API.
     threads_per_sm: int = dataclasses.field(
         default=_DeviceFact("threads_per_sm"), compare=False, kw_only=True
@@ -116,7 +116,7 @@ class CallSpec:
         object.__setattr__(self, "device", on_current_index(device))
 
     @property
-    def device_index(self) -> "int | None":
+    def device_index(self) -> int | None:
         """The index of ``device``, or ``None`` for a record that names no device."""
         return self.device.index if self.device is not None else None
 

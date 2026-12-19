@@ -46,10 +46,10 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, D), dtype],
-            piece_ref: T.Tensor[(M, pieces), accum_dtype],
-            piece_centre: T.Tensor[(M, pieces), accum_dtype],
-            piece_m2: T.Tensor[(M, pieces), accum_dtype],
+            x: T.Tensor((M, D), dtype),
+            piece_ref: T.Tensor((M, pieces), accum_dtype),
+            piece_centre: T.Tensor((M, pieces), accum_dtype),
+            piece_m2: T.Tensor((M, pieces), accum_dtype),
         ):
             with T.Kernel(M, pieces, threads=threads) as (row, p):
                 tx = T.get_thread_binding()
@@ -97,13 +97,13 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
 
         @T.prim_func
         def main(
-            piece_ref: T.Tensor[(M, pieces), accum_dtype],
-            piece_centre: T.Tensor[(M, pieces), accum_dtype],
-            piece_m2: T.Tensor[(M, pieces), accum_dtype],
-            weight: T.Tensor[(C if affine else 1,), dtype],
-            row_ref: T.Tensor[(M,), accum_dtype],
-            row_centre: T.Tensor[(M,), accum_dtype],
-            scale: T.Tensor[(M * channels_per_group,), accum_dtype],
+            piece_ref: T.Tensor((M, pieces), accum_dtype),
+            piece_centre: T.Tensor((M, pieces), accum_dtype),
+            piece_m2: T.Tensor((M, pieces), accum_dtype),
+            weight: T.Tensor((C if affine else 1,), dtype),
+            row_ref: T.Tensor((M,), accum_dtype),
+            row_centre: T.Tensor((M,), accum_dtype),
+            scale: T.Tensor((M * channels_per_group,), accum_dtype),
         ):
             with T.Kernel(M, threads=threads) as row:
                 tx = T.get_thread_binding()
@@ -163,12 +163,12 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, D), dtype],
-            row_ref: T.Tensor[(M,), accum_dtype],
-            row_centre: T.Tensor[(M,), accum_dtype],
-            scale: T.Tensor[(M * channels_per_group,), accum_dtype],
-            bias: T.Tensor[(C if affine else 1,), dtype],
-            y: T.Tensor[(M, D), dtype],
+            x: T.Tensor((M, D), dtype),
+            row_ref: T.Tensor((M,), accum_dtype),
+            row_centre: T.Tensor((M,), accum_dtype),
+            scale: T.Tensor((M * channels_per_group,), accum_dtype),
+            bias: T.Tensor((C if affine else 1,), dtype),
+            y: T.Tensor((M, D), dtype),
         ):
             with T.Kernel(M, T.ceildiv(D, span), threads=threads) as (row, b):
                 tx = T.get_thread_binding()
@@ -204,11 +204,11 @@ def _group_norm_split_kernel(M, D, eps, dtype, num_groups, channels_per_group, a
 class GroupNormSplitKernel(Kernel, GroupNormFwdInterface):
     """GroupNorm, affine or not, for the rows the one-block kernels cannot hold or run slower."""
 
-    supported_archs = [80, 86, 89, 90]
+    supported_archs: list[int] = [80, 86, 89, 90]
     preferred_over = frozenset({"group_norm", "group_norm_no_affine"})
 
     @classmethod
-    def refusal(cls, call: GroupNormCall) -> "str | None":
+    def refusal(cls, call: GroupNormCall) -> str | None:
         d = call.c // call.num_groups * call.spatial
         # Past 64 columns for each of 1024 threads, a row held in registers runs faster cut up.
         register_row = 1024 * 64

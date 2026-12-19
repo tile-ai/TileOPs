@@ -112,16 +112,16 @@ def _gqa_varlen_fp8_fwd_kernel(
 
         @T.prim_func
         def _gqa_varlen_fp8_fwd_main(
-            q: T.Tensor(q_shape, qk_dtype),  # type: ignore
-            k: T.Tensor(kv_shape, qk_dtype),  # type: ignore
-            v: T.Tensor(kv_shape, _FP8_DTYPE),  # type: ignore
-            cu_seqlens_q: T.Tensor([batch + 1], T.int32),  # type: ignore
-            cu_seqlens_kv: T.Tensor([batch + 1], T.int32),  # type: ignore
-            q_descale: T.Tensor(scale_shape, accum_dtype),  # type: ignore
-            k_descale: T.Tensor(scale_shape, accum_dtype),  # type: ignore
-            v_descale: T.Tensor(scale_shape, accum_dtype),  # type: ignore
-            output: T.Tensor(q_shape, out_dtype),  # type: ignore
-            Sinks: T.Tensor([heads], "float32"),  # type: ignore
+            q: T.Tensor(q_shape, qk_dtype),
+            k: T.Tensor(kv_shape, qk_dtype),
+            v: T.Tensor(kv_shape, _FP8_DTYPE),
+            cu_seqlens_q: T.Tensor([batch + 1], T.int32),
+            cu_seqlens_kv: T.Tensor([batch + 1], T.int32),
+            q_descale: T.Tensor(scale_shape, accum_dtype),
+            k_descale: T.Tensor(scale_shape, accum_dtype),
+            v_descale: T.Tensor(scale_shape, accum_dtype),
+            output: T.Tensor(q_shape, out_dtype),
+            Sinks: T.Tensor([heads], "float32"),
         ) -> None:
             with T.Kernel(num_q_tiles, heads, threads=threads) as (q_tile, by):
                 q_shared = T.alloc_shared([block_m, dim], qk_dtype)
@@ -699,19 +699,19 @@ def _gqa_varlen_fp8_ws_kernel(
 
         @T.prim_func
         def main(
-            Q: T.Tensor([total_q, heads, dim], _FP8_DTYPE),  # type: ignore
-            K: T.Tensor([total_kv, heads_kv, dim], _FP8_DTYPE),  # type: ignore
-            V: T.Tensor([total_kv, heads_kv, dim], _FP8_DTYPE),  # type: ignore
-            CuQ: T.Tensor([batch + 1], "int32"),  # type: ignore
-            CuKV: T.Tensor([batch + 1], "int32"),  # type: ignore
-            QD: T.Tensor([batch, heads_kv], accum_dtype),  # type: ignore
-            KD: T.Tensor([batch, heads_kv], accum_dtype),  # type: ignore
-            VD: T.Tensor([batch, heads_kv], accum_dtype),  # type: ignore
-            RopeCos: T.Tensor([max_position, rope_half], rope_dtype),  # type: ignore
-            RopeSin: T.Tensor([max_position, rope_half], rope_dtype),  # type: ignore
-            Claim: T.Tensor([claim_slots], "int32"),  # type: ignore
-            O: T.Tensor([total_q, heads, dim], out_dtype),  # type: ignore
-            Sinks: T.Tensor([heads], "float32"),  # type: ignore
+            Q: T.Tensor([total_q, heads, dim], _FP8_DTYPE),
+            K: T.Tensor([total_kv, heads_kv, dim], _FP8_DTYPE),
+            V: T.Tensor([total_kv, heads_kv, dim], _FP8_DTYPE),
+            CuQ: T.Tensor([batch + 1], "int32"),
+            CuKV: T.Tensor([batch + 1], "int32"),
+            QD: T.Tensor([batch, heads_kv], accum_dtype),
+            KD: T.Tensor([batch, heads_kv], accum_dtype),
+            VD: T.Tensor([batch, heads_kv], accum_dtype),
+            RopeCos: T.Tensor([max_position, rope_half], rope_dtype),
+            RopeSin: T.Tensor([max_position, rope_half], rope_dtype),
+            Claim: T.Tensor([claim_slots], "int32"),
+            O: T.Tensor([total_q, heads, dim], out_dtype),
+            Sinks: T.Tensor([heads], "float32"),
         ) -> None:
             # A CTA's items come off the claim counter, so the block index names nothing.
             with T.Kernel(num_ctas, threads=3 * WARPGROUP_THREADS) as _cta:

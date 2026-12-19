@@ -1188,8 +1188,8 @@ def test_mxfp4_grouped_gemm_smem_model_matches_the_build(
     k: int, scale_dtype: torch.dtype, block_m: int, block_n: int, layout
 ) -> None:
     """``_smem_bytes``, which the config refusal and the stage choice read, counts the shared
-    memory the built program takes beside the task walk's ``walk_smem_bytes``, plus 1024 bytes
-    of code-table alignment under the tables."""
+    memory the built program takes beside the task walk's ``walk_smem_bytes``, plus the
+    code-table alignment under the tables."""
     call = MGroupedGEMMMXFP4Call(
         device=torch.device(run_device()),
         **layout_call_fields(layout),
@@ -1254,8 +1254,7 @@ def _aligned_kernel(k: int):
 )
 def test_mxfp4_grouped_gemm_shared_decode_smem_model_matches_the_build(k: int) -> None:
     """``_shared_decode_smem_bytes``, which the dispatch, the config refusal and the stage choice
-    read, counts the shared memory the built program takes, plus 1024 bytes of code-table
-    alignment."""
+    read, counts the shared memory the built program takes, plus the code-table alignment."""
     kernel = _aligned_kernel(k)
     assert isinstance(kernel, MoEGroupedGEMMMXFP4SharedDecodeKernel)
     config = kernel.default_config
@@ -1269,7 +1268,8 @@ def test_mxfp4_grouped_gemm_shared_decode_smem_model_matches_the_build(k: int) -
 def test_mxfp4_grouped_gemm_shared_decode_takes_the_modelled_shared_memory() -> None:
     """A shared-decode config is refused one byte under the shared memory
     ``_shared_decode_smem_bytes`` models and taken at it; a call whose shallowest ring does not
-    fit (K = 16384, whose code tables alone pass 160 KiB) keeps the register-fragment kernel."""
+    fit (K = 16384, whose code tables alone take most of a block's shared memory) keeps the
+    register-fragment kernel."""
     scale_k = 4096 // 128
     need = _shared_decode_smem_bytes(128, 4, scale_k)
     assert "shared memory" in _shared_decode_refusal(4, scale_k, need - 1)

@@ -252,8 +252,8 @@ def _row_scan_kernel(
 
             @T.prim_func
             def main(
-                x: T.Tensor[(M, N), dtype],
-                y: T.Tensor[(M, N), out_dtype],
+                x: T.Tensor((M, N), dtype),
+                y: T.Tensor((M, N), out_dtype),
             ):
                 with T.Kernel(M, threads=threads) as row:
                     scan_segment(x, None, None, None, None, y, row, 0)
@@ -262,9 +262,9 @@ def _row_scan_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            seg_totals: T.Tensor[(M, n_seg), "float32"],  # noqa: F821
-            y: T.Tensor[(M, N), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            seg_totals: T.Tensor((M, n_seg), "float32"),
+            y: T.Tensor((M, N), out_dtype),
         ):
             with T.Kernel(n_seg, M, threads=threads) as (seg, row):
                 ahead_vals = T.alloc_fragment((n_ahead,), "float32")
@@ -295,8 +295,8 @@ def _segment_totals_kernel(M: int, N: int, op_kind: str, dtype: str, threads: in
     def _func():
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            totals: T.Tensor[(M, n_seg), "float32"],  # noqa: F821
+            x: T.Tensor((M, N), dtype),
+            totals: T.Tensor((M, n_seg), "float32"),
         ):
             with T.Kernel(n_seg, M, threads=threads) as (seg, row):
                 tx = T.get_thread_binding()
@@ -354,8 +354,8 @@ def _cumulative_kernel(M: int, N: int, op_kind: str, dtype: str, out_dtype: str,
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            y: T.Tensor[(M, N_padded), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            y: T.Tensor((M, N_padded), out_dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 shared_in = T.alloc_shared((block_m, block_n + smem_pad), dtype)
@@ -501,7 +501,7 @@ class CumulativeRowScanKernel(_CumulativeKernelBase, CumsumFwdInterface, Cumprod
     program takes no tunable parameter."""
 
     @classmethod
-    def refusal(cls, call: CumulativeCall) -> "str | None":
+    def refusal(cls, call: CumulativeCall) -> str | None:
         if not cls.stages_whole_row(call):
             return f"one block does not stage a row of {call.n}"
         if cls.segments_row(call):
@@ -543,7 +543,7 @@ class CumulativeParallelScanKernel(_CumulativeKernelBase, CumsumFwdInterface, Cu
         super().__init__(call)
 
     @classmethod
-    def refusal(cls, call: CumulativeCall) -> "str | None":
+    def refusal(cls, call: CumulativeCall) -> str | None:
         staged = cls.stages_whole_row(call) and not cls.segments_row(call)
         if call.m >= 128 or call.n <= 8192 or staged:
             return "serves fewer than 128 rows longer than 8192 the whole-row scan does not take"
@@ -601,8 +601,8 @@ def _cumsum_cluster_scan_kernel(rows: int, width: int, aligned: bool):
     def build():
         @T.prim_func
         def scan(
-            x: T.Tensor[(rows, width), dtype],
-            y: T.Tensor[(rows, width), dtype],
+            x: T.Tensor((rows, width), dtype),
+            y: T.Tensor((rows, width), dtype),
         ):
             with T.ClusterKernel(blocks, rows, threads=warps * WARP_LANES, cluster_dims=blocks) as (
                 segment,
@@ -701,7 +701,7 @@ def _cumsum_cluster_scan_kernel(rows: int, width: int, aligned: bool):
 class CumsumClusterScanKernel(_CumulativeKernelBase, CumsumFwdInterface):
     """Scan a few long FP32 rows in one launch using block clusters."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"cumulative_parallel_scan"})
 
     @classmethod

@@ -44,8 +44,8 @@ def _softmax_warp_rows_kernel(M, N, op_kind, dtype, out_dtype, lanes, per_lane, 
     def build():
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            y: T.Tensor[(M, N), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            y: T.Tensor((M, N), out_dtype),
         ):
             with T.Kernel(T.ceildiv(M, rows_per_cta), threads=warps * WARP_LANES) as bx:
                 tx = T.get_thread_binding()
@@ -121,7 +121,7 @@ class SoftmaxWarpRowsKernel(PlannedSoftmaxKernel):
         return None
 
     @classmethod
-    def refusal(cls, call: SoftmaxCall) -> "str | None":
+    def refusal(cls, call: SoftmaxCall) -> str | None:
         if cls._plan(call) is None:
             return f"no plan of this kernel holds a row of {call.n}"
         return super().refusal(call)

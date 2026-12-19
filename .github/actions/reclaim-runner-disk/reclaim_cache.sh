@@ -21,7 +21,7 @@
 #   sentinel-repair <root> [<root>...]
 #       For each atomic root, delete any first-level subdirectory that
 #       does not contain ${SENTINEL_FILENAME:-best_config.json}. This
-#       self-heals half-dead state left by older reclaim passes.
+#       self-heals half-written subdirectories.
 #
 #   atomic-trim <age-days> <root> [<root>...]
 #       For each atomic root, compute the newest file mtime anywhere
@@ -31,8 +31,8 @@
 #
 #   trim-files <age-days> <root> [<root>...]
 #       File-level `-mtime +N -delete` trim for non-atomic cache
-#       roots, followed by empty-directory cleanup. This is the legacy
-#       behaviour used for /ci-cache/triton, /ci-cache/pip, etc.
+#       roots, followed by empty-directory cleanup. Used for
+#       /ci-cache/triton, /ci-cache/pip, etc.
 #
 # All subcommands are idempotent, tolerate missing roots (skipped
 # silently), and never exit non-zero for per-directory errors so a

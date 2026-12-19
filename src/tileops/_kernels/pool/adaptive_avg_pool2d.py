@@ -30,8 +30,8 @@ def _adaptive_avg_pool2d_kernel(call: AdaptivePool2dCall, dtype: str):
     def _adaptive_avg_pool2d_func(block_m: int, threads: int):
         @T.prim_func
         def _adaptive_avg_pool2d_main(
-            x: T.Tensor((n, c_in, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((n, c_in, out_h, out_w), dtype),  # type: ignore
+            x: T.Tensor((n, c_in, h_in, w_in), dtype),
+            out: T.Tensor((n, c_in, out_h, out_w), dtype),
         ):
             with T.Kernel(T.ceildiv(total_output, block_m), threads=threads) as bx:
                 for i in T.Parallel(block_m):
@@ -145,8 +145,8 @@ def _adaptive_avg_pool2d_lanes_kernel(call: AdaptivePool2dCall, dtype: str):
 
         @T.prim_func
         def _adaptive_avg_pool2d_lanes_main(
-            x: T.Tensor((rows * h_in * w_in,), dtype),  # type: ignore
-            out: T.Tensor((total_output,), dtype),  # type: ignore
+            x: T.Tensor((rows * h_in * w_in,), dtype),
+            out: T.Tensor((total_output,), dtype),
         ):
             with T.Kernel(T.ceildiv(total_output, bins_per_block), threads=threads) as bx:
                 tx = T.get_thread_binding()

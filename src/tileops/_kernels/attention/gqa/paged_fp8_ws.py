@@ -1172,7 +1172,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         return query_bytes + stored + converted + merge + flags + barriers + ones
 
     @classmethod
-    def tiling_for(cls, call: AttentionCall) -> "tuple[int, int, int, bool] | None":
+    def tiling_for(cls, call: AttentionCall) -> tuple[int, int, int, bool] | None:
         """The key tile, the stored and converted ring depths, and whether an FP8 query's row
         sums skip the per-tile reduction: the page's tile at the deepest ring that fits, else
         the tile halved down to 64 rows."""

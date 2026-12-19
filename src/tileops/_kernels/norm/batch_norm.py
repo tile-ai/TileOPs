@@ -106,7 +106,7 @@ class _BatchNormKernel(Kernel):
     _holders: tuple[str, ...] | None = None
 
     @classmethod
-    def refusal(cls, call: BatchNormCall) -> "str | None":
+    def refusal(cls, call: BatchNormCall) -> str | None:
         if cls._holders is not None:
             holder = cls._holder(call)
             if holder not in cls._holders:

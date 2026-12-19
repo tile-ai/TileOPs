@@ -100,7 +100,7 @@ class _FlooredQuotientKernel(_QuotientKernel):
     """
 
     @property
-    def bias_rows(self) -> "int | None":
+    def bias_rows(self) -> int | None:
         """The floored body is register-heavy: reusing a bias vector across rows costs occupancy."""
         return None
 
@@ -133,13 +133,13 @@ class DivFwdKernel(_QuotientKernel):
     CSRC_HEADERS = ("approx_math.h",)
 
     @classmethod
-    def refusal(cls, call: DivCall) -> "str | None":
+    def refusal(cls, call: DivCall) -> str | None:
         if call.rounding_mode is not None:
             return f"divides exactly, not with rounding_mode={call.rounding_mode!r}"
         return super().refusal(call)
 
     @property
-    def bias_rows(self) -> "int | None":
+    def bias_rows(self) -> int | None:
         """Float32 IEEE division needs enough registers to lose occupancy with row reuse."""
         return None if self.dtype == torch.float32 else super().bias_rows
 
@@ -174,7 +174,7 @@ class DivTruncFwdKernel(_QuotientKernel):
     """
 
     @classmethod
-    def refusal(cls, call: DivCall) -> "str | None":
+    def refusal(cls, call: DivCall) -> str | None:
         if call.rounding_mode != "trunc":
             return f"truncates the quotient, not rounding_mode={call.rounding_mode!r}"
         return super().refusal(call)
@@ -391,7 +391,7 @@ class FloorDivideFwdKernel(_FlooredQuotientKernel):
     """
 
     @classmethod
-    def refusal(cls, call: DivCall) -> "str | None":
+    def refusal(cls, call: DivCall) -> str | None:
         if call.rounding_mode != "floor":
             return f"floors the quotient, not rounding_mode={call.rounding_mode!r}"
         return super().refusal(call)

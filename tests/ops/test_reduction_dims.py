@@ -56,7 +56,6 @@ _OPS = {
     "any": (AnyFwdOp, {}),
     "count_nonzero": (CountNonzeroFwdOp, {}),
 }
-_LOGICAL = ("all", "any", "count_nonzero")
 
 
 def _build(name: str, **kwargs):
@@ -67,7 +66,8 @@ def _build(name: str, **kwargs):
 
 
 def _input(name: str, shape: tuple, dtype: torch.dtype) -> torch.Tensor:
-    return reduction_input(shape, dtype, "ternary" if name in _LOGICAL else "normal")
+    logical = name in ("all", "any", "count_nonzero")
+    return reduction_input(shape, dtype, "ternary" if logical else "normal")
 
 
 def _check(name: str, x: torch.Tensor, dim, keepdim: bool = False) -> None:

@@ -26,7 +26,7 @@ from tileops._kernels.moe.call_spec import SharedExpertMLPCall, SharedExpertMLPF
 __all__ = ["SharedExpertMLPKernel"]
 
 
-def _child_gemm(cls: type, call: GEMMCall, config: "dict | None", **options: object) -> Kernel:
+def _child_gemm(cls: type, call: GEMMCall, config: dict | None, **options: object) -> Kernel:
     """*cls* built for *call*'s product with its transposed weight, at *config*."""
     return cls(
         m=call.m,
@@ -100,7 +100,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
     _PINNED_TEMPLATE = {"num_math_wgs": 2, "swizzle_group_m": 16}
 
     @staticmethod
-    def _dense_gemm(call: GEMMCall, config: "dict | None") -> Kernel:
+    def _dense_gemm(call: GEMMCall, config: dict | None) -> Kernel:
         """Build the SM90 dense GEMM kernel whose region holds *call*.
 
         Raises:
@@ -137,7 +137,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         ffn_size: int,
         dtype: torch.dtype = torch.bfloat16,
         *,
-        device_index: "int | None" = None,
+        device_index: int | None = None,
     ):
         super().__init__(device_index=device_index)
         self.num_tokens = num_tokens
@@ -288,7 +288,7 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         return {**dict.fromkeys(self._TILE_KEYS), "threads": 256, "template_min_m": 512}
 
     @property
-    def autotune_configs(self) -> "list[dict] | None":
+    def autotune_configs(self) -> list[dict] | None:
         """Where the published decomposition runs both GEMMs on the SM90 dense template, the
         template tiles of two math warp-groups both GEMMs take, each at the deeper ring both
         fit; ``None`` elsewhere."""

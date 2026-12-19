@@ -126,10 +126,6 @@ def _candidates(tree: ast.Module) -> list[tuple[str, int]]:
     return sorted((n, line) for n, line in bindings.items() if n not in rebound)
 
 
-def _is_dunder(name: str) -> bool:
-    return name.startswith("__") and name.endswith("__")
-
-
 def findings(path: Path) -> list[str]:
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
@@ -139,7 +135,7 @@ def findings(path: Path) -> list[str]:
         'or add "# lint: module-constant allow: <reason>" on the line'
         for name, line in _candidates(tree)
         if line not in allowed
-        and not _is_dunder(name)
+        and not (name.startswith("__") and name.endswith("__"))
         and name.lstrip("_") != name.lstrip("_").upper()
     ]
 

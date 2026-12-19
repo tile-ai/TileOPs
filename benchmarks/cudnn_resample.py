@@ -1,8 +1,7 @@
 """Pooling through cuDNN's v9 backend Resample node, called with ctypes.
 
-nvidia-cudnn-frontend 1.27 exposes 141 graph ops and none of them is resample, and the
-legacy cudnnPoolingForward rejects bfloat16. The legacy entry point reaches the same
-kernel as the graph API, so neither is faster than the other.
+nvidia-cudnn-frontend exposes no resample graph op, and the legacy cudnnPoolingForward
+rejects bfloat16.
 """
 
 import atexit
@@ -28,13 +27,6 @@ class _DataType(IntEnum):  # cudnnDataType_t; HALF=2/BF16=9, unlike the legacy A
     FLOAT = 0
     HALF = 2
     BFLOAT16 = 9
-
-
-_DATA_TYPES = {
-    torch.float32: _DataType.FLOAT,
-    torch.float16: _DataType.HALF,
-    torch.bfloat16: _DataType.BFLOAT16,
-}
 
 
 class _ResampleMode(IntEnum):  # cudnnResampleMode_t
@@ -370,7 +362,12 @@ def cudnn_pool_fn(
                 pool_out(n, k, s, p, 1, ceil_mode)
                 for n, k, s, p in zip(x.shape[2:], kernel_size, stride, padding, strict=True)
             )
-            entry = _build(x, out_spatial, _DATA_TYPES[x.dtype])
+            data_types = {
+                torch.float32: _DataType.FLOAT,
+                torch.float16: _DataType.HALF,
+                torch.bfloat16: _DataType.BFLOAT16,
+            }
+            entry = _build(x, out_spatial, data_types[x.dtype])
             state[key] = entry
         out_shape, plan, workspace = entry
         y = torch.empty(out_shape, device=x.device, dtype=x.dtype)

@@ -17,6 +17,7 @@ from tests.ops.moe_grouped_gemm_helpers import (
     with_counts,
 )
 from tests.workload_test_base import check, misaligned, op_preferring
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.moe import (
     MGroupedGEMMFP8Call,
     MoEGroupedGEMMFP8DecodeKernel,
@@ -28,6 +29,7 @@ from tileops._ops.moe import MaskedLayoutSpec, MoEGroupedGEMMFP8FwdOp
 from tileops._ops.moe.contracts import layout_call_fields
 from tileops.backend import BUILTIN
 from tileops.manifest import load_workloads
+from workloads.device import run_device
 from workloads.moe import MoEGroupedGEMMFP8Workload
 
 _OP = "MoEGroupedGEMMFP8FwdOp"
@@ -184,7 +186,7 @@ def test_fp8_grouped_gemm_balances_a_full_grid_over_the_running_ctas(max_m, n, c
     """Slabs whose tiles no smaller grid runs in exact waves as few as every SM's launch every
     SM; the counts' tasks, fewer than the slabs' tiles, give the right output, and empty slabs
     keep their rows."""
-    sms = torch.cuda.get_device_properties(0).multi_processor_count
+    sms = torch.cuda.get_device_properties(run_device()).multi_processor_count
     counts = counts(sms)
     # Pad with empty slabs up to the fewest whose tiles no smaller grid runs in exact waves.
     while len(counts) * (n // 128) % -(-len(counts) * (n // 128) // sms) == 0:
@@ -462,7 +464,7 @@ def test_fp8_grouped_gemm_refuses_a_config_it_cannot_build(change: dict, reason:
 def test_fp8_grouped_gemm_config_refusal_covers_the_builder_domain() -> None:
     """Config acceptance matches shared-memory limits, including H200 calibrations."""
     kernel = MoEGroupedGEMMFP8Kernel
-    sm_count, smem_limit = 132, 232448 - 1024
+    sm_count, smem_limit = 132, BLOCK_SHARED_BYTES_OPT_IN[90] - 1024
     verdicts = []
     # K steps that take A-scale boxes and K steps that do not.
     for block_m, block_n, stages, staged, scale_k in itertools.product(
@@ -577,11 +579,11 @@ def test_fp8_grouped_gemm_kernel_refuses_what_it_cannot_run(facts: dict, reason:
 def test_fp8_grouped_gemm_grid_runs_slab_tiles_in_exact_waves() -> None:
     """S - 4 one-tile slabs of 64 rows, two column tiles each, give 2 (S - 4) tasks: two exact
     waves of S - 4 CTAs, which the masked call launches instead of every SM."""
-    sms = torch.cuda.get_device_properties(0).multi_processor_count
+    sms = torch.cuda.get_device_properties(run_device()).multi_processor_count
     e = sms - 4
     layout = MaskedLayoutSpec(max_m=64)
     call = MGroupedGEMMFP8Call(
-        device=torch.device("cuda"),
+        device=torch.device(run_device()),
         **layout_call_fields(layout),
         ab_dtype=torch.float8_e4m3fn,
         num_groups=e,

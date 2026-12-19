@@ -356,12 +356,12 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
 
         @T.prim_func
         def _moe_grouped_gemm_mxfp4_decode_main(
-            A: T.Tensor((m, k), "float8_e4m3fn"),  # type: ignore
-            A_scale: T.Tensor((m, scale_k), "uint8"),  # type: ignore
-            B: T.Tensor((num_groups, n, k // 2), "uint8"),  # type: ignore
-            B_scale: T.Tensor((num_groups, n, k // B_SCALE_BLOCK), "uint8"),  # type: ignore
-            layout: T.Tensor((num_groups,), "int32"),  # type: ignore
-            C: T.Tensor((m, n), "bfloat16"),  # type: ignore
+            A: T.Tensor((m, k), "float8_e4m3fn"),
+            A_scale: T.Tensor((m, scale_k), "uint8"),
+            B: T.Tensor((num_groups, n, k // 2), "uint8"),
+            B_scale: T.Tensor((num_groups, n, k // B_SCALE_BLOCK), "uint8"),
+            layout: T.Tensor((num_groups,), "int32"),
+            C: T.Tensor((m, n), "bfloat16"),
         ) -> None:
             with T.Kernel(n // block_n, m, threads=threads) as (tile, row):
                 a_shared = T.alloc_shared(

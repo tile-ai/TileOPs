@@ -19,7 +19,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import MAX_BLOCK_THREADS, VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.reduction._primitives import (
     FP32_EXACT_INT_LIMIT,
@@ -85,10 +85,9 @@ def _fold_threads(row_units: int, vec: int) -> int:
     # least this many of them across a row: fewer leaves lanes that load nothing while the
     # block still pays for its reduction.
     fold_vectors_per_lane = 2
-    fold_max_threads = 1024  # CUDA's cap on threads per block
     lanes = max(ceil_div(row_units, vec) // fold_vectors_per_lane, 1)
     lanes = 1 << (lanes.bit_length() - 1)
-    return max(WARP_LANES, min(lanes, fold_max_threads))
+    return max(WARP_LANES, min(lanes, MAX_BLOCK_THREADS))
 
 
 @target_cache(maxsize=32)
@@ -213,8 +212,8 @@ def _logical_fold_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(lead, rows, run_units), unit_dtype],
-            out: T.Tensor[(rows,), out_dtype],
+            x: T.Tensor((lead, rows, run_units), unit_dtype),
+            out: T.Tensor((rows,), out_dtype),
         ):
             with T.Kernel(rows, threads=threads) as row:
                 tx = T.get_thread_binding()
@@ -358,7 +357,7 @@ def _fold_program(
     cols: int,
     op_kind: str,
     out_dtype: str,
-    threads: "int | None",
+    threads: int | None,
     unit_dtype: str,
     unit_bytes: int,
     row_units: int,
@@ -385,7 +384,7 @@ def _fold_program(
         pack,
         vec,
         out_dtype,
-        # A full-width access loads with an L2 policy; the helper moves exactly one
+        # A full-width access loads with an L2 policy; load16 moves exactly one
         # 16-byte vector, so a narrower access keeps the plain load.
         vec * unit_bytes == VECTOR_ACCESS_BYTES,
         words,
@@ -418,7 +417,7 @@ class _EdgeLogicalReduceKernelBase(_LogicalReduceKernelBase):
     least one kept axis between them, read in place as ``(lead, kept, trail)``."""
 
     @classmethod
-    def refusal(cls, call: LogicalReduceCall) -> "str | None":
+    def refusal(cls, call: LogicalReduceCall) -> str | None:
         if call.edge_kept <= 0:
             return "serves kept axes between a reduced prefix and suffix"
         return super().refusal(call)
@@ -549,7 +548,7 @@ class CountNonzeroEdgeTwoPassKernel(LogicalReduceEdgeTwoPassKernel, CountNonzero
     """The two-pass edge-axis count: partial counts cross between the passes in fp32."""
 
     @classmethod
-    def refusal(cls, call: LogicalReduceCall) -> "str | None":
+    def refusal(cls, call: LogicalReduceCall) -> str | None:
         kept = call.edge_kept
         if kept > 0 and prod(call.shape) // kept > FP32_EXACT_INT_LIMIT:
             return f"counts in float32, exact up to {FP32_EXACT_INT_LIMIT}"
@@ -570,7 +569,7 @@ class LogicalReduceEdgeFusedKernel(
     preferred_over = frozenset({"logical_reduce_edge_two_pass"})
 
     @classmethod
-    def refusal(cls, call: LogicalReduceCall) -> "str | None":
+    def refusal(cls, call: LogicalReduceCall) -> str | None:
         kept = call.edge_kept
         # The pass runs one block per kept column and has no other parallelism: the fewest
         # kept columns that fill the device, per calibrated board; none elsewhere.

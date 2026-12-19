@@ -30,8 +30,6 @@ from workloads.sequence_modeling import hc_head, hc_post, hc_pre, ngram_hash
 
 pytestmark = pytest.mark.smoke
 
-_INF = float("inf")
-
 
 # ---------------------------------------------------------------- quantization
 
@@ -95,7 +93,7 @@ def _attend(q, k, v, scale, visible):
     kh = k if k.dim() == 3 else k[:, None].expand(-1, q.shape[1], -1)
     vh = v if v.dim() == 3 else v[:, None].expand(-1, q.shape[1], -1)
     scores = torch.einsum("shd,nhd->hsn", q.float(), kh.float()) * scale
-    scores = scores.masked_fill(~visible.to(q.device)[None], -_INF)
+    scores = scores.masked_fill(~visible.to(q.device)[None], -float("inf"))
     return torch.einsum("hsn,nhd->shd", scores.softmax(-1), vh.float()), scores.logsumexp(-1).T
 
 

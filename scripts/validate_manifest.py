@@ -40,14 +40,12 @@ from tileops.manifest import (  # noqa: E402
     _types_document,
     op_class,
 )
-from tileops.manifest._plan import check_adts as _check_adts  # noqa: E402
-from tileops.manifest._plan import check_entry as _check_signature  # noqa: E402
 from tileops.manifest._plan import (  # noqa: E402
+    check_adts,
+    check_entry,
     effect_errors,
     roofline_plan,
-)
-from tileops.manifest._plan import (  # noqa: E402
-    signature_schema_errors as _signature_schema_errors,
+    signature_schema_errors,
 )
 from tileops.manifest._signature import (  # noqa: E402
     SLOT_TYPES,
@@ -55,7 +53,7 @@ from tileops.manifest._signature import (  # noqa: E402
     members,
     parse_signature,
 )
-from tileops.manifest._workload import check_workloads as _check_workloads  # noqa: E402
+from tileops.manifest._workload import check_workloads  # noqa: E402
 
 MANIFEST_DIR = REPO_ROOT / "src" / "tileops" / "manifest" / "spec"
 
@@ -244,7 +242,7 @@ def _schema_errors(op_name: str, entry: dict, all_op_names) -> list[str]:
         errors.append(f"[schema] {op_name}: the key is not an op class name `<Name>FwdOp`")
     errors += _family_errors(op_name, entry)
     if isinstance(entry.get("signature"), dict):
-        errors += [f"[schema] {op_name}: {e}" for e in _signature_schema_errors(entry["signature"])]
+        errors += [f"[schema] {op_name}: {e}" for e in signature_schema_errors(entry["signature"])]
     if isinstance(entry.get("composition"), dict):
         errors += _composition_errors(op_name, entry["composition"], all_op_names)
     ref = entry.get("ref_api")
@@ -485,7 +483,7 @@ def validate_manifest(
     adts, adt_errors = {}, []
     if document is not None:
         well_formed = isinstance(document, dict) and set(document) == {"adts"}
-        adts, adt_errors = _check_adts(document["adts"] if well_formed else None)
+        adts, adt_errors = check_adts(document["adts"] if well_formed else None)
     if "schema" in levels:
         all_errors.extend(f"[schema] types.yaml: {e}" for e in adt_errors)
 
@@ -501,7 +499,7 @@ def validate_manifest(
             all_errors.extend(_ref_api_errors(op_name, entry["ref_api"], resolve=True))
         if not levels & {"schema", "signature"}:
             continue
-        signature_errors, signature_warnings = _check_signature(op_name, entry, adts)
+        signature_errors, signature_warnings = check_entry(op_name, entry, adts)
         if "schema" in levels:
             # The signature level already reports a message the parse raised, such as a
             # section that is not a mapping.
@@ -522,9 +520,7 @@ def validate_manifest(
             all_errors.extend(f"[signature] {e}" for e in signature_errors)
             all_warnings.extend(f"[signature] {w}" for w in signature_warnings)
             if sig is not None:
-                all_errors.extend(
-                    f"[signature] {e}" for e in _check_workloads(op_name, entry, adts)
-                )
+                all_errors.extend(f"[signature] {e}" for e in check_workloads(op_name, entry, adts))
                 all_errors.extend(f"[signature] {op_name}: {e}" for e in effect_errors(sig))
                 if implemented:
                     all_errors.extend(_parity_errors(op_name, entry))

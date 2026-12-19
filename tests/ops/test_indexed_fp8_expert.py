@@ -5,6 +5,7 @@ import torch
 
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.moe import (
     IndexedExpertDownFP8Kernel,
     IndexedExpertFP8Call,
@@ -154,7 +155,7 @@ def test_the_op_refuses_more_than_one_token(op_cls) -> None:
 @pytest.mark.smoke
 @pytest.mark.parametrize("kernel", [IndexedExpertGateUpFP8Kernel, IndexedExpertDownFP8Kernel])
 def test_the_kernels_refuse_what_they_do_not_serve(kernel) -> None:
-    def refusal(smem_budget=227 * 1024, **change):
+    def refusal(smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90], **change):
         fields = dict(num_tokens=1, top_k=8, num_experts=8, hidden_size=256, ffn_size=384)
         return kernel.refusal(
             IndexedExpertFP8Call(
