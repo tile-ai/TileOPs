@@ -59,7 +59,9 @@ GEMMFwdOp:
   # ViT-L/16's ImageNet-21k classifier over a 256-image batch: 21843 classes, an N that is not a
   # multiple of 8.
   - {M: 256, N: 21843, K: 1024, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: vit-l16-in21k-head}
-  # Qwen3.8-27B's stacked MLP gate and up projection over a 512-token prefill.
+  # Qwen3.8-27B's stacked MLP gate and up projection at decode and two prefill lengths.
+  - {M: 4, N: 34816, K: 5120, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-gate-up-dec4}
+  - {M: 128, N: 34816, K: 5120, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-gate-up-pf128}
   - {M: 512, N: 34816, K: 5120, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-gate-up-pf512}
   # The same projection with its SiLU-and-mul, as the model calls it: one decode token, and
   # prefills of 512 and 4096 tokens.
