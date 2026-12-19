@@ -391,24 +391,6 @@ def test_a_target_builds_on_the_calls_device_and_puts_the_current_one_back(two_d
     assert building == [second.index]
 
 
-def test_a_call_with_no_tensor_keys_its_kernel_by_the_device_the_checks_chose(monkeypatch):
-    """A zero-input op on a target is built for, and keyed by, the call device the checks
-    placed it on, not by the absence of a tensor to read one off."""
-    from tileops._ops import _signature_codegen
-    from tileops._ops.elementwise.sinusoidal import SinusoidalFwdOp
-
-    monkeypatch.setattr(_signature_codegen, "current_device", lambda: torch.device("cpu"))
-    _register(
-        lambda **p: lambda: torch.zeros(p["seq_len"], p["d_model"], dtype=p["out_dtype"]),
-        op="SinusoidalFwdOp",
-    )
-    op = SinusoidalFwdOp(seq_len=4, d_model=8, target="acme")
-
-    op()
-
-    assert [key[0] for key in op._target_kernels] == [torch.device("cpu")]
-
-
 def _register_flaky_target() -> list:
     """Register a target for InstanceNormFwdOp whose first kernel's first tuning raises;
     return the kernels it builds."""
@@ -529,14 +511,6 @@ def test_a_replacement_kernel_runs_on_the_devices_it_declares():
     assert torch.equal(op(x, weight), torch.full_like(x, 7))
 
 
-def test_a_call_without_tensors_is_refused_on_its_declared_device():
-    """The ``device`` parameter decides the call device, and the in-tree kernels run on CUDA."""
-    from tileops._ops.elementwise import AlibiFwdOp
-
-    with pytest.raises(OpNotAvailableError, match="do not run on cpu"):
-        AlibiFwdOp(seq_len=8, num_heads=4, device="cpu", target=BUILTIN)()
-
-
 def test_a_call_with_no_tensor_leaves_the_question_open():
     """Nothing was probed, so nothing is remembered: the next call decides."""
     recorder = _Recorder()
@@ -548,29 +522,6 @@ def test_a_call_with_no_tensor_leaves_the_question_open():
 
     op(*_inputs())
     assert op._serving_target == "acme", "the first call with a tensor decides"
-
-
-@pytest.mark.parametrize("traced", [False, True], ids=["eager", "traced"])
-def test_a_call_no_device_places_runs_in_tree_and_decides_nothing(monkeypatch, traced):
-    """No tensor, no ``device`` param and no current accelerator: the call runs ``forward``
-    with the binding left open, eager or traced."""
-    from tileops._ops import _signature_codegen
-    from tileops._ops.elementwise import AlibiFwdOp
-
-    class RanError(Exception):
-        pass
-
-    def forward():
-        assert op._target_builder is op_base._UNRESOLVED
-        raise RanError
-
-    monkeypatch.setattr(_signature_codegen, "current_device", lambda: None)
-    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: traced)
-    op = AlibiFwdOp(seq_len=8, num_heads=4)
-    op.forward = forward
-
-    with pytest.raises(RanError):
-        op()
 
 
 def test_a_build_that_fails_pins_nothing():
@@ -899,42 +850,8 @@ def test_a_reduction_op_hands_over_the_declared_rank():
 
 
 # --------------------------------------------------------------------------------------
-# An op with no tensor input, and an op built from other ops
+# An op built from other ops
 # --------------------------------------------------------------------------------------
-
-
-def test_an_op_with_no_tensor_input_is_placed_by_its_device_param():
-    from tileops._ops.elementwise import AlibiFwdOp
-
-    calls = []
-
-    def build_kernel(**params):
-        calls.append(params)
-        return lambda: torch.zeros(4, 8, 8)
-
-    _register(build_kernel, op="AlibiFwdOp", detector=lambda device: device.type == "cpu")
-
-    AlibiFwdOp(seq_len=8, num_heads=4, device="cpu")()
-
-    assert calls == [{"seq_len": 8, "num_heads": 4, "out_dtype": torch.float32, "device": "cpu"}]
-
-
-def test_a_device_param_without_an_index_accepts_the_output_on_the_current_device(
-    device_beside_cpu,
-):
-    """An unindexed device resolves to its current index."""
-    from tileops._ops.elementwise import AlibiFwdOp
-
-    _register(
-        lambda **params: lambda: torch.zeros(4, 8, 8, device=params["device"]),
-        op="AlibiFwdOp",
-        detector=lambda device: False,
-    )
-    kind = device_beside_cpu.type
-
-    out = AlibiFwdOp(seq_len=8, num_heads=4, device=kind, target="acme")()
-
-    assert out.device == torch.device(kind, torch.accelerator.current_device_index())
 
 
 def _fused_moe():

@@ -18,7 +18,6 @@ from tileops._ops.elementwise.activations import (
     SoftplusFwdOp,
     TanhFwdOp,
 )
-from tileops._ops.elementwise.alibi import AlibiFwdOp
 from tileops._ops.elementwise.arithmetic import (
     AddFwdOp,
     DivFwdOp,
@@ -73,13 +72,11 @@ from tileops._ops.elementwise.math_unary import (
 )
 from tileops._ops.elementwise.nan_to_num import NanToNumFwdOp
 from tileops._ops.elementwise.prelu import PReLUFwdOp
-from tileops._ops.elementwise.sinusoidal import SinusoidalFwdOp
 from tileops._ops.elementwise.where import WhereFwdOp
 
 __all__ = [
     "AbsFwdOp",
     "AddFwdOp",
-    "AlibiFwdOp",
     "BinaryOp",
     "BitwiseAndFwdOp",
     "BitwiseNotFwdOp",
@@ -138,7 +135,6 @@ __all__ = [
     "SigmoidFwdOp",
     "SignFwdOp",
     "SinFwdOp",
-    "SinusoidalFwdOp",
     "SoftplusFwdOp",
     "SqrtFwdOp",
     "SubFwdOp",

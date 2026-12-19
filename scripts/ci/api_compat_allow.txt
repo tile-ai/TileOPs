@@ -1,6 +1,12 @@
 # Reviewed public API breaks against the latest release, one per line exactly as
 # scripts/ci/check_api_compat.py prints them. Emptied at the next release.
 
+tileops.elementwise.AlibiFwdOp: removed
+tileops.elementwise.AlibiFwdOp.compile_op_names: removed
+tileops.elementwise.AlibiFwdOp.eval_roofline: removed
+tileops.elementwise.AlibiFwdOp.forward: removed
+tileops.elementwise.AlibiFwdOp.interfaces: removed
+tileops.elementwise.AlibiFwdOp.kernel_types: removed
 tileops.elementwise.ClampScalarFwdOp: removed
 tileops.elementwise.ClampScalarFwdOp torch operator tileops::elementwise_clamp_scalar_fwd: removed
 tileops.elementwise.ClampScalarFwdOp.compile_op_names: removed
@@ -43,6 +49,12 @@ tileops.elementwise.MaskedFillTensorFwdOp.eval_roofline: removed
 tileops.elementwise.MaskedFillTensorFwdOp.forward: removed
 tileops.elementwise.MaskedFillTensorFwdOp.interfaces: removed
 tileops.elementwise.MaskedFillTensorFwdOp.kernel_types: removed
+tileops.elementwise.SinusoidalFwdOp: removed
+tileops.elementwise.SinusoidalFwdOp.compile_op_names: removed
+tileops.elementwise.SinusoidalFwdOp.eval_roofline: removed
+tileops.elementwise.SinusoidalFwdOp.forward: removed
+tileops.elementwise.SinusoidalFwdOp.interfaces: removed
+tileops.elementwise.SinusoidalFwdOp.kernel_types: removed
 tileops.mamba.CausalConv1dFwdOp.forward: parameter `bias` default changed from None to no default
 tileops.mamba.CausalConv1dFwdOp.forward: parameter `bias` (slot 4) is required, and calls may omit it
 tileops.mamba.SSDChunkCouplingFwdOp: removed

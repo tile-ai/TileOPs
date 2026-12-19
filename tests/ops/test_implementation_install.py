@@ -6,7 +6,6 @@ import pytest
 import torch
 
 from tests.workload_test_base import check
-from tileops._ops.elementwise import AlibiFwdOp, SinusoidalFwdOp
 from tileops._ops.elementwise._base import ELEMENTWISE
 from tileops._utils import forget_device_properties
 from tileops.backend import BUILTIN
@@ -93,17 +92,3 @@ def test_an_integral_call_takes_the_key_that_states_it_serves_integers():
 
     check(ElementwiseWorkload("FloorFwdOp", (ints,)), op, ints)
     check(ElementwiseWorkload("FloorFwdOp", (floats,)), op, floats)
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    "op_cls,kwargs",
-    [
-        (AlibiFwdOp, {"seq_len": 8, "num_heads": 4}),
-        (SinusoidalFwdOp, {"seq_len": 8, "d_model": 8}),
-    ],
-    ids=["AlibiFwdOp", "SinusoidalFwdOp"],
-)
-def test_a_generative_op_delivers_the_dtype_it_declared(op_cls, kwargs):
-    """Whatever storage the implementation computes in, the op returns ``out_dtype``."""
-    assert op_cls(out_dtype=torch.float16, **kwargs)().dtype == torch.float16

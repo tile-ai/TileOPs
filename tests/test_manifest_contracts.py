@@ -38,14 +38,7 @@ def test_every_manifest_call_completes_on_meta(name):
     cls = op_class(name, _MANIFEST[name])
     for call in _calls(name):
         tensors = call.materialize("meta")
-        arguments = call.arguments()
-        if (
-            "device" in _MANIFEST[name]["signature"].get("params", {})
-            and arguments.get("device") is None
-        ):
-            # An op with no tensor input runs where its device param says.
-            arguments["device"] = "meta"
-        op = cls(**arguments)
+        op = cls(**call.arguments())
         try:
             args, keywords = call.signature.forward_arguments(
                 tensors[t] for t in call.signature.inputs

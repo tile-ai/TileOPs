@@ -14,7 +14,6 @@ from benchmarks.baselines import (
 from tileops.elementwise import (
     AbsFwdOp,
     AddFwdOp,
-    AlibiFwdOp,
     BitwiseAndFwdOp,
     BitwiseNotFwdOp,
     BitwiseOrFwdOp,
@@ -69,7 +68,6 @@ from tileops.elementwise import (
     SignFwdOp,
     SiLUFwdOp,
     SinFwdOp,
-    SinusoidalFwdOp,
     SoftplusFwdOp,
     SqrtFwdOp,
     SubFwdOp,
@@ -79,12 +77,12 @@ from tileops.elementwise import (
 )
 
 
-def _bench(op_cls, case: bench.Case, *, torch_tag: str = "torch"):
+def _bench(op_cls, case: bench.Case):
     """Time the op against torch, in eager and through inductor."""
     op = op_cls(**case.arguments)
     bench.Runner(op, case).compare(
         {
-            torch_tag: case.torch,
+            "torch": case.torch,
             TORCH_COMPILE_TAG: compiled_reference(case.torch),
         }
     )
@@ -203,16 +201,6 @@ def test_bitwise_or_bench(case) -> None:
 @pytest.mark.parametrize("case", bench.cases(BitwiseXorFwdOp))
 def test_bitwise_xor_bench(case) -> None:
     _bench(BitwiseXorFwdOp, case)
-
-
-@pytest.mark.parametrize("case", bench.cases(AlibiFwdOp))
-def test_alibi_bench(case) -> None:
-    _bench(AlibiFwdOp, case, torch_tag="torch-ref")
-
-
-@pytest.mark.parametrize("case", bench.cases(SinusoidalFwdOp))
-def test_sinusoidal_bench(case) -> None:
-    _bench(SinusoidalFwdOp, case, torch_tag="torch-ref")
 
 
 @pytest.mark.parametrize("case", bench.cases(WhereFwdOp))

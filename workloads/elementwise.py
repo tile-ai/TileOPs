@@ -64,32 +64,6 @@ def _same_bits(description: str, int_dtype: torch.dtype, nan_as_nan: bool = Fals
     return Custom(validate, description)
 
 
-def alibi_reference(seq_len: int, num_heads: int, dtype: torch.dtype, device=None) -> torch.Tensor:
-    """Full ALiBi bias: (num_heads, seq_len, seq_len), bias[h,i,j] = -slope_h * |i-j|."""
-    device = device or run_device()
-    positions = torch.arange(seq_len, device=device, dtype=torch.float32)
-    dist = (positions.unsqueeze(1) - positions.unsqueeze(0)).abs()
-    slopes = torch.pow(
-        2.0,
-        -8.0 * torch.arange(1, num_heads + 1, device=device, dtype=torch.float32) / num_heads,
-    )
-    return (-slopes[:, None, None] * dist[None, :, :]).to(dtype)
-
-
-def sinusoidal_reference(
-    seq_len: int, d_model: int, dtype: torch.dtype, device=None
-) -> torch.Tensor:
-    """Sinusoidal encoding: (seq_len, d_model), sin on even columns, cos on odd ones."""
-    device = device or run_device()
-    pos = torch.arange(seq_len, device=device, dtype=torch.float32).unsqueeze(1)
-    dim = torch.arange(0, d_model, 2, device=device, dtype=torch.float32)
-    angles = pos / torch.pow(10000.0, dim / d_model)
-    pe = torch.zeros(seq_len, d_model, device=device, dtype=torch.float32)
-    pe[:, 0::2] = torch.sin(angles)
-    pe[:, 1::2] = torch.cos(angles)
-    return pe.to(dtype)
-
-
 def _in_float32(reference, exact_in_storage=lambda a: False):
     """*reference* on float32 copies of 16-bit float inputs, rounded once to their dtype.
 
@@ -223,12 +197,6 @@ _REFERENCES = {
     "LerpFwdOp": _in_float32(lambda a, x, e, w: torch.lerp(x, e, w)),
     "SiLUAndMulFwdOp": silu_and_mul,
     "GELUAndMulFwdOp": _gated(lambda a, g: F.gelu(g, approximate=a.get("approximate", "none"))),
-    "AlibiFwdOp": lambda a: alibi_reference(
-        a["seq_len"], a["num_heads"], a["out_dtype"], a["device"]
-    ),
-    "SinusoidalFwdOp": lambda a: sinusoidal_reference(
-        a["seq_len"], a["d_model"], a["out_dtype"], a["device"]
-    ),
 }
 
 
@@ -332,13 +300,6 @@ class ElementwiseCall(CallWorkload, ElementwiseWorkload):
             else draw(s.shape, getattr(torch, s.dtype), self.device)
             for t, s in ((t, self.call.specs[t]) for t in self.call.signature.inputs)
         )
-
-    def arguments(self) -> dict:
-        # A tensorless op's unset `device` parameter follows the workload's device.
-        arguments = self.call.arguments()
-        if "device" in arguments and arguments["device"] is None:
-            arguments["device"] = self.device
-        return arguments
 
 
 def fused_gated_verification(dtype):
