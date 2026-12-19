@@ -15,7 +15,7 @@ import pytest
 
 from scripts.nightly.badge import badge_rows, badge_standing, baseline_badge, detect_baseline_alerts
 from scripts.nightly.history import (
-    _unverified_rows,
+    _unverified_count,
     baseline_standing,
     detect_improvements,
     detect_new_ops,
@@ -300,7 +300,7 @@ def test_every_unchecked_tag_is_counted():
         "torch-compile_no_ratio": "True",
     }
     ops = aggregate_bench_results([row])
-    assert len(_unverified_rows(ops)) == 3
+    assert _unverified_count(ops) == 3
 
 
 def test_history_entry_records_the_percentiles():

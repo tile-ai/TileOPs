@@ -268,7 +268,7 @@ def time_hybrid_model(
         for n in sizes.prefill_lengths
     }
     decode = {}
-    for ctx in (min(sizes.prefill_lengths), total):
+    for ctx in sorted({min(sizes.prefill_lengths), total}):
         greedy_steps(model, model.forward(prompt[:, :ctx], 0), ctx, sizes.decode_steps)
         start = model.forward(prompt[:, :ctx], 0)
         last, seconds = timed(

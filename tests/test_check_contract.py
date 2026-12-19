@@ -76,6 +76,37 @@ def test_partial_is_explicit_and_reports_its_coverage():
         Partial(0, "nothing")
 
 
+def test_a_request_with_its_own_evidence_leaves_the_others_fully_checked():
+    value = torch.ones(2)
+    partial = Partial(1, "saved state not returned")
+
+    def check(full):
+        return verify(
+            lambda v: (v, v * 2),
+            (value,),
+            evidence=Exact(),
+            requests={
+                "full": Request(full, (value,)),
+                "prefix": Request(lambda v: (v,), (value,), evidence=partial),
+            },
+        )
+
+    results = check(lambda v: (v, v * 2))
+    assert (results["full"].checked_outputs, results["full"].unchecked_reason) == (2, None)
+    assert results["prefix"].checked_outputs == 1
+    assert "saved state" in results["prefix"].unchecked_reason
+    with pytest.raises(AssertionError, match="full"):
+        check(lambda v: (v, v * 9))
+    weak = Partial(1, "saved state not returned", atol=10.0, controls=(zeroed_input(0, "dropped"),))
+    with pytest.raises(ValueError, match="was accepted"):
+        verify(
+            lambda v: (v, v * 2),
+            (value,),
+            evidence=Exact(),
+            requests={"prefix": Request(lambda v: (v,), (value,), evidence=weak)},
+        )
+
+
 def test_custom_comparison_cannot_bypass_structure():
     got = torch.ones(1)
     with pytest.raises(AssertionError):

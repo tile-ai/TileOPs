@@ -33,7 +33,7 @@ from tileops.manifest._values import ADTValue
 from tileops.manifest._workload import Elements, bench_calls
 from workloads.calls import call_workload
 from workloads.device import torch_compile_unavailable
-from workloads.numerics import CheckResult, Request, check_inputs_preserved, verify
+from workloads.numerics import CheckResult, Partial, Request, check_inputs_preserved, verify
 
 __all__ = [
     "Case",
@@ -66,13 +66,15 @@ class Implementation:
     that takes none. An implementation that overwrites an argument takes a private copy of
     it in ``args`` and restores it in ``reset``. ``noncomparable_reason`` records an external
     implementation whose semantics differ from the case: it is timed, not verified, and
-    gets no ratio.
+    gets no ratio. ``evidence`` replaces a checked case's verification for an
+    implementation that returns only a prefix of the op's outputs.
     """
 
     run: Callable
     args: tuple | None = None
     reset: Callable[[], None] | None = None
     noncomparable_reason: str | None = None
+    evidence: Partial | None = None
 
 
 def _raise_if_unavailable(impl: Implementation, inputs: tuple, cause: Exception) -> None:
@@ -289,7 +291,12 @@ class Runner:
                 checks[name] = CheckResult(
                     0, None, None, f"noncomparable: {impl.noncomparable_reason}"
                 )
-            elif impl.run is case.reference and impl.args is None and impl.reset is None:
+            elif (
+                impl.run is case.reference
+                and impl.args is None
+                and impl.reset is None
+                and impl.evidence is None
+            ):
                 itself.append(name)
             else:
                 requests[name] = Request(
@@ -297,6 +304,7 @@ class Runner:
                     case.inputs if impl.args is None else impl.args,
                     impl.reset,
                     preserve_inputs=True,
+                    evidence=impl.evidence,
                 )
         checks |= verify(
             case.reference,

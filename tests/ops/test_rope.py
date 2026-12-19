@@ -683,9 +683,10 @@ def test_rope_longrope_rescale_factors_edited_in_place_recompute_its_cache() -> 
 def _vllm_rope(name: str, params: dict):
     """The vLLM rotary embedding op *name* follows, built from *params*."""
     vllm_rope = pytest.importorskip("vllm.model_executor.layers.rotary_embedding")
-    from vllm.config import VllmConfig, set_current_vllm_config
+    from vllm.config import DeviceConfig, VllmConfig, set_current_vllm_config
 
-    with set_current_vllm_config(VllmConfig()):
+    # Named, because vLLM cannot infer a device type on a host without one of its platforms.
+    with set_current_vllm_config(VllmConfig(device_config=DeviceConfig(device="cpu"))):
         return _vllm_class(vllm_rope, name, params)
 
 

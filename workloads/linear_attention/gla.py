@@ -4,7 +4,7 @@ import torch
 
 from workloads.device import run_device
 from workloads.linear_attention.common import log_gates, recurrence_verification, small
-from workloads.numerics import Custom, Exact, compare_outputs
+from workloads.numerics import Custom, Exact, Partial, compare_outputs
 from workloads.workload_base import CallWorkload, WorkloadBase
 
 __all__ = [
@@ -330,9 +330,19 @@ def inference_verification(dtype, *, decode=False):
     )
 
 
+def _chunkwise_forward_tolerance(dtype):
+    return {torch.float32: 1e-2, torch.float16: 5e-2, torch.bfloat16: 1e-1}[dtype]
+
+
+def fla_chunkwise_verification(dtype):
+    """The chunkwise forward check for FLA's chunk_gla, which returns no chunk states."""
+    tol = _chunkwise_forward_tolerance(dtype)
+    return Partial(2, "h: FLA chunk_gla returns no chunk states", rtol=tol, atol=tol)
+
+
 def chunkwise_verification(dtype, *, backward=False):
     if not backward:
-        tol = {torch.float32: 1e-2, torch.float16: 5e-2, torch.bfloat16: 1e-1}[dtype]
+        tol = _chunkwise_forward_tolerance(dtype)
 
         def validate_forward(got, expected):
             compare_outputs(got, expected, Exact(atol=tol, rtol=tol))

@@ -13,6 +13,7 @@ from benchmarks.baselines import (
     optional_baseline,
 )
 from tileops.linear_attention import GLAChunkBwdOp, GLAChunkFwdOp, GLAFwdOp, GLARecurrentFwdOp
+from workloads.linear_attention.gla import fla_chunkwise_verification
 
 fused_recurrent_gla = optional_baseline("fla.ops.gla", "fla", "fused_recurrent_gla")
 
@@ -31,7 +32,8 @@ def test_gla_chunk_fwd_bench(case) -> None:
             q, k, v, g, scale=op.scale, initial_state=initial_state, output_final_state=True
         )
 
-    bench.Runner(op, case).compare({"fla": bench.Implementation(run=fla_fwd, args=())})
+    fla = bench.Implementation(run=fla_fwd, args=(), evidence=fla_chunkwise_verification(q.dtype))
+    bench.Runner(op, case).compare({"fla": fla})
 
 
 @pytest.mark.parametrize("case", bench.cases(GLAChunkBwdOp))

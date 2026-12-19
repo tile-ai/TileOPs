@@ -265,3 +265,32 @@ def test_the_throughput_row_times_the_small_model():
     assert (
         min(*result["prefill_tokens_per_s"].values(), *result["decode_tokens_per_s"].values()) > 0
     )
+
+
+@pytest.mark.sm90
+def test_the_throughput_row_decodes_once_after_a_single_prefill_length():
+    """One prefill length is both the shortest and the longest context: its decode is warmed
+    and timed once."""
+    from models.causal_lm import indexed_device
+    from scripts.model_throughput_rows.common import RunSizes, time_hybrid_model
+
+    decode_calls = []
+
+    class Counting(Qwen3_5MoeForCausalLM):
+        def forward(self, input_ids, start_pos):
+            if input_ids.shape[1] == 1:
+                decode_calls.append(start_pos)
+            return super().forward(input_ids, start_pos)
+
+    device = indexed_device(run_device())
+    with torch.inference_mode(), torch.accelerator.device_index(device.index):
+        result = time_hybrid_model(
+            device,
+            RunSizes(prefill_lengths=(3,), decode_steps=2),
+            model_type=Counting,
+            published=_SMALL,
+            random_checkpoint=random_checkpoint,
+        )
+    assert set(result["decode_tokens_per_s"]) == {"3"}
+    # A warm-up and a timed run of two steps each.
+    assert decode_calls == [3, 4, 3, 4]
