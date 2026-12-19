@@ -15,8 +15,7 @@ from pathlib import Path
 
 import torch
 
-from workloads.models.checkpoint import random_weights, read_tensors
-from workloads.models.qwen3_5_moe import qwen3_5_mixer
+from workloads.models.checkpoint import qwen3_5_mixer, random_weights, read_tensors
 from workloads.models.reference_request import ReferenceRequest
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
