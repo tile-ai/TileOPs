@@ -1178,7 +1178,7 @@ class Op(ABC):
         generated checks place it."""
         devices = {t.device for t in arguments if isinstance(t, torch.Tensor)}
         devices = {d for d in devices if d.type != "cpu"} or devices
-        return next(iter(devices)) if devices else tensorless_device(self)
+        return next(iter(devices)) if devices else tensorless_device()
 
     def _build_target_kernel(
         self,
