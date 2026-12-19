@@ -86,6 +86,7 @@ from tileops._kernels.attention.nsa.compressed_varlen import (
     NSACompressedFwdVarlenKernel,
     NSACompressedFwdVarlenTMAKernel,
 )
+from tileops._kernels.attention.nsa.tiled import NSAFwdVarlenTiledKernel
 from tileops._kernels.attention.nsa.topk_varlen import NSATopKVarlenKernel
 from tileops._kernels.attention.nsa.varlen import (
     NSAFwdVarlenGatherKernel,
@@ -173,6 +174,7 @@ __all__ = [
     "NSAFwdVarlenGatherKernel",
     "NSAFwdVarlenKernel",
     "NSAFwdVarlenTMAKernel",
+    "NSAFwdVarlenTiledKernel",
     "NSATopKVarlenKernel",
     "PagedKVCacheGatherCall",
     "PagedKVCacheGatherFwdInterface",

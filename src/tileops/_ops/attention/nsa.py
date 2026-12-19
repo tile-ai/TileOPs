@@ -8,6 +8,7 @@ from tileops._kernels.attention import (
     NSACompressedFwdVarlenTMAKernel,
     NSAFwdVarlenGatherKernel,
     NSAFwdVarlenKernel,
+    NSAFwdVarlenTiledKernel,
     NSAFwdVarlenTMAKernel,
     NSATopKVarlenKernel,
 )
@@ -145,6 +146,7 @@ class NSAVarlenFwdOp(Op):
         "nsa_fwd_varlen_kernel": NSAFwdVarlenKernel,
         "nsa_fwd_varlen_tma_kernel": NSAFwdVarlenTMAKernel,
         "nsa_fwd_varlen_gather_kernel": NSAFwdVarlenGatherKernel,
+        "nsa_fwd_varlen_tiled_kernel": NSAFwdVarlenTiledKernel,
     }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "nsa_fwd_varlen_kernel": NSAFwdInterface
@@ -241,6 +243,7 @@ class NSAVarlenFwdOp(Op):
                 is_causal=self.is_causal,
                 dtype=q.dtype,
                 separate_keys=cu_seqlens_k is not None,
+                key_rows=k.shape[0],
                 device=q.device,
             ),
         )(*tensors)

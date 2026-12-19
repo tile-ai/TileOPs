@@ -233,6 +233,21 @@ def test_nsa_varlen_wide_group(
 
 
 @pytest.mark.smoke
+def test_nsa_varlen_independent_selections() -> None:
+    """Separate per-head lists, repeated slots, empty rows and a partial query tile."""
+    workload = _wide_workload([2049], [2049], _WIDE["scale"], 513)
+    q, k, v, ids, counts, *rest = workload.gen_inputs()
+    ids[:, 0, :3] = ids.new_tensor([1, 0, 1])
+    counts[:, 0] = 3
+    counts[::5, 0] = 0
+    # A late first visible block leaves several fully masked tiles before it.
+    ids[-1, 1, 0] = 512
+    counts[-1, 1] = 1
+    op = NSAVarlenFwdOp(block_size=4)
+    check(workload, op, q, k, v, ids, counts, *rest)
+
+
+@pytest.mark.smoke
 def test_nsa_varlen_topk_select_selection() -> None:
     """The selection TopKSelectFwdOp makes: each token's top-512 blocks before its own
     plus its own block, one list for every KV head, in no order, padded with the block
