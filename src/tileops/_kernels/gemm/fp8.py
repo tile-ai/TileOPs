@@ -499,7 +499,7 @@ def _fp8_ws_plain_step(
     a_smem, b_smem, ab_full, ab_empty, acc, prev, slot, phase, ki, *, native_n: int = 0
 ):
     """Issue the WGMMA for ``slot``, then release ``prev`` after ``wait_wgmma(1)``; a nonzero
-    ``native_n`` uses the native-width helper."""
+    ``native_n`` issues ``wgmma_8bit_64xn`` at that width."""
     T.barrier_wait(ab_full[slot], phase)
     if native_n:
         wgmma_8bit_64xn(

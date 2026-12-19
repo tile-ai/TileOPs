@@ -2092,7 +2092,7 @@ def _gemm_stream_kernel(
     if trans_a or not trans_b:
         raise ValueError("_gemm_stream_kernel is NT-only (trans_a=False, trans_b=True)")
     # A's rows are the WGMMA's N, at most 256.
-    mpad, helper_width = stream_width(m)
+    mpad, native_width = stream_width(m)
     if mpad > 256:
         raise ValueError(f"_gemm_stream_kernel serves m <= 256, got m={m}")
     accum_dtype = "float"
@@ -2115,7 +2115,7 @@ def _gemm_stream_kernel(
         atom = min(block_k, 128 // getattr(torch, dtype).itemsize)
         num_accum_regs = rows * mpad // WARPGROUP_THREADS
         # The native WGMMA issues one 64-wide K chunk a call.
-        native_wgmma = helper_width and block_k % 64 == 0
+        native_wgmma = native_width and block_k % 64 == 0
         # A float32 C is staged from the accumulator itself.
         cast = c_dtype != "float32"
         acc_first = 0 if cast else WARPGROUP_THREADS

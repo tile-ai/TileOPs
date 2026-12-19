@@ -55,14 +55,6 @@ def layer_call_seconds(call: Callable[[], object]) -> float:
     return median_of_three(lambda: timed(lambda: (call(), call()))[1] - timed(call)[1])
 
 
-def first_tokens(h: torch.Tensor | MixedLater, n: int) -> torch.Tensor | MixedLater:
-    """The first ``n`` tokens of streams ``h`` (``[1, S, ...]``), or of each tensor of a
-    layer's output not yet mixed into them."""
-    if isinstance(h, MixedLater):
-        return MixedLater(*(t[:, :n].contiguous() for t in h))
-    return h[:, :n].contiguous()
-
-
 def mix_last(
     settle: Callable[[MixedLater], torch.Tensor],
     prefill: dict[int, float],
@@ -113,6 +105,16 @@ def first_of_each_kind(kinds: Sequence[object], sampled: int) -> dict[object, in
     return first
 
 
+def captured(run: Callable[[], object]) -> tuple[torch.cuda.CUDAGraph, object]:
+    """``run`` captured in a CUDA graph after one eager call, which compiles it, and the
+    outputs a replay of the graph writes."""
+    run()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = run()
+    return graph, outputs
+
+
 def decode_after_prefill(
     prefill: Callable[[], torch.Tensor], run: Callable[[], list[torch.Tensor]]
 ) -> tuple[torch.Tensor, list[torch.Tensor], float]:
@@ -121,10 +123,7 @@ def decode_after_prefill(
     once, which uploads it to the device; run ``prefill``, which starts the request afresh, and
     time a second replay. Return the prefill's output, the steps' outputs and the second
     replay's seconds."""
-    run()
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        outputs = run()
+    graph, outputs = captured(run)
     graph.replay()
     out = prefill()
     _, seconds = timed(graph.replay)
@@ -161,10 +160,7 @@ def outside_seconds(
             ops.argmax(model.logits(model.streams(token)))
 
     prefill = {n: wall_seconds(lambda n=n: outside_prefill(n)) for n in lengths}
-    outside_decode()
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        outside_decode()
+    graph, _ = captured(outside_decode)
     return prefill, wall_seconds(graph.replay) / len(tokens)
 
 
@@ -223,34 +219,6 @@ def stream_layers(
         {n: model.logits(h) for n, h in streams.items()},
         [model.logits(x) for x in hd],
     )
-
-
-def captured(run: Callable[[], list[torch.Tensor]]) -> tuple[torch.cuda.CUDAGraph, list]:
-    """``run`` captured in a CUDA graph after one eager call, which compiles it, and the
-    outputs a replay of the graph writes."""
-    run()
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        outputs = run()
-    return graph, outputs
-
-
-def replay_seconds(graph: torch.cuda.CUDAGraph, prepare: Callable[[], object]) -> float:
-    """The median of three device seconds of a replay of ``graph``, measured by CUDA events
-    around it, each after an untimed ``prepare()``; a first replay uploads the graph."""
-    prepare()
-    graph.replay()
-
-    def reading() -> float:
-        prepare()
-        start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        start.record()
-        graph.replay()
-        end.record()
-        end.synchronize()
-        return start.elapsed_time(end) / 1e3
-
-    return median_of_three(reading)
 
 
 def greedy_steps(model: CausalLM, logits: torch.Tensor, pos: int, steps: int) -> torch.Tensor:

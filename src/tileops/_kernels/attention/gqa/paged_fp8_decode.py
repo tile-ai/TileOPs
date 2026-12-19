@@ -916,7 +916,7 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
             else None,
             "num_split": 0,
             "stages": self._STAGES,
-            # The copying warp and the widening helper's 16-byte loads and stores fit without
+            # The copying warp and ``widen_fp8_tile``'s 16-byte loads and stores fit without
             # spilling; what the producer warpgroup does not keep goes to the consumer.
             "producer_regs": 56,
         }

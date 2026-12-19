@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 
 import torch
 
+from models.components.hyper_connection import MixedLater
 from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from models.deepseek_v4_flash import loader as deepseek_loader
 from models.deepseek_v4_flash.layers import Step
@@ -21,7 +22,6 @@ from scripts.model_throughput_rows.common import (
     check_finite,
     decode_after_prefill,
     first_of_each_kind,
-    first_tokens,
     layer_call_seconds,
     mix_last,
     outside_seconds,
@@ -31,6 +31,14 @@ from scripts.model_throughput_rows.common import (
 from workloads.models import deepseek_v4_flash as deepseek_reference
 
 __all__ = ["ROWS", "deepseek_layer_by_layer", "time_model"]
+
+
+def first_tokens(h: torch.Tensor | MixedLater, n: int) -> torch.Tensor | MixedLater:
+    """The first ``n`` tokens of streams ``h`` (``[1, S, ...]``), or of each tensor of a
+    layer's output not yet mixed into them."""
+    if isinstance(h, MixedLater):
+        return MixedLater(*(t[:, :n].contiguous() for t in h))
+    return h[:, :n].contiguous()
 
 
 def deepseek_layer_by_layer(

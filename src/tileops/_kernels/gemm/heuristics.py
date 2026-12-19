@@ -336,7 +336,7 @@ def _enumerate(
     wave_15_16 = -(-15 * sm_count // 16)
     one_wave = None
     if nt and (m % 128 == 0 or m % 128 > 64):
-        widths = (64, 128, *_HELPER_WIDTHS, 256)
+        widths = (64, 128, *_NATIVE_WIDTHS, 256)
         fits = [w for w in widths if rows * math.ceil(n / w) <= sm_count]
         if fits and rows * math.ceil(n / fits[0]) >= wave_15_16:
             one_wave = fits[0]
@@ -383,8 +383,8 @@ def _enumerate(
         # The stream tile computes C.T in 64-row blocks of B and stages its transposed output
         # tile, twice at a native WGMMA width. Under 6 stages it does not stream B faster than the
         # basic tiles.
-        mpad, helper_width = stream_width(m)
-        staging = mpad * 64 * out_bytes * (2 if helper_width else 1)
+        mpad, native_width = stream_width(m)
+        staging = mpad * 64 * out_bytes * (2 if native_width else 1)
         ring = BLOCK_SHARED_BYTES_OPT_IN[90] - STATIC_SMEM_BYTES - staging
         ns = ring // ((64 + mpad) * 128 * 2)
         if ns >= 6:
@@ -406,7 +406,7 @@ def _enumerate(
 
 
 # The 64-row WGMMA widths that 256 does not divide, each issued as one WGMMA per 16 of K.
-_HELPER_WIDTHS = (144, 160, 176, 192, 224, 240)
+_NATIVE_WIDTHS = (144, 160, 176, 192, 224, 240)
 
 
 def _pair_cands(m: int, n: int, k: int, sm_count: int) -> list:
@@ -419,7 +419,7 @@ def _pair_cands(m: int, n: int, k: int, sm_count: int) -> list:
     if k_steps % 2 or k_steps // 2 < 4:
         return []
     out = []
-    for bn in _HELPER_WIDTHS:
+    for bn in _NATIVE_WIDTHS:
         if n % bn or -(-m // 64) * (n // bn) * 2 > sm_count:
             continue
         # The staging is the half-width float32 C tile plus the peer's half-width landing.

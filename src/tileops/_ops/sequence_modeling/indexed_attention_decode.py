@@ -20,10 +20,10 @@ __all__ = ["IndexedAttentionDecodeFwdOp"]
 class IndexedAttentionDecodeFwdOp(Op):
     """Update KV in place, attend to selected four-token blocks and apply a sigmoid gate.
 
-    The selection is shared across heads. Ignore -1 slots and keys past the
-    current position. Duplicate slots contribute repeatedly. Round the attention
-    and sigmoid outputs separately to BF16 before multiplying. The SM90 path
-    handles one request, 24/2 heads of width 256 and 17 to 513 selection slots.
+    The selection is shared across heads. -1 slots and keys past the current position are
+    ignored; a repeated slot contributes once per occurrence. The attention and sigmoid
+    outputs each round to BF16 before the multiply. The SM90 path serves one request,
+    24 query and 2 KV heads of width 256, and 17 to 513 selection slots.
     """
 
     contraction_dtype_from = "q"

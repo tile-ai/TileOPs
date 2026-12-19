@@ -53,30 +53,11 @@ L2_FLUSH_ISOLATED = "msprof-flush-1gib-isolated"
 
 # Substring resolved from ``tilelang.profiler.msprof.get_msprof_cache_flush_kernel``.
 _FLUSH_KERNEL_NAME_MARKER = "_tilelang_profiler_cache_flush"
-# 1 GiB int32 buffer saturates Ascend 950 L2 eviction; larger buffers yield no further change.
-_FLUSH_BUFFER_BYTES = 1 << 30
-# Smallest valid closing-marker size for ``get_msprof_cache_flush_kernel(..., "int32")``:
-# the kernel splits work across 64 cores in 32 KiB (8192-element) tiles and computes
-# ``tiles_per_core = numel // 8192 // 64``, so smaller buffers yield zero tile iterations.
-_END_MARKER_NUMEL = 524_288
-# CANN FFTS record function code for AIC/AIV kernel execution packets.
-_FFTS_KERNEL_FUNC = 0x2A
 # CANN STARS SQE types for AICPU tasks absent from FFTS records.
 _STARS_AICPU_TYPES = frozenset({4, 5})
 # CANN STARS SQE types for hardware DMA memory copies absent from FFTS records
 # (ChipV6SqeType: UBDMA=9, ASYNCDMA=10, SDMA_SQE=11).
 _STARS_DMA_TYPES = frozenset({9, 10, 11})
-# CANN/op_plugin FFTS kernel name prefixes for plain contiguous device-to-device copies
-# (the Ascend equivalent of CUDA's ``cudaMemcpyAsync``); strided-copy kernels such as
-# ``ViewCopy`` and ``CopyWithStride`` count as compute, matching CUPTI.
-_COPY_KERNEL_PREFIXES = (
-    "TensorMove",
-    "Memcpy",
-    "MemCpy",
-)
-# Verified Ascend V6 hardware platform version for AcsqTaskV6 STARS decoding.
-_STARS_PLATFORM_VERSION = "15"
-_STARS_MAGIC = 0x6BD3
 
 # Per-device caches: flush kernel + 1 GiB buffer, small end-marker pair, and self-test state.
 _FLUSH_CACHE: dict[int, tuple[Any, torch.Tensor]] = {}
@@ -129,7 +110,8 @@ def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
     if not info_path.is_file():
         raise MsprofAttributionError(f"Missing device clock metadata: {info_path}")
     info = json.loads(info_path.read_text(encoding="utf-8"))
-    if check_platform and str(info.get("platform_version")) != _STARS_PLATFORM_VERSION:
+    # Ascend V6 (AcsqTaskV6) is the only STARS layout decoded here.
+    if check_platform and str(info.get("platform_version")) != "15":
         raise MsprofAttributionError(
             f"Unsupported Ascend STARS platform_version: {info.get('platform_version')!r}"
         )
@@ -141,7 +123,9 @@ def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
 
 def _is_copy_task_name(name: str) -> bool:
     """Return True when *name* identifies a CANN device-to-device copy kernel."""
-    return name.startswith(_COPY_KERNEL_PREFIXES)
+    # Plain contiguous copies, the Ascend ``cudaMemcpyAsync``; strided copies such as
+    # ``ViewCopy`` and ``CopyWithStride`` count as compute, matching CUPTI.
+    return name.startswith(("TensorMove", "Memcpy", "MemCpy"))
 
 
 def _build_sample(
@@ -212,7 +196,8 @@ def get_flush_kernel(device: torch.device) -> tuple[Any, torch.Tensor]:
     if cached is not None:
         return cached
     builder = _load_flush_builder()
-    numel = _FLUSH_BUFFER_BYTES // 4
+    # 1 GiB of int32 saturates Ascend 950 L2 eviction; a larger buffer changes nothing.
+    numel = (1 << 30) // 4
     buf = torch.empty(numel, dtype=torch.int32, device=torch.device("npu", index))
     kernel = builder(numel, "int32")
     _FLUSH_CACHE[index] = (kernel, buf)
@@ -226,8 +211,11 @@ def _get_end_marker(device: torch.device) -> tuple[Any, torch.Tensor]:
     if cached is not None:
         return cached
     builder = _load_flush_builder()
-    buf = torch.empty(_END_MARKER_NUMEL, dtype=torch.int32, device=torch.device("npu", index))
-    kernel = builder(_END_MARKER_NUMEL, "int32")
+    # The smallest size giving the int32 flush kernel any work: it runs
+    # ``numel // 8192 // 64`` tiles per core, which is zero below 64 x 8192 elements.
+    numel = 64 * 8192
+    buf = torch.empty(numel, dtype=torch.int32, device=torch.device("npu", index))
+    kernel = builder(numel, "int32")
     _MARKER_CACHE[index] = (kernel, buf)
     return kernel, buf
 
@@ -355,7 +343,8 @@ def parse_ffts_tasks(
             if values[1] == 0:
                 continue
             func = values[0] & 63
-            if func != _FFTS_KERNEL_FUNC:
+            # 0x2A: the AIC/AIV kernel execution packet.
+            if func != 0x2A:
                 raise MsprofAttributionError(f"Unsupported FFTS record function: {hex(func)}")
             if values[15] < values[14] or values[14] <= 0:
                 raise MsprofAttributionError("Invalid FFTS kernel timestamp")
@@ -435,7 +424,7 @@ def decode_stars(
             raise MsprofAttributionError(f"Truncated STARS record file: {path}")
         pending: dict[tuple[int, int], int] = {}
         for values in struct.iter_unpack("<4HQHH3L", raw):
-            if values[1] != _STARS_MAGIC:
+            if values[1] != 0x6BD3:
                 raise MsprofAttributionError(f"Unexpected STARS record magic: {hex(values[1])}")
             func = values[0] & 63
             if func not in (0, 1):

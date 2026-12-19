@@ -50,14 +50,13 @@ def ssd_chunk_cumsum_fwd_ref(
     chunk_len: int,
     dt_bias: torch.Tensor | None = None,
     dt_softplus: bool = False,
-    dtype: torch.dtype = torch.float32,
     dt_limit: tuple[float, float] = (0.0, float("inf")),
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``dt`` plus ``dt_bias``, softplus-ed and clamped to ``dt_limit``, and the chunk-local
     inclusive prefix sum of ``dA = dt_out * A``.
 
     Returns:
-        dt_out:    (batch, n_heads, num_chunks, chunk_len) dtype — in target dtype
+        dt_out:    (batch, n_heads, num_chunks, chunk_len) float32
         dA_cumsum: (batch, n_heads, num_chunks, chunk_len) float32
     """
     b, S, h = dt.shape
@@ -70,7 +69,7 @@ def ssd_chunk_cumsum_fwd_ref(
         dt_val = F.softplus(dt_val)
     dt_val = torch.clamp(dt_val, min=dt_limit[0], max=dt_limit[1])
     dt_chunked = dt_val.reshape(b, C, Q, h)
-    dt_out = dt_chunked.permute(0, 3, 1, 2).contiguous().to(dtype)
+    dt_out = dt_chunked.permute(0, 3, 1, 2).contiguous()
     dA_cumsum = (dt_chunked * A.float()).cumsum(dim=2).permute(0, 3, 1, 2).contiguous()
     return dt_out, dA_cumsum
 
@@ -194,15 +193,14 @@ def ssd_chunk_coupling_fwd_ref(
     B_mat: torch.Tensor,
     num_chunks: int,
     chunk_len: int,
-    dtype: torch.dtype,
 ) -> torch.Tensor:
-    """Causal C@B coupling matrix: ``cb[b,c,g,l,s] = C[b,cQ+l,g,:] @ B[b,cQ+s,g,:]`` for s <= l."""
+    """Float32 causal C@B coupling matrix: ``cb[b,c,g,l,s] = C[b,cQ+l,g,:] @ B[b,cQ+s,g,:]`` for s <= l."""
     batch, _, groups, state = C_mat.shape
     c_chunked = C_mat.reshape(batch, num_chunks, chunk_len, groups, state)
     b_chunked = B_mat.reshape(batch, num_chunks, chunk_len, groups, state)
     cb = torch.einsum("bcqgn,bcsgn->bcgqs", c_chunked.float(), b_chunked.float())
     mask = torch.tril(torch.ones(chunk_len, chunk_len, device=C_mat.device, dtype=torch.bool))
-    return (cb * mask).to(dtype)
+    return cb * mask
 
 
 # Manifest calls: shapes, dtypes and presence come from a workload row; these
@@ -253,7 +251,7 @@ def mamba2_fwd_ref(
     dt, dA_cumsum = ssd_chunk_cumsum_fwd_ref(
         dt, A, num_chunks, chunk_size, dt_bias=dt_bias, dt_softplus=dt_softplus, dt_limit=dt_limit
     )
-    cb = ssd_chunk_coupling_fwd_ref(C, B, num_chunks, chunk_size, torch.float32)
+    cb = ssd_chunk_coupling_fwd_ref(C, B, num_chunks, chunk_size)
     chunk_states = ssd_chunk_state_fwd_ref(x, B, dt, dA_cumsum, groups)
     prev_states, final_states = ssd_state_passing_fwd_ref(
         chunk_states, dA_cumsum[..., -1], initial_states
