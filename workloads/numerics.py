@@ -399,13 +399,15 @@ class Request:
     """One call a check runs: ``reset()``, then ``run(*args)``.
 
     ``preserve_inputs`` requires the call to leave the shared inputs as it found them,
-    whatever ``args`` it runs on.
+    whatever ``args`` it runs on. ``evidence`` replaces a checked comparison's own for a
+    call that returns only a prefix of the outputs.
     """
 
     run: Callable
     args: tuple
     reset: Callable[[], None] | None = None
     preserve_inputs: bool = False
+    evidence: Partial | None = None
 
 
 def _snapshot(tensors: list) -> list:
@@ -517,6 +519,7 @@ def verify(
         for name, request in requests.items():
             own = [t for t in _unique(request.args) if all(t is not s for s in shared)]
             own_pristine = _snapshot(own)
+            own_evidence = request.evidence or evidence
             try:
                 if request.reset is not None:
                     request.reset()
@@ -524,10 +527,10 @@ def verify(
                     produced = _copy_outputs(request.run(*request.args))
                 if request.preserve_inputs:
                     _require_unchanged(shared, pristine)
-                results[name] = compare_outputs(produced, expected, evidence)
+                results[name] = compare_outputs(produced, expected, own_evidence)
                 del produced
-                if isinstance(evidence, Custom) and evidence.probe is not None:
-                    evidence.probe(request.run, request.args)
+                if isinstance(own_evidence, Custom) and own_evidence.probe is not None:
+                    own_evidence.probe(request.run, request.args)
                     if request.preserve_inputs:
                         _require_unchanged(shared, pristine)
             except (AssertionError, ValueError) as exc:
@@ -537,17 +540,19 @@ def verify(
                 _restore(own, own_pristine)
                 own_pristine.clear()
         del produced_by_reference
-        for control in evidence.controls:
-            faulty = _copy_outputs(control.run(reference, inputs))
-            _restore(shared, pristine)
-            try:
-                compare_outputs(faulty, expected, evidence)
-            except AssertionError as exc:
-                # Break traceback cycles so CUDA graphs cannot outlive their callers
-                # and be destroyed by GC during another graph's capture.
-                traceback.clear_frames(exc.__traceback__)
-            else:
-                raise ValueError(f"negative control {control.name!r} was accepted")
+        overrides = [r.evidence for r in requests.values() if r.evidence is not None]
+        for declared in (evidence, *overrides):
+            for control in declared.controls:
+                faulty = _copy_outputs(control.run(reference, inputs))
+                _restore(shared, pristine)
+                try:
+                    compare_outputs(faulty, expected, declared)
+                except AssertionError as exc:
+                    # Break traceback cycles so CUDA graphs cannot outlive their callers
+                    # and be destroyed by GC during another graph's capture.
+                    traceback.clear_frames(exc.__traceback__)
+                else:
+                    raise ValueError(f"negative control {control.name!r} was accepted")
         return results
     finally:
         _restore(shared, pristine)
