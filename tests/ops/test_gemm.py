@@ -2605,19 +2605,18 @@ def test_gemm_two_rows_of_a_wide_weight_run_a_tile_grid() -> None:
 @pytest.mark.sm90
 @pytest.mark.smoke
 @pytest.mark.parametrize(
-    "m, n, dtype, structure, tile",
+    "m, n, k, dtype, structure, tile",
     [
         # Three waves of swapped 64-column tiles with 16 steps along K.
-        pytest.param(8, 25344, torch.float16, "swap_ab", (64, 256, 4), id="wide-swap"),
-        # Eight columns past one 256-wide wave, with a partial final 144-wide tile.
-        pytest.param(128, 33800, torch.bfloat16, "coop2", (144, 64, 5), id="two-waves"),
+        pytest.param(8, 25344, 4096, torch.float16, "swap_ab", (64, 256, 4), id="wide-swap"),
+        # Eight columns past one 256-wide wave, at the first eligible K step count.
+        pytest.param(128, 33800, 1024, torch.bfloat16, "coop2", (144, 64, 5), id="two-waves"),
     ],
 )
 def test_gemm_wide_nt_grid_with_bias(
-    m: int, n: int, dtype: torch.dtype, structure: str, tile: tuple
+    m: int, n: int, k: int, dtype: torch.dtype, structure: str, tile: tuple
 ) -> None:
     """The wide NT tiles selected on H200 leave room for bias and handle the N tail."""
-    k = 4096
     call = GEMMCall(m=m, n=n, k=k, dtype=dtype, trans_b=True, has_bias=True, device=run_device())
     if call.calibration != "h200" or call.sm_count != 132:
         pytest.skip("the wide grids above are counted on a 132-SM H200")

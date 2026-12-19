@@ -343,8 +343,8 @@ def _enumerate(
     # With one full row tile, just past a wave of 256 columns per SM, a 128-wide
     # grid spills into a third wave. The next native width fills two waves more
     # evenly than 192 and fits five stages with the whole output tile in SMEM.
-    # Keep the five-stage ring for long reductions. At N = 34816 on H200 the
-    # saving over 192 grows from 5% at 16 K steps to 7-9% at 64-128 steps.
+    # Allow 16 K steps to amortize the extra CTAs. At N = 33800 on H200 the
+    # narrower tile loses to 192 at 1, 4 and 8 steps and wins at 16.
     two_wave_n, two_wave_k = 144, 64
     if (
         nt
@@ -352,7 +352,7 @@ def _enumerate(
         and out_bytes == 2
         and 256 * sm_count < n <= 2 * two_wave_n * sm_count
         and n % 8 == 0
-        and k >= 64 * two_wave_k
+        and k >= 16 * two_wave_k
         and k % two_wave_k == 0
     ):
         out.append(_Cand("coop2", 128, two_wave_n, two_wave_k, 5))
