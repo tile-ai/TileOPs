@@ -9,9 +9,10 @@ import torch.nn.functional as F
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check, misaligned
-from tileops._kernels.constants import SM_RESIDENT_BLOCKS
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, SM_RESIDENT_BLOCKS
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.norm import rms_norm_staged
+from tileops._kernels.norm.call_spec import RMSNormCall
 from tileops._kernels.norm.rms_norm import (
     RMSNormPairedKernel,
     RMSNormTwoPassKernel,
@@ -22,6 +23,7 @@ from tileops._kernels.tiling import ALIGNMENT
 from tileops._ops.norm.fused_add_rms_norm import FusedAddRMSNormFwdOp
 from tileops._ops.norm.rms_norm import RMSNormFwdOp
 from tileops._utils import device_facts
+from tileops.backend import OpNotAvailableError
 from tileops.backend._dispatch import device_facts_of
 from workloads.device import run_device
 from workloads.norm import (
@@ -605,7 +607,7 @@ def test_fused_add_rms_norm_zero_centered_float16() -> None:
     "dtype, rows, n, centered",
     [
         pytest.param("bfloat16", 1, 4096, True, id="bf16-split-centered"),
-        pytest.param("float16", 4, 5120, False, id="fp16-whole-row"),
+        pytest.param("float16", 4, 1024, False, id="fp16-whole-row"),
     ],
 )
 def test_fused_add_rms_norm_residual_rounding(dtype, rows, n, centered) -> None:
@@ -617,6 +619,29 @@ def test_fused_add_rms_norm_residual_rounding(dtype, rows, n, centered) -> None:
         workload = FusedAddRMSNormRoundingCall(call)
         op = FusedAddRMSNormFwdOp(zero_centered=centered, **options)
         check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_fused_add_rms_norm_shared_memory_budget() -> None:
+    """A whole float32 row exceeds SM90's budget. A split row and a rounded row fit."""
+    (in_tree,) = Kernel.devices
+
+    def select(rows, rounded):
+        call = RMSNormCall(
+            device=torch.device(in_tree),
+            arch=90,
+            smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
+            n=65536,
+            rows=rows,
+            dtype=torch.bfloat16,
+            round_before_norm=rounded,
+        )
+        return FusedAddRMSNormFwdOp(round_before_norm=rounded).key_for("fused_add_rms_norm", call)
+
+    with pytest.raises(OpNotAvailableError, match="262212 bytes of shared memory"):
+        select(2, False)
+    assert select(1, False) == select(2, True) == "fused_add_rms_norm"
 
 
 @pytest.mark.sm90

@@ -162,8 +162,9 @@ FusedAddLayerNormFwdOp:
     flops: "8 * prod(B) * N"
 
 FusedAddRMSNormFwdOp:
-  # round_before_norm controls the residual sum used for normalization.
-  # zero_centered independently scales by 1 + weight in float32.
+  # ref_api has neither flag and uses the float32 sum (round_before_norm: false).
+  # The default rounds first, as vLLM's torch.ops._C.fused_add_rms_norm does.
+  # zero_centered scales by 1 + weight as in flashinfer.norm.gemma_fused_add_rmsnorm.
   family: norm
   status: implemented
   ref_api: flashinfer.norm.fused_add_rmsnorm

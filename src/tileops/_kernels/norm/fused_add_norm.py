@@ -253,6 +253,8 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, rou
                     for i in T.vectorized(vec):
                         b[i] = residual[row, mine + base + i]
                     for i in T.serial(vec):
+                        # Both modes return the same residual: adding in the input dtype
+                        # rounds to the same value as casting the float32 sum back to it.
                         s[i] = T.cast(a[i], sum_dtype) + T.cast(b[i], sum_dtype)
                         v = T.cast(s[i], "float32")
                         acc[0] += v * v
@@ -312,6 +314,20 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     @classmethod
+    def refusal(cls, call: RMSNormCall) -> str | None:
+        padded = align_up(call.n, ALIGNMENT)
+        threads, splits = cls._row_schedule(padded, single_row=call.rows == 1)
+        sum_bytes = call.dtype.itemsize if call.round_before_norm else torch.float32.itemsize
+        # One shared sum per owned element, one float per warp and one for the inverse RMS.
+        need = padded // splits * sum_bytes + (threads // WARP_LANES + 1) * 4
+        if need > call.smem_budget:
+            return (
+                f"the residual chunk and reduction need {need} bytes of shared memory, "
+                f"past the {call.smem_budget} available"
+            )
+        return super().refusal(call)
+
+    @classmethod
     def entry_for(cls, call: RMSNormCall) -> Entry:
         identity = (call.n, call.eps, call.dtype, call.zero_centered, call.round_before_norm)
         return identity, lambda: cls(
@@ -322,49 +338,32 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
             round_before_norm=call.round_before_norm,
         )
 
-    def _widest_dividing(self, target: int) -> int:
-        """The widest block at or below *target* cutting the row into whole accesses.
+    _vec = VECTOR_ACCESS_BYTES // 2  # Eight 16-bit elements per access.
 
-        Floored at one warp, which a row padded to :data:`ALIGNMENT` always admits.
-        """
-        # Threads CUDA allows in one block.
-        threads = 1024
-        while threads > WARP_LANES and (threads > target or (self.N_padded // self._vec) % threads):
-            threads //= 2
-        return threads
-
-    def _row_threads(self) -> int:
-        """Block width for a call holding one row per CTA."""
+    @classmethod
+    def _row_schedule(cls, padded: int, *, single_row: bool = False) -> tuple[int, int]:
+        """Block width and CTAs per row, shared by the budget check and launch."""
         # A row at most 4096 wide takes the narrow block: while the shared park is small a
         # narrow block keeps more CTAs resident on an SM, and past this width the park caps
         # residency whatever the block is.
-        narrow = self.N_padded <= 4096
-        return self._widest_dividing(128 if narrow else 512)
-
-    def _split_row_threads(self) -> int:
-        """Block width for a single-row call, where the CTAs share one row.
-
-        Sized by the whole row every CTA reduces rather than the chunk it writes,
-        which is why it differs from :meth:`_row_threads`.
-        """
-        # Four accesses each CTA makes over the row it reduces.
-        return self._widest_dividing(self.N_padded // (self._vec * 4))
-
-    def _row_splits(self, threads: int, rows: int) -> int:
-        """CTAs to put on one row -- more than one only when the call is a single row.
-
-        A call with rows to spare fills the grid with them. A single row instead leaves
-        one CTA holding it and the rest of the device idle.
-        """
-        if rows != 1:
-            return 1
-        accesses = self.N_padded // (self._vec * threads)
+        target = 128 if padded <= 4096 else 512
+        vectors = padded // cls._vec
+        if single_row:
+            # A single row would leave the rest of the device idle. Size each CTA for
+            # four accesses over the whole row it reduces, including the other chunks.
+            target = vectors // 4
+        threads = 1024
+        while threads > WARP_LANES and (threads > target or vectors % threads):
+            threads //= 2
+        if not single_row:
+            return threads, 1
+        accesses = vectors // threads
         # Most CTAs a single row is cut across. A power of two, so halving reaches every
         # candidate the row may admit.
         splits = 4
         while splits > 1 and accesses % splits:
             splits //= 2
-        return splits
+        return threads, splits
 
     def __init__(
         self,
@@ -381,17 +380,17 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         self.dtype = dtype
         self.zero_centered = zero_centered
         self.round_before_norm = round_before_norm
-        self._vec = VECTOR_ACCESS_BYTES // 2  # Eight 16-bit elements per access.
         self.N_padded = align_up(N, ALIGNMENT)
         self.init_config()
 
     @property
     def default_config(self) -> dict:
-        return {"threads": self._row_threads()}
+        threads, _ = self._row_schedule(self.N_padded)
+        return {"threads": threads}
 
     @property
     def autotune_configs(self) -> list[dict]:
-        """The one width :meth:`_row_threads` gives, so a tuned build equals an untuned one.
+        """The one width :meth:`_row_schedule` gives, so a tuned build equals an untuned one.
 
         The autotuner times repeats of one candidate back to back, which reads the row
         out of L2 and so ranks a kernel this one never runs as.
@@ -422,8 +421,10 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         """The program for *m* rows."""
         # A single row puts several CTAs on it, which wants a different width from the
         # row-per-CTA case and so does not read the configured one.
-        threads = self._split_row_threads() if m == 1 else cfg["threads"]
-        splits = self._row_splits(threads, m)
+        if m == 1:
+            threads, splits = self._row_schedule(self.N_padded, single_row=True)
+        else:
+            threads, splits = cfg["threads"], 1
 
         self.kernel = kernel = _fused_add_rms_norm_kernel(
             m,

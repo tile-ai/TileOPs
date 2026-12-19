@@ -102,6 +102,7 @@ class FusedAddRMSNormFwdOp(Op):
             lambda: RMSNormCall(
                 device=input.device,
                 n=n,
+                rows=input.numel() // n,
                 eps=self.eps,
                 dtype=input.dtype,
                 zero_centered=self.zero_centered,
