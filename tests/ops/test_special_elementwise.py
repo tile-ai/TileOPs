@@ -1,12 +1,10 @@
-"""Tests for the special elementwise ops: predicates, where, clamp, masked_fill, nan_to_num,
-alibi and sinusoidal."""
+"""Tests for the special elementwise ops: predicates, where, clamp, masked_fill and nan_to_num."""
 
 import pytest
 import torch
 
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise import (
-    AlibiFwdOp,
     ClampFwdOp,
     HardsigmoidFwdOp,
     HardtanhFwdOp,
@@ -15,7 +13,6 @@ from tileops._ops.elementwise import (
     IsnanFwdOp,
     MaskedFillFwdOp,
     NanToNumFwdOp,
-    SinusoidalFwdOp,
     WhereFwdOp,
 )
 from workloads.device import run_device
@@ -197,44 +194,6 @@ def test_nan_to_num_ragged(tune: bool) -> None:
     if tune:
         op.request_tune()
     check(ElementwiseWorkload("NanToNumFwdOp", (x,), **params), op, x)
-
-
-class AlibiFixture(FixtureBase):
-    PARAMS = [
-        (
-            "seq_len, num_heads, dtype",
-            [
-                pytest.param(128, 8, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(128, 8, torch.float32, marks=pytest.mark.smoke),
-            ],
-        ),
-    ]
-
-
-@AlibiFixture
-def test_alibi(seq_len: int, num_heads: int, dtype: torch.dtype) -> None:
-    params = dict(seq_len=seq_len, num_heads=num_heads, out_dtype=dtype, device=run_device())
-    check(ElementwiseWorkload("AlibiFwdOp", (), **params), AlibiFwdOp(**params))
-
-
-class SinusoidalFixture(FixtureBase):
-    PARAMS = [
-        (
-            "seq_len, d_model, dtype",
-            [
-                pytest.param(512, 256, torch.float16, marks=pytest.mark.smoke),
-                pytest.param(512, 256, torch.float32, marks=pytest.mark.smoke),
-                # Neither extent divides the block tile.
-                pytest.param(65, 130, torch.float16, marks=pytest.mark.smoke),
-            ],
-        ),
-    ]
-
-
-@SinusoidalFixture
-def test_sinusoidal(seq_len: int, d_model: int, dtype: torch.dtype) -> None:
-    params = dict(seq_len=seq_len, d_model=d_model, out_dtype=dtype, device=run_device())
-    check(ElementwiseWorkload("SinusoidalFwdOp", (), **params), SinusoidalFwdOp(**params))
 
 
 class ClampDtypeSizeFixture(FixtureBase):

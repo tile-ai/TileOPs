@@ -1174,11 +1174,11 @@ class Op(ABC):
 
     def _traced_device(self, arguments: tuple) -> "torch.device | None":
         """The call device of a call no check placed, from its *arguments*: its tensors'
-        device, `device: cpu` tensors aside, else the declared ``device`` param, else the
-        accelerator's current one, as the generated checks place it."""
+        device, `device: cpu` tensors aside, else the accelerator's current one, as the
+        generated checks place it."""
         devices = {t.device for t in arguments if isinstance(t, torch.Tensor)}
         devices = {d for d in devices if d.type != "cpu"} or devices
-        return next(iter(devices)) if devices else tensorless_device(self)
+        return next(iter(devices)) if devices else tensorless_device()
 
     def _build_target_kernel(
         self,

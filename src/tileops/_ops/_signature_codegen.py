@@ -179,7 +179,7 @@ def _field(value, name: str):
     return getattr(field, "value", field)
 
 
-def _call_device(name: str, op, tensors: tuple, cpu: tuple):
+def _call_device(name: str, tensors: tuple, cpu: tuple):
     """The call device (docs/design/manifest.md § Call Semantics)."""
     devices = {t.device for t in tensors}
     if len(devices) > 1:
@@ -191,24 +191,17 @@ def _call_device(name: str, op, tensors: tuple, cpu: tuple):
             raise CheckError(f"{name}: a tensor declaring `device: cpu` is on {t.device}")
     if devices:
         return devices.pop()
-    return tensorless_device(op)
+    return tensorless_device()
 
 
-def tensorless_device(op):
+def tensorless_device():
     """The call device of a call with no tensor on its device, the rule's last steps.
 
     ``Op._traced_device`` places a call the generated checks never see by the same rule.
     """
-    declared = (
-        getattr(op, "device", None) if "device" in getattr(op, PARAM_NAMES_ATTRIBUTE, ()) else None
-    )
-    if declared is not None:
-        # The device a tensor allocated there reports: ``torch.device("cuda")`` compares
-        # unequal to the ``cuda:0`` such a tensor carries, and ``cpu:1`` reports ``cpu``.
-        return torch.empty(0, device=declared).device
     # FIXME(staged-rollout): the target's device classes are not consulted
     #
-    # Broken invariant: without tensors or a `device` parameter, the call device is the
+    # Broken invariant: without tensors, the call device is the
     #   choice of the explicit or process-default target among its device classes.
     # Why: `Target` declares no device classes yet.
     # Cleanup: read them here once `tileops.backend` exposes them.
@@ -967,7 +960,7 @@ class _CallCheck:
             f"*{t}, " if t in b.sequences else f"{t}, " for t in inputs if t not in cpu
         )
         held = "".join(f"{t}, " for t in cpu)
-        e.emit(f"_device = _call_device({sig.name!r}, self, ({placing}), ({held}))")
+        e.emit(f"_device = _call_device({sig.name!r}, ({placing}), ({held}))")
         for t in inputs:
             if t in b.sequences:
                 e.emit(f"_ss_{t} = tuple(tuple(_x.shape) for _x in {t})")

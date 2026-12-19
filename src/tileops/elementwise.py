@@ -3,7 +3,6 @@
 from tileops._ops.elementwise import (
     AbsFwdOp,
     AddFwdOp,
-    AlibiFwdOp,
     BitwiseAndFwdOp,
     BitwiseNotFwdOp,
     BitwiseOrFwdOp,
@@ -60,7 +59,6 @@ from tileops._ops.elementwise import (
     SiLUAndMulFwdOp,
     SiLUFwdOp,
     SinFwdOp,
-    SinusoidalFwdOp,
     SoftplusFwdOp,
     SqrtFwdOp,
     SubFwdOp,
@@ -72,7 +70,6 @@ from tileops._ops.elementwise import (
 __all__ = [
     "AbsFwdOp",
     "AddFwdOp",
-    "AlibiFwdOp",
     "BitwiseAndFwdOp",
     "BitwiseNotFwdOp",
     "BitwiseOrFwdOp",
@@ -129,7 +126,6 @@ __all__ = [
     "SigmoidFwdOp",
     "SignFwdOp",
     "SinFwdOp",
-    "SinusoidalFwdOp",
     "SoftplusFwdOp",
     "SqrtFwdOp",
     "SubFwdOp",
