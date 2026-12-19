@@ -11,8 +11,6 @@ from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.kernel_base import KernelInterface
 
 __all__ = [
-    "AlibiCall",
-    "AlibiFwdInterface",
     "AlphaScaledBinaryFwdInterface",
     "AlphaScaledCall",
     "BinaryElementwiseFwdInterface",
@@ -49,8 +47,6 @@ __all__ = [
     "RoundFwdInterface",
     "SiLUAndMulCall",
     "SiLUAndMulFwdInterface",
-    "SinusoidalCall",
-    "SinusoidalFwdInterface",
     "SoftplusCall",
     "SoftplusFwdInterface",
     "UnaryElementwiseFwdInterface",
@@ -212,24 +208,6 @@ class PReLUCall(ElementwiseCall):
 
     num_channels: int = 1
     inner_size: int = 1
-
-
-@dataclasses.dataclass(frozen=True)
-class AlibiCall(CallSpec):
-    """An ALiBi call: the extents and element type of the tensor it generates."""
-
-    seq_len: int = 0
-    num_heads: int = 0
-    dtype: torch.dtype = torch.float32
-
-
-@dataclasses.dataclass(frozen=True)
-class SinusoidalCall(CallSpec):
-    """A sinusoidal-encoding call: the extents and element type of the tensor it generates."""
-
-    seq_len: int = 0
-    d_model: int = 0
-    dtype: torch.dtype = torch.float32
 
 
 class UnaryElementwiseFwdInterface(KernelInterface):
@@ -676,42 +654,6 @@ class PReLUFwdInterface(KernelInterface):
 
         Returns:
             A new contiguous tensor on ``call.device``, shaped and typed as *input*.
-        """
-
-
-class AlibiFwdInterface(KernelInterface):
-    """Generation of the ALiBi position-bias tensor."""
-
-    request = AlibiCall
-
-    @abstractmethod
-    def forward(self) -> torch.Tensor:
-        """Return ``bias[h, i, j] = -slope_h * abs(i - j)``.
-
-        The slopes are the geometric sequence ALiBi defines for ``call.num_heads`` heads.
-        The call reads no tensor and writes none in place.
-
-        Returns:
-            A new contiguous ``(call.num_heads, call.seq_len, call.seq_len)`` tensor in
-            ``call.dtype`` on ``call.device``.
-        """
-
-
-class SinusoidalFwdInterface(KernelInterface):
-    """Generation of the sinusoidal positional encoding."""
-
-    request = SinusoidalCall
-
-    @abstractmethod
-    def forward(self) -> torch.Tensor:
-        """Return the encoding of "Attention Is All You Need".
-
-        Column ``2k`` of row ``p`` is ``sin(p / 10000 ** (2k / d_model))`` and column
-        ``2k + 1`` its cosine. The call reads no tensor and writes none in place.
-
-        Returns:
-            A new contiguous ``(call.seq_len, call.d_model)`` tensor in ``call.dtype`` on
-            ``call.device``.
         """
 
 

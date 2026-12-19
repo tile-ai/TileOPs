@@ -212,10 +212,8 @@ class Call(CallView):
     def materialize(self, device: str | torch.device = "cuda") -> dict[str, torch.Tensor | None]:
         """Build the tensors the call passes: generated values where declared, random data elsewhere.
 
-        A tensor sequence is a list of its elements, each allocated on its own. A `device`
-        parameter that is set decides where they go; *device* is the fallback.
+        A tensor sequence is a list of its elements, each allocated on its own, on *device*.
         """
-        device = self.params.get("device") or device
         out = {}
         outputs = self.signature.outputs if self.signature is not None else {}
         for name, spec in self.specs.items():

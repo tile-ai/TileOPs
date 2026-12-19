@@ -199,16 +199,9 @@ def tensorless_device(op):
 
     ``Op._traced_device`` places a call the generated checks never see by the same rule.
     """
-    declared = (
-        getattr(op, "device", None) if "device" in getattr(op, PARAM_NAMES_ATTRIBUTE, ()) else None
-    )
-    if declared is not None:
-        # The device a tensor allocated there reports: ``torch.device("cuda")`` compares
-        # unequal to the ``cuda:0`` such a tensor carries, and ``cpu:1`` reports ``cpu``.
-        return torch.empty(0, device=declared).device
     # FIXME(staged-rollout): the target's device classes are not consulted
     #
-    # Broken invariant: without tensors or a `device` parameter, the call device is the
+    # Broken invariant: without tensors, the call device is the
     #   choice of the explicit or process-default target among its device classes.
     # Why: `Target` declares no device classes yet.
     # Cleanup: read them here once `tileops.backend` exposes them.
