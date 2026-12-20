@@ -119,7 +119,7 @@ def test_rejected(tmp_path, source, expected):
         # The dtype comes from a variable, so nothing is rounded where it is written.
         "y = T.cast(0, dtype)\n",
         "y = T.cast(x, 'float16')\n",
-        # T.Cast's own order: dtype first, value second — the form alibi.py uses.
+        # T.Cast's own order: dtype first, value second.
         "y = T.Cast(dtype, -slope * abs_dist)\n",
         # An unrelated module's cast is not a TileLang call.
         "import numpy as np\ny = np.cast(1.0, 'float16')\n",

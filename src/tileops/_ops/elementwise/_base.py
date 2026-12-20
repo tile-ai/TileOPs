@@ -22,7 +22,6 @@ from tileops._kernels.elementwise.call_spec import (
     UnaryPredicateFwdInterface,
 )
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops._signature_codegen import tensorless_device
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -136,27 +135,6 @@ class FusedGatedOp(Op):
         """
         input = input.contiguous()
         return self.kernel_for(ELEMENTWISE, lambda: self._call_spec(input))(input)
-
-
-class _GeneratorOp(Op):
-    """Template base class for ops with no tensor input, whose output the params fix.
-
-    A subclass sets ``kernel_types``, ``interfaces`` with one interface, ``_call_type`` and
-    ``out_dtype``, and passes its extents to ``_generate``.
-    """
-
-    _call_type: ClassVar[type]
-
-    def _generate(self, **extents: int) -> torch.Tensor:
-        """The tensor of *extents*, in ``out_dtype``."""
-        (interface,) = self.interfaces
-        kernel = self.kernel_for(
-            interface,
-            lambda: self._call_type(
-                device=tensorless_device(self), dtype=self.out_dtype, **extents
-            ),
-        )
-        return kernel()
 
 
 class _UnaryPredicateOp(UnaryOp):

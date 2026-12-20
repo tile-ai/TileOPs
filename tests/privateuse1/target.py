@@ -179,8 +179,6 @@ class _Reference:
         }
         if devices:
             return next(iter(devices))
-        if self.params.get("device") is not None:
-            return torch.device(self.params["device"])
         return torch.device(DEVICE_TYPE, torch.accelerator.current_device_index())
 
 

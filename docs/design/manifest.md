@@ -269,7 +269,6 @@ A finite-valued parameter with fields is an ADT, defined once in `types.yaml` an
 
 ### Layout and Device
 
-- A `device` parameter is declared only by an op without call-time tensor inputs ([Call Semantics](#call-semantics)).
 - A tensor that must be contiguous declares `contiguous: true`. [stability.md](../stability.md) states which calls with non-contiguous inputs are supported.
 - A tensor that must live on the CPU declares `device: cpu`.
 
@@ -359,7 +358,7 @@ A call has two phases.
 **Device.**
 
 - Tensors marked `device: cpu` stay on the CPU and take no part in choosing the call device. Every element of a tensor sequence takes part.
-- The call device is that of the other call-time tensors, which must agree. Without such tensors it is, in order: the `device` parameter when not `None`; the current CUDA device.
+- The call device is that of the other call-time tensors, which must agree. Without such tensors it is the current CUDA device.
 - `out` and outputs are checked or allocated on the call device.
 - Workload instantiation places tensors by the same rule.
 
@@ -471,11 +470,10 @@ The checks:
 | No. | Role                   | Phase        | Declared as                         | Type                                                                                    |
 | --- | ---------------------- | ------------ | ----------------------------------- | --------------------------------------------------------------------------------------- |
 | 1   | construction parameter | construction | `params.<p>`                        | the kind of its `type` (table 3)                                                        |
-| 2   | `device` parameter     | construction | `params.device`                     | decides the call device                                                                 |
-| 3   | input                  | call         | `inputs.<t>` with `type`, `default` | its `type`, `Tensor` standing for `Tensor[T, s]`; with several members, tag `member(t)` |
-| 4   | output                 | result       | `outputs.<t>`                       | `Tensor[T, s]`                                                                          |
-| 5   | nullable output        | result       | `nullable: "<p>"`                   | `Maybe[Tensor[T, s]]` with tag `p`                                                      |
-| 6   | output buffer          | call         | table 9's `buffer` and `write_only` | optional: `Maybe` of the output type, tag `present(out)`; required: `Tensor[T, s]`      |
+| 2   | input                  | call         | `inputs.<t>` with `type`, `default` | its `type`, `Tensor` standing for `Tensor[T, s]`; with several members, tag `member(t)` |
+| 3   | output                 | result       | `outputs.<t>`                       | `Tensor[T, s]`                                                                          |
+| 4   | nullable output        | result       | `nullable: "<p>"`                   | `Maybe[Tensor[T, s]]` with tag `p`                                                      |
+| 5   | output buffer          | call         | table 9's `buffer` and `write_only` | optional: `Maybe` of the output type, tag `present(out)`; required: `Tensor[T, s]`      |
 
 **<a id="t-effects"></a>Table 9** Effect declarations
 

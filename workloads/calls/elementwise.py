@@ -7,7 +7,6 @@ WORKLOADS = {
     for name in (
         "AbsFwdOp",
         "AddFwdOp",
-        "AlibiFwdOp",
         "BitwiseAndFwdOp",
         "BitwiseNotFwdOp",
         "BitwiseOrFwdOp",
@@ -63,7 +62,6 @@ WORKLOADS = {
         "SiLUAndMulFwdOp",
         "SiLUFwdOp",
         "SinFwdOp",
-        "SinusoidalFwdOp",
         "SoftplusFwdOp",
         "SqrtFwdOp",
         "SubFwdOp",

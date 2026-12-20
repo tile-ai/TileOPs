@@ -25,7 +25,6 @@ from tileops._kernels.elementwise.activations import (
     SoftplusFwdKernel,
     TanhFwdKernel,
 )
-from tileops._kernels.elementwise.alibi import AlibiFwdKernel
 from tileops._kernels.elementwise.arithmetic import (
     AddFwdKernel,
     DivFwdKernel,
@@ -109,14 +108,12 @@ from tileops._kernels.elementwise.math_unary import (
 )
 from tileops._kernels.elementwise.nan_to_num import NanToNumFwdKernel
 from tileops._kernels.elementwise.prelu import PReLUFwdKernel
-from tileops._kernels.elementwise.sinusoidal import SinusoidalFwdKernel
 from tileops._kernels.elementwise.where import WhereFwdKernel
 
 __all__ = [
     "AbsFwdKernel",
     "AbsIntFwdKernel",
     "AddFwdKernel",
-    "AlibiFwdKernel",
     "AlwaysFalseFwdKernel",
     "AlwaysTrueFwdKernel",
     "BinaryKernel",
@@ -201,7 +198,6 @@ __all__ = [
     "SignFwdKernel",
     "SignIntFwdKernel",
     "SinFwdKernel",
-    "SinusoidalFwdKernel",
     "SoftplusFwdKernel",
     "SqrtFwdKernel",
     "SubFwdKernel",
