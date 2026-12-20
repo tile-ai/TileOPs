@@ -40,15 +40,15 @@ The generated signature check is the only dtype gate, and every eager call is he
 
 **A public op is a basic op, a hot-path op or an independent API.**
 
-| Kind | Admitted when |
-| --- | --- |
-| Basic op | It is an independent op every operator library provides: elementwise, reduction, scan, pool, conv, fft, norm, and quantization or dequantization at each granularity. It needs no model caller. |
-| Hot-path op | A real model's hot path calls it, and it matches or beats the best existing kernel on that model's shapes. |
-| Independent API | It follows an external public API, and no other public op covers the same semantics. |
+| Kind            | Admitted when                                                                                                                                                                                   |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Basic op        | It is an independent op every operator library provides: elementwise, reduction, scan, pool, conv, fft, norm, and quantization or dequantization at each granularity. It needs no model caller. |
+| Hot-path op     | A real model's hot path calls it, and it matches or beats the best existing kernel on that model's shapes.                                                                                      |
+| Independent API | It follows an external public API, and no other public op covers the same semantics.                                                                                                            |
 
-**Any other op is not public.** An op that another op expresses through an optional input, a parameter or a view is merged into that op. An op only one composite op calls is that composite's kernel. A non-basic op with no caller and no measured gain over existing ops is removed. Why: every public op is an API kept across releases, with its own tests, benchmarks and docs.
+**Any other op is not public.** An op whose input and output schemas equal another op's, differing only in a semantic mode, is that op's construction parameter ([Variants](#variants)). An op only one composite calls becomes that composite's kernel once the composite selects kernels itself; while the composite calls ops, the sub-op owns the traced node and stays public. A non-basic op that no model hot path calls and no external API defines is removed. Why: every public op is an API kept across releases, with its own tests, benchmarks and docs.
 
-**A new non-basic op names the model hot path it serves and shows its measured gain over the best existing kernel.**
+**A new hot-path op names the model hot path it serves and shows that it matches or beats the best existing kernel there.**
 
 ### Shared semantics
 
@@ -67,7 +67,7 @@ The generated signature check is the only dtype gate, and every eager call is he
 
 **An implementation is a kernel class that inherits an interface, registered under a key.** It is one complete algorithm; tile sizes, split counts and fusion among fixed stages are its plan, and a shape-selected change of decomposition or data flow is another implementation. Why: it is the unit a backend replaces and selection chooses.
 
-**A call spec holds the immutable facts of one call.** Its equality covers no `tune`, priority or device fact (`arch`, `sm_count`, `calibration`, `smem_budget`); device facts are read from its device on a miss. A construction parameter that decides which implementation serves the call travels in the call spec, and every op installs all of its `kernel_types`. Why: equal call specs denote one call, so one resolved entry serves every recurrence, and `refusal` is the one place that selects a key.
+**A call spec holds the immutable facts of one call.** Its equality covers no `tune`, priority or device fact, such as `arch` or `sm_count`; device facts are read from its device on a miss. A construction parameter that decides which implementation serves the call travels in the call spec, and every op installs all of its `kernel_types`. Why: equal call specs denote one call, so one resolved entry serves every recurrence, and `refusal` is the one place that selects a key.
 
 **Availability filters before selection.** An implementation is available where its `devices` and `supported_archs` allow. Why: where a kernel runs is a fact of the implementation, not of the calls it serves.
 
