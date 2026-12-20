@@ -286,7 +286,7 @@ An op without effect declarations reads its inputs and allocates its outputs. Ef
 
 ## Workloads
 
-Workloads prioritize representative LLM scenarios within the CI runtime budget. The default sizes are LLaMA-family: hidden ∈ {4096, 5120, 8192}, intermediate ∈ {10240, 11008, 14336, 20480, 28672}, seq_len ∈ {2048, 4096}. An entry's rows cover its dtype domain and at least three shapes, one of them not a power of two where the op supports it.
+Workloads prioritize representative LLM scenarios within the CI runtime budget. An entry's rows cover its dtype domain and at least three shapes, one of them not a power of two where the op supports it.
 
 ### Rows
 
@@ -393,8 +393,7 @@ The checks:
 - Code-dependent checks are skipped for `spec-only` entries ([Layer Boundaries](#layer-boundaries)).
 - CI checks the whole manifest: preflight validates static contracts, and nightly requires every registered reference API to resolve in the runner image.
 - Parsing is per field: an unreadable field is reported and skipped only by the checks that read it.
-- Diagnostics are a contract: the CLI, the diagnostic text and order, and the error/advisory classification change only through a deliberate, recorded change.
-- Diagnostic output does not depend on hash order: every set entering a diagnostic is sorted, unknown keys by `repr`.
+- Diagnostics are a contract: the CLI, the diagnostic text and order, and the error/advisory classification change only through a deliberate, recorded change. The output is deterministic, independent of hash order.
 - Each fixed section's legal keys are defined in one place; a key a fixed section does not define is an error.
 - Importing an op class without an entry succeeds, and the class gets no generated methods. A manifest file that cannot be read or parsed raises at import, naming the file.
 - Importing an op does not check entry contents; strict checking belongs to the validator alone.

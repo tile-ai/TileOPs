@@ -322,14 +322,14 @@ from tileops._ops.reduction import ExampleCumsumFwdOp
 
 This playbook covers exactly the 16 slots above; S17–S19 are generated, not written. The following are **not** produced by the scaffold — each needs separate treatment:
 
-- **Family-specific protocol variables and hooks.** `_op_kind`, and the hooks of [Optional Hooks (Appendix)](ops-design-reference.md#optional-hooks-appendix) (reduction). Kernel-dispatch-convention-dependent; cannot be mechanically derived from the manifest. See [Family-Base Protocol (Appendix)](ops-design-reference.md#base-class-protocol).
+- **Family-specific protocol variables and hooks.** They follow the family's kernel dispatch convention, which the manifest does not state. See [Family Bases](ops-design-reference.md#family-bases).
 - **Family-base (T1) subclassing.** See [Family-Base Refactoring](#family-base-refactoring).
 - **Kernel implementations themselves.** The playbook's scope is the Op (host) layer. See [Implementing a Kernel](#implementing-a-kernel) for the kernel-side interface surface.
 - **The cold `fullgraph=True` compile test.** The boundary itself is generated (Step 5); its test is registered by hand. See [Compile Dispatch Boundary](#compile-dispatch-boundary).
 
 ## Implementing a Kernel
 
-Kernel implementation is not covered by this playbook. The device-side interface a scaffolded Op depends on — the kernel interface's `forward` and the classmethod `entry_for`, and the optional `kernel` / `default_config` / `autotune_configs` / `supported_archs` — is specified in [Kernel base class attributes](ops-design-reference.md#base-class-protocol).
+Kernel implementation is not covered by this playbook. The device-side interface a scaffolded Op depends on — the kernel interface's `forward` and the classmethod `entry_for`, and the optional `kernel` / `default_config` / `autotune_configs` / `supported_archs` — is specified in [`kernel_base.py`](../../src/tileops/_kernels/kernel_base.py).
 
 ## Compile Dispatch Boundary
 
@@ -349,14 +349,13 @@ Contract for every op registered for `fullgraph=True` compilation while resolvin
 
 ## Family-Base Refactoring
 
-The scaffold emits T2 (L1-direct) ops only; once a family accumulates 2-3 ops sharing an identical `forward()` flow, a separate family-specific refactoring, outside this playbook, extracts an L2 base and rewrites the concrete ops as T1 thin wrappers — see [Development Path](ops-design-reference.md#development-path) for when to extract and [Adding a New Family Base](ops-design-reference.md#adding-a-new-family-base) for the process. Family bases MUST NOT normalize genuine per-op behavior differences.
+The scaffold emits T2 (L1-direct) ops only; once a family accumulates 2-3 ops sharing an identical `forward()` flow, a separate family-specific refactoring, outside this playbook, extracts an L2 base and rewrites the concrete ops as T1 thin wrappers; [Family Bases](ops-design-reference.md#family-bases) states when. Family bases MUST NOT normalize genuine per-op behavior differences.
 
 ## Further Reference
 
 - [Slot Rules](op-slot-rules.md) — full Rule / Derivation / Example / Common mistakes per slot
-- [Codegen Details](ops-design-reference.md#codegen) — calling conventions, consistency enforcement
-- [Base Class Protocol](ops-design-reference.md#base-class-protocol) — `Op` and `Kernel` base class attributes
+- [Base Classes](ops-design-reference.md#base-classes) — what `Op` and `Kernel` guarantee
 - [Naming Conventions](ops-design-reference.md#naming-conventions) — class / `kernel_types` key / builder function rules
-- [Parameter Design](ops-design-reference.md#parameter-design) — construction time versus call time
+- [Generated Code](ops-design-reference.md#generated-code) — what the generated checks offer readers that run no op
 - [manifest.md](manifest.md) — manifest entry structure, signature, workloads, call semantics
 - [roofline.md](roofline.md) — roofline formula syntax, codegen, evaluator surface boundary
