@@ -678,7 +678,9 @@ def test_no_op_module_reaches_into_what_op_keeps_to_itself():
         return name.startswith("_") and not name.startswith("__")
 
     classes = _in_tree_op_classes()
-    owned = {name for name in dir(Op) if private(name)} | {PARAM_NAMES_ATTRIBUTE}
+    # The generated param-names attribute, and the constant code names it by.
+    owned = {name for name in dir(Op) if private(name)}
+    owned |= {PARAM_NAMES_ATTRIBUTE, "PARAM_NAMES_ATTRIBUTE"}
     # What Op's methods keep on the instance.
     owned |= {
         node.attr
