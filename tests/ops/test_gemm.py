@@ -1,4 +1,5 @@
 import re
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -3607,7 +3608,8 @@ def test_gemm_w4a16_split_wide_tile_matches_the_reference() -> None:
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
-def test_gemm_w4a16_request_tune_keeps_composite_runtime_state() -> None:
+def test_gemm_w4a16_request_tune_keeps_the_calibrated_config() -> None:
+    """The WGMMA kernel refuses generic tuning, so tuned mode keeps its calibrated config."""
     workload = GEMMW4A16Workload(1, 1024, 8192, torch.float16)
     inputs = workload.gen_inputs()
     op = GEMMW4A16FwdOp(target=BUILTIN)
@@ -3616,17 +3618,19 @@ def test_gemm_w4a16_request_tune_keeps_composite_runtime_state() -> None:
     with pytest.warns(UserWarning, match="does not support generic autotuning"):
         op.request_tune()
 
-    assert op._tune_requested is False
     assert torch.equal(op(*inputs), expected)
 
     next_workload = GEMMW4A16Workload(2, 1024, 8192, torch.float16)
     next_inputs = next_workload.gen_inputs()
-    check(next_workload, op, *next_inputs)
-
     with pytest.warns(UserWarning, match="does not support generic autotuning"):
-        new_op = GEMMW4A16FwdOp()
-        new_op.request_tune()
-    assert new_op._tune_requested is False
+        check(next_workload, op, *next_inputs)
+
+    fresh = GEMMW4A16FwdOp(target=BUILTIN)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fresh.request_tune()
+    with pytest.warns(UserWarning, match="does not support generic autotuning"):
+        assert torch.equal(fresh(*inputs), expected)
 
 
 @pytest.mark.in_tree_kernels
@@ -3647,6 +3651,24 @@ def test_w4a16_repack_kernel_matches_the_reference(n: int, k: int) -> None:
     assert actual.dtype == torch.uint8
     assert actual.shape == packed.shape
     assert torch.equal(actual, repack_w4a16_weight(packed))
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "n",
+    [
+        pytest.param(48, marks=pytest.mark.smoke),
+        pytest.param(16, marks=pytest.mark.full),
+        pytest.param(96, marks=pytest.mark.full),
+    ],
+)
+def test_w4a16_repack_tunes_only_tiles_that_divide_n(n: int) -> None:
+    """Tuning times only row tiles that divide ``n``, so the tuned repack stays exact."""
+    packed = torch.randint(0, 256, (n, 128), dtype=torch.uint8, device=run_device())
+    op = GEMMW4A16FwdOp(target=BUILTIN)
+    op.request_tune()
+
+    assert torch.equal(op.repack(packed), repack_w4a16_weight(packed))
 
 
 @pytest.mark.in_tree_kernels

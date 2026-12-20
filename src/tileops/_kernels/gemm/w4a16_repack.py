@@ -80,22 +80,24 @@ class W4A16RepackKernel(Kernel, W4A16RepackFwdInterface):
         self.packed_k = call.packed_k
         self.kernel = _w4a16_repack_kernel(call.n, call.packed_k)
         self.init_config()
-        block_n = self.config["block_n"]
-        while self.n % block_n:
-            block_n //= 2
-        self.config = {**self.config, "block_n": block_n}
 
     @property
     def default_config(self) -> dict:
-        return {"block_n": 64, "threads": 128}
+        # The program does not bound its rows, so a tile divides n: the largest power of two
+        # up to 64 that does.
+        block_n = 64
+        while self.n % block_n:
+            block_n //= 2
+        return {"block_n": block_n, "threads": 128}
 
     @property
     def autotune_configs(self) -> list[dict]:
+        block_ns = {self.default_config["block_n"]}
+        block_ns.update(block_n for block_n in (32, 64, 128) if self.n % block_n == 0)
         return [
             {"block_n": block_n, "threads": threads}
-            for block_n in (32, 64, 128)
+            for block_n in sorted(block_ns)
             for threads in (128, 256)
-            if self.n % block_n == 0
         ]
 
     def forward(self, packed_weight: torch.Tensor) -> torch.Tensor:
