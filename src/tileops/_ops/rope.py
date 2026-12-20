@@ -17,6 +17,7 @@ first ``rotary_dim`` columns of each head rotate and the rest are copied.
 ``apply_rotary_emb`` does.
 """
 
+import inspect
 import math
 from collections.abc import Mapping, Sequence
 from typing import ClassVar
@@ -38,7 +39,7 @@ from tileops._kernels.rope_positions import (
     RoPENonNeoxKernel,
     RoPENonNeoxStagedRowsKernel,
 )
-from tileops._ops._signature_codegen import param_state
+from tileops._ops._signature_codegen import snapshot
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -107,6 +108,12 @@ class _RotaryEmbeddingOp(Op):
 
     def _start(self, target: Target) -> None:
         self._freq_cache: dict[tuple, tuple] = {}
+        # The manifest params, which the constructor takes by the same names.
+        self._table_sources = tuple(
+            name
+            for name in inspect.signature(type(self).__init__).parameters
+            if name not in ("self", "target")
+        )
         super().__init__(target=target)
 
     def _inv_freq(self) -> torch.Tensor:
@@ -130,7 +137,7 @@ class _RotaryEmbeddingOp(Op):
         They are computed again once a parameter changes.
         """
         key = (dtype, device)
-        sources = param_state(self, type(self)._signature.sig)
+        sources = tuple(snapshot(getattr(self, name)) for name in self._table_sources)
         held = self._freq_cache.get(key)
         if held is None or held[0] != sources:
             t = torch.arange(self._cache_rows(), dtype=torch.float32)

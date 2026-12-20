@@ -605,27 +605,8 @@ def _authored_members(cls: type) -> set[str]:
     return names
 
 
-def test_an_op_class_overrides_only_what_op_opens_to_subclasses():
-    """No class an op of tileops inherits from replaces a mechanism of the Op base class."""
-    # What the Op class docstring opens to subclasses: the constructor, `forward`, the declared
-    # class attributes and the overridable hooks. This list and that docstring change
-    # together. Every other member Op defines is the base class's mechanism.
-    subclass_members = frozenset(
-        {
-            "__init__",
-            "forward",
-            "kernel_types",
-            "interfaces",
-            "delegate_types",
-            "injected_parameters",
-            "contraction_dtype_from",
-            "dtype",
-            "roof_key",
-            "eval_roofline_read_bytes",
-            "roofline_written_bytes",
-            "roofline_data_terms",
-        }
-    )
+def _in_tree_op_classes() -> set[type]:
+    """Every op class tileops defines, with every in-tree class it inherits from below Op."""
     import importlib
     import sys
 
@@ -648,14 +629,95 @@ def test_an_op_class_overrides_only_what_op_opens_to_subclasses():
                 pending.append(sub)
     ops = {cls for cls in ops if in_tree(cls)}
     assert len(ops) > 100, "the scan found too few op classes to be looking at the tree"
-
-    mechanism = _authored_members(Op) - subclass_members
-    authors = {
+    return {
         base for cls in ops for base in cls.__mro__ if base not in (Op, object) and in_tree(base)
     }
+
+
+def test_an_op_class_overrides_only_what_op_opens_to_subclasses():
+    """No class an op of tileops inherits from replaces a mechanism of the Op base class."""
+    # What the Op class docstring opens to subclasses: the constructor, `forward`, the declared
+    # class attributes and the overridable hooks. This list and that docstring change
+    # together. Every other member Op defines is the base class's mechanism.
+    subclass_members = frozenset(
+        {
+            "__init__",
+            "forward",
+            "kernel_types",
+            "interfaces",
+            "delegate_types",
+            "injected_parameters",
+            "contraction_dtype_from",
+            "dtype",
+            "roof_key",
+            "eval_roofline_read_bytes",
+            "roofline_written_bytes",
+            "roofline_data_terms",
+        }
+    )
+    mechanism = _authored_members(Op) - subclass_members
     offenders = sorted(
-        f"{base.__module__}.{base.__qualname__}.{name}"
-        for base in authors
-        for name in _authored_members(base) & mechanism
+        f"{cls.__module__}.{cls.__qualname__}.{name}"
+        for cls in _in_tree_op_classes()
+        for name in _authored_members(cls) & mechanism
     )
     assert not offenders, f"these classes replace Op mechanisms: {offenders}"
+
+
+def test_no_op_module_reaches_into_what_op_keeps_to_itself():
+    """Outside the base layer, no module of tileops._ops reads, calls or sets a private member
+    of Op, or one the manifest generates onto an op class."""
+    import ast
+    import inspect
+    import textwrap
+
+    import tileops._ops as ops_pkg
+    from tileops._ops._signature_codegen import PARAM_NAMES_ATTRIBUTE
+
+    def private(name: str) -> bool:
+        return name.startswith("_") and not name.startswith("__")
+
+    classes = _in_tree_op_classes()
+    owned = {name for name in dir(Op) if private(name)} | {PARAM_NAMES_ATTRIBUTE}
+    # What Op's methods keep on the instance.
+    owned |= {
+        node.attr
+        for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(Op))))
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.ctx, ast.Store)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+        and private(node.attr)
+    }
+    # What the manifest generates onto each class: on the class, and not in its source.
+    for cls in classes:
+        owned |= {name for name in vars(cls) if private(name)} - _authored_members(cls)
+
+    # The modules that are the base class and its generated code.
+    base_layer = {"op_base.py", "_signature_codegen.py", "compile_boundary.py", "_aliasing.py"}
+    root = Path(ops_pkg.__file__).resolve().parent
+    offenders = []
+    for path in sorted(root.rglob("*.py")):
+        if path.parent == root and path.name in base_layer:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            name = None
+            if isinstance(node, ast.Attribute):
+                name = node.attr
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in ("getattr", "setattr", "hasattr", "delattr")
+                and len(node.args) > 1
+                and isinstance(node.args[1], ast.Constant)
+            ):
+                name = node.args[1].value
+            elif isinstance(node, ast.ImportFrom) and any(
+                # The constant is how code names the generated param-names attribute.
+                alias.name == "PARAM_NAMES_ATTRIBUTE"
+                for alias in node.names
+            ):
+                name = PARAM_NAMES_ATTRIBUTE
+            if name in owned:
+                offenders.append(f"{path.relative_to(root)}:{node.lineno}: {name}")
+    assert not offenders, f"these lines reach into Op's own state: {offenders}"

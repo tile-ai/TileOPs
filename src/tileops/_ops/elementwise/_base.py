@@ -30,12 +30,12 @@ ELEMENTWISE = "elementwise"
 
 
 def _call_with_params(op: Op, base: type, **facts: object) -> object:
-    """``op._call_type`` from the call's *facts* and the manifest params ``base`` lacks."""
+    """``op._call_type`` from the call's *facts*; each field ``base`` lacks is a manifest
+    param, read from the op attribute of its name."""
     own = {f.name for f in dataclasses.fields(op._call_type)} - {
         f.name for f in dataclasses.fields(base)
     }
-    params = {name: value for name, value in op._manifest_params().items() if name in own}
-    return op._call_type(**facts, **params)
+    return op._call_type(**facts, **{name: getattr(op, name) for name in own})
 
 
 class UnaryOp(Op):
