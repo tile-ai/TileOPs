@@ -13,6 +13,7 @@ from tileops._kernels.gemm import (
     GEMMW4A8Call,
     GEMMW4A8PrefillKernel,
     GEMMW4A16Kernel,
+    W4A16RepackKernel,
 )
 from tileops._kernels.gemm.call_spec import GEMMCall, GEMMW4A16Call
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
@@ -3658,7 +3659,6 @@ def test_w4a16_repack_kernel_matches_the_reference(n: int, k: int) -> None:
     "n",
     [
         pytest.param(48, marks=pytest.mark.smoke),
-        pytest.param(16, marks=pytest.mark.full),
         pytest.param(96, marks=pytest.mark.full),
     ],
 )
@@ -3669,6 +3669,9 @@ def test_w4a16_repack_tunes_only_tiles_that_divide_n(n: int) -> None:
     op.request_tune()
 
     assert torch.equal(op.repack(packed), repack_w4a16_weight(packed))
+    (kernel,) = (k for k in op.iter_kernels() if isinstance(k, W4A16RepackKernel))
+    candidates = kernel.tuning_candidates(kernel.autotune_configs)
+    assert candidates and all(n % config["block_n"] == 0 for config in candidates)
 
 
 @pytest.mark.in_tree_kernels

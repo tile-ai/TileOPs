@@ -586,27 +586,6 @@ class TestOpOutsideTileops:
             op(torch.ones(0))
 
 
-# What the Op class docstring opens to subclasses: the constructor, `forward`, the declared
-# class attributes and the overridable hooks. Every other member Op defines is the base
-# class's mechanism.
-_SUBCLASS_MEMBERS = frozenset(
-    {
-        "__init__",
-        "forward",
-        "kernel_types",
-        "interfaces",
-        "delegate_types",
-        "injected_parameters",
-        "contraction_dtype_from",
-        "dtype",
-        "roof_key",
-        "eval_roofline_read_bytes",
-        "roofline_written_bytes",
-        "roofline_data_terms",
-    }
-)
-
-
 def _authored_members(cls: type) -> set[str]:
     """The names *cls*'s own source defines or assigns in its class body; members the
     manifest generates onto the class are not among them."""
@@ -628,6 +607,25 @@ def _authored_members(cls: type) -> set[str]:
 
 def test_an_op_class_overrides_only_what_op_opens_to_subclasses():
     """No class an op of tileops inherits from replaces a mechanism of the Op base class."""
+    # What the Op class docstring opens to subclasses: the constructor, `forward`, the declared
+    # class attributes and the overridable hooks. This list and that docstring change
+    # together. Every other member Op defines is the base class's mechanism.
+    subclass_members = frozenset(
+        {
+            "__init__",
+            "forward",
+            "kernel_types",
+            "interfaces",
+            "delegate_types",
+            "injected_parameters",
+            "contraction_dtype_from",
+            "dtype",
+            "roof_key",
+            "eval_roofline_read_bytes",
+            "roofline_written_bytes",
+            "roofline_data_terms",
+        }
+    )
     import importlib
     import sys
 
@@ -651,7 +649,7 @@ def test_an_op_class_overrides_only_what_op_opens_to_subclasses():
     ops = {cls for cls in ops if in_tree(cls)}
     assert len(ops) > 100, "the scan found too few op classes to be looking at the tree"
 
-    mechanism = _authored_members(Op) - _SUBCLASS_MEMBERS
+    mechanism = _authored_members(Op) - subclass_members
     authors = {
         base for cls in ops for base in cls.__mro__ if base not in (Op, object) and in_tree(base)
     }
