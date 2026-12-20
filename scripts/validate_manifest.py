@@ -331,7 +331,7 @@ def _parity_errors(op_name: str, entry: dict) -> list[str]:
     with its declared `default` or none. The `op` stages of `composition` are
     `delegate_types`, and an entry with a composition lists `kernel_types` as its `kernel`
     stages, each in order. The class names compile-boundary operators in `compile_op_names`
-    exactly when the entry has a call-time tensor input and no composition.
+    exactly when the entry has no composition.
     """
     where = f"[signature] {op_name}"
     if not isinstance(entry.get("family"), str):
@@ -412,14 +412,14 @@ def _parity_errors(op_name: str, entry: dict) -> list[str]:
                 for m in found
                 if m != "None" and name + SLOT_TYPES[m][1] in execution
             ]
-    bounded = bool(inputs) and not entry.get("composition")
+    bounded = not entry.get("composition")
     if bool(getattr(cls, "compile_op_names", ())) != bounded:
         errors.append(
             f"{where}: compile_op_names must be "
             + (
-                "non-empty: the entry has a call-time tensor input and no composition"
+                "non-empty: the entry has no composition"
                 if bounded
-                else "empty: the entry has no call-time tensor input or has a composition"
+                else "empty: the entry has a composition"
             )
         )
     stages = [

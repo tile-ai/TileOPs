@@ -478,15 +478,13 @@ def test_an_entry_decides_whether_its_class_names_compile_operators(monkeypatch)
 
     entry = {"family": "probe", "signature": {"inputs": {"x": {"dtype": "T", "shape": "[M]"}}}}
     assert _parity(monkeypatch, ProbeFwdOp, entry) == [
-        "compile_op_names must be non-empty: the entry has a call-time tensor input and no "
-        "composition"
+        "compile_op_names must be non-empty: the entry has no composition"
     ]
     ProbeFwdOp.compile_op_names = ("tileops::probe_fwd",)
     assert _parity(monkeypatch, ProbeFwdOp, entry) == []
     entry["composition"] = {"kind": "composite", "stages": []}
     assert _parity(monkeypatch, ProbeFwdOp, entry) == [
-        "compile_op_names must be empty: the entry has no call-time tensor input or has a "
-        "composition"
+        "compile_op_names must be empty: the entry has a composition"
     ]
 
 
@@ -576,8 +574,7 @@ class TestCompileContractRegistry:
     """
 
     def test_entries_with_a_compile_boundary_match_registered_evidence(self):
-        """The implemented entries with a call-time tensor input and no composition are
-        exactly the ops with a registered cold ``fullgraph=True`` compile test; a broken
+        """The implemented entries without a composition are exactly the ops with a registered cold ``fullgraph=True`` compile test; a broken
         registration or a typo'd op name surfaces as a set diff."""
         from tests.compile_contract import compile_contract_ops
         from tileops.manifest import load_manifest
@@ -585,9 +582,7 @@ class TestCompileContractRegistry:
         required = {
             name
             for name, entry in load_manifest().items()
-            if entry.get("status") == "implemented"
-            and (entry.get("signature") or {}).get("inputs")
-            and not entry.get("composition")
+            if entry.get("status") == "implemented" and not entry.get("composition")
         }
         registered = compile_contract_ops()
         assert required == registered, (

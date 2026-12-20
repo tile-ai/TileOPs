@@ -160,22 +160,6 @@ def test_a_changed_dependency_resolves_its_own_plan_and_a_return_reuses_the_firs
             op(*args)
             assert len(checks) == 1 + call_checked, "a return resolved the first plan again"
 
-    with _case("current device"):
-        import tileops._ops._signature_codegen as codegen
-
-        def forward(self, lengths):
-            return lengths.to(codegen.current_device(), copy=True)
-
-        lengths = {"dtype": "T", "shape": "[M]", "device": "cpu"}
-        cls = _probe(forward, forall={"M": "Dim", "T": "DType[int32]"}, inputs={"lengths": lengths})
-        checks = _counted_checks(cls)
-        op, lengths = cls(), torch.zeros(3, dtype=torch.int32)
-        monkeypatch.setattr(codegen, "current_device", lambda: torch.device("cpu"))
-        op(lengths)
-        op(lengths)
-        monkeypatch.setattr(codegen, "current_device", lambda: torch.device("meta"))
-        assert op(lengths).device.type == "meta" and len(checks) == 2
-
 
 def test_a_specialization_evicted_by_newer_ones_is_resolved_again():
     """An op holds a bounded number of plans: past it the oldest is dropped, and its next

@@ -27,7 +27,6 @@ import torch
 from torch.fx.experimental.symbolic_shapes import sym_and, sym_or
 
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._utils.device import current_device
 from tileops.backend import OpNotAvailableError
 from tileops.manifest import load_adts, load_manifest
 from tileops.manifest._dtype_rules import DTYPE_BITS
@@ -73,6 +72,7 @@ from tileops.manifest._workload import CallView, Elements, check_workloads, equa
 from tileops.manifest.primitives import namespace
 
 __all__ = [
+    "NO_PLACING_TENSOR",
     "PARAM_NAMES_ATTRIBUTE",
     "CheckError",
     "SignatureCall",
@@ -85,7 +85,6 @@ __all__ = [
     "param_state",
     "require",
     "snapshot",
-    "tensorless_device",
 ]
 
 
@@ -179,6 +178,11 @@ def _field(value, name: str):
     return getattr(field, "value", field)
 
 
+# A call no tensor places has no device to run on: every op takes a tensor that places it
+# (docs/design/manifest.md § Call Semantics).
+NO_PLACING_TENSOR = "the call holds no tensor that places it, and every op takes one"
+
+
 def _call_device(name: str, tensors: tuple, cpu: tuple):
     """The call device (docs/design/manifest.md § Call Semantics)."""
     devices = {t.device for t in tensors}
@@ -189,23 +193,9 @@ def _call_device(name: str, tensors: tuple, cpu: tuple):
     for t in cpu:
         if t.device.type != "cpu":
             raise CheckError(f"{name}: a tensor declaring `device: cpu` is on {t.device}")
-    if devices:
-        return devices.pop()
-    return tensorless_device()
-
-
-def tensorless_device():
-    """The call device of a call with no tensor on its device, the rule's last steps.
-
-    ``Op._traced_device`` places a call the generated checks never see by the same rule.
-    """
-    # FIXME(staged-rollout): the target's device classes are not consulted
-    #
-    # Broken invariant: without tensors, the call device is the
-    #   choice of the explicit or process-default target among its device classes.
-    # Why: `Target` declares no device classes yet.
-    # Cleanup: read them here once `tileops.backend` exposes them.
-    return current_device()
+    if not devices:
+        raise CheckError(f"{name}: {NO_PLACING_TENSOR}")
+    return devices.pop()
 
 
 def _check_offsets(name: str, offsets, total: int, longest: int | None = None) -> list:
@@ -1110,11 +1100,6 @@ def _rejecting(sig: Signature, message: str):
     return check
 
 
-def _now_device():
-    """The current device, read where the observer is called."""
-    return current_device()
-
-
 def _observer_source(sig: Signature) -> str:
     """`observe(op, inputs, writes, execution, direct)`: the key of a call's specialization,
     and the address of each tensor slot, inputs then writes, None where absent.
@@ -1122,8 +1107,7 @@ def _observer_source(sig: Signature) -> str:
     The key holds everything the generated checks, the call specs and the plan read: each
     tensor slot's shape, strides, dtype and device, a scalar member's type, or its
     absence; whether each tensor slot starts on a 16-byte boundary; each param as
-    `param_state` snapshots it; the execution arguments; and the current device when no input
-    places the call. The key is None for a call holding a tensor of another type than
+    `param_state` snapshots it; and the execution arguments. The key is None for a call holding a tensor of another type than
     `torch.Tensor`, whose checks may read more, or an unhashable execution argument: such a
     call keeps no plan. The addresses are None with it, and for a signature that writes no
     tensor slot, which has no overlap to check.
@@ -1211,15 +1195,6 @@ def _observer_source(sig: Signature) -> str:
     lines.append("        except TypeError:")
     lines.append("            return None, None")
     lines.append("        key.append(arguments)")
-    placing = {n: t for n, t in zip(names, sig.inputs.values(), strict=True) if not t.cpu}
-    unplaced = (
-        " and ".join(
-            f"not {n}" if t.sequence else f"type({n}) is not _Tensor" for n, t in placing.items()
-        )
-        or "True"
-    )
-    lines.append(f"    if {unplaced}:")
-    lines.append("        key.append(_now_device())")
     lines.append(f"    return tuple(key), {'addresses' if writing else 'None'}")
     return "\n".join(lines)
 
@@ -1261,7 +1236,6 @@ class _SignaturePlan:
                 "_SCALARS": _SCALARS,
                 "_NUMBERS": (bool, int, float),
                 "_snapshot": snapshot,
-                "_now_device": _now_device,
             },
         )
         self.constructions, self.checks, self.shapes, self.effects, self.roofs = {}, {}, {}, {}, {}

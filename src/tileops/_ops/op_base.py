@@ -31,6 +31,7 @@ from tileops._ops._aliasing import (
     restored,
 )
 from tileops._ops._signature_codegen import (
+    NO_PLACING_TENSOR,
     PARAM_NAMES_ATTRIBUTE,
     CheckError,
     SignatureCall,
@@ -40,7 +41,6 @@ from tileops._ops._signature_codegen import (
     op_entry,
     param_state,
     snapshot,
-    tensorless_device,
 )
 from tileops._ops.compile_boundary import (
     instance_key,
@@ -106,8 +106,7 @@ class _Plan:
     A specialization is everything the generated checks, the call specs and the plan read:
     each tensor's shape, strides, dtype and device, whether each call tensor starts on a
     16-byte boundary, which members the call-time arguments hold, the op's params, the
-    execution arguments, and the current device of a call no tensor places. The
-    plan holds the checked call's facts, the call tensors it copies to a 16-byte boundary, the
+    execution arguments. The plan holds the checked call's facts, the call tensors it copies to a 16-byte boundary, the
     pairs of call tensors that must share no byte, its effect branch, its result check, whether
     it writes no element, and each kernel request ``forward`` made, in request order. It holds
     no tensor a call passes, returns or completes.
@@ -239,8 +238,7 @@ class Op(ABC):
     target, gets or builds the kernels, checks and records the result, and undoes what a
     failed call selected. A class with a manifest entry is given, when it is defined, its
     signature check, output-shape inference, ``eval_roofline`` when the entry has a
-    ``roofline``, and a compile boundary when the entry has a call-time tensor input and no
-    composition. A class in ``tileops`` takes the manifest entry of its name; a class defined
+    ``roofline``, and a compile boundary when the entry has no composition. A class in ``tileops`` takes the manifest entry of its name; a class defined
     elsewhere states its entry as the class attribute ``spec``, a mapping with the fields of
     one manifest entry (``family``, ``signature``, and optionally ``roofline`` and
     ``workloads``), and subclasses ``Op`` itself, never an op of ``tileops``. A subclass
@@ -368,8 +366,8 @@ class Op(ABC):
         return record.materialize()
 
     # Operators this op registers on the torch.compile boundary; non-empty exactly when the
-    # op has one. The signature generates them for a class whose entry has a call-time tensor
-    # input and no composition, and such an op must compile cold with ``fullgraph=True``.
+    # op has one. The signature generates them for a class whose entry has no composition, and
+    # such an op must compile cold with ``fullgraph=True``.
     # Naming them lets a test assert the traced graph holds nothing else, which keeps the
     # graph the same when another target serves the op. A conditional in-place write
     # registers two.
@@ -1028,7 +1026,7 @@ class Op(ABC):
                 # An empty call runs no implementation, so none has to be available for it;
                 # its result is built here, so no result check runs. A named target must exist.
                 if self._target_builder is _UNRESOLVED and self.target is not None:
-                    select_target(self.target, None)
+                    select_target(self.target, plan.call.device)
                 result = plan.result_check.empty_result(inputs, writes)
             else:
                 caller_inputs = inputs
@@ -1043,12 +1041,7 @@ class Op(ABC):
                     builder = self._bind_target(plan.call.device)
                 if builder is not None:
                     result = self._run_on_target(
-                        builder,
-                        inputs,
-                        writes,
-                        kernel_written,
-                        execution,
-                        plan.call.device,
+                        builder, inputs, writes, plan.call.device, kernel_written, execution
                     )
                 elif plan.positional and not writes and not execution:
                     result = self.forward(*inputs)
@@ -1121,16 +1114,15 @@ class Op(ABC):
         builder: object,
         inputs: "tuple[torch.Tensor | None, ...]",
         writes: "dict[str, torch.Tensor]",
+        device: torch.device,
         written: "frozenset[str] | None" = None,
         execution: "dict[str, object] | None" = None,
-        device: "torch.device | None" = None,
     ) -> object:
         """Run the whole op on the target whose *builder* this call selected.
 
         Every target is guaranteed: every tensor on one device, every input the call does not
         write contiguous, every call tensor on a 16-byte boundary, and the signature's checks.
-        The kernel is built once per builder, device, input specs and manifest params. *device*
-        is the checked call device; a traced call, which runs no check, passes None.
+        The kernel is built once per builder, *device*, input specs and manifest params.
 
         Raises:
             OpNotAvailableError: The builder returned something that is not callable.
@@ -1145,8 +1137,6 @@ class Op(ABC):
             else t
             for name, t in zip(names, inputs, strict=True)
         )
-        if device is None:
-            device = self._traced_device(leaves((*inputs, *writes.values())))
         params = self._manifest_params()
         # The builder's description of each input keys the kernel: an absent input keeps its
         # slot as ``None``, so two calls differing only in which one they omit key apart, and a
@@ -1172,18 +1162,29 @@ class Op(ABC):
             return None
         return result
 
-    def _traced_device(self, arguments: tuple) -> "torch.device | None":
-        """The call device of a call no check placed, from its *arguments*: its tensors'
-        device, `device: cpu` tensors aside, else the accelerator's current one, as the
-        generated checks place it."""
-        devices = {t.device for t in arguments if isinstance(t, torch.Tensor)}
-        devices = {d for d in devices if d.type != "cpu"} or devices
-        return next(iter(devices)) if devices else tensorless_device()
+    def _traced_device(self, args: tuple, kwargs: dict) -> torch.device:
+        """The call device of a ``forward`` call no check placed, from its *args* and
+        *kwargs*: that of the manifest inputs that declare no `device: cpu`, as the generated
+        checks place it. ``forward`` takes its positional inputs first, in manifest order.
+
+        Raises:
+            CheckError: No such input holds a tensor.
+        """
+        declared = type(self)._signature.sig.inputs
+        positional = [name for name, t in declared.items() if not t.kw_only]
+        # A call may leave out trailing inputs, or pass execution arguments after them.
+        given = dict(zip(positional, args, strict=False))
+        given |= {n: v for n, v in kwargs.items() if n in declared}
+        placing = leaves(tuple(v for n, v in given.items() if not declared[n].cpu))
+        devices = {t.device for t in placing if isinstance(t, torch.Tensor)}
+        if not devices:
+            raise CheckError(f"{type(self).__name__}: {NO_PLACING_TENSOR}")
+        return next(iter(devices))
 
     def _build_target_kernel(
         self,
         builder: object,
-        device: "torch.device | None",
+        device: torch.device,
         specs: tuple,
         params: "dict[str, object]",
     ) -> object:
@@ -1208,7 +1209,7 @@ class Op(ABC):
             self._tune_target_kernel(device, kernel)
         return kernel
 
-    def _tune_target_kernel(self, device: "torch.device | None", kernel: object) -> None:
+    def _tune_target_kernel(self, device: torch.device, kernel: object) -> None:
         """Put a kernel this op's target built for *device* in tuned mode, on that device.
 
         A kernel that defines no ``request_tune`` cannot be tuned, and the op warns once.
@@ -1473,12 +1474,15 @@ class Op(ABC):
         if type(self)._signature is None:
             raise self._no_entry()
         if torch.compiler.is_compiling():
+            # Every traced call is placed, so a call no tensor places fails at trace time
+            # whether or not the instance is bound.
+            device = self._traced_device(args, kwargs)
             builder = self._target_builder
             if builder is _UNRESOLVED:
-                builder = self._bind_target(self._traced_device(leaves((*args, *kwargs.values()))))
+                builder = self._bind_target(device)
             if builder is not None:
                 inputs, writes, execution = self._split_forward_args(args, kwargs)
-                return self._run_on_target(builder, inputs, writes, None, execution)
+                return self._run_on_target(builder, inputs, writes, device, execution=execution)
             return self.forward(*args, **kwargs)
         inputs, writes, execution = self._split_forward_args(args, kwargs)
         return self._execute(inputs, writes, None, execution)
@@ -1513,12 +1517,11 @@ class Op(ABC):
         self._built_entries = {}
         self._target_kernels = {}
 
-    def _bind_target(self, device: "torch.device | None") -> object:
+    def _bind_target(self, device: torch.device) -> object:
         """Decide which target serves this instance on the call *device*, remember its
         builder, and return it: ``None`` for the in-tree kernels.
 
-        The decision is final. Without a named or process-default target, a call with no
-        device decides nothing. A composite without a builder lets each sub-op select its own.
+        The decision is final. A composite without a builder lets each sub-op select its own.
 
         Raises:
             OpNotServedError: The selected target registers no builder for this op,
@@ -1527,8 +1530,7 @@ class Op(ABC):
         target = select_target(self.target, device)
         if target is None:
             self._serving_target = None
-            if device is not None:
-                self._target_builder = None  # a device was probed, so the answer is decided
+            self._target_builder = None
             return None
         if target is BUILTIN:
             self._serving_target = BUILTIN

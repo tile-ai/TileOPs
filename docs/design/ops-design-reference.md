@@ -23,7 +23,7 @@ Abstract interface: `forward()`, the op's computation and the one method every o
 
 Construction: `Op.__init__(*, target=None)`, which a subclass calls once its manifest parameters are assigned. It stores the target, checks the parameters and installs the implementations.
 
-Methods generated from the manifest entry: the construction and call checks, `_infer_output_shapes`, `eval_roofline`, and the compile boundary for an entry with a call-time tensor input and no composition. `__call__` enters the compile boundary where the op has one, and runs the executor around `forward` otherwise ([Call protocol](ops-design.md#call-protocol)).
+Methods generated from the manifest entry: the construction and call checks, `_infer_output_shapes`, `eval_roofline`, and the compile boundary for an entry with no composition. `__call__` enters the compile boundary where the op has one, and runs the executor around `forward` otherwise ([Call protocol](ops-design.md#call-protocol)).
 
 The executor's steps, in order: observe the dispatcher state and the specialization; take the Op plan, resolving it through the generated checks on a miss; reject a written tensor that overlaps a call tensor its entry does not list in `overlaps`; bind the target on the first call; run `forward` or the target's kernel; check the result; commit the record.
 

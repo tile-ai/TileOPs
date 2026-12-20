@@ -68,13 +68,13 @@ def _claims(target: str, detect: DetectFn, device: torch.device) -> bool:
         ) from exc
 
 
-def select_target(requested: Target, device: torch.device | None) -> Target:
+def select_target(requested: Target, device: torch.device) -> Target:
     """Decide which target serves this call: *requested*, the default, then detection.
 
     Args:
         requested: The op's ``target=``, honoured as named and not checked against *device*.
             :data:`~.protocol.BUILTIN` forces the in-tree implementation.
-        device: Where to detect from, or None when the call has no tensor input.
+        device: The call device, where detection starts.
 
     Returns:
         A target name, :data:`~.protocol.BUILTIN`, or ``None``. The last two both run the
@@ -84,14 +84,12 @@ def select_target(requested: Target, device: torch.device | None) -> Target:
     Raises:
         UnknownTargetError: A named target registered nothing.
     """
-    registry.ensure_loaded()  # even the no-device answer must be able to blame a bad wheel
+    registry.ensure_loaded()  # a named target is checked against what the backends registered
     if requested is not None:
         _check_registered(requested)
         return requested
     if registry.default_target is not None:
         return registry.default_target
-    if device is None:
-        return None
     return detect_target(device)
 
 

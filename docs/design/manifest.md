@@ -271,6 +271,7 @@ A finite-valued parameter with fields is an ADT, defined once in `types.yaml` an
 
 - A tensor that must be contiguous declares `contiguous: true`. [stability.md](../stability.md) states which calls with non-contiguous inputs are supported.
 - A tensor that must live on the CPU declares `device: cpu`.
+- Every op takes a required input of type `Tensor` or `list[Tensor]` that declares no `device: cpu`, so a call's tensors place it ([Call Semantics](#call-semantics)).
 
 ## Effects
 
@@ -358,7 +359,7 @@ A call has two phases.
 **Device.**
 
 - Tensors marked `device: cpu` stay on the CPU and take no part in choosing the call device. Every element of a tensor sequence takes part.
-- The call device is that of the other call-time tensors, which must agree. Without such tensors it is the current CUDA device.
+- The call device is that of the other call-time tensors, which must agree. A call with no such tensor, such as one passing only empty sequences, is rejected.
 - `out` and outputs are checked or allocated on the call device.
 - Workload instantiation places tensors by the same rule.
 
@@ -384,7 +385,7 @@ The checks:
 1. `let` dependencies are acyclic.
 1. Every expression is in the language and every primitive is built in.
 1. Every generator result, on every workload row, unifies with its declaration; every `requires` meets its contract on every discriminant point.
-1. An entry with a call-time tensor input and no composition gives its class a compile boundary, and such an op must pass a cold `fullgraph=True` compile. An implemented class names compile-boundary operators in `compile_op_names` exactly when its entry calls for a boundary. The entry is the source, never the test registry.
+1. An entry with no composition gives its class a compile boundary, and such an op must pass a cold `fullgraph=True` compile. An implemented class names compile-boundary operators in `compile_op_names` exactly when its entry calls for a boundary. The entry is the source, never the test registry.
 1. Every workload row instantiates.
 1. For every effect branch, the operator schema, aliases and roofline read/write counts agree.
 

@@ -218,19 +218,11 @@ def test_a_named_target_is_taken_at_its_word():
     backend.register_detector("detected", lambda device: pytest.fail("must not detect"))
 
     assert select_target("named", torch.device("cpu")) == "named"
-    assert select_target("named", None) == "named"
 
 
 def test_a_named_target_nobody_registered_is_an_error():
     with pytest.raises(UnknownTargetError, match="no backend registered target 'nope'"):
         select_target("nope", torch.device("cpu"))
-
-
-def test_a_call_with_no_tensor_input_runs_the_in_tree_implementation():
-    """With no tensor there is no device, and the in-tree implementation is always there."""
-    backend.register_detector("detected", lambda device: True)
-
-    assert select_target(None, None) is None
 
 
 def test_the_default_target_starts_unset_and_must_name_a_real_target():
@@ -271,7 +263,7 @@ def test_a_backend_is_imported_once_however_dispatch_is_entered(installed):
     backend.registered_targets()
     backend.load_failures()
     detect_target(torch.device("cpu"))
-    select_target(None, None)
+    select_target(None, torch.device("cpu"))
 
     assert loads == [1]
 
