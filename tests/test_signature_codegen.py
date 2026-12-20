@@ -1382,40 +1382,56 @@ def test_two_sequences_reading_one_element_wise_dtype_agree_on_it():
 
 def test_an_empty_sequence_leaves_a_shared_dtype_to_another_sequence():
     signature = {
-        "forall": {"A": "Seq[Shape]", "B": "Seq[Shape]", "T": "DType[float16 | float32]"},
+        "forall": {
+            "A": "Seq[Shape]",
+            "B": "Seq[Shape]",
+            "T": "DType[float16 | float32]",
+            "U": "DType[int32]",
+        },
         "inputs": {
             "xs": {"type": "list[Tensor]", "dtype": "T", "shape": "[*A]"},
             "ys": {"type": "list[Tensor]", "dtype": "T", "shape": "[*B]"},
+            "w": {"dtype": "U", "shape": "[2]"},
         },
         "outputs": {"n": {"dtype": "T", "shape": "[len(A) + len(B)]"}},
     }
-    op = _probe("ProbeSharedDtypeFwdOp", signature, lambda self, xs, ys: None)()
+    op = _probe("ProbeSharedDtypeFwdOp", signature, lambda self, xs, ys, w: None)()
     op._construction_indices = op._check_construction()
-    call = type(op)._signature.check(op, {"xs": [], "ys": [torch.zeros(2, dtype=torch.float16)]})
+    w = torch.zeros(2, dtype=torch.int32)
+    call = type(op)._signature.check(
+        op, {"xs": [], "ys": [torch.zeros(2, dtype=torch.float16)], "w": w}
+    )
     assert call.indices["T"] == "float16"
-    with pytest.raises(ValueError, match="no tensor that places it"):
-        type(op)._signature.check(op, {"xs": [], "ys": []})
+    with pytest.raises(ValueError, match="xs and ys are empty: T cannot be solved from it"):
+        type(op)._signature.check(op, {"xs": [], "ys": [], "w": w})
 
 
 def test_an_empty_sequence_leaves_a_shared_dimension_to_another_sequence():
     signature = {
-        "forall": {"N": "Dim", "A": "Seq[Shape]", "B": "Seq[Shape]", "T": "DType[float16]"},
+        "forall": {
+            "N": "Dim",
+            "A": "Seq[Shape]",
+            "B": "Seq[Shape]",
+            "T": "DType[float16]",
+            "U": "DType[int32]",
+        },
         "inputs": {
             "xs": {"type": "list[Tensor]", "dtype": "T", "shape": "[N, *A]"},
             "ys": {"type": "list[Tensor]", "dtype": "T", "shape": "[N, *B]"},
+            "w": {"dtype": "U", "shape": "[2]"},
         },
         "outputs": {"n": {"dtype": "T", "shape": "[N]"}},
     }
-    op = _probe("ProbeSharedDimFwdOp", signature, lambda self, xs, ys: None)()
+    op = _probe("ProbeSharedDimFwdOp", signature, lambda self, xs, ys, w: None)()
     op._construction_indices = op._check_construction()
-    y = torch.zeros(3, 4, dtype=torch.float16)
-    call = type(op)._signature.check(op, {"xs": [], "ys": [y]})
+    y, w = torch.zeros(3, 4, dtype=torch.float16), torch.zeros(2, dtype=torch.int32)
+    call = type(op)._signature.check(op, {"xs": [], "ys": [y], "w": w})
     assert call.indices["N"] == 3
     # The sequence that solved the index is no index of the call.
     assert "ys" not in call.indices
     assert not any(isinstance(v, torch.Tensor) for v in call.indices.values())
-    with pytest.raises(ValueError, match="no tensor that places it"):
-        type(op)._signature.check(op, {"xs": [], "ys": []})
+    with pytest.raises(ValueError, match="xs and ys are empty"):
+        type(op)._signature.check(op, {"xs": [], "ys": [], "w": w})
 
 
 @pytest.mark.parametrize(

@@ -465,7 +465,7 @@ def test_a_composition_is_held_to_the_class_declarations(monkeypatch):
 
 
 def test_an_entry_decides_whether_its_class_names_compile_operators(monkeypatch):
-    """`compile_op_names` is non-empty exactly for a call-time tensor input and no composition."""
+    """`compile_op_names` is non-empty exactly for an entry without a composition."""
 
     class ProbeFwdOp:
         compile_op_names = ()

@@ -345,6 +345,7 @@ _EDITS = [
         _edit("ConcatRowsFwdOp", _set(("inputs", "parts", "type"), "int")),
         "holds no tensor; a scalar is a parameter",
     ),
+    (_edit("SiLUAndMulFwdOp", _set(("inputs", "x", "device"), "cpu")), "no input places the call"),
     (
         _edit("ConcatRowsFwdOp", _set(("inputs", "parts", "shape"), "[3, *A]")),
         "a `list[Tensor]` reads an element-wise (`Seq`) index",
