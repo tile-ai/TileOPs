@@ -6,7 +6,8 @@ are not covered here. Each entry gives the rule, an example, and the mistakes th
 walks the same slots in writing order.
 
 Examples use the fictional `ExampleCumsumFwdOp`; none mirrors a shipped file. The contracts these
-rules emit against live in [`ops-design-reference.md`](./ops-design-reference.md).
+rules emit against are in the base classes' docstrings and
+[`ops-design-reference.md`](./ops-design-reference.md).
 
 ### Slot S1: <a id="slot-s1"></a> Module docstring
 

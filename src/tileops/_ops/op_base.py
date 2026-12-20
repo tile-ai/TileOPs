@@ -249,8 +249,7 @@ class Op(ABC):
     contractions; it may override ``dtype``, ``roof_key()``, ``eval_roofline_read_bytes()``,
     ``roofline_written_bytes()`` and ``roofline_data_terms()``. Callers call the op as
     ``op(...)``, never ``forward``. Each member states its contract in its own docstring or
-    comment; docs/design/ops-design-reference.md describes the call protocol and the kernel
-    caching methods.
+    comment; docs/design/ops-design.md states the call protocol and kernel caching.
 
     A member whose name starts with an underscore belongs to the base class and its generated
     code; a subclass neither calls nor overrides it.

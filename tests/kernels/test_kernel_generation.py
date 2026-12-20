@@ -1,5 +1,5 @@
 """A kernel's published generation: one configuration and the programs compiled from it
-(docs/design/ops-design-reference.md § Kernel base class attributes).
+(docs/design/ops-design-reference.md § Base Classes).
 
 The kernel here runs on the CPU and compiles a Python function, so publication and the program
 table are checked without a device.
