@@ -25,6 +25,7 @@ from benchmarks.timing import (
     _sample_spread_ms,
     bench_device,
     bench_kernel,
+    release_cached_blocks,
 )
 from tileops._utils.cupti import Sample, median_busy_ms
 from tileops.backend import OpNotAvailableError
@@ -256,7 +257,7 @@ class Runner:
             return {}
         torch.accelerator.synchronize()
         gc.collect()
-        torch.accelerator.empty_cache()
+        release_cached_blocks()
         results = self._time(plan)
         for name, result in results.items():
             BenchmarkReport.record(
