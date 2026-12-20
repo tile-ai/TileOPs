@@ -106,8 +106,9 @@ AdaLayerNormFwdOp:
       output: {dtype: T, shape: "[*B, N]"}
   workloads:
   - {B: [1024], N: 1152, dtype_cases: [{T: float16}, {T: bfloat16}, {T: float32}], label: dit-xl-2}
-  - {B: [2048], N: 4096, dtype_cases: [{T: float16}, {T: bfloat16}], label: llama-8b-prefill}
-  - {B: [1], N: 4096, dtype_cases: [{T: bfloat16}], label: llama-8b-decode}
+  # FLUX.1 and SD3-medium MMDiT blocks at 1024 px: 4096 image tokens.
+  - {B: [4096], N: 3072, dtype_cases: [{T: float16}, {T: bfloat16}], label: flux1-1024px}
+  - {B: [4096], N: 1536, dtype_cases: [{T: bfloat16}], label: sd3-medium-1024px}
   roofline:
     # LayerNorm without affine (5), then scale and shift (2).
     flops: "7 * prod(B) * N"
@@ -129,8 +130,9 @@ AdaLayerNormZeroFwdOp:
       output: {dtype: T, shape: "[*B, N]"}
   workloads:
   - {B: [1024], N: 1152, dtype_cases: [{T: float16}, {T: bfloat16}, {T: float32}], label: dit-xl-2}
-  - {B: [2048], N: 4096, dtype_cases: [{T: float16}, {T: bfloat16}], label: llama-8b-prefill}
-  - {B: [1], N: 4096, dtype_cases: [{T: bfloat16}], label: llama-8b-decode}
+  # FLUX.1 and SD3-medium MMDiT blocks at 1024 px: 4096 image tokens.
+  - {B: [4096], N: 3072, dtype_cases: [{T: float16}, {T: bfloat16}], label: flux1-1024px}
+  - {B: [4096], N: 1536, dtype_cases: [{T: bfloat16}], label: sd3-medium-1024px}
   roofline:
     # LayerNorm without affine (5), then scale, shift and gate (3).
     flops: "8 * prod(B) * N"
