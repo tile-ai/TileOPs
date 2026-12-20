@@ -52,7 +52,7 @@ from tileops._utils.cupti import (
     l2_flush_buffer,
     reset_persisting_l2_cache,
 )
-from tileops._utils.device import device_context, on_current_index
+from tileops._utils.device import current_accelerator_type, device_context, on_current_index
 from workloads.device import run_device
 
 _logger = logging.getLogger("tileops.bench")
@@ -149,11 +149,12 @@ def release_cached_blocks(device: torch.device) -> None:
     time that grows with the bytes released. The wait a GiB is twice the measured slow time a
     GiB, so that the release falls on no implementation's samples.
     """
-    on_cuda = device.type == "cuda"
-    held = torch.cuda.memory_reserved(device) if on_cuda else 0
+    # A CUDA device named on a host whose accelerator is another has no memory to read.
+    on_cuda = device.type == "cuda" == current_accelerator_type()
+    held = torch.accelerator.memory_reserved(device) if on_cuda else 0
     torch.accelerator.empty_cache()
     if on_cuda:
-        time.sleep((held - torch.cuda.memory_reserved(device)) / 2**30 * 0.005)
+        time.sleep((held - torch.accelerator.memory_reserved(device)) / 2**30 * 0.005)
 
 
 def _instrument_for(device: torch.device) -> str:

@@ -862,9 +862,12 @@ def _raise_attribution(*_args, **_kwargs):
 
 
 def test_releasing_cached_blocks_waits_by_the_bytes_released_on_cuda_only(monkeypatch):
+    from benchmarks import timing
+
     reserved = iter([3 * 2**30, 2**30])
     waits = []
-    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: next(reserved))
+    monkeypatch.setattr(torch.accelerator, "memory_reserved", lambda device: next(reserved, 0))
+    monkeypatch.setattr(timing, "current_accelerator_type", lambda: "cuda")
     monkeypatch.setattr(torch.accelerator, "empty_cache", lambda: None)
     monkeypatch.setattr(time, "sleep", waits.append)
 
