@@ -193,10 +193,10 @@ def _paged_cache_gather_short_kernel(page_size: int, row_width: int, dtype: str,
 
         @T.prim_func
         def gather(
-            dst: T.Tensor[(total, row_width), dtype],
-            cache: T.Tensor[(num_pages * page_size, row_width), dtype],
-            table: T.Tensor[(2, table_width), index_dtype],
-            offsets: T.Tensor[(3,), index_dtype],
+            dst: T.Tensor((total, row_width), dtype),
+            cache: T.Tensor((num_pages * page_size, row_width), dtype),
+            table: T.Tensor((2, table_width), index_dtype),
+            offsets: T.Tensor((3,), index_dtype),
         ):
             with T.Kernel(total, threads=threads) as row:
                 # With two requests, the first packed boundary identifies the owning row.
@@ -222,7 +222,7 @@ def _paged_cache_gather_short_kernel(page_size: int, row_width: int, dtype: str,
 class PagedKVCacheGatherShortKernel(Kernel, PagedKVCacheGatherFwdInterface):
     """Gather two short requests by assigning one block and only one page lookup per row."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"paged_cache_gather_rows_kernel"})
 
     @classmethod
@@ -316,7 +316,7 @@ class _PagedKVCacheGatherTiles(Kernel, PagedKVCacheGatherFwdInterface):
 class PagedKVCacheGatherRowsKernel(_PagedKVCacheGatherTiles):
     """Gather whole rows of 8-element vectors, a few rows per block, dequantizing FP8 in registers."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     # Elements per vector: one 16-byte store of 16-bit output, so each store instruction of a
     # warp covers whole sectors.
     vector = 8

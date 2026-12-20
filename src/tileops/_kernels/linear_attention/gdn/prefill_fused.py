@@ -964,9 +964,7 @@ def _build_fused_prefill_kernel(
                     ht[raw_idx, bh, j, row + i] = s_fragment[i, j]
 
     @T.macro
-    def prefill(
-        q, k, v, g, b, tp, factors, h0, slots, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, ht
-    ):
+    def prefill(q, k, v, g, b, tp, factors, h0, slots, cu_seqlens, o, ht):
         with T.Kernel(batch_size * heads * value_split, threads=threads) as (bbhp,):
             bbh, part = bbhp // value_split, bbhp % value_split
             bb, bh = bbh // heads, bbh % heads
@@ -1282,8 +1280,6 @@ def _build_fused_prefill_kernel(
                 h0,
                 slots,
                 cu_seqlens,
-                cp_seq_map,
-                raw_cu_seqlens,
                 o,
                 h0,
             )
@@ -1312,8 +1308,6 @@ def _build_fused_prefill_kernel(
                 h0,
                 None,
                 cu_seqlens,
-                cp_seq_map,
-                raw_cu_seqlens,
                 o,
                 ht,
             )

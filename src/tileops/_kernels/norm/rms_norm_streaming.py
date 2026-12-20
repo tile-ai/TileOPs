@@ -39,9 +39,9 @@ def _rms_norm_streaming_kernel(M, N, eps, dtype, has_weight, ctas):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            weight: T.Tensor[(N if has_weight else 1,), dtype],
-            y: T.Tensor[(M, N), dtype],
+            x: T.Tensor((M, N), dtype),
+            weight: T.Tensor((N if has_weight else 1,), dtype),
+            y: T.Tensor((M, N), dtype),
         ):
             with T.Kernel(ctas, threads=threads) as cta:
                 tx = T.get_thread_binding()
@@ -99,7 +99,7 @@ class RMSNormStreamingKernel(_RMSNormRowsKernel):
     _per_device = True
 
     @classmethod
-    def refusal(cls, call: RMSNormCall) -> "str | None":
+    def refusal(cls, call: RMSNormCall) -> str | None:
         element_bytes = call.dtype.itemsize
         budget = call.smem_budget
         if align_up(call.n, ALIGNMENT) * element_bytes <= budget:

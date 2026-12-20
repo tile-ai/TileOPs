@@ -70,7 +70,7 @@ class MaskedFillFwdKernel(MultiInputElementwiseKernel, MaskedFillFwdInterface):
     INPUTS = (("x", "tile"), ("mask", "mask"))
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         return None if call.dtype == torch.bool else super().refusal(call)
 
     @classmethod
@@ -136,7 +136,7 @@ class MaskedFillTensorValueFwdKernel(
     INPUTS = (("x", "tile"), ("mask", "mask"), ("value", "value"))
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         return None if call.dtype == torch.bool else super().refusal(call)
 
     @classmethod

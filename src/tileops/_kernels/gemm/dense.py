@@ -568,9 +568,9 @@ def _gemm_splitk_kernel(
 
         @T.prim_func
         def _gemm_splitk_main(
-            a: T.Tensor((k, m) if trans_a else (m, k), dtype),  # type: ignore
-            b: T.Tensor((n, k) if trans_b else (k, n), dtype),  # type: ignore
-            w: T.Tensor((split_k, m, n), accum_dtype),  # type: ignore
+            a: T.Tensor((k, m) if trans_a else (m, k), dtype),
+            b: T.Tensor((n, k) if trans_b else (k, n), dtype),
+            w: T.Tensor((split_k, m, n), accum_dtype),
         ) -> None:
             with T.Kernel(
                 T.ceildiv(n, block_n), T.ceildiv(m, block_m), split_k, threads=threads
@@ -1798,9 +1798,9 @@ def _gemm_coop2_splitk_kernel(
 
         @T.prim_func
         def _gemm_coop2_splitk_main(
-            a: T.Tensor((m, k), dtype),  # type: ignore
-            b: T.Tensor((n, k), dtype),  # type: ignore
-            w: T.Tensor((split_k, m, n), accum_dtype),  # type: ignore
+            a: T.Tensor((m, k), dtype),
+            b: T.Tensor((n, k), dtype),
+            w: T.Tensor((split_k, m, n), accum_dtype),
         ) -> None:
             with T.Kernel(
                 T.ceildiv(n, block_n), T.ceildiv(m, block_m), split_k, threads=3 * WARPGROUP_THREADS
@@ -3022,7 +3022,7 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         return "lhs_rows"
 
     @classmethod
-    def refusal(cls, call: GEMMCall) -> "str | None":
+    def refusal(cls, call: GEMMCall) -> str | None:
         if cls.band_for(call) is None:
             return "no GEMV band serves this shape"
         return super().refusal(call)

@@ -850,8 +850,8 @@ def _down_rows_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(A, B), in_dtype],
-            out: T.Tensor[(splits * B,), out_dtype],
+            x: T.Tensor((A, B), in_dtype),
+            out: T.Tensor((splits * B,), out_dtype),
         ):
             with T.Kernel(T.ceildiv(B, block_b), splits, threads=threads) as (pid_b, pid_a):
                 acc = T.alloc_fragment((block_b,), "float32")
@@ -929,7 +929,7 @@ def _down_rows_vector_kernel(
     @tilelang.jit(out_idx=[1], compile_flags=csrc_include("nan_extrema.h"))
     def _func():
         @T.prim_func
-        def main(x: T.Tensor[(A, B), in_dtype], out: T.Tensor[(B,), out_dtype]):
+        def main(x: T.Tensor((A, B), in_dtype), out: T.Tensor((B,), out_dtype)):
             with T.Kernel(B // (threads * vec), threads=threads) as pid_b:
                 col = (pid_b * threads + T.get_thread_binding()) * vec
                 row = T.alloc_local((vec,), in_dtype)

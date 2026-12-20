@@ -67,13 +67,13 @@ def _mla_varlen_fwd_kernel(
 
         @T.prim_func
         def _mla_varlen_fwd_main(
-            q: T.Tensor(q_shape, dtype),  # type: ignore
-            k_nope: T.Tensor(k_nope_shape, dtype),  # type: ignore
-            k_pe: T.Tensor(k_pe_shape, dtype),  # type: ignore
-            v: T.Tensor(v_shape, dtype),  # type: ignore
-            cu_seqlens: T.Tensor([batch + 1], T.int32),  # type: ignore
-            output: T.Tensor(out_shape, dtype),  # type: ignore
-            lse: T.Tensor(lse_shape, accum_dtype),  # type: ignore
+            q: T.Tensor(q_shape, dtype),
+            k_nope: T.Tensor(k_nope_shape, dtype),
+            k_pe: T.Tensor(k_pe_shape, dtype),
+            v: T.Tensor(v_shape, dtype),
+            cu_seqlens: T.Tensor([batch + 1], T.int32),
+            output: T.Tensor(out_shape, dtype),
+            lse: T.Tensor(lse_shape, accum_dtype),
         ) -> None:
             with T.Kernel(num_q_tiles, heads, threads=threads) as (q_tile, by):
                 q_nope_shared = T.alloc_shared([block_m, dim_nope], dtype)

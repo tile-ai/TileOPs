@@ -5,6 +5,7 @@ import torch
 
 from tests.tuning_stubs import sweep_tests
 from tests.workload_test_base import FixtureBase, check
+from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention import DeltaNetChunkCall
 from tileops._kernels.linear_attention.deltanet import (
@@ -394,7 +395,7 @@ def _sm90_chunk_call(chunk_size: int, dim_k: int, dim_v: int, dtype: torch.dtype
     return DeltaNetChunkCall(
         arch=90,
         sm_count=132,
-        smem_budget=232448,
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
         batch=1,
         heads=4,
         seq_len=256,

@@ -1,13 +1,13 @@
 """The TileLang programs the chunked GDN, DeltaNet and KDA prefill runs.
 
-``chunk_prepare`` is chunk-local: nothing in it carries state from one chunk to
+``chunk_prepare_program`` is chunk-local: nothing in it carries state from one chunk to
 the next, so one CTA takes one (chunk, value head) and the launch covers the
 machine. It produces the WY vectors ``w`` and ``u``, the gated ``q`` and ``k``
 the scan multiplies the state by, the intra-chunk attention matrix, and the
-chunk's decay. ``chunk_scan`` is what is left: one CTA per (sequence, value
-head) walking that sequence's chunks in order. ``chunk_state`` and ``chunk_output``
-split that scan: the first walks the chunks carrying only the state, the second
-forms every chunk's output in parallel from the states the first stored.
+chunk's decay. ``chunk_scan_program`` is what is left: one CTA per (sequence, value
+head) walking that sequence's chunks in order. ``chunk_state_program`` and
+``chunk_output_program`` split that scan: the first walks the chunks carrying only the
+state, the second forms every chunk's output in parallel from the states the first stored.
 
 The WY inverse uses stable 16-row diagonal solves and block matrix products.
 Given channel gates use reference-centred tiles where `centred_bounds` holds and per-pair

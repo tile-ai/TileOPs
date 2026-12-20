@@ -33,7 +33,7 @@ class GDNDenseDecodeFwdKernel(StateInput, Kernel, GDNFwdInterface):
     ``q``, ``k``, ``v``, ``g`` and ``beta`` are read packed.
     """
 
-    supported_archs = [80, 89, 90]
+    supported_archs: list[int] = [80, 89, 90]
 
     @classmethod
     def refusal(cls, call: GDNCall) -> str | None:
@@ -245,7 +245,7 @@ class GDNColumnDecodeKernel(Kernel, GDNFwdInterface):
     """Keep a narrow column tile of the FP32 state in registers on Hopper; ``q``, ``k``, ``v``,
     ``g`` and ``beta`` are read packed."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
     preferred_over = frozenset({"gdn_dense_decode"})
 
     @classmethod

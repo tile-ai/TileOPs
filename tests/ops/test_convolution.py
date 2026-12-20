@@ -648,13 +648,6 @@ def test_conv2d_highres_default_preserves_tile_constraints(shape):
     assert (kernel.config["block_m"], kernel.config["block_k"]) == (64, 32)
 
 
-def _has_gpu_profile() -> bool:
-    """Whether a calibrated GPU profile prices the run device's tensor cores and DRAM."""
-    from tileops._perf import find_profile
-
-    return find_profile(torch.cuda.get_device_name(run_device())) is not None
-
-
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
@@ -670,9 +663,10 @@ def test_conv2d_symmetric_split_contraction(n: int, h: int, dtype: torch.dtype, 
     31x31 output ends inside an output tile, and its 961-element rows are not a multiple of the
     sum's vector width."""
     from tileops._kernels.convolution.conv2d import Conv2dSymmetricKernel
+    from tileops._perf import find_profile
     from tileops.backend import BUILTIN
 
-    if not _has_gpu_profile():
+    if find_profile(torch.cuda.get_device_name(run_device())) is None:
         pytest.skip("the split is priced from the device's GPU profile, and this device has none")
     workload = Conv2dWorkload(n, 64, h, h, 128, (3, 3), (1, 1), (1, 1), (1, 1), 1, dtype, bias=bias)
     x, weight, _ = workload.gen_inputs()

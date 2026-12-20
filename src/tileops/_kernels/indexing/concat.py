@@ -154,12 +154,12 @@ def _concat_kernel(vec, dtypes, out_dtype, per_thread, widths=None, index="int64
 
     @T.prim_func
     def concat(
-        out: T.Tensor((rows, total, vec), out_dtype),  # type: ignore
-        base: T.int64,  # type: ignore
-        x0: slot(0),  # type: ignore
-        x1: slot(1) = None,  # type: ignore
-        x2: slot(2) = None,  # type: ignore
-        x3: slot(3) = None,  # type: ignore
+        out: T.Tensor((rows, total, vec), out_dtype),
+        base: T.int64,
+        x0: slot(0),
+        x1: slot(1) = None,
+        x2: slot(2) = None,
+        x3: slot(3) = None,
     ):
         # Column tiles vary fastest, so consecutive CTAs walk an output row in order.
         with T.Kernel(first[n], rows, threads=_THREADS) as (bx, r):
@@ -174,12 +174,12 @@ def _concat_kernel(vec, dtypes, out_dtype, per_thread, widths=None, index="int64
 
     @T.prim_func
     def concat_fixed(
-        out: T.Tensor((T.dynamic("length", index),), out_dtype),  # type: ignore
-        count: T.int32,  # type: ignore
-        x0: flat_slot(0),  # type: ignore
-        x1: flat_slot(1) = None,  # type: ignore
-        x2: flat_slot(2) = None,  # type: ignore
-        x3: flat_slot(3) = None,  # type: ignore
+        out: T.Tensor((T.dynamic("length", index),), out_dtype),
+        count: T.int32,
+        x0: flat_slot(0),
+        x1: flat_slot(1) = None,
+        x2: flat_slot(2) = None,
+        x3: flat_slot(3) = None,
     ):
         with T.Kernel(first[n], count, threads=_THREADS) as (t, r):
             # Every input's reads issue before the first write, as in `copy`.
@@ -325,24 +325,24 @@ def _concat_flat_kernel(vec, dtype, n, per_thread, resident, widths=None):
 
     @T.prim_func
     def concat(
-        out: T.Tensor((rows, total, vec), dtype),  # type: ignore
-        mul: T.uint32,  # type: ignore
-        shr: T.uint32,  # type: ignore
-        x0: slot(0),  # type: ignore
-        x1: slot(1) = None,  # type: ignore
-        x2: slot(2) = None,  # type: ignore
-        x3: slot(3) = None,  # type: ignore
+        out: T.Tensor((rows, total, vec), dtype),
+        mul: T.uint32,
+        shr: T.uint32,
+        x0: slot(0),
+        x1: slot(1) = None,
+        x2: slot(2) = None,
+        x3: slot(3) = None,
     ):
         with T.Kernel(T.ceildiv(rows * total, _THREADS * per_thread), threads=_THREADS) as bx:
             copy(out, x0, x1, x2, x3, bx, mul, shr)
 
     @T.prim_func
     def concat_fixed(
-        out: T.Tensor((rows, total, vec), dtype),  # type: ignore
-        x0: slot(0),  # type: ignore
-        x1: slot(1) = None,  # type: ignore
-        x2: slot(2) = None,  # type: ignore
-        x3: slot(3) = None,  # type: ignore
+        out: T.Tensor((rows, total, vec), dtype),
+        x0: slot(0),
+        x1: slot(1) = None,
+        x2: slot(2) = None,
+        x3: slot(3) = None,
     ):
         with T.Kernel(T.ceildiv(rows * total, _THREADS * per_thread), threads=_THREADS) as bx:
             copy(out, x0, x1, x2, x3, bx, 0, 0)
@@ -386,18 +386,18 @@ def _concat_widen_kernel(f16, evict_last):
 
     @T.prim_func
     def concat(
-        out: T.Tensor((vectors, _LANES), "float32"),  # type: ignore
-        rows: T.int32,  # type: ignore
-        c0: T.int32,  # type: ignore
-        c1: T.int32,  # type: ignore
-        c2: T.int32,  # type: ignore
-        c3: T.int32,  # type: ignore
-        mul: T.uint32,  # type: ignore
-        shr: T.uint32,  # type: ignore
-        x0: slot(0),  # type: ignore
-        x1: slot(1) = None,  # type: ignore
-        x2: slot(2) = None,  # type: ignore
-        x3: slot(3) = None,  # type: ignore
+        out: T.Tensor((vectors, _LANES), "float32"),
+        rows: T.int32,
+        c0: T.int32,
+        c1: T.int32,
+        c2: T.int32,
+        c3: T.int32,
+        mul: T.uint32,
+        shr: T.uint32,
+        x0: slot(0),
+        x1: slot(1) = None,
+        x2: slot(2) = None,
+        x3: slot(3) = None,
     ):
         with T.Kernel(T.ceildiv(vectors, pair * run), threads=_THREADS) as bx:
             tid = T.get_thread_binding()

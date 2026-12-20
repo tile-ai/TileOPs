@@ -93,10 +93,10 @@ def _layer_norm_kernel(M, N, eps, dtype, has_weight, has_bias, sm_count):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            weight: T.Tensor[(N if has_weight else 1,), dtype],
-            bias: T.Tensor[(N if has_bias else 1,), dtype],
-            y: T.Tensor[(M, N), dtype],
+            x: T.Tensor((M, N), dtype),
+            weight: T.Tensor((N if has_weight else 1,), dtype),
+            bias: T.Tensor((N if has_bias else 1,), dtype),
+            y: T.Tensor((M, N), dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 if per_thread_partial:
@@ -266,7 +266,7 @@ class _LayerNormRowsKernel(_LayerNormKernelBase):
     _per_device = False
 
     @classmethod
-    def refusal(cls, call: LayerNormCall) -> "str | None":
+    def refusal(cls, call: LayerNormCall) -> str | None:
         held_refusal = cls._held.fragment_refusal(call) if cls._held is not None else None
         return held_refusal or super().refusal(call)
 

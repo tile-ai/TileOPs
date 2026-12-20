@@ -231,7 +231,7 @@ class Kernel(ABC):
     # supplier. Distinct from ``None``, which means "no supplier".
     _INHERIT_SUPPLY_PROG = object()
 
-    def __init__(self, *args: object, device_index: "int | None" = None, **kwargs: object) -> None:
+    def __init__(self, *args: object, device_index: int | None = None, **kwargs: object) -> None:
         self.device_index = device_index
         # The op constructs a kernel with the call's device current and passes its index, if
         # any; a kernel constructed with another index builds for that one.
@@ -416,14 +416,14 @@ class Kernel(ABC):
     preferred_over: ClassVar[frozenset[str]] = frozenset()
 
     # Preserve the build device across lazy compilation and tuning; None uses the current one.
-    _build_device: "torch.device | None" = None
+    _build_device: torch.device | None = None
 
     # Set when tuning was requested before the program existed; the next launch tunes it.
     _tune_pending: bool = False
     # Whether this kernel has been put in tuned mode, so a second request changes nothing.
     _tune_requested: bool = False
     # The program and seed config tuning measures, for a kernel that names them.
-    _tune_target: "tuple[Callable, dict[str, Any]] | None" = None
+    _tune_target: tuple[Callable, dict[str, Any]] | None = None
 
     @classmethod
     def refusal(cls, call: Any) -> str | None:

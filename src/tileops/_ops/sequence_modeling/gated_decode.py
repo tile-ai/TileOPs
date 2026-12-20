@@ -59,7 +59,8 @@ class GatedResidualMixFwdOp(Op):
 
         Args:
             eps: Positive RMS normalization epsilon.
-            target: Backend target; None selects from the input device.
+            target: Which set of kernels serves this op — a target name, ``BUILTIN``
+                for the in-tree kernels, or ``None`` to decide from the input device.
         """
         self.eps = eps
         super().__init__(target=target)
@@ -116,7 +117,8 @@ class GatedResidualProjectionFwdOp(Op):
         """Build the operator; tensor dimensions are resolved at each call.
 
         Args:
-            target: Backend target; None selects from the input device.
+            target: Which set of kernels serves this op — a target name, ``BUILTIN``
+                for the in-tree kernels, or ``None`` to decide from the input device.
         """
         super().__init__(target=target)
 
@@ -174,7 +176,8 @@ class FusedGatedDeltaNetDecodeFwdOp(Op):
 
         Args:
             eps: Positive RMS normalization epsilon.
-            target: Backend target; None selects from the input device.
+            target: Which set of kernels serves this op — a target name, ``BUILTIN``
+                for the in-tree kernels, or ``None`` to decide from the input device.
         """
         self.eps = eps
         super().__init__(target=target)
@@ -239,7 +242,8 @@ class MoEResidualMergeFwdOp(Op):
         """Build the operator; tensor dimensions are resolved at each call.
 
         Args:
-            target: Backend target; None selects from the input device.
+            target: Which set of kernels serves this op — a target name, ``BUILTIN``
+                for the in-tree kernels, or ``None`` to decide from the input device.
         """
         super().__init__(target=target)
 
@@ -293,7 +297,8 @@ class IndexedMoEResidualFwdOp(Op):
         """Build an indexed expert residual operator.
 
         Args:
-            target: Backend target; None selects from the input device.
+            target: Which set of kernels serves this op — a target name, ``BUILTIN``
+                for the in-tree kernels, or ``None`` to decide from the input device.
         """
         super().__init__(target=target)
 

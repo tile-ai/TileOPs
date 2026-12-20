@@ -1,7 +1,11 @@
 """Ungated DeltaNet inference prefill on the chunked GDN programs, run without a gate."""
 
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.linear_attention.call_spec import DeltaNetFwdInterface, GDNCall
+from tileops._kernels.linear_attention.call_spec import (
+    DeltaNetCall,
+    DeltaNetFwdInterface,
+    GDNCall,
+)
 from tileops._kernels.linear_attention.chunk_prefill import chunk_refusal, run_chunk_prefill
 from tileops._kernels.linear_attention.deltanet.dense_prefill import DeltaNetDensePrefillFwdKernel
 
@@ -9,10 +13,10 @@ from tileops._kernels.linear_attention.deltanet.dense_prefill import DeltaNetDen
 class DeltaNetChunkPrefillFwdKernel(Kernel, DeltaNetFwdInterface):
     """The GDN chunked prefill with its gate left out, one value head a query head."""
 
-    supported_archs = [89]
+    supported_archs: list[int] = [89]
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: DeltaNetCall) -> str | None:
         return (
             DeltaNetDensePrefillFwdKernel.refusal(call)
             or chunk_refusal(call, call.num_sequences)

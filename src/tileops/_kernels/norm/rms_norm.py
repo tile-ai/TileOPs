@@ -165,9 +165,9 @@ def _held_row(M, N, eps, dtype, has_weight, threads, vec, blocks=1, *, zero_cent
 
     @T.prim_func
     def main(
-        x: T.Tensor[(M, N), dtype],
-        weight: T.Tensor[(N if has_weight else 1,), dtype],
-        y: T.Tensor[(M, N), dtype],
+        x: T.Tensor((M, N), dtype),
+        weight: T.Tensor((N if has_weight else 1,), dtype),
+        y: T.Tensor((M, N), dtype),
     ):
         with T.Kernel(M, threads=threads) as row:
             if blocks > 1:
@@ -230,9 +230,9 @@ def _two_pass_row(M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tre
 
     @T.prim_func
     def main(
-        x: T.Tensor[(M, N), dtype],
-        weight: T.Tensor[(N if has_weight else 1,), dtype],
-        y: T.Tensor[(M, N), dtype],
+        x: T.Tensor((M, N), dtype),
+        weight: T.Tensor((N if has_weight else 1,), dtype),
+        y: T.Tensor((M, N), dtype),
     ):
         with T.Kernel(M, threads=threads) as row:
             # ``blocks`` blocks an SM where the SM's threads hold them (ptxas ignores a bound
@@ -309,9 +309,9 @@ def _warp_rows(M, N, eps, dtype, has_weight, lanes, per_lane, warps, rows, zero_
 
     @T.prim_func
     def main(
-        x: T.Tensor[(M, N), dtype],
-        weight: T.Tensor[(N if has_weight else 1,), dtype],
-        y: T.Tensor[(M, N), dtype],
+        x: T.Tensor((M, N), dtype),
+        weight: T.Tensor((N if has_weight else 1,), dtype),
+        y: T.Tensor((M, N), dtype),
     ):
         with T.Kernel(T.ceildiv(M, groups * rows), threads=warps * WARP_LANES) as bx:
             tx = T.get_thread_binding()
@@ -413,9 +413,9 @@ def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budg
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            weight: T.Tensor[(N if has_weight else 1,), dtype],
-            y: T.Tensor[(M, N), dtype],
+            x: T.Tensor((M, N), dtype),
+            weight: T.Tensor((N if has_weight else 1,), dtype),
+            y: T.Tensor((M, N), dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 x_local = T.alloc_fragment((block_m, N_padded), dtype)

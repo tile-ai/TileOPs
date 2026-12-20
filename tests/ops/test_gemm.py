@@ -3905,8 +3905,8 @@ def test_gemm_w4a8_request_tune_keeps_results() -> None:
 )
 def test_w4a8_repack_kernel_matches_the_reference(n: int, k: int) -> None:
     """The op's repack and the tensor-expression repack agree bit for bit, weight and tables."""
-    packed = torch.randint(0, 256, (n, k // 2), dtype=torch.uint8, device="cuda")
-    scale_bytes = torch.randint(0, 256, (n, k // 128), dtype=torch.uint8, device="cuda")
+    packed = torch.randint(0, 256, (n, k // 2), dtype=torch.uint8, device=run_device())
+    scale_bytes = torch.randint(0, 256, (n, k // 128), dtype=torch.uint8, device=run_device())
     group_scale = scale_bytes.view(torch.float8_e4m3fn)
 
     actual = GEMMW4A8FwdOp(target=BUILTIN).repack(packed, weight_group_scale=group_scale)
@@ -3924,9 +3924,9 @@ def test_w4a8_repack_tables_match_the_reference_for_every_scale_byte() -> None:
     """Every one of the 256 scale bytes, NaNs, zeros and saturating scales included, gets the
     reference table bit for bit; the rows past N repeat the last row."""
     n, k = 272, 128
-    scale_bytes = (torch.arange(n, dtype=torch.int32, device="cuda") % 256).to(torch.uint8)
+    scale_bytes = (torch.arange(n, dtype=torch.int32, device=run_device()) % 256).to(torch.uint8)
     group_scale = scale_bytes[:, None].view(torch.float8_e4m3fn)
-    packed = torch.zeros((n, k // 2), dtype=torch.uint8, device="cuda")
+    packed = torch.zeros((n, k // 2), dtype=torch.uint8, device=run_device())
 
     weight = GEMMW4A8FwdOp(target=BUILTIN).repack(packed, weight_group_scale=group_scale)
     tables = stored_scale_tables(weight)
@@ -3941,8 +3941,8 @@ def test_w4a8_repack_tables_match_the_reference_for_every_scale_byte() -> None:
 @pytest.mark.smoke
 def test_w4a8_repack_stores_tables_only_with_the_group_scales() -> None:
     """A repack without group scales stores no tables, and a copy of a weight drops them."""
-    packed = torch.randint(0, 256, (256, 256), dtype=torch.uint8, device="cuda")
-    group_scale = torch.ones((256, 4), device="cuda").to(torch.float8_e4m3fn)
+    packed = torch.randint(0, 256, (256, 256), dtype=torch.uint8, device=run_device())
+    group_scale = torch.ones((256, 4), device=run_device()).to(torch.float8_e4m3fn)
     op = GEMMW4A8FwdOp(target=BUILTIN)
 
     plain = op.repack(packed)

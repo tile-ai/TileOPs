@@ -42,10 +42,10 @@ def _layer_norm_warp_row_kernel(M, N, eps, dtype, has_weight, has_bias):
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            weight: T.Tensor[(N if has_weight else 1,), dtype],
-            bias: T.Tensor[(N if has_bias else 1,), dtype],
-            y: T.Tensor[(M, N), dtype],
+            x: T.Tensor((M, N), dtype),
+            weight: T.Tensor((N if has_weight else 1,), dtype),
+            bias: T.Tensor((N if has_bias else 1,), dtype),
+            y: T.Tensor((M, N), dtype),
         ):
             with T.Kernel(T.ceildiv(M, warps), threads=warps * WARP_LANES) as pid:
                 tx = T.get_thread_binding()

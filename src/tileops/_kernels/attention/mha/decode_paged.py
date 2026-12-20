@@ -52,7 +52,7 @@ def paged_decode_supply_prog(
     width: int,
     seqlen_kv: int,
     pool_pages: int,
-    extra: "dict[int, Callable[[], torch.Tensor]] | None" = None,
+    extra: dict[int, Callable[[], torch.Tensor]] | None = None,
 ) -> Callable:
     """The autotuner's inputs for a paged decode program: each request *seqlen_kv* long, its
     *width* table entries naming pages inside a pool of *pool_pages*.

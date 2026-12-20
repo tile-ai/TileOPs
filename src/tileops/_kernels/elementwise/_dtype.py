@@ -32,7 +32,7 @@ def log_for_output_precision(value, wide):
     return T.log(wide) if value.dtype == "float32" else T.__log(wide)
 
 
-def dtype_refusal(supported, dtype) -> "str | None":
+def dtype_refusal(supported, dtype) -> str | None:
     """``None`` where *supported* holds *dtype*, else the refusal that names what it holds."""
     if dtype in supported:
         return None

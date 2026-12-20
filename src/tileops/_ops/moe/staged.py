@@ -27,6 +27,7 @@ from tileops._ops.moe.contracts import (
     layout_call_fields,
 )
 from tileops._ops.op_base import Op
+from tileops.backend import Target
 
 __all__ = [
     "MoEGroupedGEMMFwdOp",
@@ -77,7 +78,7 @@ class MoEPrePermuteWithScalesFwdOp(Op):
         layout: ContiguousLayoutSpec | MaskedLayoutSpec,
         num_local_experts: int,
         *,
-        target: object = None,
+        target: Target = None,
     ) -> None:
         """Configure a pre-permute boundary for one layout and expert domain.
 
@@ -189,7 +190,7 @@ class MoEGroupedGEMMFwdOp(MoELayoutRowsRoofline, Op):
         *,
         activation: str | None = None,
         out_dtype: torch.dtype | None = None,
-        target: object = None,
+        target: Target = None,
     ) -> None:
         """Fix the expert layout, the fused activation and the output dtype policy.
 
@@ -277,7 +278,7 @@ class MoEPostPermuteFwdOp(Op):
         epilogue: RoutingEpilogueSpec | None = None,
         out_dtype: torch.dtype | None = None,
         *,
-        target: object = None,
+        target: Target = None,
     ) -> None:
         """Configure inverse permutation and the exactly-once routing epilogue.
 

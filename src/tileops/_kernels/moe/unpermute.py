@@ -105,7 +105,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     @classmethod
-    def refusal(cls, call: PostPermuteCall) -> "str | None":
+    def refusal(cls, call: PostPermuteCall) -> str | None:
         reason = permute_refusal(call.layout_key, call.input_dtype)
         if reason is not None:
             return reason

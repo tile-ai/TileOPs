@@ -25,10 +25,6 @@ _NARRATION = re.compile(
 )
 
 
-def _narration(text: str) -> list[str]:
-    return [match.group(0) for match in _NARRATION.finditer(text)]
-
-
 def findings(path: Path) -> list[str]:
     """Narration in *path*'s comments and docstrings."""
     source = path.read_text(encoding="utf-8")
@@ -37,9 +33,9 @@ def findings(path: Path) -> list[str]:
     for prose in prose_lines(source):
         if prose.line in allowed:
             continue
-        for phrase in _narration(prose.text):
+        for match in _NARRATION.finditer(prose.text):
             out.append(
-                f"{relative(path)}:{prose.line}: {prose.kind} narrates history ({phrase!r}) — state what "
+                f"{relative(path)}:{prose.line}: {prose.kind} narrates history ({match.group(0)!r}) — state what "
                 "the code promises and what its input must satisfy, or add "
                 '"# lint: narration allow: <reason>" on the line'
             )

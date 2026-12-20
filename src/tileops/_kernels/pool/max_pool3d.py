@@ -37,8 +37,8 @@ def _max_pool3d_kernel(call: MaxPoolCall, dtype: str):
 
         @T.prim_func
         def _max_pool3d_main(
-            x: T.Tensor((rows, d_in, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_d, out_h, out_w), dtype),  # type: ignore
+            x: T.Tensor((rows, d_in, h_in, w_in), dtype),
+            out: T.Tensor((rows, out_d, out_h, out_w), dtype),
         ):
             with T.Kernel(T.ceildiv(total, block_m), threads=threads) as tile:
                 for i in T.Parallel(block_m):
@@ -169,9 +169,9 @@ def _max_pool3d_with_indices_kernel(call: MaxPoolCall, dtype: str):
 
         @T.prim_func
         def _max_pool3d_with_indices_main(
-            x: T.Tensor((rows, d_in, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_d, out_h, out_w), dtype),  # type: ignore
-            indices: T.Tensor((rows, out_d, out_h, out_w), "int64"),  # type: ignore
+            x: T.Tensor((rows, d_in, h_in, w_in), dtype),
+            out: T.Tensor((rows, out_d, out_h, out_w), dtype),
+            indices: T.Tensor((rows, out_d, out_h, out_w), "int64"),
         ):
             with T.Kernel(T.ceildiv(total, block_m), threads=threads) as tile:
                 # A float32 thread takes two adjacent outputs, reads every tap evict-last

@@ -68,11 +68,11 @@ def _ssd_state_passing_fwd_kernel(
 
         @T.prim_func
         def main(
-            states: T.Tensor((B, C, H, D), accum_dtype),  # type: ignore
-            dA_chunk_cumsum: T.Tensor((B, H, C), accum_dtype),  # type: ignore
-            initial_states: T.Tensor((B, H, D), accum_dtype),  # type: ignore
-            out: T.Tensor((B, C, H, D), accum_dtype),  # type: ignore
-            final_states: T.Tensor((B, H, D), accum_dtype),  # type: ignore
+            states: T.Tensor((B, C, H, D), accum_dtype),
+            dA_chunk_cumsum: T.Tensor((B, H, C), accum_dtype),
+            initial_states: T.Tensor((B, H, D), accum_dtype),
+            out: T.Tensor((B, C, H, D), accum_dtype),
+            final_states: T.Tensor((B, H, D), accum_dtype),
         ):
             with T.Kernel(
                 T.ceildiv(D, block_d),  # tile over d_state

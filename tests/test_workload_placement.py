@@ -10,7 +10,6 @@ import pytest
 pytestmark = pytest.mark.smoke
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SELF = Path(__file__).resolve()
 CONSUMERS = ("tests/ops", "benchmarks/ops")
 
 
@@ -19,7 +18,7 @@ def _offenders(directories: Iterable[str], hits_of: Callable[[ast.AST], str | No
     offenders = {}
     for directory in directories:
         for path in sorted((REPO_ROOT / directory).rglob("*.py")):
-            if path.resolve() == SELF:
+            if path.resolve() == Path(__file__).resolve():
                 continue
             tree = ast.parse(path.read_text(), filename=str(path))
             hits = [hit for node in ast.walk(tree) if (hit := hits_of(node)) is not None]

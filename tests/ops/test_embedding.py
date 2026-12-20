@@ -204,7 +204,7 @@ def test_embedding_launches_by_id_count(D, monkeypatch) -> None:
 def test_embedding_one_wave_program_counts_shared_memory() -> None:
     """Where an SM holds its CTA limit at two-warp CTAs, a 320-vector row has a two-warp
     one-wave program, of which an SM holds as many CTAs as its CTA limit and its shared
-    memory, the 5 KiB stage and the per-block reservation each, allow."""
+    memory, the stage and the per-block reservation each, allow."""
     call = EmbeddingCall(
         dim=2560, dtype=torch.bfloat16, index_dtype=torch.int64, device=torch.device(run_device())
     )

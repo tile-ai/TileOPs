@@ -27,10 +27,10 @@ def load_history(path: str | None) -> list[dict]:
     return data.get("runs", [])
 
 
-def history_window(runs: list[dict], retention_days: int = HISTORY_RETENTION_DAYS) -> list[dict]:
+def history_window(runs: list[dict]) -> list[dict]:
     """The runs the verdicts compare against, ordered by date: the last run of each date
     within the period, so a day run twice does not weigh twice."""
-    cutoff = (datetime.now() - timedelta(days=retention_days)).strftime("%Y-%m-%d")
+    cutoff = (datetime.now() - timedelta(days=HISTORY_RETENTION_DAYS)).strftime("%Y-%m-%d")
     kept = {d: r for r in runs if (d := r.get("date") or "") >= cutoff}
     return sorted(kept.values(), key=lambda r: r["date"])
 

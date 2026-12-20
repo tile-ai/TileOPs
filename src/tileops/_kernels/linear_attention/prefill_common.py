@@ -30,7 +30,7 @@ def locate_chunk(tiling, chunk, offsets, cum):
     return start, T.cast(offsets[seq[0] + 1], "int32"), seq, first
 
 
-def token_tensor(shape: tuple, token_stride: "int | None", dtype):
+def token_tensor(shape: tuple, token_stride: int | None, dtype):
     """A program parameter of *shape* ``(batch, tokens, *row)`` in *dtype*: packed when
     *token_stride* is ``None``, else each token's row packed and its tokens *token_stride*
     elements apart, as the columns of a wider projection lie."""

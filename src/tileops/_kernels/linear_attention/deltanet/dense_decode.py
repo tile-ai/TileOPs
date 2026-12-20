@@ -24,7 +24,7 @@ class DeltaNetDenseDecodeFwdKernel(StateInput, Kernel, DeltaNetFwdInterface):
     normalization and the starting state are build flags of the same program.
     """
 
-    supported_archs = [80, 89, 90]
+    supported_archs: list[int] = [80, 89, 90]
 
     @classmethod
     def refusal(cls, call: DeltaNetCall) -> str | None:

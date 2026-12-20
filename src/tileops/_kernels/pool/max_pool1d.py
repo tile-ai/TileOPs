@@ -199,8 +199,8 @@ def _windowed_builder(shape: _Shape, plan: _SignaturePlan):
 
         @T.prim_func
         def _main(
-            x: T.Tensor((rows, l_in), dtype),  # type: ignore
-            out: T.Tensor((total_output,), dtype),  # type: ignore
+            x: T.Tensor((rows, l_in), dtype),
+            out: T.Tensor((total_output,), dtype),
         ):
             with T.Kernel(T.ceildiv(total_output, block_ol), threads=threads) as bx:
                 for i in T.Parallel(block_ol):
@@ -272,9 +272,9 @@ def _windowed_indices_builder(shape: _Shape, plan: _SignaturePlan):
 
         @T.prim_func
         def _main(
-            x: T.Tensor((rows, l_in), dtype),  # type: ignore
-            out: T.Tensor((total_output,), dtype),  # type: ignore
-            indices: T.Tensor((total_output,), "int64"),  # type: ignore
+            x: T.Tensor((rows, l_in), dtype),
+            out: T.Tensor((total_output,), dtype),
+            indices: T.Tensor((total_output,), "int64"),
         ):
             with T.Kernel(T.ceildiv(total_output, block_ol), threads=threads) as bx:
                 # A thread takes adjacent outputs and stores them, and their indices, as
@@ -363,8 +363,8 @@ def _staged_builder(shape: _Shape, plan: _SignaturePlan):
 
         @T.prim_func
         def _main(
-            x: T.Tensor((rows, l_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_l), dtype),  # type: ignore
+            x: T.Tensor((rows, l_in), dtype),
+            out: T.Tensor((rows, out_l), dtype),
         ):
             with T.Kernel(rows // stage_rows, threads=threads) as bx:
                 tile = T.alloc_shared((stage_rows, row_stride), dtype)
@@ -417,9 +417,9 @@ def _staged_indices_builder(shape: _Shape, plan: _SignaturePlan):
 
         @T.prim_func
         def _main(
-            x: T.Tensor((rows, l_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_l), dtype),  # type: ignore
-            indices: T.Tensor((rows, out_l), "int64"),  # type: ignore
+            x: T.Tensor((rows, l_in), dtype),
+            out: T.Tensor((rows, out_l), dtype),
+            indices: T.Tensor((rows, out_l), "int64"),
         ):
             with T.Kernel(rows // stage_rows, threads=threads) as bx:
                 tile = T.alloc_shared((stage_rows, row_stride), dtype)
@@ -444,8 +444,8 @@ def _rowreduce_builder(shape: _Shape, plan: _SignaturePlan):
 
         @T.prim_func
         def _main(
-            x: T.Tensor((rows, l_in), dtype),  # type: ignore
-            out: T.Tensor((rows, 1), dtype),  # type: ignore
+            x: T.Tensor((rows, l_in), dtype),
+            out: T.Tensor((rows, 1), dtype),
         ):
             with T.Kernel(rows // block_rows, threads=threads) as bx:
                 taps = T.alloc_fragment((block_rows, kernel_w), ACCUM_DTYPE)

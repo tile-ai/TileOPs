@@ -85,7 +85,6 @@ def collect_stats(manifest: dict[str, dict]) -> dict[str, Any]:
                 "total": fam_total,
                 "implemented": impl,
                 "spec_only": c.get("spec-only", 0),
-                "deprecated": c.get("deprecated", 0),
                 "pct_implemented": (impl / fam_total) if fam_total else 0.0,
                 "workloads": families_workloads[fam],
             }
@@ -134,8 +133,6 @@ def render_text(stats: dict[str, Any]) -> str:
         f"Implemented:  {by_status.get('implemented', 0):4d}  [{_bar(pct)}] {pct * 100:5.1f}%"
     )
     lines.append(f"Spec-only:    {by_status.get('spec-only', 0):4d}")
-    if by_status.get("deprecated"):
-        lines.append(f"Deprecated:   {by_status['deprecated']:4d}")
     lines.append("")
     lines.append("Per-family coverage")
     lines.append("-" * 60)

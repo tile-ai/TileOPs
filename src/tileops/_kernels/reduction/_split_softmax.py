@@ -100,9 +100,9 @@ def softmax_split_partials_kernel(M: int, N: int, seg_n: int, dtype: str, thread
     def _func():
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            seg_max: T.Tensor[(M * num_segs,), "float32"],  # noqa: F821
-            seg_sum: T.Tensor[(M * num_segs,), "float32"],  # noqa: F821
+            x: T.Tensor((M, N), dtype),
+            seg_max: T.Tensor((M * num_segs,), "float32"),
+            seg_sum: T.Tensor((M * num_segs,), "float32"),
         ):
             with T.Kernel(num_segs, M, threads=threads) as (pid_s, pid_m):
                 x_f32 = T.alloc_fragment((1, seg_n), "float32")
@@ -175,7 +175,7 @@ def make_block_split_fold(num_segs: int, threads: int, keep_inf: bool = False):
 
 def edge_split_view(
     shape: "tuple[int, ...]", k: int, j: int, threads: int
-) -> "tuple[int, int, int] | None":
+) -> tuple[int, int, int] | None:
     """The ``(outer, kept, inner)`` view an edge-axis split reads, or None.
 
     An edge-axis reduction (a leading prefix of *k* axes plus a trailing
@@ -205,9 +205,9 @@ def edge_split_partials_kernel(outer: int, kept: int, inner: int, dtype: str, th
     def _func():
         @T.prim_func
         def main(
-            x: T.Tensor[(outer, kept, inner), dtype],
-            seg_max: T.Tensor[(kept * outer,), "float32"],  # noqa: F821
-            seg_sum: T.Tensor[(kept * outer,), "float32"],  # noqa: F821
+            x: T.Tensor((outer, kept, inner), dtype),
+            seg_max: T.Tensor((kept * outer,), "float32"),
+            seg_sum: T.Tensor((kept * outer,), "float32"),
         ):
             with T.Kernel(outer, kept, threads=threads) as (pid_s, pid_m):
                 x_f32 = T.alloc_fragment((1, inner), "float32")

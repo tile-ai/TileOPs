@@ -132,10 +132,10 @@ def _conv1d_kernel(
 
         @T.prim_func
         def _conv1d_main(
-            x: T.Tensor((n, c_in, l_in), dtype),  # type: ignore
-            weight_flat: T.Tensor((c_out, k_total), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_l), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, l_in), dtype),
+            weight_flat: T.Tensor((c_out, k_total), dtype),
+            out: T.Tensor((n, c_out, out_l), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv1d_body(x, weight_flat, out, bias if has_bias else None)
 
@@ -283,10 +283,10 @@ def _conv1d_unit_stride_kernel(
 
         @T.prim_func
         def _conv1d_unit_stride_main(
-            x: T.Tensor((n, c_in, l_in), dtype),  # type: ignore
-            weight_flat: T.Tensor((c_out, k_total), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_l), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, l_in), dtype),
+            weight_flat: T.Tensor((c_out, k_total), dtype),
+            out: T.Tensor((n, c_out, out_l), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv1d_unit_stride_body(x, weight_flat, out, bias if has_bias else None)
 
@@ -351,10 +351,10 @@ def _conv1d_depthwise_kernel(
 
         @T.prim_func
         def _conv1d_depthwise_main(
-            x: T.Tensor((n, c_in, l_in), dtype),  # type: ignore
-            weight: T.Tensor((c_out, 1, kernel_l), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_l), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, l_in), dtype),
+            weight: T.Tensor((c_out, 1, kernel_l), dtype),
+            out: T.Tensor((n, c_out, out_l), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv1d_depthwise_body(x, weight, out, bias if has_bias else None)
 
@@ -470,10 +470,10 @@ def _conv1d_group_kernel(
 
         @T.prim_func
         def _conv1d_group_main(
-            x: T.Tensor((n, c_in, l_in), dtype),  # type: ignore
-            weight: T.Tensor((c_out, c_in_g, kernel_l), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, out_l), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, l_in), dtype),
+            weight: T.Tensor((c_out, c_in_g, kernel_l), dtype),
+            out: T.Tensor((n, c_out, out_l), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv1d_group_body(x, weight, out, bias if has_bias else None)
 
@@ -555,10 +555,10 @@ def _conv1d_pointwise_kernel(
 
         @T.prim_func
         def _conv1d_pointwise_main(
-            x: T.Tensor((n, c_in, l_in), dtype),  # type: ignore
-            weight: T.Tensor((c_out, c_in), dtype),  # type: ignore
-            out: T.Tensor((n, c_out, l_in), dtype),  # type: ignore
-            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,  # type: ignore
+            x: T.Tensor((n, c_in, l_in), dtype),
+            weight: T.Tensor((c_out, c_in), dtype),
+            out: T.Tensor((n, c_out, l_in), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             _conv1d_pointwise_body(x, weight, out, bias if has_bias else None)
 
@@ -719,10 +719,10 @@ def _conv1d_short_filter_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor[(1, 1, l_in), dtype],
-            weight: T.Tensor[(c_out, 1, kernel_l), dtype],
-            out: T.Tensor[(1, c_out, out_l), dtype],
-            bias: T.Tensor[(c_out,), dtype] if has_bias else None = None,
+            x: T.Tensor((1, 1, l_in), dtype),
+            weight: T.Tensor((c_out, 1, kernel_l), dtype),
+            out: T.Tensor((1, c_out, out_l), dtype),
+            bias: T.Tensor((c_out,), dtype) if has_bias else None = None,
         ):
             convolve(x, weight, out, bias if has_bias else None)
 
@@ -734,7 +734,7 @@ def _conv1d_short_filter_kernel(
 class Conv1dDirectKernel(LaunchForward, Kernel, Conv1dFwdInterface):
     """Short, single-channel filters reuse overlapping samples in registers."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     @classmethod
     def refusal(cls, call: Conv1dCall) -> str | None:

@@ -50,7 +50,7 @@ __all__ = ["DeltaNetDensePrefillFwdKernel"]
 class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
     """Ungated delta rule: the Gated DeltaNet (GDN) block solve and partitioned recurrence, g=0."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     @classmethod
     def refusal(cls, call: DeltaNetCall) -> str | None:

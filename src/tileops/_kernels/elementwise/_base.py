@@ -94,7 +94,7 @@ class _ElementwiseKernel(Kernel):
     _one_wave_in_l2 = False
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         """Refuse an element type this family's programs do not serve."""
         if cls.SUPPORTED_DTYPES is None:
             return super().refusal(call)
@@ -320,7 +320,7 @@ class BinaryKernel(_StrategyKernel):
         return self.output_dtype == torch.bool
 
     @property
-    def bias_rows(self) -> "int | None":
+    def bias_rows(self) -> int | None:
         """Rows sharing a thread's bias vector, or ``None`` for a register-heavy body."""
         return 4
 
@@ -431,7 +431,7 @@ class LogicalUnaryKernel(UnaryKernel):
     OUTPUT_DTYPE = torch.bool
 
 
-def _bool_operand_refusal(call) -> "str | None":
+def _bool_operand_refusal(call) -> str | None:
     """The refusal of a uint8-storage kernel, which serves bool operands only."""
     return None if call.dtype == torch.bool else f"serves bool operands, not {call.dtype}"
 
@@ -441,7 +441,7 @@ class Uint8StorageUnaryKernel(UnaryKernel):
     calls of the key it is preferred over."""
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         return _bool_operand_refusal(call)
 
     @classmethod
@@ -461,7 +461,7 @@ class Uint8StorageBinaryKernel(BinaryKernel):
     calls of the key it is preferred over."""
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         return _bool_operand_refusal(call)
 
     @classmethod
@@ -679,7 +679,7 @@ class GeneratorKernel(Kernel):
     SUPPORTED_DTYPES = FLOAT_DTYPES
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         return dtype_refusal(cls.SUPPORTED_DTYPES, call.dtype) or super().refusal(call)
 
     def init_config(self, config=None):
@@ -711,7 +711,7 @@ class TorchFallbackKernel(Kernel):
         raise NotImplementedError
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         return dtype_refusal(cls.SUPPORTED_DTYPES, call.dtype) or super().refusal(call)
 
     @classmethod

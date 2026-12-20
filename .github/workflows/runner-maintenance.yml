@@ -2,13 +2,13 @@ name: Runner Maintenance
 
 # Forces the full disk reclamation that per-PR `gpu-smoke` only attempts under
 # disk pressure, for days with little PR traffic. 22:00 UTC is 06:00
-# Asia/Shanghai: off-peak, and past the observed tail of the 18:00 nightly.
+# Asia/Shanghai: off-peak, and past the observed tail of the nightly.
 #
 # `force-reclaim` bypasses the cooldown and the free-space threshold, and the
 # trim is destructive in a way a concurrent writer cannot survive:
 # `sentinel-repair` removes any atomic cache subdir lacking its sentinel, and an
 # autotune run mid-write looks exactly like a crashed one. Nightly may run to
-# its 380-minute ceiling, so the clock alone cannot keep them apart.
+# its timeout, so the clock alone cannot keep them apart.
 
 on:
   schedule:

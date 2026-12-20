@@ -1012,11 +1012,11 @@ def _make_prim_func(
 
         @T.prim_func
         def grouped_gemm(
-            A: a_param,  # type: ignore
-            B: T.Tensor(b_shape, dtype),  # type: ignore
-            C: c_param,  # type: ignore
-            grouped_layout: T.Tensor(layout_shape, "int32"),  # type: ignore
-            Bias: T.Tensor(bias_shape, dtype),  # type: ignore
+            A: a_param,
+            B: T.Tensor(b_shape, dtype),
+            C: c_param,
+            grouped_layout: T.Tensor(layout_shape, "int32"),
+            Bias: T.Tensor(bias_shape, dtype),
         ):
             with T.Kernel(num_sms, threads=threads) as pid:
                 persistent_body(A, B, C, grouped_layout, Bias, pid)
@@ -1025,10 +1025,10 @@ def _make_prim_func(
 
         @T.prim_func
         def grouped_gemm(
-            A: a_param,  # type: ignore
-            B: T.Tensor(b_shape, dtype),  # type: ignore
-            C: c_param,  # type: ignore
-            grouped_layout: T.Tensor(layout_shape, "int32"),  # type: ignore
+            A: a_param,
+            B: T.Tensor(b_shape, dtype),
+            C: c_param,
+            grouped_layout: T.Tensor(layout_shape, "int32"),
         ):
             with T.Kernel(num_sms, threads=threads) as pid:
                 persistent_body(A, B, C, grouped_layout, None, pid)
@@ -1452,7 +1452,7 @@ class GEMMTemplate(Kernel):
             fn(a_phys, b_phys, target, grouped_layout, bias)
         return out if target is out else out.copy_(target)
 
-    def _declared_strides(self, t: torch.Tensor) -> "tuple[int, ...] | None":
+    def _declared_strides(self, t: torch.Tensor) -> tuple[int, ...] | None:
         """The strides the program declares for the storage *t*: none where it is contiguous,
         its own where a batched GEMM's TMA addresses them, a unit last stride and the others
         positive whole 16-byte steps, and ``None`` where neither holds."""

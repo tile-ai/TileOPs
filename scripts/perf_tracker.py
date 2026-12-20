@@ -20,8 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.nightly.badge import BADGE_NOISE_MS, case_reading, fastest_comparator, row_behind
 from scripts.nightly.history import BASELINE_RATIO_ALERT
 
-RUN_URL = "https://github.com/tile-ai/TileOPs/actions/runs/{}"
-COMMIT_URL = "https://github.com/tile-ai/TileOPs/commit/{}"
 PAGE_PREFIX = "Perf-Tracker"
 # The sidebar lines between these markers are this script's; the rest is edited by hand.
 SIDEBAR_BEGIN = "<!-- perf-tracker:begin -->"
@@ -201,11 +199,13 @@ def render(date: str, runs: list[dict], rows_by_run: list[dict]) -> str:
     queue, behind, nights = build_queue(rows_by_run)
     meta, env = runs[0]["meta"], runs[0]["meta"].get("environment", {})
     bounds = ", ".join(f"{name} < {bound:.2f}" for bound, name in LABELS)
+    run_url = "https://github.com/tile-ai/TileOPs/actions/runs/{}"
     lines = [
         f"# Perf Tracker {date}",
         "",
-        f"Nightly run [{meta['run_id']}]({RUN_URL.format(meta['run_id'])}), commit "
-        f"[`{meta['commit'][:9]}`]({COMMIT_URL.format(meta['commit'])}), {meta.get('gpu', '')}, "
+        f"Nightly run [{meta['run_id']}]({run_url.format(meta['run_id'])}), commit "
+        f"[`{meta['commit'][:9]}`](https://github.com/tile-ai/TileOPs/commit/{meta['commit']}), "
+        f"{meta.get('gpu', '')}, "
         f"CUDA {env.get('cuda', '?')}, driver {env.get('driver', '?')}, "
         f"torch {env.get('torch', '?')}, TileLang {env.get('tilelang', '?')}, "
         f"image `{env.get('image', '?')}`. Times are CUPTI `device_busy_ms`.",
@@ -243,7 +243,7 @@ def render(date: str, runs: list[dict], rows_by_run: list[dict]) -> str:
         recovered = before_ops & caught_up(rows_by_run, behind)
         lines += [
             f"Since nightly run [{runs[1]['meta']['run_id']}]"
-            f"({RUN_URL.format(runs[1]['meta']['run_id'])}):",
+            f"({run_url.format(runs[1]['meta']['run_id'])}):",
             "",
             f"- Newly behind: {_op_list(now_ops - before_ops)}",
             f"- Caught up: {_op_list(recovered)}",

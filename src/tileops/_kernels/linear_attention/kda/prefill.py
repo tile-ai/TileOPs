@@ -39,7 +39,7 @@ class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
     and writes the states in either layout, in batch order or in the slots of a pool.
     """
 
-    supported_archs = [80, 89, 90]
+    supported_archs: list[int] = [80, 89, 90]
 
     @classmethod
     def refusal(cls, call: KDACall) -> str | None:

@@ -105,10 +105,10 @@ def _prepare(slots, kv_heads, dim):
 class IndexedAttentionDecodeKernel(Kernel, IndexedAttentionDecodeFwdInterface):
     """One gather CTA per KV head and 64 keys, one merge CTA per query head."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: IndexedAttentionDecodeCall) -> str | None:
         if call.batch != 1:
             return "requires single-token decode"
         if (call.heads, call.kv_heads, call.dim) != (24, 2, 256):

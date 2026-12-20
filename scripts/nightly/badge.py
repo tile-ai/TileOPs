@@ -6,10 +6,6 @@ import xml.etree.ElementTree as ET
 from scripts.nightly.history import BASELINE_RATIO_ALERT, _rated_configs
 from scripts.nightly.parse import testcase_properties
 
-# Share of rated rows ahead of or level with their fastest baseline, at and above
-# which the README badge reads green, and the brighter green when no row is behind.
-BADGE_GREEN_SHARE = 0.95
-
 # only if it was also behind the night before: rows that small move about twice
 # as much from night to night as larger ones.
 BADGE_NOISE_MS = 0.010
@@ -101,7 +97,9 @@ def baseline_badge(ahead_or_level: int, behind: int) -> dict:
     total = ahead_or_level + behind
     share = ahead_or_level / total
     percent = math.floor(share * 1000) / 10
-    color = "brightgreen" if behind == 0 else "green" if share >= BADGE_GREEN_SHARE else "yellow"
+    # Green at and above this share of rows ahead or level; brighter when no row is behind.
+    green_share = 0.95
+    color = "brightgreen" if behind == 0 else "green" if share >= green_share else "yellow"
     return {
         "schemaVersion": 1,
         "label": "vs fastest baseline",

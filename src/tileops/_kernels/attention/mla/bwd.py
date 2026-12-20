@@ -68,9 +68,9 @@ def _delta_kernel(
 
         @T.prim_func
         def _delta_main(
-            o: T.Tensor((total, heads, dim_v), dtype),  # type: ignore
-            do: T.Tensor((total, heads, dim_v), dtype),  # type: ignore
-            delta: T.Tensor(delta_shape, "float32"),  # type: ignore
+            o: T.Tensor((total, heads, dim_v), dtype),
+            do: T.Tensor((total, heads, dim_v), dtype),
+            delta: T.Tensor(delta_shape, "float32"),
         ) -> None:
             if ws:
                 with T.Kernel(T.ceildiv(total, block), heads, threads=128) as (bx, h):
@@ -99,8 +99,8 @@ def _dq_land_kernel(heads: int, dim_qk: int, scale: float, dtype: str) -> Callab
 
         @T.prim_func
         def _dq_land_main(
-            dq_acc: T.Tensor((total, heads, dim_qk), "float32"),  # type: ignore
-            dq: T.Tensor((total, heads, dim_qk), dtype),  # type: ignore
+            dq_acc: T.Tensor((total, heads, dim_qk), "float32"),
+            dq: T.Tensor((total, heads, dim_qk), dtype),
         ) -> None:
             with T.Kernel(T.ceildiv(total, block), heads, threads=128) as (bx, h):
                 acc = T.alloc_fragment([block, dim_qk], "float32")
@@ -148,17 +148,17 @@ def _bwd_kernel(
 
         @T.prim_func
         def _bwd_main(
-            q: T.Tensor((total_q, heads, dim_qk), dtype),  # type: ignore
-            k: T.Tensor((total_kv, heads, dim_qk), dtype),  # type: ignore
-            v: T.Tensor((total_kv, heads, dim_v), dtype),  # type: ignore
-            do: T.Tensor((total_q, heads, dim_v), dtype),  # type: ignore
-            lse: T.Tensor(stat_shape, accum),  # type: ignore
-            delta: T.Tensor(stat_shape, accum),  # type: ignore
-            cu_seqlens_q: T.Tensor([batch + 1], T.int32),  # type: ignore
-            cu_seqlens_kv: T.Tensor([batch + 1], T.int32),  # type: ignore
-            dq_acc: T.Tensor((total_q, heads, dim_qk), accum),  # type: ignore
-            dk: T.Tensor((total_kv, heads, dim_qk), dtype),  # type: ignore
-            dv: T.Tensor((total_kv, heads, dim_v), dtype),  # type: ignore
+            q: T.Tensor((total_q, heads, dim_qk), dtype),
+            k: T.Tensor((total_kv, heads, dim_qk), dtype),
+            v: T.Tensor((total_kv, heads, dim_v), dtype),
+            do: T.Tensor((total_q, heads, dim_v), dtype),
+            lse: T.Tensor(stat_shape, accum),
+            delta: T.Tensor(stat_shape, accum),
+            cu_seqlens_q: T.Tensor([batch + 1], T.int32),
+            cu_seqlens_kv: T.Tensor([batch + 1], T.int32),
+            dq_acc: T.Tensor((total_q, heads, dim_qk), accum),
+            dk: T.Tensor((total_kv, heads, dim_qk), dtype),
+            dv: T.Tensor((total_kv, heads, dim_v), dtype),
         ) -> None:
             with T.Kernel(num_tiles, heads, threads=threads) as (tile, h):
                 k_s = T.alloc_shared([block_n, dim_qk], dtype)

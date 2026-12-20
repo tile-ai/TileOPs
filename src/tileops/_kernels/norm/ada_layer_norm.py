@@ -186,10 +186,10 @@ def _ada_layer_norm_kernel(M, N, eps, dtype, has_gate, use_cp_async):
 
             @T.prim_func
             def main(
-                x: T.Tensor[(M, N), dtype],
-                scale: T.Tensor[(M, N), dtype],
-                shift: T.Tensor[(M, N), dtype],
-                y: T.Tensor[(M, N), dtype],
+                x: T.Tensor((M, N), dtype),
+                scale: T.Tensor((M, N), dtype),
+                shift: T.Tensor((M, N), dtype),
+                y: T.Tensor((M, N), dtype),
             ):
                 kernel_body(x, scale, shift, None, y)
 
@@ -197,11 +197,11 @@ def _ada_layer_norm_kernel(M, N, eps, dtype, has_gate, use_cp_async):
 
         @T.prim_func
         def main_gated(
-            x: T.Tensor[(M, N), dtype],
-            scale: T.Tensor[(M, N), dtype],
-            shift: T.Tensor[(M, N), dtype],
-            gate: T.Tensor[(M, N), dtype],
-            y: T.Tensor[(M, N), dtype],
+            x: T.Tensor((M, N), dtype),
+            scale: T.Tensor((M, N), dtype),
+            shift: T.Tensor((M, N), dtype),
+            gate: T.Tensor((M, N), dtype),
+            y: T.Tensor((M, N), dtype),
         ):
             kernel_body(x, scale, shift, gate, y)
 

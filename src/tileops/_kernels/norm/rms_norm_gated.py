@@ -37,8 +37,8 @@ def _rms_norm_gated_kernel(
     activation: str,
     dtype: str,
     weight_dtype: str,
-    bias_dtype: "str | None",
-    z_dtype: "str | None",
+    bias_dtype: str | None,
+    z_dtype: str | None,
 ):
     groups = n // group
     # An access moves the widest of 16 bytes of x, or of a halving of it, that divides the

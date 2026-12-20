@@ -109,8 +109,8 @@ def _avg_pool3d_kernel(window: AvgPoolWindow, dtype: str):
 
         @T.prim_func
         def _avg_pool3d_main(
-            x: T.Tensor((rows, d_in, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_d, out_h, out_w), dtype),  # type: ignore
+            x: T.Tensor((rows, d_in, h_in, w_in), dtype),
+            out: T.Tensor((rows, out_d, out_h, out_w), dtype),
         ):
             with T.Kernel(T.ceildiv(total, threads), threads=threads) as tile:
                 for i in T.Parallel(threads):
@@ -227,8 +227,8 @@ def _avg_pool3d_wide_kernel(window: AvgPoolWindow, dtype: str):
 
         @T.prim_func
         def _avg_pool3d_main(
-            x: T.Tensor((rows, d_in, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_d, out_h, out_w), dtype),  # type: ignore
+            x: T.Tensor((rows, d_in, h_in, w_in), dtype),
+            out: T.Tensor((rows, out_d, out_h, out_w), dtype),
         ):
             with T.Kernel(T.ceildiv(items, threads), threads=threads) as tile:
                 held = T.alloc_local(((kernel_d * kernel_h if hoisted else 1) * span,), dtype)

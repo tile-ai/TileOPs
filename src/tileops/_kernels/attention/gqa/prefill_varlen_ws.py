@@ -1572,7 +1572,7 @@ def _gqa_prefill_varlen_ws_kernel(
                 for i, j in T.Parallel(half, edge):
                     acc_e[i, j] *= alpha[i]
             T.mbarrier_wait_parity(vready[v_stage], ((done + num_key_tiles - 1) // stages) % 2)
-            # These products fix the output fragments' layouts, which the helpers share.
+            # These products fix the output fragments' layouts, which pv_d128 and pv_w64 share.
             T.wgmma_gemm(
                 p_operand(Ps, pcast, wg), Vs[v_stage, :, :], acc_o, policy=policy, clear_accum=False
             )
@@ -2564,7 +2564,7 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
     _RANKED_MAX_BATCH: int = 64
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         if call.dtype not in ATTENTION_DTYPES:
             return f"requires float16 or bfloat16, got {call.dtype}"
         if call.dim % 8 or call.dim > cls._MAX_DIM:
@@ -2732,7 +2732,7 @@ class GQAVarlenPackedWSFwdKernel(GQAPrefillVarlenWSFwdKernel):
     _RANKED_MAX_BATCH: int = 128
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         if not call.whole_head_groups:
             return "requires heads to be a multiple of heads_kv"
         group = call.heads // call.heads_kv

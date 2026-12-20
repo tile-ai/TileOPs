@@ -147,12 +147,12 @@ def _gemm_int8_ws_kernel(
 
         @T.prim_func
         def _gemm_int8_ws_main(
-            a: T.Tensor((m, k), "int8"),  # type: ignore
-            b: T.Tensor((n, k), "int8"),  # type: ignore
-            scale_a: T.Tensor(scale_a_shape, "float32"),  # type: ignore
-            scale_b: T.Tensor(scale_b_shape, "float32"),  # type: ignore
-            bias: T.Tensor(bias_shape, out_dtype),  # type: ignore
-            c: T.Tensor((m, n), out_dtype),  # type: ignore
+            a: T.Tensor((m, k), "int8"),
+            b: T.Tensor((n, k), "int8"),
+            scale_a: T.Tensor(scale_a_shape, "float32"),
+            scale_b: T.Tensor(scale_b_shape, "float32"),
+            bias: T.Tensor(bias_shape, out_dtype),
+            c: T.Tensor((m, n), out_dtype),
         ) -> None:
             with T.Kernel(grid, threads=256) as (pid,):
                 a_smem = T.alloc_shared((num_stages, block_m, block_k), "int8")
@@ -605,12 +605,12 @@ def _gemm_int8_pingpong_kernel(
 
         @T.prim_func
         def _gemm_int8_pingpong_main(
-            a: T.Tensor((m, k), "int8"),  # type: ignore
-            b: T.Tensor((n, k), "int8"),  # type: ignore
-            scale_a: T.Tensor(scale_a_shape, "float32"),  # type: ignore
-            scale_b: T.Tensor(scale_b_shape, "float32"),  # type: ignore
-            bias: T.Tensor(bias_shape, out_dtype),  # type: ignore
-            c: T.Tensor((m, n), out_dtype),  # type: ignore
+            a: T.Tensor((m, k), "int8"),
+            b: T.Tensor((n, k), "int8"),
+            scale_a: T.Tensor(scale_a_shape, "float32"),
+            scale_b: T.Tensor(scale_b_shape, "float32"),
+            bias: T.Tensor(bias_shape, out_dtype),
+            c: T.Tensor((m, n), out_dtype),
         ) -> None:
             with T.Kernel(sm_count, threads=384) as (pid,):
                 a_top = T.alloc_shared((num_stages, half_m, block_k), "int8")
@@ -822,12 +822,12 @@ def _gemm_int8_simple_kernel(
     ) -> Callable:
         @T.prim_func
         def _gemm_int8_simple_main(
-            a: T.Tensor((m, k), "int8"),  # type: ignore
-            b: T.Tensor((n, k), "int8"),  # type: ignore
-            scale_a: T.Tensor(scale_a_shape, "float32"),  # type: ignore
-            scale_b: T.Tensor(scale_b_shape, "float32"),  # type: ignore
-            bias: T.Tensor(bias_shape, out_dtype),  # type: ignore
-            c: T.Tensor((m, n), out_dtype),  # type: ignore
+            a: T.Tensor((m, k), "int8"),
+            b: T.Tensor((n, k), "int8"),
+            scale_a: T.Tensor(scale_a_shape, "float32"),
+            scale_b: T.Tensor(scale_b_shape, "float32"),
+            bias: T.Tensor(bias_shape, out_dtype),
+            c: T.Tensor((m, n), out_dtype),
         ) -> None:
             with T.Kernel(T.ceildiv(n, block_n), T.ceildiv(m, block_m), threads=threads) as (
                 bx,
@@ -927,7 +927,7 @@ class _GEMMINT8TMAKernel(_GEMMINT8Kernel):
     supported_archs: list[int] = [90]
 
     @classmethod
-    def refusal(cls, call: GEMMINT8W8A8Call) -> "str | None":
+    def refusal(cls, call: GEMMINT8W8A8Call) -> str | None:
         if call.k == 0 or call.k % 16:
             return (
                 f"k={call.k}: TMA addresses a row of a and b in 16-byte units, so k must be a "
@@ -980,7 +980,7 @@ class GEMMINT8W8A8PingPongKernel(_GEMMINT8TMAKernel):
     _BLOCK_M = 128
 
     @classmethod
-    def refusal(cls, call: GEMMINT8W8A8Call) -> "str | None":
+    def refusal(cls, call: GEMMINT8W8A8Call) -> str | None:
         if call.m <= cls._BLOCK_M:
             return f"m={call.m} fits one {cls._BLOCK_M}-row tile; the 64-row kernel serves it"
         return super().refusal(call)

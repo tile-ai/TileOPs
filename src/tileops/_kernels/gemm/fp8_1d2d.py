@@ -903,11 +903,11 @@ def _gemm_fp8_block128_wave_kernel(
 
         @T.prim_func
         def _gemm_fp8_block128_wave_main(
-            a: T.Tensor((m, k), "float8_e4m3fn"),  # type: ignore
-            b: T.Tensor((n, k), "float8_e4m3fn"),  # type: ignore
-            scale_a: T.Tensor((m, k_blocks), "float32"),  # type: ignore
-            scale_b: T.Tensor((scale_n, k_blocks), "float32"),  # type: ignore
-            c: T.Tensor((m, n), "bfloat16"),  # type: ignore
+            a: T.Tensor((m, k), "float8_e4m3fn"),
+            b: T.Tensor((n, k), "float8_e4m3fn"),
+            scale_a: T.Tensor((m, k_blocks), "float32"),
+            scale_b: T.Tensor((scale_n, k_blocks), "float32"),
+            c: T.Tensor((m, n), "bfloat16"),
         ) -> None:
             with (
                 T.Kernel(sm_count, threads=consumer_threads + producer_threads)
@@ -1226,10 +1226,10 @@ def _gemm_fp8_block128_wave_kernel(
 class _Block128Kernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
     """What both block128 programs share: FP8 operands, a bfloat16 output and no bias."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     @staticmethod
-    def _dtype_refusal(call: GEMMFP8Call) -> "str | None":
+    def _dtype_refusal(call: GEMMFP8Call) -> str | None:
         if call.dtype != torch.float8_e4m3fn:
             return f"requires float8_e4m3fn operands, got {call.dtype}"
         if call.out_dtype != torch.bfloat16:
@@ -1331,7 +1331,7 @@ class GEMMFP81D2DFwdKernel(_Block128Kernel):
         return "; ".join(offenders) or None
 
     @classmethod
-    def refusal(cls, call: GEMMFP8Call) -> "str | None":
+    def refusal(cls, call: GEMMFP8Call) -> str | None:
         if cls.block_scale_grid(call) != "1d2d":
             return "requires 1d2d block scales"
         reason = cls._dtype_refusal(call)
@@ -1654,7 +1654,7 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         }
 
     @classmethod
-    def refusal(cls, call: GEMMFP8Call) -> "str | None":
+    def refusal(cls, call: GEMMFP8Call) -> str | None:
         if cls.block_scale_grid(call) is None:
             return "requires block128 scales"
         reason = cls._dtype_refusal(call)
@@ -1692,7 +1692,6 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         scale_b_per_row: bool = False,
     ) -> None:
         super().__init__(m, n, k, dtype, out_dtype, device_index)
-        self.scale_b_per_row = scale_b_per_row
         target = self.build_target
         schedule = self._schedule(m, n, k, target.calibration, target.sm_count, scale_b_per_row)
         if isinstance(schedule, str):

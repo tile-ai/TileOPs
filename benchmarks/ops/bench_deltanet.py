@@ -36,7 +36,7 @@ def _to_fla_layout(q, k, v, beta):
 @pytest.mark.parametrize("case", bench.cases(DeltaNetFwdOp))
 def test_deltanet_fwd_bench(case) -> None:
     op = DeltaNetFwdOp(**case.arguments)
-    bench.Runner(op, case).compare({"fla": case.reference})
+    bench.Runner(op, case).compare({FLA_TAG: case.reference})
 
 
 @pytest.mark.parametrize("case", bench.cases(DeltaNetChunkFwdOp))
@@ -50,7 +50,7 @@ def test_deltanet_vs_fla_fwd(case) -> None:
         out, state = chunk_delta_rule(q_fla, k_fla, v_fla, beta_fla, scale=1.0)
         return out.transpose(1, 2), state
 
-    bench.Runner(op, case).compare({"fla": bench.Implementation(run=fla_fwd, args=())})
+    bench.Runner(op, case).compare({FLA_TAG: bench.Implementation(run=fla_fwd, args=())})
 
 
 @pytest.mark.parametrize("case", bench.cases(DeltaNetChunkBwdOp))
@@ -70,7 +70,7 @@ def test_deltanet_vs_fla_bwd(case) -> None:
         dq, dk, dv, dbeta = fla_backward(do_fla, None)[:4]
         return (dq.transpose(1, 2), dk.transpose(1, 2), dv.transpose(1, 2), dbeta.transpose(1, 2))
 
-    bench.Runner(bwd_op, case).compare({"fla": bench.Implementation(run=fla_bwd, args=())})
+    bench.Runner(bwd_op, case).compare({FLA_TAG: bench.Implementation(run=fla_bwd, args=())})
 
 
 @pytest.mark.parametrize("case", bench.cases(DeltaNetRecurrentFwdOp))

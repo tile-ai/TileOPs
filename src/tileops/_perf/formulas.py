@@ -131,15 +131,10 @@ def routed_active_experts(call) -> int:
     return len({e for row in call.metadata_values("topk_ids") for e in row})
 
 
-def _expert_weights(call) -> tuple[str, ...]:
-    """An expert MLP call's per-expert tensors: both weights and the biases it passes."""
-    biases = tuple(b for b in ("b_gate_up", "b_down") if call.present(b))
-    return ("w_gate_up", "w_down", *biases)
-
-
 def _expert_weight_bytes(call) -> int:
     """One expert's gate/up and down weights, and the biases the call passes."""
-    return sum(call.bytes(name) for name in _expert_weights(call)) // call.indices["E"]
+    biases = tuple(b for b in ("b_gate_up", "b_down") if call.present(b))
+    return sum(call.bytes(name) for name in ("w_gate_up", "w_down", *biases)) // call.indices["E"]
 
 
 def _expert_mlp_flops(call, ffn: int, hidden: int) -> int:

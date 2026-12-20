@@ -287,15 +287,15 @@ def _gqa_prefill_varlen_fwd_kernel(
 
             @T.prim_func
             def _gqa_prefill_varlen_rope_fwd_main(
-                q: T.Tensor(q_shape, dtype),  # type: ignore
-                k: T.Tensor(kv_shape, dtype),  # type: ignore
-                v: T.Tensor(kv_shape, dtype),  # type: ignore
-                cu_seqlens_q: T.Tensor([batch + 1], T.int32),  # type: ignore
-                cu_seqlens_kv: T.Tensor([batch + 1], T.int32),  # type: ignore
-                rope_cos: T.Tensor([max_position, half], table_dtype),  # type: ignore
-                rope_sin: T.Tensor([max_position, half], table_dtype),  # type: ignore
-                output: T.Tensor(q_shape, dtype),  # type: ignore
-                sinks: T.Tensor([heads], "float32"),  # type: ignore
+                q: T.Tensor(q_shape, dtype),
+                k: T.Tensor(kv_shape, dtype),
+                v: T.Tensor(kv_shape, dtype),
+                cu_seqlens_q: T.Tensor([batch + 1], T.int32),
+                cu_seqlens_kv: T.Tensor([batch + 1], T.int32),
+                rope_cos: T.Tensor([max_position, half], table_dtype),
+                rope_sin: T.Tensor([max_position, half], table_dtype),
+                output: T.Tensor(q_shape, dtype),
+                sinks: T.Tensor([heads], "float32"),
             ) -> None:
                 with T.Kernel(num_q_tiles, heads, threads=threads) as (q_tile, by):
                     attend(
@@ -316,13 +316,13 @@ def _gqa_prefill_varlen_fwd_kernel(
 
         @T.prim_func
         def _gqa_prefill_varlen_fwd_main(
-            q: T.Tensor(q_shape, dtype),  # type: ignore
-            k: T.Tensor(kv_shape, dtype),  # type: ignore
-            v: T.Tensor(kv_shape, dtype),  # type: ignore
-            cu_seqlens_q: T.Tensor([batch + 1], T.int32),  # type: ignore
-            cu_seqlens_kv: T.Tensor([batch + 1], T.int32),  # type: ignore
-            output: T.Tensor(q_shape, dtype),  # type: ignore
-            sinks: T.Tensor([heads], "float32"),  # type: ignore
+            q: T.Tensor(q_shape, dtype),
+            k: T.Tensor(kv_shape, dtype),
+            v: T.Tensor(kv_shape, dtype),
+            cu_seqlens_q: T.Tensor([batch + 1], T.int32),
+            cu_seqlens_kv: T.Tensor([batch + 1], T.int32),
+            output: T.Tensor(q_shape, dtype),
+            sinks: T.Tensor([heads], "float32"),
         ) -> None:
             with T.Kernel(num_q_tiles, heads, threads=threads) as (q_tile, by):
                 attend(q, k, v, cu_seqlens_q, cu_seqlens_kv, output, sinks, q_tile, by)
@@ -361,7 +361,7 @@ class GQAPrefillVarlenFwdKernel(VarlenKernel):
     general: bool = True
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         if call.is_fp8:
             return "does not serve FP8"
         # The score GEMM contracts the head dim in MMA steps of 16.

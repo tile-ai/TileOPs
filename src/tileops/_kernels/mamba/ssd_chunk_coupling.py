@@ -45,9 +45,9 @@ def _ssd_chunk_coupling_kernel(
     ):
         @T.prim_func
         def main(
-            C_mat: T.Tensor((B, S, G, N), dtype),  # type: ignore
-            B_mat: T.Tensor((B, S, G, N), dtype),  # type: ignore
-            cb: T.Tensor((B, C, G, Q, Q), dtype),  # type: ignore
+            C_mat: T.Tensor((B, S, G, N), dtype),
+            B_mat: T.Tensor((B, S, G, N), dtype),
+            cb: T.Tensor((B, C, G, Q, Q), dtype),
         ):
             with T.Kernel(
                 T.ceildiv(Q, block_l),  # l tiles

@@ -189,8 +189,8 @@ def _adaptive_max_pool2d_kernel(call: AdaptivePool2dCall, dtype: str, stage_plan
 
         @T.prim_func
         def _adaptive_max_pool2d_main(
-            x: T.Tensor((rows, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_h, out_w), dtype),  # type: ignore
+            x: T.Tensor((rows, h_in, w_in), dtype),
+            out: T.Tensor((rows, out_h, out_w), dtype),
         ):
             with T.Kernel(rows // planes, threads=threads) as bx:
                 base = bx * planes
@@ -274,9 +274,9 @@ def _adaptive_max_pool2d_with_indices_kernel(call: AdaptivePool2dCall, dtype: st
 
         @T.prim_func
         def _adaptive_max_pool2d_with_indices_main(
-            x: T.Tensor((rows, h_in, w_in), dtype),  # type: ignore
-            out: T.Tensor((rows, out_h, out_w), dtype),  # type: ignore
-            indices: T.Tensor((rows, out_h, out_w), "int64"),  # type: ignore
+            x: T.Tensor((rows, h_in, w_in), dtype),
+            out: T.Tensor((rows, out_h, out_w), dtype),
+            indices: T.Tensor((rows, out_h, out_w), "int64"),
         ):
             with T.Kernel(rows // planes, threads=threads) as bx:
                 base = bx * planes

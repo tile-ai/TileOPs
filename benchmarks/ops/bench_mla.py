@@ -222,6 +222,35 @@ def test_mla_varlen_fwd_bench(case) -> None:
     bench.Runner(op, case).compare({"fa3": fa3_fn, FLASHINFER_TAG: flashinfer_fn})
 
 
+def _fa3_backward(workload, **max_seqlens):
+    """FA3's backward on the op's inputs, or None without FA3; a varlen call passes its
+    longest lengths and receives the two offset tensors after ``lse``."""
+    fa3_backward = optional_baseline("flash_attn_interface", "fa3", "_flash_attn_backward")
+    if fa3_backward is None:
+        return None
+
+    def fa3_fn(do, q, k, v, o, lse, *cu_seqlens):
+        dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
+        fa3_backward(
+            do,
+            q,
+            k,
+            v,
+            o,
+            lse,
+            *cu_seqlens,
+            dq=dq,
+            dk=dk,
+            dv=dv,
+            softmax_scale=workload.sm_scale,
+            is_causal=workload.is_causal,
+            **max_seqlens,
+        )
+        return dq, dk, dv
+
+    return fa3_fn
+
+
 @pytest.mark.parametrize("case", bench.cases(MLADenseBwdOp))
 def test_mla_dense_bwd_bench(case) -> None:
     """Backward is timed in training, so the kernels tune. ``o`` and ``lse`` are case
@@ -231,26 +260,8 @@ def test_mla_dense_bwd_bench(case) -> None:
     op = MLADenseBwdOp(**case.arguments)
     op.request_tune()
     implementations = {}
-    fa3_backward = optional_baseline("flash_attn_interface", "fa3", "_flash_attn_backward")
-    if fa3_backward is not None:
-
-        def fa3_fn(do, q, k, v, o, lse):
-            dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
-            fa3_backward(
-                do,
-                q,
-                k,
-                v,
-                o,
-                lse,
-                dq=dq,
-                dk=dk,
-                dv=dv,
-                softmax_scale=workload.sm_scale,
-                is_causal=workload.is_causal,
-            )
-            return dq, dk, dv
-
+    fa3_fn = _fa3_backward(workload)
+    if fa3_fn is not None:
         implementations["fa3"] = fa3_fn
     elif not workload.is_causal or workload.seqlen_q == workload.seqlen_kv:
         # SDPA aligns a causal mask to the top left, the same mask only at equal lengths.
@@ -283,30 +294,9 @@ def test_mla_varlen_bwd_bench(case) -> None:
     op = MLAVarlenBwdOp(**case.arguments)
     op.request_tune()
     implementations = {}
-    fa3_backward = optional_baseline("flash_attn_interface", "fa3", "_flash_attn_backward")
-    if fa3_backward is not None:
-        max_seqlen_q, max_seqlen_kv = max(workload.q_lens), max(workload.kv_lens)
-
-        def fa3_fn(do, q, k, v, o, lse, cu_seqlens_q, cu_seqlens_kv):
-            dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
-            fa3_backward(
-                do,
-                q,
-                k,
-                v,
-                o,
-                lse,
-                cu_seqlens_q,
-                cu_seqlens_kv,
-                max_seqlen_q=max_seqlen_q,
-                max_seqlen_k=max_seqlen_kv,
-                dq=dq,
-                dk=dk,
-                dv=dv,
-                softmax_scale=workload.sm_scale,
-                is_causal=workload.is_causal,
-            )
-            return dq, dk, dv
-
+    fa3_fn = _fa3_backward(
+        workload, max_seqlen_q=max(workload.q_lens), max_seqlen_k=max(workload.kv_lens)
+    )
+    if fa3_fn is not None:
         implementations["fa3"] = fa3_fn
     bench.Runner(op, case).compare(implementations)

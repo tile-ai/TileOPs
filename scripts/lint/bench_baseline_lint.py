@@ -17,13 +17,13 @@ from common import lint_files, relative
 
 SCANNED = ("benchmarks",)
 
-OURS = "tileops"  # tags start with it: "tileops", "tileops-nopad-3wg", f"tileops_{variant}"
 MARKER = "FIXME(staged-rollout)"
 
 
 def _theirs(tags: set[str]) -> set[str]:
     """The tags naming somebody else's implementation."""
-    return {t for t in tags if not t.startswith(OURS)}
+    # Our tags start with it: "tileops", "tileops-nopad-3wg", f"tileops_{variant}".
+    return {t for t in tags if not t.startswith("tileops")}
 
 
 def _literal_keys(node: ast.AST) -> set[str]:

@@ -4,7 +4,13 @@ import pytest
 import torch
 
 from benchmarks import api as bench
-from benchmarks.baselines import TORCH_COMPILE_TAG, VLLM_TAG, compiled_reference, vllm_op
+from benchmarks.baselines import (
+    INDUCTOR_INT8_REASON,
+    TORCH_COMPILE_TAG,
+    VLLM_TAG,
+    compiled_reference,
+    vllm_op,
+)
 from tileops.quantization import INT8QuantPerChannelFwdOp
 
 
@@ -37,7 +43,7 @@ def test_int8_quant_per_channel_bench(case) -> None:
             "torch-ref": case.reference,
             TORCH_COMPILE_TAG: bench.Implementation(
                 run=compiled_reference(case.reference),
-                noncomparable_reason="Inductor lowering does not preserve the reference's exact INT8 codes",
+                noncomparable_reason=INDUCTOR_INT8_REASON,
             ),
         }
     )

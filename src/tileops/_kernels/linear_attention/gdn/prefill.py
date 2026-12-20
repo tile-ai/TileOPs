@@ -81,7 +81,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
     ``k``, ``v``, ``g`` and ``beta`` are read in place when each token's row is packed and
     their tokens lie a whole number of 16-byte vectors apart and at least a row."""
 
-    supported_archs = [90]
+    supported_archs: list[int] = [90]
 
     @classmethod
     def refusal(cls, call: GDNCall) -> str | None:

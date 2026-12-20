@@ -136,7 +136,7 @@ class GQADecodePagedBs1Kernel(Kernel, GQAPagedFwdInterface):
     preferred_over = frozenset({"gqa_paged_varlen_kernel"})
 
     @classmethod
-    def refusal(cls, call) -> "str | None":
+    def refusal(cls, call) -> str | None:
         if call.max_seqlen_q != 1:
             return f"serves one query position, got {call.max_seqlen_q}"
         if call.paged_decode_refusal is not None:

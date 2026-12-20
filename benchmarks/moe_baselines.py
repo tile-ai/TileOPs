@@ -2,7 +2,7 @@
 
 import torch
 
-from benchmarks.baselines import VLLM_GROUPED_TOPK_SIGMOID, flashinfer_op, vllm_op
+from benchmarks.baselines import flashinfer_op, vllm_op
 
 
 def vllm_router(op, routed_scaling_factor: float = 1.0):
@@ -28,7 +28,7 @@ def vllm_router(op, routed_scaling_factor: float = 1.0):
                 op.renormalize,
                 routed_scaling_factor,
                 correction_bias,
-                VLLM_GROUPED_TOPK_SIGMOID,
+                1,  # scoring_func: 1 applies the sigmoid to the logits
             )
         if correction_bias is None:
             weights, ids, _ = topk(

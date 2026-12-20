@@ -13,11 +13,6 @@ from workloads.reduction import CumprodExceptionalWorkload, CumulativeWorkload
 _OPS = {"cumsum": CumsumFwdOp, "cumprod": CumprodFwdOp}
 
 
-def _check(op_kind: str, x: torch.Tensor, dim: int = -1) -> None:
-    workload = CumulativeWorkload(tuple(x.shape), x.dtype, op_kind, dim=dim)
-    check(workload, _OPS[op_kind](dim=dim), x)
-
-
 def _row_cases() -> list:
     cases = [
         pytest.param(k, 128, 512, dtype, marks=pytest.mark.smoke)
@@ -52,7 +47,9 @@ def test_cumulative_views(op_kind: str, view: str) -> None:
     )
     if view == "strided":
         x = x[:, :512]
-    _check(op_kind, x, 1 if view == "dim1" else -1)
+    dim = 1 if view == "dim1" else -1
+    workload = CumulativeWorkload(tuple(x.shape), x.dtype, op_kind, dim=dim)
+    check(workload, _OPS[op_kind](dim=dim), x)
 
 
 @pytest.mark.parametrize(

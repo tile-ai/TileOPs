@@ -27,6 +27,7 @@ from scripts.model_throughput_rows.common import (
     RunSizes,
     captured,
     check_finite,
+    layer_by_layer_row,
     median_of_three,
     stream_layers,
 )
@@ -79,11 +80,7 @@ def time_model(device: torch.device, sizes: RunSizes, *, published: dict) -> dic
         sizes.prefill_lengths,
     )
     check_finite([*prefill_logits.values(), *decode_logits])
-    return {
-        "run": "layer by layer",
-        "prefill_tokens_per_s": {str(n): n / s for n, s in prefill.items()},
-        "decode_tokens_per_s": {str(total): 1 / decode},
-    }
+    return layer_by_layer_row(prefill, decode, total)
 
 
 def flash_next_component(

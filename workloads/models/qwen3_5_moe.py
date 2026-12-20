@@ -15,7 +15,7 @@ from pathlib import Path
 
 import torch
 
-from workloads.models.checkpoint import random_weights, read_tensors
+from workloads.models.checkpoint import qwen3_5_mixer, random_weights, read_tensors
 from workloads.models.reference_request import ReferenceRequest
 from workloads.models.torch_paths import torch_paths as shared_torch_paths
 
@@ -94,15 +94,7 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
     """
     c = config["text_config"]
     g = torch.Generator().manual_seed(seed)
-    hidden, heads, kv_heads, head_dim = (
-        c["hidden_size"],
-        c["num_attention_heads"],
-        c["num_key_value_heads"],
-        c["head_dim"],
-    )
-    hk, hv = c["linear_num_key_heads"], c["linear_num_value_heads"]
-    key_dim, value_dim = hk * c["linear_key_head_dim"], hv * c["linear_value_head_dim"]
-    conv_dim, width = 2 * key_dim + value_dim, c["linear_conv_kernel_dim"]
+    hidden = c["hidden_size"]
     experts, ffn, shared = (
         c["num_experts"],
         c["moe_intermediate_size"],
@@ -129,25 +121,7 @@ def random_checkpoint(config: dict, seed: int) -> dict[str, torch.Tensor]:
         t[m + "shared_expert.up_proj.weight"] = linear(shared, hidden)
         t[m + "shared_expert.down_proj.weight"] = linear(hidden, shared)
         t[m + "shared_expert_gate.weight"] = linear(1, hidden)
-        if kind == "linear_attention":
-            a = p + "linear_attn."
-            t[a + "in_proj_qkv.weight"] = linear(conv_dim, hidden)
-            t[a + "in_proj_z.weight"] = linear(value_dim, hidden)
-            t[a + "in_proj_b.weight"] = linear(hv, hidden)
-            t[a + "in_proj_a.weight"] = linear(hv, hidden)
-            t[a + "conv1d.weight"] = randn(conv_dim, 1, width, std=width**-0.5)
-            t[a + "A_log"] = (torch.rand(hv, generator=g) * 6 - 4).to(torch.bfloat16)
-            t[a + "dt_bias"] = randn(hv, std=0.5)
-            t[a + "norm.weight"] = randn(c["linear_value_head_dim"], std=0.1, mean=1.0)
-            t[a + "out_proj.weight"] = linear(hidden, value_dim)
-        else:
-            a = p + "self_attn."
-            t[a + "q_proj.weight"] = linear(2 * heads * head_dim, hidden)
-            t[a + "k_proj.weight"] = linear(kv_heads * head_dim, hidden)
-            t[a + "v_proj.weight"] = linear(kv_heads * head_dim, hidden)
-            t[a + "q_norm.weight"] = randn(head_dim, std=0.1)
-            t[a + "k_norm.weight"] = randn(head_dim, std=0.1)
-            t[a + "o_proj.weight"] = linear(hidden, heads * head_dim)
+        t |= {p + name: w for name, w in qwen3_5_mixer(c, kind, g).items()}
     return t
 
 

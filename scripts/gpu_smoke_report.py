@@ -5,20 +5,12 @@ from __future__ import annotations
 
 import argparse
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scripts.nightly.parse import testcase_fields, testcase_properties
-from scripts.nightly.render import _table_cell
+from scripts.nightly.parse import parse_test_xml
+from scripts.nightly.render import _FAIL, _PASS, _table_cell
 from scripts.nightly.window import git_commit
-
-_PASS = "\u2705"
-_FAIL = "\u274c"
-
-
-def parse_test_xml(path: str) -> list[dict]:
-    return [testcase_fields(tc, testcase_properties(tc)) for tc in ET.parse(path).iter("testcase")]
 
 
 def generate_report(results: list[dict], target: str) -> str:

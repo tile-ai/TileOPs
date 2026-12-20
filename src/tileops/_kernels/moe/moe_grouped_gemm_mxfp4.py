@@ -1043,12 +1043,12 @@ def _moe_grouped_gemm_mxfp4_kernel(
 
         @T.prim_func
         def _moe_grouped_gemm_mxfp4_main(
-            A: T.Tensor((*rows_shape, k), a_dtype),  # type: ignore
-            A_scale: T.Tensor((*rows_shape, scale_k), scale_dtype),  # type: ignore
-            B: T.Tensor((num_groups, n, k // 2), "uint8"),  # type: ignore
-            B_scale: T.Tensor((num_groups, n, k // B_SCALE_BLOCK), scale_dtype),  # type: ignore
-            layout: T.Tensor((m,) if metadata_kind == "per_row" else (num_groups,), "int32"),  # type: ignore
-            C: T.Tensor((*rows_shape, n), cd_dtype),  # type: ignore
+            A: T.Tensor((*rows_shape, k), a_dtype),
+            A_scale: T.Tensor((*rows_shape, scale_k), scale_dtype),
+            B: T.Tensor((num_groups, n, k // 2), "uint8"),
+            B_scale: T.Tensor((num_groups, n, k // B_SCALE_BLOCK), scale_dtype),
+            layout: T.Tensor((m,) if metadata_kind == "per_row" else (num_groups,), "int32"),
+            C: T.Tensor((*rows_shape, n), cd_dtype),
         ) -> None:
             with T.Kernel(num_sms, threads=math_threads + WARPGROUP_THREADS) as (pid,):
                 a_shared = T.alloc_shared((num_stages, block_m, block_k), a_dtype)
@@ -1889,12 +1889,12 @@ def _moe_grouped_gemm_mxfp4_shared_decode_kernel(
 
         @T.prim_func
         def _moe_grouped_gemm_mxfp4_shared_decode_main(
-            A: T.Tensor((m, k), "float8_e4m3fn"),  # type: ignore
-            A_scale: T.Tensor((m, scale_k), "uint8"),  # type: ignore
-            B: T.Tensor((num_groups, n, k // 2), "uint8"),  # type: ignore
-            B_scale: T.Tensor((num_groups, n, k // B_SCALE_BLOCK), "uint8"),  # type: ignore
-            layout: T.Tensor((m,) if metadata_kind == "per_row" else (num_groups,), "int32"),  # type: ignore
-            C: T.Tensor((m, n), "bfloat16"),  # type: ignore
+            A: T.Tensor((m, k), "float8_e4m3fn"),
+            A_scale: T.Tensor((m, scale_k), "uint8"),
+            B: T.Tensor((num_groups, n, k // 2), "uint8"),
+            B_scale: T.Tensor((num_groups, n, k // B_SCALE_BLOCK), "uint8"),
+            layout: T.Tensor((m,) if metadata_kind == "per_row" else (num_groups,), "int32"),
+            C: T.Tensor((m, n), "bfloat16"),
         ) -> None:
             with T.Kernel(num_sms, threads=math_threads + producer_threads) as (pid,):
                 a_shared = T.alloc_shared((num_stages, block_m, block_k), "float8_e4m3fn")

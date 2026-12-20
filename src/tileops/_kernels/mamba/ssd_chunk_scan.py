@@ -60,13 +60,13 @@ def _ssd_chunk_scan_fwd_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor((B, S, H, P), dtype),  # type: ignore
-            cb: T.Tensor((B, C, G, Q, Q), dtype),  # type: ignore
-            dA_cumsum: T.Tensor((B, H, C, Q), accum_dtype),  # type: ignore
-            C_mat: T.Tensor((B, S, G, N), dtype),  # type: ignore
-            prev_states: T.Tensor((B, C, H, P, N), accum_dtype),  # type: ignore
-            dt: T.Tensor((B, H, C, Q), dtype),  # type: ignore
-            out: T.Tensor((B, S, H, P), accum_dtype),  # type: ignore
+            x: T.Tensor((B, S, H, P), dtype),
+            cb: T.Tensor((B, C, G, Q, Q), dtype),
+            dA_cumsum: T.Tensor((B, H, C, Q), accum_dtype),
+            C_mat: T.Tensor((B, S, G, N), dtype),
+            prev_states: T.Tensor((B, C, H, P, N), accum_dtype),
+            dt: T.Tensor((B, H, C, Q), dtype),
+            out: T.Tensor((B, S, H, P), accum_dtype),
         ):
             # Grid: (L_tiles × P_tiles, B × C, H).
             with T.Kernel(

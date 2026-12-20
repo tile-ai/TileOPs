@@ -83,8 +83,8 @@ def _softmax_streaming_kernel(M, N, op_kind, dtype, out_dtype, ctas, ctas_per_sm
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            y: T.Tensor[(M, N), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            y: T.Tensor((M, N), out_dtype),
         ):
             with T.Kernel(ctas, threads=threads) as cta:
                 # Held to the registers that leave room for every CTA an SM is given.
@@ -182,7 +182,7 @@ def _held_row(M: int, N: int, dtype: str, out_dtype: str, threads: int, vec: int
     num_warps = threads // WARP_LANES
 
     @T.prim_func
-    def main(x: T.Tensor[(M, N), dtype], y: T.Tensor[(M, N), out_dtype]):
+    def main(x: T.Tensor((M, N), dtype), y: T.Tensor((M, N), out_dtype)):
         with T.Kernel(M, threads=threads) as row:
             tx = T.get_thread_binding()
             held = T.alloc_local((held_n,), dtype)
@@ -263,8 +263,8 @@ def _softmax_kernel_single(M: int, N: int, op_kind: str, dtype: str, out_dtype: 
 
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            y: T.Tensor[(M, N_padded), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            y: T.Tensor((M, N_padded), out_dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 staged = T.alloc_shared((block_m, N_padded if _stages_row else 1), dtype)
@@ -354,10 +354,10 @@ def _softmax_split_finalize_kernel(
     def _func():
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            seg_max: T.Tensor[(M * num_segs,), "float32"],  # noqa: F821
-            seg_sum: T.Tensor[(M * num_segs,), "float32"],  # noqa: F821
-            y: T.Tensor[(M, N), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            seg_max: T.Tensor((M * num_segs,), "float32"),
+            seg_sum: T.Tensor((M * num_segs,), "float32"),
+            y: T.Tensor((M, N), out_dtype),
         ):
             with T.Kernel(num_segs, M, threads=threads) as (pid_s, pid_m):
                 part_max = T.alloc_fragment((1, threads), "float32")
@@ -399,7 +399,7 @@ def _softmax_fused_split_kernel(
     M: int, N: int, op_kind: str, dtype: str, out_dtype: str, seg_n: int, threads: int
 ):
     """Normalize a few long rows in one kernel, reading each row once: a block keeps its segment in
-    registers across a grid barrier (:func:`fused_split_plan` says the grid can take one) and
+    registers across a grid barrier (:meth:`fused_split_threads` says the grid can take one) and
     rescales it by ``exp(seg_max - row_max)``.
 
     A segment of only ``-inf`` holds zeros, so it contributes nothing; an all -inf row still
@@ -412,10 +412,10 @@ def _softmax_fused_split_kernel(
     def _func():
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            seg_max: T.Tensor[(M * num_segs,), "float32"],  # noqa: F821
-            seg_sum: T.Tensor[(M * num_segs,), "float32"],  # noqa: F821
-            y: T.Tensor[(M, N), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            seg_max: T.Tensor((M * num_segs,), "float32"),
+            seg_sum: T.Tensor((M * num_segs,), "float32"),
+            y: T.Tensor((M, N), out_dtype),
         ):
             with T.Kernel(num_segs, M, threads=threads) as (pid_s, pid_m):
                 held = T.alloc_fragment((1, seg_n), "float32")
@@ -512,7 +512,7 @@ class _SoftmaxKernelBase(SoftmaxFamilyKernelBase, SoftmaxFwdInterface):
         return block_m, tile_n
 
     @classmethod
-    def fused_split_threads(cls, call: SoftmaxCall) -> "int | None":
+    def fused_split_threads(cls, call: SoftmaxCall) -> int | None:
         """The thread width a one-kernel split of *call* runs at, or None when it cannot.
 
         A fused split keeps its segment in registers across a grid barrier. Its grid must be
@@ -564,7 +564,7 @@ class SoftmaxSplitKernel(_SoftmaxKernelBase):
     """
 
     @classmethod
-    def refusal(cls, call: SoftmaxCall) -> "str | None":
+    def refusal(cls, call: SoftmaxCall) -> str | None:
         if cls.split_seg_n(call) <= 0:
             return "the row grid fills the device without a split"
         return super().refusal(call)
@@ -629,7 +629,7 @@ class SoftmaxStreamingKernel(_SoftmaxKernelBase):
     """
 
     @classmethod
-    def refusal(cls, call: SoftmaxCall) -> "str | None":
+    def refusal(cls, call: SoftmaxCall) -> str | None:
         if cls.row_plan(call)[1] == 0:
             return "a row fits one tile"
         if cls.split_seg_n(call) != 0:
@@ -680,7 +680,7 @@ class SoftmaxKernel(SoftmaxFamilyRowKernel, _SoftmaxKernelBase):
     """
 
     @classmethod
-    def refusal(cls, call: SoftmaxCall) -> "str | None":
+    def refusal(cls, call: SoftmaxCall) -> str | None:
         if cls.row_plan(call)[1] != 0:
             return "a row does not fit one tile"
         return super().refusal(call)

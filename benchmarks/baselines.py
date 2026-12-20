@@ -32,14 +32,15 @@ __all__ = [
     "FLAGGEMS_TAG",
     "FLASHINFER_TAG",
     "FLA_TAG",
+    "INDUCTOR_INT8_REASON",
     "QUACK_TAG",
     "TILEKERNELS_TAG",
     "TORCH_COMPILE_TAG",
-    "VLLM_GROUPED_TOPK_SIGMOID",
     "VLLM_TAG",
     "backward_of",
     "baseline_module",
     "compiled_reference",
+    "deepgemm_module",
     "deepgemm_op",
     "deepspeed_op",
     "fla_op",
@@ -47,6 +48,8 @@ __all__ = [
     "flaggems_group_norm",
     "flaggems_op",
     "flashinfer_op",
+    "flashinfer_paged_kv",
+    "flashinfer_workspace",
     "optional_baseline",
     "per_axis_values",
     "private_float32_logits",
@@ -66,8 +69,8 @@ FLASHINFER_TAG = "flashinfer"
 FLA_TAG = "fla"
 TILEKERNELS_TAG = "tilekernels"
 VLLM_TAG = "vllm"
-# vLLM's fused grouped_topk scoring_func argument: 1 applies the sigmoid to the logits.
-VLLM_GROUPED_TOPK_SIGMOID = 1
+# Why a torch-compile row of an INT8 quantizer has no ratio.
+INDUCTOR_INT8_REASON = "Inductor lowering does not preserve the reference's exact INT8 codes"
 
 
 def compiled_reference(

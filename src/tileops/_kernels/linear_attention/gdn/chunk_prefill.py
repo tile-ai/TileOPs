@@ -1,7 +1,7 @@
 """Gated DeltaNet (GDN) inference prefill on SM89 through the shared chunk programs."""
 
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.linear_attention.call_spec import GDNFwdInterface
+from tileops._kernels.linear_attention.call_spec import GDNCall, GDNFwdInterface
 from tileops._kernels.linear_attention.chunk_prefill import chunk_refusal, run_chunk_prefill
 from tileops._kernels.linear_attention.gdn.prefill import GDNDensePrefillFwdKernel
 
@@ -10,11 +10,11 @@ class GDNChunkPrefillFwdKernel(Kernel, GDNFwdInterface):
     """Solve each chunk's inverse, prepare its products, then scan the chunks, reading
     ``q``, ``k``, ``v``, ``g`` and ``beta`` packed."""
 
-    supported_archs = [89]
+    supported_archs: list[int] = [89]
     split_output = False
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: GDNCall) -> str | None:
         if call.pooled:
             return "reads and writes the states in batch order; a state pool is not served"
         return (
@@ -58,7 +58,7 @@ class GDNSplitPrefillFwdKernel(GDNChunkPrefillFwdKernel):
     split_output = True
 
     @classmethod
-    def refusal(cls, call):
+    def refusal(cls, call: GDNCall) -> str | None:
         if call.varlen or call.state_v_first or call.dim_k != 128:
             return "uses dense sequences with a key-major 128-wide state"
         # Below 256 chunks the extra output launch can outweigh the shorter walk.

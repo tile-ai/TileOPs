@@ -71,8 +71,8 @@ def _vector_norm_kernel(
     def _func(block_m, threads):
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            out: T.Tensor[(M,), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            out: T.Tensor((M,), out_dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 work = T.alloc_fragment((block_m, N_padded), work_dtype)
@@ -120,8 +120,8 @@ def _vector_norm_kernel_tiled(
     def _func(block_m, threads):
         @T.prim_func
         def main(
-            x: T.Tensor[(M, N), dtype],
-            out: T.Tensor[(M,), out_dtype],
+            x: T.Tensor((M, N), dtype),
+            out: T.Tensor((M,), out_dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 work = T.alloc_fragment((block_m, tile_n), work_dtype)
@@ -179,8 +179,8 @@ def _inf_merge_kernel(A: int, B: int, out_dtype: str, threads: int):
     def _func():
         @T.prim_func
         def main(
-            partials: T.Tensor[(A, B), "float32"],  # noqa: F821
-            out: T.Tensor[(B,), out_dtype],
+            partials: T.Tensor((A, B), "float32"),
+            out: T.Tensor((B,), out_dtype),
         ):
             with T.Kernel(T.ceildiv(B, threads), threads=threads) as pid_b:
                 tx = T.get_thread_binding()

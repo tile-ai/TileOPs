@@ -75,7 +75,7 @@ class _AvgPoolFwdOpBase(_WindowPoolFwdOpBase):
         """
         return self._pool(input)
 
-    def _window_fields(self, ndim: int) -> dict[str, object]:
+    def _window_fields(self) -> dict[str, object]:
         return {
             "ceil_mode": self.ceil_mode,
             "count_include_pad": self.count_include_pad,

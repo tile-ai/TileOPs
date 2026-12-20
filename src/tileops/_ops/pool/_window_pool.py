@@ -16,7 +16,7 @@ class _WindowPoolFwdOpBase(Op):
     ndim: ClassVar[int]
     _call_type: ClassVar[type[CallSpec]]
 
-    def _window_fields(self, ndim: int) -> dict[str, object]:
+    def _window_fields(self) -> dict[str, object]:
         """The call fields beyond the extents, window, stride and padding."""
         raise NotImplementedError
 
@@ -37,7 +37,7 @@ class _WindowPoolFwdOpBase(Op):
                 pad=per_axis_values(self.padding, nd),
                 dtype=input.dtype,
                 device=input.device,
-                **self._window_fields(nd),
+                **self._window_fields(),
             )
 
         return self.kernel_for(interface, call)(input)

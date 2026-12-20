@@ -680,7 +680,7 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
     _RANKED_ROUTES = 64
 
     @classmethod
-    def refusal(cls, call: PrePermuteCall) -> "str | None":
+    def refusal(cls, call: PrePermuteCall) -> str | None:
         return permute_refusal(
             call.layout.selection_key,
             call.input_dtype,

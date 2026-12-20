@@ -43,7 +43,7 @@ def _plan(call: AttentionCall):
 class GQADensePrefillFwdKernel(Kernel, GQADenseFwdInterface):
     """Dense SM89 prefill on the packed varlen prefill programs, one sequence a batch entry."""
 
-    supported_archs = [89]
+    supported_archs: list[int] = [89]
 
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:

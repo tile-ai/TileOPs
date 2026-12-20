@@ -121,10 +121,6 @@ def hc_split_sinkhorn(mixes, hc_scale, hc_base, hc_mult, sinkhorn_iters, eps):
     return pre, 2 * post, comb
 
 
-# The package the runner image installs DeepSeek-V4-Flash's inference/model.py as.
-REFERENCE_MODULE = "deepseek_v4_flash_reference.model"
-
-
 def _load_official() -> types.ModuleType:
     """Import the official ``model.py`` against a ``kernel`` module of this file's torch
     functions. ``rotate_activation`` is replaced too, so ``fast_hadamard_transform`` is not
@@ -132,13 +128,14 @@ def _load_official() -> types.ModuleType:
     # DeepSeek-V4-Flash's inference/model.py, unmodified at the Hugging Face revision the
     # runner image's Dockerfile pins, under the MIT license beside it. Located, not imported:
     # its own import of ``kernel`` must meet the stand-in below.
+    reference_module = "deepseek_v4_flash_reference.model"
     try:
-        found = importlib.util.find_spec(REFERENCE_MODULE)
+        found = importlib.util.find_spec(reference_module)
     except ModuleNotFoundError:
         found = None
     if found is None or found.origin is None:
         raise ModuleNotFoundError(
-            f"{REFERENCE_MODULE} is missing: the runner image installs DeepSeek-V4-Flash's "
+            f"{reference_module} is missing: the runner image installs DeepSeek-V4-Flash's "
             "inference/model.py as that package"
         )
     path = found.origin
