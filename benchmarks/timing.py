@@ -142,14 +142,13 @@ def bench_device() -> torch.device:
     return on_current_index(torch.device(run_device()))
 
 
-def release_cached_blocks() -> None:
-    """Return the cached device blocks to the driver and wait until the device has settled.
+def release_cached_blocks(device: torch.device) -> None:
+    """Return the cached device blocks to the driver and wait until *device* has settled.
 
-    After memory goes back to the driver a CUDA device runs memory-bound kernels slower, for
-    about 2.5 ms a GiB on an H200. The wait is twice that, so that the release falls on no
-    implementation's samples.
+    After memory goes back to the driver a CUDA device runs memory-bound kernels slower for a
+    time that grows with the bytes released. The wait a GiB is twice the measured slow time a
+    GiB, so that the release falls on no implementation's samples.
     """
-    device = bench_device()
     on_cuda = device.type == "cuda"
     held = torch.cuda.memory_reserved(device) if on_cuda else 0
     torch.accelerator.empty_cache()
@@ -348,7 +347,7 @@ def _bench_kernel(
         _bench_meta.timing = "npu-events" if instrument == "msprof" else "events"
         _bench_meta.l2_flush = _L2_FLUSH_OTHER
         samples = _event_samples(_call_raw, n_repeat, lambda i: _reset_and_flush())
-        release_cached_blocks()
+        release_cached_blocks(device)
         return samples
 
     from benchmarks.cold import SmClocks, StreamBlocker
@@ -479,7 +478,7 @@ def _bench_kernel(
         # A call that raised while queued behind the blocker must not leave the stream held.
         blocker.unblock()
 
-    release_cached_blocks()
+    release_cached_blocks(device)
     return samples
 
 
@@ -514,7 +513,7 @@ def _bench_npu(
     samples, _bench_meta.timing, _bench_meta.l2_flush = collect_msprof(
         call_raw, n_repeat, reset, device, count_copies=count_copies
     )
-    release_cached_blocks()
+    release_cached_blocks(device)
     return samples
 
 

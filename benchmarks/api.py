@@ -257,7 +257,7 @@ class Runner:
             return {}
         torch.accelerator.synchronize()
         gc.collect()
-        release_cached_blocks()
+        release_cached_blocks(bench_device())
         results = self._time(plan)
         for name, result in results.items():
             BenchmarkReport.record(

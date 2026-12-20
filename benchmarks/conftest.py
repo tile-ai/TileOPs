@@ -221,4 +221,4 @@ def pytest_runtest_call(item):
         # Drop per-case Python references and the device's cached blocks between benchmarks.
         gc.collect()
         if current_accelerator_type() is not None:
-            timing.release_cached_blocks()
+            timing.release_cached_blocks(timing.bench_device())
