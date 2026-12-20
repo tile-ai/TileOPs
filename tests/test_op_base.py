@@ -584,3 +584,78 @@ class TestOpOutsideTileops:
         op = _ExternalScaleFwdOp(target="no-such-target")
         with pytest.raises(UnknownTargetError, match="no-such-target"):
             op(torch.ones(0))
+
+
+def _authored_members(cls: type) -> set[str]:
+    """The names *cls*'s own source defines or assigns in its class body; members the
+    manifest generates onto the class are not among them."""
+    import ast
+    import inspect
+    import textwrap
+
+    (node,) = ast.parse(textwrap.dedent(inspect.getsource(cls))).body
+    names = set()
+    for statement in node.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(statement.name)
+        elif isinstance(statement, ast.Assign):
+            names.update(t.id for t in statement.targets if isinstance(t, ast.Name))
+        elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+            names.add(statement.target.id)
+    return names
+
+
+def test_an_op_class_overrides_only_what_op_opens_to_subclasses():
+    """No class an op of tileops inherits from replaces a mechanism of the Op base class."""
+    # What the Op class docstring opens to subclasses: the constructor, `forward`, the declared
+    # class attributes and the overridable hooks. This list and that docstring change
+    # together. Every other member Op defines is the base class's mechanism.
+    subclass_members = frozenset(
+        {
+            "__init__",
+            "forward",
+            "kernel_types",
+            "interfaces",
+            "delegate_types",
+            "injected_parameters",
+            "contraction_dtype_from",
+            "dtype",
+            "roof_key",
+            "eval_roofline_read_bytes",
+            "roofline_written_bytes",
+            "roofline_data_terms",
+        }
+    )
+    import importlib
+    import sys
+
+    import tileops
+
+    package = Path(tileops.__file__).resolve().parent
+
+    def in_tree(cls: type) -> bool:
+        # Classes tests define under a made-up `tileops.` module name have no source here.
+        source = getattr(sys.modules.get(cls.__module__), "__file__", None)
+        return source is not None and Path(source).resolve().is_relative_to(package)
+
+    for family in tileops._FAMILIES:
+        importlib.import_module(f"tileops.{family}")
+    pending, ops = [Op], set()
+    while pending:
+        for sub in pending.pop().__subclasses__():
+            if sub not in ops:
+                ops.add(sub)
+                pending.append(sub)
+    ops = {cls for cls in ops if in_tree(cls)}
+    assert len(ops) > 100, "the scan found too few op classes to be looking at the tree"
+
+    mechanism = _authored_members(Op) - subclass_members
+    authors = {
+        base for cls in ops for base in cls.__mro__ if base not in (Op, object) and in_tree(base)
+    }
+    offenders = sorted(
+        f"{base.__module__}.{base.__qualname__}.{name}"
+        for base in authors
+        for name in _authored_members(base) & mechanism
+    )
+    assert not offenders, f"these classes replace Op mechanisms: {offenders}"

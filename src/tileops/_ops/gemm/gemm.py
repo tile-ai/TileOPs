@@ -1,4 +1,3 @@
-import warnings
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -402,15 +401,6 @@ class GEMMW4A16FwdOp(Op):
         """
         self.group_size = group_size
         super().__init__(target=target)
-
-    def request_tune(self) -> None:
-        """Warn and stay out of tuned mode: W4A16 uses its calibrated selector, because
-        generic autotuning cannot time the composite path."""
-        warnings.warn(
-            "GEMMW4A16FwdOp does not support generic autotuning; using the calibrated selector",
-            UserWarning,
-            stacklevel=2,
-        )
 
     def repack(self, packed_weight: torch.Tensor) -> torch.Tensor:
         """Put a row-major packed weight into the order ``forward`` reads.

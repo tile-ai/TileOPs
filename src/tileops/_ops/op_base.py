@@ -248,8 +248,8 @@ class Op(ABC):
     computation in ``forward``; it builds derived attributes and sub-ops after
     ``super().__init__``. It declares ``kernel_types``, ``interfaces``, ``delegate_types`` and
     ``injected_parameters``, and ``contraction_dtype_from`` when its FLOPs are matmul
-    contractions; it may override ``dtype``, ``roof_key()``,
-    ``eval_roofline_read_bytes()`` and ``roofline_data_terms()``. Callers call the op as
+    contractions; it may override ``dtype``, ``roof_key()``, ``eval_roofline_read_bytes()``,
+    ``roofline_written_bytes()`` and ``roofline_data_terms()``. Callers call the op as
     ``op(...)``, never ``forward``. Each member states its contract in its own docstring or
     comment; docs/design/ops-design-reference.md describes the call protocol and the kernel
     caching methods.
