@@ -676,7 +676,8 @@ def _argument_errors(sig: Signature) -> list[str]:
     A tensor is among its members, a `list[Tensor]` stands alone and reads an element-wise
     index, a `default` is a value of the type, no effect sits on a sequence or a union with a
     scalar member, no contents or device declaration sits on a sequence, and no operator slot
-    takes another argument's name.
+    takes another argument's name. Some input places every call: it is required, holds only
+    `Tensor` or only `list[Tensor]`, and declares no `device: cpu`.
     """
     # `Tensor` attribute -> manifest key. A tensor sequence takes neither group; an argument
     # with a scalar member takes no effect.
@@ -707,6 +708,17 @@ def _argument_errors(sig: Signature) -> list[str]:
         ]
         if t.default is not REQUIRED and member_of(t.default, found) in (None, *TENSOR_MEMBERS):
             errors.append(f"{where}: default {t.default!r} is not a value of {t.type!r}")
+    if not any(
+        t.default is REQUIRED
+        and len(t.members) == 1
+        and t.members[0] in TENSOR_MEMBERS
+        and not t.cpu
+        for t in sig.inputs.values()
+    ):
+        errors.append(
+            "no input places the call: an op takes a required `Tensor` or `list[Tensor]` "
+            "input that declares no `device: cpu`"
+        )
     return errors
 
 

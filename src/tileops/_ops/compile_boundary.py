@@ -16,8 +16,8 @@ Assigning a param re-keys its op, so a compiled callable retraces; a param edite
 leaves the key stale, which a compile tracing the op refuses. A state holding a value the
 encoding does not read keys on a per-process identity: never shared, and never re-keyed.
 
-`install_compile_boundary` registers, when an op's entry has a call-time tensor input and no
-composition, one compile-boundary operator per effect branch of the signature
+`install_compile_boundary` registers, when an op's entry has no composition, one
+compile-boundary operator per effect branch of the signature
 `tileops._ops._signature_codegen.install` gave the class.
 """
 
@@ -503,12 +503,12 @@ def _schema_type(cls: type, parameter: inspect.Parameter) -> str:
 
 def install_compile_boundary(cls: type, entry: dict) -> None:
     """Register the compile-boundary operators of `cls`, which :func:`install` gave its
-    entry's methods, when the entry has a call-time tensor input and no composition. Such an
-    op must compile cold with `fullgraph=True`.
+    entry's methods, when the entry has no composition. Such an op must compile cold with
+    `fullgraph=True`.
 
     A class without them names no operator, whatever a base class it inherits names.
     """
-    if not (entry.get("signature") or {}).get("inputs") or entry.get("composition"):
+    if entry.get("composition"):
         cls.compile_op_names = ()
         cls._instance_key_names = ()
         return

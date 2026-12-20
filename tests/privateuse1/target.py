@@ -177,9 +177,7 @@ class _Reference:
         devices = {t.device for t in tensors if t.device.type != "cpu"} or {
             t.device for t in tensors
         }
-        if devices:
-            return next(iter(devices))
-        return torch.device(DEVICE_TYPE, torch.accelerator.current_device_index())
+        return next(iter(devices))
 
 
 def _takes(fn, count: int) -> bool:

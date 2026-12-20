@@ -20,7 +20,7 @@ Design-first, spec-driven documentation for TileOPs. [`src/tileops/manifest/`](.
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [manifest.md](design/manifest.md)                         | `src/tileops/manifest/` spec: signature, workloads, roofline fields, composition.                                                                          |
 | [ops-design.md](design/ops-design.md)                     | Op interface execution guide — how to add a new op.                                                                                                        |
-| [ops-design-reference.md](design/ops-design-reference.md) | Op interface detail reference: interface tables, codegen, naming, protocol.                                                                                |
+| [ops-design-reference.md](design/ops-design-reference.md) | Op interface reference: kernel contracts, family bases, naming, generated code.                                                                            |
 | [op-slot-rules.md](design/op-slot-rules.md)               | Per-slot rules for a T2 op file (S1-S7, S12-S20): rule, example, common mistakes.                                                                          |
 | [roofline.md](design/roofline.md)                         | `src/tileops/manifest/` `roofline` field spec: performance model, authoring, and per-consumer contracts (validator, benchmark, roofline tool, op codegen). |
 

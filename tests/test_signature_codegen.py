@@ -17,7 +17,6 @@ from tileops._ops._signature_codegen import (
 from tileops._ops.compile_boundary import install_compile_boundary
 from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest
 from tileops.manifest._expr import SignatureError
-from workloads.device import run_device, run_device_available
 
 pytestmark = pytest.mark.smoke
 
@@ -586,16 +585,7 @@ def test_shape_inference_binds_dtype_indices_from_the_dtypes_passed():
         op._infer_output_shapes((4,))
 
 
-def test_an_entry_with_a_call_time_input_and_no_composition_has_a_compile_boundary():
-    source = {
-        "forall": {"T": "DType[float16]"},
-        "params": {"n": {"type": "int"}},
-        "outputs": {"y": {"dtype": "T", "shape": "[n]"}},
-    }
-    # `boundary=True` leaves the composition out, so only the missing input decides here.
-    assert (
-        _probe("ProbeSourceFwdOp", source, lambda self: None, boundary=True).compile_op_names == ()
-    )
+def test_an_entry_without_a_composition_has_a_compile_boundary():
     assert _probe("ProbeComposedFwdOp", _SILU, lambda self, x: None).compile_op_names == ()
     leaf = _probe("ProbeLeafFwdOp", _SILU, lambda self, x: None, boundary=True)
     assert leaf.compile_op_names == ("tileops::probe_leaf_fwd",)
@@ -665,6 +655,26 @@ def test_a_traced_first_call_binds_the_target_and_passes_its_execution_arguments
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     op(torch.zeros(3, 8, dtype=torch.float16), flag=True)
     assert op.serving_target == "acme" and flags == [True]
+
+
+def test_a_traced_call_no_tensor_places_is_refused_after_a_placed_one(monkeypatch):
+    """A bound instance still places each traced call, and a `device: cpu` tensor beside an
+    empty sequence places nothing."""
+    signature = {
+        "forall": {"S": "Seq[Shape]", "T": "DType[float16]", "M": "Dim", "U": "DType[int32]"},
+        "inputs": {
+            "xs": {"type": "list[Tensor]", "dtype": "T", "shape": "[*S]"},
+            "lengths": {"dtype": "U", "shape": "[M]", "device": "cpu"},
+        },
+        "outputs": {"y": {"dtype": "T", "shape": "[len(S)]"}},
+    }
+    op = _probe("ProbeTracedPlacingFwdOp", signature, lambda self, xs, lengths: None)()
+    # The branch a call takes while Dynamo traces it, on an op without a compile boundary.
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    lengths = torch.zeros(2, dtype=torch.int32)
+    op([torch.zeros(2, dtype=torch.float16)], lengths)
+    with pytest.raises(ValueError, match="no tensor that places it"):
+        op([], lengths)
 
 
 def test_a_meta_call_holds_no_metadata_values():
@@ -902,30 +912,16 @@ def test_a_repeated_call_returns_an_absent_nullable_output_absent(emit):
         assert (y is not None) == emit
 
 
-@pytest.mark.skipif(
-    not run_device_available() or torch.device(run_device()).type == "cpu",
-    reason="needs a device besides the CPU",
-)
-def test_a_repeat_places_a_call_without_device_bearing_inputs_on_the_current_device(monkeypatch):
-    import tileops._ops._signature_codegen as codegen
-
+def test_a_call_no_tensor_places_is_refused():
+    """A `device: cpu` tensor does not place a call, so a call holding only one has no device."""
     signature = {
         "forall": {"M": "Dim", "T": "DType[int32]"},
         "inputs": {"lengths": {"dtype": "T", "shape": "[M]", "device": "cpu"}},
         "outputs": {"y": {"dtype": "T", "shape": "[M]"}},
     }
-    op = _probe(
-        "ProbeCurrentDeviceRepeatFwdOp",
-        signature,
-        lambda self, lengths: lengths.to(codegen.current_device(), copy=True),
-        boundary=True,
-    )()
-    lengths = torch.zeros(3, dtype=torch.int32)
-    monkeypatch.setattr(codegen, "current_device", lambda: torch.device("cpu"))
-    assert op(lengths).device.type == "cpu"
-    device = torch.empty(0, device=run_device()).device
-    monkeypatch.setattr(codegen, "current_device", lambda: device)
-    assert op(lengths).device == device
+    op = _probe("ProbeUnplacedFwdOp", signature, lambda self, lengths: lengths)()
+    with pytest.raises(ValueError, match="no tensor that places it"):
+        op(torch.zeros(3, dtype=torch.int32))
 
 
 def test_a_list_param_edited_in_place_is_checked_on_the_next_call():
@@ -1147,14 +1143,18 @@ def test_check_rejects_a_sequence_element_by_element(parts, message):
 
 def test_an_empty_sequence_cannot_solve_what_only_it_names():
     signature = {
-        "forall": {"S": "Seq[Shape]", "T": "DType[float16]"},
-        "inputs": {"xs": {"dtype": "T", "shape": "[*S]", "type": "list[Tensor]"}},
+        "forall": {"S": "Seq[Shape]", "T": "DType[float16]", "U": "DType[float32]"},
+        "inputs": {
+            "xs": {"dtype": "T", "shape": "[*S]", "type": "list[Tensor]"},
+            "w": {"dtype": "U", "shape": "[2]"},
+        },
         "outputs": {"y": {"dtype": "T", "shape": "[len(S)]"}},
     }
-    op = _probe("ProbeEmptyFwdOp", signature, lambda self, xs: None)()
+    op = _probe("ProbeEmptyFwdOp", signature, lambda self, xs, w: None)()
     op._construction_indices = op._check_construction()
+    w = torch.zeros(2, dtype=torch.float32)
     with pytest.raises(ValueError, match="xs is empty: T cannot be solved from it"):
-        type(op)._signature.check(op, {"xs": []})
+        type(op)._signature.check(op, {"xs": [], "w": w})
 
 
 _ROWS = _ENTRIES["ConcatRowsFwdOp"]["signature"]
@@ -1382,40 +1382,56 @@ def test_two_sequences_reading_one_element_wise_dtype_agree_on_it():
 
 def test_an_empty_sequence_leaves_a_shared_dtype_to_another_sequence():
     signature = {
-        "forall": {"A": "Seq[Shape]", "B": "Seq[Shape]", "T": "DType[float16 | float32]"},
+        "forall": {
+            "A": "Seq[Shape]",
+            "B": "Seq[Shape]",
+            "T": "DType[float16 | float32]",
+            "U": "DType[int32]",
+        },
         "inputs": {
             "xs": {"type": "list[Tensor]", "dtype": "T", "shape": "[*A]"},
             "ys": {"type": "list[Tensor]", "dtype": "T", "shape": "[*B]"},
+            "w": {"dtype": "U", "shape": "[2]"},
         },
         "outputs": {"n": {"dtype": "T", "shape": "[len(A) + len(B)]"}},
     }
-    op = _probe("ProbeSharedDtypeFwdOp", signature, lambda self, xs, ys: None)()
+    op = _probe("ProbeSharedDtypeFwdOp", signature, lambda self, xs, ys, w: None)()
     op._construction_indices = op._check_construction()
-    call = type(op)._signature.check(op, {"xs": [], "ys": [torch.zeros(2, dtype=torch.float16)]})
+    w = torch.zeros(2, dtype=torch.int32)
+    call = type(op)._signature.check(
+        op, {"xs": [], "ys": [torch.zeros(2, dtype=torch.float16)], "w": w}
+    )
     assert call.indices["T"] == "float16"
     with pytest.raises(ValueError, match="xs and ys are empty: T cannot be solved from it"):
-        type(op)._signature.check(op, {"xs": [], "ys": []})
+        type(op)._signature.check(op, {"xs": [], "ys": [], "w": w})
 
 
 def test_an_empty_sequence_leaves_a_shared_dimension_to_another_sequence():
     signature = {
-        "forall": {"N": "Dim", "A": "Seq[Shape]", "B": "Seq[Shape]", "T": "DType[float16]"},
+        "forall": {
+            "N": "Dim",
+            "A": "Seq[Shape]",
+            "B": "Seq[Shape]",
+            "T": "DType[float16]",
+            "U": "DType[int32]",
+        },
         "inputs": {
             "xs": {"type": "list[Tensor]", "dtype": "T", "shape": "[N, *A]"},
             "ys": {"type": "list[Tensor]", "dtype": "T", "shape": "[N, *B]"},
+            "w": {"dtype": "U", "shape": "[2]"},
         },
         "outputs": {"n": {"dtype": "T", "shape": "[N]"}},
     }
-    op = _probe("ProbeSharedDimFwdOp", signature, lambda self, xs, ys: None)()
+    op = _probe("ProbeSharedDimFwdOp", signature, lambda self, xs, ys, w: None)()
     op._construction_indices = op._check_construction()
-    y = torch.zeros(3, 4, dtype=torch.float16)
-    call = type(op)._signature.check(op, {"xs": [], "ys": [y]})
+    y, w = torch.zeros(3, 4, dtype=torch.float16), torch.zeros(2, dtype=torch.int32)
+    call = type(op)._signature.check(op, {"xs": [], "ys": [y], "w": w})
     assert call.indices["N"] == 3
     # The sequence that solved the index is no index of the call.
     assert "ys" not in call.indices
     assert not any(isinstance(v, torch.Tensor) for v in call.indices.values())
     with pytest.raises(ValueError, match="xs and ys are empty"):
-        type(op)._signature.check(op, {"xs": [], "ys": []})
+        type(op)._signature.check(op, {"xs": [], "ys": [], "w": w})
 
 
 @pytest.mark.parametrize(

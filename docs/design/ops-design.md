@@ -137,7 +137,7 @@ The entries are the backend-neutral view, one per identity, whoever built it; `i
 | Compiled programs                                | Kernel generation | A configuration is published |
 | Launch, output and trace properties of a program | Program           | The program is replaced      |
 
-The specialization is everything the checks read: each tensor slot's layout, dtype, device and presence, the type of each call-time scalar, the params, execution arguments, and the current device of a call no input places. Assigning a configuration publishes it, and so does a tuning that succeeds; a failed tuning publishes nothing. A plan holds no tensor of any call. Plans and programs are held in bounded caches, oldest out first; an evicted specialization is resolved again on its next call. Why: a decision held past its dependencies answers wrong once one changes, and one held by a shorter-lived owner is resolved again for nothing.
+The specialization is everything the checks read: each tensor slot's layout, dtype, device and presence, the type of each call-time scalar, the params and execution arguments. Assigning a configuration publishes it, and so does a tuning that succeeds; a failed tuning publishes nothing. A plan holds no tensor of any call. Plans and programs are held in bounded caches, oldest out first; an evicted specialization is resolved again on its next call. Why: a decision held past its dependencies answers wrong once one changes, and one held by a shorter-lived owner is resolved again for nothing.
 
 **A plan reuses decisions, never observations.** Every call observes the dispatcher state and its specialization, and a call the dispatcher would do more for than run the body goes through the registered operator. Storage relationships, enabled content checks, caller buffers, alignment, tensors and stream are read from the call itself, and one launch runs on one generation.
 
@@ -322,14 +322,14 @@ from tileops._ops.reduction import ExampleCumsumFwdOp
 
 This playbook covers exactly the 16 slots above; S17–S19 are generated, not written. The following are **not** produced by the scaffold — each needs separate treatment:
 
-- **Family-specific protocol variables and hooks.** `_op_kind`, and the hooks of [Optional Hooks (Appendix)](ops-design-reference.md#optional-hooks-appendix) (reduction). Kernel-dispatch-convention-dependent; cannot be mechanically derived from the manifest. See [Family-Base Protocol (Appendix)](ops-design-reference.md#base-class-protocol).
+- **Family-specific protocol variables and hooks.** They follow the family's kernel dispatch convention, which the manifest does not state. See [Family Bases](ops-design-reference.md#family-bases).
 - **Family-base (T1) subclassing.** See [Family-Base Refactoring](#family-base-refactoring).
 - **Kernel implementations themselves.** The playbook's scope is the Op (host) layer. See [Implementing a Kernel](#implementing-a-kernel) for the kernel-side interface surface.
 - **The cold `fullgraph=True` compile test.** The boundary itself is generated (Step 5); its test is registered by hand. See [Compile Dispatch Boundary](#compile-dispatch-boundary).
 
 ## Implementing a Kernel
 
-Kernel implementation is not covered by this playbook. The device-side interface a scaffolded Op depends on — the kernel interface's `forward` and the classmethod `entry_for`, and the optional `kernel` / `default_config` / `autotune_configs` / `supported_archs` — is specified in [Kernel base class attributes](ops-design-reference.md#base-class-protocol).
+Kernel implementation is not covered by this playbook. The device-side interface a scaffolded Op depends on — the kernel interface's `forward` and the classmethod `entry_for`, and the optional `kernel` / `default_config` / `autotune_configs` / `supported_archs` — is specified in [`kernel_base.py`](../../src/tileops/_kernels/kernel_base.py).
 
 ## Compile Dispatch Boundary
 
@@ -339,7 +339,7 @@ Contract for every op registered for `fullgraph=True` compilation while resolvin
 
 **Decisions.**
 
-- The manifest entry decides the boundary: a class whose entry has a call-time tensor input and no composition gets its operators when the class is defined, and its `compile_op_names` is non-empty exactly then, which the validator checks. Every such implemented op must pass a cold `fullgraph=True` compile; the registered compile tests are the evidence, and their set equals the implemented entries that have a boundary.
+- The manifest entry decides the boundary: a class whose entry has no composition gets its operators when the class is defined, and its `compile_op_names` is non-empty exactly then, which the validator checks. Every such implemented op must pass a cold `fullgraph=True` compile; the registered compile tests are the evidence, and their set equals the implemented entries that have a boundary.
 - The operators are generated from the manifest entry, one `torch.library.custom_op` per effect branch ([manifest.md § Effects](manifest.md#effects)), so no op writes registration code and a schema cannot drift from its entry. The operator is what makes the graph node this op's, and it stays the same node when a target serves the op.
 - `forward` is the op's computation for every op, and a subclass writes nothing else to call it. `__call__` enters the generated `_call_boundary`, which runs the [executor](#call-protocol) directly for a plain eager call and otherwise calls the operator of the call's effect branch, whose eager body runs the executor. The executor runs `forward` on the in-tree kernels or the target's kernel. The operator's fake comes from the signature.
 - An op's operators write exactly the inputs the manifest marks `mutated`, because they are generated from it.
@@ -349,14 +349,13 @@ Contract for every op registered for `fullgraph=True` compilation while resolvin
 
 ## Family-Base Refactoring
 
-The scaffold emits T2 (L1-direct) ops only; once a family accumulates 2-3 ops sharing an identical `forward()` flow, a separate family-specific refactoring, outside this playbook, extracts an L2 base and rewrites the concrete ops as T1 thin wrappers — see [Development Path](ops-design-reference.md#development-path) for when to extract and [Adding a New Family Base](ops-design-reference.md#adding-a-new-family-base) for the process. Family bases MUST NOT normalize genuine per-op behavior differences.
+The scaffold emits T2 (L1-direct) ops only; once a family accumulates 2-3 ops sharing an identical `forward()` flow, a separate family-specific refactoring, outside this playbook, extracts an L2 base and rewrites the concrete ops as T1 thin wrappers; [Family Bases](ops-design-reference.md#family-bases) states when. Family bases MUST NOT normalize genuine per-op behavior differences.
 
 ## Further Reference
 
 - [Slot Rules](op-slot-rules.md) — full Rule / Derivation / Example / Common mistakes per slot
-- [Codegen Details](ops-design-reference.md#codegen) — calling conventions, consistency enforcement
-- [Base Class Protocol](ops-design-reference.md#base-class-protocol) — `Op` and `Kernel` base class attributes
+- [Base Classes](ops-design-reference.md#base-classes) — what `Op` and `Kernel` guarantee
 - [Naming Conventions](ops-design-reference.md#naming-conventions) — class / `kernel_types` key / builder function rules
-- [Parameter Design](ops-design-reference.md#parameter-design) — construction time versus call time
+- [Generated Code](ops-design-reference.md#generated-code) — what the generated checks offer readers that run no op
 - [manifest.md](manifest.md) — manifest entry structure, signature, workloads, call semantics
 - [roofline.md](roofline.md) — roofline formula syntax, codegen, evaluator surface boundary

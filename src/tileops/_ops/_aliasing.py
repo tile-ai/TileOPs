@@ -258,7 +258,7 @@ class ResultCheck:
             if (
                 result.shape == shape
                 and result.dtype is dtype
-                and (self.device is None or result.device == self.device)
+                and result.device == self.device
                 and (not contiguous or result.is_contiguous())
                 and self._apart(slot, result, inputs)
             ):
@@ -340,7 +340,7 @@ class ResultCheck:
                     require(same, f"{name}: {slot} has shape {tuple(got)}")
             if item.dtype is not dtype:
                 raise CheckError(f"{name}: {slot} has dtype {item.dtype}")
-            if self.device is not None and item.device != self.device:
+            if item.device != self.device:
                 raise CheckError(f"{name}: {slot} is not on the call device")
             if contiguous and not item.is_contiguous():
                 raise CheckError(f"{name}: {slot} must be contiguous")

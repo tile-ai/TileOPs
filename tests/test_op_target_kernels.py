@@ -511,19 +511,6 @@ def test_a_replacement_kernel_runs_on_the_devices_it_declares():
     assert torch.equal(op(x, weight), torch.full_like(x, 7))
 
 
-def test_a_call_with_no_tensor_leaves_the_question_open():
-    """Nothing was probed, so nothing is remembered: the next call decides."""
-    recorder = _Recorder()
-    _register(recorder.build_kernel)
-    op = RMSNormFwdOp(normalized_shape=NORMALIZED_SHAPE)
-
-    op._bind_target(None)
-    assert op._target_builder is not None and op._serving_target is None
-
-    op(*_inputs())
-    assert op._serving_target == "acme", "the first call with a tensor decides"
-
-
 def test_a_build_that_fails_pins_nothing():
     """The builder's exception reaches the caller unchanged, a TypeError included, and the
     next call resolves again rather than being stuck on a target that could not."""
@@ -613,7 +600,7 @@ def test_a_kernel_a_call_built_after_an_unbinding_serves_only_its_own_builder():
     assert torch.equal(op(x, weight), torch.full_like(x, 1))
 
     op._reset_binding()
-    op._run_on_target(first, (x, weight), {}, None, None, x.device)
+    op._run_on_target(first, (x, weight), {}, x.device)
     registry.BUILDERS[("RMSNormFwdOp", "acme")] = second
     assert torch.equal(op(x, weight), torch.full_like(x, 2))
 
@@ -629,7 +616,7 @@ def test_a_builder_returning_no_kernel_is_named_though_no_binding_is_in_place():
     x, weight = _inputs()
     assert op._serving_target is None
     with pytest.raises(OpNotAvailableError, match="not_a_kernel"):
-        op._run_on_target(not_a_kernel, (x, weight), {}, None, None, x.device)
+        op._run_on_target(not_a_kernel, (x, weight), {}, x.device)
 
 
 def test_params_are_this_ops_manifest_params_and_not_an_inherited_set():

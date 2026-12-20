@@ -271,6 +271,7 @@ A finite-valued parameter with fields is an ADT, defined once in `types.yaml` an
 
 - A tensor that must be contiguous declares `contiguous: true`. [stability.md](../stability.md) states which calls with non-contiguous inputs are supported.
 - A tensor that must live on the CPU declares `device: cpu`.
+- Every op takes a required input of type `Tensor` or `list[Tensor]` that declares no `device: cpu`, so a call's tensors place it ([Call Semantics](#call-semantics)).
 
 ## Effects
 
@@ -285,7 +286,7 @@ An op without effect declarations reads its inputs and allocates its outputs. Ef
 
 ## Workloads
 
-Workloads prioritize representative LLM scenarios within the CI runtime budget. The default sizes are LLaMA-family: hidden ∈ {4096, 5120, 8192}, intermediate ∈ {10240, 11008, 14336, 20480, 28672}, seq_len ∈ {2048, 4096}. An entry's rows cover its dtype domain and at least three shapes, one of them not a power of two where the op supports it.
+Workloads prioritize representative LLM scenarios within the CI runtime budget. An entry's rows cover its dtype domain and at least three shapes, one of them not a power of two where the op supports it.
 
 ### Rows
 
@@ -358,7 +359,7 @@ A call has two phases.
 **Device.**
 
 - Tensors marked `device: cpu` stay on the CPU and take no part in choosing the call device. Every element of a tensor sequence takes part.
-- The call device is that of the other call-time tensors, which must agree. Without such tensors it is the current CUDA device.
+- The call device is that of the other call-time tensors, which must agree. A call with no such tensor, such as one passing only empty sequences, is rejected.
 - `out` and outputs are checked or allocated on the call device.
 - Workload instantiation places tensors by the same rule.
 
@@ -384,7 +385,7 @@ The checks:
 1. `let` dependencies are acyclic.
 1. Every expression is in the language and every primitive is built in.
 1. Every generator result, on every workload row, unifies with its declaration; every `requires` meets its contract on every discriminant point.
-1. An entry with a call-time tensor input and no composition gives its class a compile boundary, and such an op must pass a cold `fullgraph=True` compile. An implemented class names compile-boundary operators in `compile_op_names` exactly when its entry calls for a boundary. The entry is the source, never the test registry.
+1. An entry with no composition gives its class a compile boundary, and such an op must pass a cold `fullgraph=True` compile. An implemented class names compile-boundary operators in `compile_op_names` exactly when its entry calls for a boundary. The entry is the source, never the test registry.
 1. Every workload row instantiates.
 1. For every effect branch, the operator schema, aliases and roofline read/write counts agree.
 
@@ -392,8 +393,7 @@ The checks:
 - Code-dependent checks are skipped for `spec-only` entries ([Layer Boundaries](#layer-boundaries)).
 - CI checks the whole manifest: preflight validates static contracts, and nightly requires every registered reference API to resolve in the runner image.
 - Parsing is per field: an unreadable field is reported and skipped only by the checks that read it.
-- Diagnostics are a contract: the CLI, the diagnostic text and order, and the error/advisory classification change only through a deliberate, recorded change.
-- Diagnostic output does not depend on hash order: every set entering a diagnostic is sorted, unknown keys by `repr`.
+- Diagnostics are a contract: the CLI, the diagnostic text and order, and the error/advisory classification change only through a deliberate, recorded change. The output is deterministic, independent of hash order.
 - Each fixed section's legal keys are defined in one place; a key a fixed section does not define is an error.
 - Importing an op class without an entry succeeds, and the class gets no generated methods. A manifest file that cannot be read or parsed raises at import, naming the file.
 - Importing an op does not check entry contents; strict checking belongs to the validator alone.
