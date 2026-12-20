@@ -46,7 +46,7 @@ The generated signature check is the only dtype gate, and every eager call is he
 | Hot-path op     | A real model's hot path calls it, and it matches or beats the best existing kernel on that model's shapes.                                                                                      |
 | Independent API | It follows an external public API, and no other public op covers the same semantics.                                                                                                            |
 
-**Any other op is not public.** An op whose input and output schemas equal another op's, differing only in a semantic mode, is that op's construction parameter ([Variants](#variants)). An op only one composite calls becomes that composite's kernel once the composite selects kernels itself; while the composite calls ops, the sub-op owns the traced node and stays public. A non-basic op that no model hot path calls and no external API defines is removed. Why: every public op is an API kept across releases, with its own tests, benchmarks and docs.
+**Any other op is folded into another op or removed.** An op whose input and output schemas equal another op's, differing only in a semantic mode, becomes that op's construction parameter ([Variants](#variants)). A non-basic op that no model hot path calls and no external API defines is removed. An op only one composite calls becomes that composite's kernel once the composite selects kernels itself; until then it owns the traced node and stays public. Why: every public op is an API kept across releases, with its own tests, benchmarks and docs.
 
 **A new hot-path op names the model hot path it serves and shows that it matches or beats the best existing kernel there.**
 
