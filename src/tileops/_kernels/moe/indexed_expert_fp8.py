@@ -84,7 +84,9 @@ def _gate_up_kernel(experts: int, top_k: int, ffn: int, k: int, limit: float, ep
                 T.clear(up)
                 for kk in T.Pipelined(scale_k, num_stages=num_stages):
                     k0 = kk * block
-                    T.copy(x[0:1, k0 : k0 + block], row[0:1, :])
+                    # The whole tile, so that the row rides the ring's asynchronous copies as
+                    # the weights do: the rows past the token's are outside ``x`` and load zeros.
+                    T.copy(x[0:_ROW_TILE, k0 : k0 + block], row)
                     T.copy(weight[expert, n0 : n0 + block, k0 : k0 + block], gate_w)
                     T.copy(weight[expert, ffn + n0 : ffn + n0 + block, k0 : k0 + block], up_w)
                     T.copy(x_scale[0:1, kk : kk + 1], row_s)
