@@ -1,6 +1,6 @@
 # Op Interface Design
 
-What an Op's interface rests on, then the step-by-step playbook for scaffolding one from a manifest entry, then the contract an op takes on when it declares itself compilable. Per-slot rules are authoritative in [`ops-design-reference.md`](ops-design-reference.md); this file states the decisions those rules follow from.
+What an Op's interface rests on, then the step-by-step playbook for scaffolding one from a manifest entry, then the compile boundary the manifest entry gives an op. Per-slot rules are authoritative in [`op-slot-rules.md`](op-slot-rules.md); this file states the decisions those rules follow from.
 
 ## Concepts
 
@@ -16,25 +16,39 @@ Op                          ← L1: thin base, shared by all ops
 
 - **L1 (`Op`):** shared host-side plumbing (construction through `Op.__init__`, the steps of a call, target selection, get-or-build entry caching, kernel enumeration, tuning requests) plus the methods generated from the manifest signature: the construction and call checks, `_infer_output_shapes`, `eval_roofline` and the compile boundary.
 - **L2 (`FamilyBase`):** per-family shared `forward()` pipeline (one per family). **Not produced by this playbook** — see [Family-Base Refactoring](#family-base-refactoring).
-- **L3 (`ConcreteOp`):** this playbook's target. New ops start by inheriting L1 directly (T2 shape); see [Family-Base Refactoring](#family-base-refactoring) for when a family graduates to L2.
+- **L3 (`ConcreteOp`):** this playbook's target. A new op inherits L1 directly (T2 shape).
 
 ### Execution timing
 
 **Do it at the first moment all required information is known, do it once, cache the result.** What an op knows at construction is its `signature.params`; every index the call's tensors carry is solved per call.
 
-**Shape is not a constructor parameter when the tensors carry it.** Only `signature.params` belongs in `__init__`, plus the code-owned execution-policy parameters of [manifest.md table 7](manifest.md#t-policy). A dimension declared nowhere is not construction information: it arrives with the call, and taking it twice lets an instance disagree with the tensors it is handed. What the kernel is compiled for goes in the memory key instead, so a second shape builds a second kernel.
+**Shape is not a constructor parameter when the tensors carry it.** Only `signature.params` belongs in `__init__`, plus the code-owned execution-policy parameters of [manifest.md table 7](manifest.md#t-policy). A dimension declared nowhere is not construction information: it arrives with the call, and taking it twice lets an instance disagree with the tensors it is handed. What the kernel is compiled for goes in the call spec instead, so a second shape builds a second kernel.
 
 **Dtype is not a constructor parameter when the inputs determine it.** An op reads it from the input tensors in `forward()`: a caller who passes fp16 tensors gets the fp16 kernel without having said so twice, and an op can no longer be constructed in a state that disagrees with the tensors it is about to be handed.
 
 **An output dtype is a dtype expression of the signature** — a `DType` index solved from the inputs, a constant, a dtype primitive, or a dtype parameter the caller passes at construction ([manifest.md](manifest.md#dtypes)).
 
-The kernel is dtype-specialized, so this makes kernel construction uniformly deferred to the first `forward()` — for fixed-rank and arbitrary-rank ops alike — keyed by every input that selects a specialization, dtype among them. `Op.__init__` installs the implementations: resolving the kernel *class* needs no tensor. It also needs no device, and must not ask for one — see [Kernel selection](#kernel-selection).
+The kernel is dtype-specialized, so this makes kernel construction uniformly deferred to the first `forward()` — for fixed-rank and arbitrary-rank ops alike — keyed by every input that selects a specialization, dtype among them. `Op.__init__` installs the implementations: resolving the kernel *class* needs no tensor and no device ([Kernel selection](#kernel-selection)).
 
-The generated signature check is the only dtype gate, and every eager call is held to it: validity depends on the tensors passed, and an op has no constructed dtype to compare them against. A call repeating a specialization reuses its verdict through the op's plan, since the check reads nothing the specialization does not fix ([Call protocol](#call-protocol)). An op without a compile boundary runs no check while traced (see [Compile Dispatch Boundary](#compile-dispatch-boundary)). Roofline timing and formula semantics are in [roofline.md](roofline.md); see [Parameter Design](ops-design-reference.md#parameter-design) for fixed-rank vs arbitrary-rank details and [Codegen Details](ops-design-reference.md#codegen) for calling conventions.
+The generated signature check is the only dtype gate, and every eager call is held to it: validity depends on the tensors passed, and an op has no constructed dtype to compare them against. A call repeating a specialization reuses its verdict through the op's plan, since the check reads nothing the specialization does not fix ([Call protocol](#call-protocol)). An op without a compile boundary runs no check while traced (see [Compile Dispatch Boundary](#compile-dispatch-boundary)).
 
 ### Variants
 
 **A different input schema, different math or a different output schema is a separate class** (`RoPEFwdOp` and `YaRNFwdOp`; `MaxPool2dFwdOp` and `MaxPool2dIndicesFwdOp`; `GQADenseFwdOp` and `GQADenseWithLSEFwdOp`). Why: the manifest fixes an op's outputs. **A semantic mode with the same schemas is a construction parameter** (GELU's `approximate`, an activation's `inplace`). **An argument that is a scalar in one form and a tensor in another is one argument of a union type**, and the member it holds selects the kernel (`ClampFwdOp`'s `min: Number | Tensor | None`).
+
+### Admission
+
+**A public op is a basic op, a hot-path op or an independent API.**
+
+| Kind            | Admitted when                                                                                                                                                                                   |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Basic op        | It is an independent op every operator library provides: elementwise, reduction, scan, pool, conv, fft, norm, and quantization or dequantization at each granularity. It needs no model caller. |
+| Hot-path op     | A real model's hot path calls it, and it matches or beats the best existing kernel on that model's shapes.                                                                                      |
+| Independent API | It follows an external public API, and no other public op covers the same semantics.                                                                                                            |
+
+**Any other op is folded into another op or removed.** An op whose input and output schemas equal another op's, differing only in a semantic mode, becomes that op's construction parameter ([Variants](#variants)). A non-basic op that no model hot path calls and no external API defines is removed. An op only one composite calls becomes that composite's kernel once the composite selects kernels itself; until then it owns the traced node and stays public. Why: every public op is an API kept across releases, with its own tests, benchmarks and docs.
+
+**A new hot-path op names the model hot path it serves and shows that it matches or beats the best existing kernel there.**
 
 ### Shared semantics
 
@@ -53,7 +67,7 @@ The generated signature check is the only dtype gate, and every eager call is he
 
 **An implementation is a kernel class that inherits an interface, registered under a key.** It is one complete algorithm; tile sizes, split counts and fusion among fixed stages are its plan, and a shape-selected change of decomposition or data flow is another implementation. Why: it is the unit a backend replaces and selection chooses.
 
-**A call spec holds the immutable facts of one call.** It holds no `tune`, priority or device fact (`arch`, `sm_count`, `calibration`, `smem_budget`); device facts derive from its device on a miss. A construction parameter that decides which implementation serves the call travels in the call spec, and every op installs all of its `kernel_types`. Why: equal call specs denote one call, so one resolved entry serves every recurrence, and `refusal` is the one place that selects a key.
+**A call spec holds the immutable facts of one call.** Its equality covers no `tune`, priority or device fact, such as `arch` or `sm_count`; device facts are read from its device on a miss. A construction parameter that decides which implementation serves the call travels in the call spec, and every op installs all of its `kernel_types`. Why: equal call specs denote one call, so one resolved entry serves every recurrence, and `refusal` is the one place that selects a key.
 
 **Availability filters before selection.** An implementation is available where its `devices` and `supported_archs` allow. Why: where a kernel runs is a fact of the implementation, not of the calls it serves.
 
@@ -69,7 +83,7 @@ The generated signature check is the only dtype gate, and every eager call is he
 
 **Adding a kernel takes two hooks.** Register the implementation, then state `refusal`, adding `preferred_over` only where it overlaps another non-general implementation. Undeclared, an implementation is available on the CUDA devices of every architecture, serves every call and has no precedence. Why: a single-implementation op only inherits its interface.
 
-Choosing the interface sits above selection, dtype specialization beside it. See [S13](op-slot-rules.md#slot-s13).
+Choosing the interface sits above selection, dtype specialization beside it. See [S14](op-slot-rules.md#slot-s14).
 
 ### Target boundary
 
@@ -79,13 +93,11 @@ Choosing the interface sits above selection, dtype specialization beside it. See
 
 **The call device is decided once.** The generated check places the call. Selection reads that device's facts; the build and tuning run with it current, for an in-tree entry and a target alike. Why: a build may compile or allocate for the current device, and the kernel is keyed by the device it was built for.
 
-**The op layer guarantees a target the manifest, aligned call tensors and written tensors that overlap no tensor their entry does not list and none whose shape and strides show it overlapping itself, and nothing more.** The generated checks run before the target is called. Every tensor is on the call device except those declaring `device: cpu`, every tensor declaring `contiguous: true` is contiguous, and the call, a caller-supplied output buffer included, meets the signature.
+**The op layer guarantees a target the manifest, aligned call tensors and written tensors that overlap no tensor their entry does not list and none whose shape and strides show it overlapping itself, and nothing more.** The generated checks run before the target is called. Every tensor is on the call device except those declaring `device: cpu`, every input the call does not write is contiguous, and the call, a caller-supplied output buffer included, meets the signature.
 
 **A traced op is one graph node whichever target serves it.** An op on the [compile boundary](#compile-dispatch-boundary) chooses between the in-tree kernels and a target inside its operator.
 
 **A composite needs no builder of its own.** An op that builds no kernel of its own runs its composition when the target registers no builder for it; each sub-op, given the composite's `target`, settles on a target itself.
-
-**An op with no call-time tensor input is placed by the call-device rule** of [manifest.md § Call Semantics](manifest.md#call-semantics).
 
 ### Kernel caching and enumeration
 
@@ -156,19 +168,20 @@ Provides:
   - ExampleCumsumFwdOp: y = cumsum(x, dim=-1)
 """
 
-from typing import ClassVar, Mapping
+from collections.abc import Mapping
+from typing import ClassVar
 
 import torch
 
-from tileops.backend import Target
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.reduction.call_spec import (
     ExampleCumsumCall,
     ExampleCumsumFwdInterface,
 )
 from tileops._kernels.reduction.example_cumsum import ExampleCumsumKernel
-from tileops.manifest.primitives import normalize_axis
 from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.manifest.primitives import normalize_axis
 ```
 
 **Validation.** Every concrete-Kernel import matches one `kernel_types` value verbatim, and every kernel interface one `interfaces` value. The `Kernel` and `KernelInterface` base imports and the `tileops._ops.op_base` import are fixed.
@@ -213,7 +226,8 @@ def __init__(
 
     Args:
         dim: Reduction dimension (default -1).
-        target: Backend target to serve this op, or None to decide from the input device.
+        target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the
+            in-tree kernels, or ``None`` to decide from the input device.
     """
     self.dim = dim
     super().__init__(target=target)
@@ -227,7 +241,7 @@ def __init__(
 
 **Input.** `signature.inputs`; the kernels and kernel interfaces of Step 1.
 
-**Arguments with several members.** An input's `default` is its default in `forward`, and the member it holds is read from the call rather than settled at construction, so one instance serves every way of calling the op. Where the member changes what gets built, it belongs in the kernel cache key alongside the shapes. A call-time scalar's value stays out of the plan key; a kernel that binds the value into its program builds one program per value.
+**Arguments with several members.** An input's `default` is its default in `forward`, and the member it holds is read from the call rather than settled at construction, so one instance serves every way of calling the op. Where the member changes what gets built, it belongs in the call spec alongside the shapes. A call-time scalar's value stays out of the plan key; a kernel that binds the value into its program builds one program per value.
 
 **Output.**
 
@@ -240,10 +254,12 @@ def __init__(
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # The generated signature checks have run: dtype, shape, dim range.
         dim = normalize_axis(self.dim, x.ndim)
-        x = x.contiguous()          # handed over as the manifest declares it
+        x = x.contiguous()  # handed over as the manifest declares it
         kernel = self.kernel_for(
             "example_cumsum_fwd",
-            lambda: ExampleCumsumCall(device=x.device, shape=tuple(x.shape), dim=dim, dtype=x.dtype),
+            lambda: ExampleCumsumCall(
+                device=x.device, shape=tuple(x.shape), dim=dim, dtype=x.dtype
+            ),
         )
         return kernel(x)
 ```
@@ -304,16 +320,16 @@ from tileops._ops.reduction import ExampleCumsumFwdOp
 
 ## Out of Scope
 
-This playbook emits exactly the 16 slots above. The following are **not** produced by the scaffold — each needs separate treatment:
+This playbook covers exactly the 16 slots above; S17–S19 are generated, not written. The following are **not** produced by the scaffold — each needs separate treatment:
 
 - **Family-specific protocol variables and hooks.** `_op_kind`, and the hooks of [Optional Hooks (Appendix)](ops-design-reference.md#optional-hooks-appendix) (reduction). Kernel-dispatch-convention-dependent; cannot be mechanically derived from the manifest. See [Family-Base Protocol (Appendix)](ops-design-reference.md#base-class-protocol).
 - **Family-base (T1) subclassing.** See [Family-Base Refactoring](#family-base-refactoring).
 - **Kernel implementations themselves.** The playbook's scope is the Op (host) layer. See [Implementing a Kernel](#implementing-a-kernel) for the kernel-side interface surface.
-- **Compile dispatch boundary and its cold `fullgraph=True` compile test.** See [Compile Dispatch Boundary](#compile-dispatch-boundary).
+- **The cold `fullgraph=True` compile test.** The boundary itself is generated (Step 5); its test is registered by hand. See [Compile Dispatch Boundary](#compile-dispatch-boundary).
 
 ## Implementing a Kernel
 
-Kernel implementation is not covered by this playbook. The device-side interface a scaffolded Op depends on — the kernel interface's `forward` and the classmethod `entry_for`, required `kernel`, optional `default_config` / `autotune_configs` / `supported_archs` — is specified in [Kernel base class attributes](ops-design-reference.md#base-class-protocol).
+Kernel implementation is not covered by this playbook. The device-side interface a scaffolded Op depends on — the kernel interface's `forward` and the classmethod `entry_for`, and the optional `kernel` / `default_config` / `autotune_configs` / `supported_archs` — is specified in [Kernel base class attributes](ops-design-reference.md#base-class-protocol).
 
 ## Compile Dispatch Boundary
 
@@ -326,10 +342,10 @@ Contract for every op registered for `fullgraph=True` compilation while resolvin
 - The manifest entry decides the boundary: a class whose entry has a call-time tensor input and no composition gets its operators when the class is defined, and its `compile_op_names` is non-empty exactly then, which the validator checks. Every such implemented op must pass a cold `fullgraph=True` compile; the registered compile tests are the evidence, and their set equals the implemented entries that have a boundary.
 - The operators are generated from the manifest entry, one `torch.library.custom_op` per effect branch ([manifest.md § Effects](manifest.md#effects)), so no op writes registration code and a schema cannot drift from its entry. The operator is what makes the graph node this op's, and it stays the same node when a target serves the op.
 - `forward` is the op's computation for every op, and a subclass writes nothing else to call it. `__call__` enters the generated `_call_boundary`, which runs the [executor](#call-protocol) directly for a plain eager call and otherwise calls the operator of the call's effect branch, whose eager body runs the executor. The executor runs `forward` on the in-tree kernels or the target's kernel. The operator's fake comes from the signature.
-- An op's operators write exactly the inputs the manifest marks `mutated`; the validator holds them equal.
+- An op's operators write exactly the inputs the manifest marks `mutated`, because they are generated from it.
 - The operator's name is derived from the family and the class; an op does not choose it.
 - The boundary covers forward-only compilation. No operator carries an autograd formula, so a backward op's operator refuses an input that tracks history; a caller that needs to backpropagate wires its own `torch.autograd.Function` around the forward and backward ops.
-- An op with no call-time tensor input has no node to own, and a composite's sub-ops own theirs; neither has a boundary. Eager, `__call__` runs the same executor around `forward` for them; traced, it runs no check and calls the serving target's kernel or `forward`. The invariant still applies to them.
+- A composite's sub-ops own their nodes, so the composite has no boundary. Eager, `__call__` runs the same executor around `forward`; traced, it runs no check and calls the serving target's kernel or `forward`. The invariant still applies to it.
 
 ## Family-Base Refactoring
 

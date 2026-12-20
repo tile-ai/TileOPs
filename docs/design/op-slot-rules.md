@@ -15,7 +15,7 @@ rules emit against live in [`ops-design-reference.md`](./ops-design-reference.md
   semantics from manifest `ref_api` and `signature`.
 - **Example.**
   ```python
-  """Cumulative sum operator (L2 Op layer).
+  """Cumulative sum operator (host-side Op layer).
 
   Provides:
     - ExampleCumsumFwdOp: y = cumsum(x, dim=-1)
