@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from benchmarks.timing import _capture_bench_meta, bench_kernel
+from benchmarks.timing import _capture_bench_meta, bench_kernel, release_cached_blocks
 from tileops._utils.cupti import (
     AttributionError,
     OffThreadLaunchError,
@@ -859,3 +859,19 @@ def test_a_clock_is_read_only_from_two_written_records():
 
 def _raise_attribution(*_args, **_kwargs):
     raise AttributionError("forced")
+
+
+def test_releasing_cached_blocks_waits_by_the_bytes_released_on_cuda_only(monkeypatch):
+    from benchmarks import timing
+
+    reserved = iter([3 * 2**30, 2**30])
+    waits = []
+    monkeypatch.setattr(torch.accelerator, "memory_reserved", lambda device: next(reserved, 0))
+    monkeypatch.setattr(timing, "current_accelerator_type", lambda: "cuda")
+    monkeypatch.setattr(torch.accelerator, "empty_cache", lambda: None)
+    monkeypatch.setattr(time, "sleep", waits.append)
+
+    release_cached_blocks(torch.device("cuda:1"))
+    release_cached_blocks(torch.device("cpu"))
+
+    assert waits == [pytest.approx(0.01)]

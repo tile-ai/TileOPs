@@ -38,6 +38,7 @@ import contextlib
 import logging
 import sys
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -51,7 +52,7 @@ from tileops._utils.cupti import (
     l2_flush_buffer,
     reset_persisting_l2_cache,
 )
-from tileops._utils.device import device_context, on_current_index
+from tileops._utils.device import current_accelerator_type, device_context, on_current_index
 from workloads.device import run_device
 
 _logger = logging.getLogger("tileops.bench")
@@ -139,6 +140,21 @@ def _sample_spread_ms(samples: list[float]) -> tuple[float, float] | tuple[None,
 def bench_device() -> torch.device:
     """The device this run times on: ``--tileops-device``, with its index filled in."""
     return on_current_index(torch.device(run_device()))
+
+
+def release_cached_blocks(device: torch.device) -> None:
+    """Return the cached device blocks to the driver and wait until *device* has settled.
+
+    After memory goes back to the driver a CUDA device runs memory-bound kernels slower for a
+    time that grows with the bytes released. The wait a GiB is twice the measured slow time a
+    GiB, so that the release falls on no implementation's samples.
+    """
+    # A CUDA device named on a host whose accelerator is another has no memory to read.
+    on_cuda = device.type == "cuda" == current_accelerator_type()
+    held = torch.accelerator.memory_reserved(device) if on_cuda else 0
+    torch.accelerator.empty_cache()
+    if on_cuda:
+        time.sleep((held - torch.accelerator.memory_reserved(device)) / 2**30 * 0.005)
 
 
 def _instrument_for(device: torch.device) -> str:
@@ -332,7 +348,7 @@ def _bench_kernel(
         _bench_meta.timing = "npu-events" if instrument == "msprof" else "events"
         _bench_meta.l2_flush = _L2_FLUSH_OTHER
         samples = _event_samples(_call_raw, n_repeat, lambda i: _reset_and_flush())
-        torch.accelerator.empty_cache()
+        release_cached_blocks(device)
         return samples
 
     from benchmarks.cold import SmClocks, StreamBlocker
@@ -463,7 +479,7 @@ def _bench_kernel(
         # A call that raised while queued behind the blocker must not leave the stream held.
         blocker.unblock()
 
-    torch.accelerator.empty_cache()
+    release_cached_blocks(device)
     return samples
 
 
@@ -498,7 +514,7 @@ def _bench_npu(
     samples, _bench_meta.timing, _bench_meta.l2_flush = collect_msprof(
         call_raw, n_repeat, reset, device, count_copies=count_copies
     )
-    torch.accelerator.empty_cache()
+    release_cached_blocks(device)
     return samples
 
 
