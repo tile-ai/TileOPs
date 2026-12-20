@@ -827,6 +827,10 @@ _COS_SIN_CASES = (
         marks=_FULL,
         id="interleaved-partial-offset",
     ),
+    # Tiled past the resident threads, with a tail block.
+    pytest.param(
+        _dense(2, 4095, 33, 128, 64), {"T": "bfloat16", **_F32_TABLES}, marks=_FULL, id="tiled"
+    ),
     # Decode: one token per sequence, each at its own offset.
     pytest.param(
         _dense(6, 1, 4, 128, 64, P=64, some=["seqlen_offsets"]),
@@ -1127,14 +1131,13 @@ def test_rope_cos_sin_kernel_int_offset_at_its_extremes_reads_the_end_rows(extre
     assert result.checked_outputs
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
     "D, Rh",
     [
         # Token order: the 1332 units of 37 tokens fill 52 threads of the last block.
-        pytest.param(72, 36, id="token-order"),
+        pytest.param(72, 36, marks=_SMOKE, id="token-order"),
         # One head of 16 tokens a block: the last blocks hold 11 positions past the sequence.
-        pytest.param(128, 64, id="tiled"),
+        pytest.param(128, 64, marks=_FULL, id="tiled"),
     ],
 )
 def test_rope_cos_sin_in_place_leaves_the_memory_past_x_untouched(D, Rh) -> None:

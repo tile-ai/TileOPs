@@ -11,9 +11,7 @@ from abc import abstractmethod
 import tilelang
 import tilelang.language as T
 import torch
-from tvm import DataType
 
-from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import (
@@ -23,7 +21,6 @@ from tileops._kernels.constants import (
 )
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.rope_positions import _rotate_pair
-from tileops._kernels.streaming_load import load16_evict_last
 
 __all__ = [
     "RoPECosSinCall",
@@ -127,9 +124,8 @@ def _rope_cos_sin_kernel(
     column strides are 1, otherwise ``vec`` is 1; where ``contiguous`` the strides follow from
     ``heads``, ``head_dim`` and the token count; where ``in_table`` every row the call names lies
     in the tables, which no clamp then checks. Offsets, sizes and strides are *index* integers.
-    In place, ``y`` is ``x`` and the copied columns are not touched. Where ``tiled`` (dense, one
-    head a thread, whole tokens' units a block), a block takes one head of consecutive tokens,
-    heads fastest across blocks.
+    In place, ``y`` is ``x`` and the copied columns are not touched. Where ``tiled``, a block
+    takes one head of consecutive tokens.
 
     A unit is ``vec`` columns of the rotary low half and the ``vec`` facing them in the high half
     (NeoX, or the adjacent pairs inside each vector, interleaved), or one ``vec``-column vector
@@ -146,19 +142,8 @@ def _rope_cos_sin_kernel(
 
     # TileLang proves no flat-index access in bounds, and its inserted check would split every
     # vector; `item < units` guards each thread of a grid that exceeds the units.
-    @tilelang.jit(
-        pass_configs={tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True},
-        compile_flags=csrc_include("streaming_load.h"),
-    )
+    @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True})
     def kernel(threads, per_thread):
-        cos_lanes = VECTOR_ACCESS_BYTES * 8 // DataType(cos_dtype).bits
-        sin_lanes = VECTOR_ACCESS_BYTES * 8 // DataType(sin_dtype).bits
-        retained = (
-            tiled
-            and vec % cos_lanes == 0
-            and vec % sin_lanes == 0
-            and not (interleaved and not adjacent)
-        )
         rows = T.dynamic("rows", index)
         span = T.dynamic("span", index)
         out_span = T.dynamic("out_span", index)
@@ -348,22 +333,6 @@ def _rope_cos_sin_kernel(
                                     sn[half * (vec // 2) + j] = sin_table[
                                         row, (half * rotary_half + slot * vec) // 2 + j
                                     ]
-                        elif retained:
-                            # Every head and sequence reads the row again: evict-last keeps it in L2.
-                            for part in T.unroll(vec // cos_lanes):
-                                load16_evict_last(
-                                    cs,
-                                    part * cos_lanes,
-                                    cos_table,
-                                    (row, slot * vec + part * cos_lanes),
-                                )
-                            for part in T.unroll(vec // sin_lanes):
-                                load16_evict_last(
-                                    sn,
-                                    part * sin_lanes,
-                                    sin_table,
-                                    (row, slot * vec + part * sin_lanes),
-                                )
                         else:
                             for j in T.vectorized(vec):
                                 cs[j] = cos_table[row, slot * vec + j]
@@ -589,8 +558,7 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         wide = 2 * units <= resident or (full and units > resident)
         # Strides known at compile time shorten a one-head thread's address arithmetic.
         contiguous = wide and x.is_contiguous()
-        # One head of consecutive tokens a block makes a warp's access one run of whole 128-byte
-        # lines; it needs halves and heads of whole lines and a block of whole tokens' units.
+        # A block of one head's consecutive tokens reads whole 128-byte lines in one run.
         threads = self.config["threads"]
         line = 128
         tiled = (
@@ -604,7 +572,7 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         )
         # A dense call whose int offset puts rows 0 .. S - 1 + offset inside the tables needs no
         # clamp. Dropping it, and int32 offsets below, pay within one wave, where one thread's
-        # chain is the kernel, and in a tiled program, where they cost a resident block a SM.
+        # chain is the kernel, and in a tiled program.
         in_table = (
             (units <= resident or tiled)
             and not packed
