@@ -118,6 +118,9 @@ class _Calibration:
     The fit minimizes mean ``log(busy / fastest busy)`` over all :func:`_enumerate`
     candidates under ``softmax(-log score / tau)``, with ``tensor_core_tflops`` and the
     basic factor fixed. A new structure fits only its own constants.
+
+    ``hide_flops_per_byte`` and ``load_flops_per_byte`` are fitted to measurement: the most
+    FLOPs per hidden store byte, and the fewest per operand byte, at which ping-pong 128 wins.
     """
 
     l1_tbps: float
@@ -128,6 +131,8 @@ class _Calibration:
     structure_factor: tuple
     tiny_m: _TinyMCalibration
     stream: _StreamCalibration
+    hide_flops_per_byte: float
+    load_flops_per_byte: float
 
 
 def _calibration(calibration: str | None) -> _Calibration | None:
@@ -163,6 +168,8 @@ def _calibration(calibration: str | None) -> _Calibration | None:
                 dram_tbps=5.04,
             ),
             stream=_StreamCalibration(cta_gbps=15.9, dram_tbps=1.96),
+            hide_flops_per_byte=4857.0,
+            load_flops_per_byte=340.0,
         ),
     }
     return calibrations.get(calibration)
@@ -852,7 +859,23 @@ def _best_config_cached(
             coop2_cols = _mixed_busiest(m, n, cfg["block_n"], *narrow, sm_count)
             block_n, block_k, stage_n, epi_bufs = 128, 64, 16, 2
             clock_loss = 1.08
-            if _mixed_busiest(m, n, block_n, 0, 0, 0, sm_count) * clock_loss < coop2_cols:
+            group_size_m = _group_size_m(m, n, k, block_n, l2_bytes)
+            cols = _mixed_busiest(m, n, block_n, 0, 0, 0, sm_count)
+            rows = math.ceil(m / 128)
+            flops = 2 * m * n * k
+            hides = (
+                # A one-wave coop2 grid exposes every tile's store; ping-pong's second wave
+                # hides the first wave's, a full wave of 128-wide tiles.
+                rows * math.ceil(n / cfg["block_n"]) <= sm_count < rows * math.ceil(n / block_n)
+                and cols <= coop2_cols
+                # The hidden stores outlast what the 128-wide tiles cost.
+                and sm_count * 128 * block_n * out_bytes * cal.hide_flops_per_byte > flops
+                # The hidden stores share HBM with the operand loads.
+                and (m + n) * k * 2 * cal.load_flops_per_byte <= flops
+                # One raster for both grids, so L2 reuse is the same.
+                and group_size_m == cfg["group_size_m"]
+            )
+            if cols * clock_loss < coop2_cols or hides:
                 # 16-column chunks double-buffered keep the store queue short behind the
                 # deepest ring that fits beside both consumers' staging buffers.
                 staging = 2 * epi_bufs * 128 * stage_n * out_bytes
@@ -863,7 +886,7 @@ def _best_config_cached(
                     "num_stages": _ring_budget(staging, block_n) // ((128 + block_n) * block_k * 2),
                     "stage_n": stage_n,
                     "epi_bufs": epi_bufs,
-                    "group_size_m": _group_size_m(m, n, k, block_n, l2_bytes),
+                    "group_size_m": group_size_m,
                 }
         return cfg
     if best.structure == "coop2_swap":
