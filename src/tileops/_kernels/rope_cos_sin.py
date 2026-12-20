@@ -11,7 +11,9 @@ from abc import abstractmethod
 import tilelang
 import tilelang.language as T
 import torch
+from tvm import DataType
 
+from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import (
@@ -21,6 +23,7 @@ from tileops._kernels.constants import (
 )
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.rope_positions import _rotate_pair
+from tileops._kernels.streaming_load import load16_evict_last
 
 __all__ = [
     "RoPECosSinCall",
@@ -113,6 +116,7 @@ def _rope_cos_sin_kernel(
     contiguous: bool,
     in_table: bool,
     index: str,
+    tiled: bool,
 ) -> object:
     """The rotation of ``x`` into ``y``, both flat views of ``vec``-element vectors addressed at
     runtime strides.
@@ -123,7 +127,9 @@ def _rope_cos_sin_kernel(
     column strides are 1, otherwise ``vec`` is 1; where ``contiguous`` the strides follow from
     ``heads``, ``head_dim`` and the token count; where ``in_table`` every row the call names lies
     in the tables, which no clamp then checks. Offsets, sizes and strides are *index* integers.
-    In place, ``y`` is ``x`` and the copied columns are not touched.
+    In place, ``y`` is ``x`` and the copied columns are not touched. Where ``tiled`` (dense, one
+    head a thread, whole tokens' units a block), a block takes one head of consecutive tokens,
+    heads fastest across blocks.
 
     A unit is ``vec`` columns of the rotary low half and the ``vec`` facing them in the high half
     (NeoX, or the adjacent pairs inside each vector, interleaved), or one ``vec``-column vector
@@ -140,8 +146,19 @@ def _rope_cos_sin_kernel(
 
     # TileLang proves no flat-index access in bounds, and its inserted check would split every
     # vector; `item < units` guards each thread of a grid that exceeds the units.
-    @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True})
+    @tilelang.jit(
+        pass_configs={tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True},
+        compile_flags=csrc_include("streaming_load.h"),
+    )
     def kernel(threads, per_thread):
+        cos_lanes = VECTOR_ACCESS_BYTES * 8 // DataType(cos_dtype).bits
+        sin_lanes = VECTOR_ACCESS_BYTES * 8 // DataType(sin_dtype).bits
+        retained = (
+            tiled
+            and vec % cos_lanes == 0
+            and vec % sin_lanes == 0
+            and not (interleaved and not adjacent)
+        )
         rows = T.dynamic("rows", index)
         span = T.dynamic("span", index)
         out_span = T.dynamic("out_span", index)
@@ -185,8 +202,11 @@ def _rope_cos_sin_kernel(
         @T.macro
         def rotate(x, y, cos_table, sin_table, cu_seqlens, offsets, offset, tokens, z_extent, q):
             # Packed, one grid row; dense, a grid row a sequence.
+            tile = threads // head_units
             with T.Kernel(
-                T.Cast("int32", T.ceildiv(tokens * token_items, threads)),
+                heads * T.Cast("int32", T.ceildiv(tokens, tile))
+                if tiled
+                else T.Cast("int32", T.ceildiv(tokens * token_items, threads)),
                 1 if seqlens_dtype is not None else T.Cast("int32", z_extent),
                 threads=threads,
             ) as (bx, by):
@@ -222,12 +242,18 @@ def _rope_cos_sin_kernel(
                 # past the units loads the last unit and stores nothing, so its loads wait on no
                 # check; programs of several heads a thread keep the check ahead of the loads.
                 exact = per_thread == 1 and token_items % threads == 0
-                clamped = per_thread == 1 and not exact
-                at = T.min(item, units - 1) if clamped else item
-                token = at // token_items
-                group = T.Cast("int32", at % token_items) // head_units
-                slot = T.Cast("int32", at % token_items) % head_units
-                if exact or clamped or item < units:
+                clamped = per_thread == 1 and not exact and not tiled
+                if tiled:
+                    # A thread past the sequence loads and stores nothing.
+                    token = T.Cast(index, bx // heads) * tile + T.get_thread_binding() // head_units
+                    group = bx % heads
+                    slot = T.get_thread_binding() % head_units
+                else:
+                    at = T.min(item, units - 1) if clamped else item
+                    token = at // token_items
+                    group = T.Cast("int32", at % token_items) // head_units
+                    slot = T.Cast("int32", at % token_items) % head_units
+                if token < tokens if tiled else (exact or clamped or item < units):
                     # Packed x has no sequence stride, so its address needs no search.
                     if seqlens_dtype is not None:
                         x_token = token * qs
@@ -322,6 +348,22 @@ def _rope_cos_sin_kernel(
                                     sn[half * (vec // 2) + j] = sin_table[
                                         row, (half * rotary_half + slot * vec) // 2 + j
                                     ]
+                        elif retained:
+                            # Every head and sequence reads the row again: evict-last keeps it in L2.
+                            for part in T.unroll(vec // cos_lanes):
+                                load16_evict_last(
+                                    cs,
+                                    part * cos_lanes,
+                                    cos_table,
+                                    (row, slot * vec + part * cos_lanes),
+                                )
+                            for part in T.unroll(vec // sin_lanes):
+                                load16_evict_last(
+                                    sn,
+                                    part * sin_lanes,
+                                    sin_table,
+                                    (row, slot * vec + part * sin_lanes),
+                                )
                         else:
                             for j in T.vectorized(vec):
                                 cs[j] = cos_table[row, slot * vec + j]
@@ -547,10 +589,24 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         wide = 2 * units <= resident or (full and units > resident)
         # Strides known at compile time shorten a one-head thread's address arithmetic.
         contiguous = wide and x.is_contiguous()
+        # One head of consecutive tokens a block makes a warp's access one run of whole 128-byte
+        # lines; it needs halves and heads of whole lines and a block of whole tokens' units.
+        threads = self.config["threads"]
+        line = 128
+        tiled = (
+            contiguous
+            and not packed
+            and call.heads > 1
+            and call.rotary_half * x.element_size() % line == 0
+            and call.head_dim * x.element_size() % line == 0
+            and threads % head_units == 0
+            and x.shape[1] >= threads // head_units
+        )
         # A dense call whose int offset puts rows 0 .. S - 1 + offset inside the tables needs no
-        # clamp; dropping it pays only within one wave, where one thread's chain is the kernel.
+        # clamp. Dropping it, and int32 offsets below, pay within one wave, where one thread's
+        # chain is the kernel, and in a tiled program, where they cost a resident block a SM.
         in_table = (
-            units <= resident
+            (units <= resident or tiled)
             and not packed
             and not isinstance(seqlen_offsets, torch.Tensor)
             and seqlen_offsets >= 0
@@ -562,13 +618,15 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         # held below the table's length, then stays below 2**31 as well; packed rows sum in int64.
         sizes = (_flat(x).numel(), _flat(y).numel(), cos.numel(), sin.numel())
         narrow = (
-            units <= resident
+            (units <= resident or tiled)
             and contiguous
             and max(*sizes, units + self.config["threads"]) < 2**31
             and (packed or x.shape[1] + cos.shape[0] <= 2**31)
         )
         index = "int32" if narrow else "int64"
-        program = self.program(self._compile, vec, unit_columns, wide, contiguous, in_table, index)
+        program = self.program(
+            self._compile, vec, unit_columns, wide, contiguous, in_table, index, tiled
+        )
         launch_tokens = x.shape[0] if packed else x.shape[1]
         # The offsets are a tensor argument, or an int scalar after the tensors.
         offsets_tensor = isinstance(seqlen_offsets, torch.Tensor)
@@ -614,10 +672,12 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         contiguous: bool,
         in_table: bool,
         index: str,
+        tiled: bool,
     ):
         """The program ``forward`` launches for *vec*-wide vectors, compiled from *cfg*;
         *wide* gives each thread one head, *contiguous* derives its strides from the call,
-        *in_table* drops the clamp of the table row and *index* types its element offsets."""
+        *in_table* drops the clamp of the table row, *index* types its element offsets and *tiled*
+        gives a block one head of consecutive tokens."""
         call = self.call
         kernel = _rope_cos_sin_kernel(
             call.heads,
@@ -635,5 +695,6 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
             contiguous,
             in_table,
             index,
+            tiled,
         )
         return kernel(cfg["threads"], 1 if wide else cfg["heads"])

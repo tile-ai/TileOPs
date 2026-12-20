@@ -1128,15 +1128,24 @@ def test_rope_cos_sin_kernel_int_offset_at_its_extremes_reads_the_end_rows(extre
 
 
 @pytest.mark.smoke
-def test_rope_cos_sin_in_place_leaves_the_memory_past_x_untouched() -> None:
-    """The 1332 units of 37 tokens fill 52 threads of the last block; its other threads touch
-    nothing, here the part of the buffer past x."""
-    row = _dense(1, 37, 4, 72, 36, inplace=True)
+@pytest.mark.parametrize(
+    "D, Rh",
+    [
+        # Token order: the 1332 units of 37 tokens fill 52 threads of the last block.
+        pytest.param(72, 36, id="token-order"),
+        # One head of 16 tokens a block: the last blocks hold 11 positions past the sequence.
+        pytest.param(128, 64, id="tiled"),
+    ],
+)
+def test_rope_cos_sin_in_place_leaves_the_memory_past_x_untouched(D, Rh) -> None:
+    """The threads of the last blocks past x's 37 tokens touch nothing, here the part of the
+    buffer past x."""
+    row = _dense(1, 37, 4, D, Rh, inplace=True)
     call = manifest_call("RoPECosSinFwdOp", {"T": "bfloat16", **_F32_TABLES}, **row)
     workload = RoPECosSinCall(call)
     x, cos, sin, cu_seqlens, seqlen_offsets = workload.gen_inputs()
     op = RoPECosSinFwdOp(**workload.arguments())
-    buffer = torch.randn(x.numel() + 128 * 4 * 72, dtype=x.dtype, device=x.device)
+    buffer = torch.randn(x.numel() + 128 * 4 * D, dtype=x.dtype, device=x.device)
     head = buffer[: x.numel()].view(x.shape)
     rest = buffer[x.numel() :].clone()
     assert op(head, cos, sin, cu_seqlens, seqlen_offsets) is head
