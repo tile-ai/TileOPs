@@ -10,8 +10,8 @@ from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 
-# Five queries with twelve heads each fit the 64 rows of one warpgroup.
-_QUERIES = 5
+# Two consumer warpgroups share the same KV tile across 120 of their 128 rows.
+_QUERIES = 10
 # Both programs use one counter per four-key block, up to 4096 keys.
 _BLOCKS = 1024
 
@@ -54,7 +54,7 @@ def _tiled_prefill_kernel(block_n: int, num_stages: int):
     def build():
         tokens = T.dynamic("tokens")
         groups = T.dynamic("groups")
-        rows, dim, heads = 64, 256, 12
+        rows, dim, heads = 128, 256, 12
         dtype, fp = "bfloat16", "float32"
         scale = LOG2E / 16
 
@@ -66,7 +66,9 @@ def _tiled_prefill_kernel(block_n: int, num_stages: int):
             counts: T.Tensor([groups, 2, _QUERIES, _BLOCKS], "int16"),
             O: T.Tensor([tokens, 24, dim], dtype),
         ):
-            with T.Kernel(groups, 2, threads=128) as (ix, h):
+            with T.Kernel(groups, 2, threads=256) as (ix, h):
+                T.assume(tokens <= 4 * _BLOCKS)
+                T.assume(groups <= (4 * _BLOCKS + _QUERIES - 1) // _QUERIES)
                 # Schedule the longest causal prefixes first.
                 g = groups - 1 - ix
                 start = g * _QUERIES
@@ -89,17 +91,22 @@ def _tiled_prefill_kernel(block_n: int, num_stages: int):
                 alpha = T.alloc_fragment([rows], fp)
                 denom = T.alloc_fragment([rows], fp)
                 sums = T.alloc_fragment([rows], fp)
-                for i, d in T.Parallel(rows, dim):
-                    query = start + i // heads
-                    qs[i, d] = T.if_then_else(
-                        (i < _QUERIES * heads) & (query < tokens),
-                        Q[query, h * heads + i % heads, d],
-                        T.cast(0, dtype),
+                # Copy each token's contiguous heads together for vectorized loads.
+                for r in T.unroll(_QUERIES):
+                    T.copy(
+                        Q[start + r, h * heads : (h + 1) * heads, :],
+                        qs[r * heads : (r + 1) * heads, :],
+                        disable_tma=True,
                     )
-                T.copy(counts[g, h, :, :], hist)
+                for i, d in T.Parallel(rows - _QUERIES * heads, dim):
+                    qs[i + _QUERIES * heads, d] = T.cast(0, dtype)
+                for qi, bj in T.Parallel(_QUERIES, _BLOCKS):
+                    hist[qi, bj] = counts[g, h, qi, bj]
                 T.clear(out)
                 T.clear(denom)
-                T.fill(maximum, -T.infinity(fp))
+                # Below any finite FP32 dot product scaled by log2(e)/16. A finite
+                # initial maximum keeps fully masked tiles from subtracting -inf from itself.
+                T.fill(maximum, -1.0e38)
                 for t in T.Pipelined(
                     T.ceildiv(T.min(start + _QUERIES, tokens), block_n), num_stages=num_stages
                 ):
@@ -124,19 +131,12 @@ def _tiled_prefill_kernel(block_n: int, num_stages: int):
                     T.copy(maximum, previous)
                     T.reduce_max(scores, maximum, dim=1, clear=False)
                     for i in T.Parallel(rows):
-                        # The first selected key may be several tiles into the prefix.
-                        alpha[i] = T.if_then_else(
-                            maximum[i] == -T.infinity(fp), 0.0, T.exp2(previous[i] - maximum[i])
-                        )
+                        alpha[i] = T.exp2(previous[i] - maximum[i])
                     for i, j in T.Parallel(rows, block_n):
                         # Count repeated slots in both the denominator and the value sum.
                         r = T.min(i // heads, _QUERIES - 1)
                         copies = T.cast(hist[r, (t * block_n + j) // 4], fp)
-                        scores[i, j] = T.if_then_else(
-                            scores[i, j] == -T.infinity(fp),
-                            0.0,
-                            copies * T.exp2(scores[i, j] - maximum[i]),
-                        )
+                        scores[i, j] = copies * T.exp2(scores[i, j] - maximum[i])
                     T.reduce_sum(scores, sums, dim=1)
                     for i in T.Parallel(rows):
                         denom[i] = denom[i] * alpha[i] + sums[i]
@@ -157,7 +157,7 @@ def _tiled_prefill_kernel(block_n: int, num_stages: int):
 
 
 class NSAFwdVarlenTiledKernel(Kernel, NSAFwdInterface):
-    """Read contiguous KV tiles once for five queries with independent selections."""
+    """Read contiguous KV tiles once for ten queries with independent selections."""
 
     supported_archs: list[int] = [90]
 
