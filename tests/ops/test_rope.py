@@ -888,6 +888,27 @@ _COS_SIN_CASES = (
         marks=_FULL,
         id="many-units-one-head",
     ),
+    # Dense tiles of 8 tokens x 2 heads of several head tiles with int32 offsets, the last tile
+    # 1 token deep; a sequence of 5 tokens takes tiles of 4 tokens x 4 heads; tiles of 8 tokens
+    # x 4 heads of two heads a thread in place, the last tile 7 positions past the sequence.
+    pytest.param(
+        _dense(1, 4097, 32, 128, 64),
+        {"T": "bfloat16", "C": "bfloat16", "Cs": "bfloat16"},
+        marks=_FULL,
+        id="tiled",
+    ),
+    pytest.param(
+        _dense(2, 5, 8, 128, 64),
+        {"T": "bfloat16", **_F32_TABLES},
+        marks=_FULL,
+        id="tiled-short-sequences",
+    ),
+    pytest.param(
+        _dense(1, 8193, 8, 36, 16, inplace=True),
+        {"T": "bfloat16", **_F32_TABLES},
+        marks=_FULL,
+        id="tiled-two-heads-a-thread",
+    ),
     # A warp searches its token's sequence together where its 32 units are one token's: 8 heads
     # of 8 units make 32 or 64 units a token. 40 sequences, some empty, take two levels of 32
     # probes, each at its own offset; 2729 tokens leave whole warps past the units in the last
@@ -1127,16 +1148,25 @@ def test_rope_cos_sin_kernel_int_offset_at_its_extremes_reads_the_end_rows(extre
     assert result.checked_outputs
 
 
-@pytest.mark.smoke
-def test_rope_cos_sin_in_place_leaves_the_memory_past_x_untouched() -> None:
-    """The 1332 units of 37 tokens fill 52 threads of the last block; its other threads touch
-    nothing, here the part of the buffer past x."""
-    row = _dense(1, 37, 4, 72, 36, inplace=True)
+@pytest.mark.parametrize(
+    "S, H, D, Rh",
+    [
+        # Token order: the 1332 units of 37 tokens fill 52 threads of the last block.
+        pytest.param(37, 4, 72, 36, marks=_SMOKE, id="token-order"),
+        # Tiles of 8 tokens x 4 heads of two heads a thread: the last tile holds 7 positions
+        # past the sequence.
+        pytest.param(8193, 8, 36, 16, marks=_FULL, id="tiled-two-heads-a-thread"),
+    ],
+)
+def test_rope_cos_sin_in_place_leaves_the_memory_past_x_untouched(S, H, D, Rh) -> None:
+    """The threads of the last block past x's tokens touch nothing, here the part of the
+    buffer past x."""
+    row = _dense(1, S, H, D, Rh, inplace=True)
     call = manifest_call("RoPECosSinFwdOp", {"T": "bfloat16", **_F32_TABLES}, **row)
     workload = RoPECosSinCall(call)
     x, cos, sin, cu_seqlens, seqlen_offsets = workload.gen_inputs()
     op = RoPECosSinFwdOp(**workload.arguments())
-    buffer = torch.randn(x.numel() + 128 * 4 * 72, dtype=x.dtype, device=x.device)
+    buffer = torch.randn(x.numel() + 128 * 4 * D, dtype=x.dtype, device=x.device)
     head = buffer[: x.numel()].view(x.shape)
     rest = buffer[x.numel() :].clone()
     assert op(head, cos, sin, cu_seqlens, seqlen_offsets) is head
