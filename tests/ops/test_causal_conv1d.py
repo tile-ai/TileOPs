@@ -888,3 +888,62 @@ def test_causal_conv1d_update_holds_a_long_state_in_registers(
     workload = CausalConv1dUpdateFwdCall(call)
     op = CausalConv1dUpdateFwdOp(**call.arguments())
     check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("drafts", [False, True])
+def test_causal_conv1d_update_pitched_history(drafts: bool) -> None:
+    """Token-major history ends at the final live column, even in the last slot."""
+    dev, dim, length = run_device(), 256, 5 if drafts else 3
+    pitch = dim * length + 128
+    x = torch.randn(8 if drafts else 4, dim + 64, device=dev, dtype=torch.bfloat16)[:, 64:]
+    w = torch.randn(dim, 4, device=dev, dtype=x.dtype)
+    buf = torch.randn(6 * pitch - 128, device=dev, dtype=x.dtype)
+    state = buf.as_strided((6, dim, length), (pitch, 1, dim))
+    expected = buf.clone()
+    ref = state.contiguous()
+
+    def ints(values):
+        return torch.tensor(values, device=dev, dtype=torch.int32)
+
+    slots = ints([5, 1, -1, 0])
+    kw = {"conv_state_indices": slots}
+    if drafts:
+        kw.update(num_accepted_tokens=ints([2, 1, 2, 1]), query_start_loc=ints([0, 2, 4, 6, 8]))
+    op = CausalConv1dUpdateFwdOp(max_query_len=2 if drafts else -1)
+    y = op(x.contiguous(), w, ref, **kw)
+    expected.as_strided(state.shape, state.stride()).copy_(ref)
+    actual = op(x, w, state, **kw)
+    live = (slots >= 0).repeat_interleave(2 if drafts else 1)
+    assert torch.equal(actual[live], y[live])
+    assert torch.equal(buf, expected)
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("drafts", [False, True])
+def test_causal_conv1d_update_product_rounding(drafts: bool) -> None:
+    device = run_device()
+
+    def rand(*shape):
+        return torch.randn(*shape, device=device, dtype=torch.bfloat16)
+
+    d = 256
+    state = rand(5, 4, d).transpose(1, 2)
+    initial = state.clone()
+    x, w = rand(2, d), rand(d, 4)
+    slots = torch.tensor([4, 1], device=device, dtype=torch.int32)
+    kw = {"conv_state_indices": slots}
+    if drafts:
+        kw.update(
+            query_start_loc=torch.arange(3, device=device, dtype=torch.int32),
+            num_accepted_tokens=torch.ones_like(slots),
+        )
+    op = CausalConv1dUpdateFwdOp(
+        activation=None, round_products=True, max_query_len=1 if drafts else -1
+    )
+    actual = op(x, w, state, **kw)
+    window = torch.cat((initial[slots, :, :3], x.unsqueeze(-1)), dim=-1)
+    expected = (window * w).float().sum(-1).bfloat16()
+    assert torch.equal(actual, expected)
+    initial[slots, :, :3] = window[:, :, 1:]
+    assert torch.equal(state, initial)

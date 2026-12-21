@@ -188,13 +188,14 @@ CausalConv1dUpdateFwdOp:
       activation: {type: "'silu' | None", default: silu}
       dilation: {type: int, default: 1, kw_only: true}
       max_query_len: {type: int, default: -1, kw_only: true}
+      round_products: {type: bool, default: false, kw_only: true}
       validate_inputs: {type: bool, default: false, kw_only: true}
     inputs:
       x: {dtype: T, shape: "Tokens[present(query_start_loc), B, Tt, D]"}
       weight: {dtype: Tw, shape: "[D, W]"}
       # The (W - 1) * dilation most recent tokens per sequence, the state
       # CausalConv1dFwdOp leaves, advanced in place.
-      conv_state: {dtype: T, shape: "States[present(conv_state_indices), B, P, D, L]", mutated: true, contiguous: true}
+      conv_state: {dtype: T, shape: "States[present(conv_state_indices), B, P, D, L]", mutated: true}
       bias: {dtype: Tw, shape: "[D]", type: "Tensor | None", default: null}
       conv_state_indices: {dtype: int32, shape: "[B]", type: "Tensor | None", default: null, kw_only: true, values: "sample_indices(B, P)", requires: ["in_range(-1, P)"]}
       num_accepted_tokens: {dtype: int32, shape: "[B]", type: "Tensor | None", default: null, kw_only: true, values: "full((B,), 1)", requires: ["in_range(1, L - (W - 1) * dilation + 2)"]}

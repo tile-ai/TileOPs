@@ -184,6 +184,7 @@ class CausalConv1dUpdateFwdOp(Op):
         *,
         dilation: int = 1,
         max_query_len: int = -1,
+        round_products: bool = False,
         validate_inputs: bool = False,
         target: Target = None,
     ) -> None:
@@ -193,6 +194,9 @@ class CausalConv1dUpdateFwdOp(Op):
             activation: ``"silu"`` to apply SiLU to the convolution, or ``None`` for none.
             dilation: Tokens between adjacent filter taps.
             max_query_len: The most tokens a sequence holds, with ``query_start_loc``.
+            round_products: Round each tap product to the weight dtype before FP32
+                accumulation, matching low-precision convolution in vLLM. FP32
+                weights always use FP32 products.
             validate_inputs: Check on the CPU that ``query_start_loc`` starts at 0, never
                 decreases, ends at ``x``'s token count and holds no sequence longer than
                 ``max_query_len``, and that ``conv_state_indices`` and ``num_accepted_tokens``
@@ -203,6 +207,7 @@ class CausalConv1dUpdateFwdOp(Op):
         self.activation = activation
         self.dilation = dilation
         self.max_query_len = max_query_len
+        self.round_products = round_products
         self.validate_inputs = validate_inputs
         super().__init__(target=target)
 
@@ -229,7 +234,8 @@ class CausalConv1dUpdateFwdOp(Op):
                 sequences packed, with ``query_start_loc``.
             weight: ``(D, W)``, one filter a channel, in ``x``'s dtype or float32.
             conv_state: ``(B, D, L)``, or ``(P, D, L)`` with ``conv_state_indices``,
-                contiguous, advanced in place.
+                advanced in place. Slots may be padded. Each slot has contiguous
+                history rows or contiguous channels within each history column.
             bias: Optional ``(D,)`` bias, in ``weight``'s dtype.
             conv_state_indices: Optional int32 ``(B,)``, each sequence's distinct row of
                 ``conv_state``, or -1 for a padded sequence, whose state is never written
@@ -241,6 +247,20 @@ class CausalConv1dUpdateFwdOp(Op):
         Returns:
             A new tensor shaped like ``x``, in ``x``'s dtype.
         """
+        dim, length = conv_state.shape[1:]
+        strides = None
+        if not conv_state.is_contiguous():
+            slot, channel, history = conv_state.stride()
+            # Keep writes disjoint, including when the last slot has no trailing padding.
+            if (
+                not ((history == 1 and channel >= length) or (channel == 1 and history >= dim))
+                or slot < (dim - 1) * channel + (length - 1) * history + 1
+            ):
+                raise ValueError("conv_state requires disjoint slots and dense channels or history")
+            strides = (slot, channel, history)
+        x_stride = x.stride(0) if x.size(0) > 1 else dim
+        if x.stride(1) != 1 or x_stride < dim or (x_stride != dim and x_stride % 8 != 0):
+            x, x_stride = x.contiguous(), dim
         kernel = self.kernel_for(
             "causal_conv1d_update",
             lambda: CausalConv1dUpdateCall(
@@ -255,11 +275,14 @@ class CausalConv1dUpdateFwdOp(Op):
                 pooled=conv_state_indices is not None,
                 varlen=query_start_loc is not None,
                 rollback=num_accepted_tokens is not None,
+                x_stride=x_stride,
+                state_strides=strides,
+                round_products=self.round_products and weight.dtype != torch.float32,
                 device=x.device,
             ),
         )
         return kernel(
-            x.contiguous(),
+            x,
             weight.contiguous(),
             conv_state,
             None if bias is None else bias.contiguous(),
