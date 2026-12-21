@@ -513,14 +513,14 @@ class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
         return y
 
 
-def _update_block(dim: int) -> tuple[int, int]:
+def _update_block(dim: int, x_stride: int) -> tuple[int, int]:
     """The threads of an update block and the channels a thread convolves.
 
-    Two channels a thread: one 4-byte load of each 16-bit token. 128 threads, four warps: 16
+    Two channels a thread when every token starts on a pair, one otherwise. 128 threads: 16
     blocks fill an SM's 64 warps, and a block of 256 channels stages ``512 * L`` bytes of
     16-bit state.
     """
-    return 128, math.gcd(dim, 2)
+    return 128, math.gcd(dim, x_stride, 2)
 
 
 def _tap_product(weight, x, dtype, round_products):
@@ -718,7 +718,7 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
         row = call.state_len * call.dtype.itemsize
         if not call.rollback and row > line:
             return f"a decode step's {row}-byte state rows are longer than one {line}-byte L2 line"
-        threads, vec = _update_block(call.dim)
+        threads, vec = _update_block(call.dim, call.x_stride)
         need = threads * vec * call.state_len * call.dtype.itemsize
         if need > call.smem_budget:
             return f"a block stages {need} bytes of state, past the {call.smem_budget} a block has"
@@ -733,6 +733,7 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
             call.varlen,
         )
         self.rollback = call.rollback
+        self.x_stride = call.x_stride or call.dim
         self.kernel = _causal_conv1d_update_kernel(
             call.dim,
             call.width,
@@ -745,7 +746,7 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
             call.pooled,
             call.varlen,
             call.rollback,
-            call.x_stride or call.dim,
+            self.x_stride,
             call.state_strides,
             call.round_products,
         )
@@ -756,7 +757,7 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
 
     @property
     def default_config(self) -> dict:
-        threads, vec = _update_block(self.dim)
+        threads, vec = _update_block(self.dim, self.x_stride)
         return {"threads": threads, "vec": vec}
 
     def forward(
@@ -939,6 +940,12 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
         super().__init__(device_index=call.device_index)
         self.dtype = call.dtype
         self.pooled = call.pooled
+        # A vector must divide every token pitch as well as the channel count.
+        x_stride = call.x_stride or call.dim
+        alignment = math.gcd(call.dim, x_stride)
+        if call.state_strides is not None:
+            slot, channel, history = call.state_strides
+            alignment = math.gcd(alignment, 2, slot, history) if channel == 1 else 1
         self.kernel = _causal_conv1d_update_register_kernel(
             call.dim,
             call.width,
@@ -948,16 +955,9 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
             call.state_len,
             call.has_bias,
             call.silu,
-            _vector(
-                call.dim
-                if call.state_strides is None
-                else math.gcd(2, call.dim, call.state_strides[0], call.state_strides[2])
-                if call.state_strides[1] == 1
-                else 1,
-                call.dtype,
-            ),
+            _vector(alignment, call.dtype),
             call.pooled,
-            call.x_stride or call.dim,
+            x_stride,
             call.state_strides,
             call.round_products,
         )

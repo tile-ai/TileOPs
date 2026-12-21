@@ -188,6 +188,8 @@ CausalConv1dUpdateFwdOp:
       activation: {type: "'silu' | None", default: silu}
       dilation: {type: int, default: 1, kw_only: true}
       max_query_len: {type: int, default: -1, kw_only: true}
+      # vLLM's causal_conv1d_update has no round_products switch. Its kernel always
+      # rounds bf16/fp16 tap products before accumulation, as round_products=True does.
       round_products: {type: bool, default: false, kw_only: true}
       validate_inputs: {type: bool, default: false, kw_only: true}
     inputs:

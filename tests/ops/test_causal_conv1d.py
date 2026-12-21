@@ -892,14 +892,17 @@ def test_causal_conv1d_update_holds_a_long_state_in_registers(
 
 @pytest.mark.smoke
 @pytest.mark.parametrize("drafts", [False, True])
-def test_causal_conv1d_update_pitched_history(drafts: bool) -> None:
-    """Token-major history ends at the final live column, even in the last slot."""
+@pytest.mark.parametrize("layout", ["token-major", "history-major"])
+@pytest.mark.parametrize("padding", [64, 1])
+def test_causal_conv1d_update_pitched_history(drafts: bool, layout: str, padding: int) -> None:
+    """Both pool layouts end at the last live column. Odd x pitches need scalar loads."""
     dev, dim, length = run_device(), 256, 5 if drafts else 3
     pitch = dim * length + 128
-    x = torch.randn(8 if drafts else 4, dim + 64, device=dev, dtype=torch.bfloat16)[:, 64:]
+    x = torch.randn(8 if drafts else 4, dim + padding, device=dev, dtype=torch.bfloat16)[:, :dim]
     w = torch.randn(dim, 4, device=dev, dtype=x.dtype)
     buf = torch.randn(6 * pitch - 128, device=dev, dtype=x.dtype)
-    state = buf.as_strided((6, dim, length), (pitch, 1, dim))
+    strides = (pitch, 1, dim) if layout == "token-major" else (pitch, length, 1)
+    state = buf.as_strided((6, dim, length), strides)
     expected = buf.clone()
     ref = state.contiguous()
 
@@ -917,6 +920,28 @@ def test_causal_conv1d_update_pitched_history(drafts: bool) -> None:
     live = (slots >= 0).repeat_interleave(2 if drafts else 1)
     assert torch.equal(actual[live], y[live])
     assert torch.equal(buf, expected)
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "strides, message",
+    [
+        pytest.param((512, 1, 256), "conv_state must not overlap", id="overlapping-slots"),
+        pytest.param((1536, 2, 512), "dense channels or history", id="neither-axis-dense"),
+    ],
+)
+def test_causal_conv1d_update_refuses_unsafe_history(
+    strides: tuple[int, int, int], message: str
+) -> None:
+    """Refuse unsupported views before writing any history or padding."""
+    buf = torch.randn(6 * 1536, device=run_device(), dtype=torch.bfloat16)
+    state = buf.as_strided((6, 256, 3), strides)
+    before = buf.clone()
+    x = torch.randn(6, 256, device=buf.device, dtype=buf.dtype)
+    w = torch.randn(256, 4, device=buf.device, dtype=buf.dtype)
+    with pytest.raises(ValueError, match=message):
+        CausalConv1dUpdateFwdOp()(x, w, state)
+    assert torch.equal(buf, before)
 
 
 @pytest.mark.smoke

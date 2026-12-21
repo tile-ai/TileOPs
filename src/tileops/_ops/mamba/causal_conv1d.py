@@ -259,7 +259,7 @@ class CausalConv1dUpdateFwdOp(Op):
                 raise ValueError("conv_state requires disjoint slots and dense channels or history")
             strides = (slot, channel, history)
         x_stride = x.stride(0) if x.size(0) > 1 else dim
-        if x.stride(1) != 1 or x_stride < dim or (x_stride != dim and x_stride % 8 != 0):
+        if x.stride(1) != 1 or x_stride < dim:
             x, x_stride = x.contiguous(), dim
         kernel = self.kernel_for(
             "causal_conv1d_update",
