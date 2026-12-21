@@ -888,9 +888,8 @@ _COS_SIN_CASES = (
         marks=_FULL,
         id="many-units-one-head",
     ),
-    # Dense tiles of 8 tokens x 2 heads of several head tiles with int32 offsets, the last tile
-    # 1 token deep; a sequence of 5 tokens takes tiles of 4 tokens x 4 heads; tiles of 8 tokens
-    # x 4 heads of two heads a thread in place, the last tile 7 positions past the sequence.
+    # Dense tiles: 8 tokens x 2 heads with a partial last tile; 4 tokens x 4 heads of a
+    # 5-token sequence; 8 tokens x 4 heads of two heads a thread, in place.
     pytest.param(
         _dense(1, 4097, 32, 128, 64),
         {"T": "bfloat16", "C": "bfloat16", "Cs": "bfloat16"},

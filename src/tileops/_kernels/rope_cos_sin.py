@@ -164,8 +164,7 @@ def _rope_cos_sin_kernel(
         )
         # The binary search's steps one level of WARP_LANES probes does.
         level_steps = WARP_LANES.bit_length() - 1
-        # A block of tile_heads > 0 groups a token is a tile of consecutive tokens, its units in
-        # token, group, unit order; with 0, blocks take the units in token order.
+        # tile_heads > 0: a block is a tile, its units in token, group, unit order.
         tiled = tile_heads > 0
         row_items = tile_heads * head_units
         tile_tokens = threads // row_items if tiled else 0
@@ -237,9 +236,8 @@ def _rope_cos_sin_kernel(
                     inside = clamped or stored
                 else:
                     # Whole blocks of a token's units make the grid exact. Otherwise a one-head
-                    # thread past the units loads the last unit and stores nothing, so its loads
-                    # wait on no check; programs of several heads a thread keep the check ahead of
-                    # the loads.
+                    # thread past the units loads the last unit and stores nothing; programs of
+                    # several heads a thread check before the loads.
                     units = tokens * token_items
                     item = T.Cast(index, bx) * threads + T.get_thread_binding()
                     exact = per_thread == 1 and token_items % threads == 0
@@ -574,13 +572,8 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         per_thread = 1 if wide else self.config["heads"]
         groups = -(-call.heads // per_thread)
         launch_tokens = x.shape[0] if packed else x.shape[1]
-        # A dense block is a tile of consecutive tokens of tile_heads groups where whole tiles
-        # fill the block and split the groups: a half warp spans whole groups of one token, so a
-        # warp instruction reads two tokens' table rows. A tile holds at most a sequence's
-        # tokens, rounded down to a power of two so that power-of-two units fill the block.
-        # Other calls take the units in token order: a packed grid has no sequence rows to tile,
-        # a partial tile leaves threads of every block idle, and a tile of one token is token
-        # order.
+        # A dense block is a tile of consecutive tokens of tile_heads groups, half a warp to a
+        # token, where whole tiles fill the block and split the groups; else token order.
         max_tile_tokens = 1 << max(0, launch_tokens.bit_length() - 1)
         tile_heads = max(
             1, WARP_LANES // 2 // head_units, threads // (head_units * max_tile_tokens)
@@ -603,10 +596,9 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         )
         # A program whose strides are compiled in computes element offsets in int32 while every
         # view and table holds fewer than 2**31 elements and the units plus a block's threads
-        # number fewer too: no thread takes the offset of a unit past them. A dense row, a
-        # position plus an offset held below the table's length, then stays below 2**31 as well;
-        # packed rows sum in int64.
-        # An untiled program takes int32 offsets only within one wave.
+        # number fewer too. A dense row, a position plus an offset held below the table's
+        # length, then stays below 2**31 as well; packed rows sum in int64. An untiled program
+        # takes int32 offsets only within one wave.
         sizes = (_flat(x).numel(), _flat(y).numel(), cos.numel(), sin.numel())
         narrow = (
             (tiled or units <= resident)
