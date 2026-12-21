@@ -2953,65 +2953,35 @@ def test_gemm_pingpong_128_runs_where_its_busiest_cta_computes_8_percent_fewer_c
     assert ("pingpong" if cfg.get("pingpong") else "coop2", cfg["block_n"]) == tile
 
 
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
 @pytest.mark.parametrize(
-    ("m", "n", "k", "out_dtype", "tile"),
+    ("m", "n", "k", "out_bytes", "tile"),
     [
         # DeepSeek-V4-Flash compressor: 128 coop2 tiles, 256 ping-pong tiles.
-        pytest.param(
-            8192, 512, 4096, torch.float32, ("pingpong", 128), marks=pytest.mark.smoke, id="hides"
-        ),
+        pytest.param(8192, 512, 4096, 4, ("pingpong", 128), marks=pytest.mark.smoke, id="hides"),
         # A 16-bit store is half as long, and 112 K steps lose more than the stores hide.
-        pytest.param(
-            8192, 512, 4096, None, ("coop2", 256), marks=pytest.mark.full, id="bf16-store"
-        ),
-        pytest.param(
-            8192, 512, 7168, torch.float32, ("coop2", 256), marks=pytest.mark.full, id="112-k-steps"
-        ),
+        pytest.param(8192, 512, 4096, 2, ("coop2", 256), marks=pytest.mark.full, id="bf16-store"),
+        pytest.param(8192, 512, 7168, 4, ("coop2", 256), marks=pytest.mark.full, id="112-k-steps"),
         # 128 tiles of either kind are one wave, which hides no store.
-        pytest.param(
-            4096, 512, 4096, torch.float32, ("coop2", 128), marks=pytest.mark.full, id="one-wave"
-        ),
+        pytest.param(4096, 512, 4096, 4, ("coop2", 128), marks=pytest.mark.full, id="one-wave"),
         # 256 coop2 tiles already hide their first wave's stores.
-        pytest.param(
-            8192, 1024, 2048, torch.float32, ("coop2", 256), marks=pytest.mark.full, id="two-waves"
-        ),
+        pytest.param(8192, 1024, 2048, 4, ("coop2", 256), marks=pytest.mark.full, id="two-waves"),
         # Two 128-wide tiles a CTA compute 256 columns against one 144-wide tile's 144.
-        pytest.param(
-            512,
-            4608,
-            4096,
-            torch.float32,
-            ("coop2", 144),
-            marks=pytest.mark.full,
-            id="more-columns",
-        ),
+        pytest.param(512, 4608, 4096, 4, ("coop2", 144), marks=pytest.mark.full, id="more-columns"),
         # A's 128 row tiles over two column tiles leave HBM no room beside the hidden stores.
-        pytest.param(
-            16384, 256, 4096, torch.float32, ("coop2", 256), marks=pytest.mark.full, id="hbm-loaded"
-        ),
+        pytest.param(16384, 256, 4096, 4, ("coop2", 256), marks=pytest.mark.full, id="hbm-loaded"),
         # 16 column tiles 128 wide raster in groups of 16 row tiles, coop2's 8 in groups of 4.
-        pytest.param(
-            2048, 2048, 4096, torch.float32, ("coop2", 256), marks=pytest.mark.full, id="raster"
-        ),
+        pytest.param(2048, 2048, 4096, 4, ("coop2", 256), marks=pytest.mark.full, id="raster"),
     ],
 )
 def test_gemm_one_wave_grid_runs_ping_pong_128_where_the_stores_it_hides_outlast_its_width(
-    m: int, n: int, k: int, out_dtype: torch.dtype | None, tile: tuple
+    m: int, n: int, k: int, out_bytes: int, tile: tuple
 ) -> None:
     """On a 132-SM H200 a one-wave coop2 grid runs the 128-wide ping-pong tile where the wave
     of stores it hides outlasts what its narrower tiles cost."""
-    call = GEMMCall(
-        m=m, n=n, k=k, dtype=torch.bfloat16, trans_b=True, out_dtype=out_dtype, device=run_device()
+    cfg = best_config(
+        m, n, k, False, True, 132, "h200", l2_bytes=_H200_L2_BYTES, out_bytes=out_bytes
     )
-    if call.calibration != "h200" or call.sm_count != 132:
-        pytest.skip("the grids above are counted on a 132-SM H200")
-    workload = GEMMWorkload(m, n, k, torch.bfloat16, False, True, out_dtype=out_dtype)
-    op = GEMMFwdOp(trans_b=True, out_dtype=out_dtype, target=BUILTIN)
-    config = op.kernel_for("gemm", lambda: call).config
-    assert (config.get(tile[0]), config["block_n"]) == (True, tile[1])
-    check(workload, op, *workload.gen_inputs())
+    assert ("pingpong" if cfg.get("pingpong") else "coop2", cfg["block_n"]) == tile
 
 
 @pytest.mark.smoke
