@@ -18,6 +18,11 @@ _PUBLIC_MODULES = (
     "tileops.manifest",
     "tileops.manifest.primitives",
     "tileops.trace",
+    "tileops.models.deepseek_v4_flash",
+    "tileops.models.glm5_next",
+    "tileops.models.qwen3_5_moe",
+    "tileops.models.qwen3_8",
+    "tileops.models.qwen3_8_flash_next",
 )
 
 

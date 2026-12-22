@@ -28,6 +28,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.optional-dependencies]
+models = ["safetensors>=0.8.0,<1"]
+
 [project.urls]
 Homepage = "https://github.com/tile-ai/TileOPs"
 Repository = "https://github.com/tile-ai/TileOPs"
@@ -45,7 +48,7 @@ dev = [
     "einops",
     # Linear-attention correctness references shared with benchmarks.
     "flash-linear-attention==0.6.0",
-    # Model checkpoints and references: models/ loads safetensors shards, and
+    # Model checkpoints and references: tileops.models loads safetensors shards, and
     # workloads/models/ runs the authors' transformers code.
     "safetensors==0.8.0",
     "transformers==5.27.1",
@@ -100,6 +103,10 @@ skip = [
     "dist",
     ".venv",
 ]
+
+[tool.coverage.run]
+# The models run in their own nightly job, without coverage.
+omit = ["*/tileops/models/*"]
 
 [tool.ruff]
 line-length = 100

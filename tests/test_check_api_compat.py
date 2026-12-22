@@ -116,3 +116,10 @@ def test_an_allowlisted_break_is_skipped_and_a_stale_entry_is_reported():
     found, stale = check_api_compat.allow(["f: removed", "h: removed"], allowed)
     assert found == ["h: removed"]
     assert stale == ["g: removed"]
+
+
+def test_a_model_class_and_its_inherited_members_are_described():
+    described = check_api_compat.describe()
+    assert described["tileops.models.qwen3_8.Qwen3_8ForCausalLM"]["kind"] == "class"
+    assert "tileops.models.qwen3_8.Qwen3_8ForCausalLM.from_pretrained" in described
+    assert "tileops.models.qwen3_8.Qwen3_8Config.hidden_size" in described

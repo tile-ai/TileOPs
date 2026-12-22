@@ -4,7 +4,7 @@
 - ``src/tileops/_kernels/`` imports ``tileops._ops``; kernels sit below ops. An import under
   ``if TYPE_CHECKING:`` is exempt: it is type-only and adds no runtime dependency. Kernels
   may import ``tileops.manifest``, which every layer depends on.
-- ``benchmarks/``, ``workloads/`` or ``models/`` imports ``tileops._kernels`` or
+- ``benchmarks/``, ``workloads/`` or ``src/tileops/models/`` imports ``tileops._kernels`` or
   ``tileops._ops``; they reach ops through the public op interface.
 - ``src/tileops/`` imports a single-underscore symbol from a module in another package
   directory; a helper shared across packages is public in its module. Importing a private
@@ -13,7 +13,7 @@
 Every import is read, at any nesting depth; ``from tileops import _ops`` counts as an import
 of ``tileops._ops``. Exempt: ``lint: import-boundary allow: <reason>`` on a line of the
 import statement. Default scan: ``src/tileops/``, ``benchmarks/``, ``workloads/``,
-``models/``, ``scripts/``, ``tests/``.
+``scripts/``, ``tests/``.
 """
 
 import ast
@@ -23,7 +23,7 @@ from pathlib import Path
 
 from common import REPO_ROOT, allow_marker, lint_files, relative
 
-SCANNED = ("src/tileops", "benchmarks", "workloads", "models", "scripts", "tests")
+SCANNED = ("src/tileops", "benchmarks", "workloads", "scripts", "tests")
 
 _ALLOW = allow_marker("import-boundary")
 _SRC = "src"
@@ -36,7 +36,7 @@ _LAYER_RULES = (
         "kernels sit below ops — move the shared name down into _kernels or the manifest",
     ),
     (
-        ("benchmarks/", "workloads/", "models/"),
+        ("benchmarks/", "workloads/", "src/tileops/models/"),
         ("tileops._kernels", "tileops._ops"),
         "use the public op interface — an internal import ties this to one implementation",
     ),

@@ -28,11 +28,11 @@ from pathlib import Path
 
 import torch
 
-from models.components.step import Step, rope_cos_sin
-from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from models.qwen3_8_flash_next.layers import DecoderLayer, GatedDeltaNet
-from models.qwen3_8_flash_next.loader import load_layer
-from models.qwen3_8_flash_next.ops import ModelOps
+from tileops.models._components.step import Step, rope_cos_sin
+from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
+from tileops.models.qwen3_8_flash_next.layers import DecoderLayer, GatedDeltaNet
+from tileops.models.qwen3_8_flash_next.loader import load_layer
+from tileops.models.qwen3_8_flash_next.ops import ModelOps
 from workloads.device import set_run_device
 from workloads.models.qwen3_8_flash_next import (
     QWEN3_8_FLASH_NEXT_CONFIG,

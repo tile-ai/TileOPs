@@ -13,19 +13,19 @@ import itertools
 import pytest
 import torch
 
-from models.glm5_next import (
-    Glm5NextConfig,
-    Glm5NextForCausalLM,
-    Glm5NextForConditionalGeneration,
-    Glm5NextMultimodalConfig,
-)
-from models.glm5_next.layers import Indexer, KimiDeltaAttention, Step
 from tests.models.conftest import (
     Recorded,
     check_generate_takes_the_hf_argmax,
     check_request_after_another,
     delay_side_streams,
 )
+from tileops.models.glm5_next import (
+    Glm5NextConfig,
+    Glm5NextForCausalLM,
+    Glm5NextForConditionalGeneration,
+    Glm5NextMultimodalConfig,
+)
+from tileops.models.glm5_next.layers import Indexer, KimiDeltaAttention, Step
 from workloads.device import run_device
 from workloads.models.checkpoint import read_tensors, write_checkpoint
 from workloads.models.glm5_next import (
@@ -577,9 +577,9 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
     ``forward`` runs: with each layer filled, run over the prefills and decode steps, and dropped
     before the next, its logits of each prefill length and of every decode step equal
     ``forward``'s."""
-    from models.glm5_next.loader import load_outside
     from scripts.model_throughput_rows.common import sample_layer, sample_outside
     from scripts.model_throughput_rows.glm5_next import glm_layer_by_layer
+    from tileops.models.glm5_next.loader import load_outside
 
     lengths, decode_steps = (5, 12), 6
     max_seq_len = lengths[-1] + decode_steps
@@ -1301,9 +1301,9 @@ def test_the_vision_timing_row_times_images_of_its_token_counts():
     """The nightly's vision row (``scripts/model_throughput_rows``) times the encoder on one image
     of each of its image sizes in merged tokens, and names the tests that gate its numbers; a
     two-block encoder keeps the run short."""
-    from models.causal_lm import indexed_device
     from scripts.model_throughput_rows import glm5_next as rows
     from scripts.model_throughput_rows.common import RunSizes
+    from tileops.models._causal_lm import indexed_device
 
     image_tokens = (256, 1024, 4096)
     device = indexed_device(run_device())

@@ -12,10 +12,10 @@ from typing import Any
 
 import torch
 
-from models.causal_lm import CausalLM
-from models.components.hybrid_decoder import HybridDecoder, load_hybrid_layer
-from models.components.hyper_connection import MixedLater
-from models.loader import load_outside
+from tileops.models._causal_lm import CausalLM
+from tileops.models._components.hybrid_decoder import HybridDecoder, load_hybrid_layer
+from tileops.models._components.hyper_connection import MixedLater
+from tileops.models._loader import load_outside
 
 
 @dataclass(frozen=True)

@@ -70,7 +70,10 @@ REJECTED = [
         id="workload-imports-op",
     ),
     pytest.param(
-        "models/m.py", "import tileops._kernels\n", "public op interface", id="model-imports-kernel"
+        "src/tileops/models/m.py",
+        "import tileops._kernels\n",
+        "public op interface",
+        id="model-imports-kernel",
     ),
     pytest.param(
         "src/tileops/_kernels/gemm/template.py",

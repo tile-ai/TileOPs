@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 import torch
 
-from models.components.side_streams import SideStreams
+from tileops.models._components.side_streams import SideStreams
 from workloads.device import run_device
 from workloads.models.rounding import check_argmax_within_rounding
 

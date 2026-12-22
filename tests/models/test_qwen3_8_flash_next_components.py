@@ -10,18 +10,18 @@ from dataclasses import asdict, replace
 import pytest
 import torch
 
-from models.components.moe import MoE, load_moe
-from models.components.step import Step
-from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, QwenAtten
-from models.qwen3_8_flash_next.loader import (
+from tests.models.conftest import Recorded
+from tileops.models._components.moe import MoE, load_moe
+from tileops.models._components.step import Step
+from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
+from tileops.models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, QwenAtten
+from tileops.models.qwen3_8_flash_next.loader import (
     load_gated_residual,
     load_gdn,
     load_ple,
     load_qwen_atten,
 )
-from models.qwen3_8_flash_next.ops import ModelOps
-from tests.models.conftest import Recorded
+from tileops.models.qwen3_8_flash_next.ops import ModelOps
 from workloads.device import run_device
 from workloads.models.qwen3_8_flash_next import (
     gdn_torch_paths,

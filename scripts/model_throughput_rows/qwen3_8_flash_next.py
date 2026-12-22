@@ -16,13 +16,6 @@ from dataclasses import asdict
 
 import torch
 
-from models.components.moe import MoE, load_moe
-from models.components.step import Step
-from models.qwen3_8_flash_next import loader as flash_next_loader
-from models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, QwenAtten
-from models.qwen3_8_flash_next.model import Qwen3_8FlashNextForCausalLM
-from models.qwen3_8_flash_next.ops import ModelOps
 from scripts.model_throughput_rows.common import (
     RunSizes,
     captured,
@@ -31,6 +24,13 @@ from scripts.model_throughput_rows.common import (
     median_of_three,
     stream_layers,
 )
+from tileops.models._components.moe import MoE, load_moe
+from tileops.models._components.step import Step
+from tileops.models.qwen3_8_flash_next import loader as flash_next_loader
+from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
+from tileops.models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, QwenAtten
+from tileops.models.qwen3_8_flash_next.model import Qwen3_8FlashNextForCausalLM
+from tileops.models.qwen3_8_flash_next.ops import ModelOps
 from workloads.models import qwen3_8_flash_next as flash_next_reference
 
 __all__ = [

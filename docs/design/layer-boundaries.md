@@ -21,7 +21,7 @@ it state what one layer owns and what it must not reach into.
 
 ### Imports
 
-- `src/tileops/_kernels/` does not import `tileops._ops`, except under `if TYPE_CHECKING:`, where an import adds no runtime dependency; `benchmarks/`, `workloads/` and `models/` import neither `tileops._kernels` nor `tileops._ops`.
+- `src/tileops/_kernels/` does not import `tileops._ops`, except under `if TYPE_CHECKING:`, where an import adds no runtime dependency; `benchmarks/`, `workloads/` and `src/tileops/models/` import neither `tileops._kernels` nor `tileops._ops`.
 - Code under `src/tileops/` imports a single-underscore symbol only from a module in its own package directory.
 
 ## Manifest
@@ -65,13 +65,12 @@ fallback.
 
 ## Models
 
-[`models/`](../../models/) composes published models from the public ops, one request at a
-time on one device. It is experimental and does not ship in the package; its interface becomes
-a contract only after validation at scale.
+[`tileops.models`](../../src/tileops/models/) composes published models from the public ops, one
+request at a time on one device. It ships in the package.
 
 - A model calls public ops only; between calls it uses tensor primitives. A computation no op serves becomes a new op, not a helper under `src/`.
-- Nothing under `src/`, no reference, no op test and no benchmark depends on a model.
-- A model package imports no other model package: under `models/` it reaches only its own modules, [`models/components/`](../../models/components/) and the shared base (`causal_lm`, `loader`, `hf_config`), so each model can be released alone. A computation two model packages compose moves into `models/components/`, named by what it computes; its reference and its tests follow the same rule.
+- Nothing else under `src/`, no reference, no op test and no benchmark depends on a model.
+- A model package imports no other model package, only its own modules and the shared ones, so each model can be released alone. A computation two model packages compose moves into a shared module named by what it computes. Its reference and its tests follow the same rule.
 - A model is tested against its authors' code, which [`workloads/models/`](../../workloads/models/) runs without any TileOPs kernel.
 
 → Rules: [testing.md §Model tests](testing.md#model-tests)

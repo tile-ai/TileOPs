@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from models.causal_lm import CausalLM
+from tileops.models._causal_lm import CausalLM
 
 pytestmark = pytest.mark.nightly
 

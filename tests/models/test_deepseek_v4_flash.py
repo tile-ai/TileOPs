@@ -12,11 +12,11 @@ import time
 import pytest
 import torch
 
-from models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
-from models.deepseek_v4_flash.layers import Step
-from models.deepseek_v4_flash.loader import load_outside, load_weights
-from models.deepseek_v4_flash.ops import RoPETable
 from tests.models.conftest import Recorded, check_request_after_another, delay_side_streams
+from tileops.models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
+from tileops.models.deepseek_v4_flash.layers import Step
+from tileops.models.deepseek_v4_flash.loader import load_outside, load_weights
+from tileops.models.deepseek_v4_flash.ops import RoPETable
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
 from workloads.models.deepseek_v4_flash import (

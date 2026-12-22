@@ -21,6 +21,7 @@ import dataclasses
 import importlib
 import inspect
 import json
+import pkgutil
 import re
 import subprocess
 import sys
@@ -91,12 +92,26 @@ def _class_members(path: str, cls: type, skip: tuple = ()) -> dict:
     return out
 
 
+def _model_modules() -> tuple[str, ...]:
+    try:
+        import tileops.models as models
+    except ModuleNotFoundError as error:
+        if error.name != "tileops.models":
+            raise
+        return ()  # Older releases have no tileops.models.
+    return tuple(
+        f"tileops.models.{m.name}"
+        for m in pkgutil.iter_modules(models.__path__)
+        if m.ispkg and not m.name.startswith("_")
+    )
+
+
 def describe() -> dict:
     """The public surface of the `tileops` on `sys.path`, keyed by dotted path."""
     import tileops
 
     out = {f"tileops.{name}": _entry("name") for name in tileops.__all__}
-    for module in (*(f"tileops.{f}" for f in tileops._FAMILIES), *MODULES):
+    for module in (*(f"tileops.{f}" for f in tileops._FAMILIES), *MODULES, *_model_modules()):
         try:
             mod = importlib.import_module(module)
         except ModuleNotFoundError as error:

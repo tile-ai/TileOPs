@@ -1,4 +1,4 @@
-"""Batch-1 prefill and decode tokens/s of the models under ``models/``, on one GPU, for the
+"""Batch-1 prefill and decode tokens/s of the models in ``tileops.models``, on one GPU, for the
 nightly report.
 
 Each model package's rows live in ``scripts/model_throughput_rows/<package>.py``, whose
@@ -21,7 +21,6 @@ from pathlib import Path
 
 import torch
 
-from models.causal_lm import indexed_device
 from scripts.model_throughput_rows import (
     deepseek_v4_flash,
     glm5_next,
@@ -30,6 +29,7 @@ from scripts.model_throughput_rows import (
     qwen3_8_flash_next,
 )
 from scripts.model_throughput_rows.common import RunSizes
+from tileops.models._causal_lm import indexed_device
 
 # A short, a medium and a long prompt. The images are a small, a medium and a large one, in
 # merged tokens of four 14-pixel patches: 448, 896 and 1792 pixels square, under the processor's
