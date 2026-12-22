@@ -710,6 +710,11 @@ MoEGroupedGEMMFP8FwdOp:
   # (N = 2 * 2048) and down projections of 8 rows, one an expert.
   - {N: 4096, K: 4096, E: 288, P: 8, sizes: 'balanced_sizes(8, 288)', layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, label: glm5-b1-dec-e288-up}
   - {N: 4096, K: 2048, E: 288, P: 8, sizes: 'balanced_sizes(8, 288)', layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, label: glm5-b1-dec-e288-down}
+  # Its prefill over 1024 and 4096 tokens: 28 and 114 rows an expert on average.
+  - {N: 4096, K: 4096, E: 288, P: 8192, sizes: 'balanced_sizes(8192, 288)', layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, label: glm5-prefill-t1024-up}
+  - {N: 4096, K: 2048, E: 288, P: 8192, sizes: 'balanced_sizes(8192, 288)', layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, label: glm5-prefill-t1024-down}
+  - {N: 4096, K: 4096, E: 288, P: 32768, sizes: 'balanced_sizes(32768, 288)', layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, label: glm5-prefill-t4096-up}
+  - {N: 4096, K: 2048, E: 288, P: 32768, sizes: 'balanced_sizes(32768, 288)', layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, label: glm5-prefill-t4096-down}
   roofline:
     func: tileops._perf.formulas.moe_grouped_gemm_block_scaled_roofline
 
