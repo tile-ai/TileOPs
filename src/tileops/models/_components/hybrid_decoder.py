@@ -187,7 +187,7 @@ class HybridLayer:
         x: torch.Tensor,
         residual: torch.Tensor | None,
         step: Step,
-        state: Any,
+        state: AttentionState | GatedDeltaNetState,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if residual is None:
             residual = x
