@@ -39,6 +39,9 @@ class MoEGroupedGEMMFP8FwdOp(_ScaledGroupedGEMMOp):
     ``rtol = 2e-2``.
     """
 
+    # The row limit of the in-tree SM90 decode kernel: tight ``physical_psum`` calls of at
+    # most this many rows in all run on it.
+    decode_rows: ClassVar[int] = MoEGroupedGEMMFP8DecodeKernel._MAX_ROWS
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "grouped_gemm_fp8": MoEGroupedGEMMFP8Kernel,
         "grouped_gemm_fp8_mma": MoEGroupedGEMMFP8MMAKernel,
@@ -75,7 +78,7 @@ class MoEGroupedGEMMFP8FwdOp(_ScaledGroupedGEMMOp):
             ``a``'s shape with ``N`` columns in ``bfloat16``; the rows no expert owns are
             undefined.
         """
-        return self._run(a, a_scale, b, b_scale, layout_metadata, out)
+        return self._run(a, a_scale, b, b_scale, layout_metadata, out=out)
 
     def _grouped_call(
         self, a: torch.Tensor, a_scale: torch.Tensor, b: torch.Tensor, b_scale: torch.Tensor

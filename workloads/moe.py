@@ -390,19 +390,8 @@ class MoEGroupedGEMMFP8Workload(CallWorkload):
         layout_metadata: torch.Tensor,
     ) -> torch.Tensor:
         """Grouped GEMM over operands dequantized in fp32 under their block scales."""
-        a_f = a.float() * a_scale.repeat_interleave(128, dim=-1)
-
-        def expert_weight(g: int) -> torch.Tensor:
-            scale = b_scale[g].repeat_interleave(128, dim=0).repeat_interleave(128, dim=1)
-            return b[g].float() * scale
-
-        return ref_moe_grouped_gemm(
-            a_f,
-            b,
-            layout_metadata,
-            self.call.params["layout"],
-            torch.bfloat16,
-            expert_weight=expert_weight,
+        return _ref_moe_grouped_gemm_fp8(
+            a, a_scale, b, b_scale, layout_metadata, self.call.params["layout"]
         )
 
     def verification(self, *inputs):
@@ -659,6 +648,51 @@ def _dequantized_expert(weight: torch.Tensor, scale: torch.Tensor, expert: int) 
     return dequantize_block_scaled(weight[expert : expert + 1], scale[expert : expert + 1])[0]
 
 
+def _ref_moe_grouped_gemm_fp8(
+    a: torch.Tensor,
+    a_scale: torch.Tensor,
+    b: torch.Tensor,
+    b_scale: torch.Tensor,
+    layout_metadata: torch.Tensor,
+    layout,
+) -> torch.Tensor:
+    """Each expert's GEMM of its rows over the FP8 operands dequantized in float32 under their
+    block scales, rounded to bfloat16; rows no expert owns are zero."""
+
+    def expert_weight(g: int) -> torch.Tensor:
+        return _dequantized_expert(b, b_scale, g)
+
+    return ref_moe_grouped_gemm(
+        _dequantized(a, a_scale),
+        b,
+        layout_metadata,
+        layout,
+        torch.bfloat16,
+        expert_weight=expert_weight,
+    )
+
+
+def _fp8_gate_up_verification(input_name: str, mask: torch.Tensor | None = None) -> Custom:
+    """FP8 SwiGLU codes and scales, on the rows of *mask* if given: scales to rtol 2e-2 and
+    values to one e4m3 step; the controls zero input 0, named *input_name*, and swap the gate
+    and up halves of input 2."""
+
+    def validate(got, expected):
+        if mask is not None:
+            got = [t[mask] for t in got]
+            expected = [t[mask] for t in expected]
+        torch.testing.assert_close(got[1], expected[1], rtol=2e-2, atol=0)
+        # Two roundings to adjacent e4m3 codes are at most 1/8 of the value apart.
+        _moe_close(_dequantized(*got), _dequantized(*expected), 0.13, 1e-4)
+
+    return Custom(
+        validate,
+        ("" if mask is None else "valid rows: ")
+        + "scales to rtol 2e-2, values to one e4m3 step and normalized squared error <= 1e-4",
+        controls=(zeroed_input(0, f"{input_name}-zeroed"), _gate_up_swapped(2)),
+    )
+
+
 def ref_indexed_gate_up_fp8(
     x: torch.Tensor,
     x_scale: torch.Tensor,
@@ -721,17 +755,44 @@ class IndexedExpertGateUpFP8Workload(CallWorkload):
         return ref_indexed_gate_up_fp8(*inputs, params["swiglu_limit"], params["eps"])
 
     def verification(self, *inputs):
-        def validate(got, expected):
-            torch.testing.assert_close(got[1], expected[1], rtol=2e-2, atol=0)
-            # Two roundings to adjacent e4m3 codes are at most 1/8 of the value apart.
-            got, expected = _dequantized(*got), _dequantized(*expected)
-            _moe_close(got, expected, 0.13, 1e-4)
+        return _fp8_gate_up_verification("x")
 
-        return Custom(
-            validate,
-            "scales to rtol 2e-2, values to one e4m3 step and normalized squared error <= 1e-4",
-            controls=(zeroed_input(0, "x-zeroed"), _gate_up_swapped(2)),
+
+def ref_moe_grouped_gate_up_fp8(
+    a: torch.Tensor,
+    a_scale: torch.Tensor,
+    b: torch.Tensor,
+    b_scale: torch.Tensor,
+    layout_metadata: torch.Tensor,
+    layout,
+    swiglu_limit: float = 0.0,
+    eps: float = 1e-10,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Each expert's gate/up projection of its rows and its SwiGLU, each rounded to bfloat16,
+    then their FP8 codes and scales per 128 columns; rows no expert owns project to zero."""
+    gate_up = _ref_moe_grouped_gemm_fp8(a, a_scale, b, b_scale, layout_metadata, layout)
+    hidden = silu_and_mul({"swiglu_limit": swiglu_limit}, gate_up)
+    return fp8_quant_per_group(hidden, 128, eps, False, torch.float32, False)
+
+
+class MoEGroupedGateUpFP8Workload(CallWorkload):
+    """FP8 expert rows, the experts' gate/up weights, their block scales, and generated layout
+    metadata; checked on the valid rows."""
+
+    def gen_inputs(self) -> tuple[torch.Tensor, ...]:
+        *operands, metadata = super().gen_inputs()
+        return (*_fp8_operands(operands), metadata)
+
+    def ref_program(self, *inputs) -> tuple[torch.Tensor, torch.Tensor]:
+        params = self.call.params
+        return ref_moe_grouped_gate_up_fp8(
+            *inputs, params["layout"], params["swiglu_limit"], params["eps"]
         )
+
+    def verification(self, *inputs):
+        a, b, metadata = inputs[0], inputs[2], inputs[-1]
+        mask = valid_rows(self.call.params["layout"], metadata, a.shape[0], b.shape[0])
+        return _fp8_gate_up_verification("a", mask)
 
 
 class IndexedExpertDownFP8Workload(CallWorkload):

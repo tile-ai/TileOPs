@@ -15,7 +15,7 @@ from tileops._kernels.quantization.group_quant import (
     ue8m0_scale_exponent,
 )
 
-__all__ = ["FP8QuantKernel", "fp8_group_scales"]
+__all__ = ["FP8QuantKernel", "fp8_group_recip", "fp8_group_scale", "fp8_group_scales"]
 
 
 def _load_groups(block_m: int, group_size: int, predicated: bool):
@@ -47,6 +47,26 @@ def _load_groups(block_m: int, group_size: int, predicated: bool):
     return load_groups
 
 
+def fp8_group_scale(amax):
+    """The float32 scale of a group whose absolute maximum, floored, is the float32 *amax*."""
+    # torch on CUDA divides a tensor by 448.0 as a multiply by its float32 reciprocal, and
+    # act_quant multiplies by it too.
+    return amax * float32_constant(1.0 / FP8_E4M3_MAX)
+
+
+def fp8_group_recip(amax):
+    """The reciprocal of ``fp8_group_scale(amax)`` a group's elements are multiplied by: 448
+    over *amax* from one approximate reciprocal, the reciprocal of the scale to within a few
+    float32 ulps, with no IEEE divide on the group's chain.
+
+    The approximation flushes a subnormal argument or result to zero; a sixteenth of any
+    defined maximum, from 448 / 3.4e38 up to 3.4e38, keeps both normal, and the powers of two
+    are exact.
+    """
+    rcp_shift = 16.0
+    return T.float32(FP8_E4M3_MAX / rcp_shift) * T.fast_rcp(amax * T.float32(1 / rcp_shift))
+
+
 def fp8_group_scales(block_m: int, eps: float, ue8m0: bool, amax_dtype: str):
     """A macro writing each loaded group's scale and the reciprocal its elements are
     multiplied by.
@@ -54,9 +74,6 @@ def fp8_group_scales(block_m: int, eps: float, ue8m0: bool, amax_dtype: str):
     The group maximum is reduced in *amax_dtype*: an absolute value and a maximum are exact
     in any float format, and a 16-bit one reduces two elements an instruction.
     """
-    # torch on CUDA divides a tensor by 448.0 as a multiply by its float32 reciprocal, and
-    # act_quant multiplies by it too.
-    inv_fp8_max = float32_constant(1.0 / FP8_E4M3_MAX)
 
     @T.macro
     def group_scales(input_local, scale_local, recip_local):
@@ -71,16 +88,8 @@ def fp8_group_scales(block_m: int, eps: float, ue8m0: bool, amax_dtype: str):
                 scale_local[i] = exponent_scale(biased)
                 recip_local[i] = exponent_scale(T.uint32(254) - biased)
             else:
-                scale_local[i] = amax * inv_fp8_max
-                # 448 over the floored maximum, from one approximate reciprocal: the
-                # reciprocal of the scale to within a few float32 ulps, with no IEEE divide
-                # on the group's chain. The approximation flushes a subnormal argument or
-                # result to zero; a sixteenth of any defined maximum, from 448 / 3.4e38 up
-                # to 3.4e38, keeps both normal, and the powers of two are exact.
-                rcp_shift = 16.0
-                recip_local[i] = T.float32(FP8_E4M3_MAX / rcp_shift) * T.fast_rcp(
-                    amax * T.float32(1 / rcp_shift)
-                )
+                scale_local[i] = fp8_group_scale(amax)
+                recip_local[i] = fp8_group_recip(amax)
 
     return group_scales
 

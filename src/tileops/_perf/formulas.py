@@ -67,6 +67,7 @@ __all__ = [
     "mla_paged_fwd_roofline",
     "mla_varlen_bwd_roofline",
     "mla_varlen_fwd_roofline",
+    "moe_grouped_gate_up_fp8_roofline",
     "moe_grouped_gemm_block_scaled_roofline",
     "moe_grouped_gemm_roofline",
     "moe_layout_rows",
@@ -201,12 +202,18 @@ def _indexed_expert_bytes(call, *weights: str) -> int:
     return _call_bytes(call) - stored + stored // call.indices["E"] * routed_active_experts(call)
 
 
+def _swiglu_fp8_quant_flops(width: int, swiglu_limit: float) -> int:
+    """A row's SiLUAndMulFwdOp gated activation (two clamps more under a limit) and
+    FP8QuantPerTokenGroupFwdOp's 4 per element and 2 per 128-column group, over ``width``
+    output columns."""
+    per_element = _GATED_ACTIVATION["silu_and_mul"] + (2 if swiglu_limit > 0 else 0)
+    return (per_element + 4) * width + 2 * (width // 128)
+
+
 def indexed_expert_gate_up_fp8_roofline(call) -> tuple[int, int]:
-    """Per route: the gate/up GEMM, SiLUAndMulFwdOp's gated activation (two clamps more under a
-    limit) and FP8QuantPerTokenGroupFwdOp's 4 per element and 2 per 128-column group."""
+    """Per route: the gate/up GEMM, then ``_swiglu_fp8_quant_flops`` over its F columns."""
     f, h = call.indices["F"], call.indices["H"]
-    per_element = _GATED_ACTIVATION["silu_and_mul"] + (2 if call.indices["swiglu_limit"] > 0 else 0)
-    flops = 4 * f * h + (per_element + 4) * f + 2 * (f // 128)
+    flops = 4 * f * h + _swiglu_fp8_quant_flops(f, call.indices["swiglu_limit"])
     routes = call.indices["T"] * call.indices["K"]
     return routes * flops, _indexed_expert_bytes(call, "w_gate_up", "w_gate_up_scale")
 
@@ -369,6 +376,17 @@ def moe_grouped_gemm_block_scaled_roofline(call: CallView) -> tuple[int, int]:
     indices = call.indices
     flops = 2 * moe_layout_rows(call) * indices["N"] * indices["K"]
     return flops, _moe_layout_bytes(call, rows=("a", "a_scale", "output"), weights=("b", "b_scale"))
+
+
+def moe_grouped_gate_up_fp8_roofline(call: CallView) -> tuple[int, int]:
+    """Grouped expert gate/up GEMM over the valid rows, then ``_swiglu_fp8_quant_flops`` over
+    each row's N / 2 output columns; an expert with no valid row reads neither its weight nor
+    that weight's scale."""
+    indices = call.indices
+    rows, n = moe_layout_rows(call), indices["N"]
+    epilogue = _swiglu_fp8_quant_flops(n // 2, indices["swiglu_limit"])
+    flops = rows * (2 * n * indices["K"] + epilogue)
+    return flops, _moe_layout_bytes(call, rows=(), weights=("b", "b_scale"))
 
 
 def hadamard_roofline(call: CallView) -> tuple[int, int]:

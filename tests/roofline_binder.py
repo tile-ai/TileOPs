@@ -75,6 +75,7 @@ def _unused_expert_weights(op_name: str, call) -> int:
         "MoEGroupedGEMMFwdOp": ("b", "bias"),
         "MoEGroupedGEMMFP8FwdOp": ("b", "b_scale"),
         "MoEGroupedGEMMMXFP4FwdOp": ("b", "b_scale"),
+        "MoEGroupedGateUpFP8FwdOp": ("b", "b_scale"),
     }.get(op_name)
     if weights is None:
         return 0

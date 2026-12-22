@@ -14,6 +14,7 @@ from tileops._ops.moe import (
     ContiguousLayoutSpec,
     FusedTopKFwdOp,
     MaskedLayoutSpec,
+    MoEGroupedGateUpFP8FwdOp,
     MoEGroupedGEMMFP8FwdOp,
     MoEGroupedGEMMFwdOp,
     MoEGroupedGEMMMXFP4FwdOp,
@@ -137,6 +138,17 @@ def _staged_grouped_gemm_masked_case():
     return make, (a, b, masked_m), ()
 
 
+def _fp8_grouped_operands(rows: tuple, num_experts: int, n: int, k: int) -> tuple:
+    """FP8 ``a`` of rows of shape *rows* and ``b`` of *num_experts* experts, and their block
+    scales."""
+    fp8 = torch.float8_e4m3fn
+    a = (torch.randn(*rows, k, device=run_device()) * 0.25).to(fp8)
+    a_scale = torch.rand(*rows, k // 128, device=run_device()) + 0.5
+    b = (torch.randn(num_experts, n, k, device=run_device()) * 0.25).to(fp8)
+    b_scale = torch.rand(num_experts, n // 128, k // 128, device=run_device()) + 0.5
+    return a, a_scale, b, b_scale
+
+
 def _grouped_gemm_fp8_masked_case():
     num_experts = 2
     max_m, n, k = 64, 128, 128
@@ -144,13 +156,20 @@ def _grouped_gemm_fp8_masked_case():
     def make():
         return MoEGroupedGEMMFP8FwdOp(MaskedLayoutSpec(max_m=max_m))
 
-    fp8 = torch.float8_e4m3fn
-    a = (torch.randn(num_experts, max_m, k, device=run_device()) * 0.25).to(fp8)
-    a_scale = torch.rand(num_experts, max_m, k // 128, device=run_device()) + 0.5
-    b = (torch.randn(num_experts, n, k, device=run_device()) * 0.25).to(fp8)
-    b_scale = torch.rand(num_experts, n // 128, k // 128, device=run_device()) + 0.5
+    operands = _fp8_grouped_operands((num_experts, max_m), num_experts, n, k)
     masked_m = torch.tensor([64, 17], dtype=torch.int32, device=run_device())
-    return make, (a, a_scale, b, b_scale, masked_m)
+    return make, (*operands, masked_m)
+
+
+def _grouped_gate_up_fp8_case():
+    sizes, n, k = (64, 17), 256, 128
+
+    def make():
+        return MoEGroupedGateUpFP8FwdOp(ContiguousLayoutSpec.tight_physical_psum(), 10.0, 1e-4)
+
+    operands = _fp8_grouped_operands((sum(sizes),), len(sizes), n, k)
+    ends = torch.tensor(sizes, dtype=torch.int32, device=run_device()).cumsum(0, dtype=torch.int32)
+    return make, (*operands, ends)
 
 
 def _grouped_gemm_mxfp4_masked_case():
@@ -231,14 +250,19 @@ def test_leaf_op_owns_its_graph_nodes(case) -> None:
 @pytest.mark.smoke
 @pytest.mark.usefixtures("isolated_dynamo")
 @pytest.mark.parametrize(
-    "case", [_grouped_gemm_fp8_masked_case, _grouped_gemm_mxfp4_masked_case], ids=["fp8", "mxfp4"]
+    "case",
+    [_grouped_gemm_fp8_masked_case, _grouped_gemm_mxfp4_masked_case, _grouped_gate_up_fp8_case],
+    ids=["fp8", "mxfp4", "fp8-gate-up"],
 )
 def test_quantized_grouped_gemm_owns_its_graph_nodes(case) -> None:
-    """A quantized masked GEMM traces cold to its own operator; rows past an expert's valid
-    count hold unspecified values, so only the layouts are compared."""
+    """A quantized grouped GEMM traces cold to its own operator; a masked slab's rows past an
+    expert's valid count hold unspecified values, so only the layouts are compared."""
     make, inputs = case()
     assert_op_owns_graph_nodes(make(), *inputs)
-    _assert_same_layout(_compile_cold(make(), *inputs), (make()(*inputs),))
+    eager = make()(*inputs)
+    _assert_same_layout(
+        _compile_cold(make(), *inputs), eager if isinstance(eager, tuple) else (eager,)
+    )
 
 
 @pytest.mark.smoke
@@ -365,6 +389,7 @@ for _op_cls in (
     MoEGroupedGEMMFwdOp,
     MoEGroupedGEMMFP8FwdOp,
     MoEGroupedGEMMMXFP4FwdOp,
+    MoEGroupedGateUpFP8FwdOp,
     SharedExpertMLPFwdOp,
 ):
     register_compile_contract(_op_cls)

@@ -9,6 +9,8 @@ from tileops._kernels.moe.call_spec import (
     IndexedExpertGateUpFwdInterface,
     IndexedRouteStatsFwdInterface,
     IndexedWeightedReduceFwdInterface,
+    MGroupedGateUpFP8Call,
+    MGroupedGateUpFP8FwdInterface,
     MGroupedGEMMCall,
     MGroupedGEMMFP8Call,
     MGroupedGEMMFP8FwdInterface,
@@ -36,7 +38,10 @@ from tileops._kernels.moe.indexed_expert_gemm import (
     IndexedWeightedReduceKernel,
 )
 from tileops._kernels.moe.moe_grouped_gemm import MoEGroupedGEMMKernel, MoEGroupedGEMMMMAKernel
-from tileops._kernels.moe.moe_grouped_gemm_fp8 import MoEGroupedGEMMFP8Kernel
+from tileops._kernels.moe.moe_grouped_gemm_fp8 import (
+    MoEGroupedGateUpFP8Kernel,
+    MoEGroupedGEMMFP8Kernel,
+)
 from tileops._kernels.moe.moe_grouped_gemm_fp8_decode import MoEGroupedGEMMFP8DecodeKernel
 from tileops._kernels.moe.moe_grouped_gemm_fp8_mma import MoEGroupedGEMMFP8MMAKernel
 from tileops._kernels.moe.moe_grouped_gemm_mxfp4 import (
@@ -73,6 +78,8 @@ __all__ = [
     "MGroupedGEMMFwdInterface",
     "MGroupedGEMMMXFP4Call",
     "MGroupedGEMMMXFP4FwdInterface",
+    "MGroupedGateUpFP8Call",
+    "MGroupedGateUpFP8FwdInterface",
     "MoEGroupedGEMMFP8DecodeKernel",
     "MoEGroupedGEMMFP8Kernel",
     "MoEGroupedGEMMFP8MMAKernel",
@@ -81,6 +88,7 @@ __all__ = [
     "MoEGroupedGEMMMXFP4DecodeKernel",
     "MoEGroupedGEMMMXFP4Kernel",
     "MoEGroupedGEMMMXFP4SharedDecodeKernel",
+    "MoEGroupedGateUpFP8Kernel",
     "MoEPermuteAlignKernel",
     "MoEPrePermuteContiguousKernel",
     "MoEUnpermuteKernel",

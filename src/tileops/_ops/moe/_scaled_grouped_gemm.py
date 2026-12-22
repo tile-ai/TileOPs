@@ -47,8 +47,10 @@ class _ScaledGroupedGEMMOp(MoELayoutRowsRoofline, Op):
         b: torch.Tensor,
         b_scale: torch.Tensor,
         layout_metadata: torch.Tensor,
-        out: torch.Tensor | None,
-    ) -> torch.Tensor:
+        **kernel_args: object,
+    ) -> torch.Tensor | tuple[torch.Tensor, ...]:
+        """Run the kernel of this call on the operands, its scales contiguous, passing it
+        *kernel_args*."""
         a_scale, b_scale = a_scale.contiguous(), b_scale.contiguous()
         ((interface, contract),) = self.interfaces.items()
         call_type: type[CallSpec] = contract.request
@@ -60,4 +62,4 @@ class _ScaledGroupedGEMMOp(MoELayoutRowsRoofline, Op):
                 **self._grouped_call(a, a_scale, b, b_scale),
             ),
         )
-        return kernel(a, a_scale, b, b_scale, layout_metadata, out=out)
+        return kernel(a, a_scale, b, b_scale, layout_metadata, **kernel_args)

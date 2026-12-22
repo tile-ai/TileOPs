@@ -424,7 +424,9 @@ class MoE:
     renormalized and scaled by ``routed_scaling_factor``. ``w13`` stacks each expert's
     ``gate_proj`` rows, then its ``up_proj``'s, ``[E, 2 * moe_intermediate_size, hidden]``;
     the weights scale the experts' outputs in the float32 combine the shared expert joins.
-    The input is quantized once, for the shared expert and the routed rows alike.
+    The input is quantized once, for the shared expert and the routed rows alike. The routed
+    gate/up, SwiGLU and quantization run as one op past ``ops.staged_gate_up_rows`` routed
+    rows, and as three up to it.
     """
 
     def __init__(self) -> None:
@@ -451,11 +453,16 @@ class MoE:
             shared = ops1.swiglu(self.shared.gate_up(ops1, (codes, scales)))
         side.join(0)
         a, metadata, inverse, a_scale, _ = ops.permute(codes, ids, hidden_scales=scales)
-        gate_up = ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata)
+        staged = a.shape[0] <= ops.staged_gate_up_rows
+        if staged:
+            gate_up = ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata)
+        else:
+            a, a_scale = ops.expert_gate_up(a, a_scale, self.w13, self.w13_scale, metadata)
         side.fork(True)
         with side.on(1) as ops1:
             shared = self.shared.down(ops1, shared)
-        a, a_scale, _ = ops.act_quant(ops.swiglu(gate_up))
+        if staged:
+            a, a_scale, _ = ops.act_quant(ops.swiglu(gate_up))
         out = ops.expert_gemm(a, a_scale, self.w2, self.w2_scale, metadata)
         side.join(1)
         return ops.unpermute(out, weights, inverse, residual=shared)

@@ -33,6 +33,8 @@ __all__ = [
     "MGroupedGEMMFwdInterface",
     "MGroupedGEMMMXFP4Call",
     "MGroupedGEMMMXFP4FwdInterface",
+    "MGroupedGateUpFP8Call",
+    "MGroupedGateUpFP8FwdInterface",
     "PermuteAlignCall",
     "PermuteAlignFwdInterface",
     "PostPermuteCall",
@@ -196,6 +198,15 @@ class MGroupedGEMMFP8Call(_MGroupedLayoutCall):
     k: int = 0
     a_scale_shape: tuple[int, ...] = dataclasses.field(default=(), compare=False)
     b_scale_shape: tuple[int, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class MGroupedGateUpFP8Call(MGroupedGEMMFP8Call):
+    """An ``MGroupedGEMMFP8Call`` whose ``n`` B rows are gate rows then up rows, with the clamp
+    of the SwiGLU between them and the floor of the group maximum its quantization takes."""
+
+    swiglu_limit: float = 0.0
+    quant_eps: float = 0.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -449,6 +460,42 @@ class MGroupedGEMMFP8FwdInterface(KernelInterface):
         Returns:
             ``(call.m, call.n)``, or ``(call.num_groups, call.max_m, call.n)`` when masked, in
             ``bfloat16``.
+        """
+
+
+class MGroupedGateUpFP8FwdInterface(KernelInterface):
+    """Each expert's FP8 gate/up projection of its rows, its SwiGLU quantized back to FP8."""
+
+    request = MGroupedGateUpFP8Call
+
+    @abstractmethod
+    def forward(
+        self,
+        a: torch.Tensor,
+        a_scale: torch.Tensor,
+        b: torch.Tensor,
+        b_scale: torch.Tensor,
+        layout_metadata: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Project each expert's rows onto its gate and up rows, apply the clamped SwiGLU and
+        quantize each 128-column group of the result.
+
+        The projection is ``MGroupedGEMMFP8FwdInterface``'s, rounded to bfloat16; the SwiGLU
+        is ``silu(min(gate, limit)) * clamp(up, -limit, limit)`` in float32, rounded to
+        bfloat16, with no clamp for a limit of 0; each group's scale is its absolute maximum,
+        floored at ``call.quant_eps``, over 448. Nothing is written in place.
+
+        Args:
+            a: Contiguous ``(call.m, call.k)`` in ``call.ab_dtype`` on ``call.device``.
+            a_scale: Contiguous ``float32`` ``call.a_scale_shape``.
+            b: Contiguous ``(call.num_groups, call.n, call.k)``, each expert's ``call.n // 2``
+                gate rows then its up rows.
+            b_scale: Contiguous ``float32`` ``call.b_scale_shape``.
+            layout_metadata: Contiguous ``int32`` metadata of the contiguous layout.
+
+        Returns:
+            New ``float8_e4m3fn`` codes ``(call.m, call.n // 2)`` and their ``float32`` scales
+            ``(call.m, call.n // 256)``; rows no expert owns hold unspecified values.
         """
 
 
