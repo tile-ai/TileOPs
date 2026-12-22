@@ -66,13 +66,11 @@ fallback.
 ## Models
 
 [`tileops.models`](../../src/tileops/models/) composes published models from the public ops, one
-request at a time on one device, and ships in the package. A model subpackage's `__all__` is public
-API ([stability.md](../stability.md)); the modules whose names start with an underscore are internal.
+request at a time on one device. It ships in the package.
 
 - A model calls public ops only; between calls it uses tensor primitives. A computation no op serves becomes a new op, not a helper under `src/`.
-- No other code under `src/`, no reference, no op test and no benchmark depends on a model.
-- A model reads a checkpoint only through `safetensors`, which the `tileops[models]` extra installs.
-- A model package imports no other model package: under `tileops.models` it reaches only its own modules, [`_components`](../../src/tileops/models/_components/) and the shared base (`_causal_lm`, `_loader`, `_hf_config`), so each model can be released alone. A computation two model packages compose moves into `_components`, named by what it computes; its reference and its tests follow the same rule.
+- Nothing else under `src/`, no reference, no op test and no benchmark depends on a model.
+- A model package imports no other model package, only its own modules and the shared ones, so each model can be released alone. A computation two model packages compose moves into a shared module. Its reference and its tests follow the same rule.
 - A model is tested against its authors' code, which [`workloads/models/`](../../workloads/models/) runs without any TileOPs kernel.
 
 → Rules: [testing.md §Model tests](testing.md#model-tests)
