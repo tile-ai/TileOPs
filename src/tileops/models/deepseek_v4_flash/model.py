@@ -18,13 +18,15 @@ __all__ = ["DeepseekV4FlashForCausalLM"]
 class DeepseekV4FlashForCausalLM(CausalLM):
     """DeepSeek-V4-Flash text decoder: embedding, mHC blocks, ``hc_head`` collapse and LM head.
 
-    A call at ``start_pos`` 0 is a prefill; a later call is a decode step of one token. A
-    decode phase is which compressors close a window and whether the indexers hold an entry.
+    A call at ``start_pos`` 0 is a prefill; a later call is a decode step. A decode phase is
+    which token of the step closes each compressor's window, if any, and whether the indexers
+    hold an entry.
 
-    With ``mtp``, the model also builds and loads its MTP layer and keeps the last call's last
-    decoder layer's streams, ``[S, hc_mult, dim]`` bfloat16, which :meth:`draft` reads. The MTP
-    layer runs a request's positions as the decoder does: a draft at ``start_pos`` 0 the
-    prefill's first positions, a later draft one position.
+    A decode step takes one token; with ``mtp``, up to ``DRAFTS``. The model then also builds
+    and loads its MTP layer and keeps the last call's last decoder layer's streams, ``[S,
+    hc_mult, dim]`` bfloat16, which :meth:`draft` reads. The MTP layer runs a request's
+    positions as the decoder does: a draft at ``start_pos`` 0 the prefill's first positions, a
+    later draft those of a decode step.
     """
 
     config_type = DeepseekV4FlashConfig
@@ -65,13 +67,15 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         self.head: torch.Tensor
         self.hc_head: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
         if mtp:
+            self.graph_lengths = tuple(range(1, self.DRAFTS + 1))
             self._step_hidden = torch.empty(
-                1, config.hc_mult, config.dim, dtype=torch.bfloat16, device=self.device
+                self.DRAFTS, config.hc_mult, config.dim, dtype=torch.bfloat16, device=self.device
             )
 
     def _check_call(self, start_pos: int, seqlen: int) -> None:
-        if start_pos and seqlen != 1:
-            raise ValueError(f"a call after position 0 runs one token, got {seqlen}")
+        limit = self.graph_lengths[-1]
+        if start_pos and seqlen > limit:
+            raise ValueError(f"a call after position 0 got {seqlen} tokens, the most is {limit}")
 
     def _step(self, start_pos: int, seqlen: int) -> Step:
         return Step.build(self.config, start_pos, seqlen, self.device)
@@ -83,22 +87,30 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         h = self.ops.hc_post(*h)
         if self.mtp is not None:
             self._keep_hidden(h[0])
-        return self.logits(h)
+        return self.logits(h, rows=step.seqlen if step.start_pos else 1)
 
-    def _draft(self, ids: torch.Tensor, step: Step, rows: torch.Tensor) -> torch.Tensor:
+    def _draft(
+        self, ids: torch.Tensor, step: Step, rows: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """Return the MTP layer's logits for ``ids`` (``[1, S]``) at ``step``'s positions.
 
-        ``rows`` holds the decoder's last-layer streams at those positions."""
+        ``rows`` holds the decoder's last-layer streams at those positions; it defaults to the
+        leading rows of ``_step_hidden``."""
         ops = self.ops
+        rows = self._step_hidden[: ids.shape[1]] if rows is None else rows
         h = self.mtp(ops, ops.embedding(ids[0], self.embed), rows.unsqueeze(0), ids, step)
         return self.logits(h, self.mtp)
 
-    def _phase(self, step: Step) -> tuple[bool, ...]:
-        """For each compression ratio, whether ``step`` closes a window, then for each indexed
-        ratio, whether the indexer holds an entry."""
-        return tuple(step.closes(r) for r in self._ratios) + tuple(
+    def _phase(self, step: Step) -> tuple[int | bool | None, ...]:
+        """For each compression ratio, which token of ``step`` closes a window, if any, then
+        for each indexed ratio, whether the indexer holds an entry."""
+        return tuple(step.closing(r) for r in self._ratios) + tuple(
             step.has_entries(r) for r in self._indexed_ratios
         )
+
+    def _draft_phase(self, step: Step) -> tuple[()]:
+        """Every draft of a length takes one path: the MTP layer has no compressor."""
+        return ()
 
     def streams(self, input_ids: torch.Tensor) -> torch.Tensor:
         """The ``hc_mult`` residual streams ``[1, S, hc_mult, dim]`` the layers take for
@@ -106,9 +118,9 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         x = self.ops.embedding(input_ids, self.embed)
         return x.unsqueeze(2).expand(-1, -1, self.config.hc_mult, -1).contiguous()
 
-    def logits(self, h: torch.Tensor, mtp: MTPBlock | None = None) -> torch.Tensor:
-        """The float32 logits ``[1, vocab_size]`` of the last token of the layers' output
-        streams ``h``, collapsed by ``hc_head`` and ``norm``, the MTP layer's if given."""
+    def logits(self, h: torch.Tensor, mtp: MTPBlock | None = None, rows: int = 1) -> torch.Tensor:
+        """The float32 logits ``[rows, vocab_size]`` of the last ``rows`` tokens of the layers'
+        output streams ``h``, collapsed by ``hc_head`` and ``norm``, the MTP layer's if given."""
         own = self if mtp is None else mtp
-        x = self.ops.hc_head(h[:, -1].contiguous(), *own.hc_head)
+        x = self.ops.hc_head(h[0, -rows:].contiguous(), *own.hc_head)
         return self.ops.gemm_f32(self.ops.norm(x, own.norm), self.head)

@@ -12,7 +12,13 @@ import time
 import pytest
 import torch
 
-from tests.models.conftest import Recorded, check_request_after_another, delay_side_streams
+from tests.models.conftest import (
+    Recorded,
+    assisted_draft,
+    check_request_after_another,
+    delay_side_streams,
+    verified,
+)
 from tileops.models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from tileops.models.deepseek_v4_flash.layers import Step
 from tileops.models.deepseek_v4_flash.loader import load_outside, load_weights
@@ -187,8 +193,11 @@ def _check_decode_state(block, official_block, positions: int, fp8_tol: float = 
     ring = slice(0, attn.window)
     pairs = [("window ring", attn.kv_cache[:, ring], official.kv_cache[:, ring], fp8_tol)]
     if attn.ratio and positions >= attn.ratio:
-        entries = slice(attn.window, attn.window + positions // attn.ratio)
-        pairs.append(("entries", attn.kv_cache[:, entries], official.kv_cache[:, entries], fp8_tol))
+        n = positions // attn.ratio
+        actual = attn.kv_cache[:, attn.window + 1 : attn.window + 1 + n]
+        pairs.append(
+            ("entries", actual, official.kv_cache[:, attn.window : attn.window + n], fp8_tol)
+        )
     if attn.indexer is not None and positions >= attn.indexer.ratio:
         n = positions // attn.indexer.ratio
         actual = attn.indexer.cache[:, :n, 0].float() * attn.indexer.cache_scale[:, :n]
@@ -293,18 +302,18 @@ def test_layers_and_logits_match_the_official_model(checkpoint, prompt_len, deco
     assert len(selections) == 1 + decode_steps
     for indices, start_pos, offset, ratio in selections:
         check_index_selection(indices, start_pos, offset, ratio, top_k)
-    check_selection_agreement(selections, official_selections, top_k)
+    check_selection_agreement(selections, official_selections, top_k, _SMALL["sliding_window"])
 
 
 @pytest.mark.sm90
 def test_forward_refuses_a_decode_step_of_more_than_one_token(checkpoint):
-    """A call at ``start_pos > 0`` is a decode step of one token; a refused one leaves the
-    request where it was."""
+    """Without the MTP layer, a call at ``start_pos > 0`` is a decode step of one token; a
+    refused one leaves the request where it was."""
     path, _ = checkpoint
     model = DeepseekV4FlashForCausalLM.from_pretrained(path, device=run_device(), max_seq_len=18)
     ids = torch.zeros(1, 18, dtype=torch.long, device=run_device())
     model(ids[:, :16], 0)
-    with pytest.raises(ValueError, match="one token"):
+    with pytest.raises(ValueError, match="got 2 tokens, the most is 1"):
         model(ids[:, :2], 16)
     model(ids[:, :1], 16)
 
@@ -338,21 +347,23 @@ def test_generate_takes_the_official_argmax(checkpoint):
 
 @pytest.mark.sm90
 @pytest.mark.parametrize(
-    ("prompt_len", "decode_steps"),
+    ("prompt_len", "decode_calls"),
     [
-        pytest.param(3, 6, id="short-prompt"),
+        pytest.param(3, (1, 2, 2, 1), id="short-prompt"),
         # Twice the sliding window: the decode steps overwrite the ring's first slots.
-        pytest.param(256, 2, id="two-windows-prompt"),
+        pytest.param(256, (2, 1), id="two-windows-prompt"),
     ],
 )
-def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_steps):
-    """After every call, the MTP layer drafts over the call's positions from the tokens after
-    them, the prefill's in two drafts, the second of its last position: the MTP layer's output
+def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_calls):
+    """After a prefill and each of ``decode_calls``, decode steps of that many tokens, the MTP
+    layer drafts over the call's positions from the tokens after them, a decode step's in one
+    draft, the prefill's in two, the second of its last position: the MTP layer's output
     streams, its draft logits over all calls and its window ring, against the official
-    ``MTPBlock``, all fed the unrounded official decoder's last-layer streams, against which
-    the streams the model keeps for the draft are checked first. The decoder layer
-    inside takes its input rounded apart, through ``h_proj`` and ``e_proj``, so its window
-    ring flips more FP8 codes than a decoder layer fed the official input."""
+    ``MTPBlock``, which runs a decode step's positions one at a time, as the official decoder
+    does, all fed the unrounded official decoder's last-layer streams, against which the
+    streams the model keeps for the draft are checked first. The decoder layer inside takes
+    its input rounded apart, through ``h_proj`` and ``e_proj``, so its window ring flips more
+    FP8 codes than a decoder layer fed the official input."""
     path, tensors = checkpoint
     max_seq_len = 264
     mine = DeepseekV4FlashForCausalLM.from_pretrained(
@@ -361,9 +372,8 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
     outputs = []
     mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out))
     g = torch.Generator().manual_seed(4)
-    ids = torch.randint(0, _SMALL["vocab_size"], (1, prompt_len + decode_steps + 1), generator=g)
-    ids = ids.to(run_device())
-    calls = [(0, prompt_len)] + [(pos, 1) for pos in range(prompt_len, prompt_len + decode_steps)]
+    end = prompt_len + sum(decode_calls)
+    ids = torch.randint(0, _SMALL["vocab_size"], (1, end + 1), generator=g).to(run_device())
     with official_defaults(run_device()), torch.inference_mode():
         on_device = {k: v.to(run_device()) for k, v in tensors.items()}
         refs = [
@@ -379,33 +389,42 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
                 lambda _m, args, i=i: streams.__setitem__(i, args[0])
             )
         drafts, hidden, kept = ([], [], []), ([], [], []), ([], [], [])
-        for start, n in calls:
+        start = 0
+        for n in (prompt_len, *decode_calls):
             mine(ids[:, start : start + n], start)
-            for ref in refs:
-                ref(ids[:, start : start + n], start)
-            for i, x in enumerate((mine.hidden, last[0][0], last[1][0])):
-                kept[i].append(x.clone())
-            mine.hidden.copy_(last[0][0])
-            at = start
-            for m in (n - 1, 1) if n > 1 else (1,):
-                after = ids[:, at + 1 : at + m + 1]
-                drafts[0].append(mine.draft(after, at))
-                hidden[0].append(outputs.pop())
-                rows = last[0][:, at - start : at - start + m]
+            ones = [(pos, pos + 1) for pos in range(start, start + n)]
+            rows = ([], [])
+            for a, b in ones if start else [(0, n)]:
                 for i, ref in enumerate(refs):
-                    drafts[i + 1].append(ref.mtp[0](rows, at, after).float())
-                    hidden[i + 1].append(streams[i])
-                at += m
+                    ref(ids[:, a:b], a)
+                    rows[i].append(last[i][0])
+            rows = [torch.cat(r) for r in rows]
+            for i, x in enumerate((mine.hidden[:n], *rows)):
+                kept[i].append(x.clone())
+            mine.hidden[:n].copy_(rows[0])
+            for spans in [ones] if start else [[(0, n - 1)], [(n - 1, n)]]:
+                first, stop = spans[0][0], spans[-1][1]
+                drafts[0].append(mine.draft(ids[:, first + 1 : stop + 1], first))
+                hidden[0].append(outputs.pop())
+                for i, ref in enumerate(refs):
+                    out = []
+                    for a, b in spans:
+                        fed = rows[0][None, a - start : b - start]
+                        draft = ref.mtp[0](fed, a, ids[:, a + 1 : b + 1])
+                        out.append(streams[i])
+                    drafts[i + 1].append(draft.float())
+                    hidden[i + 1].append(torch.cat(out, 1))
+            start += n
         check_within_rounding(*kept, "kept last-layer streams")
         check_within_rounding(*hidden, "MTP output streams")
         check_within_rounding(*drafts, "draft logits")
-        _check_decode_state(mine.mtp.block, refs[0].mtp[0], prompt_len + decode_steps, 3e-2)
+        _check_decode_state(mine.mtp.block, refs[0].mtp[0], end, 3e-2)
 
 
 @pytest.mark.sm90
-def test_a_call_after_position_0_runs_one_token(checkpoint):
-    """After position 0, a decode step and a draft each run one position; a refused call
-    leaves the drafts of the call before it."""
+def test_a_call_after_position_0_runs_up_to_two_tokens(checkpoint):
+    """With the MTP layer, a decode step and a draft after position 0 each run up to two
+    positions; a refused call leaves the request and its drafts where they were."""
     path, _ = checkpoint
     mine = DeepseekV4FlashForCausalLM.from_pretrained(
         path, device=run_device(), max_seq_len=64, mtp=True
@@ -413,29 +432,34 @@ def test_a_call_after_position_0_runs_one_token(checkpoint):
     ids = torch.arange(2, 12, device=run_device()).view(1, -1)
     mine(ids[:, :5], 0)
     mine.draft(ids[:, 1:3], 0)
-    with pytest.raises(ValueError, match="runs one token, got 2"):
-        mine.draft(ids[:, 3:5], 2)
-    with pytest.raises(ValueError, match="runs one token, got 2"):
-        mine(ids[:, 5:7], 5)
-    mine.draft(ids[:, 3:4], 2)
+    with pytest.raises(ValueError, match="got 3 tokens, the most is 2"):
+        mine.draft(ids[:, 3:6], 2)
+    with pytest.raises(ValueError, match="got 3 tokens, the most is 2"):
+        mine(ids[:, 5:8], 5)
+    mine.draft(ids[:, 3:5], 2)
+    mine(ids[:, 5:7], 5)
+
+
+def _check_same_caches(layers: list, refs: list) -> None:
+    """Assert ``layers`` hold the KV and indexer caches of ``refs`` bitwise."""
+    for i, (mine, ref) in enumerate(zip(layers, refs, strict=True)):
+        assert torch.equal(mine.attn.kv_cache, ref.attn.kv_cache), f"layer {i} KV cache"
+        if ref.attn.indexer is not None:
+            for name in ("cache", "cache_scale"):
+                state = getattr(mine.attn.indexer, name), getattr(ref.attn.indexer, name)
+                assert torch.equal(*state), f"layer {i} indexer {name}"
 
 
 @pytest.mark.sm90
-@pytest.mark.parametrize(
-    ("delayed", "mtp"),
-    [(False, False), (True, False), (False, True)],
-    ids=["in-order", "late-side", "mtp"],
-)
+@pytest.mark.parametrize("delayed", [False, True], ids=["in-order", "late-side"])
 def test_decode_replays_the_eager_step_bitwise_in_every_phase(
-    checkpoint, graph_calls, monkeypatch, delayed, mtp
+    checkpoint, graph_calls, monkeypatch, delayed
 ):
     """Decode steps replayed from CUDA graphs return the eager step's logits bitwise and leave
     the same KV and indexer caches, over two requests: the first, from a one-token prompt, takes
     each of the four phases at least twice; the second replays the graphs the first captured.
     An indexer top-k of 8 lets its scores reach the logits. Delayed side-stream blocks change
-    no result, so the current stream waits for each block it reads. With the MTP layer, the
-    replayed steps also keep the streams it reads: the draft after every call equals the eager
-    model's bitwise."""
+    no result, so the current stream waits for each block it reads."""
     if delayed:
         # The longest stretch runs from the attention's first fork, through both query
         # projections and the indexer's selection, to its last joins.
@@ -444,7 +468,7 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     eager, graph = (
         DeepseekV4FlashForCausalLM(
-            config, device=run_device(), max_seq_len=264, cuda_graph=cuda_graph, mtp=mtp
+            config, device=run_device(), max_seq_len=264, cuda_graph=cuda_graph
         )
         for cuda_graph in (False, True)
     )
@@ -459,20 +483,215 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
             n = prompt_len if pos == 0 else 1
             tokens = ids[:, pos : pos + n]
             logits[pos] = eager(tokens, pos), graph(tokens, pos)
-            if mtp:
-                after = ids[:, pos + 1 : pos + n + 1]
-                expected, actual = eager.draft(after, pos), graph.draft(after, pos)
-                assert torch.equal(actual, expected), f"draft after the call at {pos}"
         for pos, (expected, actual) in logits.items():
             assert torch.equal(actual, expected), f"request of {prompt_len}, position {pos}"
-        for i, (mine, ref) in enumerate(zip(graph.layers, eager.layers, strict=True)):
-            assert torch.equal(mine.attn.kv_cache, ref.attn.kv_cache), f"layer {i} KV cache"
-            if ref.attn.indexer is not None:
-                for name in ("cache", "cache_scale"):
-                    state = getattr(mine.attn.indexer, name), getattr(ref.attn.indexer, name)
-                    assert torch.equal(*state), f"layer {i} indexer {name}"
+        _check_same_caches(graph.layers, eager.layers)
     decode_steps = sum(end - prompt_len for prompt_len, end in requests)
     assert graph_calls == {"capture_end": 4, "replay": decode_steps - 4}
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["built", "moved"])
+def test_decode_queries_see_exactly_their_window(moved):
+    """KV rows labelled with their positions, written where and when the attention writes them,
+    over decode steps of one and two tokens after prefills shorter and longer than the window,
+    the second token of some rolled back, across several turns of the window ring: each query's
+    window rows hold exactly its sliding window's positions and the call's tokens up to its
+    own, and after each step the ring holds every position the next call's first query sees
+    before its own. A step is built for each call or, as a CUDA graph replays it, one step a
+    length is moved to each call. A decode step of three tokens is refused."""
+    cfg = DeepseekV4FlashConfig.from_hf({**_SMALL, "sliding_window": 8})
+    win, device = cfg.window_size, torch.device(run_device())
+    junk = 1000
+    with pytest.raises(ValueError, match="up to 2 tokens, got 3"):
+        Step.build(cfg, 5, 3, device)
+    for prompt_len in (3, 11):
+        cache = torch.full((win + 1,), -1, device=device)
+        for q in range(max(0, prompt_len - win), prompt_len):
+            cache[q % win] = q
+        steps, pos = {}, prompt_len
+        for call in "arrdaradrr" * 4:
+            n, kept = (1, 1) if call == "d" else (2, 2 if call == "a" else 1)
+            step = Step.build(cfg, pos, n, device)
+            if moved:
+                step = steps.setdefault(n, step).moved_to(pos)
+            labels = torch.tensor([pos, pos + 1 + (junk if kept < n else 0)], device=device)[:n]
+            cache.index_copy_(0, step.ring(), labels)
+            for i, rows in enumerate(step.window.long()):
+                seen = sorted(cache[rows[rows >= 0]].tolist())
+                expected = [*range(max(0, pos + i - win + 1), pos), *labels[: i + 1].tolist()]
+                assert seen == sorted(expected), (
+                    f"query at {pos + i} after a prompt of {prompt_len}"
+                )
+            if n == 2:
+                cache.index_copy_(0, step.settled(), labels[1:])
+            pos += kept
+            ring = [int(cache[q % win]) for q in range(max(0, pos - win + 1), pos)]
+            assert ring == list(range(max(0, pos - win + 1), pos)), f"ring before {pos}"
+
+
+_VERIFIED = (
+    (1, "drrarraadarada"),
+    (120, "aaarrarada"),
+    (254, "a"),
+    (255, "a"),
+    (3, "ddddd"),
+    (127, "d"),
+    (255, "d"),
+)
+
+
+def _verified_calls(ids: torch.Tensor, prompt_len: int, calls: str, junk: int = 1):
+    """Yield each call of a ``_VERIFIED`` request over the tokens ``ids`` (``[1, S]``): its
+    tokens, its start and how many of its tokens the next call starts after.
+
+    A request is a prompt of ``prompt_len`` tokens, then per letter of ``calls``: "a" verifies
+    a token and an accepted draft, "r" a token and a rejected draft, the next token plus
+    ``junk``, and "d" is a decode step of one token. Windows of four close at every fourth
+    position, of 128 at the 128th: ``_VERIFIED`` accepts and rejects drafts closing either
+    window at their first or second token, drafts whose queries see the first ratio-4 entry
+    apart and drafts across the window ring's turn, and closes either window in two decode
+    steps of one token."""
+    pos = prompt_len
+    for call in calls:
+        if call == "d":
+            yield ids[:, pos : pos + 1], pos, 1
+        else:
+            draft = ids[:, pos + 1 : pos + 2]
+            draft = draft if call == "a" else (draft + junk) % _SMALL["vocab_size"]
+            yield torch.cat([ids[:, pos : pos + 1], draft], 1), pos, 2 if call == "a" else 1
+        pos += 2 if call == "a" else 1
+
+
+@pytest.mark.sm90
+def test_verify_gives_the_official_logits_at_the_accepted_tokens(checkpoint):
+    """Over the calls of ``_VERIFIED``, the logits of every token the next call starts after
+    match the official model's, which runs those tokens alone, one a step, as if no rejected
+    draft was ever passed. After each request, the first layer's window ring matches the
+    official one: the layer's input, the token embeddings, is the official layer's, while the
+    later layers' inputs drift apart by rounding, which the logits bound."""
+    path, tensors = checkpoint
+    max_seq_len = 264
+    mine = DeepseekV4FlashForCausalLM.from_pretrained(
+        path, device=run_device(), max_seq_len=max_seq_len, cuda_graph=False, mtp=True
+    )
+    g = torch.Generator().manual_seed(5)
+    ids = torch.randint(0, _SMALL["vocab_size"], (1, max_seq_len), generator=g).to(run_device())
+    logits = ([], [], [])
+    with official_defaults(run_device()), torch.inference_mode():
+        on_device = {k: v.to(run_device()) for k, v in tensors.items()}
+        refs = [official_model(on_device, _SMALL, max_seq_len, rounded=r) for r in (False, True)]
+        for prompt_len, calls in _VERIFIED:
+            for model in (mine, *refs):
+                model(ids[:, :prompt_len], 0)
+            for tokens, start, kept in _verified_calls(ids, prompt_len, calls):
+                logits[0].append(verified(mine, tokens, start)[:kept])
+                for out, ref in zip(logits[1:], refs, strict=True):
+                    out.append(
+                        torch.cat([ref(tokens[:, i : i + 1], start + i) for i in range(kept)])
+                    )
+            _check_decode_state(mine.layers[0], refs[0].layers[0], start + kept)
+    check_within_rounding(*logits, "logits of the accepted tokens")
+
+
+@pytest.mark.sm90
+@pytest.mark.parametrize("delayed", [False, True], ids=["in-order", "late-side"])
+def test_verify_replays_the_eager_call_bitwise(checkpoint, graph_calls, monkeypatch, delayed):
+    """Verified calls, decode steps and the drafts after them, replayed from CUDA graphs, return
+    the eager calls' logits bitwise over the calls of ``_VERIFIED`` and leave the same caches,
+    each call captured once per length and phase, each draft once per length. Delayed
+    side-stream blocks change no result. A rejected draft leaves no trace: with other rejected
+    drafts, which the MTP layer also drafts over before they are rolled back, the logits of the
+    accepted tokens, the drafts and the caches are the same bitwise."""
+    if delayed:
+        delay_side_streams(monkeypatch)
+    path, _ = checkpoint
+    config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
+    eager, graph, other = (
+        DeepseekV4FlashForCausalLM(
+            config, device=run_device(), max_seq_len=264, cuda_graph=cuda_graph, mtp=True
+        )
+        for cuda_graph in (False, True, False)
+    )
+    for model in (eager, graph, other):
+        load_weights(model, path)
+    g = torch.Generator().manual_seed(6)
+    ids = torch.randint(0, _SMALL["vocab_size"], (1, 264), generator=g).to(run_device())
+    phases = []
+    for prompt_len, calls in _VERIFIED:
+        for model in (eager, graph, other):
+            model(ids[:, :prompt_len], 0)
+            model.draft(ids[:, 1 : prompt_len + 1], 0)
+        junk = (_verified_calls(ids, prompt_len, calls, j) for j in (1, 1, 2))
+        for (tokens, start, kept), (same, _, _), (others, _, _) in zip(*junk, strict=True):
+            n = tokens.shape[1]
+            expected, actual = verified(eager, tokens, start), verified(graph, same, start)
+            assert torch.equal(actual, expected), f"call at position {start}"
+            rows = verified(other, others, start)[:kept]
+            assert torch.equal(rows, expected[:kept]), f"other drafts, call at position {start}"
+            after = ids[:, start + 1 : start + kept + 1]
+            drafts = [model.draft(after, start) for model in (eager, graph)]
+            assert torch.equal(drafts[1], drafts[0]), f"draft after the call at {start}"
+            if kept == n:
+                draft = other.draft(after, start)
+                assert torch.equal(draft, drafts[0]), f"other drafts, draft at {start}"
+            else:
+                other.draft(ids[:, start + 1 : start + n + 1], start)
+            # Which token closes a window of 4 and of 128, if any, and whether the ratio-4
+            # indexer holds an entry.
+            closing = (
+                next((i for i in range(n) if (start + i + 1) % r == 0), None) for r in (4, 128)
+            )
+            phases += [("call", n, *closing, start + n >= 4), ("draft", kept)]
+    for model in (graph, other):
+        _check_same_caches(model.layers + [model.mtp.block], eager.layers + [eager.mtp.block])
+    assert graph_calls == {
+        "capture_end": len(set(phases)),
+        "replay": len(phases) - len(set(phases)),
+    }
+
+
+@pytest.mark.sm90
+def test_speculate_takes_the_official_argmax(checkpoint):
+    """``speculate`` from prompts before the first window closes and across the window ring's
+    turn, every other draft replaced by the token ``generate`` takes there, so drafts are both
+    accepted and rejected: each token's official logit, given the tokens before it, is the
+    official maximum to within twice the reference's own bfloat16 rounding of the logits; it
+    stops at an EOS token, after ``max_new_tokens`` tokens and, from the longest prompt,
+    earlier, once the sequence fills ``max_seq_len``."""
+    path, tensors = checkpoint
+    max_seq_len = 190
+    mine = DeepseekV4FlashForCausalLM.from_pretrained(
+        path, device=run_device(), max_seq_len=max_seq_len, cuda_graph=True, mtp=True
+    )
+    vocab = _SMALL["vocab_size"]
+    g = torch.Generator().manual_seed(7)
+    drafted = mine.draft
+    with official_defaults(run_device()):
+        on_device = {k: v.to(run_device()) for k, v in tensors.items()}
+        ref, rounded = (
+            official_model(on_device, _SMALL, max_seq_len, rounded=r) for r in (False, True)
+        )
+    for n in (1, 6, 120):
+        prompt = torch.randint(0, vocab, (n,), generator=g).tolist()
+        greedy = mine.generate(prompt, 72, eos_token_id=-1)
+        mine.draft = assisted_draft(drafted, n, greedy)
+        out, accepted = mine.speculate(prompt, 72, eos_token_id=-1)
+        assert len(out) == min(72, max_seq_len - n) and 0 < accepted < len(out)
+        with official_defaults(run_device()), torch.inference_mode():
+            ids = torch.tensor([prompt + out[:-1]])
+            steps = [(ids[:, :n], 0)] + [(ids[:, p : p + 1], p) for p in range(n, ids.shape[1])]
+            for token, (step, pos) in zip(out, steps, strict=True):
+                check_argmax_within_rounding(
+                    token,
+                    ref(step, pos)[0].float(),
+                    rounded(step, pos)[0].float(),
+                    f"prompt of {n} tokens, position {pos}",
+                )
+        eos = out[len(out) // 2]
+        stop = out.index(eos) + 1
+        mine.draft = assisted_draft(drafted, n, greedy)
+        assert mine.speculate(prompt, 72, eos_token_id=eos)[0] == out[:stop]
+    assert mine.speculate(prompt, 0)[0] == []
 
 
 @pytest.mark.sm90

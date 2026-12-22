@@ -15,7 +15,8 @@ __all__ = ["CausalLM", "indexed_device"]
 
 
 class CausalLM(abc.ABC):
-    """A decoder on one device that advances one request at a time.
+    """A decoder on one device that advances one request at a time. A call or draft that raises
+    while it runs ends the request, as it may have changed part of the decoding state.
 
     A subclass sets ``config_type`` (with ``from_hf``), ``load_weights``, ``ops`` (with
     ``argmax``) and ``layers``, and implements :meth:`_step` and :meth:`_run`.
@@ -33,10 +34,15 @@ class CausalLM(abc.ABC):
     a buffer of the subclass's that the call's graphs capture, any other call keeps its own.
     It implements ``_draft(ids, step, rows)``, the MTP layer's float32 logits ``[1,
     vocab_size]`` of the last of ``ids`` over the positions of ``step``, whose hidden states
-    are ``rows``, which :meth:`draft` runs; with ``draft_graphs``, a draft from the first
-    position of a call that wrote ``_step_hidden`` replays a graph as that call does, ``rows``
-    then left to ``_draft``.
+    are ``rows``, which :meth:`draft` runs; a draft from the first position of a call that
+    wrote ``_step_hidden`` replays the graph of its length and ``_draft_phase``, ``rows`` then
+    left to ``_draft``. Its continuing calls of up to ``DRAFTS`` tokens, the last chosen token
+    and its draft, return every token's logits from ``_run``, and the call after one may start
+    after any of its tokens, rolling back the rest, the MTP layer's drafts of them included.
+    :meth:`speculate` then decodes greedily with a draft a step.
     """
+
+    DRAFTS: ClassVar[int] = 2
 
     config_type: ClassVar[Any]
     load_weights: ClassVar[Callable[[Any, Path], None]]
@@ -51,7 +57,6 @@ class CausalLM(abc.ABC):
     mtp: Any = None
     hidden: torch.Tensor
     _step_hidden: torch.Tensor
-    draft_graphs: bool = False
     # First position and length of the request's last call; it ran if _next_pos follows it.
     _call: tuple[int, int] | None = None
     # Position the MTP layer drafts from next.
@@ -96,7 +101,9 @@ class CausalLM(abc.ABC):
     def _continue(self, input_ids: torch.Tensor, start_pos: int) -> int:
         """Check that ``input_ids`` (``[1, S]``) is one request's tokens from ``start_pos``: 0
         resets and starts a new request, any later position must be the number of tokens
-        already passed; then record the call. Returns ``S``."""
+        already passed, or after an MTP model's call of up to ``DRAFTS`` continuing tokens, the
+        position after any of them; then record the call, which has the request continue only
+        once it has run. Returns ``S``."""
         batch, seqlen = input_ids.shape
         if batch != 1:
             raise ValueError(f"forward runs one request, got a batch of {batch}")
@@ -112,7 +119,13 @@ class CausalLM(abc.ABC):
         elif self._next_pos is None:
             raise ValueError("a call at start_pos > 0 needs a prefill at start_pos 0 first")
         elif start_pos != self._next_pos:
-            raise ValueError(f"the request continues at position {self._next_pos}, got {start_pos}")
+            first, length = self._call
+            drafted = self.mtp is not None and first > 0 and length <= self.DRAFTS
+            if not (drafted and first < start_pos < self._next_pos):
+                raise ValueError(
+                    f"the request continues at position {self._next_pos}, got {start_pos}"
+                )
+        self._next_pos = None
         self._call = start_pos, seqlen
         self._draft_pos = min(self._draft_pos, start_pos)
         if self.mtp is not None:
@@ -148,6 +161,10 @@ class CausalLM(abc.ABC):
         """The host-side branches the decode step ``step`` takes; none by default."""
         return ()
 
+    def _draft_phase(self, step: Any) -> Hashable:
+        """The host-side branches the MTP layer takes at ``step``; the decoder's by default."""
+        return self._phase(step)
+
     @torch.inference_mode()
     def forward(self, input_ids: torch.Tensor, start_pos: int = 0) -> torch.Tensor:
         """Run ``input_ids`` (``[1, S]``) from ``start_pos`` with ``device`` current; return the
@@ -173,11 +190,12 @@ class CausalLM(abc.ABC):
         ids: torch.Tensor,
         start_pos: int,
         run: Callable[[torch.Tensor, Any], torch.Tensor] | None = None,
+        phase: Callable[[Any], Hashable] | None = None,
     ) -> torch.Tensor:
         """What ``run`` (``_run`` unless given) returns for the continuing call of ``ids``
         (``[1, S]``) at ``start_pos``, replayed from the graph of the run, its length and its
-        phase. A phase's first call runs eagerly on a step of its own, so the captured step
-        derives anything it caches inside the capture."""
+        ``phase`` (``_phase`` unless given). A phase's first call runs eagerly on a step of its
+        own, so the captured step derives anything it caches inside the capture."""
         run = run or self._run
         key = run.__name__, ids.shape[1]
         if self._graphs is None:
@@ -190,7 +208,7 @@ class CausalLM(abc.ABC):
             self._graph_step[key] = self._step(start_pos, ids.shape[1])
         self._graph_ids[key].copy_(ids)
         step = self._graph_step[key].moved_to(start_pos)
-        phase = *key, self._phase(step)
+        phase = *key, (phase or self._phase)(step)
         if phase in self._graphs:
             graph, logits = self._graphs[phase]
             graph.replay()
@@ -232,21 +250,21 @@ class CausalLM(abc.ABC):
                 f"positions {start_pos} to {start_pos + seqlen - 1}"
             )
         self._check_call(start_pos, seqlen)
+        self._next_pos = None
         ids = next_ids.to(self.device)
         graphed = (
-            self.draft_graphs
-            and self.cuda_graph
+            self.cuda_graph
             and self.device.type == "cuda"
             and start_pos == first > 0
             and length in self.graph_lengths
         )
         with torch.accelerator.device_index(self.device.index):
             if graphed:
-                logits = self._replay(ids, start_pos, self._draft)
+                logits = self._replay(ids, start_pos, self._draft, self._draft_phase)
             else:
                 rows = self.hidden[start_pos - first : start_pos - first + seqlen]
                 logits = self._draft(ids, self._step(start_pos, seqlen), rows)
-        self._draft_pos = start_pos + seqlen
+        self._next_pos, self._draft_pos = first + length, start_pos + seqlen
         return logits
 
     @torch.inference_mode()
@@ -275,6 +293,76 @@ class CausalLM(abc.ABC):
             logits = self.forward(nxt.view(1, 1), pos)
             pos += 1
         return out
+
+    @torch.inference_mode()
+    def verify(self, input_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
+        """Continue the request with ``input_ids`` (``[1, S]``, ``S`` up to ``DRAFTS``), the
+        last chosen token and the drafts after it; return the float32 logits of every token,
+        ``[S, vocab_size]``. The next call may start after any of these tokens."""
+        if self.mtp is None:
+            raise ValueError("the model was built without its MTP layer (mtp=False)")
+        if not start_pos or input_ids.shape[1] > self.DRAFTS:
+            raise ValueError(
+                f"verify continues a request with up to {self.DRAFTS} tokens, got "
+                f"{input_ids.shape[1]} at position {start_pos}"
+            )
+        return self._forward(input_ids, start_pos)
+
+    @torch.inference_mode()
+    def speculate(
+        self,
+        prompt_ids: Sequence[int],
+        max_new_tokens: int,
+        *,
+        eos_token_id: int | Sequence[int] | None = None,
+        **inputs: Any,
+    ) -> tuple[list[int], int]:
+        """Greedily extend one prompt as :meth:`generate` does, drafting each step's next token
+        with the MTP layer and verifying it with the step; return the tokens, which can differ
+        from :meth:`generate`'s as an op's rounding can depend on how many tokens its call has,
+        and how many drafts were accepted.
+
+        A step passes the last chosen token and, unless one token is left, its draft, which the
+        MTP layer drafts from the positions the step before accepted. The decoder's choice
+        after the token is the next token; when it equals the draft, the decoder's choice after
+        the draft follows it.
+        """
+        if self.mtp is None:
+            raise ValueError("the model was built without its MTP layer (mtp=False)")
+        prompt, logits, budget, eos_ids = self._prefill(
+            prompt_ids, max_new_tokens, eos_token_id, inputs
+        )
+        pos = prompt.shape[1]
+        out: list[int] = []
+        accepted = 0
+        if not budget:
+            return out, accepted
+        token = self._choose(logits)
+        chosen = [int(token.item())]
+        after, drafted_from = torch.cat([prompt[:, 1:], token.view(1, 1)], 1), 0
+        while True:
+            for t in chosen:
+                out.append(t)
+                if t in eos_ids or len(out) == budget:
+                    return out, accepted
+            ids = token.view(1, 1)
+            if budget - len(out) > 1:
+                draft = self._choose(self.draft(after, drafted_from))
+                ids = torch.cat([ids, draft.view(1, 1)], 1)
+            preds = self._choose(self.verify(ids, pos))
+            # One host read a step: the decoder's choices and the draft they verify.
+            choices = torch.cat([preds, ids[0, 1:]]).tolist()
+            n = 2 if len(choices) == 3 and choices[0] == choices[2] else 1
+            accepted += n - 1
+            chosen = choices[:n]
+            token = preds[n - 1]
+            after, drafted_from = preds[:n].view(1, n), pos
+            pos += n
+
+    def _choose(self, logits: torch.Tensor) -> torch.Tensor:
+        """The greedy token IDs ``[S]`` of the logits ``[S, vocab_size]``."""
+        with torch.accelerator.device_index(self.device.index):
+            return self.ops.argmax(logits).view(-1)
 
     def _prefill(
         self,

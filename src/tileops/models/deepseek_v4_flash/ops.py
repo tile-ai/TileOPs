@@ -48,7 +48,7 @@ class ModelOps:
     mHC post mix is doubled, as the official ``hc_split_sinkhorn`` doubles it. The indexer's
     logits are undefined outside each query's window, which is all its top-k reads, and take
     the key scales, ``act_quant``'s powers of two, as nonnegative. ``side`` holds the
-    ``side_streams`` streams on ``device`` on which a captured one-token call runs its
+    ``side_streams`` streams on ``device`` on which a captured decode step runs its
     independent work, each with a ``ModelOps`` of its own, which has no side streams.
     """
 

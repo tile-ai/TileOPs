@@ -26,19 +26,12 @@ class Glm5NextForCausalLM(CausalLM):
     is whether the step's token closes an indexer pool and whether any pool has closed.
 
     With ``mtp``, the model also builds and loads its MTP layer and keeps each call's
-    normalized last hidden states, which :meth:`draft` reads. Its KDA layers then keep a state
-    for each token of a continuing call of up to ``DRAFTS`` tokens, which runs as decode steps
-    do and which :meth:`verify` returns the logits of every token of: the call after it may
-    start after any of its tokens, rolling back the rest. :meth:`speculate` decodes greedily
-    with a draft a step.
+    normalized last hidden states, which :meth:`draft` reads. A continuing call of up to
+    ``DRAFTS`` tokens then runs as decode steps do, its KDA layers keeping a state per token.
     """
-
-    # The tokens a verified call passes: the last chosen token and one draft.
-    DRAFTS = 2
 
     config_type = Glm5NextConfig
     load_weights = staticmethod(load_weights)
-    draft_graphs = True
 
     def __init__(self, config: Glm5NextConfig, *, mtp: bool = False, **options: Any) -> None:
         """``options`` are :class:`CausalLM`'s; ``mtp`` builds the MTP layer, which the
@@ -75,20 +68,12 @@ class Glm5NextForCausalLM(CausalLM):
         super().reset()
 
     def _continue(self, input_ids: torch.Tensor, start_pos: int) -> int:
-        """Check the call as :class:`CausalLM` does; after an incremental call it may also
-        start after any of that call's tokens, rolling back the rest, the MTP layer's drafts of
-        them included."""
-        last, resumed = self._call, self._next_pos
-        incremental = last is not None and self._incremental_call(*last)
-        if incremental and last[0] < start_pos < resumed:
-            self._next_pos = start_pos
-        try:
-            seqlen = super()._continue(input_ids, start_pos)
-        except ValueError:
-            self._next_pos = resumed
-            raise
+        """Check the call as :class:`CausalLM` does, then set how many of the last incremental
+        call's tokens the KDA states keep."""
+        last = self._call
+        seqlen = super()._continue(input_ids, start_pos)
         if self.mtp is not None and start_pos:
-            accepted = start_pos - last[0] if incremental else 1
+            accepted = start_pos - last[0] if self._incremental_call(*last) else 1
             if self._incremental_call(start_pos, seqlen):
                 self.accepted.fill_(accepted)
             else:
@@ -137,75 +122,6 @@ class Glm5NextForCausalLM(CausalLM):
         x = self._final(h)
         self._keep_hidden(x)
         return self.ops.gemm_f32(x if step.incremental else x[-1:], self.lm_head)
-
-    @torch.inference_mode()
-    def verify(self, input_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """Continue the request with ``input_ids`` (``[1, S]``, ``S`` up to ``DRAFTS``), the
-        last chosen token and the drafts after it; return the float32 logits of every token,
-        ``[S, vocab_size]``. The next call may start after any of these tokens."""
-        if self.mtp is None:
-            raise ValueError("the model was built without its MTP layer (mtp=False)")
-        if not start_pos or input_ids.shape[1] > self.DRAFTS:
-            raise ValueError(
-                f"verify continues a request with up to {self.DRAFTS} tokens, got "
-                f"{input_ids.shape[1]} at position {start_pos}"
-            )
-        return self._forward(input_ids, start_pos)
-
-    @torch.inference_mode()
-    def speculate(
-        self,
-        prompt_ids: Sequence[int],
-        max_new_tokens: int,
-        *,
-        eos_token_id: int | Sequence[int] | None = None,
-        **inputs: Any,
-    ) -> tuple[list[int], int]:
-        """Greedily extend one prompt as :meth:`generate` does, drafting each step's next token
-        with the MTP layer and verifying it with the step; return the tokens and how many
-        drafts were accepted.
-
-        A step passes the last chosen token and its draft at once. The decoder's choice after
-        the token is the next token; when it equals the draft, the decoder's choice after the
-        draft follows it. The MTP layer then drafts from the accepted positions.
-        """
-        if self.mtp is None:
-            raise ValueError("the model was built without its MTP layer (mtp=False)")
-        prompt, logits, budget, eos_ids = self._prefill(
-            prompt_ids, max_new_tokens, eos_token_id, inputs
-        )
-        pos = prompt.shape[1]
-        out: list[int] = []
-        accepted = 0
-        if not budget:
-            return out, accepted
-        with torch.accelerator.device_index(self.device.index):
-            token = self.ops.argmax(logits)
-        chosen = [int(token.item())]
-        # The draft of the token after ``token``, at ``pos``, from the positions before it.
-        draft = self._choose(self.draft(torch.cat([prompt[:, 1:], token.view(1, 1)], 1), 0))
-        while True:
-            for t in chosen:
-                out.append(t)
-                if t in eos_ids or len(out) == budget:
-                    return out, accepted
-            ids = torch.cat([token.view(1, 1), draft.view(1, 1)], 1)
-            if budget - len(out) == 1:
-                ids = ids[:, :1]
-            preds = self._choose(self.verify(ids, pos))
-            # One host read a step: the decoder's choices and the draft they verify.
-            *choices, drafted = torch.cat([preds, draft.view(1)]).tolist()
-            n = 2 if len(choices) == 2 and choices[0] == drafted else 1
-            accepted += n - 1
-            chosen = choices[:n]
-            token = preds[n - 1]
-            draft = self._choose(self.draft(preds[:n].view(1, n), pos))
-            pos += n
-
-    def _choose(self, logits: torch.Tensor) -> torch.Tensor:
-        """The greedy token IDs ``[S]`` of the logits ``[S, vocab_size]``."""
-        with torch.accelerator.device_index(self.device.index):
-            return self.ops.argmax(logits).view(-1)
 
     def _draft(
         self, ids: torch.Tensor, step: Step, rows: torch.Tensor | None = None

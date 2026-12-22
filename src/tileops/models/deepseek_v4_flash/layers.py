@@ -26,14 +26,15 @@ class Step:
     """The index metadata of one forward call on one device, shared by its layers.
 
     ``window`` holds each query's sliding-window keys, int32, -1 where none: token positions in a
-    prefill, ``[S, min(S, window_size)]``, ring slots in a decode step, ``[1, window_size]``.
-    ``offset`` is where the compressed entries start among a layer's keys: after the prompt in
-    a prefill, after the ring in a decode step. ``cu_seqlens`` and ``slots`` are the int32
-    ``[0, S]`` and ``[0]`` the pooling ops read; ``starts``, int32 ``[start_pos]``, is the
-    position the pooling ops, the RoPE offsets, ``closed`` and the cache writes read.
+    prefill, ``[S, min(S, window_size)]``, cache rows in a decode step of one or two tokens,
+    ``[S, window_size]``. ``offset`` is where the compressed entries start among a layer's keys:
+    after the prompt in a prefill, after the ring and its spare row in a decode step.
+    ``cu_seqlens`` and ``slots`` are the int32 ``[0, S]`` and ``[0]`` the pooling ops read;
+    ``starts``, int32 ``[start_pos]``, is the position the pooling ops, the RoPE offsets,
+    ``closed`` and the cache writes read.
     ``ones``, float32 ``[S, n_activated_experts]``, are the weights the MoE's unpermute applies
     to routed rows its SwiGLU has already weighted. Past telling a prefill from a decode step,
-    a layer branches on ``start_pos`` only through ``closes`` and ``has_entries`` and reads the
+    a layer branches on ``start_pos`` only through ``closing`` and ``has_entries`` and reads the
     position from the step's tensors, so a decode step moved in place to a position where those
     two answer the same serves a CUDA graph captured earlier.
 
@@ -60,28 +61,36 @@ class Step:
     def build(
         cls, cfg: DeepseekV4FlashConfig, start_pos: int, seqlen: int, device: torch.device
     ) -> Step:
+        """The step of a call of ``seqlen`` tokens at ``start_pos``. A decode step takes up to
+        two tokens: the KV cache holds one spare row, the second token's, and the pooling ops
+        let the next call roll back one token."""
+        if start_pos and seqlen > 2:
+            raise ValueError(f"a decode step takes up to 2 tokens, got {seqlen}")
         win = cfg.window_size
+        starts = torch.tensor([start_pos], dtype=torch.int32, device=device)
         if start_pos == 0:
             pos = torch.arange(seqlen, device=device).unsqueeze(1)
             idx = (pos - win + 1).clamp(min=0) + torch.arange(min(seqlen, win), device=device)
             window = torch.where(idx > pos, -1, idx)
         else:
-            idx = torch.arange(win, device=device)
-            window = torch.where(idx > start_pos, -1, idx).unsqueeze(0)
+            window = _ring_window(starts, seqlen, win)
         return cls(
             start_pos=start_pos,
             seqlen=seqlen,
-            offset=seqlen if start_pos == 0 else win,
+            offset=seqlen if start_pos == 0 else win + 1,
             window=window.to(torch.int32),
             cu_seqlens=torch.tensor([0, seqlen], dtype=torch.int32, device=device),
-            starts=torch.tensor([start_pos], dtype=torch.int32, device=device),
+            starts=starts,
             slots=torch.zeros(1, dtype=torch.int32, device=device),
             ones=torch.ones(seqlen, cfg.n_activated_experts, dtype=torch.float32, device=device),
         )
 
-    def closes(self, ratio: int) -> bool:
-        """Whether this decode step closes a window of ``ratio`` tokens."""
-        return (self.start_pos + 1) % ratio == 0
+    def closing(self, ratio: int) -> int | None:
+        """Which token of this decode step closes a window of ``ratio`` tokens, or None."""
+        for i in range(self.seqlen):
+            if (self.start_pos + i + 1) % ratio == 0:
+                return i
+        return None
 
     def has_entries(self, ratio: int) -> bool:
         """Whether a window of ``ratio`` tokens has closed by this call's last token."""
@@ -124,20 +133,45 @@ class Step:
         return self._once(("key_indices", ratio, width), derive)
 
     def ring(self) -> torch.Tensor:
-        """``[1]`` int64: the window ring slot a decode step's token takes."""
-        return self._once(("ring",), lambda: (self.starts % self.window.shape[-1]).long())
+        """``[S]`` int64: the cache row each token of a decode step takes while its queries
+        attend, the first token's window ring slot, the second token's the spare row after the
+        ring."""
+
+        def derive() -> torch.Tensor:
+            win = self.window.shape[-1]
+            first = torch.arange(self.seqlen, device=self.window.device) == 0
+            return torch.where(first, self.starts % win, win).long()
+
+        return self._once(("ring",), derive)
+
+    def settled(self) -> torch.Tensor:
+        """``[1]`` int64: the window ring slot of a two-token decode step's second token,
+        which takes its row from the spare row once the queries have attended."""
+        win = self.window.shape[-1]
+        return self._once(("settled",), lambda: ((self.starts + 1) % win).long())
 
     def entry_row(self, ratio: int, base: int = 0) -> torch.Tensor:
         """``[1]`` int64: ``base`` plus the index of the compressed entry of ``ratio`` that
-        holds a decode step's token, the cache row of the entry a closing step writes."""
+        holds a decode step's first token, the cache row of the entry the step's closing token,
+        if any, writes."""
         return self._once(("entry_row", ratio, base), lambda: (self.starts // ratio + base).long())
 
     def moved_to(self, start_pos: int) -> Step:
         """This decode step at ``start_pos``: its tensors rewritten in place."""
-        slots = torch.arange(self.window.shape[-1], device=self.window.device)
-        self.window.copy_(torch.where(slots > start_pos, -1, slots))
         self.starts.fill_(start_pos)
+        self.window.copy_(_ring_window(self.starts, self.seqlen, self.window.shape[-1]))
         return dataclasses.replace(self, start_pos=start_pos)
+
+
+def _ring_window(starts: torch.Tensor, seqlen: int, win: int) -> torch.Tensor:
+    """``[S, win]``: each decode query's window as cache rows, the ring slots of the positions
+    it sees, -1 for those before position 0, and the spare row ``win`` for the second token's
+    own position."""
+    slots = torch.arange(win, device=starts.device)
+    later = torch.arange(seqlen, device=starts.device).unsqueeze(1)
+    pos = starts + later
+    window = torch.where(slots > pos, -1, slots)
+    return torch.where((later > 0) & (slots == pos % win), win, window)
 
 
 class Compressor:
@@ -194,10 +228,11 @@ class Compressor:
             first = 0
             cos, sin = rope.entries[ratio]
         else:
-            if not step.closes(ratio):
+            last = step.closing(ratio)
+            if last is None:
                 return None
-            closed = entries.view(1, 1, -1)
-            first = step.starts + (1 - ratio)
+            closed = entries.view(1, step.seqlen, -1)[:, last : last + 1]
+            first = step.starts + (last + 1 - ratio)
             cos, sin = rope.cos, rope.sin
         closed = ops.norm(closed.contiguous(), self.norm)
         ops.rope(
@@ -328,9 +363,13 @@ class Attention:
     stack. A one-token call runs one GEMM for each pair, whose output columns lie in place; a
     longer call's would be strided, so it runs the two views on one quantization of the input.
 
-    A one-token call captured in a CUDA graph, whose kernels leave much of the device idle, runs
+    ``kv_cache`` holds the window ring, one spare row and the compressed entries. A decode step
+    of two tokens attends with its second token's KV row in the spare row, as its first token's
+    window still holds the ring slot that row takes, and moves the row there after.
+
+    A decode step captured in a CUDA graph, whose kernels leave much of the device idle, runs
     work beside its chain of projections and index selection on ``ops.side``: the compressor, the
-    indexer's pooling and its head weights from the input, the KV row's normalization, rotation
+    indexer's pooling and its head weights from the input, the KV rows' normalization, rotation
     and quantization, and the queries'. Any other call runs them in turn.
     """
 
@@ -369,7 +408,11 @@ class Attention:
         self.wo_b: FP8Linear
         self.attn_sink: torch.Tensor
         self.kv_cache = torch.zeros(
-            1, self.window + self.max_entries, self.head_dim, dtype=torch.bfloat16, device=device
+            1,
+            self.window + 1 + self.max_entries,
+            self.head_dim,
+            dtype=torch.bfloat16,
+            device=device,
         )
 
     def __call__(self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step) -> torch.Tensor:
@@ -377,9 +420,10 @@ class Attention:
         seqlen, start_pos = step.seqlen, step.start_pos
         win, rd = self.window, self.rope_dim
         one = seqlen == 1
+        parallel = start_pos > 0
         side = ops.side
         entries = weights = None
-        side.fork(one)
+        side.fork(parallel)
         if self.compressor is not None:
             with side.on(0) as ops0:
                 entries = self.compressor(ops0, rope, x, step)
@@ -391,7 +435,7 @@ class Attention:
         else:
             xq = ops.act_quant(x)[:2]
             q_low, kv_proj = self.wq_a(ops, xq), self.wkv(ops, xq)
-        side.fork(one)
+        side.fork(parallel)
         with side.on(2) as ops2:
             kv = ops2.norm(kv_proj, self.kv_norm)
             ops2.rope(
@@ -412,7 +456,7 @@ class Attention:
             qrq = ops.act_quant(qr)[:2]
             q_proj = self.wq_b(ops, qrq)
             index_q = self.indexer_wq_b(ops, qrq) if self.indexer_wq_b is not None else None
-        side.fork(one)
+        side.fork(parallel)
         with side.on(0) as ops0:
             q = ops0.norm(q_proj.view(1, seqlen, self.n_heads, self.head_dim), None)
             ops0.rope(q[..., -rd:], rope.cos, rope.sin, seqlen_offsets=step.starts)
@@ -436,14 +480,16 @@ class Attention:
             self.kv_cache[:, : seqlen - first - head] = kv[:, first + head :]
             keys = kv
             if entries is not None:
-                self.kv_cache[:, win : win + entries.shape[1]] = entries
+                self.kv_cache[:, win + 1 : win + 1 + entries.shape[1]] = entries
                 keys = torch.cat([kv, entries], dim=1)
         else:
             if entries is not None:
-                self.kv_cache.index_copy_(1, step.entry_row(self.ratio, win), entries)
+                self.kv_cache.index_copy_(1, step.entry_row(self.ratio, win + 1), entries)
             keys = self.kv_cache
 
         o = ops.attention(q, keys.unsqueeze(2).contiguous(), idx, attn_sink=self.attn_sink)
+        if start_pos and seqlen == 2:
+            self.kv_cache.index_copy_(1, step.settled(), kv[:, 1:])
         ops.rope(o[..., -rd:], rope.cos, rope.neg_sin, seqlen_offsets=step.starts)
         grouped = o.view(seqlen, self.o_groups, -1).transpose(0, 1)
         projected = torch.empty(seqlen, self.o_groups, self.o_rank, dtype=o.dtype, device=o.device)
@@ -462,7 +508,7 @@ class MoE:
     output before the down projection, and the shared expert joins the float32 combine. The
     input is quantized once, with UE8M0 scales that hold ``act_quant``'s powers of two exactly:
     the shared expert reads its codes, and the routed experts its rows gathered with their
-    scales. A one-token call captured in a CUDA graph runs the shared expert on a side stream,
+    scales. A decode step captured in a CUDA graph runs the shared expert on a side stream,
     its down projection after the routed gate-up GEMM, which it would otherwise slow.
     """
 
@@ -483,9 +529,9 @@ class MoE:
     ) -> torch.Tensor:
         """Return the MoE output for ``x`` (``[T, dim]`` bfloat16) and its ``[T]`` token ids
         in the call of ``step``."""
-        one = x.shape[0] == 1
+        parallel = step.start_pos > 0
         codes, scales, _ = ops.act_quant_e8m0(x)
-        ops.side.fork(one)
+        ops.side.fork(parallel)
         with ops.side.on(0) as ops0:
             shared = ops0.swiglu(self.shared_w13(ops0, (codes, scales.float())))
         logits = ops.gemm_f32(x, self.gate)
@@ -498,7 +544,7 @@ class MoE:
             codes, ids, hidden_scales=scales, topk_weights=weights
         )
         gate_up = ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata)
-        ops.side.fork(one)
+        ops.side.fork(parallel)
         with ops.side.on(0) as ops0:
             shared = self.shared_w2(ops0, shared)
         hidden = ops.swiglu(gate_up, scale=row_weights)
