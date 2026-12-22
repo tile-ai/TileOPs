@@ -8,12 +8,13 @@ table. No checkpoint is read here.
 
 from __future__ import annotations
 
+import dataclasses
+
 import torch
 
-from tileops.models._components import gated_delta_net
+from tileops.models._components import gated_delta_net, step
 from tileops.models._components.gated_attention import project_qkv
 from tileops.models._components.moe import MoE
-from tileops.models._components.step import Step
 from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from tileops.models.qwen3_8_flash_next.ops import ModelOps
 
@@ -24,7 +25,32 @@ __all__ = [
     "GatedResidual",
     "QwenAtten",
     "QwenAttenIndexer",
+    "Step",
 ]
+
+
+@dataclasses.dataclass(frozen=True)
+class Step(step.Step):
+    """A call of one request from ``start_pos``; ``cu_seqlens_k`` is int32
+    ``[0, start_pos + T]``."""
+
+    start_pos: int
+    cu_seqlens_k: torch.Tensor
+
+    @classmethod
+    def build(cls, start_pos: int, tokens: int, cos_sin: torch.Tensor) -> Step:
+        base = step.Step.build(start_pos, tokens, cos_sin)
+        end = start_pos + tokens
+        return cls(
+            **{f.name: getattr(base, f.name) for f in dataclasses.fields(base)},
+            start_pos=start_pos,
+            cu_seqlens_k=torch.arange(0, 2 * end, end, dtype=torch.int32, device=cos_sin.device),
+        )
+
+    def moved_to(self, start_pos: int) -> Step:
+        super().moved_to(start_pos)
+        self.cu_seqlens_k[1:].fill_(start_pos + 1)
+        return dataclasses.replace(self, start_pos=start_pos)
 
 
 def _check_tokens(x: torch.Tensor, width: int) -> None:
@@ -45,12 +71,29 @@ def _check_call(x: torch.Tensor, width: int, step: Step) -> None:
 
 
 class GatedDeltaNet(gated_delta_net.GatedDeltaNet):
-    """The shared GDN owning one request's states; ``ModelOps`` sets its output gate."""
+    """The shared GDN owning one request's states, its recurrent state ``[HV, K, V]`` as the
+    fused decode reads it; ``ModelOps`` sets its output gate."""
 
     def __init__(self, cfg: Qwen3_8FlashNextConfig, device: torch.device) -> None:
-        conv_state, state = self.states(cfg, 1, device)
-        super().__init__(cfg, device, conv_state[0], state[0])
+        super().__init__(cfg)
         self.hidden_size = cfg.hidden_size
+        self.conv_state = torch.zeros(
+            1, self.conv_dim, cfg.linear_conv_kernel_dim - 1, dtype=torch.bfloat16, device=device
+        )
+        self.state = torch.zeros(
+            1,
+            self.value_heads,
+            self.key_head_dim,
+            self.value_head_dim,
+            dtype=torch.float32,
+            device=device,
+        )
+        self._request = gated_delta_net.GatedDeltaNetState(
+            self.conv_state,
+            self.state,
+            torch.zeros(1, dtype=torch.int32, device=device),
+            torch.ones(1, dtype=torch.bool, device=device),
+        )
 
     def reset(self) -> None:
         self.conv_state.zero_()
@@ -60,7 +103,7 @@ class GatedDeltaNet(gated_delta_net.GatedDeltaNet):
         _check_call(x, self.hidden_size, step)
         if x.device != self.state.device:
             raise ValueError("activations and GDN state must be on the same device")
-        return super().__call__(ops, x, step)
+        return super().__call__(ops, x, step, self._request)
 
 
 class GatedResidual:

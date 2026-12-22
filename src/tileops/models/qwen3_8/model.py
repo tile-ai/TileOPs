@@ -14,7 +14,7 @@ __all__ = ["Qwen3_8ForCausalLM"]
 class Qwen3_8ForCausalLM(HybridDecoder):
     """Qwen3.8-27B text decoder: a hybrid decoder with a dense SwiGLU MLP in every layer."""
 
-    config_type = Qwen3_8Config
-    ops_type = ModelOps
-    mlp_type = SwiGLU
-    load_mlp = staticmethod(load_mlp)
+    _config_type = Qwen3_8Config
+    _ops_type = ModelOps
+    _mlp_type = SwiGLU
+    _load_mlp = staticmethod(load_mlp)

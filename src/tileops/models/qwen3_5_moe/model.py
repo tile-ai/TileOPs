@@ -14,7 +14,7 @@ __all__ = ["Qwen3_5MoEForCausalLM"]
 class Qwen3_5MoEForCausalLM(HybridDecoder):
     """Qwen3.6-35B-A3B text decoder: a hybrid decoder with a sparse MoE block in every layer."""
 
-    config_type = Qwen3_5MoEConfig
-    ops_type = ModelOps
-    mlp_type = MoE
-    load_mlp = staticmethod(load_mlp)
+    _config_type = Qwen3_5MoEConfig
+    _ops_type = ModelOps
+    _mlp_type = MoE
+    _load_mlp = staticmethod(load_mlp)

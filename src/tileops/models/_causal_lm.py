@@ -18,19 +18,19 @@ class CausalLM(abc.ABC):
     """A decoder on one device that advances one request at a time. A call or draft that raises
     while it runs ends the request, as it may have changed part of the decoding state.
 
-    A subclass sets ``config_type`` (with ``from_hf``), ``load_weights``, ``ops`` (with
-    ``argmax``) and ``layers``, and implements :meth:`_step` and :meth:`_run`.
+    A subclass sets ``_config_type`` (with ``from_hf``), ``_load_weights``, ``_ops`` (with
+    ``argmax``) and ``_layers``, and implements :meth:`_step` and :meth:`_run`.
 
     With ``cuda_graph`` on a CUDA device, a decode step (one token at ``start_pos > 0``)
     replays the CUDA graph of its phase (``_phase``), which the phase's first decode step
     captures; ``moved_to`` rewrites the captured step's tensors in place for each position, so
     the weights and the decoding state must keep the addresses the graphs captured. A subclass
     whose ``_run`` serves continuing calls of a few tokens the same way lists their lengths in
-    ``graph_lengths``; their graphs are captured and replayed per length and phase.
+    ``_graph_lengths``; their graphs are captured and replayed per length and phase.
 
-    A model built with a multi-token prediction (MTP) layer, ``mtp``, keeps the hidden states
-    of its last call's tokens that the layer reads, ``hidden``, one row per token: a continuing
-    call of a length in ``graph_lengths`` writes them into the first rows of ``_step_hidden``,
+    A model built with a multi-token prediction (MTP) layer, ``_mtp``, keeps the hidden states
+    of its last call's tokens that the layer reads, ``_hidden``, one row per token: a continuing
+    call of a length in ``_graph_lengths`` writes them into the first rows of ``_step_hidden``,
     a buffer of the subclass's that the call's graphs capture, any other call keeps its own.
     It implements ``_draft(ids, step, rows)``, the MTP layer's float32 logits ``[1,
     vocab_size]`` of the last of ``ids`` over the positions of ``step``, whose hidden states
@@ -44,18 +44,18 @@ class CausalLM(abc.ABC):
 
     DRAFTS: ClassVar[int] = 2
 
-    config_type: ClassVar[Any]
-    load_weights: ClassVar[Callable[[Any, Path], None]]
+    _config_type: ClassVar[Any]
+    _load_weights: ClassVar[Callable[[Any, Path], None]]
     config: Any
     max_seq_len: int
-    ops: Any
+    _ops: Any
     device: torch.device
-    layers: list[Any]
+    _layers: list[Any]
     cuda_graph: bool
-    graph_lengths: tuple[int, ...] = (1,)
+    _graph_lengths: tuple[int, ...] = (1,)
     _next_pos: int | None = None
-    mtp: Any = None
-    hidden: torch.Tensor
+    _mtp: Any = None
+    _hidden: torch.Tensor
     _step_hidden: torch.Tensor
     # First position and length of the request's last call; it ran if _next_pos follows it.
     _call: tuple[int, int] | None = None
@@ -90,8 +90,8 @@ class CausalLM(abc.ABC):
         keywords."""
         path = Path(path)
         with open(path / "config.json") as f:
-            model = cls(cls.config_type.from_hf(json.load(f)), **options)
-        cls.load_weights(model, path)
+            model = cls(cls._config_type.from_hf(json.load(f)), **options)
+        cls._load_weights(model, path)
         return model
 
     def reset(self) -> None:
@@ -120,7 +120,7 @@ class CausalLM(abc.ABC):
             raise ValueError("a call at start_pos > 0 needs a prefill at start_pos 0 first")
         elif start_pos != self._next_pos:
             first, length = self._call
-            drafted = self.mtp is not None and first > 0 and length <= self.DRAFTS
+            drafted = self._mtp is not None and first > 0 and length <= self.DRAFTS
             if not (drafted and first < start_pos < self._next_pos):
                 raise ValueError(
                     f"the request continues at position {self._next_pos}, got {start_pos}"
@@ -128,8 +128,8 @@ class CausalLM(abc.ABC):
         self._next_pos = None
         self._call = start_pos, seqlen
         self._draft_pos = min(self._draft_pos, start_pos)
-        if self.mtp is not None:
-            self.hidden = self._step_hidden
+        if self._mtp is not None:
+            self._hidden = self._step_hidden
         return seqlen
 
     @abc.abstractmethod
@@ -150,12 +150,12 @@ class CausalLM(abc.ABC):
         return None
 
     def _keep_hidden(self, hidden: torch.Tensor) -> None:
-        """Keep the call's ``hidden`` states, one row per token, for :meth:`draft`."""
+        """Keep the call's ``_hidden`` states, one row per token, for :meth:`draft`."""
         start_pos, seqlen = self._call
-        if start_pos and seqlen in self.graph_lengths:
+        if start_pos and seqlen in self._graph_lengths:
             self._step_hidden[:seqlen].copy_(hidden)
         else:
-            self.hidden = hidden
+            self._hidden = hidden
 
     def _phase(self, step: Any) -> Hashable:
         """The host-side branches the decode step ``step`` takes; none by default."""
@@ -178,7 +178,7 @@ class CausalLM(abc.ABC):
         ids = input_ids.to(self.device)
         graphed = self.cuda_graph and self.device.type == "cuda" and start_pos > 0
         with torch.accelerator.device_index(self.device.index):
-            if graphed and seqlen in self.graph_lengths:
+            if graphed and seqlen in self._graph_lengths:
                 logits = self._replay(ids, start_pos)
             else:
                 logits = self._run(ids, self._step(start_pos, seqlen))
@@ -232,7 +232,7 @@ class CausalLM(abc.ABC):
         once, in calls the decoder could run; the positions of a call it does not run before
         the next call are past.
         """
-        if self.mtp is None:
+        if self._mtp is None:
             raise ValueError("the model was built without its MTP layer (mtp=False)")
         batch, seqlen = next_ids.shape
         if batch != 1 or seqlen == 0:
@@ -256,13 +256,13 @@ class CausalLM(abc.ABC):
             self.cuda_graph
             and self.device.type == "cuda"
             and start_pos == first > 0
-            and length in self.graph_lengths
+            and length in self._graph_lengths
         )
         with torch.accelerator.device_index(self.device.index):
             if graphed:
                 logits = self._replay(ids, start_pos, self._draft, self._draft_phase)
             else:
-                rows = self.hidden[start_pos - first : start_pos - first + seqlen]
+                rows = self._hidden[start_pos - first : start_pos - first + seqlen]
                 logits = self._draft(ids, self._step(start_pos, seqlen), rows)
         self._next_pos, self._draft_pos = first + length, start_pos + seqlen
         return logits
@@ -285,7 +285,7 @@ class CausalLM(abc.ABC):
         out: list[int] = []
         for _ in range(budget):
             with torch.accelerator.device_index(self.device.index):
-                nxt = self.ops.argmax(logits)
+                nxt = self._ops.argmax(logits)
             token = int(nxt.item())
             out.append(token)
             if token in eos_ids or len(out) == budget:
@@ -299,7 +299,7 @@ class CausalLM(abc.ABC):
         """Continue the request with ``input_ids`` (``[1, S]``, ``S`` up to ``DRAFTS``), the
         last chosen token and the drafts after it; return the float32 logits of every token,
         ``[S, vocab_size]``. The next call may start after any of these tokens."""
-        if self.mtp is None:
+        if self._mtp is None:
             raise ValueError("the model was built without its MTP layer (mtp=False)")
         if not start_pos or input_ids.shape[1] > self.DRAFTS:
             raise ValueError(
@@ -327,7 +327,7 @@ class CausalLM(abc.ABC):
         after the token is the next token; when it equals the draft, the decoder's choice after
         the draft follows it.
         """
-        if self.mtp is None:
+        if self._mtp is None:
             raise ValueError("the model was built without its MTP layer (mtp=False)")
         prompt, logits, budget, eos_ids = self._prefill(
             prompt_ids, max_new_tokens, eos_token_id, inputs
@@ -362,7 +362,7 @@ class CausalLM(abc.ABC):
     def _choose(self, logits: torch.Tensor) -> torch.Tensor:
         """The greedy token IDs ``[S]`` of the logits ``[S, vocab_size]``."""
         with torch.accelerator.device_index(self.device.index):
-            return self.ops.argmax(logits).view(-1)
+            return self._ops.argmax(logits).view(-1)
 
     def _prefill(
         self,

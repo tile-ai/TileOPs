@@ -15,6 +15,9 @@ from tests.models.conftest import (
     check_request_logits_match,
 )
 from tests.models.hybrid_decoder_checks import REQUESTS, check_layers_logits_and_state_match_hf
+from tileops.models._components.gated_attention import AttentionState
+from tileops.models._components.gated_delta_net import GatedDeltaNet, GatedDeltaNetState
+from tileops.models._components.step import Step
 from tileops.models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
@@ -153,7 +156,7 @@ def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
     assert any(n.startswith("mtp.") for n in tensors)
     write_checkpoint(tmp_path, _TINY, tensors)
     model = Qwen3_8ForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
-    assert model.lm_head.shape == (64, 64)
+    assert model._lm_head.shape == (64, 64)
 
 
 @pytest.mark.sm90
@@ -190,8 +193,9 @@ def test_generate_takes_the_hf_argmax(checkpoint):
 def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
     """Decode steps replayed from one CUDA graph return the eager step's logits bitwise, each
     kept past the steps after it, over two requests: the first crosses a KV-cache page, the
-    second, after a chunked prefill, replays the graph the first captured. The first decode
-    step captures the graph and every later one replays it."""
+    second, started by one token and then a chunked prefill, replays the graph the first
+    captured. The first continuing decode step captures the graph and every later one replays
+    it."""
     eager, graph = (
         Qwen3_8ForCausalLM.from_pretrained(
             checkpoint, device=run_device(), max_seq_len=256, cuda_graph=cuda_graph
@@ -201,10 +205,10 @@ def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
     g = torch.Generator().manual_seed(3)
     ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (1, 256), generator=g)
     ids = ids.to(run_device())
-    requests = ([3] + [1] * 70, [70, 60] + [1] * 6)
+    requests = ([3] + [1] * 70, [1, 69, 60] + [1] * 6)
     for lengths in requests:
         check_request_logits_match(eager, graph, ids, lengths)
-    decode_steps = sum(lengths.count(1) for lengths in requests)
+    decode_steps = sum(lengths[1:].count(1) for lengths in requests)
     assert graph_calls == {"capture_end": 1, "replay": decode_steps - 1}
 
 
@@ -223,3 +227,93 @@ def test_a_request_starts_from_cleared_states(checkpoint):
     ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (2, 9), generator=g)
     first, second = ids.to(run_device()).split(1)
     check_request_after_another(used, fresh, (first, [8, 1]), (second, [8, 1]))
+
+
+@pytest.mark.sm90
+def test_the_decoder_runs_over_the_states_its_caller_passes(checkpoint):
+    """Two requests interleaved over a caller's pools, in GDN slots 2 and 0 and on KV pages 3
+    and 1, the second starting with one token, take the hidden states, bitwise, of each request
+    run alone; the slots and pages no request uses stay zero, and the model allocates no states
+    of its own. A call that is not a decode step refuses two requests before it writes a state."""
+    alone, shared = (
+        Qwen3_8ForCausalLM.from_pretrained(
+            checkpoint, device=run_device(), max_seq_len=64, cuda_graph=False
+        )
+        for _ in range(2)
+    )
+    assert shared._layer_states is None and shared._gdn_pools == ()
+    cfg, device = shared.config, run_device()
+    pages, page_size = 4, 64
+    kv_shape = (pages, page_size, cfg.num_key_value_heads, cfg.head_dim)
+    caches = {
+        i: tuple(torch.zeros(kv_shape, dtype=torch.bfloat16, device=device) for _ in "kv")
+        for i, kind in enumerate(cfg.layer_types)
+        if kind == "full_attention"
+    }
+    gdn_layers = cfg.layer_types.count("linear_attention")
+    conv_pool, state_pool = (
+        pool.expand(gdn_layers, 3, *pool.shape[2:]).clone()
+        for pool in GatedDeltaNet.states(cfg, gdn_layers, device)
+    )
+
+    def states(step, slots, pages):
+        """Each layer's state for requests in GDN ``slots``, request ``i`` on KV page
+        ``pages[i]``."""
+        out, rank = [], 0
+        table = torch.tensor(pages, dtype=torch.int32, device=device).view(-1, 1)
+        request = torch.repeat_interleave(step.cu_seqlens.diff().long())
+        rows = step.positions[0] + table[request, 0] * page_size
+        state_slots = torch.tensor(slots, dtype=torch.int32, device=device)
+        continues = torch.ones(len(slots), dtype=torch.bool, device=device)
+        for i, kind in enumerate(cfg.layer_types):
+            if kind == "linear_attention":
+                out.append(
+                    GatedDeltaNetState(conv_pool[rank], state_pool[rank], state_slots, continues)
+                )
+                rank += 1
+            else:
+                out.append(AttentionState(*caches[i], table, rows))
+        return out
+
+    g = torch.Generator().manual_seed(5)
+    ids = torch.randint(0, cfg.vocab_size, (2, 10), generator=g).to(device)
+    requests = {0: (2, 3, [8, 1, 1]), 1: (0, 1, [1, 1, 1])}
+    starts = {0: 0, 1: 0}
+    ours = {0: [], 1: []}
+    shared.reset()
+    assert shared._layer_states is None and shared._gdn_pools == ()
+    for r in (0, 1, 0, 1, 0, 1):
+        slot, page, lengths = requests[r]
+        n, start = lengths.pop(0), starts[r]
+        step = Step.build(start, n, shared._cos_sin)
+        ours[r].append(
+            shared._hidden_states(ids[r, start : start + n], step, states(step, [slot], [page]))
+        )
+        starts[r] += n
+    for r in requests:
+        alone.reset()
+        start = 0
+        for expected_rows in ours[r]:
+            n = expected_rows.shape[0]
+            step = Step.build(start, n, alone._cos_sin)
+            rows = alone._hidden_states(
+                ids[r, start : start + n], step, alone._request_states(step)
+            )
+            assert torch.equal(rows, expected_rows)
+            start += n
+    assert shared._layer_states is None and shared._gdn_pools == ()
+    assert torch.count_nonzero(conv_pool[:, 1]) == torch.count_nonzero(state_pool[:, 1]) == 0
+    for k_cache, v_cache in caches.values():
+        assert torch.count_nonzero(k_cache[[0, 2]]) == torch.count_nonzero(v_cache[[0, 2]]) == 0
+    two = Step(
+        positions=torch.arange(2, device=device).repeat(3, 2),
+        cu_seqlens=torch.tensor([0, 2, 4], dtype=torch.int32, device=device),
+        cache_seqlens=torch.full((2,), 2, dtype=torch.int32, device=device),
+        decode=False,
+        cos_sin=shared._cos_sin,
+    )
+    pools = [state_pool, conv_pool, *(c for kv in caches.values() for c in kv)]
+    before = [pool.clone() for pool in pools]
+    with pytest.raises(ValueError, match="runs one request"):
+        shared._hidden_states(ids[:, :2].flatten(), two, states(two, [2, 0], [3, 1]))
+    assert all(torch.equal(a, b) for a, b in zip(before, pools, strict=True))

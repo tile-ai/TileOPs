@@ -25,10 +25,15 @@ from scripts.model_throughput_rows.common import (
     stream_layers,
 )
 from tileops.models._components.moe import MoE, load_moe
-from tileops.models._components.step import Step
 from tileops.models.qwen3_8_flash_next import loader as flash_next_loader
 from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from tileops.models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, QwenAtten
+from tileops.models.qwen3_8_flash_next.layers import (
+    PLE,
+    GatedDeltaNet,
+    GatedResidual,
+    QwenAtten,
+    Step,
+)
 from tileops.models.qwen3_8_flash_next.model import Qwen3_8FlashNextForCausalLM
 from tileops.models.qwen3_8_flash_next.ops import ModelOps
 from workloads.models import qwen3_8_flash_next as flash_next_reference
@@ -57,7 +62,7 @@ def flash_next_layer_by_layer(
         tokens,
         lengths,
         flash_next_loader.load_layer,
-        lambda layer, h, ids, step: layer(model.ops, h, ids, step),
+        lambda layer, h, ids, step: layer(model._ops, h, ids, step),
     )
 
 

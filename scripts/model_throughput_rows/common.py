@@ -152,7 +152,7 @@ def outside_seconds(
     (``build_step(n)``) and its logits; and one decode step's streams, logits and argmax, the
     steps taking ``tokens`` replayed in one CUDA graph. The last of ``lengths`` must be the
     prompt's length, and the prompt and ``tokens`` must fit ``model.max_seq_len``."""
-    ops, total = model.ops, prompt.shape[1]
+    ops, total = model._ops, prompt.shape[1]
     if lengths[-1] != total:
         raise ValueError(f"the last length must be the prompt's {total} tokens, got {lengths[-1]}")
     if total + len(tokens) > model.max_seq_len:
@@ -161,13 +161,13 @@ def outside_seconds(
         )
 
     def outside_prefill(n: int) -> torch.Tensor:
-        h = model.streams(prompt[:, :n])
+        h = model._streams(prompt[:, :n])
         build_step(n)
-        return model.logits(h)
+        return model._logits(h)
 
     def outside_decode() -> None:
         for token in tokens:
-            ops.argmax(model.logits(model.streams(token)))
+            ops.argmax(model._logits(model._streams(token)))
 
     prefill = {n: wall_seconds(lambda n=n: outside_prefill(n)) for n in lengths}
     graph, _ = captured(outside_decode)
@@ -195,9 +195,9 @@ def stream_layers(
     prefill, decode = outside_seconds(model, lambda n: model._step(0, n), prompt, tokens, lengths)
     prefill_steps = {n: model._step(0, n) for n in lengths}
     decode_steps = [model._step(total + i, 1) for i in range(len(tokens))]
-    streams = {n: model.streams(prompt[:, :n]) for n in lengths}
-    hd = [model.streams(token) for token in tokens]
-    for i, layer in enumerate(model.layers):
+    streams = {n: model._streams(prompt[:, :n]) for n in lengths}
+    hd = [model._streams(token) for token in tokens]
+    for i, layer in enumerate(model._layers):
         load_layer(layer, weights_of(i))
 
         def prefill_layer(n: int, h: torch.Tensor, layer=layer) -> torch.Tensor:
@@ -218,7 +218,7 @@ def stream_layers(
             ],
         )
         decode += seconds / len(tokens)
-        model.layers[i] = None
+        model._layers[i] = None
         del prefill_layer, layer
     if settle is not None:
         seconds, streams, hd = mix_last(settle, prefill, streams, hd)
@@ -226,8 +226,8 @@ def stream_layers(
     return (
         prefill,
         decode,
-        {n: model.logits(h) for n, h in streams.items()},
-        [model.logits(x) for x in hd],
+        {n: model._logits(h) for n, h in streams.items()},
+        [model._logits(x) for x in hd],
     )
 
 
@@ -235,7 +235,7 @@ def greedy_steps(model: CausalLM, logits: torch.Tensor, pos: int, steps: int) ->
     """``steps`` decode steps from ``pos``, each taking the argmax of the logits before it;
     return the last step's logits."""
     for p in range(pos, pos + steps):
-        logits = model.forward(model.ops.argmax(logits).view(1, 1), p)
+        logits = model.forward(model._ops.argmax(logits).view(1, 1), p)
     return logits
 
 
@@ -251,7 +251,7 @@ def time_hybrid_model(
     longest prefill: its full-attention layers read the whole KV cache. Its first four layers
     must hold both kinds; each layer takes the random weights of the first of its kind."""
     text = published["text_config"]
-    cfg = model_type.config_type.from_hf(published)
+    cfg = model_type._config_type.from_hf(published)
     total = max(sizes.prefill_lengths)
     model = model_type(cfg, device=device, max_seq_len=total + sizes.decode_steps)
     sampled = 4
@@ -267,9 +267,9 @@ def time_hybrid_model(
         },
         seed=0,
     )
-    for i, layer in enumerate(model.layers):
+    for i, layer in enumerate(model._layers):
         weights = sample_layer(sample, first[cfg.layer_types[i]], device)
-        load_hybrid_layer(layer, weights, model.load_mlp)
+        load_hybrid_layer(layer, weights, model._load_mlp)
     load_outside(model, sample_outside(sample, device))
     g = torch.Generator().manual_seed(0)
     prompt = torch.randint(cfg.vocab_size, (1, total), generator=g).to(device)

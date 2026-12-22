@@ -160,8 +160,8 @@ def test_loader_places_ple_by_layer_id_and_skips_vision_and_mtp(tmp_path):
     model = Qwen3_8FlashNextForCausalLM.from_pretrained(
         tmp_path, device=run_device(), max_seq_len=16
     )
-    assert model.layers[0].ple is None and model.layers[1].ple is not None
-    assert model.embed.shape == model.lm_head.shape == (64, 128)
+    assert model._layers[0].ple is None and model._layers[1].ple is not None
+    assert model._embed.shape == model._lm_head.shape == (64, 128)
 
 
 _REQUESTS = {"short": ([5], 6), "chunked": ([130, 67, 64], 4), "long": ([2051], 5)}
@@ -178,11 +178,11 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, fuse
         cuda_graph=False,
         fused_decode=fused_decode,
     )
-    mine.ops.attention = NSAVarlenFwdOp(block_size=4, validate_inputs=True)
-    records = [[] for _ in mine.layers]
-    mine.layers = [
+    mine._ops.attention = NSAVarlenFwdOp(block_size=4, validate_inputs=True)
+    records = [[] for _ in mine._layers]
+    mine._layers = [
         Recorded(layer, lambda out, *_, r=r: r.append(out.clone()))
-        for layer, r in zip(mine.layers, records, strict=True)
+        for layer, r in zip(mine._layers, records, strict=True)
     ]
     lengths = chunks + [1] * decode_steps
     g = torch.Generator().manual_seed(1)
@@ -195,7 +195,7 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, fuse
             for dtype in (torch.float32, torch.bfloat16)
         )
         logits = ([], [], [])
-        layers = [([], [], []) for _ in mine.layers]
+        layers = [([], [], []) for _ in mine._layers]
         start = 0
         for n in lengths:
             call = ids[:, start : start + n]
@@ -211,7 +211,7 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, fuse
     for i, outs in enumerate(layers):
         check_within_rounding(*outs, f"layer {i} hidden")
     check_within_rounding(*logits, "logits")
-    for i, layer in enumerate(mine.layers):
+    for i, layer in enumerate(mine._layers):
         states = [ref.cache.layers[i] for ref in (exact, rounded)]
         if isinstance(layer.mixer, GatedDeltaNet):
             mixer = layer.mixer
@@ -332,5 +332,5 @@ def test_layer_by_layer_timing_runs_the_same_forward(checkpoint, fused_decode):
         assert torch.equal(pl[n], whole(prompt[:, :n], 0))
     for i, (token, actual) in enumerate(zip(tokens, dl, strict=True)):
         assert torch.equal(actual, whole(token, 13 + i))
-    assert alone.layers == [None] * 4
+    assert alone._layers == [None] * 4
     assert min(prefill.values()) > 0 and decode > 0

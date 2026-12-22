@@ -173,8 +173,8 @@ def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
     assert any(n.startswith("mtp.") for n in tensors)
     write_checkpoint(tmp_path, _TINY, tensors)
     model = Qwen3_5MoEForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
-    assert model.lm_head.shape == (64, 64)
-    assert model.layers[0].mlp.gate_up.shape == (2, 128, 64)
+    assert model._lm_head.shape == (64, 64)
+    assert model._layers[0].mlp.gate_up.shape == (2, 128, 64)
 
 
 @pytest.mark.sm90
@@ -211,8 +211,9 @@ def test_generate_takes_the_hf_argmax(checkpoint):
 def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
     """Decode steps replayed from one CUDA graph return the eager step's logits bitwise, each
     kept past the steps after it, over two requests: the first crosses a KV-cache page, the
-    second, after a chunked prefill, replays the graph the first captured. The first decode
-    step captures the graph and every later one replays it."""
+    second, started by one token and then a chunked prefill, replays the graph the first
+    captured. The first continuing decode step captures the graph and every later one replays
+    it."""
     eager, graph = (
         Qwen3_5MoEForCausalLM.from_pretrained(
             checkpoint, device=run_device(), max_seq_len=256, cuda_graph=cuda_graph
@@ -222,10 +223,10 @@ def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
     g = torch.Generator().manual_seed(3)
     ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (1, 256), generator=g)
     ids = ids.to(run_device())
-    requests = ([3] + [1] * 70, [70, 60] + [1] * 6)
+    requests = ([3] + [1] * 70, [1, 69, 60] + [1] * 6)
     for lengths in requests:
         check_request_logits_match(eager, graph, ids, lengths)
-    decode_steps = sum(lengths.count(1) for lengths in requests)
+    decode_steps = sum(lengths[1:].count(1) for lengths in requests)
     assert graph_calls == {"capture_end": 1, "replay": decode_steps - 1}
 
 

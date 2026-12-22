@@ -19,7 +19,7 @@ class _Model(CausalLM):
 
     def __init__(self, max_seq_len: int = 16) -> None:
         self.config = SimpleNamespace(eos_token_id=-1)
-        self.ops = SimpleNamespace(argmax=lambda logits: logits.argmax(-1))
+        self._ops = SimpleNamespace(argmax=lambda logits: logits.argmax(-1))
         self.max_seq_len = max_seq_len
         self.device = torch.device("cpu")
         self.cuda_graph = True
@@ -101,8 +101,8 @@ class _Drafting(_Model):
 
     def __init__(self) -> None:
         super().__init__()
-        self.mtp = object()
-        self.graph_lengths = (1, 2)
+        self._mtp = object()
+        self._graph_lengths = (1, 2)
         self._step_hidden = torch.zeros(2, dtype=torch.long)
 
     def _run(self, ids: torch.Tensor, step: torch.Tensor) -> torch.Tensor:

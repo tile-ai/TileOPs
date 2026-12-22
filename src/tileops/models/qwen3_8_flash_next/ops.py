@@ -47,7 +47,9 @@ class ModelOps(GatedDeltaNetOps):
     def __init__(self, cfg: Qwen3_8FlashNextConfig, *, fused_decode: bool = False):
         if fused_decode and cfg.output_gate_type != "sigmoid":
             raise ValueError("fused_decode requires output_gate_type='sigmoid'")
-        super().__init__(cfg.rms_norm_eps, cfg.linear_value_head_dim, cfg.output_gate_type)
+        super().__init__(
+            cfg.rms_norm_eps, cfg.linear_value_head_dim, cfg.output_gate_type, state_v_first=False
+        )
         self.fused_decode = fused_decode
         self.decode_mix = GatedResidualMixFwdOp(cfg.rms_norm_eps) if fused_decode else None
         self.decode_projection = GatedResidualProjectionFwdOp() if fused_decode else None
