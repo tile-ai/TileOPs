@@ -19,9 +19,10 @@ from tests.models.conftest import (
     delay_side_streams,
     verified,
 )
+from tileops.models._loader import read_checkpoint
 from tileops.models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from tileops.models.deepseek_v4_flash.layers import Step
-from tileops.models.deepseek_v4_flash.loader import load_outside, load_weights
+from tileops.models.deepseek_v4_flash.loader import load_outside
 from tileops.models.deepseek_v4_flash.ops import RoPETable
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
@@ -473,7 +474,7 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
         for cuda_graph in (False, True)
     )
     for model in (eager, graph):
-        load_weights(model, path)
+        model.load_weights(read_checkpoint(path))
     g = torch.Generator().manual_seed(3)
     ids = torch.randint(0, _SMALL["vocab_size"], (1, 265), generator=g).to(run_device())
     requests = ((1, 264), (130, 140))
@@ -613,7 +614,7 @@ def test_verify_replays_the_eager_call_bitwise(checkpoint, graph_calls, monkeypa
         for cuda_graph in (False, True, False)
     )
     for model in (eager, graph, other):
-        load_weights(model, path)
+        model.load_weights(read_checkpoint(path))
     g = torch.Generator().manual_seed(6)
     ids = torch.randint(0, _SMALL["vocab_size"], (1, 264), generator=g).to(run_device())
     phases = []
@@ -710,7 +711,7 @@ def test_a_request_after_another_matches_a_fresh_model(checkpoint):
         for _ in range(2)
     )
     for model in (used, fresh):
-        load_weights(model, path)
+        model.load_weights(read_checkpoint(path))
     g = torch.Generator().manual_seed(4)
     ids = torch.randint(0, _SMALL["vocab_size"], (2, 259), generator=g).to(run_device())
     check_request_after_another(

@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import abc
 import json
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Self
 
 import torch
+
+from tileops.models._loader import read_checkpoint
 
 __all__ = ["CausalLM", "indexed_device"]
 
@@ -45,7 +47,7 @@ class CausalLM(abc.ABC):
     DRAFTS: ClassVar[int] = 2
 
     _config_type: ClassVar[Any]
-    _load_weights: ClassVar[Callable[[Any, Path], None]]
+    _load_weights: ClassVar[Callable[[Any, Iterable[tuple[str, torch.Tensor]]], None]]
     config: Any
     max_seq_len: int
     _ops: Any
@@ -91,8 +93,14 @@ class CausalLM(abc.ABC):
         path = Path(path)
         with open(path / "config.json") as f:
             model = cls(cls._config_type.from_hf(json.load(f)), **options)
-        cls._load_weights(model, path)
+        model.load_weights(read_checkpoint(path))
         return model
+
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+        """Fill the model from the Hugging Face checkpoint tensors ``weights`` yields, named as
+        stored, in any order: once, before the model runs. Raises ``ValueError`` on a tensor
+        the model has no place for, one given twice, or a layer's tensor it is not given."""
+        self._load_weights(self, weights)
 
     def reset(self) -> None:
         """End the request; the next call must start at position 0."""

@@ -159,6 +159,35 @@ def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
     assert model._lm_head.shape == (64, 64)
 
 
+def test_load_weights_takes_the_tensors_in_any_order_once(tmp_path):
+    """Tensors given in any order, the layers' interleaved, fill the model as the checkpoint
+    read in its own order does; a tensor given twice is refused."""
+
+    def weights(value):
+        if isinstance(value, torch.Tensor):
+            yield value
+        elif isinstance(value, list):
+            for item in value:
+                yield from weights(item)
+        elif hasattr(value, "__dict__"):
+            for item in vars(value).values():
+                yield from weights(item)
+
+    tensors = random_checkpoint(_TINY, seed=0)
+    write_checkpoint(tmp_path, _TINY, tensors)
+    ordered = Qwen3_8ForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
+    shuffled, twice = (
+        Qwen3_8ForCausalLM(ordered.config, device=run_device(), max_seq_len=64) for _ in range(2)
+    )
+    items = list(tensors.items())
+    shuffled.load_weights(items[1::2] + items[::2][::-1])
+    parts = [(m._embed, m._norm, m._lm_head, m._layers) for m in (ordered, shuffled)]
+    for a, b in zip(*(weights(list(p)) for p in parts), strict=True):
+        assert torch.equal(a, b)
+    with pytest.raises(ValueError, match="given twice"):
+        twice.load_weights(items + items[-1:])
+
+
 @pytest.mark.sm90
 @pytest.mark.parametrize(("chunks", "decode_steps"), list(REQUESTS.values()), ids=list(REQUESTS))
 def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps):

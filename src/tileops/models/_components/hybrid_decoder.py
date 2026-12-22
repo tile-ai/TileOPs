@@ -3,8 +3,7 @@ supplies: its config checks, ops, layers, request loop and checkpoint loader."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from pathlib import Path
+from collections.abc import Callable, Iterable
 from typing import Any, ClassVar, Protocol
 
 import torch
@@ -28,7 +27,7 @@ from tileops.models._components.gated_delta_net import (
     load_gated_delta_net,
 )
 from tileops.models._components.step import RoPEConfig, Step, rope_cos_sin
-from tileops.models._loader import load_outside, outside_names, read_checkpoint
+from tileops.models._loader import load_layers, load_outside, outside_names
 from tileops.norm import FusedAddRMSNormFwdOp, FusedQKNormRoPEFwdOp, RMSNormFwdOp
 from tileops.reduction import ArgmaxFwdOp
 
@@ -216,13 +215,12 @@ def load_hybrid_layer(
         raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)[:8]}")
 
 
-def load_hybrid_weights(model: HybridDecoder, path: Path) -> None:
-    """Read the text decoder's tensors of the checkpoint at ``path`` onto the model's device,
-    as :func:`read_checkpoint` does. The vision tower's and the MTP layer's tensors are not
-    read."""
-    tensors = read_checkpoint(
+def load_hybrid_weights(model: HybridDecoder, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+    """Fill the text decoder from the checkpoint tensors ``weights`` yields, as
+    :func:`load_layers` does; the vision tower's and the MTP layer's are dropped."""
+    tensors = load_layers(
         model,
-        path,
+        weights,
         prefix=_PREFIX,
         skipped=("model.visual.", "mtp."),
         outside=outside_names(_PREFIX),
