@@ -3,6 +3,9 @@
 import math
 
 import tilelang.language as T
+import torch
+
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 
 # What the comparator's L2 normalization adds under the square root before taking the
 # reciprocal, from `fla.modules.l2norm.l2norm_fwd`. Every GDN, DeltaNet and KDA program that
@@ -38,6 +41,28 @@ def token_tensor(shape: tuple, token_stride: int | None, dtype):
         return T.Tensor(shape, dtype)
     row = tuple(math.prod(shape[i + 1 :]) for i in range(2, len(shape)))
     return T.StridedTensor(shape, (shape[1] * token_stride, token_stride, *row), dtype)
+
+
+def token_rows(tensor: torch.Tensor) -> torch.Tensor:
+    """*tensor*, ``(1, tokens, *row)``, where each token's row is packed and the tokens lie
+    apart by a whole number of 16-byte vectors, at least a row, as the columns of a wider
+    projection do: the copy engine and the vector loads read it there. A packed copy of it
+    otherwise."""
+    stride, row = tensor.stride(1), tensor[0, 0].numel()
+    if (
+        tensor.select(1, 0).is_contiguous()
+        and stride >= row
+        and stride * tensor.element_size() % VECTOR_ACCESS_BYTES == 0
+    ):
+        return tensor
+    return tensor.contiguous()
+
+
+def token_stride(tensor: torch.Tensor) -> int | None:
+    """The elements between two tokens of *tensor*, ``(1, tokens, *row)``, or ``None`` where
+    they lie back to back."""
+    row = tensor[0, 0].numel()
+    return None if tensor.stride(1) == row else tensor.stride(1)
 
 
 def step_size(raw, beta_sigmoid: bool, allow_neg_eigval: bool):

@@ -19,6 +19,7 @@ from tileops._kernels.linear_attention.chunk_solve import (
     prefill_blocksolve_A_bthd_tl,
     prefill_chunk_local_cumsum_bthd_tl,
 )
+from tileops._kernels.linear_attention.prefill_common import token_rows, token_stride
 
 
 def split_prepare_enabled(call):
@@ -67,12 +68,22 @@ def chunk_refusal(call, sequences, *, staged=0, walk=False):
 
 
 def launch_programs(
-    config, call, gate_mode, num_sequences, initial_state, offsets_dtype, split_output=False
+    config,
+    call,
+    gate_mode,
+    num_sequences,
+    initial_state,
+    offsets_dtype,
+    split_output=False,
+    strides=None,
 ):
     """The programs one chunked prefill launch runs: the gate cumsum, the block solve, the
     chunk preparation and the scan, ``None`` for a pass the gate mode skips.
 
     A ``Kernel.program`` build: *config* is unread, and the rest are the launch's facts.
+    *strides*, for the split SM90 preparation only, holds the elements between two tokens
+    of ``q``, ``k``, ``v``, ``g`` and ``beta``, each ``None`` where that tensor is packed;
+    ``None`` where all five are.
     """
     total = call.batch * call.seq_len
     dtype = Kernel.dtype_to_str(call.dtype)
@@ -113,12 +124,16 @@ def launch_programs(
         initial_state=initial_state,
         dense=not call.varlen,
         split_output=split_output,
+        strides=strides,
     )
     return gate, solve, prepare, scan
 
 
-def build_programs(call, num_sequences, *, gate_mode, initial_state, dense, split_output):
-    """The chunk preparation and the scan of one chunked prefill launch."""
+def build_programs(
+    call, num_sequences, *, gate_mode, initial_state, dense, split_output, strides=None
+):
+    """The chunk preparation and the scan of one chunked prefill launch; *strides* is
+    ``launch_programs``'s."""
     total = call.batch * call.seq_len
     plan = launch_plan(
         call.dim_k,
@@ -148,6 +163,8 @@ def build_programs(call, num_sequences, *, gate_mode, initial_state, dense, spli
         if dense:
             # Equal-length sequences have a known chunk count; packed ones bound it.
             split_options["grid_chunks"] = call.batch * -(-call.seq_len // CHUNK_SIZE)
+        if strides is not None:
+            split_options["strides"] = strides
     prepare = prepare_factory(
         call.heads,
         call.value_heads,
@@ -348,27 +365,49 @@ def run_chunk_prefill(
     slot; the pool is advanced in place and returned as the final state. *host_offsets*, the
     packed offsets on the CPU when the caller has them, let the state walk read the lengths
     without the device.
+
+    A channel gate's split SM90 preparation reads ``q``, ``k``, ``v``, ``g`` and ``beta`` in
+    place when each token's row is packed and their tokens lie a whole number of 16-byte
+    vectors apart and at least a row; its other preparations read packed copies. The head-gate
+    and ungated preparations take packed tensors.
     """
     q, k, v, g, beta, state, offsets, a_log, dt_bias = inputs
     total = call.batch * call.seq_len
     offsets = packed_offsets(call.batch, call.seq_len, offsets, q.device)
     num_sequences = offsets.numel() - 1
     q, k, v, beta = (tensor.reshape(1, total, *tensor.shape[2:]) for tensor in (q, k, v, beta))
+    if g is not None:
+        g = g.reshape(1, total, *g.shape[2:])
+    facts = ()
+    if gate_mode == "channel" and split_prepare_enabled(call):
+        q, k, v, g, beta = (token_rows(tensor) for tensor in (q, k, v, g, beta))
+        strides = tuple(token_stride(tensor) for tensor in (q, k, v, g, beta))
+        if any(stride is not None for stride in strides):
+            facts = (strides,)
+    elif gate_mode == "channel":
+        q, k, v, g, beta = (tensor.contiguous() for tensor in (q, k, v, g, beta))
     # The channel-gate walk starts from zero itself when there is no initial state, so the
     # state buffer it is handed need not be filled.
     initial_state = state is not None or gate_mode != "channel"
     programs = kernel.program(
-        launch_programs, call, gate_mode, num_sequences, initial_state, offsets.dtype, split_output
+        launch_programs,
+        call,
+        gate_mode,
+        num_sequences,
+        initial_state,
+        offsets.dtype,
+        split_output,
+        *facts,
     )
     gate_program, solve, prepare, scan = programs
     if gate_mode == "channel":
-        gate = g.reshape(1, total, call.value_heads, call.dim_k)
+        gate = g
     elif gate_mode == "none":
         gate = torch.empty((1, total, call.value_heads), dtype=torch.float32, device=q.device)
     elif call.gate_in_kernel:
-        gate = gate_program(g.reshape(1, total, call.value_heads), offsets, a_log, dt_bias)
+        gate = gate_program(g, offsets, a_log, dt_bias)
     else:
-        gate = gate_program(g.reshape(1, total, call.value_heads), offsets)
+        gate = gate_program(g, offsets)
     if state is None:
         state = (torch.zeros if initial_state else torch.empty)(
             num_sequences,

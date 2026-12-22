@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
+from tests.ops.linear_attention_helpers import projection_columns
 from tests.state_pool_guard import (
     check_padded_slots_skipped,
     check_strided_pool_in_place,
@@ -1567,3 +1568,198 @@ def test_kda_refuses_a_packed_token_over_an_empty_sequence() -> None:
     inputs = workload.gen_inputs()
     with pytest.raises(OpNotAvailableError, match="one token a sequence"):
         KDAFwdOp(state_v_first=True)(*inputs[:10], state_indices=inputs[10])
+
+
+def _run_on_a_pool_copy(op: KDAFwdOp, inputs) -> tuple[torch.Tensor, torch.Tensor]:
+    """*op* over *inputs*, in signature order, advancing a copy of their pool."""
+    q, k, v, g, beta, pool, *rest = inputs
+    *positional, slots, accepted = rest
+    return op(
+        q,
+        k,
+        v,
+        g,
+        beta,
+        pool.clone(),
+        *positional,
+        state_indices=slots,
+        num_accepted_tokens=accepted,
+    )
+
+
+_GLM_FLAGS = {
+    "use_qk_l2norm_in_kernel": True,
+    "use_gate_in_kernel": True,
+    "lower_bound": -5.0,
+}
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("row", "flags", "dtype", "layout"),
+    [
+        # GLM-5.3-Flash at batch 1: q, k and v the 24576 columns of the convolution output, g
+        # and beta packed.
+        pytest.param(
+            {"S": 1000, "H": 64, "HV": 64, "P": 2},
+            _GLM_FLAGS,
+            torch.bfloat16,
+            "qkv",
+            marks=pytest.mark.smoke,
+            id="glm-5.3-flash",
+        ),
+        # Given fp16 gates take the split preparation too.
+        pytest.param(
+            {"S": 1000, "H": 16, "HV": 16, "P": 2},
+            {"use_qk_l2norm_in_kernel": True},
+            torch.float16,
+            "all",
+            marks=pytest.mark.smoke,
+            id="fp16-given-gate",
+        ),
+        # Unnormalized rows: the Gram and WY passes read q and k where they lie.
+        pytest.param(
+            {"S": 1000, "H": 8, "HV": 16, "P": 2},
+            {"use_gate_in_kernel": True},
+            torch.bfloat16,
+            "all",
+            marks=pytest.mark.full,
+            id="grouped-unnormalized",
+        ),
+        # Packed sequences; 6 heads leave a staged norm block across two tokens.
+        pytest.param(
+            {
+                "S": 1302,
+                "seq_lens": [1000, 300, 2],
+                "some": ("cu_seqlens", "cu_seqlens_cpu"),
+                "H": 6,
+                "HV": 6,
+                "P": 4,
+            },
+            _GLM_FLAGS,
+            torch.bfloat16,
+            "all",
+            marks=pytest.mark.full,
+            id="packed",
+        ),
+        # 2 heads over 1001 tokens: rows the staged norm does not tile.
+        pytest.param(
+            {"S": 1001, "H": 2, "HV": 2, "P": 2},
+            _GLM_FLAGS,
+            torch.bfloat16,
+            "all",
+            marks=pytest.mark.full,
+            id="unstaged-norm",
+        ),
+    ],
+)
+def test_kda_prefill_reads_projection_columns_in_place(
+    row: dict, flags: dict, dtype: torch.dtype, layout: str
+) -> None:
+    """q, k and v as columns of one wide tensor, and with *layout* ``"all"`` g and beta of
+    another: outputs and states match the reference and, bit for bit, the call on packed
+    copies; neither wide tensor changes."""
+    torch.manual_seed(42)
+    row = dict(row)
+    gate = ("A_log", "dt_bias") if flags.get("use_gate_in_kernel") else ()
+    some = (*row.pop("some", ()), *gate)
+    workload = _pooled(dtype, some=some, B=1, K=128, V=128, **row, **flags)
+    inputs = workload.gen_inputs()
+    op = KDAFwdOp(**workload.call.arguments())
+    q, k, v, g, beta, *rest = inputs
+    q, k, v = projection_columns([q, k, v], 0)
+    wide = [q._base]
+    if layout == "all":
+        beta, g = projection_columns([beta, g], 16)
+        wide.append(beta._base)
+    before = [t.clone() for t in wide]
+    strided = (q, k, v, g, beta, *rest)
+    packed = (*(t.contiguous() for t in (q, k, v, g, beta)), *rest)
+    for got, want in zip(
+        _run_on_a_pool_copy(op, strided), _run_on_a_pool_copy(op, packed), strict=True
+    ):
+        assert torch.equal(got, want)
+
+    def run(*args, **keywords):
+        out = op(*args, **keywords)
+        assert all(torch.equal(t, b) for t, b in zip(wide, before, strict=True))
+        return out
+
+    check(workload, op, *strided, runs=run)
+
+
+@pytest.mark.parametrize(
+    ("row", "flags", "dtype", "layout"),
+    [
+        # Tokens 1540 elements apart, off 16-byte alignment.
+        pytest.param(
+            {"B": 1, "S": 200, "P": 2},
+            _GLM_FLAGS,
+            torch.bfloat16,
+            "unaligned",
+            marks=(pytest.mark.smoke, pytest.mark.sm90),
+            id="unaligned",
+        ),
+        # The SM90 one-CTA prefill reads packed copies.
+        pytest.param(
+            {"B": 4, "S": 64, "P": 4, "HV": "one-wave"},
+            {"use_qk_l2norm_in_kernel": True},
+            torch.float16,
+            "columns",
+            marks=(pytest.mark.smoke, pytest.mark.sm90),
+            id="one-cta-prefill",
+        ),
+        # Given bf16 gates take the joint preparation, which reads packed copies.
+        pytest.param(
+            {"B": 1, "S": 200, "P": 2},
+            {"use_qk_l2norm_in_kernel": True},
+            torch.bfloat16,
+            "columns",
+            marks=(pytest.mark.full, pytest.mark.sm90),
+            id="joint-preparation",
+        ),
+        # The SM89 chunk prefill reads packed copies.
+        pytest.param(
+            {"B": 1, "S": 200, "P": 2},
+            _GLM_FLAGS,
+            torch.bfloat16,
+            "columns",
+            marks=(pytest.mark.full, pytest.mark.sm89),
+            id="sm89-prefill",
+        ),
+        # The decode reads packed copies.
+        pytest.param(
+            {"B": 3, "S": 1, "P": 4},
+            _GLM_FLAGS,
+            torch.bfloat16,
+            "columns",
+            marks=pytest.mark.full,
+            id="decode",
+        ),
+    ],
+)
+def test_kda_copies_projection_columns_it_cannot_read_in_place(
+    row: dict, flags: dict, dtype: torch.dtype, layout: str
+) -> None:
+    """Inputs a kernel does not read in place are copied first: outputs and states match the
+    reference and, bit for bit, the call on packed copies."""
+    torch.manual_seed(42)
+    row = {"H": 4, "HV": 4, "K": 128, "V": 128, **row}
+    if row["HV"] == "one-wave":
+        row["HV"] = _one_wave_heads(row["B"])
+    some = ("A_log", "dt_bias") if flags.get("use_gate_in_kernel") else ()
+    workload = _pooled(dtype, some=some, **row, **flags)
+    inputs = workload.gen_inputs()
+    op = KDAFwdOp(**workload.call.arguments())
+    q, k, v, g, beta, *rest = inputs
+    pad = 4 if layout == "unaligned" else 0
+    q, k, v = projection_columns([q, k, v], pad)
+    beta, g = projection_columns([beta, g], 3 if layout == "unaligned" else 16)
+    strided = (q, k, v, g, beta, *rest)
+    packed = (*(t.contiguous() for t in (q, k, v, g, beta)), *rest)
+    for got, want in zip(
+        _run_on_a_pool_copy(op, strided), _run_on_a_pool_copy(op, packed), strict=True
+    ):
+        assert torch.equal(got, want)
+    check(workload, op, *strided)

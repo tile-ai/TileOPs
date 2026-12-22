@@ -50,7 +50,6 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
         "gdn_chunk_prefill": GDNChunkPrefillFwdKernel,
         "gdn_split_prefill": GDNSplitPrefillFwdKernel,
     }
-    _reads_strided_tokens = True
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"gdn": GDNFwdInterface}
 
     def __init__(

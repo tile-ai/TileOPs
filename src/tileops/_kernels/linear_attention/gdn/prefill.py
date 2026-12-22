@@ -9,7 +9,6 @@ import tilelang
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import (
     GDNCall,
@@ -49,30 +48,9 @@ from tileops._kernels.linear_attention.gdn.prefill_prepare import (
     prefill_solve_warpgroup_tl,
     warmup_chunks_program,
 )
+from tileops._kernels.linear_attention.prefill_common import token_rows, token_stride
 
 __all__ = ["GDNDensePrefillFwdKernel"]
-
-
-def _token_rows(tensor: torch.Tensor) -> torch.Tensor:
-    """*tensor*, ``(1, tokens, *row)``, where each token's row is packed and the tokens lie
-    apart by a whole number of 16-byte vectors, at least a row, as the columns of a wider
-    projection do: the copy engine and the vector loads read it there. A packed copy of it
-    otherwise."""
-    stride, row = tensor.stride(1), tensor[0, 0].numel()
-    if (
-        tensor.select(1, 0).is_contiguous()
-        and stride >= row
-        and stride * tensor.element_size() % VECTOR_ACCESS_BYTES == 0
-    ):
-        return tensor
-    return tensor.contiguous()
-
-
-def _token_stride(tensor: torch.Tensor) -> int | None:
-    """The elements between two tokens of *tensor*, ``(1, tokens, *row)``, or ``None`` where
-    they lie back to back."""
-    row = tensor[0, 0].numel()
-    return None if tensor.stride(1) == row else tensor.stride(1)
 
 
 class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
@@ -554,7 +532,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         batch, seq_len = q.shape[:2]
         value_heads, dim_v = v.shape[2:]
         q, k, v, g, beta = (
-            _token_rows(tensor.reshape(1, batch * seq_len, *tensor.shape[2:]))
+            token_rows(tensor.reshape(1, batch * seq_len, *tensor.shape[2:]))
             for tensor in (q, k, v, g, beta)
         )
         lengths = host_lengths(batch, seq_len, cu_seqlens, cu_seqlens_cpu)
@@ -597,7 +575,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             solve,
             uniform,
             0 if split is None else split[1].shape[0] - 1,
-            tuple(_token_stride(tensor) for tensor in (q, k, v, g, beta)),
+            tuple(token_stride(tensor) for tensor in (q, k, v, g, beta)),
         )
         cumsum, solve_program = programs[:2]
         if solve == "products":

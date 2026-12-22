@@ -27,6 +27,7 @@ from tileops._kernels.linear_attention.prefill_common import (
     L2NORM_EPS,
     locate_chunk,
     step_size,
+    token_tensor,
 )
 
 
@@ -43,11 +44,14 @@ def _locate_chunk(tiling, chunk_size, ic, offsets, cum, seqs):
 
 
 @target_cache(maxsize=64)
-def _gate_program(tokens, seqs, HV, K, dtype, has_bias, bound, grid_chunks=None, raw=True):
+def _gate_program(
+    tokens, seqs, HV, K, dtype, has_bias, bound, grid_chunks=None, raw=True, g_stride=None
+):
     """The FP32 chunk-local inclusive prefix of the log decay, times LOG2E.
 
     A raw gate becomes its log decay first; a given gate (*raw* false) is the log decay.
-    Each channel adds its tokens left to right in FP32.
+    Each channel adds its tokens left to right in FP32. *g_stride* is the elements between
+    two tokens of ``g``, ``None`` where it is packed.
     """
     BT = CHUNK_SIZE
     tiling = GroupTiling(seqs, BT)
@@ -134,7 +138,7 @@ def _gate_program(tokens, seqs, HV, K, dtype, has_bias, bound, grid_chunks=None,
 
             @T.prim_func
             def main(
-                g: T.Tensor([1, tokens, HV, K], dtype),
+                g: token_tensor((1, tokens, HV, K), g_stride, dtype),
                 cu: T.Tensor([seqs + 1], "int64"),
                 a: T.Tensor([HV], "float32"),
                 bias: T.Tensor([HV * K if has_bias else HV], "float32"),
@@ -146,7 +150,7 @@ def _gate_program(tokens, seqs, HV, K, dtype, has_bias, bound, grid_chunks=None,
 
             @T.prim_func
             def main(
-                g: T.Tensor([1, tokens, HV, K], dtype),
+                g: token_tensor((1, tokens, HV, K), g_stride, dtype),
                 cu: T.Tensor([seqs + 1], "int64"),
                 gc: T.Tensor([1, tokens, HV, K], "float32"),
             ):
@@ -158,10 +162,11 @@ def _gate_program(tokens, seqs, HV, K, dtype, has_bias, bound, grid_chunks=None,
 
 
 @target_cache(maxsize=64)
-def _norm_program(tokens, H, K, dtype, scale):
+def _norm_program(tokens, H, K, dtype, scale, q_stride=None, k_stride=None):
     """L2-normalized q (times *scale*) and k of *H* heads.
 
-    One warp reduces each of a CTA's *R* rows.
+    One warp reduces each of a CTA's *R* rows. *q_stride* and *k_stride* are the elements
+    between two tokens of ``q`` and ``k``, each ``None`` where it is packed.
     """
     R = 8
 
@@ -173,8 +178,8 @@ def _norm_program(tokens, H, K, dtype, scale):
     def build():
         @T.prim_func
         def main(
-            q: T.Tensor([1, tokens, H, K], dtype),
-            k: T.Tensor([1, tokens, H, K], dtype),
+            q: token_tensor((1, tokens, H, K), q_stride, dtype),
+            k: token_tensor((1, tokens, H, K), k_stride, dtype),
             qn: T.Tensor([1, tokens, H, K], dtype),
             kn: T.Tensor([1, tokens, H, K], dtype),
         ):
@@ -226,13 +231,20 @@ def _norm_program(tokens, H, K, dtype, scale):
 
 
 @target_cache(maxsize=64)
-def _staged_norm_program(rows, K, dtype, scale, rows_per_cta):
+def _staged_norm_program(
+    rows, K, dtype, scale, rows_per_cta, heads=None, q_stride=None, k_stride=None
+):
     """``_norm_program`` over the flattened ``[rows, K]`` rows, a multiple of R of them.
 
     Each CTA moves its rows through shared memory with vector copies, then reduces them
-    in the same thread layout as ``_norm_program``, so the outputs are the same.
+    in the same thread layout as ``_norm_program``, so the outputs are the same. With
+    *q_stride* or *k_stride*, the elements between two tokens of ``q`` or ``k``, both are
+    read as ``(1, rows / heads, heads, K)``, each packed where its stride is ``None``, and
+    a CTA's rows, which may span two tokens, are staged by vector loads of each row's
+    channels; the outputs stay flattened.
     """
     R = rows_per_cta
+    strided = q_stride is not None or k_stride is not None
 
     @tilelang.jit(
         out_idx=[-2, -1],
@@ -240,10 +252,30 @@ def _staged_norm_program(rows, K, dtype, scale, rows_per_cta):
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
+        if not strided:
+            # Each parameter takes its own declaration: a shared one binds both to one buffer.
+            q_type, k_type = T.Tensor([rows, K], dtype), T.Tensor([rows, K], dtype)
+
+            @T.macro
+            def stage(q, k, q_s, k_s, block):
+                T.copy(q[block * R, 0], q_s)
+                T.copy(k[block * R, 0], k_s)
+
+        else:
+            q_type = token_tensor((1, rows // heads, heads, K), q_stride, dtype)
+            k_type = token_tensor((1, rows // heads, heads, K), k_stride, dtype)
+
+            @T.macro
+            def stage(q, k, q_s, k_s, block):
+                for r, c in T.Parallel(R, K):
+                    row = block * R + r
+                    q_s[r, c] = q[0, row // heads, row % heads, c]
+                    k_s[r, c] = k[0, row // heads, row % heads, c]
+
         @T.prim_func
         def main(
-            q: T.Tensor([rows, K], dtype),
-            k: T.Tensor([rows, K], dtype),
+            q: q_type,
+            k: k_type,
             qn: T.Tensor([rows, K], dtype),
             kn: T.Tensor([rows, K], dtype),
         ):
@@ -265,8 +297,7 @@ def _staged_norm_program(rows, K, dtype, scale, rows_per_cta):
                         )
                     }
                 )
-                T.copy(q[block * R, 0], q_s)
-                T.copy(k[block * R, 0], k_s)
+                stage(q, k, q_s, k_s, block)
                 for r, c in T.Parallel(R, K):
                     qf[r, c] = T.cast(q_s[r, c], "float32")
                     kf[r, c] = T.cast(k_s[r, c], "float32")
@@ -440,7 +471,16 @@ def _diagonal_reduce_program(
 
 @target_cache(maxsize=64)
 def _diagonal_program(
-    total_tokens, num_seqs, heads, dim_k, dtype, grid_chunks=None, qscale=None, key_heads=None
+    total_tokens,
+    num_seqs,
+    heads,
+    dim_k,
+    dtype,
+    grid_chunks=None,
+    qscale=None,
+    key_heads=None,
+    q_stride=None,
+    k_stride=None,
 ):
     """Four 16x16 diagonal Gram blocks per chunk as FP32 direct products.
 
@@ -448,6 +488,8 @@ def _diagonal_program(
     copy. Lane group i owns rows i and 15-i, whose column batches together cost the same
     for every group, and forms each with `diagonal_row_gram`, whose reduction has the
     depth of the 32-lane form in ``_diagonal_reduce_program``.
+    *q_stride* and *k_stride* are the elements between two tokens of ``q`` and ``k``, each
+    ``None`` where it is packed.
     """
     BT, BC, K, HV = CHUNK_SIZE, REFERENCE_BLOCK, dim_k, heads
     G = HV // (key_heads or HV)
@@ -487,8 +529,8 @@ def _diagonal_program(
 
         @T.prim_func
         def main(
-            q: T.Tensor([1, total_tokens, HV // G, K], dtype),
-            k: T.Tensor([1, total_tokens, HV // G, K], dtype),
+            q: token_tensor((1, total_tokens, HV // G, K), q_stride, dtype),
+            k: token_tensor((1, total_tokens, HV // G, K), k_stride, dtype),
             gc: T.Tensor([1, total_tokens, HV, K], "float32"),
             cu: T.Tensor([num_seqs + 1], "int64"),
             kk: T.Tensor([1, total_tokens, HV, BT], "float32"),
@@ -548,7 +590,16 @@ def _diagonal_program(
 
 @target_cache(maxsize=64)
 def _offdiagonal_program(
-    total_tokens, num_seqs, heads, dim_k, dtype, grid_chunks=None, qscale=None, key_heads=None
+    total_tokens,
+    num_seqs,
+    heads,
+    dim_k,
+    dtype,
+    grid_chunks=None,
+    qscale=None,
+    key_heads=None,
+    q_stride=None,
+    k_stride=None,
 ):
     """Six off-diagonal 16x16 tiles of both Gram matrices as FP32 dot products.
 
@@ -560,6 +611,8 @@ def _offdiagonal_program(
     multiply-add chain over a lane's K / 8 channels and an eight-lane butterfly, without
     flushing subnormal values. These keep the lower-order cross terms that tensor-core
     products of BF16 splits of the factors drop.
+    *q_stride* and *k_stride* are the elements between two tokens of ``q`` and ``k``, each
+    ``None`` where it is packed.
     """
     BT, BC, K, HV = CHUNK_SIZE, REFERENCE_BLOCK, dim_k, heads
     G = HV // (key_heads or HV)
@@ -690,8 +743,8 @@ def _offdiagonal_program(
 
         @T.prim_func
         def main(
-            q: T.Tensor([1, total_tokens, HV // G, K], dtype),
-            k: T.Tensor([1, total_tokens, HV // G, K], dtype),
+            q: token_tensor((1, total_tokens, HV // G, K), q_stride, dtype),
+            k: token_tensor((1, total_tokens, HV // G, K), k_stride, dtype),
             gc: T.Tensor([1, total_tokens, HV, K], accum),
             cu: T.Tensor([num_seqs + 1], "int64"),
             kk: T.Tensor([1, total_tokens, HV, BT], accum),
@@ -769,6 +822,10 @@ def _inverse_wy_program(
     grid_chunks=None,
     qscale=None,
     key_heads=None,
+    q_stride=None,
+    k_stride=None,
+    v_stride=None,
+    beta_stride=None,
 ):
     """The stable inverse, the stored intra-chunk attention and the WY vectors of every chunk.
 
@@ -779,7 +836,9 @@ def _inverse_wy_program(
     SM90 referenced chunk preparation (``seeded=True``) seeds each product with the inverse,
     so the two round differently. The inverse never leaves the CTA: it multiplies, in the
     activation dtype, into the step-scaled gated keys and values, and the gated query and
-    key and the chunk decay come from the same reads of the gate prefix.
+    key and the chunk decay come from the same reads of the gate prefix. *q_stride*,
+    *k_stride*, *v_stride* and *beta_stride* are the elements between two tokens of ``q``,
+    ``k``, ``v`` and ``beta``, each ``None`` where that tensor is packed.
     """
     BT, BC, K, V, HV = CHUNK_SIZE, REFERENCE_BLOCK, dim_k, dim_v, heads
     G = HV // (key_heads or HV)
@@ -808,11 +867,11 @@ def _inverse_wy_program(
     def build():
         @T.prim_func
         def main(
-            q: T.Tensor([1, total_tokens, HV // G, K], dtype),
-            k: T.Tensor([1, total_tokens, HV // G, K], dtype),
-            v: T.Tensor([1, total_tokens, HV, V], dtype),
+            q: token_tensor((1, total_tokens, HV // G, K), q_stride, dtype),
+            k: token_tensor((1, total_tokens, HV // G, K), k_stride, dtype),
+            v: token_tensor((1, total_tokens, HV, V), v_stride, dtype),
             g: T.Tensor([1, total_tokens, HV, K], accum),
-            beta: T.Tensor([1, total_tokens, HV], dtype),
+            beta: token_tensor((1, total_tokens, HV), beta_stride, dtype),
             cu: T.Tensor([num_seqs + 1], "int64"),
             kk: T.Tensor([1, total_tokens, HV, BT], accum),
             qk: T.Tensor([1, total_tokens, HV, BT], accum),
@@ -1008,7 +1067,9 @@ def split_prepare_program(*parameters, **options):
 
     ``grid_chunks`` is the exact chunk count of a dense call. Without it every launch
     takes the bound of one partial chunk per sequence, and the chunk CTAs past the live
-    chunks find no rows.
+    chunks find no rows. ``strides`` holds the elements between two tokens of ``q``, ``k``,
+    ``v``, ``g`` and ``beta``, each ``None`` where that tensor is packed; without it all five
+    are.
     """
     H, heads, dim_k, dim_v, chunk_size, dtype, scale, l2, tokens, sequences = parameters[:10]
     # The lane mappings below cover 64 or 128 channels in 64-token chunks.
@@ -1017,6 +1078,7 @@ def split_prepare_program(*parameters, **options):
     allow_neg_eigval = options.get("allow_neg_eigval", False)
     grid_chunks = options.get("grid_chunks")
     raw = options["gate_in_kernel"]
+    q_stride, k_stride, v_stride, g_stride, beta_stride = options.get("strides", (None,) * 5)
     if raw:
         gate = _gate_program(
             tokens,
@@ -1027,14 +1089,26 @@ def split_prepare_program(*parameters, **options):
             options["has_dt_bias"],
             options["lower_bound"],
             grid_chunks,
+            g_stride=g_stride,
         )
     else:
         gate = _gate_program(
-            tokens, sequences, heads, dim_k, dtype, False, None, grid_chunks, raw=False
+            tokens,
+            sequences,
+            heads,
+            dim_k,
+            dtype,
+            False,
+            None,
+            grid_chunks,
+            raw=False,
+            g_stride=g_stride,
         )
     # q and k keep their H heads; each value head reads the one its group shares.
     # Unnormalized rows are read as given, the query scaled in FP32 where it is read.
     qscale = None if l2 else scale
+    # The later programs read q and k where they lie, or the packed rows the norm writes.
+    qk_strides = (None, None) if l2 else (q_stride, k_stride)
     if not l2:
 
         def norm(q, k):
@@ -1043,18 +1117,29 @@ def split_prepare_program(*parameters, **options):
     else:
         # Four rows give each normalization row one warp without cross-row reuse.
         staged_norm_rows = 4
-        if tokens * H % staged_norm_rows == 0:
+        if tokens * H % staged_norm_rows == 0 and q_stride is None and k_stride is None:
             staged = _staged_norm_program(tokens * H, dim_k, dtype, scale, staged_norm_rows)
 
             def norm(q, k):
                 qn, kn = staged(q.reshape(tokens * H, dim_k), k.reshape(tokens * H, dim_k))
                 return qn.view(1, tokens, H, dim_k), kn.view(1, tokens, H, dim_k)
 
+        elif tokens * H % staged_norm_rows == 0:
+            staged = _staged_norm_program(
+                tokens * H, dim_k, dtype, scale, staged_norm_rows, H, q_stride, k_stride
+            )
+
+            def norm(q, k):
+                qn, kn = staged(q, k)
+                return qn.view(1, tokens, H, dim_k), kn.view(1, tokens, H, dim_k)
+
         else:
-            norm = _norm_program(tokens, H, dim_k, dtype, scale)
-    diagonal = _diagonal_program(tokens, sequences, heads, dim_k, dtype, grid_chunks, qscale, H)
+            norm = _norm_program(tokens, H, dim_k, dtype, scale, q_stride, k_stride)
+    diagonal = _diagonal_program(
+        tokens, sequences, heads, dim_k, dtype, grid_chunks, qscale, H, *qk_strides
+    )
     offdiagonal = _offdiagonal_program(
-        tokens, sequences, heads, dim_k, dtype, grid_chunks, qscale, H
+        tokens, sequences, heads, dim_k, dtype, grid_chunks, qscale, H, *qk_strides
     )
     inverse_wy = _inverse_wy_program(
         tokens,
@@ -1068,6 +1153,9 @@ def split_prepare_program(*parameters, **options):
         grid_chunks,
         qscale,
         H,
+        *qk_strides,
+        v_stride,
+        beta_stride,
     )
 
     def run(q, k, v, g, beta, cu, a_log=None, dt_bias=None):

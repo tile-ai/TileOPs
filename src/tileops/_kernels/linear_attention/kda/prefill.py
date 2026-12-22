@@ -37,6 +37,9 @@ class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
     decay. Where shared memory holds less, the chunk-local half takes its lean
     form and the scan splits the state's value columns across CTAs. The scan reads
     and writes the states in either layout, in batch order or in the slots of a pool.
+    The split SM90 preparation reads ``q``, ``k``, ``v``, ``g`` and ``beta`` in place when
+    each token's row is packed and their tokens lie a whole number of 16-byte vectors apart
+    and at least a row; the other preparations read packed copies.
     """
 
     supported_archs: list[int] = [80, 89, 90]
