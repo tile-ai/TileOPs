@@ -98,8 +98,10 @@ class CausalLM(abc.ABC):
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         """Fill the model from the Hugging Face checkpoint tensors ``weights`` yields, named as
-        stored, in any order: once, before the model runs. Raises ``ValueError`` on a tensor
-        the model has no place for, one given twice, or a layer's tensor it is not given."""
+        stored, in any order: once, before the model runs. A tensor already on the model's
+        device is kept, not copied: its storage must not be overwritten or freed. Raises
+        ``ValueError`` on a tensor the model has no place for, one given twice, or one the
+        model needs and is not given."""
         self._load_weights(self, weights)
 
     def reset(self) -> None:

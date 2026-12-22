@@ -17,15 +17,19 @@ __all__ = ["load_layers", "load_outside", "outside_names", "read_checkpoint"]
 
 
 def read_checkpoint(path: Path) -> Iterator[tuple[str, torch.Tensor]]:
-    """Every tensor of the sharded safetensors checkpoint at ``path``, named as stored, on the
-    CPU. Needs the ``safetensors`` package."""
+    """Every tensor the index of the sharded safetensors checkpoint at ``path`` names, read from
+    the shard it maps the tensor to, named as stored, on the CPU. Needs the ``safetensors``
+    package."""
     from safetensors import safe_open
 
     with open(path / "model.safetensors.index.json") as f:
         weight_map: dict[str, str] = json.load(f)["weight_map"]
-    for shard in sorted(set(weight_map.values())):
+    by_shard: dict[str, list[str]] = {}
+    for name, shard in weight_map.items():
+        by_shard.setdefault(shard, []).append(name)
+    for shard, names in sorted(by_shard.items()):
         with safe_open(str(path / shard), framework="pt") as f:
-            for name in f.keys():
+            for name in names:
                 yield name, f.get_tensor(name)
 
 
@@ -49,8 +53,8 @@ def load_layers(
     returned with them, and tensors starting with one of ``skipped`` are dropped. ``mtp`` is
     the MTP layer's: the prefix of its tensors, passed, named relative to it, to its loader if
     ``model._mtp`` is built, and dropped otherwise.
-    A tensor named twice or of no place, a layer without tensors, and a tensor a loader asks
-    for and does not find raise ``ValueError``.
+    A tensor named twice or of no place, an absent ``outside`` tensor, a layer without tensors,
+    and a tensor a loader asks for and does not find raise ``ValueError``.
     """
     layers = len(model._layers)
     layer_re = re.compile(rf"{re.escape(prefix)}layers\.(\d+)\.")
@@ -80,6 +84,9 @@ def load_layers(
             raise ValueError(f"unused checkpoint tensors: {[stored]}")
     # Not to hold the last tensor while the layers transform theirs.
     tensor = None
+    absent = [name for name in outside if name not in rest]
+    if absent:
+        raise ValueError(f"the checkpoint holds no tensors {absent}")
     missing = [i for i, own in enumerate(gathered) if not own]
     if missing:
         named = [mtp_prefix if i == layers else i for i in missing]
