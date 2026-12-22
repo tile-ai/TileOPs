@@ -347,21 +347,23 @@ def test_generate_takes_the_official_argmax(checkpoint):
 
 @pytest.mark.sm90
 @pytest.mark.parametrize(
-    ("prompt_len", "decode_steps"),
+    ("prompt_len", "decode_calls"),
     [
-        pytest.param(3, 6, id="short-prompt"),
+        pytest.param(3, (1, 2, 2, 1), id="short-prompt"),
         # Twice the sliding window: the decode steps overwrite the ring's first slots.
-        pytest.param(256, 2, id="two-windows-prompt"),
+        pytest.param(256, (2, 1), id="two-windows-prompt"),
     ],
 )
-def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_steps):
-    """After every call, the MTP layer drafts over the call's positions from the tokens after
-    them, the prefill's in two drafts, the second of its last position: the MTP layer's output
+def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_calls):
+    """After a prefill and each of ``decode_calls``, decode steps of that many tokens, the MTP
+    layer drafts over the call's positions from the tokens after them, a decode step's in one
+    draft, the prefill's in two, the second of its last position: the MTP layer's output
     streams, its draft logits over all calls and its window ring, against the official
-    ``MTPBlock``, all fed the unrounded official decoder's last-layer streams, against which
-    the streams the model keeps for the draft are checked first. The decoder layer
-    inside takes its input rounded apart, through ``h_proj`` and ``e_proj``, so its window
-    ring flips more FP8 codes than a decoder layer fed the official input."""
+    ``MTPBlock``, which runs a decode step's positions one at a time, as the official decoder
+    does, all fed the unrounded official decoder's last-layer streams, against which the
+    streams the model keeps for the draft are checked first. The decoder layer inside takes
+    its input rounded apart, through ``h_proj`` and ``e_proj``, so its window ring flips more
+    FP8 codes than a decoder layer fed the official input."""
     path, tensors = checkpoint
     max_seq_len = 264
     mine = DeepseekV4FlashForCausalLM.from_pretrained(
@@ -370,9 +372,8 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
     outputs = []
     mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out))
     g = torch.Generator().manual_seed(4)
-    ids = torch.randint(0, _SMALL["vocab_size"], (1, prompt_len + decode_steps + 1), generator=g)
-    ids = ids.to(run_device())
-    calls = [(0, prompt_len)] + [(pos, 1) for pos in range(prompt_len, prompt_len + decode_steps)]
+    end = prompt_len + sum(decode_calls)
+    ids = torch.randint(0, _SMALL["vocab_size"], (1, end + 1), generator=g).to(run_device())
     with official_defaults(run_device()), torch.inference_mode():
         on_device = {k: v.to(run_device()) for k, v in tensors.items()}
         refs = [
@@ -388,27 +389,36 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
                 lambda _m, args, i=i: streams.__setitem__(i, args[0])
             )
         drafts, hidden, kept = ([], [], []), ([], [], []), ([], [], [])
-        for start, n in calls:
+        start = 0
+        for n in (prompt_len, *decode_calls):
             mine(ids[:, start : start + n], start)
-            for ref in refs:
-                ref(ids[:, start : start + n], start)
-            for i, x in enumerate((mine.hidden[:n], last[0][0], last[1][0])):
-                kept[i].append(x.clone())
-            mine.hidden[:n].copy_(last[0][0])
-            at = start
-            for m in (n - 1, 1) if n > 1 else (1,):
-                after = ids[:, at + 1 : at + m + 1]
-                drafts[0].append(mine.draft(after, at))
-                hidden[0].append(outputs.pop())
-                rows = last[0][:, at - start : at - start + m]
+            ones = [(pos, pos + 1) for pos in range(start, start + n)]
+            rows = ([], [])
+            for a, b in ones if start else [(0, n)]:
                 for i, ref in enumerate(refs):
-                    drafts[i + 1].append(ref.mtp[0](rows, at, after).float())
-                    hidden[i + 1].append(streams[i])
-                at += m
+                    ref(ids[:, a:b], a)
+                    rows[i].append(last[i][0])
+            rows = [torch.cat(r) for r in rows]
+            for i, x in enumerate((mine.hidden[:n], *rows)):
+                kept[i].append(x.clone())
+            mine.hidden[:n].copy_(rows[0])
+            for spans in [ones] if start else [[(0, n - 1)], [(n - 1, n)]]:
+                first, stop = spans[0][0], spans[-1][1]
+                drafts[0].append(mine.draft(ids[:, first + 1 : stop + 1], first))
+                hidden[0].append(outputs.pop())
+                for i, ref in enumerate(refs):
+                    out = []
+                    for a, b in spans:
+                        fed = rows[0][None, a - start : b - start]
+                        draft = ref.mtp[0](fed, a, ids[:, a + 1 : b + 1])
+                        out.append(streams[i])
+                    drafts[i + 1].append(draft.float())
+                    hidden[i + 1].append(torch.cat(out, 1))
+            start += n
         check_within_rounding(*kept, "kept last-layer streams")
         check_within_rounding(*hidden, "MTP output streams")
         check_within_rounding(*drafts, "draft logits")
-        _check_decode_state(mine.mtp.block, refs[0].mtp[0], prompt_len + decode_steps, 3e-2)
+        _check_decode_state(mine.mtp.block, refs[0].mtp[0], end, 3e-2)
 
 
 @pytest.mark.sm90

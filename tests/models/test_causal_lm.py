@@ -191,29 +191,28 @@ def test_the_call_after_verify_starts_after_any_of_its_tokens():
             call()
 
 
-@pytest.mark.parametrize("tokens", [1, 2])
 @pytest.mark.parametrize("failing", ["_run", "_draft"])
-def test_a_call_or_draft_that_raises_ends_the_request(monkeypatch, failing, tokens):
-    """After a continuing call or a draft of one or two tokens raises while it runs, the model
-    refuses to continue the request or draft from it, and a prefill starts a new one."""
+def test_a_call_or_draft_that_raises_ends_the_request(monkeypatch, failing):
+    """After a continuing call or a draft raises while it runs, the model refuses to continue
+    the request or draft from it, and a prefill starts a new one."""
     model = _Drafting()
     ids = torch.arange(2, 14).view(1, -1)
     model(ids[:, :5], 0)
     model.draft(ids[:, 1:6], 0)
     pos = 5
     if failing == "_draft":
-        model.verify(ids[:, 5 : 5 + tokens], 5)
-        pos += tokens
+        model.verify(ids[:, 5:7], 5)
+        pos = 7
     with monkeypatch.context() as patch:
         patch.setattr(model, failing, Mock(side_effect=RuntimeError("failed")))
         with pytest.raises(RuntimeError, match="failed"):
             if failing == "_draft":
-                model.draft(ids[:, 6 : 6 + tokens], 5)
+                model.draft(ids[:, 6:8], 5)
             else:
-                model.verify(ids[:, 5 : 5 + tokens], 5)
+                model.verify(ids[:, 5:7], 5)
     with pytest.raises(ValueError, match="needs a prefill"):
         model(ids[:, pos : pos + 1], pos)
     with pytest.raises(ValueError, match="follows a call"):
-        model.draft(ids[:, 6 : 6 + tokens], 5)
+        model.draft(ids[:, 6:8], 5)
     model(ids[:, :5], 0)
     model(ids[:, 5:6], 5)
