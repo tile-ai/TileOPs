@@ -56,7 +56,7 @@ repos:
         name: shipped-source reference lint
         entry: python scripts/lint/shipped_refs_lint.py
         language: python
-        files: ^(src/tileops|tests|benchmarks|scripts|workloads|models)/
+        files: ^(src/tileops|tests|benchmarks|scripts|workloads)/
         types: [text]
       - id: workload-names-lint
         name: benchmark case name and workload class lint
@@ -86,7 +86,7 @@ repos:
         name: layer and package import boundary lint
         entry: python scripts/lint/import_boundary_lint.py
         language: python
-        files: ^(src/tileops|benchmarks|workloads|models|scripts|tests)/.*\.py$
+        files: ^(src/tileops|benchmarks|workloads|scripts|tests)/.*\.py$
 
       - id: device-literal-lint
         name: test and workload device lint
@@ -122,13 +122,13 @@ repos:
         name: comment and docstring narration lint
         entry: python scripts/lint/comment_narration_lint.py
         language: python
-        files: ^(src/tileops|tests|benchmarks|workloads|models)/.*\.py$
+        files: ^(src/tileops|tests|benchmarks|workloads)/.*\.py$
 
       - id: comment-code-ref-lint
         name: comment and docstring code-location lint
         entry: python scripts/lint/comment_code_ref_lint.py
         language: python
-        files: ^(src/tileops|tests|benchmarks|workloads|scripts|models)/.*\.py$
+        files: ^(src/tileops|tests|benchmarks|workloads|scripts)/.*\.py$
 
       - id: manifest-label-lint
         name: manifest workload label lint

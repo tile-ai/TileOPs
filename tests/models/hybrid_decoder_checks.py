@@ -1,4 +1,4 @@
-"""Checks the tests of the hybrid decoders (``models.components.hybrid_decoder``) share: a
+"""Checks the tests of the hybrid decoders (``tileops.models._components.hybrid_decoder``) share: a
 four-layer model, three Gated DeltaNet layers and then a full-attention layer, against its
 Hugging Face reference."""
 
@@ -7,8 +7,8 @@ from typing import Any
 
 import torch
 
-from models.components.gated_delta_net import GatedDeltaNet
 from tests.models.conftest import Recorded
+from tileops.models._components.gated_delta_net import GatedDeltaNet
 from workloads.device import run_device
 from workloads.models.rounding import check_within_rounding
 

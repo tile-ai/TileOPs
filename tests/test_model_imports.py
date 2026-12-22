@@ -1,10 +1,11 @@
-"""The import directions between the package, the experimental ``models/`` tree and the repo.
+"""The import directions between the ops, the models in ``tileops.models`` and the repo.
 
-``src/tileops`` ships and depends on no model or checkpoint package; ``models/`` reaches no private
-``tileops`` module; a model's reference imports no ``tileops``; references, op tests and
-benchmarks do not depend on a model. A model package, its reference and its tests import no other
-model's code, only the shared modules, so each model can be released alone. Whether a model
-computes only through ops is a review question, not an import one.
+The ops in ``src/tileops`` depend on no model and no checkpoint package; ``tileops.models``
+reaches no private ``tileops`` module outside itself and reads checkpoints only through
+``safetensors``; a model's reference imports no ``tileops``; references, op tests and benchmarks
+do not depend on a model. A model package, its reference and its tests import no other model's
+code, only the shared modules, so each model can be released alone. Whether a model computes only
+through ops is a review question, not an import one.
 """
 
 from __future__ import annotations
@@ -18,10 +19,14 @@ import pytest
 pytestmark = [pytest.mark.smoke, pytest.mark.structural]
 
 _ROOT = Path(__file__).resolve().parents[1]
-_REPO_ONLY = ("models", "workloads", "tests", "benchmarks")
+_MODELS = "tileops.models"
+_MODELS_DIR = Path("src/tileops/models")
+_REPO_ONLY = ("workloads", "tests", "benchmarks")
 _CHECKPOINT = ("safetensors", "transformers", "huggingface_hub")
-# The modules under ``models`` and ``workloads.models`` every model may import.
-_MODEL_SHARED = ("components", "causal_lm", "loader", "hf_config")
+# The checkpoint package the models read shards with, the ``tileops[models]`` extra.
+_MODEL_CHECKPOINT = ("safetensors",)
+# The modules under ``tileops.models`` and ``workloads.models`` every model may import.
+_MODEL_SHARED = ("_components", "_causal_lm", "_loader", "_hf_config")
 _REFERENCE_SHARED = ("checkpoint", "reference_request", "rounding", "torch_paths")
 
 
@@ -35,12 +40,14 @@ def _dotted(node: ast.AST) -> str | None:
     return None
 
 
-def _imports(root: Path) -> list[tuple[str, str]]:
+def _imports(root: Path, skip: Path | None = None) -> list[tuple[str, str]]:
     """``(location, module)`` for every import in the Python files under ``root``, a relative one
     with its leading dots, and for every ``tileops.<...>`` attribute chain, which reaches a module
-    as an import does."""
+    as an import does. Files under ``skip`` are left out."""
     found = []
     for path in sorted(root.rglob("*.py")):
+        if skip is not None and path.is_relative_to(skip):
+            continue
         for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
@@ -56,33 +63,44 @@ def _imports(root: Path) -> list[tuple[str, str]]:
     return found
 
 
+def _is_models(name: str) -> bool:
+    return name == _MODELS or name.startswith(f"{_MODELS}.")
+
+
 def _package_violations(root: Path) -> list[str]:
-    """Imports under ``root`` (the shipped package) of a repo-only tree or a checkpoint package."""
+    """Imports under ``root`` (the package), its models left out, of a repo-only tree, a checkpoint
+    package or a model."""
     banned = (*_REPO_ONLY, *_CHECKPOINT)
-    return [f"{at}: {name}" for at, name in _imports(root) if name.split(".")[0] in banned]
+    return [
+        f"{at}: {name}"
+        for at, name in _imports(root, skip=root / "models")
+        if name.split(".")[0] in banned or _is_models(name)
+    ]
 
 
 def _model_violations(root: Path) -> list[str]:
-    """Imports under ``root`` (a model tree) of a private ``tileops`` module or of the trees that
-    test it: a model that reached its reference would be checked against itself."""
+    """Imports under ``root`` (the models) of a private ``tileops`` module outside the models, of a
+    checkpoint package other than the one the models read, or of the trees that test them: a model
+    that reached its reference would be checked against itself."""
     found = []
     for at, name in _imports(root):
         top, *rest = name.split(".")
-        private = top == "tileops" and any(p.startswith("_") for p in rest)
-        if private or top in ("workloads", "tests", "benchmarks"):
+        private = top == "tileops" and not _is_models(name) and any(p.startswith("_") for p in rest)
+        checkpoint = top in _CHECKPOINT and top not in _MODEL_CHECKPOINT
+        if private or checkpoint or top in _REPO_ONLY:
             found.append(f"{at}: {name}")
     return found
 
 
 def _sibling_violations(root: Path, owner: Callable[[Path], str | None]) -> list[str]:
-    """Imports under ``root`` of a relative module, or of ``models.<name>``,
+    """Imports under ``root`` of a relative module, or of ``tileops.models.<name>``,
     ``workloads.models.<name>`` or a test module ``tests.models.<name>`` whose model is neither
     shared nor ``owner`` of the importing file's path relative to ``root``."""
     found = []
     for at, name in _imports(root):
         parts = name.split(".")
-        if parts[0] == "models" and len(parts) > 1:
-            unit, shared = parts[1], _MODEL_SHARED
+        if parts[:2] == ["tileops", "models"] and len(parts) > 2:
+            unit, shared = parts[2], _MODEL_SHARED
         elif parts[:2] == ["workloads", "models"] and len(parts) > 2:
             unit, shared = parts[2], _REFERENCE_SHARED
         elif parts[:2] == ["tests", "models"] and len(parts) > 2:
@@ -97,10 +115,10 @@ def _sibling_violations(root: Path, owner: Callable[[Path], str | None]) -> list
 
 
 def _model_packages() -> list[str]:
-    """The model packages under ``models/``."""
+    """The model packages under ``tileops.models``."""
     return [
         p.name
-        for p in (_ROOT / "models").iterdir()
+        for p in (_ROOT / _MODELS_DIR).iterdir()
         if (p / "__init__.py").is_file() and p.name not in _MODEL_SHARED
     ]
 
@@ -138,19 +156,19 @@ def _reference_violations(root: Path) -> list[str]:
 
 def _consumer_violations(root: Path) -> list[str]:
     """Imports under ``root`` (references, op tests or benchmarks) of a model."""
-    return [f"{at}: {name}" for at, name in _imports(root) if name.split(".")[0] == "models"]
+    return [f"{at}: {name}" for at, name in _imports(root) if _is_models(name)]
 
 
 @pytest.mark.parametrize(
     ("check", "tree"),
     [
         pytest.param(_package_violations, "src/tileops", id="package"),
-        pytest.param(_model_violations, "models", id="models"),
+        pytest.param(_model_violations, str(_MODELS_DIR), id="models"),
         pytest.param(_reference_violations, "workloads/models", id="model-references"),
         pytest.param(_consumer_violations, "workloads", id="workloads"),
         pytest.param(_consumer_violations, "tests/ops", id="op-tests"),
         pytest.param(_consumer_violations, "benchmarks", id="benchmarks"),
-        pytest.param(_package_sibling_violations, "models", id="model-siblings"),
+        pytest.param(_package_sibling_violations, str(_MODELS_DIR), id="model-siblings"),
         pytest.param(_reference_sibling_violations, "workloads/models", id="reference-siblings"),
         pytest.param(_test_sibling_violations, "tests/models", id="model-test-siblings"),
     ],
@@ -163,14 +181,26 @@ def test_the_repository_keeps_the_import_directions(check, tree):
 @pytest.mark.parametrize(
     ("check", "source"),
     [
-        pytest.param(_package_violations, "from models.qwen3_5 import config", id="package-model"),
+        pytest.param(
+            _package_violations, "from tileops.models.qwen3_8 import config", id="package-model"
+        ),
+        pytest.param(
+            _package_violations,
+            "import tileops\ntileops.models.qwen3_8",
+            id="package-model-attribute",
+        ),
         pytest.param(_package_violations, "import safetensors", id="package-checkpoint"),
         pytest.param(_model_violations, "from tileops._ops.gemm import G", id="model-private-op"),
         pytest.param(_model_violations, "from workloads.models import ref", id="model-reference"),
         pytest.param(_model_violations, "import tileops\ntileops._ops.G()", id="model-attribute"),
-        pytest.param(_consumer_violations, "import models.deepseek_v4_flash", id="consumer-model"),
+        pytest.param(_model_violations, "import transformers", id="model-transformers"),
+        pytest.param(
+            _consumer_violations, "import tileops.models.deepseek_v4_flash", id="consumer-model"
+        ),
         pytest.param(_reference_violations, "from tileops.norm import N", id="reference-tileops"),
-        pytest.param(_package_sibling_violations, "from models.glm5_next import x", id="sibling"),
+        pytest.param(
+            _package_sibling_violations, "from tileops.models.glm5_next import x", id="sibling"
+        ),
         pytest.param(_package_sibling_violations, "from .layers import x", id="relative"),
         pytest.param(
             _reference_sibling_violations,
@@ -192,9 +222,15 @@ def test_a_forbidden_import_is_reported(tmp_path, check, source):
     [
         pytest.param(_package_violations, "from tileops.gemm import GEMMFwdOp", id="package"),
         pytest.param(_model_violations, "from tileops.gemm import GEMMFwdOp", id="model"),
+        pytest.param(_model_violations, "from tileops.models._loader import x", id="model-shared"),
+        pytest.param(
+            _model_violations, "from safetensors import safe_open", id="model-safetensors"
+        ),
         pytest.param(_consumer_violations, "from workloads.device import x", id="consumer"),
         pytest.param(_reference_violations, "import torch", id="reference"),
-        pytest.param(_package_sibling_violations, "from models.components import moe", id="shared"),
+        pytest.param(
+            _package_sibling_violations, "from tileops.models._components import moe", id="shared"
+        ),
         pytest.param(
             _reference_sibling_violations,
             "from workloads.models.checkpoint import x",

@@ -8,9 +8,6 @@ from dataclasses import replace
 import pytest
 import torch
 
-from models.qwen3_8_flash_next import Qwen3_8FlashNextConfig, Qwen3_8FlashNextForCausalLM
-from models.qwen3_8_flash_next.layers import GatedDeltaNet
-from models.qwen3_8_flash_next.loader import load_outside
 from tests.models.conftest import (
     Recorded,
     check_generate_takes_the_hf_argmax,
@@ -18,6 +15,9 @@ from tests.models.conftest import (
     check_request_logits_match,
 )
 from tileops.attention import NSAVarlenFwdOp
+from tileops.models.qwen3_8_flash_next import Qwen3_8FlashNextConfig, Qwen3_8FlashNextForCausalLM
+from tileops.models.qwen3_8_flash_next.layers import GatedDeltaNet
+from tileops.models.qwen3_8_flash_next.loader import load_outside
 from workloads.device import run_device
 from workloads.models.checkpoint import read_tensors, write_checkpoint
 from workloads.models.qwen3_8_flash_next import (

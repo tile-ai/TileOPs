@@ -1,4 +1,4 @@
-"""Qwen3_5MoeForCausalLM against Hugging Face transformers' ``qwen3_5_moe`` text model run on
+"""Qwen3_5MoEForCausalLM against Hugging Face transformers' ``qwen3_5_moe`` text model run on
 torch only.
 
 A four-layer model (three Gated DeltaNet layers, then a full-attention layer) at
@@ -11,13 +11,13 @@ twice HF bfloat16's.
 import pytest
 import torch
 
-from models.qwen3_5_moe import Qwen3_5MoeConfig, Qwen3_5MoeForCausalLM
 from tests.models.conftest import (
     check_generate_takes_the_hf_argmax,
     check_request_after_another,
     check_request_logits_match,
 )
 from tests.models.hybrid_decoder_checks import REQUESTS, check_layers_logits_and_state_match_hf
+from tileops.models.qwen3_5_moe import Qwen3_5MoEConfig, Qwen3_5MoEForCausalLM
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
 from workloads.models.qwen3_5_moe import (
@@ -60,16 +60,16 @@ _TINY = _config(
 
 
 def test_config_reads_the_published_config():
-    cfg = Qwen3_5MoeConfig.from_hf(QWEN3_6_35B_A3B_CONFIG)
+    cfg = Qwen3_5MoEConfig.from_hf(QWEN3_6_35B_A3B_CONFIG)
     assert (cfg.num_hidden_layers, cfg.hidden_size, cfg.vocab_size) == (40, 2048, 248320)
     assert cfg.layer_types.count("full_attention") == 10
     assert cfg.layer_types[3] == "full_attention"
     assert (cfg.num_experts, cfg.num_experts_per_tok) == (256, 8)
     assert (cfg.moe_intermediate_size, cfg.shared_expert_intermediate_size) == (512, 512)
     assert (cfg.rotary_dim, cfg.mrope_section, cfg.rope_theta) == (64, (11, 11, 10), 1e7)
-    assert Qwen3_5MoeConfig.from_hf(_TEXT) == cfg
+    assert Qwen3_5MoEConfig.from_hf(_TEXT) == cfg
     # Qwen3.5-35B-A3B's config carries an empty mlp_only_layers.
-    assert Qwen3_5MoeConfig.from_hf(_config(mlp_only_layers=[])) == cfg
+    assert Qwen3_5MoEConfig.from_hf(_config(mlp_only_layers=[])) == cfg
 
 
 @pytest.mark.parametrize(
@@ -114,7 +114,7 @@ def test_config_reads_the_published_config():
 )
 def test_config_refuses_what_the_model_does_not_compute(config, match):
     with pytest.raises(ValueError, match=match):
-        Qwen3_5MoeConfig.from_hf(config)
+        Qwen3_5MoEConfig.from_hf(config)
 
 
 @pytest.fixture(scope="module")
@@ -141,7 +141,7 @@ def test_from_pretrained_refuses_a_tensor_it_does_not_read(tmp_path, extra, matc
     tensors[extra] = torch.zeros(1, dtype=torch.bfloat16)
     write_checkpoint(tmp_path, _TINY, tensors)
     with pytest.raises(ValueError, match=match):
-        Qwen3_5MoeForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
+        Qwen3_5MoEForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
 
 
 def test_from_pretrained_refuses_a_checkpoint_missing_a_layer(tmp_path):
@@ -149,7 +149,7 @@ def test_from_pretrained_refuses_a_checkpoint_missing_a_layer(tmp_path):
     layer = "model.language_model.layers.1."
     write_checkpoint(tmp_path, _TINY, {n: t for n, t in tensors.items() if not n.startswith(layer)})
     with pytest.raises(ValueError, match="holds no tensors of layers \\[1\\]"):
-        Qwen3_5MoeForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
+        Qwen3_5MoEForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
 
 
 @pytest.mark.parametrize(
@@ -164,7 +164,7 @@ def test_from_pretrained_refuses_a_layer_missing_some_tensors(tmp_path, missing,
     del tensors[f"model.language_model.layers.1.{missing}"]
     write_checkpoint(tmp_path, _TINY, tensors)
     with pytest.raises(ValueError, match=match):
-        Qwen3_5MoeForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
+        Qwen3_5MoEForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
 
 
 def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
@@ -172,7 +172,7 @@ def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
     assert any(n.startswith("model.visual.") for n in tensors)
     assert any(n.startswith("mtp.") for n in tensors)
     write_checkpoint(tmp_path, _TINY, tensors)
-    model = Qwen3_5MoeForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
+    model = Qwen3_5MoEForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
     assert model.lm_head.shape == (64, 64)
     assert model.layers[0].mlp.gate_up.shape == (2, 128, 64)
 
@@ -182,7 +182,7 @@ def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
 def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps):
     """Every layer's output and the logits over every call, then the decoding state."""
     check_layers_logits_and_state_match_hf(
-        Qwen3_5MoeForCausalLM,
+        Qwen3_5MoEForCausalLM,
         checkpoint,
         _SMALL["text_config"]["vocab_size"],
         ReferenceRequest,
@@ -198,7 +198,7 @@ def test_generate_takes_the_hf_argmax(checkpoint):
     """``generate`` from a three-token prompt: each token's HF float32 logit, given the tokens
     before it, is the HF float32 maximum to within twice HF bfloat16's largest logit error."""
     check_generate_takes_the_hf_argmax(
-        Qwen3_5MoeForCausalLM,
+        Qwen3_5MoEForCausalLM,
         checkpoint,
         _SMALL["text_config"]["vocab_size"],
         ReferenceRequest,
@@ -214,7 +214,7 @@ def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
     second, after a chunked prefill, replays the graph the first captured. The first decode
     step captures the graph and every later one replays it."""
     eager, graph = (
-        Qwen3_5MoeForCausalLM.from_pretrained(
+        Qwen3_5MoEForCausalLM.from_pretrained(
             checkpoint, device=run_device(), max_seq_len=256, cuda_graph=cuda_graph
         )
         for cuda_graph in (False, True)
@@ -235,7 +235,7 @@ def test_a_request_starts_from_cleared_states(checkpoint):
     model returns for it, bitwise: its start clears the Gated DeltaNet states the request
     before it left."""
     used, fresh = (
-        Qwen3_5MoeForCausalLM.from_pretrained(
+        Qwen3_5MoEForCausalLM.from_pretrained(
             checkpoint, device=run_device(), max_seq_len=64, cuda_graph=False
         )
         for _ in range(2)
@@ -250,9 +250,9 @@ def test_a_request_starts_from_cleared_states(checkpoint):
 def test_the_throughput_row_times_the_small_model():
     """The nightly's whole-model row, which Qwen3.8-27B shares, runs on a small config and
     reports a positive rate for each prefill length and each decode context."""
-    from models.causal_lm import indexed_device
     from scripts.model_throughput_rows.common import RunSizes
     from scripts.model_throughput_rows.qwen3_5_moe import ROWS
+    from tileops.models._causal_lm import indexed_device
 
     device = indexed_device(run_device())
     with torch.inference_mode(), torch.accelerator.device_index(device.index):
@@ -271,12 +271,12 @@ def test_the_throughput_row_times_the_small_model():
 def test_the_throughput_row_decodes_once_after_a_single_prefill_length():
     """One prefill length is both the shortest and the longest context: its decode is warmed
     and timed once."""
-    from models.causal_lm import indexed_device
     from scripts.model_throughput_rows.common import RunSizes, time_hybrid_model
+    from tileops.models._causal_lm import indexed_device
 
     decode_calls = []
 
-    class Counting(Qwen3_5MoeForCausalLM):
+    class Counting(Qwen3_5MoEForCausalLM):
         def forward(self, input_ids, start_pos):
             if input_ids.shape[1] == 1:
                 decode_calls.append(start_pos)

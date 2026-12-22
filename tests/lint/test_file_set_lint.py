@@ -185,6 +185,6 @@ def test_a_file_that_is_not_source_is_left_alone(tmp_path: Path) -> None:
 
 
 def test_every_third_party_source_in_the_tree_is_listed() -> None:
-    trees = ("src", "benchmarks", "workloads", "models", "scripts", "tests")
+    trees = ("src", "benchmarks", "workloads", "scripts", "tests")
     sources = [relative(p) for p in files([], trees, lint._SOURCE_SUFFIXES)]
     assert sources and [e for p in sources for e in lint.notice_findings(p)] == []

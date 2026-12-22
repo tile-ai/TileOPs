@@ -1,5 +1,5 @@
-"""Hugging Face transformers' ``glm5_next`` model, the reference for ``models/glm5_next``: its text
-model, its vision encoder, and the two together.
+"""Hugging Face transformers' ``glm5_next`` model, the reference for
+``tileops.models.glm5_next``: its text model, its vision encoder, and the two together.
 
 The model runs on its pure-torch paths only (``torch_paths``): ``modeling_glm5_next`` imports
 fla and causal_conv1d kernels when those packages are installed. The checkpoint's FP8 projections

@@ -1,4 +1,4 @@
-"""Hugging Face transformers' ``qwen3_5`` text model, the reference for ``models/qwen3_8``.
+"""Hugging Face transformers' ``qwen3_5`` text model, the reference for ``tileops.models.qwen3_8``.
 
 The model runs on its pure-torch paths only: ``torch_paths`` swaps the GDN, causal-conv1d and
 attention functions of ``modeling_qwen3_5``, which import fla and causal_conv1d kernels when

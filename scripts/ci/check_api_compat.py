@@ -21,6 +21,7 @@ import dataclasses
 import importlib
 import inspect
 import json
+import pkgutil
 import re
 import subprocess
 import sys
@@ -31,7 +32,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path(__file__).resolve().with_name("api_compat_allow.txt")
-# Public modules besides the op families, which `tileops._FAMILIES` lists.
+# Public modules besides the op families, which `tileops._FAMILIES` lists, and the model
+# subpackages, which `_model_modules` finds.
 MODULES = ("tileops.authoring", "tileops.backend", "tileops.manifest", "tileops.trace")
 _POSITIONAL = ("POSITIONAL_ONLY", "POSITIONAL_OR_KEYWORD")
 _VARIADIC = ("VAR_POSITIONAL", "VAR_KEYWORD")
@@ -91,12 +93,27 @@ def _class_members(path: str, cls: type, skip: tuple = ()) -> dict:
     return out
 
 
+def _model_modules() -> tuple[str, ...]:
+    """The public model subpackages of `tileops.models`; none in a release without it."""
+    try:
+        import tileops.models as models
+    except ModuleNotFoundError as error:
+        if error.name != "tileops.models":
+            raise
+        return ()
+    return tuple(
+        f"tileops.models.{m.name}"
+        for m in pkgutil.iter_modules(models.__path__)
+        if m.ispkg and not m.name.startswith("_")
+    )
+
+
 def describe() -> dict:
     """The public surface of the `tileops` on `sys.path`, keyed by dotted path."""
     import tileops
 
     out = {f"tileops.{name}": _entry("name") for name in tileops.__all__}
-    for module in (*(f"tileops.{f}" for f in tileops._FAMILIES), *MODULES):
+    for module in (*(f"tileops.{f}" for f in tileops._FAMILIES), *MODULES, *_model_modules()):
         try:
             mod = importlib.import_module(module)
         except ModuleNotFoundError as error:

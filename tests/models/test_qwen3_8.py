@@ -9,13 +9,13 @@ twice HF bfloat16's.
 import pytest
 import torch
 
-from models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from tests.models.conftest import (
     check_generate_takes_the_hf_argmax,
     check_request_after_another,
     check_request_logits_match,
 )
 from tests.models.hybrid_decoder_checks import REQUESTS, check_layers_logits_and_state_match_hf
+from tileops.models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
 from workloads.models.qwen3_8 import (
