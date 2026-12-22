@@ -29,11 +29,11 @@ def read_checkpoint(
     """Read the tensors of the checkpoint at ``path`` onto ``model.device``, and return those
     outside the layers.
 
-    Needs the ``tileops[models]`` extra, which installs ``safetensors``. A layer's tensors are
-    ``<prefix>layers.<i>.<name>``, passed as ``{name: tensor}`` to ``load_layer(i, ...)`` once
-    all of them are read, for each of ``model.layers``; ``outside`` names the tensors outside
-    the layers, tensors starting with one of ``kept`` are returned with them, and tensors
-    starting with one of ``skipped`` are not read. ``mtp`` is the MTP layer's: the prefix of its tensors, read as one more
+    Needs the ``safetensors`` package. A layer's tensors are ``<prefix>layers.<i>.<name>``,
+    passed as ``{name: tensor}`` to ``load_layer(i, ...)`` once all of them are read, for each
+    of ``model.layers``; ``outside`` names the tensors outside the layers, tensors starting
+    with one of ``kept`` are returned with them, and tensors starting with one of ``skipped``
+    are not read. ``mtp`` is the MTP layer's: the prefix of its tensors, read as one more
     layer's and passed, named relative to it, to its loader if ``model.mtp`` is built, and not
     read otherwise.
     Any other tensor and a layer without tensors raise ``ValueError`` before any tensor is

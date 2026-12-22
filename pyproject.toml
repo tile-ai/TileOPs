@@ -29,7 +29,6 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# Reading a Hugging Face checkpoint with a tileops.models class's from_pretrained.
 models = ["safetensors>=0.8.0,<1"]
 
 [project.urls]
@@ -106,7 +105,7 @@ skip = [
 ]
 
 [tool.coverage.run]
-# The op tests are what coverage measures; the models run in their own nightly job, unmeasured.
+# The models run in their own nightly job, without coverage.
 omit = ["*/tileops/models/*"]
 
 [tool.ruff]

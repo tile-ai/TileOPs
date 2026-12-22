@@ -32,8 +32,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path(__file__).resolve().with_name("api_compat_allow.txt")
-# Public modules besides the op families, which `tileops._FAMILIES` lists, and the model
-# subpackages, which `_model_modules` finds.
+# Public modules besides the op families, which `tileops._FAMILIES` lists.
 MODULES = ("tileops.authoring", "tileops.backend", "tileops.manifest", "tileops.trace")
 _POSITIONAL = ("POSITIONAL_ONLY", "POSITIONAL_OR_KEYWORD")
 _VARIADIC = ("VAR_POSITIONAL", "VAR_KEYWORD")
@@ -94,7 +93,7 @@ def _class_members(path: str, cls: type, skip: tuple = ()) -> dict:
 
 
 def _model_modules() -> tuple[str, ...]:
-    """The public model subpackages of `tileops.models`; none in a release without it."""
+    """The public model subpackages; none in a release before `tileops.models`."""
     try:
         import tileops.models as models
     except ModuleNotFoundError as error:

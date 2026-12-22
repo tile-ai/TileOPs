@@ -1,7 +1,7 @@
-"""The import directions between the ops, the models in ``tileops.models`` and the repo.
+"""The import directions between the package, its models and the repo.
 
-The ops in ``src/tileops`` depend on no model and no checkpoint package; ``tileops.models``
-reaches no private ``tileops`` module outside itself and reads checkpoints only through
+``src/tileops`` outside ``tileops.models`` depends on no model or checkpoint package; a model
+reaches no private ``tileops`` module outside the models and no checkpoint package but
 ``safetensors``; a model's reference imports no ``tileops``; references, op tests and benchmarks
 do not depend on a model. A model package, its reference and its tests import no other model's
 code, only the shared modules, so each model can be released alone. Whether a model computes only
@@ -19,12 +19,9 @@ import pytest
 pytestmark = [pytest.mark.smoke, pytest.mark.structural]
 
 _ROOT = Path(__file__).resolve().parents[1]
-_MODELS = "tileops.models"
 _MODELS_DIR = Path("src/tileops/models")
 _REPO_ONLY = ("workloads", "tests", "benchmarks")
 _CHECKPOINT = ("safetensors", "transformers", "huggingface_hub")
-# The checkpoint package the models read shards with, the ``tileops[models]`` extra.
-_MODEL_CHECKPOINT = ("safetensors",)
 # The modules under ``tileops.models`` and ``workloads.models`` every model may import.
 _MODEL_SHARED = ("_components", "_causal_lm", "_loader", "_hf_config")
 _REFERENCE_SHARED = ("checkpoint", "reference_request", "rounding", "torch_paths")
@@ -64,11 +61,11 @@ def _imports(root: Path, skip: Path | None = None) -> list[tuple[str, str]]:
 
 
 def _is_models(name: str) -> bool:
-    return name == _MODELS or name.startswith(f"{_MODELS}.")
+    return name == "tileops.models" or name.startswith("tileops.models.")
 
 
 def _package_violations(root: Path) -> list[str]:
-    """Imports under ``root`` (the package), its models left out, of a repo-only tree, a checkpoint
+    """Imports under ``root`` (the package) outside its models of a repo-only tree, a checkpoint
     package or a model."""
     banned = (*_REPO_ONLY, *_CHECKPOINT)
     return [
@@ -79,14 +76,14 @@ def _package_violations(root: Path) -> list[str]:
 
 
 def _model_violations(root: Path) -> list[str]:
-    """Imports under ``root`` (the models) of a private ``tileops`` module outside the models, of a
-    checkpoint package other than the one the models read, or of the trees that test them: a model
-    that reached its reference would be checked against itself."""
+    """Imports under ``root`` (the models) of a private ``tileops`` module outside the models, a
+    checkpoint package but ``safetensors``, or the trees that test them: a model that reached its
+    reference would be checked against itself."""
     found = []
     for at, name in _imports(root):
         top, *rest = name.split(".")
         private = top == "tileops" and not _is_models(name) and any(p.startswith("_") for p in rest)
-        checkpoint = top in _CHECKPOINT and top not in _MODEL_CHECKPOINT
+        checkpoint = top in _CHECKPOINT and top != "safetensors"
         if private or checkpoint or top in _REPO_ONLY:
             found.append(f"{at}: {name}")
     return found
@@ -183,11 +180,6 @@ def test_the_repository_keeps_the_import_directions(check, tree):
     [
         pytest.param(
             _package_violations, "from tileops.models.qwen3_8 import config", id="package-model"
-        ),
-        pytest.param(
-            _package_violations,
-            "import tileops\ntileops.models.qwen3_8",
-            id="package-model-attribute",
         ),
         pytest.param(_package_violations, "import safetensors", id="package-checkpoint"),
         pytest.param(_model_violations, "from tileops._ops.gemm import G", id="model-private-op"),

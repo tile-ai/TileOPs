@@ -81,7 +81,8 @@ class CausalLM(abc.ABC):
     @classmethod
     def from_pretrained(cls, path: str | Path, **options: Any) -> Self:
         """Load a Hugging Face checkpoint directory: ``config.json`` and ``safetensors``
-        shards. ``options`` are the constructor's keywords."""
+        shards, read with the ``tileops[models]`` extra. ``options`` are the constructor's
+        keywords."""
         path = Path(path)
         with open(path / "config.json") as f:
             model = cls(cls.config_type.from_hf(json.load(f)), **options)
