@@ -24,6 +24,7 @@ class TopKSelectWorkload(WorkloadBase):
     out_dtype: torch.dtype
     fill_value: int | None = None
     pool_size: int = 1
+    tail_align: int | None = None
 
     def fill(self, seq_len_kv: int) -> int:
         """The index of an unselected slot for scores over *seq_len_kv* keys."""
@@ -68,13 +69,65 @@ class TopKSelectWorkload(WorkloadBase):
             indexes, (0, (self.topk - selected) * self.pool_size), value=fill
         ).to(self.out_dtype)
         if tail is not None:
-            indexes = torch.cat((indexes, self.group_tail(tail)), -1)
+            indexes = self.place_tail(indexes, starts, ends, tail)
         return indexes
 
     def group_tail(self, tail: torch.Tensor) -> torch.Tensor:
-        """``tail``, ``[B, S, *R]``, as each group's last entries, ``[B, S, G, prod(R)]``."""
+        """``tail``, ``[B, S, *R]``, as each group's tail entries, ``[B, S, G, prod(R)]``."""
         rows = tail.reshape(self.batch, self.seq_len, 1, -1)
         return rows.expand(-1, -1, self.kv_group, -1)
+
+    def tail_start(self, starts: torch.Tensor, ends: torch.Tensor) -> torch.Tensor:
+        """The entry each row's tail starts at, ``[B, S, 1, 1]``: after all ``topk *
+        pool_size`` entries, or with ``tail_align`` on the first multiple of it at or past a
+        short window's selected positions."""
+        width = self.topk * self.pool_size
+        if self.tail_align is None:
+            return torch.full((*starts.shape, 1, 1), width, device=starts.device)
+        selected = (ends.long() - starts.long()).clamp(0, self.topk) * self.pool_size
+        aligned = -(-selected // self.tail_align) * self.tail_align
+        return aligned.clamp(max=width)[:, :, None, None]
+
+    def tail_source(self, starts: torch.Tensor, ends: torch.Tensor, tail_len: int) -> torch.Tensor:
+        """The gather map, ``[B, S, 1, topk * pool_size + tail_len]``, that takes the tail
+        appended after all ``topk * pool_size`` entries to each row's ``tail_start``, the
+        entries from there moved past it."""
+        width = self.topk * self.pool_size
+        n = self.tail_start(starts, ends)
+        slot = torch.arange(width + tail_len, device=starts.device)
+        return torch.where(
+            slot < n,
+            slot,
+            torch.where(slot < n + tail_len, width + slot - n, slot - tail_len),
+        )
+
+    def place_tail(
+        self, indexes: torch.Tensor, starts: torch.Tensor, ends: torch.Tensor, tail: torch.Tensor
+    ) -> torch.Tensor:
+        """``indexes`` (``[B, S, G, topk * pool_size]``, selected positions then fills) with
+        ``tail`` at each row's ``tail_start``, the entries from there moved past it."""
+        tails = self.group_tail(tail)
+        full = torch.cat((indexes, tails), -1)
+        if self.tail_align is None:
+            return full
+        source = self.tail_source(starts, ends, tails.shape[-1])
+        return full.gather(-1, source.expand_as(full))
+
+    def split_tail(
+        self, indexes: torch.Tensor, starts: torch.Tensor, ends: torch.Tensor, tail_len: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The inverse of ``place_tail``: each row's ``topk * pool_size`` selected and filled
+        slots, and its ``tail_len`` tail entries."""
+        width = indexes.shape[-1] - tail_len
+        n = self.tail_start(starts, ends)
+        slot = torch.arange(width, device=indexes.device)
+        selected = torch.where(slot < n, slot, slot + tail_len)
+        tails = n + torch.arange(tail_len, device=indexes.device)
+        lead = indexes.shape[:-1]
+        return (
+            indexes.gather(-1, selected.expand(*lead, width)),
+            indexes.gather(-1, tails.expand(*lead, tail_len)),
+        )
 
     def verification(self, *inputs):
         def validate(got, expected):
@@ -82,10 +135,11 @@ class TopKSelectWorkload(WorkloadBase):
             scores, starts, ends, *options = inputs
             offset = options[0] if options else 0
             tail = options[1] if len(options) > 1 else None
-            width = self.topk * self.pool_size
             if tail is not None:
-                assert torch.equal(got[..., width:], self.group_tail(tail))
-                got, expected = got[..., :width], expected[..., :width]
+                tail_len = got.shape[-1] - self.topk * self.pool_size
+                got, got_tail = self.split_tail(got, starts, ends, tail_len)
+                assert torch.equal(got_tail, self.group_tail(tail))
+                expected, _ = self.split_tail(expected, starts, ends, tail_len)
             seq_len_kv = scores.shape[2]
             fill = self.fill(seq_len_kv)
             shift = _per_row(offset)
@@ -142,4 +196,5 @@ class TopKSelectCall(CallWorkload, TopKSelectWorkload):
             torch.int32,
             call.params["fill_value"],
             call.params["pool_size"],
+            call.params["tail_align"],
         )

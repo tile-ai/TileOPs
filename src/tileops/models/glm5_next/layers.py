@@ -317,7 +317,11 @@ class Indexer:
             ]
             return chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=1)
         positions = step.tail.new_full((tokens, self.top_pools * kp), -1)
-        return torch.cat([positions, step.tail], dim=-1).view(1, tokens, 1, -1)
+        if step.decode or step.incremental:
+            return torch.cat([positions, step.tail], dim=-1).view(1, tokens, 1, -1)
+        # No pool selected in a prefill: the unclosed pool's positions first, where
+        # index_topk_prefill puts them for an empty window, so the attention skips the fills.
+        return torch.cat([step.tail, positions], dim=-1).view(1, tokens, 1, -1)
 
     def _select(
         self,
@@ -336,7 +340,17 @@ class Indexer:
         scores = ops.index_scores(
             q[None, rows], pools[None], *window, head_weights=weights[None, rows]
         )
-        return ops.index_topk(scores.unsqueeze(-1), *window, tail=step.tail[None, rows])
+        # A prefill aligns the tail only while it moves some row's tail. A window of n pools
+        # starts its tail at min(roundup(n * kpool, align), top_pools * kpool), which grows
+        # with n; the first of these rows has the smallest window, its (position + 1) // kpool
+        # closed pools. Once its tail starts last every row's does, both layouts are the same,
+        # and index_topk writes it.
+        align = ops.index_topk_prefill.tail_align
+        pools = min((step.start_pos + (rows.start or 0) + 1) // self.kpool, self.top_pools)
+        moved = -(-pools * self.kpool // align) * align < self.top_pools * self.kpool
+        prefill = not (step.decode or step.incremental)
+        select = ops.index_topk_prefill if prefill and moved else ops.index_topk
+        return select(scores.unsqueeze(-1), *window, tail=step.tail[None, rows])
 
 
 class SparseAttention:

@@ -160,6 +160,11 @@ TopKSelectFwdOp:
   # flashinfer.top_k has no window, tail or pool_size. One extra slot holds the incomplete
   # block's index or -1 (transformers Qwen4ExpTextQSAIndexer.forward); with pool_size every
   # position of a selected pool is returned, then the unclosed pool's (GLM-5.3-Flash).
+  # flashinfer.top_k has no tail_align either, and the Qwen and GLM-5.3-Flash indexers append
+  # the tail: like pool_size and tail, it extends the reference's output layout for the sparse
+  # attention that reads it. That attention stops at a row's last live entry, so a tail moved
+  # to a 128-entry boundary past a short window's selected positions lets it skip the fills;
+  # the selected positions and the tail's entries are the reference's.
   family: attention
   status: implemented
   ref_api: flashinfer.top_k
@@ -171,6 +176,11 @@ TopKSelectFwdOp:
       fill_value: {type: "int | None", default: null, kw_only: true}
       # A selected key p gives positions p * pool_size to p * pool_size + pool_size - 1.
       pool_size: {type: int, default: 1, kw_only: true}
+      # The tail starts on the first multiple of tail_align entries at or past a short
+      # window's selected positions, min(roundup(n * pool_size, tail_align),
+      # top_k * pool_size) for its n selected keys, with the fills past it. None appends it
+      # after all top_k * pool_size entries.
+      tail_align: {type: "int | None", default: null, kw_only: true}
     inputs:
       logits: {dtype: float32, shape: "[B, S, S_kv, G]"}
       # Row (b, s) selects from logits[b, s, starts[b, s]:ends[b, s]].
@@ -185,6 +195,7 @@ TopKSelectFwdOp:
       indices: {dtype: int32, shape: "[B, S, G, top_k * pool_size + (prod(R) if present(tail) else 0)]"}
     shape_rules:
     - "0 < top_k and 0 < pool_size"
+    - "not present(tail_align) or 0 < tail_align"
     # The selected positions plus offset are int32, and none of them is the fill.
     - "member(offset) != 'int' or (0 <= offset and S_kv * pool_size + offset <= 2147483647)"
     - "member(offset) != 'int' or offset == 0 or (present(fill_value) and (fill_value < offset or fill_value >= S_kv * pool_size + offset))"
@@ -210,6 +221,8 @@ TopKSelectFwdOp:
   - {B: 64, S: 2, S_kv: 8192, G: 1, top_k: 512, label: glm-5.3-flash-mtp-b64}
   # The indices its sparse attention reads: the selected pools' positions, then the unclosed one's.
   - {B: 1, S: 1, S_kv: 1032, G: 1, R: [3], top_k: 512, fill_value: -1, pool_size: 4, some: [tail], label: glm-5.3-flash-pools}
+  # GLM-5.3-Flash's prefill aligns its tail to 128 entries; a 400-token prompt leaves 100 pools.
+  - {B: 1, S: 400, S_kv: 100, G: 1, R: [3], top_k: 512, fill_value: -1, pool_size: 4, tail_align: 128, some: [tail], label: glm-5.3-flash-short-ctx}
   - {B: 1, S: 4096, S_kv: 1024, G: 1, top_k: 512, label: qwen3.8-flash-prefill}
   - {B: 64, S: 1, S_kv: 65536, G: 1, top_k: 512, label: qwen3.8-flash-256k-b64}
   - {B: 1, S: 1, S_kv: 128, G: 1, R: [], top_k: 512, fill_value: -1, some: [tail], label: qwen-next-tail-short}
