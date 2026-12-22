@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -10,6 +11,7 @@ import torch
 from tileops.models._components.step import Step
 
 __all__ = [
+    "AttentionState",
     "GatedAttention",
     "GatedAttentionConfig",
     "load_gated_attention",
@@ -24,6 +26,22 @@ class GatedAttentionConfig(Protocol):
     num_attention_heads: int
     num_key_value_heads: int
     head_dim: int
+
+
+@dataclasses.dataclass(frozen=True)
+class AttentionState:
+    """A gated attention layer's KV cache, and where a call reads and writes it.
+
+    ``k_cache`` and ``v_cache`` are bfloat16 ``[pages, page_size, kv_heads, head_dim]``,
+    written in place; ``block_table`` is int32 ``[B, pages per request]``, each request's
+    pages; ``kv_slots`` is int64 ``[T]``, the row ``page * page_size + offset`` each token
+    writes.
+    """
+
+    k_cache: torch.Tensor
+    v_cache: torch.Tensor
+    block_table: torch.Tensor
+    kv_slots: torch.Tensor
 
 
 def project_qkv(
@@ -51,7 +69,7 @@ class GatedAttention:
     ``sigmoid`` and ``mul``.
     """
 
-    def __init__(self, cfg: GatedAttentionConfig, max_seq_len: int, device: torch.device) -> None:
+    def __init__(self, cfg: GatedAttentionConfig) -> None:
         self.heads = cfg.num_attention_heads
         self.kv_heads = cfg.num_key_value_heads
         self.head_dim = cfg.head_dim
@@ -59,35 +77,28 @@ class GatedAttention:
         self.q_norm: torch.Tensor
         self.k_norm: torch.Tensor
         self.o_proj: torch.Tensor
-        # Rows of a KV-cache page. GQAPagedFwdOp's batch-1 decode kernel serves pages of 64 rows
-        # or a multiple of 128, so a fixed page keeps decode on that kernel whatever max_seq_len is.
-        page_size = 64
-        pages = -(-max_seq_len // page_size)
-        shape = (pages, page_size, self.kv_heads, self.head_dim)
-        self.k_cache = torch.zeros(shape, dtype=torch.bfloat16, device=device)
-        self.v_cache = torch.zeros(shape, dtype=torch.bfloat16, device=device)
-        self.block_table = torch.arange(pages, dtype=torch.int32, device=device).view(1, pages)
 
-    def __call__(self, ops: Any, x: torch.Tensor, step: Step) -> torch.Tensor:
+    def __call__(
+        self, ops: Any, x: torch.Tensor, step: Step, state: AttentionState
+    ) -> torch.Tensor:
         tokens = x.shape[0]
         h, hkv, d = self.heads, self.kv_heads, self.head_dim
         qkv_rows = (h + 2 * hkv) * d
         qkv, gate = project_qkv(ops.gemm, x, self.qkv_gate_proj, qkv_rows)
         ops.qk_norm_rope(qkv, self.q_norm, self.k_norm, step.cos_sin, step.positions)
         q, k, v = qkv.split([h * d, hkv * d, hkv * d], dim=-1)
-        # The block table is the identity, so a token's cache slot is its position.
         ops.kv_write(
             k.view(tokens, hkv, d),
             v.view(tokens, hkv, d),
-            self.k_cache,
-            self.v_cache,
-            step.positions[0],
+            state.k_cache,
+            state.v_cache,
+            state.kv_slots,
         )
         o = ops.attention(
             q.view(tokens, h, d),
-            self.k_cache,
-            self.v_cache,
-            self.block_table,
+            state.k_cache,
+            state.v_cache,
+            state.block_table,
             step.cache_seqlens,
             step.cu_seqlens,
         )

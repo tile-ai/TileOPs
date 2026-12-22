@@ -3,9 +3,9 @@
 import pytest
 import torch
 
-from tileops.models._components.step import Step, rope_cos_sin
+from tileops.models._components.step import rope_cos_sin
 from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from tileops.models.qwen3_8_flash_next.layers import DecoderLayer
+from tileops.models.qwen3_8_flash_next.layers import DecoderLayer, Step
 from tileops.models.qwen3_8_flash_next.loader import load_layer
 from tileops.models.qwen3_8_flash_next.ops import ModelOps
 from workloads.models.qwen3_8_flash_next import (

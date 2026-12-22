@@ -320,7 +320,7 @@ def test_from_pretrained_skips_the_vision_and_mtp_tensors(tmp_path):
     assert any(n.startswith("model.language_model.layers.2.") for n in tensors)
     write_checkpoint(tmp_path, _TINY, tensors)
     model = Glm5NextForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
-    assert model.lm_head.shape == (64, 128)
+    assert model._lm_head.shape == (64, 128)
 
 
 @pytest.mark.parametrize(
@@ -347,10 +347,10 @@ def test_from_pretrained_reads_the_mtp_layer_on_request(tmp_path):
     with_mtp = Glm5NextForCausalLM.from_pretrained(
         tmp_path, device=run_device(), max_seq_len=64, mtp=True
     )
-    assert with_mtp.mtp.eh_proj.shape == (128, 256)
-    assert with_mtp.mtp.mlp.w13.shape[0] == 2
+    assert with_mtp._mtp.eh_proj.shape == (128, 256)
+    assert with_mtp._mtp.mlp.w13.shape[0] == 2
     without = Glm5NextForCausalLM.from_pretrained(tmp_path, device=run_device(), max_seq_len=64)
-    assert without.mtp is None
+    assert without._mtp is None
     none = Glm5NextConfig.from_hf(
         _layers([_KDA, _DSA], ["dense", "sparse"], num_nextn_predict_layers=0)
     )
@@ -405,14 +405,14 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, monk
     mine = Glm5NextForCausalLM.from_pretrained(
         checkpoint, device=run_device(), max_seq_len=2304, cuda_graph=False
     )
-    records = [[] for _ in mine.layers]
-    mine.layers = [
+    records = [[] for _ in mine._layers]
+    mine._layers = [
         Recorded(layer, lambda out, ops, *_, r=r: r.append(ops.hc_post(*out).unsqueeze(0).float()))
-        for layer, r in zip(mine.layers, records, strict=True)
+        for layer, r in zip(mine._layers, records, strict=True)
     ]
-    selections = {i: [] for i, layer in enumerate(mine.layers) if hasattr(layer.mixer, "indexer")}
+    selections = {i: [] for i, layer in enumerate(mine._layers) if hasattr(layer.mixer, "indexer")}
     for i, record in selections.items():
-        mixer = mine.layers[i].mixer
+        mixer = mine._layers[i].mixer
         mixer.indexer = Recorded(mixer.indexer, lambda out, *_, r=record: r.append(out))
     lengths = chunks + [1] * decode_steps
     g = torch.Generator().manual_seed(1)
@@ -424,7 +424,7 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, monk
             for dtype in (torch.float32, torch.bfloat16)
         )
         logits = ([], [], [])
-        layers = [([], [], []) for _ in mine.layers]
+        layers = [([], [], []) for _ in mine._layers]
         hf_selections = {i: [] for i in selections}
         starts = []
         start = 0
@@ -440,7 +440,7 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, monk
                 record.append(exact.selections[i])
             starts.append(start)
             start += n
-    kda_layers = sum(isinstance(layer.mixer, KimiDeltaAttention) for layer in mine.layers)
+    kda_layers = sum(isinstance(layer.mixer, KimiDeltaAttention) for layer in mine._layers)
     assert ran["chunk_kimi_delta_attention"] == 2 * kda_layers * len(chunks)
     assert ran["recurrent_kimi_delta_attention"] == 2 * kda_layers * decode_steps
     assert ran["causal_conv1d_fn"] == 2 * kda_layers * len(chunks)
@@ -454,7 +454,7 @@ def test_layers_logits_and_state_match_hf(checkpoint, chunks, decode_steps, monk
         _check_selections(
             record, hf_selections[i], starts, cfg.index_kpool, cfg.index_topk // cfg.index_kpool
         )
-    for i, layer in enumerate(mine.layers):
+    for i, layer in enumerate(mine._layers):
         mixer = layer.mixer
         states = [ref.cache.layers[i] for ref in (exact, rounded)]
         if isinstance(mixer, KimiDeltaAttention):
@@ -606,7 +606,7 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
     expected = [whole(token, lengths[-1] + i) for i, token in enumerate(tokens)]
     for actual, reference in zip(decode_logits, expected, strict=True):
         torch.testing.assert_close(actual, reference, atol=0, rtol=0)
-    assert alone.layers == [None] * whole.config.num_hidden_layers
+    assert alone._layers == [None] * whole.config.num_hidden_layers
     assert set(prefill) == set(lengths) and min(prefill.values()) > 0 and decode > 0
 
 
@@ -636,7 +636,7 @@ def test_mtp_drafts_and_state_match_hf(mtp_checkpoint, chunks, decode_steps):
         mtp_checkpoint, device=run_device(), max_seq_len=512, cuda_graph=False, mtp=True
     )
     outputs = []
-    mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out.unsqueeze(0).float()))
+    mine._mtp = Recorded(mine._mtp, lambda out, *_: outputs.append(out.unsqueeze(0).float()))
     lengths = chunks + [1] * decode_steps
     g = torch.Generator().manual_seed(4)
     ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (1, sum(lengths) + 1), generator=g)
@@ -675,7 +675,7 @@ def test_mtp_drafts_and_state_match_hf(mtp_checkpoint, chunks, decode_steps):
     check_within_rounding(*hidden, "MTP outputs")
     check_within_rounding(*logits, "draft logits")
     check_within_rounding(
-        [mine.mtp.mixer.cache[:start]],
+        [mine._mtp.mixer.cache[:start]],
         *([d.cache.layers[0].keys[0, 0, :start]] for d in drafts),
         "MTP cached latents",
     )
@@ -980,7 +980,7 @@ def test_vision_blocks_and_tokens_match_hf(multimodal_checkpoint):
     mine = Glm5NextForConditionalGeneration.from_pretrained(
         multimodal_checkpoint, device=run_device(), max_seq_len=64
     )
-    encoder = mine.visual
+    encoder = mine._visual
     streams = []
     encoder.blocks = [
         Recorded(block, lambda out, *_: streams.append(out[0].float() + out[1].float()))
@@ -1039,10 +1039,10 @@ def test_multimodal_layers_and_logits_match_hf(multimodal_checkpoint, kinds):
     mine = Glm5NextForConditionalGeneration.from_pretrained(
         multimodal_checkpoint, device=run_device(), max_seq_len=256, cuda_graph=False
     )
-    records = [[] for _ in mine.layers]
-    mine.layers = [
+    records = [[] for _ in mine._layers]
+    mine._layers = [
         Recorded(layer, lambda out, ops, *_, r=r: r.append(ops.hc_post(*out).unsqueeze(0).float()))
-        for layer, r in zip(mine.layers, records, strict=True)
+        for layer, r in zip(mine._layers, records, strict=True)
     ]
     start, logits = 0, []
     for i, n in enumerate(_MULTIMODAL_CHUNKS):
@@ -1127,7 +1127,7 @@ def test_multimodal_drafts_read_the_merged_tokens(multimodal_mtp_checkpoint, chu
         multimodal_mtp_checkpoint, device=run_device(), max_seq_len=256, cuda_graph=False, mtp=True
     )
     outputs = []
-    mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out.unsqueeze(0).float()))
+    mine._mtp = Recorded(mine._mtp, lambda out, *_: outputs.append(out.unsqueeze(0).float()))
     logits, hidden, start = ([], [], []), ([], [], []), 0
     for i, n in enumerate(chunks):
         mine(ids[:, start : start + n], start, **(inputs if i == 0 else {}))

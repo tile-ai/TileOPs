@@ -16,7 +16,7 @@ __all__ = ["DeepseekV4FlashForCausalLM"]
 
 
 class DeepseekV4FlashForCausalLM(CausalLM):
-    """DeepSeek-V4-Flash text decoder: embedding, mHC blocks, ``hc_head`` collapse and LM head.
+    """DeepSeek-V4-Flash text decoder: embedding, mHC blocks, mHC head collapse and LM head.
 
     A call at ``start_pos`` 0 is a prefill; a later call is a decode step. A decode phase is
     which token of the step closes each compressor's window, if any, and whether the indexers
@@ -29,8 +29,8 @@ class DeepseekV4FlashForCausalLM(CausalLM):
     later draft those of a decode step.
     """
 
-    config_type = DeepseekV4FlashConfig
-    load_weights = staticmethod(load_weights)
+    _config_type = DeepseekV4FlashConfig
+    _load_weights = staticmethod(load_weights)
 
     def __init__(self, config: DeepseekV4FlashConfig, *, mtp: bool = False, **options: Any) -> None:
         """``options`` are :class:`CausalLM`'s; ``mtp`` builds the MTP layer, which the
@@ -46,11 +46,11 @@ class DeepseekV4FlashForCausalLM(CausalLM):
                 f"{config.compress_ratios[config.n_layers]}"
             )
         max_seq_len = self.max_seq_len
-        self.ops = ModelOps(config, self.device)
-        self.layers = [Block(config, i, max_seq_len, self.device) for i in range(config.n_layers)]
-        self.mtp = MTPBlock(config, max_seq_len, self.device) if mtp else None
-        blocks = self.layers + ([self.mtp.block] if self.mtp is not None else [])
-        self._ratios = tuple(sorted({layer.attn.ratio for layer in self.layers} - {0}))
+        self._ops = ModelOps(config, self.device)
+        self._layers = [Block(config, i, max_seq_len, self.device) for i in range(config.n_layers)]
+        self._mtp = MTPBlock(config, max_seq_len, self.device) if mtp else None
+        blocks = self._layers + ([self._mtp.block] if self._mtp is not None else [])
+        self._ratios = tuple(sorted({layer.attn.ratio for layer in self._layers} - {0}))
         self._indexed_ratios = tuple(r for r in self._ratios if config.indexed(r))
         ropes: dict[bool, RoPETable] = {}
         for layer in blocks:
@@ -62,18 +62,18 @@ class DeepseekV4FlashForCausalLM(CausalLM):
                     config, base, compressed, max_seq_len, self.device, ratios
                 )
             layer.rope = ropes[compressed]
-        self.embed: torch.Tensor
-        self.norm: torch.Tensor
-        self.head: torch.Tensor
-        self.hc_head: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+        self._embed: torch.Tensor
+        self._norm: torch.Tensor
+        self._head: torch.Tensor
+        self._hc_head: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
         if mtp:
-            self.graph_lengths = tuple(range(1, self.DRAFTS + 1))
+            self._graph_lengths = tuple(range(1, self.DRAFTS + 1))
             self._step_hidden = torch.empty(
                 self.DRAFTS, config.hc_mult, config.dim, dtype=torch.bfloat16, device=self.device
             )
 
     def _check_call(self, start_pos: int, seqlen: int) -> None:
-        limit = self.graph_lengths[-1]
+        limit = self._graph_lengths[-1]
         if start_pos and seqlen > limit:
             raise ValueError(f"a call after position 0 got {seqlen} tokens, the most is {limit}")
 
@@ -81,13 +81,13 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         return Step.build(self.config, start_pos, seqlen, self.device)
 
     def _run(self, ids: torch.Tensor, step: Step) -> torch.Tensor:
-        h = self.streams(ids)
-        for layer in self.layers:
-            h = layer(self.ops, h, ids, step)
-        h = self.ops.hc_post(*h)
-        if self.mtp is not None:
+        h = self._streams(ids)
+        for layer in self._layers:
+            h = layer(self._ops, h, ids, step)
+        h = self._ops.hc_post(*h)
+        if self._mtp is not None:
             self._keep_hidden(h[0])
-        return self.logits(h, rows=step.seqlen if step.start_pos else 1)
+        return self._logits(h, rows=step.seqlen if step.start_pos else 1)
 
     def _draft(
         self, ids: torch.Tensor, step: Step, rows: torch.Tensor | None = None
@@ -96,10 +96,10 @@ class DeepseekV4FlashForCausalLM(CausalLM):
 
         ``rows`` holds the decoder's last-layer streams at those positions; it defaults to the
         leading rows of ``_step_hidden``."""
-        ops = self.ops
+        ops = self._ops
         rows = self._step_hidden[: ids.shape[1]] if rows is None else rows
-        h = self.mtp(ops, ops.embedding(ids[0], self.embed), rows.unsqueeze(0), ids, step)
-        return self.logits(h, self.mtp)
+        h = self._mtp(ops, ops.embedding(ids[0], self._embed), rows.unsqueeze(0), ids, step)
+        return self._logits(h, self._mtp)
 
     def _phase(self, step: Step) -> tuple[int | bool | None, ...]:
         """For each compression ratio, which token of ``step`` closes a window, if any, then
@@ -112,15 +112,15 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         """Every draft of a length takes one path: the MTP layer has no compressor."""
         return ()
 
-    def streams(self, input_ids: torch.Tensor) -> torch.Tensor:
+    def _streams(self, input_ids: torch.Tensor) -> torch.Tensor:
         """The ``hc_mult`` residual streams ``[1, S, hc_mult, dim]`` the layers take for
         ``input_ids`` (``[1, S]`` on ``device``): copies of each token's embedding."""
-        x = self.ops.embedding(input_ids, self.embed)
+        x = self._ops.embedding(input_ids, self._embed)
         return x.unsqueeze(2).expand(-1, -1, self.config.hc_mult, -1).contiguous()
 
-    def logits(self, h: torch.Tensor, mtp: MTPBlock | None = None, rows: int = 1) -> torch.Tensor:
+    def _logits(self, h: torch.Tensor, mtp: MTPBlock | None = None, rows: int = 1) -> torch.Tensor:
         """The float32 logits ``[rows, vocab_size]`` of the last ``rows`` tokens of the layers'
-        output streams ``h``, collapsed by ``hc_head`` and ``norm``, the MTP layer's if given."""
-        own = self if mtp is None else mtp
-        x = self.ops.hc_head(h[0, -rows:].contiguous(), *own.hc_head)
-        return self.ops.gemm_f32(self.ops.norm(x, own.norm), self.head)
+        output streams ``h``, collapsed by the mHC head and final norm, the MTP layer's if given."""
+        hc_head, norm = (self._hc_head, self._norm) if mtp is None else (mtp.hc_head, mtp.norm)
+        x = self._ops.hc_head(h[0, -rows:].contiguous(), *hc_head)
+        return self._ops.gemm_f32(self._ops.norm(x, norm), self._head)

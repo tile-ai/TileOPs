@@ -60,16 +60,16 @@ def deepseek_layer_by_layer(
     A layer's prefill time is that of two calls less one, which drops the idle-device start a
     layer inside a whole forward never meets; a layer's decode steps replay one CUDA graph.
     """
-    cfg, ops, device = model.config, model.ops, model.device
+    cfg, ops, device = model.config, model._ops, model.device
     total = prompt.shape[1]
     prefill, decode = outside_seconds(
         model, lambda n: Step.build(cfg, 0, n, device), prompt, tokens, lengths
     )
     prefill_steps = {n: Step.build(cfg, 0, n, device) for n in lengths}
     decode_steps = [Step.build(cfg, total + t, 1, device) for t in range(len(tokens))]
-    h = model.streams(prompt)
-    hd = [model.streams(token) for token in tokens]
-    for i, layer in enumerate(model.layers):
+    h = model._streams(prompt)
+    hd = [model._streams(token) for token in tokens]
+    for i, layer in enumerate(model._layers):
         deepseek_loader.load_layer(layer, weights_of(i), cfg.n_routed_experts)
         for n in lengths:
             prefill[n] += layer_call_seconds(
@@ -83,11 +83,15 @@ def deepseek_layer_by_layer(
             ],
         )
         decode += seconds / len(tokens)
-        model.layers[i] = None
+        model._layers[i] = None
     seconds, streams, hd = mix_last(
         lambda out: ops.hc_post(*out), prefill, {n: first_tokens(h, n) for n in lengths}, hd
     )
-    return prefill, decode + seconds, [model.logits(streams[total])] + [model.logits(x) for x in hd]
+    return (
+        prefill,
+        decode + seconds,
+        [model._logits(streams[total])] + [model._logits(x) for x in hd],
+    )
 
 
 def time_model(device: torch.device, sizes: RunSizes, *, published: dict) -> dict:

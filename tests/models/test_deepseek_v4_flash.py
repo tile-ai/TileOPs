@@ -147,10 +147,10 @@ def test_from_pretrained_reads_the_mtp_layer_on_request(tmp_path):
     write_checkpoint(tmp_path, _TINY, random_checkpoint(_TINY, seed=0, mtp=True))
     with_mtp = DeepseekV4FlashForCausalLM.from_pretrained(tmp_path, device=run_device(), mtp=True)
     dim = _TINY["hidden_size"]
-    assert with_mtp.mtp.h_proj.weight.shape == (dim, dim)
-    assert with_mtp.mtp.block.ffn.w13.shape[0] == _TINY["n_routed_experts"]
+    assert with_mtp._mtp.h_proj.weight.shape == (dim, dim)
+    assert with_mtp._mtp.block.ffn.w13.shape[0] == _TINY["n_routed_experts"]
     without = DeepseekV4FlashForCausalLM.from_pretrained(tmp_path, device=run_device())
-    assert without.mtp is None
+    assert without._mtp is None
     none = DeepseekV4FlashConfig.from_hf(
         {**_TINY, "num_nextn_predict_layers": 0, "compress_ratios": [0]}
     )
@@ -267,7 +267,7 @@ def test_layers_and_logits_match_the_official_model(checkpoint, prompt_len, deco
         ids = ids.to(run_device())
         phases = {"prefill": [0], "decode": list(range(prompt_len, prompt_len + decode_steps))}
         selections = []
-        for layer in mine_tf.layers:
+        for layer in mine_tf._layers:
             if layer.attn.indexer is not None:
                 indexer = layer.attn.indexer
                 layer.attn.indexer = Recorded(
@@ -288,15 +288,15 @@ def test_layers_and_logits_match_the_official_model(checkpoint, prompt_len, deco
                     step = Step.build(mine_tf.config, pos, tokens.shape[1], mine_tf.device)
                     for i, h_in, h_out in trace:
                         actual, expected, rnd = layers[i]
-                        layer = mine_tf.layers[i]
-                        out = layer(mine_tf.ops, h_in.contiguous(), tokens, step)
-                        actual.append(mine_tf.ops.hc_post(*out))
+                        layer = mine_tf._layers[i]
+                        out = layer(mine_tf._ops, h_in.contiguous(), tokens, step)
+                        actual.append(mine_tf._ops.hc_post(*out))
                         expected.append(h_out)
                         rnd.append(rounded_tf.layers[i](h_in.clone(), pos, tokens))
                 for i, outs in layers.items():
                     check_within_rounding(*outs, f"{phase} layer {i} outputs")
                 check_within_rounding(*logits, f"{phase} logits")
-            for layer, official in zip(mine_tf.layers, ref.layers, strict=True):
+            for layer, official in zip(mine_tf._layers, ref.layers, strict=True):
                 _check_decode_state(layer, official, prompt_len + decode_steps)
     top_k = _SMALL["index_topk"]
     assert len(selections) == 1 + decode_steps
@@ -370,7 +370,7 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
         path, device=run_device(), max_seq_len=max_seq_len, cuda_graph=False, mtp=True
     )
     outputs = []
-    mine.mtp = Recorded(mine.mtp, lambda out, *_: outputs.append(out))
+    mine._mtp = Recorded(mine._mtp, lambda out, *_: outputs.append(out))
     g = torch.Generator().manual_seed(4)
     end = prompt_len + sum(decode_calls)
     ids = torch.randint(0, _SMALL["vocab_size"], (1, end + 1), generator=g).to(run_device())
@@ -399,9 +399,9 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
                     ref(ids[:, a:b], a)
                     rows[i].append(last[i][0])
             rows = [torch.cat(r) for r in rows]
-            for i, x in enumerate((mine.hidden[:n], *rows)):
+            for i, x in enumerate((mine._hidden[:n], *rows)):
                 kept[i].append(x.clone())
-            mine.hidden[:n].copy_(rows[0])
+            mine._hidden[:n].copy_(rows[0])
             for spans in [ones] if start else [[(0, n - 1)], [(n - 1, n)]]:
                 first, stop = spans[0][0], spans[-1][1]
                 drafts[0].append(mine.draft(ids[:, first + 1 : stop + 1], first))
@@ -418,7 +418,7 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
         check_within_rounding(*kept, "kept last-layer streams")
         check_within_rounding(*hidden, "MTP output streams")
         check_within_rounding(*drafts, "draft logits")
-        _check_decode_state(mine.mtp.block, refs[0].mtp[0], end, 3e-2)
+        _check_decode_state(mine._mtp.block, refs[0].mtp[0], end, 3e-2)
 
 
 @pytest.mark.sm90
@@ -485,7 +485,7 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
             logits[pos] = eager(tokens, pos), graph(tokens, pos)
         for pos, (expected, actual) in logits.items():
             assert torch.equal(actual, expected), f"request of {prompt_len}, position {pos}"
-        _check_same_caches(graph.layers, eager.layers)
+        _check_same_caches(graph._layers, eager._layers)
     decode_steps = sum(end - prompt_len for prompt_len, end in requests)
     assert graph_calls == {"capture_end": 4, "replay": decode_steps - 4}
 
@@ -589,7 +589,7 @@ def test_verify_gives_the_official_logits_at_the_accepted_tokens(checkpoint):
                     out.append(
                         torch.cat([ref(tokens[:, i : i + 1], start + i) for i in range(kept)])
                     )
-            _check_decode_state(mine.layers[0], refs[0].layers[0], start + kept)
+            _check_decode_state(mine._layers[0], refs[0].layers[0], start + kept)
     check_within_rounding(*logits, "logits of the accepted tokens")
 
 
@@ -643,7 +643,7 @@ def test_verify_replays_the_eager_call_bitwise(checkpoint, graph_calls, monkeypa
             )
             phases += [("call", n, *closing, start + n >= 4), ("draft", kept)]
     for model in (graph, other):
-        _check_same_caches(model.layers + [model.mtp.block], eager.layers + [eager.mtp.block])
+        _check_same_caches(model._layers + [model._mtp.block], eager._layers + [eager._mtp.block])
     assert graph_calls == {
         "capture_end": len(set(phases)),
         "replay": len(phases) - len(set(phases)),
@@ -815,5 +815,5 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
     expected += [whole(token, lengths[-1] + t) for t, token in enumerate(tokens)]
     for got, want in zip(logits, expected, strict=True):
         torch.testing.assert_close(got, want, rtol=0, atol=0)
-    assert alone.layers == [None] * len(alone.layers)
+    assert alone._layers == [None] * len(alone._layers)
     assert min(prefill.values()) > 0 and decode > 0

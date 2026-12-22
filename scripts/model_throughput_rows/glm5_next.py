@@ -55,8 +55,8 @@ def glm_layer_by_layer(
         tokens,
         lengths,
         glm_loader.load_layer,
-        lambda layer, h, ids, step: layer(model.ops, h, step),
-        lambda out: model.ops.hc_post(*out),
+        lambda layer, h, ids, step: layer(model._ops, h, step),
+        lambda out: model._ops.hc_post(*out),
     )
 
 

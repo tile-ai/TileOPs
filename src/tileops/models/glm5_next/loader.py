@@ -48,7 +48,7 @@ def load_multimodal_weights(model: Glm5NextForConditionalGeneration, path: Path)
     encoder's."""
     tensors = _read(model, path, vision=True)
     load_outside(model, tensors, _PREFIX)
-    load_vision(model.visual, {n.removeprefix(_VISION): t for n, t in tensors.items()})
+    load_vision(model._visual, {n.removeprefix(_VISION): t for n, t in tensors.items()})
 
 
 def _read(model: Glm5NextForCausalLM, path: Path, *, vision: bool) -> dict[str, torch.Tensor]:
@@ -60,11 +60,11 @@ def _read(model: Glm5NextForCausalLM, path: Path, *, vision: bool) -> dict[str, 
         prefix=_PREFIX,
         skipped=() if vision else (_VISION,),
         outside=outside_names(_PREFIX),
-        load_layer=lambda i, t: load_layer(model.layers[i], t),
+        load_layer=lambda i, t: load_layer(model._layers[i], t),
         kept=(_VISION,) if vision else (),
         mtp=(
             f"{_PREFIX}layers.{model.config.num_hidden_layers}.",
-            lambda t: load_mtp(model.mtp, t),
+            lambda t: load_mtp(model._mtp, t),
         ),
     )
 

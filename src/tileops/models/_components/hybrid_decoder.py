@@ -15,6 +15,7 @@ from tileops.gemm import GEMMFwdOp
 from tileops.indexing import EmbeddingFwdOp
 from tileops.models._causal_lm import CausalLM
 from tileops.models._components.gated_attention import (
+    AttentionState,
     GatedAttention,
     GatedAttentionConfig,
     load_gated_attention,
@@ -23,6 +24,7 @@ from tileops.models._components.gated_delta_net import (
     GatedDeltaNet,
     GatedDeltaNetConfig,
     GatedDeltaNetOps,
+    GatedDeltaNetState,
     load_gated_delta_net,
 )
 from tileops.models._components.step import RoPEConfig, Step, rope_cos_sin
@@ -140,7 +142,7 @@ class HybridOps(GatedDeltaNetOps):
 
     def __init__(self, cfg: HybridDecoderConfig) -> None:
         eps = cfg.rms_norm_eps
-        super().__init__(eps, cfg.linear_value_head_dim, "silu")
+        super().__init__(eps, cfg.linear_value_head_dim, "silu", state_v_first=True)
         self.embedding = EmbeddingFwdOp()
         self.norm = RMSNormFwdOp((cfg.hidden_size,), eps, zero_centered=True)
         self.add_norm = FusedAddRMSNormFwdOp(eps, zero_centered=True)
@@ -166,41 +168,33 @@ class HybridLayer:
 
     A call takes the previous layer's ``(out, residual)`` and returns its own; the layer's
     hidden state, HF's decoder-layer output, is ``out + residual``. The first layer takes
-    ``residual=None`` and ``x`` the embeddings. A Gated DeltaNet layer takes its entries of
-    ``gdn_states``, the tensors :meth:`GatedDeltaNet.states` returns.
+    ``residual=None`` and ``x`` the embeddings, and every call its mixer's state.
     """
 
-    def __init__(
-        self,
-        cfg: HybridDecoderConfig,
-        layer_id: int,
-        max_seq_len: int,
-        device: torch.device,
-        gdn_states: tuple[torch.Tensor, torch.Tensor],
-        mlp: Any,
-    ) -> None:
+    def __init__(self, cfg: HybridDecoderConfig, layer_id: int, mlp: Any) -> None:
         self.layer_id = layer_id
         self.input_norm: torch.Tensor
         self.post_norm: torch.Tensor
         if cfg.layer_types[layer_id] == LINEAR_ATTENTION:
-            rank = cfg.layer_types[:layer_id].count(LINEAR_ATTENTION)
-            conv_state, state = gdn_states
-            self.mixer: GatedDeltaNet | GatedAttention = GatedDeltaNet(
-                cfg, device, conv_state[rank], state[rank]
-            )
+            self.mixer: GatedDeltaNet | GatedAttention = GatedDeltaNet(cfg)
         else:
-            self.mixer = GatedAttention(cfg, max_seq_len, device)
+            self.mixer = GatedAttention(cfg)
         self.mlp = mlp
 
     def __call__(
-        self, ops: HybridOps, x: torch.Tensor, residual: torch.Tensor | None, step: Step
+        self,
+        ops: HybridOps,
+        x: torch.Tensor,
+        residual: torch.Tensor | None,
+        step: Step,
+        state: AttentionState | GatedDeltaNetState,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if residual is None:
             residual = x
             h = ops.norm(x, self.input_norm)
         else:
             h, residual = ops.add_norm(x, residual, self.input_norm)
-        h, residual = ops.add_norm(self.mixer(ops, h, step), residual, self.post_norm)
+        h, residual = ops.add_norm(self.mixer(ops, h, step, state), residual, self.post_norm)
         return self.mlp(ops, h), residual
 
 
@@ -232,7 +226,7 @@ def load_hybrid_weights(model: HybridDecoder, path: Path) -> None:
         prefix=_PREFIX,
         skipped=("model.visual.", "mtp."),
         outside=outside_names(_PREFIX),
-        load_layer=lambda i, t: load_hybrid_layer(model.layers[i], t, model.load_mlp),
+        load_layer=lambda i, t: load_hybrid_layer(model._layers[i], t, model._load_mlp),
     )
     load_outside(model, tensors, _PREFIX)
 
@@ -240,48 +234,93 @@ def load_hybrid_weights(model: HybridDecoder, path: Path) -> None:
 class HybridDecoder(CausalLM):
     """Hybrid text decoder: embedding, :class:`HybridLayer` layers, final norm, LM head.
 
-    A call at ``start_pos`` 0 clears the decoding state; a later call continues the request
-    with one token (a decode step) or several (a chunk of a chunked prefill). A subclass sets
-    ``config_type``, ``ops_type``, ``mlp_type``, which builds a layer's MLP from the config, and
-    ``load_mlp``, which fills it as :func:`load_hybrid_layer` calls it.
+    :meth:`_hidden_states` runs the decoder over the states its caller passes. Standing alone,
+    the model is that caller for one request: a call at ``start_pos`` 0 clears the decoding
+    state; a later call continues the request with one token (a decode step) or several (a chunk
+    of a chunked prefill). A subclass sets ``_config_type``, ``_ops_type``, ``_mlp_type``, which
+    builds a layer's MLP from the config, and ``_load_mlp``, which fills it as
+    :func:`load_hybrid_layer` calls it.
     """
 
-    load_weights = staticmethod(load_hybrid_weights)
-    ops_type: ClassVar[type[HybridOps]]
-    mlp_type: ClassVar[Callable[[Any], Any]]
-    load_mlp: ClassVar[Callable[[Any, dict[str, torch.Tensor]], None]]
+    _load_weights = staticmethod(load_hybrid_weights)
+    _ops_type: ClassVar[type[HybridOps]]
+    _mlp_type: ClassVar[Callable[[Any], Any]]
+    _load_mlp: ClassVar[Callable[[Any, dict[str, torch.Tensor]], None]]
 
     def __init__(self, config: HybridDecoderConfig, **options: Any) -> None:
         super().__init__(config, **options)
-        self.ops = self.ops_type(config)
-        self.gdn_states = GatedDeltaNet.states(
-            config, config.layer_types.count(LINEAR_ATTENTION), self.device
-        )
-        self.layers = [
-            HybridLayer(
-                config, i, self.max_seq_len, self.device, self.gdn_states, self.mlp_type(config)
-            )
-            for i in range(config.num_hidden_layers)
+        self._ops = self._ops_type(config)
+        self._layers = [
+            HybridLayer(config, i, self._mlp_type(config)) for i in range(config.num_hidden_layers)
         ]
-        self.cos_sin = rope_cos_sin(config, self.max_seq_len, self.device)
-        self.embed: torch.Tensor
-        self.norm: torch.Tensor
-        self.lm_head: torch.Tensor
+        self._cos_sin = rope_cos_sin(config, self.max_seq_len, self.device)
+        self._embed: torch.Tensor
+        self._norm: torch.Tensor
+        self._lm_head: torch.Tensor
+        # The standing-alone request's states, allocated by its first call: each layer's GDN
+        # state or KV cache and block table, and the GDN pools a reset clears.
+        self._layer_states: list[GatedDeltaNetState | tuple[torch.Tensor, ...]] | None = None
+        self._gdn_pools: tuple[torch.Tensor, ...] = ()
 
     def reset(self) -> None:
         """Attention reads only the cache rows below ``cache_seqlens``, so the KV cache stays."""
-        for states in self.gdn_states:
-            states.zero_()
+        for pool in self._gdn_pools:
+            pool.zero_()
         super().reset()
 
+    def _request_states(self, step: Step) -> list[AttentionState | GatedDeltaNetState]:
+        """Each layer's state for the standing-alone request's call at ``step``: one GDN slot,
+        and per attention layer a KV cache over an identity block table, so a token's cache row
+        is its position."""
+        if self._layer_states is None:
+            # Normal tensors, so that reset() outside inference mode can zero them.
+            with torch.inference_mode(False):
+                self._layer_states = self._allocate_states()
+        return [
+            s if isinstance(s, GatedDeltaNetState) else AttentionState(*s, step.positions[0])
+            for s in self._layer_states
+        ]
+
+    def _allocate_states(self) -> list[GatedDeltaNetState | tuple[torch.Tensor, ...]]:
+        cfg, device = self.config, self.device
+        # GQAPagedFwdOp's batch-1 decode kernel serves pages of 64 rows or a multiple of 128.
+        page_size = 64
+        pages = -(-self.max_seq_len // page_size)
+        shape = (pages, page_size, cfg.num_key_value_heads, cfg.head_dim)
+        block_table = torch.arange(pages, dtype=torch.int32, device=device).view(1, pages)
+        self._gdn_pools = GatedDeltaNet.states(cfg, cfg.layer_types.count(LINEAR_ATTENTION), device)
+        conv_state, state = self._gdn_pools
+        slot = torch.zeros(1, dtype=torch.int32, device=device)
+        continues = torch.ones(1, dtype=torch.bool, device=device)
+        states: list[GatedDeltaNetState | tuple[torch.Tensor, ...]] = []
+        rank = 0
+        for kind in cfg.layer_types:
+            if kind == LINEAR_ATTENTION:
+                states.append(GatedDeltaNetState(conv_state[rank], state[rank], slot, continues))
+                rank += 1
+            else:
+                k_cache = torch.zeros(shape, dtype=torch.bfloat16, device=device)
+                states.append((k_cache, torch.zeros_like(k_cache), block_table))
+        return states
+
     def _step(self, start_pos: int, seqlen: int) -> Step:
-        return Step.build(start_pos, seqlen, self.cos_sin)
+        return Step.build(start_pos, seqlen, self._cos_sin)
+
+    def _hidden_states(
+        self, ids: torch.Tensor, step: Step, states: list[AttentionState | GatedDeltaNetState]
+    ) -> torch.Tensor:
+        """The final-norm hidden states ``[T, hidden_size]`` of the tokens ``ids`` (``[T]``)
+        at ``step``, each layer over its entry of ``states``."""
+        if not step.decode and step.cache_seqlens.shape[0] != 1:
+            raise ValueError("a call that is not a decode step runs one request")
+        ops = self._ops
+        x = ops.embedding(ids, self._embed)
+        residual = None
+        for layer, state in zip(self._layers, states, strict=True):
+            x, residual = layer(ops, x, residual, step, state)
+        h, _ = ops.add_norm(x, residual, self._norm)
+        return h
 
     def _run(self, ids: torch.Tensor, step: Step) -> torch.Tensor:
-        ops = self.ops
-        x = ops.embedding(ids[0], self.embed)
-        residual = None
-        for layer in self.layers:
-            x, residual = layer(ops, x, residual, step)
-        h, _ = ops.add_norm(x[-1:], residual[-1:], self.norm)
-        return ops.gemm_f32(h, self.lm_head)
+        h = self._hidden_states(ids[0], step, self._request_states(step))
+        return self._ops.gemm_f32(h[-1:], self._lm_head)

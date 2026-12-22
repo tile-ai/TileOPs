@@ -72,9 +72,9 @@ def _pack_experts(layer: DecoderLayer) -> None:
 
 def load_outside(model: Qwen3_8FlashNextForCausalLM, t: dict[str, torch.Tensor]) -> None:
     """Consume embedding, final gated residual mixer and untied LM head."""
-    model.embed = t.pop(_PREFIX + "embed_tokens.weight")
-    model.lm_head = t.pop("lm_head.weight")
-    load_gated_residual(model.final_mixer, _take(t, _PREFIX + "hyper_connection_mixer."))
+    model._embed = t.pop(_PREFIX + "embed_tokens.weight")
+    model._lm_head = t.pop("lm_head.weight")
+    load_gated_residual(model._final_mixer, _take(t, _PREFIX + "hyper_connection_mixer."))
     if t:
         raise ValueError(f"unused outside tensors {sorted(t)}")
 
@@ -88,7 +88,7 @@ def load_weights(model: Qwen3_8FlashNextForCausalLM, path: Path) -> None:
         skipped=("model.visual.", "mtp."),
         outside=(_PREFIX + "embed_tokens.weight", "lm_head.weight"),
         kept=(_PREFIX + "hyper_connection_mixer.",),
-        load_layer=lambda i, tensors: load_layer(model.layers[i], tensors),
+        load_layer=lambda i, tensors: load_layer(model._layers[i], tensors),
     )
     load_outside(model, t)
 

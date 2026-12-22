@@ -33,7 +33,7 @@ def load_weights(model: DeepseekV4FlashForCausalLM, path: Path) -> None:
         model,
         path,
         prefix="",
-        skipped=() if model.mtp is not None else ("mtp.",),
+        skipped=() if model._mtp is not None else ("mtp.",),
         outside=(
             "embed.weight",
             "norm.weight",
@@ -42,18 +42,18 @@ def load_weights(model: DeepseekV4FlashForCausalLM, path: Path) -> None:
             "hc_head_scale",
             "hc_head_base",
         ),
-        load_layer=lambda i, t: load_layer(model.layers[i], t, n_experts),
-        mtp=("mtp.0.", lambda t: load_mtp(model.mtp, t, n_experts)),
+        load_layer=lambda i, t: load_layer(model._layers[i], t, n_experts),
+        mtp=("mtp.0.", lambda t: load_mtp(model._mtp, t, n_experts)),
     )
     load_outside(model, tensors)
 
 
 def load_outside(model: DeepseekV4FlashForCausalLM, t: dict[str, torch.Tensor]) -> None:
     """Fill the embedding, the final norm, the LM head and ``hc_head`` from their tensors."""
-    model.embed = t.pop("embed.weight")
-    model.norm = t.pop("norm.weight")
-    model.head = t.pop("head.weight")
-    model.hc_head = (t.pop("hc_head_fn"), t.pop("hc_head_scale"), t.pop("hc_head_base"))
+    model._embed = t.pop("embed.weight")
+    model._norm = t.pop("norm.weight")
+    model._head = t.pop("head.weight")
+    model._hc_head = (t.pop("hc_head_fn"), t.pop("hc_head_scale"), t.pop("hc_head_base"))
 
 
 def _fp8(t: dict[str, torch.Tensor], prefix: str) -> FP8Linear:

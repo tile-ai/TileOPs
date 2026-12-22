@@ -31,22 +31,22 @@ def read_checkpoint(
 
     Needs the ``safetensors`` package. A layer's tensors are ``<prefix>layers.<i>.<name>``,
     passed as ``{name: tensor}`` to ``load_layer(i, ...)`` once all of them are read, for each
-    of ``model.layers``; ``outside`` names the tensors outside the layers, tensors starting
+    of ``model._layers``; ``outside`` names the tensors outside the layers, tensors starting
     with one of ``kept`` are returned with them, and tensors starting with one of ``skipped``
     are not read. ``mtp`` is the MTP layer's: the prefix of its tensors, read as one more
-    layer's and passed, named relative to it, to its loader if ``model.mtp`` is built, and not
+    layer's and passed, named relative to it, to its loader if ``model._mtp`` is built, and not
     read otherwise.
     Any other tensor and a layer without tensors raise ``ValueError`` before any tensor is
     read; a tensor a loader asks for and does not find raises ``ValueError``.
     """
     from safetensors import safe_open
 
-    layers = len(model.layers)
+    layers = len(model._layers)
     layer_re = re.compile(rf"{re.escape(prefix)}layers\.(\d+)\.")
     with open(path / "model.safetensors.index.json") as f:
         weight_map: dict[str, str] = json.load(f)["weight_map"]
     mtp_prefix, load_mtp = mtp if mtp is not None else (None, None)
-    if model.mtp is None:
+    if model._mtp is None:
         load_mtp = None
     # The MTP layer's tensors are read as layer ``layers``'s.
     read_mtp = load_mtp is not None
@@ -109,6 +109,6 @@ def load_outside(
     """Fill the embedding, the final norm and the LM head from their tensors.
 
     The embedding and final-norm tensors are named under the text decoder's ``prefix``."""
-    model.embed = t.pop(f"{prefix}embed_tokens.weight")
-    model.norm = t.pop(f"{prefix}norm.weight")
-    model.lm_head = t.pop("lm_head.weight")
+    model._embed = t.pop(f"{prefix}embed_tokens.weight")
+    model._norm = t.pop(f"{prefix}norm.weight")
+    model._lm_head = t.pop("lm_head.weight")

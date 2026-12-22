@@ -12,9 +12,14 @@ import torch
 
 from tests.models.conftest import Recorded
 from tileops.models._components.moe import MoE, load_moe
-from tileops.models._components.step import Step
 from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
-from tileops.models.qwen3_8_flash_next.layers import PLE, GatedDeltaNet, GatedResidual, QwenAtten
+from tileops.models.qwen3_8_flash_next.layers import (
+    PLE,
+    GatedDeltaNet,
+    GatedResidual,
+    QwenAtten,
+    Step,
+)
 from tileops.models.qwen3_8_flash_next.loader import (
     load_gated_residual,
     load_gdn,

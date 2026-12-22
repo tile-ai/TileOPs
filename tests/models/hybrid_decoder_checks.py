@@ -8,7 +8,7 @@ from typing import Any
 import torch
 
 from tests.models.conftest import Recorded
-from tileops.models._components.gated_delta_net import GatedDeltaNet
+from tileops.models._components.gated_delta_net import GatedDeltaNetState
 from workloads.device import run_device
 from workloads.models.rounding import check_within_rounding
 
@@ -39,10 +39,10 @@ def check_layers_logits_and_state_match_hf(
     mine = model_cls.from_pretrained(
         checkpoint, device=run_device(), max_seq_len=2304, cuda_graph=False
     )
-    records = [[] for _ in mine.layers]
-    mine.layers = [
+    records = [[] for _ in mine._layers]
+    mine._layers = [
         Recorded(layer, lambda out, *_, r=r: r.append(out[0].float() + out[1].float()))
-        for layer, r in zip(mine.layers, records, strict=True)
+        for layer, r in zip(mine._layers, records, strict=True)
     ]
     lengths = chunks + [1] * decode_steps
     g = torch.Generator().manual_seed(1)
@@ -54,7 +54,7 @@ def check_layers_logits_and_state_match_hf(
             for dtype in (torch.float32, torch.bfloat16)
         )
         logits = ([], [], [])
-        layers = [([], [], []) for _ in mine.layers]
+        layers = [([], [], []) for _ in mine._layers]
         start = 0
         for n in lengths:
             step = ids[:, start : start + n]
@@ -73,21 +73,23 @@ def check_layers_logits_and_state_match_hf(
     for i, outs in enumerate(layers):
         check_within_rounding(*outs, f"layer {i} outputs")
     check_within_rounding(*logits, "logits")
-    for i, layer in enumerate(mine.layers):
-        mixer = layer.mixer
+    for i, mixed in enumerate(mine._layer_states):
         states = [ref.cache.layers[i] for ref in (exact, rounded)]
-        if isinstance(mixer, GatedDeltaNet):
-            width = mixer.conv_state.shape[-1]
+        if isinstance(mixed, GatedDeltaNetState):
+            width = mixed.conv_state.shape[-1]
+            # Ours is [HV, V, K]; Hugging Face's is [HV, K, V].
             check_within_rounding(
-                [mixer.state], *([s.recurrent_states[0]] for s in states), f"layer {i} GDN state"
+                [mixed.state.transpose(-1, -2)],
+                *([s.recurrent_states[0]] for s in states),
+                f"layer {i} GDN state",
             )
             check_within_rounding(
-                [mixer.conv_state],
+                [mixed.conv_state],
                 *([s.conv_states[0][..., -width:]] for s in states),
                 f"layer {i} conv state",
             )
         else:
-            for name, cache in (("keys", mixer.k_cache), ("values", mixer.v_cache)):
+            for name, cache in zip(("keys", "values"), mixed[:2], strict=True):
                 ours = cache.flatten(0, 1)[:start].permute(1, 0, 2)
                 check_within_rounding(
                     [ours], *([getattr(s, name)[0]] for s in states), f"layer {i} cached {name}"
