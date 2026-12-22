@@ -1,0 +1,4 @@
+# TileOPs requires a newer version than vLLM pins.
+tilelang==0.1.16
+# vLLM requires transformers <5.26.0. The TileOPs dev group pins 5.27.1.
+transformers==5.22.2

@@ -29,6 +29,8 @@ until then, skip its build, verify and push lines below.
 The SGLang dev image, built from `.github/sglang/Dockerfile`, goes to `tileops-dev` with the
 prefix `sglang<version>-`, for example `sglang1.0.1-cuda13.2-torch2.15-tilelang0.1.16`.
 
+For the separate vLLM development and CI targets, see the [vLLM image instructions](../../docs/development.md#vllm-dev-image).
+
 ## Build and roll out
 
 Needs a GPU host with a CUDA 13.2-capable driver and `nvcc`, Docker with BuildKit, and the
