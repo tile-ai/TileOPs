@@ -455,25 +455,28 @@ def check_index_selection(
     )
 
 
-def check_selection_agreement(selections: list, official: list, top_k: int) -> None:
+def check_selection_agreement(selections: list, official: list, top_k: int, window: int) -> None:
     """Assert the indexer's selections agree with the official indexer's on the same inputs.
 
     ``selections`` holds each call's ``(indices, start_pos, offset, ratio)`` and ``official`` the
-    official indexer's output for the same call. Over the queries that see more than ``top_k``
-    closed entries, and so choose, on average at most ``top_k / 256`` of the entries kept may be
-    missing from the official selection: FP4 rounding ties move a few entries across the cut,
-    a scoring fault moves many.
+    official indexer's output for the same call, whose entry numbers follow the official cache
+    layout's offset: the call's length in a prefill, ``window`` in a decode step. Over the
+    queries that see more than ``top_k`` closed entries, and so choose, on average at most
+    ``top_k / 256`` of the entries kept may be missing from the official selection: FP4
+    rounding ties move a few entries across the cut, a scoring fault moves many.
     """
     differing = choosing = 0
-    for (indices, start_pos, _, ratio), theirs in zip(selections, official, strict=True):
+    for (indices, start_pos, offset, ratio), theirs in zip(selections, official, strict=True):
         pos = torch.arange(start_pos, start_pos + indices.shape[1], device=indices.device)
         chooses = (pos + 1) // ratio > top_k
         if not chooses.any():
             continue
-        width = int(max(indices.max(), theirs.max())) + 2
+        ours = torch.where(indices >= 0, indices - offset, -1)
+        theirs = torch.where(theirs >= 0, theirs - (window if start_pos else indices.shape[1]), -1)
+        width = int(max(ours.max(), theirs.max())) + 2
         kept = torch.zeros(*theirs.shape[:2], width, dtype=torch.bool, device=indices.device)
         kept.scatter_(-1, theirs.long() + 1, True)
-        ours_only = (indices >= 0) & ~kept.gather(-1, indices.long() + 1)
+        ours_only = (ours >= 0) & ~kept.gather(-1, ours.long() + 1)
         differing += int(ours_only.sum(-1)[:, chooses].sum())
         choosing += int(chooses.sum()) * indices.shape[0]
     assert differing <= choosing * top_k / 256, (

@@ -2,6 +2,7 @@
 
 import collections
 import contextlib
+import itertools
 from collections.abc import Callable
 from typing import Any
 
@@ -138,3 +139,27 @@ def delay_side_streams(monkeypatch) -> None:
             yield ops
 
     monkeypatch.setattr(SideStreams, "on", delayed_on)
+
+
+def verified(model: Any, tokens: torch.Tensor, start: int) -> torch.Tensor:
+    """The logits of a continuing call of ``tokens`` (``[1, S]``): every token's from ``verify``
+    for a token and its draft, the last token's from ``forward`` otherwise."""
+    return model.verify(tokens, start) if tokens.shape[1] == 2 else model(tokens, start)
+
+
+def assisted_draft(
+    draft: Callable[..., torch.Tensor], prompt_len: int, greedy: list[int]
+) -> Callable[..., torch.Tensor]:
+    """A model's ``draft`` with every other call's logits, from the first, replaced by ones that
+    pick the token ``greedy``, the generated tokens after ``prompt_len`` ones, holds there."""
+    replace = itertools.cycle((True, False))
+
+    def assisted(next_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
+        logits = draft(next_ids, start_pos)
+        at = start_pos + next_ids.shape[1] + 1 - prompt_len
+        if next(replace) and at < len(greedy):
+            logits = torch.zeros_like(logits)
+            logits[0, greedy[at]] = 1
+        return logits
+
+    return assisted

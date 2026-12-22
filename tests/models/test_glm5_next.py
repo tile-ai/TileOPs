@@ -15,9 +15,11 @@ import torch
 
 from tests.models.conftest import (
     Recorded,
+    assisted_draft,
     check_generate_takes_the_hf_argmax,
     check_request_after_another,
     delay_side_streams,
+    verified,
 )
 from tileops.models.glm5_next import (
     Glm5NextConfig,
@@ -703,12 +705,6 @@ def _verified_calls(ids: torch.Tensor):
         pos += 2 if call == "a" else 1 if call in ("r", "d") else call
 
 
-def _verified(model: Glm5NextForCausalLM, tokens: torch.Tensor, start: int) -> torch.Tensor:
-    """The logits of a call of ``_verified_calls``: every token's from ``verify`` for a token
-    and its draft, the last token's from ``forward`` otherwise."""
-    return model.verify(tokens, start) if tokens.shape[1] == 2 else model(tokens, start)
-
-
 @pytest.mark.sm90
 def test_verify_gives_hf_logits_at_the_accepted_tokens(mtp_checkpoint, monkeypatch):
     """Over the calls of ``_VERIFIED``, the logits of every token the next call starts after
@@ -730,7 +726,7 @@ def test_verify_gives_hf_logits_at_the_accepted_tokens(mtp_checkpoint, monkeypat
         for reference in references:
             reference(ids[:, :1], 0)
         for tokens, start, kept in _verified_calls(ids):
-            rows = _verified(mine, tokens, start)
+            rows = verified(mine, tokens, start)
             logits[0].append(rows[:kept] if tokens.shape[1] == 2 else rows)
             for i, reference in enumerate(references, 1):
                 reference(tokens[:, :kept], start)
@@ -764,7 +760,7 @@ def test_verify_replays_the_eager_call_bitwise(mtp_checkpoint, graph_calls, monk
         model.draft(ids[:, 1:2], 0)
     phases = []
     for tokens, start, kept in _verified_calls(ids):
-        expected, actual = (_verified(model, tokens, start) for model in (eager, graph))
+        expected, actual = (verified(model, tokens, start) for model in (eager, graph))
         assert torch.equal(actual, expected), f"call at position {start}"
         after = ids[:, start + 1 : start + kept + 1]
         expected, actual = (model.draft(after, start) for model in (eager, graph))
@@ -801,19 +797,7 @@ def test_speculate_takes_the_hf_argmax(mtp_checkpoint, cuda_graph):
         for n in (1, 6, 40):
             prompt = torch.randint(0, vocab, (n,), generator=g).tolist()
             greedy = mine.generate(prompt, 64, eos_token_id=-1)
-            calls = []
-
-            def draft(next_ids, start_pos, greedy=greedy, n=n, calls=calls):
-                logits = drafted(next_ids, start_pos)
-                calls.append(start_pos)
-                at = start_pos + next_ids.shape[1] + 1 - n
-                if len(calls) % 2 and at < len(greedy):
-                    logits = torch.nn.functional.one_hot(
-                        torch.tensor([greedy[at]], device=logits.device), vocab
-                    ).float()
-                return logits
-
-            mine.draft = draft
+            mine.draft = assisted_draft(drafted, n, greedy)
             out, accepted = mine.speculate(prompt, 64, eos_token_id=-1)
             assert len(out) == min(64, 96 - n) and 0 < accepted < len(out), f"prompt of {n} tokens"
             ids = torch.tensor([prompt + out[:-1]], device=run_device())
@@ -822,51 +806,11 @@ def test_speculate_takes_the_hf_argmax(mtp_checkpoint, cuda_graph):
                 check_argmax_within_rounding(
                     token, exact(step, pos)[0], rounded(step, pos)[0], f"position {pos}"
                 )
-            calls.clear()
             eos = out[len(out) // 2]
             stop = out.index(eos) + 1
+            mine.draft = assisted_draft(drafted, n, greedy)
             assert mine.speculate(prompt, 64, eos_token_id=eos)[0] == out[:stop]
     assert mine.speculate(prompt, 0)[0] == []
-
-
-@pytest.mark.sm90
-def test_verify_refuses_calls_it_cannot_run(mtp_checkpoint, checkpoint):
-    """``verify`` continues a request with up to two tokens on a model built with its MTP
-    layer; the call after it starts after one of its tokens. A refused call that would roll
-    tokens back leaves them, and a rollback also rolls back the MTP layer's drafts of them."""
-    mine = Glm5NextForCausalLM.from_pretrained(
-        mtp_checkpoint, device=run_device(), max_seq_len=64, mtp=True
-    )
-    ids = torch.arange(2, 14, device=run_device()).view(1, -1)
-    with pytest.raises(ValueError, match="up to 2 tokens, got 2 at position 0"):
-        mine.verify(ids[:, :2], 0)
-    mine(ids[:, :5], 0)
-    with pytest.raises(ValueError, match="up to 2 tokens, got 3 at position 5"):
-        mine.verify(ids[:, 5:8], 5)
-    mine.verify(ids[:, 5:7], 5)
-    with pytest.raises(ValueError, match="continues at position 7, got 5"):
-        mine.verify(ids[:, 5:7], 5)
-    with pytest.raises(ValueError, match="continues at position 7, got 8"):
-        mine.verify(ids[:, 8:10], 8)
-    mine.verify(ids[:, 6:8], 6)
-    mine(ids[:, :5], 0)
-    mine.draft(ids[:, 1:6], 0)
-    mine.verify(ids[:, 5:7], 5)
-    mine.draft(ids[:, 6:8], 5)
-    with pytest.raises(ValueError, match="one request"):
-        mine(ids[:, 6:7].expand(2, -1), 6)
-    mine.verify(ids[:, 7:9], 7)
-    mine.draft(ids[:, 8:10], 7)
-    mine.verify(ids[:, 8:10], 8)
-    with pytest.raises(ValueError, match="continues at position 8, got 9"):
-        mine.draft(ids[:, 10:11], 9)
-    mine.draft(ids[:, 9:10], 8)
-    without = Glm5NextForCausalLM.from_pretrained(checkpoint, device=run_device(), max_seq_len=64)
-    without(ids[:, :5], 0)
-    with pytest.raises(ValueError, match="without its MTP layer"):
-        without.verify(ids[:, 5:7], 5)
-    with pytest.raises(ValueError, match="without its MTP layer"):
-        without.speculate([2, 3], 4)
 
 
 # The multimodal model: the small text model with the published vision encoder. Its placeholder

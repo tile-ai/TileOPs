@@ -1,6 +1,7 @@
 """``CausalLM`` on a model whose forward body is plain tensor arithmetic."""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -13,7 +14,7 @@ _VOCAB = 8
 
 
 class _Model(CausalLM):
-    """Logits that pick the last token's id plus one, mod 8, each offset by the call's start
+    """Logits that pick each token's id plus one, mod 8, each offset by the call's start
     position."""
 
     def __init__(self, max_seq_len: int = 16) -> None:
@@ -27,7 +28,7 @@ class _Model(CausalLM):
         return torch.tensor([start_pos])
 
     def _run(self, ids: torch.Tensor, step: torch.Tensor) -> torch.Tensor:
-        return torch.nn.functional.one_hot((ids[:, -1] + 1) % _VOCAB, _VOCAB).float() + step
+        return torch.nn.functional.one_hot((ids[0] + 1) % _VOCAB, _VOCAB).float() + step
 
 
 def test_a_decode_step_off_cuda_runs_eagerly(graph_calls):
@@ -101,7 +102,8 @@ class _Drafting(_Model):
     def __init__(self) -> None:
         super().__init__()
         self.mtp = object()
-        self._step_hidden = torch.zeros(1, dtype=torch.long)
+        self.graph_lengths = (1, 2)
+        self._step_hidden = torch.zeros(2, dtype=torch.long)
 
     def _run(self, ids: torch.Tensor, step: torch.Tensor) -> torch.Tensor:
         self._keep_hidden(ids[0])
@@ -111,11 +113,11 @@ class _Drafting(_Model):
         return rows
 
 
-def test_draft_runs_the_last_calls_positions_in_order(monkeypatch):
+def test_draft_runs_the_last_calls_positions_in_order():
     """``draft`` runs a request's positions in order, each once, within the last call, reading
     the hidden states that call kept, a prefill's own and a decode step's from the buffer its
-    graphs write. It refuses a draft before any call, after a call that failed once checked,
-    and on a model without an MTP layer; a refused call leaves the drafts where they were."""
+    graphs write. It refuses a draft before any call and on a model without an MTP layer; a
+    refused call leaves the drafts where they were."""
     model = _Drafting()
     ids = torch.arange(2, 14).view(1, -1)
     with pytest.raises(ValueError, match="follows a call"):
@@ -142,14 +144,76 @@ def test_draft_runs_the_last_calls_positions_in_order(monkeypatch):
         model.draft(ids[:, 10:11], 9)
     with pytest.raises(ValueError, match="last call ran positions 9 to 9"):
         model.draft(ids[:, 7:8], 6)
-    model(ids[:, :5], 0)
-    with monkeypatch.context() as patch:
-        patch.setattr(model, "_run", lambda *_: (_ for _ in ()).throw(RuntimeError("failed")))
-        with pytest.raises(RuntimeError, match="failed"):
-            model(ids[:, 5:6], 5)
-    with pytest.raises(ValueError, match="follows a call"):
-        model.draft(ids[:, 1:6], 0)
     plain = _Model()
     plain(ids[:, :5], 0)
     with pytest.raises(ValueError, match="without its MTP layer"):
         plain.draft(ids[:, 1:6], 0)
+
+
+def test_the_call_after_verify_starts_after_any_of_its_tokens():
+    """``verify`` returns the logits of each of up to two tokens that continue a request; the
+    next call may start after either, rolling the other back with the MTP layer's draft of it.
+    A refused call, one that would roll a token back included, leaves the request and its drafts
+    where they were."""
+    model = _Drafting()
+    ids = torch.arange(2, 14).view(1, -1)
+    with pytest.raises(ValueError, match="up to 2 tokens, got 2 at position 0"):
+        model.verify(ids[:, :2], 0)
+    model(ids[:, :5], 0)
+    model.draft(ids[:, 1:6], 0)
+    with pytest.raises(ValueError, match="continues at position 5, got 4"):
+        model.verify(ids[:, 4:6], 4)
+    with pytest.raises(ValueError, match="up to 2 tokens, got 3 at position 5"):
+        model.verify(ids[:, 5:8], 5)
+    assert model.verify(ids[:, 5:7], 5).argmax(-1).tolist() == [0, 1]
+    assert model.draft(ids[:, 6:8], 5).tolist() == [7, 8]
+    refused = [
+        (ids[:, 5:7], 5, "continues at position 7, got 5"),
+        (ids[:, 8:10], 8, "continues at position 7, got 8"),
+        (ids[:, 6:7].expand(2, -1), 6, "one request"),
+    ]
+    for tokens, pos, match in refused:
+        with pytest.raises(ValueError, match=match):
+            model.verify(tokens, pos)
+    model.verify(ids[:, 7:9], 7)
+    assert model.draft(ids[:, 8:10], 7).tolist() == [9, 10]
+    model.verify(ids[:, 8:10], 8)
+    with pytest.raises(ValueError, match="continues at position 8, got 9"):
+        model.draft(ids[:, 10:11], 9)
+    assert model.draft(ids[:, 9:10], 8).tolist() == [10]
+    model(ids[:, 9:12], 9)
+    with pytest.raises(ValueError, match="continues at position 12, got 10"):
+        model(ids[:, 10:11], 10)
+    plain = _Model()
+    plain(ids[:, :5], 0)
+    for call in (lambda: plain.verify(ids[:, 5:7], 5), lambda: plain.speculate([2, 3], 4)):
+        with pytest.raises(ValueError, match="without its MTP layer"):
+            call()
+
+
+@pytest.mark.parametrize("tokens", [1, 2])
+@pytest.mark.parametrize("failing", ["_run", "_draft"])
+def test_a_call_or_draft_that_raises_ends_the_request(monkeypatch, failing, tokens):
+    """After a continuing call or a draft of one or two tokens raises while it runs, the model
+    refuses to continue the request or draft from it, and a prefill starts a new one."""
+    model = _Drafting()
+    ids = torch.arange(2, 14).view(1, -1)
+    model(ids[:, :5], 0)
+    model.draft(ids[:, 1:6], 0)
+    pos = 5
+    if failing == "_draft":
+        model.verify(ids[:, 5 : 5 + tokens], 5)
+        pos += tokens
+    with monkeypatch.context() as patch:
+        patch.setattr(model, failing, Mock(side_effect=RuntimeError("failed")))
+        with pytest.raises(RuntimeError, match="failed"):
+            if failing == "_draft":
+                model.draft(ids[:, 6 : 6 + tokens], 5)
+            else:
+                model.verify(ids[:, 5 : 5 + tokens], 5)
+    with pytest.raises(ValueError, match="needs a prefill"):
+        model(ids[:, pos : pos + 1], pos)
+    with pytest.raises(ValueError, match="follows a call"):
+        model.draft(ids[:, 6 : 6 + tokens], 5)
+    model(ids[:, :5], 0)
+    model(ids[:, 5:6], 5)
