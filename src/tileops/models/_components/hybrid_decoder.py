@@ -273,7 +273,9 @@ class HybridDecoder(CausalLM):
         and per attention layer a KV cache over an identity block table, so a token's cache row
         is its position."""
         if self._layer_states is None:
-            self._layer_states = self._allocate_states()
+            # Normal tensors, so that reset() outside inference mode can zero them.
+            with torch.inference_mode(False):
+                self._layer_states = self._allocate_states()
         return [
             s if isinstance(s, GatedDeltaNetState) else AttentionState(*s, step.positions[0])
             for s in self._layer_states

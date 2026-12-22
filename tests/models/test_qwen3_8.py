@@ -232,9 +232,11 @@ def test_a_request_starts_from_cleared_states(checkpoint):
 @pytest.mark.sm90
 def test_the_decoder_runs_over_the_states_its_caller_passes(checkpoint):
     """Two requests interleaved over a caller's pools, in GDN slots 2 and 0 and on KV pages 3
-    and 1, the second starting with one token, take the hidden states, bitwise, of each request
-    run alone; the slots and pages no request uses stay zero, and the model allocates no states
-    of its own. A call that is not a decode step refuses two requests before it writes a state."""
+    and 1, the second starting with one token, take the hidden states of each request run
+    alone, bitwise, and a decode step of both takes them within rounding; the slots and pages
+    no request uses stay zero, and the model allocates no states of its own. A call that is not
+    a decode step refuses two requests before it writes a state. A model resets after a
+    forward."""
     alone, shared = (
         Qwen3_8ForCausalLM.from_pretrained(
             checkpoint, device=run_device(), max_seq_len=64, cuda_graph=False
@@ -276,7 +278,7 @@ def test_the_decoder_runs_over_the_states_its_caller_passes(checkpoint):
         return out
 
     g = torch.Generator().manual_seed(5)
-    ids = torch.randint(0, cfg.vocab_size, (2, 10), generator=g).to(device)
+    ids = torch.randint(0, cfg.vocab_size, (2, 11), generator=g).to(device)
     requests = {0: (2, 3, [8, 1, 1]), 1: (0, 1, [1, 1, 1])}
     starts = {0: 0, 1: 0}
     ours = {0: [], 1: []}
@@ -290,17 +292,34 @@ def test_the_decoder_runs_over_the_states_its_caller_passes(checkpoint):
             shared._hidden_states(ids[r, start : start + n], step, states(step, [slot], [page]))
         )
         starts[r] += n
+    both = Step(
+        positions=torch.tensor([[starts[0], starts[1]]] * 3, device=device),
+        cu_seqlens=torch.tensor([0, 1, 2], dtype=torch.int32, device=device),
+        cache_seqlens=torch.tensor(
+            [starts[0] + 1, starts[1] + 1], dtype=torch.int32, device=device
+        ),
+        decode=True,
+        cos_sin=shared._cos_sin,
+    )
+    tokens = torch.stack([ids[0, starts[0]], ids[1, starts[1]]])
+    batched = shared._hidden_states(tokens, both, states(both, [2, 0], [3, 1]))
+    alone(ids[:1, :2], 0)
     for r in requests:
         alone.reset()
         start = 0
-        for expected_rows in ours[r]:
+        for expected_rows in [*ours[r], batched[r : r + 1]]:
             n = expected_rows.shape[0]
             step = Step.build(start, n, alone._cos_sin)
             rows = alone._hidden_states(
                 ids[r, start : start + n], step, alone._request_states(step)
             )
-            assert torch.equal(rows, expected_rows)
             start += n
+            if start < starts[r] + 1:
+                assert torch.equal(rows, expected_rows)
+            else:
+                # Two requests run other GEMM and attention kernels than one.
+                error = (rows.float() - expected_rows.float()).norm() / rows.float().norm()
+                assert error < 2e-2, f"request {r}: relative L2 error {error.item():.3g}"
     assert shared._layer_states is None and shared._gdn_pools == ()
     assert torch.count_nonzero(conv_pool[:, 1]) == torch.count_nonzero(state_pool[:, 1]) == 0
     for k_cache, v_cache in caches.values():

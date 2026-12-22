@@ -69,7 +69,7 @@ fallback.
 request at a time on one device. It ships in the package.
 
 - A model calls public ops only; between calls it uses tensor primitives. A computation no op serves becomes a new op, not a helper under `src/`.
-- A decoder layer takes the request state it reads and writes, such as the KV cache, from its caller; standing alone, the model is that caller.
+- A shared decoder layer (`tileops.models._components`) takes the request state it reads and writes, such as the KV cache, from its caller; standing alone, the model is that caller.
 - Nothing else under `src/`, no reference, no op test and no benchmark depends on a model.
 - A model package imports no other model package, only its own modules and the shared ones, so each model can be released alone. A computation two model packages compose moves into a shared module named by what it computes. Its reference and its tests follow the same rule.
 - A model is tested against its authors' code, which [`workloads/models/`](../../workloads/models/) runs without any TileOPs kernel.
