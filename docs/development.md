@@ -41,6 +41,17 @@ python -m pytest -q tests -m smoke
 
 Tags follow `cuda<major.minor>-torch<major.minor>-tilelang<version>`, where `<version>` is the release [Prerequisites](../README.md#installation) names; pull that one rather than a floating tag. CI runs on the same software stack.
 
+## SGLang dev image
+
+For work on SGLang, the dev image tagged with an `sglang<version>-` prefix carries SGLang 1.0.1, PyTorch 2.15, TileLang 0.1.16 and TileOPs installed editable at `/workspace/TileOPs`:
+
+```bash
+docker run --rm -it --gpus all -v "$(pwd)":/workspace/TileOPs \
+  ghcr.io/tile-ai/tileops-dev:sglang1.0.1-cuda13.2-torch2.15-tilelang0.1.16
+```
+
+`.github/sglang/Dockerfile` builds it: `docker build -f .github/sglang/Dockerfile --build-arg TILEOPS_REF=<commit> .github/sglang`.
+
 ## Tests
 
 Tests are tiered by marker. Pick the tier by how much you need to cover, not by how long you can wait:
