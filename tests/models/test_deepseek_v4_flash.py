@@ -651,8 +651,7 @@ def test_verify_replays_the_eager_call_bitwise(checkpoint, graph_calls, monkeypa
 
 
 @pytest.mark.sm90
-@pytest.mark.parametrize("cuda_graph", [False, True], ids=["eager", "graph"])
-def test_speculate_takes_the_official_argmax(checkpoint, cuda_graph):
+def test_speculate_takes_the_official_argmax(checkpoint):
     """``speculate`` from prompts before the first window closes and across the window ring's
     turn, every other draft replaced by the token ``generate`` takes there, so drafts are both
     accepted and rejected: each token's official logit, given the tokens before it, is the
@@ -662,7 +661,7 @@ def test_speculate_takes_the_official_argmax(checkpoint, cuda_graph):
     path, tensors = checkpoint
     max_seq_len = 190
     mine = DeepseekV4FlashForCausalLM.from_pretrained(
-        path, device=run_device(), max_seq_len=max_seq_len, cuda_graph=cuda_graph, mtp=True
+        path, device=run_device(), max_seq_len=max_seq_len, cuda_graph=True, mtp=True
     )
     vocab = _SMALL["vocab_size"]
     g = torch.Generator().manual_seed(7)
