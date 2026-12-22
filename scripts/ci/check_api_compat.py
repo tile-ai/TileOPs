@@ -93,13 +93,12 @@ def _class_members(path: str, cls: type, skip: tuple = ()) -> dict:
 
 
 def _model_modules() -> tuple[str, ...]:
-    """The public model subpackages; none in a release before `tileops.models`."""
     try:
         import tileops.models as models
     except ModuleNotFoundError as error:
         if error.name != "tileops.models":
             raise
-        return ()
+        return ()  # Older releases have no tileops.models.
     return tuple(
         f"tileops.models.{m.name}"
         for m in pkgutil.iter_modules(models.__path__)

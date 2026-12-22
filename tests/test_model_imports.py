@@ -1,10 +1,4 @@
-"""The import directions between the package, its models and the repo.
-
-``src/tileops`` outside ``tileops.models`` depends on no model or checkpoint package; a model
-reaches no private ``tileops`` module outside the models and no checkpoint package but
-``safetensors``; a model's reference imports no ``tileops``; references, op tests and benchmarks
-do not depend on a model. A model package, its reference and its tests import no other model's
-code, only the shared modules, so each model can be released alone. Whether a model computes only
+"""Import boundaries between the package, its models and the repo. Whether a model computes only
 through ops is a review question, not an import one.
 """
 
@@ -40,7 +34,7 @@ def _dotted(node: ast.AST) -> str | None:
 def _imports(root: Path, skip: Path | None = None) -> list[tuple[str, str]]:
     """``(location, module)`` for every import in the Python files under ``root``, a relative one
     with its leading dots, and for every ``tileops.<...>`` attribute chain, which reaches a module
-    as an import does. Files under ``skip`` are left out."""
+    as an import does."""
     found = []
     for path in sorted(root.rglob("*.py")):
         if skip is not None and path.is_relative_to(skip):
