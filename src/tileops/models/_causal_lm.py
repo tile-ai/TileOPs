@@ -350,6 +350,7 @@ class CausalLM(abc.ABC):
                 draft = self._choose(self.draft(after, drafted_from))
                 ids = torch.cat([ids, draft.view(1, 1)], 1)
             preds = self._choose(self.verify(ids, pos))
+            # One host read a step: the decoder's choices and the draft they verify.
             choices = torch.cat([preds, ids[0, 1:]]).tolist()
             n = 2 if len(choices) == 3 and choices[0] == choices[2] else 1
             accepted += n - 1

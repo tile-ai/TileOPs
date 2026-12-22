@@ -440,22 +440,26 @@ def test_a_call_after_position_0_runs_up_to_two_tokens(checkpoint):
     mine(ids[:, 5:7], 5)
 
 
+def _check_same_caches(layers: list, refs: list) -> None:
+    """Assert ``layers`` hold the KV and indexer caches of ``refs`` bitwise."""
+    for i, (mine, ref) in enumerate(zip(layers, refs, strict=True)):
+        assert torch.equal(mine.attn.kv_cache, ref.attn.kv_cache), f"layer {i} KV cache"
+        if ref.attn.indexer is not None:
+            for name in ("cache", "cache_scale"):
+                state = getattr(mine.attn.indexer, name), getattr(ref.attn.indexer, name)
+                assert torch.equal(*state), f"layer {i} indexer {name}"
+
+
 @pytest.mark.sm90
-@pytest.mark.parametrize(
-    ("delayed", "mtp"),
-    [(False, False), (True, False), (False, True)],
-    ids=["in-order", "late-side", "mtp"],
-)
+@pytest.mark.parametrize("delayed", [False, True], ids=["in-order", "late-side"])
 def test_decode_replays_the_eager_step_bitwise_in_every_phase(
-    checkpoint, graph_calls, monkeypatch, delayed, mtp
+    checkpoint, graph_calls, monkeypatch, delayed
 ):
     """Decode steps replayed from CUDA graphs return the eager step's logits bitwise and leave
     the same KV and indexer caches, over two requests: the first, from a one-token prompt, takes
     each of the four phases at least twice; the second replays the graphs the first captured.
     An indexer top-k of 8 lets its scores reach the logits. Delayed side-stream blocks change
-    no result, so the current stream waits for each block it reads. With the MTP layer, the
-    replayed steps also keep the streams it reads: the draft after every call, replayed from
-    one graph after a decode step, equals the eager model's bitwise."""
+    no result, so the current stream waits for each block it reads."""
     if delayed:
         # The longest stretch runs from the attention's first fork, through both query
         # projections and the indexer's selection, to its last joins.
@@ -464,7 +468,7 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     eager, graph = (
         DeepseekV4FlashForCausalLM(
-            config, device=run_device(), max_seq_len=264, cuda_graph=cuda_graph, mtp=mtp
+            config, device=run_device(), max_seq_len=264, cuda_graph=cuda_graph
         )
         for cuda_graph in (False, True)
     )
@@ -479,24 +483,11 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
             n = prompt_len if pos == 0 else 1
             tokens = ids[:, pos : pos + n]
             logits[pos] = eager(tokens, pos), graph(tokens, pos)
-            if mtp:
-                after = ids[:, pos + 1 : pos + n + 1]
-                expected, actual = eager.draft(after, pos), graph.draft(after, pos)
-                assert torch.equal(actual, expected), f"draft after the call at {pos}"
         for pos, (expected, actual) in logits.items():
             assert torch.equal(actual, expected), f"request of {prompt_len}, position {pos}"
-        for i, (mine, ref) in enumerate(zip(graph.layers, eager.layers, strict=True)):
-            assert torch.equal(mine.attn.kv_cache, ref.attn.kv_cache), f"layer {i} KV cache"
-            if ref.attn.indexer is not None:
-                for name in ("cache", "cache_scale"):
-                    state = getattr(mine.attn.indexer, name), getattr(ref.attn.indexer, name)
-                    assert torch.equal(*state), f"layer {i} indexer {name}"
+        _check_same_caches(graph.layers, eager.layers)
     decode_steps = sum(end - prompt_len for prompt_len, end in requests)
-    drafts = 1 if mtp else 0
-    assert graph_calls == {
-        "capture_end": 4 + drafts,
-        "replay": decode_steps - 4 + drafts * (decode_steps - 1),
-    }
+    assert graph_calls == {"capture_end": 4, "replay": decode_steps - 4}
 
 
 @pytest.mark.parametrize("moved", [False, True], ids=["built", "moved"])
@@ -538,7 +529,15 @@ def test_decode_queries_see_exactly_their_window(moved):
             assert ring == list(range(max(0, pos - win + 1), pos)), f"ring before {pos}"
 
 
-_VERIFIED = ((1, "drrarraadarada"), (120, "aaarrarada"), (254, "a"), (255, "a"))
+_VERIFIED = (
+    (1, "drrarraadarada"),
+    (120, "aaarrarada"),
+    (254, "a"),
+    (255, "a"),
+    (3, "ddddd"),
+    (127, "d"),
+    (255, "d"),
+)
 
 
 def _verified_calls(ids: torch.Tensor, prompt_len: int, calls: str, junk: int = 1):
@@ -550,7 +549,8 @@ def _verified_calls(ids: torch.Tensor, prompt_len: int, calls: str, junk: int = 
     ``junk``, and "d" is a decode step of one token. Windows of four close at every fourth
     position, of 128 at the 128th: ``_VERIFIED`` accepts and rejects drafts closing either
     window at their first or second token, drafts whose queries see the first ratio-4 entry
-    apart and drafts across the window ring's turn."""
+    apart and drafts across the window ring's turn, and closes either window in two decode
+    steps of one token."""
     pos = prompt_len
     for call in calls:
         if call == "d":
@@ -591,14 +591,6 @@ def test_verify_gives_the_official_logits_at_the_accepted_tokens(checkpoint):
                     )
             _check_decode_state(mine.layers[0], refs[0].layers[0], start + kept)
     check_within_rounding(*logits, "logits of the accepted tokens")
-
-
-def _decode_phase(start: int, n: int) -> tuple:
-    """The host branches a decode step of ``n`` tokens at ``start`` takes in ``_SMALL``'s
-    layers: which of its tokens closes a window of 4 and of 128, if any, and whether the
-    ratio-4 indexer holds an entry."""
-    closing = (next((i for i in range(n) if (start + i + 1) % r == 0), None) for r in (4, 128))
-    return (*closing, start + n >= 4)
 
 
 @pytest.mark.sm90
@@ -644,16 +636,14 @@ def test_verify_replays_the_eager_call_bitwise(checkpoint, graph_calls, monkeypa
                 assert torch.equal(draft, drafts[0]), f"other drafts, draft at {start}"
             else:
                 other.draft(ids[:, start + 1 : start + n + 1], start)
-            phases += [("call", n, _decode_phase(start, n)), ("draft", kept)]
+            # Which token closes a window of 4 and of 128, if any, and whether the ratio-4
+            # indexer holds an entry.
+            closing = (
+                next((i for i in range(n) if (start + i + 1) % r == 0), None) for r in (4, 128)
+            )
+            phases += [("call", n, *closing, start + n >= 4), ("draft", kept)]
     for model in (graph, other):
-        for i, (mine, ref) in enumerate(
-            zip(model.layers + [model.mtp.block], eager.layers + [eager.mtp.block], strict=True)
-        ):
-            assert torch.equal(mine.attn.kv_cache, ref.attn.kv_cache), f"layer {i} KV cache"
-            if ref.attn.indexer is not None:
-                for name in ("cache", "cache_scale"):
-                    state = getattr(mine.attn.indexer, name), getattr(ref.attn.indexer, name)
-                    assert torch.equal(*state), f"layer {i} indexer {name}"
+        _check_same_caches(model.layers + [model.mtp.block], eager.layers + [eager.mtp.block])
     assert graph_calls == {
         "capture_end": len(set(phases)),
         "replay": len(phases) - len(set(phases)),
