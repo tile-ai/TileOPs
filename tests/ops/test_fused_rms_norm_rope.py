@@ -26,7 +26,7 @@ _QUANT = {"quant_group_size": 64, "quant_eps": 1e-4}
         ),
         pytest.param(
             FusedRMSNormRoPEWorkload(1, 64, 512, 32, 4096, 100, has_weight=False),
-            marks=_SMOKE,
+            marks=_FULL,
             id="queries-decode",
         ),
         pytest.param(

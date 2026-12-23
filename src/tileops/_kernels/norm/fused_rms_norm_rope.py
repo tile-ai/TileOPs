@@ -6,8 +6,6 @@ each stage rounds to bfloat16 before the next, as the separate ops' stores do: t
 ``RoPECosSinKernel``'s compiled code evaluates it, then ``FP8QuantKernel``'s power-of-two scales.
 """
 
-import operator
-
 import tilelang
 import tilelang.language as T
 import torch
@@ -16,7 +14,12 @@ from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import SM_RESIDENT_BLOCKS, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm.call_spec import FusedRMSNormRoPECall, FusedRMSNormRoPEFwdInterface
-from tileops._kernels.norm.rms_norm import _warp_row_shape, scaled_element, widened_square
+from tileops._kernels.norm.rms_norm import (
+    _warp_row_shape,
+    load_warp_rows,
+    normalize_warp_rows,
+    store_warp_rows,
+)
 from tileops._kernels.quantization.group_quant import exponent_scale, ue8m0_scale_exponent
 from tileops._kernels.rope_positions import rotate_adjacent_pair
 from tileops._kernels.streaming_load import load16
@@ -35,7 +38,7 @@ def _fused_rms_norm_rope_kernel(
     columns before the trailing ``2 * rotary_half`` are fake-quantized ``group`` at a time where
     ``group`` is positive. The rotated vectors, from ``rope_vector`` on, lie in the lanes' last
     step."""
-    lanes, per_lane, rows = _warp_row_shape(dim, torch.bfloat16.itemsize)
+    shape = lanes, per_lane, rows = _warp_row_shape(dim, torch.bfloat16.itemsize)
     held_n = per_lane * _VEC
     rope_vector = (dim - 2 * rotary_half) // _VEC
     last = per_lane - 1
@@ -85,17 +88,9 @@ def _fused_rms_norm_rope_kernel(
                 c = T.alloc_local((rows * _VEC // 2,), "float32")
                 sn = T.alloc_local((rows * _VEC // 2,), "float32")
                 rotates = last * lanes + lane >= rope_vector
-                for r in T.unroll(rows):
-                    for k in T.unroll(per_lane):
-                        load16(
-                            held,
-                            r * held_n + k * _VEC,
-                            x,
-                            (T.min(first + r * groups, total - 1), (k * lanes + lane) * _VEC),
-                        )
-                if has_weight:
-                    for k in T.unroll(per_lane):
-                        load16(scale, k * _VEC, weight, (k * lanes + lane) * _VEC)
+                load_warp_rows(
+                    held, scale, x, weight, first, groups, total, lane, shape, _VEC, has_weight
+                )
                 if rotates:
                     for r in T.unroll(rows):
                         token = (first + r * groups) // heads
@@ -103,22 +98,9 @@ def _fused_rms_norm_rope_kernel(
                         col = (last * lanes + lane - rope_vector) * (_VEC // 2)
                         load16(c, r * (_VEC // 2), cos, (at, col))
                         load16(sn, r * (_VEC // 2), sin, (at, col))
-                for r in T.unroll(rows):
-                    part[r] = T.cast(0.0, "float32")
-                    for p in T.unroll(held_n // 2):
-                        part[r] += widened_square(held, r * held_n // 2 + p, 0, "bfloat16")
-                        part[r] += widened_square(held, r * held_n // 2 + p, 1, "bfloat16")
-                warp_reduce(part, operator.add, rows, lanes=lanes)
-                for r in T.unroll(rows):
-                    part[r] = T.rsqrt(part[r] / float(dim) + eps)
-                    for p in T.unroll(held_n // 2):
-                        q = r * held_n // 2 + p
-                        out[q * 2] = scaled_element(
-                            held, q, 0, part[r], scale, p, "bfloat16", has_weight
-                        )
-                        out[q * 2 + 1] = scaled_element(
-                            held, q, 1, part[r], scale, p, "bfloat16", has_weight
-                        )
+                normalize_warp_rows(
+                    held, scale, out, part, shape, _VEC, dim, eps, "bfloat16", has_weight
+                )
                 if rotates:
                     for r in T.unroll(rows):
                         for p in T.unroll(_VEC // 2):
@@ -130,13 +112,7 @@ def _fused_rms_norm_rope_kernel(
                             )
                 if group:
                     fake_quant(out, amax, lane)
-                for r in T.unroll(rows):
-                    if first + r * groups < total:
-                        for k in T.unroll(per_lane):
-                            for v in T.vectorized(_VEC):
-                                y[first + r * groups, (k * lanes + lane) * _VEC + v] = out[
-                                    r * held_n + k * _VEC + v
-                                ]
+                store_warp_rows(y, out, first, groups, total, lane, shape, _VEC)
 
         return main
 

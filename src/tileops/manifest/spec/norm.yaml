@@ -471,6 +471,7 @@ FusedRMSNormRoPEFwdOp:
   - {S: 4096, H: 64, D: 512, P: 32768, Rh: 32, weight: null, label: dsv4-flash-q-4k}
   - {S: 1, H: 1, D: 512, P: 32768, Rh: 32, some: [weight], quant_group_size: 64, quant_eps: 1.0e-4, label: dsv4-flash-kv-decode}
   - {S: 512, H: 1, D: 512, P: 32768, Rh: 32, some: [weight], quant_group_size: 64, quant_eps: 1.0e-4, label: dsv4-flash-kv-512}
+  - {S: 3001, H: 1, D: 512, P: 32768, Rh: 32, some: [weight], quant_group_size: 64, quant_eps: 1.0e-4, label: dsv4-flash-kv-3001}
   - {S: 4096, H: 1, D: 512, P: 32768, Rh: 32, some: [weight], quant_group_size: 64, quant_eps: 1.0e-4, label: dsv4-flash-kv-4k}
   roofline:
     func: "tileops._perf.formulas.fused_rms_norm_rope_roofline"

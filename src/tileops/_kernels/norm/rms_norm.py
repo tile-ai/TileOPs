@@ -40,8 +40,11 @@ __all__ = [
     "RMSNormKernel",
     "RMSNormPairedKernel",
     "RMSNormTwoPassKernel",
+    "load_warp_rows",
+    "normalize_warp_rows",
     "paired_width",
     "scaled_element",
+    "store_warp_rows",
     "widened_square",
 ]
 
@@ -292,6 +295,65 @@ def _two_pass_row(M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tre
     return main
 
 
+@T.macro
+def load_warp_rows(held, scale, x, weight, first, step, total, lane, shape, vec, has_weight):
+    """Read a lane's vectors of rows ``first``, ``first + step``, ... of *x*, as many as *shape*,
+    :func:`_warp_row_shape`'s, holds, to *held*, and those of *weight* to *scale*. A row past the
+    last of *total* reads the last."""
+    lanes, per_lane, rows = shape
+    for r in T.unroll(rows):
+        for k in T.unroll(per_lane):
+            load16(
+                held,
+                (r * per_lane + k) * vec,
+                x,
+                (T.min(first + r * step, total - 1), (k * lanes + lane) * vec),
+            )
+    if has_weight:
+        for k in T.unroll(per_lane):
+            load16(scale, k * vec, weight, (k * lanes + lane) * vec)
+
+
+@T.macro
+def normalize_warp_rows(
+    held, scale, out, part, shape, vec, n, eps, dtype, has_weight, zero_centered=False
+):
+    """RMS-normalize the rows of *n* that *held* holds to *out*, each value rounded to *dtype*,
+    *part* taking their sums of squares."""
+    lanes, per_lane, rows = shape
+    pairs = per_lane * vec // 2
+    for r in T.unroll(rows):
+        part[r] = T.cast(0.0, "float32")
+        for p in T.unroll(pairs):
+            part[r] += widened_square(held, r * pairs + p, 0, dtype)
+            part[r] += widened_square(held, r * pairs + p, 1, dtype)
+    # The rows' shuffles interleave, so one row's latency hides behind the next's.
+    warp_reduce(part, operator.add, rows, lanes=lanes)
+    for r in T.unroll(rows):
+        part[r] = T.rsqrt(part[r] / float(n) + eps)
+        for p in T.unroll(pairs):
+            q = r * pairs + p
+            out[q * 2] = scaled_element(
+                held, q, 0, part[r], scale, p, dtype, has_weight, zero_centered
+            )
+            out[q * 2 + 1] = scaled_element(
+                held, q, 1, part[r], scale, p, dtype, has_weight, zero_centered
+            )
+
+
+@T.macro
+def store_warp_rows(y, out, first, step, total, lane, shape, vec):
+    """Write the rows :func:`load_warp_rows` read from *out* to *y*, none past the last."""
+    lanes, per_lane, rows = shape
+    for r in T.unroll(rows):
+        if first + r * step < total:
+            for k in T.unroll(per_lane):
+                for c in T.vectorized(vec):
+                    y[first + r * step, (k * lanes + lane) * vec + c] = out[
+                        (r * per_lane + k) * vec + c
+                    ]
+
+
 def _warp_rows(M, N, eps, dtype, has_weight, lanes, per_lane, warps, rows, zero_centered):
     """Rows of ``lanes * per_lane`` vectors, ``lanes`` adjacent lanes of a warp a row, ``rows``
     rows a lane group.
@@ -303,6 +365,7 @@ def _warp_rows(M, N, eps, dtype, has_weight, lanes, per_lane, warps, rows, zero_
     groups apart, and the group's lanes fold each row's sum of squares by shuffles: no shared
     memory, no barrier. A lane past the last row reads the last row and stores nothing.
     """
+    shape = lanes, per_lane, rows
     vec = N // (lanes * per_lane)
     held_n = per_lane * vec
     groups = WARP_LANES // lanes * warps
@@ -321,42 +384,11 @@ def _warp_rows(M, N, eps, dtype, has_weight, lanes, per_lane, warps, rows, zero_
             scale = T.alloc_local((held_n,), dtype)
             out = T.alloc_local((rows * held_n,), dtype)
             part = T.alloc_local((rows,), "float32")
-            for r in T.unroll(rows):
-                for k in T.unroll(per_lane):
-                    load16(
-                        held,
-                        r * held_n + k * vec,
-                        x,
-                        (T.min(first + r * groups, M - 1), (k * lanes + lane) * vec),
-                    )
-            if has_weight:
-                for k in T.unroll(per_lane):
-                    for c in T.vectorized(vec):
-                        scale[k * vec + c] = weight[(k * lanes + lane) * vec + c]
-            for r in T.unroll(rows):
-                part[r] = T.cast(0.0, "float32")
-                for p in T.unroll(held_n // 2):
-                    part[r] += widened_square(held, r * held_n // 2 + p, 0, dtype)
-                    part[r] += widened_square(held, r * held_n // 2 + p, 1, dtype)
-            # The rows' shuffles interleave, so one row's latency hides behind the next's.
-            warp_reduce(part, operator.add, rows, lanes=lanes)
-            for r in T.unroll(rows):
-                part[r] = T.rsqrt(part[r] / float(N) + eps)
-                for p in T.unroll(held_n // 2):
-                    q = r * held_n // 2 + p
-                    out[q * 2] = scaled_element(
-                        held, q, 0, part[r], scale, p, dtype, has_weight, zero_centered
-                    )
-                    out[q * 2 + 1] = scaled_element(
-                        held, q, 1, part[r], scale, p, dtype, has_weight, zero_centered
-                    )
-            for r in T.unroll(rows):
-                if first + r * groups < M:
-                    for k in T.unroll(per_lane):
-                        for c in T.vectorized(vec):
-                            y[first + r * groups, (k * lanes + lane) * vec + c] = out[
-                                r * held_n + k * vec + c
-                            ]
+            load_warp_rows(held, scale, x, weight, first, groups, M, lane, shape, vec, has_weight)
+            normalize_warp_rows(
+                held, scale, out, part, shape, vec, N, eps, dtype, has_weight, zero_centered
+            )
+            store_warp_rows(y, out, first, groups, M, lane, shape, vec)
 
     return main
 
