@@ -41,6 +41,7 @@ def _check_server_args(args) -> None:
         "the radix cache": not args.disable_radix_cache,
         "unified memory": args.enable_unified_memory,
         "multi-item scoring": args.enable_mis,
+        "speculative decoding": args.speculative_algorithm is not None,
         "an embedding server": args.is_embedding,
         f"model overrides {sorted(set(overrides) - {'language_model_only'})}": bool(
             set(overrides) - {"language_model_only"}

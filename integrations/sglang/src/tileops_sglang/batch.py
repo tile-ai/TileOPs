@@ -24,7 +24,7 @@ def hybrid_step(
     mode = batch.forward_mode
     # Not is_extend(), which also takes speculative verification and diffusion steps.
     if mode not in (ForwardMode.EXTEND, ForwardMode.DECODE):
-        raise ValueError(f"tileops-sglang runs extend and decode batches, not {mode}")
+        raise ValueError(f"tileops-sglang runs extend and decode batches, not {mode.name}")
     if batch.bidir_blocks is not None:
         raise ValueError("tileops-sglang computes causal attention only")
     decode = mode == ForwardMode.DECODE

@@ -9,7 +9,7 @@ text only) through the `sglang.srt.plugins` entry point. Set `SGLANG_PLUGINS` to
 
 Supported: one GPU (TP=1), one request at a time, bfloat16 weights and KV cache, page size 1, no
 CUDA graph, no radix cache, causal text generation from token ids. The model refuses other
-server settings at startup; a request with input embeddings stops the server.
+server settings at startup, and requests with input embeddings or a bidirectional prefix.
 
 ```
 sglang serve --model-path <Qwen3.8-27B> --json-model-override-args '{"language_model_only": true}' \

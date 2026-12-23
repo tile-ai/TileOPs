@@ -7,6 +7,7 @@ import sglang
 from sglang.srt.models.registry import ModelRegistry
 
 import tileops_sglang
+from tileops_sglang import _refuse_request
 from tileops_sglang.models.qwen3_5 import Qwen3_5ForConditionalGeneration, _check_server_args
 
 
@@ -35,6 +36,7 @@ _SERVED = {
     "enable_unified_memory": False,
     "enable_mis": False,
     "is_embedding": False,
+    "speculative_algorithm": None,
     "json_model_override_args": '{"language_model_only": true}',
 }
 
@@ -43,10 +45,15 @@ _SERVED = {
     "change, named",
     [
         ({"tp_size": 2}, "tp_size"),
+        ({"pp_size": 2}, "pp_size"),
+        ({"page_size": 64}, "page_size"),
         ({"disable_decode_cuda_graph": False}, "CUDA graph"),
         ({"disable_radix_cache": False}, "radix cache"),
         ({"enable_unified_memory": True}, "unified memory"),
         ({"max_running_requests": 2}, "max_running_requests"),
+        ({"enable_mis": True}, "multi-item scoring"),
+        ({"is_embedding": True}, "embedding server"),
+        ({"speculative_algorithm": "NGRAM"}, "speculative decoding"),
         ({"json_model_override_args": '{"rms_norm_eps": 1e-5}'}, "rms_norm_eps"),
     ],
 )
@@ -54,3 +61,22 @@ def test_a_setting_the_model_would_compute_wrongly_under_is_refused(change, name
     _check_server_args(SimpleNamespace(**_SERVED))
     with pytest.raises(ValueError, match=named):
         _check_server_args(SimpleNamespace(**{**_SERVED, **change}))
+
+
+def _manager(architecture):
+    return SimpleNamespace(
+        model_config=SimpleNamespace(hf_config=SimpleNamespace(architectures=[architecture]))
+    )
+
+
+@pytest.mark.parametrize(
+    "request_, named",
+    [({"input_embeds": [[0.0]]}, "input embeddings"), ({"bidir_prefix_len": 4}, "causal")],
+)
+def test_a_request_the_model_would_compute_wrongly_is_refused(request_, named):
+    plain = {"input_embeds": None, "bidir_prefix_len": None}
+    served = _manager("Qwen3_5ForConditionalGeneration")
+    _refuse_request(served, SimpleNamespace(**plain), [1])
+    _refuse_request(_manager("LlamaForCausalLM"), SimpleNamespace(**{**plain, **request_}), [1])
+    with pytest.raises(ValueError, match=named):
+        _refuse_request(served, SimpleNamespace(**{**plain, **request_}), [1])
