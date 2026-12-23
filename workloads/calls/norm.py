@@ -4,6 +4,7 @@ from workloads.norm import (
     BatchNormBwdCall,
     FusedAddRMSNormPerTokenQuantCall,
     FusedQKNormRoPECall,
+    FusedRMSNormRoPECall,
     NormCall,
     RMSNormGatedCall,
     RunningStatsCall,
@@ -26,6 +27,7 @@ WORKLOADS = {
     "BatchNormBwdOp": BatchNormBwdCall,
     "InstanceNormFwdOp": RunningStatsCall,
     "FusedQKNormRoPEFwdOp": FusedQKNormRoPECall,
+    "FusedRMSNormRoPEFwdOp": FusedRMSNormRoPECall,
     "FusedAddRMSNormPerTokenQuantFwdOp": FusedAddRMSNormPerTokenQuantCall,
     "RMSNormGatedFwdOp": RMSNormGatedCall,
 }

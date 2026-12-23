@@ -1,5 +1,6 @@
 """Workload definitions for the normalization op family."""
 
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -7,8 +8,16 @@ import torch
 import torch.nn.functional as F
 
 from workloads.device import run_device
-from workloads.numerics import Custom, Exact, NegativeControl, compare_outputs
-from workloads.rope import rotate_pairs
+from workloads.numerics import (
+    Custom,
+    Exact,
+    NegativeControl,
+    compare_outputs,
+    magnitude_step,
+    zeroed_input,
+)
+from workloads.quantization.fp8_quant import fp8_quant_per_group
+from workloads.rope import rotate_pairs, rotate_trailing_pairs
 from workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
 
 
@@ -1021,6 +1030,124 @@ class FusedAddRMSNormPerTokenQuantCall(CallWorkload, FusedAddRMSNormPerTokenQuan
             p["eps"],
             p["scale_ub"],
         )
+
+
+def _rotate_and_quantize(rows, cos, sin, seqlen_offsets, group_size, floor):
+    """The normalized bfloat16 *rows* with their trailing columns rotated and, with *group_size*,
+    the columns before them fake-quantized per group under power-of-two scales."""
+    out = rotate_trailing_pairs(rows, cos, sin, seqlen_offsets)
+    if group_size is not None:
+        head = out[..., : out.shape[-1] - 2 * cos.shape[1]]
+        fp8_quant_per_group(head, group_size, floor, True, torch.float32, True)
+    return out
+
+
+def fused_rms_norm_rope(
+    x, weight, cos, sin, seqlen_offsets, eps=1e-6, quant_group_size=None, quant_eps=1e-10
+):
+    """``FusedRMSNormRoPEFwdOp``'s reference: torch's RMSNorm of each row in float32, rounded to
+    bfloat16, then :func:`_rotate_and_quantize`."""
+    wide = None if weight is None else weight.float()
+    rows = F.rms_norm(x.float(), x.shape[-1:], wide, eps).to(x.dtype)
+    return _rotate_and_quantize(rows, cos, sin, seqlen_offsets, quant_group_size, quant_eps)
+
+
+def fused_rms_norm_rope_verification(
+    x, weight, cos, sin, seqlen_offsets, eps=1e-6, quant_group_size=None, quant_eps=1e-10
+):
+    """Each value equals the reference's computed from its normalized bfloat16 rows, or from
+    those rows with their even columns, their odd columns or both one bfloat16 step larger or
+    smaller in magnitude.
+
+    The kernel's float32 sum runs in another order and its reciprocal root is approximate, so a
+    normalized value may round to its bfloat16 neighbour, either value of a rotated pair apart
+    from the other.
+    """
+    wide = None if weight is None else weight.float()
+    rows = F.rms_norm(x.float(), x.shape[-1:], wide, eps).to(x.dtype)
+    candidates = []
+    for even, odd in itertools.product((0, 1, -1), repeat=2):
+        stepped = rows.clone()
+        for first, step in ((0, even), (1, odd)):
+            if step:
+                stepped[..., first::2] = magnitude_step(rows[..., first::2].contiguous(), step)
+        candidates.append(
+            _rotate_and_quantize(stepped, cos, sin, seqlen_offsets, quant_group_size, quant_eps)
+        )
+
+    def validate(got, expected) -> None:
+        matched = torch.zeros_like(got, dtype=torch.bool)
+        for candidate in candidates:
+            matched |= got == candidate
+        assert bool(matched.all()), (
+            f"{int((~matched).sum())} of {got.numel()} values match no rounding of the "
+            "reference's normalized rows"
+        )
+
+    return Custom(
+        validate,
+        "values as the reference's from its normalized rows or their bfloat16 neighbours",
+        controls=(zeroed_input(0, "x-zeroed"),) if x.numel() else (),
+    )
+
+
+class FusedRMSNormRoPEWorkload(WorkloadBase):
+    """``seqlen`` tokens of ``heads`` rows of ``dim``, normal draws times ``magnitude``, a weight
+    in ``[0.5, 1.5)`` where ``has_weight``, and unit-norm tables of ``table`` rows of
+    ``rotary_half`` angles read from row ``offset``; ``params`` are the op's keywords."""
+
+    def __init__(
+        self,
+        seqlen,
+        heads,
+        dim,
+        rotary_half,
+        table,
+        offset=0,
+        has_weight=True,
+        magnitude=1.0,
+        **params,
+    ):
+        self.seqlen = seqlen
+        self.heads = heads
+        self.dim = dim
+        self.rotary_half = rotary_half
+        self.table = table
+        self.offset = offset
+        self.has_weight = has_weight
+        self.magnitude = magnitude
+        self.params = params
+
+    def gen_inputs(self):
+        device = run_device()
+        x = self.randn((self.seqlen, self.heads, self.dim), "x", torch.float32) * self.magnitude
+        weight = None
+        if self.has_weight:
+            weight = torch.rand(self.dim, device=device, generator=self.rng("w", device=device))
+            weight = (weight + 0.5).bfloat16()
+        angles = torch.rand(
+            self.table, self.rotary_half, device=device, generator=self.rng("angles", device=device)
+        )
+        angles = 2 * math.pi * angles
+        offsets = torch.tensor([self.offset], dtype=torch.int32, device=device)
+        return x.bfloat16(), weight, angles.cos(), angles.sin(), offsets
+
+    def ref_program(self, *inputs):
+        return fused_rms_norm_rope(*inputs, **self.params)
+
+    def verification(self, *inputs):
+        return fused_rms_norm_rope_verification(*inputs, **self.params)
+
+
+class FusedRMSNormRoPECall(CallWorkload):
+    """A manifest call of ``FusedRMSNormRoPEFwdOp`` checked against
+    :func:`fused_rms_norm_rope`."""
+
+    def ref_program(self, *inputs):
+        return fused_rms_norm_rope(*inputs, **self.call.params)
+
+    def verification(self, *inputs):
+        return fused_rms_norm_rope_verification(*inputs, **self.call.params)
 
 
 def rms_norm_gated(

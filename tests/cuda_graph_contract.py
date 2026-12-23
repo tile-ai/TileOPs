@@ -27,6 +27,7 @@ QUALIFIED_OPS = frozenset(
         "FusedAddRMSNormFwdOp",
         "FusedMoEExpertsFwdOp",
         "FusedQKNormRoPEFwdOp",
+        "FusedRMSNormRoPEFwdOp",
         "FusedTopKFwdOp",
         "GatedPoolCompressFwdOp",
         "GDNFwdOp",
