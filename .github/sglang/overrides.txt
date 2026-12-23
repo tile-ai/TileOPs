@@ -1,4 +1,0 @@
-# TileOPs requires a newer version than SGLang pins.
-tilelang==0.1.16
-# Keep SGLang's version over TileOPs' dev-group pin.
-transformers==5.19.0

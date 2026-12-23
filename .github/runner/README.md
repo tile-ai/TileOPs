@@ -26,10 +26,9 @@ The release tag prefixes it with `tileops<version>-tilefoundry<version>-`. The `
 builds only when the published tileops declares the tilelang and torch `constraints.txt` names;
 until then, skip its build, verify and push lines below.
 
-The SGLang dev image, built from `.github/sglang/Dockerfile`, goes to `tileops-dev` with the
+The [serving Dockerfile](../serving/Dockerfile) builds separate [SGLang](../../docs/development.md#sglang-dev-image)
+and [vLLM](../../docs/development.md#vllm-dev-image) images. The SGLang dev tag uses the
 prefix `sglang<version>-`, for example `sglang1.0.1-cuda13.2-torch2.15-tilelang0.1.16`.
-
-For the separate vLLM development and CI targets, see the [vLLM image instructions](../../docs/development.md#vllm-dev-image).
 
 ## Build and roll out
 
@@ -102,13 +101,15 @@ What the flags are for:
 
 ## Bump tilelang
 
-Change the `tilelang` pin in `pyproject.toml`, `constraints.txt` and `overrides.txt` together,
-regenerate the lock, and rebuild under a new tag. The constraints reach the first layer, so the
-whole image rebuilds. **Never edit the Dockerfile** for a bump. `overrides.txt` replaces vllm's
-older tilelang pin; drop its line once vllm pins the one `constraints.txt` names.
-
-Then update the tag in [`docs/development.md`](../../docs/development.md#dev-docker-image), the
-one place in the repo that names it.
+1. Update `tilelang` in `pyproject.toml`, `constraints.txt` and `.github/runner/overrides.txt`.
+   Drop the runner override when its vLLM version pins the same TileLang release.
+1. Regenerate `constraints-runner-lock.txt` and rebuild the runner under a new tag.
+   The constraints invalidate the first layer. The runner Dockerfile needs no edit.
+1. Rebuild the `sglang`, `vllm` and `vllm-ci` targets in the [serving Dockerfile](../serving/Dockerfile)
+   from the updated repository root. They generate their TileLang override from `pyproject.toml`.
+   Use a `TILEOPS_REF` with the same pin for both dev images.
+1. Update the image tags in [the development guide](../../docs/development.md#dev-docker-image)
+   and the examples above.
 
 ## Pinning
 
