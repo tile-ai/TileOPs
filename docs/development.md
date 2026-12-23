@@ -52,6 +52,17 @@ docker run --rm -it --gpus all -v "$(pwd)":/workspace/TileOPs \
 
 `.github/sglang/Dockerfile` builds it: `docker build -f .github/sglang/Dockerfile --build-arg TILEOPS_REF=<commit> .github/sglang`.
 
+## vLLM dev image
+
+For work on vLLM, `.github/vllm/Dockerfile` builds an image with vLLM 0.35.0, PyTorch 2.14, TileLang 0.1.16 and TileOPs installed editable at `/workspace/TileOPs`:
+
+```bash
+docker build -f .github/vllm/Dockerfile --build-arg TILEOPS_REF=<commit> -t tileops-vllm-dev .github/vllm
+docker run --rm -it --gpus all -v "$(pwd)":/workspace/TileOPs tileops-vllm-dev
+```
+
+Install packages in the SGLang and vLLM images with `uv pip install`: plain pip ignores `UV_OVERRIDE` and fails on the engine's older TileLang pin.
+
 ## Tests
 
 Tests are tiered by marker. Pick the tier by how much you need to cover, not by how long you can wait:

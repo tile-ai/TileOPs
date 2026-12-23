@@ -105,6 +105,9 @@ regenerate the lock, and rebuild under a new tag. The constraints reach the firs
 whole image rebuilds. **Never edit the Dockerfile** for a bump. `overrides.txt` replaces vllm's
 older tilelang pin; drop its line once vllm pins the one `constraints.txt` names.
 
+The SGLang and vLLM dev images pin tilelang on their own: update `overrides.txt` and the
+version check in `.github/sglang/Dockerfile` and `.github/vllm/Dockerfile`.
+
 Then update the tag in [`docs/development.md`](../../docs/development.md#dev-docker-image), the
 one place in the repo that names it.
 
