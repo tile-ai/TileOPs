@@ -6,11 +6,9 @@ _SGLANG_VERSION = "1.0.1"
 
 
 def register() -> None:
-    """Register this package's models over SGLang's own of the same architectures.
+    """Register this package's models over SGLang's own.
 
-    SGLang logs an ``Exception`` from a plugin and serves its own model, so an SGLang version
-    this package was not built against, or a model that fails to import, ends the process with
-    ``SystemExit`` instead.
+    Failures raise ``SystemExit``: on an ``Exception`` SGLang would serve its own model.
     """
     import sglang
 
@@ -33,8 +31,7 @@ def register() -> None:
 
 
 def _refuse_request(manager, obj, *args, **kwargs) -> None:
-    """Refuse, as an invalid request, what a TileOPs model does not compute: input embeddings
-    and a bidirectional prompt prefix. Raised in the model, they would stop the scheduler."""
+    """Refuse requests the model would fail on inside the scheduler."""
     architectures = manager.model_config.hf_config.architectures or ()
     if "Qwen3_5ForConditionalGeneration" not in architectures:
         return

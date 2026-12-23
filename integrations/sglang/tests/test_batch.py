@@ -1,4 +1,4 @@
-"""``hybrid_step``: SGLang's batch and pools as a TileOPs step and layer states, on the CPU."""
+"""``hybrid_step`` over stub SGLang pools."""
 
 from types import SimpleNamespace
 

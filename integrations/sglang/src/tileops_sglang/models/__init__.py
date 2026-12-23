@@ -1,1 +1,1 @@
-"""The models SGLang serves through this plugin, each module exporting its ``EntryClass``."""
+"""Models registered with SGLang, one ``EntryClass`` per module."""

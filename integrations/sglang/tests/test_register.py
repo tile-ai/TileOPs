@@ -1,4 +1,4 @@
-"""The plugin's entry point and the server settings it refuses; run where SGLang is installed."""
+"""Plugin registration and the settings and requests it refuses."""
 
 from types import SimpleNamespace
 
@@ -19,7 +19,6 @@ def test_register_puts_the_tileops_model_in_the_registry():
 
 
 def test_register_ends_the_process_under_another_sglang(monkeypatch):
-    """SGLang logs an ordinary exception from a plugin and serves its own model."""
     monkeypatch.setattr(sglang, "__version__", "1.0.2")
     with pytest.raises(SystemExit, match="1.0.1"):
         tileops_sglang.register()

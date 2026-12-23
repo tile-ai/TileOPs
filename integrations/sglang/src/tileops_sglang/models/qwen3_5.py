@@ -1,5 +1,4 @@
-"""Qwen3.8-27B (Hugging Face ``Qwen3_5ForConditionalGeneration``, text only) served by SGLang
-and computed by TileOPs."""
+"""TileOPs' Qwen3.8-27B (``Qwen3_5ForConditionalGeneration``, text only) for SGLang."""
 
 from __future__ import annotations
 
@@ -21,15 +20,7 @@ __all__ = ["EntryClass", "Qwen3_5ForConditionalGeneration"]
 
 
 def _check_server_args(args) -> None:
-    """Raise ``ValueError`` on a server setting the model does not compute under.
-
-    It runs one request at a time on one GPU, over pages of one token. A CUDA graph would replay
-    the step tensors it captured while each call builds new ones; the radix cache reuses
-    recurrent-state snapshots the TileOPs kernels do not write; unified memory hands out state
-    slot ids that are not the pool's; multi-item scoring keeps items apart in a way the model
-    does not. The model is built from the checkpoint's own config, so the only override it
-    takes is ``language_model_only``.
-    """
+    """Raise ``ValueError`` on a server setting the model does not support."""
     overrides = json.loads(args.json_model_override_args or "{}")
     refused = {
         "tp_size or pp_size other than 1": args.tp_size != 1 or args.pp_size != 1,
@@ -53,7 +44,7 @@ def _check_server_args(args) -> None:
 
 
 class _LogitsProcessor(LogitsProcessor):
-    """SGLang's logits processor with the LM head computed by a TileOPs float32 GEMM."""
+    """SGLang's logits processor with a TileOPs float32 GEMM as the LM head."""
 
     def __init__(self, config, gemm_f32) -> None:
         super().__init__(config)
@@ -69,8 +60,7 @@ class _LogitsProcessor(LogitsProcessor):
 
 
 class Qwen3_5ForConditionalGeneration(nn.Module):
-    """The TileOPs Qwen3.8-27B text decoder over SGLang's batch and pools. SGLang serves it as a
-    language-model-only checkpoint, which builds no vision tower and refuses images."""
+    """The TileOPs text model over SGLang's batch and pools."""
 
     def __init__(self, config, quant_config=None, prefix: str = "") -> None:
         super().__init__()

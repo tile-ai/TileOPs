@@ -72,7 +72,7 @@ device. It ships in the package. An inference engine serves them through its own
 package under [`integrations/<engine>/`](../../integrations/), released beside `tileops`.
 
 - A model calls public ops only; between calls it uses tensor primitives. A computation no op serves becomes a new op, not a helper under `src/`.
-- The layers of a model an engine serves hold only weights and static configuration. The request state, such as the KV cache, and each call's index metadata come from the caller: the engine, which owns its pools, schedules and samples, or the model itself when it runs standalone.
+- A served model's layers hold only weights and static configuration; the caller passes the request state, such as the KV cache, and each call's index metadata.
 - Nothing else under `src/`, no reference, no op test and no benchmark depends on a model.
 - A model package imports no other model package, only its own modules and the shared ones, so each model can be released alone. A computation two model packages compose moves into a shared module named by what it computes. Its reference and its tests follow the same rule.
 - A model is tested against its authors' code, which [`workloads/models/`](../../workloads/models/) runs without any TileOPs kernel.
