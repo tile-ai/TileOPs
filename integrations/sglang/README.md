@@ -9,12 +9,14 @@ scheduling, sampling, and the KV cache and state pools.
 
 ## Install
 
-From the repository root, in an environment with SGLang 1.0.1:
+In the [SGLang dev image](../../docs/development.md#sglang-dev-image), which has TileOPs installed
+editable, from the repository root:
 
 ```bash
-pip install -e .
-pip install -e integrations/sglang
+uv pip install -e integrations/sglang
 ```
+
+Use `uv pip`: plain pip ignores the image's `UV_OVERRIDE` and fails on SGLang's TileLang pin.
 
 The plugin replaces SGLang's model of the same architecture. Under any other SGLang version, the
 server stops at startup.
