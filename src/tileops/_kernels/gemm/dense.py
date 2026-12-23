@@ -210,9 +210,26 @@ def _dense_entry(cls: type, call: GEMMCall) -> Entry:
     )
 
 
+def _basic_m_facts(m: int, cfg: dict, itemsize: int, trans_a: bool) -> tuple[int, str | None]:
+    """What the basic tile *cfg* takes from *m*: the rows of A one K step loads, and B's
+    eviction policy.
+
+    A grid of one M tile loads only A's rows, rounded up to an 8-row swizzle atom; a K-major
+    A, or a ``block_k`` the 128-byte atom does not divide, loads the full tile.
+    """
+    # The builder's defaults, for a config that leaves them out.
+    block_m, block_k = cfg.get("block_m", 128), cfg.get("block_k", 64)
+    cluster_m = cfg.get("cluster_m", 1)
+    m_tiles = -(-m // block_m)
+    if m_tiles % cluster_m:
+        raise ValueError(f"cluster_m={cluster_m} must divide the M grid of {m_tiles} tiles")
+    a_atom = min(block_k, 128 // itemsize)
+    full = trans_a or m_tiles > 1 or block_k % a_atom
+    return block_m if full else min(block_m, align_up(m, 8)), _b_eviction(m, block_m)
+
+
 @target_cache(maxsize=32)
 def _gemm_kernel(
-    m: int,
     n: int,
     k: int,
     trans_a: bool,
@@ -223,19 +240,20 @@ def _gemm_kernel(
     has_bias: bool = False,
     out_dtype: str | None = None,
 ) -> Callable:
-    """SM90 GEMM with one TMA producer and one WGMMA consumer warpgroup.
+    """SM90 GEMM with one TMA producer and one WGMMA consumer warpgroup, for any M.
 
     Supports all transpose layouts with fp32 accumulation. Operands must satisfy
-    ``tma_misalignment``. Traced builds append a ``slots`` output after C.
+    ``tma_misalignment``. Traced builds append a ``slots`` param after C.
     *has_bias* builds the program taking ``bias[n]`` before C. C is *out_dtype*, or
     *dtype* when it is ``None``. ``cluster_m`` launches that many M tiles of one N
     column as a cluster, so the SMs reading the same B tile run together. ``cluster_k = 2``
     splits a tile's K steps over a 2-CTA cluster that sums the float32 partials in shared
-    memory.
+    memory. ``a_rows`` and ``b_evict`` are what :func:`_basic_m_facts` gives for the Ms the
+    program serves.
 
     Returns:
         JIT factory taking ``(block_m, block_n, block_k, num_stages, panel_size,
-        cluster_m, cluster_k)``."""
+        cluster_m, cluster_k, a_rows, b_evict)``."""
     accum_dtype = "float"
     c_dtype = out_dtype or dtype
 
@@ -255,7 +273,10 @@ def _gemm_kernel(
         panel_size: int = 10,
         cluster_m: int = 1,
         cluster_k: int = 1,
+        a_rows: int = 128,
+        b_evict: str | None = None,
     ) -> Callable:
+        m = T.dynamic("m")
         # One TMA producer and one WGMMA consumer warpgroup; the barrier counts assume it.
         threads = 256
         k_iters = T.ceildiv(k, block_k)
@@ -268,18 +289,11 @@ def _gemm_kernel(
         # reconcile them with the logical (M,K) x (K,N) contraction.
         a_tile = (block_k, block_m) if trans_a else (block_m, block_k)
         b_tile = (block_n, block_k) if trans_b else (block_k, block_n)
-        b_evict = _b_eviction(m, block_m)
         a_atom = min(block_k, 128 // getattr(torch, dtype).itemsize)
-        if -(-m // block_m) > 1 or block_k % a_atom:
-            a_rows = block_m
-        else:
-            a_rows = min(block_m, align_up(m, 8))
         # TMA stores the output where its rows are a whole number of 16-byte units.
         tma_epilogue = (n * getattr(torch, c_dtype).itemsize) % 16 == 0
-        if cluster_m > 1 and (-(-m // block_m) % cluster_m or panel_size > 0):
-            raise ValueError(
-                f"cluster_m={cluster_m} must divide the M grid and runs without a panel swizzle"
-            )
+        if cluster_m > 1 and panel_size > 0:
+            raise ValueError(f"cluster_m={cluster_m} runs without a panel swizzle")
         # The native WGMMA's accumulator reaches global memory only through the shared-memory
         # TMA store: TileLang drops its layout in the predicated direct-store loop.
         native_wgmma = (
@@ -2072,7 +2086,7 @@ def _gemm_swap_ab_kernel(
 
 @target_cache(maxsize=32)
 def _gemm_stream_kernel(
-    m: int,
+    mpad: int,
     n: int,
     k: int,
     trans_a: bool,
@@ -2083,18 +2097,18 @@ def _gemm_stream_kernel(
 ) -> Callable:
     """Small-M NT GEMM streaming ``B`` one 64-row block at a time: ``C.T = B @ A.T``.
 
-    Serves ``m <= 256``. Each CTA runs ``blocks`` consecutive 64-row blocks of ``B``, each
-    over all of K. *has_bias* builds the program taking ``bias[n]`` before C. C is
-    *out_dtype*, or *dtype* when it is ``None``.
+    Serves every M whose :func:`stream_width` is *mpad*, at most 256. Each CTA runs ``blocks``
+    consecutive 64-row blocks of ``B``, each over all of K. *has_bias* builds the program
+    taking ``bias[n]`` before C. C is *out_dtype*, or *dtype* when it is ``None``.
 
     Returns:
         JIT factory taking ``(block_k, num_stages, blocks)``."""
     if trans_a or not trans_b:
         raise ValueError("_gemm_stream_kernel is NT-only (trans_a=False, trans_b=True)")
     # A's rows are the WGMMA's N, at most 256.
-    mpad, native_width = stream_width(m)
     if mpad > 256:
-        raise ValueError(f"_gemm_stream_kernel serves m <= 256, got m={m}")
+        raise ValueError(f"_gemm_stream_kernel serves m <= 256, got a width of {mpad}")
+    native_width = stream_width(mpad)[1]
     accum_dtype = "float"
     c_dtype = out_dtype or dtype
     # The output tile stores through TMA, which needs 16-byte output rows.
@@ -2106,6 +2120,7 @@ def _gemm_stream_kernel(
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _gemm_stream_func(block_k: int, num_stages: int, blocks: int) -> Callable:
+        m = T.dynamic("m")
         # One WGMMA's M: the rows of B one block streams.
         rows = 64
         ctas = T.ceildiv(T.ceildiv(n, rows), blocks)
@@ -2444,7 +2459,9 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
     ``[M, N / 2]``. fp16 / bf16 inputs, fp32 accumulation. The output is ``out_dtype``,
     or the input dtype when it is ``None``; coop2_swap writes the input dtype only.
     Claims only shapes whose operands TMA can address; ``GEMMCpAsyncKernel`` takes the
-    rest.
+    rest. The basic and stream structures build one entry per config and one program per
+    :meth:`m_facts`, so every M with the same facts runs one program; the others compile
+    their M in.
     """
 
     supported_archs: list[int] = [90]
@@ -2497,8 +2514,28 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         return tma_misalignment(call.m, call.n, call.k, call.dtype, call.trans_a, call.trans_b)
 
     @classmethod
+    def m_facts(cls, cfg: dict, m: int, dtype: torch.dtype, trans_a: bool) -> tuple | None:
+        """What the program of *cfg* takes from *m* when it serves every M: the stream
+        tile's width, or the basic tile's :func:`_basic_m_facts`. ``None`` for a structure
+        built for one M. A config with several flags runs the one the launcher tests first."""
+        if cfg.get("simple") or cfg.get("swap_ab"):
+            return None
+        if cfg.get("stream"):
+            return (stream_width(m)[0],)
+        if cfg.get("split_k", 1) > 1 or any(map(cfg.get, cls._STRUCTURE_FLAGS)):
+            return None
+        return _basic_m_facts(m, cfg, dtype.itemsize, trans_a)
+
+    @classmethod
     def entry_for(cls, call: GEMMCall) -> Entry:
-        return _dense_entry(cls, call)
+        identity, build = _dense_entry(cls, call)
+        out_dtype = call.out_dtype or call.dtype
+        args = (call.n, call.k, call.trans_a, call.trans_b, out_dtype, call)
+        cfg = cls.selected_config(call.m, *args)
+        facts = cls.m_facts(cfg, call.m, call.dtype, call.trans_a)
+        if facts is None:
+            return identity, build
+        return (tuple(sorted(cfg.items())), *identity[1:]), build
 
     def __init__(
         self,
@@ -2573,17 +2610,24 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
     def forward(
         self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
-        # The traced build is another program, chosen by the switch at launch.
+        m = a.shape[1] if self.trans_a else a.shape[0]
+        facts = self.m_facts(self.config, m, self.dtype, self.trans_a)
+        # The traced build is another program, chosen by the switch at launch. A structure
+        # built for one M takes that M as a program fact, the others their facts of M.
         biases = () if bias is None else (bias,)
-        return self.program(self._launcher, trace.enabled, bias is not None)(a, b, *biases)
+        rows = m if facts is None else None
+        build = self.program(self._launcher, trace.enabled, bias is not None, rows, facts)
+        return build(a, b, *biases)
 
-    def _launcher(self, cfg: dict, traced: bool, has_bias: bool) -> Callable:
-        """Build the configured GEMM launcher with optional bias.
+    def _launcher(
+        self, cfg: dict, traced: bool, has_bias: bool, m: int | None, facts: tuple | None
+    ) -> Callable:
+        """Build the configured GEMM launcher with optional bias, for *m* rows where the
+        structure compiles M in, else for the Ms with *facts*.
 
         Split-K launchers include the FP32 reduction. Tracing is available only
         for the default decomposition."""
-        m, n, k, trans_a, trans_b, dtype, out = (
-            self.m,
+        n, k, trans_a, trans_b, dtype, out = (
             self.n,
             self.k,
             self.trans_a,
@@ -2606,7 +2650,8 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
                 cfg["block_nn"], cfg["block_k"], cfg["num_stages"]
             )
         if cfg.get("stream"):
-            return _gemm_stream_kernel(m, n, k, trans_a, trans_b, dtype, has_bias, out)(
+            (mpad,) = facts
+            return _gemm_stream_kernel(mpad, n, k, trans_a, trans_b, dtype, has_bias, out)(
                 cfg["block_k"], cfg["num_stages"], cfg["blocks"]
             )
         if cfg.get("coop2s"):
@@ -2714,8 +2759,8 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
 
             return splitk
         main_cfg = {key: value for key, value in cfg.items() if key != "split_k"}
+        a_rows, b_evict = facts
         compiled = _gemm_kernel(
-            m,
             n,
             k,
             trans_a,
@@ -2724,12 +2769,18 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
             traced=traced,
             has_bias=has_bias,
             out_dtype=out,
-        )(**main_cfg)
+        )(**main_cfg, a_rows=a_rows, b_evict=b_evict)
         if not is_traced(compiled):
             return compiled
-        stem = f"gemm_{m}x{n}x{k}_{'T' if trans_a else 'N'}{'T' if trans_b else 'N'}_{dtype}"
         launch = CompiledProgram(compiled)
-        return lambda *args: trace.run(launch, args, stem=stem, traced=True)
+        layout = f"{'T' if trans_a else 'N'}{'T' if trans_b else 'N'}"
+
+        def traced_launch(a: torch.Tensor, *args: torch.Tensor) -> torch.Tensor:
+            rows = a.shape[1] if trans_a else a.shape[0]
+            stem = f"gemm_{rows}x{n}x{k}_{layout}_{dtype}"
+            return trace.run(launch, (a, *args), stem=stem, traced=True)
+
+        return traced_launch
 
 
 @target_cache(maxsize=32)

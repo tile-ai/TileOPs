@@ -45,3 +45,27 @@ def test_a_traced_gemm_matches_the_untraced_one_and_times_both_warp_groups(trace
     for lane in ("producer / tma", "producer / barrier", "consumer / barrier", "consumer / wgmma"):
         assert lane in html
     assert '"showarrow": true' in html  # the declared arrive -> wait flow
+
+
+@pytest.mark.parametrize(
+    ("n", "k", "ms"),
+    [
+        # On H200 one 64-row tile, its grid five then seven M tiles.
+        pytest.param(7168, 2048, (257, 448), id="growing-grid"),
+        # One fill tile of two-CTA clusters.
+        pytest.param(5280, 4096, (100, 128), id="cluster"),
+    ],
+)
+def test_ms_sharing_a_traced_program_each_dump_their_own_timeline(trace_output, n, k, ms):
+    """Each traced call of a program several Ms share matches the untraced one, and its
+    timeline is named by its own M."""
+    b = torch.randn(n, k, dtype=torch.bfloat16, device=run_device())
+    op = GEMMFwdOp(trans_b=True, target=BUILTIN)
+    for m in ms:
+        a = torch.randn(m, k, dtype=torch.bfloat16, device=run_device())
+        trace.disable()
+        untraced = op(a, b)
+        trace.enable(str(trace_output))
+        assert torch.equal(op(a, b), untraced)
+    stems = sorted(path.stem for path in trace_output.glob("*.html"))
+    assert stems == [f"gemm_{m}x{n}x{k}_NT_bfloat16" for m in ms]

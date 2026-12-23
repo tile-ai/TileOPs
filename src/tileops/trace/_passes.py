@@ -9,6 +9,9 @@ One injected output param, the LAST output::
 
     slots : T.Tensor((num_cta, num_groups, (max_events + 1) * 2), "int64")
 
+``num_cta`` is the launch grid's size: an expression of the input extents where the grid
+depends on them.
+
 Per ``(cta, gid)`` slot (a flat row of ``(max_events + 1) * 2`` int64 words):
 
 * ``word[0]``  = event count (header), saturated at ``max_events``.
@@ -74,7 +77,6 @@ def _transform(primfunc, max_events: int, num_groups: int, lead_fn):
     header_words = 2
     slot_words = header_words + 2 * max_events
 
-    # Launch extents must be concrete IntImm values at transform time.
     bind = {}
 
     def collect(n):
@@ -95,10 +97,10 @@ def _transform(primfunc, max_events: int, num_groups: int, lead_fn):
     # kernel (T.use_swizzle) rebinds blockIdx after the prologue that zeroes the header,
     # so the header and the events would land in different rows.
     cta_flat = T.call_extern("int32", "tileops::trace_cta_index")
-    num_cta = 1
+    num_cta = tx.IntImm("int32", 1)
     for tag in ("blockIdx.x", "blockIdx.y", "blockIdx.z"):
         if tag in bind:
-            num_cta *= int(bind[tag].extent)
+            num_cta = num_cta * bind[tag].extent
 
     slots_buf = tx.decl_buffer(
         (num_cta, num_groups, slot_words), "int64", name="slots", scope="global"
