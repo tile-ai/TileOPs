@@ -137,7 +137,8 @@ class NSAVarlenFwdOp(Op):
     id does), selects nothing. The kernels compute in float32, flush subnormals to zero, and
     land the softmax weights in the input dtype before they multiply the values, as
     FlashAttention does: inputs whose QK products, scaled scores or value sums pass
-    float32's range are not supported.
+    float32's range are not supported. All rows of ``v`` must be finite, including
+    unselected rows, since tiled prefill multiplies masked values by zero.
     """
 
     contraction_dtype_from = "q"

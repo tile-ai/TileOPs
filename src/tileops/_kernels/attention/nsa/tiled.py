@@ -10,10 +10,16 @@ from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 
+_HEADS = 24
+_KV_HEADS = 2
+_HEAD_DIM = 256
+_SCALE = _HEAD_DIM**-0.5
+_BLOCK_SIZE = 4
 # Two consumer warpgroups share the same KV tile across 120 of their 128 rows.
 _QUERIES = 10
 # Both programs use one counter per four-key block, up to 4096 keys.
 _BLOCKS = 1024
+_MAX_KEYS = _BLOCK_SIZE * _BLOCKS
 
 
 @target_cache(maxsize=32)
@@ -25,11 +31,11 @@ def _selection_counts_kernel(slots: int):
 
         @T.prim_func
         def selection_counts(
-            ids: T.Tensor([tokens, 2, slots], "int32"),
-            lengths: T.Tensor([tokens, 2], "int32"),
-            counts: T.Tensor([groups, 2, _QUERIES, _BLOCKS], "int16"),
+            ids: T.Tensor([tokens, _KV_HEADS, slots], "int32"),
+            lengths: T.Tensor([tokens, _KV_HEADS], "int32"),
+            counts: T.Tensor([groups, _KV_HEADS, _QUERIES, _BLOCKS], "int16"),
         ):
-            with T.Kernel(groups, 2, _QUERIES, threads=128) as (g, h, r):
+            with T.Kernel(groups, _KV_HEADS, _QUERIES, threads=128) as (g, h, r):
                 query = g * _QUERIES + r
                 hist = T.alloc_shared([_BLOCKS], "int32")
                 T.clear(hist)
@@ -37,7 +43,7 @@ def _selection_counts_kernel(slots: int):
                 if query < tokens:
                     for j in T.Parallel(slots):
                         b = ids[query, h, j]
-                        if (j < lengths[query, h]) & (b >= 0) & (b <= query // 4):
+                        if (j < lengths[query, h]) & (b >= 0) & (b <= query // _BLOCK_SIZE):
                             T.atomic_add(hist[b], 1)
                 T.sync_threads()
                 for b in T.Parallel(_BLOCKS):
@@ -54,21 +60,21 @@ def _tiled_prefill_kernel(block_n: int, num_stages: int):
     def build():
         tokens = T.dynamic("tokens")
         groups = T.dynamic("groups")
-        rows, dim, heads = 128, 256, 12
+        rows, dim, heads = 128, _HEAD_DIM, _HEADS // _KV_HEADS
         dtype, fp = "bfloat16", "float32"
-        scale = LOG2E / 16
+        scale = LOG2E * _SCALE
 
         @T.prim_func
         def tiled_prefill(
-            Q: T.Tensor([tokens, 24, dim], dtype),
-            K: T.StridedTensor([2, tokens, dim], (dim, 2 * dim, 1), dtype),
-            V: T.StridedTensor([2, tokens, dim], (dim, 2 * dim, 1), dtype),
-            counts: T.Tensor([groups, 2, _QUERIES, _BLOCKS], "int16"),
-            O: T.Tensor([tokens, 24, dim], dtype),
+            Q: T.Tensor([tokens, _HEADS, dim], dtype),
+            K: T.StridedTensor([_KV_HEADS, tokens, dim], (dim, _KV_HEADS * dim, 1), dtype),
+            V: T.StridedTensor([_KV_HEADS, tokens, dim], (dim, _KV_HEADS * dim, 1), dtype),
+            counts: T.Tensor([groups, _KV_HEADS, _QUERIES, _BLOCKS], "int16"),
+            O: T.Tensor([tokens, _HEADS, dim], dtype),
         ):
-            with T.Kernel(groups, 2, threads=256) as (ix, h):
-                T.assume(tokens <= 4 * _BLOCKS)
-                T.assume(groups <= (4 * _BLOCKS + _QUERIES - 1) // _QUERIES)
+            with T.Kernel(groups, _KV_HEADS, threads=256) as (ix, h):
+                T.assume(tokens <= _MAX_KEYS)
+                T.assume(groups <= (_MAX_KEYS + _QUERIES - 1) // _QUERIES)
                 # Schedule the longest causal prefixes first.
                 g = groups - 1 - ix
                 start = g * _QUERIES
@@ -124,7 +130,7 @@ def _tiled_prefill_kernel(block_n: int, num_stages: int):
                         key = t * block_n + j
                         r = T.min(i // heads, _QUERIES - 1)
                         scores[i, j] = T.if_then_else(
-                            (hist[r, key // 4] > 0) & (key <= start + r),
+                            (hist[r, key // _BLOCK_SIZE] > 0) & (key <= start + r),
                             scores[i, j] * scale,
                             -T.infinity(fp),
                         )
@@ -135,7 +141,7 @@ def _tiled_prefill_kernel(block_n: int, num_stages: int):
                     for i, j in T.Parallel(rows, block_n):
                         # Count repeated slots in both the denominator and the value sum.
                         r = T.min(i // heads, _QUERIES - 1)
-                        copies = T.cast(hist[r, (t * block_n + j) // 4], fp)
+                        copies = T.cast(hist[r, (t * block_n + j) // _BLOCK_SIZE], fp)
                         scores[i, j] = copies * T.exp2(scores[i, j] - maximum[i])
                     T.reduce_sum(scores, sums, dim=1)
                     for i in T.Parallel(rows):
@@ -165,14 +171,15 @@ class NSAFwdVarlenTiledKernel(Kernel, NSAFwdInterface):
     def refusal(cls, call: NSACall) -> str | None:
         if call.batch != 1 or call.key_rows != call.c_seq_len or not call.is_causal:
             return "requires one causal request with as many keys as queries"
-        if (call.heads, call.heads_kv, call.dim) != (24, 2, 256) or call.dtype != torch.bfloat16:
-            return "requires 24:2 bfloat16 heads of width 256"
-        if call.scale != 1 / 16 or call.block_size != 4:
-            return "requires scale 1/16 and four-key blocks"
+        shape = (call.heads, call.heads_kv, call.dim)
+        if shape != (_HEADS, _KV_HEADS, _HEAD_DIM) or call.dtype != torch.bfloat16:
+            return f"requires {_HEADS}:{_KV_HEADS} bfloat16 heads of width {_HEAD_DIM}"
+        if call.scale != _SCALE or call.block_size != _BLOCK_SIZE:
+            return f"requires scale {_SCALE} and {_BLOCK_SIZE}-key blocks"
         if call.selected_blocks not in (512, 513):
             return "requires 512 selection slots with an optional tail slot"
-        if not 2048 <= call.c_seq_len <= 4 * _BLOCKS:
-            return "tiles causal prefixes of 2048 to 4096 keys"
+        if not 2048 <= call.c_seq_len <= _MAX_KEYS:
+            return f"tiles causal prefixes of 2048 to {_MAX_KEYS} keys"
         return super().refusal(call)
 
     @classmethod
@@ -204,6 +211,8 @@ class NSAFwdVarlenTiledKernel(Kernel, NSAFwdInterface):
     ) -> torch.Tensor:
         prepare, attend = self.program(self._compile)
         groups = (q.shape[0] + _QUERIES - 1) // _QUERIES
-        counts = torch.empty((groups, 2, _QUERIES, _BLOCKS), dtype=torch.int16, device=q.device)
+        counts = torch.empty(
+            (groups, _KV_HEADS, _QUERIES, _BLOCKS), dtype=torch.int16, device=q.device
+        )
         prepare(block_indices, block_counts, counts)
         return attend(q, k.transpose(0, 1), v.transpose(0, 1), counts)
