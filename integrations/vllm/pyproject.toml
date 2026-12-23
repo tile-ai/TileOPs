@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tileops-vllm"
+version = "0.0.0"
+description = "Serve TileOPs models in vLLM"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["tileops"]
+
+[project.entry-points."vllm.general_plugins"]
+tileops = "tileops_vllm:register"
+
+[tool.setuptools.packages.find]
+where = ["src"]

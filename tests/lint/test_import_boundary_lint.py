@@ -88,6 +88,12 @@ REJECTED = [
         id="tileops-imports-engine",
     ),
     pytest.param(
+        "src/tileops/models/m.py",
+        "from tileops_vllm.batch import hybrid_step\n",
+        "inference engine",
+        id="tileops-imports-vllm-plugin",
+    ),
+    pytest.param(
         "src/tileops/_kernels/gemm/template.py",
         "from tileops._kernels.elementwise.activations import _silu\n",
         "another package directory",
