@@ -25,7 +25,7 @@ from tileops._kernels.moe import (
     MoEGroupedGEMMFP8MMAKernel,
 )
 from tileops._kernels.moe.moe_grouped_gemm_fp8 import _smem_bytes
-from tileops._ops.moe import MaskedLayoutSpec, MoEGroupedGEMMFP8FwdOp
+from tileops._ops.moe import ContiguousLayoutSpec, MaskedLayoutSpec, MoEGroupedGEMMFP8FwdOp
 from tileops._ops.moe.contracts import layout_call_fields
 from tileops.backend import BUILTIN
 from tileops.manifest import load_workloads
@@ -485,7 +485,8 @@ def test_fp8_grouped_gemm_config_refusal_covers_the_builder_domain() -> None:
         assert accepted == (smem <= smem_limit), config
         verdicts.append(accepted)
     assert any(verdicts) and not all(verdicts)
-    for (_, _, k, _), values in kernel._CONFIGS["h200"].items():
+    calibrations = [*kernel._CONFIGS["h200"].items(), *kernel._FEW_ROWS_CONFIGS["h200"].items()]
+    for (_, _, k, *_), values in calibrations:
         config = dict(zip(kernel._CALIBRATED_KEYS, values, strict=True))
         refusal = kernel.config_refusal(
             {**config, "num_sms": sm_count},
@@ -595,6 +596,38 @@ def test_fp8_grouped_gemm_grid_runs_slab_tiles_in_exact_waves() -> None:
     )
     kernel = MoEGroupedGEMMFP8FwdOp(layout).kernel_for(_KEY, lambda: call)
     assert kernel.config["num_sms"] == sms - 4
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_fp8_grouped_gemm_few_rows_an_expert_build_their_own_entry() -> None:
+    """Tight runs of at most 64 rows an expert on average and of more build one entry each,
+    every row count on one side sharing it; on H200 each takes its own calibration."""
+    layout = ContiguousLayoutSpec.tight_physical_psum()
+    op = MoEGroupedGEMMFP8FwdOp(layout)
+    e, n, k = 288, 4096, 2048
+
+    def call(m: int) -> MGroupedGEMMFP8Call:
+        return MGroupedGEMMFP8Call(
+            device=torch.device(run_device()),
+            **layout_call_fields(layout),
+            ab_dtype=torch.float8_e4m3fn,
+            num_groups=e,
+            m=m,
+            n=n,
+            k=k,
+            a_scale_shape=(m, k // 128),
+            b_scale_shape=(e, n // 128, k // 128),
+        )
+
+    few, many = (op.kernel_for(_KEY, lambda m=m: call(m)) for m in (64 * e, 64 * e + 1))
+    assert few is not many
+    assert op.kernel_for(_KEY, lambda: call(4096)) is few
+    assert op.kernel_for(_KEY, lambda: call(32768)) is many
+    if few.build_target.calibration == "h200":
+        assert (few.config["block_m"], few.config["block_n"]) == (64, 160)
+        assert (many.config["block_m"], many.config["block_n"]) == (128, 192)
 
 
 @pytest.mark.sm90

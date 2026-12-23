@@ -636,6 +636,20 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
             (16, 1536, 2048, None): (128, 192, 4, 0),
             (32, 4096, 7168, None): (128, 128, 4, 0),
             (32, 7168, 2048, None): (128, 160, 4, 0),
+            (288, 4096, 4096, None): (128, 192, 4, 0),
+            (288, 4096, 2048, None): (128, 192, 4, 0),
+        },
+    }
+    # Contiguous calls of at most this many rows an expert, on average, build an entry of their
+    # own, calibrated in _FEW_ROWS_CONFIGS: most experts' runs then fit one 64-row tile, which
+    # a 128-row tile would hold with at least as much padding as rows.
+    _FEW_ROWS_PER_EXPERT: ClassVar[int] = 64
+    # Calibrated values of _CALIBRATED_KEYS for those calls, keyed by (E, N, K); a shape
+    # without one takes its _CONFIGS calibration.
+    _FEW_ROWS_CONFIGS: ClassVar[dict[str, dict[tuple[int, int, int], tuple[int, ...]]]] = {
+        "h200": {
+            (288, 4096, 4096): (64, 192, 4, 0),
+            (288, 4096, 2048): (64, 160, 6, 0),
         },
     }
 
@@ -673,10 +687,17 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
         return cls._smem_refusal(smem, smem_limit)
 
     @classmethod
+    def few_rows(cls, call: MGroupedGEMMFP8Call) -> bool:
+        """Whether *call* holds contiguous rows of at most ``_FEW_ROWS_PER_EXPERT`` an expert
+        on average."""
+        return call.kind == "contiguous" and call.m <= cls._FEW_ROWS_PER_EXPERT * call.num_groups
+
+    @classmethod
     def entry_for(cls, call: MGroupedGEMMFP8Call) -> Entry:
-        """One entry for the calls of every row count, built from the first: the program takes
-        the rows as a dynamic extent, and the first call's count sizes the tuning rows."""
-        return dataclasses.replace(call, m=0), lambda: cls(call)
+        """One entry for the calls of every row count on one side of ``few_rows``, built from
+        the first: the program takes the rows as a dynamic extent, and the first call's count
+        sizes the tuning rows."""
+        return (dataclasses.replace(call, m=0), cls.few_rows(call)), lambda: cls(call)
 
     @classmethod
     def refusal(cls, call: MGroupedGEMMFP8Call) -> str | None:
@@ -714,9 +735,15 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
             self.smem_limit -= 4 * call.num_groups
         self.alignment = call.alignment if call.packing == "aligned" else 0
         calibration = self.build_target.calibration
-        calibrated = self._CONFIGS.get(calibration, {}).get(
-            (call.num_groups, call.n, call.k, call.max_m)
-        )
+        calibrated = None
+        if self.few_rows(call):
+            calibrated = self._FEW_ROWS_CONFIGS.get(calibration, {}).get(
+                (call.num_groups, call.n, call.k)
+            )
+        if calibrated is None:
+            calibrated = self._CONFIGS.get(calibration, {}).get(
+                (call.num_groups, call.n, call.k, call.max_m)
+            )
         if calibrated is not None:
             calibrated = dict(zip(self._CALIBRATED_KEYS, calibrated, strict=True))
             calibrated["num_sms"] = self._balanced_sms(calibrated["block_m"], calibrated["block_n"])
