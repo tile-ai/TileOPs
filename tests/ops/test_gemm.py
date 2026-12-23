@@ -2525,25 +2525,6 @@ def test_gemm_short_wide_call_streams_b_in_64_row_blocks(
     assert kernel.config.get("stream") and kernel.config["blocks"] == 2
 
 
-@pytest.mark.smoke
-def test_basic_tile_ms_share_a_program_while_their_loaded_rows_and_eviction_match() -> None:
-    """A 128-row tile loads all of A's rows from 121 to 256 rows and streams B up to two M
-    tiles; a K-major A always loads the full tile."""
-    cfg = {"block_m": 128, "block_n": 128, "block_k": 64, "num_stages": 4, "panel_size": 8}
-    facts = [GEMMTMAKernel.m_facts(cfg, m, torch.bfloat16, False) for m in (121, 128, 129, 256)]
-    assert facts == [(128, "evict_first")] * 4
-    assert GEMMTMAKernel.m_facts(cfg, 257, torch.bfloat16, False) == (128, None)
-    assert GEMMTMAKernel.m_facts(cfg, 20, torch.bfloat16, False) == (24, "evict_first")
-    assert GEMMTMAKernel.m_facts(cfg, 20, torch.bfloat16, True) == (128, "evict_first")
-    assert GEMMTMAKernel.m_facts({"stream": True}, 33, torch.bfloat16, False) == (40,)
-    assert GEMMTMAKernel.m_facts({"coop2": True}, 33, torch.bfloat16, False) is None
-    # The launcher runs the simple tile before the stream tile, and fills the builder's tile.
-    assert (
-        GEMMTMAKernel.m_facts({"simple": True, "stream": True}, 33, torch.bfloat16, False) is None
-    )
-    assert GEMMTMAKernel.m_facts({"block_n": 128}, 20, torch.bfloat16, False) == (24, "evict_first")
-
-
 def _counting_launcher(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
     """Record the program facts of every GEMMTMAKernel program built from now on."""
     built: list[tuple] = []

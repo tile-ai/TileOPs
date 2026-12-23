@@ -217,8 +217,7 @@ def _basic_m_facts(m: int, cfg: dict, itemsize: int, trans_a: bool) -> tuple[int
     A grid of one M tile loads only A's rows, rounded up to an 8-row swizzle atom; a K-major
     A, or a ``block_k`` the 128-byte atom does not divide, loads the full tile.
     """
-    # The builder's defaults, for a config that leaves them out.
-    block_m, block_k = cfg.get("block_m", 128), cfg.get("block_k", 64)
+    block_m, block_k = cfg["block_m"], cfg["block_k"]
     cluster_m = cfg.get("cluster_m", 1)
     m_tiles = -(-m // block_m)
     if m_tiles % cluster_m:
