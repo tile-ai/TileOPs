@@ -176,7 +176,7 @@ ignore = [
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["tileops", "tileops_sglang"]
+known-first-party = ["tileops", "tileops_sglang", "tileops_vllm"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 # Module level only: TID251 cannot be scoped to tests/ without lifting its bans elsewhere.

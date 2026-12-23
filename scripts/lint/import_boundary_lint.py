@@ -7,7 +7,7 @@
 - ``benchmarks/``, ``workloads/``, ``src/tileops/models/`` or ``integrations/`` imports
   ``tileops._kernels`` or ``tileops._ops``; they reach ops through the public op interface.
 - ``src/tileops/`` imports an inference engine (``sglang``, ``vllm``) or its TileOPs plugin
-  (``tileops_sglang``); engine code lives in ``integrations/<engine>/``.
+  (``tileops_sglang``, ``tileops_vllm``); engine code lives in ``integrations/<engine>/``.
 - ``src/tileops/`` imports a single-underscore symbol from a module in another package
   directory; a helper shared across packages is public in its module. Importing a private
   module is allowed, and so is sharing a private symbol within one directory.
@@ -44,7 +44,7 @@ _LAYER_RULES = (
     ),
     (
         ("src/tileops/",),
-        ("sglang", "vllm", "tileops_sglang"),
+        ("sglang", "vllm", "tileops_sglang", "tileops_vllm"),
         "tileops does not depend on an inference engine — put engine code in integrations/",
     ),
 )
