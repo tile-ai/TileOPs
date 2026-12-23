@@ -76,6 +76,18 @@ REJECTED = [
         id="model-imports-kernel",
     ),
     pytest.param(
+        "integrations/sglang/src/tileops_sglang/batch.py",
+        "from tileops._ops.gemm import GEMMFwdOp\n",
+        "public op interface",
+        id="integration-imports-op",
+    ),
+    pytest.param(
+        "src/tileops/models/m.py",
+        "from sglang.srt.layers.logits_processor import LogitsProcessor\n",
+        "inference engine",
+        id="tileops-imports-engine",
+    ),
+    pytest.param(
         "src/tileops/_kernels/gemm/template.py",
         "from tileops._kernels.elementwise.activations import _silu\n",
         "another package directory",
@@ -128,6 +140,11 @@ ACCEPTED = [
         "src/tileops/_ops/o.py", "from tileops.trace import _passes\n", id="private-module"
     ),
     pytest.param("tests/test_x.py", "from tileops._ops.op_base import Op\n", id="tests-reach-ops"),
+    pytest.param(
+        "integrations/sglang/src/tileops_sglang/batch.py",
+        "from sglang.srt.model_executor.forward_batch_info import ForwardBatch\n",
+        id="integration-imports-its-engine",
+    ),
     pytest.param(
         "src/tileops/_ops/o.py", "from tileops._kernels import __all__\n", id="dunder-name"
     ),

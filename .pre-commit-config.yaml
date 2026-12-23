@@ -86,7 +86,7 @@ repos:
         name: layer and package import boundary lint
         entry: python scripts/lint/import_boundary_lint.py
         language: python
-        files: ^(src/tileops|benchmarks|workloads|scripts|tests)/.*\.py$
+        files: ^(src/tileops|benchmarks|workloads|scripts|tests|integrations)/.*\.py$
 
       - id: device-literal-lint
         name: test and workload device lint

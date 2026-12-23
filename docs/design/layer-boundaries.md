@@ -18,10 +18,12 @@ it state what one layer owns and what it must not reach into.
 | Roofline tool                                               | benchmark output and the GPU profile; it never instantiates an op                                                          |
 | Docs site                                                   | the manifest YAML (read without torch), op docstrings, benchmark and roofline output                                       |
 | Models                                                      | the public op interface                                                                                                    |
+| Engine integrations                                         | the models, the public op interface and the inference engine                                                               |
 
 ### Imports
 
-- `src/tileops/_kernels/` does not import `tileops._ops`, except under `if TYPE_CHECKING:`, where an import adds no runtime dependency; `benchmarks/`, `workloads/` and `src/tileops/models/` import neither `tileops._kernels` nor `tileops._ops`.
+- `src/tileops/_kernels/` does not import `tileops._ops`, except under `if TYPE_CHECKING:`, where an import adds no runtime dependency; `benchmarks/`, `workloads/`, `src/tileops/models/` and `integrations/` import neither `tileops._kernels` nor `tileops._ops`.
+- Code under `src/tileops/` imports no inference engine.
 - Code under `src/tileops/` imports a single-underscore symbol only from a module in its own package directory.
 
 ## Manifest
@@ -65,11 +67,12 @@ fallback.
 
 ## Models
 
-[`tileops.models`](../../src/tileops/models/) composes published models from the public ops, one
-request at a time on one device. It ships in the package.
+[`tileops.models`](../../src/tileops/models/) composes published models from the public ops on one
+device. It ships in the package. An inference engine serves them through its own integration
+package under [`integrations/<engine>/`](../../integrations/), released beside `tileops`.
 
 - A model calls public ops only; between calls it uses tensor primitives. A computation no op serves becomes a new op, not a helper under `src/`.
-- A shared decoder layer (`tileops.models._components`) takes the request state it reads and writes, such as the KV cache, from its caller; standing alone, the model is that caller.
+- The layers of a model an engine serves hold only weights and static configuration. The request state, such as the KV cache, and each call's index metadata come from the caller: the engine, which owns its pools, schedules and samples, or the model itself when it runs standalone.
 - Nothing else under `src/`, no reference, no op test and no benchmark depends on a model.
 - A model package imports no other model package, only its own modules and the shared ones, so each model can be released alone. A computation two model packages compose moves into a shared module named by what it computes. Its reference and its tests follow the same rule.
 - A model is tested against its authors' code, which [`workloads/models/`](../../workloads/models/) runs without any TileOPs kernel.
