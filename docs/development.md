@@ -86,10 +86,14 @@ docker run --rm tileops-vllm-ci bash -ec '
 '
 ```
 
-Use `uv pip install` in both frameworks' images. They freeze installed versions in
-`/etc/tileops/constraints.txt` and override the framework's TileLang pin in
-`/etc/tileops/overrides.txt`. The latter also selects a compatible Transformers version
-for each framework. `pip check` still reports the TileLang mismatch.
+Use `uv pip install` in all three images. Both pip and uv respect the frozen versions in
+`/etc/tileops/constraints.txt`. Only uv applies `UV_OVERRIDE` to read
+`/etc/tileops/overrides.txt`, which selects TileOPs' TileLang version and a compatible
+Transformers version for each framework. Plain pip can fail to resolve the framework's
+older TileLang pin. `pip check` still reports that mismatch.
+
+The CI example unsets `UV_OVERRIDE` when installing the TileOPs wheel so the job fails
+if the wheel requires a different TileLang version from the one in the image.
 
 ## Tests
 

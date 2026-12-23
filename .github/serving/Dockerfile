@@ -65,6 +65,7 @@ assert torch.version.cuda == "13.2"
 assert "tilelang==" + md.version("tilelang") in md.requires("tileops")
 EOF
 RUN uv pip freeze --exclude-editable > /etc/tileops/constraints.txt
+# Later installs keep these versions. pip honours the constraints and ignores UV_OVERRIDE.
 ENV UV_CONSTRAINT=/etc/tileops/constraints.txt PIP_CONSTRAINT=/etc/tileops/constraints.txt
 
 FROM base AS vllm-runtime
