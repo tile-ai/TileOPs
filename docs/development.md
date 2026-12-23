@@ -50,50 +50,18 @@ docker run --rm -it --gpus all -v "$(pwd)":/workspace/TileOPs \
   ghcr.io/tile-ai/tileops-dev:sglang1.0.1-cuda13.2-torch2.15-tilelang0.1.16
 ```
 
-Build the [serving images](../.github/serving/Dockerfile) from the repository root.
-The build reads the TileLang pin from the local `pyproject.toml`. For either dev target,
-set `TILEOPS_REF` to an upstream commit with the same pin. A commit ID also prevents
-Docker from reusing a cached checkout of a moving branch.
-
-```bash
-docker build -f .github/serving/Dockerfile --target sglang \
-  --build-arg TILEOPS_REF="$(git rev-parse origin/main)" -t tileops-sglang-dev .
-```
+`.github/sglang/Dockerfile` builds it: `docker build -f .github/sglang/Dockerfile --build-arg TILEOPS_REF=<commit> .github/sglang`.
 
 ## vLLM dev image
 
-The `vllm` target installs TileOPs editable alongside vLLM 0.35.0 and PyTorch 2.14.0+cu132.
-Build from the repository root and mount your working tree for local development.
+For work on vLLM, `.github/vllm/Dockerfile` builds an image with vLLM 0.35.0, PyTorch 2.14, TileLang 0.1.16 and TileOPs installed editable at `/workspace/TileOPs`:
 
 ```bash
-docker build -f .github/serving/Dockerfile --target vllm \
-  --build-arg TILEOPS_REF="$(git rev-parse origin/main)" -t tileops-vllm-dev .
-docker run --rm -it --gpus all -v "$PWD":/workspace/TileOPs tileops-vllm-dev bash
+docker build -f .github/vllm/Dockerfile --build-arg TILEOPS_REF=<commit> -t tileops-vllm-dev .github/vllm
+docker run --rm -it --gpus all -v "$(pwd)":/workspace/TileOPs tileops-vllm-dev
 ```
 
-The `vllm-ci` target leaves TileOPs uninstalled so each job can test a fresh wheel.
-This example builds the current `main` and checks the imports.
-
-```bash
-docker build -f .github/serving/Dockerfile --target vllm-ci -t tileops-vllm-ci .
-docker run --rm tileops-vllm-ci bash -ec '
-  git clone --depth=1 --branch main https://github.com/tile-ai/TileOPs.git /tmp/TileOPs
-  git -C /tmp/TileOPs rev-parse HEAD
-  uv build --wheel --no-build-isolation /tmp/TileOPs -o /tmp/dist
-  # Check the wheel against the frozen stack, including its own TileLang pin.
-  env -u UV_OVERRIDE uv pip install /tmp/dist/*.whl
-  python -c "import tileops, vllm"
-'
-```
-
-Use `uv pip install` in all three images. Both pip and uv respect the frozen versions in
-`/etc/tileops/constraints.txt`. Only uv applies `UV_OVERRIDE` to read
-`/etc/tileops/overrides.txt`, which selects TileOPs' TileLang version and a compatible
-Transformers version for each framework. Plain pip can fail to resolve the framework's
-older TileLang pin. `pip check` still reports that mismatch.
-
-The CI example unsets `UV_OVERRIDE` when installing the TileOPs wheel so the job fails
-if the wheel requires a different TileLang version from the one in the image.
+Install packages in the SGLang and vLLM images with `uv pip install`: plain pip ignores `UV_OVERRIDE` and fails on the engine's older TileLang pin.
 
 ## Tests
 
