@@ -45,6 +45,31 @@ def test_every_cta_of_a_swizzled_kernel_fills_exactly_its_own_row():
     assert slots[:, 0, 0].tolist() == [_EVENTS] * (_GRID * _GRID)
 
 
+@tilelang.jit(out_idx=trace.out_idx(1, traced=True))
+def _rows_of_32():
+    m = T.dynamic("m")
+
+    @T.prim_func
+    def main(a: T.Tensor((m,), "int32"), out: T.Tensor((m,), "int32")):
+        with T.Kernel(T.ceildiv(m, 32), threads=32) as bx:
+            tx = T.get_thread_binding()
+            trace.record("e", payload=0)
+            if bx * 32 + tx < m:
+                out[bx * 32 + tx] = a[bx * 32 + tx]
+
+    return trace.finalize(main, traced=True, max_events=_MAX_EVENTS)
+
+
+@pytest.mark.smoke
+def test_a_grid_of_the_input_extents_gets_a_slot_row_per_cta_it_launches():
+    kernel = _rows_of_32()
+    for rows in (1, 32, 33, 100):
+        a = torch.arange(rows, dtype=torch.int32, device=run_device())
+        out, slots = kernel(a)
+        assert torch.equal(out, a)
+        assert slots[:, 0, 0].tolist() == [1] * -(-rows // 32)
+
+
 @pytest.fixture
 def preserve_trace_state():
     """Restore the trace switch and output directory a test changes."""

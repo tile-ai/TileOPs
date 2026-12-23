@@ -2525,6 +2525,99 @@ def test_gemm_short_wide_call_streams_b_in_64_row_blocks(
     assert kernel.config.get("stream") and kernel.config["blocks"] == 2
 
 
+def _counting_launcher(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    """Record the program facts of every GEMMTMAKernel program built from now on."""
+    built: list[tuple] = []
+    launcher = GEMMTMAKernel._launcher
+
+    def counted(self, cfg, traced, has_bias, m, facts):
+        built.append((id(self), m, facts))
+        return launcher(self, cfg, traced, has_bias, m, facts)
+
+    monkeypatch.setattr(GEMMTMAKernel, "_launcher", counted)
+    return built
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    ("trans_a", "n", "k", "ms"),
+    [
+        # One 128-row basic tile on H200; A loads 80, 104 and 128 rows.
+        pytest.param(
+            False, 16480, 5120, (80, 75, 100, 128, 121, 80), marks=pytest.mark.smoke, id="a-rows"
+        ),
+        # One 64-row basic tile; B is evicted first up to two M tiles.
+        pytest.param(
+            False, 8192, 5120, (300, 73, 257, 100), marks=pytest.mark.smoke, id="b-eviction"
+        ),
+        # One stream config over the widths 48 and 56.
+        pytest.param(
+            False, 5120, 6144, (41, 56, 49, 48), marks=pytest.mark.full, id="stream-width"
+        ),
+        # A K-major A, whose TMA box strides by the call's M.
+        pytest.param(True, 4096, 1024, (136, 256, 200), marks=pytest.mark.full, id="tt"),
+    ],
+)
+def test_gemm_builds_an_entry_per_config_and_a_program_per_m_facts(
+    monkeypatch: pytest.MonkeyPatch, trans_a: bool, n: int, k: int, ms: tuple[int, ...]
+) -> None:
+    """Calls of one op build an entry per basic or stream config and a program per facts of
+    M, and each M's result is its own."""
+    built = _counting_launcher(monkeypatch)
+    dtype = torch.bfloat16
+    op = GEMMFwdOp(trans_a=trans_a, trans_b=True, target=BUILTIN)
+    programs = set()
+    for m in ms:
+        workload = GEMMWorkload(m, n, k, dtype, trans_a, True)
+        check(workload, op, *workload.gen_inputs())
+        call = GEMMCall(
+            m=m, n=n, k=k, dtype=dtype, trans_a=trans_a, trans_b=True, device=run_device()
+        )
+        cfg = GEMMTMAKernel.selected_config(m, n, k, trans_a, True, dtype, call)
+        facts = GEMMTMAKernel.m_facts(cfg, m, dtype, trans_a)
+        programs.add((GEMMTMAKernel.entry_for(call)[0], m if facts is None else facts))
+    entries = len(list(op.iter_kernels()))
+    assert len(built) == len(programs)
+    assert len({kernel for kernel, _, _ in built}) == entries
+    if call.calibration == "h200":
+        assert len(programs) < len(set(ms))
+        assert entries == 1 and (trans_a or len(programs) > 1)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_gemm_entry_shared_across_ms_serves_each_m_after_its_config_changes() -> None:
+    """A split-K config set on an entry M=36 and M=40 share builds a program per M."""
+    n, k, dtype = 5120, 6144, torch.bfloat16
+    op = GEMMFwdOp(trans_b=True, target=BUILTIN)
+    first = GEMMWorkload(40, n, k, dtype, False, True)
+    check(first, op, *first.gen_inputs())
+    call = GEMMCall(m=40, n=n, k=k, dtype=dtype, trans_b=True, device=run_device())
+    split_k = {"block_m": 64, "block_n": 128, "block_k": 64, "num_stages": 4, "panel_size": 8}
+    op.kernel_for("gemm", lambda: call).config = {**split_k, "split_k": 2}
+    for m in (36, 40):
+        workload = GEMMWorkload(m, n, k, dtype, False, True)
+        check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_gemm_graphs_of_two_ms_replay_one_program() -> None:
+    """M=100 and M=121 run one basic program on H200, captured in two graphs."""
+    n, k, dtype = 8192, 5120, torch.bfloat16
+    op = GEMMFwdOp(trans_b=True, target=BUILTIN)
+    workloads = [GEMMWorkload(m, n, k, dtype, False, True) for m in (100, 121)]
+    graphs = [CapturedGraph((op, w.gen_inputs())) for w in workloads]
+    for workload, graph in zip(workloads, graphs, strict=True):
+        fresh = workload.gen_inputs()
+        graph.renew(fresh)
+        graph.replay()
+        check(workload, op, *fresh, runs=lambda *args, graph=graph: graph.outputs[0])
+
+
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
