@@ -149,6 +149,16 @@ def _rotate_pair(lo, i, hi, j, c, s):
     hi[j] = T.Cast(hi.dtype, x_hi * c + x_lo * s)
 
 
+@T.macro
+def rotate_adjacent_pair(buf, i, c, s):
+    """Rotate ``(buf[i], buf[i + 1])`` as ``_rotate_pair`` does, its contraction written out as
+    ``RoPECosSinKernel`` compiles it: one product rounded, the other fused into its add."""
+    lo = T.cast(buf[i], "float32")
+    hi = T.cast(buf[i + 1], "float32")
+    buf[i] = T.cast(T.ieee_fmaf(lo, c, -T.ieee_mul(hi, s)), buf.dtype)
+    buf[i + 1] = T.cast(T.ieee_fmaf(lo, s, T.ieee_mul(hi, c)), buf.dtype)
+
+
 @target_cache(maxsize=32)
 def _rope_positions_kernel(
     query_heads: int,

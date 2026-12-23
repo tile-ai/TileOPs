@@ -27,6 +27,7 @@ from tileops._kernels.quantization.group_quant import (
     exponent_scale,
     ue8m0_scale_exponent,
 )
+from tileops._kernels.rope_positions import rotate_adjacent_pair
 from tileops._kernels.transform.hadamard_register import (
     butterflies,
     first_bits,
@@ -81,8 +82,7 @@ def _index_query_kernel(
 
         @T.macro
         def rotate(cos, sin, xa, offset, block, g, quad):
-            """Each pair of the rotated columns as ``RoPECosSinKernel``'s compiled rotation
-            evaluates it: one product rounded, the other fused into its add."""
+            """Rotate each pair of the rotated columns by its table entries."""
             for s in T.unroll(slots):
                 row = block * rows_per_warp + s // slots_per_row * 8 + g
                 at = T.max(
@@ -95,14 +95,7 @@ def _index_query_kernel(
                         f = (col - rope_start) // 2
                         c = cos[at, f]
                         sn = sin[at, f]
-                        lo = T.cast(xa[s * 8 + 2 * p], "float32")
-                        hi = T.cast(xa[s * 8 + 2 * p + 1], "float32")
-                        xa[s * 8 + 2 * p] = T.cast(
-                            T.ieee_fmaf(lo, c, -T.ieee_mul(hi, sn)), "bfloat16"
-                        )
-                        xa[s * 8 + 2 * p + 1] = T.cast(
-                            T.ieee_fmaf(lo, sn, T.ieee_mul(hi, c)), "bfloat16"
-                        )
+                        rotate_adjacent_pair(xa, s * 8 + 2 * p, c, sn)
 
         @T.macro
         def fp4_fake_quant(acc, fq, amax):

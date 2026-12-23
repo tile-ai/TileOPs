@@ -22,6 +22,8 @@ __all__ = [
     "FusedAddRMSNormPerTokenQuantFwdInterface",
     "FusedQKNormRoPECall",
     "FusedQKNormRoPEFwdInterface",
+    "FusedRMSNormRoPECall",
+    "FusedRMSNormRoPEFwdInterface",
     "GroupNormCall",
     "GroupNormFwdInterface",
     "InstanceNormFwdInterface",
@@ -609,4 +611,45 @@ class FusedQKNormRoPEFwdInterface(KernelInterface):
             cos_sin_cache: ``(positions, call.rot)`` in ``call.cache_dtype``, cosines then sines.
             positions: ``int64`` ``(tokens,)``, each a row of *cos_sin_cache*; ``(3, tokens)``,
                 the temporal, height and width rows, with ``call.mrope_section``.
+        """
+
+
+@dataclasses.dataclass(frozen=True)
+class FusedRMSNormRoPECall(CallSpec):
+    """One normalization, rotation and optional fake quantization of bfloat16 rows; the token and
+    table row counts are runtime data. ``quant_group_size`` is None where nothing is quantized."""
+
+    heads: int = 0
+    dim: int = 0
+    rotary_half: int = 0
+    eps: float = 1e-6
+    has_weight: bool = False
+    quant_group_size: int | None = None
+    quant_eps: float = 0.0
+
+
+class FusedRMSNormRoPEFwdInterface(KernelInterface):
+    """RMSNorm of each head row, RoPE of its trailing columns and optional FP8 fake quantization
+    of the columns before them."""
+
+    request = FusedRMSNormRoPECall
+
+    @abstractmethod
+    def forward(
+        self,
+        x: torch.Tensor,
+        weight: torch.Tensor | None,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        offset: torch.Tensor,
+    ) -> torch.Tensor:
+        """Return a new contiguous tensor shaped as *x*; nothing is written in place.
+
+        Args:
+            x: bfloat16 ``(S, call.heads, call.dim)``, contiguous.
+            weight: bfloat16 ``(call.dim,)``, contiguous; None unless ``call.has_weight``.
+            cos: float32 ``(P, call.rotary_half)``, contiguous.
+            sin: float32 ``(P, call.rotary_half)``, contiguous.
+            offset: int32 ``(1,)``: token ``s`` reads table row ``s + offset``, held inside the
+                table.
         """

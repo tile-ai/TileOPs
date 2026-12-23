@@ -79,6 +79,7 @@ from tileops._ops.norm import (
     FusedAddLayerNormFwdOp,
     FusedAddRMSNormFwdOp,
     FusedAddRMSNormPerTokenQuantFwdOp,
+    FusedRMSNormRoPEFwdOp,
     GroupNormFwdOp,
     InstanceNormFwdOp,
     LayerNormFwdOp,
@@ -156,6 +157,7 @@ from workloads.attention.nsa import NSACompressedFwdWorkload, NSAFwdWorkload, NS
 from workloads.attention.relu_index_scores import ReLUIndexScoresWorkload
 from workloads.device import run_device
 from workloads.moe import IndexedExpertDownFP8Workload, IndexedExpertGateUpFP8Workload
+from workloads.norm import FusedRMSNormRoPEWorkload
 from workloads.quantization.int8_dequant import (
     INT8DequantPerBlockWorkload,
     INT8DequantPerChannelWorkload,
@@ -972,6 +974,10 @@ def _norm_cases():
         inputs = (x(2, 4, 8, 8), x(2, 4, 8, 8), x(4, dtype=f32), x(4, dtype=f32).abs())
         return BatchNormBwdOp(), inputs, {"weight": x(4, dtype=f32)}
 
+    def fused_rms_norm_rope():
+        case = FusedRMSNormRoPEWorkload(4, 2, 512, 32, 16, 3)
+        return FusedRMSNormRoPEFwdOp(quant_group_size=64), case.gen_inputs()
+
     return (
         (
             "layer-norm",
@@ -1003,6 +1009,7 @@ def _norm_cases():
             FusedAddRMSNormPerTokenQuantFwdOp,
             lambda: (FusedAddRMSNormPerTokenQuantFwdOp(), (x(8, n), x(8, n), x(n))),
         ),
+        ("fused-rms-norm-rope", FusedRMSNormRoPEFwdOp, fused_rms_norm_rope),
         (
             "rms-norm-gated",
             RMSNormGatedFwdOp,

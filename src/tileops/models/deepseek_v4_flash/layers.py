@@ -225,7 +225,7 @@ class Compressor:
             if n == 0:
                 return None
             closed = entries.view(1, step.seqlen, -1)[:, ratio - 1 : n * ratio : ratio]
-            first = 0
+            first = 0 if self.rotate else step.starts
             cos, sin = rope.entries[ratio]
         else:
             last = step.closing(ratio)
@@ -234,6 +234,9 @@ class Compressor:
             closed = entries.view(1, step.seqlen, -1)[:, last : last + 1]
             first = step.starts + (last + 1 - ratio)
             cos, sin = rope.cos, rope.sin
+        if not self.rotate:
+            closed = closed.transpose(0, 1)
+            return ops.norm_rope_quant(closed, self.norm, cos, sin, first).transpose(0, 1)
         closed = ops.norm(closed.contiguous(), self.norm)
         ops.rope(
             closed.unsqueeze(2)[..., -self.rope_dim :],
@@ -241,11 +244,8 @@ class Compressor:
             sin,
             seqlen_offsets=first,
         )
-        if self.rotate:
-            closed = ops.hadamard(closed)
-            ops.fp4_fake_quant(closed)
-        else:
-            ops.kv_fake_quant(closed[..., : -self.rope_dim])
+        closed = ops.hadamard(closed)
+        ops.fp4_fake_quant(closed)
         return closed
 
 
@@ -437,14 +437,8 @@ class Attention:
             q_low, kv_proj = self.wq_a(ops, xq), self.wkv(ops, xq)
         side.fork(parallel)
         with side.on(2) as ops2:
-            kv = ops2.norm(kv_proj, self.kv_norm)
-            ops2.rope(
-                kv.view(1, seqlen, 1, self.head_dim)[..., -rd:],
-                rope.cos,
-                rope.sin,
-                seqlen_offsets=step.starts,
-            )
-            ops2.kv_fake_quant(kv[:, :-rd])
+            kv = kv_proj.view(seqlen, 1, self.head_dim)
+            kv = ops2.norm_rope_quant(kv, self.kv_norm, rope.cos, rope.sin, step.starts)
             kv = kv.view(1, seqlen, self.head_dim)
             if start_pos:
                 self.kv_cache.index_copy_(1, step.ring(), kv)
@@ -458,8 +452,8 @@ class Attention:
             index_q = self.indexer_wq_b(ops, qrq) if self.indexer_wq_b is not None else None
         side.fork(parallel)
         with side.on(0) as ops0:
-            q = ops0.norm(q_proj.view(1, seqlen, self.n_heads, self.head_dim), None)
-            ops0.rope(q[..., -rd:], rope.cos, rope.sin, seqlen_offsets=step.starts)
+            q = q_proj.view(seqlen, self.n_heads, self.head_dim)
+            q = ops0.norm_rope(q, None, rope.cos, rope.sin, step.starts).unsqueeze(0)
 
         if self.indexer is not None:
             selected = self.indexer(ops, rope, index_q, weights, step)[0]

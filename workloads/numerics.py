@@ -562,6 +562,16 @@ def verify(
         shared.clear()
 
 
+def magnitude_step(x: torch.Tensor, step: int) -> torch.Tensor:
+    """The bfloat16 *x* one representable value larger in magnitude (*step* 1) or smaller
+    (*step* -1, a zero staying zero), its sign kept; infinities and NaNs as they are."""
+    bits = x.view(torch.int16).int() & 0xFFFF
+    sign, magnitude = bits & 0x8000, bits & 0x7FFF
+    finite = magnitude < 0x7F80
+    stepped = torch.where(finite, (magnitude + step).clamp(min=0), magnitude) | sign
+    return torch.where(stepped >= 0x8000, stepped - 0x10000, stepped).to(torch.int16).view(x.dtype)
+
+
 def assert_rounded(
     got: torch.Tensor, expected: torch.Tensor, *, atol: float, rtol: float = 0
 ) -> None:

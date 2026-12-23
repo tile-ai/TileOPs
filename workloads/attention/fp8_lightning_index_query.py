@@ -5,9 +5,10 @@ import math
 import torch
 
 from workloads.device import run_device
-from workloads.numerics import Custom, zeroed_input
+from workloads.numerics import Custom, magnitude_step, zeroed_input
 from workloads.quantization.fp8_quant import fp8_quant_per_group
 from workloads.quantization.quantize import fp4_quant_per_group
+from workloads.rope import rotate_trailing_pairs
 from workloads.transform import hadamard_transform
 from workloads.workload_base import CallWorkload, WorkloadBase
 
@@ -15,24 +16,9 @@ from workloads.workload_base import CallWorkload, WorkloadBase
 def _transform(
     q: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, seqlen_offsets: int | torch.Tensor
 ) -> torch.Tensor:
-    """Each head row of *q* with its trailing ``2 * Rh`` columns rotated by adjacent pairs, then
-    :func:`hadamard_transform`ed: the bfloat16 rows the FP4 fake quantization reads.
-
-    Token ``s`` reads table row ``s + seqlen_offsets``, the nearest row where that falls
-    outside. A pair ``(lo, hi)`` becomes ``lo * c - hi * s`` and ``lo * s + hi * c`` with the
-    second product of each rounded to float32 first, the fused multiply-add the op states:
-    the rest is exact in float64 and rounds to float32, then to bfloat16.
-    """
-    seqlen, _, dim = q.shape
-    offset = seqlen_offsets.long() if isinstance(seqlen_offsets, torch.Tensor) else seqlen_offsets
-    rows = (torch.arange(seqlen, device=q.device) + offset).clamp(0, cos.shape[0] - 1)
-    c, s = cos[rows].double().unsqueeze(1), sin[rows].double().unsqueeze(1)
-    rotated = q.clone()
-    pairs = rotated[..., dim - 2 * cos.shape[1] :]
-    lo, hi = pairs[..., 0::2].double(), pairs[..., 1::2].double()
-    pairs[..., 0::2] = (lo * c - (hi * s).float().double()).float().to(q.dtype)
-    pairs[..., 1::2] = (lo * s + (hi * c).float().double()).float().to(q.dtype)
-    return hadamard_transform(rotated)
+    """:func:`rotate_trailing_pairs`, then :func:`hadamard_transform`: the bfloat16 rows the FP4
+    fake quantization reads."""
+    return hadamard_transform(rotate_trailing_pairs(q, cos, sin, seqlen_offsets))
 
 
 def _quantize(transformed: torch.Tensor, weights: torch.Tensor) -> tuple:
@@ -57,16 +43,6 @@ def index_query(
     return _quantize(_transform(q, cos, sin, seqlen_offsets), weights)
 
 
-def _magnitude_step(x: torch.Tensor, step: int) -> torch.Tensor:
-    """The bfloat16 *x* one representable value larger in magnitude (*step* 1) or smaller
-    (*step* -1, a zero staying zero), its sign kept; infinities and NaNs as they are."""
-    bits = x.view(torch.int16).int() & 0xFFFF
-    sign, magnitude = bits & 0x8000, bits & 0x7FFF
-    finite = magnitude < 0x7F80
-    stepped = torch.where(finite, (magnitude + step).clamp(min=0), magnitude) | sign
-    return torch.where(stepped >= 0x8000, stepped - 0x10000, stepped).to(torch.int16).view(x.dtype)
-
-
 def index_query_verification(
     q: torch.Tensor,
     weights: torch.Tensor,
@@ -89,7 +65,7 @@ def index_query_verification(
     transformed = _transform(q, cos, sin, seqlen_offsets)
     candidates = [
         _quantize(rows, weights)
-        for rows in (transformed, *(_magnitude_step(transformed, s) for s in (1, -1)))
+        for rows in (transformed, *(magnitude_step(transformed, s) for s in (1, -1)))
     ]
 
     def products(codes: torch.Tensor, folded: torch.Tensor) -> torch.Tensor:

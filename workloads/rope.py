@@ -100,6 +100,29 @@ def rotate_pairs(part: torch.Tensor, c: torch.Tensor, s: torch.Tensor, neox: boo
     return torch.stack((x1 * c - x2 * s, x2 * c + x1 * s), dim=-1).flatten(-2)
 
 
+def rotate_trailing_pairs(
+    x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, seqlen_offsets: int | torch.Tensor
+) -> torch.Tensor:
+    """*x* ``[S, H, D]`` with its trailing ``2 * Rh`` columns rotated by adjacent pairs, each value
+    rounded to its dtype.
+
+    Token ``s`` reads table row ``s + seqlen_offsets``, the nearest row where that falls
+    outside. A pair ``(lo, hi)`` becomes ``lo * c - hi * s`` and ``lo * s + hi * c`` with the
+    second product of each rounded to float32 first, as a fused multiply-add takes it: the rest
+    is exact in float64 and rounds to float32, then to the dtype.
+    """
+    seqlen, _, dim = x.shape
+    offset = seqlen_offsets.long() if isinstance(seqlen_offsets, torch.Tensor) else seqlen_offsets
+    rows = (torch.arange(seqlen, device=x.device) + offset).clamp(0, cos.shape[0] - 1)
+    c, s = cos[rows].double().unsqueeze(1), sin[rows].double().unsqueeze(1)
+    rotated = x.clone()
+    pairs = rotated[..., dim - 2 * cos.shape[1] :]
+    lo, hi = pairs[..., 0::2].double(), pairs[..., 1::2].double()
+    pairs[..., 0::2] = (lo * c - (hi * s).float().double()).float().to(x.dtype)
+    pairs[..., 1::2] = (lo * s + (hi * c).float().double()).float().to(x.dtype)
+    return rotated
+
+
 def _rotated_prefix(x, positions, cos, sin, rotary_dim, layout, table_shape) -> torch.Tensor:
     """Rotate the first `rotary_dim` channels in float32 with broadcast position tables."""
     half = rotary_dim // 2

@@ -25,7 +25,7 @@ from tileops.moe import (
     MoEPostPermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
 )
-from tileops.norm import RMSNormFwdOp
+from tileops.norm import FusedRMSNormRoPEFwdOp, RMSNormFwdOp
 from tileops.quantization import FP4QuantPerGroupFwdOp, FP8QuantPerTokenGroupFwdOp
 from tileops.reduction import ArgmaxFwdOp
 from tileops.rope import RoPECosSinFwdOp
@@ -63,7 +63,6 @@ class ModelOps:
         self.act_quant_e8m0 = FP8QuantPerTokenGroupFwdOp(
             128, eps=floor, use_ue8m0=True, scale_dtype=torch.float8_e8m0fnu
         )
-        self.kv_fake_quant = FP8QuantPerTokenGroupFwdOp(64, eps=floor, use_ue8m0=True, inplace=True)
         self.fp4_fake_quant = FP4QuantPerGroupFwdOp(inplace=True)
         self.gemm_fp8 = GEMMFP8FwdOp()
         self.gemm = GEMMFwdOp()
@@ -71,12 +70,13 @@ class ModelOps:
         self.bmm = BMMFwdOp()
         self.bmm_w8a16 = BMMW8A16FwdOp()
         self.rope = RoPECosSinFwdOp(interleaved=True, inplace=True)
+        self.norm_rope = FusedRMSNormRoPEFwdOp(eps)
+        self.norm_rope_quant = FusedRMSNormRoPEFwdOp(eps, quant_group_size=64, quant_eps=floor)
         self.hadamard = HadamardTransformFwdOp()
         self.mul = MulFwdOp()
         self.argmax = ArgmaxFwdOp(dim=-1)
         self.norms = {
-            d: RMSNormFwdOp((d,), eps)
-            for d in {cfg.dim, cfg.q_lora_rank, cfg.head_dim, cfg.index_head_dim}
+            d: RMSNormFwdOp((d,), eps) for d in {cfg.dim, cfg.q_lora_rank, cfg.index_head_dim}
         }
         self.attention = DSADenseFwdOp(dim_tail=0, stride_kv=1, q_start_index_s=0, is_causal=False)
         self.pools = {

@@ -43,6 +43,7 @@ __all__ = [
     "fused_moe_shared_expert_fwd_roofline",
     "fused_qk_norm_rope_roofline",
     "fused_qk_norm_rope_writes",
+    "fused_rms_norm_rope_roofline",
     "gated_pool_compress_roofline",
     "gated_pool_compress_writes",
     "gdn_fwd_roofline",
@@ -1503,6 +1504,22 @@ def rope_cos_sin_writes(call: CallView) -> dict[str, int]:
     if not indices["inplace"]:
         return {}
     return {"x": call.bytes("x") // indices["D"] * 2 * indices["Rh"]}
+
+
+def fused_rms_norm_rope_roofline(call: CallView) -> tuple[int, int]:
+    """Per row: RMSNorm's 3 per value, 4 with a weight; 3 per rotated value; and the e4m3 fake
+    quantization's 5 per quantized value and 2 a group. cos and sin are read on the rows the
+    tokens reach; every other tensor moves once."""
+    indices = call.indices
+    d, rh, group = indices["D"], indices["Rh"], indices["quant_group_size"]
+    rows = indices["S"] * indices["H"]
+    per_row = (4 if call.present("weight") else 3) * d + 6 * rh
+    if group is not None:
+        quantized = d - 2 * rh
+        per_row += 5 * quantized + 2 * (quantized // group)
+    reached = indices["S"] if rows else 0
+    unread = (indices["P"] - reached) * rh * (_elem_bytes(call, "cos") + _elem_bytes(call, "sin"))
+    return rows * per_row, _call_bytes(call) - unread
 
 
 def rope_cos_sin_roofline(call: CallView) -> tuple[int, int]:

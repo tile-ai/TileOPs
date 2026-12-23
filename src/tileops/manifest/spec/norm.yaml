@@ -435,6 +435,47 @@ FusedQKNormRoPEFwdOp:
   roofline:
     func: "tileops._perf.formulas.fused_qk_norm_rope_roofline"
 
+FusedRMSNormRoPEFwdOp:
+  # DeepSeek-V4-Flash's queries, KV rows and compressed entries (inference/model.py
+  # Attention.forward and Compressor.forward, then act_quant): each head row of D takes RMSNorm,
+  # rotates its trailing 2 * Rh columns by adjacent pairs at table row s + seqlen_offsets, and
+  # with quant_group_size has the columns before them fake-quantized to e4m3 per
+  # quant_group_size columns under power-of-two scales, their maximum floored at quant_eps
+  # (FP8QuantPerTokenGroupFwdOp, use_ue8m0). Each stage rounds to bfloat16.
+  family: norm
+  status: implemented
+  ref_api: workloads.norm.fused_rms_norm_rope
+  signature:
+    forall: {S: Dim, H: Dim, D: Dim, P: Dim, Rh: Dim}
+    params:
+      eps: {type: float, default: 1.0e-6}
+      quant_group_size: {type: "int | None", default: null}
+      quant_eps: {type: float, default: 1.0e-10}
+    inputs:
+      x: {dtype: bfloat16, shape: "[S, H, D]"}
+      weight: {dtype: bfloat16, shape: "[D]", type: "Tensor | None"}
+      cos: {dtype: float32, shape: "[P, Rh]"}
+      sin: {dtype: float32, shape: "[P, Rh]"}
+      seqlen_offsets: {dtype: int32, shape: "[1]", values: "random_ints((1,), 0, P - S + 1)", requires: ["in_range(0, P - S + 1)"]}
+    outputs:
+      y: {dtype: bfloat16, shape: "[S, H, D]"}
+    shape_rules:
+    - "Rh > 0 and 2 * Rh <= D"
+    - "S <= P"
+    - "not present(quant_group_size) or (quant_group_size > 0 and (D - 2 * Rh) % quant_group_size == 0)"
+  workloads:
+  # DeepSeek-V4-Flash: rows of 512, RoPE on the trailing 64 columns; 64 query heads without a
+  # weight, one KV row a token with one, fake-quantized per 64 columns.
+  - {S: 1, H: 64, D: 512, P: 32768, Rh: 32, weight: null, label: dsv4-flash-q-decode}
+  - {S: 512, H: 64, D: 512, P: 32768, Rh: 32, weight: null, label: dsv4-flash-q-512}
+  - {S: 4096, H: 64, D: 512, P: 32768, Rh: 32, weight: null, label: dsv4-flash-q-4k}
+  - {S: 1, H: 1, D: 512, P: 32768, Rh: 32, some: [weight], quant_group_size: 64, quant_eps: 1.0e-4, label: dsv4-flash-kv-decode}
+  - {S: 512, H: 1, D: 512, P: 32768, Rh: 32, some: [weight], quant_group_size: 64, quant_eps: 1.0e-4, label: dsv4-flash-kv-512}
+  - {S: 3001, H: 1, D: 512, P: 32768, Rh: 32, some: [weight], quant_group_size: 64, quant_eps: 1.0e-4, label: dsv4-flash-kv-3001}
+  - {S: 4096, H: 1, D: 512, P: 32768, Rh: 32, some: [weight], quant_group_size: 64, quant_eps: 1.0e-4, label: dsv4-flash-kv-4k}
+  roofline:
+    func: "tileops._perf.formulas.fused_rms_norm_rope_roofline"
+
 RMSNormGatedFwdOp:
   # RMSNorm over each group of group_size columns (all N when group_size is None), scaled by
   # weight and shifted by bias, gated by act(z) when z is passed: norm(x) * act(z) with

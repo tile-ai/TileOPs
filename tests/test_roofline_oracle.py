@@ -1363,6 +1363,31 @@ class TestSpecOnlyRecounts:
         )
         assert flops == 6 * (3 * 8 + 32 * 6 + 5 * 32 + 5 + 4 * 32 + 2 + 1)
 
+    def test_fused_rms_norm_rope_reads_the_table_rows_its_tokens_reach(self):
+        """Three tokens from offset 2 read table rows 2, 3 and 4. A row's flops are the norm with
+        its weight, the rotation and the fake quantization of three groups of eight."""
+        name = "FusedRMSNormRoPEFwdOp"
+        row = {
+            "S": 3,
+            "H": 2,
+            "D": 32,
+            "P": 8,
+            "Rh": 4,
+            "some": ["weight"],
+            "quant_group_size": 8,
+        }
+        (flops, moved), _call = _evaluated(name, row, {}, seqlen_offsets=[2])
+        assert moved == _ledger(
+            name,
+            x=((3, 2, 32), _BF16),
+            weight=((32,), _BF16),
+            cos=((3, 4), _F32),
+            sin=((3, 4), _F32),
+            seqlen_offsets=((1,), _I32),
+            y=((3, 2, 32), _BF16),
+        )
+        assert flops == 6 * (4 * 32 + 3 * 8 + 5 * 24 + 2 * 3)
+
     def test_rope_cos_sin_reads_the_union_of_the_rows_each_offset_reaches(self):
         name = "RoPECosSinFwdOp"
         row = {"B": 2, "S": 3, "H": 2, "D": 8, "P": 6, "Rh": 2, "some": ["seqlen_offsets"]}
@@ -1708,6 +1733,7 @@ HAND_WRITTEN = {
     "NGramHashFwdOp": "it reads and rewrites only the context columns each sequence's slot reaches",
     "FusedTopKFwdOp": "with caller-given experts it reads only their logits and no bias",
     "FP8LightningIndexQueryFwdOp": "it reads only the cos/sin rows its tokens reach",
+    "FusedRMSNormRoPEFwdOp": "it reads only the cos/sin rows its tokens reach",
 }
 
 

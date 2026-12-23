@@ -17,6 +17,7 @@ from tileops._kernels.norm.fused_add_rms_norm_quant import (
     FusedAddRMSNormPerTokenQuantStreamKernel,
 )
 from tileops._kernels.norm.fused_qk_norm_rope import FusedQKNormRoPEKernel
+from tileops._kernels.norm.fused_rms_norm_rope import FusedRMSNormRoPEKernel
 from tileops._kernels.norm.group_norm import GroupNormKernel, GroupNormNoAffineKernel
 from tileops._kernels.norm.group_norm_split import GroupNormSplitKernel
 from tileops._kernels.norm.instance_norm import (
@@ -63,6 +64,7 @@ __all__: list[str] = [
     "FusedAddRMSNormPerTokenQuantKernel",
     "FusedAddRMSNormPerTokenQuantStreamKernel",
     "FusedQKNormRoPEKernel",
+    "FusedRMSNormRoPEKernel",
     "GroupNormKernel",
     "GroupNormNoAffineKernel",
     "GroupNormSplitKernel",
