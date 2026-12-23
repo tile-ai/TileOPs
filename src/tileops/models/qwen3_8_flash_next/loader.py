@@ -5,7 +5,7 @@ Each helper consumes a component-local dictionary, rejecting missing or unused k
 
 from __future__ import annotations
 
-from pathlib import Path
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 import torch
@@ -13,7 +13,7 @@ import torch
 from tileops.models._components.gated_attention import stack_gated_attention
 from tileops.models._components.gated_delta_net import GATED_DELTA_NET_TENSORS, load_gated_delta_net
 from tileops.models._components.moe import load_moe
-from tileops.models._loader import read_checkpoint
+from tileops.models._loader import load_layers
 from tileops.models.qwen3_8_flash_next.layers import (
     PLE,
     DecoderLayer,
@@ -79,11 +79,14 @@ def load_outside(model: Qwen3_8FlashNextForCausalLM, t: dict[str, torch.Tensor])
         raise ValueError(f"unused outside tensors {sorted(t)}")
 
 
-def load_weights(model: Qwen3_8FlashNextForCausalLM, path: Path) -> None:
-    """Read a sharded HF text checkpoint, leaving vision and MTP weights unread."""
-    t = read_checkpoint(
+def load_weights(
+    model: Qwen3_8FlashNextForCausalLM, weights: Iterable[tuple[str, torch.Tensor]]
+) -> None:
+    """Fill the text decoder from the checkpoint tensors ``weights`` yields, as
+    :func:`load_layers` does; the vision and MTP tensors are dropped."""
+    t = load_layers(
         model,
-        path,
+        weights,
         prefix=_PREFIX,
         skipped=("model.visual.", "mtp."),
         outside=(_PREFIX + "embed_tokens.weight", "lm_head.weight"),

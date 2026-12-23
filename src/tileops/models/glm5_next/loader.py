@@ -3,13 +3,13 @@ read."""
 
 from __future__ import annotations
 
-from pathlib import Path
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 import torch
 
 from tileops.models._components.fp8_linear import FP8Linear
-from tileops.models._loader import load_outside, outside_names, read_checkpoint
+from tileops.models._loader import load_layers, load_outside, outside_names
 from tileops.models.glm5_next.layers import (
     DecoderLayer,
     KimiDeltaAttention,
@@ -36,27 +36,30 @@ _PREFIX = "model.language_model."
 _VISION = "model.visual."
 
 
-def load_weights(model: Glm5NextForCausalLM, path: Path) -> None:
-    """Read the text decoder's tensors of the checkpoint at ``path`` onto the model's device,
-    as :func:`read_checkpoint` does, and the MTP layer's, numbered after the decoder's
-    layers, if the model builds it. The vision tower's tensors are not read."""
-    load_outside(model, _read(model, path, vision=False), _PREFIX)
+def load_weights(model: Glm5NextForCausalLM, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+    """Fill the text decoder from the checkpoint tensors ``weights`` yields, as
+    :func:`load_layers` does, and the MTP layer, numbered after the decoder's layers, if the
+    model builds it. The vision tower's tensors are dropped."""
+    load_outside(model, _read(model, weights, vision=False), _PREFIX)
 
 
-def load_multimodal_weights(model: Glm5NextForConditionalGeneration, path: Path) -> None:
-    """Read the text decoder's tensors as :func:`load_weights` does, and the vision
-    encoder's."""
-    tensors = _read(model, path, vision=True)
+def load_multimodal_weights(
+    model: Glm5NextForConditionalGeneration, weights: Iterable[tuple[str, torch.Tensor]]
+) -> None:
+    """Fill the text decoder as :func:`load_weights` does, and the vision encoder."""
+    tensors = _read(model, weights, vision=True)
     load_outside(model, tensors, _PREFIX)
-    load_vision(model._visual, {n.removeprefix(_VISION): t for n, t in tensors.items()})
+    load_vision(model._visual, {n.removeprefix(_VISION): tensors.pop(n) for n in list(tensors)})
 
 
-def _read(model: Glm5NextForCausalLM, path: Path, *, vision: bool) -> dict[str, torch.Tensor]:
+def _read(
+    model: Glm5NextForCausalLM, weights: Iterable[tuple[str, torch.Tensor]], *, vision: bool
+) -> dict[str, torch.Tensor]:
     """Load the layers, the MTP layer's if the model builds it, and return the tensors outside
     them, with the vision tower's if ``vision``."""
-    return read_checkpoint(
+    return load_layers(
         model,
-        path,
+        weights,
         prefix=_PREFIX,
         skipped=() if vision else (_VISION,),
         outside=outside_names(_PREFIX),

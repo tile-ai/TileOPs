@@ -6,13 +6,13 @@ the stacked and the dequantized weights both follow.
 
 from __future__ import annotations
 
-from pathlib import Path
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 import torch
 
 from tileops.models._components.fp8_linear import FP8Linear
-from tileops.models._loader import read_checkpoint
+from tileops.models._loader import load_layers
 from tileops.models.deepseek_v4_flash.layers import Block, Compressor, MTPBlock
 
 if TYPE_CHECKING:
@@ -23,15 +23,15 @@ __all__ = ["load_layer", "load_mtp", "load_outside", "load_weights"]
 _SCALE_BLOCK = 128
 
 
-def load_weights(model: DeepseekV4FlashForCausalLM, path: Path) -> None:
-    """Read every tensor of the checkpoint at ``path`` onto its layer's device, as
-    :func:`read_checkpoint` does.
-
-    The MTP layer's tensors, prefixed ``mtp.0.``, are read only if the model builds it."""
+def load_weights(
+    model: DeepseekV4FlashForCausalLM, weights: Iterable[tuple[str, torch.Tensor]]
+) -> None:
+    """Fill the model from the checkpoint tensors ``weights`` yields, as :func:`load_layers`
+    does. The MTP layer's tensors, prefixed ``mtp.0.``, are dropped unless the model builds it."""
     n_experts = model.config.n_routed_experts
-    tensors = read_checkpoint(
+    tensors = load_layers(
         model,
-        path,
+        weights,
         prefix="",
         skipped=() if model._mtp is not None else ("mtp.",),
         outside=(
