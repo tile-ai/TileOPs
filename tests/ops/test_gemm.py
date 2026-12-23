@@ -2543,11 +2543,11 @@ def _counting_launcher(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
 @pytest.mark.parametrize(
     ("trans_a", "n", "k", "ms"),
     [
-        # On H200 one 128-row basic config serves M=73-128: A loads 80, 104 and 128 rows.
+        # One 128-row basic tile on H200; A loads 80, 104 and 128 rows.
         pytest.param(
             False, 16480, 5120, (80, 75, 100, 128, 121, 80), marks=pytest.mark.smoke, id="a-rows"
         ),
-        # One 64-row basic config: B is evicted first up to two M tiles, then kept.
+        # One 64-row basic tile; B is evicted first up to two M tiles.
         pytest.param(
             False, 8192, 5120, (300, 73, 257, 100), marks=pytest.mark.smoke, id="b-eviction"
         ),
@@ -2589,8 +2589,7 @@ def test_gemm_builds_an_entry_per_config_and_a_program_per_m_facts(
 @pytest.mark.sm90
 @pytest.mark.smoke
 def test_gemm_entry_shared_across_ms_serves_each_m_after_its_config_changes() -> None:
-    """A config that compiles M in, set on an entry its stream config shares between M=40 and
-    M=36 on H200, builds a program for each M."""
+    """A split-K config set on an entry M=36 and M=40 share builds a program per M."""
     n, k, dtype = 5120, 6144, torch.bfloat16
     op = GEMMFwdOp(trans_b=True, target=BUILTIN)
     first = GEMMWorkload(40, n, k, dtype, False, True)

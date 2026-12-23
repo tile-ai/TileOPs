@@ -242,7 +242,7 @@ def _gemm_kernel(
     """SM90 GEMM with one TMA producer and one WGMMA consumer warpgroup, for any M.
 
     Supports all transpose layouts with fp32 accumulation. Operands must satisfy
-    ``tma_misalignment``. Traced builds append a ``slots`` param after C.
+    ``tma_misalignment``. Traced builds append a ``slots`` output after C.
     *has_bias* builds the program taking ``bias[n]`` before C. C is *out_dtype*, or
     *dtype* when it is ``None``. ``cluster_m`` launches that many M tiles of one N
     column as a cluster, so the SMs reading the same B tile run together. ``cluster_k = 2``
@@ -2458,9 +2458,7 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
     ``[M, N / 2]``. fp16 / bf16 inputs, fp32 accumulation. The output is ``out_dtype``,
     or the input dtype when it is ``None``; coop2_swap writes the input dtype only.
     Claims only shapes whose operands TMA can address; ``GEMMCpAsyncKernel`` takes the
-    rest. The basic and stream structures build one entry per config and one program per
-    :meth:`m_facts`, so every M with the same facts runs one program; the others compile
-    their M in.
+    rest. A basic or stream program serves every M with its :meth:`m_facts`.
     """
 
     supported_archs: list[int] = [90]
@@ -2517,9 +2515,9 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
 
     @classmethod
     def m_facts(cls, cfg: dict, m: int, dtype: torch.dtype, trans_a: bool) -> tuple | None:
-        """What the program of *cfg* takes from *m* when it serves every M: the stream
-        tile's width, or the basic tile's :func:`_basic_m_facts`. ``None`` for a structure
-        built for one M. A config with several flags runs the one the launcher tests first."""
+        """The facts of *m* a program of *cfg* is built from: the stream tile's width, or
+        the basic tile's :func:`_basic_m_facts`. ``None`` for a structure built for one M.
+        A config with several flags takes the launcher's first."""
         if cfg.get("simple") or cfg.get("swap_ab"):
             return None
         if cfg.get("stream"):
@@ -2621,8 +2619,6 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         traced, has_bias = trace.enabled, bias is not None
         build = memo[1].get((m, traced, has_bias))
         if build is None:
-            # A structure built for one M takes that M as a program fact, the others their
-            # facts of M.
             facts = self.m_facts(cfg, m, self.dtype, self.trans_a)
             rows = m if facts is None else None
             build = self.program(self._launcher, traced, has_bias, rows, facts)
