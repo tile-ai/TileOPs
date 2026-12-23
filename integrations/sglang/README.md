@@ -1,18 +1,67 @@
 # tileops-sglang
 
-An SGLang plugin that serves TileOPs models: SGLang schedules, samples and keeps the KV cache and
-recurrent states; TileOPs computes each forward step from the embedding to the LM head.
+An SGLang 1.0.1 plugin that runs TileOPs models' forward steps. SGLang keeps weight loading,
+scheduling, sampling, and the KV cache and state pools.
 
-Installed next to SGLang 1.0.1, it replaces SGLang's `Qwen3_5ForConditionalGeneration` (Qwen3.8-27B,
-text only) through the `sglang.srt.plugins` entry point. Set `SGLANG_PLUGINS` to a list without
-`tileops` to serve SGLang's own model instead.
+| Architecture                      | Checkpoint             |
+| --------------------------------- | ---------------------- |
+| `Qwen3_5ForConditionalGeneration` | Qwen3.8-27B, text only |
 
-Supported: one GPU (TP=1), one request at a time, bfloat16 weights and KV cache, page size 1, no
-CUDA graph, no radix cache, causal text generation from token ids. The model refuses other
-server settings at startup, and requests with input embeddings or a bidirectional prefix.
+## Install
 
+From the repository root, in an environment with SGLang 1.0.1:
+
+```bash
+pip install -e .
+pip install -e integrations/sglang
 ```
-sglang serve --model-path <Qwen3.8-27B> --json-model-override-args '{"language_model_only": true}' \
-  --page-size 1 --disable-decode-cuda-graph --disable-prefill-cuda-graph --disable-radix-cache \
-  --chunked-prefill-size -1 --max-running-requests 1
+
+The plugin replaces SGLang's model of the same architecture. Under any other SGLang version, the
+server stops at startup.
+
+## Serve
+
+```bash
+sglang serve \
+  --model-path <Qwen3.8-27B> \
+  --json-model-override-args '{"language_model_only": true}' \
+  --page-size 1 \
+  --disable-decode-cuda-graph \
+  --disable-prefill-cuda-graph \
+  --disable-radix-cache \
+  --chunked-prefill-size -1 \
+  --max-running-requests 1
+```
+
+| Flag                                                          | Why                                                   |
+| ------------------------------------------------------------- | ----------------------------------------------------- |
+| `--json-model-override-args '{"language_model_only": true}'`  | Text only: SGLang builds no vision tower.             |
+| `--page-size 1`                                               | The model reads the KV cache one token per page.      |
+| `--disable-decode-cuda-graph`, `--disable-prefill-cuda-graph` | The model builds new step tensors at each call.       |
+| `--disable-radix-cache`                                       | The model writes no prefix-cache state snapshots.     |
+| `--chunked-prefill-size -1`                                   | The configuration checked against SGLang's own model. |
+| `--max-running-requests 1`                                    | The model runs one request at a time.                 |
+
+The first request of each new prompt length compiles kernels, which takes minutes.
+
+To serve SGLang's own model instead, set `SGLANG_PLUGINS=none`.
+
+## Limits
+
+The server refuses at startup:
+
+- tensor or pipeline parallelism;
+- a page size or running-request limit other than 1;
+- CUDA graphs or the radix cache;
+- unified memory, speculative decoding, multi-item scoring or embedding serving;
+- model overrides other than `language_model_only`.
+
+It refuses requests with input embeddings or a bidirectional prompt prefix.
+
+## Test
+
+On the CPU, after [Install](#install):
+
+```bash
+pytest integrations/sglang/tests
 ```
