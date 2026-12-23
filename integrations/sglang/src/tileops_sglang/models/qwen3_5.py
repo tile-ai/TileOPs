@@ -21,17 +21,30 @@ __all__ = ["EntryClass", "Qwen3_5ForConditionalGeneration"]
 
 
 def _check_server_args(args) -> None:
-    """Raise ``ValueError`` on a server setting the model would compute wrongly under: a CUDA
-    graph replays the step tensors it captured while each call builds new ones, the radix cache
-    reuses recurrent-state snapshots the TileOPs kernels do not write, unified memory hands out
-    state slot ids that are not the pool's, and the model runs on one GPU."""
+    """Raise ``ValueError`` on a server setting the model does not compute under.
+
+    It runs one request at a time on one GPU, over pages of one token. A CUDA graph would replay
+    the step tensors it captured while each call builds new ones; the radix cache reuses
+    recurrent-state snapshots the TileOPs kernels do not write; unified memory hands out state
+    slot ids that are not the pool's; multi-item scoring keeps items apart in a way the model
+    does not. The model is built from the checkpoint's own config, so the only override it
+    takes is ``language_model_only``.
+    """
+    overrides = json.loads(args.json_model_override_args or "{}")
     refused = {
         "tp_size or pp_size other than 1": args.tp_size != 1 or args.pp_size != 1,
+        "page_size other than 1": args.page_size != 1,
+        "max_running_requests other than 1": args.max_running_requests != 1,
         "a decode or prefill CUDA graph": not (
             args.disable_decode_cuda_graph and args.disable_prefill_cuda_graph
         ),
         "the radix cache": not args.disable_radix_cache,
         "unified memory": args.enable_unified_memory,
+        "multi-item scoring": args.enable_mis,
+        "an embedding server": args.is_embedding,
+        f"model overrides {sorted(set(overrides) - {'language_model_only'})}": bool(
+            set(overrides) - {"language_model_only"}
+        ),
     }
     named = [name for name, on in refused.items() if on]
     if named:

@@ -27,10 +27,15 @@ def test_register_ends_the_process_under_another_sglang(monkeypatch):
 _SERVED = {
     "tp_size": 1,
     "pp_size": 1,
+    "page_size": 1,
+    "max_running_requests": 1,
     "disable_decode_cuda_graph": True,
     "disable_prefill_cuda_graph": True,
     "disable_radix_cache": True,
     "enable_unified_memory": False,
+    "enable_mis": False,
+    "is_embedding": False,
+    "json_model_override_args": '{"language_model_only": true}',
 }
 
 
@@ -41,6 +46,8 @@ _SERVED = {
         ({"disable_decode_cuda_graph": False}, "CUDA graph"),
         ({"disable_radix_cache": False}, "radix cache"),
         ({"enable_unified_memory": True}, "unified memory"),
+        ({"max_running_requests": 2}, "max_running_requests"),
+        ({"json_model_override_args": '{"rms_norm_eps": 1e-5}'}, "rms_norm_eps"),
     ],
 )
 def test_a_setting_the_model_would_compute_wrongly_under_is_refused(change, named):

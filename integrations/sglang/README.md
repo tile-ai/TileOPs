@@ -7,8 +7,9 @@ Installed next to SGLang 1.0.1, it replaces SGLang's `Qwen3_5ForConditionalGener
 text only) through the `sglang.srt.plugins` entry point. Set `SGLANG_PLUGINS` to a list without
 `tileops` to serve SGLang's own model instead.
 
-Supported: one GPU (TP=1), bfloat16 weights and KV cache, page size 1, no CUDA graph, no radix
-cache, no chunked prefill.
+Supported: one GPU (TP=1), one request at a time, bfloat16 weights and KV cache, page size 1, no
+CUDA graph, no radix cache, causal text generation from token ids. The model refuses other
+server settings at startup; a request with input embeddings stops the server.
 
 ```
 sglang serve --model-path <Qwen3.8-27B> --json-model-override-args '{"language_model_only": true}' \

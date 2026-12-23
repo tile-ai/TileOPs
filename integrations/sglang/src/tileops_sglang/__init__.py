@@ -9,7 +9,8 @@ def register() -> None:
     """Register this package's models over SGLang's own of the same architectures.
 
     SGLang logs an ``Exception`` from a plugin and serves its own model, so an SGLang version
-    this package was not built against ends the process with ``SystemExit`` instead.
+    this package was not built against, or a model that fails to import, ends the process with
+    ``SystemExit`` instead.
     """
     import sglang
 
@@ -19,4 +20,7 @@ def register() -> None:
         )
     from sglang.srt.models.registry import ModelRegistry
 
-    ModelRegistry.register("tileops_sglang.models", overwrite=True, strict=True)
+    try:
+        ModelRegistry.register("tileops_sglang.models", overwrite=True, strict=True)
+    except Exception as e:
+        raise SystemExit(f"tileops-sglang failed to register its models: {e!r}") from e
