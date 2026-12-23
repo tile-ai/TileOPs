@@ -4,8 +4,10 @@
 - ``src/tileops/_kernels/`` imports ``tileops._ops``; kernels sit below ops. An import under
   ``if TYPE_CHECKING:`` is exempt: it is type-only and adds no runtime dependency. Kernels
   may import ``tileops.manifest``, which every layer depends on.
-- ``benchmarks/``, ``workloads/`` or ``src/tileops/models/`` imports ``tileops._kernels`` or
-  ``tileops._ops``; they reach ops through the public op interface.
+- ``benchmarks/``, ``workloads/``, ``src/tileops/models/`` or ``integrations/`` imports
+  ``tileops._kernels`` or ``tileops._ops``; they reach ops through the public op interface.
+- ``src/tileops/`` imports an inference engine (``sglang``, ``vllm``) or its TileOPs plugin
+  (``tileops_sglang``); engine code lives in ``integrations/<engine>/``.
 - ``src/tileops/`` imports a single-underscore symbol from a module in another package
   directory; a helper shared across packages is public in its module. Importing a private
   module is allowed, and so is sharing a private symbol within one directory.
@@ -13,7 +15,7 @@
 Every import is read, at any nesting depth; ``from tileops import _ops`` counts as an import
 of ``tileops._ops``. Exempt: ``lint: import-boundary allow: <reason>`` on a line of the
 import statement. Default scan: ``src/tileops/``, ``benchmarks/``, ``workloads/``,
-``scripts/``, ``tests/``.
+``scripts/``, ``tests/``, ``integrations/``.
 """
 
 import ast
@@ -23,7 +25,7 @@ from pathlib import Path
 
 from common import REPO_ROOT, allow_marker, lint_files, relative
 
-SCANNED = ("src/tileops", "benchmarks", "workloads", "scripts", "tests")
+SCANNED = ("src/tileops", "benchmarks", "workloads", "scripts", "tests", "integrations")
 
 _ALLOW = allow_marker("import-boundary")
 _SRC = "src"
@@ -36,9 +38,14 @@ _LAYER_RULES = (
         "kernels sit below ops — move the shared name down into _kernels or the manifest",
     ),
     (
-        ("benchmarks/", "workloads/", "src/tileops/models/"),
+        ("benchmarks/", "workloads/", "src/tileops/models/", "integrations/"),
         ("tileops._kernels", "tileops._ops"),
         "use the public op interface — an internal import ties this to one implementation",
+    ),
+    (
+        ("src/tileops/",),
+        ("sglang", "vllm", "tileops_sglang"),
+        "tileops does not depend on an inference engine — put engine code in integrations/",
     ),
 )
 

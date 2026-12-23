@@ -5,6 +5,7 @@ prune benchmarks
 prune docs
 prune assets
 prune workloads
+prune integrations
 prune .github
 prune scripts
 
