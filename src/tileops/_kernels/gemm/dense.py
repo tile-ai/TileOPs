@@ -2465,6 +2465,9 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
 
     supported_archs: list[int] = [90]
 
+    # The config whose launches are memoized, and its program of each (M, traced, bias).
+    _launches: tuple[dict, dict] | None = None
+
     _STRUCTURE_FLAGS = (
         "coop2",
         "coop2s",
@@ -2610,12 +2613,21 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
         m = a.shape[1] if self.trans_a else a.shape[0]
-        facts = self.m_facts(self.config, m, self.dtype, self.trans_a)
-        # The traced build is another program, chosen by the switch at launch. A structure
-        # built for one M takes that M as a program fact, the others their facts of M.
+        cfg = self.config
+        memo = self._launches
+        if memo is None or memo[0] is not cfg:
+            memo = self._launches = (cfg, {})
+        # The traced build is another program, chosen by the switch at launch.
+        traced, has_bias = trace.enabled, bias is not None
+        build = memo[1].get((m, traced, has_bias))
+        if build is None:
+            # A structure built for one M takes that M as a program fact, the others their
+            # facts of M.
+            facts = self.m_facts(cfg, m, self.dtype, self.trans_a)
+            rows = m if facts is None else None
+            build = self.program(self._launcher, traced, has_bias, rows, facts)
+            memo[1][m, traced, has_bias] = build
         biases = () if bias is None else (bias,)
-        rows = m if facts is None else None
-        build = self.program(self._launcher, trace.enabled, bias is not None, rows, facts)
         return build(a, b, *biases)
 
     def _launcher(
