@@ -113,11 +113,8 @@ class ModelOps:
         layout = ContiguousLayoutSpec.tight_physical_psum()
         self.permute = MoEPrePermuteWithScalesFwdOp(layout, cfg.n_routed_experts)
         self.expert_gemm = MoEGroupedGEMMFP8FwdOp(layout)
-        # The routed gate/up projection, swiglu and act_quant in one kernel. Up to
-        # staged_gate_up_rows routed rows (8 tokens at top-8, an MTP verify call among them)
-        # the staged expert_gemm runs on its few-rows decode GEMM, which with swiglu and
-        # act_quant beats this op's 64-row tiles; past it both run the general tiles, and
-        # this op saves the round trip of the gate/up output.
+        # The routed gate/up projection, swiglu and act_quant in one kernel, for calls past
+        # staged_gate_up_rows routed rows; up to it expert_gemm has a faster decode kernel.
         self.expert_gate_up = MoEGroupedGateUpFP8FwdOp(layout, cfg.swiglu_limit, quant_eps)
         self.staged_gate_up_rows = MoEGroupedGEMMFP8FwdOp.decode_rows
         self.unpermute = MoEPostPermuteFwdOp(layout)

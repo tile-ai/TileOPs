@@ -305,7 +305,7 @@ def ref_moe_grouped_gemm_mxfp4(
     """``MoEGroupedGEMMMXFP4FwdOp``'s reference: :func:`ref_moe_grouped_gemm` in float32 over
     ``a`` under its per-128 scales and the e2m1 pairs of ``b`` under their per-32 scales,
     rounded once to bfloat16 (DeepSeek-V4-Flash ``inference/kernel.py`` ``fp4_gemm``)."""
-    a_f = a.float() * a_scale.float().repeat_interleave(128, dim=-1)
+    a_f = _dequantized(a, a_scale.float())
 
     def expert_weight(g: int) -> torch.Tensor:
         return unpack_e2m1(b[g]) * b_scale[g].float().repeat_interleave(32, dim=-1)

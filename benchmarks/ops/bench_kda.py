@@ -108,7 +108,7 @@ def test_kda_fwd_bench(case) -> None:
         bench.Runner(op, case).compare(implementations)
         return
     # vLLM keeps the state value-major, the layout of its pool, and reads the gate and the step
-    # size transformed, as every pool row of the manifest has them.
+    # size transformed, as the rows that reach here have them.
     l2norm = params["use_qk_l2norm_in_kernel"]
     lines, line_of, reset_lines = vllm_state_lines(pool, slots)
     # vLLM's chunked kernel overwrites the values and the gate, so it runs on copies.
