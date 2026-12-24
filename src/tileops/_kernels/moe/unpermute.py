@@ -139,7 +139,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         scaling: float = 1.0,
         has_residual: bool = False,
         dtype: torch.dtype = torch.bfloat16,
-        out_dtype: torch.dtype | None = None,
+        out_dtype: torch.dtype = torch.bfloat16,
         *,
         device_index: int | None = None,
     ):
@@ -149,8 +149,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         self.hidden_size = hidden_size
         self.materialized_rows = materialized_rows
         self.dtype = dtype
-        # None writes the expert output's dtype.
-        self.out_dtype = dtype if out_dtype is None else out_dtype
+        self.out_dtype = out_dtype
         self.sm_count = self.build_target.sm_count
         self.scaling = scaling
         self.has_residual = has_residual

@@ -462,6 +462,8 @@ MoEGroupedGEMMFwdOp:
 MoEPostPermuteFwdOp:
   family: moe
   status: implemented
+  # moe_unpermute takes no routing scale, residual or out_dtype other than the expert output's;
+  # workloads/moe.py MoEPostPermuteWorkload.ref_program is the reference for those.
   ref_api: vllm.model_executor.layers.fused_moe.moe_permute_unpermute.moe_unpermute
   signature:
     types:
