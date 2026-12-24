@@ -1751,6 +1751,13 @@ def test_gqa_paged_packed_query_lengths(
             marks=pytest.mark.full,
             id="qwen3.8-27b-4128",
         ),
+        pytest.param(
+            1,
+            4096,
+            {"heads": 24, "dim": 256, "dtype": torch.bfloat16, "page_size": 1},
+            marks=pytest.mark.full,
+            id="qwen3.8-27b-page1",
+        ),
     ],
 )
 def test_gqa_paged_graph_replay(batch: int, longest: int, call: dict) -> None:
@@ -1759,7 +1766,8 @@ def test_gqa_paged_graph_replay(batch: int, longest: int, call: dict) -> None:
     A single request holds the one packing of its one query token, and skips the captured
     cache length, at which its cache lengths would hold their captured values.
     """
-    workload = _decode(batch, heads_kv=4, cache_lens=[longest, 64][:batch], page_size=64, **call)
+    call = {"page_size": 64, **call}
+    workload = _decode(batch, heads_kv=4, cache_lens=[longest, 64][:batch], **call)
     inputs = workload.gen_inputs()
     inputs[4][0] = 128  # A mostly empty table must also be safe on the split path.
     workload.cache_lens[0] = 128
