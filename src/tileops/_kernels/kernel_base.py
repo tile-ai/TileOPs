@@ -159,11 +159,13 @@ class CompiledProgram:
             if self.returned is not None:
                 # TileLang anchors the outputs of a launch without a tensor itself.
                 return self.jit(*inputs)
-            device = torch.device("cuda", torch._C._cuda_getDevice())
+            device = current_device()
         returned = self.returned
         if returned is not None:
             # TileLang switches to the anchor's device for a launch off the current one.
-            if device.type != "cuda" or device.index != torch._C._cuda_getDevice():
+            if device.type != "cuda" or (
+                device.index != torch._C._cuda_getDevice()  # lint: device-api allow: CUDA anchor
+            ):
                 return self.jit(*inputs)
             result = executable(*inputs, t)
             return result if returned == 1 else list(result)

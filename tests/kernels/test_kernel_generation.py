@@ -366,6 +366,72 @@ def test_a_compiled_program_sizes_a_dynamic_output_from_the_input_binding_it():
         assert program(torch.ones(rows, 2)).tolist() == [[2.0, 2.0]] * rows
 
 
+def test_a_compiled_program_with_no_tensor_inputs_uses_current_device(monkeypatch):
+    """A launch without tensor inputs allocates outputs on ``current_device()`` rather than CUDA."""
+    from tileops._kernels import kernel_base
+    from tileops._kernels.kernel_base import CompiledProgram
+
+    seen = []
+
+    def executable(scale, out):
+        seen.append((scale, out.device))
+        if out.device.type == "cpu":
+            out.fill_(float(scale))
+
+    program = object.__new__(CompiledProgram)
+    program.jit = None
+    program.adapter = SimpleNamespace(executable=executable)
+    program.inputs = 1
+    program.outputs = ((1, (2,), torch.float32, True),)
+    program.single = ((2,), torch.float32)
+    program.order = None
+    program.returned = None
+
+    monkeypatch.setattr(kernel_base, "current_device", lambda: None)
+    cpu_out = program(7)
+    assert cpu_out.device.type == "cpu" and cpu_out.tolist() == [7.0, 7.0]
+
+    monkeypatch.setattr(kernel_base, "current_device", lambda: torch.device("meta"))
+    meta_out = program(3)
+    assert meta_out.device.type == "meta"
+    assert seen == [(7, torch.device("cpu")), (3, torch.device("meta"))]
+
+    # Exercise the general non-single path (multi-output with scalar-bound dynamic extent).
+    multi_seen = []
+
+    def multi_exec(n, first, second):
+        multi_seen.append((n, first.device, tuple(first.shape), second.device, tuple(second.shape)))
+        if first.device.type == "cpu":
+            first.fill_(1.0)
+            second.fill_(2.0)
+
+    multi = object.__new__(CompiledProgram)
+    multi.jit = None
+    multi.adapter = SimpleNamespace(executable=multi_exec)
+    multi.inputs = 1
+    multi.outputs = (
+        (1, ((2, 0, None, None),), torch.float32, False),
+        (2, (2,), torch.float32, True),
+    )
+    multi.single = None
+    multi.order = None
+    multi.returned = None
+
+    monkeypatch.setattr(kernel_base, "current_device", lambda: None)
+    out0, out1 = multi(4)
+    assert out0.device.type == "cpu" and out0.tolist() == [1.0] * 4
+    assert out1.device.type == "cpu" and out1.tolist() == [2.0, 2.0]
+
+    monkeypatch.setattr(kernel_base, "current_device", lambda: torch.device("meta"))
+    meta0, meta1 = multi(3)
+    assert meta0.device.type == "meta" and tuple(meta0.shape) == (3,)
+    assert meta1.device.type == "meta" and tuple(meta1.shape) == (2,)
+    assert multi_seen == [
+        (4, torch.device("cpu"), (4,), torch.device("cpu"), (2,)),
+        (3, torch.device("meta"), (3,), torch.device("meta"), (2,)),
+    ]
+
+
 def test_a_program_evicted_by_newer_launch_facts_is_compiled_again():
     """A generation holds a bounded number of programs: past it the oldest is dropped and
     compiled again on its next launch."""

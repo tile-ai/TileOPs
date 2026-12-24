@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Flag code that loses the device a call runs on.
 
-- A ``torch.cuda`` call in the files ``SCANNED`` lists. The op layer, the backend protocol
-  and the benchmark harness serve CUDA and every other device alike, so they reach the
-  call's device through ``tileops._utils.device`` and ``torch.accelerator``. A
-  ``torch.cuda`` call there makes the path CUDA's again.
+- A ``torch.cuda`` or ``torch._C._cuda_*`` call in the files ``SCANNED`` lists. The op layer,
+  the backend protocol and the benchmark harness serve CUDA and every other device alike, so
+  they reach the call's device through ``tileops._utils.device`` and ``torch.accelerator``. A
+  ``torch.cuda`` or ``torch._C._cuda_*`` call there makes the path CUDA's again.
 - In ``src/tileops/_kernels/``, a zero-argument ``super().__init__()`` in the ``__init__`` of
   a kernel class (a direct base named ``Kernel``, ``<Name>Kernel`` or ``<Name>KernelBase``)
   that takes a parameter named ``call``. The kernel then builds for the current device
@@ -42,10 +42,28 @@ KERNELS = "src/tileops/_kernels"
 _ALLOW = allow_marker("device-api")
 
 
-def _names_cuda(node: ast.AST) -> bool:
-    """Whether *node* reaches ``torch.cuda``: an attribute of it, or an import of it."""
+def _c_ext_aliases(tree: ast.AST) -> set[str]:
+    """Local names bound to ``torch._C`` via ``import torch._C as ...`` or ``from torch import _C``."""
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "torch._C" and alias.asname:
+                    aliases.add(alias.asname)
+        elif isinstance(node, ast.ImportFrom) and node.module == "torch":
+            for alias in node.names:
+                if alias.name == "_C":
+                    aliases.add(alias.asname or "_C")
+    return aliases
+
+
+def _names_cuda(node: ast.AST, c_aliases: set[str] = frozenset()) -> bool:
+    """Whether *node* reaches ``torch.cuda`` or ``torch._C._cuda_*``."""
     if isinstance(node, ast.Attribute):
-        return ast.unparse(node.value) == "torch.cuda"
+        owner = ast.unparse(node.value)
+        return owner == "torch.cuda" or (
+            (owner == "torch._C" or owner in c_aliases) and node.attr.startswith("_cuda_")
+        )
     if isinstance(node, ast.Import):
         return any(a.name == "torch.cuda" or a.name.startswith("torch.cuda.") for a in node.names)
     if isinstance(node, ast.ImportFrom) and node.module:
@@ -53,17 +71,20 @@ def _names_cuda(node: ast.AST) -> bool:
             node.module == "torch.cuda"
             or node.module.startswith("torch.cuda.")
             or (node.module == "torch" and any(a.name == "cuda" for a in node.names))
+            or (node.module == "torch._C" and any(a.name.startswith("_cuda_") for a in node.names))
         )
     return False
 
 
 def source_findings(source: str) -> list[int]:
-    """Lines reaching ``torch.cuda`` in *source* that carry no allow marker.
+    """Lines reaching ``torch.cuda`` or ``torch._C._cuda_*`` in *source* with no allow marker.
 
     An import of it is flagged as well as an attribute access, so an alias cannot hide one.
     """
     lines = source.splitlines()
-    used = {node.lineno for node in ast.walk(ast.parse(source)) if _names_cuda(node)}
+    tree = ast.parse(source)
+    c_aliases = _c_ext_aliases(tree)
+    used = {node.lineno for node in ast.walk(tree) if _names_cuda(node, c_aliases)}
     return sorted(n for n in used if not _ALLOW.search(lines[n - 1]))
 
 
@@ -107,8 +128,8 @@ def findings(path: Path) -> list[str]:
     out = []
     if any(_under(rel, s) for s in SCANNED):
         out += [
-            f"{rel}:{line}: torch.cuda in a path every device runs through — use "
-            "tileops._utils.device or torch.accelerator, or mark CUDA-only code "
+            f"{rel}:{line}: torch.cuda or torch._C._cuda_* in a path every device runs through — "
+            "use tileops._utils.device or torch.accelerator, or mark CUDA-only code "
             "'# lint: device-api allow: <reason>'"
             for line in source_findings(path.read_text())
         ]
