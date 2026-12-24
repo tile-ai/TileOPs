@@ -589,14 +589,17 @@ def test_kda_bounded_gate_zero_gate_survives_overflowing_rate() -> None:
     [
         pytest.param(2, 192, None, None, marks=pytest.mark.smoke, id="dense"),
         pytest.param(1, 300, -5.0, [1, 63, 100, 136], marks=pytest.mark.full, id="bounded-packed"),
-        pytest.param(128, 100, -5.0, None, marks=pytest.mark.full, id="many-sequences"),
+        # The most sequences the SM90 one-launch preparation serves, and one more, which
+        # keeps the split launches.
+        pytest.param(255, 65, -5.0, None, marks=pytest.mark.full, id="many-sequences"),
+        pytest.param(256, 65, -5.0, None, marks=pytest.mark.full, id="more-sequences"),
     ],
 )
 def test_kda_raw_gate_serves_many_chunk_heads(batch, seqlen, lower_bound, seq_lens) -> None:
     """Calls of many chunk-heads match the reference, dense and packed with partial chunks.
 
-    64 chunk-heads dense and packed, and 2048 chunk-heads of 128 sequences that each end in
-    a partial chunk.
+    64 chunk-heads dense and packed, and over 4000 chunk-heads of 255 and 256 sequences that
+    each end in a partial chunk.
     """
     some = ["initial_state", "dt_bias"] + (["cu_seqlens", "cu_seqlens_cpu"] if seq_lens else [])
     shape = {"seq_lens": seq_lens} if seq_lens else {}
@@ -1588,7 +1591,7 @@ _GLM_FLAGS = {
             marks=pytest.mark.smoke,
             id="glm-5.3-flash",
         ),
-        # Given fp16 gates take the split preparation too.
+        # Given fp16 gates on 256 chunk heads take the one-launch preparation.
         pytest.param(
             {"S": 1000, "H": 16, "HV": 16, "P": 2},
             {"use_qk_l2norm_in_kernel": True},
@@ -1597,7 +1600,8 @@ _GLM_FLAGS = {
             marks=pytest.mark.smoke,
             id="fp16-given-gate",
         ),
-        # Unnormalized rows: the Gram and WY passes read q and k where they lie.
+        # Unnormalized grouped rows take the one-launch preparation, which reads q and k where
+        # they lie.
         pytest.param(
             {"S": 1000, "H": 8, "HV": 16, "P": 2},
             {"use_gate_in_kernel": True},
@@ -1606,11 +1610,31 @@ _GLM_FLAGS = {
             marks=pytest.mark.full,
             id="grouped-unnormalized",
         ),
-        # Packed sequences; 6 heads leave a staged norm block across two tokens.
+        # Unnormalized 64-wide rows keep the split launches: the Gram and WY passes read q
+        # and k where they lie, the off-diagonal pass in 128-thread CTAs on 128 chunk heads
+        # and, on 256, in its concurrent form.
+        pytest.param(
+            {"S": 500, "H": 8, "HV": 16, "K": 64, "V": 64, "P": 2},
+            {"use_gate_in_kernel": True},
+            torch.bfloat16,
+            "all",
+            marks=pytest.mark.full,
+            id="unnormalized-split",
+        ),
+        pytest.param(
+            {"S": 1000, "H": 8, "HV": 16, "K": 64, "V": 64, "P": 2},
+            {"use_gate_in_kernel": True},
+            torch.bfloat16,
+            "all",
+            marks=pytest.mark.full,
+            id="unnormalized-split-concurrent",
+        ),
+        # Packed sequences on 42 chunk heads, few enough that normalized rows keep the split
+        # launches; 6 heads leave a staged norm block across two tokens.
         pytest.param(
             {
-                "S": 1302,
-                "seq_lens": [1000, 300, 2],
+                "S": 302,
+                "seq_lens": [200, 100, 2],
                 "some": ("cu_seqlens", "cu_seqlens_cpu"),
                 "H": 6,
                 "HV": 6,
@@ -1622,11 +1646,12 @@ _GLM_FLAGS = {
             marks=pytest.mark.full,
             id="packed",
         ),
-        # 2 heads over 1001 tokens: rows the staged norm does not tile.
+        # 2 heads over 1001 tokens: rows the staged norm does not tile. Their 32 chunk heads
+        # keep the split launches, whose gate pass reads a given fp16 gate where it lies.
         pytest.param(
             {"S": 1001, "H": 2, "HV": 2, "P": 2},
-            _GLM_FLAGS,
-            torch.bfloat16,
+            {"use_qk_l2norm_in_kernel": True},
+            torch.float16,
             "all",
             marks=pytest.mark.full,
             id="unstaged-norm",
@@ -1643,7 +1668,7 @@ def test_kda_prefill_reads_projection_columns_in_place(
     row = dict(row)
     gate = ("A_log", "dt_bias") if flags.get("use_gate_in_kernel") else ()
     some = (*row.pop("some", ()), *gate)
-    workload = _pooled(dtype, some=some, B=1, K=128, V=128, **row, **flags)
+    workload = _pooled(dtype, some=some, **{"B": 1, "K": 128, "V": 128, **row}, **flags)
     inputs = workload.gen_inputs()
     op = KDAFwdOp(**workload.call.arguments())
     q, k, v, g, beta, *rest = inputs
