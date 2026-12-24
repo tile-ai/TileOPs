@@ -1425,6 +1425,33 @@ def test_post_permute_adds_the_residual_before_the_cast(dtype: torch.dtype) -> N
     assert torch.equal(out, torch.full_like(out, half_eps))
 
 
+@pytest.mark.smoke
+@requires_run_device
+@pytest.mark.parametrize(
+    "dtype, out_dtype, some",
+    [("float16", "bfloat16", []), ("bfloat16", "float16", ["residual"])],
+    ids=["float16-bfloat16", "bfloat16-float16-residual"],
+)
+def test_post_permute_writes_an_out_dtype_other_than_the_expert_outputs(
+    dtype: str, out_dtype: str, some: list[str]
+) -> None:
+    """The float32 reduction is cast once to ``out_dtype``, whichever dtype the rows are in,
+    with and without a residual."""
+    call = manifest_call(
+        "MoEPostPermuteFwdOp",
+        {"D": dtype},
+        T=32,
+        K=2,
+        H=128,
+        P=64,
+        out_dtype=out_dtype,
+        some=some,
+        layout=_TIGHT_MOE_GROUPED_GEMM,
+    )
+    workload = MoEPostPermuteWorkload(call)
+    check(workload, MoEPostPermuteFwdOp(**call.arguments()), *workload.gen_inputs())
+
+
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="MoEPostPermuteFwdOp")
 @pytest.mark.smoke
