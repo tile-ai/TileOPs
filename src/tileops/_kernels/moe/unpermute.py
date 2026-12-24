@@ -20,11 +20,12 @@ def _make_unpermute_kernel(
     hidden_size: int,
     materialized_rows: int,
     dtype: str,
+    out_dtype: str,
     threads: int,
     scaling: float,
     has_residual: bool,
 ):
-    """Build one block per output token with an fp32 reduction.
+    """Build one block per output token with an fp32 reduction cast once to *out_dtype*.
 
     With *has_residual* the program takes a ``(num_tokens, hidden_size)`` residual after the
     routing weights and adds it to the scaled reduction before the cast.
@@ -54,18 +55,18 @@ def _make_unpermute_kernel(
                     for j in T.Parallel(hidden_size):
                         acc[j] = acc[j] + T.Cast("float32", src[j]) * weight
 
-                out_frag = T.alloc_fragment([hidden_size], dtype)
+                out_frag = T.alloc_fragment([hidden_size], out_dtype)
                 if residual is not None:
                     for j in T.Parallel(hidden_size):
                         out_frag[j] = T.Cast(
-                            dtype, acc[j] * T.float32(scaling) + T.Cast("float32", res[j])
+                            out_dtype, acc[j] * T.float32(scaling) + T.Cast("float32", res[j])
                         )
                 elif scaling != 1.0:
                     for j in T.Parallel(hidden_size):
-                        out_frag[j] = T.Cast(dtype, acc[j] * T.float32(scaling))
+                        out_frag[j] = T.Cast(out_dtype, acc[j] * T.float32(scaling))
                 else:
                     for j in T.Parallel(hidden_size):
-                        out_frag[j] = T.Cast(dtype, acc[j])
+                        out_frag[j] = T.Cast(out_dtype, acc[j])
                 T.copy(out_frag, output[token_idx, 0:hidden_size])
 
         if has_residual:
@@ -76,7 +77,7 @@ def _make_unpermute_kernel(
                 inverse_indices: T.Tensor([numel], "int32"),
                 topk_weights: T.Tensor([num_tokens, top_k], "float32"),
                 residual: T.Tensor([num_tokens, hidden_size], dtype),
-                output: T.Tensor([num_tokens, hidden_size], dtype),
+                output: T.Tensor([num_tokens, hidden_size], out_dtype),
             ):
                 reduce_tokens(expert_output, inverse_indices, topk_weights, residual, output)
 
@@ -87,7 +88,7 @@ def _make_unpermute_kernel(
             expert_output: T.Tensor([materialized_rows, hidden_size], dtype),
             inverse_indices: T.Tensor([numel], "int32"),
             topk_weights: T.Tensor([num_tokens, top_k], "float32"),
-            output: T.Tensor([num_tokens, hidden_size], dtype),
+            output: T.Tensor([num_tokens, hidden_size], out_dtype),
         ):
             reduce_tokens(expert_output, inverse_indices, topk_weights, None, output)
 
@@ -106,17 +107,16 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
 
     @classmethod
     def refusal(cls, call: PostPermuteCall) -> str | None:
-        reason = permute_refusal(call.layout_key, call.input_dtype)
-        if reason is not None:
-            return reason
-        if call.output_dtype != call.input_dtype:
-            return f"writes {call.input_dtype}, not {call.output_dtype}"
+        for dtype in (call.input_dtype, call.output_dtype):
+            reason = permute_refusal(call.layout_key, dtype)
+            if reason is not None:
+                return reason
         return super().refusal(call)
 
     @classmethod
     def entry_for(cls, call: PostPermuteCall) -> Entry:
-        """One build per route extents, hidden width, routing scale, residual presence, dtype
-        and device."""
+        """One build per route extents, hidden width, routing scale, residual presence, input
+        and output dtype, and device."""
         index = call.device_index
         args = (
             call.num_tokens,
@@ -126,6 +126,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
             call.epilogue.routed_scaling_factor,
             call.has_residual,
             call.input_dtype,
+            call.output_dtype,
         )
         return (*args, index), lambda: cls(*args, device_index=index)
 
@@ -138,6 +139,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         scaling: float = 1.0,
         has_residual: bool = False,
         dtype: torch.dtype = torch.bfloat16,
+        out_dtype: torch.dtype | None = None,
         *,
         device_index: int | None = None,
     ):
@@ -147,6 +149,8 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         self.hidden_size = hidden_size
         self.materialized_rows = materialized_rows
         self.dtype = dtype
+        # None writes the expert output's dtype.
+        self.out_dtype = dtype if out_dtype is None else out_dtype
         self.sm_count = self.build_target.sm_count
         self.scaling = scaling
         self.has_residual = has_residual
@@ -173,7 +177,9 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         self._require_devices(expert_output=expert_output, residual=residual)
         if out is None:
             out = torch.empty(
-                (self.num_tokens, self.hidden_size), dtype=self.dtype, device=expert_output.device
+                (self.num_tokens, self.hidden_size),
+                dtype=self.out_dtype,
+                device=expert_output.device,
             )
 
         inputs = (expert_output, inverse_indices, topk_weights)
@@ -191,6 +197,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
             self.hidden_size,
             self.materialized_rows,
             self.dtype_str,
+            self.dtype_to_str(self.out_dtype),
             cfg["threads"],
             self.scaling,
             self.has_residual,
