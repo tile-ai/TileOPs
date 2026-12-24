@@ -8,8 +8,9 @@ from types import SimpleNamespace
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
+from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
-from sglang.srt.runtime_context import get_server_args
+from sglang.srt.runtime_context import get_exec, get_server_args
 from torch import nn
 from transformers.utils import cached_file
 
@@ -19,16 +20,15 @@ from tileops_sglang.batch import hybrid_step
 __all__ = ["EntryClass", "Qwen3_5ForConditionalGeneration"]
 
 
-def _check_server_args(args) -> None:
+def _check_server_args(args, graphs: CudaGraphConfig) -> None:
     """Raise ``ValueError`` on a server setting the model does not support."""
     overrides = set(json.loads(args.json_model_override_args or "{}")) - {"language_model_only"}
     refused = {
         "tp_size or pp_size other than 1": args.tp_size != 1 or args.pp_size != 1,
         "page_size other than 1": args.page_size != 1,
         "max_running_requests other than 1": args.max_running_requests != 1,
-        "a decode or prefill CUDA graph": not (
-            args.disable_decode_cuda_graph and args.disable_prefill_cuda_graph
-        ),
+        "a prefill CUDA graph": graphs.prefill.backend != Backend.DISABLED,
+        "a breakable decode CUDA graph": graphs.decode.backend == Backend.BREAKABLE,
         "the radix cache": not args.disable_radix_cache,
         "unified memory": args.enable_unified_memory,
         "multi-item scoring": args.enable_mis,
@@ -70,7 +70,7 @@ class Qwen3_5ForConditionalGeneration(nn.Module):
                 """--json-model-override-args '{"language_model_only": true}'"""
             )
         args = get_server_args()
-        _check_server_args(args)
+        _check_server_args(args, get_exec().graph.cuda_graph_config)
         # The checkpoint's own config.json: SGLang's config classes rename its fields.
         with open(cached_file(config.name_or_path, "config.json", revision=args.revision)) as f:
             hf_config = json.load(f)
