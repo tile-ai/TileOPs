@@ -138,11 +138,11 @@ def _make_tile_parts(
         request,
         kv_head,
         key0,
-        kv_len,
+        last_key,
         cut,
     ):
         """Read one key tile through the page table, copied where one page holds it and
-        otherwise gathered with each row clamped to the cache end.
+        otherwise gathered with each row clamped to the cache's last key *last_key*.
 
         The tile the cache end cuts clamps V's rows too, in a loop of its own: a NaN or infinity
         in a stale V row would survive its zero weight in the value sum.
@@ -152,7 +152,7 @@ def _make_tile_parts(
             # Clamp padded rows before reading either the table or V: masked NaN values
             # would otherwise survive their zero attention weight.
             for j, freq in T.Parallel(block_N, rotary_dim // 2):
-                key = T.min(key0 + j, kv_len - 1)
+                key = T.min(key0 + j, last_key)
                 row = page_table[request, key // page_size] * page_rows + key % page_size
                 d0, d1 = rope_channel_pair(rope_layout, rotary_dim // 2, freq)
                 x0 = T.cast(K[row, kv_head, d0], accum_dtype)
@@ -163,11 +163,11 @@ def _make_tile_parts(
                 k_shared[j, d1] = T.cast(x1 * c + x0 * s, dtype)
             if rotary_dim < dim:
                 for j, d in T.Parallel(block_N, dim - rotary_dim):
-                    key = T.min(key0 + j, kv_len - 1)
+                    key = T.min(key0 + j, last_key)
                     row = page_table[request, key // page_size] * page_rows + key % page_size
                     k_shared[j, rotary_dim + d] = as_dtype(K[row, kv_head, rotary_dim + d])
             for j, d in T.Parallel(block_N, dim):
-                key = T.min(key0 + j, kv_len - 1)
+                key = T.min(key0 + j, last_key)
                 row = page_table[request, key // page_size] * page_rows + key % page_size
                 v_shared[j, d] = as_dtype(V[row, kv_head, d])
         elif one_page_holds_tile:
@@ -175,12 +175,12 @@ def _make_tile_parts(
             T.copy(K[base : base + block_N, kv_head, :], k_shared)
             if cut:
                 for j, d in T.Parallel(block_N, dim):
-                    v_shared[j, d] = V[base + T.min(j, kv_len - 1 - key0), kv_head, d]
+                    v_shared[j, d] = V[base + T.min(j, last_key - key0), kv_head, d]
             else:
                 T.copy(V[base : base + block_N, kv_head, :], v_shared)
         else:
             for j, d in T.Parallel(block_N, dim):
-                key = T.min(key0 + j, kv_len - 1)
+                key = T.min(key0 + j, last_key)
                 row = page_table[request, key // page_size] * page_rows + key % page_size
                 k_shared[j, d] = as_dtype(K[row, kv_head, d])
                 v_shared[j, d] = as_dtype(V[row, kv_head, d])
@@ -317,7 +317,8 @@ def _make_tile_parts(
     ):
         """Fold chunk *chunk* of *chunks* of the key tiles the row tile sees into its output
         and softmax statistics: whole key tiles a chunk, so a chunk boundary never splits one.
-        A copied tile the cache end cuts, at most the last, takes its own loop."""
+        *chunks* is ``None`` for the unsplit scan, which folds every key tile. A copied tile the
+        cache end cuts, at most the last, takes its own loop."""
         last_q = T.min(q_len - 1, (row0 + block_M - 1) // group) + align
         if is_causal:
             key_end = T.min(kv_len, last_q + 1)
@@ -331,25 +332,37 @@ def _make_tile_parts(
             key_start = 0
         tile0 = key_start // block_N
         span = T.max(0, T.ceildiv(key_end, block_N) - tile0)
-        if chunks == 1:
+        if chunks is None:
             mine = span
             first = tile0
+            last_key = kv_len - 1
         else:
-            per_split = T.ceildiv(span, chunks)
-            mine = T.max(0, T.min(per_split, span - chunk * per_split))
-            first = tile0 + chunk * per_split
+            # Read back from registers, so the division by the run-time count is done once
+            # rather than inlined into every key address. The max shows nvcc, and the
+            # assumption TileLang, that both are non-negative, so the page-table reads keep no
+            # bounds guards.
+            bounds = T.alloc_local([2], "int32")
+            bounds[0] = T.ceildiv(span, chunks)
+            bounds[1] = tile0 + chunk * bounds[0]
+            per_split = T.max(bounds[0], 0)
+            first = T.max(bounds[1], 0)
+            mine = T.max(0, T.min(per_split, span - (first - tile0)))
+            T.assume((per_split >= 0) & (first >= 0))
+            # A chunk with a key tile has a key, which neither compiler can see here; the clamp
+            # keeps the table index non-negative without a guard.
+            last_key = T.max(kv_len - 1, 0)
         whole = T.min(mine, T.max(0, kv_len // block_N - first)) if separate_cut else mine
         tiles = (K, V, page_table, rope_cos, rope_sin, k_shared, v_shared, request, kv_head)
         state = (q_shared, k_shared, v_shared, acc_s, acc_s_cast, acc_o, scores_max)
         stats = (scores_max_prev, scores_scale, scores_sum, logsum)
         for t in T.Pipelined(whole, num_stages=num_stages):
             key0 = (first + t) * block_N
-            load_kv(*tiles, key0, kv_len, False)
+            load_kv(*tiles, key0, last_key, False)
             scan_tile(*state, *stats, key0, row0, rows, align, kv_len, qk_descale)
         if separate_cut:
             for t in T.Pipelined(mine - whole, num_stages=num_stages):
                 key0 = (first + whole + t) * block_N
-                load_kv(*tiles, key0, kv_len, True)
+                load_kv(*tiles, key0, last_key, True)
                 scan_tile(*state, *stats, key0, row0, rows, align, kv_len, qk_descale)
 
     return load_q, scan_keys
@@ -408,18 +421,15 @@ def _gqa_paged_varlen_kernel(
 
     *dtype* is the type the program computes and returns in; *q_dtype* and *kv_dtype* are the
     stored query and cache types, either *dtype* or FP8. With *split* the program cuts each
-    row tile's key range into ``splits`` chunks, one CTA per (row tile, KV head, chunk), and a
-    second launch combines them.
+    row tile's key range into the chunk count its ``glse`` holds, one CTA per (row tile, KV
+    head, chunk), for ``_gqa_paged_combine_kernel`` to merge.
     """
     accum_dtype = "float"
     group = heads // heads_kv
     softmax_scale = _softmax_scale(sm_scale, softcap)
-    # Below this a split saw no key at all. A threshold, not an equality with -inf: fast math
-    # folds comparisons with infinity away.
-    no_key_lse = -1.0e30
 
     @tilelang.jit(
-        out_idx=[-1],
+        out_idx=None if split else [-1],
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
             # Row i of the tile is query i // group of head i % group, which is injective
@@ -429,8 +439,9 @@ def _gqa_paged_varlen_kernel(
         },
         compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
-    def _func(block_M: int, block_N: int, num_stages: int, threads: int, splits: int = 1):
+    def _func(block_M: int, block_N: int, num_stages: int, threads: int):
         total_q = T.dynamic("total_q")
+        splits = T.dynamic("splits") if split else None
         pool_rows = T.dynamic("pool_rows")
         shape_q = (total_q, heads, dim)
         shape_kv = (pool_rows, heads_kv, dim)
@@ -649,6 +660,91 @@ def _gqa_paged_varlen_kernel(
         # of -1 past the packing's tiles: the scan has decoded them, and the combine reads them
         # instead of rebuilding the tile prefix.
         shape_map = (tiles, 4)
+
+        @T.prim_func
+        def gqa_paged_varlen_split(
+            Q: T.Tensor(shape_q, q_dtype),
+            K: kv_pool_type(shape_kv, kv_dtype, row_stride, head_stride),
+            V: kv_pool_type(shape_kv, kv_dtype, row_stride, head_stride),
+            cache_seqlens: T.Tensor([batch], T.int32),
+            page_table: T.Tensor([batch, max_pages_per_req], T.int32),
+            cu_seqlens_q: T.Tensor([batch + 1], T.int32),
+            QS: T.Tensor([batch, heads_kv], accum_dtype),
+            KS: T.Tensor(kv_scale_shape, accum_dtype),
+            VS: T.Tensor(kv_scale_shape, accum_dtype),
+            rope_cos: T.Tensor(rope_shape, dtype),
+            rope_sin: T.Tensor(rope_shape, dtype),
+            Sinks: T.Tensor([heads], "float32"),
+            glse: T.Tensor(shape_lse, accum_dtype),
+            partial: T.Tensor(shape_partial, dtype),
+            tile_map: T.Tensor(shape_map, T.int32),
+        ):
+            with T.Kernel(tiles, heads_kv, splits, threads=threads) as (bx, by, bz):
+                # TileLang's default register split, stated: the scalar the producer stores for
+                # its chunk bounds otherwise reads as a SIMT copy and leaves registers even.
+                T.annotate_producer_reg_dealloc(24)
+                T.annotate_consumer_reg_alloc(240)
+                scan(
+                    Q,
+                    K,
+                    V,
+                    cache_seqlens,
+                    page_table,
+                    cu_seqlens_q,
+                    QS,
+                    KS,
+                    VS,
+                    rope_cos,
+                    rope_sin,
+                    Sinks,
+                    None,
+                    glse,
+                    partial,
+                    tile_map,
+                    bx,
+                    by,
+                    bz,
+                )
+
+        return gqa_paged_varlen_split
+
+    return _func
+
+
+def _gqa_paged_combine_kernel(
+    heads: int,
+    heads_kv: int,
+    dim: int,
+    dtype: str,
+    has_sinks: bool,
+    block_M: int,
+    splits: int,
+):
+    """Build the program that merges *splits* chunks of the split scan into the output.
+
+    Compiled per chunk count, so the chunk loops unroll; it reads the tile map the scan wrote.
+    """
+    accum_dtype = "float"
+    group = heads // heads_kv
+    # Below this a split saw no key at all. A threshold, not an equality with -inf: fast math
+    # folds comparisons with infinity away.
+    no_key_lse = -1.0e30
+
+    @tilelang.jit(
+        pass_configs={
+            tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+            # Row i of the tile is query i // group of head i % group, which is injective
+            # in i; the checker cannot prove it and reports the output store as a race.
+            tilelang.PassConfigKey.TL_DISABLE_DATA_RACE_CHECK: True,
+        },
+        compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
+    )
+    def _func():
+        total_q = T.dynamic("total_q")
+        tiles = T.dynamic("tiles")
+        shape_q = (total_q, heads, dim)
+        shape_lse = (tiles, heads_kv, splits, block_M)
+        shape_partial = (tiles, heads_kv, splits, block_M, dim)
         # Rows one combine CTA merges: its threads each read one 16-byte vector of a 16-bit
         # partial row per chunk, in a power of two that divides the query tile, and at least
         # the rows whose channels split evenly over the threads.
@@ -662,12 +758,12 @@ def _gqa_paged_varlen_kernel(
             ),
         )
 
-        @T.macro
-        def combine(
+        @T.prim_func
+        def gqa_paged_combine(
             Sinks: T.Tensor([heads], "float32"),
             glse: T.Tensor(shape_lse, accum_dtype),
             partial: T.Tensor(shape_partial, dtype),
-            tile_map: T.Tensor(shape_map, T.int32),
+            tile_map: T.Tensor((tiles, 4), T.int32),
             Output: T.Tensor(shape_q, dtype),
         ):
             with T.Kernel(tiles, heads_kv, block_M // combine_rows, threads=combine_threads) as (
@@ -722,52 +818,9 @@ def _gqa_paged_varlen_kernel(
                             r = row0 + i
                             Output[q_start + r // group, by * group + r % group, d] = o_accum[i, d]
 
-        @T.prim_func
-        def gqa_paged_varlen_split(
-            Q: T.Tensor(shape_q, q_dtype),
-            K: kv_pool_type(shape_kv, kv_dtype, row_stride, head_stride),
-            V: kv_pool_type(shape_kv, kv_dtype, row_stride, head_stride),
-            cache_seqlens: T.Tensor([batch], T.int32),
-            page_table: T.Tensor([batch, max_pages_per_req], T.int32),
-            cu_seqlens_q: T.Tensor([batch + 1], T.int32),
-            QS: T.Tensor([batch, heads_kv], accum_dtype),
-            KS: T.Tensor(kv_scale_shape, accum_dtype),
-            VS: T.Tensor(kv_scale_shape, accum_dtype),
-            rope_cos: T.Tensor(rope_shape, dtype),
-            rope_sin: T.Tensor(rope_shape, dtype),
-            Sinks: T.Tensor([heads], "float32"),
-            glse: T.Tensor(shape_lse, accum_dtype),
-            partial: T.Tensor(shape_partial, dtype),
-            tile_map: T.Tensor(shape_map, T.int32),
-            Output: T.Tensor(shape_q, dtype),
-        ):
-            with T.Kernel(tiles, heads_kv, splits, threads=threads) as (bx, by, bz):
-                scan(
-                    Q,
-                    K,
-                    V,
-                    cache_seqlens,
-                    page_table,
-                    cu_seqlens_q,
-                    QS,
-                    KS,
-                    VS,
-                    rope_cos,
-                    rope_sin,
-                    Sinks,
-                    Output,
-                    glse,
-                    partial,
-                    tile_map,
-                    bx,
-                    by,
-                    bz,
-                )
-            combine(Sinks, glse, partial, tile_map, Output)
+        return gqa_paged_combine
 
-        return gqa_paged_varlen_split
-
-    return _func
+    return _func()
 
 
 class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
@@ -1180,7 +1233,7 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
             self._tile_estimate(q.shape[0], c["block_M"]), c
         )
         k_pool, v_pool, layout = kv_pool_views(k_pool, v_pool)
-        program = self.program(self._compile, splits, *layout)
+        program = self.program(self._compile, splits > 1, *layout)
         if splits == 1:
             return program(
                 q,
@@ -1203,7 +1256,7 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
             device=q.device,
         )
         tile_map = torch.empty((tiles, 4), dtype=torch.int32, device=q.device)
-        return program(
+        program(
             q,
             k_pool,
             v_pool,
@@ -1218,14 +1271,29 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
             partial,
             tile_map,
         )
+        out = torch.empty((q.shape[0], self.heads, self.dim), dtype=self.dtype, device=q.device)
+        self.program(self._compile_combine, splits)(sinks, glse, partial, tile_map, out)
+        return out
 
-    def _compile(self, cfg: dict, splits: int, page_rows: int, row_stride: int, head_stride: int):
-        """The scan for *cfg*'s tile, unsplit at one split, else cut into *splits* chunks."""
-        if splits == 1:
-            builder = self._unsplit_builder(cfg, page_rows, row_stride, head_stride)
-        else:
-            # The split scan keeps its producer warpgroup.
-            builder = _gqa_paged_varlen_kernel(
-                *self._builder_args, True, True, page_rows, row_stride, head_stride
-            )
-        return builder(cfg["block_M"], cfg["block_N"], cfg["num_stages"], cfg["threads"], splits)
+    def _compile(self, cfg: dict, split: bool, page_rows: int, row_stride: int, head_stride: int):
+        """The scan for *cfg*'s tile: unsplit, or cut into the chunk count its call passes."""
+        tile = (cfg["block_M"], cfg["block_N"], cfg["num_stages"], cfg["threads"])
+        if not split:
+            return self._unsplit_builder(cfg, page_rows, row_stride, head_stride)(*tile)
+        # The split scan keeps its producer warpgroup.
+        builder = _gqa_paged_varlen_kernel(
+            *self._builder_args, True, True, page_rows, row_stride, head_stride
+        )
+        return builder(*tile)
+
+    def _compile_combine(self, cfg: dict, splits: int):
+        """The merge of *splits* chunks of *cfg*'s split scan."""
+        return _gqa_paged_combine_kernel(
+            self.heads,
+            self.heads_kv,
+            self.dim,
+            self.dtype_str,
+            self.has_sinks,
+            cfg["block_M"],
+            splits,
+        )

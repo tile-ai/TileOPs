@@ -292,6 +292,50 @@ def test_gqa_paged_split_count(
 
 
 @pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_gqa_paged_split_program_serves_every_chunk_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One config generation builds one split scan, one unsplit scan and a combine per chunk
+    count; a new generation builds them again."""
+    built, merged = [], []
+    compile_scan = GQAPagedFwdKernel._compile
+    compile_combine = GQAPagedFwdKernel._compile_combine
+    counts = {64: 4, 16: 7, 96: 2, 600: 1}
+    tiles_to_count = {}
+
+    def counted(self, cfg, split, *layout):
+        built.append(split)
+        return compile_scan(self, cfg, split, *layout)
+
+    def counted_combine(self, cfg, splits):
+        merged.append(splits)
+        return compile_combine(self, cfg, splits)
+
+    monkeypatch.setattr(GQAPagedFwdKernel, "_compile", counted)
+    monkeypatch.setattr(GQAPagedFwdKernel, "_compile_combine", counted_combine)
+    monkeypatch.setattr(
+        GQAPagedFwdKernel, "_splits_for", lambda self, tiles, config: tiles_to_count[tiles]
+    )
+    op = GQAPagedFwdOp(is_causal=True)
+    kernels = set()
+    for step, first in enumerate((64, 16, 96, 600, 64, 64)):
+        workload = _paged([first, first + 1], [1024] * 2, 1, torch.float16, heads=8, heads_kv=2)
+        inputs = workload.gen_inputs()
+        kernel = _kernel(op, inputs)
+        assert isinstance(kernel, GQAPagedFwdKernel)
+        kernels.add(id(kernel))
+        tiles = kernel._tile_estimate(inputs[0].shape[0], kernel.config["block_M"])
+        tiles_to_count[tiles] = counts[first]
+        if step == 5:
+            kernel.config = {**kernel.config, "num_split": counts[64]}
+        check(workload, op, *inputs)
+    assert len(kernels) == 1
+    assert built == [True, False, True]
+    assert merged == [4, 7, 2, 4]
+
+
+@pytest.mark.smoke
 def test_gqa_paged_single_token_cut_key_tile() -> None:
     """A single-token call keeps the keys past a cache end that cuts a key tile out."""
     workload = _decode(1, 16, 4, [1025], 128, 128)
