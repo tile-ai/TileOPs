@@ -3,6 +3,7 @@
 Off-diagonal products are exactly rounded FP32 fused multiply-add chains of the
 boundary-referenced factors, which preserve cancellation residuals. The stable inverse
 uses the blockwise scheme of ``chunk_inverse`` and is multiplied into the WY vectors in one launch.
+Where ``prepare_fused`` serves a call, its one launch forms the same outputs on chip.
 """
 
 import tilelang
@@ -14,33 +15,31 @@ from tileops._kernels.grouped_tiling import GroupTiling
 from tileops._kernels.linear_attention.channel_gate import (
     DIAGONAL_COLUMNS,
     DIAGONAL_LANES,
+    OFFDIAGONAL_COLUMNS,
+    OFFDIAGONAL_VECTOR,
+    attention_entry,
+    chunk_step_sizes,
+    coefficient_entry,
+    diagonal_entry,
     diagonal_row_gram,
-    exact_fma,
-    group_sum,
+    inverse_wy_pass,
     log_decay,
-    scaled_query,
+    offdiagonal_columns,
+    offdiagonal_left_factors,
 )
-from tileops._kernels.linear_attention.chunk_inverse import substitute_diagonal
 from tileops._kernels.linear_attention.chunk_plan import CHUNK_SIZE
 from tileops._kernels.linear_attention.chunk_programs import REFERENCE_BLOCK
 from tileops._kernels.linear_attention.prefill_common import (
     L2NORM_EPS,
-    locate_chunk,
-    step_size,
+    SMALL_GRID_CHUNK_HEADS,
+    key_head,
+    locate_live_chunk,
     token_tensor,
 )
-
-
-@T.macro
-def _locate_chunk(tiling, chunk_size, ic, offsets, cum, seqs):
-    """Chunk *ic*'s first packed token and its rows, 0 past the ``cum[seqs]`` live chunks.
-
-    A CTA past the last live chunk decodes that chunk, so its reads stay in bounds.
-    """
-    located = locate_chunk(tiling, T.min(ic, cum[seqs] - 1), offsets, cum)
-    bos = located[0]
-    rows = T.if_then_else(ic < cum[seqs], T.min(chunk_size, located[1] - bos), 0)
-    return bos, rows
+from tileops._kernels.linear_attention.prepare_fused import (
+    fused_prepare_program,
+    fused_prepare_serves,
+)
 
 
 @target_cache(maxsize=64)
@@ -121,7 +120,7 @@ def _gate_program(
                 )
                 T.annotate_layout({raw_tile: tile, out: tile, running: channel, offset: channel})
                 tiling.cumsum_offsets(cu, cum)
-                bos, rows = _locate_chunk(tiling, BT, ic, cu, cum, seqs)
+                bos, rows = locate_live_chunk(tiling, BT, ic, cu, cum, cum[seqs])
                 if raw:
                     # Loaded once per program: in-loop parameter loads serialize each token's chain.
                     log_rate[0] = a[head]
@@ -316,11 +315,6 @@ def _staged_norm_program(
     return build()
 
 
-def _key_head(head, group):
-    """The q/k head a value head reads: q and k may hold one head per *group* value heads."""
-    return head if group == 1 else head // group
-
-
 @T.macro
 def _warp_sum8(values, lane):
     """Warp sums of eight per-lane partials along the xor butterfly (16, 8, 4, 2, 1).
@@ -380,8 +374,8 @@ def _diagonal_reduce_program(
         def stage(q, k, gc, kr, qr, gr, bos, head, base):
             # Rows past the tensor arrive as zeros; rows past the chunk feed only entries
             # that are masked or never stored.
-            T.async_copy(k[0, bos + base : bos + base + BC, _key_head(head, G), :], kr)
-            T.async_copy(q[0, bos + base : bos + base + BC, _key_head(head, G), :], qr)
+            T.async_copy(k[0, bos + base : bos + base + BC, key_head(head, G), :], kr)
+            T.async_copy(q[0, bos + base : bos + base + BC, key_head(head, G), :], qr)
             T.async_copy(gc[0, bos + base : bos + base + BC, head, :], gr)
 
         @T.macro
@@ -457,7 +451,7 @@ def _diagonal_reduce_program(
                     T.alloc_local([2 * BW], "float32"),
                 )
                 tiling.cumsum_offsets(cu, cum)
-                bos, rows = _locate_chunk(tiling, BT, ic, cu, cum, num_seqs)
+                bos, rows = locate_live_chunk(tiling, BT, ic, cu, cum, cum[num_seqs])
                 if rows > blk * BC:
                     stage(q, k, gc, kr, qr, gr, bos, head, blk * BC)
                     T.ptx_wait_group(0)
@@ -506,7 +500,7 @@ def _diagonal_program(
     # Unnormalized rows keep this form: its chains add neighbouring channels, which keeps
     # finite the cancelling sums of products near FP32's range that chains of channels 32
     # apart overflow.
-    if qscale is None and tiling.tile_upper_bound(total_tokens) * HV < 48:
+    if qscale is None and tiling.tile_upper_bound(total_tokens) * HV < SMALL_GRID_CHUNK_HEADS:
         return _diagonal_reduce_program(
             total_tokens, num_seqs, heads, dim_k, dtype, grid_chunks, key_heads
         )
@@ -546,11 +540,11 @@ def _diagonal_program(
                 gr = T.alloc_shared([BC, K], "float32")
                 regs = buffers()
                 tiling.cumsum_offsets(cu, cum)
-                bos, rows = _locate_chunk(tiling, BT, ic, cu, cum, num_seqs)
+                bos, rows = locate_live_chunk(tiling, BT, ic, cu, cum, cum[num_seqs])
                 base = blk * BC
                 if rows > base:
-                    T.async_copy(k[0, bos + base : bos + base + BC, _key_head(head, G), :], kr)
-                    T.async_copy(q[0, bos + base : bos + base + BC, _key_head(head, G), :], qr)
+                    T.async_copy(k[0, bos + base : bos + base + BC, key_head(head, G), :], kr)
+                    T.async_copy(q[0, bos + base : bos + base + BC, key_head(head, G), :], qr)
                     T.async_copy(gc[0, bos + base : bos + base + BC, head, :], gr)
                     T.ptx_wait_group(0)
                     T.sync_threads()
@@ -616,18 +610,9 @@ def _offdiagonal_program(
     """
     BT, BC, K, HV = CHUNK_SIZE, REFERENCE_BLOCK, dim_k, heads
     G = HV // (key_heads or HV)
-    # Eight lanes share a row pair; each lane holds K / 32 4-channel vectors {32 m + 4 part},
-    # so a lane group's 16-byte reads of a right-factor row fill distinct banks.
-    GROUP = 8
-    VEC = 4
-    SEGS = K // (GROUP * VEC)
-    CH = SEGS * VEC
-    # Two rows per lane: every shared right-factor vector feeds four FMAs. A warp's four
-    # lane groups and a second warp cover a row block's sixteen rows.
-    PAIR = 2
-    # Columns per butterfly: two rows of two Gram entries fill the sixteen partials.
-    COLS = 4
-    assert GROUP == 8 and 2 * PAIR * COLS == 16, "the widths group_sum reduces"
+    # A warp's four lane groups and a second warp cover a row block's sixteen rows.
+    VEC = OFFDIAGONAL_VECTOR
+    COLS = OFFDIAGONAL_COLUMNS
     accum = "float32"
     tiling = GroupTiling(num_seqs, BT)
     chunks = grid_chunks or tiling.tile_upper_bound(total_tokens)
@@ -655,91 +640,46 @@ def _offdiagonal_program(
         def right_factors(k, gc, rs, bos, ih, rb, roff):
             # Threads form a row block's right factors over its K channels, from row roff.
             for s, c in T.Parallel(rb, K):
-                rs[roff + s, c] = T.cast(k[0, bos + s, _key_head(ih, G), c], accum) * T.exp2(
+                rs[roff + s, c] = T.cast(k[0, bos + s, key_head(ih, G), c], accum) * T.exp2(
                     gc[0, bos + rb, ih, c] - gc[0, bos + s, ih, c]
                 )
 
         @T.macro
-        def left_factors(q, k, gc, bufs, bos, rows, ih, tx, rb):
-            tq, tk, tg, tr, lq, lk, rv, acc = bufs
-            lane = tx % 32
-            warp = tx // 32
-            part = lane % GROUP
-            slot = lane // GROUP
-            row0 = rb + (warp % 2) * (BC // 2) + slot * PAIR
-            for p in T.unroll(PAIR):
-                token = T.min(bos + row0 + p, total_tokens - 1)
-                for m in T.unroll(SEGS):
-                    c0 = m * GROUP * VEC + part * VEC
-                    for v in T.vectorized(VEC):
-                        tq[v] = q[0, token, _key_head(ih, G), c0 + v]
-                    for v in T.vectorized(VEC):
-                        tk[v] = k[0, token, _key_head(ih, G), c0 + v]
-                    for v in T.vectorized(VEC):
-                        tg[v] = gc[0, token, ih, c0 + v]
-                    for v in T.vectorized(VEC):
-                        tr[v] = gc[0, bos + rb, ih, c0 + v]
-                    for v in T.unroll(VEC):
-                        lq[p * CH + m * VEC + v] = T.if_then_else(
-                            row0 + p < rows,
-                            scaled_query(T.cast(tq[v], accum), qscale) * T.exp2(tg[v] - tr[v]),
-                            0.0,
-                        )
-                        lk[p * CH + m * VEC + v] = T.if_then_else(
-                            row0 + p < rows, T.cast(tk[v], accum) * T.exp2(tg[v] - tr[v]), 0.0
-                        )
+        def global_factor_rows(row, rb, c0, tq, tk, tg, tr, q, k, gc, bos, ih):
+            token = T.min(bos + row, total_tokens - 1)
+            for v in T.vectorized(VEC):
+                tq[v] = q[0, token, key_head(ih, G), c0 + v]
+            for v in T.vectorized(VEC):
+                tk[v] = k[0, token, key_head(ih, G), c0 + v]
+            for v in T.vectorized(VEC):
+                tg[v] = gc[0, token, ih, c0 + v]
+            for v in T.vectorized(VEC):
+                tr[v] = gc[0, bos + rb, ih, c0 + v]
+
+        left_factors = offdiagonal_left_factors(K, BC, qscale)
+        buffers, columns = offdiagonal_columns(K, BC, dtype)
 
         @T.macro
-        def columns(kk, qk, rs, bufs, bos, rows, ih, tx, rb, roff, col0, batches):
-            # A warp pair's sixteen rows against right-factor rows roff + col0 onward.
-            tq, tk, tg, tr, lq, lk, rv, acc = bufs
-            lane = tx % 32
-            warp = tx // 32
-            part = lane % GROUP
-            slot = lane // GROUP
-            row0 = rb + (warp % 2) * (BC // 2) + slot * PAIR
-            for cg in T.serial(batches):
-                for e in T.unroll(2 * PAIR * COLS):
-                    acc[e] = 0.0
-                for m in T.unroll(SEGS):
-                    # All columns' vectors first: sixteen independent chains per channel.
-                    for j in T.unroll(COLS):
-                        for v in T.vectorized(VEC):
-                            rv[j * VEC + v] = rs[
-                                roff + col0 + cg * COLS + j, m * GROUP * VEC + part * VEC + v
-                            ]
-                    for v in T.unroll(VEC):
-                        for j in T.unroll(COLS):
-                            for p in T.unroll(PAIR):
-                                acc[p * 2 * COLS + j * 2] = exact_fma(
-                                    lk[p * CH + m * VEC + v],
-                                    rv[j * VEC + v],
-                                    acc[p * 2 * COLS + j * 2],
-                                )
-                                acc[p * 2 * COLS + j * 2 + 1] = exact_fma(
-                                    lq[p * CH + m * VEC + v],
-                                    rv[j * VEC + v],
-                                    acc[p * 2 * COLS + j * 2 + 1],
-                                )
-                group_sum(acc, part, 16)
-                # Lane part now holds row part // 4, column part % 4 of the batch.
-                if row0 + part // COLS < rows:
-                    kk[0, bos + row0 + part // COLS, ih, col0 + cg * COLS + part % COLS] = acc[0]
-                    qk[0, bos + row0 + part // COLS, ih, col0 + cg * COLS + part % COLS] = acc[1]
+        def gram_store(row, column, acc, kk, qk, bos, rows, ih):
+            if row < rows:
+                kk[0, bos + row, ih, column] = acc[0]
+                qk[0, bos + row, ih, column] = acc[1]
 
         @T.macro
         def row_block(q, k, gc, kk, qk, rs, bufs, bos, rows, ih, tx, rb):
             right_factors(k, gc, rs, bos, ih, rb, 0)
-            left_factors(q, k, gc, bufs, bos, rows, ih, tx, rb)
+            left_factors(bufs, tx, rb, rows, global_factor_rows, q, k, gc, bos, ih)
             T.sync_threads()
             col0 = (tx // 64) * (rb // splits)
-            columns(kk, qk, rs, bufs, bos, rows, ih, tx, rb, 0, col0, rb // splits // COLS)
+            columns(
+                rs, bufs, tx, rb, 0, col0, rb // splits // COLS, gram_store, kk, qk, bos, rows, ih
+            )
             T.sync_threads()
 
         @T.macro
         def pair_block(q, k, gc, kk, qk, rs, bufs, bos, rows, ih, tx, rb, roff):
-            left_factors(q, k, gc, bufs, bos, rows, ih, tx, rb)
-            columns(kk, qk, rs, bufs, bos, rows, ih, tx, rb, roff, 0, rb // COLS)
+            left_factors(bufs, tx, rb, rows, global_factor_rows, q, k, gc, bos, ih)
+            columns(rs, bufs, tx, rb, roff, 0, rb // COLS, gram_store, kk, qk, bos, rows, ih)
 
         @T.prim_func
         def main(
@@ -756,17 +696,9 @@ def _offdiagonal_program(
                 # Right factors of the current row block, one row per earlier token, or of
                 # all three (rows 0-15 block 1, 16-47 block 2, 48-95 block 3) at once.
                 rs = T.alloc_shared([BT + 2 * BC if mode == "concurrent" else BT - BC, K], accum)
-                tq = T.alloc_local([VEC], dtype)
-                tk = T.alloc_local([VEC], dtype)
-                tg = T.alloc_local([VEC], accum)
-                tr = T.alloc_local([VEC], accum)
-                lq = T.alloc_local([PAIR * CH], accum)
-                lk = T.alloc_local([PAIR * CH], accum)
-                rv = T.alloc_local([COLS * VEC], accum)
-                acc = T.alloc_local([2 * PAIR * COLS], accum)
-                bufs = (tq, tk, tg, tr, lq, lk, rv, acc)
+                bufs = buffers()
                 tiling.cumsum_offsets(cu, cum)
-                bos, rows = _locate_chunk(tiling, BT, ic, cu, cum, num_seqs)
+                bos, rows = locate_live_chunk(tiling, BT, ic, cu, cum, cum[num_seqs])
                 if mode == "concurrent":
                     if rows > BC:
                         right_factors(k, gc, rs, bos, ih, BC, 0)
@@ -854,8 +786,6 @@ def _inverse_wy_program(
     lanes = 8
     gram_row_threads = BT // lanes
     gram_rows_per_pass = threads // gram_row_threads
-    row_threads = K // lanes
-    rows_per_pass = threads // row_threads
     tiling = GroupTiling(num_seqs, BT)
     chunks = grid_chunks or tiling.tile_upper_bound(total_tokens)
 
@@ -865,6 +795,20 @@ def _inverse_wy_program(
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
+        buffers, inverse_wy = inverse_wy_pass(BT, BC, K, V, dtype, qscale, threads, lanes)
+
+        @T.macro
+        def global_rows(i, j0, gate, key, query, q, k, g, bos, ihv):
+            # Loads sit at a clamped row outside any branch and are masked after:
+            # in a guarded branch they wait for the stores of the pass before.
+            src = T.min(bos + i, total_tokens - 1)
+            for e in T.vectorized(lanes):
+                gate[e] = g[0, src, ihv, j0 + e]
+            for e in T.vectorized(lanes):
+                key[e] = k[0, src, key_head(ihv, G), j0 + e]
+            for e in T.vectorized(lanes):
+                query[e] = q[0, src, key_head(ihv, G), j0 + e]
+
         @T.prim_func
         def main(
             q: token_tensor((1, total_tokens, HV // G, K), q_stride, dtype),
@@ -896,35 +840,17 @@ def _inverse_wy_program(
                 d_s = T.alloc_shared([BT, BC], accum)
                 bk_s = T.alloc_shared([BT, K], dtype)
                 bv_s = T.alloc_shared([BT, V], dtype)
-                x = T.alloc_local([BC], accum)
-                scratch = T.alloc_fragment([BT, BT], accum)
-                acc = T.alloc_fragment([BT, K], accum)
-                accv = T.alloc_fragment([BT, V], accum)
+                frags, regs = buffers()
                 gram = T.alloc_local([lanes], accum)
                 score = T.alloc_local([lanes], accum)
                 coeff = T.alloc_local([lanes], dtype)
                 attention = T.alloc_local([lanes], dtype)
-                gate = T.alloc_local([lanes], accum)
-                key = T.alloc_local([lanes], dtype)
-                query = T.alloc_local([lanes], dtype)
-                scaled = T.alloc_local([lanes], dtype)
-                gated_query = T.alloc_local([lanes], dtype)
-                gated_key = T.alloc_local([lanes], dtype)
 
                 tiling.cumsum_offsets(cu, cum)
                 live = cum[num_seqs]
-                located = locate_chunk(tiling, T.min(ic, live - 1), cu, cum)
-                bos = located[0]
-                rows = T.if_then_else(ic < live, T.min(BT, located[1] - bos), 0)
+                bos, rows = locate_live_chunk(tiling, BT, ic, cu, cum, live)
                 last = T.max(rows - 1, 0)
-                for i in T.Parallel(BT):
-                    bt_s[i] = T.if_then_else(
-                        i < rows,
-                        T.cast(
-                            step_size(beta[0, bos + i, ihv], beta_sigmoid, allow_neg_eigval), accum
-                        ),
-                        T.cast(0, accum),
-                    )
+                chunk_step_sizes(bt_s, beta, bos, ihv, rows, beta_sigmoid, allow_neg_eigval)
                 for j in T.Parallel(K):
                     last_s[j] = T.if_then_else(rows > 0, g[0, bos + last, ihv, j], 0.0)
                 T.sync_threads()
@@ -944,117 +870,42 @@ def _inverse_wy_program(
                     for e in T.vectorized(lanes):
                         coeff[e] = T.if_then_else(
                             i // BC > (c0 + e) // BC,
-                            T.cast(-gram[e] * bt_s[i], dtype),
+                            coefficient_entry(gram[e], bt_s[i], dtype),
                             T.cast(0, dtype),
                         )
-                        attention[e] = T.cast(T.if_then_else(i >= c0 + e, score[e], 0.0), dtype)
+                        attention[e] = attention_entry(score[e], dtype, i >= c0 + e)
                     for e in T.vectorized(lanes):
                         m_s[i, c0 + e] = coeff[e]
                     for e in T.vectorized(lanes):
                         p_s[i, c0 + e] = T.cast(0, dtype)
                     if c0 // BC == i // BC:
                         for e in T.serial(lanes):
-                            d_s[i, (c0 + e) % BC] = T.cast(
-                                T.cast(T.if_then_else(i > c0 + e, -gram[e] * bt_s[i], 0.0), dtype),
-                                accum,
+                            d_s[i, (c0 + e) % BC] = diagonal_entry(
+                                gram[e], bt_s[i], i > c0 + e, dtype
                             )
                     if i < rows:
                         for e in T.vectorized(lanes):
                             aqk[0, bos + i, ihv, c0 + e] = attention[e]
                 T.sync_threads()
-                substitute_diagonal(
-                    tx, BC, BT, x, lambda base, row, prior: d_s[base + row, prior], p_s, tx, dtype
+                inverse_wy(
+                    tx,
+                    (m_s, p_s, d_s, bk_s, bv_s, bt_s, last_s),
+                    frags,
+                    regs,
+                    v,
+                    (w, u, qg, kg, dec),
+                    ic,
+                    ihv,
+                    bos,
+                    rows,
+                    False,
+                    global_rows,
+                    q,
+                    k,
+                    g,
+                    bos,
+                    ihv,
                 )
-                T.clear(scratch)
-                T.gemm(m_s, p_s, scratch)
-                T.sync_threads()
-                # Level 0: the coefficient gains its unit diagonal as it is stored.
-                for i, j in T.Parallel(BT, BT):
-                    m_s[i, j] = T.cast(scratch[i, j], dtype) + T.cast(
-                        T.if_then_else(i == j, 1.0, 0.0), dtype
-                    )
-                T.sync_threads()
-                T.clear(scratch)
-                T.gemm(p_s, m_s, scratch)
-                T.sync_threads()
-                # Two loops: one loop with both stores puts a barrier in every iteration.
-                for i, j in T.Parallel(BT, BT):
-                    p_s[i, j] = T.cast(scratch[i, j], dtype)
-                for i, j in T.Parallel(BT, BT):
-                    m_s[i, j] = T.if_then_else(i // BC > j // BC, m_s[i, j], T.cast(0, dtype))
-                T.sync_threads()
-                T.clear(scratch)
-                T.gemm(m_s, m_s, scratch)
-                T.sync_threads()
-                for i, j in T.Parallel(BT, BT):
-                    m_s[i, j] = T.cast(scratch[i, j], dtype) + T.cast(
-                        T.if_then_else(i == j, 1.0, 0.0), dtype
-                    )
-                T.sync_threads()
-                T.clear(scratch)
-                T.gemm(p_s, m_s, scratch)
-                T.sync_threads()
-                for i, j in T.Parallel(BT, BT):
-                    p_s[i, j] = T.cast(scratch[i, j], dtype)
-
-                for j in T.Parallel(K):
-                    dec[ic, ihv, j] = T.exp2(last_s[j])
-                j0 = (tx % row_threads) * lanes
-                for step in T.unroll(BT // rows_per_pass):
-                    i = step * rows_per_pass + tx // row_threads
-                    # Loads sit at a clamped row outside any branch and are masked after:
-                    # in a guarded branch they wait for the stores of the pass before.
-                    src = T.min(bos + i, total_tokens - 1)
-                    for e in T.vectorized(lanes):
-                        gate[e] = g[0, src, ihv, j0 + e]
-                    for e in T.vectorized(lanes):
-                        key[e] = k[0, src, _key_head(ihv, G), j0 + e]
-                    for e in T.vectorized(lanes):
-                        query[e] = q[0, src, _key_head(ihv, G), j0 + e]
-                    for e in T.vectorized(lanes):
-                        gate[e] = T.if_then_else(i < rows, gate[e], 0.0)
-                        key[e] = T.if_then_else(i < rows, key[e], T.cast(0, dtype))
-                        query[e] = T.if_then_else(i < rows, query[e], T.cast(0, dtype))
-                    for e in T.vectorized(lanes):
-                        scaled[e] = T.cast(T.cast(key[e], accum) * T.exp2(gate[e]) * bt_s[i], dtype)
-                        gated_query[e] = T.cast(
-                            scaled_query(T.cast(query[e], accum), qscale) * T.exp2(gate[e]), dtype
-                        )
-                        gated_key[e] = T.cast(
-                            T.cast(key[e], accum) * T.exp2(last_s[j0 + e] - gate[e]), dtype
-                        )
-                    for e in T.vectorized(lanes):
-                        bk_s[i, j0 + e] = scaled[e]
-                    if i < rows:
-                        for e in T.vectorized(lanes):
-                            qg[0, bos + i, ihv, j0 + e] = gated_query[e]
-                        for e in T.vectorized(lanes):
-                            kg[0, bos + i, ihv, j0 + e] = gated_key[e]
-                for i, j in T.Parallel(BT, V):
-                    bv_s[i, j] = T.cast(
-                        T.if_then_else(i < rows, T.cast(v[0, bos + i, ihv, j], accum), 0.0)
-                        * bt_s[i],
-                        dtype,
-                    )
-                T.sync_threads()
-                # Each product goes back through its operand tile so the rows leave in
-                # 16 B stores rather than scattered from the accumulator fragment.
-                T.clear(acc)
-                T.gemm(p_s, bk_s, acc)
-                T.sync_threads()
-                T.copy(acc, bk_s)
-                T.sync_threads()
-                for i, j in T.Parallel(BT, K):
-                    if i < rows:
-                        w[0, bos + i, ihv, j] = bk_s[i, j]
-                T.clear(accv)
-                T.gemm(p_s, bv_s, accv)
-                T.sync_threads()
-                T.copy(accv, bv_s)
-                T.sync_threads()
-                for i, j in T.Parallel(BT, V):
-                    if i < rows:
-                        u[0, bos + i, ihv, j] = bv_s[i, j]
 
         return main
 
@@ -1069,7 +920,8 @@ def split_prepare_program(*parameters, **options):
     takes the bound of one partial chunk per sequence, and the chunk CTAs past the live
     chunks find no rows. ``strides`` holds the elements between two tokens of ``q``, ``k``,
     ``v``, ``g`` and ``beta``, each ``None`` where that tensor is packed; without it all five
-    are.
+    are. The one-launch ``prepare_fused`` program takes the calls it serves; its outputs
+    are these launches'.
     """
     H, heads, dim_k, dim_v, chunk_size, dtype, scale, l2, tokens, sequences = parameters[:10]
     # The lane mappings below cover 64 or 128 channels in 64-token chunks.
@@ -1078,7 +930,28 @@ def split_prepare_program(*parameters, **options):
     allow_neg_eigval = options.get("allow_neg_eigval", False)
     grid_chunks = options.get("grid_chunks")
     raw = options["gate_in_kernel"]
-    q_stride, k_stride, v_stride, g_stride, beta_stride = options.get("strides", (None,) * 5)
+    strides = options.get("strides", (None,) * 5)
+    q_stride, k_stride, v_stride, g_stride, beta_stride = strides
+    if fused_prepare_serves(tokens, sequences, heads, dim_k, dim_v, l2):
+        # Takes the operands `run` below takes, the raw gate's two after the offsets.
+        return fused_prepare_program(
+            tokens,
+            sequences,
+            heads,
+            H,
+            dim_k,
+            dim_v,
+            dtype,
+            scale,
+            l2,
+            raw,
+            raw and options["has_dt_bias"],
+            options["lower_bound"] if raw else None,
+            beta_sigmoid,
+            allow_neg_eigval,
+            grid_chunks,
+            strides,
+        )
     gate = _gate_program(
         tokens,
         sequences,

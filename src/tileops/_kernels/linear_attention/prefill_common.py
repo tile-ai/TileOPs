@@ -16,6 +16,11 @@ L2NORM_EPS: float = 1e-6
 # macro that inverts them must agree on it.
 INVERSE_BLOCK: int = 16
 
+# Grids of fewer chunk heads, the bound on a call's chunks times its value heads, take the
+# split preparation's 32-lane diagonal Gram form for normalized rows; the one-launch
+# preparation, which rounds as the other form does, keeps off them.
+SMALL_GRID_CHUNK_HEADS: int = 48
+
 
 @T.macro
 def locate_chunk(tiling, chunk, offsets, cum):
@@ -31,6 +36,25 @@ def locate_chunk(tiling, chunk, offsets, cum):
     tiling.decode(chunk, cum, lo, hi, seq, first)
     start = T.cast(offsets[seq[0]], "int32") + first[0]
     return start, T.cast(offsets[seq[0] + 1], "int32"), seq, first
+
+
+def locate_live_chunk(tiling, chunk_size, chunk, offsets, cum, live):
+    """Chunk *chunk*'s first packed token and its rows, 0 past the *live* chunks.
+
+    *live* is the live chunk count ``cum[seqs]``. A CTA past the last live chunk decodes
+    that chunk, so its reads stay in bounds. A plain function, not a macro: a macro binds
+    an expression argument to a local variable, while this puts a passed ``cum[seqs]`` at
+    both uses, as the split programs read it.
+    """
+    located = locate_chunk(tiling, T.min(chunk, live - 1), offsets, cum)
+    bos = located[0]
+    rows = T.if_then_else(chunk < live, T.min(chunk_size, located[1] - bos), 0)
+    return bos, rows
+
+
+def key_head(head, group):
+    """The q/k head a value head reads: q and k may hold one head per *group* value heads."""
+    return head if group == 1 else head // group
 
 
 def token_tensor(shape: tuple, token_stride: int | None, dtype):
