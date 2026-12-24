@@ -72,6 +72,7 @@ class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
             call.state_v_first,
             call.pooled,
             call.dtype,
+            call.precision,
             index,
         )
         return identity, lambda: cls(call)
@@ -87,6 +88,7 @@ class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
         self.dtype = call.dtype
         self.state_v_first = call.state_v_first
         self.pooled = call.pooled
+        self.precision = call.precision
 
     def forward(
         self,
@@ -130,6 +132,7 @@ class KDAChunkPrefillFwdKernel(Kernel, KDAFwdInterface):
             lower_bound=self.lower_bound,
             state_v_first=self.state_v_first,
             pooled=self.pooled,
+            precision=self.precision,
             device=q.device,
         )
         inputs = (q, k, v, g, beta, initial_state, cu_seqlens, A_log, dt_bias)

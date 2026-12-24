@@ -246,6 +246,13 @@ KDAFwdOp:
       state_v_first: {type: bool, default: false}
       use_gate_in_kernel: {type: bool, default: false}
       lower_bound: {type: "float | None", default: null}
+      # exact: the default rounding. fast: the SM90 raw-gate chunk prefill forms its Gram
+      # matrices on tensor cores from bfloat16 factors and floors each token's log decay at -9;
+      # given gates run as exact. On GLM-5.3-Flash inputs its error vs an FP32 recurrence stays
+      # within FlashKDA's. The reference fla.ops.kda.fused_recurrent_kda has no precision
+      # param: this is a TileOPs-only accuracy tier, and the reference is the same for both
+      # values.
+      precision: {type: "'exact' | 'fast'", default: exact, kw_only: true}
       validate_inputs: {type: bool, default: false, kw_only: true}
     inputs:
       q: {dtype: T, shape: "[B, S, H, K]"}
@@ -322,6 +329,8 @@ KDAFwdOp:
   - {B: 1, S: 256, H: 64, HV: 64, K: 128, V: 128, P: 512, L: 4, seq_lens: "repeat(4, 64)", use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, cu_seqlens, state_indices, num_accepted_tokens], dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-spec}
   # The prefill as the model calls it: raw gates with the bound, A_log and dt_bias.
   - {B: 1, S: 4096, H: 64, HV: 64, K: 128, V: 128, P: 1, use_qk_l2norm_in_kernel: true, use_gate_in_kernel: true, lower_bound: -5.0, some: [initial_state, state_indices, dt_bias, A_log], dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-pf-raw}
+  # The same call in the fast tier.
+  - {B: 1, S: 4096, H: 64, HV: 64, K: 128, V: 128, P: 1, use_qk_l2norm_in_kernel: true, use_gate_in_kernel: true, lower_bound: -5.0, precision: fast, some: [initial_state, state_indices, dt_bias, A_log], dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-pf-fast}
   - {B: 1, S: 4096, H: 32, HV: 32, K: 128, V: 128, use_qk_l2norm_in_kernel: true, dtype_cases: [{T: bfloat16}], label: kda-tp1-4096}
   - {B: 1, S: 16384, H: 32, HV: 32, K: 128, V: 128, use_qk_l2norm_in_kernel: true, dtype_cases: [{T: bfloat16}], label: kda-tp1-16384}
   - {B: 1, S: 65536, H: 32, HV: 32, K: 128, V: 128, use_qk_l2norm_in_kernel: true, dtype_cases: [{T: bfloat16}], label: kda-tp1-65536}

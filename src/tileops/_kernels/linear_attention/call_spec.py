@@ -203,6 +203,8 @@ class KDACall(CallSpec):
     allow_neg_eigval: bool = False
     lower_bound: float | None = None
     has_dt_bias: bool = False
+    # "exact" or "fast": the SM90 chunk preparation's accuracy tier (see KDAFwdOp).
+    precision: str = "exact"
     # As GDNCall.
     pooled: bool = False
     rollback: bool = False

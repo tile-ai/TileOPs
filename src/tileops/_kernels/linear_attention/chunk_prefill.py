@@ -5,7 +5,7 @@ import torch
 
 from tileops._kernels.build_target import building_on
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
-from tileops._kernels.linear_attention import chunk_programs, prepare_split
+from tileops._kernels.linear_attention import chunk_programs, prepare_fast, prepare_split
 from tileops._kernels.linear_attention.channel_gate import raw_gate_arguments
 from tileops._kernels.linear_attention.chunk_plan import (
     CHUNK_SIZE,
@@ -30,6 +30,19 @@ def split_prepare_enabled(call):
     joint program would form per pair on CUDA cores. Other given gates take the joint program.
     """
     return call.arch == 90 and (call.gate_in_kernel or not fp32_exponent_range(call.dtype))
+
+
+def fast_prepare(call):
+    """Whether a channel-gate chunk call takes the fast SM90 preparation (``prepare_fast``) in
+    place of the split launches: a raw-gate call in the fast tier whose shape the program
+    serves. Given gates keep the exact tier, whose SM90 joint program forms their Gram products
+    on tensor cores already. Only KDA calls carry ``precision``."""
+    return (
+        getattr(call, "precision", "exact") == "fast"
+        and call.arch == 90
+        and call.gate_in_kernel
+        and prepare_fast.fast_prepare_serves(call.sequences, call.dim_k, call.dim_v, call.dtype)
+    )
 
 
 def referenced_form(call):
@@ -165,6 +178,8 @@ def build_programs(
             split_options["grid_chunks"] = call.batch * -(-call.seq_len // CHUNK_SIZE)
         if strides is not None:
             split_options["strides"] = strides
+        if fast_prepare(call):
+            split_options["fast"] = True
     prepare = prepare_factory(
         call.heads,
         call.value_heads,

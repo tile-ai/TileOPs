@@ -34,7 +34,13 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
     128-wide square state with precomputed beta and either precomputed or raw gates.
     Raw gates use ``-exp(A_log) * softplus(g + dt_bias)`` without a lower bound,
     or ``lower_bound * sigmoid(exp(A_log) * (g + dt_bias))`` with one; an omitted
-    ``dt_bias`` is zero. A value-major state and a state pool (``state_indices``)
+    ``dt_bias`` is zero. Under ``precision="fast"``, the raw-gate prefills that tier serves
+    floor each log decay at ``-9`` (a decay factor of about ``1.2e-4``): without
+    ``lower_bound``, a value the formula puts at ``-20`` decays by ``-9``, while a raw gate
+    with ``lower_bound >= -9`` never reaches the floor. They also form their intra-chunk
+    Gram matrices on tensor cores from bfloat16 factors, which rounds differently from
+    ``"exact"``: on GLM-5.3-Flash inputs their error against an FP32 recurrence stays within
+    FlashKDA's. A value-major state and a state pool (``state_indices``)
     are served by decode and prefill; ``num_accepted_tokens``, each sequence's drafts
     verified in turn on the pool, by decode. Raw beta, other state widths and the other
     calls still require an external target implementation.
@@ -57,6 +63,7 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
         use_gate_in_kernel: bool = False,
         lower_bound: float | None = None,
         *,
+        precision: str = "exact",
         validate_inputs: bool = False,
         target: Target = None,
     ) -> None:
@@ -77,6 +84,11 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
                 ``g`` must already contain it.
             lower_bound: Lower bound of the forget gate in log space, or
                 ``None``. Only used with ``use_gate_in_kernel=True``.
+            precision: ``"exact"`` (default) or ``"fast"``. ``"fast"`` applies to SM90 chunk
+                prefills with raw gates (``use_gate_in_kernel=True``) of ``bfloat16`` inputs
+                with 128-wide keys and values and at most 255 sequences; every other call,
+                given gates and decode included, runs as ``"exact"``. The class docstring gives
+                the log-decay floor and the rounding of those prefills.
             validate_inputs: Check on the CPU that ``cu_seqlens`` (and
                 ``cu_seqlens_cpu``) start at 0, never decrease, end at ``S`` and, with
                 ``num_accepted_tokens``, hold no sequence longer than a ``state_indices`` row,
@@ -93,6 +105,7 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
         self.state_v_first = state_v_first
         self.use_gate_in_kernel = use_gate_in_kernel
         self.lower_bound = lower_bound
+        self.precision = precision
         self.validate_inputs = validate_inputs
         super().__init__(target=target)
 
@@ -176,5 +189,6 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
             sequences=sequences,
             lower_bound=self.lower_bound,
             has_dt_bias=dt_bias is not None,
+            precision=self.precision,
             **facts,
         )

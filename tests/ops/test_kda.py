@@ -51,6 +51,21 @@ def chunk_prefill_runs(monkeypatch) -> list:
     return runs
 
 
+@pytest.fixture
+def fast_prepare_builds(monkeypatch) -> list:
+    """The calls the split preparation makes to ``fast_prepare_program``, one entry each: the
+    call's strides, its last operand."""
+    builds = []
+    fast = prepare_split.fast_prepare_program
+
+    def counted(*args, **kwargs):
+        builds.append(args[-1])
+        return fast(*args, **kwargs)
+
+    monkeypatch.setattr(prepare_split, "fast_prepare_program", counted)
+    return builds
+
+
 @pytest.mark.smoke
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
 def test_kda_prefill_matches_reference(dtype: torch.dtype) -> None:
@@ -1600,6 +1615,15 @@ _GLM_FLAGS = {
             marks=pytest.mark.smoke,
             id="fp16-given-gate",
         ),
+        # GLM-5.3-Flash in the fast tier: its one-launch preparation reads the columns in place.
+        pytest.param(
+            {"S": 1000, "H": 64, "HV": 64, "P": 2},
+            {**_GLM_FLAGS, "precision": "fast"},
+            torch.bfloat16,
+            "qkv",
+            marks=pytest.mark.full,
+            id="glm-5.3-flash-fast",
+        ),
         # Unnormalized grouped rows take the one-launch preparation, which reads q and k where
         # they lie.
         pytest.param(
@@ -1659,11 +1683,11 @@ _GLM_FLAGS = {
     ],
 )
 def test_kda_prefill_reads_projection_columns_in_place(
-    row: dict, flags: dict, dtype: torch.dtype, layout: str
+    row: dict, flags: dict, dtype: torch.dtype, layout: str, fast_prepare_builds
 ) -> None:
     """q, k and v as columns of one wide tensor, and with *layout* ``"all"`` g and beta of
     another: outputs and states match the reference and, bit for bit, the call on packed
-    copies; neither wide tensor changes."""
+    copies; neither wide tensor changes. A fast-tier call takes the fast preparation."""
     torch.manual_seed(42)
     row = dict(row)
     gate = ("A_log", "dt_bias") if flags.get("use_gate_in_kernel") else ()
@@ -1687,6 +1711,10 @@ def test_kda_prefill_reads_projection_columns_in_place(
         return out
 
     check(workload, op, *strided, runs=run)
+    # Only the fast tier builds the fast preparation, and then over the strided q.
+    assert any(strides[0] is not None for strides in fast_prepare_builds) == (
+        flags.get("precision") == "fast"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1759,3 +1787,114 @@ def test_kda_copies_projection_columns_it_cannot_read_in_place(
     strided = (q, k, v, g, beta, *rest)
     _check_strided_equals_packed(op, strided)
     check(workload, op, *strided)
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_kda_fast_precision_serves_only_raw_gate_bfloat16_128_wide_calls() -> None:
+    """precision="fast" takes the fast preparation only for SM90 raw-gate bfloat16 calls with
+    128-wide keys and values and at most 255 sequences; any other call, a given gate included,
+    is prepared as "exact"."""
+    from types import SimpleNamespace
+
+    from tileops._kernels.linear_attention import chunk_prefill
+
+    def call(**changes):
+        facts = dict(
+            precision="fast",
+            gate_in_kernel=True,
+            arch=90,
+            sequences=255,
+            dim_k=128,
+            dim_v=128,
+            dtype=torch.bfloat16,
+        )
+        facts.update(changes)
+        return SimpleNamespace(**facts)
+
+    assert chunk_prefill.fast_prepare(call())
+    declined = {
+        "given gate": call(gate_in_kernel=False),
+        "float16": call(dtype=torch.float16),
+        "64-wide keys": call(dim_k=64),
+        "64-wide values": call(dim_v=64),
+        "256 sequences": call(sequences=256),
+        "SM89": call(arch=89),
+        "exact": call(precision="exact"),
+    }
+    for name, declined_call in declined.items():
+        assert not chunk_prefill.fast_prepare(declined_call), name
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("lower_bound", "l2norm", "heads", "value_heads", "seq_lens", "dt_bias", "floor_blocks"),
+    # seq_lens: a packed call's sequence lengths, or one sequence's length.
+    [
+        # 200 tokens: one sequence whose last chunk is partial.
+        pytest.param(-5.0, True, 4, 4, 200, True, False, marks=pytest.mark.smoke, id="bounded"),
+        pytest.param(
+            -5.0,
+            True,
+            2,
+            4,
+            [0, 1, 64, 130, 61],
+            True,
+            False,
+            marks=pytest.mark.full,
+            id="packed-gqa",
+        ),
+        # No dt_bias: builds the program without a bias, which must add no bias to the gate.
+        pytest.param(
+            None, False, 4, 4, [65, 191], False, False, marks=pytest.mark.full, id="unbounded"
+        ),
+        pytest.param(
+            None, True, 4, 4, 256, True, True, marks=pytest.mark.full, id="floor-decay-blocks"
+        ),
+    ],
+)
+def test_kda_fast_precision_prefill_matches_reference(
+    lower_bound, l2norm, heads, value_heads, seq_lens, dt_bias, floor_blocks, fast_prepare_builds
+) -> None:
+    """precision="fast" prepares SM90 raw-gate chunks in the tensor-core program and stays
+    within the recurrence's tolerance across packed tails, grouped heads, bounded and unbounded
+    gates, with and without dt_bias.
+
+    With *floor_blocks* the unbounded raw gate (A_log = dt_bias = 0, so a log decay of
+    -softplus(g)) makes every token's log decay -20, which the fast tier floors at -9, except
+    every 16th token from token 16, which does not decay: its entry with the token before it
+    is O(1), although the two blocks' references lie more than 2^126 apart."""
+    torch.manual_seed(7)
+    flags = {
+        "use_qk_l2norm_in_kernel": l2norm,
+        "use_gate_in_kernel": True,
+        "lower_bound": lower_bound,
+    }
+    some = ["initial_state", "A_log", *(["dt_bias"] if dt_bias else [])]
+    shape = {"B": 1, "S": seq_lens}
+    if isinstance(seq_lens, list):
+        some += ["cu_seqlens", "cu_seqlens_cpu"]
+        shape = {"B": 1, "S": sum(seq_lens), "seq_lens": seq_lens}
+    call = manifest_call(
+        "KDAFwdOp",
+        {"T": "bfloat16"},
+        some=some,
+        H=heads,
+        HV=value_heads,
+        K=128,
+        V=128,
+        **shape,
+        **flags,
+    )
+    workload = KDAFwdCall(call)
+    q, k, v, g, beta, *rest = workload.gen_inputs()
+    if floor_blocks:
+        a_log, dt_bias = rest[3:5]
+        a_log.zero_()
+        dt_bias.zero_()
+        # softplus(20) is 20 and softplus(-100) is 0, each to within 3e-9.
+        g = torch.full_like(g, 20.0)
+        g[:, 16::16] = -100.0
+    check(workload, KDAFwdOp(**flags, precision="fast"), q, k, v, g, beta, *rest)
+    assert fast_prepare_builds
