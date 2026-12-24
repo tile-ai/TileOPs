@@ -366,6 +366,49 @@ _FAULTS = {
     "an imported input": ({}, _DOUBLED, lambda c: torch.from_dlpack(c.x._base[1:4]), "storage"),
     "an empty input": ({}, _DOUBLED, lambda c: _spread(c.e), "alias"),
     "another output": ({"outputs": _TWO}, _TWICE, lambda c: (c.x * 2,) * 2, "storage"),
+    # The checks of a second output, which the short path reads in its own loop.
+    "a second output's dtype": (
+        {"outputs": _TWO},
+        _TWICE,
+        lambda c: (c.x * 2, c.x.double()),
+        "z has dtype",
+    ),
+    "a second output's device": (
+        {"outputs": _TWO},
+        _TWICE,
+        lambda c: (c.x * 2, c.x.to("meta")),
+        "z is not on the call device",
+    ),
+    "a second output's layout": (
+        {"outputs": {"y": _T, "z": {**_T, "contiguous": True}}},
+        _TWICE,
+        lambda c: (c.x * 2, torch.ones(6)[::2]),
+        "z must be contiguous",
+    ),
+    "an absent output": (
+        {"outputs": {"y": _T, "z": {**_T, "nullable": "not emit"}}},
+        lambda c: (c.x * 2, None),
+        _TWICE,
+        "z is returned where it is absent",
+    ),
+    "an input after a correct output": (
+        {"outputs": _TWO},
+        _TWICE,
+        lambda c: (c.x * 2, c.x._base[3:]),
+        "storage",
+    ),
+    "an empty input after a correct output": (
+        {"outputs": _TWO},
+        _TWICE,
+        lambda c: (c.x * 2, _spread(c.e)),
+        "alias",
+    ),
+    "the `out` beside it": (
+        {"outputs": {"y": _OUT["y"], "z": _T}},
+        lambda c: (c.out.copy_(c.x), c.x * 2),
+        lambda c: (c.out.copy_(c.x), c.out[:]),
+        "storage",
+    ),
 }
 
 
@@ -379,7 +422,8 @@ def test_a_warm_call_returning_a_faulty_result_fails_and_keeps_the_last_record()
             cls = _probe(_replying([correct, faulty, faulty]), **signature)
             op = cls(emit=True)
             args = (torch.zeros(6)[:3], torch.zeros(3)[:0])
-            kwargs = {"out": torch.empty(3)} if overrides.get("outputs") is _OUT else {}
+            buffered = any(o.get("buffer") for o in overrides.get("outputs", {}).values())
+            kwargs = {"out": torch.empty(3)} if buffered else {}
             op(*args, **kwargs)
             kept = op.last_call
             with pytest.raises((ValueError, RuntimeError), match=message):

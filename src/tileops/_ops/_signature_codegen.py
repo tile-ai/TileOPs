@@ -1528,12 +1528,17 @@ _SCALARS = frozenset({type(None), bool, int, float, str})
 
 
 def snapshot(value):
-    if type(value) in _SCALARS:
-        return (type(value), value)
+    kind = type(value)
+    if kind in _SCALARS:
+        return (kind, value)
+    # A dtype or device is immutable, with neither slots nor fields to copy; an observer
+    # snapshots every param on every call, so it skips the probing below.
+    if kind is torch.dtype or kind is torch.device:
+        return value
     if isinstance(value, torch.Tensor):
         return (torch.Tensor, tuple(value.shape), value.stride(), value.dtype, value.device)
     if isinstance(value, (list, tuple)):
-        return (type(value), tuple(snapshot(v) for v in value))
+        return (kind, tuple([snapshot(v) for v in value]))
     if isinstance(value, dict):
         return (dict, tuple((k, snapshot(v)) for k, v in value.items()))
     if isinstance(value, ADTValue):
