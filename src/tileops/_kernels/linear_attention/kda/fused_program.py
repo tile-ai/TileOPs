@@ -41,7 +41,6 @@ def fused_chunk_program(
     l2norm: bool,
     total_tokens: int,
     num_seqs: int,
-    threads: int = 256,
     compact: bool = False,
     *,
     state_v_first: bool = False,
@@ -57,6 +56,7 @@ def fused_chunk_program(
         raise ValueError("compact storage requires a 64-token chunk and 128-wide state")
     BT = chunk_size
     BC = REFERENCE_BLOCK
+    threads = 256
     NC = BT // BC
     REF = BC // 2
     H, HV, K, V = heads, value_heads, dim_k, dim_v

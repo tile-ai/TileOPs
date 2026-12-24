@@ -1107,10 +1107,10 @@ def _observer_source(sig: Signature) -> str:
     The key holds everything the generated checks, the call specs and the plan read: each
     tensor slot's shape, strides, dtype and device, a scalar member's type, or its
     absence; whether each tensor slot starts on a 16-byte boundary; each param as
-    `param_state` snapshots it; and the execution arguments. The key is None for a call holding a tensor of another type than
-    `torch.Tensor`, whose checks may read more, or an unhashable execution argument: such a
-    call keeps no plan. The addresses are None with it, and for a signature that writes no
-    tensor slot, which has no overlap to check.
+    `param_state` snapshots it; and the execution arguments. The key is None for a call
+    holding a tensor of another type than `torch.Tensor`, whose checks may read more, or an
+    unhashable execution argument: such a call keeps no plan. The addresses are None with it,
+    and for a signature that writes no tensor slot, which has no overlap to check.
 
     With *direct*, the key is None also unless the dispatcher would only forward the call to
     its body: every tensor slot holds a plain tensor off the meta device, neither a conjugate

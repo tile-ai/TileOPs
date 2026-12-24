@@ -220,13 +220,11 @@ def _build_partition_states_kernel(
 
 
 def deltanet_partition_states_program(
-    heads: int, dim: int, dtype: torch.dtype, l2norm: bool = False, num_stages: int = 3
+    heads: int, dim: int, dtype: torch.dtype, l2norm: bool = False
 ):
-    """The program :func:`deltanet_partition_states` launches; *num_stages* chunks of input are
+    """The program :func:`deltanet_partition_states` launches; three chunks of input are
     fetched ahead."""
-    return _build_partition_states_kernel(
-        heads, dim, Kernel.dtype_to_str(dtype), l2norm, num_stages
-    )
+    return _build_partition_states_kernel(heads, dim, Kernel.dtype_to_str(dtype), l2norm, 3)
 
 
 def deltanet_partition_states(

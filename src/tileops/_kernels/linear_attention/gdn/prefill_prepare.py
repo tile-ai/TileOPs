@@ -232,11 +232,11 @@ def _build_warmup_chunks_kernel(
     return warmup_chunks_kernel
 
 
-def warmup_chunks_program(num_heads, g_dtype, mask_dtype, seqlen_dtype, threshold=-10.0):
+def warmup_chunks_program(num_heads, g_dtype, mask_dtype, seqlen_dtype):
     """The program :func:`get_warmup_chunks` launches, over 64-token chunks."""
     return _build_warmup_chunks_kernel(
         num_heads=num_heads,
-        threshold=threshold,
+        threshold=-10.0,
         accum_dtype="float32",
         g_dtype=g_dtype,
         mask_dtype=mask_dtype,
@@ -285,9 +285,9 @@ def _build_correct_h0_kernel(
     mask_dtype,
     use_raw_h0,
     state_v_first: bool = False,
-    block_DV: int = 32,
     pooled: bool = False,
 ):
+    block_DV = 32
     cp_batch_size = T.dynamic("cp_batch_size")
     raw_batch_size = T.dynamic("raw_batch_size")
     pool_size = T.dynamic("pool_size")
@@ -569,12 +569,12 @@ def _build_prepare_h_kernel(
     l2norm=False,
     beta_sigmoid=False,
     allow_neg_eigval=False,
-    num_stages=2,
     k_stride=None,
     v_stride=None,
     b_stride=None,
 ):
     chunk_size = CHUNK_SIZE
+    num_stages = 2
     batch_size = T.dynamic("batch_size")
     num_tokens = T.dynamic("num_tokens")
     block_S = chunk_size

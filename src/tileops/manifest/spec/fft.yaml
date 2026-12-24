@@ -16,7 +16,6 @@ FFTC2CFwdOp:
     - "n > 0 and 268435456 % n == 0"
 
   workloads:
-  # A 4096-point transform: unbatched for latency, batch 64 at both dtypes for throughput.
   - {B: [], n: 4096, dtype_cases: [{T: complex64}], label: latency-4k}
   - {B: [64], n: 4096, dtype_cases: [{T: complex64}], label: throughput-4k}
   - {B: [64], n: 4096, dtype_cases: [{T: complex128}], label: throughput-4k}
@@ -30,7 +29,7 @@ FFTC2CFwdOp:
   - {B: [4096], n: 512, dtype_cases: [{T: complex64}], label: fnet-512}
   # Per-channel short convolution over 65536 channels.
   - {B: [65536], n: 64, dtype_cases: [{T: complex64}], label: shortconv-64}
-  # Double-precision scientific transform: 2**20 points at complex128.
+  # Double-precision scientific transform.
   - {B: [4], n: 1048576, dtype_cases: [{T: complex128}], label: scientific-1m}
   # The same window over 300 frames: a batch that is not a power of two.
   - {B: [300], n: 1024, dtype_cases: [{T: complex64}], label: spectrogram-1k-b300}

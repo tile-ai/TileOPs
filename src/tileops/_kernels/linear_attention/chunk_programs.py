@@ -915,7 +915,6 @@ def chunk_scan_program(
     dtype: str,
     total_tokens: int,
     num_seqs: int,
-    threads: int = 256,
     value_tile: int | None = None,
     *,
     state_v_first: bool = False,
@@ -953,7 +952,7 @@ def chunk_scan_program(
             o: T.Tensor([1, total_tokens, HV, V], dtype),
             ht: T.Tensor(state_shape, accum),
         ):
-            with T.Kernel(num_seqs, HV, value_tiles, threads=threads) as (iseq, ihv, iv):
+            with T.Kernel(num_seqs, HV, value_tiles, threads=256) as (iseq, ihv, iv):
                 v0 = iv * BV if value_tiles > 1 else 0
                 tile_cum = T.alloc_shared([num_seqs + 1], "int32")
 
@@ -1379,7 +1378,6 @@ def chunk_output_program(
     dtype: str,
     total_tokens: int,
     num_seqs: int,
-    threads: int = 128,
 ):
     """Build the chunk-parallel output ``o = qg h + A vn`` for one static packed shape.
 
@@ -1410,7 +1408,7 @@ def chunk_output_program(
             cu_seqlens: T.Tensor([num_seqs + 1], "int64"),
             o: T.Tensor([1, total_tokens, HV, V], dtype),
         ):
-            with T.Kernel(num_chunks, HV, threads=threads) as (ic, ihv):
+            with T.Kernel(num_chunks, HV, threads=128) as (ic, ihv):
                 tile_cum = T.alloc_shared([num_seqs + 1], "int32")
                 qg_s = T.alloc_shared([BT, K], dtype)
                 h_s = T.alloc_shared([K, V], dtype)

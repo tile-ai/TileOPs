@@ -1,9 +1,7 @@
 # Op Slot Rules
 
-The authoritative rule for each slot of a T2 (L1-direct) op file: S1-S7 and S12-S20. Slots S8-S11
-are not covered here. Each entry gives the rule, an example, and the mistakes the rule prevents.
-[`ops-design.md § Scaffolding an Op from a Manifest Entry`](./ops-design.md#scaffolding-an-op-from-a-manifest-entry)
-walks the same slots in writing order.
+The authoritative rule for each slot of an op file that inherits `Op` directly. Each entry gives the
+rule, an example, and the mistakes the rule prevents.
 
 Examples use the fictional `ExampleCumsumFwdOp`; none mirrors a shipped file. The contracts these
 rules emit against are in the base classes' docstrings and
@@ -23,23 +21,6 @@ rules emit against are in the base classes' docstrings and
   """
   ```
 - **Common mistakes.** Naming tile sizes or kernel internals; omitting the one-line purpose.
-
-### Slot S2: <a id="slot-s2"></a> Import — `Kernel` base class
-
-- **Rule.** `from tileops._kernels.kernel_base import Kernel`, whenever `kernel_types` is annotated.
-  Never alias it, never re-export it.
-
-### Slot S3: <a id="slot-s3"></a> Import — concrete `Kernel` class
-
-- **Rule.** One absolute `from tileops._kernels.* import <KernelClass>` per `kernel_types`
-  value. Import nothing that `kernel_types` does not list.
-- **Example.** `from tileops._kernels.reduction.example_cumsum import ExampleCumsumKernel`
-- **Common mistakes.** A relative import.
-
-### Slot S4: <a id="slot-s4"></a> Import — `Op` base class
-
-- **Rule.** `from tileops._ops.op_base import Op`. Every import is absolute; ruff `TID252`
-  enforces it.
 
 ### Slot S5: <a id="slot-s5"></a> `__all__`
 
@@ -94,8 +75,7 @@ rules emit against are in the base classes' docstrings and
 ### Slot S13: <a id="slot-s13"></a> `__init__` body
 
 - **Rule.** Sequence: (a) `self.<name> = <name>` per manifest parameter; (b)
-  `super().__init__(target=target)`, which stores the target, checks the manifest parameters and
-  installs the implementations; (c) any derived attribute or sub-op. **Construct no kernel and
+  `super().__init__(target=target)`; (c) any derived attribute or sub-op. **Construct no kernel and
   declare no cache here**: the call specializes the kernel, and L1 owns get-or-build
   ([Kernel caching](./ops-design.md#kernel-caching-and-enumeration)).
 
@@ -114,11 +94,9 @@ rules emit against are in the base classes' docstrings and
 ### Slot S14: <a id="slot-s14"></a> `kernel_types`
 
 - **Rule.** A class attribute declaring the op's dispatch keys: `snake_case` keys, Kernel-class
-  values. It is the one declaration of the in-tree keys, and every instance installs all of them.
-  A construction parameter that decides which implementation serves a call travels in the call
-  spec, where the implementations' `refusal` reads it. The code owns `kernel_types`; the manifest
-  lists no kernels. Beside it, `interfaces` maps each place the op calls a kernel to its kernel
-  interface, and every key's class inherits one of them.
+  values. The code owns `kernel_types`; the manifest lists no kernels. Beside it, `interfaces` maps
+  each place the op calls a kernel to its kernel interface, and every key's class inherits one of
+  them.
 - **Example.**
   ```python
   kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
@@ -152,17 +130,7 @@ rules emit against are in the base classes' docstrings and
   (b) make contiguous each input the kernel needs contiguous, never a `mutated` input, which is
   written in place; (c) `self.kernel_for(<interface>, <spec function>)`; (d) call what it returned
   with the parameters the interface's abstract `forward` declares, in that order, output buffers
-  included and `None` for an absent optional one. The
-  [executor](./ops-design.md#call-protocol) runs `forward` directly for a plain eager call and
-  inside the generated operator otherwise
-  ([Compile Dispatch Boundary](./ops-design.md#compile-dispatch-boundary)).
-- **Derivation.** The first argument is a key of `interfaces`. The second is a no-argument function
-  that builds the interface's call spec from what the specialization fixes: layouts, params,
-  execution arguments and call device. The Op plan holds that spec, so a repeated specialization
-  builds none. A `forward` that reads the spec itself takes it from
-  `self.call_spec(<interface>, <spec function>)`. A specialization that implies more than a dtype,
-  such as a compute dtype differing from the semantic one, makes the entry one frozen record rather
-  than a bare kernel; those fields never live in `self.*`.
+  included and `None` for an absent optional one.
 - **What the op does not do.** It states no device requirement; the fetched kernel does that. It
   does not reshape for the kernel: rank reduction, padding and their inverses belong to the
   kernel's call wrapper, so a backend receives the shapes the manifest declares.
@@ -198,16 +166,13 @@ rules emit against are in the base classes' docstrings and
 ### Slot S18: <a id="slot-s18"></a> Signature check
 
 - **Rule.** Generated from the signature, its dtype expressions and `dtype_combos` among it; it
-  is the only place an op rejects a dtype. It runs when a call resolves its Op plan, and a call
-  repeating that specialization reuses the verdict ([Call protocol](./ops-design.md#call-protocol)).
-  The op file does not define it.
+  is the only place an op rejects a dtype. The op file does not define it.
 - **Common mistakes.** A hand-written override, or an inline dtype check in `forward`.
 
 ### Slot S19: <a id="slot-s19"></a> `eval_roofline`
 
 - **Rule.** Generated from the `roofline` field over the `indices` of the op's last completed
-  call; see [`roofline.md` §4.4](./roofline.md#44-op-codegen). It raises `RuntimeError` until a
-  call completes.
+  call; see [`roofline.md` §4.4](./roofline.md#44-op-codegen).
 - **Common mistakes.** Class-level roofline expression strings parsed at runtime, any `ast.parse`
   or shared string evaluator — prohibited by
   [`roofline.md` §4.4.5](./roofline.md#445-evaluator-surface-boundary); returning `float` or

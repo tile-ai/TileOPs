@@ -19,7 +19,7 @@ Per ``(cta, gid)`` slot (a flat row of ``(max_events + 1) * 2`` int64 words):
 * event ``e`` in ``[0, max_events)`` occupies words ``[(e + 1) * 2, (e + 1) * 2 + 1]``::
 
       word[(e + 1) * 2]      = w0 = clock64() timestamp (int64)
-      word[(e + 1) * 2 + 1]  = w1 = pack_w1(event_id, kind, lane, payload)
+      word[(e + 1) * 2 + 1]  = w1 = pack_w1_tir(event_id, kind, lane, payload)
 
 NO-STOMP guarantee: the write offset uses ``idx = min(cursor, max_events - 1)``
 and the header count saturates with ``count = min(cursor + 1, max_events)``, so a

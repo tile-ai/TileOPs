@@ -56,7 +56,7 @@ def load_layer(layer: DecoderLayer, t: dict[str, torch.Tensor]) -> None:
     load_gated_residual(layer.attn_residual, _take(t, "attn_hyper_connection."))
     load_gated_residual(layer.mlp_residual, _take(t, "mlp_hyper_connection."))
     if t:
-        raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)}")
+        raise ValueError(f"layer {layer.layer_id}: unused tensors {sorted(t)[:8]}")
 
 
 def _pack_experts(layer: DecoderLayer) -> None:
@@ -76,7 +76,7 @@ def load_outside(model: Qwen3_8FlashNextForCausalLM, t: dict[str, torch.Tensor])
     model._lm_head = t.pop("lm_head.weight")
     load_gated_residual(model._final_mixer, _take(t, _PREFIX + "hyper_connection_mixer."))
     if t:
-        raise ValueError(f"unused outside tensors {sorted(t)}")
+        raise ValueError(f"unused outside tensors {sorted(t)[:8]}")
 
 
 def load_weights(
@@ -99,7 +99,9 @@ def load_weights(
 def _check_keys(t: dict[str, torch.Tensor], expected: set[str]) -> None:
     missing, unused = expected - t.keys(), t.keys() - expected
     if missing or unused:
-        raise ValueError(f"component tensors: missing {sorted(missing)}, unused {sorted(unused)}")
+        raise ValueError(
+            f"component tensors: missing {sorted(missing)}, unused {sorted(unused)[:8]}"
+        )
 
 
 def load_gdn(component: GatedDeltaNet, t: dict[str, torch.Tensor]) -> None:

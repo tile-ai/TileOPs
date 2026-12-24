@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from benchmarks import timing
 from benchmarks.timing import _capture_bench_meta, bench_kernel, release_cached_blocks
 from tileops._utils.cupti import (
     AttributionError,
@@ -316,7 +317,6 @@ def test_kernel_runtime_error_propagates():
 @pytest.mark.parametrize("events", [False, True])
 def test_every_round_resets_then_flushes_then_runs(monkeypatch, events):
     """The reset runs before the flush, so what it writes is evicted, and outside the reading."""
-    from benchmarks import timing
     from tileops._utils import _l2_sweep
 
     order = []
@@ -571,7 +571,7 @@ def _time_on_fakes(
     """Run ``_bench_kernel`` on stand-ins for every device-facing piece, timing *call* (by
     default one that only launches) *repeats* times; returns the steps it took in order, and
     its samples."""
-    from benchmarks import cold, timing
+    from benchmarks import cold
     from tileops._utils import _l2_sweep
     from tileops._utils import cupti as collector
 
@@ -640,8 +640,6 @@ def test_every_call_is_prepared_by_reset_then_a_read(monkeypatch, spoil, timed_c
     kernel loads before warm-up, whose calls it never holds and which are drained before and
     after; persisting L2 is reset before each block.
     """
-    from benchmarks import timing
-
     order, _ = _time_on_fakes(monkeypatch, "cuda", spoil)
 
     steps = [step for step in order if step not in ("sync", "persist", "block", "unblock")]
@@ -666,8 +664,6 @@ def test_every_call_is_prepared_by_reset_then_a_read(monkeypatch, spoil, timed_c
 def test_another_device_prepares_every_call_by_reset_then_a_read_with_no_drain(monkeypatch):
     """Off CUDA, events bracket each call: no call is held, and none is drained between the
     warm-up calls or between the timed ones."""
-    from benchmarks import timing
-
     order, _ = _time_on_fakes(monkeypatch, "privateuseone", {})
 
     assert [step for step in order if step != "sync"] == ["reset", "torch-max", "run"] * 8
@@ -685,8 +681,6 @@ def test_a_block_the_queue_cannot_hold_is_measured_again_in_what_it_took(monkeyp
     """A blocker released by its timeout leaves samples run while the host was still
     queueing, so the block is discarded and its samples measured in blocks of what the queue
     took. A given start block is where the reading starts, not a size it keeps."""
-    from benchmarks import timing
-
     order, samples = _time_on_fakes(
         monkeypatch, "cuda", {}, fits=1, repeats=3, start_block=start_block
     )
@@ -709,8 +703,6 @@ def test_a_block_the_queue_cannot_hold_is_measured_again_in_what_it_took(monkeyp
 def test_a_block_that_times_out_after_its_last_sample_is_retaken_one_smaller(monkeypatch):
     """The host saw every sample of the block of 3 queued before the blocker released on
     its own, so no sample says how many fitted: the block is retaken in blocks of 2."""
-    from benchmarks import timing
-
     # The load block, then the block of 3 that releases itself after its last sample.
     order, samples = _time_on_fakes(monkeypatch, "cuda", {}, repeats=3, late=[False, True])
 
@@ -727,8 +719,6 @@ def test_a_block_that_times_out_after_its_last_sample_is_retaken_one_smaller(mon
 def test_a_row_counts_the_retries_of_the_blocks_it_keeps(monkeypatch):
     """The discarded block of 3 lost records once; of the kept blocks of 1, the first and
     the last lost records once. The row reports the kept blocks' two retries."""
-    from benchmarks import timing
-
     _, samples = _time_on_fakes(
         monkeypatch, "cuda", {0: "lost", 2: "lost", 5: "lost"}, fits=1, repeats=3
     )
@@ -740,8 +730,6 @@ def test_a_row_counts_the_retries_of_the_blocks_it_keeps(monkeypatch):
 def test_a_queue_that_takes_no_sample_discards_the_held_ones(monkeypatch):
     """Smaller blocks succeed until one takes no sample: the reading starts over without
     the blocker, so no reading mixes held samples with unheld ones."""
-    from benchmarks import timing
-
     # The load block, the block of 2 that took 1, a block of 1, then one that took none.
     order, samples = _time_on_fakes(monkeypatch, "cuda", {}, fits=[None, 1, None, 0])
 
@@ -760,8 +748,6 @@ def test_a_queue_that_takes_no_sample_discards_the_held_ones(monkeypatch):
 def test_a_reading_given_its_block_size_queues_no_block_that_times_out(monkeypatch):
     """A queue that takes one sample, given a start of one: no block is discarded, and the
     row records the block size it was read in."""
-    from benchmarks import timing
-
     order, samples = _time_on_fakes(monkeypatch, "cuda", {}, fits=1, repeats=3, start_block=1)
 
     assert len(samples) == 3
@@ -777,8 +763,6 @@ def test_a_reading_given_its_block_size_queues_no_block_that_times_out(monkeypat
 def test_a_reading_given_no_block_drains_every_sample_unheld(monkeypatch):
     """A start of 0 is a call the queue held no sample of: every sample is drained before
     and after, and none is queued behind the blocker first."""
-    from benchmarks import timing
-
     order, samples = _time_on_fakes(monkeypatch, "cuda", {}, fits=0, start_block=0)
 
     assert len(samples) == 2
@@ -795,8 +779,6 @@ def test_a_reading_given_no_block_drains_every_sample_unheld(monkeypatch):
 def test_a_start_of_every_sample_reads_as_no_start(monkeypatch):
     """A start at the sample count, the boundary, holds every sample in one block and records
     no block size, as a reading given none does."""
-    from benchmarks import timing
-
     order, samples = _time_on_fakes(monkeypatch, "cuda", {}, repeats=3, start_block=3)
 
     assert len(samples) == 3
@@ -809,8 +791,6 @@ def test_a_start_of_every_sample_reads_as_no_start(monkeypatch):
 def test_an_events_fallback_reports_only_its_own_blocks(monkeypatch):
     """CUPTI's reading went without the blocker and then failed; the events reading that
     replaces it was held, and says so."""
-    from benchmarks import timing
-
     order, samples = _time_on_fakes(monkeypatch, "cuda", {1: "empty"}, fits=[None, 0, None])
 
     assert len(samples) == 2
@@ -831,8 +811,6 @@ def test_a_call_that_raises_while_held_releases_the_stream(monkeypatch):
         # A first call, three calibration calls and one warm-up call come before.
         if len(calls) == 6:
             raise RuntimeError("kernel failure")
-
-    from benchmarks import timing
 
     with pytest.raises(RuntimeError, match="kernel failure"):
         _time_on_fakes(monkeypatch, "cuda", {}, call=raise_on_the_timed_call, repeats=1)
@@ -862,8 +840,6 @@ def _raise_attribution(*_args, **_kwargs):
 
 
 def test_releasing_cached_blocks_waits_by_the_bytes_released_on_cuda_only(monkeypatch):
-    from benchmarks import timing
-
     reserved = iter([3 * 2**30, 2**30])
     waits = []
     monkeypatch.setattr(torch.accelerator, "memory_reserved", lambda device: next(reserved, 0))

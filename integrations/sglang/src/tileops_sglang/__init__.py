@@ -2,8 +2,6 @@
 
 __all__ = ["register"]
 
-_SGLANG_VERSION = "1.0.1"
-
 
 def register() -> None:
     """Register this package's models over SGLang's own.
@@ -12,10 +10,9 @@ def register() -> None:
     """
     import sglang
 
-    if sglang.__version__ != _SGLANG_VERSION:
-        raise SystemExit(
-            f"tileops-sglang serves SGLang {_SGLANG_VERSION}, not {sglang.__version__}"
-        )
+    served = "1.0.1"
+    if sglang.__version__ != served:
+        raise SystemExit(f"tileops-sglang serves SGLang {served}, not {sglang.__version__}")
     from sglang.srt.models.registry import ModelRegistry
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 

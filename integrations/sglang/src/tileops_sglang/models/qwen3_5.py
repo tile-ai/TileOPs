@@ -21,7 +21,7 @@ __all__ = ["EntryClass", "Qwen3_5ForConditionalGeneration"]
 
 def _check_server_args(args) -> None:
     """Raise ``ValueError`` on a server setting the model does not support."""
-    overrides = json.loads(args.json_model_override_args or "{}")
+    overrides = set(json.loads(args.json_model_override_args or "{}")) - {"language_model_only"}
     refused = {
         "tp_size or pp_size other than 1": args.tp_size != 1 or args.pp_size != 1,
         "page_size other than 1": args.page_size != 1,
@@ -34,9 +34,7 @@ def _check_server_args(args) -> None:
         "multi-item scoring": args.enable_mis,
         "speculative decoding": args.speculative_algorithm is not None,
         "an embedding server": args.is_embedding,
-        f"model overrides {sorted(set(overrides) - {'language_model_only'})}": bool(
-            set(overrides) - {"language_model_only"}
-        ),
+        f"model overrides {sorted(overrides)}": bool(overrides),
     }
     named = [name for name, on in refused.items() if on]
     if named:

@@ -2,16 +2,6 @@
 
 `pytest tests/` checks correctness. `pytest benchmarks/` checks the same correctness contract, then times each case and writes `profile_run.log`.
 
-## Core Abstractions
-
-| Name              | Role                                                                                                                              |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `WorkloadBase`    | Declares `gen_inputs()` and `verification(*inputs)`. A concrete operator workload adds `ref_program()` and owns numerical policy. |
-| `FixtureBase`     | Applies `pytest.mark.parametrize` from a `PARAMS` attribute or a `get_params()` classmethod.                                      |
-| `check()`         | Runs the shared verifier under pytest on a workload and the op under test.                                                        |
-| `bench.Runner`    | Verifies, times and records the TileOps op and the implementations compared with it on one `bench.Case`.                          |
-| `BenchmarkReport` | Collects every row and writes the report.                                                                                         |
-
 ## Wiring
 
 A workload is defined once. A test and a benchmark each use it, and never each other.
@@ -30,8 +20,6 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 ## Tests
 
 → Boundary: [layer-boundaries.md §Test](layer-boundaries.md#test)
-
-**Framework:** pytest. A test function decorated by its fixture calls `check(workload, op, *workload.gen_inputs())`.
 
 **Contract:** the ops are the external interface. A test guards what an op call promises for the inputs and parameters a caller can pass, tuned mode (`request_tune()`) included. A direct kernel call or a config handed to an in-tree kernel is promised nothing, and no test exercises it. Exception: a call-protocol test may publish a configuration on a kernel the op reached, because publication is what it tests ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
 
@@ -59,9 +47,7 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 - An op contract test asserts nothing about the in-tree implementation — the kernel class, strategy or config chosen, or how a cache key folds a shape.
 - A test that depends on the in-tree implementations carries `in_tree_kernels`, which deselects it off the builtin target. Examples: a coverage gap, a registered stand-in, a kernel path reached by pinning `target=BUILTIN`, a warning the op's body emits.
 - The full `tests/ops` suite on a device other than CUDA runs under a `--tileops-target` naming a backend that serves the device; `cpu` with the builtin target is not a configuration of that suite.
-- A run of `tests/ops` on the `tileops_test` device uses the `tileops_test` target. It serves every op with the `ref_program` of the op's call workload. A call the reference does not compute, or whose inputs it does not read in their call form, is not served.
-- A call the `tileops_test` target refuses raises `UnservedError`, and the test is reported unvalidated: neither a failure nor evidence.
-- A test of an op the run's target does not serve is reported unvalidated, so a backend can run the suite before it serves every op. Any other error, an op-layer refusal included, fails the test.
+- A test of an op or a call the run's target does not serve is reported unvalidated, neither a failure nor evidence, so a backend can run the suite before it serves every op. Any other error, an op-layer refusal included, fails the test.
 
 **Device:**
 
@@ -81,18 +67,11 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 - A reference out of memory records no verification. A subject failure propagates.
 - `Partial` names what stays unchecked, and missing evidence never yields a ratio. JUnit records `checked_outputs`, even when the error is zero.
 - Framework self-tests call the shared verifier directly and impersonate no operator.
-- An ordinary call checks structure, effects and storage ([ops-design.md § Call protocol](ops-design.md#call-protocol)), never numerics; numerical correctness is checked here, through the shared verifier.
 - A call-protocol test covers a cold call, a repeat, a changed dependency and a return to an earlier specialization, and fails when the step it guards is removed.
 
 ### Tolerance
 
-The default bound is per output dtype, from `reference_tolerance(dtype)`:
-
-| Dtype | `rtol` | `atol` |
-| ----- | ------ | ------ |
-| FP32  | 1e-5   | 1e-5   |
-| FP16  | 1e-3   | 1e-3   |
-| BF16  | 1.6e-2 | 1.6e-2 |
+The default bound is per output dtype, from `reference_tolerance(dtype)`.
 
 - Non-floating outputs (bool, masks, indices) compare exactly.
 - A workload declares another bound in `verification()` only when its semantics need one, and measures before loosening.
@@ -135,14 +114,6 @@ No performance exploration, autotune sweep or duplicate code path.
 - Different behavior gets a new function rather than more cases.
 - [`scripts/test_node_delta.py`](../../scripts/test_node_delta.py) compares collected nodes against the base branch and never fails.
 
-### Testing layers
-
-| Layer             | Responsibility                                      | Shape source                                                     |
-| ----------------- | --------------------------------------------------- | ---------------------------------------------------------------- |
-| UT smoke/full     | Guard PR correctness                                | The implementer, by kernel code path                             |
-| Nightly benchmark | Performance regression + typical/stress correctness | [`src/tileops/manifest/`](../../src/tileops/manifest/) workloads |
-| Local dev         | Performance tuning verification                     | The developer, ad hoc                                            |
-
 ### Infrastructure rules
 
 - A change to shared test infrastructure (`check()`, common fixtures, the shared verifier) keeps default semantics unless every affected test migrates with it.
@@ -157,22 +128,22 @@ No performance exploration, autotune sweep or duplicate code path.
 
 → Boundary: [layer-boundaries.md §Benchmark](layer-boundaries.md#benchmark)
 
-**Location:** [`benchmarks/ops/`](../../benchmarks/ops/), one `bench_<op>.py` per op module with its variants (inference, decode, paged, end-to-end). `pytest benchmarks/` writes `profile_run.log`.
+**Location:** [`benchmarks/ops/`](../../benchmarks/ops/), one `bench_<op>.py` per op module with its variants (inference, decode, paged, end-to-end).
 
 **Target and device:**
 
 - The repository-root `conftest.py` owns `--tileops-target` and `--tileops-device` for tests and benchmarks alike. A benchmark run defaults to `BUILTIN`; a backend measuring itself names its target.
 - A benchmark runs on CUDA or on the process's accelerator, and times every implementation in a row on that device.
 - Every measurement starts from a consistent cache state. Cache preparation is excluded from the timed work and recorded with the result. Historical comparisons require matching preparation.
-- A row records how it was timed: CUPTI on CUDA; CANN FFTS/STARS hardware traces (`msprof` or `msprof-isolated`) on Ascend NPU; device events where hardware profiling fails and the run allows the fallback (`cuda-events` or `npu-events`); device events (`events`) on another accelerator. An event-timed row's `device_busy_ms` equals its `latency_ms`, because events cannot separate execution from gaps.
+- A row records how it was timed. An event-timed row's `device_busy_ms` equals its `latency_ms`, because events cannot separate execution from gaps.
 - A baseline library unavailable on the run device skips a row that selects it and drops the tag of one that prefers it. On CUDA, a missing selected library fails the row. Why: the runner image installs every selected baseline.
 - `torch-compile` is part of torch, not a selected library. Off CUDA, on a device Inductor cannot compile for, the tag is left out with a pytest warning and the rest of the row is recorded. On CUDA, a torch-compile failure fails the row.
 
 ### File checklist
 
-1. **Cases**: parametrize over `bench.cases(Op)`. Register the workload of the op's manifest call in [`workloads/calls/`](../../workloads/calls/); a call that needs a custom binder also registers in [`benchmarks/_cases.py`](../../benchmarks/_cases.py). Benchmark files use the resulting `Case` and do not construct inputs or read the manifest `Call`.
+1. **Cases**: parametrize over `bench.cases(Op)`; a benchmark file constructs no inputs and does not read the manifest `Call`.
 1. **Comparison**: construct the op from `case.arguments`, then call `bench.Runner(op, case).compare(...)`. Include an independent implementation; the runner adds `tileops`, verifies the comparison and records the report.
-1. **Baselines**: name each implementation in lowercase, hyphen-separated. A torch baseline is `case.torch`, the workload's `torch_program` at the input dtype, or its reference when it has none. A semantic difference is declared as noncomparable and has no ratio. Resolve library implementations through [`benchmarks/baselines.py`](../../benchmarks/baselines.py); a preferred library that is missing drops its tag. A library that cannot express the case has no tag, and the file states why. Never import from `tests/`.
+1. **Baselines**: name each implementation in lowercase, hyphen-separated, and resolve library implementations through [`benchmarks/baselines.py`](../../benchmarks/baselines.py). A library that cannot express the case has no tag, and the file states why.
 1. **State**: each implementation preserves shared case inputs. Overwritten arguments live in private storage and are restored in `reset` on the current stream; each round runs `reset`, the L2 flush, then the timed call.
 1. **Copies**: `count_copies` belongs to the case's registry entry and applies to every implementation in the comparison.
 1. **Launch**: a timed callable launches its own work. Gradients are driven through `backward_of`: `Tensor.backward` launches kernels on another thread, outside the timer's attribution.

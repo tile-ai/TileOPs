@@ -63,7 +63,9 @@ def load_moe(component: MoE, t: dict[str, torch.Tensor]) -> None:
     expected = set(names.values()) | set(shared)
     missing, unused = expected - t.keys(), t.keys() - expected
     if missing or unused:
-        raise ValueError(f"component tensors: missing {sorted(missing)}, unused {sorted(unused)}")
+        raise ValueError(
+            f"component tensors: missing {sorted(missing)}, unused {sorted(unused)[:8]}"
+        )
     component.shared_gate_up = torch.cat([t.pop(name) for name in shared])
     for attr, key in names.items():
         setattr(component, attr, t.pop(key))

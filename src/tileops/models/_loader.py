@@ -81,7 +81,7 @@ def load_layers(
         elif m is None and (stored in outside or stored.startswith(kept)):
             rest[stored] = tensor.to(model.device)
         else:
-            raise ValueError(f"unused checkpoint tensors: {[stored]}")
+            raise ValueError(f"unused checkpoint tensor {stored}")
     # Not to hold the last tensor while the layers transform theirs.
     tensor = None
     absent = [name for name in outside if name not in rest]

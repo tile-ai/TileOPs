@@ -19,6 +19,7 @@ from tileops._kernels.moe import (
     IndexedWeightedReduceFwdInterface,
     IndexedWeightedReduceKernel,
 )
+from tileops._ops.moe.routed_expert.indexed_routed_expert import IndexedExpertMLPFwdOp
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -66,11 +67,7 @@ class IndexedExpertGateUpFP8FwdOp(Op):
         self.eps = eps
         super().__init__(target=target)
 
-    def roofline_data_terms(self) -> dict[str, int]:
-        """The experts this call's routing selected, which its weight reads follow."""
-        from tileops._perf.formulas import routed_active_experts
-
-        return {"active_experts": routed_active_experts(self.last_call)}
+    roofline_data_terms = IndexedExpertMLPFwdOp.roofline_data_terms
 
     def forward(
         self,

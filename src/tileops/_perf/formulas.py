@@ -950,11 +950,11 @@ def nsa_topk_varlen_roofline(call: CallView) -> tuple[int, int]:
 def nsa_selected_rows(call: CallView) -> tuple[int, int, int]:
     """``(scored, distinct, rows)`` key rows of the NSA sparse forward, over tokens and KV heads.
 
-    Token ``t`` scores the first ``block_counts`` blocks of its selection, each clipped at
-    ``t`` when causal and at the sequence end otherwise; a block starting past that bound
-    scores nothing. With ``cu_seqlens_k`` a request's tokens are the last of its keys. ``scored`` counts a row once per token that scores it, ``distinct``
-    once per KV head, which is what is read; ``rows`` counts the (token, KV head) pairs
-    that score at least one key.
+    Token ``t`` scores the first ``block_counts`` blocks of its selection, each clipped at ``t``
+    when causal and at the sequence end otherwise; a block starting past that bound scores nothing.
+    With ``cu_seqlens_k`` a request's tokens are the last of its keys. ``scored`` counts a row once
+    per token that scores it, ``distinct`` once per KV head, which is what is read; ``rows`` counts
+    the (token, KV head) pairs that score at least one key.
     """
     counts, picks = call.metadata_values("block_counts"), call.metadata_values("block_indices")
     tokens, offsets = call.metadata_values("token_indices"), call.metadata_values("cu_seqlens")

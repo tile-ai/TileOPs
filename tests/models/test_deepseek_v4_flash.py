@@ -167,7 +167,7 @@ def test_from_pretrained_reads_the_mtp_layer_on_request(tmp_path):
     [
         pytest.param(False, None, r"no tensors of layers \['mtp\.0\.'\]", id="no-mtp-layer"),
         pytest.param(True, "mtp.0.attn.bias", "layer 1: unused tensors", id="in-mtp-layer"),
-        pytest.param(True, "mtp.1.norm.weight", "unused checkpoint tensors", id="second-mtp"),
+        pytest.param(True, "mtp.1.norm.weight", "unused checkpoint tensor", id="second-mtp"),
     ],
 )
 def test_from_pretrained_refuses_an_mtp_layer_it_cannot_fill(tmp_path, mtp_tensors, extra, match):

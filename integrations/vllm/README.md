@@ -8,7 +8,7 @@ settings from the checkpoint.
 
 ## Run
 
-Use the [vLLM development image](../../docs/development.md) with this
+Use the [vLLM development image](../../docs/development.md#vllm-dev-image) with this
 checkout of TileOPs. The image resolves the different TileLang pins in vLLM
 and TileOPs. From the repository root inside the container, run
 

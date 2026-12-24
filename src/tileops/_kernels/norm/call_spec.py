@@ -641,7 +641,7 @@ class FusedRMSNormRoPEFwdInterface(KernelInterface):
         weight: torch.Tensor | None,
         cos: torch.Tensor,
         sin: torch.Tensor,
-        offset: torch.Tensor,
+        seqlen_offsets: torch.Tensor,
     ) -> torch.Tensor:
         """Return a new contiguous tensor shaped as *x*; nothing is written in place.
 
@@ -650,6 +650,6 @@ class FusedRMSNormRoPEFwdInterface(KernelInterface):
             weight: bfloat16 ``(call.dim,)``, contiguous; None unless ``call.has_weight``.
             cos: float32 ``(P, call.rotary_half)``, contiguous.
             sin: float32 ``(P, call.rotary_half)``, contiguous.
-            offset: int32 ``(1,)``: token ``s`` reads table row ``s + offset``, held inside the
-                table.
+            seqlen_offsets: int32 ``(1,)``: token ``s`` reads table row ``s + seqlen_offsets``,
+                held inside the table.
         """

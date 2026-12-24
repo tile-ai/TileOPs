@@ -12,12 +12,22 @@ from tileops.backend import OpNotAvailableError
 from tileops.manifest import load_manifest
 from tileops.moe import SharedExpertMLPFwdOp
 from tileops.reduction import MeanFwdOp
-from workloads.calls.gated_decode import WORKLOADS
+from workloads.calls import call_workload
 from workloads.workload_base import manifest_call, with_written_inputs
 
 pytestmark = pytest.mark.sm90
 
-for name in WORKLOADS:
+# The gated decoder fusions among the sequence_modeling ops.
+_FUSIONS = (
+    "IndexedAttentionDecodeFwdOp",
+    "IndexedMoEResidualFwdOp",
+    "FusedGatedDeltaNetDecodeFwdOp",
+    "GatedResidualMixFwdOp",
+    "GatedResidualProjectionFwdOp",
+    "MoEResidualMergeFwdOp",
+)
+
+for name in _FUSIONS:
     register_compile_contract(getattr(sequence_modeling, name))
 
 
@@ -25,7 +35,7 @@ def _case(name, row_index=0, **dimensions):
     row = dict(load_manifest()[name]["workloads"][row_index])
     row.pop("label")
     row.update(dimensions)
-    workload = WORKLOADS[name](manifest_call(name, **row))
+    workload = call_workload(name)(manifest_call(name, **row))
     return workload, getattr(sequence_modeling, name)(**workload.arguments())
 
 
@@ -136,7 +146,7 @@ def test_indexed_moe_shared_rounding():
 
 
 @pytest.mark.parametrize("row_index", range(3))
-@pytest.mark.parametrize("name", sorted(WORKLOADS))
+@pytest.mark.parametrize("name", sorted(_FUSIONS))
 @pytest.mark.parametrize(
     "scale",
     [
@@ -181,7 +191,7 @@ def test_gated_decode_shape_boundaries(name, dimensions):
     check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
-@pytest.mark.parametrize("name", sorted(WORKLOADS))
+@pytest.mark.parametrize("name", sorted(_FUSIONS))
 @pytest.mark.smoke
 def test_gated_decode_graph(name):
     workload, op = _case(name)
@@ -193,7 +203,7 @@ def test_gated_decode_graph(name):
     check_replay(workload, op, fresh=fresh)
 
 
-@pytest.mark.parametrize("name", sorted(WORKLOADS))
+@pytest.mark.parametrize("name", sorted(_FUSIONS))
 @pytest.mark.smoke
 def test_gated_decode_reject_dtype(name):
     workload, op = _case(name)
@@ -206,7 +216,7 @@ def test_gated_decode_reject_dtype(name):
 @pytest.mark.parametrize(
     "name,dimensions,reason",
     [
-        *[(name, {"B": 2}, "single-token") for name in sorted(WORKLOADS)],
+        *[(name, {"B": 2}, "single-token") for name in sorted(_FUSIONS)],
         ("GatedResidualMixFwdOp", {"S": 2}, "four-stream"),
         ("GatedResidualMixFwdOp", {"D": 256}, "multiple of 512"),
         ("GatedResidualMixFwdOp", {"D": 4608}, "up to 4096"),
@@ -240,7 +250,7 @@ def test_gated_decode_coverage_gap(name, dimensions, reason):
         op(*workload.gen_inputs())
 
 
-@pytest.mark.parametrize("name", sorted(WORKLOADS))
+@pytest.mark.parametrize("name", sorted(_FUSIONS))
 @pytest.mark.smoke
 @pytest.mark.usefixtures("isolated_dynamo")
 def test_gated_decode_compile(name):

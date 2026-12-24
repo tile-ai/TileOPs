@@ -85,14 +85,14 @@ def _exception(op_name: str, entry: dict, row: dict, case: dict) -> str:
     return reason if when(_call(op_name, entry, row, case).indices) else ""
 
 
-def _pick_workloads(entry: dict, cap: int = 6) -> list[tuple[dict, str]]:
-    """The entry's rows in order, each with its dtype case as JSON, at most *cap*."""
+def _pick_workloads(entry: dict) -> list[tuple[dict, str]]:
+    """The entry's first six rows in order, each with its dtype case as JSON."""
     cases = [
         (row, json.dumps(case))
         for row in entry.get("workloads") or []
         for case in row.get("dtype_cases") or [{}]
     ]
-    return cases[:cap]
+    return cases[:6]
 
 
 def _declared_read_bytes(op) -> int | None:

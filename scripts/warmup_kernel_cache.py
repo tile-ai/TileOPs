@@ -80,7 +80,7 @@ def main():
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
 
-    pytest_args = [
+    shared_args = [
         *shard_files,
         "-v",
         "--tb=line",
@@ -88,10 +88,13 @@ def main():
         "no:cacheprovider",
         "-p",
         "conftest_warmup",
-        "--tileops-warmup=compile",
         "--tileops-verify",
-        f"--tileops-warmup-max-workers={args.max_workers}",
         "--override-ini=continue_on_collection_errors=true",
+    ]
+    pytest_args = [
+        *shared_args,
+        "--tileops-warmup=compile",
+        f"--tileops-warmup-max-workers={args.max_workers}",
     ]
 
     if args.num_pytest_workers > 1:
@@ -113,21 +116,8 @@ def main():
     print("Phase 2: Serial autotune validation")
     print("=" * 60)
 
-    validate_args = [
-        *shard_files,
-        "-v",
-        "--tb=line",
-        "-p",
-        "no:cacheprovider",
-        "-p",
-        "conftest_warmup",
-        "--tileops-warmup=validate",
-        "--tileops-verify",
-        "--override-ini=continue_on_collection_errors=true",
-    ]
     # No -n flag: serial execution for accurate GPU profiling
-
-    validate_code = pytest.main(validate_args)
+    validate_code = pytest.main([*shared_args, "--tileops-warmup=validate"])
     print(f"\nValidation complete (pytest exit code: {validate_code})")
 
     if validate_code in (0, 1):

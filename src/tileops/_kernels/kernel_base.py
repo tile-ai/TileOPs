@@ -351,8 +351,9 @@ class Kernel(ABC):
         """The program *build* compiles for *facts* under the generation this launch runs.
 
         ``build(config, *facts)`` runs on the generation's first launch with these *facts*,
-        which are what a launch decides beyond the configuration, such as a row count. *build*
-        may read only its arguments and what the kernel was constructed with: programs are
+        which are what a launch decides beyond the configuration, such as a row count; a
+        call-time value the program binds is one of them, so each value has its own program.
+        *build* may read only its arguments and what the kernel was constructed with: programs are
         keyed by the code of *build* and *facts*, so a function defined per launch shares its
         holder's programs. A build that raises leaves the generation as it was.
 

@@ -8,6 +8,7 @@ import torch
 from tests.cuda_graph_contract import CapturedGraph
 from tests.ops.linear_attention_helpers import projection_columns
 from tests.state_pool_guard import (
+    DECODE_POOL_CASES,
     check_padded_slots_skipped,
     check_strided_pool_in_place,
     pooled_call,
@@ -768,26 +769,7 @@ def test_gdn_contract_reaches_target_builder(isolated_registry) -> None:
 _pooled = functools.partial(pooled_call, "GDNFwdOp", GDNFwdCall)
 
 
-@pytest.mark.parametrize(
-    ("dtype", "dim", "flags"),
-    [
-        pytest.param(torch.float16, 128, {}, marks=pytest.mark.smoke, id="fp16-key-major"),
-        pytest.param(
-            torch.bfloat16,
-            128,
-            {"state_v_first": True, "use_qk_l2norm_in_kernel": True},
-            marks=pytest.mark.smoke,
-            id="bf16-value-major",
-        ),
-        pytest.param(
-            torch.bfloat16,
-            64,
-            {"state_v_first": True},
-            marks=pytest.mark.full,
-            id="bf16-value-major-64",
-        ),
-    ],
-)
+@pytest.mark.parametrize(("dtype", "dim", "flags"), DECODE_POOL_CASES)
 def test_gdn_decode_updates_its_slots_of_a_state_pool(
     dtype: torch.dtype, dim: int, flags: dict
 ) -> None:

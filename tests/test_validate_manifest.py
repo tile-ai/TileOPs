@@ -574,8 +574,9 @@ class TestCompileContractRegistry:
     """
 
     def test_entries_with_a_compile_boundary_match_registered_evidence(self):
-        """The implemented entries without a composition are exactly the ops with a registered cold ``fullgraph=True`` compile test; a broken
-        registration or a typo'd op name surfaces as a set diff."""
+        """The implemented entries without a composition are exactly the ops with a registered
+        cold ``fullgraph=True`` compile test; a broken registration or a typo'd op name surfaces
+        as a set diff."""
         from tests.compile_contract import compile_contract_ops
         from tileops.manifest import load_manifest
 

@@ -106,10 +106,10 @@ class _Plan:
     A specialization is everything the generated checks, the call specs and the plan read:
     each tensor's shape, strides, dtype and device, whether each call tensor starts on a
     16-byte boundary, which members the call-time arguments hold, the op's params, the
-    execution arguments. The plan holds the checked call's facts, the call tensors it copies to a 16-byte boundary, the
-    pairs of call tensors that must share no byte, its effect branch, its result check, whether
-    it writes no element, and each kernel request ``forward`` made, in request order. It holds
-    no tensor a call passes, returns or completes.
+    execution arguments. The plan holds the checked call's facts, the call tensors it copies
+    to a 16-byte boundary, the pairs of call tensors that must share no byte, its effect
+    branch, its result check, whether it writes no element, and each kernel request
+    ``forward`` made, in request order. It holds no tensor a call passes, returns or completes.
     """
 
     __slots__ = (
@@ -234,22 +234,22 @@ class _CallRecord:
 class Op(ABC):
     """Base class of every TileOPs op.
 
-    For each call it checks the arguments against the op's manifest signature, selects the
-    target, gets or builds the kernels, checks and records the result, and undoes what a
-    failed call selected. A class with a manifest entry is given, when it is defined, its
-    signature check, output-shape inference, ``eval_roofline`` when the entry has a
-    ``roofline``, and a compile boundary when the entry has no composition. A class in ``tileops`` takes the manifest entry of its name; a class defined
-    elsewhere states its entry as the class attribute ``spec``, a mapping with the fields of
-    one manifest entry (``family``, ``signature``, and optionally ``roofline`` and
-    ``workloads``), and subclasses ``Op`` itself, never an op of ``tileops``. A subclass
+    For each call it checks the arguments against the op's manifest signature, selects the target,
+    gets or builds the kernels, checks and records the result, and undoes what a failed call
+    selected. A class with a manifest entry is given, when it is defined, its signature check,
+    output-shape inference, ``eval_roofline`` when the entry has a ``roofline``, and a compile
+    boundary when the entry has no composition. A class in ``tileops`` takes the manifest entry of
+    its name; a class defined elsewhere states its entry as the class attribute ``spec``, a mapping
+    with the fields of one manifest entry (``family``, ``signature``, and optionally ``roofline``
+    and ``workloads``), and subclasses ``Op`` itself, never an op of ``tileops``. A subclass
     assigns its manifest parameters, calls ``super().__init__(target=target)``, and writes its
     computation in ``forward``; it builds derived attributes and sub-ops after
     ``super().__init__``. It declares ``kernel_types``, ``interfaces``, ``delegate_types`` and
-    ``injected_parameters``, and ``contraction_dtype_from`` when its FLOPs are matmul
-    contractions; it may override ``dtype``, ``roof_key()``, ``eval_roofline_read_bytes()``,
-    ``roofline_written_bytes()`` and ``roofline_data_terms()``. Callers call the op as
-    ``op(...)``, never ``forward``. Each member states its contract in its own docstring or
-    comment; docs/design/ops-design.md states the call protocol and kernel caching.
+    ``injected_parameters``, and ``contraction_dtype_from`` when its FLOPs are matmul contractions;
+    it may override ``dtype``, ``roof_key()``, ``eval_roofline_read_bytes()``,
+    ``roofline_written_bytes()`` and ``roofline_data_terms()``. Callers call the op as ``op(...)``,
+    never ``forward``. Each member states its contract in its own docstring or comment;
+    docs/design/ops-design.md states the call protocol and kernel caching.
 
     A member whose name starts with an underscore belongs to the base class and its generated
     code; a subclass neither calls nor overrides it.
@@ -1385,7 +1385,7 @@ class Op(ABC):
                         seen.add(id(kernel))
                         yield kernel
 
-    def _target_kernels_by_device(self) -> Iterator[tuple["Op", "torch.device | None", object]]:
+    def _target_kernels_by_device(self) -> Iterator[tuple["Op", "torch.device", object]]:
         """Yield each kernel a target built for this op or the ops it runs, with the op that
         holds it and the device it was built for.
 

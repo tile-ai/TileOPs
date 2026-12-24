@@ -168,11 +168,11 @@ def _gla_fwd_h0_scan_kernel(
     num_partitions: int,
     dim_k: int,
     dim_v: int,
-    block_v: int = 32,
     has_initial_state: bool = True,
 ) -> Callable:
     """Scan affine partition summaries into the true partition start states."""
     accum_dtype = "float32"
+    block_v = 32
     num_v_tiles = dim_v // block_v
 
     @tilelang.jit(

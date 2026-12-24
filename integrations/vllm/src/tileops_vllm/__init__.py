@@ -2,6 +2,8 @@
 
 from importlib.metadata import version
 
+__all__ = ["register"]
+
 
 def register() -> None:
     """Load the implementation lazily in workers that select this architecture."""

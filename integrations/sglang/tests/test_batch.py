@@ -81,7 +81,7 @@ def test_a_decode_takes_one_token_per_request_and_continues_its_states(pools):
     assert attn.block_table.shape == (2, 8)
 
 
-def test_a_speculative_verification_is_refused(pools):
+def test_a_speculative_verification_is_refused():
     batch = _batch(ForwardMode.TARGET_VERIFY, [5], [6], [0])
     with pytest.raises(ValueError, match="TARGET_VERIFY"):
         hybrid_step(batch, _LAYERS, torch.zeros(1))

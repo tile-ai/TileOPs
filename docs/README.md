@@ -19,9 +19,9 @@ Design-first, spec-driven documentation for TileOPs. [`src/tileops/manifest/`](.
 | Document                                                  | Scope                                                                                                                                                      |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [manifest.md](design/manifest.md)                         | `src/tileops/manifest/` spec: signature, workloads, roofline fields, composition.                                                                          |
-| [ops-design.md](design/ops-design.md)                     | Op interface execution guide — how to add a new op.                                                                                                        |
+| [ops-design.md](design/ops-design.md)                     | Op interface design decisions.                                                                                                                             |
 | [ops-design-reference.md](design/ops-design-reference.md) | Op interface reference: kernel contracts, family bases, naming, generated code.                                                                            |
-| [op-slot-rules.md](design/op-slot-rules.md)               | Per-slot rules for a T2 op file (S1-S7, S12-S20): rule, example, common mistakes.                                                                          |
+| [op-slot-rules.md](design/op-slot-rules.md)               | Per-slot rules for an op file: rule, example, common mistakes.                                                                                             |
 | [roofline.md](design/roofline.md)                         | `src/tileops/manifest/` `roofline` field spec: performance model, authoring, and per-consumer contracts (validator, benchmark, roofline tool, op codegen). |
 
 ## Process
@@ -29,7 +29,7 @@ Design-first, spec-driven documentation for TileOPs. [`src/tileops/manifest/`](.
 | Document                                          | Scope                                                                                                                            |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | [layer-boundaries.md](design/layer-boundaries.md) | What the manifest, op library, tests and benchmarks each own, and the interfaces they compose through; workloads layer contract. |
-| [testing.md](design/testing.md)                   | Test and benchmark framework: core abstractions, tolerances, reporting rules.                                                    |
+| [testing.md](design/testing.md)                   | Test and benchmark framework: tolerances, reporting rules.                                                                       |
 
 ## Performance Guides
 

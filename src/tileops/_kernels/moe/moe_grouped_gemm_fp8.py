@@ -1054,7 +1054,7 @@ class MoEGroupedGateUpFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGateUpFP
     # A group's gate and up halves.
     _BLOCK_N: ClassVar[tuple[int, ...]] = (2 * QUANT_SCALE_BLOCK,)
     _NUM_STAGES: ClassVar[range] = MoEGroupedGEMMFP8Kernel._NUM_STAGES
-    # Unstaged scales only: staging them was slower on every manifest row.
+    # Unstaged scales only: staging them is slower for this kernel.
     _STAGE_SCALES: ClassVar[tuple[int, ...]] = (0,)
     _SMEM_HEADROOM: ClassVar[int] = MoEGroupedGEMMFP8Kernel._SMEM_HEADROOM
     _GATE_UP: ClassVar[bool] = True

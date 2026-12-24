@@ -152,18 +152,14 @@ GatedPoolCompressFwdOp:
     func: "tileops._perf.formulas.gated_pool_compress_roofline"
 
 TopKSelectFwdOp:
-  # Unordered along the top_k axis: a row selects the same positions every call and may
-  # place them in different slots. A window holding fewer than top_k positions selects all
-  # of them and fills the rest with fill_value. flashinfer.top_k takes no such window;
-  # DeepSeek-V4-Flash inference/model.py Indexer.forward selects topk(min(k, n)) and fills
-  # with -1, the index its sparse attention skips. offset is added to the positions selected:
-  # one int, as Indexer.forward adds its int offset, or a tensor of one per batch row, as
-  # flashinfer.top_k_ragged_transform adds its offsets argument, one int32 per score row.
-  # flashinfer.top_k has no tail argument. Transformers Qwen4ExpTextQSAIndexer.forward
-  # appends the visible tokens of the incomplete block after the selected complete blocks.
-  # Here one extra slot holds that block's index, or -1 when the block is complete.
-  # flashinfer.top_k has no pool_size either: it returns every position of a selected pool, and
-  # the tail then holds those of the unclosed pool, as GLM-5.3-Flash's attention reads them.
+  # Unordered along the top_k axis: a row selects the same positions every call and may place
+  # them in different slots. A window of fewer than top_k positions selects them all and fills
+  # the rest with fill_value (DeepSeek-V4-Flash Indexer.forward: topk(min(k, n)), fill -1).
+  # offset is added to the selected positions: one int (Indexer.forward) or one int32 per batch
+  # row (flashinfer.top_k_ragged_transform's offsets).
+  # flashinfer.top_k has no window, tail or pool_size. One extra slot holds the incomplete
+  # block's index or -1 (transformers Qwen4ExpTextQSAIndexer.forward); with pool_size every
+  # position of a selected pool is returned, then the unclosed pool's (GLM-5.3-Flash).
   family: attention
   status: implemented
   ref_api: flashinfer.top_k

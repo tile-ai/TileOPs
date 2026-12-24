@@ -42,8 +42,7 @@ GEMMFwdOp:
   - {M: 4096, N: 4096, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: float16}, {T: bfloat16}], label: ds-v3-prefill-mlp-up}
   - {M: 4096, N: 7168, K: 16384, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-prefill-o-proj}
   - {M: 4096, N: 24576, K: 1536, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-prefill-q-b}
-  # Mid-M band: samples of M = 9..127, the token-count gap below the decode/prefill sweep; N/K
-  # reuse the DeepSeek-V3 projection shapes above.
+  # DeepSeek-V3 projections between the decode and prefill token counts.
   - {M: 16, N: 4096, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m16-mlp-up}
   - {M: 32, N: 4096, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m32-mlp-up}
   - {M: 64, N: 7168, K: 2048, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m64-down}
@@ -51,7 +50,7 @@ GEMMFwdOp:
   # One- and two-token decode.
   - {M: 1, N: 2112, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m1-qkv-a}
   - {M: 2, N: 2112, K: 7168, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: ds-v3-m2-qkv-a}
-  # Qwen3.8-27B's MLP down projection at one decode token: 5120 rows of 17408 values.
+  # Qwen3.8-27B's MLP down projection at one decode token.
   - {M: 1, N: 5120, K: 17408, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-down-decode}
   - {M: 1, N: 24576, K: 4096, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3-8b-gate-up-decode}
   - {M: 32, N: 24576, K: 4096, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3-8b-gate-up-b32}
@@ -59,12 +58,11 @@ GEMMFwdOp:
   # ViT-L/16's ImageNet-21k classifier over a 256-image batch: 21843 classes, an N that is not a
   # multiple of 8.
   - {M: 256, N: 21843, K: 1024, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: vit-l16-in21k-head}
-  # Qwen3.8-27B's stacked MLP gate and up projection at decode and two prefill lengths.
+  # Qwen3.8-27B's stacked MLP gate and up projection.
   - {M: 4, N: 34816, K: 5120, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-gate-up-dec4}
   - {M: 128, N: 34816, K: 5120, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-gate-up-pf128}
   - {M: 512, N: 34816, K: 5120, trans_a: false, trans_b: true, dtype_cases: [{T: bfloat16}], label: qwen3.8-gate-up-pf512}
-  # The same projection with its SiLU-and-mul, as the model calls it: one decode token, and
-  # prefills of 512 and 4096 tokens.
+  # The same projection with its SiLU-and-mul, as the model calls it.
   - {M: 1, N: 17408, K: 5120, trans_a: false, trans_b: true, activation: silu_and_mul, dtype_cases: [{T: bfloat16}], label: qwen3.8-gu-silu-dec}
   - {M: 512, N: 17408, K: 5120, trans_a: false, trans_b: true, activation: silu_and_mul, dtype_cases: [{T: bfloat16}], label: qwen3.8-gu-silu-pf512}
   - {M: 4096, N: 17408, K: 5120, trans_a: false, trans_b: true, activation: silu_and_mul, dtype_cases: [{T: bfloat16}], label: qwen3.8-gu-silu-pf4096}
@@ -74,14 +72,15 @@ GEMMFwdOp:
   - {M: 4096, N: 7168, K: 4096, trans_a: true, trans_b: false, dtype_cases: [{T: bfloat16}], label: ds-v3-wgrad-mlp-up}
   - {M: 24576, N: 1536, K: 4096, trans_a: true, trans_b: false, dtype_cases: [{T: bfloat16}], label: ds-v3-wgrad-q-b}
   - {M: 4096, N: 4096, K: 4096, trans_a: true, trans_b: true, dtype_cases: [{T: bfloat16}], label: square-4k-tt}
-  # Qwen2.5-7B's QKV projection carries a bias: one decode token, a 64-token batch, and prefill.
+  # Qwen2.5-7B's QKV projection carries a bias.
   - {M: 1, N: 4608, K: 3584, trans_a: false, trans_b: true, some: [bias], dtype_cases: [{T: bfloat16}], label: qwen2.5-7b-qkv-b1}
   - {M: 64, N: 4608, K: 3584, trans_a: false, trans_b: true, some: [bias], dtype_cases: [{T: bfloat16}], label: qwen2.5-7b-qkv-b64}
   - {M: 4096, N: 4608, K: 3584, trans_a: false, trans_b: true, some: [bias], dtype_cases: [{T: bfloat16}], label: qwen2.5-7b-prefill-qkv}
   # float32 logits from bf16 operands: DeepSeek-V4-Flash router, KV-compressor projections
-  # (prefill at 6k, 8k and 12k tokens) and LM head (K 4096), and GLM-5.3-Flash router.
+  # and LM head, and GLM-5.3-Flash router.
   - {M: 64, N: 256, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: ds-v4-flash-router-dec}
   - {M: 8192, N: 256, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: ds-v4-flash-router-pf}
+  - {M: 4096, N: 256, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: ds-v4-flash-router-4k}
   - {M: 8192, N: 1024, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: ds-v4-flash-comp-1024}
   - {M: 8192, N: 512, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: ds-v4-flash-comp-512}
   - {M: 6144, N: 1024, K: 4096, out_dtype: float32, dtype_cases: [{T: bfloat16}], label: ds-v4-flash-comp-1024-6k}
@@ -127,6 +126,8 @@ GEMMFP8FwdOp:
   - {M: 128, N: 7168, K: 2048, SA: [1, 1], SB: [1, 1], dtype_cases: [{T: float8_e4m3fn}], label: ds-v3-decode-down}
   - {M: 4096, N: 2112, K: 7168, SA: [1, 1], SB: [1, 1], dtype_cases: [{T: float8_e4m3fn}], label: ds-v3-prefill-qkv-a}
   - {M: 4096, N: 7168, K: 2048, SA: [1, 1], SB: [1, 1], dtype_cases: [{T: float8_e4m3fn}], label: ds-v3-prefill-down}
+  # Llama-3 8B's QKV projection at a 512-token prefill.
+  - {M: 512, N: 6144, K: 4096, SA: [1, 1], SB: [1, 1], dtype_cases: [{T: float8_e4m3fn}], label: llama-8b-qkv-pf512}
   - {M: 128, N: 2112, K: 7168, SA: [128, 56], SB: [2112, 56], dtype_cases: [{T: float8_e4m3fn}], label: ds-v3-decode-qkv-a-blk}
   - {M: 128, N: 7168, K: 2048, SA: [128, 16], SB: [7168, 16], dtype_cases: [{T: float8_e4m3fn}], label: ds-v3-decode-down-blk}
   - {M: 4096, N: 2112, K: 7168, SA: [4096, 56], SB: [2112, 56], dtype_cases: [{T: float8_e4m3fn}], label: ds-v3-prefill-qkv-a-blk}
@@ -368,8 +369,7 @@ GEMMINT8W8A8FwdOp:
 
   workloads:
   # Llama-3 8B under SmoothQuant W8A8: hidden 4096, MLP intermediate 14336, QKV 4096 + 2 x 1024.
-  # Per-token activation and per-channel weight scales, at decode batch 1 and 64, a 128-token
-  # chunk and a 4k prefill.
+  # Per-token activation and per-channel weight scales.
   - {M: 1, N: 6144, K: 4096, SA: [1, 1], SB: [1, 6144], label: llama-8b-qkv-b1}
   - {M: 64, N: 6144, K: 4096, SA: [64, 1], SB: [1, 6144], label: llama-8b-qkv-b64}
   - {M: 128, N: 6144, K: 4096, SA: [128, 1], SB: [1, 6144], label: llama-8b-decode-qkv}

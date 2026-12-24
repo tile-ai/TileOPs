@@ -18,9 +18,7 @@ __all__ = [
     "Evidence",
     "Exact",
     "NegativeControl",
-    "Noncomparable",
     "Partial",
-    "ReferenceInfeasible",
     "Request",
     "Unestablished",
     "assert_close",
@@ -177,7 +175,7 @@ class Partial:
         if self.outputs < 1:
             raise ValueError(
                 f"Partial(outputs={self.outputs}) establishes nothing; a tag no reference "
-                "reaches is Noncomparable or ReferenceInfeasible"
+                "reaches is Unestablished"
             )
 
     tolerance = Exact.tolerance
@@ -201,24 +199,7 @@ class Custom:
     kind: str = "custom"
 
 
-@dataclasses.dataclass(frozen=True)
-class Noncomparable:
-    """Different operator semantics; publish timing without a ratio."""
-
-    reason: str
-    kind: str = "noncomparable"
-
-
-@dataclasses.dataclass(frozen=True)
-class ReferenceInfeasible:
-    """Reference unavailable for this case; record the missing capability and omit ratios."""
-
-    missing: str
-    reason: str
-    kind: str = "reference_infeasible"
-
-
-Evidence = Exact | Partial | Custom | Noncomparable | ReferenceInfeasible | Unestablished
+Evidence = Exact | Partial | Custom | Unestablished
 
 
 def describe(evidence: Evidence) -> str | None:
@@ -229,10 +210,6 @@ def describe(evidence: Evidence) -> str | None:
         return f"custom: {evidence.reason}"
     if evidence.kind == "partial":
         return f"first {evidence.outputs} output(s) checked: {evidence.reason}"
-    if evidence.kind == "noncomparable":
-        return f"noncomparable: {evidence.reason}"
-    if evidence.kind == "reference_infeasible":
-        return f"unestablished, needs {evidence.missing}: {evidence.reason}"
     return "unestablished: no benchmark reference contract declared or available"
 
 

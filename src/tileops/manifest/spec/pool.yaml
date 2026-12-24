@@ -164,7 +164,6 @@ MaxPool1dFwdOp:
     func: tileops._perf.formulas.pool_roofline
 
 MaxPool1dIndicesFwdOp:
-  # return_indices=True.
   ref_api: torch.nn.functional.max_pool1d
   family: pool
   status: implemented
@@ -249,7 +248,6 @@ MaxPool2dFwdOp:
     func: tileops._perf.formulas.pool_roofline
 
 MaxPool2dIndicesFwdOp:
-  # return_indices=True.
   ref_api: torch.nn.functional.max_pool2d
   family: pool
   status: implemented
@@ -343,7 +341,6 @@ MaxPool3dFwdOp:
     func: tileops._perf.formulas.pool_roofline
 
 MaxPool3dIndicesFwdOp:
-  # return_indices=True.
   ref_api: torch.nn.functional.max_pool3d
   family: pool
   status: implemented
@@ -455,7 +452,6 @@ AdaptiveMaxPool2dFwdOp:
     func: tileops._perf.formulas.adaptive_pool2d_roofline
 
 AdaptiveMaxPool2dIndicesFwdOp:
-  # return_indices=True.
   ref_api: torch.nn.functional.adaptive_max_pool2d
   family: pool
   status: implemented
@@ -489,8 +485,7 @@ AdaptiveMaxPool2dIndicesFwdOp:
 MeanPoolingFwdOp:
   # A chunked mean over the sequence axis, along ragged boundaries when `cu_seqlens` and
   # `chunk_indices` are passed; torch has no such API. The `chunk_size` and `D` shape rules
-  # are the op's contract, not the kernel's limits: the kernel bounds-tests a block whose
-  # power-of-two share of `H * D` does not divide it.
+  # are the op's contract, not the kernel's limits.
   family: pool
   status: implemented
   ref_api: fla.ops.utils.pooling.mean_pooling_fwd

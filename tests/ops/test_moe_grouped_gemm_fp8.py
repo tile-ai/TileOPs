@@ -626,8 +626,11 @@ def test_fp8_grouped_gemm_few_rows_an_expert_build_their_own_entry() -> None:
     assert op.kernel_for(_KEY, lambda: call(4096)) is few
     assert op.kernel_for(_KEY, lambda: call(32768)) is many
     if few.build_target.calibration == "h200":
-        assert (few.config["block_m"], few.config["block_n"]) == (64, 160)
-        assert (many.config["block_m"], many.config["block_n"]) == (128, 192)
+        tiles = [(kernel.config["block_m"], kernel.config["block_n"]) for kernel in (few, many)]
+        assert tiles == [
+            type(few)._FEW_ROWS_CONFIGS["h200"][e, n, k][:2],
+            type(many)._CONFIGS["h200"][e, n, k, None][:2],
+        ]
 
 
 @pytest.mark.sm90

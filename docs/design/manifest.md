@@ -4,29 +4,13 @@ The [`src/tileops/manifest/`](../../src/tileops/manifest/) package is the **sour
 
 ## Layout
 
-- The YAML lives in `src/tileops/manifest/spec/`, one or more files per family: `<family>.yaml`, or `<family>_<shard>.yaml` for each shard of a large family.
-- Each file is a flat, non-empty mapping `op_name → entry`, and every entry in it carries the `family` the file name gives.
-- The files are merged at load. A duplicate op name across files, a key repeated within one mapping at any level, or a file that breaks the naming rule, is an error.
-- Algebraic data types shared by several entries live in `spec/types.yaml`.
-- `tileops.manifest.load_manifest()` and `load_workloads()` return the merged view; no other reader repeats the merge.
+- The YAML lives in `src/tileops/manifest/spec/`, one flat mapping `op_name → entry` per file; `tileops.manifest.load_manifest()` and `load_workloads()` return the merged view, and no other reader repeats the merge.
 
 ## Layer Boundaries
 
-```mermaid
-flowchart LR
-    R["Authoritative reference"] -->|specified from| M["src/tileops/manifest/"]
-    M -->|generates| G["Checks, fakes, operator schemas"]
-    M -->|specifies| C["Op code, tests, benchmarks"]
-    M -->|validates against| V["Validator (CI)"]
-    C -->|checked by| V
-```
-
 - The manifest is written against an authoritative reference, never derived from current TileOPs code. Code, tests and benchmarks follow it: a disagreement is fixed in the code, with the entry `spec-only` until it conforms, never by editing the manifest to match.
-- Runtime checks, fake/meta functions and operator schemas are generated from the signature; op code contains no hand-written copy of them.
-- The manifest contract cases and the benchmarks take their calls from the entry's workload rows.
 - Rows are not unit-test coverage: shapes that target kernel branches are chosen by the test ([testing.md § Test case policy](testing.md#test-case-policy)).
 - Code-dependent checks are skipped for `spec-only` entries only; no check has a per-op opt-out.
-- An entry is demoted to `spec-only` only when its implementation does not conform.
 
 What each layer depends on, and the boundaries between layers, are in [layer-boundaries.md](layer-boundaries.md).
 
@@ -94,9 +78,7 @@ An entry serves four duties, plus a record of a composite op's internal structur
 
 `signature.params` is the `__init__` parameter list: `type`, optional `default` and `kw_only`.
 
-- The manifest is authoritative. For an implemented entry the validator compares it with `__init__` item by item ([table 6](#t-ctor)); the code may add only the execution-policy parameters of [table 7](#t-policy).
-- `forward`'s parameters begin with the call-time inputs not declaring `kw_only`, in order; after them, keyword-only, come the output buffer `out` and then the `kw_only` inputs ([Argument Types](#argument-types)).
-- `forward` may append code-defined execution parameters after them. They are not part of the signature; the code allocates and checks them.
+- The manifest is authoritative. For an implemented entry the validator compares it with `__init__` item by item; the code may add only the execution-policy parameters of [table 7](#t-policy).
 - Every parameter the operator's reference accepts is declared, even one whose only implemented value is the default.
 - Key order in `params`, `inputs` and `outputs` is signature position.
 
@@ -123,7 +105,7 @@ Each `shape_rules` item is a refinement: a predicate on index values, checked af
 
 - Shapes, `let`, type families, refinements and inline roofline share one closed expression language ([table 10](#t-lang)) with Python precedence.
 - A refinement depends only on quantities available at run time. It is checked at construction when construction can evaluate it, otherwise in the call check ([Call Semantics](#call-semantics)).
-- A constraint on a metadata tensor's contents is that tensor's `requires` ([Generators](#generators)), not a refinement ([table 11](#t-constraints)).
+- A constraint on a metadata tensor's contents is that tensor's `requires` ([Generators](#generators)), not a refinement.
 - A guard narrows kinds in the arm it selects: `present(v)` narrows `Maybe[X]` to `X`; `member(x) == '<m>'` narrows `x` to that member and `!=` excludes it; `x == lit` and `x in (...)` intersect `x`'s kind with the literals, `x != lit` and `x not in (...)` subtract them. Narrowing composes through `not`, `and`, `or` and conditionals.
 - A string inhabits `DType[S]` only when it names a registered member of `S`; a comparison with literals that no member of an enum or dtype set takes is rejected.
 - A refinement that reads only discriminants is a **domain restriction**: every name and ADT field it reads, over the whole expression, is fixed by the discriminant values.
@@ -252,8 +234,6 @@ A finite-valued parameter with fields is an ADT, defined once in `types.yaml` an
 
 - An ADT is sealed: constructors and fields are fixed where it is declared. Adding one edits the definition; an entry that does not accept the new constructor rejects it with a domain restriction and needs no type-family change.
 
-- A test round-trips a real object per ADT.
-
 ### Derived Indices and Primitives
 
 - `let` names a quantity computed from indices; its kind is `Dim` or a value. A dimension derived from others is a `let`, never an equality in `shape_rules`.
@@ -349,8 +329,7 @@ A call has two phases.
 
 **Inference.** Indices are solved from the inputs by unification ([table 19](#t-unify)).
 
-- Branch selection, `let` and unification form one dependency graph, from which the validator derives the inference plan independent of declaration order.
-- The graph's construction-available prefix — the branches parameters select and the `let`s they make evaluable — is solved at construction; call inference continues the same graph with call-time facts.
+- Inference is independent of declaration order.
 - An index that cannot be solved, or has several solutions, rejects the entry.
 - On a branch where it is relevant, every `Dim`, `Shape` or `DType` index is solved from an input, given by a parameter, or determined by a generator. An index appearing only in outputs is a parameter or a `let`.
 - An output buffer fixes only its presence and is checked against the output type once known.
@@ -373,10 +352,6 @@ A call has two phases.
 
 [`scripts/validate_manifest.py`](../../scripts/validate_manifest.py) checks every entry on every combination of its discriminant values: type-family `match`, the `member` of each argument with several members, `nullable`, `mutated`, output-buffer presence, and the quantities relevance reads.
 
-- Discriminants are grouped by dependency.
-- Combinations a domain restriction rejects skip type-family coverage, the inference plan and read legality.
-- Above a configured number of combinations a domain restriction accepts, the validator reports an advisory diagnostic and keeps the entry whole.
-
 The checks:
 
 1. Each name's category matches its kind, and each parameter's `type` fits the kind every use site needs.
@@ -390,9 +365,6 @@ The checks:
 1. For every effect branch, the operator schema, aliases and roofline read/write counts agree.
 
 - All checks are decidable; every evaluation either succeeds or names the failing declaration.
-- Code-dependent checks are skipped for `spec-only` entries ([Layer Boundaries](#layer-boundaries)).
-- CI checks the whole manifest: preflight validates static contracts, and nightly requires every registered reference API to resolve in the runner image.
-- Parsing is per field: an unreadable field is reported and skipped only by the checks that read it.
 - Diagnostics are a contract: the CLI, the diagnostic text and order, and the error/advisory classification change only through a deliberate, recorded change. The output is deterministic, independent of hash order.
 - Each fixed section's legal keys are defined in one place; a key a fixed section does not define is an error.
 - Importing an op class without an entry succeeds, and the class gets no generated methods. A manifest file that cannot be read or parsed raises at import, naming the file.
@@ -449,15 +421,6 @@ The checks:
 | 3   | field            | the attribute of the same name                 |
 | 4   | enum field value | that attribute's `.value`                      |
 
-**<a id="t-ctor"></a>Table 6** Manifest versus `__init__`
-
-| No. | Item                        | Rule                                                                   |
-| --- | --------------------------- | ---------------------------------------------------------------------- |
-| 1   | parameter set               | equal; the code may add only table 7's execution-policy parameters     |
-| 2   | order, `default`, `kw_only` | equal                                                                  |
-| 3   | type                        | the manifest `type` governs; runtime type checks are generated from it |
-| 4   | parameter kind              | positional-or-keyword, or keyword-only by `kw_only`                    |
-
 **<a id="t-policy"></a>Table 7** Execution-policy parameters (owned by code)
 
 | No. | Class                           | Parameters                                      |
@@ -497,13 +460,6 @@ The checks:
 | 4   | operators | `+ - * // %`, comparisons, `and or not`, `in`, conditional; Python precedence                               |
 | 5   | access    | subscript, slice; an ADT field only on its constructor's branch, plus `kind`                                |
 | 6   | calls     | built-in primitives; a comprehension only as the argument of `all`, `sum`, `max` or `min`                   |
-
-**<a id="t-constraints"></a>Table 11** Constraints
-
-| No. | Kind                        | Depends on                   | Checked                                                                     |
-| --- | --------------------------- | ---------------------------- | --------------------------------------------------------------------------- |
-| 1   | refinement in `shape_rules` | run-time quantities only     | at construction when construction can evaluate it, else in the call check   |
-| 2   | tensor `requires`           | a metadata tensor's contents | at instantiation, on generated values; at run time, the caller's obligation |
 
 **<a id="t-rejected"></a>Table 12** Rejected rule forms
 
@@ -610,7 +566,3 @@ The checks:
 - A minor release may add optional fields.
 - Existing fields keep their meaning.
 - The public Python API of `tileops.manifest` is listed in [stability.md](../stability.md).
-
-## Exclusions
-
-The manifest does not describe kernel selection, multi-kernel ordering, accumulator dtypes, workspaces, tile sizes or autotuning configuration.

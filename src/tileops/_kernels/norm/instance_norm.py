@@ -425,10 +425,11 @@ def _instance_norm_stats_kernel(N, C, splits, dtype):
 class _InstanceNormTrainKernel(GroupNormNoAffineKernel, InstanceNormTrainFwdInterface):
     """InstanceNorm forward that also updates the running statistics in place.
 
-    GroupNorm's row tiling and config space, with a program of its own. Each block owns one
-    channel and ``block_m`` of its samples. ``running_mean[c]`` and ``running_var[c]`` move as in ``torch.nn.functional.instance_norm``: the batch mean of
-    each instance's ``momentum`` update, unbiased variance, rounded to the input's dtype.
-    An absent ``weight`` or ``bias`` is an identity the program applies itself.
+    GroupNorm's row tiling and config space, with a program of its own. Each block owns one channel
+    and ``block_m`` of its samples. ``running_mean[c]`` and ``running_var[c]`` move as in
+    ``torch.nn.functional.instance_norm``: the batch mean of each instance's ``momentum`` update,
+    unbiased variance, rounded to the input's dtype. An absent ``weight`` or ``bias`` is an
+    identity the program applies itself.
     """
 
     # Threads a block of several rows may take.

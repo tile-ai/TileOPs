@@ -43,7 +43,6 @@ __all__ = [
     "load_hybrid_weights",
 ]
 
-_PREFIX = "model.language_model."
 # The ``layer_types`` values of the softmax and the linear attention layers.
 FULL_ATTENTION = "full_attention"
 LINEAR_ATTENTION = "linear_attention"
@@ -218,15 +217,16 @@ def load_hybrid_layer(
 def load_hybrid_weights(model: HybridDecoder, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
     """Fill the text decoder from the checkpoint tensors ``weights`` yields, as
     :func:`load_layers` does; the vision tower's and the MTP layer's are dropped."""
+    prefix = "model.language_model."
     tensors = load_layers(
         model,
         weights,
-        prefix=_PREFIX,
+        prefix=prefix,
         skipped=("model.visual.", "mtp."),
-        outside=outside_names(_PREFIX),
+        outside=outside_names(prefix),
         load_layer=lambda i, t: load_hybrid_layer(model._layers[i], t, model._load_mlp),
     )
-    load_outside(model, tensors, _PREFIX)
+    load_outside(model, tensors, prefix)
 
 
 class HybridDecoder(CausalLM):
