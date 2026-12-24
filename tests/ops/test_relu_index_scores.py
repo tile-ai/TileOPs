@@ -23,6 +23,7 @@ from workloads.device import run_device
         pytest.param((1, 17, 32, 256, 129), marks=pytest.mark.full, id="wide-heads"),
         pytest.param((1, 0, 4, 128, 16), marks=pytest.mark.full, id="no-queries"),
         pytest.param((1, 1, 4, 128, 0), marks=pytest.mark.full, id="no-keys"),
+        pytest.param((1, 130, 17, 65, 1031), marks=pytest.mark.full, id="wide-partial-tiles"),
     ],
 )
 def test_relu_index_scores_scores(shape):
@@ -53,6 +54,7 @@ def test_relu_index_scores_distinct_windows_and_noncontiguous_inputs():
         pytest.param((2, 5, 4, 128, 67), marks=pytest.mark.smoke, id="query-tiles"),
         pytest.param((1, 2, 3, 65, 67), marks=pytest.mark.full, id="partial-tiles"),
         pytest.param((1, 2, 32, 128, 129), marks=pytest.mark.full, id="one-query-tiles"),
+        pytest.param((2, 66, 16, 128, 1100), marks=pytest.mark.full, id="wide-query-tiles"),
     ],
 )
 def test_relu_index_scores_head_weights(shape):
@@ -63,6 +65,46 @@ def test_relu_index_scores_head_weights(shape):
     ends[:, 1] = 0
     weights = workload.randn(shape[:3], "weights", torch.float32)
     check(workload, ReLUIndexScoresFwdOp(), q, k, starts, ends, weights)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("shape", "piece", "weighted", "block_n"),
+    [
+        pytest.param((2, 5, 4, 128, 67), 1, False, None, marks=pytest.mark.smoke, id="narrow"),
+        # On SM90 one call of 64 queries takes the wide tiles; calls of 8 take the narrow ones.
+        # Head dimension 256 is the widest the op accepts.
+        pytest.param((2, 64, 32, 256, 1031), 8, False, None, marks=pytest.mark.full, id="wide"),
+        pytest.param(
+            (2, 64, 32, 128, 1031), 8, True, None, marks=pytest.mark.full, id="wide-weighted"
+        ),
+        # A tuned 32-key block keeps the long call narrow too.
+        pytest.param((2, 64, 32, 128, 1031), 8, False, 32, marks=pytest.mark.full, id="block-n-32"),
+    ],
+)
+def test_relu_index_scores_rows_do_not_depend_on_query_count(shape, piece, weighted, block_n):
+    """A query's scores are bitwise the same in one call as in calls of *piece* queries, so a
+    long prefill and shorter calls over the same rows select the same keys."""
+    workload = ReLUIndexScoresWorkload(*shape)
+    q, k, starts, ends = workload.gen_inputs()
+    queries, keys = shape[1], shape[4]
+    positions = torch.arange(queries, device=q.device)
+    ends.copy_(((positions + 1) * 16).clamp(max=keys))
+    starts.copy_(positions * 3 % keys)
+    weights = workload.randn(q.shape[:3], "weights", torch.float32) if weighted else None
+    op = ReLUIndexScoresFwdOp()
+
+    def scores(rows):
+        extra = {"head_weights": weights[:, rows]} if weighted else {}
+        return op(q[:, rows], k, starts[:, rows], ends[:, rows], **extra)
+
+    whole = scores(slice(None))
+    if block_n is not None:
+        (kernel,) = op.iter_kernels()
+        kernel.config = {**kernel.config, "block_n": block_n}
+        whole = scores(slice(None))
+    pieces = torch.cat([scores(slice(i, i + piece)) for i in range(0, queries, piece)], dim=1)
+    assert torch.equal(whole, pieces)
 
 
 @pytest.mark.smoke

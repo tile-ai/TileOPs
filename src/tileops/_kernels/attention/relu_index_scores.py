@@ -6,20 +6,26 @@ import torch
 
 from tileops._kernels.attention.call_spec import ReLUIndexScoresCall, ReLUIndexScoresFwdInterface
 from tileops._kernels.build_target import target_cache
+from tileops._kernels.constants import WGMMA_ROWS
 from tileops._kernels.kernel_base import Entry, Kernel
 
 __all__ = ["ReLUIndexScoresKernel"]
 
 
+def _padded(heads, dim):
+    """The head count and head dimension a program pads to: powers of two, the dimension at
+    least 16."""
+    return 1 << (heads - 1).bit_length(), max(16, 1 << (dim - 1).bit_length())
+
+
 @target_cache(maxsize=32)
 def _relu_index_scores_kernel(heads, dim, weighted):
-    padded_heads = 1 << (heads - 1).bit_length()
-    padded_dim = max(16, 1 << (dim - 1).bit_length())
+    padded_heads, padded_dim = _padded(heads, dim)
     # At least sixteen query-head rows feed the tensor-core contraction.
-    block_q = max(1, 16 // padded_heads)
+    min_block_q = max(1, 16 // padded_heads)
 
     @tilelang.jit(out_idx=[-1])
-    def build(block_n):
+    def build(block_n, block_q=min_block_q, threads=128):
         # Extents also form flattened global offsets, which can exceed int32.
         batch = T.dynamic("batch", "int64")
         queries = T.dynamic("queries", "int64")
@@ -30,7 +36,9 @@ def _relu_index_scores_kernel(heads, dim, weighted):
             key_tiles = T.cast(T.ceildiv(keys, block_n), "uint32")
             query_tiles = T.cast(T.ceildiv(queries, block_q), "uint32")
             # Flatten the grid so long queries are not limited by CUDA's grid.y extent.
-            with T.Kernel(T.cast(key_tiles, "int64") * query_tiles * batch, threads=128) as tile:
+            with T.Kernel(
+                T.cast(key_tiles, "int64") * query_tiles * batch, threads=threads
+            ) as tile:
                 # Tile IDs are nonnegative; widen them before computing global element offsets.
                 tile32 = T.cast(tile, "uint32")
                 bn = T.cast(tile32 % key_tiles, "int64")
@@ -175,4 +183,39 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
         inputs = (
             (q, k, starts, ends) if head_weights is None else (q, k, starts, ends, head_weights)
         )
-        return self.program(lambda cfg: self.kernel(**cfg))(*inputs)
+        # A wide block takes 128 query-head rows of 128 keys under two warpgroups, so each key
+        # tile is read once for several queries instead of once per query.
+        wide_rows, wide_keys = 128, 128
+        # With fewer heads a wide tile spans so many queries that its longer epilogue outweighs
+        # the key reads it shares. 16 is chosen between 4 heads, which lost on most shapes timed,
+        # and 32, which won on every shape past the tile-count gate (8 was mixed); it is not a
+        # measured break-even.
+        wide_min_heads = 16
+        # A small grid of wide tiles leaves SMs idle that the narrow tiles' larger grid keeps
+        # busy. Three quarters of the SMs is chosen between the losing and winning tile counts
+        # timed at 32 heads on one SM90 part; it is not a measured break-even on others.
+        wide_min_tiles = self.build_target.sm_count * 3 // 4
+        # Only SM90 sums a query's heads in the same order in both programs (a run of heads per
+        # thread, then a lane shuffle); SM80-89's narrow program joins two warps' partial sums
+        # through shared memory, so the wide tile would change their rounding.
+        sm90 = self.build_target.arch == 90
+        # `refusal`'s head-dimension bound of 256 keeps the wide block's shared memory, BF16 query
+        # rows and keys plus FP32 head weights, at 128.5 KiB, within what an SM90 block may hold.
+        padded_heads = _padded(self.heads, self.dim)[0]
+        block_q = max(1, wide_rows // padded_heads)
+        batch, queries, keys = q.shape[0], q.shape[1], k.shape[1]
+        tiles = batch * -(-queries // block_q) * -(-keys // wide_keys)
+        # A call of fewer queries than a wide block, such as a decode step over a long cache,
+        # would leave rows of every block empty.
+        wide = (
+            sm90 and self.heads >= wide_min_heads and queries >= block_q and tiles >= wide_min_tiles
+        )
+
+        def build(cfg, wide):
+            # A narrow program of fewer keys than a WGMMA's rows lowers to warp MMA and sums heads
+            # through shared memory, as on SM80-89, so the wide tile serves only beside WGMMA ones.
+            if wide and cfg["block_n"] >= WGMMA_ROWS:
+                return self.kernel(block_n=wide_keys, block_q=block_q, threads=256)
+            return self.kernel(**cfg)
+
+        return self.program(build, wide)(*inputs)
