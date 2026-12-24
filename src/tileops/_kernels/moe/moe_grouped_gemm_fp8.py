@@ -133,21 +133,25 @@ def stage_swiglu_fp8(
     recip = T.alloc_local((2,), "float32")
     for r in T.unroll(2):
         amax[r] = T.float32(0)
-    for i in T.unroll(half):
-        final[i] = T.cast(
-            T.cast(
-                silu_and_mul(
-                    T.cast(final[i], "bfloat16"),
-                    T.cast(final[half + i], "bfloat16"),
-                    "bfloat16",
-                    limit,
-                ),
-                "bfloat16",
-            ),
-            "float32",
-        )
-        # Register i holds row i % 4 // 2.
-        amax[i % 4 // 2] = T.max(amax[i % 4 // 2], T.abs(final[i]))
+    # Two adjacent columns of one row a step: TileLang lowers each vectorized cast to one
+    # cvt.rn.bf16x2.f32, so a pair's gate, up and result take one conversion each.
+    gate2 = T.alloc_local((2,), "bfloat16")
+    up2 = T.alloc_local((2,), "bfloat16")
+    act = T.alloc_local((2,), "float32")
+    act2 = T.alloc_local((2,), "bfloat16")
+    for p in T.unroll(half // 2):
+        for v in T.vectorized(2):
+            gate2[v] = T.cast(final[2 * p + v], "bfloat16")
+        for v in T.vectorized(2):
+            up2[v] = T.cast(final[half + 2 * p + v], "bfloat16")
+        for v in T.unroll(2):
+            act[v] = silu_and_mul(gate2[v], up2[v], "bfloat16", limit)
+        for v in T.vectorized(2):
+            act2[v] = T.cast(act[v], "bfloat16")
+        for v in T.unroll(2):
+            final[2 * p + v] = T.cast(act2[v], "float32")
+            # Register i holds row i % 4 // 2.
+            amax[(2 * p + v) % 4 // 2] = T.max(amax[(2 * p + v) % 4 // 2], T.abs(final[2 * p + v]))
     for r in T.unroll(2):
         amax[r] = T.max(amax[r], T.shfl_xor(amax[r], 1))
         amax[r] = T.max(amax[r], T.shfl_xor(amax[r], 2))
