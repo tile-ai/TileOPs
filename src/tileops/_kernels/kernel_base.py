@@ -66,16 +66,21 @@ class CompiledProgram:
 
     A launch allocates the outputs on the first tensor input's device, else the current one,
     and calls TileLang's executable. A dynamic output extent is read, per launch, from the
-    input extent, stride or scalar argument the program binds it to. A program with an output
-    extent of another form, or without a TVM FFI executable, is launched through TileLang.
-    Every other attribute is the TileLang program's.
+    input extent, stride or scalar argument the program binds it to. An executable that
+    allocates its own outputs is called as TileLang calls it, with the first tensor input as
+    the allocator's anchor, when that input is on the current CUDA device. A program with an
+    output extent of another form, without a TVM FFI executable, or with a launch TileLang
+    does more for, is launched through TileLang. Every other attribute is the TileLang
+    program's.
     """
 
-    __slots__ = ("jit", "adapter", "inputs", "outputs", "single", "order")
+    __slots__ = ("jit", "adapter", "inputs", "outputs", "single", "order", "returned")
 
     def __init__(self, jit: Any) -> None:
         """Read *jit*'s output descriptors, or leave its launches to TileLang."""
         self.jit, self.adapter, self.outputs, self.single, self.order = jit, None, (), None, None
+        # How many outputs an executable that allocates them returns; None for any other.
+        self.returned = None
         adapter = getattr(jit, "adapter", None)
         from tilelang.jit.adapter.tvm_ffi import TVMFFIKernelAdapter
 
@@ -83,6 +88,17 @@ class CompiledProgram:
             return
         # This ABI takes an allocator anchor and returns outputs instead of accepting them.
         if getattr(adapter, "_ffi_callee_allocated_output_abi", False):
+            from tilelang.engine.host_mapped import get_host_mapped_params
+
+            # TileLang runs a host-mapped program on the current device, and refuses a launch
+            # without Torch's DLPack allocator exchange; both stay its own.
+            exchange = hasattr(torch.Tensor, "__dlpack_c_exchange_api__") or hasattr(
+                torch.Tensor, "__c_dlpack_exchange_api__"
+            )
+            if exchange and not get_host_mapped_params(adapter.prim_func):
+                self.adapter = adapter
+                self.inputs = len(adapter.params) - len(adapter.result_idx)
+                self.returned = len(adapter.result_idx)
             return
         count = len(adapter.params)
         results = {r % count for r in adapter.result_idx}
@@ -140,7 +156,17 @@ class CompiledProgram:
                 device = t.device
                 break
         else:
+            if self.returned is not None:
+                # TileLang anchors the outputs of a launch without a tensor itself.
+                return self.jit(*inputs)
             device = torch.device("cuda", torch._C._cuda_getDevice())
+        returned = self.returned
+        if returned is not None:
+            # TileLang switches to the anchor's device for a launch off the current one.
+            if device.type != "cuda" or device.index != torch._C._cuda_getDevice():
+                return self.jit(*inputs)
+            result = executable(*inputs, t)
+            return result if returned == 1 else list(result)
         single = self.single
         if single is not None:
             out = torch.empty(single[0], dtype=single[1], device=device)
