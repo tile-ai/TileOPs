@@ -17,7 +17,8 @@ __all__ = ["KDARecurrentDecodeFwdKernel"]
 class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
     """One recurrence step per sequence, in either state layout, in batch order or in the
     slots of a state pool; with ``num_accepted_tokens``, each sequence's tokens in turn,
-    equal-length or packed, a slot a token."""
+    equal-length or packed, a slot a token. ``q``, ``k``, ``v``, ``g`` and ``beta`` are read
+    packed."""
 
     supported_archs: list[int] = [80, 89, 90]
 
@@ -138,6 +139,7 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
         """Advance every sequence by its tokens; see the interface for the tensors."""
         del cu_seqlens_cpu
         self._require_devices(q=q, k=k, v=v, g=g, beta=beta)
+        q, k, v, g, beta = (tensor.contiguous() for tensor in (q, k, v, g, beta))
         batch = q.shape[0]
         HV, V = v.shape[2], v.shape[3]
         K = q.shape[3]

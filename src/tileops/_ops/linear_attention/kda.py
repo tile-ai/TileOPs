@@ -114,6 +114,12 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run prefill or decode and return ``(o, final_state)``.
 
+        ``q``, ``k``, ``v``, ``g`` and ``beta`` may be token-strided, as the columns of a fused
+        projection are. The SM90 chunk prefill with raw gates, or in ``float16``, reads them
+        in place when each token's row is contiguous and the tokens lie a whole number of
+        16-byte vectors apart, at least a row; the one-CTA prefill and every other call and
+        layout read packed copies.
+
         Args:
             q: Queries, $[B \\times S \\times H \\times K]$, ``float16`` or ``bfloat16``.
             k: Keys, $[B \\times S \\times H \\times K]$, same dtype as ``q``.

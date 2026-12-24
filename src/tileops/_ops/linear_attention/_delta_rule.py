@@ -1,7 +1,5 @@
 """Shared forward of the gated delta-rule inference ops (GDN, KDA)."""
 
-from typing import ClassVar
-
 import torch
 
 from tileops._kernels.call_spec import CallSpec
@@ -12,9 +10,6 @@ class _GatedDeltaRuleFwdOp(Op):
     """Prefill-or-decode forward over a state pool; a subclass names its call record."""
 
     contraction_dtype_from = "q"
-
-    # Whether q, k, v, g and beta reach the kernel as passed, token strides included.
-    _reads_strided_tokens: ClassVar[bool] = False
 
     def roofline_written_bytes(self) -> dict[str, int]:
         from tileops._perf.formulas import delta_rule_writes
@@ -42,10 +37,7 @@ class _GatedDeltaRuleFwdOp(Op):
         state_indices: torch.Tensor | None,
         num_accepted_tokens: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        tokens = (q, k, v, g, beta)
-        if not self._reads_strided_tokens:
-            tokens = tuple(tensor.contiguous() for tensor in tokens)
-        inputs = tokens + tuple(
+        inputs = (q, k, v, g, beta) + tuple(
             tensor.contiguous() if tensor is not None else None
             for tensor in (
                 initial_state,

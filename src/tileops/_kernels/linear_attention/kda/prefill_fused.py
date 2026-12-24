@@ -20,7 +20,8 @@ class KDAFusedPrefillFwdKernel(Kernel, KDAFwdInterface):
 
     The chunk-local work and the recurrence share a block, so the WY vectors,
     the gated query and key and the intra-chunk attention never reach global
-    memory. The launch is one block per (sequence, value head).
+    memory. The launch is one block per (sequence, value head). ``q``, ``k``, ``v``, ``g``
+    and ``beta`` are read packed.
     """
 
     supported_archs: list[int] = [89, 90]
@@ -105,6 +106,7 @@ class KDAFusedPrefillFwdKernel(Kernel, KDAFwdInterface):
         """Run every chunk inside its own CTA; see the interface for the tensors."""
         del cu_seqlens_cpu, A_log, dt_bias, num_accepted_tokens
         self._require_devices(q=q, k=k, v=v, g=g, beta=beta)
+        q, k, v, g, beta = (tensor.contiguous() for tensor in (q, k, v, g, beta))
         batch, seq_len = q.shape[:2]
         H, K = q.shape[2], q.shape[3]
         HV, V = v.shape[2], v.shape[3]

@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph
+from tests.ops.linear_attention_helpers import projection_columns
 from tests.state_pool_guard import (
     check_padded_slots_skipped,
     check_strided_pool_in_place,
@@ -880,24 +881,6 @@ def test_gdn_decode_updates_a_strided_pool_in_place() -> None:
     )
 
 
-def _columns(tensors: list[torch.Tensor], pad: int) -> list[torch.Tensor]:
-    """*tensors*, each ``(B, S, *row)``, copied into the columns of one ``(B * S, width)``
-    tensor, as a fused projection lays them out: each starts on a 16-byte boundary, and the
-    rows hold *pad* columns past the last. Returns views of those columns."""
-    first = tensors[0]
-    widths = [math.prod(t.shape[2:]) for t in tensors]
-    starts = [sum(-(-w // 8) * 8 for w in widths[:i]) for i in range(len(widths))]
-    wide = torch.randn(
-        first.shape[0] * first.shape[1], starts[-1] + widths[-1] + pad, device=first.device
-    ).to(first.dtype)
-    views = [
-        wide[:, a : a + w].view(t.shape) for t, a, w in zip(tensors, starts, widths, strict=True)
-    ]
-    for view, t in zip(views, tensors, strict=True):
-        view.copy_(t)
-    return views
-
-
 _QWEN_FLAGS = {
     "use_qk_l2norm_in_kernel": True,
     "use_beta_sigmoid_in_kernel": True,
@@ -999,8 +982,8 @@ def test_gdn_prefill_reads_projection_columns_in_place(
     some = (*row.pop("some", ()), *gate)
     workload = _pooled(torch.bfloat16, some=some, B=1, K=128, V=128, **row, **flags)
     q, k, v, g, beta, *rest = workload.gen_inputs()
-    q, k, v = _columns([q, k, v], pads[0])
-    beta, g = _columns([beta, g], pads[1])
+    q, k, v = projection_columns([q, k, v], pads[0])
+    beta, g = projection_columns([beta, g], pads[1])
     wide = (q._base, beta._base)
     before = tuple(t.clone() for t in wide)
     op = GDNFwdOp(**workload.call.arguments())
@@ -1085,8 +1068,8 @@ def test_gdn_copies_projection_columns_it_cannot_read_in_place(
         workload = GDNFwdCall(call)
     q, k, v, g, beta, *rest = workload.gen_inputs()
     if layout == "unaligned":
-        q, k, v = _columns([q, k, v], 4)
-        beta, g = _columns([beta, g], 3)
+        q, k, v = projection_columns([q, k, v], 4)
+        beta, g = projection_columns([beta, g], 3)
     elif layout == "padded-heads":
         wide = torch.randn(*q.shape[:-1], q.shape[-1] + 8, device=q.device).to(q.dtype)
         q = wide[..., : q.shape[-1]].copy_(q)
