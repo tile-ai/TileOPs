@@ -1042,13 +1042,18 @@ def _rotate_and_quantize(rows, cos, sin, seqlen_offsets, group_size, floor):
     return out
 
 
+def _normalized_rows(x, weight, eps):
+    """torch's RMSNorm of each row in float32, rounded to *x*'s dtype."""
+    wide = None if weight is None else weight.float()
+    return F.rms_norm(x.float(), x.shape[-1:], wide, eps).to(x.dtype)
+
+
 def fused_rms_norm_rope(
     x, weight, cos, sin, seqlen_offsets, eps=1e-6, quant_group_size=None, quant_eps=1e-10
 ):
     """``FusedRMSNormRoPEFwdOp``'s reference: torch's RMSNorm of each row in float32, rounded to
     bfloat16, then :func:`_rotate_and_quantize`."""
-    wide = None if weight is None else weight.float()
-    rows = F.rms_norm(x.float(), x.shape[-1:], wide, eps).to(x.dtype)
+    rows = _normalized_rows(x, weight, eps)
     return _rotate_and_quantize(rows, cos, sin, seqlen_offsets, quant_group_size, quant_eps)
 
 
@@ -1063,8 +1068,7 @@ def fused_rms_norm_rope_verification(
     normalized value may round to its bfloat16 neighbour, either value of a rotated pair apart
     from the other.
     """
-    wide = None if weight is None else weight.float()
-    rows = F.rms_norm(x.float(), x.shape[-1:], wide, eps).to(x.dtype)
+    rows = _normalized_rows(x, weight, eps)
     candidates = []
     for even, odd in itertools.product((0, 1, -1), repeat=2):
         stepped = rows.clone()

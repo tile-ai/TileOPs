@@ -3,8 +3,6 @@
 Each layer depends only on the manifest, the op interface,
 [`workloads/`](../../workloads/) and other layers' published outputs, never on
 their internals, so each can be replaced without touching the others.
-[§Dependencies](#dependencies) lists what each one depends on; the sections after
-it state what one layer owns and what it must not reach into.
 
 ## Dependencies
 
@@ -22,7 +20,7 @@ it state what one layer owns and what it must not reach into.
 
 ### Imports
 
-- `src/tileops/_kernels/` does not import `tileops._ops`, except under `if TYPE_CHECKING:`, where an import adds no runtime dependency; `benchmarks/`, `workloads/`, `src/tileops/models/` and `integrations/` import neither `tileops._kernels` nor `tileops._ops`.
+- Kernels do not import ops at run time; benchmarks, workloads, models and integrations reach ops only through the public op interface.
 - Code under `src/tileops/` imports no inference engine.
 - Code under `src/tileops/` imports a single-underscore symbol only from a module in its own package directory.
 
@@ -114,10 +112,6 @@ Declared state updates are part of the observable result, alongside returned
 tensors. Workloads expose the same result structure for the implementation and
 reference. Partial or unavailable verification must be explicit; a timing or an
 error metric alone does not establish correctness.
-
-[`numerics.py`](../../workloads/numerics.py) owns execution and comparison.
-Tests (`check`) and benchmarks (`bench.Runner.compare`) both verify through it;
-neither has its own comparator.
 
 Workloads do not own pytest outcomes, timing, roofline calculations or benchmark
 competitor selection. Those remain at the consumer boundary.

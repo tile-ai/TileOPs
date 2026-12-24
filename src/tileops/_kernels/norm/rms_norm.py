@@ -45,11 +45,12 @@ __all__ = [
     "paired_width",
     "scaled_element",
     "store_warp_rows",
+    "warp_row_shape",
     "widened_square",
 ]
 
 # The most 16-byte vectors a lane of a warp row holds before its lane group stops adding rows.
-# `_warp_row_shape` packs rows by it and `RMSNormPairedKernel.refusal` reads it, so the rows the
+# `warp_row_shape` packs rows by it and `RMSNormPairedKernel.refusal` reads it, so the rows the
 # paired kernel leaves to the warp row are the ones a lane group holds within it.
 _WARP_ROW_VECTORS = 4
 
@@ -103,7 +104,7 @@ def _two_pass_shape(n: int, elem_bytes: int, threads_per_sm: int) -> tuple:
     return (threads, 1, 3, False) if n <= 16384 else (1024, 2, 2, False)
 
 
-def _warp_row_shape(n: int, elem_bytes: int) -> tuple:
+def warp_row_shape(n: int, elem_bytes: int) -> tuple:
     """``(lanes, vectors a lane holds of a row, rows a lane group holds)`` of a warp row of *n*.
 
     A lane takes a 16-byte vector of the row up to a warp a row, then more vectors. A lane
@@ -147,7 +148,7 @@ def _row_body(n: int, n_padded: int, elem_bytes: int) -> str:
     vec = VECTOR_ACCESS_BYTES // elem_bytes
     if n_padded != n or n % vec:
         return "fragment"
-    lanes, per_lane, _ = _warp_row_shape(n, elem_bytes)
+    lanes, per_lane, _ = warp_row_shape(n, elem_bytes)
     if 256 <= n <= 2048 and lanes * per_lane * vec == n and lanes & (lanes - 1) == 0:
         return "warp_rows"
     if n > 4096 and _held_widths(n, elem_bytes):
@@ -298,7 +299,7 @@ def _two_pass_row(M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tre
 @T.macro
 def load_warp_rows(held, scale, x, weight, first, step, total, lane, shape, vec, has_weight):
     """Read a lane's vectors of rows ``first``, ``first + step``, ... of *x*, as many as *shape*,
-    :func:`_warp_row_shape`'s, holds, to *held*, and those of *weight* to *scale*. A row past the
+    :func:`warp_row_shape`'s, holds, to *held*, and those of *weight* to *scale*. A row past the
     last of *total* reads the last."""
     lanes, per_lane, rows = shape
     for r in T.unroll(rows):
@@ -412,7 +413,7 @@ def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budg
             )
         if body == "warp_rows":
             # block_m does not apply: a block takes as many rows as its lanes hold.
-            lanes, per_lane, rows = _warp_row_shape(N, elem_bytes)
+            lanes, per_lane, rows = warp_row_shape(N, elem_bytes)
             return _warp_rows(
                 M,
                 N,

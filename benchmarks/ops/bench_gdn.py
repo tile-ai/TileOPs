@@ -58,21 +58,18 @@ def _draft_verification(case) -> dict:
         module="third_party.flash_linear_attention.ops.fused_sigmoid_gating",
     )
 
+    state_args = {
+        "scale": scale,
+        "initial_state": lines,
+        "inplace_final_state": True,
+        "cu_seqlens": cu,
+        "ssm_state_indices": line_of,
+        "num_accepted_tokens": accepted,
+        "use_qk_l2norm_in_kernel": l2norm,
+    }
+
     def vllm_recurrent():
-        o, _ = recurrent(
-            q,
-            k,
-            v,
-            g,
-            beta,
-            scale=scale,
-            initial_state=lines,
-            inplace_final_state=True,
-            cu_seqlens=cu,
-            ssm_state_indices=line_of,
-            num_accepted_tokens=accepted,
-            use_qk_l2norm_in_kernel=l2norm,
-        )
+        o, _ = recurrent(q, k, v, g, beta, **state_args)
         return o, lines[1:]
 
     def vllm_gated():
@@ -84,13 +81,7 @@ def _draft_verification(case) -> dict:
             q=q,
             k=k,
             v=v,
-            scale=scale,
-            initial_state=lines,
-            inplace_final_state=True,
-            cu_seqlens=cu,
-            ssm_state_indices=line_of,
-            num_accepted_tokens=accepted,
-            use_qk_l2norm_in_kernel=l2norm,
+            **state_args,
         )
         return o, lines[1:]
 

@@ -95,11 +95,7 @@ class FusedMoEExpertsFwdOp(Op):
             "indexed_small_route", None, routed_scaling_factor=self.routed_scaling_factor
         )
 
-    def roofline_data_terms(self) -> dict[str, int]:
-        """The experts this call's routing selected, which its weight reads follow."""
-        from tileops._perf.formulas import routed_active_experts
-
-        return {"active_experts": routed_active_experts(self.last_call)}
+    roofline_data_terms = IndexedExpertMLPFwdOp.roofline_data_terms
 
     def forward(
         self,

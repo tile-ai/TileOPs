@@ -320,6 +320,8 @@ KDAFwdOp:
   - {B: 64, S: 1, H: 64, HV: 64, K: 128, V: 128, P: 256, use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, state_indices], dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-dec-pool}
   - {B: 1, S: 4096, H: 64, HV: 64, K: 128, V: 128, P: 256, seq_lens: [3000, 1000, 96], use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, cu_seqlens, state_indices], dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-pf-pool}
   - {B: 1, S: 256, H: 64, HV: 64, K: 128, V: 128, P: 512, L: 4, seq_lens: "repeat(4, 64)", use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, cu_seqlens, state_indices, num_accepted_tokens], dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-spec}
+  # The prefill as the model calls it: raw gates with the bound, A_log and dt_bias.
+  - {B: 1, S: 4096, H: 64, HV: 64, K: 128, V: 128, P: 1, use_qk_l2norm_in_kernel: true, use_gate_in_kernel: true, lower_bound: -5.0, some: [initial_state, state_indices, dt_bias, A_log], dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-pf-raw}
   - {B: 1, S: 4096, H: 32, HV: 32, K: 128, V: 128, use_qk_l2norm_in_kernel: true, dtype_cases: [{T: bfloat16}], label: kda-tp1-4096}
   - {B: 1, S: 16384, H: 32, HV: 32, K: 128, V: 128, use_qk_l2norm_in_kernel: true, dtype_cases: [{T: bfloat16}], label: kda-tp1-16384}
   - {B: 1, S: 65536, H: 32, HV: 32, K: 128, V: 128, use_qk_l2norm_in_kernel: true, dtype_cases: [{T: bfloat16}], label: kda-tp1-65536}

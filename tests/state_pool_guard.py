@@ -1,5 +1,6 @@
 """Checks of the state-pool contract shared by the pooled linear-attention ops."""
 
+import pytest
 import torch
 
 from tests.workload_test_base import _by_signature, check
@@ -7,6 +8,25 @@ from workloads.workload_base import manifest_call
 
 # Rows of random states on each side of the pool; slot -1 addresses the last row before it.
 _GUARD_ROWS = 2
+
+# (dtype, state width, op flags) of the pooled decode step every pooled op serves.
+DECODE_POOL_CASES = [
+    pytest.param(torch.float16, 128, {}, marks=pytest.mark.smoke, id="fp16-key-major"),
+    pytest.param(
+        torch.bfloat16,
+        128,
+        {"state_v_first": True, "use_qk_l2norm_in_kernel": True},
+        marks=pytest.mark.smoke,
+        id="bf16-value-major",
+    ),
+    pytest.param(
+        torch.bfloat16,
+        64,
+        {"state_v_first": True},
+        marks=pytest.mark.full,
+        id="bf16-value-major-64",
+    ),
+]
 
 
 def check_padded_slots_skipped(op, inputs, pool_at: int, slots_at: int, padded: list) -> None:

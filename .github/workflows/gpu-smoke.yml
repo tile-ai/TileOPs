@@ -335,7 +335,7 @@ jobs:
               fi
 
               case "$path" in
-                .github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|.github/workflows/auto-label.yml|.github/workflows/stale-issues.yml|*.md)
+                .github/ISSUE_TEMPLATE/*|.github/workflows/auto-label.yml|.github/workflows/stale-issues.yml|*.md)
                   ;;
                 src/tileops/manifest/spec/*.yaml)
                   scope="full-smoke"

@@ -7,6 +7,8 @@ import torch
 
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check, check_overlapping_streams
+from tileops._kernels.attention.gqa.paged import GQAPagedFwdKernel
+from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 from tileops.attention import GQAPagedFwdOp, PagedKVCacheWriteFwdOp
 from tileops.backend import OpNotAvailableError
 from workloads.attention.gqa.paged import GQAPagedFwdWorkload
@@ -131,7 +133,6 @@ def test_gqa_paged_split(
 
     Enough request tiles fill the multiprocessors without a split; two requests take several.
     """
-    from tileops._kernels.attention.gqa.paged import GQAPagedFwdKernel
 
     semantics = dict(pos_encoding_mode=pos_encoding_mode)
     workload = GQAPagedFwdWorkload(
@@ -163,7 +164,6 @@ def test_gqa_paged_split_combine_row_blocks(
     at 144, where four rows of 16-byte vectors leave a thread a part of a row but eight rows
     split evenly over the threads): each request's rows span two blocks or more, a block past
     them stores nothing, and the weight table of sixteen chunks or more is stored split-major."""
-    from tileops._kernels.attention.gqa.paged import GQAPagedFwdKernel
 
     workload = _decode(2, heads, heads_kv, [4096] * 2, dim, 64, q_len=q_len, **semantics)
     op = GQAPagedFwdOp(is_causal=True)
@@ -232,7 +232,6 @@ def test_gqa_paged_call_names_no_window_that_hides_no_key(
 def test_gqa_paged_decode_keeps_the_narrow_query_tile() -> None:
     """A decode over pages that hold only a key tile narrower than one WGMMA keeps the 64-row
     query tile: its four rows a request would pad the wide one."""
-    from tileops._kernels.attention.gqa.paged import GQAPagedFwdKernel
 
     semantics = {"window_size_left": 512}
     workload = _decode(4, 32, 8, [700] * 4, 128, 48, torch.bfloat16, **semantics)
@@ -278,7 +277,6 @@ def test_gqa_paged_split_count(
     batch: int, page_size: int, pages: int, semantics: dict, expected: int
 ) -> None:
     """Fixed H200 geometry makes each split-policy branch testable on any device."""
-    from tileops._kernels.attention.gqa.paged import GQAPagedFwdKernel
 
     kernel = object.__new__(GQAPagedFwdKernel)
     kernel.batch, kernel.dim, kernel.heads_kv = batch, 128, 8
@@ -442,7 +440,6 @@ def test_gqa_paged_rope_reads_logical_positions(
 def test_gqa_paged_rope_window_prepares_from_the_first_window(cache_dtype: torch.dtype) -> None:
     """Under a left window the RoPE preparation writes keys from the key tile holding the
     request's first query's window start, which lies tiles before its last query's."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     semantics = {"pos_encoding_mode": "rope", "window_size_left": 100}
     workload = _paged(
@@ -483,7 +480,6 @@ def test_gqa_paged_rope_prepares_whole_vectors(
     query tiles, RoPE serves rotated widths whose half and whose unrotated tails are not a
     multiple of the widest vector access, in both layouts, over a 16-bit and an FP8 cache, and
     at head dimension 256."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     semantics = {"pos_encoding_mode": "rope", "rotary_dim": rotary_dim, "rope_layout": rope_layout}
     workload = _paged(
@@ -510,7 +506,6 @@ def test_gqa_paged_rope_scratch_counts_written_channels(
     scratch budget; an FP8 cache, whose keys and values are written whole, does not. At 768
     pages a request, the query and key channels fill the budget exactly and the values'
     one-row placeholder exceeds it."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     meta = torch.device("meta")
     q = torch.empty(8192, 32, 256, dtype=torch.float16, device=meta)
@@ -558,7 +553,6 @@ def test_gqa_paged_rope_prefill_replays_rotated_key_channels() -> None:
     """A replayed warp-specialized RoPE prefill rotates its 64 leading key channels at the
     current device lengths and query offsets, reads the rest of each key and the values from
     the poisoned cache, and drops the stale rows past each cache end."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     semantics = {"pos_encoding_mode": "rope", "rotary_dim": 64}
     workload = _paged([64, 40], [300, 200], 64, torch.float16, heads=16, heads_kv=4, **semantics)
@@ -996,7 +990,6 @@ def test_gqa_paged_warp_specialized_query_tiles(
     """SM90 copies pages by TMA into tiles that warp-specialized WGMMA reads; requests that
     fill query tiles are cut by their own query and cache lengths. A table of at least eight
     key tiles builds the split of a small request's tiles between the warpgroups."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     workload = _paged(
         q_lens, cache_lens, page_size, dtype, heads=heads, heads_kv=heads_kv, dim=dim, **op_kwargs
@@ -1128,7 +1121,6 @@ def test_gqa_paged_warp_specialized_head_groups(
     large values, so a row that sees a later key, or takes another head's sink, stands out.
     The op selects this kernel for each call on the 132 multiprocessors of an H200, and the
     kernel runs on the test's device whatever that device would select."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     workload = _paged(
         q_lens, cache_lens, page_size, dtype, heads=heads, heads_kv=heads_kv, dim=dim, **semantics
@@ -1376,7 +1368,6 @@ def test_gqa_paged_split_group_dispatch(
     are full enough and fill the waves of multiprocessors they take, and not at dimension 64,
     leaving the rest to the key splits of ``GQAPagedFwdKernel``. The packings sit on either
     side of those bounds for the 132 multiprocessors of an H200, which the call states."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     semantics = {"pos_encoding_mode": "rope", "rotary_dim": 64} if rope else {}
     meta = torch.device("meta")
@@ -1404,7 +1395,6 @@ def test_gqa_paged_warp_specialized_split_handover_beside_tile_prefix(batch: int
     """Split decodes beside a long request, the requests ranked: a CTA claims several items
     after its consumers have written a split handover, so the producer still reads the tile
     prefix while they write it, and each keeps its own shared bytes."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     q_lens = [32 * batch - (batch - 1)] + [1] * (batch - 1)
     workload = _paged(q_lens, [4096] * batch, 64, torch.float16)
@@ -1429,7 +1419,6 @@ def test_gqa_paged_warp_specialized_value_anchor_beside_tile_prefix(batch: int) 
     producer reads the tile prefix of decodes beside one long request: each keeps its own
     shared bytes. Sinks build the shared scan, so the anchor is the only consumer-written
     buffer."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     q_lens = [32 * batch - (batch - 1)] + [1] * (batch - 1)
     cache_lens = [q_lens[0] + 64] + [1024] * (batch - 1)
@@ -1800,7 +1789,6 @@ def test_gqa_paged_autotune_supplies_packed_inputs(monkeypatch) -> None:
 
     SM89 selects the ordinary paged kernel here; SM90 can select another implementation.
     """
-    from tileops._kernels.attention.gqa.paged import GQAPagedFwdKernel
 
     production_configs = GQAPagedFwdKernel.autotune_configs.fget
 
@@ -2361,7 +2349,6 @@ def test_gqa_paged_fp8_tile_scan(
     semantics: dict,
 ) -> None:
     """Calls the FP8 kernels refuse gather each FP8 tile into the tile scan's 16-bit buffers."""
-    from tileops._kernels.attention.gqa.paged import GQAPagedFwdKernel
 
     out_dtype = torch.bfloat16 if dtype == FP8 else None
     extra = {"heads": 8, "heads_kv": 1, "dim": 64} if semantics.get("has_sinks") else {}
@@ -2398,7 +2385,6 @@ def test_gqa_paged_fp8_tile_scan(
 def test_gqa_paged_fp8_rope_prefill(dtype: torch.dtype, per_request_scales: bool) -> None:
     """RoPE preparation dequantizes an FP8 query and cache into the 16-bit pages the
     warp-specialized kernel reads."""
-    from tileops._kernels.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
     out_dtype = torch.bfloat16 if dtype == FP8 else None
     semantics = {"pos_encoding_mode": "rope", "rotary_dim": 64}

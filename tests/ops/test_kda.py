@@ -9,6 +9,7 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.ops.linear_attention_helpers import projection_columns
 from tests.state_pool_guard import (
+    DECODE_POOL_CASES,
     check_padded_slots_skipped,
     check_strided_pool_in_place,
     pooled_call,
@@ -945,26 +946,7 @@ def test_kda_prefill_strong_decay_sequence_among_ordinary_sequences(packed):
 _pooled = functools.partial(pooled_call, "KDAFwdOp", KDAFwdCall)
 
 
-@pytest.mark.parametrize(
-    ("dtype", "dim", "flags"),
-    [
-        pytest.param(torch.float16, 128, {}, marks=pytest.mark.smoke, id="fp16-key-major"),
-        pytest.param(
-            torch.bfloat16,
-            128,
-            {"state_v_first": True, "use_qk_l2norm_in_kernel": True},
-            marks=pytest.mark.smoke,
-            id="bf16-value-major",
-        ),
-        pytest.param(
-            torch.bfloat16,
-            64,
-            {"state_v_first": True},
-            marks=pytest.mark.full,
-            id="bf16-value-major-64",
-        ),
-    ],
-)
+@pytest.mark.parametrize(("dtype", "dim", "flags"), DECODE_POOL_CASES)
 def test_kda_decode_updates_its_slots_of_a_state_pool(
     dtype: torch.dtype, dim: int, flags: dict
 ) -> None:
@@ -1570,21 +1552,18 @@ def test_kda_refuses_a_packed_token_over_an_empty_sequence() -> None:
         KDAFwdOp(state_v_first=True)(*inputs[:10], state_indices=inputs[10])
 
 
-def _run_on_a_pool_copy(op: KDAFwdOp, inputs) -> tuple[torch.Tensor, torch.Tensor]:
-    """*op* over *inputs*, in signature order, advancing a copy of their pool."""
-    q, k, v, g, beta, pool, *rest = inputs
-    *positional, slots, accepted = rest
-    return op(
-        q,
-        k,
-        v,
-        g,
-        beta,
-        pool.clone(),
-        *positional,
-        state_indices=slots,
-        num_accepted_tokens=accepted,
-    )
+def _check_strided_equals_packed(op: KDAFwdOp, strided) -> None:
+    """*op* over *strided*, in signature order, returns bit for bit what it returns over the
+    same inputs with ``q``, ``k``, ``v``, ``g`` and ``beta`` packed, each on a copy of the pool."""
+
+    def run(inputs):
+        *tensors, slots, accepted = inputs
+        tensors[5] = tensors[5].clone()
+        return op(*tensors, state_indices=slots, num_accepted_tokens=accepted)
+
+    packed = (*(t.contiguous() for t in strided[:5]), *strided[5:])
+    for got, want in zip(run(strided), run(packed), strict=True):
+        assert torch.equal(got, want)
 
 
 _GLM_FLAGS = {
@@ -1675,11 +1654,7 @@ def test_kda_prefill_reads_projection_columns_in_place(
         wide.append(beta._base)
     before = [t.clone() for t in wide]
     strided = (q, k, v, g, beta, *rest)
-    packed = (*(t.contiguous() for t in (q, k, v, g, beta)), *rest)
-    for got, want in zip(
-        _run_on_a_pool_copy(op, strided), _run_on_a_pool_copy(op, packed), strict=True
-    ):
-        assert torch.equal(got, want)
+    _check_strided_equals_packed(op, strided)
 
     def run(*args, **keywords):
         out = op(*args, **keywords)
@@ -1757,9 +1732,5 @@ def test_kda_copies_projection_columns_it_cannot_read_in_place(
     q, k, v = projection_columns([q, k, v], pad)
     beta, g = projection_columns([beta, g], 3 if layout == "unaligned" else 16)
     strided = (q, k, v, g, beta, *rest)
-    packed = (*(t.contiguous() for t in (q, k, v, g, beta)), *rest)
-    for got, want in zip(
-        _run_on_a_pool_copy(op, strided), _run_on_a_pool_copy(op, packed), strict=True
-    ):
-        assert torch.equal(got, want)
+    _check_strided_equals_packed(op, strided)
     check(workload, op, *strided)

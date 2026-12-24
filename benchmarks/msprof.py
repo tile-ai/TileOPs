@@ -25,7 +25,7 @@ import collections
 import json
 import struct
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -260,6 +260,19 @@ def resolve_kernel_names(prof_path: Path) -> dict[int, str]:
             hash_to_name[digest] = parts[1]
 
     seq_to_name: dict[int, str] = {}
+    for values in _task_records(prof_path):
+        seq = (values[3] >> 32) & 0xFFFFFFFF
+        name_hash = values[5]
+        if name_hash != 0:
+            name = hash_to_name.get(name_hash, f"<unknown {name_hash}>")
+            if seq in seq_to_name and seq_to_name[seq] != name:
+                raise MsprofAttributionError(f"Conflicting kernel names for device task {seq}")
+            seq_to_name[seq] = name
+    return seq_to_name
+
+
+def _task_records(prof_path: Path) -> Iterator[tuple[int, ...]]:
+    """The eight int64 fields of each 64-byte record of the task-track files in *prof_path*."""
     for path in sorted(prof_path.rglob("*task_track.slice_*")):
         if path.name.endswith((".done", ".complete")):
             continue
@@ -267,29 +280,14 @@ def resolve_kernel_names(prof_path: Path) -> dict[int, str]:
         if len(raw) % 64:
             raise MsprofAttributionError(f"Truncated task track file: {path}")
         for offset in range(0, len(raw), 64):
-            values = struct.unpack_from("<8q", raw, offset)
-            seq = (values[3] >> 32) & 0xFFFFFFFF
-            name_hash = values[5]
-            if name_hash != 0:
-                name = hash_to_name.get(name_hash, f"<unknown {name_hash}>")
-                if seq in seq_to_name and seq_to_name[seq] != name:
-                    raise MsprofAttributionError(f"Conflicting kernel names for device task {seq}")
-                seq_to_name[seq] = name
-    return seq_to_name
+            yield struct.unpack_from("<8q", raw, offset)
 
 
 def _task_streams(prof_path: Path) -> dict[int, set[int]]:
     """Map each task sequence ID in *prof_path* to the set of stream IDs that launched it."""
     streams: dict[int, set[int]] = collections.defaultdict(set)
-    for path in sorted(prof_path.rglob("*task_track.slice_*")):
-        if path.name.endswith((".done", ".complete")):
-            continue
-        raw = path.read_bytes()
-        if len(raw) % 64:
-            raise MsprofAttributionError(f"Truncated task track file: {path}")
-        for offset in range(0, len(raw), 64):
-            values = struct.unpack_from("<8q", raw, offset)
-            streams[(values[3] >> 32) & 0xFFFFFFFF].add((values[3] >> 16) & 0xFFFF)
+    for values in _task_records(prof_path):
+        streams[(values[3] >> 32) & 0xFFFFFFFF].add((values[3] >> 16) & 0xFFFF)
     return streams
 
 

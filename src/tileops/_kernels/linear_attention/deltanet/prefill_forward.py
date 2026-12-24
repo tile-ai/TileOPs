@@ -393,7 +393,6 @@ def deltanet_prefill_fwd_program(
     use_initial_state: bool,
     is_cp: bool,
     l2norm: bool = False,
-    num_stages: int | None = None,
 ):
     """The program :func:`deltanet_prefill_fwd` launches.
 
@@ -401,11 +400,9 @@ def deltanet_prefill_fwd_program(
         dim: Width of the square state, 64 or 128, and 64 where *is_cp* holds.
         state_dtype: Dtype of the initial state, float32 without one.
         is_cp: Walk partitions of the sequences from their starting states.
-        num_stages: Chunks of input the copy engine fetches ahead; by default three for a
-            64-wide state and the two a 128-wide state's shared memory holds.
     """
-    if num_stages is None:
-        num_stages = 3 if dim == 64 else 2
+    # Chunks of input the copy engine fetches ahead: a 128-wide state's shared memory holds two.
+    num_stages = 3 if dim == 64 else 2
     return _build_prefill_fwd_kernel(
         heads,
         dim,

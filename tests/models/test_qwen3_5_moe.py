@@ -11,12 +11,13 @@ twice HF bfloat16's.
 import pytest
 import torch
 
-from tests.models.conftest import (
-    check_generate_takes_the_hf_argmax,
-    check_request_after_another,
-    check_request_logits_match,
+from tests.models.conftest import check_generate_takes_the_hf_argmax
+from tests.models.hybrid_decoder_checks import (
+    REQUESTS,
+    check_a_request_starts_from_cleared_states,
+    check_decode_replays_the_eager_step_bitwise,
+    check_layers_logits_and_state_match_hf,
 )
-from tests.models.hybrid_decoder_checks import REQUESTS, check_layers_logits_and_state_match_hf
 from tileops.models.qwen3_5_moe import Qwen3_5MoEConfig, Qwen3_5MoEForCausalLM
 from workloads.device import run_device
 from workloads.models.checkpoint import write_checkpoint
@@ -209,42 +210,18 @@ def test_generate_takes_the_hf_argmax(checkpoint):
 
 @pytest.mark.sm90
 def test_decode_replays_the_eager_step_bitwise(checkpoint, graph_calls):
-    """Decode steps replayed from one CUDA graph return the eager step's logits bitwise, each
-    kept past the steps after it, over two requests: the first crosses a KV-cache page, the
-    second, started by one token and then a chunked prefill, replays the graph the first
-    captured. The first continuing decode step captures the graph and every later one replays
-    it."""
-    eager, graph = (
-        Qwen3_5MoEForCausalLM.from_pretrained(
-            checkpoint, device=run_device(), max_seq_len=256, cuda_graph=cuda_graph
-        )
-        for cuda_graph in (False, True)
+    """Decode steps replayed from one CUDA graph return the eager step's logits bitwise."""
+    check_decode_replays_the_eager_step_bitwise(
+        Qwen3_5MoEForCausalLM, checkpoint, _SMALL["text_config"]["vocab_size"], graph_calls
     )
-    g = torch.Generator().manual_seed(3)
-    ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (1, 256), generator=g)
-    ids = ids.to(run_device())
-    requests = ([3] + [1] * 70, [1, 69, 60] + [1] * 6)
-    for lengths in requests:
-        check_request_logits_match(eager, graph, ids, lengths)
-    decode_steps = sum(lengths[1:].count(1) for lengths in requests)
-    assert graph_calls == {"capture_end": 1, "replay": decode_steps - 1}
 
 
 @pytest.mark.sm90
 def test_a_request_starts_from_cleared_states(checkpoint):
-    """A request after another on the same model returns, call by call, the logits a fresh
-    model returns for it, bitwise: its start clears the Gated DeltaNet states the request
-    before it left."""
-    used, fresh = (
-        Qwen3_5MoEForCausalLM.from_pretrained(
-            checkpoint, device=run_device(), max_seq_len=64, cuda_graph=False
-        )
-        for _ in range(2)
+    """A request after another returns the logits a fresh model returns for it, bitwise."""
+    check_a_request_starts_from_cleared_states(
+        Qwen3_5MoEForCausalLM, checkpoint, _SMALL["text_config"]["vocab_size"]
     )
-    g = torch.Generator().manual_seed(4)
-    ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (2, 9), generator=g)
-    first, second = ids.to(run_device()).split(1)
-    check_request_after_another(used, fresh, (first, [8, 1]), (second, [8, 1]))
 
 
 @pytest.mark.sm90

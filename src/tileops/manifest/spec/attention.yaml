@@ -82,6 +82,8 @@ GQADenseFwdOp:
   - {is_causal: true, B: 16, S_q: 1, S_kv: 8192, H: 8, H_kv: 1, D: 256, dtype_cases: [{T: float16}, {T: bfloat16}], label: gemma-2b-8k-b16}
   - {is_causal: true, B: 1, S_q: 256, S_kv: 1792, H: 8, H_kv: 2, D: 128, pos_encoding_mode: rope, rotary_dim: 64, P_pad: 0, some: [rope_cos, rope_sin], dtype_cases: [{T: float16}, {T: bfloat16}], label: prefill-rope}
   - {is_causal: true, B: 1, S_q: 256, S_kv: 1792, H: 8, H_kv: 2, D: 128, out_dtype: float16, some: [q_scale, k_scale, v_scale], dtype_cases: [{T: float8_e4m3fn}], label: prefill-scaled}
+  # Llama-3 8B FP8 decode of one sequence.
+  - {is_causal: true, B: 1, S_q: 1, S_kv: 4096, H: 32, H_kv: 8, D: 128, out_dtype: bfloat16, some: [q_scale, k_scale, v_scale], dtype_cases: [{T: float8_e4m3fn}], label: llama-8b-fp8-decode-b1}
   - {B: 1, S_q: 128, S_kv: 2048, H: 32, H_kv: 8, D: 128, is_causal: true, dtype_cases: [{T: bfloat16}], label: qwen3-8b-chunked-prefill}
   - {B: 8, S_q: 128, S_kv: 2048, H: 32, H_kv: 8, D: 128, is_causal: true, dtype_cases: [{T: bfloat16}], label: qwen3-8b-chunked-b8}
   - {is_causal: true, B: 1, S_q: 2048, S_kv: 2048, H: 64, H_kv: 8, D: 64, some: [sinks], dtype_cases: [{T: bfloat16}], label: gpt-oss-sinks-prefill-2k}
@@ -125,6 +127,8 @@ GQADenseWithLSEFwdOp:
   - {B: 2, S_q: 2048, S_kv: 2048, H: 32, H_kv: 8, D: 128, is_causal: true, dtype_cases: [{T: float16}, {T: bfloat16}], label: llama-8b-long}
   - {B: 1, S_q: 2048, S_kv: 2048, H: 64, H_kv: 8, D: 128, is_causal: true, dtype_cases: [{T: bfloat16}], label: llama-70b-long}
   - {B: 2, S_q: 2048, S_kv: 2048, H: 32, H_kv: 32, D: 128, is_causal: true, dtype_cases: [{T: bfloat16}], label: llama-8b-long-mha}
+  # Llama-3.2 1B: 64-wide heads.
+  - {B: 2, S_q: 2048, S_kv: 2048, H: 32, H_kv: 8, D: 64, is_causal: true, dtype_cases: [{T: bfloat16}], label: llama-3.2-1b-long}
   roofline:
     func: "tileops._perf.formulas.gqa_dense_fwd_roofline"
 

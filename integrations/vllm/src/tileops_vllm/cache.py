@@ -11,6 +11,8 @@ from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 
 from tileops.models._components.hybrid_decoder import FULL_ATTENTION, LINEAR_ATTENTION
 
+__all__ = ["GDNCache", "build_cache_layers"]
+
 
 class GDNCache(nn.Module, MambaBase):
     """Expose Qwen's state spec without constructing its projections or convolution."""

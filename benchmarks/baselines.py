@@ -73,9 +73,7 @@ VLLM_TAG = "vllm"
 INDUCTOR_INT8_REASON = "Inductor lowering does not preserve the reference's exact INT8 codes"
 
 
-def compiled_reference(
-    fn: Callable, *, dynamic: bool = False, preserve_precision: bool = False
-) -> Callable:
+def compiled_reference(fn: Callable, *, preserve_precision: bool = False) -> Callable:
     """Compile one full graph without an extra eager execution of stateful or random code.
 
     Reset Dynamo for shared reference code; ``preserve_precision`` retains rounding casts."""
@@ -85,7 +83,7 @@ def compiled_reference(
     def compiled_fn(*args: Any, **kwargs: Any) -> Any:
         if not compiled:
             options = {"emulate_precision_casts": True} if preserve_precision else None
-            compiled.append(torch.compile(fn, dynamic=dynamic, fullgraph=True, options=options))
+            compiled.append(torch.compile(fn, dynamic=False, fullgraph=True, options=options))
         try:
             return compiled[0](*args, **kwargs)
         except (torch._dynamo.exc.Unsupported, torch._dynamo.exc.UserError) as exc:

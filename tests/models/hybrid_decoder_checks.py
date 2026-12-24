@@ -7,7 +7,11 @@ from typing import Any
 
 import torch
 
-from tests.models.conftest import Recorded
+from tests.models.conftest import (
+    Recorded,
+    check_request_after_another,
+    check_request_logits_match,
+)
 from tileops.models._components.gated_delta_net import GatedDeltaNetState
 from workloads.device import run_device
 from workloads.models.rounding import check_within_rounding
@@ -94,3 +98,43 @@ def check_layers_logits_and_state_match_hf(
                 check_within_rounding(
                     [ours], *([getattr(s, name)[0]] for s in states), f"layer {i} cached {name}"
                 )
+
+
+def check_decode_replays_the_eager_step_bitwise(
+    model_cls: Any, checkpoint: Any, vocab_size: int, graph_calls: dict
+) -> None:
+    """Decode steps replayed from one CUDA graph return the eager step's logits bitwise, each
+    kept past the steps after it, over two requests: the first crosses a KV-cache page, the
+    second, started by one token and then a chunked prefill, replays the graph the first
+    captured. The first continuing decode step captures the graph and every later one replays
+    it."""
+    eager, graph = (
+        model_cls.from_pretrained(
+            checkpoint, device=run_device(), max_seq_len=256, cuda_graph=cuda_graph
+        )
+        for cuda_graph in (False, True)
+    )
+    g = torch.Generator().manual_seed(3)
+    ids = torch.randint(0, vocab_size, (1, 256), generator=g)
+    ids = ids.to(run_device())
+    requests = ([3] + [1] * 70, [1, 69, 60] + [1] * 6)
+    for lengths in requests:
+        check_request_logits_match(eager, graph, ids, lengths)
+    decode_steps = sum(lengths[1:].count(1) for lengths in requests)
+    assert graph_calls == {"capture_end": 1, "replay": decode_steps - 1}
+
+
+def check_a_request_starts_from_cleared_states(
+    model_cls: Any, checkpoint: Any, vocab_size: int
+) -> None:
+    """A request after another on the same model returns, call by call, the logits a fresh
+    model returns for it, bitwise: its start clears the Gated DeltaNet states the request
+    before it left."""
+    used, fresh = (
+        model_cls.from_pretrained(checkpoint, device=run_device(), max_seq_len=64, cuda_graph=False)
+        for _ in range(2)
+    )
+    g = torch.Generator().manual_seed(4)
+    ids = torch.randint(0, vocab_size, (2, 9), generator=g)
+    first, second = ids.to(run_device()).split(1)
+    check_request_after_another(used, fresh, (first, [8, 1]), (second, [8, 1]))

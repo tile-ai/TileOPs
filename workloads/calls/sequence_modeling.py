@@ -1,4 +1,4 @@
-"""Manifest calls of the gated decoder fusions."""
+"""Call workloads of the sequence_modeling family."""
 
 from workloads.sequence_modeling.gated_decode import (
     FusedGatedDeltaNetDecodeWorkload,
@@ -8,6 +8,13 @@ from workloads.sequence_modeling.gated_decode import (
     IndexedMoEResidualWorkload,
     MoEResidualMergeWorkload,
 )
+from workloads.sequence_modeling.hyper_connection import (
+    HyperConnectionHeadWorkload,
+    HyperConnectionPostPreCall,
+    HyperConnectionPostWorkload,
+    HyperConnectionPreCall,
+)
+from workloads.sequence_modeling.ngram_hash import NGramHashWorkloadCall
 
 WORKLOADS = {
     "IndexedAttentionDecodeFwdOp": IndexedAttentionDecodeWorkload,
@@ -16,4 +23,9 @@ WORKLOADS = {
     "GatedResidualMixFwdOp": GatedResidualMixWorkload,
     "GatedResidualProjectionFwdOp": GatedResidualProjectionWorkload,
     "MoEResidualMergeFwdOp": MoEResidualMergeWorkload,
+    "HyperConnectionHeadFwdOp": HyperConnectionHeadWorkload.from_call,
+    "HyperConnectionPostFwdOp": HyperConnectionPostWorkload.from_call,
+    "HyperConnectionPostPreFwdOp": HyperConnectionPostPreCall,
+    "HyperConnectionPreFwdOp": HyperConnectionPreCall,
+    "NGramHashFwdOp": NGramHashWorkloadCall,
 }

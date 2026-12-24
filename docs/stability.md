@@ -4,18 +4,18 @@ This page defines what TileOPs supports as public API and what a release may cha
 
 ## Public modules
 
-| Module                   | What it holds                                                                                                                     |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `tileops`                | The family modules, `Op`, and the backend names it re-exports.                                                                    |
-| `tileops.<family>`       | The ops of one family, and the value types their constructors take (for example `tileops.moe.MaskedLayoutSpec`).                  |
-| `tileops.backend`        | Target selection and registration of out-of-tree kernels.                                                                         |
-| `tileops.authoring`      | `Op`, `Kernel`, `KernelInterface`, `CallSpec`, `Entry`, `SignatureCall`: the classes code outside TileOPs uses to write a new op. |
-| `tileops.manifest`       | The names in its `__all__`, the `tileops.manifest.primitives` module, and the spec format.                                        |
-| `tileops.trace`          | The in-kernel timeline tracer.                                                                                                    |
-| `tileops.models.<model>` | One model and its config.                                                                                                         |
+| Module                   | What it holds                                                                                                    |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `tileops`                | The family modules, `Op`, and the backend names it re-exports.                                                   |
+| `tileops.<family>`       | The ops of one family, and the value types their constructors take (for example `tileops.moe.MaskedLayoutSpec`). |
+| `tileops.backend`        | Target selection and registration of out-of-tree kernels.                                                        |
+| `tileops.authoring`      | The classes code outside TileOPs uses to write a new op.                                                         |
+| `tileops.manifest`       | The names in its `__all__`, the `tileops.manifest.primitives` module, and the spec format.                       |
+| `tileops.trace`          | The in-kernel timeline tracer.                                                                                   |
+| `tileops.models.<model>` | One model and its config.                                                                                        |
 
 A name is public when it is listed in the `__all__` of a public module.
-Every module, function, class, attribute or method whose name starts with an underscore is internal, including `tileops._ops`, `tileops._kernels`, `tileops._utils` and `tileops._perf`.
+Every module, function, class, attribute or method whose name starts with an underscore is internal.
 Internal names change in any release without notice.
 
 A concrete op such as `tileops.elementwise.HardtanhFwdOp` is public to construct and call, not to subclass.
@@ -28,7 +28,7 @@ Within 0.x, a patch release changes the public API only additively, and a minor 
 - A release may add a module, a name, an optional parameter, or a new accepted input.
 - The release notes name every reviewed break. From 1.0, a break waits for a major release.
 
-`scripts/ci/check_api_compat.py` checks every pull request against the latest release and fails on a change that breaks a call written against it. A reviewed break the check reports is listed in [`scripts/ci/api_compat_allow.txt`](../scripts/ci/api_compat_allow.txt), which the check skips and the next release empties. A break the check cannot see, such as a change to the spec format, is named in the pull request.
+`scripts/ci/check_api_compat.py` checks every pull request against the latest release; a reviewed break is listed in [`scripts/ci/api_compat_allow.txt`](../scripts/ci/api_compat_allow.txt). A break the check cannot see, such as a change to the spec format, is named in the pull request.
 
 ## Support scope
 

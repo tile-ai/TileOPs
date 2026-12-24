@@ -252,7 +252,7 @@ def _gemm_kernel(
 
     Returns:
         JIT factory taking ``(block_m, block_n, block_k, num_stages, panel_size,
-        cluster_m, cluster_k, a_rows, b_evict)``."""
+        cluster_m, cluster_k)`` and the keywords ``a_rows`` and ``b_evict``."""
     accum_dtype = "float"
     c_dtype = out_dtype or dtype
 
@@ -272,8 +272,9 @@ def _gemm_kernel(
         panel_size: int = 10,
         cluster_m: int = 1,
         cluster_k: int = 1,
-        a_rows: int = 128,
-        b_evict: str | None = None,
+        *,
+        a_rows: int,
+        b_evict: str | None,
     ) -> Callable:
         m = T.dynamic("m")
         # One TMA producer and one WGMMA consumer warpgroup; the barrier counts assume it.

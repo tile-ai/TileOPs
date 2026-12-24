@@ -5,6 +5,7 @@ import torch.nn.functional as F
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check
+from tileops.backend import BUILTIN
 from tileops.convolution import Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp
 from workloads.convolution import (
     Conv1dWorkload,
@@ -201,7 +202,6 @@ def test_conv1d(
 )
 def test_conv1d_short_waveform(dtype, bias, length):
     from tileops._kernels.convolution import Conv1dDirectKernel
-    from tileops.backend import BUILTIN
 
     x = torch.randn(1, 1, length, device=run_device(), dtype=dtype)
     weight = torch.randn(16, 1, 5, device=x.device, dtype=dtype)
@@ -256,8 +256,6 @@ def test_conv1d_short_waveform(dtype, bias, length):
     ],
 )
 def test_conv1d_sm90_default_configs(x_shape, w_shape, stride, padding, dtype, kernel_name, config):
-    from tileops.backend import BUILTIN
-
     x = torch.randn(x_shape, device=run_device(), dtype=dtype)
     weight = torch.randn(w_shape, device=x.device, dtype=dtype)
     op = Conv1dFwdOp(stride=stride, padding=padding, target=BUILTIN)
@@ -306,8 +304,6 @@ def test_conv1d_same_padding_even_kernel_matches_torch(bias) -> None:
 def test_conv1d_dispatches_kernel(
     kernel_size: int, stride: int, padding: int, kernel_name: str
 ) -> None:
-    from tileops.backend import BUILTIN
-
     op = Conv1dFwdOp(stride=stride, padding=padding, target=BUILTIN)
     x = torch.randn(1, 32, 256, device=run_device(), dtype=torch.float16).contiguous()
     weight = torch.randn(64, 32, kernel_size, device=run_device(), dtype=torch.float16).contiguous()
@@ -568,8 +564,6 @@ def test_conv2d_no_bias_grouped_matches_torch() -> None:
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize("use_bias", [False, True], ids=["no-bias", "bias"])
 def test_conv2d_depthwise_dispatches_the_direct_kernel(use_bias: bool) -> None:
-    from tileops.backend import BUILTIN
-
     channels = 32
     op = Conv2dFwdOp(padding=1, groups=channels, target=BUILTIN)
     x = torch.randn(1, channels, 28, 28, device=run_device(), dtype=torch.float16).contiguous()
@@ -591,7 +585,6 @@ def test_conv2d_depthwise_dispatches_the_direct_kernel(use_bias: bool) -> None:
 @pytest.mark.in_tree_kernels
 def test_conv2d_dispatches_1x1_kernel() -> None:
     """200 input channels take 7 K blocks of 32 and 4 of 64, the extra depths tuning offers."""
-    from tileops.backend import BUILTIN
 
     op = Conv2dFwdOp(target=BUILTIN)
     x = torch.randn(1, 200, 32, 32, device=run_device(), dtype=torch.float16).contiguous()
@@ -609,7 +602,6 @@ def test_conv2d_dispatches_1x1_kernel() -> None:
 @pytest.mark.in_tree_kernels
 def test_conv2d_batch_with_partial_tile_leaves_the_symmetric_kernel() -> None:
     """49 output positions an image fill no m tile the symmetric kernel builds."""
-    from tileops.backend import BUILTIN
 
     op = Conv2dFwdOp(target=BUILTIN)
     x = torch.randn(5, 96, 9, 9, device=run_device(), dtype=torch.float16).contiguous()
@@ -633,7 +625,6 @@ def test_conv2d_batch_with_partial_tile_leaves_the_symmetric_kernel() -> None:
 )
 def test_conv2d_highres_default_preserves_tile_constraints(shape):
     from tileops._kernels.convolution.conv2d import Conv2dSymmetricKernel
-    from tileops.backend import BUILTIN
 
     x = torch.randn(shape, device=run_device(), dtype=torch.float16) * 0.125
     weight = torch.randn(256, shape[1], 3, 3, device=x.device, dtype=x.dtype) * 0.125
@@ -664,7 +655,6 @@ def test_conv2d_symmetric_split_contraction(n: int, h: int, dtype: torch.dtype, 
     sum's vector width."""
     from tileops._kernels.convolution.conv2d import Conv2dSymmetricKernel
     from tileops._perf import find_profile
-    from tileops.backend import BUILTIN
 
     if find_profile(torch.cuda.get_device_name(run_device())) is None:
         pytest.skip("the split is priced from the device's GPU profile, and this device has none")
@@ -687,7 +677,6 @@ def test_conv2d_symmetric_keeps_whole_tiles(shape: tuple) -> None:
     """A grid whose K blocks saved fall below the partials and the summing launch keeps one
     CTA per output tile; so does every grid on a device without a GPU profile."""
     from tileops._kernels.convolution.conv2d import Conv2dSymmetricKernel
-    from tileops.backend import BUILTIN
 
     n, c_in, h, w, c_out = shape
     x = torch.randn(n, c_in, h, w, device=run_device(), dtype=torch.float16)
@@ -704,7 +693,6 @@ def test_conv2d_symmetric_keeps_whole_tiles(shape: tuple) -> None:
 @pytest.mark.sm90
 def test_conv2d_depthwise_warp_bf16_bias():
     from tileops._kernels.convolution.conv2d import DepthwiseConv2dWarpKernel
-    from tileops.backend import BUILTIN
 
     channels = 2
     x = torch.randn(1, channels, 16, 32, device=run_device(), dtype=torch.bfloat16)
@@ -926,7 +914,6 @@ def test_conv3d_no_bias_grouped_matches_torch() -> None:
 def test_conv3d_ndhwc_tiles_straddle_batches() -> None:
     """Two batches of 1125 output positions: a tile of positions runs from one batch into
     the next."""
-    from tileops.backend import BUILTIN
 
     op = Conv3dFwdOp(stride=1, padding=1, target=BUILTIN)
     x = torch.randn(2, 32, 5, 15, 15, device=run_device(), dtype=torch.float16).contiguous()
@@ -998,8 +985,6 @@ def test_conv3d_roofline_ignores_the_serving_kernel_layout_traffic() -> None:
     ],
 )
 def test_conv3d_keeps_the_dense_kernel_where_staging_does_not_pay(x_shape, kernel, padding):
-    from tileops.backend import BUILTIN
-
     op = Conv3dFwdOp(padding=padding, target=BUILTIN)
     x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
     weight = torch.randn(64, 32, kernel, kernel, kernel, device=run_device(), dtype=torch.float16)
@@ -1115,8 +1100,6 @@ def test_conv1d_graph_reads_updated_inference_weights() -> None:
     ],
 )
 def test_conv_gather_kernels_publish_the_data_tile(x_shape, w_shape, stride, groups) -> None:
-    from tileops.backend import BUILTIN
-
     rank = len(x_shape) - 2
     op_cls = (Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp)[rank - 1]
     op = op_cls(stride=stride, padding=1, groups=groups, target=BUILTIN)

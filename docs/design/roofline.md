@@ -55,8 +55,7 @@ Beyond the elementwise rule, `total_flops` is the least arithmetic of the algori
 
 - A value the algorithm has already computed is reused, not recomputed.
 - A recurrent op — a linear attention or a state-space scan — whose signature carries a chunk size is priced as the chunked algorithm at that chunk size; one whose signature carries none is priced as its per-token recurrence.
-- An attention forward that produces a softmax-weighted output counts, per score, the QK and PV contractions (2 per multiply-add) and the softmax — scale, running max, subtract, `exp`, sum: 5. Each output element adds the softmax's normalizing divide.
-- A score computed by a contraction also counts every per-score epilogue the op applies: a softcap's divide, `tanh` and multiply; an indexer's `relu`, weight multiply and add into the head sum.
+- An attention forward counts, per score, the QK and PV contractions (2 per multiply-add), the softmax and every per-score epilogue the op applies; each output element adds the softmax's normalizing divide.
 - A mixture-of-experts op counts every stage it runs — routing, the expert GEMMs, the gated activation, the weighted combine — each as the op that runs that stage alone counts it. An expert that receives no rows reads no weights.
 - An operation that is the identity on the call's dtype counts 0.
 
@@ -100,14 +99,6 @@ roofline:
 
 ## 3. Consumers
 
-`src/tileops/manifest/` is the source of truth for the `roofline` field. These modules read it:
-
-- **Roofline analysis** — reads an entry once and answers two questions: every defect it carries, and whether it can be emitted. Owns the name and form rules. Spec: §4.4.
-- **Schema validator / CI** — structural checks (schema, mode exclusivity, `func` importability), and it renders the analysis's defects. Does **not** execute formulas or hold a helper whitelist. Spec: §4.1.
-- **Benchmark layer** — instantiates an Op per workload and reads `(flops, bytes)` from `op.eval_roofline()`. Spec: §4.2.
-- **Roofline tool** — reads per-workload `(flops, bytes)`, the roof key, and timing from benchmark output, prices them against the GPU profile (§5.1), and emits SOL efficiency and verdicts. Spec: §4.3.
-- **Op codegen** — emits the `eval_roofline()` method of every entry (§4.4.1) from what the analysis decided. Judges nothing. Spec: §4.4.
-
 Two auditors check the field's values rather than consume them: the structural oracle (§4.6) and the NCU bytes audit (§4.5).
 
 Tests and workloads are not consumers: they may supply shapes and dtypes but must not define or reinterpret roofline formulas.
@@ -116,7 +107,7 @@ Tests and workloads are not consumers: they may supply shapes and dtypes but mus
 
 ### 4.1 Schema Validator / CI
 
-The validator checks structure: each mode has its required field (`flops` or `func`), the two modes do not mix, the fields are non-empty strings, and an implemented entry's `func` path resolves. Names and forms belong to the analysis (§4.4), whose defects the validator renders without keeping its own copy of the rules or the primitives. Numeric values are left to tests, which run the generated `eval_roofline()` on each workload.
+The validator checks structure only; names and forms belong to the analysis (§4.4), whose defects it renders without its own copy of the rules. Numeric values are left to tests, which run the generated `eval_roofline()` on each workload.
 
 ### 4.2 Benchmark Layer
 
@@ -125,15 +116,6 @@ The validator checks structure: each mode has its required field (`flops` or `fu
 
 ### 4.3 Roofline Tool
 
-Inputs:
-
-- Benchmark output, carrying per-workload timing, the `(flops, bytes)` from `op.eval_roofline()`, and the roof key from `op.roof_key()`.
-- GPU profile (§5.1), selected by matching the profile's `gpu` field against the measured device name; no match leaves every SOL reading blank.
-
-Per-workload outputs: SOL efficiency, bound type, latency-bound labels, anomaly reports.
-
-The roofline tool reads pre-computed numbers and never instantiates an Op (§4.4.5).
-
 - **Anomaly.** Efficiency above the calibrated ceiling by more than 5% means the formula or the calibration is wrong. The row is reported, not counted as fast.
 - **Physics check.** A row whose implied rate (`bytes / time` or `flops / time`) exceeds the *theoretical* ceiling of its roof is physically impossible. It is reported as a formula error and fails the run's health; this is the standing guard on overestimated formulas. Exact values are checked by the structural oracle (§4.6), reads against hardware counters by the bytes audit (§4.5).
 
@@ -141,9 +123,7 @@ The roofline tool reads pre-computed numbers and never instantiates an Op (§4.4
 
 Analysis and emission run for every entry, whatever its `status`.
 
-An inline entry is decided from the entry alone — no op instance, no tensor library, no device — which is what lets the validator (§4.1) ask the question wherever the manifest can be read. The validator imports a `func` path only for an implemented entry; emission imports it when the entry's class is created.
-
-The analysis is the authoritative gate for name and form correctness. A formula referencing an unknown name or violating a layer's form constraints fails it, and a manifest that fails it cannot land. Numeric correctness is exercised by tests.
+An inline entry is decided from the entry alone — no op instance, no tensor library, no device — which is what lets the validator (§4.1) ask the question wherever the manifest can be read.
 
 Analysis and emission are separate: analysis reads the entry and decides, emission writes the method from those decisions and decides nothing. Three properties follow, and each is a rule:
 
@@ -153,7 +133,7 @@ Analysis and emission are separate: analysis reads the entry and decides, emissi
 
 #### 4.4.1 Generated Method
 
-Every manifest entry is served by a generated `eval_roofline()` returning `(flops: int, bytes: int)`. The method belongs to that entry: a subclass with its own entry receives its own evaluator rather than inheriting another entry's formula. It is emitted per discriminant point, like the call checks, and evaluates over the op's last completed call.
+Every manifest entry is served by a generated `eval_roofline()` returning `(flops: int, bytes: int)`. The method belongs to that entry: a subclass with its own entry receives its own evaluator rather than inheriting another entry's formula.
 
 #### 4.4.2 Manifest Inputs
 
@@ -180,18 +160,9 @@ The read-side verdict rests on two premises:
 - Each kernel is replayed from cold caches, which can only inflate a multi-kernel op's reads.
 - Every conforming implementation fetches what the formula charges. A call where some input positions decide nothing breaks it: a kernel may skip those loads, while the formula charges the whole input (§4.7).
 
-A call that breaks the second premise is configured in the audit script, not the manifest, as a `when` over the call and the `reason`. A shortfall inside the condition is EXEMPT; rows outside it are judged as usual. Review reads the `reason`, which must come from a measurement of the behaviour it names.
+A call that breaks the second premise is exempted in the audit script, not the manifest, with a reason that comes from a measurement of the behaviour it names.
 
-`(flops, bytes)` carries no read/write split, so an audited op states its read half in `Op.eval_roofline_read_bytes()`: `bytes` less each tensor written, whole unless `Op.roofline_written_bytes()` gives the part the formula charges. Summing the input tensors is no substitute: a routed MoE reads only the experts its routing selects. An op that declares nothing gets NO-VERDICT, which is not a pass.
-
-| Verdict    | Meaning                                                              |
-| ---------- | -------------------------------------------------------------------- |
-| FAIL       | Measured reads fall short of the declared read half.                 |
-| WARN       | Measured reads far exceed it: multi-pass or replay cost.             |
-| EXEMPT     | They fall short inside a configured exception: reported, not judged. |
-| SKIPPED    | Never run, or the formula declares no read at all.                   |
-| ERROR      | The audit did not produce a usable measurement.                      |
-| NO-VERDICT | No read half was declared.                                           |
+`(flops, bytes)` carries no read/write split, so an audited op states its read half; an op that states none gets NO-VERDICT, which is not a pass.
 
 Workloads come from the manifest's own rows and cover the formula's branch signatures. Scaled-up shapes are not used: they can cross kernel-selection thresholds and audit an implementation the benchmark never runs.
 
@@ -217,8 +188,6 @@ A few ops move an amount their inputs' values decide: a routed MoE reads the exp
 - A data-dependent cost that no checked call carries is priced at its data-independent lower bound, the least the signature admits for every value. It can understate efficiency, never overstate it, so it remains the algorithm's minimum traffic (§1.2).
 - Its workload row builds those inputs from a generator of its own, not the global stream: a draw added anywhere upstream would otherwise move the traffic and the efficiency the row reports.
 - It states what decided the number in `Op.roofline_data_terms()`, which the benchmark records beside the reading. Nothing judges it; it is what makes a moved number readable.
-
-Where the row states the deciding values — a packed batch's lengths — the recount restates them and stays at level one. Where the values are drawn per call, the recount runs the workload that draws them, and the op sits at level two.
 
 ## 5. Reference
 

@@ -1079,31 +1079,18 @@ def split_prepare_program(*parameters, **options):
     grid_chunks = options.get("grid_chunks")
     raw = options["gate_in_kernel"]
     q_stride, k_stride, v_stride, g_stride, beta_stride = options.get("strides", (None,) * 5)
-    if raw:
-        gate = _gate_program(
-            tokens,
-            sequences,
-            heads,
-            dim_k,
-            dtype,
-            options["has_dt_bias"],
-            options["lower_bound"],
-            grid_chunks,
-            g_stride=g_stride,
-        )
-    else:
-        gate = _gate_program(
-            tokens,
-            sequences,
-            heads,
-            dim_k,
-            dtype,
-            False,
-            None,
-            grid_chunks,
-            raw=False,
-            g_stride=g_stride,
-        )
+    gate = _gate_program(
+        tokens,
+        sequences,
+        heads,
+        dim_k,
+        dtype,
+        raw and options["has_dt_bias"],
+        options["lower_bound"] if raw else None,
+        grid_chunks,
+        raw=raw,
+        g_stride=g_stride,
+    )
     # q and k keep their H heads; each value head reads the one its group shares.
     # Unnormalized rows are read as given, the query scaled in FP32 where it is read.
     qscale = None if l2 else scale

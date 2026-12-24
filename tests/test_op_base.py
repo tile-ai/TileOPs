@@ -1,7 +1,12 @@
 """Op construction, ``kernel_for``, kernel enumeration and tuned mode, and sub-ops held
 through ``delegate_for``."""
 
+import ast
 import dataclasses
+import importlib
+import inspect
+import sys
+import textwrap
 import types
 from abc import abstractmethod
 from pathlib import Path
@@ -420,8 +425,6 @@ class TestStages:
 
 def test_no_abstract_op_class_is_instantiated_anywhere():
     """No line in src, tests or benchmarks calls an abstract Op class."""
-    import importlib
-    import inspect
     import pkgutil
     import re
 
@@ -589,10 +592,6 @@ class TestOpOutsideTileops:
 def _authored_members(cls: type) -> set[str]:
     """The names *cls*'s own source defines or assigns in its class body; members the
     manifest generates onto the class are not among them."""
-    import ast
-    import inspect
-    import textwrap
-
     (node,) = ast.parse(textwrap.dedent(inspect.getsource(cls))).body
     names = set()
     for statement in node.body:
@@ -607,9 +606,6 @@ def _authored_members(cls: type) -> set[str]:
 
 def _in_tree_op_classes() -> set[type]:
     """Every op class tileops defines, with every in-tree class it inherits from below Op."""
-    import importlib
-    import sys
-
     import tileops
 
     package = Path(tileops.__file__).resolve().parent
@@ -667,10 +663,6 @@ def test_an_op_class_overrides_only_what_op_opens_to_subclasses():
 def test_no_op_module_reaches_into_what_op_keeps_to_itself():
     """Outside the base layer, no module of tileops._ops reads, calls or sets a private member
     of Op, or one the manifest generates onto an op class."""
-    import ast
-    import inspect
-    import textwrap
-
     import tileops._ops as ops_pkg
     from tileops._ops._signature_codegen import PARAM_NAMES_ATTRIBUTE
 

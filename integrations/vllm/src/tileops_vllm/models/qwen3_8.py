@@ -16,6 +16,8 @@ from tileops.models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from tileops_vllm.batch import hybrid_step, write_interleaved_kv
 from tileops_vllm.cache import build_cache_layers
 
+__all__ = ["TileOpsQwen3_8ForCausalLM"]
+
 
 class TileOpsQwen3_8ForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
     """A text-only hybrid model. vLLM owns the cache, scheduler and sampling."""

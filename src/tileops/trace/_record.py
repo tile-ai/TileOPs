@@ -14,7 +14,6 @@ __all__ = [
     "MAX_EVENTS_DEFAULT",
     "MAX_LANES",
     "EventKind",
-    "pack_w1",
     "pack_w1_tir",
     "unpack_w1",
 ]
@@ -59,20 +58,8 @@ def _header_bits(event_id: int, kind: int, lane: int) -> int:
     return (event_id << _EVENT_ID_SHIFT) | (kind << _KIND_SHIFT) | (lane << _LANE_SHIFT)
 
 
-def pack_w1(event_id: int, kind: int, lane: int, payload: int) -> int:
-    """Pack the four ``w1`` fields into one unsigned 64-bit word.
-
-    ``payload`` is the raw unsigned 32-bit pattern of an i32/f32 value. Raises
-    ``ValueError`` when any field is negative or exceeds its bit width.
-    """
-    base = _header_bits(event_id, kind, lane)
-    if not 0 <= payload <= _PAYLOAD_MASK:
-        raise ValueError(f"payload {payload} does not fit {_PAYLOAD_BITS} bits")
-    return base | (payload << _PAYLOAD_SHIFT)
-
-
 def unpack_w1(w1: int) -> tuple[int, int, int, int]:
-    """Unpack a ``w1`` word into ``(event_id, kind, lane, payload)``; inverse of ``pack_w1``."""
+    """Unpack a ``w1`` word into ``(event_id, kind, lane, payload)``; inverse of ``pack_w1_tir``."""
     event_id = (w1 >> _EVENT_ID_SHIFT) & _EVENT_ID_MASK
     kind = (w1 >> _KIND_SHIFT) & _KIND_MASK
     lane = (w1 >> _LANE_SHIFT) & _LANE_MASK

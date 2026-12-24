@@ -7,6 +7,8 @@ from tileops.models._components.gated_delta_net import GatedDeltaNetState
 from tileops.models._components.step import Step
 from tileops_vllm.cache import GDNCache
 
+__all__ = ["hybrid_step", "write_interleaved_kv"]
+
 
 def write_interleaved_kv(k, v, k_cache, v_cache, slots):
     """Scatter into vLLM's interleaved KV pages. The TileOPs writer needs packed pools."""

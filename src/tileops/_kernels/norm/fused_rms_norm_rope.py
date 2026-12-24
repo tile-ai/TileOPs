@@ -15,10 +15,10 @@ from tileops._kernels.constants import SM_RESIDENT_BLOCKS, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm.call_spec import FusedRMSNormRoPECall, FusedRMSNormRoPEFwdInterface
 from tileops._kernels.norm.rms_norm import (
-    _warp_row_shape,
     load_warp_rows,
     normalize_warp_rows,
     store_warp_rows,
+    warp_row_shape,
 )
 from tileops._kernels.quantization.group_quant import exponent_scale, ue8m0_scale_exponent
 from tileops._kernels.rope_positions import rotate_adjacent_pair
@@ -38,7 +38,7 @@ def _fused_rms_norm_rope_kernel(
     columns before the trailing ``2 * rotary_half`` are fake-quantized ``group`` at a time where
     ``group`` is positive. The rotated vectors, from ``rope_vector`` on, lie in the lanes' last
     step."""
-    shape = lanes, per_lane, rows = _warp_row_shape(dim, torch.bfloat16.itemsize)
+    shape = lanes, per_lane, rows = warp_row_shape(dim, torch.bfloat16.itemsize)
     held_n = per_lane * _VEC
     rope_vector = (dim - 2 * rotary_half) // _VEC
     last = per_lane - 1
@@ -130,7 +130,7 @@ class FusedRMSNormRoPEKernel(Kernel, FusedRMSNormRoPEFwdInterface):
         dim, rotary = call.dim, 2 * call.rotary_half
         if not 256 <= dim <= 2048 or dim & (dim - 1):
             return f"a warp holds a row of 256 to 2048 columns, a power of two, not {dim}"
-        lanes, _, _ = _warp_row_shape(dim, torch.bfloat16.itemsize)
+        lanes, _, _ = warp_row_shape(dim, torch.bfloat16.itemsize)
         if rotary % _VEC or rotary > lanes * _VEC:
             return f"{rotary} rotated columns are not whole vectors of a warp's last step"
         group = call.quant_group_size
@@ -175,11 +175,13 @@ class FusedRMSNormRoPEKernel(Kernel, FusedRMSNormRoPEFwdInterface):
         weight: torch.Tensor | None,
         cos: torch.Tensor,
         sin: torch.Tensor,
-        offset: torch.Tensor,
+        seqlen_offsets: torch.Tensor,
     ) -> torch.Tensor:
         y = torch.empty_like(x)
         rows = x.view(-1, self.call.dim)
         if weight is None:
             weight = rows.new_empty(1)
-        self.program(self._compile)(rows, weight, cos, sin, offset, y.view(-1, self.call.dim))
+        self.program(self._compile)(
+            rows, weight, cos, sin, seqlen_offsets, y.view(-1, self.call.dim)
+        )
         return y

@@ -4,6 +4,7 @@ validation and registered-implementation dispatch."""
 import pytest
 import torch
 
+import tileops._ops.elementwise as mod
 from tests.run_device import requires_run_device
 from tests.workload_test_base import op_preferring
 from tileops.backend import BUILTIN
@@ -52,7 +53,6 @@ _TORCH_REFERENCES = {
 def test_clamp_family_registered_implementation_is_dispatched(form: str) -> None:
     """A registered subclass preferred over the in-tree kernel is the class that builds each
     form of ClampFwdOp's bounds."""
-    import tileops._ops.elementwise as mod
 
     key, interface, bounds = _CLAMP_FORMS[form]
     default_kernel_cls = mod.ClampFwdOp.kernel_types[key]
@@ -76,7 +76,6 @@ def test_clamp_family_registered_implementation_is_dispatched(form: str) -> None
 @pytest.mark.smoke
 def test_nan_to_num_canonical_kwarg_names() -> None:
     """NanToNumFwdOp accepts the manifest-aligned names end-to-end."""
-    import tileops._ops.elementwise as mod
 
     op = mod.NanToNumFwdOp(nan=0.0, posinf=1.0, neginf=-1.0)
     assert op.nan == 0.0
@@ -92,7 +91,6 @@ def test_nan_to_num_canonical_kwarg_names() -> None:
 )
 def test_unary_activation_inplace_true_aliases_input(op_name: str) -> None:
     """``inplace=True`` writes the activation into ``input`` and returns ``input``."""
-    import tileops._ops.elementwise as mod
 
     op = getattr(mod, op_name)(inplace=True)
     x = torch.randn(64, dtype=torch.float16, device=run_device())
@@ -110,7 +108,6 @@ def test_unary_activation_inplace_true_aliases_input(op_name: str) -> None:
 )
 def test_unary_activation_inplace_false_returns_fresh_tensor(op_name: str) -> None:
     """Default ``inplace=False`` neither aliases nor mutates the input."""
-    import tileops._ops.elementwise as mod
 
     op = getattr(mod, op_name)(inplace=False)
     x = torch.randn(64, dtype=torch.float16, device=run_device())
@@ -123,7 +120,6 @@ def test_unary_activation_inplace_false_returns_fresh_tensor(op_name: str) -> No
 @pytest.mark.smoke
 def test_gelu_approximate_validation() -> None:
     """GELUFwdOp rejects ``approximate`` values outside the manifest set."""
-    import tileops._ops.elementwise as mod
 
     with pytest.raises(ValueError, match="approximate"):
         mod.GELUFwdOp(approximate="invalid")

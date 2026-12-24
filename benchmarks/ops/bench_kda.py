@@ -102,8 +102,9 @@ def test_kda_fwd_bench(case) -> None:
             return o, pool
 
     implementations = {FLA_TAG: private_inputs(fla_pool, inputs, 5)}
-    if accepted is not None:
-        # The vLLM adapters below map one pool slot a sequence, not one a token.
+    if accepted is not None or params["use_gate_in_kernel"]:
+        # The vLLM adapters below map one pool slot a sequence, not one a token, and take
+        # given gates.
         bench.Runner(op, case).compare(implementations)
         return
     # vLLM keeps the state value-major, the layout of its pool, and reads the gate and the step

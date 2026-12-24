@@ -88,13 +88,16 @@ def test_fused_rms_norm_rope_equals_the_ops_it_replaces(tokens, heads, dim, quan
     bit."""
     workload = FusedRMSNormRoPEWorkload(tokens, heads, dim, 32, 1024, 7, has_weight=quantized)
     x, weight, cos, sin, offsets = workload.gen_inputs()
-    want = RMSNormFwdOp((dim,), 1e-6)(x, weight)
+    eps, rotary = 1e-6, 2 * cos.shape[1]
+    want = RMSNormFwdOp((dim,), eps)(x, weight)
     rope = RoPECosSinFwdOp(interleaved=True, inplace=True)
-    rope(want.unsqueeze(0)[..., -64:], cos, sin, seqlen_offsets=offsets)
+    rope(want.unsqueeze(0)[..., -rotary:], cos, sin, seqlen_offsets=offsets)
     if quantized:
-        quant = FP8QuantPerTokenGroupFwdOp(64, eps=1e-4, use_ue8m0=True, inplace=True)
-        quant(want[..., :-64])
-    op = FusedRMSNormRoPEFwdOp(1e-6, **(_QUANT if quantized else {}))
+        quant = FP8QuantPerTokenGroupFwdOp(
+            _QUANT["quant_group_size"], eps=_QUANT["quant_eps"], use_ue8m0=True, inplace=True
+        )
+        quant(want[..., :-rotary])
+    op = FusedRMSNormRoPEFwdOp(eps, **(_QUANT if quantized else {}))
     got = op(x, weight, cos, sin, offsets)
     assert torch.equal(got.view(torch.int16), want.view(torch.int16))
 
