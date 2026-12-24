@@ -34,10 +34,13 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
     128-wide square state with precomputed beta and either precomputed or raw gates.
     Raw gates use ``-exp(A_log) * softplus(g + dt_bias)`` without a lower bound,
     or ``lower_bound * sigmoid(exp(A_log) * (g + dt_bias))`` with one; an omitted
-    ``dt_bias`` is zero. A value-major state and a state pool (``state_indices``)
-    are served by decode and prefill; ``num_accepted_tokens``, each sequence's drafts
-    verified in turn on the pool, by decode. Raw beta, other state widths and the other
-    calls still require an external target implementation.
+    ``dt_bias`` is zero. SM90 ``bfloat16`` prefills may form their products from
+    ``bfloat16`` factors, which lose a contribution that cancels below that precision or
+    underflows; raw gates without a ``lower_bound``, or with one below ``-9``, keep it.
+    A value-major state and a state pool (``state_indices``) are served by decode and prefill;
+    ``num_accepted_tokens``, each sequence's drafts verified in turn on the pool, by decode.
+    Raw beta, other state widths and the other calls still require an external target
+    implementation.
     """
 
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {

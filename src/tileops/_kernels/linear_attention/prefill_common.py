@@ -17,7 +17,8 @@ L2NORM_EPS: float = 1e-6
 INVERSE_BLOCK: int = 16
 
 # Grids of fewer chunk heads (the bound on a call's chunks times its value heads) take the
-# 32-lane diagonal Gram form for normalized rows, which the one-launch preparation lacks.
+# 32-lane diagonal Gram form for normalized rows, which ``prepare_fused`` lacks.
+# ``prepare_fast`` serves its calls at any grid size.
 SMALL_GRID_CHUNK_HEADS: int = 48
 
 

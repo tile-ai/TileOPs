@@ -27,6 +27,7 @@ def split_prepare_enabled(call):
     Raw gates take them on SM90, whose FP32 per-pair entries stay finite for the strong decays
     a raw gate forms. So do given gates in a dtype without FP32's exponent range, which the
     joint program would form per pair on CUDA cores. Other given gates take the joint program.
+    Of these calls, ``prepare_fast`` serves some bounded raw gates in its place.
     """
     return call.arch == 90 and (call.gate_in_kernel or not fp32_exponent_range(call.dtype))
 
