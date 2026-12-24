@@ -35,6 +35,7 @@ def _write_trace(
     stars_records: list[tuple[int, int, int, int]] | None = None,
     platform_version: str = "15",
     hwts_mhz: float = 1000.0,
+    device_id: int = 0,
 ) -> Path:
     """Write a synthetic CANN FFTS/STARS profiler directory under *root*.
 
@@ -43,11 +44,13 @@ def _write_trace(
         names: Mapping ``task_id -> (stream_id, kernel_name)``.
         ffts_records: List of ``(task_id, context_id, role, cycles, start_ns, end_ns)``.
         stars_records: Optional list of ``(seq, sqe_type, start_ticks, end_ticks)``.
-        platform_version: Value written to ``device_0/info.json.0``.
-        hwts_mhz: Hardware timestamp frequency in MHz written to ``device_0/info.json.0``.
+        platform_version: Value written to ``device_<device_id>/info.json.<device_id>``.
+        hwts_mhz: Hardware timestamp frequency in MHz written to
+            ``device_<device_id>/info.json.<device_id>``.
+        device_id: NPU device index for the ``device_<device_id>`` subtree.
     """
     host_dir = root / "PROF_0" / "host" / "data"
-    dev_dir = root / "PROF_0" / "device_0" / "data"
+    dev_dir = root / "PROF_0" / f"device_{device_id}" / "data"
     host_dir.mkdir(parents=True, exist_ok=True)
     dev_dir.mkdir(parents=True, exist_ok=True)
 
@@ -64,7 +67,7 @@ def _write_trace(
     )
     (host_dir / "aging.compact.task_track.slice_0").write_bytes(bytes(track_buf))
 
-    # ffts_profile.data.0.slice_0
+    # ffts_profile.data.<device_id>.slice_0
     ffts_buf = bytearray()
     for task_id, context_id, role, cycles, start_ns, end_ns in ffts_records:
         word0 = ((task_id & 0xFFFFFFFF) << 32) | 0x2A
@@ -89,10 +92,10 @@ def _write_trace(
             end_ns,
         )
     if ffts_buf:
-        (dev_dir / "ffts_profile.data.0.slice_0").write_bytes(bytes(ffts_buf))
+        (dev_dir / f"ffts_profile.data.{device_id}.slice_0").write_bytes(bytes(ffts_buf))
 
-    # device_0/info.json.0 and stars_soc.data.0.slice_0
-    (dev_dir.parent / "info.json.0").write_text(
+    # device_<device_id>/info.json.<device_id> and stars_soc.data.<device_id>.slice_0
+    (dev_dir.parent / f"info.json.{device_id}").write_text(
         json.dumps(
             {
                 "platform_version": platform_version,
@@ -114,7 +117,7 @@ def _write_trace(
             "<4HQHH3L", header_end, 0x6BD3, seq_lo, seq_hi, end_ticks, 0, 0, 0, 0, 0
         )
     if stars_buf:
-        (dev_dir / "stars_soc.data.0.slice_0").write_bytes(bytes(stars_buf))
+        (dev_dir / f"stars_soc.data.{device_id}.slice_0").write_bytes(bytes(stars_buf))
 
     return root
 
@@ -824,3 +827,233 @@ def test_collect_msprof_switches_to_isolated_on_unsupported_topology(monkeypatch
     assert timing_label == "msprof-isolated"
     assert flush_label == L2_FLUSH_ISOLATED
     assert seen == [("session", True), ("isolated", True)]
+
+
+def test_nonzero_device_id_reads_matching_info_json_in_session_and_isolated(tmp_path):
+    """Non-zero NPU devices read ``device_<id>/info.json.<id>`` in both session and isolated modes."""
+    session_trace = _write_trace(
+        tmp_path / "npu_dev3_session",
+        names={1: (0, _MARKER_NAME), 2: (0, "gemm_op"), 3: (0, _MARKER_NAME)},
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 2_000),
+            (2, 0, "AIC", 100, 4_000, 9_000),
+            (3, 0, "AIV", 10, 11_000, 12_000),
+        ],
+        hwts_mhz=500.0,
+        device_id=3,
+    )
+    # CANN writes a sibling .done marker beside info.json.<id>.
+    (session_trace / "PROF_0" / "device_3" / "info.json.3.done").write_text("", encoding="utf-8")
+    (sample,) = partition_session(session_trace, n_repeat=1)
+    assert sample == Sample(
+        device_busy_ms=pytest.approx(0.010),
+        latency_ms=pytest.approx(0.010),
+        n_kernels=1,
+    )
+
+    isolated_trace = _write_trace(
+        tmp_path / "npu_dev3_isolated",
+        names={1: (0, "ffts_op"), 2: (0, "aicpu_op")},
+        ffts_records=[(1, 0, "AIC", 100, 1_000, 3_000)],
+        stars_records=[(2, 4, 4_000, 6_000)],
+        hwts_mhz=500.0,
+        device_id=3,
+    )
+    iso = parse_isolated_window(isolated_trace)
+    assert iso == Sample(
+        device_busy_ms=pytest.approx(0.008),
+        latency_ms=pytest.approx(0.010),
+        n_kernels=2,
+    )
+
+    # Missing matching info.json.<id> fails closed even if another device's info.json.0 exists.
+    (isolated_trace / "PROF_0" / "device_3" / "info.json.3").unlink()
+    (isolated_trace / "PROF_0" / "device_3" / "info.json.0").write_text(
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": 500.0}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        MsprofAttributionError, match=r"Missing device clock metadata.*info\.json\.3"
+    ):
+        parse_isolated_window(isolated_trace)
+
+    # Non-device_<id>, empty-suffix, and non-numeric device directory names all fail closed.
+    for bad_name in ("custom_dev", "device_", "device_abc"):
+        bad_dir = tmp_path / bad_name
+        bad_dir.mkdir()
+        (bad_dir / "info.json.0").write_text("{}", encoding="utf-8")
+        with pytest.raises(MsprofAttributionError, match="Invalid Ascend device directory name"):
+            msprof._device_info_path(bad_dir)
+
+
+def test_decode_stars_pairs_records_across_numerically_ordered_slices(tmp_path):
+    """STARS start/end pairs split across slice boundaries decode in numeric slice order."""
+    trace = _write_trace(
+        tmp_path / "multi_slice",
+        names={1: (0, "aicpu_a"), 2: (0, "aicpu_b")},
+        ffts_records=[],
+        stars_records=[],
+        device_id=2,
+    )
+    dev_data = trace / "PROF_0" / "device_2" / "data"
+
+    def _pack_stars(seq: int, sqe_type: int, func: int, ticks: int) -> bytes:
+        return struct.pack(
+            "<4HQHH3L",
+            (sqe_type << 10) | func,
+            0x6BD3,
+            seq & 0xFFFF,
+            (seq >> 16) & 0xFFFF,
+            ticks,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+
+    # Start task 1 in slice_2 and end it in slice_10; lexicographic sorting would put
+    # slice_10 before slice_2 and fail with an unmatched end record.
+    (dev_data / "stars_soc.data.2.slice_2").write_bytes(_pack_stars(1, 4, 0, 1_000))
+    (dev_data / "stars_soc.data.2.slice_9").write_bytes(_pack_stars(2, 5, 0, 2_000))
+    (dev_data / "stars_soc.data.2.slice_10").write_bytes(
+        _pack_stars(1, 4, 1, 5_000) + _pack_stars(2, 5, 1, 7_000)
+    )
+    (dev_data / "stars_soc.data.2.slice_10.done").write_bytes(b"ignore")
+
+    sample = parse_isolated_window(trace)
+    assert sample == Sample(
+        device_busy_ms=pytest.approx(0.006),
+        latency_ms=pytest.approx(0.006),
+        n_kernels=2,
+    )
+
+    # Unexpected sidecar slice suffix fails closed instead of silently double-counting tasks.
+    sidecar = dev_data / "stars_soc.data.2.slice_0.bak"
+    sidecar.write_bytes(_pack_stars(1, 4, 0, 1_000) + _pack_stars(1, 4, 1, 5_000))
+    with pytest.raises(MsprofAttributionError, match="Unexpected CANN slice filename"):
+        decode_stars(trace, resolve_kernel_names(trace), set())
+    sidecar.unlink()
+
+    # A start record left open after the final slice still fails closed.
+    (dev_data / "stars_soc.data.2.slice_11").write_bytes(_pack_stars(3, 4, 0, 9_000))
+    with pytest.raises(MsprofAttributionError, match="Unmatched STARS start records"):
+        decode_stars(trace, resolve_kernel_names(trace), set())
+
+    # Separate session directories do not pair STARS start/end records across PROF_* trees.
+    split_sessions = _write_trace(
+        tmp_path / "split_sessions",
+        names={1: (0, "aicpu_a")},
+        ffts_records=[],
+        stars_records=[],
+        device_id=2,
+    )
+    (split_sessions / "PROF_0" / "device_2" / "data" / "stars_soc.data.2.slice_0").write_bytes(
+        _pack_stars(1, 4, 0, 1_000)
+    )
+    prof1_dev = split_sessions / "PROF_1" / "device_2"
+    (prof1_dev / "data").mkdir(parents=True)
+    (prof1_dev / "info.json.2").write_text(
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": 1000.0}]}),
+        encoding="utf-8",
+    )
+    (prof1_dev / "data" / "stars_soc.data.2.slice_1").write_bytes(_pack_stars(1, 4, 1, 2_000))
+    with pytest.raises(MsprofAttributionError, match="Unmatched STARS start records"):
+        decode_stars(split_sessions, resolve_kernel_names(split_sessions), set())
+
+
+def test_inconsistent_hwts_frequency_across_stars_and_ffts_fails_closed(tmp_path):
+    """Mismatched HWTS clocks between STARS streams or between FFTS and STARS fail closed."""
+    trace = _write_trace(
+        tmp_path / "mismatch",
+        names={1: (0, _MARKER_NAME), 2: (0, "gemm_op"), 3: (0, _MARKER_NAME)},
+        ffts_records=[
+            (1, 0, "AIV", 10, 1_000, 2_000),
+            (2, 0, "AIC", 100, 3_000, 5_000),
+            (3, 0, "AIV", 10, 6_000, 7_000),
+        ],
+        hwts_mhz=500.0,
+        device_id=0,
+    )
+    # Add a device_1 STARS stream carrying an ffts_counted task under a different clock.
+    dev1 = trace / "PROF_0" / "device_1"
+    (dev1 / "data").mkdir(parents=True)
+    (dev1 / "info.json.1").write_text(
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": 1000.0}]}),
+        encoding="utf-8",
+    )
+    stars_pair = struct.pack("<4HQHH3L", 0, 0x6BD3, 2, 0, 3_000, 0, 0, 0, 0, 0) + struct.pack(
+        "<4HQHH3L", 1, 0x6BD3, 2, 0, 5_000, 0, 0, 0, 0, 0
+    )
+    (dev1 / "data" / "stars_soc.data.1.slice_0").write_bytes(stars_pair)
+
+    with pytest.raises(MsprofAttributionError, match="Inconsistent HWTS frequency"):
+        partition_session(trace, n_repeat=1)
+    with pytest.raises(MsprofAttributionError, match="Inconsistent HWTS frequency"):
+        parse_isolated_window(trace)
+
+    # Adding a second STARS stream on device_0 (500 MHz) also fails inside decode_stars itself.
+    (trace / "PROF_0" / "device_0" / "data" / "stars_soc.data.0.slice_0").write_bytes(stars_pair)
+    with pytest.raises(MsprofAttributionError, match="Inconsistent HWTS frequency across STARS"):
+        decode_stars(trace, resolve_kernel_names(trace), {1, 2, 3})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{not valid json",
+        json.dumps([]),
+        json.dumps({"platform_version": "15", "DeviceInfo": []}),
+        json.dumps({"platform_version": "15", "DeviceInfo": [{}]}),
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": None}]}),
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": "abc"}]}),
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": True}]}),
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": 0}]}),
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": -50.0}]}),
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": float("nan")}]}),
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": float("inf")}]}),
+        '{"platform_version": "15", "DeviceInfo": [{"hwts_frequency": ' + "9" * 400 + "}]}",
+        '{"platform_version": "15", "DeviceInfo": [{"hwts_frequency": ' + "9" * 5000 + "}]}",
+    ],
+    ids=[
+        "corrupt-json",
+        "non-object",
+        "empty-device-info",
+        "missing-hwts-frequency",
+        "null-frequency",
+        "non-numeric-frequency",
+        "bool-frequency",
+        "zero-frequency",
+        "negative-frequency",
+        "nan-frequency",
+        "inf-frequency",
+        "overflow-int-frequency",
+        "huge-int-frequency",
+    ],
+)
+def test_malformed_info_json_raises_msprof_attribution_error(tmp_path, payload):
+    """Malformed clock metadata fails closed as MsprofAttributionError instead of raw JSON errors."""
+    trace = _write_trace(
+        tmp_path,
+        names={1: (0, "op")},
+        ffts_records=[(1, 0, "AIV", 10, 1_000, 2_000)],
+    )
+    (trace / "PROF_0" / "device_0" / "info.json.0").write_text(payload, encoding="utf-8")
+    with pytest.raises(MsprofAttributionError):
+        parse_ffts_tasks(trace, resolve_kernel_names(trace))
+
+
+def test_string_encoded_hwts_frequency_is_parsed(tmp_path):
+    """CANN's string-encoded hwts_frequency (e.g. ``"50.000000"``) parses as a float."""
+    trace = _write_trace(
+        tmp_path,
+        names={1: (0, "op")},
+        ffts_records=[(1, 0, "AIV", 10, 1_000, 2_000)],
+    )
+    (trace / "PROF_0" / "device_0" / "info.json.0").write_text(
+        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": "50.000000"}]}),
+        encoding="utf-8",
+    )
+    tasks, _ = parse_ffts_tasks(trace, resolve_kernel_names(trace))
+    assert len(tasks) == 1
+    assert tasks[0]["hwts_mhz"] == pytest.approx(50.0)
