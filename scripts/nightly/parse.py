@@ -140,7 +140,7 @@ def parse_coverage_xml(path: str) -> list[dict] | None:
     Each record carries the path relative to ``src/tileops/`` plus covered and
     total counts for statements and branches. Interpretation is left to
     ``_coverage_section`` — the raw per-file numbers mean different things
-    inside and outside ``kernels/``.
+    inside and outside ``_kernels/``.
     """
     try:
         root = ET.parse(path).getroot()
@@ -274,13 +274,13 @@ def collect_bench_failures(results: list[dict]) -> list[dict]:
 def _coverage_signals(files: list[dict]) -> dict:
     """Reduce per-file coverage to the three numbers worth acting on.
 
-    A ``kernels/`` line counts as covered once the kernel is traced into IR, so
+    A ``_kernels/`` line counts as covered once the kernel is traced into IR, so
     its percentage says the kernel was built, not that its generated code ran.
     Only the never-built case carries information there, and it is returned as
     a file list rather than a rate. Elsewhere the ordinary reading holds.
     """
-    kernels = [f for f in files if f["path"].startswith("kernels/")]
-    pure = [f for f in files if not f["path"].startswith("kernels/")]
+    kernels = [f for f in files if f["path"].startswith("_kernels/")]
+    pure = [f for f in files if not f["path"].startswith("_kernels/")]
     # A kernel file below this share of executed lines was never constructed by any test.
     kernel_built_pct = 25
     # Below this, one statement swings the percentage too far to read.
@@ -298,8 +298,8 @@ def _coverage_signals(files: list[dict]) -> dict:
         (f for f in pure if f["stmts"] - f["covered"] > 0), key=lambda f: f["covered"] - f["stmts"]
     )
 
-    ops = [f for f in files if f["path"].startswith("ops/")]
-    roofline = [f for f in pure if f["path"].startswith("perf/")]
+    ops = [f for f in files if f["path"].startswith("_ops/")]
+    roofline = [f for f in pure if f["path"].startswith("_perf/")]
     return {
         "never_built": never_built,
         "untested": untested,
