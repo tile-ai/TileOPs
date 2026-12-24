@@ -27,9 +27,9 @@ def hybrid_step(
     decode = mode == ForwardMode.DECODE
     tokens = batch.input_ids.shape[0]
     device = batch.input_ids.device
-    positions = batch.mrope_positions
-    if positions is None:
-        positions = batch.positions.expand(3, -1)
+    # Text only: each rotary section takes the token position. A decode graph's
+    # mrope_positions buffer is not filled for a text batch.
+    positions = batch.positions.expand(3, -1)
     if decode:
         cu_seqlens = torch.arange(batch.batch_size + 1, dtype=torch.int32, device=device)
     else:

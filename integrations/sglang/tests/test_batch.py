@@ -37,7 +37,8 @@ def _batch(mode, positions, seq_lens, rows, **extend):
         bidir_blocks=None,
         input_ids=torch.zeros(tokens, dtype=torch.int64),
         positions=torch.tensor(positions),
-        mrope_positions=None,
+        # A decode graph's buffer, not filled for a text batch.
+        mrope_positions=torch.zeros(3, tokens, dtype=torch.int64),
         batch_size=len(rows),
         seq_lens=torch.tensor(seq_lens),
         req_pool_indices=torch.tensor(rows),
@@ -74,6 +75,7 @@ def test_a_decode_takes_one_token_per_request_and_continues_its_states(pools):
         _batch(ForwardMode.DECODE, [5, 9], [6, 10], [0, 3]), _LAYERS, torch.zeros(1)
     )
     assert step.decode
+    assert step.positions.tolist() == [[5, 9]] * 3
     assert step.cu_seqlens.tolist() == [0, 1, 2]
     assert step.cache_seqlens.tolist() == [6, 10]
     assert gdn.state_slots.tolist() == [1, 4]

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 import sglang
+from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig, PhaseConfig
 from sglang.srt.models.registry import ModelRegistry
 
 import tileops_sglang
@@ -29,8 +30,6 @@ _SERVED = {
     "pp_size": 1,
     "page_size": 1,
     "max_running_requests": 1,
-    "disable_decode_cuda_graph": True,
-    "disable_prefill_cuda_graph": True,
     "disable_radix_cache": True,
     "enable_unified_memory": False,
     "enable_mis": False,
@@ -40,13 +39,21 @@ _SERVED = {
 }
 
 
+def _graphs(decode: str, prefill: str) -> CudaGraphConfig:
+    return CudaGraphConfig(decode=PhaseConfig(backend=decode), prefill=PhaseConfig(backend=prefill))
+
+
+_SERVED_GRAPHS = _graphs(Backend.FULL, Backend.DISABLED)
+
+
 @pytest.mark.parametrize(
     "change, named",
     [
         ({"tp_size": 2}, "tp_size"),
         ({"pp_size": 2}, "pp_size"),
         ({"page_size": 64}, "page_size"),
-        ({"disable_decode_cuda_graph": False}, "CUDA graph"),
+        ({"graphs": _graphs(Backend.FULL, Backend.BREAKABLE)}, "prefill CUDA graph"),
+        ({"graphs": _graphs(Backend.BREAKABLE, Backend.DISABLED)}, "breakable decode"),
         ({"disable_radix_cache": False}, "radix cache"),
         ({"enable_unified_memory": True}, "unified memory"),
         ({"max_running_requests": 2}, "max_running_requests"),
@@ -57,9 +64,11 @@ _SERVED = {
     ],
 )
 def test_a_setting_the_model_would_compute_wrongly_under_is_refused(change, named):
-    _check_server_args(SimpleNamespace(**_SERVED))
+    change = dict(change)
+    graphs = change.pop("graphs", _SERVED_GRAPHS)
+    _check_server_args(SimpleNamespace(**_SERVED), _SERVED_GRAPHS)
     with pytest.raises(ValueError, match=named):
-        _check_server_args(SimpleNamespace(**{**_SERVED, **change}))
+        _check_server_args(SimpleNamespace(**{**_SERVED, **change}), graphs)
 
 
 def _manager(architecture):
