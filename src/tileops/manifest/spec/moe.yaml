@@ -718,6 +718,69 @@ MoEGroupedGEMMFP8FwdOp:
   roofline:
     func: tileops._perf.formulas.moe_grouped_gemm_block_scaled_roofline
 
+MoEGroupedGateUpFP8FwdOp:
+  # codes, scale = fp8_quant(swiglu(a @ b[g]^T)) per expert's rows: what MoEGroupedGEMMFP8FwdOp,
+  # SiLUAndMulFwdOp and FP8QuantPerTokenGroupFwdOp(128) compute in turn on contiguous expert
+  # rows, b holding each expert's gate rows then its up rows.
+  family: moe
+  status: implemented
+  ref_api: workloads.moe.ref_moe_grouped_gate_up_fp8
+  signature:
+    types:
+      LayoutMetadata:
+        params: {layout: MGroupedLayout, E: Dim, P: Dim}
+        match: layout
+        cases:
+        - {when: {contiguous: {metadata_kind: physical_psum}}, is: "[E]"}
+        - {when: {contiguous: {metadata_kind: per_row}}, is: "[P]"}
+    forall:
+      P: Dim
+      K: Dim
+      N: Dim
+      E: Dim
+      # Each expert's rows; read only by `values`.
+      sizes: "Seq[Int]"
+    params:
+      layout: {type: MGroupedLayout}
+      swiglu_limit: {type: float, default: 0.0}
+      eps: {type: float, default: 1.0e-10}
+    inputs:
+      a: {dtype: float8_e4m3fn, shape: "[P, K]", contiguous: true}
+      a_scale: {dtype: float32, shape: "[P, K // 128]"}
+      b: {dtype: float8_e4m3fn, shape: "[E, N, K]", contiguous: true}
+      b_scale: {dtype: float32, shape: "[E, N // 128, K // 128]"}
+      layout_metadata:
+        dtype: int32
+        shape: "LayoutMetadata[layout, E, P]"
+        contiguous: true
+        values: "moe.routed_metadata(layout, E, sizes)"
+        requires: ["moe.layout_valid(layout, R, E)"]
+    let:
+      # Materialized rows of `a`.
+      R: "P"
+    shape_rules:
+    - "layout.kind == 'contiguous'"
+    - "E > 0"
+    - "K % 128 == 0"
+    # Each output group of 128 columns reads 128 gate rows and 128 up rows.
+    - "N % 256 == 0"
+    - "layout.packing == 'tight' or P % layout.alignment == 0"
+    - "swiglu_limit >= 0"
+    - "eps > 0"
+    outputs:
+      codes: {dtype: float8_e4m3fn, shape: "[P, N // 2]"}
+      scale: {dtype: float32, shape: "[P, N // 256]"}
+  workloads:
+  # GLM-5.3-Flash's routed gate/up projection in prefill: top 8 of 288 experts over 1024 and
+  # 4096 tokens, in tight runs.
+  - {N: 4096, K: 4096, E: 288, P: 8192, sizes: 'balanced_sizes(8192, 288)', layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, swiglu_limit: 10.0, eps: 1.0e-4, label: glm5-prefill-t1024}
+  - {N: 4096, K: 4096, E: 288, P: 32768, sizes: 'balanced_sizes(32768, 288)', layout: {contiguous: {packing: tight, metadata_kind: physical_psum, alignment: 1}}, swiglu_limit: 10.0, eps: 1.0e-4, label: glm5-prefill-t4096}
+  # DeepSeek-V3's gate/up projection under EP8 in DeepGEMM's contiguous layout, its FFN
+  # without a clamp.
+  - {N: 4096, K: 7168, E: 32, sizes: 'balanced_sizes(4096, 32)', layout: {contiguous: {packing: aligned, metadata_kind: per_row, alignment: 128}}, label: ds-v3-ep8-prefill-up}
+  roofline:
+    func: tileops._perf.formulas.moe_grouped_gate_up_fp8_roofline
+
 MoEGroupedGEMMMXFP4FwdOp:
   # MoEGroupedGEMMFP8FwdOp with MXFP4 weights, as DeepSeek-V4-Flash fp4_gemm per expert:
   # output = a * a_scale @ (e2m1(b) * b_scale)^T in float32, rounded once to bfloat16; a_scale

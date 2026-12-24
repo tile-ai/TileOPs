@@ -66,11 +66,11 @@ def task_walk(
         ``walk(layout_or_ends, task_id, cursor)`` (resolves a task to an expert, ``num_groups``
         marking exhaustion), ``tile_of(task_id, cursor, tile)``, ``slab_tiles(count)`` (a
         masked slab's row tiles, its count clamped to ``[0, max_m]``), the task's clamped
-        ``expert(cursor)``, ``first_row(cursor, tile)`` and ``first_col(tile)``,
-        ``rows_index(g, row)``, ``row_coords(g, row)``, ``clamp_row(row)``,
-        ``store_tile(...)``, ``row_tiles_descriptor(...)``, ``expert_rows_descriptor(...)``,
-        ``recover_ends(layout, ends, tx, threads)`` and the flag ``recover`` (tight per-row
-        ids need each expert's end recovered first).
+        ``expert(cursor)``, ``first_row(cursor, tile)`` and ``first_col(tile)``, a contiguous
+        task's ``tile_rows(cursor, tile)``, ``rows_index(g, row)``, ``row_coords(g, row)``,
+        ``clamp_row(row)``, ``store_tile(...)``, ``row_tiles_descriptor(...)``,
+        ``expert_rows_descriptor(...)``, ``recover_ends(layout, ends, tx, threads)`` and the
+        flag ``recover`` (tight per-row ids need each expert's end recovered first).
     """
     contiguous = packing is not None
     tight = packing == "tight"
@@ -181,6 +181,14 @@ def task_walk(
     def first_col(tile):
         return T.max(T.min(tile[1], n_tiles - 1), 0) * block_n
 
+    def tile_rows(cursor, tile):
+        """The rows of a contiguous task's tile it stores: a tight run's last tile ends at the
+        run."""
+        rows = m - first_row(cursor, tile)
+        if tight:
+            return T.min(cursor[cur.rows] - tile[0] * block_m, rows)
+        return rows
+
     def rows_index(g, row):
         """The leading indices of row ``row`` of expert ``g`` in a tensor laid out like ``a``."""
         return (row,) if contiguous else (g, row)
@@ -200,10 +208,13 @@ def task_walk(
         return row
 
     @T.macro
-    def store_tile(output_desc, shared_c, C, cursor, tile, box_cols, box_count, tx, threads):
-        """Store the task's staged ``block_m x block_n`` bfloat16 tile from ``shared_c``, boxes of
-        ``box_cols`` columns: one TMA store a box by threads ``tx < box_count``, boxes past N
-        skipped; a tight tail tile, by rows, so the next expert's rows stay as they are."""
+    def store_tile(
+        output_desc, shared_c, C, cursor, tile, box_cols, box_count, tx, threads, elem_bytes=2
+    ):
+        """Store the task's staged ``block_m x block_n`` tile of ``elem_bytes``-byte elements
+        (bfloat16 unless given) from ``shared_c``, boxes of ``box_cols`` columns: one TMA store
+        a box by threads ``tx < box_count``, boxes past N skipped; a tight tail tile, by rows, so
+        the next expert's rows stay as they are."""
         expert_index = T.meta_var(expert(cursor))
         m_start = T.meta_var(first_row(cursor, tile))
         n_start = T.meta_var(first_col(tile))
@@ -229,21 +240,23 @@ def task_walk(
         elif short_tile:
             # 16-byte chunks: chunk c of row r of a box at chunk c ^ (l % row_chunks) of its
             # byte line l, the swizzle the TMA store reads.
-            row_bytes = box_cols * 2
+            row_bytes = box_cols * elem_bytes
             row_chunks = row_bytes // 16
             chunks = block_n // box_cols * block_m * row_chunks
+            # The elements of a 16-byte chunk and of a 32-bit word.
+            chunk_elems, word_elems = 16 // elem_bytes, 4 // elem_bytes
             staged = T.make_tensor_from_addr(
                 T.access_ptr(shared_c[0], "r"), (chunks * 4,), "uint32", storage_scope="shared.dyn"
             )
             out = T.make_tensor_from_addr(
-                T.access_ptr(C[m_start, n_start], "w"), (block_m, n // 2), "uint32"
+                T.access_ptr(C[m_start, n_start], "w"), (block_m, n // word_elems), "uint32"
             )
-            rows = T.min(cursor[cur.rows] - tile[0] * block_m, m - m_start)
+            rows = tile_rows(cursor, tile)
             for it in T.serial(-(-chunks // threads)):
                 staged_chunk = it * threads + tx
                 chunk = staged_chunk % row_chunks
                 row = staged_chunk // row_chunks % block_m
-                col = staged_chunk // row_chunks // block_m * box_cols + chunk * 8
+                col = staged_chunk // row_chunks // block_m * box_cols + chunk * chunk_elems
                 if T.And(staged_chunk < chunks, T.And(row < rows, col < n - n_start)):
                     byte = row * row_bytes + chunk * 16
                     line = byte // 128
@@ -251,7 +264,7 @@ def task_walk(
                         (byte % 128 // 16 ^ line % row_chunks) & 7
                     ) * 4
                     for v in T.vectorized(4):
-                        out[row, col // 2 + v] = staged[src + v]
+                        out[row, col // word_elems + v] = staged[src + v]
         else:
             if store_box:
                 T.call_intrin(
@@ -329,20 +342,22 @@ def task_walk(
             TMA_OOB_FILL_NONE,
         )
 
-    def expert_rows_descriptor(dtype, tensor, row, row_bytes, box_row, swizzle, promotion):
-        """A TMA descriptor of ``block_n``-row tiles of an ``[E, n, row]`` tensor of rows of
-        ``row`` elements over ``row_bytes`` bytes; a box is ``box_row`` elements of each of
-        ``block_n`` rows."""
+    def expert_rows_descriptor(
+        dtype, tensor, row, row_bytes, box_row, swizzle, promotion, *, rows=n
+    ):
+        """A TMA descriptor of ``block_n``-row tiles of an ``[E, rows, row]`` tensor (``rows``
+        is ``n`` unless given) of rows of ``row`` elements over ``row_bytes`` bytes; a box is
+        ``box_row`` elements of each of ``block_n`` rows."""
         return T.create_tma_descriptor(
             dtype,
             3,
             tensor.data,
             row,
-            n,
+            rows,
             num_groups,
             1,
             row_bytes,
-            n * row_bytes,
+            rows * row_bytes,
             box_row,
             block_n,
             1,
@@ -366,6 +381,7 @@ def task_walk(
         expert=expert,
         first_row=first_row,
         first_col=first_col,
+        tile_rows=tile_rows,
         rows_index=rows_index,
         row_coords=row_coords,
         clamp_row=clamp_row,
@@ -606,9 +622,9 @@ class GroupedGEMMConfigMixin:
     The kernel class defines ``_CONFIG_KEYS`` (``block_m``, ``block_n``, ``num_stages`` and
     ``num_sms`` first), their domains ``_BLOCK_M``, ``_BLOCK_N`` and ``_NUM_STAGES``,
     ``config_refusal(config, **inputs)`` and ``_tuning_operands(rows, device)`` (``a``,
-    ``a_scale``, ``b`` and ``b_scale`` for rows of shape ``rows``), and sets ``call``,
-    ``sm_count``, ``scale_k``, ``smem_limit``, ``alignment`` and ``kernel`` before
-    configuring.
+    ``a_scale``, ``b`` and ``b_scale`` for rows of shape ``rows``), may override ``_outputs``,
+    and sets ``call``, ``sm_count``, ``scale_k``, ``smem_limit``, ``alignment`` and ``kernel``
+    before configuring.
     """
 
     _CONFIG_KEYS: tuple[str, ...]
@@ -684,10 +700,14 @@ class GroupedGEMMConfigMixin:
         inputs = self._refusal_inputs()
         return [config for config in configs if self.config_refusal(config, **inputs) is None]
 
+    def _fitting_stages(self, footprint: Callable[[int], int]) -> list[int]:
+        """Ring depths whose shared memory *footprint* fits ``smem_limit``."""
+        return [s for s in self._NUM_STAGES if footprint(s) <= self.smem_limit]
+
     def _stages_for(self, footprint: Callable[[int], int]) -> list[int]:
         """Ring depths whose shared memory *footprint* fits ``smem_limit``, those dividing the
         K steps when any do."""
-        fitting = [s for s in self._NUM_STAGES if footprint(s) <= self.smem_limit]
+        fitting = self._fitting_stages(footprint)
         dividing = [s for s in fitting if self.scale_k % s == 0]
         return dividing or fitting
 
@@ -736,20 +756,21 @@ class GroupedGEMMConfigMixin:
         call = self.call
 
         def supply_prog(params: list) -> list:
-            if len(params) != 6:
-                raise RuntimeError(
-                    f"autotuning {type(self).__name__} expects 6 parameters "
-                    f"(a, a_scale, b, b_scale, layout, c), got {len(params)}"
-                )
             device = get_current_device()
             rows, layout = layout_rows(call, device)
-            return [
-                *self._tuning_operands(rows, device),
-                layout,
-                torch.empty(*rows, call.n, dtype=torch.bfloat16, device=device),
-            ]
+            supplied = [*self._tuning_operands(rows, device), layout, *self._outputs(rows, device)]
+            if len(params) != len(supplied):
+                raise RuntimeError(
+                    f"autotuning {type(self).__name__} expects {len(supplied)} parameters "
+                    f"(a, a_scale, b, b_scale, layout and the outputs), got {len(params)}"
+                )
+            return supplied
 
         return supply_prog
+
+    def _outputs(self, rows: tuple, device) -> tuple[torch.Tensor, ...]:
+        """The program's output tensors for rows of shape *rows*: one bfloat16 ``c``."""
+        return (torch.empty(*rows, self.call.n, dtype=torch.bfloat16, device=device),)
 
     def forward(
         self,

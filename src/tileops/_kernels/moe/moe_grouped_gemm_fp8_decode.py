@@ -184,6 +184,7 @@ class MoEGroupedGEMMFP8DecodeKernel(Kernel, MGroupedGEMMFP8FwdInterface):
     # Tuning supplies the call's rows spread evenly over its experts, and a call runs, as the
     # general kernel's do.
     autotune_supply_prog = GroupedGEMMConfigMixin.autotune_supply_prog
+    _outputs = GroupedGEMMConfigMixin._outputs
     forward = GroupedGEMMConfigMixin.forward
 
     def _tuning_operands(self, rows: tuple, device) -> list:

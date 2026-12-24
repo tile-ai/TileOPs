@@ -91,7 +91,7 @@ class MoEGroupedGEMMMXFP4FwdOp(_ScaledGroupedGEMMOp):
             ``a``'s shape with ``N`` columns in ``bfloat16``; the rows no expert owns are
             undefined.
         """
-        return self._run(a, a_scale, b, b_scale, layout_metadata, out)
+        return self._run(a, a_scale, b, b_scale, layout_metadata, out=out)
 
     def _grouped_call(
         self, a: torch.Tensor, a_scale: torch.Tensor, b: torch.Tensor, b_scale: torch.Tensor

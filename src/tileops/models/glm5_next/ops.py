@@ -23,6 +23,7 @@ from tileops.moe import (
     FusedTopKFwdOp,
     IndexedExpertDownFP8FwdOp,
     IndexedExpertGateUpFP8FwdOp,
+    MoEGroupedGateUpFP8FwdOp,
     MoEGroupedGEMMFP8FwdOp,
     MoEPostPermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
@@ -112,6 +113,13 @@ class ModelOps:
         layout = ContiguousLayoutSpec.tight_physical_psum()
         self.permute = MoEPrePermuteWithScalesFwdOp(layout, cfg.n_routed_experts)
         self.expert_gemm = MoEGroupedGEMMFP8FwdOp(layout)
+        # The routed gate/up projection, swiglu and act_quant in one kernel. Up to
+        # staged_gate_up_rows routed rows (8 tokens at top-8, an MTP verify call among them)
+        # the staged expert_gemm runs on its few-rows decode GEMM, which with swiglu and
+        # act_quant beats this op's 64-row tiles; past it both run the general tiles, and
+        # this op saves the round trip of the gate/up output.
+        self.expert_gate_up = MoEGroupedGateUpFP8FwdOp(layout, cfg.swiglu_limit, quant_eps)
+        self.staged_gate_up_rows = MoEGroupedGEMMFP8FwdOp.decode_rows
         self.unpermute = MoEPostPermuteFwdOp(layout)
         # One token's experts, read by id: expert_gemm, swiglu and act_quant in one kernel, then
         # the down projection and the weighted sum.
