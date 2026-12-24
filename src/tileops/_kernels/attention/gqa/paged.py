@@ -711,6 +711,7 @@ def _gqa_paged_varlen_kernel(
     return _func
 
 
+@target_cache(maxsize=32)
 def _gqa_paged_combine_kernel(
     heads: int,
     heads_kv: int,
