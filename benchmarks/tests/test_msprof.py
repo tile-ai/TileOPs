@@ -877,28 +877,11 @@ def test_nonzero_device_id_reads_matching_info_json_in_session_and_isolated(tmp_
     ):
         parse_isolated_window(isolated_trace)
 
-    # Custom non-device_<id> directory resolves a single numeric info.json.<id>, ignores .done,
-    # and fails closed on missing, non-numeric, or ambiguous metadata.
-    custom_dir = tmp_path / "custom_dev"
-    custom_dir.mkdir()
-    with pytest.raises(MsprofAttributionError, match="Missing device clock metadata"):
-        msprof._device_info_path(custom_dir)
-    (custom_dir / "info.json.").write_text("{}", encoding="utf-8")
-    (custom_dir / "info.json.bak").write_text("{}", encoding="utf-8")
-    with pytest.raises(MsprofAttributionError, match="Missing device clock metadata"):
-        msprof._device_info_path(custom_dir)
-    (custom_dir / "info.json.4").write_text("{}", encoding="utf-8")
-    (custom_dir / "info.json.4.done").write_text("", encoding="utf-8")
-    assert msprof._device_info_path(custom_dir) == custom_dir / "info.json.4"
-    (custom_dir / "info.json.5").write_text("{}", encoding="utf-8")
-    with pytest.raises(MsprofAttributionError, match="Ambiguous device clock metadata"):
-        msprof._device_info_path(custom_dir)
-
-    # Empty or non-numeric device_* directory names fail closed.
-    for bad_name in ("device_", "device_abc"):
+    # Non-device_<id>, empty-suffix, and non-numeric device directory names all fail closed.
+    for bad_name in ("custom_dev", "device_", "device_abc"):
         bad_dir = tmp_path / bad_name
         bad_dir.mkdir()
-        (bad_dir / "info.json.").write_text("{}", encoding="utf-8")
+        (bad_dir / "info.json.0").write_text("{}", encoding="utf-8")
         with pytest.raises(MsprofAttributionError, match="Invalid Ascend device directory name"):
             msprof._device_info_path(bad_dir)
 

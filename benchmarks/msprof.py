@@ -106,12 +106,10 @@ def _ticks_to_ms(ticks: int, hwts_mhz: float) -> float:
     return ticks / (hwts_mhz * 1000.0)
 
 
-def _slice_sort_key(path: Path) -> tuple[str, str, int, int, str]:
-    """Sort CANN ``*.slice_<N>`` files numerically by slice index within each stream."""
-    stem, sep, suffix = path.name.rpartition(".slice_")
-    if sep and suffix.isascii() and suffix.isdigit():
-        return (str(path.parent), stem, 0, int(suffix), path.name)
-    return (str(path.parent), stem if sep else path.name, 1, 0, path.name)
+def _slice_sort_key(path: Path) -> tuple[str, str, int, str]:
+    """Sort validated CANN ``*.slice_<N>`` files numerically by slice index within each stream."""
+    stem, _sep, suffix = path.name.rpartition(".slice_")
+    return (str(path.parent), stem, int(suffix), path.name)
 
 
 def _iter_slice_files(prof_path: Path, pattern: str) -> list[Path]:
@@ -129,27 +127,15 @@ def _iter_slice_files(prof_path: Path, pattern: str) -> list[Path]:
 
 def _device_info_path(device_dir: Path) -> Path:
     """Resolve CANN's ``info.json.<device_id>`` metadata file inside *device_dir*."""
-    if device_dir.name.startswith("device_"):
-        dev_id = device_dir.name.removeprefix("device_")
-        if not (dev_id.isascii() and dev_id.isdigit()):
-            raise MsprofAttributionError(f"Invalid Ascend device directory name: {device_dir}")
-        expected = device_dir / f"info.json.{dev_id}"
-        if expected.is_file():
-            return expected
-        raise MsprofAttributionError(f"Missing device clock metadata: {expected}")
-    candidates = [
-        path
-        for path in sorted(device_dir.glob("info.json.*"))
-        if path.is_file()
-        and (suffix := path.name.removeprefix("info.json.")).isascii()
-        and suffix.isdigit()
-    ]
-    if len(candidates) == 1:
-        return candidates[0]
-    if not candidates:
-        raise MsprofAttributionError(f"Missing device clock metadata in {device_dir}")
-    names = [path.name for path in candidates]
-    raise MsprofAttributionError(f"Ambiguous device clock metadata in {device_dir}: {names}")
+    if not device_dir.name.startswith("device_"):
+        raise MsprofAttributionError(f"Invalid Ascend device directory name: {device_dir}")
+    dev_id = device_dir.name.removeprefix("device_")
+    if not (dev_id.isascii() and dev_id.isdigit()):
+        raise MsprofAttributionError(f"Invalid Ascend device directory name: {device_dir}")
+    expected = device_dir / f"info.json.{dev_id}"
+    if expected.is_file():
+        return expected
+    raise MsprofAttributionError(f"Missing device clock metadata: {expected}")
 
 
 def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
