@@ -1292,3 +1292,20 @@ def test_fake_tensor_outside_fake_mode_does_not_read_data_ptr():
     op_bad = _probe(lambda self, x: alias_y, boundary=False)()
     with pytest.raises(RuntimeError, match="alias"):
         op_bad(x)
+
+
+def test_traced_check_rejects_real_tensor_view_alias(monkeypatch):
+    """When ``_traced`` skips byte-extent comparison, ``_check_no_alias(..., traced=True)``
+    still rejects a view alias of a nonempty real tensor while accepting a fresh output."""
+    from tileops._ops import _aliasing
+
+    monkeypatch.setattr(_aliasing, "_traced", lambda tensors: True)
+    x = torch.ones(4)
+    op_alias = _probe(lambda self, x: x.view_as(x), boundary=False)()
+    with pytest.raises(RuntimeError, match="alias"):
+        op_alias(x)
+    # A subclass forces the full `_check` path so `_check_no_alias(..., traced=True)` also runs
+    # for a non-aliasing fresh output.
+    op_fresh = _probe(lambda self, x: torch.empty_like(x), boundary=False)()
+    y = op_fresh(x.as_subclass(_Subclass))
+    assert not torch._C._is_alias_of(y, x)
