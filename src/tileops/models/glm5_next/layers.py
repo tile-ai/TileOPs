@@ -184,9 +184,11 @@ class KimiDeltaAttention:
         side.fork(step.decode or step.incremental)
         with side.on(0) as ops0:
             g = ops0.gemm(f_a.contiguous(), self.f_b_proj)
-            beta = ops0.sigmoid(b.contiguous())
         with side.on(1) as ops1:
             gate = ops1.gemm(g_a.contiguous(), self.g_b_proj)
+        # Beta on side stream 2, so it does not wait behind the f_b projection on stream 0.
+        with side.on(2) as ops2:
+            beta = ops2.sigmoid(b.contiguous())
         rollback = {}
         if step.incremental:
             mixed = ops.conv_verify(
@@ -206,6 +208,7 @@ class KimiDeltaAttention:
             )
         q, key, v = mixed.split([d, d, d], dim=-1)
         side.join(0)
+        side.join(2)
         o, _ = ops.kda(
             q.view(1, tokens, h, k),
             key.view(1, tokens, h, k),

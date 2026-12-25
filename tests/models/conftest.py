@@ -124,17 +124,19 @@ def check_request_after_another(
             assert torch.equal(actual, expected), f"call at position {start}"
 
 
-def delay_side_streams(monkeypatch) -> None:
+def delay_side_streams(monkeypatch, stream: int | None = None) -> None:
     """Queue a sleep at the head of every side-stream block of the graphs captured from here
-    on, so the current stream, reading a block's result without waiting for it, reads it
-    unfinished. The sleep must outlast, at the fastest clock the test runs at, the longest
-    stretch of current-stream work between a fork and a join of one of the model's blocks."""
+    on, or only of the blocks on side stream *stream*, so the current stream, reading a block's
+    result without waiting for it, reads it unfinished. Delaying one stream alone catches a
+    missing join of that stream even where another stream's join would wait out the same
+    sleep. The sleep must outlast, at the fastest clock the test runs at, the longest stretch
+    of current-stream work between a fork and a join of one of the model's blocks."""
     on = SideStreams.on
 
     @contextlib.contextmanager
     def delayed_on(self, i):
         with on(self, i) as ops:
-            if self._mark is not None:
+            if self._mark is not None and stream in (None, i):
                 torch.cuda._sleep(400_000)
             yield ops
 
