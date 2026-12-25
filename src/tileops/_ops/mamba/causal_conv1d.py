@@ -232,7 +232,9 @@ class CausalConv1dUpdateFwdOp(Op):
 
         Args:
             x: ``(B, D)`` float16 or bfloat16, one token a sequence; ``(Tt, D)``, the
-                sequences packed, with ``query_start_loc``.
+                sequences packed, with ``query_start_loc``. Read in place when its
+                channels are contiguous and its tokens at least ``D`` elements apart,
+                as in a slice of a wider projection. Otherwise the input is copied.
             weight: ``(D, W)``, one filter a channel, in ``x``'s dtype or float32.
             conv_state: ``(B, D, L)``, or ``(P, D, L)`` with ``conv_state_indices``,
                 advanced in place. Slots may be padded. Each slot has contiguous
