@@ -311,8 +311,10 @@ class ResultCheck:
             fresh, inputs, writes
         ):
             return
-        self._check(result, inputs, writes, op)
-        _check_no_alias(self.name, self._fresh(result), (*leaves(inputs), *writes.values()))
+        traced = self._check(result, inputs, writes, op)
+        _check_no_alias(
+            self.name, self._fresh(result), (*leaves(inputs), *writes.values()), traced=traced
+        )
 
     def _accepted(self, result, inputs: tuple, writes: dict) -> tuple | None:
         """The fresh outputs of *result* when each slot holds what the call predicts for it
@@ -398,11 +400,11 @@ class ResultCheck:
             item for item, slot in zip(items, self.slots, strict=True) if slot[1] == self._FRESH
         )
 
-    def _check(self, result, inputs: tuple, writes: dict, op) -> None:
+    def _check(self, result, inputs: tuple, writes: dict, op) -> bool:
         name, slots = self.name, self.slots
         if not slots:
             require(result is None, f"{name}: forward returns a value but declares no output")
-            return
+            return False
         if self.multiple:
             items = tuple(result) if isinstance(result, (tuple, list)) else (result,)
             if len(items) != len(slots):
@@ -412,6 +414,7 @@ class ResultCheck:
         # Storage a fresh output may not share: every tensor passed or held, and each output
         # before it. Gathered at the first fresh output.
         taken = None
+        traced = False
         returned = []
         for item, (slot, kind, source, shape, dtype, contiguous) in zip(items, slots, strict=True):
             if kind == self._ABSENT:
@@ -455,6 +458,7 @@ class ResultCheck:
             elif taken is not None and not traced:
                 extents.append(_extent(item))
             returned.append(item)
+        return traced
 
 
 def _traced(tensors: tuple) -> bool:
@@ -476,9 +480,14 @@ def _bytes(t: torch.Tensor) -> tuple[int, int]:
     return start, start + storage.nbytes()
 
 
+def _no_bytes(t: torch.Tensor) -> bool:
+    """Whether *t* carries no real storage bytes for extent comparison."""
+    return t.is_meta or isinstance(t, FakeTensor) or t.numel() == 0
+
+
 def _extent(t: torch.Tensor | None) -> tuple | None:
     """``(device, first byte, end byte)`` of *t*'s storage, or None when it holds no bytes."""
-    if t is None or t.numel() == 0 or t.is_meta:
+    if t is None or _no_bytes(t):
         return None
     return (t.device, *_bytes(t))
 
@@ -491,23 +500,23 @@ def _overlaps(extent: tuple | None, others: list) -> bool:
     return any(o is not None and o[0] == device and start < o[2] and o[1] < end for o in others)
 
 
-def _check_no_alias(name: str, results: tuple, inputs: tuple) -> None:
-    """Reject aliases of inputs or earlier outputs, including empty tensors.
+def _check_no_alias(name: str, results: tuple, inputs: tuple, *, traced: bool = False) -> None:
+    """Reject aliases of inputs or earlier outputs, including tensors without storage bytes.
 
     Raises:
         RuntimeError: A result aliases an input or another output.
     """
-    taken = [(t, t.numel() == 0) for t in inputs if isinstance(t, torch.Tensor)]
+    taken = [(t, traced or _no_bytes(t)) for t in inputs if isinstance(t, torch.Tensor)]
     for r in results:
         if isinstance(r, torch.Tensor):
-            empty = r.numel() == 0
-            for t, t_empty in taken:
-                # A nonempty pair is the result check's: it compares storage extents.
+            unbacked = traced or _no_bytes(r)
+            for t, t_unbacked in taken:
+                # Real nonempty tensors outside tracing have had their storage extents compared.
                 if r is t or (
-                    (empty or t_empty)
+                    (unbacked or t_unbacked)
                     and (torch._C._is_alias_of(r, t) or torch._C._is_alias_of(t, r))
                 ):
                     raise RuntimeError(
                         f"{name}: an output may not alias an input or another output"
                     )
-            taken.append((r, empty))
+            taken.append((r, unbacked))

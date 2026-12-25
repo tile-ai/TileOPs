@@ -1218,3 +1218,77 @@ def test_a_subclass_is_copied_unless_its_storage_has_no_address():
         x = torch.empty(4)[1:]
         op(x)
     assert received[-1] is x
+
+
+@contextlib.contextmanager
+def _strict_fake_mode():
+    with (
+        unittest.mock.patch.object(
+            torch._functorch.config, "fake_tensor_allow_unsafe_data_ptr_access", False
+        ),
+        FakeTensorMode(),
+    ):
+        yield
+
+
+def test_nonempty_meta_and_fake_view_aliases_are_rejected():
+    """Fresh outputs without storage bytes — nonempty meta tensors and fake tensors — cannot
+    alias an input, an `out` buffer, or an earlier fresh output, on cold or warm calls."""
+    fresh = lambda c: torch.empty_like(c.x)  # noqa: E731
+    two_fresh = lambda c: (torch.empty_like(c.x), torch.empty_like(c.x))  # noqa: E731
+    out_and_fresh = lambda c: (c.out, torch.empty_like(c.x))  # noqa: E731
+    view_cases = {
+        "input view": ({}, fresh, lambda c: c.x.view_as(c.x)),
+        "disjoint storage view of input": ({}, fresh, lambda c: c.x._base[3:]),
+        "alias of earlier fresh output": (
+            {"outputs": _TWO},
+            two_fresh,
+            lambda c: (y := torch.empty_like(c.x), y.view_as(y)),
+        ),
+        "view of out buffer": (
+            {"outputs": {"y": _OUT["y"], "z": _T}},
+            out_and_fresh,
+            lambda c: (c.out, c.out.view_as(c.out)),
+        ),
+    }
+
+    def _reply_single(replies: list):
+        def forward(self, x, *, out=None):
+            return replies.pop(0)(types.SimpleNamespace(op=self, x=x, out=out))
+
+        return forward
+
+    def _run(mode_name, make_storage, ctx):
+        for case_name, (overrides, good, bad) in view_cases.items():
+            with _case(f"{mode_name}, {case_name}"):
+                buffered = any(o.get("buffer") for o in overrides.get("outputs", {}).values())
+                cold_op = _probe(_reply_single([bad]), boundary=False, **overrides)()
+                warm_op = _probe(_reply_single([good, bad]), boundary=False, **overrides)()
+                with ctx():
+                    storage = make_storage()
+                    x = storage[:3]
+                    kwargs = {"out": torch.empty_like(x)} if buffered else {}
+                    with pytest.raises(RuntimeError, match="alias"):
+                        cold_op(x, **kwargs)
+                    warm_op(x, **kwargs)
+                    kept = warm_op.last_call
+                    with pytest.raises(RuntimeError, match="alias"):
+                        warm_op(x, **kwargs)
+                    assert warm_op.last_call is kept
+
+    _run("meta", lambda: torch.empty(6, device="meta"), contextlib.nullcontext)
+    _run("fake", lambda: torch.empty(6), _strict_fake_mode)
+
+
+def test_fake_tensor_outside_fake_mode_does_not_read_data_ptr():
+    """Fresh fake tensors checked outside FakeTensorMode do not read ``data_ptr()``, while a
+    fake view alias is still rejected."""
+    with _strict_fake_mode():
+        x = torch.empty(4)
+        fresh_y = torch.empty(4)
+        alias_y = x.view_as(x)
+    op_ok = _probe(lambda self, x: fresh_y, boundary=False)()
+    assert op_ok(x) is fresh_y
+    op_bad = _probe(lambda self, x: alias_y, boundary=False)()
+    with pytest.raises(RuntimeError, match="alias"):
+        op_bad(x)
