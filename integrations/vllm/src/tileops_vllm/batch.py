@@ -7,24 +7,23 @@ from tileops.models._components.gated_delta_net import GatedDeltaNetState
 from tileops.models._components.step import Step
 from tileops_vllm.cache import GDNCache
 
-__all__ = ["hybrid_step", "write_interleaved_kv"]
+__all__ = ["hybrid_step", "make_kv_writer"]
 
 
-def write_interleaved_kv(k, v, k_cache, v_cache, slots):
-    """Scatter into vLLM's interleaved KV pages. The TileOPs writer needs packed pools."""
-    size = k_cache.shape[1]
-    if k_cache.stride(0) == size * k_cache.stride(1):
-        for cache, rows in ((k_cache, k), (v_cache, v)):
-            cache.view(-1, *cache.shape[2:]).index_copy_(0, slots, rows)
-    else:
-        # A logical slot excludes padding between pages.
-        page, offset = slots // size, slots % size
-        k_cache[page, offset] = k
-        v_cache[page, offset] = v
+def make_kv_writer(device):
+    """Use vLLM's BF16 scatter, which skips padding slots even during graph capture."""
+    scale = torch.ones(1, dtype=torch.float32, device=device)
+
+    def write(k, v, k_cache, v_cache, slots):
+        from vllm.v1.attention.backends.fa_utils import reshape_and_cache_flash
+
+        reshape_and_cache_flash(k, v, k_cache, v_cache, slots, "auto", scale, scale)
+
+    return write
 
 
 def hybrid_step(ctx, positions, layers, cos_sin):
-    """Use the actual block table and one GDN state view per layer."""
+    """Use full GDN pools for decode and active-slot views for eager prefill."""
     metadata = ctx.attn_metadata
     full_name = next(name for name, layer in layers.items() if not isinstance(layer, GDNCache))
     full = metadata[full_name]
@@ -42,15 +41,28 @@ def hybrid_step(ctx, positions, layers, cos_sin):
         for name, layer in layers.items()
         if isinstance(layer, GDNCache) and name in metadata
     }
-    indices = [m.non_spec_state_indices_tensor[0] for m in groups.values()]
-    first, kv_slot, *slots = torch.stack(
-        [positions[0, 0], ctx.slot_mapping[full_name][0], *indices]
-    ).tolist()
-    # vLLM uses only padding slots for dummy warmup, and can omit GDN metadata.
-    if kv_slot == -1:
+    if not groups:
+        # Dummy warmup can omit all GDN metadata.
         return None
-    group_slots = dict(zip(groups, slots, strict=True))
-    zero = torch.zeros(1, device=positions.device, dtype=torch.int32)
+    # TileOPs uses single-token kernels for a one-token prompt, but vLLM
+    # schedules that first chunk as eager prefill so we can reset its slot.
+    use_pool = step.decode and all(m.num_prefills == 0 for m in groups.values())
+    if use_pool:
+        # Keep the slot on device even when capturing with a padding token.
+        valid = ctx.slot_mapping[full_name][:1] >= 0
+        group_slots = {
+            key: torch.where(valid, meta.non_spec_state_indices_tensor[:1], -1)
+            for key, meta in groups.items()
+        }
+    else:
+        indices = [m.non_spec_state_indices_tensor[0] for m in groups.values()]
+        first, kv_slot, *slots = torch.stack(
+            [positions[0, 0], ctx.slot_mapping[full_name][0], *indices]
+        ).tolist()
+        if kv_slot == -1:
+            return None
+        group_slots = dict(zip(groups, slots, strict=True))
+        zero = torch.zeros(1, device=positions.device, dtype=torch.int32)
     continues = positions[0, :1] > 0
     states = []
     for name, layer in layers.items():
@@ -58,6 +70,9 @@ def hybrid_step(ctx, positions, layers, cos_sin):
         if isinstance(layer, GDNCache):
             slot = group_slots[id(meta)]
             conv, state = layer.kv_cache
+            if use_pool:
+                states.append(GatedDeltaNetState(conv, state, slot, continues))
+                continue
             if not 0 <= slot < len(conv):
                 raise ValueError("Invalid GDN slot")
             conv, state = conv[slot : slot + 1], state[slot : slot + 1]

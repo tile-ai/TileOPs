@@ -1,4 +1,4 @@
-"""Test cache addressing on CPU, including padded state pools and slot reuse."""
+"""Check cache addressing, slot reuse and CUDA graph replay."""
 
 from types import SimpleNamespace
 
@@ -33,13 +33,16 @@ def _positions(first, tokens):
 
 
 def _ctx(first, tokens):
+    num_prefills = int(first == 0 or tokens > 1)
     return SimpleNamespace(
         attn_metadata={
             "a": SimpleNamespace(
-                non_spec_state_indices_tensor=torch.tensor([2], dtype=torch.int32)
+                num_prefills=num_prefills,
+                non_spec_state_indices_tensor=torch.tensor([2], dtype=torch.int32),
             ),
             "b": SimpleNamespace(
-                non_spec_state_indices_tensor=torch.tensor([1], dtype=torch.int32)
+                num_prefills=num_prefills,
+                non_spec_state_indices_tensor=torch.tensor([1], dtype=torch.int32),
             ),
             "c": SimpleNamespace(
                 block_table=torch.tensor([[3, 1]], dtype=torch.int32),
@@ -51,8 +54,8 @@ def _ctx(first, tokens):
     )
 
 
-@pytest.mark.parametrize("first, tokens", [(0, 3), (0, 1), (2, 2), (3, 1)])
-def test_step_binds_only_the_active_slot(pools, first, tokens):
+@pytest.mark.parametrize("first, tokens", [(0, 1), (0, 3), (2, 2)])
+def test_prefill_binds_only_the_active_slot(pools, first, tokens):
     layers, pages = pools
     ctx = _ctx(first, tokens)
     pos = _positions(first, tokens)
@@ -75,21 +78,68 @@ def test_step_binds_only_the_active_slot(pools, first, tokens):
         assert (ssm[0] == 9).all() and (conv[0] == 7).all()
     assert c.block_table is ctx.attn_metadata["c"].block_table
     assert c.kv_slots is ctx.slot_mapping["c"]
-    k = torch.arange(tokens * 6, dtype=torch.bfloat16).reshape(tokens, 2, 3)
-    batch.write_interleaved_kv(k, k + 10, c.k_cache, c.v_cache, c.kv_slots)
-    expected = torch.zeros_like(pages)
-    for row, slot in enumerate(c.kv_slots.tolist()):
-        expected[slot // 2, slot % 2, :, :3] = k[row]
-        expected[slot // 2, slot % 2, :, 3:] = k[row] + 10
-    torch.testing.assert_close(pages, expected)
+    assert c.k_cache.data_ptr() == pages.data_ptr()
+    assert c.v_cache.data_ptr() == pages[..., 3:].data_ptr()
 
 
-def test_invalid_slot_is_refused(pools):
+@pytest.mark.parametrize("padding", [False, True])
+def test_decode_keeps_device_indices_and_full_pools(pools, monkeypatch, padding):
     layers, _ = pools
-    ctx = _ctx(0, 1)
+    ctx = _ctx(1, 1)
+    if padding:
+        ctx.slot_mapping["c"].fill_(-1)
+    with monkeypatch.context() as guard:
+        guard.setattr(torch.Tensor, "tolist", lambda *args: pytest.fail("host read"))
+        step, (a, b, _) = batch.hybrid_step(ctx, _positions(1, 1), layers, torch.empty(0))
+    assert step.decode
+    for name, state, slot in (("a", a, 2), ("b", b, 1)):
+        conv, ssm = layers[name].kv_cache
+        assert state.conv_state is conv and state.state is ssm
+        assert state.state_slots.tolist() == [-1 if padding else slot]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
+def test_graph_replay_tracks_decode_slots_without_reset(pools):
+    layers, _ = pools
+    layer = layers["a"]
+    backing = [
+        torch.full((4, 8, 3), 7, dtype=torch.bfloat16, device="cuda"),
+        torch.full((4, 4, 2, 2), 9, dtype=torch.float32, device="cuda"),
+    ]
+    layer.kv_cache = (backing[0][:, :4], backing[1][:, :2])
+    layers.pop("b")
+    ctx = _ctx(1, 1)
+    slot = ctx.attn_metadata["a"].non_spec_state_indices_tensor.cuda()
+    ctx.attn_metadata["a"].non_spec_state_indices_tensor = slot
+    kv_slot = torch.full((1,), -1, dtype=torch.int64, device="cuda")
+    ctx.slot_mapping["c"] = kv_slot
+    cos_sin = torch.empty(0, device="cuda")
+    positions = torch.zeros((3, 1), dtype=torch.int64, device="cuda")
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        batch.hybrid_step(ctx, positions, layers, cos_sin)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            _, (gdn, _) = batch.hybrid_step(ctx, positions, layers, cos_sin)
+        for kv, index, position in [(-1, 1, 0), (6, 1, 5), (7, 3, 3), (2, 2, 1)]:
+            kv_slot.fill_(kv)
+            slot.fill_(index)
+            positions.fill_(position)
+            graph.replay()
+            assert gdn.state_slots.item() == (-1 if kv < 0 else index)
+            assert gdn.has_initial_state.item() == (position > 0)
+            assert (backing[0] == 7).all()
+            assert (backing[1] == 9).all()
+    stream.synchronize()
+
+
+def test_invalid_prefill_slot_is_refused(pools):
+    layers, _ = pools
+    ctx = _ctx(0, 2)
     ctx.attn_metadata["a"].non_spec_state_indices_tensor.fill_(-1)
     with pytest.raises(ValueError, match="slot"):
-        batch.hybrid_step(ctx, _positions(0, 1), layers, torch.empty(0))
+        batch.hybrid_step(ctx, _positions(0, 2), layers, torch.empty(0))
 
 
 def test_head_major_kv_cache_is_refused(pools):
@@ -97,7 +147,7 @@ def test_head_major_kv_cache_is_refused(pools):
     # LBHNC packs [pages, heads, page_size, 2 * head_dim] in head-major order.
     layers["c"].kv_cache = layers["c"].kv_cache.contiguous()
     with pytest.raises(ValueError, match="Expected BF16 FlashAttention LBNHC cache"):
-        batch.hybrid_step(_ctx(0, 1), _positions(0, 1), layers, torch.empty(0))
+        batch.hybrid_step(_ctx(0, 2), _positions(0, 2), layers, torch.empty(0))
 
 
 def test_warmup_has_no_writable_slots(pools):
@@ -110,14 +160,39 @@ def test_warmup_has_no_writable_slots(pools):
     assert not pages.count_nonzero()
 
 
+def test_padded_prefill_preserves_gdn_state(pools):
+    layers, pages = pools
+    ctx = _ctx(0, 2)
+    ctx.slot_mapping["c"].fill_(-1)
+
+    assert batch.hybrid_step(ctx, _positions(0, 2), layers, torch.empty(0)) is None
+    for name in ("a", "b"):
+        conv, ssm = layers[name].kv_cache
+        assert (conv == 7).all()
+        assert (ssm == 9).all()
+    assert not pages.count_nonzero()
+
+
 def test_page_padding_is_not_a_token(pools):
     layers, _ = pools
     storage = torch.full((4, 3, 2, 6), -1, dtype=torch.bfloat16)
     layers["c"].kv_cache = storage[:, :2].transpose(1, 2)
     _, (_, _, attn) = batch.hybrid_step(_ctx(0, 3), _positions(0, 3), layers, torch.empty(0))
-    k = torch.arange(18, dtype=torch.bfloat16).view(3, 2, 3)
-    batch.write_interleaved_kv(k, k + 20, attn.k_cache, attn.v_cache, attn.kv_slots)
     assert attn.k_cache.data_ptr() == storage.data_ptr()
-    assert (storage[:, 2] == -1).all()
-    torch.testing.assert_close(storage[3, :2, :, :3], k[:2])
-    torch.testing.assert_close(storage[1, 0, :, 3:], k[2] + 20)
+    assert attn.k_cache.stride(0) == storage.stride(0)
+    assert attn.v_cache.stride(0) == storage.stride(0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires FlashAttention scatter")
+def test_writer_skips_padding_slots_and_page_gaps():
+    # Keep a guard page before the cache to catch a write through slot -1.
+    storage = torch.full((5, 17, 4, 512), -1, device="cuda", dtype=torch.bfloat16)
+    k_cache, v_cache = storage[1:, :16].chunk(2, dim=-1)
+    slots = torch.tensor([48, -1, 17], device="cuda", dtype=torch.int64)
+    k = storage.new_full((3, 4, 256), 3)
+    v = torch.full_like(k, 5)
+    expected = storage.clone()
+    expected[4, 0, :, :256], expected[4, 0, :, 256:] = k[0], v[0]
+    expected[2, 1, :, :256], expected[2, 1, :, 256:] = k[2], v[2]
+    batch.make_kv_writer(k.device)(k, v, k_cache, v_cache, slots)
+    torch.testing.assert_close(storage, expected, rtol=0, atol=0)

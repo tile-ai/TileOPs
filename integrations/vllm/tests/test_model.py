@@ -7,7 +7,6 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from tileops_vllm.batch import write_interleaved_kv
 from tileops_vllm.models import qwen3_8
 from tileops_vllm.models.qwen3_8 import TileOpsQwen3_8ForCausalLM
 
@@ -41,6 +40,7 @@ def config(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text(json.dumps(text))
 
     def decoder(config, **kwargs):
+        assert kwargs["cuda_graph"] is False
         return SimpleNamespace(
             config=config,
             _ops=SimpleNamespace(),
@@ -69,7 +69,6 @@ def config(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "part, field, value, match",
     [
-        ("model_config", "enforce_eager", False, "enforce_eager"),
         ("scheduler_config", "max_num_seqs", 2, "max_num_seqs"),
         ("model_config", "dtype", torch.float16, "BF16"),
         ("model_config", "enable_prompt_embeds", True, "text tokens"),
@@ -79,6 +78,16 @@ def config(tmp_path, monkeypatch):
 def test_unsupported_settings(config, part, field, value, match):
     setattr(getattr(config, part), field, value)
     with pytest.raises(ValueError, match=match):
+        TileOpsQwen3_8ForCausalLM(vllm_config=config)
+
+
+@pytest.mark.parametrize("mode,graph", [(1, "FULL_DECODE_ONLY"), (0, "FULL"), (0, "NONE")])
+def test_unsupported_graph_modes(config, mode, graph):
+    config.model_config.enforce_eager = False
+    config.compilation_config = SimpleNamespace(
+        mode=mode, cudagraph_mode=qwen3_8.CUDAGraphMode[graph]
+    )
+    with pytest.raises(ValueError, match="FULL_DECODE_ONLY"):
         TileOpsQwen3_8ForCausalLM(vllm_config=config)
 
 
@@ -121,9 +130,16 @@ def test_forward_requires_token_ids(model, name):
         model(torch.tensor([1]), torch.zeros(3, 1), **{name: torch.empty(0)})
 
 
-def test_serving_uses_interleaved_writer_decoder_and_lm_head(model, monkeypatch):
+@pytest.mark.parametrize("eager", [True, False])
+def test_serving_uses_interleaved_writer_decoder_and_lm_head(config, monkeypatch, eager):
+    config.model_config.enforce_eager = eager
+    config.compilation_config = SimpleNamespace(
+        mode=qwen3_8.CompilationMode.NONE,
+        cudagraph_mode=qwen3_8.CUDAGraphMode.FULL_DECODE_ONLY,
+    )
+    model = TileOpsQwen3_8ForCausalLM(vllm_config=config)
     decoder = model._model
-    assert decoder._ops.kv_write is write_interleaved_kv
+    assert callable(decoder._ops.kv_write)
     ctx = SimpleNamespace(attn_metadata={"attn": object()})
     step, states = object(), [object()]
     hybrid_step = Mock(return_value=(step, states))
@@ -156,7 +172,7 @@ def test_multimodal_features_are_refused(model):
 def test_warmup_returns_zero_hidden_states(model, monkeypatch, metadata):
     ctx = SimpleNamespace(attn_metadata=metadata)
     monkeypatch.setattr(qwen3_8, "get_forward_context", lambda: ctx)
-    monkeypatch.setattr(qwen3_8, "hybrid_step", lambda *args: None)
+    monkeypatch.setattr(qwen3_8, "hybrid_step", lambda *args, **kwargs: None)
     positions, delta = model.get_mrope_input_positions([1, 2], [])
     assert delta == 0
     torch.testing.assert_close(positions, torch.arange(2).expand(3, -1))
