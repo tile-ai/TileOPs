@@ -13,6 +13,7 @@ __all__ = [
     "make_online_softmax_with_mask_guard",
     "make_rescale",
     "make_sink_scale",
+    "make_store_lse",
     "make_ws_lazy_max",
     "make_ws_online_softmax",
 ]
@@ -86,6 +87,26 @@ def make_dense_sink_scale(scale, block_rows, head_of=None):
                 factors[i] = 1.0
 
     return sink_scale
+
+
+def make_store_lse(scale, block_rows):
+    """A macro writing the natural-log log-sum-exp of a finished online softmax.
+
+    Row ``i`` goes to ``Lse[batch, head, row0 + i]`` where that is below ``num_rows``; a row
+    that saw no key gets ``-inf``. ``scale`` converts the running maximum to base-2 logits.
+    """
+
+    @T.macro
+    def store_lse(Lse, logsum, scores_max, batch, head, row0, num_rows):
+        for i in T.Parallel(block_rows):
+            if row0 + i < num_rows:
+                Lse[batch, head, row0 + i] = T.if_then_else(
+                    logsum[i] > 0,
+                    T.log(logsum[i]) + scores_max[i] * T.cast(scale / LOG2E, "float32"),
+                    -T.infinity("float32"),
+                )
+
+    return store_lse
 
 
 def make_online_softmax(scale, accum_dtype, block_rows, block_cols):
