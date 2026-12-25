@@ -88,7 +88,8 @@ class ModelOps:
         )
         # For a prefill with short windows. The attention skips the 64-key blocks past a row's
         # last live entry and takes its blocks in pairs: a tail on a 128-entry boundary lets it
-        # skip the fills, and in a pair of its own sums as it would after every entry.
+        # skip the fills, and in a pair of its own sums as it would after every entry. A decode
+        # row gains nothing from it and keeps the appended tail.
         self.index_topk_prefill = TopKSelectFwdOp(
             cfg.index_topk // cfg.index_kpool,
             fill_value=-1,

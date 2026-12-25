@@ -1057,9 +1057,9 @@ def test_regressions_output_holds_the_regressed_rows_only_with_history(tmp_path)
     ]
 
 
-def _coverage(tmp_path):
+def _coverage(tmp_path, xml=_COVERAGE_XML):
     path = tmp_path / "coverage.xml"
-    path.write_text(_COVERAGE_XML)
+    path.write_text(xml)
     return parse_coverage_xml(str(path))
 
 
@@ -1093,3 +1093,8 @@ def test_coverage_report_renders_private_directory_signals(tmp_path):
     assert "Everything outside `_kernels/` accounts for 8 untested lines" in coverage_section
     untested_section = md[md.index("Untested pure Python") :]
     assert "`_kernels/dead.py`" not in untested_section
+
+    # Every `_perf/` file under the 20 lines judged: the row names no worst file.
+    short = _COVERAGE_XML.replace(_line_entries(15, 20), _line_entries(0, 2))
+    md = _report(coverage=_coverage(tmp_path, short))
+    assert "| **Untested roofline math** | 2 lines in `_perf/` |" in md
