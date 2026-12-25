@@ -642,6 +642,12 @@ def _bmm_fp8_transpose_kernel(batch: int, rows: int, cols: int, dtype: str) -> C
     return _bmm_fp8_transpose_func
 
 
+# A batch of at most this many rows is a batch of GEMVs: its time is the read of ``b``, which
+# a 16-row tile streams in more blocks than the persistent one, and with a deeper ring on two
+# warps than the 64-row tile.
+_SMALL_M = 16
+
+
 def _bmm_entry(cls: type, call: BMMCall) -> Entry:
     """The entry for a kernel built from the call; the device index is in the identity."""
     identity = (call.batch, call.m, call.n, call.k, call.dtype, call.device_index)
@@ -691,8 +697,18 @@ class BMMKernel(Kernel, BMMFwdInterface):
         ):
             # Builds the two-panel program: both 64-wide K panels load before the first MMA.
             return {"block_m": 16, "block_n": 64, "block_k": 64, "num_stages": 2, "threads": 64}
-        # 64x64x64, stages=2, one warpgroup: the tile the manifest shapes share.
         block_k = 64 if self.k % 64 == 0 else (32 if self.k % 32 == 0 else 16)
+        if self.build_target.arch == 90 and self.m <= _SMALL_M:
+            # One row tile for two warps, and a ring of 4 K steps to keep b's reads in flight;
+            # the tile sums each product in the order the 64-row tile does.
+            return {
+                "block_m": _SMALL_M,
+                "block_n": 64,
+                "block_k": block_k,
+                "num_stages": 4,
+                "threads": 64,
+            }
+        # 64x64x64, stages=2, one warpgroup: the tile the manifest shapes share.
         return {
             "block_m": 64,
             "block_n": 64,
@@ -715,7 +731,7 @@ class BMMKernel(Kernel, BMMFwdInterface):
         ]
         default = self.default_config
         if default["threads"] == 64:
-            # The two-panel program, which the grid above does not reach.
+            # The two-panel program or the small-M tile, which the grid above does not reach.
             configs.append(default)
         return [c for c in configs if self.k % c["block_k"] == 0]
 
@@ -774,6 +790,8 @@ class BMMPersistentKernel(TemplateKernel, BMMFwdInterface):
             return f"requires n and k multiples of {step}, got n={call.n}, k={call.k}"
         if cls._tiles(band, call.batch, call.m, call.n) * band.min_wave_denom <= call.sm_count:
             return "does not fill a persistent wave"
+        if call.m <= _SMALL_M and BMMKernel._k_refusal(call.k) is None:
+            return f"leaves a batch of at most {_SMALL_M} rows to BMMKernel's {_SMALL_M}-row tile"
         return None
 
     @staticmethod

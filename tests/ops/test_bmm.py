@@ -12,7 +12,7 @@ from tests.ops.gemm_template_helpers import (
 from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm import BMMCall, BMMW8A16Call
-from tileops._kernels.gemm.bmm import BMMPingPongKernel
+from tileops._kernels.gemm.bmm import BMMKernel, BMMPingPongKernel
 from tileops._kernels.gemm.w8a16 import _ring_config, _tile_config
 from tileops.backend import OpNotAvailableError
 from tileops.gemm import BMMFP8FwdOp, BMMFwdOp, BMMW8A16FwdOp
@@ -214,6 +214,65 @@ def test_bmm_pingpong_calibrated_band(batch: int, m: int, n: int, k: int, key: s
     assert BMMFwdOp().key_for("bmm", call) == key
 
 
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "m, k, key",
+    [
+        pytest.param(16, 256, "bmm", id="sixteen-rows"),
+        pytest.param(17, 256, "bmm_persistent", id="seventeen-rows"),
+        # BMMKernel refuses a K that is not a multiple of 16, so the persistent tile keeps it.
+        pytest.param(1, 264, "bmm_persistent", id="one-row-k-of-8"),
+    ],
+)
+def test_bmm_leaves_at_most_16_rows_to_the_general_kernel(m: int, k: int, key: str) -> None:
+    """The persistent tile refuses a batch of at most 16 rows that BMMKernel can take, which
+    the H200 calibration otherwise sends it at GLM-5.3-Flash's w_uk decode shape; at 17 rows
+    it takes the shape again."""
+    call = BMMCall(
+        batch=64,
+        m=m,
+        n=512,
+        k=k,
+        dtype=torch.bfloat16,
+        arch=90,
+        sm_count=132,
+        calibration="h200",
+        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
+        device=torch.device("cuda", 0),  # lint: device-literal allow: facts are stated
+    )
+    assert BMMFwdOp().key_for("bmm", call) == key
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "m, k, config",
+    [
+        pytest.param(17, 512, (64, 64, 2, 128), marks=pytest.mark.smoke, id="seventeen-rows"),
+        pytest.param(16, 512, (16, 64, 4, 64), marks=pytest.mark.full, id="sixteen-rows"),
+        pytest.param(16, 528, (16, 16, 4, 64), marks=pytest.mark.full, id="sixteen-rows-k-of-16"),
+        # At 16 rows and K 128 this config builds the two-panel program.
+        pytest.param(
+            16, 128, (16, 64, 4, 64), marks=pytest.mark.full, id="sixteen-rows-two-panels"
+        ),
+    ],
+)
+def test_bmm_general_kernel_defaults_to_16_rows_at_most_16_rows(
+    m: int, k: int, config: tuple[int, int, int, int]
+) -> None:
+    """On SM90 the general kernel's untuned config for a batch of at most 16 rows is a 16-row
+    tile on two warps with a ring of four K steps, whose product meets the reference; from 17
+    rows it is the 64-row tile."""
+    workload = BMMWorkload(64, m, 256, k, torch.bfloat16)
+    op = BMMFwdOp()
+    check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert isinstance(kernel, BMMKernel)
+    cfg = kernel.config
+    assert (cfg["block_m"], cfg["block_k"], cfg["num_stages"], cfg["threads"]) == config
+    assert cfg["block_n"] == 64
+
+
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
@@ -341,6 +400,8 @@ def test_bmm_pingpong_tunes_to_one_staging_buffer(monkeypatch, tune: bool) -> No
         pytest.param(
             False, 16, 512, 512, 1280, "bmm_persistent", marks=pytest.mark.smoke, id="persistent"
         ),
+        # GLM-5.3-Flash's DSA decode product q by w_uk, one row a head.
+        pytest.param(False, 64, 1, 512, 256, "bmm", marks=pytest.mark.smoke, id="glm-w-uk-decode"),
         pytest.param(True, 4, 128, 128, 128, "bmm", marks=pytest.mark.full, id="two-panels-tuned"),
         pytest.param(False, 8, 64, 1024, 4096, "bmm", marks=pytest.mark.full, id="one-m-tile"),
         pytest.param(
@@ -417,8 +478,8 @@ def test_bmm_takes_operands_of_any_strides(batch: int, m: int, n: int, k: int):
     ],
 )
 def test_bmm_graph_replay(batch: int, m: int, n: int, k: int) -> None:
-    """A one-batch product on ``BMMKernel``'s 64x64x64 tiles: whole tiles over two K steps, a
-    last N tile of 8 columns, and one row of an M tile over one K step."""
+    """A one-batch product on ``BMMKernel``: its 64x64x64 tiles over two K steps, a last N
+    tile of 8 columns, and, on SM90, its 16-row tile over one row and one K step."""
     check_replay(BMMWorkload(batch, m, n, k, torch.bfloat16), BMMFwdOp())
 
 
@@ -436,8 +497,8 @@ def test_bmm_graph_replay_into_batch_strided_views(batch: int, m: int, n: int, k
     """A replay reading ``a`` and writing ``out`` as batch-strided views, the views
     DeepSeek-V4-Flash's grouped output projection passes on calls of more than 64 tokens:
     ``a`` the group-major view of the attention output, ``out`` that of the token-major buffer
-    ``wo_b`` reads. The cases reach ``BMMKernel``'s two-panel program, its 64x64x64 tiles over
-    one row of an M tile, and ``BMMPersistentKernel``."""
+    ``wo_b`` reads. The cases reach ``BMMKernel``'s two-panel program, its 16-row tile over one
+    row on SM90, and ``BMMPersistentKernel``."""
     workload = BMMBatchStridedWorkload(batch, m, n, k, torch.bfloat16)
     op = BMMFwdOp()
     a, b = workload.gen_inputs()
