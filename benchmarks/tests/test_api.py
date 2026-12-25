@@ -253,6 +253,14 @@ def test_an_in_place_implementation_runs_on_private_inputs_reset_every_round(tim
     torch.testing.assert_close(case.inputs[0], torch.ones(4))
 
 
+def test_gdn_padded_decode_row_has_a_52_head_slot_stride(monkeypatch):
+    monkeypatch.setattr("workloads.workload_base.run_device", lambda: "cpu")
+    [case] = [c for c in bench.cases("GDNFwdOp") if c.id == "qwen3.6-27b-dec-padded-bfloat16"]
+    pool = case.inputs[5]
+    assert pool.shape[1:] == (48, 128, 128)
+    assert pool.stride(0) == 52 * 128 * 128
+
+
 def test_private_state_pools_preserve_slot_padding_on_reset():
     pool = torch.ones(4, 52)[:, :48]
     impl = private_inputs(lambda x: x.zero_(), (pool,), 0)
