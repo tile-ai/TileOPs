@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import tilelang
 import tilelang.language as T
@@ -16,6 +17,7 @@ from tileops._kernels.attention.online_softmax import (
     make_add_partial_sums,
     make_apply_softcap,
     make_dense_sink_scale,
+    make_store_lse,
 )
 from tileops._kernels.build_target import chain_cuda_postproc, target_cache
 from tileops._kernels.constants import (
@@ -93,8 +95,22 @@ def _anchor_value_waits(code: str) -> str:
 chain_cuda_postproc(_anchor_value_waits)
 
 
+# Key rows of a tile in every persistent program: one key step.
+KEY_TILE_ROWS = 128
+
+# The operators :func:`_persistent_tiles` takes from TileLang, over CPU integer tensors and ints.
+_HOST_OPS = SimpleNamespace(
+    ceildiv=lambda a, b: -(-a // b),
+    if_then_else=lambda cond, a, b: torch.where(torch.as_tensor(cond, device="cpu"), a, b),
+    min=lambda a, b: torch.minimum(
+        torch.as_tensor(a, device="cpu"), torch.as_tensor(b, device="cpu")
+    ),
+    cast=lambda x, dtype: x.to(getattr(torch, dtype)),
+)
+
+
 def _persistent_tiles(
-    B, H, block_M, block_N, is_causal, num_ctas, seq_len_q, seq_len_kv, rank_group
+    B, H, block_M, block_N, is_causal, num_ctas, seq_len_q, seq_len_kv, rank_group, ops=T
 ):
     """The tile schedule of the persistent programs: ``(tiles_of_cta, tile_of, tile_coords)``.
 
@@ -102,19 +118,20 @@ def _persistent_tiles(
     each CTA pairs a long causal tile with a short one, and the last, partial round fills from
     the low CTAs on even rounds, the high on odd. ``tile_coords`` maps a tile to its head,
     batch, first query row and key steps.
+    ``ops`` supplies the operators: TileLang's in a program, ``_HOST_OPS`` on the host.
     """
     half = 64
 
     def tiles_of_cta(cta, num_tiles):
         full_rounds = num_tiles // num_ctas
         partial = num_tiles % num_ctas
-        in_partial = T.if_then_else(
+        in_partial = ops.if_then_else(
             full_rounds % 2 == 0, cta < partial, num_ctas - 1 - cta < partial
         )
-        return full_rounds + T.cast(in_partial, "int32")
+        return full_rounds + ops.cast(in_partial, "int32")
 
     def tile_of(it, cta):
-        return it * num_ctas + T.if_then_else(it % 2 == 0, cta, num_ctas - 1 - cta)
+        return it * num_ctas + ops.if_then_else(it % 2 == 0, cta, num_ctas - 1 - cta)
 
     def tile_coords(tile_id, num_q_tiles, causal_offset):
         """Heads vary fastest, then batches; a causal call takes its longest query blocks
@@ -128,10 +145,10 @@ def _persistent_tiles(
         else:
             grouped = num_q_tiles // rank_group * rank_group * (B * H)
             rest = tile_id - grouped
-            head = T.if_then_else(
+            head = ops.if_then_else(
                 tile_id < grouped, tile_id % (rank_group * B * H) // rank_group, rest % (B * H)
             )
-            rank = T.if_then_else(
+            rank = ops.if_then_else(
                 tile_id < grouped,
                 tile_id // (rank_group * B * H) * rank_group + tile_id % rank_group,
                 num_q_tiles // rank_group * rank_group + rest // (B * H),
@@ -143,13 +160,13 @@ def _persistent_tiles(
         # partial tile is the shortest one. Its groups before row 0 load zeros through TMA
         # and store nothing; a group never straddles row 0.
         if is_causal:
-            q0 = T.ceildiv(seq_len_q, half) * half - (num_q_tiles - bx) * block_M
-            eff = T.min(
-                T.ceildiv(seq_len_kv, block_N), T.ceildiv(q0 + block_M + causal_offset, block_N)
+            q0 = ops.ceildiv(seq_len_q, half) * half - (num_q_tiles - bx) * block_M
+            eff = ops.min(
+                ops.ceildiv(seq_len_kv, block_N), ops.ceildiv(q0 + block_M + causal_offset, block_N)
             )
         else:
             q0 = bx * block_M
-            eff = T.ceildiv(seq_len_kv, block_N)
+            eff = ops.ceildiv(seq_len_kv, block_N)
         return by, bz, q0, eff
 
     return tiles_of_cta, tile_of, tile_coords
@@ -174,18 +191,20 @@ def _gqa_dense_ws_persistent_kernel(
     block_M=128,
     num_ctas=132,
     has_sinks=False,
+    with_lse=False,
 ):
     """Build the persistent Dense WS program: one CTA an SM walks its share of the query tiles.
 
     ``block_M`` rows split into 64-row consumer warpgroups, two or three, beside one producer
-    warpgroup.
+    warpgroup. With ``with_lse`` the program also writes each query row's natural-log
+    log-sum-exp into ``Lse``, ``[B, H, seq_len_q]``.
     """
     score_scale = (1.0 / D) ** 0.5 if sm_scale is None else sm_scale
     use_softcap = softcap > 0.0
     scale = LOG2E if use_softcap else score_scale * LOG2E
     groups = H // Hkv
     accum = "float"
-    block_N = 128
+    block_N = KEY_TILE_ROWS
     nsK = nsV = 2
     half = 64
     num_consumers = block_M // half
@@ -201,12 +220,14 @@ def _gqa_dense_ws_persistent_kernel(
 
     sink_scale = make_dense_sink_scale(scale, half)
     # Three consumers take the row sums from an N=8 product of the probabilities with ones,
-    # issued beside the value product. Two consumers keep per-thread partial sums: the
-    # ones do not fit beside their rings, and the extra register-operand product lengthens
-    # their issue turn more than the sums it saves.
-    use_ones = num_consumers == 3
+    # issued beside the value product. The log-sum-exp needs FP32 sums, which that product of
+    # 16-bit probabilities does not give, so it keeps per-thread partial sums. So do two
+    # consumers: the ones do not fit beside their rings, and the extra register-operand product
+    # lengthens their issue turn more than the sums it saves.
+    use_ones = num_consumers == 3 and not with_lse
     sum_cols = 8  # columns of the ones operand: the narrowest WGMMA N
     apply_softcap = make_apply_softcap(score_scale, softcap, accum, half, block_N)
+    store_lse = make_store_lse(scale, half)
 
     tiles_of_cta_count, zigzag, tile_coords = _persistent_tiles(
         B, H, block_M, block_N, is_causal, num_ctas, seq_len_q, seq_len_kv, 1
@@ -308,6 +329,7 @@ def _gqa_dense_ws_persistent_kernel(
         vready,
         vfree,
         Sinks,
+        Lse,
         meta,
         ones,
         anchor,
@@ -479,6 +501,8 @@ def _gqa_dense_ws_persistent_kernel(
             T.fence_proxy_async()
             T.sync_threads(num_consumers + 1 + wg, 128)
             if q0 + r0 >= 0:
+                if with_lse:
+                    store_lse(Lse, logsum, sm, batch, head, q0 + r0, seq_len_q)
                 T.copy(Os[wg, :, :], O[batch, q0 + r0 : q0 + r0 + half, head, :])
             g += eff
 
@@ -489,6 +513,7 @@ def _gqa_dense_ws_persistent_kernel(
         V: T.Tensor([B, seq_len_kv, Hkv, D], dtype),
         O: T.Tensor([B, seq_len_q, H, D], dtype),
         Sinks=None,
+        Lse=None,
     ):
         num_q_tiles = T.ceildiv(seq_len_q, block_M)
         num_tiles = num_q_tiles * H * B
@@ -587,6 +612,7 @@ def _gqa_dense_ws_persistent_kernel(
                 vready,
                 vfree,
                 Sinks,
+                Lse,
                 meta,
                 ones,
                 anchor,
@@ -614,6 +640,20 @@ def _gqa_dense_ws_persistent_kernel(
             attention(Q, K, V, O, Sinks)
 
         return with_sinks
+
+    if with_lse:
+
+        @T.prim_func
+        def main_with_lse(
+            Q: T.Tensor([B, seq_len_q, H, D], dtype),
+            K: T.Tensor([B, seq_len_kv, Hkv, D], dtype),
+            V: T.Tensor([B, seq_len_kv, Hkv, D], dtype),
+            O: T.Tensor([B, seq_len_q, H, D], dtype),
+            Lse: T.Tensor([B, H, seq_len_q], accum),
+        ):
+            attention(Q, K, V, O, Lse=Lse)
+
+        return main_with_lse
 
     @T.prim_func
     def main(
@@ -662,7 +702,7 @@ def _gqa_dense_persistent_d128_kernel(
     the lower 64 keys only.
     """
     assert D == 128
-    block_M = block_N = 128
+    block_M, block_N = 128, KEY_TILE_ROWS
     half = 64
     groups = H // Hkv
     score_scale = (1.0 / D) ** 0.5 if sm_scale is None else sm_scale
@@ -1671,44 +1711,80 @@ class GQADensePersistentWSKernel(GQADenseWSKernel):
     _program = staticmethod(_gqa_dense_ws_persistent_kernel)
 
     @staticmethod
-    def _block_m(dim: int) -> int:
-        """Query rows a tile: three 64-row consumers at D64, where the 160-register consumer
-        budget still holds a 64x128 score tile, else two."""
-        return 192 if dim == 64 else 128
+    def _tile_rows(dim: int) -> tuple[int, ...]:
+        """Query rows a tile may take, shortest first: 64 a consumer, for two consumers, and at
+        D64, where the 160-register consumer budget still holds a 64x128 score tile, three."""
+        return (128, 192) if dim == 64 else (128,)
+
+    @staticmethod
+    def _key_steps(call: AttentionCall, block_m: int, cta: torch.Tensor) -> torch.Tensor:
+        """Key steps each of the CTAs ``cta`` walks in tiles of ``block_m`` query rows, a row a
+        round, 0 where it has no tile."""
+        tiles_of_cta, tile_of, tile_coords = _persistent_tiles(
+            call.batch,
+            call.heads,
+            block_m,
+            KEY_TILE_ROWS,
+            call.is_causal,
+            call.sm_count,
+            call.max_seqlen_q,
+            call.seqlen_kv,
+            1,
+            ops=_HOST_OPS,
+        )
+        num_q_tiles = -(-call.max_seqlen_q // block_m)
+        num_tiles = num_q_tiles * call.heads * call.batch
+        rounds = torch.arange(-(-num_tiles // call.sm_count), device="cpu")[:, None]
+        steps = tile_coords(tile_of(rounds, cta), num_q_tiles, call.seqlen_kv - call.max_seqlen_q)[
+            3
+        ]
+        return steps * (rounds < tiles_of_cta(cta, num_tiles))
+
+    @classmethod
+    def _block_m(cls, call: AttentionCall) -> int:
+        """Query rows a tile takes: the height whose busiest SM walks the fewest key steps, the
+        shorter on a tie, since a step over more rows takes longer."""
+        rows = cls._tile_rows(call.dim)
+        if len(rows) == 1:
+            return rows[0]
+        short, tall = rows
+        # Steps fall or stay along a round, so its first and last CTA bound every CTA's, which
+        # avoids counting every tile where the bounds decide.
+        ends = torch.tensor([0, call.sm_count - 1], device="cpu")
+        if cls._key_steps(call, tall, ends).amax(1).sum() < (
+            cls._key_steps(call, short, ends).amin(1).sum()
+        ):
+            return tall
+        cta = torch.arange(call.sm_count, device="cpu")
+        return min(rows, key=lambda m: int(cls._key_steps(call, m, cta).sum(0).max()))
 
     @classmethod
     def shared_bytes(cls, dim: int) -> int:
-        """Dynamic shared memory of the program at head dimension ``dim``, each buffer placed
-        on a kilobyte."""
-        block_m = cls._block_m(dim)
+        """Dynamic shared memory of the program at head dimension ``dim`` with its tallest
+        tile, each buffer placed on a kilobyte."""
+        block_m = max(cls._tile_rows(dim))
         consumers = block_m // 64
         buffers = [
             2 * block_m * dim * 2,  # query slots
-            2 * 128 * dim * 2,  # key stages
-            2 * 128 * dim * 2,  # value stages
+            2 * KEY_TILE_ROWS * dim * 2,  # key stages
+            2 * KEY_TILE_ROWS * dim * 2,  # value stages
             block_m * dim * 2,  # staged output
             2 * 4 * 4,  # tile coordinates
             (consumers * 128 + (block_m if dim == 128 else 0)) * 4,  # wait anchor, LSE rows
         ]
         if consumers == 3:
-            buffers.append(8 * 128 * 2)  # ones operand
+            # Ones operand, counted for the log-sum-exp program too.
+            buffers.append(8 * KEY_TILE_ROWS * 2)
         return sum(align_up(b, 1024) for b in buffers)
 
     @classmethod
-    def refusal(cls, call: AttentionCall) -> str | None:
-        """As the WS kernel, with its own buffers; only the D128 program writes the
-        log-sum-exp."""
-        if call.return_lse and call.dim != 128:
-            return "returns the log-sum-exp only at head dimension 128"
-        return super().refusal(call)
-
-    @classmethod
     def _entry_args(cls, call: AttentionCall) -> dict:
-        """At D128, a ``rank_group`` of 16 runs a head's query blocks on neighbouring tiles when
-        the keys and values of every head exceed half of L2, which a heads-first round reads
-        once and the next round again; ``num_splits`` comes from :meth:`_num_splits`; a causal
-        call of one part with both lengths on 128-row boundaries is ``diag_aligned``."""
-        args = super()._entry_args(call)
+        """``block_m`` comes from :meth:`_block_m`. At D128, a ``rank_group`` of 16 runs a head's
+        query blocks on neighbouring tiles when the keys and values of every head exceed half of
+        L2, which a heads-first round reads once and the next round again; ``num_splits`` comes
+        from :meth:`_num_splits`; a causal call of one part with both lengths on 128-row
+        boundaries is ``diag_aligned``."""
+        args = {**super()._entry_args(call), "block_m": cls._block_m(call)}
         if call.dim != 128:
             return args
         l2_bytes = call.l2_bytes
@@ -1731,28 +1807,35 @@ class GQADensePersistentWSKernel(GQADenseWSKernel):
         has one; one unless the parts take at least two key steps off the longest tile, as the
         merge costs about one."""
         q_tiles = -(-call.max_seqlen_q // 128)
-        kv_steps = -(-call.seqlen_kv // 128)
+        kv_steps = -(-call.seqlen_kv // KEY_TILE_ROWS)
         fewest = most = kv_steps
         if call.is_causal:
             # Tiles align to the end of Q in 64-row groups; the first is the shortest.
             first_q0 = align_up(call.max_seqlen_q, 64) - q_tiles * 128
             offset = call.seqlen_kv - call.max_seqlen_q
-            fewest = min(kv_steps, -(-(first_q0 + 128 + offset) // 128))
+            fewest = min(kv_steps, -(-(first_q0 + 128 + offset) // KEY_TILE_ROWS))
         splits = min(call.sm_count // (q_tiles * call.heads * call.batch), fewest)
         if splits < 2 or most - -(-most // splits) < 2:
             return 1
         return splits
 
     def __init__(
-        self, *args, rank_group: int = 1, num_splits: int = 1, diag_aligned: bool = False, **kwargs
+        self,
+        *args,
+        block_m: int,
+        rank_group: int = 1,
+        num_splits: int = 1,
+        diag_aligned: bool = False,
+        **kwargs,
     ) -> None:
+        self.block_m = block_m
         self.rank_group = rank_group
         self.num_splits = num_splits
         self.diag_aligned = diag_aligned
         super().__init__(*args, **kwargs)
 
     def _program_args(self, dim: int) -> dict:
-        return {"block_M": self._block_m(dim), "num_ctas": self.build_target.sm_count}
+        return {"block_M": self.block_m, "num_ctas": self.build_target.sm_count}
 
     def _compile(self, cfg: dict) -> tuple:
         """Head dimension 128 runs the per-thread program; the others, the tile-level one."""

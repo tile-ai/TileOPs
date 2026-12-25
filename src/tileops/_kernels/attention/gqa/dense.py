@@ -10,6 +10,7 @@ from tileops._kernels.attention.gqa.dense_rope import dense_qk_rope_builder
 from tileops._kernels.attention.online_softmax import (
     make_apply_softcap,
     make_dense_sink_scale,
+    make_store_lse,
 )
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
@@ -62,17 +63,7 @@ def _gqa_dense_ws_kernel(
 
     sink_scale = make_dense_sink_scale(scale, half)
     apply_softcap = make_apply_softcap(score_scale, softcap, accum, half, block_N)
-
-    @T.macro
-    def store_lse(Lse, logsum, sm, bz, by, row0):
-        # exp2(s * scale - sm * scale) summed to logsum: ln(logsum) + sm * scale * ln 2.
-        for i in T.Parallel(half):
-            if row0 + i < seq_len_q:
-                Lse[bz, by, row0 + i] = T.if_then_else(
-                    logsum[i] > 0,
-                    T.log(logsum[i]) + sm[i] * T.cast(scale / LOG2E, accum),
-                    -T.infinity(accum),
-                )
+    store_lse = make_store_lse(scale, half)
 
     @T.macro
     def kv_step(
@@ -279,7 +270,7 @@ def _gqa_dense_ws_kernel(
             for i in T.Parallel(half):
                 alpha[i] = 1.0 / logsum[i]
         if with_lse:
-            store_lse(Lse, logsum, sm, bz, by, q0 + r0)
+            store_lse(Lse, logsum, sm, bz, by, q0 + r0, seq_len_q)
         for i, j in T.Parallel(half, D):
             acc_o[i, j] *= alpha[i]
         T.copy(acc_o, Os[wg, :, :])

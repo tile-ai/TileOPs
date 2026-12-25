@@ -1,3 +1,4 @@
+import itertools
 import math
 from types import SimpleNamespace
 
@@ -269,7 +270,7 @@ def test_gqa_dense_fp8_matches_dequantized_reference(
             id="d64-causal-sinks-lead",
         ),
         pytest.param(
-            2, 600, 600, 32, 64, False, {}, marks=pytest.mark.full, id="d64-noncausal-tail"
+            2, 650, 650, 32, 64, False, {}, marks=pytest.mark.full, id="d64-noncausal-tail"
         ),
         pytest.param(
             1,
@@ -283,7 +284,7 @@ def test_gqa_dense_fp8_matches_dequantized_reference(
             id="d128-causal-softcap",
         ),
         pytest.param(
-            1,
+            2,
             800,
             800,
             32,
@@ -306,7 +307,7 @@ def test_gqa_dense_fp8_matches_dequantized_reference(
             id="d128-causal-sinks",
         ),
         pytest.param(
-            1,
+            2,
             500,
             700,
             32,
@@ -408,6 +409,11 @@ def test_gqa_dense_persistent_prefill_matches_reference(
     persistent = options.get("persistent", True)
     check_at(128, persistent=persistent)
     check_at(seq_len_q, persistent=persistent)
+    if dim == 64:
+        # 192-row tiles leave the busiest SM as many key steps in the one wave, fewer in several.
+        # The 128 query rows are the 128-row program's cell without a log-sum-exp;
+        # test_gqa_dense_with_lse_fwd_matches_reference[d64-rect-softcap-float16] has the one with.
+        assert [kernel.block_m for kernel in op.iter_kernels()] == [128, 192]
     if options.get("grouped"):
         assert {kernel.rank_group for kernel in op.iter_kernels()} == {16}
     if options.get("split"):
@@ -2027,28 +2033,33 @@ def test_gqa_dense_sink_large_logits(case):
 @pytest.mark.sm90
 @pytest.mark.smoke
 @pytest.mark.parametrize(
-    "dim, is_causal, sm_scale",
+    "shape, is_causal, sm_scale, block_m",
     [
         # Head dim 128 reaches the warp-specialized backward, 64 the pipelined one.
-        pytest.param(128, True, None, id="d128-causal"),
-        pytest.param(128, False, 0.1, id="d128-scaled"),
-        pytest.param(64, True, 0.1, id="d64-causal-scaled"),
+        pytest.param((2, 8, 2, 256, 128), True, None, 128, id="d128-causal"),
+        pytest.param((2, 8, 2, 256, 128), False, 0.1, 128, id="d128-scaled"),
+        # 192-row tiles, whose row sums stay in FP32 beside a log-sum-exp.
+        pytest.param((4, 32, 8, 320, 64), True, 0.1, 192, id="d64-causal-scaled"),
     ],
 )
 def test_gqa_dense_with_lse_fwd_feeds_the_bwd(
-    dim: int, is_causal: bool, sm_scale: float | None
+    shape: tuple, is_causal: bool, sm_scale: float | None, block_m: int
 ) -> None:
     """GQADenseWithLSEFwdOp's ``o`` and natural-log ``lse`` go into GQADenseBwdOp as they
     are, and the gradients are those of the same attention."""
     torch.manual_seed(0)
     dtype = torch.bfloat16
-    workload = GQABwdWorkload(2, 8, 2, 256, dim, is_causal, dtype, sm_scale)
+    workload = GQABwdWorkload(*shape, is_causal, dtype, sm_scale)
     do, *qkv, _, _ = workload.gen_inputs()
     q, k, v = (t.detach() for t in qkv)
-    o, lse = GQADenseWithLSEFwdOp(is_causal=is_causal, sm_scale=sm_scale, target=BUILTIN)(q, k, v)
-    options = dict(heads=8, heads_kv=2, is_causal=is_causal, sm_scale=sm_scale)
+    op = GQADenseWithLSEFwdOp(is_causal=is_causal, sm_scale=sm_scale, target=BUILTIN)
+    o, lse = op(q, k, v)
+    assert [kernel.block_m for kernel in op.iter_kernels()] == [block_m]
+    _, heads, heads_kv, *_ = shape
+    options = dict(heads=heads, heads_kv=heads_kv, is_causal=is_causal, sm_scale=sm_scale)
     expected_lse = dense_gqa_logits(q, k, **options).logsumexp(-1)
-    torch.testing.assert_close(lse, expected_lse, atol=1e-3, rtol=1e-4)
+    # Row sums of 16-bit probabilities miss this bound; FP32 sums meet it.
+    torch.testing.assert_close(lse, expected_lse, atol=1e-4, rtol=0)
     compare_outputs(o, dense_gqa_ref(q, k, v, **options), dense_gqa_verification(dtype))
 
     grads = GQADenseBwdOp(is_causal=is_causal, sm_scale=sm_scale, target=BUILTIN)(
@@ -2100,21 +2111,21 @@ def test_gqa_dense_bwd_int32_max_right_window_is_no_window() -> None:
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
-    "row, plan, dtype",
+    "row, plan, dtypes",
     [
         # Both lengths on 128-row boundaries: the first group scores its diagonal tile's lower
         # 64 keys alone. Each dtype runs here; the other D128 rows take one each.
         pytest.param(
             dict(B=1, S_q=256, S_kv=256, H=8, H_kv=2, D=128),
             dict(diag_aligned=True),
-            "float16",
+            ("float16",),
             marks=pytest.mark.smoke,
             id="square-float16",
         ),
         pytest.param(
             dict(B=1, S_q=256, S_kv=256, H=8, H_kv=2, D=128),
             dict(diag_aligned=True),
-            "bfloat16",
+            ("bfloat16",),
             marks=pytest.mark.smoke,
             id="square-bfloat16",
         ),
@@ -2122,7 +2133,7 @@ def test_gqa_dense_bwd_int32_max_right_window_is_no_window() -> None:
         pytest.param(
             dict(B=2, S_q=700, S_kv=1100, H=32, H_kv=8, D=128, softcap=2.0),
             {},
-            "float16",
+            ("float16",),
             marks=pytest.mark.full,
             id="d128-rect-softcap-float16",
         ),
@@ -2130,7 +2141,7 @@ def test_gqa_dense_bwd_int32_max_right_window_is_no_window() -> None:
         pytest.param(
             dict(B=1, S_q=2304, S_kv=8192, H=32, H_kv=8, D=128),
             dict(rank_group=16, diag_aligned=True),
-            "bfloat16",
+            ("bfloat16",),
             marks=pytest.mark.full,
             id="d128-grouped-bfloat16",
         ),
@@ -2139,30 +2150,56 @@ def test_gqa_dense_bwd_int32_max_right_window_is_no_window() -> None:
         pytest.param(
             dict(B=1, S_q=150, S_kv=1100, H=4, H_kv=1, D=128),
             dict(split=True),
-            "float16",
+            ("float16",),
             marks=pytest.mark.full,
             id="d128-split-float16",
         ),
+        # One wave of tiles, where 192 rows leave the busiest SM as many key steps, and several.
+        # The first is the 128-row program's cell with a log-sum-exp; the d64 cases of
+        # test_gqa_dense_persistent_prefill_matches_reference have the ones without.
         pytest.param(
-            dict(B=2, S_q=128, S_kv=384, H=8, H_kv=2, D=64, softcap=30.0),
-            {},
-            "float16",
+            dict(B=2, S_q=700, S_kv=1100, H=16, H_kv=4, D=64, softcap=30.0),
+            dict(block_m={128: 128, 700: 192}),
+            ("float16",),
             marks=pytest.mark.full,
-            id="rect-softcap-float16",
+            id="d64-rect-softcap-float16",
+        ),
+        # Two consumers, and query rows past the last full tile.
+        pytest.param(
+            dict(B=2, S_q=200, S_kv=333, H=8, H_kv=2, D=32, is_causal=False),
+            {},
+            ("bfloat16",),
+            marks=pytest.mark.full,
+            id="d32-noncausal-tail-bfloat16",
+        ),
+        # The persistent program's buffers exceed shared memory: the WS kernel serves it.
+        pytest.param(
+            dict(B=1, S_q=200, S_kv=333, H=8, H_kv=2, D=144, softcap=30.0),
+            dict(persistent=False),
+            ("float16", "bfloat16"),
+            marks=pytest.mark.full,
+            id="d144-ws-softcap",
         ),
     ],
 )
-def test_gqa_dense_with_lse_fwd_matches_reference(row: dict, plan: dict, dtype: str) -> None:
+def test_gqa_dense_with_lse_fwd_matches_reference(row: dict, plan: dict, dtypes: tuple) -> None:
     """A manifest call's ``(o, lse)`` against the FP32 reference; the persistent kernel
-    serves it at head dimension 128 only, with the diagonal width, tile order and key parts
-    that ``plan`` states."""
-    torch.manual_seed(0)
-    call = manifest_call("GQADenseWithLSEFwdOp", {"T": dtype}, is_causal=True, **row)
-    workload = GQADenseWithLSECall(call)
-    op = GQADenseWithLSEFwdOp(**workload.arguments(), target=BUILTIN)
-    check(workload, op, *workload.gen_inputs())
+    serves it wherever its buffers fit, with the diagonal width, tile order and key parts that
+    ``plan`` states. ``block_m`` maps the query lengths to run to their tile's rows."""
+    op = None
+    block_m = plan.get("block_m", {row["S_q"]: None})
+    for dtype, seq_len_q in itertools.product(dtypes, block_m):
+        torch.manual_seed(0)
+        call = manifest_call(
+            "GQADenseWithLSEFwdOp", {"T": dtype}, **{"is_causal": True, **row, "S_q": seq_len_q}
+        )
+        workload = GQADenseWithLSECall(call)
+        op = op or GQADenseWithLSEFwdOp(**workload.arguments(), target=BUILTIN)
+        check(workload, op, *workload.gen_inputs())
     persistent = [k for k in op.iter_kernels() if isinstance(k, GQADensePersistentWSKernel)]
-    assert bool(persistent) == (row["D"] == 128)
+    assert bool(persistent) == plan.get("persistent", True)
+    if "block_m" in plan:
+        assert [kernel.block_m for kernel in persistent] == list(block_m.values())
     for kernel in persistent:
         assert kernel.diag_aligned == plan.get("diag_aligned", False)
         if "rank_group" in plan:
@@ -2207,6 +2244,26 @@ def test_gqa_dense_persistent_splits_the_keys_of_few_tiles(
         is_causal=is_causal,
     )
     assert GQADensePersistentWSKernel._num_splits(call) == splits
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_gqa_dense_persistent_bounds_choose_the_taller_tile() -> None:
+    """Llama-3.2 1B's 1024 tiles of 128 rows on 132 SMs: the steps of each round's end CTAs
+    alone show that 192-row tiles leave the busiest SM fewer."""
+    call = AttentionCall(
+        arch=90,
+        sm_count=132,
+        dtype=torch.bfloat16,
+        batch=2,
+        heads=32,
+        heads_kv=8,
+        dim=64,
+        max_seqlen_q=2048,
+        seqlen_kv=2048,
+        is_causal=True,
+    )
+    assert GQADensePersistentWSKernel._block_m(call) == 192
 
 
 @pytest.mark.in_tree_kernels
