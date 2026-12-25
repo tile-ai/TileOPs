@@ -159,7 +159,7 @@ def test_topk_select_bench(case) -> None:
         TORCH_COMPILE_TAG: compiled_reference(case.reference),
     }
     # The external selectors return only top-k; include the pools' expansion to positions and
-    # the tail concatenation in timing.
+    # the tail's concatenation, or its placement by tail_align, in timing.
     tail, pool, offset = inputs[4], case.workload.pool_size, inputs[3]
     members = torch.arange(pool, dtype=torch.int32, device=inputs[0].device)
     # The selectors return key p shifted to p + offset; its pool starts at p * pool + offset.
@@ -167,6 +167,10 @@ def test_topk_select_bench(case) -> None:
     members = members - shift * (pool - 1)
 
     tails = () if tail is None else (case.workload.group_tail(tail),)
+    # With tail_align the tail's place depends only on the row's fixed windows: map it once.
+    source = None
+    if tail is not None and case.workload.tail_align is not None:
+        source = case.workload.tail_source(inputs[1], inputs[2], tails[0].shape[-1])
 
     def with_tail(fn):
         if fn is None or (tail is None and pool == 1):
@@ -177,7 +181,10 @@ def test_topk_select_bench(case) -> None:
             if pool > 1:
                 slots = indices[..., None]
                 indices = torch.where(slots >= 0, slots * pool + members, slots).flatten(-2)
-            return torch.cat((indices, *tails), -1)
+            indices = torch.cat((indices, *tails), -1)
+            if source is not None:
+                return indices.gather(-1, source.expand_as(indices))
+            return indices
 
         return appended
 

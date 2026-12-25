@@ -60,6 +60,49 @@ def store_tail(index, tail, bx, by, g, tx, width, tail_len, block_size):
                 index[bx, by, g, width + slot] = tail[bx, by, slot]
 
 
+def tail_start(window, topk, pool_size, align):
+    """Where the tail starts in a row whose window holds ``window`` keys: the first multiple of
+    ``align`` at or past its selected positions, ``topk * pool_size`` at most; without
+    ``align`` at ``topk * pool_size``.
+
+    An expression, not a bound variable: the stores past it then simplify knowing that it is a
+    multiple of ``align``.
+    """
+    if not align:
+        return topk * pool_size
+    selected = T.max(T.min(window, topk), 0) * pool_size
+    return T.min(T.ceildiv(selected, align) * align, topk * pool_size)
+
+
+@T.macro
+def load_tail(held, tail, bx, by, tx, tail_len, block_size):
+    """Read a query row's ``tail_len`` aligned tail entries into ``held`` before the row's
+    window is known, so their latency overlaps that of its bounds."""
+    # One thread reads a single entry, a read the loop's form leaves slower.
+    if tail_len == 1:
+        if tx == 0:
+            held[0] = tail[bx, by, 0]
+    elif tail_len:
+        for j in T.unroll(T.ceildiv(tail_len, block_size)):
+            slot = j * block_size + tx
+            if slot < tail_len:
+                held[j] = tail[bx, by, slot]
+
+
+@T.macro
+def store_held_tail(index, held, bx, by, g, tx, start, tail_len, block_size):
+    """Store the aligned tail entries ``load_tail`` read to entries ``start`` on."""
+    # One thread stores a single entry, a store the loop's form leaves slower.
+    if tail_len == 1:
+        if tx == 0:
+            index[bx, by, g, start] = held[0]
+    elif tail_len:
+        for j in T.unroll(T.ceildiv(tail_len, block_size)):
+            slot = j * block_size + tx
+            if slot < tail_len:
+                index[bx, by, g, start + slot] = held[j]
+
+
 def _select_with_tail(
     select,
     batch,
@@ -118,7 +161,11 @@ def _topk_select_kernel(
     stage_size,
     tail_len=0,
     pool_size=1,
+    tail_align=None,
 ):
+    # A row's tail entries stored after its topk * pool_size slots, and those stored from its
+    # tail_start: without tail_align all of them the first, with it the second.
+    unaligned, aligned = (0, tail_len) if tail_align else (tail_len, 0)
     # Keys a thread loads at once, adjacent.
     VEC = 4 if kv_group == 1 and seq_len_kv % 4 == 0 else 1
 
@@ -171,7 +218,11 @@ def _topk_select_kernel(
                     # Rows start 16-byte aligned: the stage-1 loads go four keys at a time.
                     T.assume(seq_len_kv % 4 == 0)
                 tx = T.get_thread_binding()
-                store_tail(index, tail, bx, by, g, tx, topk * pool_size, tail_len, BLOCK_SIZE)
+                store_tail(index, tail, bx, by, g, tx, topk * pool_size, unaligned, BLOCK_SIZE)
+                held = (
+                    T.alloc_local([T.ceildiv(aligned, BLOCK_SIZE)], out_dtype) if aligned else None
+                )
+                load_tail(held, tail, bx, by, tx, aligned, BLOCK_SIZE)
                 # by is the seq row index (one block per row; no m_i loop)
                 seq_row = by
 
@@ -231,16 +282,46 @@ def _topk_select_kernel(
                 l_new_topk = topk
                 l_start_idx = starts[bx, seq_row]
                 l_end_idx = ends[bx, seq_row]
+                store_held_tail(
+                    index,
+                    held,
+                    bx,
+                    by,
+                    g,
+                    tx,
+                    tail_start(l_end_idx - l_start_idx, topk, pool_size, tail_align),
+                    aligned,
+                    BLOCK_SIZE,
+                )
 
                 # A window of at most topk keys selects all of them, in order, and fills the
                 # slots past them with FILL, which the consumer of this list treats as
-                # selecting nothing. A longer window fills every slot with a selected key.
+                # selecting nothing; an aligned tail takes their place from tail_start. A
+                # longer window fills every slot with a selected key.
                 if l_end_idx - l_start_idx <= topk:
                     for j in T.serial(T.ceildiv(topk, BLOCK_SIZE)):
                         slot = j * BLOCK_SIZE + tx
                         if slot < topk:
                             for c in T.unroll(pool_size):
-                                index[bx, seq_row, g, slot * pool_size + c] = T.if_then_else(
+                                # Before an aligned tail's start an entry stays; from there it
+                                # moves the tail's length on, past the tail.
+                                entry = slot * pool_size + c
+                                index[
+                                    bx,
+                                    seq_row,
+                                    g,
+                                    entry
+                                    + T.if_then_else(
+                                        entry
+                                        < tail_start(
+                                            l_end_idx - l_start_idx, topk, pool_size, tail_align
+                                        ),
+                                        0,
+                                        aligned,
+                                    )
+                                    if aligned
+                                    else entry,
+                                ] = T.if_then_else(
                                     slot < l_end_idx - l_start_idx,
                                     shifted(
                                         (l_start_idx + slot) * pool_size + c, offset, offsets, bx
@@ -1074,14 +1155,22 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         self.offset_tensor = call.offset_tensor
         self.tail_len = call.tail_len
         self.pool_size = call.pool_size
+        # A call without a tail has none to place.
+        self.tail_align = call.tail_align if call.tail_len else None
         self.dtype = call.dtype
         self.out_dtype = call.out_dtype
         self.out_dtype_str = self.dtype_to_str(self.out_dtype)
 
         # A call of too few rows to fill every SM twice takes one row's time, so a row that
-        # fits a 1024-thread block's registers is selected from them after one read.
+        # fits a 1024-thread block's registers is selected from them after one read. A call with
+        # an aligned tail takes the radix kernel instead, since the register kernel stores
+        # every tail appended.
         self.few_rows = self.batch * self.seq_len * self.kv_group < 2 * self.build_target.sm_count
-        self.regs = self.few_rows and self.topk < self.seq_len_kv <= self._REGS_ITEMS * 1024
+        self.regs = (
+            self.few_rows
+            and self.tail_align is None
+            and self.topk < self.seq_len_kv <= self._REGS_ITEMS * 1024
+        )
         if self.regs:
             self.kernel = _topk_select_regs_kernel(
                 self.batch,
@@ -1117,6 +1206,7 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                 min(2048, width),
                 tail_len=self.tail_len,
                 pool_size=self.pool_size,
+                tail_align=self.tail_align,
             )
         self._supply_prog = self._make_supply_prog()
         self.init_config()

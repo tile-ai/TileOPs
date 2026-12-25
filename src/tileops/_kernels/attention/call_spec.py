@@ -1433,6 +1433,7 @@ class TopKSelectCall(CallSpec):
     dtype: torch.dtype | None = None
     out_dtype: torch.dtype | None = None
     pool_size: int = 1
+    tail_align: int | None = None
 
 
 class TopKSelectFwdInterface(KernelInterface):
@@ -1475,6 +1476,9 @@ class TopKSelectFwdInterface(KernelInterface):
             tail: When ``call.tail_len`` is above 0, contiguous int32 on ``call.device``
                 holding ``call.tail_len`` entries for each ``(call.batch, call.seq_len)`` row.
                 Appended unchanged after each group's selected keys, without ranking or offset.
+                With ``call.tail_align`` it is written instead from
+                ``min(roundup(n * call.pool_size, call.tail_align), call.topk * call.pool_size)``
+                for a group's ``n`` selected keys, the entries from there moved past it.
 
         Returns:
             A new contiguous ``(call.batch, call.seq_len, call.kv_group,

@@ -63,23 +63,30 @@ def test_topk_select_tail_windows_and_tuning(keys, groups, tensor_offset, tied):
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="TopKSelectFwdOp")
 @pytest.mark.parametrize(
-    ("keys", "pool_size", "tail_shape", "int_offset"),
+    ("keys", "pool_size", "tail_shape", "int_offset", "tail_align"),
     [
-        pytest.param(128, 1, (), False, marks=pytest.mark.smoke, id="128"),
-        pytest.param(1033, 1, (), False, marks=pytest.mark.full, id="1033"),
-        # GLM-5.3-Flash's decode call: an int offset, pools and a three-entry tail.
-        pytest.param(1033, 4, (3,), True, marks=pytest.mark.full, id="pools-3-tail-int-offset"),
+        pytest.param(128, 1, (), False, None, marks=pytest.mark.smoke, id="128"),
+        pytest.param(1033, 1, (), False, None, marks=pytest.mark.full, id="1033"),
+        # GLM-5.3-Flash's decode call: an int offset, pools and an appended three-entry tail.
+        pytest.param(
+            1033, 4, (3,), True, None, marks=pytest.mark.full, id="pools-3-tail-int-offset"
+        ),
+        # Its prefill layout: the same tail aligned to 128, starting where each replay's
+        # windows end.
+        pytest.param(1033, 4, (3,), True, 128, marks=pytest.mark.full, id="pools-3-tail-aligned"),
     ],
 )
-def test_topk_select_tail_graph_reads_new_tail_and_windows(keys, pool_size, tail_shape, int_offset):
+def test_topk_select_tail_graph_reads_new_tail_and_windows(
+    keys, pool_size, tail_shape, int_offset, tail_align
+):
     """Replays read changed scores, bounds, batch offsets and mandatory tail ids."""
-    shape = 2, 3, keys, 2, 512, torch.float32, torch.int32, -1, pool_size
+    shape = 2, 3, keys, 2, 512, torch.float32, torch.int32, -1, pool_size, tail_align
     workload = TopKSelectWorkload(*shape)
     scores, starts, ends = workload.gen_inputs()
     offset = torch.zeros(2, dtype=torch.int32, device=run_device())
     tail = torch.full((2, 3, *tail_shape), -1, dtype=torch.int32, device=run_device())
     inputs = scores, starts, ends, 0 if int_offset else offset, tail
-    op = TopKSelectFwdOp(512, fill_value=-1, pool_size=pool_size)
+    op = TopKSelectFwdOp(512, fill_value=-1, pool_size=pool_size, tail_align=tail_align)
     graph = CapturedGraph((op, inputs))
     for end in (8, keys - 1):
         fresh_scores, fresh_starts, fresh_ends = workload.gen_inputs()
@@ -116,32 +123,48 @@ def test_topk_select_tail_autotune_supply(keys):
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    ("keys", "queries", "fill_value", "tail_len", "tied"),
+    ("keys", "queries", "fill_value", "tail_len", "tied", "tail_align"),
     [
-        pytest.param(1033, 3, -1, 3, False, marks=pytest.mark.smoke, id="registers"),
-        pytest.param(1024, 3, None, 0, False, marks=pytest.mark.full, id="registers-empty-tail"),
-        pytest.param(25, 3, -1, 3, False, marks=pytest.mark.full, id="fewer-keys-than-top-k"),
+        pytest.param(1033, 3, -1, 3, False, None, marks=pytest.mark.smoke, id="registers"),
+        pytest.param(
+            1024, 3, None, 0, False, None, marks=pytest.mark.full, id="registers-empty-tail"
+        ),
+        pytest.param(25, 3, -1, 3, False, None, marks=pytest.mark.full, id="fewer-keys-than-top-k"),
         # A tail longer than any thread block.
-        pytest.param(1033, 320, -1, 1100, False, marks=pytest.mark.full, id="radix-long-tail"),
-        pytest.param(1033, 320, None, 0, True, marks=pytest.mark.full, id="radix-tied-empty-tail"),
+        pytest.param(
+            1033, 320, -1, 1100, False, None, marks=pytest.mark.full, id="radix-long-tail"
+        ),
+        pytest.param(
+            1033, 320, None, 0, True, None, marks=pytest.mark.full, id="radix-tied-empty-tail"
+        ),
+        # The radix path's aligned store, of one entry and of more than a thread block. 96
+        # does not divide 512 * 4, so a full window's tail takes the top_k * pool_size cap.
+        pytest.param(1033, 320, -1, 1, False, 96, marks=pytest.mark.full, id="radix-aligned"),
+        pytest.param(
+            1033, 320, -1, 1100, False, 128, marks=pytest.mark.full, id="radix-long-tail-aligned"
+        ),
     ],
 )
-def test_topk_select_returns_every_position_of_a_pool(keys, queries, fill_value, tail_len, tied):
+def test_topk_select_returns_every_position_of_a_pool(
+    keys, queries, fill_value, tail_len, tied, tail_align
+):
     """A selected key comes back as its pool's positions plus the offset, in order, on both
-    selection paths; empty and short windows fill whole slots; tail rows hold several ids."""
-    shape = 2, queries, keys, 1, 512, torch.float32, torch.int32, fill_value, 4
+    selection paths; reversed and short windows fill whole slots; tail rows hold several ids,
+    after every slot or aligned past a short window's positions."""
+    shape = 2, queries, keys, 1, 512, torch.float32, torch.int32, fill_value, 4, tail_align
     workload = TopKSelectWorkload(*shape)
     scores, starts, ends = workload.gen_inputs()
     if tied:
         scores.zero_()
-    ends[:, 0] = 0
+    # Row 0's window is reversed: it selects nothing, and an aligned tail starts at entry 0.
+    starts[:, 0], ends[:, 0] = keys - 1, 0
     starts[:, 1], ends[:, 1] = 7, 19
     offset = 0
     if fill_value == -1:
         offset = torch.tensor([11, 29], dtype=torch.int32, device=run_device())
     tail = torch.arange(2 * queries * tail_len, dtype=torch.int32, device=run_device()) - 1
     tail = tail.view(2, queries, tail_len)
-    op = TopKSelectFwdOp(512, fill_value=fill_value, pool_size=4)
+    op = TopKSelectFwdOp(512, fill_value=fill_value, pool_size=4, tail_align=tail_align)
     check(workload, op, scores, starts, ends, offset, tail)
 
 
@@ -158,6 +181,36 @@ def test_topk_select_keeps_duplicate_tail_with_default_fill():
     assert torch.equal(result[:, :, 0, -1], tail)
     expected = torch.tensor([[0, 1, 8], [8, 8, 8]], device=run_device(), dtype=torch.int32)
     assert torch.equal(result[0, :, 0, :3].sort().values, expected)
+
+
+@pytest.mark.smoke
+def test_topk_select_check_places_a_short_window_tail_on_a_128_boundary():
+    """With tail_align 128 a window of n < top_k keys puts the tail at the first multiple of
+    128 entries from its selected positions, the fills past it, and the layout with the tail
+    last fails; without tail_align every row's tail comes last."""
+    shape = 1, 3, 512, 1, 128, torch.float32, torch.int32, -1, 4
+    workload = TopKSelectWorkload(*shape, 128)
+    scores = torch.randn(1, 3, 512, 1)
+    starts = torch.zeros(1, 3, dtype=torch.int32)
+    ends = torch.tensor([[0, 40, 200]], dtype=torch.int32)
+    tail = torch.tensor([[[1, 2, 3], [4, 5, 6], [7, 8, 9]]], dtype=torch.int32)
+    inputs = scores, starts, ends, 0, tail
+    expected = workload.ref_program(*inputs)
+    policy = workload.verification(*inputs)
+    compare_outputs(expected, expected, policy)
+    rows = expected[0, :, 0]
+    # Empty window: tail first. 40 keys of 4 = 160 entries: tail from 256. Full: from 512.
+    for row, start in ((0, 0), (1, 256), (2, 512)):
+        assert torch.equal(rows[row, start : start + 3], tail[0, row])
+    assert torch.equal(rows[1, :160].sort().values, torch.arange(160, dtype=torch.int32))
+    assert (rows[1, 160:256] == -1).all() and (rows[1, 259:] == -1).all()
+    last = expected.clone()
+    last[0, 1, 0, 256:] = torch.roll(expected[0, 1, 0, 256:], -3)
+    with pytest.raises(AssertionError):
+        compare_outputs(last, expected, policy)
+    appended = TopKSelectWorkload(*shape).ref_program(*inputs)
+    assert torch.equal(appended[0, :, 0, 512:], tail[0])
+    assert torch.equal(appended[0, 1, 0, :256], rows[1, :256])
 
 
 @pytest.mark.smoke
