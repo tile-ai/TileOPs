@@ -84,16 +84,19 @@ class CompiledProgram:
 
         if type(adapter) is not TVMFFIKernelAdapter:
             return
+        from tilelang.engine.host_mapped import get_host_mapped_params
+
+        # TileLang runs a host-mapped program on the current device and sets its stream
+        # context; leave every such program to TileLang.
+        if get_host_mapped_params(adapter.prim_func):
+            return
         # This ABI takes an allocator anchor and returns outputs instead of accepting them.
         if getattr(adapter, "_ffi_callee_allocated_output_abi", False):
-            from tilelang.engine.host_mapped import get_host_mapped_params
-
-            # TileLang runs a host-mapped program on the current device, and refuses a launch
-            # without Torch's DLPack allocator exchange; both stay its own.
+            # TileLang refuses a launch without Torch's DLPack allocator exchange.
             exchange = hasattr(torch.Tensor, "__dlpack_c_exchange_api__") or hasattr(
                 torch.Tensor, "__c_dlpack_exchange_api__"
             )
-            if exchange and not get_host_mapped_params(adapter.prim_func):
+            if exchange:
                 self.adapter = adapter
                 self.inputs = len(adapter.params) - len(adapter.result_idx)
                 self.returned = len(adapter.result_idx)
@@ -151,21 +154,29 @@ class CompiledProgram:
         for anchor in inputs:
             if isinstance(anchor, torch.Tensor):
                 device = anchor.device
+                if device.type == "cuda":
+                    # TileLang switches to the launch's device and restores the current one.
+                    if (
+                        device.index
+                        != torch._C._cuda_getDevice()  # lint: device-api allow: CUDA guard
+                    ):
+                        return self.jit(*inputs)
+                    returned = self.returned
+                    if returned is not None:
+                        result = executable(*inputs, anchor)
+                        return result if returned == 1 else list(result)
+                elif self.returned is not None or device.type == "npu":
+                    # Callee-allocated launches anchor on CUDA; NPU launches run TileLang's
+                    # stream-exchange preparation and host wrapper.
+                    return self.jit(*inputs)
                 break
         else:
             if self.returned is not None:
                 # TileLang anchors the outputs of a launch without a tensor itself.
                 return self.jit(*inputs)
             device = current_device()
-        returned = self.returned
-        if returned is not None:
-            # TileLang switches to the anchor's device for a launch off the current one.
-            if device.type != "cuda" or (
-                device.index != torch._C._cuda_getDevice()  # lint: device-api allow: CUDA anchor
-            ):
+            if device is not None and device.type == "npu":
                 return self.jit(*inputs)
-            result = executable(*inputs, anchor)
-            return result if returned == 1 else list(result)
         single = self.single
         if single is not None:
             out = torch.empty(single[0], dtype=single[1], device=device)
