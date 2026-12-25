@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import struct
 import tempfile
 from collections.abc import Callable, Iterator
@@ -139,7 +140,7 @@ def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
     try:
         info = json.loads(info_path.read_text(encoding="utf-8"))
         hwts_mhz = float(info["DeviceInfo"][0]["hwts_frequency"])
-    except (ValueError, TypeError, LookupError) as exc:
+    except (ValueError, TypeError, LookupError, OverflowError) as exc:
         raise MsprofAttributionError(
             f"Malformed device clock metadata in {info_path}: {exc!r}"
         ) from exc
@@ -148,7 +149,7 @@ def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
         raise MsprofAttributionError(
             f"Unsupported Ascend STARS platform_version: {info.get('platform_version')!r}"
         )
-    if not hwts_mhz > 0:
+    if not math.isfinite(hwts_mhz) or hwts_mhz <= 0:
         raise MsprofAttributionError(f"Invalid HWTS frequency in {info_path}: {hwts_mhz}")
     return hwts_mhz
 
