@@ -143,8 +143,9 @@ class _Cudnn:
         self = cls._instance
         if self is None:
             return
-        for desc in self._owned:
+        for desc in reversed(self._owned):
             self._lib.cudnnBackendDestroyDescriptor(desc)
+        self._owned.clear()
         self._lib.cudnnDestroy(self.handle)
         cls._instance = None
 
@@ -230,40 +231,68 @@ class _Cudnn:
             self.set(heur, _Attr.ENGINEHEUR_MODE, _AttrType.HEUR_MODE, [mode], "heur mode")
             self.finalize_or_raise(heur, "heur")
 
-            cfgs = [self.create(_DescType.ENGINECFG, keep=False) for _ in range(16)]
-            arr = (ctypes.c_void_p * len(cfgs))(*[c.value for c in cfgs])
-            got = ctypes.c_int64(0)
-            self._check(
-                self._lib.cudnnBackendGetAttribute(
-                    heur,
-                    _Attr.ENGINEHEUR_RESULTS,
-                    _AttrType.BACKEND_DESCRIPTOR,
-                    len(cfgs),
-                    ctypes.byref(got),
-                    arr,
-                ),
-                "heur results",
-            )
-            for cfg in cfgs[got.value :]:
-                self.destroy(cfg)
-            for cfg in cfgs[: got.value]:
-                # Heuristic-fetched configs are ready-made; finalizing them again
-                # fails with BAD_PARAM. Go straight to the execution plan.
-                plan = self.create(_DescType.PLAN)
-                self.set(
-                    plan, _Attr.PLAN_HANDLE, _AttrType.HANDLE, [self.handle.value], "plan handle"
+            cfgs: list[ctypes.c_void_p] = []
+            try:
+                for _ in range(16):
+                    cfgs.append(self.create(_DescType.ENGINECFG, keep=False))
+                arr = (ctypes.c_void_p * len(cfgs))(*[c.value for c in cfgs])
+                got = ctypes.c_int64(0)
+                self._check(
+                    self._lib.cudnnBackendGetAttribute(
+                        heur,
+                        _Attr.ENGINEHEUR_RESULTS,
+                        _AttrType.BACKEND_DESCRIPTOR,
+                        len(cfgs),
+                        ctypes.byref(got),
+                        arr,
+                    ),
+                    "heur results",
                 )
-                self.set(
-                    plan, _Attr.PLAN_ENGINECFG, _AttrType.BACKEND_DESCRIPTOR, [cfg], "plan cfg"
-                )
-                if not self.finalize(plan, "plan"):
-                    self.destroy(plan)
+            except BaseException:
+                for cfg in cfgs:
                     self.destroy(cfg)
-                    continue
-                self._owned.append(cfg)
-                return plan, self.get_int64(plan, _Attr.PLAN_WORKSPACE_SIZE, "workspace")
-            for cfg in cfgs[: got.value]:
+                raise
+            n_cfgs = max(0, min(got.value, len(cfgs)))
+            for cfg in cfgs[n_cfgs:]:
                 self.destroy(cfg)
+            remaining = cfgs[:n_cfgs]
+            try:
+                while remaining:
+                    cfg = remaining.pop(0)
+                    # Heuristic-fetched configs are ready-made; finalizing them again
+                    # fails with BAD_PARAM. Go straight to the execution plan.
+                    plan: ctypes.c_void_p | None = None
+                    try:
+                        plan = self.create(_DescType.PLAN, keep=False)
+                        self.set(
+                            plan,
+                            _Attr.PLAN_HANDLE,
+                            _AttrType.HANDLE,
+                            [self.handle.value],
+                            "plan handle",
+                        )
+                        self.set(
+                            plan,
+                            _Attr.PLAN_ENGINECFG,
+                            _AttrType.BACKEND_DESCRIPTOR,
+                            [cfg],
+                            "plan cfg",
+                        )
+                        if not self.finalize(plan, "plan"):
+                            self.destroy(plan)
+                            self.destroy(cfg)
+                            continue
+                        workspace = self.get_int64(plan, _Attr.PLAN_WORKSPACE_SIZE, "workspace")
+                    except BaseException:
+                        if plan is not None:
+                            self.destroy(plan)
+                        self.destroy(cfg)
+                        raise
+                    self._owned.extend((cfg, plan))
+                    return plan, workspace
+            finally:
+                for leftover in remaining:
+                    self.destroy(leftover)
         raise RuntimeError(f"no cuDNN engine supports this resample graph (cuDNN {self.version})")
 
 
@@ -372,21 +401,27 @@ def cudnn_pool_fn(
         out_shape, plan, workspace = entry
         y = torch.empty(out_shape, device=x.device, dtype=x.dtype)
         varpack = c.create(_DescType.VARPACK, keep=False)
-        c.set(varpack, _Attr.VARPACK_UIDS, _AttrType.INT64, [0, 1], "uids")
-        c.set(
-            varpack,
-            _Attr.VARPACK_PTRS,
-            _AttrType.VOID_PTR,
-            [x.data_ptr(), y.data_ptr()],
-            "ptrs",
-        )
-        if workspace is not None:
+        try:
+            c.set(varpack, _Attr.VARPACK_UIDS, _AttrType.INT64, [0, 1], "uids")
             c.set(
-                varpack, _Attr.VARPACK_WORKSPACE, _AttrType.VOID_PTR, [workspace.data_ptr()], "ws"
+                varpack,
+                _Attr.VARPACK_PTRS,
+                _AttrType.VOID_PTR,
+                [x.data_ptr(), y.data_ptr()],
+                "ptrs",
             )
-        c.finalize_or_raise(varpack, "varpack")
-        c.execute(plan, varpack)
-        c.destroy(varpack)
+            if workspace is not None:
+                c.set(
+                    varpack,
+                    _Attr.VARPACK_WORKSPACE,
+                    _AttrType.VOID_PTR,
+                    [workspace.data_ptr()],
+                    "ws",
+                )
+            c.finalize_or_raise(varpack, "varpack")
+            c.execute(plan, varpack)
+        finally:
+            c.destroy(varpack)
         return y
 
     return run
