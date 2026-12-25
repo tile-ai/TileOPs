@@ -133,8 +133,7 @@ def stage_swiglu_fp8(
     recip = T.alloc_local((2,), "float32")
     for r in T.unroll(2):
         amax[r] = T.float32(0)
-    # Two adjacent columns of one row a step: TileLang lowers each vectorized cast to one
-    # cvt.rn.bf16x2.f32, so a pair's gate, up and result take one conversion each.
+    # Two adjacent columns a step: each vectorized cast lowers to one cvt.rn.bf16x2.f32.
     gate2 = T.alloc_local((2,), "bfloat16")
     up2 = T.alloc_local((2,), "bfloat16")
     act = T.alloc_local((2,), "float32")
@@ -600,14 +599,13 @@ def _moe_grouped_gemm_fp8_kernel(
                                             1,
                                         )
                                     T.cp_async_barrier_noinc(full[slot])
-                                else:
-                                    # The full-barrier release covers the B-scale stores.
-                                    if producer_tx == 0:
-                                        for j in T.unroll(sub_blocks):
-                                            b_scale_shared[slot, j] = B_scale[
-                                                g, b_scale_row(n_start, j), kk
-                                            ]
-                                        T.barrier_arrive(full[slot])
+                                # The full-barrier release covers the B-scale stores.
+                                elif producer_tx == 0:
+                                    for j in T.unroll(sub_blocks):
+                                        b_scale_shared[slot, j] = B_scale[
+                                            g, b_scale_row(n_start, j), kk
+                                        ]
+                                    T.barrier_arrive(full[slot])
                                 if not static_ring:
                                     ring_index = ring_index + 1
                             if static_ring:

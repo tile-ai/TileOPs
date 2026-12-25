@@ -106,36 +106,25 @@ def _ticks_to_ms(ticks: int, hwts_mhz: float) -> float:
     return ticks / (hwts_mhz * 1000.0)
 
 
-def _slice_sort_key(path: Path) -> tuple[str, str, int, str]:
-    """Sort validated CANN ``*.slice_<N>`` files numerically by slice index within each stream."""
-    stem, _sep, suffix = path.name.rpartition(".slice_")
-    return (str(path.parent), stem, int(suffix), path.name)
-
-
-def _iter_slice_files(prof_path: Path, pattern: str) -> list[Path]:
-    """Return non-marker CANN slice files matching *pattern* in numeric slice order."""
-    paths: list[Path] = []
+def _slice_files(prof_path: Path, pattern: str) -> list[Path]:
+    """The CANN slice files matching *pattern*, markers left out, each stream's in numeric order."""
+    slices = []
     for path in prof_path.rglob(pattern):
         if not path.is_file() or path.name.endswith((".done", ".complete")):
             continue
-        _stem, sep, suffix = path.name.rpartition(".slice_")
+        stem, sep, suffix = path.name.rpartition(".slice_")
         if not (sep and suffix.isascii() and suffix.isdigit()):
             raise MsprofAttributionError(f"Unexpected CANN slice filename: {path}")
-        paths.append(path)
-    return sorted(paths, key=_slice_sort_key)
+        slices.append((path.parent, stem, int(suffix), path))
+    return [path for *_, path in sorted(slices)]
 
 
 def _device_info_path(device_dir: Path) -> Path:
-    """Resolve CANN's ``info.json.<device_id>`` metadata file inside *device_dir*."""
-    if not device_dir.name.startswith("device_"):
+    """The path of CANN's ``info.json.<device_id>`` metadata file inside *device_dir*."""
+    prefix, sep, dev_id = device_dir.name.partition("device_")
+    if prefix or not (sep and dev_id.isascii() and dev_id.isdigit()):
         raise MsprofAttributionError(f"Invalid Ascend device directory name: {device_dir}")
-    dev_id = device_dir.name.removeprefix("device_")
-    if not (dev_id.isascii() and dev_id.isdigit()):
-        raise MsprofAttributionError(f"Invalid Ascend device directory name: {device_dir}")
-    expected = device_dir / f"info.json.{dev_id}"
-    if expected.is_file():
-        return expected
-    raise MsprofAttributionError(f"Missing device clock metadata: {expected}")
+    return device_dir / f"info.json.{dev_id}"
 
 
 def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
@@ -144,36 +133,18 @@ def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
         raise MsprofAttributionError(f"Missing device clock metadata: {info_path}")
     try:
         info = json.loads(info_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        hwts_mhz = float(info["DeviceInfo"][0]["hwts_frequency"])
+    except (ValueError, TypeError, LookupError, OverflowError) as exc:
         raise MsprofAttributionError(
-            f"Malformed device clock metadata in {info_path}: {exc}"
+            f"Malformed device clock metadata in {info_path}: {exc!r}"
         ) from exc
-    if not isinstance(info, dict):
-        raise MsprofAttributionError(f"Invalid device clock metadata in {info_path}")
     # Ascend V6 (AcsqTaskV6) is the only STARS layout decoded here.
     if check_platform and str(info.get("platform_version")) != "15":
         raise MsprofAttributionError(
             f"Unsupported Ascend STARS platform_version: {info.get('platform_version')!r}"
         )
-    device_info = info.get("DeviceInfo")
-    if (
-        not isinstance(device_info, list)
-        or not device_info
-        or not isinstance(device_info[0], dict)
-        or "hwts_frequency" not in device_info[0]
-    ):
-        raise MsprofAttributionError(f"Missing DeviceInfo hwts_frequency in {info_path}")
-    raw_freq = device_info[0]["hwts_frequency"]
-    if isinstance(raw_freq, bool):
-        raise MsprofAttributionError(f"Invalid HWTS frequency in {info_path}: {raw_freq!r}")
-    try:
-        hwts_mhz = float(raw_freq)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise MsprofAttributionError(
-            f"Invalid HWTS frequency in {info_path}: {raw_freq!r}"
-        ) from exc
     if not math.isfinite(hwts_mhz) or hwts_mhz <= 0:
-        raise MsprofAttributionError(f"Invalid HWTS frequency: {hwts_mhz}")
+        raise MsprofAttributionError(f"Invalid HWTS frequency in {info_path}: {hwts_mhz}")
     return hwts_mhz
 
 
@@ -299,7 +270,7 @@ def resolve_kernel_names(prof_path: Path) -> dict[int, str]:
     """
     prof_path = Path(prof_path)
     hash_to_name: dict[int, str] = {}
-    for path in _iter_slice_files(prof_path, "*hash_dic.slice_*"):
+    for path in _slice_files(prof_path, "*hash_dic.slice_*"):
         text = path.read_bytes().decode("utf-8", errors="replace")
         for line in text.strip().split("\n"):
             parts = line.split(":", 1)
@@ -327,7 +298,7 @@ def resolve_kernel_names(prof_path: Path) -> dict[int, str]:
 
 def _task_records(prof_path: Path) -> Iterator[tuple[int, ...]]:
     """The eight int64 fields of each 64-byte record of the task-track files in *prof_path*."""
-    for path in _iter_slice_files(prof_path, "*task_track.slice_*"):
+    for path in _slice_files(prof_path, "*task_track.slice_*"):
         raw = path.read_bytes()
         if len(raw) % 64:
             raise MsprofAttributionError(f"Truncated task track file: {path}")
@@ -376,7 +347,7 @@ def parse_ffts_tasks(
     all_seqs: set[int] = set()
     hwts_mhz: float | None = None
 
-    for path in _iter_slice_files(prof_path, "ffts_profile*.slice_*"):
+    for path in _slice_files(prof_path, "ffts_profile*.slice_*"):
         file_mhz = _read_hwts_mhz(_device_info_path(path.parent.parent))
         if hwts_mhz is not None and file_mhz != hwts_mhz:
             raise MsprofAttributionError(
@@ -464,7 +435,7 @@ def decode_stars(
     prof_path = Path(prof_path)
     tasks: list[dict[str, Any]] = []
     streams_by_key: dict[tuple[Path, str], list[Path]] = collections.defaultdict(list)
-    for path in _iter_slice_files(prof_path, "stars_soc.data.*.slice_*"):
+    for path in _slice_files(prof_path, "stars_soc.data.*.slice_*"):
         stem = path.name.rpartition(".slice_")[0]
         streams_by_key[(path.parent, stem)].append(path)
 

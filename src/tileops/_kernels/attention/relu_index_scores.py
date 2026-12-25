@@ -12,15 +12,15 @@ from tileops._kernels.kernel_base import Entry, Kernel
 __all__ = ["ReLUIndexScoresKernel"]
 
 
-def _padded(heads, dim):
-    """The head count and head dimension a program pads to: powers of two, the dimension at
-    least 16."""
-    return 1 << (heads - 1).bit_length(), max(16, 1 << (dim - 1).bit_length())
+def _padded_heads(heads):
+    """The head count a program pads to."""
+    return 1 << (heads - 1).bit_length()
 
 
 @target_cache(maxsize=32)
 def _relu_index_scores_kernel(heads, dim, weighted):
-    padded_heads, padded_dim = _padded(heads, dim)
+    padded_heads = _padded_heads(heads)
+    padded_dim = max(16, 1 << (dim - 1).bit_length())
     # At least sixteen query-head rows feed the tensor-core contraction.
     min_block_q = max(1, 16 // padded_heads)
 
@@ -187,26 +187,20 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
         # tile is read once for several queries instead of once per query.
         wide_rows, wide_keys = 128, 128
         # With fewer heads a wide tile spans so many queries that its longer epilogue outweighs
-        # the key reads it shares. 16 is chosen between 4 heads, which lost on most shapes timed,
-        # and 32, which won on every shape past the tile-count gate (8 was mixed); it is not a
-        # measured break-even.
+        # the key reads it shares. An estimate, not a measured break-even.
         wide_min_heads = 16
         # A small grid of wide tiles leaves SMs idle that the narrow tiles' larger grid keeps
-        # busy. Three quarters of the SMs is chosen between the losing and winning tile counts
-        # timed at 32 heads on one SM90 part; it is not a measured break-even on others.
+        # busy. Also an estimate.
         wide_min_tiles = self.build_target.sm_count * 3 // 4
-        # Only SM90 sums a query's heads in the same order in both programs (a run of heads per
-        # thread, then a lane shuffle); SM80-89's narrow program joins two warps' partial sums
-        # through shared memory, so the wide tile would change their rounding.
+        # Only SM90 sums a query's heads in the same order in both programs; on SM80-89 the wide
+        # tile would change the rounding.
         sm90 = self.build_target.arch == 90
         # `refusal`'s head-dimension bound of 256 keeps the wide block's shared memory, BF16 query
         # rows and keys plus FP32 head weights, at 128.5 KiB, within what an SM90 block may hold.
-        padded_heads = _padded(self.heads, self.dim)[0]
-        block_q = max(1, wide_rows // padded_heads)
+        block_q = max(1, wide_rows // _padded_heads(self.heads))
         batch, queries, keys = q.shape[0], q.shape[1], k.shape[1]
         tiles = batch * -(-queries // block_q) * -(-keys // wide_keys)
-        # A call of fewer queries than a wide block, such as a decode step over a long cache,
-        # would leave rows of every block empty.
+        # A call of fewer queries than a wide block would leave rows of every block empty.
         wide = (
             sm90 and self.heads >= wide_min_heads and queries >= block_q and tiles >= wide_min_tiles
         )

@@ -208,7 +208,10 @@ def _hadamard_exchange_kernel(log_n: int, dtype: str, slots: int, ctas: int):
 
         def p0_word(w, s, lane):
             """The 32-bit input word slot s of warp w starts at."""
-            half = lambda b: 1 << (b - 1)  # noqa: E731
+
+            def half(b):
+                return 1 << (b - 1)
+
             return place(w, p0_warp, half) + place(s, p0_slot, half) + lane * 4
 
         def p0_offset(lane, w, s):
@@ -228,7 +231,10 @@ def _hadamard_exchange_kernel(log_n: int, dtype: str, slots: int, ctas: int):
 
         def p1_vector(lane, w, group):
             """The output vector P1 group *group* stores, in units of *vector* elements."""
-            unit = lambda b: 1 << (b - fill)  # noqa: E731
+
+            def unit(b):
+                return 1 << (b - fill)
+
             return (
                 place(lane, p1_lane, unit)
                 + place(w, p1_warp, unit)

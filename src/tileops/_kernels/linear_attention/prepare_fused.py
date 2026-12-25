@@ -1,22 +1,8 @@
 """One-launch KDA chunk preparation: the split preparation's arithmetic, kept on chip.
 
-The split preparation (``prepare_split``) forms each chunk's normalized rows, its FP32
-gate prefix and both FP32 Gram matrices in four launches that hand each other their
-results through global memory, and a fifth that reads them all back to form the inverse
-and the WY vectors. This program runs every one of those steps for one chunk head in one
-CTA and keeps the normalized rows, the prefix and the Gram matrices in shared memory. Each
-value is formed by the same operations in the same order as there, so the outputs are the
-split preparation's:
-
-- the rows are normalized as ``_staged_norm_program`` does, one warp a row;
-- each channel's prefix adds its tokens left to right in FP32, as ``_gate_program`` does;
-- the diagonal blocks are ``diagonal_row_gram``'s per-pair FP32 products;
-- the off-diagonal tiles are ``_offdiagonal_program``'s exactly rounded FP32 chains of the
-  boundary-referenced factors, through the same ``offdiagonal_left_factors`` and
-  ``offdiagonal_columns`` passes;
-- the Gram entries are rounded to the activation dtype as they are stored, where the
-  split inverse rounds them as it reads them, and the inverse and the WY products are
-  ``_inverse_wy_program``'s ``inverse_wy_pass``, reading the staged rows.
+One CTA runs every step of ``prepare_split`` for one chunk head and keeps the normalized
+rows, the gate prefix and the Gram matrices in shared memory. Each value is formed by the
+same operations in the same order as there, so the outputs are the split preparation's.
 """
 
 import tilelang
@@ -52,10 +38,9 @@ from tileops._kernels.linear_attention.prefill_common import (
 __all__ = ["fused_prepare_program", "fused_prepare_serves"]
 
 
-# The program holds MAX_SEQUENCES + 1 chunk offsets whatever the call's sequence count,
-# since the plan orders its buffers by size and fewer offsets can take more memory. 255
-# sequences' offsets keep the plan within two CTAs an SM90 SM; 256 push it past, and one CTA
-# an SM is slower than the split launches.
+# The offsets buffer always holds MAX_SEQUENCES + 1 entries: the shared-memory plan orders
+# buffers by size, and fewer offsets can take more memory. One more sequence leaves room for
+# one CTA an SM90 SM instead of two, which is slower than the split launches.
 MAX_SEQUENCES = 255
 
 
@@ -135,12 +120,10 @@ def fused_prepare_program(
         out_idx=[-6, -5, -4, -3, -2, -1],
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
-            # Every barrier below is placed by hand: the automatic pass cannot see that
-            # each thread rewrites only what it read and puts barriers in the gate, the
-            # normalization and the right factors. Tiles share memory only across the
-            # top-level statements the shared-memory plan sees, and a barrier separates
-            # each tile's last statement from the first of any that may take its memory.
-            # The aggressive plan, which also shares within a loop's body, would not.
+            # Barriers are placed by hand: the automatic pass cannot see that each thread
+            # rewrites only what it read. Tiles share memory across top-level statements, so
+            # a barrier separates a tile's last use from the first of any that may take its
+            # memory; the aggressive plan, which also shares within a loop, is unsafe here.
             tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
         },
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
@@ -198,10 +181,9 @@ def fused_prepare_program(
 
         @T.macro
         def normalize_rows(x_s, first, count, warp, lane, factor, xv):
-            # Warp `warp` of a half's half_warps normalizes rows first + warp,
-            # first + warp + half_warps, ... of the *count* from *first* as
-            # _staged_norm_program: lane l holds channels l + 32 j, sums their squares in
-            # order and reduces along the warp butterfly.
+            # Every half_warps-th of the *count* rows from *first*, starting at warp `warp`, as
+            # _staged_norm_program: lane l sums the squares of channels l + 32 j in order, then
+            # the warp butterfly adds the lanes.
             for i in T.serial(count // half_warps):
                 r = first + i * half_warps + warp
                 total = T.alloc_var(accum)
@@ -355,10 +337,8 @@ def fused_prepare_program(
                                 )
                 else:
                     # The six off-diagonal tiles on the other four warps, in two phases of
-                    # 48 right-factor rows: block 3's twelve column batches, six a warp
-                    # pair; then block 2's eight and block 1's four, block 2's right factors
-                    # in rows 0-31 and block 1's in 32-47. One loop holds every phase, so
-                    # the code stays short.
+                    # 48 right-factor rows: block 3's; then block 2's in rows 0-31 and
+                    # block 1's in 32-47.
                     chan = tx - half
                     # Column batches a warp pair takes: half of block 3's, then the rest of
                     # block 2's beside the other pair's, then all of block 1's.

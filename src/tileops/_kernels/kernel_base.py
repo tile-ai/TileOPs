@@ -67,11 +67,9 @@ class CompiledProgram:
     A launch allocates the outputs on the first tensor input's device, else the current one,
     and calls TileLang's executable. A dynamic output extent is read, per launch, from the
     input extent, stride or scalar argument the program binds it to. An executable that
-    allocates its own outputs is called as TileLang calls it, with the first tensor input as
-    the allocator's anchor, when that input is on the current CUDA device. A program with an
-    output extent of another form, without a TVM FFI executable, or with a launch TileLang
-    does more for, is launched through TileLang. Every other attribute is the TileLang
-    program's.
+    allocates its own outputs takes the first tensor input as the allocator's anchor. Any
+    launch this class does not cover goes through TileLang, and every other attribute is the
+    TileLang program's.
     """
 
     __slots__ = ("jit", "adapter", "inputs", "outputs", "single", "order", "returned")
@@ -150,10 +148,9 @@ class CompiledProgram:
             raise ValueError(
                 f"Kernel expected {self.inputs} inputs, but {len(inputs)} are provided."
             )
-        device = None
-        for t in inputs:
-            if isinstance(t, torch.Tensor):
-                device = t.device
+        for anchor in inputs:
+            if isinstance(anchor, torch.Tensor):
+                device = anchor.device
                 break
         else:
             if self.returned is not None:
@@ -167,7 +164,7 @@ class CompiledProgram:
                 device.index != torch._C._cuda_getDevice()  # lint: device-api allow: CUDA anchor
             ):
                 return self.jit(*inputs)
-            result = executable(*inputs, t)
+            result = executable(*inputs, anchor)
             return result if returned == 1 else list(result)
         single = self.single
         if single is not None:

@@ -11,9 +11,8 @@ from workloads.norm import (
 )
 
 WORKLOADS = {
-    **{
-        name: NormCall
-        for name in (
+    **dict.fromkeys(
+        (
             "RMSNormFwdOp",
             "FusedAddRMSNormFwdOp",
             "LayerNormFwdOp",
@@ -21,8 +20,9 @@ WORKLOADS = {
             "AdaLayerNormFwdOp",
             "AdaLayerNormZeroFwdOp",
             "GroupNormFwdOp",
-        )
-    },
+        ),
+        NormCall,
+    ),
     "BatchNormFwdOp": RunningStatsCall,
     "BatchNormBwdOp": BatchNormBwdCall,
     "InstanceNormFwdOp": RunningStatsCall,

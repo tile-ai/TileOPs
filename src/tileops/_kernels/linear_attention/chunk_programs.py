@@ -36,7 +36,7 @@ from tileops._kernels.linear_attention.chunk_inverse import inverse_program
 from tileops._kernels.linear_attention.chunk_plan import fp32_exponent_range
 from tileops._kernels.linear_attention.prefill_common import (
     L2NORM_EPS,
-    locate_chunk,
+    locate_live_chunk,
     step_size,
 )
 from tileops._kernels.state_pool import state_row
@@ -563,9 +563,7 @@ def chunk_prepare_program(
                             dec[ic, ihv, j] = 1.0
                         # Uniform across the CTA: no thread may reach the body barriers.
                         T.evaluate(T.thread_return())
-                    located = locate_chunk(tiling, T.min(ic, live - 1), cu_seqlens, tile_cum)
-                    bos = located[0]
-                    rows = T.if_then_else(ic < live, T.min(BT, located[1] - bos), 0)
+                    bos, rows = locate_live_chunk(tiling, BT, ic, cu_seqlens, tile_cum, live)
 
                 if centred:
                     flag[0] = 0
@@ -1417,11 +1415,8 @@ def chunk_output_program(
                 o_f = T.alloc_fragment([BT, V], accum)
 
                 tiling.cumsum_offsets(cu_seqlens, tile_cum)
-                # A CTA past the last real chunk decodes the last one and holds no row.
                 live = tile_cum[num_seqs]
-                located = locate_chunk(tiling, T.min(ic, live - 1), cu_seqlens, tile_cum)
-                bos = located[0]
-                rows = T.if_then_else(ic < live, T.min(BT, located[1] - bos), 0)
+                bos, rows = locate_live_chunk(tiling, BT, ic, cu_seqlens, tile_cum, live)
                 chunk = T.min(ic, live - 1)
 
                 for i, j in T.Parallel(BT, K):

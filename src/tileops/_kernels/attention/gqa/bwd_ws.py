@@ -296,7 +296,7 @@ def _gqa_bwd_ws_kernel(
                 {
                     dv_acc: _acc_layout(w),
                     dk_acc: _acc_layout(w),
-                    **{f: step_layout for f in (s, dp, p16, ds16, lse_r, dl_r)},
+                    **dict.fromkeys((s, dp, p16, ds16, lse_r, dl_r), step_layout),
                 }
             )
             ti = T.alloc_var("int32", init=0)

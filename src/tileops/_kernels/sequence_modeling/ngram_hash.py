@@ -168,11 +168,10 @@ def _ngram_context_kernel(width, row_stride, col_stride, order, packed, slotted,
                         if source < order - 1 + end - begin:
                             if source < order - 1:
                                 Context[slot, j] = old[source]
+                            elif packed:
+                                Context[slot, j] = Tokens[begin + source - (order - 1)]
                             else:
-                                if packed:
-                                    Context[slot, j] = Tokens[begin + source - (order - 1)]
-                                else:
-                                    Context[slot, j] = Tokens[b, source - (order - 1)]
+                                Context[slot, j] = Tokens[b, source - (order - 1)]
 
         return update
 

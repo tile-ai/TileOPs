@@ -57,7 +57,7 @@ def _c_ext_aliases(tree: ast.AST) -> set[str]:
     return aliases
 
 
-def _names_cuda(node: ast.AST, c_aliases: set[str] = frozenset()) -> bool:
+def _names_cuda(node: ast.AST, c_aliases: set[str]) -> bool:
     """Whether *node* reaches ``torch.cuda`` or ``torch._C._cuda_*``."""
     if isinstance(node, ast.Attribute):
         owner = ast.unparse(node.value)

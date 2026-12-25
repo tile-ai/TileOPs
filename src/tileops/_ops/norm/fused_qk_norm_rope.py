@@ -151,4 +151,3 @@ class FusedQKNormRoPEFwdOp(Op):
             cos_sin_cache.contiguous(),
             positions.contiguous(),
         )
-        return None

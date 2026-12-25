@@ -1080,7 +1080,7 @@ class Op(ABC):
     @functools.cache
     def _empty_stages(cls) -> "Mapping[str, tuple]":
         """The stage mapping of a call that collected nothing: every declared stage, empty."""
-        return MappingProxyType({stage: () for stage in cls.delegate_types})
+        return MappingProxyType(dict.fromkeys(cls.delegate_types, ()))
 
     def _commit(self, plan: _Plan, inputs: tuple, children: list, calls: list) -> None:
         """Keep a completed call of *plan* as the last one, with the records of the calls its

@@ -493,13 +493,10 @@ def _diagonal_program(
     threads = BC // 2 * GROUP
     tiling = GroupTiling(num_seqs, BT)
     chunks = grid_chunks or tiling.tile_upper_bound(total_tokens)
-    # The 32-lane form spreads each block over four times these threads: shorter per-lane
-    # chains against a wider butterfly, which pays off only on small grids. The two forms
-    # round tiny products differently, so the choice reads the host bound: a dense call's
-    # exact grid must not change which form a shape gets.
-    # Unnormalized rows keep this form: its chains add neighbouring channels, which keeps
-    # finite the cancelling sums of products near FP32's range that chains of channels 32
-    # apart overflow.
+    # The 32-lane form's shorter chains and wider butterfly pay off only on small grids. The
+    # two forms round tiny products differently, so the choice reads the host bound, not a
+    # dense call's exact grid. Unnormalized rows keep this form: cancelling products near
+    # FP32's range stay finite when neighbouring channels are added first.
     if qscale is None and tiling.tile_upper_bound(total_tokens) * HV < SMALL_GRID_CHUNK_HEADS:
         return _diagonal_reduce_program(
             total_tokens, num_seqs, heads, dim_k, dtype, grid_chunks, key_heads

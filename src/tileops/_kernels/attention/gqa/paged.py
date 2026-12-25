@@ -337,10 +337,9 @@ def _make_tile_parts(
             first = tile0
             last_key = kv_len - 1
         else:
-            # Read back from registers, so the division by the run-time count is done once
-            # rather than inlined into every key address. The max shows nvcc, and the
-            # assumption TileLang, that both are non-negative, so the page-table reads keep no
-            # bounds guards.
+            # Held in registers, so the division is not inlined into every key address. The
+            # max tells nvcc, and the assumption TileLang, that both are non-negative, so the
+            # page-table reads need no bounds guards.
             bounds = T.alloc_local([2], "int32")
             bounds[0] = T.ceildiv(span, chunks)
             bounds[1] = tile0 + chunk * bounds[0]
@@ -348,8 +347,7 @@ def _make_tile_parts(
             first = T.max(bounds[1], 0)
             mine = T.max(0, T.min(per_split, span - (first - tile0)))
             T.assume((per_split >= 0) & (first >= 0))
-            # A chunk with a key tile has a key, which neither compiler can see here; the clamp
-            # keeps the table index non-negative without a guard.
+            # Never clamps where a chunk has a key tile; it spares the table index a guard.
             last_key = T.max(kv_len - 1, 0)
         whole = T.min(mine, T.max(0, kv_len // block_N - first)) if separate_cut else mine
         tiles = (K, V, page_table, rope_cos, rope_sin, k_shared, v_shared, request, kv_head)
@@ -680,8 +678,8 @@ def _gqa_paged_varlen_kernel(
             tile_map: T.Tensor(shape_map, T.int32),
         ):
             with T.Kernel(tiles, heads_kv, splits, threads=threads) as (bx, by, bz):
-                # TileLang's default register split, stated: the scalar the producer stores for
-                # its chunk bounds otherwise reads as a SIMT copy and leaves registers even.
+                # TileLang's default split, stated: it takes the producer's stored chunk bounds
+                # for a SIMT copy and would leave the registers even.
                 T.annotate_producer_reg_dealloc(24)
                 T.annotate_consumer_reg_alloc(240)
                 scan(

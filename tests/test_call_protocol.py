@@ -292,7 +292,11 @@ def test_a_state_entered_after_warming_takes_the_registered_operator():
             boundary = type(warm)._call_boundary.__globals__["_boundary"]
             ((effect, branch),) = boundary.branches.items()
             reached = []
-            operator = lambda *args, b=branch[0], r=reached: r.append(1) or b(*args)  # noqa: E731
+
+            def operator(*args, b=branch[0], r=reached):
+                r.append(1)
+                return b(*args)
+
             boundary.branches[effect] = (operator, *branch[1:])
             try:
                 assert _outcome(run, warm) == expected and reached
@@ -324,10 +328,10 @@ def test_a_compiled_call_after_warming_traces_the_registered_operator():
 
 
 def _replying(replies: list):
-    """A ``forward(x, e, *, out=None)`` answering each call with the next of *replies*, given the
-    call as ``c`` with ``c.op``, ``c.x``, ``c.e`` and ``c.out``."""
+    """A ``forward(x, e=None, *, out=None)`` answering each call with the next of *replies*,
+    given the call as ``c`` with ``c.op``, ``c.x``, ``c.e`` and ``c.out``."""
 
-    def forward(self, x, e, *, out=None):
+    def forward(self, x, e=None, *, out=None):
         return replies.pop(0)(types.SimpleNamespace(op=self, x=x, e=e, out=out))
 
     return forward
@@ -338,8 +342,14 @@ def _spread(t: torch.Tensor) -> torch.Tensor:
     return t.as_strided((3,), (1,))
 
 
-_DOUBLED = lambda c: c.x * 2  # noqa: E731
-_TWICE = lambda c: (c.x * 2, c.x * 3)  # noqa: E731
+def _doubled(c):
+    return c.x * 2
+
+
+def _twice(c):
+    return c.x * 2, c.x * 3
+
+
 _E = {"dtype": "T", "shape": "[0]"}
 _NULLABLE = {"outputs": {"y": {**_T, "nullable": "emit"}}}
 _CONTIGUOUS = {"outputs": {"y": {**_T, "contiguous": True}}}
@@ -352,44 +362,44 @@ _WRITTEN = {
 # faulty one, and the error naming it. x views the first half of a storage; e is empty
 # unless the overrides declare it of x's shape.
 _FAULTS = {
-    "count": ({"outputs": _TWO}, _TWICE, lambda c: (c.x,), "returns 1 outputs"),
-    "type": ({}, _DOUBLED, lambda c: [c.x * 2], "is not a tensor"),
-    "presence": (_NULLABLE, _DOUBLED, lambda c: None, "is not a tensor"),
-    "shape": ({}, _DOUBLED, lambda c: (c.x * 2)[:1], "has shape"),
-    "dtype": ({}, _DOUBLED, lambda c: c.x.double(), "has dtype"),
-    "device": ({}, _DOUBLED, lambda c: c.x.to("meta"), "call device"),
-    "layout": (_CONTIGUOUS, _DOUBLED, lambda c: torch.ones(6)[::2], "must be contiguous"),
+    "count": ({"outputs": _TWO}, _twice, lambda c: (c.x,), "returns 1 outputs"),
+    "type": ({}, _doubled, lambda c: [c.x * 2], "is not a tensor"),
+    "presence": (_NULLABLE, _doubled, lambda c: None, "is not a tensor"),
+    "shape": ({}, _doubled, lambda c: (c.x * 2)[:1], "has shape"),
+    "dtype": ({}, _doubled, lambda c: c.x.double(), "has dtype"),
+    "device": ({}, _doubled, lambda c: c.x.to("meta"), "call device"),
+    "layout": (_CONTIGUOUS, _doubled, lambda c: torch.ones(6)[::2], "must be contiguous"),
     "another out": ({"outputs": _OUT}, lambda c: c.out.copy_(c.x), lambda c: c.x * 2, "`out`"),
     "another written input": (_WRITTEN, lambda c: c.x.add_(1), lambda c: c.x + 1, "input x"),
-    "an input": ({}, _DOUBLED, lambda c: c.x, "storage"),
-    "a disjoint view of an input's storage": ({}, _DOUBLED, lambda c: c.x._base[3:], "storage"),
+    "an input": ({}, _doubled, lambda c: c.x, "storage"),
+    "a disjoint view of an input's storage": ({}, _doubled, lambda c: c.x._base[3:], "storage"),
     # Another storage object owning bytes of the input's storage.
-    "an imported input": ({}, _DOUBLED, lambda c: torch.from_dlpack(c.x._base[1:4]), "storage"),
-    "an empty input": ({}, _DOUBLED, lambda c: _spread(c.e), "alias"),
-    "another output": ({"outputs": _TWO}, _TWICE, lambda c: (c.x * 2,) * 2, "storage"),
+    "an imported input": ({}, _doubled, lambda c: torch.from_dlpack(c.x._base[1:4]), "storage"),
+    "an empty input": ({}, _doubled, lambda c: _spread(c.e), "alias"),
+    "another output": ({"outputs": _TWO}, _twice, lambda c: (c.x * 2,) * 2, "storage"),
     # The checks of a second output, which the short path reads in its own loop.
     "a second output's dtype": (
         {"outputs": _TWO},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, c.x.double()),
         "z has dtype",
     ),
     "a second output's device": (
         {"outputs": _TWO},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, c.x.to("meta")),
         "z is not on the call device",
     ),
     "a second output's layout": (
         {"outputs": {"y": _T, "z": {**_T, "contiguous": True}}},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, torch.ones(6)[::2]),
         "z must be contiguous",
     ),
     "an absent output": (
         {"outputs": {"y": _T, "z": {**_T, "nullable": "not emit"}}},
         lambda c: (c.x * 2, None),
-        _TWICE,
+        _twice,
         "z is returned where it is absent",
     ),
     # With no empty input, only the empty fresh output sends the check to torch's aliasing.
@@ -401,13 +411,13 @@ _FAULTS = {
     ),
     "an input after a correct output": (
         {"outputs": _TWO},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, c.x._base[3:]),
         "storage",
     ),
     "an empty input after a correct output": (
         {"outputs": _TWO},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, _spread(c.e)),
         "alias",
     ),
@@ -1234,36 +1244,27 @@ def _strict_fake_mode():
 def test_nonempty_meta_and_fake_view_aliases_are_rejected():
     """Fresh outputs without storage bytes — nonempty meta tensors and fake tensors — cannot
     alias an input, an `out` buffer, or an earlier fresh output, on cold or warm calls."""
-    fresh = lambda c: torch.empty_like(c.x)  # noqa: E731
-    two_fresh = lambda c: (torch.empty_like(c.x), torch.empty_like(c.x))  # noqa: E731
-    out_and_fresh = lambda c: (c.out, torch.empty_like(c.x))  # noqa: E731
     view_cases = {
-        "input view": ({}, fresh, lambda c: c.x.view_as(c.x)),
-        "disjoint storage view of input": ({}, fresh, lambda c: c.x._base[3:]),
+        "input view": ({}, _doubled, lambda c: c.x.view_as(c.x)),
+        "disjoint storage view of input": ({}, _doubled, lambda c: c.x._base[3:]),
         "alias of earlier fresh output": (
             {"outputs": _TWO},
-            two_fresh,
+            _twice,
             lambda c: (y := torch.empty_like(c.x), y.view_as(y)),
         ),
         "view of out buffer": (
             {"outputs": {"y": _OUT["y"], "z": _T}},
-            out_and_fresh,
+            lambda c: (c.out, c.x * 2),
             lambda c: (c.out, c.out.view_as(c.out)),
         ),
     }
-
-    def _reply_single(replies: list):
-        def forward(self, x, *, out=None):
-            return replies.pop(0)(types.SimpleNamespace(op=self, x=x, out=out))
-
-        return forward
 
     def _run(mode_name, make_storage, ctx):
         for case_name, (overrides, good, bad) in view_cases.items():
             with _case(f"{mode_name}, {case_name}"):
                 buffered = any(o.get("buffer") for o in overrides.get("outputs", {}).values())
-                cold_op = _probe(_reply_single([bad]), boundary=False, **overrides)()
-                warm_op = _probe(_reply_single([good, bad]), boundary=False, **overrides)()
+                cold_op = _probe(_replying([bad]), boundary=False, **overrides)()
+                warm_op = _probe(_replying([good, bad]), boundary=False, **overrides)()
                 with ctx():
                     storage = make_storage()
                     x = storage[:3]

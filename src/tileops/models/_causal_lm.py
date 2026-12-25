@@ -157,7 +157,7 @@ class CausalLM(abc.ABC):
     def _check_call(self, start_pos: int, seqlen: int) -> None:
         """Raise if the decoder or the MTP layer cannot run ``seqlen`` tokens at ``start_pos``;
         the default accepts every call."""
-        return None
+        return
 
     def _keep_hidden(self, hidden: torch.Tensor) -> None:
         """Keep the call's ``_hidden`` states, one row per token, for :meth:`draft`."""

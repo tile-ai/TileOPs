@@ -392,28 +392,27 @@ def narrow_grid_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int):
         grouped_tile_id(
             flat_id, mt, nt, group_size_m=group_size_m, num_pid_m=grid.rows, num_pid_n=grid.cols
         )
-    else:
-        # An empty segment gets no branch (its raster would divide by zero).
-        if grid.wide_tiles == 0:
-            _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=True)
-        elif flat_id < T.int32(grid.wide_tiles):
-            if grid.full_tiles == 0:
-                _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=False)
-            elif grid.wide_tiles == grid.full_tiles or flat_id < T.int32(grid.full_tiles):
-                grouped_tile_id(
-                    flat_id,
-                    mt,
-                    nt,
-                    group_size_m=group_size_m,
-                    num_pid_m=grid.full_rows,
-                    num_pid_n=grid.cols,
-                )
-                nt[0] = nt[0] * grid.block_n
-                nt[1] = 0
-            else:
-                _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=False)
+    # An empty segment gets no branch (its raster would divide by zero).
+    elif grid.wide_tiles == 0:
+        _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=True)
+    elif flat_id < T.int32(grid.wide_tiles):
+        if grid.full_tiles == 0:
+            _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=False)
+        elif grid.wide_tiles == grid.full_tiles or flat_id < T.int32(grid.full_tiles):
+            grouped_tile_id(
+                flat_id,
+                mt,
+                nt,
+                group_size_m=group_size_m,
+                num_pid_m=grid.full_rows,
+                num_pid_n=grid.cols,
+            )
+            nt[0] = nt[0] * grid.block_n
+            nt[1] = 0
         else:
-            _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=True)
+            _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=False)
+    else:
+        _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=True)
 
 
 @T.macro

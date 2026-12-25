@@ -1531,8 +1531,7 @@ def snapshot(value):
     kind = type(value)
     if kind in _SCALARS:
         return (kind, value)
-    # A dtype or device is immutable, with neither slots nor fields to copy; an observer
-    # snapshots every param on every call, so it skips the probing below.
+    # Immutable, so it skips the probing below: an observer snapshots every param per call.
     if kind is torch.dtype or kind is torch.device:
         return value
     if isinstance(value, torch.Tensor):

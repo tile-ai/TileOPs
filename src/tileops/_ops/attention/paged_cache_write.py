@@ -93,4 +93,3 @@ class PagedKVCacheWriteFwdOp(Op):
                 device=k.device,
             ),
         )(k, v, k_cache, v_cache, slot_mapping, k_scale, v_scale)
-        return None

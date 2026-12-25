@@ -5,9 +5,8 @@ import functools
 from workloads.reduction import CumulativeCall, LogicalCall, ProdCall, ReductionCall
 
 WORKLOADS = {
-    **{
-        name: ReductionCall
-        for name in (
+    **dict.fromkeys(
+        (
             "ArgmaxFwdOp",
             "ArgminFwdOp",
             "SumFwdOp",
@@ -21,10 +20,11 @@ WORKLOADS = {
             "LogSoftmaxFwdOp",
             "LogSumExpFwdOp",
             "VectorNormFwdOp",
-        )
-    },
+        ),
+        ReductionCall,
+    ),
     "ProdFwdOp": ProdCall,
-    **{name: LogicalCall for name in ("AnyFwdOp", "AllFwdOp", "CountNonzeroFwdOp")},
+    **dict.fromkeys(("AnyFwdOp", "AllFwdOp", "CountNonzeroFwdOp"), LogicalCall),
     "CumsumFwdOp": functools.partial(CumulativeCall, op_kind="cumsum"),
     "CumprodFwdOp": functools.partial(CumulativeCall, op_kind="cumprod"),
 }

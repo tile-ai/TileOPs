@@ -65,15 +65,14 @@ def _prepare_kernel(heads, rotary_dim, eps, table_dtype):
                         if block == 0:
                             if i < heads:
                                 values[i, j] = q[request, i, j]
-                        else:
-                            if i == 0:
-                                # Slots 0-2 hold the previous steps' keys. The current key
-                                # comes from raw: no barrier orders this CTA's ring write.
-                                a = T.cast(ring[request, 0, j], "float32")
-                                b = T.cast(ring[request, 1, j], "float32")
-                                c = T.cast(ring[request, 2, j], "float32")
-                                d = T.cast(raw[request, j], "float32")
-                                values[i, j] = T.cast(((a + c) + (b + d)) * 0.25, "bfloat16")
+                        elif i == 0:
+                            # Slots 0-2 hold the previous steps' keys. The current key
+                            # comes from raw: no barrier orders this CTA's ring write.
+                            a = T.cast(ring[request, 0, j], "float32")
+                            b = T.cast(ring[request, 1, j], "float32")
+                            c = T.cast(ring[request, 2, j], "float32")
+                            d = T.cast(raw[request, j], "float32")
+                            values[i, j] = T.cast(((a + c) + (b + d)) * 0.25, "bfloat16")
                     for i, j in T.Parallel(16, 128):
                         v = T.cast(values[i, j], "float32")
                         squared[i, j] = v * v
