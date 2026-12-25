@@ -127,11 +127,40 @@ def test_the_dropped_device_rule_reads_kernels_only(tmp_path, monkeypatch) -> No
 
 @pytest.mark.parametrize(
     "source",
-    ["from torch.cuda import synchronize\n", "from torch import cuda\n", "import torch.cuda\n"],
-    ids=["from-module", "from-torch", "import-module"],
+    [
+        "from torch.cuda import synchronize\n",
+        "from torch import cuda\n",
+        "import torch.cuda\n",
+        "from torch._C import _cuda_getDevice\n",
+    ],
+    ids=["from-module", "from-torch", "import-module", "from-c-ext"],
 )
 def test_an_import_of_torch_cuda_is_flagged(source: str) -> None:
     assert device_api_lint.source_findings(source) == [1]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import torch\ntorch._C._cuda_getDevice()\n",
+        "from torch import _C\n_C._cuda_getDevice()\n",
+        "import torch._C as c_ext\nc_ext._cuda_getDevice()\n",
+    ],
+    ids=["direct-attr", "from-import-c", "aliased-import-c"],
+)
+def test_a_torch_c_cuda_call_is_flagged(source: str) -> None:
+    assert device_api_lint.source_findings(source) == [2]
+
+
+def test_non_cuda_torch_c_symbols_are_not_flagged() -> None:
+    source = (
+        "import torch\n"
+        "from torch import _C\n"
+        "from torch._C import _get_tracing_state\n"
+        "torch._C._get_tracing_state()\n"
+        "_C._get_tracing_state()\n"
+    )
+    assert device_api_lint.source_findings(source) == []
 
 
 def test_the_hook_runs_on_every_scanned_file() -> None:
