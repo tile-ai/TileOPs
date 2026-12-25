@@ -38,9 +38,9 @@ from tileops._kernels.linear_attention.prefill_common import (
 __all__ = ["fused_prepare_program", "fused_prepare_serves"]
 
 
-# The offsets buffer has this fixed size, since the shared-memory plan orders buffers by size
-# and fewer offsets can take more memory. One more sequence leaves room for one CTA an SM90
-# SM instead of two, which is slower than the split launches.
+# The offsets buffer always holds MAX_SEQUENCES + 1 entries: the shared-memory plan orders
+# buffers by size, and fewer offsets can take more memory. One more sequence leaves room for
+# one CTA an SM90 SM instead of two, which is slower than the split launches.
 MAX_SEQUENCES = 255
 
 
@@ -182,7 +182,8 @@ def fused_prepare_program(
         @T.macro
         def normalize_rows(x_s, first, count, warp, lane, factor, xv):
             # Every half_warps-th of the *count* rows from *first*, starting at warp `warp`, as
-            # _staged_norm_program: lane l sums channels l + 32 j, then the warp butterfly.
+            # _staged_norm_program: lane l sums the squares of channels l + 32 j in order, then
+            # the warp butterfly adds the lanes.
             for i in T.serial(count // half_warps):
                 r = first + i * half_warps + warp
                 total = T.alloc_var(accum)
