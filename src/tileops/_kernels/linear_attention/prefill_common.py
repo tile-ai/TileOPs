@@ -41,7 +41,8 @@ def locate_live_chunk(tiling, chunk_size, chunk, offsets, cum, live):
     """Chunk *chunk*'s first packed token and its rows, 0 past the *live* chunks.
 
     *live* is the live chunk count ``cum[seqs]``. A CTA past the last live chunk decodes
-    that chunk, so its reads stay in bounds.
+    that chunk, so its reads stay in bounds. Not a macro: that would bind an argument such as
+    ``cum[seqs]`` to a local variable.
     """
     located = locate_chunk(tiling, T.min(chunk, live - 1), offsets, cum)
     bos = located[0]

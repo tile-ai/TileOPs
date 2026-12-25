@@ -987,7 +987,11 @@ def test_inconsistent_hwts_frequency_across_stars_and_ffts_fails_closed(tmp_path
         pytest.param("{not valid json", "Malformed", id="corrupt-json"),
         pytest.param('{"DeviceInfo": [{}]}', "Malformed", id="missing-frequency"),
         pytest.param('{"DeviceInfo": [{"hwts_frequency": null}]}', "Malformed", id="null"),
+        pytest.param(
+            '{"DeviceInfo": [{"hwts_frequency": %s}]}' % ("9" * 400), "Malformed", id="overflow"
+        ),
         pytest.param('{"DeviceInfo": [{"hwts_frequency": "0"}]}', "Invalid HWTS", id="zero"),
+        pytest.param('{"DeviceInfo": [{"hwts_frequency": "inf"}]}', "Invalid HWTS", id="infinite"),
     ],
 )
 def test_malformed_info_json_raises_msprof_attribution_error(tmp_path, payload, message):

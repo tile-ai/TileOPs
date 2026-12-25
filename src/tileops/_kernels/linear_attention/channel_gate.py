@@ -97,8 +97,9 @@ DIAGONAL_COLUMNS = 4
 # Lanes sharing a row pair, channels a vector, rows a lane and columns a batch in
 # `offdiagonal_left_factors` and `offdiagonal_columns`. Every program forming the
 # off-diagonal tiles reads these, so their FMA chains group, and round, alike. A lane group's
-# 16-byte reads of a right-factor row fill distinct banks, and a batch's Gram entries fill
-# the sixteen partials of a butterfly.
+# 16-byte reads of a right-factor row fill distinct banks. Two rows a lane: every shared
+# right-factor vector feeds four FMAs. A batch's Gram entries fill the sixteen partials of a
+# butterfly.
 OFFDIAGONAL_LANES = 8
 OFFDIAGONAL_VECTOR = 4
 OFFDIAGONAL_ROWS = 2
