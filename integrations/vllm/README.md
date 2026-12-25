@@ -46,6 +46,29 @@ if __name__ == "__main__":
     print(result[0].outputs[0].text)
 ```
 
+## Decode CUDA graph
+
+For single-request decode, define the following settings before constructing
+the engine. In the example above, replace `enforce_eager=True,` with
+`**decode_graph,` and keep the other arguments unchanged.
+
+```python
+decode_graph = {
+    "enforce_eager": False,
+    "compilation_config": {
+        "mode": 0,
+        "cudagraph_mode": "FULL_DECODE_ONLY",
+        "decode_cudagraph_capture_request_sizes": [1],
+    },
+}
+```
+
+vLLM owns capture and replay. This configuration disables torch.compile and
+keeps the first prompt chunk eager, even for one token. To check replay,
+compare greedy token IDs and logprobs with the same TileOPs model in eager
+mode. Include one-token prompts, a repeated request and a generation that
+crosses a KV page.
+
 ## Execution and limits
 
 vLLM loads weights, schedules requests, allocates cache pages and samples
@@ -54,13 +77,14 @@ forward it builds a TileOPs `Step` and per-layer state views, runs the
 decoder's `_hidden_states` and exposes the LM head through `compute_logits`.
 
 - **GQA.** FlashAttention supplies the cache layout and metadata. TileOPs
-  reads interleaved K/V views with the original block table. The adapter
-  writes to vLLM's slots with PyTorch because the TileOPs writer expects
-  packed pools. Whole-row padding between pages is skipped on writes.
-- **GDN.** The adapter takes a view of the active BF16 convolution history
-  and FP32 recurrent state in each layer. It clears these slots at the
-  start of a request. Selecting the slots requires a host read, so this
-  path runs eagerly with one request at a time.
+  reads interleaved K/V views with the original block table. vLLM's
+  FlashAttention writer skips padding slots in both execution modes.
+- **GDN.** The adapter uses vLLM's GDN prefill count to select the cache
+  path. Eager prefill uses a view of each active slot and clears it at
+  position zero. This includes one-token prompts, even though TileOPs
+  uses single-token kernels for them. Decode uses the BF16 convolution
+  and FP32 recurrent state pools with their original strides and GPU
+  slot indices in both execution modes.
 - **Memory.** Set an explicit cache budget. Dummy profiling has no live
   GDN slots and skips the decoder. The example uses 1 GiB for a 2048-token
   context on one H200.
@@ -73,5 +97,6 @@ embeddings are unsupported.
 
 After installing the wheel and pytest, run
 `python -m pytest -q integrations/vllm/tests`. The tests use synthetic
-caches and require no checkpoint. For a GPU check, run the script with
-and without the architecture override and compare generated token IDs.
+caches and require no checkpoint. CUDA tests cover graph replay with
+changing state slots and KV writes across padded pages. For a native
+vLLM reference, omit the architecture override in the example above.
