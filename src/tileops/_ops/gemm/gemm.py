@@ -83,10 +83,22 @@ class GEMMFwdOp(Op):
     Accuracy of a float32 output: each K step's products are added to the float32 sum with
     truncation, so the error grows as $K^{1.5}$ (below about 2e-3 at $K = 4096$ over
     standard normal operands).
+
+    ``pdl=True`` launches an SM90 call of one row of ``a`` that reads ``b`` into registers
+    as a programmatic dependent launch (PDL): it may start while the kernel before it on the
+    stream still runs, waits for that kernel before reading any input, and lets the next
+    kernel start early. Its results are bitwise those without it; other calls ignore it.
+
+    The next kernel on the stream must wait for this one as well: a TileLang kernel built
+    with ``T.pdl_sync()`` does, and so does any kernel launched without PDL, but TileLang
+    launches every cluster kernel as PDL, waiting or not, and one that does not wait may
+    read this kernel's output before it is written. Followed by such a kernel, the results
+    are not guaranteed.
     """
 
     contraction_dtype_from = "T"
 
+    launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "gemm_tma": GEMMTMAKernel,
         "gemm_cp_async": GEMMCpAsyncKernel,
@@ -107,6 +119,7 @@ class GEMMFwdOp(Op):
         out_dtype: torch.dtype | None = None,
         activation: str | None = None,
         target: Target = None,
+        pdl: bool = False,
     ) -> None:
         """Build the op; shapes and dtypes arrive with each call.
 
@@ -119,11 +132,14 @@ class GEMMFwdOp(Op):
                 rows; ``None`` for the plain product. The call raises on any other value.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
+            pdl: Launch the calls the class docstring names as programmatic dependent
+                launches; results are unchanged.
         """
         self.trans_a = trans_a
         self.trans_b = trans_b
         self.out_dtype = out_dtype
         self.activation = activation
+        self.pdl = pdl
         super().__init__(target=target)
 
     def forward(
@@ -168,6 +184,7 @@ class GEMMFwdOp(Op):
                 has_bias=bias is not None,
                 out_dtype=self.out_dtype,
                 activation=self.activation,
+                pdl=self.pdl,
                 device=a.device,
             )
 
@@ -190,10 +207,22 @@ class GEMMFP8FwdOp(Op):
     per 1x128 block along K, $[M \\times \\lceil K/128 \\rceil]$, with ``b_scale`` per 1x128
     block, $[N \\times \\lceil K/128 \\rceil]$, or per 128x128 block, $[\\lceil N/128 \\rceil
     \\times \\lceil K/128 \\rceil]$.
+
+    ``pdl=True`` launches an SM90 call of at most 16 rows of ``a`` that streams ``b`` as a
+    programmatic dependent launch (PDL): it may start while the kernel before it on the
+    stream still runs, waits for that kernel before reading any input, and lets the next
+    kernel start early. Its results are bitwise those without it; other calls ignore it.
+
+    The next kernel on the stream must wait for this one as well: a TileLang kernel built
+    with ``T.pdl_sync()`` does, and so does any kernel launched without PDL, but TileLang
+    launches every cluster kernel as PDL, waiting or not, and one that does not wait may
+    read this kernel's output before it is written. Followed by such a kernel, the results
+    are not guaranteed.
     """
 
     contraction_dtype_from = "T"
 
+    launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "gemm_fp8_tensor_scale": GEMMFP8TensorScaleKernel,
         "gemm_fp8_block_scale": GEMMFP8BlockScaleKernel,
@@ -208,6 +237,7 @@ class GEMMFP8FwdOp(Op):
         out_dtype: torch.dtype = torch.bfloat16,
         *,
         target: Target = None,
+        pdl: bool = False,
     ) -> None:
         """Build the op; shapes and dtypes arrive with each call.
 
@@ -215,8 +245,11 @@ class GEMMFP8FwdOp(Op):
             out_dtype: Output dtype, ``torch.bfloat16`` or ``torch.float16``.
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the
                 in-tree kernels, or ``None`` to decide from the input device.
+            pdl: Launch the calls the class docstring names as programmatic dependent
+                launches; results are unchanged.
         """
         self.out_dtype = out_dtype
+        self.pdl = pdl
         super().__init__(target=target)
 
     def forward(
@@ -263,6 +296,7 @@ class GEMMFP8FwdOp(Op):
                 scale_b_shape=tuple(b_scale.shape),
                 out_dtype=self.out_dtype,
                 has_bias=bias is not None,
+                pdl=self.pdl,
                 device=a.device,
             ),
         )

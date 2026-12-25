@@ -65,7 +65,7 @@ def _rms_norm_gated_kernel(
     g_dtype = z_dtype if gated else dtype
 
     @tilelang.jit(out_idx=[-1], compile_flags=csrc_include("approx_math.h"))
-    def _func(threads: int, regs_per_sm: int, x_stride: int, z_stride: int):
+    def _func(threads: int, regs_per_sm: int, x_stride: int, z_stride: int, pdl: bool = False):
         # int64: a signature-valid call may hold 2^31 rows or more.
         rows = T.dynamic("rows", "int64")
         # A CTA holds whole groups: the threads round up to a multiple of the group's lanes.
@@ -93,6 +93,11 @@ def _rms_norm_gated_kernel(
             # A CTA normalizes `per_cta` consecutive groups, `lanes` threads a group.
             with T.Kernel(T.ceildiv(rows * groups, per_cta), threads=threads) as b:
                 T.annotate_min_blocks_per_sm(blocks)
+                if pdl:
+                    # Every thread lets the next kernel launch, then waits for the previous one
+                    # before its first read.
+                    T.pdl_trigger()
+                    T.pdl_sync()
                 tx = T.get_thread_binding()
                 lane = tx % lanes
                 slot = tx // lanes
@@ -195,6 +200,9 @@ class RMSNormGatedKernel(Kernel, RMSNormGatedFwdInterface):
     The rows of x and z are read where they lie when each row is contiguous and the rows are
     evenly spaced, so the columns of a wider projection need no copy; a program serves one
     pair of row strides.
+    Under ``call.pdl`` on SM90, a call of at most one group an SM launches as a programmatic
+    dependent launch, which every config keeps to one wave; a longer call would have each
+    later wave wait too, and runs the program without it.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -211,6 +219,7 @@ class RMSNormGatedKernel(Kernel, RMSNormGatedFwdInterface):
             call.weight_dtype,
             call.bias_dtype,
             call.z_dtype,
+            call.pdl,
         )
         return identity, lambda: cls(call)
 
@@ -219,6 +228,9 @@ class RMSNormGatedKernel(Kernel, RMSNormGatedFwdInterface):
         other field."""
         super().__init__(device_index=call.device_index)
         self.n = call.n
+        self.groups = call.n // call.group
+        # Programmatic dependent launch is an SM90 feature.
+        self.pdl = call.pdl and self.build_target.arch >= 90
         self.dtype = call.dtype
         self.kernel = _rms_norm_gated_kernel(
             call.n,
@@ -250,7 +262,8 @@ class RMSNormGatedKernel(Kernel, RMSNormGatedFwdInterface):
         rows, x_stride = _rows(x, self.n)
         gates, z_stride = (None, self.n) if z is None else _rows(z, self.n)
         placeholder = rows.new_empty(1)
-        y = self.program(self._compile, self.build_target.regs_per_sm, x_stride, z_stride)(
+        pdl = self.pdl and rows.shape[0] * self.groups <= self.build_target.sm_count
+        y = self.program(self._compile, self.build_target.regs_per_sm, x_stride, z_stride, pdl)(
             rows,
             weight,
             placeholder if bias is None else bias,
@@ -258,11 +271,16 @@ class RMSNormGatedKernel(Kernel, RMSNormGatedFwdInterface):
         )
         return y.reshape(x.shape)
 
-    def _compile(self, cfg: dict, regs_per_sm: int, x_stride: int, z_stride: int):
+    def _compile(self, cfg: dict, regs_per_sm: int, x_stride: int, z_stride: int, pdl: bool):
         """The program, launched with *cfg*'s threads on an SM of *regs_per_sm* registers, over
-        rows of x and of z *x_stride* and *z_stride* elements apart."""
+        rows of x and of z *x_stride* and *z_stride* elements apart, as a programmatic
+        dependent launch under *pdl*."""
         return self.kernel(
-            threads=cfg["threads"], regs_per_sm=regs_per_sm, x_stride=x_stride, z_stride=z_stride
+            threads=cfg["threads"],
+            regs_per_sm=regs_per_sm,
+            x_stride=x_stride,
+            z_stride=z_stride,
+            pdl=pdl,
         )
 
 

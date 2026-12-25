@@ -1058,6 +1058,7 @@ def _post_pre_decode_kernel(
     hc_post_mult_value: float,
     sinkhorn_repeat: int,
     norm_eps: float,
+    pdl: bool = False,
 ):
     """A seam of a few tokens in one launch: the post mix, the pre step on the new streams and
     the next block's input RMSNorm.
@@ -1072,7 +1073,9 @@ def _post_pre_decode_kernel(
     threads of ``RMSNormFwdOp``'s held-row program on a row of ``c``, each thread holding the
     vectors of one or more of them, and writes the weighted stream sum normalized in that
     program's order. ``partial`` holds float32 bits and must hold ``_EMPTY_SLOT`` and
-    ``counter`` zero, as each launch leaves them.
+    ``counter`` zero, as each launch leaves them. Under *pdl* every thread loads its rows of
+    ``fn``, a weight, lets the next kernel launch, and waits for the previous one before it
+    reads anything else.
     """
     mix_rows = n * n + 2 * n
     k_total = n * c
@@ -1145,6 +1148,9 @@ def _post_pre_decode_kernel(
                 for r in T.unroll(rows):
                     for i in T.vectorized(lane_channels):
                         fn_lane[r, i] = fn[warp * rows + r, ch + i]
+                if pdl:
+                    T.pdl_trigger()
+                    T.pdl_sync()
                 for t in T.unroll(tokens):
                     mix_in[t, 0] = T.cast(post_layer_mix[t, j_out], "float32")
                     for i in T.unroll(n):
@@ -1524,7 +1530,9 @@ class HyperConnectionPostPreKernel(Kernel, HyperConnectionPostPreFwdInterface):
     ``HyperConnectionPreKernel``'s projection on the new streams and a mix launch that also
     normalizes the stream sum: the new streams and the mixes equal the three ops' bitwise, and
     the normalized input sums its squares in an order of its own. Launches of one kernel run
-    in stream order: the short calls share its partials and counter.
+    in stream order: the short calls share its partials and counter. Under ``call.pdl`` the one
+    launch is a programmatic dependent launch that reads ``fn`` before it waits; a longer call
+    runs without it.
 
     Args:
         call: The seam. Its ``sm_count`` sizes the reduction splits and its ``smem_budget``
@@ -1562,6 +1570,7 @@ class HyperConnectionPostPreKernel(Kernel, HyperConnectionPostPreFwdInterface):
         self.norm_eps = call.norm_eps
         self.sm_count = call.sm_count
         self.smem_budget = call.smem_budget
+        self.pdl = call.pdl
 
     def forward(
         self,
@@ -1647,6 +1656,7 @@ class HyperConnectionPostPreKernel(Kernel, HyperConnectionPostPreFwdInterface):
                 self.hc_post_mult_value,
                 self.sinkhorn_repeat,
                 self.norm_eps,
+                self.pdl,
             )
         )
 

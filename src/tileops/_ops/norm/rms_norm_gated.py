@@ -39,8 +39,20 @@ class RMSNormGatedFwdOp(Op):
     exponential is ``2^-64 exp2(64 - |z| log2 e)``, which keeps a gate down to the smallest
     float32 subnormal; the float32 rounding of that exponent makes its relative error larger
     than the reciprocal's.
+
+    ``pdl=True`` launches an SM90 call of at most one group an SM as a programmatic
+    dependent launch (PDL): it may start while the kernel before it on the stream still runs,
+    waits for that kernel before reading any input, and lets the next kernel start early. Its
+    results are bitwise those without it; other calls ignore it.
+
+    The next kernel on the stream must wait for this one as well: a TileLang kernel built
+    with ``T.pdl_sync()`` does, and so does any kernel launched without PDL, but TileLang
+    launches every cluster kernel as PDL, waiting or not, and one that does not wait may
+    read this kernel's output before it is written. Followed by such a kernel, the results
+    are not guaranteed.
     """
 
+    launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"rms_norm_gated": RMSNormGatedKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "rms_norm_gated": RMSNormGatedFwdInterface
@@ -54,6 +66,7 @@ class RMSNormGatedFwdOp(Op):
         activation: str = "silu",
         *,
         target: Target = None,
+        pdl: bool = False,
     ) -> None:
         """Build the op. Shapes and dtypes are taken from each call.
 
@@ -65,11 +78,14 @@ class RMSNormGatedFwdOp(Op):
             activation: ``"silu"`` or ``"sigmoid"``, the gate's activation.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
+            pdl: Launch the calls the class docstring names as programmatic dependent
+                launches; results are unchanged.
         """
         self.eps = eps
         self.group_size = group_size
         self.norm_before_gate = norm_before_gate
         self.activation = activation
+        self.pdl = pdl
         super().__init__(target=target)
 
     def forward(
@@ -109,5 +125,6 @@ class RMSNormGatedFwdOp(Op):
                 weight_dtype=weight.dtype,
                 bias_dtype=None if bias is None else bias.dtype,
                 z_dtype=None if z is None else z.dtype,
+                pdl=self.pdl,
             ),
         )(x, weight, bias, z)

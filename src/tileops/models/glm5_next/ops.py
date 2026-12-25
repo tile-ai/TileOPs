@@ -51,6 +51,13 @@ class ModelOps:
     query-key products the absorbed latent ones equal. ``side`` holds the ``side_streams``
     streams on ``device`` on which a call captured in a CUDA graph runs its independent work,
     each with a ``ModelOps`` of its own, which has no side streams.
+
+    ``gemm``, ``gemm_fp8``, ``gated_norm`` and ``hc_post_pre`` launch their decode kernels
+    with programmatic dependent launch (``pdl=True``): each lets the next kernel start early
+    and waits for the kernel before it, so one starts early only after another of them. Every
+    kernel GLM queues after one of them on the same stream waits for it or launches without
+    PDL, so their results are unchanged. The GEMV ring of many rows and the MoE kernels
+    measured slower with it, and launch without it.
     """
 
     def __init__(self, cfg: Glm5NextConfig, device: torch.device, side_streams: int = 3) -> None:
@@ -60,11 +67,11 @@ class ModelOps:
             d: RMSNormFwdOp((d,), eps) for d in {cfg.hidden_size, cfg.q_lora_rank, cfg.kv_lora_rank}
         }
         self.add_norm = FusedAddRMSNormFwdOp(eps)
-        self.gemm = GEMMFwdOp()
+        self.gemm = GEMMFwdOp(pdl=True)
         self.gemm_f32 = GEMMFwdOp(out_dtype=torch.float32)
         quant_eps = 1e-4
         self.act_quant = FP8QuantPerTokenGroupFwdOp(128, eps=quant_eps, use_ue8m0=False)
-        self.gemm_fp8 = GEMMFP8FwdOp()
+        self.gemm_fp8 = GEMMFP8FwdOp(pdl=True)
         self.bmm = BMMFwdOp()
         self.conv = CausalConv1dFwdOp("silu")
         self.conv_update = CausalConv1dUpdateFwdOp("silu")
@@ -76,7 +83,7 @@ class ModelOps:
             lower_bound=cfg.linear_lower_bound,
         )
         self.gated_norm = RMSNormGatedFwdOp(
-            eps, cfg.linear_head_dim, norm_before_gate=True, activation="sigmoid"
+            eps, cfg.linear_head_dim, norm_before_gate=True, activation="sigmoid", pdl=True
         )
         self.sigmoid = SigmoidFwdOp()
         # The indexer's key norm is transformers' nn.LayerNorm default of 1e-6.
@@ -102,7 +109,7 @@ class ModelOps:
         }
         self.hc_pre = HyperConnectionPreFwdOp(**hc)
         self.hc_post = HyperConnectionPostFwdOp()
-        self.hc_post_pre = HyperConnectionPostPreFwdOp(**hc, norm_eps=eps)
+        self.hc_post_pre = HyperConnectionPostPreFwdOp(**hc, norm_eps=eps, pdl=True)
         self.stream_mean = MeanFwdOp(dim=-2)
         self.route = FusedTopKFwdOp(
             cfg.num_experts_per_tok,

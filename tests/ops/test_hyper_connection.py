@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tests.cuda_graph_contract import CapturedGraph, check_replay
+from tests.cuda_graph_contract import CapturedGraph, check_pdl_replay, check_replay
 from tests.workload_test_base import accepts, check, smoke_first
 from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.sequence_modeling import (
@@ -533,6 +533,29 @@ def test_hyper_connection_post_pre_graph_replay(leading) -> None:
     graph.replay()
     check(workload, op, *first, runs=lambda *args: graph.outputs[0])
     check(workload, op, *second, runs=lambda *args: graph.outputs[1])
+
+
+@pytest.mark.sm90
+@pytest.mark.cuda_graph(op="HyperConnectionPostPreFwdOp")
+@pytest.mark.smoke
+def test_hyper_connection_post_pre_pdl_graph_replay() -> None:
+    """GLM-5.3-Flash's one-token seam twice under ``pdl=True``, the second mixing the streams,
+    mixes and input the first wrote, as the next block's seam does: an SM90 programmatic
+    dependent launch reads only ``fn`` before it waits for the kernel it may overlap, so the
+    replay equals the calls without it bitwise."""
+    call = _seam_call([1], "bfloat16", **_GLM)
+    workload = HyperConnectionPostPreCall(call)
+
+    def chain(pdl: bool):
+        op = HyperConnectionPostPreFwdOp(**{**call.arguments(), "pdl": pdl})
+
+        def run(x, residual, post, comb, *weights):
+            residual, post, comb, layer_input = op(x, residual, post, comb, *weights)
+            return op(layer_input, residual, post, comb, *weights)
+
+        return run
+
+    check_pdl_replay(chain, workload.gen_inputs(), workload.gen_inputs())
 
 
 @pytest.mark.smoke

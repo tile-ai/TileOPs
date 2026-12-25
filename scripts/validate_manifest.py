@@ -325,7 +325,8 @@ def _parity_errors(op_name: str, entry: dict) -> list[str]:
 
     `__init__` takes `signature.params` in order with their defaults, a `kw_only` one after
     `*`, then keyword-only `target`, and only the injected objects the class lists in
-    `injected_parameters`. `forward` begins with the call-time inputs in order, positional,
+    `injected_parameters` and the launch parameters it lists in `launch_parameters`.
+    `forward` begins with the call-time inputs in order, positional,
     each defaulting to its declared `default` or to nothing, then keyword-only `out` defaulting
     to `None` when an output is a buffer, then each `kw_only` input in order, keyword-only,
     with its declared `default` or none. The `op` stages of `composition` are
@@ -367,7 +368,27 @@ def _parity_errors(op_name: str, entry: dict) -> list[str]:
     ):
         suffix = ", ".join(f"{n}={d}" for n, d in _POLICY_PARAMETERS.items())
         errors.append(f"{where}: __init__ must end its policy parameters with *, {suffix}")
-    allowed = {*_POLICY_PARAMETERS, *getattr(cls, "injected_parameters", ())}
+    # Launch-policy parameters an op takes when its class lists them in `launch_parameters`,
+    # with their defaults (docs/design/manifest.md table 7).
+    launch_defaults = {"pdl": False}
+    launch = tuple(getattr(cls, "launch_parameters", ()))
+    errors += [
+        f"{where}: launch parameter {n!r} is not one of {sorted(launch_defaults)}"
+        for n in launch
+        if n not in launch_defaults
+    ]
+    errors += [
+        f"{where}: __init__ launch parameter {n!r} must be keyword-only, defaulting to "
+        f"{launch_defaults[n]!r}"
+        for n in launch
+        if n in launch_defaults
+        and (
+            n not in rest
+            or rest[n].kind is not keyword
+            or rest[n].default is not launch_defaults[n]
+        )
+    ]
+    allowed = {*_POLICY_PARAMETERS, *getattr(cls, "injected_parameters", ()), *launch}
     errors += [
         f"{where}: __init__ parameter {p.name!r} is not a signature or execution-policy parameter"
         for p in rest.values()

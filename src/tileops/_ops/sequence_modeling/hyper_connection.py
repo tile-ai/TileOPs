@@ -224,8 +224,22 @@ class HyperConnectionPostPreFwdOp(Op):
     A call of one or two tokens equals the three ops in turn bitwise. A longer call equals
     them bitwise but for ``layer_input``, whose squares are summed in another order than
     ``RMSNormFwdOp``'s, so an element can differ from it by one ``bfloat16`` rounding.
+
+    ``pdl=True`` launches a call of one or two tokens as a programmatic dependent launch
+    (PDL): it may start while earlier kernels on the stream still run, reads ``fn`` at once,
+    waits for the kernel before it before reading any other input, and lets the next kernel
+    start early. ``fn`` must therefore hold its value before the call is queued, as a weight
+    does: no kernel queued before the call may still be writing it. Its results are bitwise
+    those without it; longer calls ignore it.
+
+    The next kernel on the stream must wait for this one as well: a TileLang kernel built
+    with ``T.pdl_sync()`` does, and so does any kernel launched without PDL, but TileLang
+    launches every cluster kernel as PDL, waiting or not, and one that does not wait may
+    read this kernel's output before it is written. Followed by such a kernel, the results
+    are not guaranteed.
     """
 
+    launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "hyper_connection_post_pre": HyperConnectionPostPreKernel
     }
@@ -243,6 +257,7 @@ class HyperConnectionPostPreFwdOp(Op):
         norm_eps: float,
         *,
         target: Target = None,
+        pdl: bool = False,
     ) -> None:
         """Build the op. Shapes are taken from each call.
 
@@ -255,6 +270,8 @@ class HyperConnectionPostPreFwdOp(Op):
             norm_eps: Added to the stream sum's mean square before the root in the RMSNorm.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
+            pdl: Launch the calls the class docstring names as programmatic dependent
+                launches; ``fn`` must then hold its value before the call is queued.
         """
         self.rms_eps = rms_eps
         self.hc_pre_eps = hc_pre_eps
@@ -262,6 +279,7 @@ class HyperConnectionPostPreFwdOp(Op):
         self.hc_post_mult_value = hc_post_mult_value
         self.sinkhorn_repeat = sinkhorn_repeat
         self.norm_eps = norm_eps
+        self.pdl = pdl
         super().__init__(target=target)
 
     def forward(
@@ -331,6 +349,7 @@ class HyperConnectionPostPreFwdOp(Op):
                 hc_post_mult_value=self.hc_post_mult_value,
                 sinkhorn_repeat=self.sinkhorn_repeat,
                 norm_eps=self.norm_eps,
+                pdl=self.pdl,
             ),
         )
         return kernel(x, residual, post_layer_mix, comb_res_mix, fn, hc_scale, hc_base, norm_weight)

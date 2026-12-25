@@ -2888,7 +2888,12 @@ def _gemm_small_batch_kernel(
 
 @target_cache(maxsize=32)
 def _gemv_row_kernel(
-    n: int, k: int, dtype: str = "float16", bias_len: int = 0, out_dtype: str | None = None
+    n: int,
+    k: int,
+    dtype: str = "float16",
+    bias_len: int = 0,
+    out_dtype: str | None = None,
+    pdl: bool = False,
 ) -> Callable:
     """One-row GEMV, ``c[0, :] = a[0, :] @ b.T``, each row split over ``split`` warps.
 
@@ -2903,7 +2908,9 @@ def _gemv_row_kernel(
     :func:`gemv_unrolled` says it fits. A build asks ptxas for the blocks an SM
     :func:`gemv_row_bound` gives it. Buffer extents predicate the K-tail loads, which read
     zero. A nonzero *bias_len* adds ``bias[col]``, or ``bias[0]`` at 1, after the reduction;
-    C is *out_dtype*, or *dtype* when it is ``None``.
+    C is *out_dtype*, or *dtype* when it is ``None``. Under *pdl* every thread first lets the
+    next kernel launch, then waits for the previous one: ``b`` is read after the wait too,
+    since loading it before slowed decode seams.
 
     Returns:
         JIT factory taking ``(reduce_threads, warps, rows, depth, split)`` and producing C:
@@ -2975,6 +2982,9 @@ def _gemv_row_kernel(
             with T.Kernel(T.ceildiv(n, tile_rows), threads=warps * WARP_LANES) as bx:
                 if blocks:
                     T.annotate_min_blocks_per_sm(blocks)
+                if pdl:
+                    T.pdl_trigger()
+                    T.pdl_sync()
                 tx = T.get_thread_binding(0)
                 lane = tx % WARP_LANES
                 part = tx // WARP_LANES % split
@@ -3049,6 +3059,9 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         dtype: Input torch dtype (fp16 / bf16); fp32 accumulation.
         device_index: Device whose SM count and name pick the config.
         out_dtype: Output torch dtype; ``None`` for *dtype*.
+        pdl: Whether the ``lhs_row`` band's register body launches as a programmatic
+            dependent launch on SM90; the other bands and the staged ring never do, as each of
+            the ring's CTA waves would pay the wait.
     """
 
     supported_archs: list[int] = [89, 90]
@@ -3094,7 +3107,7 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         """
         index = call.device_index
         band = cls.band_for(call)
-        identity = (band, call.m, call.n, call.k, call.dtype, call.out_dtype, index)
+        identity = (band, call.m, call.n, call.k, call.dtype, call.out_dtype, index, call.pdl)
         return identity, lambda: cls(
             band,
             call.m,
@@ -3103,6 +3116,7 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
             call.dtype,
             device_index=index,
             out_dtype=call.out_dtype,
+            pdl=call.pdl,
         )
 
     def __init__(
@@ -3114,11 +3128,14 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         dtype: torch.dtype,
         device_index: int | None = None,
         out_dtype: torch.dtype | None = None,
+        pdl: bool = False,
     ) -> None:
         super().__init__(device_index=device_index)
         if band not in self.BANDS:
             raise ValueError(f"{type(self).__name__} serves bands {self.BANDS}, got {band!r}")
         self.band = band
+        # Programmatic dependent launch is an SM90 feature, taken by the one-row band only.
+        self.pdl = pdl and band == "lhs_row" and self.build_target.arch >= 90
         self.m = m
         self.n = n
         self.k = k
@@ -3154,7 +3171,12 @@ class GemvKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
                 out_dtype=self.out_dtype_str,
             )
         return _gemv_row_kernel(
-            self.out_len, self.k, self.dtype_str, bias_len=bias_len, out_dtype=self.out_dtype_str
+            self.out_len,
+            self.k,
+            self.dtype_str,
+            bias_len=bias_len,
+            out_dtype=self.out_dtype_str,
+            pdl=self.pdl,
         )
 
     @property
