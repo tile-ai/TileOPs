@@ -121,7 +121,9 @@ def describe() -> dict:
         for name in mod.__all__:
             path, obj = f"{module}.{name}", getattr(mod, name)
             if not inspect.isclass(obj):
-                if callable(obj) and not inspect.isroutine(obj):
+                if not inspect.isroutine(obj) and (
+                    callable(obj) or type(obj).__module__.startswith("tileops")
+                ):
                     # An instance such as `tileops.trace.trace`: callers use its members.
                     out[path] = _entry("instance")
                     out.update(_class_members(path, type(obj)))
@@ -174,7 +176,9 @@ def _parameter_breaks(old: list, new: list) -> list[str]:
                 continue
         else:
             index = [p[0] for p in old_slots].index(name)
-            if index >= len(new_slots) or new_slots[index][0] != name:
+            if index >= len(new_slots):
+                continue  # reported as removed
+            if kind == "POSITIONAL_OR_KEYWORD" and new_slots[index][0] != name:
                 continue  # reported as a slot change
             now = new_slots[index]
         if default is not None and now[2] != default:

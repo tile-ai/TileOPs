@@ -123,3 +123,87 @@ def test_a_model_class_and_its_inherited_members_are_described():
     assert described["tileops.models.qwen3_8.Qwen3_8ForCausalLM"]["kind"] == "class"
     assert "tileops.models.qwen3_8.Qwen3_8ForCausalLM.from_pretrained" in described
     assert "tileops.models.qwen3_8.Qwen3_8Config.hidden_size" in described
+    assert described["tileops.trace.trace"]["kind"] == "instance"
+    assert described["tileops.trace.trace.enable"]["kind"] == "method"
+    assert described["tileops.trace.trace.enabled"]["kind"] == "property"
+
+
+def test_a_noncallable_tileops_instance_exposes_its_members(monkeypatch):
+    import importlib
+    import types
+
+    class _Namespace:
+        @property
+        def enabled(self) -> bool:
+            return False
+
+        def enable(self, output: str = "debug") -> None:
+            pass
+
+    _Namespace.__module__ = "tileops._probe"
+    fake_mod = types.SimpleNamespace(__all__=["LIMIT", "probe"], LIMIT=768, probe=_Namespace())
+
+    monkeypatch.setattr(check_api_compat, "MODULES", ("tileops._probe",))
+    monkeypatch.setattr(check_api_compat, "_model_modules", lambda: ())
+    import tileops
+
+    monkeypatch.setattr(tileops, "_FAMILIES", ())
+    real_import = importlib.import_module
+    monkeypatch.setattr(
+        importlib,
+        "import_module",
+        lambda name: fake_mod if name == "tileops._probe" else real_import(name),
+    )
+
+    described = check_api_compat.describe()
+    assert described["tileops._probe.LIMIT"] == {"kind": "value"}
+    assert described["tileops._probe.probe"] == {"kind": "instance"}
+    assert described["tileops._probe.probe.enabled"] == {"kind": "property"}
+    assert described["tileops._probe.probe.enable"] == {
+        "kind": "method",
+        "params": [["output", "POSITIONAL_OR_KEYWORD", "'debug'"]],
+    }
+    broken = dict(described)
+    broken["tileops._probe.probe.enable"] = {
+        "kind": "method",
+        "params": [["output", "POSITIONAL_OR_KEYWORD", "'other'"]],
+    }
+    assert check_api_compat.breaks(described, broken) == [
+        "tileops._probe.probe.enable: parameter `output` default changed from 'debug' to 'other'"
+    ]
+
+
+@pytest.mark.parametrize(
+    "old, new, reason",
+    [
+        (
+            _f(_p("a", "POSITIONAL_ONLY", "0")),
+            _f(_p("x", "POSITIONAL_ONLY", "1")),
+            "default changed from 0 to 1",
+        ),
+        (
+            _f(_p("a", "POSITIONAL_ONLY", "0")),
+            _f(_p("x", "POSITIONAL_OR_KEYWORD", "1")),
+            "default changed from 0 to 1",
+        ),
+        (
+            _f(_p("a", "POSITIONAL_ONLY", "0")),
+            _f(_p("x", "POSITIONAL_ONLY")),
+            "default changed from 0 to no default",
+        ),
+    ],
+    ids=[
+        "positional-only-renamed-default-changed",
+        "positional-only-renamed-widened-default-changed",
+        "positional-only-renamed-default-removed",
+    ],
+)
+def test_a_renamed_positional_only_parameter_still_checks_its_default(old, new, reason):
+    found = check_api_compat.breaks(old, new)
+    assert any(reason in line for line in found), found
+
+
+def test_a_renamed_positional_only_parameter_with_same_default_passes():
+    old = _f(_p("a", "POSITIONAL_ONLY", "0"))
+    assert check_api_compat.breaks(old, _f(_p("x", "POSITIONAL_ONLY", "0"))) == []
+    assert check_api_compat.breaks(old, _f(_p("x", "POSITIONAL_OR_KEYWORD", "0"))) == []
