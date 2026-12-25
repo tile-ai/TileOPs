@@ -1,4 +1,4 @@
-"""``hybrid_step`` over stub SGLang pools."""
+"""``hybrid_step`` and ``witness_step`` over stub SGLang pools."""
 
 from types import SimpleNamespace
 
@@ -7,7 +7,7 @@ import torch
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from tileops_sglang import batch as batch_module
-from tileops_sglang.batch import hybrid_step
+from tileops_sglang.batch import hybrid_step, witness_step
 
 _LAYERS = ("linear_attention", "full_attention")
 
@@ -28,6 +28,7 @@ def pools(monkeypatch):
     )
     monkeypatch.setattr(batch_module, "get_token_to_kv_pool", lambda: kv_pool)
     monkeypatch.setattr(batch_module, "get_req_to_token_pool", lambda: req_pool)
+    return kv_pool, req_pool
 
 
 def _batch(mode, positions, seq_lens, rows, **extend):
@@ -87,3 +88,12 @@ def test_a_speculative_verification_is_refused():
     batch = _batch(ForwardMode.TARGET_VERIFY, [5], [6], [0])
     with pytest.raises(ValueError, match="TARGET_VERIFY"):
         hybrid_step(batch, _LAYERS, torch.zeros(1))
+
+
+@pytest.mark.parametrize("tokens, decode", [(3, False), (1, True)])
+def test_a_witness_runs_a_new_request_or_a_decode_over_the_first_slot(pools, tokens, decode):
+    ids, step, (gdn, attn) = witness_step(*pools, _LAYERS, torch.zeros(1), tokens, decode)
+    assert ids.shape == (tokens,) and step.decode == decode
+    assert step.cache_seqlens.tolist() == [tokens]
+    assert gdn.has_initial_state.tolist() == [decode]
+    assert attn.block_table.shape == (1, 8)

@@ -1,4 +1,5 @@
 import contextlib
+import contextvars
 import copy
 import functools
 import threading
@@ -222,6 +223,19 @@ def _frozen(value: Any) -> Any:
     return copy.deepcopy(value)
 
 
+_KEEPING = contextvars.ContextVar("keeping", default=False)
+
+
+@contextlib.contextmanager
+def keeping_programs() -> Iterator[None]:
+    """Keep every program a kernel builds on this thread inside the block: none is evicted."""
+    token = _KEEPING.set(True)
+    try:
+        yield
+    finally:
+        _KEEPING.reset(token)
+
+
 class _Generation:
     """One published configuration of a kernel, and the programs compiled from it.
 
@@ -305,6 +319,8 @@ class Kernel(ABC):
 
     @config.setter
     def config(self, config: dict[str, Any]) -> None:
+        if self._sealed:
+            raise RuntimeError(f"{type(self).__name__} is prepared and takes no new config")
         self._generation = _Generation(config)
 
     def _own_pins(self) -> "dict[int, _Generation]":
@@ -390,6 +406,11 @@ class Kernel(ABC):
         key = self._program_key(build, *facts)
         program = programs.get(key)
         if program is None:
+            if self._sealed:
+                raise RuntimeError(
+                    f"{type(self).__name__} is prepared and holds no program for the facts "
+                    f"{facts}: the call is outside the domain it was prepared for"
+                )
             with generation.building:
                 program = programs.get(key)
                 if program is None:
@@ -416,7 +437,7 @@ class Kernel(ABC):
                     # Facts that keep changing, such as a growing batch's row count, compile a
                     # program each; the oldest goes once this many are held.
                     held = 64
-                    if len(programs) >= held:
+                    if len(programs) >= held and not _KEEPING.get():
                         programs.pop(next(iter(programs)))
                     programs[key] = program
         return program
@@ -448,6 +469,8 @@ class Kernel(ABC):
     _tune_pending: bool = False
     # Whether this kernel has been put in tuned mode, so a second request changes nothing.
     _tune_requested: bool = False
+    # Whether an op's preparation sealed this kernel: it compiles and tunes nothing more.
+    _sealed: bool = False
     # The program and seed config tuning measures, for a kernel that names them.
     _tune_target: tuple[Callable, dict[str, Any]] | None = None
 
@@ -772,6 +795,8 @@ class Kernel(ABC):
         """
         if self._tune_requested:
             return
+        if self._sealed:
+            raise RuntimeError(f"{type(self).__name__} is prepared and takes no tuning")
         self._tune_requested = True
         self._tune()
 
@@ -816,6 +841,8 @@ class Kernel(ABC):
     ) -> None:
         """Publish a tuned configuration, restoring the replaced one if a build fails before a
         launch under it completes. An already compiled program takes no launch facts."""
+        if self._sealed:
+            raise RuntimeError(f"{type(self).__name__} is prepared and takes no new config")
         generation = _Generation(config)
         if program is not None:
             build, compiled = program

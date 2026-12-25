@@ -30,6 +30,8 @@ Op                          ← L1: thin base, shared by all ops
 
 Kernel construction is deferred to the first `forward()`, keyed by every input that selects a specialization, dtype among them.
 
+**A deployment can compile before its calls arrive.** It prepares its ops at startup and seals them: a sealed op compiles nothing more and refuses a call it was not prepared for. Why: a served request must not wait on a compile.
+
 The generated signature check is the only dtype gate, and every eager call is held to it: validity depends on the tensors passed, and an op has no constructed dtype to compare them against.
 
 ### Variants

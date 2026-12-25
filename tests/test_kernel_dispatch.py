@@ -5,6 +5,7 @@ tests implement a shipped kernel interface.
 """
 
 import dataclasses
+import functools
 import importlib
 import inspect
 import pkgutil
@@ -15,6 +16,7 @@ import torch
 import torch.nn.functional as F
 
 import tileops._ops
+from tileops import prepare
 from tileops._kernels.call_spec import _DEVICE_FACTS, CallSpec
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.norm.call_spec import LayerNormCall, LayerNormFwdInterface
@@ -186,6 +188,72 @@ def test_call_specs_sharing_a_build_identity_share_one_entry() -> None:
     assert op.entry(1) is op.entry(9)
     assert op.entry(1) is not op.entry(20)
     assert len(op._entries_built("scale")) == 2
+
+
+def test_a_prepared_op_serves_only_what_its_witnesses_built() -> None:
+    """Preparation keeps every program its witnesses build; the sealed op then refuses a call
+    that needs another entry or program, and tuning."""
+    built = []
+
+    class Rows(_GENERAL):
+        def forward(self, x):
+            return self.program(self._build, x.shape[0])(x)
+
+        def _build(self, config, rows):
+            built.append(rows)
+            return lambda x: x
+
+    class RowsOp(_ScaleOp):
+        kernel_types = {"general": Rows}
+
+    op = RowsOp()
+
+    def run(n: int, rows: int) -> torch.Tensor:
+        return op.entry(n).forward(torch.zeros(rows))
+
+    assert prepare([op], [functools.partial(run, 5, rows) for rows in range(1, 71)]) == 70
+    built.clear()
+    assert run(7, 3).shape == (3,)
+    with pytest.raises(RuntimeError, match="no program"):
+        run(5, 71)
+    with pytest.raises(RuntimeError, match="builds no entry"):
+        run(20, 1)
+    with pytest.raises(RuntimeError, match="builds no tuning"):
+        op.request_tune()
+    kernel = next(op.iter_kernels())
+    with pytest.raises(RuntimeError, match="takes no new config"):
+        kernel.config = {"tuned": True}
+    with pytest.raises(RuntimeError, match="takes no new config"):
+        kernel._publish_tuned({"tuned": True})
+    with pytest.raises(RuntimeError, match="takes no tuning"):
+        kernel.request_tune()
+    assert built == []
+
+
+def test_a_prepared_op_seals_the_kernels_its_programs_hold() -> None:
+    """A kernel built as another kernel's program is sealed with it."""
+
+    class Inner(_GENERAL):
+        def forward(self, x):
+            return self.program(self._build, x.shape[0])(x)
+
+        def _build(self, config, rows):
+            return lambda x: x
+
+    class Outer(_GENERAL):
+        def forward(self, x):
+            return self.program(self._inner)(x)
+
+        def _inner(self, config):
+            return Inner(self.decade)
+
+    class OuterOp(_ScaleOp):
+        kernel_types = {"general": Outer}
+
+    op = OuterOp()
+    assert prepare([op], [lambda: op.entry(5).forward(torch.zeros(2))]) == 2
+    with pytest.raises(RuntimeError, match="no program"):
+        op.entry(5).forward(torch.zeros(3))
 
 
 def test_tuning_acts_on_the_resolved_entry_not_the_builder() -> None:

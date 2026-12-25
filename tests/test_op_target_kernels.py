@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from conftest import _pin_default_target
+from tileops import prepare
 from tileops._ops import op_base
 from tileops._ops.norm.instance_norm import InstanceNormFwdOp
 from tileops._ops.norm.rms_norm import RMSNormFwdOp
@@ -101,6 +102,16 @@ def test_a_target_takes_over_the_op_and_is_asked_with_the_manifest_signature():
 # --------------------------------------------------------------------------------------
 # How the result is remembered
 # --------------------------------------------------------------------------------------
+
+
+def test_a_prepared_op_builds_no_kernel_of_its_target():
+    recorder = _Recorder()
+    _register(recorder.build_kernel)
+    op = RMSNormFwdOp(normalized_shape=NORMALIZED_SHAPE)
+    prepare([op], [])
+    with pytest.raises(RuntimeError, match="builds no kernel of target"):
+        op(*_inputs())
+    assert recorder.calls == []
 
 
 @pytest.mark.parametrize(

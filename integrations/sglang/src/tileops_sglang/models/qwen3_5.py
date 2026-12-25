@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import logging
+import time
 from collections.abc import Iterable
 from types import SimpleNamespace
 
@@ -14,10 +17,13 @@ from sglang.srt.runtime_context import get_exec, get_server_args
 from torch import nn
 from transformers.utils import cached_file
 
+from tileops import prepare
 from tileops.models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
-from tileops_sglang.batch import hybrid_step
+from tileops_sglang.batch import hybrid_step, witness_step
 
 __all__ = ["EntryClass", "Qwen3_5ForConditionalGeneration"]
+
+logger = logging.getLogger(__name__)
 
 
 def _check_server_args(args, graphs: CudaGraphConfig) -> None:
@@ -85,6 +91,40 @@ class Qwen3_5ForConditionalGeneration(nn.Module):
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         self._model.load_weights(weights)
+
+    @torch.no_grad()
+    def prepare_before_cuda_graph_capture(self, model_runner) -> None:
+        """Build the programs of the ops whose programs no token or request count selects,
+        then seal them: serving compiles none of them again."""
+        model = self._model
+        ops = model._ops
+        pools = (model_runner.token_to_kv_pool, model_runner.req_to_token_pool)
+        # A one-token and a several-token call give a view different strides; a decode step
+        # runs the conv update.
+        witnesses = [
+            functools.partial(self._witness, pools, tokens, decode)
+            for tokens, decode in ((1, False), (2, False), (1, True))
+        ]
+        sealed = (
+            ops.qk_norm_rope,
+            ops.kv_write,
+            ops.gdn_conv,
+            ops.gdn_conv_update,
+            ops.gdn_norm,
+        )
+        start = time.perf_counter()
+        builds = prepare(sealed, witnesses)
+        logger.info(
+            "tileops-sglang prepared %d kernel builds in %.1f s",
+            builds,
+            time.perf_counter() - start,
+        )
+
+    def _witness(self, pools, tokens: int, decode: bool) -> None:
+        model = self._model
+        layer_types = model.config.layer_types
+        ids, step, states = witness_step(*pools, layer_types, model._cos_sin, tokens, decode)
+        model._hidden_states(ids, step, states)
 
     @torch.no_grad()
     def forward(

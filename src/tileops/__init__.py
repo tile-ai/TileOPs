@@ -7,10 +7,11 @@ Ops are reached in two levels, `tileops.<family>.<Op>`:
 `_FAMILIES` lists the families. Each is a module of its own; `tileops._ops` is where
 the classes are implemented, and is not the path to import them from.
 
-The names below steer dispatch; a *backend* imports `tileops.backend` instead. Every
-name here, families included, resolves on first access (PEP 562), so importing this
-package pulls in neither torch nor any backend — the manifest tooling reads YAML where
-neither is installed. Reaching into a family is what imports torch.
+The names below steer dispatch, and `prepare` fixes the calls a deployment's ops serve;
+a *backend* imports `tileops.backend` instead. Every name here, families included,
+resolves on first access (PEP 562), so importing this package pulls in neither torch nor
+any backend — the manifest tooling reads YAML where neither is installed. Reaching into a
+family is what imports torch.
 
 `__version__` is the installed distribution's version, read from its metadata.
 """
@@ -37,7 +38,7 @@ if TYPE_CHECKING:  # type checkers and IDEs do not run __getattr__
         sequence_modeling,
         transform,
     )
-    from tileops._ops.op_base import Op
+    from tileops._ops.op_base import Op, prepare
     from tileops.backend import (
         BUILTIN,
         AmbiguousTargetError,
@@ -89,6 +90,7 @@ _LAZY = {
         "tileops.backend",
     ),
     "Op": "tileops._ops.op_base",
+    "prepare": "tileops._ops.op_base",
 }
 
 __all__ = sorted({*_LAZY, *_FAMILIES})

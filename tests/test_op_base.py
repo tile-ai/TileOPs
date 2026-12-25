@@ -17,7 +17,7 @@ import yaml
 
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._ops.op_base import Op
+from tileops._ops.op_base import Op, prepare
 
 pytestmark = pytest.mark.smoke
 
@@ -170,6 +170,48 @@ class _CompositeOp(_SlottedOp):
     """A ``_SlottedOp`` that holds sub-ops under three stages."""
 
     delegate_types = {"stage": _SlottedOp, "first": _SlottedOp, "second": _SlottedOp}
+
+
+class TestPrepare:
+    """``prepare`` seals every op it is given, sub-ops included, or none."""
+
+    def test_a_tuned_composite_seals_once_no_op_runs_a_target_or_awaits_tuning(self):
+        tuned: list[str] = []
+
+        class CompositeOp(_TunableOp):
+            delegate_types = {"stage": _TunableOp}
+
+        composite = CompositeOp(tuned)
+        composite.request_tune()
+        composite.delegate_for("stage", "held", tuned=tuned).build(torch.float16)
+        targeted = _SlottedOp(tuned)
+        targeted._target_kernels[("cpu",)] = object()
+        with pytest.raises(RuntimeError, match="runs a target"):
+            prepare([composite, targeted], [])
+        pending = _SlottedOp(tuned)
+        pending.build("fwd", torch.float16, "pending")._tune_pending = True
+        with pytest.raises(RuntimeError, match="not finished tuning"):
+            prepare([composite, pending], [])
+        composite.delegate_for("stage", "before", tuned=tuned)
+        assert prepare([composite], []) == 0
+        assert tuned == ["torch.float16"]
+        with pytest.raises(RuntimeError, match="builds no _TunableOp sub-op"):
+            composite.delegate_for("stage", "after", tuned=tuned)
+
+    def test_a_tuned_op_whose_kernel_tuning_raised_is_not_sealed(self):
+        op = _SlottedOp([])
+        failing = op.build("fwd", torch.float16, "failing")
+        op.build("aux", torch.float16, "untuned")
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("tuning failed")
+
+        failing.autotune = fail
+        with pytest.raises(RuntimeError, match="tuning failed"):
+            op.request_tune()
+        with pytest.raises(RuntimeError, match="not finished tuning"):
+            prepare([op], [])
+        op.build("fwd", torch.bfloat16, "unsealed")
 
 
 class TestGetOrBuildKernel:

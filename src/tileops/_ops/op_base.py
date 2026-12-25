@@ -7,7 +7,7 @@ import threading
 import warnings
 import weakref
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import (
     Any,
@@ -19,7 +19,7 @@ import torch
 from tileops._kernels.build_target import building_on, target_of
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import Kernel, KernelInterface, keeping_programs
 from tileops._ops._aliasing import (
     ResultCheck,
     address,
@@ -281,6 +281,9 @@ class Op(ABC):
     # Whether this instance is in tuned mode. Only ``request_tune()`` sets it; every entry and
     # sub-op built while it is set is put in tuned mode too.
     _tune_requested: bool = False
+    # Whether :func:`prepare` sealed this instance: it builds no entry,
+    # sub-op or program more.
+    _sealed: bool = False
 
     # The implementation installed under each key, in-tree or registered by a backend.
     # A composite that declares no kernel of its own keeps this empty class value.
@@ -838,6 +841,7 @@ class Op(ABC):
         entry = entries.get(key)
         with building_on(call.device):
             if entry is None:
+                self._refuse_sealed(f"entry of {cls.__name__} for this call")
                 # Calls missing together build one entry, the one tuning reaches.
                 with self._building:
                     entry = entries.get(key)
@@ -1157,6 +1161,7 @@ class Op(ABC):
         built = self._target_kernels
         kernel = built.get(signature)
         if kernel is None:
+            self._refuse_sealed(f"kernel of target {builder!r}")
             # Concurrent misses build one kernel, from copies of the params.
             with self._building:
                 kernel = built.get(signature)
@@ -1317,6 +1322,7 @@ class Op(ABC):
                 held.append((stage, delegate))
             return delegate
         if identity not in entries:
+            self._refuse_sealed(f"{cls.__name__} sub-op for {stage!r}")
             # Concurrent misses, from any plan, build one sub-op.
             with self._building:
                 if identity not in entries:
@@ -1432,6 +1438,55 @@ class Op(ABC):
             ]
         return []
 
+    def _refuse_sealed(self, what: str) -> None:
+        """Raise if this op is sealed, before it would build or tune *what*."""
+        if self._sealed:
+            raise RuntimeError(
+                f"{type(self).__name__} is prepared and builds no {what}: the call is outside "
+                f"the domain it was prepared for"
+            )
+
+    def _sealable(self) -> tuple[list["Op"], list[Kernel]]:
+        """This op with its sub-ops, and their kernels with the kernels their programs hold,
+        once each can be sealed.
+
+        Raises:
+            RuntimeError: One runs a target's kernel, or a kernel's tuning has not finished.
+        """
+        ops = list(self._walk_ops())
+        for op in ops:
+            if op._target_kernels:
+                raise RuntimeError(f"{type(op).__name__} cannot be sealed: it runs a target")
+            for entries in op._built_entries.values():
+                for entry in entries.values():
+                    for kernel in op._entry_kernels(entry):
+                        # A tuned op tunes each kernel it holds at its next call.
+                        if op._tune_requested and not kernel._tune_requested:
+                            raise RuntimeError(
+                                f"{type(op).__name__} cannot be sealed: "
+                                f"{type(kernel).__name__} has not finished tuning"
+                            )
+        kernels = []
+        seen: set[int] = set()
+        stack = list(self.iter_kernels())
+        while stack:
+            kernel = stack.pop()
+            if id(kernel) in seen:
+                continue
+            seen.add(id(kernel))
+            kernels.append(kernel)
+            if kernel._tune_pending:
+                raise RuntimeError(
+                    f"{type(self).__name__} cannot be sealed: {type(kernel).__name__} has "
+                    f"not finished tuning"
+                )
+            # A kernel with no configuration holds no generation.
+            generation = getattr(kernel, "_generation", None)
+            if generation is not None:
+                for program in tuple(generation.programs.values()):
+                    stack.extend(self._entry_kernels(program))
+        return ops, kernels
+
     def _walk_ops(self) -> Iterator["Op"]:
         """Yield this op and the ops it runs kernels through, each one once."""
         seen: set[int] = set()
@@ -1453,6 +1508,8 @@ class Op(ABC):
         kernel is idempotent. A kernel whose tuning raises leaves the op in tuned mode, so
         calling this again tunes what was not reached.
         """
+        for op in self._walk_ops():
+            op._refuse_sealed("tuning")
         for op in self._walk_ops():
             op._tune_requested = True
         for kernel in self.iter_kernels():
@@ -1566,3 +1623,35 @@ class Op(ABC):
         self._serving_target = target
         self._target_builder = builder
         return builder
+
+
+def prepare(ops: "Iterable[Op]", witnesses: Iterable[Callable[[], object]]) -> int:
+    """Run each witness, then seal *ops*; return the number of builds their kernels hold.
+
+    A build is what ``Kernel.program`` holds for one kernel and set of launch facts: one
+    program, or every program of a launch.
+
+    A witness is a call that reaches some of the programs the deployment's calls run, such as
+    one call per variant each kernel's selection can pick; together they must reach all of
+    them. Every program they build is kept. A sealed op serves a call its entries and programs
+    already hold, and raises ``RuntimeError`` on any other: it builds and tunes nothing more,
+    nor do its kernels take a new config. No other call may run on *ops* while they are
+    prepared, and each witness runs on the calling thread. Either every op is sealed or none.
+
+    Raises:
+        RuntimeError: What a witness raises; or an op runs a target's kernel, or one of its
+            kernels has not finished tuning.
+    """
+    with keeping_programs():
+        for witness in witnesses:
+            witness()
+    parts = [op._sealable() for op in ops]
+    held: dict[int, Kernel] = {}
+    for sub_ops, kernels in parts:
+        for op in sub_ops:
+            op._sealed = True
+        for kernel in kernels:
+            kernel._sealed = True
+            held[id(kernel)] = kernel
+    generations = (getattr(kernel, "_generation", None) for kernel in held.values())
+    return sum(len(g.programs) for g in generations if g is not None)

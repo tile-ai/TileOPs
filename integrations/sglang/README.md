@@ -43,7 +43,7 @@ sglang serve \
 | `--chunked-prefill-size -1`                                  | The configuration checked against SGLang's own model. |
 | `--max-running-requests 1`                                   | The model runs one request at a time.                 |
 
-The first request of each new prompt length compiles kernels, which takes minutes.
+Startup builds the kernels that serve every prompt length. The first request of each new prompt length still compiles the others, which takes minutes.
 
 To serve SGLang's own model instead, set `SGLANG_PLUGINS=none`.
 

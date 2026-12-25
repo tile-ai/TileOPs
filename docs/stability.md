@@ -6,7 +6,7 @@ This page defines what TileOPs supports as public API and what a release may cha
 
 | Module                   | What it holds                                                                                                    |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `tileops`                | The family modules, `Op`, and the backend names it re-exports.                                                   |
+| `tileops`                | The family modules, `Op`, `prepare`, and the backend names it re-exports.                                        |
 | `tileops.<family>`       | The ops of one family, and the value types their constructors take (for example `tileops.moe.MaskedLayoutSpec`). |
 | `tileops.backend`        | Target selection and registration of out-of-tree kernels.                                                        |
 | `tileops.authoring`      | The classes code outside TileOPs uses to write a new op.                                                         |
