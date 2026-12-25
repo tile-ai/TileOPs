@@ -61,7 +61,10 @@ class CausalConv1dUpdateCall(CallSpec):
     ``weight_dtype``, ``state_len``, ``dilation`` and ``pooled`` are those of
     ``CausalConv1dCall``, ``pooled`` following ``conv_state_indices``; ``varlen`` is whether
     ``query_start_loc`` packs several tokens a sequence, and ``rollback`` whether
-    ``num_accepted_tokens`` is passed.
+    ``num_accepted_tokens`` is passed. ``x_stride`` is the distance between tokens.
+    ``state_strides`` gives the slot, channel and history strides of a non-dense pool.
+    ``round_products`` rounds each tap product to ``weight_dtype`` before float32
+    accumulation. It is always false for float32 weights.
     """
 
     dim: int = 0
@@ -75,6 +78,9 @@ class CausalConv1dUpdateCall(CallSpec):
     pooled: bool = False
     varlen: bool = False
     rollback: bool = False
+    x_stride: int = 0
+    state_strides: tuple[int, int, int] | None = None
+    round_products: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -236,8 +242,9 @@ class CausalConv1dUpdateFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Convolve each sequence's new tokens with its state, then shift the tokens into it.
 
-        Every tensor is on ``call.device`` and contiguous; *conv_state* is written in place,
-        no other input is. ``s = (call.width - 1) * call.dilation`` is a state's history.
+        Every tensor is on ``call.device``. The call records the layout of x and conv_state.
+        All other arguments are contiguous. Only *conv_state* is written in place.
+        ``s = (call.width - 1) * call.dilation`` is a state's history.
 
         Args:
             x: ``(batch, call.dim)`` in ``call.dtype``, one token a sequence; ``(tokens,

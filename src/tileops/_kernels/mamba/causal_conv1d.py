@@ -10,12 +10,14 @@ For a sequence occupying packed tokens ``[a, e)``, with ``d`` the dilation and `
     y[a + i, c]    = act(bias[c] + sum_k weight[c, k] * xp[c, i + k * d])
     conv_state[s] <- xp[c, e - a : e - a + span]       (its last span tokens)
 
-An empty sequence (``e == a``) keeps its state. A state has ``L >= span`` token columns; only
-its first ``span`` are read and written. The products accumulate in float32 and the output
-rounds once to the input dtype, so float32 filters over float16 or bfloat16 activations are
-the same arithmetic with a wider weight.
-Draft verification reads its history from column num_accepted_tokens[s] - 1 and keeps
-the last span + q - 1 tokens of history and its q tokens in the state's first columns.
+An empty sequence (``e == a``) keeps its state. A state has ``L >= span`` token columns.
+Prefill and ordinary decode use the first ``span`` columns. Draft verification reads its
+history from column ``num_accepted_tokens[s] - 1`` and keeps the last ``span + q - 1`` tokens
+of history and its ``q`` tokens in the state's first columns.
+
+Products accumulate in float32 and the output rounds to the input dtype. For decode and
+draft verification, ``round_products=True`` also rounds each tap product to the weight
+dtype before accumulation.
 """
 
 import math
@@ -513,14 +515,20 @@ class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
         return y
 
 
-def _update_block(dim: int) -> tuple[int, int]:
+def _update_block(dim: int, x_stride: int) -> tuple[int, int]:
     """The threads of an update block and the channels a thread convolves.
 
-    Two channels a thread: one 4-byte load of each 16-bit token. 128 threads, four warps: 16
-    blocks fill an SM's 64 warps, and a block of 256 channels stages ``512 * L`` bytes of
-    16-bit state.
+    When the channel count and token stride are even, a thread reads two adjacent
+    16-bit channels in one aligned 4-byte load per token. Otherwise it reads one channel.
+    At 128 threads, 16 blocks fill an SM's 64 warps and a block of 256 channels stages
+    ``512 * L`` bytes of 16-bit state.
     """
-    return 128, math.gcd(dim, 2)
+    return 128, math.gcd(dim, x_stride, 2)
+
+
+def _tap_product(weight, x, dtype, round_products):
+    product = T.cast(weight, "float32") * T.cast(x, "float32")
+    return T.cast(T.cast(product, dtype), "float32") if round_products else product
 
 
 @target_cache(maxsize=64)
@@ -536,19 +544,31 @@ def _causal_conv1d_update_kernel(
     pooled: bool,
     varlen: bool,
     rollback: bool,
+    x_stride: int,
+    state_strides: tuple[int, int, int] | None,
+    round_products: bool = False,
 ):
     span = (width - 1) * dilation
     # The most tokens a sequence verifies: its state keeps span + q - 1 columns.
     tokens = state_len - span + 1 if varlen else 1
     window = span + tokens
-    # Elements of the state region one 16-byte vector moves; the region of every block
-    # starts and ends on one.
+    # Compact history uses the widest vector up to 16 bytes that divides a slot.
     state_vec = math.gcd(dim * state_len, 16 // DataType(dtype).bytes)
+
+    slot_pitch, channel_pitch, history_pitch = state_strides or (None, None, None)
 
     @tilelang.jit(out_idx=[])
     def _func(threads: int, vec: int):
         batch = T.dynamic("batch")
         pool = T.dynamic("pool")
+        count = pool if pooled else batch
+        state_type = (
+            T.Tensor((count, dim * state_len), dtype)
+            if slot_pitch is None
+            else T.StridedTensor(
+                (count, dim, state_len), (slot_pitch, channel_pitch, history_pitch), dtype
+            )
+        )
         packed = T.dynamic("tokens")
         block_d = threads * vec
         region = block_d * state_len
@@ -559,9 +579,9 @@ def _causal_conv1d_update_kernel(
 
         @T.macro
         def step(x, weight, bias, conv_state, slots, accepted, offsets, y):
-            # A block is block_d channels of one sequence; their state rows are one contiguous
-            # region, staged through shared memory in 16-byte vectors, and a thread convolves
-            # vec adjacent channels.
+            # A block handles block_d channels of one sequence, vec per thread.
+            # Compact history forms one contiguous region. For strided history each
+            # thread gathers and scatters its channels one column at a time.
             with T.Kernel(T.ceildiv(dim, block_d), batch, threads=threads) as (bd, b):
                 tx = T.get_thread_binding()
                 c_first = bd * block_d
@@ -591,11 +611,17 @@ def _causal_conv1d_update_kernel(
                     if has_bias:
                         for v in T.vectorized(vec):
                             bv[v] = bias[c0 + v]
-                for i in T.serial(T.ceildiv(region, threads * state_vec)):
-                    flat = (tx + i * threads) * state_vec
-                    if flat < held:
-                        for e in T.vectorized(state_vec):
-                            rows[flat + e] = conv_state[slot, c_first * state_len + flat + e]
+                if slot_pitch is not None:
+                    if c0 < dim:
+                        for j in T.serial(state_len):
+                            for v in T.unroll(vec):
+                                rows[(tx * vec + v) * state_len + j] = conv_state[slot, c0 + v, j]
+                else:
+                    for i in T.serial(T.ceildiv(region, threads * state_vec)):
+                        flat = (tx + i * threads) * state_vec
+                        if flat < held:
+                            for e in T.vectorized(state_vec):
+                                rows[flat + e] = conv_state[slot, c_first * state_len + flat + e]
                 T.sync_threads()
                 if c0 < dim:
                     for v in T.unroll(vec):
@@ -610,9 +636,11 @@ def _causal_conv1d_update_kernel(
                             for v in T.unroll(vec):
                                 acc[v] = T.cast(bv[v], "float32") if has_bias else T.float32(0)
                                 for k in T.unroll(width):
-                                    acc[v] += (
-                                        T.cast(wraw[v * width + k], "float32")
-                                        * win[v * window + i + k * dilation]
+                                    acc[v] += _tap_product(
+                                        wraw[v * width + k],
+                                        win[v * window + i + k * dilation],
+                                        weight_dtype,
+                                        round_products,
                                     )
                                 out[v] = T.cast(_activate(acc[v], silu), dtype)
                             for v in T.vectorized(vec):
@@ -629,18 +657,28 @@ def _causal_conv1d_update_kernel(
                                         win[v * window + j + 1], dtype
                                     )
                     T.sync_threads()
-                    for i in T.serial(T.ceildiv(region, threads * state_vec)):
-                        flat = (tx + i * threads) * state_vec
-                        if flat < held:
-                            for e in T.vectorized(state_vec):
-                                conv_state[slot, c_first * state_len + flat + e] = rows[flat + e]
+                    if slot_pitch is not None:
+                        if c0 < dim:
+                            for j in T.serial(state_len):
+                                for v in T.unroll(vec):
+                                    conv_state[slot, c0 + v, j] = rows[
+                                        (tx * vec + v) * state_len + j
+                                    ]
+                    else:
+                        for i in T.serial(T.ceildiv(region, threads * state_vec)):
+                            flat = (tx + i * threads) * state_vec
+                            if flat < held:
+                                for e in T.vectorized(state_vec):
+                                    conv_state[slot, c_first * state_len + flat + e] = rows[
+                                        flat + e
+                                    ]
 
         @T.prim_func
         def main(
-            x: T.Tensor((packed if varlen else batch, dim), dtype),
+            x: T.StridedTensor((packed if varlen else batch, dim), (x_stride, 1), dtype),
             weight: T.Tensor((dim * width,), weight_dtype),
             bias: T.Tensor((dim,), weight_dtype),
-            conv_state: T.Tensor((pool if pooled else batch, dim * state_len), dtype),
+            conv_state: state_type,
             slots: T.Tensor((batch,) if pooled else (1,), "int32"),
             accepted: T.Tensor((batch,) if rollback else (1,), "int32"),
             offsets: T.Tensor((batch + 1,) if varlen else (1,), "int32"),
@@ -657,10 +695,11 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
     """Decode steps and draft verification: each sequence's tokens in turn from its state, a
     CTA a run of channels of one sequence.
 
-    The block stages the contiguous ``L``-column state rows of its channels in shared memory;
-    a thread reads each of its channels' history from column ``num_accepted_tokens - 1``, or 0
-    without it, and rewrites the row's first ``(W - 1) * dilation + q - 1`` columns, the others
-    as they were, before the block writes the rows back.
+    The block stages its channels' ``L``-column state rows in shared memory. It copies
+    compact rows in vectors and gathers strided rows by indexing each channel and column.
+    A thread reads history from column ``num_accepted_tokens - 1``, or 0 without it, and
+    updates the first ``(W - 1) * dilation + q - 1`` columns. The block writes the rows
+    back in the original layout, preserving the remaining columns.
 
     Args:
         call: The decode step; ``CausalConv1dUpdateCall`` states its fields.
@@ -670,6 +709,8 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
 
     @classmethod
     def refusal(cls, call: CausalConv1dUpdateCall) -> str | None:
+        if call.state_strides is not None and not (call.varlen or call.rollback):
+            return "a single step on strided history uses the register kernel"
         if call.varlen and not call.rollback:
             return "query_start_loc comes with num_accepted_tokens; it is not served alone"
         # The per-thread kernel touches at least one L2 line of every state row, whatever its
@@ -680,7 +721,7 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
         row = call.state_len * call.dtype.itemsize
         if not call.rollback and row > line:
             return f"a decode step's {row}-byte state rows are longer than one {line}-byte L2 line"
-        threads, vec = _update_block(call.dim)
+        threads, vec = _update_block(call.dim, call.x_stride)
         need = threads * vec * call.state_len * call.dtype.itemsize
         if need > call.smem_budget:
             return f"a block stages {need} bytes of state, past the {call.smem_budget} a block has"
@@ -695,6 +736,7 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
             call.varlen,
         )
         self.rollback = call.rollback
+        self.x_stride = call.x_stride or call.dim
         self.kernel = _causal_conv1d_update_kernel(
             call.dim,
             call.width,
@@ -707,6 +749,9 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
             call.pooled,
             call.varlen,
             call.rollback,
+            self.x_stride,
+            call.state_strides,
+            call.round_products,
         )
 
         self.init_config()
@@ -715,7 +760,7 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
 
     @property
     def default_config(self) -> dict:
-        threads, vec = _update_block(self.dim)
+        threads, vec = _update_block(self.dim, self.x_stride)
         return {"threads": threads, "vec": vec}
 
     def forward(
@@ -728,12 +773,12 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
         num_accepted_tokens: torch.Tensor | None = None,
         query_start_loc: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        y = torch.empty_like(x)
+        y = x.new_empty(x.shape)
         self.program(self._compile)(
             x,
             weight.view(-1),
             bias if bias is not None else weight.view(-1)[: self.dim],
-            conv_state.view(conv_state.shape[0], -1),
+            conv_state.view(conv_state.shape[0], -1) if conv_state.is_contiguous() else conv_state,
             conv_state_indices if self.pooled else self._unread,
             num_accepted_tokens if self.rollback else self._unread,
             query_start_loc if self.varlen else self._unread,
@@ -754,24 +799,36 @@ def _causal_conv1d_update_register_kernel(
     silu: bool,
     vec: int,
     pooled: bool,
+    x_stride: int,
+    state_strides: tuple[int, int, int] | None,
+    round_products: bool = False,
 ):
     span = (width - 1) * dilation
-    # L == span makes a thread's vec state rows one contiguous block of vec * span tokens.
+    # For compact history, L == span places consecutive channels' windows back to back.
     packed = state_len == span
     # Keep weight and bias vectors at most 16 bytes, independently of the activation dtype.
     weight_vec = min(vec, 128 // DataType(weight_dtype).bits)
+
+    slot_pitch, channel_pitch, history_pitch = state_strides or (None, None, None)
 
     @tilelang.jit(out_idx=[])
     def _func(threads: int):
         batch = T.dynamic("batch")
         pool = T.dynamic("pool")
+        count = pool if pooled else batch
+        state_type = (
+            T.Tensor((count, dim * state_len), dtype)
+            if slot_pitch is None
+            else T.StridedTensor(
+                (count, dim, state_len), (slot_pitch, channel_pitch, history_pitch), dtype
+            )
+        )
         block_d = threads * vec
 
         @T.macro
         def step(x, weight, bias, conv_state, slots, y):
-            # A CTA is block_d channels of one sequence; a thread holds vec of them, whose
-            # vec x W weights and vec x span state tokens are each contiguous when a state
-            # row is exactly its span.
+            # A CTA handles block_d channels of one sequence. A thread holds vec filters
+            # and reads the corresponding history windows using the pool's strides.
             with T.Kernel(T.ceildiv(dim, block_d), batch, threads=threads) as (bd, b):
                 c0 = bd * block_d + T.get_thread_binding() * vec
                 # A state is indexed by its row, so a pool slot stays out of the flat offset.
@@ -783,7 +840,11 @@ def _causal_conv1d_update_register_kernel(
                 acc = T.alloc_local((vec,), "float32")
                 out = T.alloc_local((vec,), dtype)
                 if c0 < dim:
-                    if packed:
+                    if slot_pitch is not None:
+                        for k in T.unroll(span):
+                            for v in T.vectorized(vec):
+                                st[v * span + k] = conv_state[state_row(slots, b), c0 + v, k]
+                    elif packed:
                         for q in T.unroll(span):
                             for v in T.vectorized(vec):
                                 st[q * vec + v] = conv_state[
@@ -807,11 +868,14 @@ def _causal_conv1d_update_register_kernel(
                     for v in T.unroll(vec):
                         acc[v] = T.cast(bv[v], "float32") if has_bias else T.float32(0)
                         for k in T.unroll(width - 1):
-                            acc[v] += T.cast(wraw[v * width + k], "float32") * T.cast(
-                                st[v * span + k * dilation], "float32"
+                            acc[v] += _tap_product(
+                                wraw[v * width + k],
+                                st[v * span + k * dilation],
+                                weight_dtype,
+                                round_products,
                             )
-                        acc[v] += T.cast(wraw[v * width + width - 1], "float32") * T.cast(
-                            xv[v], "float32"
+                        acc[v] += _tap_product(
+                            wraw[v * width + width - 1], xv[v], weight_dtype, round_products
                         )
                         out[v] = T.cast(_activate(acc[v], silu), dtype)
                     for v in T.vectorized(vec):
@@ -821,7 +885,11 @@ def _causal_conv1d_update_register_kernel(
                         for k in T.unroll(span - 1):
                             st[v * span + k] = st[v * span + k + 1]
                         st[v * span + span - 1] = xv[v]
-                    if packed:
+                    if slot_pitch is not None:
+                        for k in T.unroll(span):
+                            for v in T.vectorized(vec):
+                                conv_state[state_row(slots, b), c0 + v, k] = st[v * span + k]
+                    elif packed:
                         for q in T.unroll(span):
                             for v in T.vectorized(vec):
                                 conv_state[state_row(slots, b), base + q * vec + v] = st[
@@ -836,10 +904,10 @@ def _causal_conv1d_update_register_kernel(
 
         @T.prim_func
         def main(
-            x: T.Tensor((batch, dim), dtype),
+            x: T.StridedTensor((batch, dim), (x_stride, 1), dtype),
             weight: T.Tensor((dim * width,), weight_dtype),
             bias: T.Tensor((dim,), weight_dtype),
-            conv_state: T.Tensor((pool if pooled else batch, dim * state_len), dtype),
+            conv_state: state_type,
             slots: T.Tensor((batch,) if pooled else (1,), "int32"),
             y: T.Tensor((batch, dim), dtype),
         ):
@@ -852,8 +920,8 @@ def _causal_conv1d_update_register_kernel(
 
 class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
     """One decode token per sequence, a CTA a run of channels of one sequence, each thread's
-    state tokens held in registers: the decode steps whose state rows are longer than one
-    128-byte L2 line, which ``CausalConv1dUpdateKernel`` does not stage.
+    state tokens held in registers. Handles single steps on strided history and on
+    compact history with state rows longer than one 128-byte L2 line.
 
     Args:
         call: The decode step; ``CausalConv1dUpdateCall`` states its fields.
@@ -874,6 +942,14 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
         super().__init__(device_index=call.device_index)
         self.dtype = call.dtype
         self.pooled = call.pooled
+        # A vector must divide every token pitch as well as the channel count.
+        x_stride = call.x_stride or call.dim
+        alignment = math.gcd(call.dim, x_stride)
+        if call.state_strides is not None:
+            slot, channel, history = call.state_strides
+            # Cap at two channels per thread to keep enough blocks for small decode batches.
+            # At D=10240 and 128 threads, eight channels would give only 10 blocks per token.
+            alignment = math.gcd(alignment, 2, slot, history) if channel == 1 else 1
         self.kernel = _causal_conv1d_update_register_kernel(
             call.dim,
             call.width,
@@ -883,8 +959,11 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
             call.state_len,
             call.has_bias,
             call.silu,
-            _vector(call.dim, call.dtype),
+            _vector(alignment, call.dtype),
             call.pooled,
+            x_stride,
+            call.state_strides,
+            call.round_products,
         )
         self.init_config()
         # The slots an unpooled build leaves unread are declared one element wide.
@@ -905,13 +984,13 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
         query_start_loc: torch.Tensor | None = None,
     ) -> torch.Tensor:
         del num_accepted_tokens, query_start_loc
-        y = torch.empty_like(x)
+        y = x.new_empty(x.shape)
         # An absent bias is never read; a view of its shape and dtype fills the slot.
         self.program(self._compile)(
             x,
             weight.view(-1),
             bias if bias is not None else weight.view(-1)[: x.shape[1]],
-            conv_state.view(conv_state.shape[0], -1),
+            conv_state.view(conv_state.shape[0], -1) if conv_state.is_contiguous() else conv_state,
             conv_state_indices if self.pooled else self._unread,
             y,
         )
