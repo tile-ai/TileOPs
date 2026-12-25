@@ -157,14 +157,11 @@ TopKSelectFwdOp:
   # the rest with fill_value (DeepSeek-V4-Flash Indexer.forward: topk(min(k, n)), fill -1).
   # offset is added to the selected positions: one int (Indexer.forward) or one int32 per batch
   # row (flashinfer.top_k_ragged_transform's offsets).
-  # flashinfer.top_k has no window, tail or pool_size. One extra slot holds the incomplete
-  # block's index or -1 (transformers Qwen4ExpTextQSAIndexer.forward); with pool_size every
-  # position of a selected pool is returned, then the unclosed pool's (GLM-5.3-Flash).
-  # flashinfer.top_k has no tail_align either, and the Qwen and GLM-5.3-Flash indexers append
-  # the tail: like pool_size and tail, it extends the reference's output layout for the sparse
-  # attention that reads it. That attention stops at a row's last live entry, so a tail moved
-  # to a 128-entry boundary past a short window's selected positions lets it skip the fills;
-  # the selected positions and the tail's entries are the reference's.
+  # flashinfer.top_k has no window, tail, pool_size or tail_align. One extra slot holds the
+  # incomplete block's index or -1 (transformers Qwen4ExpTextQSAIndexer.forward); with pool_size
+  # every position of a selected pool is returned, then the unclosed pool's (GLM-5.3-Flash).
+  # Those indexers append the tail; tail_align moves it ahead of a short window's fills, which a
+  # sparse attention stopping at a row's last live entry then skips.
   family: attention
   status: implemented
   ref_api: flashinfer.top_k
@@ -176,10 +173,8 @@ TopKSelectFwdOp:
       fill_value: {type: "int | None", default: null, kw_only: true}
       # A selected key p gives positions p * pool_size to p * pool_size + pool_size - 1.
       pool_size: {type: int, default: 1, kw_only: true}
-      # The tail starts on the first multiple of tail_align entries at or past a short
-      # window's selected positions, min(roundup(n * pool_size, tail_align),
-      # top_k * pool_size) for its n selected keys, with the fills past it. None appends it
-      # after all top_k * pool_size entries.
+      # The tail starts at min(roundup(n * pool_size, tail_align), top_k * pool_size) for a
+      # window's n selected keys, the fills past it; None puts it after all of them.
       tail_align: {type: "int | None", default: null, kw_only: true}
     inputs:
       logits: {dtype: float32, shape: "[B, S, S_kv, G]"}

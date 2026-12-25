@@ -340,11 +340,8 @@ class Indexer:
         scores = ops.index_scores(
             q[None, rows], pools[None], *window, head_weights=weights[None, rows]
         )
-        # A prefill aligns the tail only while it moves some row's tail. A window of n pools
-        # starts its tail at min(roundup(n * kpool, align), top_pools * kpool), which grows
-        # with n; the first of these rows has the smallest window, its (position + 1) // kpool
-        # closed pools. Once its tail starts last every row's does, both layouts are the same,
-        # and index_topk writes it.
+        # The first of these rows has the smallest window. Where even its aligned tail starts
+        # last, every row's does and both layouts are the same, so index_topk writes it.
         align = ops.index_topk_prefill.tail_align
         pools = min((step.start_pos + (rows.start or 0) + 1) // self.kpool, self.top_pools)
         moved = -(-pools * self.kpool // align) * align < self.top_pools * self.kpool

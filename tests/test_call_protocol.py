@@ -328,10 +328,10 @@ def test_a_compiled_call_after_warming_traces_the_registered_operator():
 
 
 def _replying(replies: list):
-    """A ``forward(x, e, *, out=None)`` answering each call with the next of *replies*, given the
-    call as ``c`` with ``c.op``, ``c.x``, ``c.e`` and ``c.out``."""
+    """A ``forward(x, e=None, *, out=None)`` answering each call with the next of *replies*,
+    given the call as ``c`` with ``c.op``, ``c.x``, ``c.e`` and ``c.out``."""
 
-    def forward(self, x, e, *, out=None):
+    def forward(self, x, e=None, *, out=None):
         return replies.pop(0)(types.SimpleNamespace(op=self, x=x, e=e, out=out))
 
     return forward
@@ -1244,36 +1244,27 @@ def _strict_fake_mode():
 def test_nonempty_meta_and_fake_view_aliases_are_rejected():
     """Fresh outputs without storage bytes — nonempty meta tensors and fake tensors — cannot
     alias an input, an `out` buffer, or an earlier fresh output, on cold or warm calls."""
-    fresh = lambda c: torch.empty_like(c.x)  # noqa: E731
-    two_fresh = lambda c: (torch.empty_like(c.x), torch.empty_like(c.x))  # noqa: E731
-    out_and_fresh = lambda c: (c.out, torch.empty_like(c.x))  # noqa: E731
     view_cases = {
-        "input view": ({}, fresh, lambda c: c.x.view_as(c.x)),
-        "disjoint storage view of input": ({}, fresh, lambda c: c.x._base[3:]),
+        "input view": ({}, _doubled, lambda c: c.x.view_as(c.x)),
+        "disjoint storage view of input": ({}, _doubled, lambda c: c.x._base[3:]),
         "alias of earlier fresh output": (
             {"outputs": _TWO},
-            two_fresh,
+            _twice,
             lambda c: (y := torch.empty_like(c.x), y.view_as(y)),
         ),
         "view of out buffer": (
             {"outputs": {"y": _OUT["y"], "z": _T}},
-            out_and_fresh,
+            lambda c: (c.out, c.x * 2),
             lambda c: (c.out, c.out.view_as(c.out)),
         ),
     }
-
-    def _reply_single(replies: list):
-        def forward(self, x, *, out=None):
-            return replies.pop(0)(types.SimpleNamespace(op=self, x=x, out=out))
-
-        return forward
 
     def _run(mode_name, make_storage, ctx):
         for case_name, (overrides, good, bad) in view_cases.items():
             with _case(f"{mode_name}, {case_name}"):
                 buffered = any(o.get("buffer") for o in overrides.get("outputs", {}).values())
-                cold_op = _probe(_reply_single([bad]), boundary=False, **overrides)()
-                warm_op = _probe(_reply_single([good, bad]), boundary=False, **overrides)()
+                cold_op = _probe(_replying([bad]), boundary=False, **overrides)()
+                warm_op = _probe(_replying([good, bad]), boundary=False, **overrides)()
                 with ctx():
                     storage = make_storage()
                     x = storage[:3]

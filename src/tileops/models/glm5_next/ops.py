@@ -86,11 +86,9 @@ class ModelOps:
         self.index_topk = TopKSelectFwdOp(
             cfg.index_topk // cfg.index_kpool, fill_value=-1, pool_size=cfg.index_kpool
         )
-        # Only for a prefill call where it moves a short window's tail. The attention
-        # skips the 64-key blocks past a row's last live entry and takes its blocks in pairs:
-        # a short window's tail on a 128-entry boundary lets it skip the fills, and in a pair
-        # of its own sums as it did after every entry. A decode row gains nothing from it, nor
-        # a window whose aligned tail starts last anyway, so those keep the appended tail.
+        # For a prefill with short windows. The attention skips the 64-key blocks past a row's
+        # last live entry and takes its blocks in pairs: a tail on a 128-entry boundary lets it
+        # skip the fills, and in a pair of its own sums as it would after every entry.
         self.index_topk_prefill = TopKSelectFwdOp(
             cfg.index_topk // cfg.index_kpool,
             fill_value=-1,
