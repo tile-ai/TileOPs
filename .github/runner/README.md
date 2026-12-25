@@ -28,6 +28,7 @@ until then, skip its build, verify and push lines below.
 
 The SGLang dev image, built from `.github/sglang/Dockerfile`, goes to `tileops-dev` with the
 prefix `sglang<version>-`, for example `sglang1.0.1-cuda13.2-torch2.15-tilelang0.1.16`.
+The vLLM dev image (`.github/vllm/Dockerfile`) uses the prefix `vllm<version>-`.
 
 ## Build and roll out
 
