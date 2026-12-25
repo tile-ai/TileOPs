@@ -54,12 +54,14 @@ docker run --rm -it --gpus all -v "$(pwd)":/workspace/TileOPs \
 
 ## vLLM dev image
 
-For work on vLLM, `.github/vllm/Dockerfile` builds an image with vLLM 0.35.0, PyTorch 2.14, TileLang 0.1.16 and TileOPs installed editable at `/workspace/TileOPs`:
+For work on vLLM, the dev image tagged with a `vllm<version>-` prefix carries vLLM 0.35.0, PyTorch 2.14, TileLang 0.1.16 and TileOPs installed editable at `/workspace/TileOPs`:
 
 ```bash
-docker build -f .github/vllm/Dockerfile --build-arg TILEOPS_REF=<commit> -t tileops-vllm-dev .github/vllm
-docker run --rm -it --gpus all -v "$(pwd)":/workspace/TileOPs tileops-vllm-dev
+docker run --rm -it --gpus all -v "$(pwd)":/workspace/TileOPs \
+  ghcr.io/tile-ai/tileops-dev:vllm0.35.0-cuda13.2-torch2.14-tilelang0.1.16
 ```
+
+`.github/vllm/Dockerfile` builds it: `docker build -f .github/vllm/Dockerfile --build-arg TILEOPS_REF=<commit> .github/vllm`.
 
 Install packages in the SGLang and vLLM images with `uv pip install`: plain pip ignores `UV_OVERRIDE` and fails on the engine's older TileLang pin.
 
