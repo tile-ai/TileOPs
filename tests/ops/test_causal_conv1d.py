@@ -907,9 +907,10 @@ def test_causal_conv1d_update_pitched_history(drafts: bool, layout: str, padding
     pitch = dim * length + 128
     x = torch.randn(8 if drafts else 4, dim + padding, device=dev, dtype=torch.bfloat16)[:, :dim]
     w = torch.randn(dim, 4, device=dev, dtype=x.dtype)
-    buf = torch.randn(6 * pitch - 128, device=dev, dtype=x.dtype)
+    # Guard slot -1 with one pitch before the six slots. The last slot has no trailing pad.
+    buf = torch.randn(7 * pitch - 128, device=dev, dtype=x.dtype)
     strides = (pitch, 1, dim) if layout == "token-major" else (pitch, length, 1)
-    state = buf.as_strided((6, dim, length), strides)
+    state = buf.as_strided((6, dim, length), strides, storage_offset=pitch)
     expected = buf.clone()
     ref = state.contiguous()
 
@@ -922,7 +923,7 @@ def test_causal_conv1d_update_pitched_history(drafts: bool, layout: str, padding
         kw.update(num_accepted_tokens=ints([2, 1, 2, 1]), query_start_loc=ints([0, 2, 4, 6, 8]))
     op = CausalConv1dUpdateFwdOp(max_query_len=2 if drafts else -1)
     y = op(x.contiguous(), w, ref, **kw)
-    expected.as_strided(state.shape, state.stride()).copy_(ref)
+    expected.as_strided(state.shape, state.stride(), storage_offset=pitch).copy_(ref)
     actual = op(x, w, state, **kw)
     live = (slots >= 0).repeat_interleave(2 if drafts else 1)
     assert torch.equal(actual[live], y[live])
