@@ -165,7 +165,8 @@ class CausalConv1dUpdateFwdOp(Op):
     than ``L - (W - 1) * d + 1`` tokens breaks the call's contract, which no check enforces;
     the in-tree kernel then leaves the outputs of its tokens past that count unwritten.
 
-    The products accumulate in float32 and each output rounds once to the input dtype.
+    Products accumulate in float32. With ``round_products=True``, each tap product
+    first rounds to the weight dtype. The output rounds to the input dtype.
     SiLU uses the hardware's approximate exponential and reciprocal, each within two float32
     units in the last place.
     """
@@ -251,10 +252,13 @@ class CausalConv1dUpdateFwdOp(Op):
         strides = None
         if not conv_state.is_contiguous():
             slot, channel, history = conv_state.stride()
-            # Keep writes disjoint, including when the last slot has no trailing padding.
+            extent = (dim - 1) * channel + (length - 1) * history + 1
+            # A singleton slot has no neighbor, so its leading stride is arbitrary.
+            if conv_state.size(0) == 1:
+                slot = extent
             if (
                 not ((history == 1 and channel >= length) or (channel == 1 and history >= dim))
-                or slot < (dim - 1) * channel + (length - 1) * history + 1
+                or slot < extent
             ):
                 raise ValueError("conv_state requires disjoint slots and dense channels or history")
             strides = (slot, channel, history)

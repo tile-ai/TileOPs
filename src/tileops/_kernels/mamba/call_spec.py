@@ -63,6 +63,8 @@ class CausalConv1dUpdateCall(CallSpec):
     ``query_start_loc`` packs several tokens a sequence, and ``rollback`` whether
     ``num_accepted_tokens`` is passed. ``x_stride`` is the distance between tokens.
     ``state_strides`` gives the slot, channel and history strides of a non-dense pool.
+    ``round_products`` rounds each tap product to ``weight_dtype`` before float32
+    accumulation. It is always false for float32 weights.
     """
 
     dim: int = 0

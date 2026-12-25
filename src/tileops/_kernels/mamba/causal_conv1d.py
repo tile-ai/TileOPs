@@ -918,8 +918,8 @@ def _causal_conv1d_update_register_kernel(
 
 class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
     """One decode token per sequence, a CTA a run of channels of one sequence, each thread's
-    state tokens held in registers: the decode steps whose state rows are longer than one
-    128-byte L2 line, which ``CausalConv1dUpdateKernel`` does not stage.
+    state tokens held in registers. Handles single steps on strided history and on
+    compact history with state rows longer than one 128-byte L2 line.
 
     Args:
         call: The decode step; ``CausalConv1dUpdateCall`` states its fields.
@@ -945,6 +945,8 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
         alignment = math.gcd(call.dim, x_stride)
         if call.state_strides is not None:
             slot, channel, history = call.state_strides
+            # Cap at two channels per thread to keep enough blocks for small decode batches.
+            # At D=10240 and 128 threads, eight channels would give only 10 blocks per token.
             alignment = math.gcd(alignment, 2, slot, history) if channel == 1 else 1
         self.kernel = _causal_conv1d_update_register_kernel(
             call.dim,

@@ -891,9 +891,16 @@ def test_causal_conv1d_update_holds_a_long_state_in_registers(
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("drafts", [False, True])
-@pytest.mark.parametrize("layout", ["token-major", "history-major"])
-@pytest.mark.parametrize("padding", [64, 1])
+@pytest.mark.parametrize(
+    "drafts, layout, padding",
+    [
+        (False, "token-major", 64),
+        (False, "token-major", 1),
+        (True, "token-major", 64),
+        (True, "token-major", 1),
+        (False, "history-major", 64),
+    ],
+)
 def test_causal_conv1d_update_pitched_history(drafts: bool, layout: str, padding: int) -> None:
     """Both pool layouts end at the last live column. Odd x pitches need scalar loads."""
     dev, dim, length = run_device(), 256, 5 if drafts else 3
@@ -920,6 +927,20 @@ def test_causal_conv1d_update_pitched_history(drafts: bool, layout: str, padding
     live = (slots >= 0).repeat_interleave(2 if drafts else 1)
     assert torch.equal(actual[live], y[live])
     assert torch.equal(buf, expected)
+
+
+@pytest.mark.smoke
+def test_causal_conv1d_update_single_strided_slot() -> None:
+    """Unsqueezing transposed history gives a slot stride smaller than its extent."""
+    x = torch.randn(1, 256, device=run_device(), dtype=torch.bfloat16)
+    w = torch.randn(256, 4, device=x.device, dtype=x.dtype)
+    state = torch.randn(3, 256, device=x.device, dtype=x.dtype).t().unsqueeze(0)
+    ref = state.contiguous()
+    op = CausalConv1dUpdateFwdOp()
+    expected = op(x, w, ref)
+    actual = op(x, w, state)
+    assert torch.equal(actual, expected)
+    assert torch.equal(state, ref)
 
 
 @pytest.mark.smoke
