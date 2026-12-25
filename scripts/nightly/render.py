@@ -286,7 +286,7 @@ def generate_report(
         lines.append(f"| **Moved since previous run** | {_BLUE} {len(previous_run_shifts)} |")
     if coverage:
         # One row per concern: a single untested-line total would double-count
-        # ops/ against its own branch figure and bury perf/, where a wrong
+        # _ops/ against its own branch figure and bury _perf/, where a wrong
         # number fails silently.
         prev = coverage_prev or {}
         sep = " &ensp;·&ensp; "
@@ -309,7 +309,7 @@ def generate_report(
         )
         lines.append(
             f"| **Untested roofline math** | {sig['roofline_untested']} lines"
-            f" in `perf/`"
+            f" in `_perf/`"
             f"{_delta(sig['roofline_untested'], prev.get('roofline_untested'))}"
             f"{rl_hint} |"
         )
@@ -322,7 +322,7 @@ def generate_report(
             else None
         )
         lines.append(
-            f"| **Untested op logic** | {sig['op_untested']} lines in `ops/`"
+            f"| **Untested op logic** | {sig['op_untested']} lines in `_ops/`"
             f"{_delta(sig['op_untested'], prev.get('op_untested'))}"
             f"{sep}{op_branch_pct:.1f}% of branches taken"
             f"{_delta(op_branch_pct, prev_branch_pct, 'pp')} |"
@@ -496,19 +496,19 @@ def _coverage_section(signals: dict) -> list[str]:
         "| the kernel stops compiling and nothing says so until someone runs it |"
     )
     lines.append(
-        f"| Untested roofline math | {s['roofline_untested']} lines in `perf/` "
+        f"| Untested roofline math | {s['roofline_untested']} lines in `_perf/` "
         "| cost-model statements that never executed "
         "| benchmarks report wrong TFLOPS while every correctness test passes |"
     )
     lines.append(
-        f"| Untested op logic | {s['op_untested']} lines in `ops/`, "
+        f"| Untested op logic | {s['op_untested']} lines in `_ops/`, "
         f"{_pct(s['op_branches_hit'], s['op_branches'])} of branches "
         "| validation and dispatch paths not taken "
         "| a reversed shape or dtype check returns a wrong result instead of raising |"
     )
     lines.append("")
     lines.append(
-        f"Everything outside `kernels/` accounts for {s['untested_lines']} untested "
+        f"Everything outside `_kernels/` accounts for {s['untested_lines']} untested "
         "lines; the two rows above carry the ones with an owner. Track the "
         "direction, not the absolute value. Smoke-only cases run in "
         "`gpu-smoke.yml`, so code reached solely by them counts as untested here."
