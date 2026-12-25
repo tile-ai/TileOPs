@@ -118,6 +118,7 @@ class _Plan:
         "overlaps",
         "metadata",
         "contents",
+        "values",
         "effect",
         "empty",
         "result_check",
@@ -131,12 +132,21 @@ class _Plan:
     )
 
     def __init__(
-        self, signature, call, copied: tuple, overlaps: tuple, effect: tuple, empty: bool, stages
+        self,
+        signature,
+        call,
+        copied: tuple,
+        overlaps: tuple,
+        effect: tuple,
+        empty: bool,
+        stages,
+        result_check: ResultCheck,
     ) -> None:
         """Hold what *signature*'s checks decided for *call*, without its metadata tensors;
         *copied* is the positions of the call tensors, inputs then writes, that do not start
         on a 16-byte boundary; *overlaps* is what ``overlap_checks`` returns for the call;
-        *stages* is the op's stage mapping of a call that collected nothing."""
+        *stages* is the op's stage mapping of a call that collected nothing; *result_check*
+        is the check of what the call's implementation returns."""
         sig = signature.sig
         order = list(sig.inputs)
         # Its own copy of the indices: a param a call reads can be a list or an ADT, which
@@ -144,13 +154,15 @@ class _Plan:
         self.call = dataclasses.replace(call, indices=copy.deepcopy(call.indices), metadata=None)
         # Each metadata tensor by name, with its position among the inputs.
         self.metadata = tuple((name, order.index(name)) for name in call.metadata)
-        # The `validate_inputs` check of the call's tensor contents, or None when it has none.
+        # The `validate_inputs` check of the call's tensor contents, and the per-call check of
+        # its refinements that read a call-time scalar; each None when it has none.
         self.contents = signature.contents.get(call.branch_key)
+        self.values = signature.values.get(call.branch_key)
         self.copied, self.effect, self.empty, self.stages = copied, effect, empty, stages
         self.overlaps = overlaps
         # The copied positions to copy back, by the inputs the implementation writes.
         self.staging: dict = {}
-        self.result_check = ResultCheck(sig, call)
+        self.result_check = result_check
         self.positional = signature.positional
         # Each kernel request ``forward`` made, in request order.
         self.requests: list = []
@@ -957,6 +969,7 @@ class Op(ABC):
             signature.effect_branch(self, present),
             self._writes_no_elements(call),
             self._empty_stages(),
+            ResultCheck(signature.sig, call, inputs, writes),
         )
         if key is not None:
             plans = self._plans
@@ -1013,12 +1026,10 @@ class Op(ABC):
                         continue
                     if not apart(a, layout, b, other_layout):
                         raise CheckError(message)
-            signature = type(self)._signature
-            values = signature.values.get(plan.call.branch_key)
+            values = plan.values
             if values is not None:
-                values(
-                    self, dict(zip(signature.sig.inputs, inputs, strict=True)), plan.call.indices
-                )
+                names = type(self)._signature.sig.inputs
+                values(self, dict(zip(names, inputs, strict=True)), plan.call.indices)
             if plan.contents is not None and self.validate_inputs:
                 plan.contents(plan.call, inputs)
             if plan.empty:

@@ -3,6 +3,7 @@ results may alias, and the aligned copies a call is staged through."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -197,10 +198,22 @@ class ResultCheck:
     # What one output slot must hold.
     _ABSENT, _OUT, _ALIAS, _FRESH = 0, 1, 2, 3
 
-    __slots__ = ("name", "slots", "multiple", "device", "single")
+    __slots__ = (
+        "name",
+        "slots",
+        "multiple",
+        "device",
+        "single",
+        "direct",
+        "storages",
+        "holding",
+        "aliased",
+    )
 
-    def __init__(self, sig: Signature, call: SignatureCall):
-        """Settle the slots of *sig*'s outputs at the effect branch *call* took."""
+    def __init__(self, sig: Signature, call: SignatureCall, inputs: tuple, writes: dict):
+        """Settle the slots of *sig*'s outputs at the effect branch *call* took, and what the
+        storage check reads of a call passing tensors laid out as *inputs*, in signature order,
+        and *writes*, the caller's buffers by name; it holds none of them."""
         self.name, self.device = sig.name, call.device
         self.multiple = len(sig.outputs) > 1
         order = list(sig.inputs)
@@ -220,9 +233,36 @@ class ResultCheck:
             slots.append((name, kind, source, shape, getattr(torch, dtype), decl.contiguous))
         self.slots = tuple(slots)
         # The one fresh output of a call that returns nothing else, the common case:
-        # `(name, shape, dtype, contiguous)`.
+        # `(shape, dtype, contiguous)`.
         fresh = len(slots) == 1 and slots[0][1] == self._FRESH
-        self.single = (slots[0][0], *slots[0][3:]) if fresh else None
+        self.single = slots[0][3:] if fresh else None
+        # What the storage check of a fresh output reads. The specialization fixes each value
+        # passed: its type, a tensor's shape and device, a sequence's length. So it fixes
+        # which tensors passed hold storage bytes, by position among them, which fresh
+        # outputs hold bytes, in slot order, and whether any of either holds none, so that
+        # torch is asked of its aliasing; a call reads only the storages. `storages` is None
+        # when a value passed is neither a plain tensor, None nor a number: the full check
+        # judges every such call. The values passed are the inputs as they are when
+        # `direct`, else the inputs' leaves then the caller's buffers.
+        self.direct = not writes and not any(isinstance(v, (list, tuple)) for v in inputs)
+        storages, aliased = [], False
+        for i, t in enumerate((*leaves(inputs), *writes.values())):
+            if type(t) is torch.Tensor:
+                if t.numel() == 0 or t.is_meta:
+                    aliased = True
+                else:
+                    storages.append(i)
+            elif not (t is None or isinstance(t, (bool, int, float))):
+                storages = None
+                break
+        self.storages = None if storages is None else tuple(storages)
+        meta = call.device is not None and call.device.type == "meta"
+        self.holding = tuple(
+            not meta and math.prod(shape) > 0
+            for _, kind, _, shape, _, _ in slots
+            if kind == self._FRESH
+        )
+        self.aliased = aliased or not all(self.holding)
 
     def empty_result(self, inputs: tuple, writes: dict) -> object:
         """What ``forward`` returns for a call that writes nothing: each slot as the call
@@ -248,52 +288,105 @@ class ResultCheck:
         No fresh output may alias an input or an earlier output, empty ones included, as the
         dispatcher requires of an operator, whether or not the call goes through it.
 
+        A result of plain tensors that holds what the call predicts is accepted by
+        :meth:`_accepted` and :meth:`_settled`; anything else, a fault among it, is judged by
+        the full check, which names the fault.
+
         Raises:
             CheckError: A slot holds anything other than what the call predicts for it.
             RuntimeError: A fresh output aliases an input or another output.
         """
         single = self.single
         if single is not None and not writes and type(result) is torch.Tensor:
-            slot, shape, dtype, contiguous = single
+            shape, dtype, contiguous = single
             if (
                 result.shape == shape
                 and result.dtype is dtype
                 and result.device == self.device
                 and (not contiguous or result.is_contiguous())
-                and self._apart(slot, result, inputs)
+                and self._settled((result,), inputs, writes)
             ):
                 return
+        elif (fresh := self._accepted(result, inputs, writes)) is not None and self._settled(
+            fresh, inputs, writes
+        ):
+            return
         self._check(result, inputs, writes, op)
         _check_no_alias(self.name, self._fresh(result), (*leaves(inputs), *writes.values()))
 
-    def _apart(self, slot: str, result: torch.Tensor, inputs: tuple) -> bool:
-        """Whether the storage check of *result*, the one fresh output, is settled: True once
-        it shares no storage with and aliases no input, False when an input is not a plain
-        tensor and the full check must run.
+    def _accepted(self, result, inputs: tuple, writes: dict) -> tuple | None:
+        """The fresh outputs of *result* when each slot holds what the call predicts for it
+        as a plain tensor, or None when the full check must judge it.
 
-        An empty tensor has no bytes to compare, so its aliasing is asked of torch.
+        It accepts only what :meth:`_check` accepts short of the storage extents, which
+        :meth:`_settled` compares, and raises nothing: it runs on every call, so it reads each
+        output once and leaves every fault to the check that names it.
+        """
+        slots = self.slots
+        if not slots:
+            return None
+        if self.multiple:
+            if not isinstance(result, (tuple, list)) or len(result) != len(slots):
+                return None
+            items = result
+        else:
+            items = (result,)
+        fresh = []
+        device = self.device
+        for item, (_, kind, source, shape, dtype, contiguous) in zip(items, slots, strict=True):
+            if kind == self._ABSENT:
+                if item is not None:
+                    return None
+                continue
+            if (
+                (kind == self._OUT and item is not writes.get("out"))
+                or (kind == self._ALIAS and item is not inputs[source])
+                or type(item) is not torch.Tensor
+                or item.shape != shape
+                or item.dtype is not dtype
+                or item.device != device
+                or (contiguous and not item.is_contiguous())
+            ):
+                return None
+            if kind == self._FRESH:
+                fresh.append(item)
+        return tuple(fresh)
+
+    def _settled(self, fresh: tuple, inputs: tuple, writes: dict) -> bool:
+        """Whether the storage check of the *fresh* outputs, plain tensors as the call
+        predicts them, is settled: True once no one shares a storage byte with another or with
+        a tensor passed, and none aliases one; False when a value passed is not one this check
+        reads or two storages meet, so the full check must judge the call. An empty or meta
+        tensor has no bytes to compare, so its aliasing is asked of torch, as the full check
+        asks it.
 
         Raises:
-            CheckError: *result* shares storage with an input.
-            RuntimeError: *result* aliases an input.
+            RuntimeError: A fresh output aliases an input or another output.
         """
-        extent = _extent(result)
-        aliased = extent is None
-        for t in leaves(inputs):
-            if t is None or isinstance(t, (bool, int, float)):
+        # `_overlaps` inlined over the storages the specialization says hold bytes: each extent
+        # is read once, and a device only where two extents meet.
+        storages = self.storages
+        if storages is None:
+            return False
+        extents = []
+        for item, holding in zip(fresh, self.holding, strict=True):
+            if not holding:
                 continue
-            if type(t) is not torch.Tensor:
-                return False
-            other = _extent(t)
-            if other is None:
-                aliased = True
-            elif _overlaps(extent, [other]):
-                raise CheckError(
-                    f"{self.name}: {slot} shares storage with a tensor it does not "
-                    f"declare as its alias"
-                )
-        if aliased:
-            _check_no_alias(self.name, (result,), leaves(inputs))
+            start, end = _bytes(item)
+            for first, last, other in extents:
+                if first < end and start < last and other.device == item.device:
+                    return False
+            extents.append((start, end, item))
+        if extents:
+            passed = inputs if self.direct else (*leaves(inputs), *writes.values())
+            for i in storages:
+                t = passed[i]
+                first, last = _bytes(t)
+                for start, end, item in extents:
+                    if first < end and start < last and t.device == item.device:
+                        return False
+        if self.aliased and fresh:
+            _check_no_alias(self.name, fresh, (*leaves(inputs), *writes.values()))
         return True
 
     def _fresh(self, result) -> tuple:
@@ -376,13 +469,18 @@ def _traced(tensors: tuple) -> bool:
     )
 
 
+def _bytes(t: torch.Tensor) -> tuple[int, int]:
+    """``(first byte, end byte)`` of *t*'s storage."""
+    storage = t.untyped_storage()
+    start = storage.data_ptr()
+    return start, start + storage.nbytes()
+
+
 def _extent(t: torch.Tensor | None) -> tuple | None:
     """``(device, first byte, end byte)`` of *t*'s storage, or None when it holds no bytes."""
     if t is None or t.numel() == 0 or t.is_meta:
         return None
-    storage = t.untyped_storage()
-    start = storage.data_ptr()
-    return (t.device, start, start + storage.nbytes())
+    return (t.device, *_bytes(t))
 
 
 def _overlaps(extent: tuple | None, others: list) -> bool:
