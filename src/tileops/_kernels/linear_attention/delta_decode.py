@@ -93,6 +93,7 @@ def delta_decode_tl(
     varlen: bool = False,
     tokens: int = 1,
     drafts: int = 1,
+    slot_stride: int = 0,
 ) -> Callable:
     """Build the decode program for one recurrence variant and block shape.
 
@@ -116,6 +117,7 @@ def delta_decode_tl(
         varlen: Under *rollback*, take the sequences packed in one row at the offsets the
             program reads, rather than *tokens* to a row.
         tokens: Under *rollback* without *varlen*, the tokens of each sequence.
+        slot_stride: Elements between consecutive single-step pool slots, or zero if packed.
         drafts: Under *rollback*, the slots of each sequence, which bound its tokens.
         threads: Threads one block runs, a whole number of warps.
         lane_group: Lanes that split the key dimension for one state column; the rest of
@@ -652,6 +654,11 @@ def delta_decode_tl(
                 step(q, k, v, g, beta, A_log, dt_bias, state, slots, accepted, offsets, o, state)
 
         elif pooled:
+            pool_type = (
+                T.StridedTensor(pool_shape, (slot_stride, dim * dim, dim, 1), "float32")
+                if slot_stride
+                else T.Tensor(pool_shape, "float32")
+            )
 
             @T.prim_func
             def delta_decode(
@@ -662,7 +669,7 @@ def delta_decode_tl(
                 beta: T.Tensor(head_shape, dtype),
                 A_log: T.Tensor(gate_param_shape, "float32"),
                 dt_bias: T.Tensor(gate_param_shape, "float32"),
-                state: T.Tensor(pool_shape, "float32"),
+                state: pool_type,
                 slots: T.Tensor([batch], "int32"),
                 o: T.Tensor(value_shape, dtype),
             ):

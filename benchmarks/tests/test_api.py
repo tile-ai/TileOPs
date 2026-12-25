@@ -15,7 +15,7 @@ from torch._inductor.exc import InductorError, TritonMissing
 from benchmarks import api as bench
 from benchmarks import conftest, timing
 from benchmarks._cases import Entry, default_binder
-from benchmarks.baselines import compiled_reference, private_inputs
+from benchmarks.baselines import compiled_reference, private_inputs, vllm_state_lines
 from benchmarks.outcomes import UNAVAILABLE_PROPERTY
 from benchmarks.report import BenchmarkReport
 from benchmarks.timing import Sample
@@ -251,6 +251,27 @@ def test_an_in_place_implementation_runs_on_private_inputs_reset_every_round(tim
     in_place[0].reset()
     torch.testing.assert_close(in_place[0].args[0], case.inputs[0])
     torch.testing.assert_close(case.inputs[0], torch.ones(4))
+
+
+def test_gdn_padded_decode_row_has_a_52_head_slot_stride(monkeypatch):
+    monkeypatch.setattr("workloads.workload_base.run_device", lambda: "cpu")
+    [case] = [c for c in bench.cases("GDNFwdOp") if c.id == "qwen3.6-27b-dec-padded-bfloat16"]
+    pool = case.inputs[5]
+    assert pool.shape[1:] == (48, 128, 128)
+    assert pool.stride(0) == 52 * 128 * 128
+
+
+def test_private_state_pools_preserve_slot_padding_on_reset():
+    pool = torch.ones(4, 52)[:, :48]
+    impl = private_inputs(lambda x: x.zero_(), (pool,), 0)
+    lines, _, reset = vllm_state_lines(pool, torch.arange(4))
+    impl.run(*impl.args)
+    lines.zero_()
+    impl.reset()
+    reset()
+    for copy in (impl.args[0], lines[1:]):
+        torch.testing.assert_close(copy, pool, check_stride=True)
+    assert pool.all()
 
 
 def test_the_registered_binder_decides_how_the_op_is_called(timed):

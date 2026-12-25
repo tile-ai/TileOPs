@@ -36,11 +36,15 @@ class _GatedDeltaRuleFwdOp(Op):
         dt_bias: torch.Tensor | None,
         state_indices: torch.Tensor | None,
         num_accepted_tokens: torch.Tensor | None,
+        *,
+        slot_stride: int = 0,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        inputs = (q, k, v, g, beta) + tuple(
+        state = initial_state
+        if state is not None and not slot_stride:
+            state = state.contiguous()
+        inputs = (q, k, v, g, beta, state) + tuple(
             tensor.contiguous() if tensor is not None else None
             for tensor in (
-                initial_state,
                 cu_seqlens,
                 cu_seqlens_cpu,
                 A_log,
@@ -76,6 +80,7 @@ class _GatedDeltaRuleFwdOp(Op):
                 rollback=num_accepted_tokens is not None,
                 drafts=0 if num_accepted_tokens is None else state_indices.shape[1],
                 device=q.device,
+                **({"slot_stride": slot_stride} if slot_stride else {}),
             ),
         )(*inputs)
         if state_indices is not None and final_state is not initial_state:

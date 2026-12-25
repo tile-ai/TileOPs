@@ -155,6 +155,8 @@ class GDNCall(CallSpec):
     ``pooled`` is whether ``state_indices`` maps each sequence to its slots of a state
     pool, and ``rollback`` whether ``num_accepted_tokens`` is passed with a slot a token;
     ``drafts`` is then the slots of each sequence, the most tokens it holds.
+    For pooled single-step decode, ``slot_stride`` counts elements between successive
+    packed slots. Zero selects the contiguous declaration.
     """
 
     batch: int = 0
@@ -176,6 +178,7 @@ class GDNCall(CallSpec):
     pooled: bool = False
     rollback: bool = False
     drafts: int = 0
+    slot_stride: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -499,8 +502,9 @@ class GDNFwdInterface(KernelInterface):
         """Run the recurrence from *initial_state* over the call's sequence.
 
         Every tensor is on ``call.device`` but ``cu_seqlens_cpu``, and contiguous but *q*,
-        *k*, *v*, *g* and *beta*, which come in the caller's layout. Nothing is written in
-        place but a state pool. Unless ``call.gate_in_kernel``, *g* already carries the
+        *k*, *v*, *g* and *beta*, which come in the caller's layout, and a state pool
+        with a nonzero ``call.slot_stride``. Only the state pool is written in place.
+        Unless ``call.gate_in_kernel``, *g* already carries the
         log-space decay; unless ``call.beta_sigmoid``, *beta* already carries the update
         strength.
 
@@ -512,8 +516,8 @@ class GDNFwdInterface(KernelInterface):
             beta: ``(batch, seq_len, value_heads)`` in ``call.dtype``.
             initial_state: ``float32`` ``(n, value_heads, dim_k, dim_v)``, value-major
                 ``(n, value_heads, dim_v, dim_k)`` when ``call.state_v_first``, or ``None``
-                for zero. ``n`` is the batch size, or the packed sequence count under
-                ``call.varlen``.
+                for zero. A pool has one row per physical slot. Otherwise ``n`` is the
+                batch size or the packed sequence count under ``call.varlen``.
             cu_seqlens: ``int64`` packed sequence offsets, passed exactly when ``call.varlen``.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``.
             A_log: ``float32`` ``(value_heads,)``, passed exactly when ``call.gate_in_kernel``.

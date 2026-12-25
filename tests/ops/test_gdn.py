@@ -16,7 +16,7 @@ from tests.state_pool_guard import (
 from tests.workload_test_base import check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.linear_attention import GDNCall
+from tileops._kernels.linear_attention import GDNCall, GDNDenseDecodeFwdKernel
 from tileops._utils.utils import device_facts
 from tileops.backend import BUILTIN, OpNotAvailableError, TensorSpec
 from tileops.backend import _registry as registry
@@ -863,6 +863,20 @@ def test_gdn_decode_updates_a_strided_pool_in_place() -> None:
     )
 
 
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize("layout", ["strided-heads", "unaligned-pitch"])
+def test_gdn_decode_copies_back_to_incompatible_pool(layout) -> None:
+    """Decode on a packed temporary and update the original view in place."""
+    torch.manual_seed(42)
+    op = GDNFwdOp()
+    check_strided_pool_in_place(
+        _pooled(torch.bfloat16, B=4, S=1, H=2, HV=4, K=128, V=128, P=8), op, layout=layout
+    )
+    [kernel] = op.iter_kernels()
+    assert kernel.slot_stride == 0
+
+
 _QWEN_FLAGS = {
     "use_qk_l2norm_in_kernel": True,
     "use_beta_sigmoid_in_kernel": True,
@@ -1058,6 +1072,51 @@ def test_gdn_copies_projection_columns_it_cannot_read_in_place(
     else:
         v = v[:, :1].clone().expand(v.shape)
     check(workload, GDNFwdOp(**workload.call.arguments()), q, k, v, g, beta, *rest)
+
+
+@pytest.mark.sm90
+@pytest.mark.cuda_graph(op="GDNFwdOp")
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_gdn_graph_switches_padded_slots(monkeypatch) -> None:
+    """Use the page pitch of a 27B vLLM recurrent pool, with a different slot on replay."""
+    workload = _pooled(
+        torch.bfloat16,
+        some=("A_log", "dt_bias"),
+        B=1,
+        S=1,
+        H=16,
+        HV=48,
+        K=128,
+        V=128,
+        P=3,
+        state_v_first=True,
+        **_QWEN_FLAGS,
+    )
+    op = GDNFwdOp(**workload.call.arguments())
+    inputs = list(workload.gen_inputs())
+    storage = inputs[5].new_full((3, 52, 128, 128), 7)
+    inputs[5] = storage[:, :48].copy_(inputs[5])
+    inputs[10].fill_(1)
+
+    # Copying the whole pool in and out would also produce correct values.
+    # Check that the graph captures the original storage at the kernel boundary.
+    seen = []
+    forward = GDNDenseDecodeFwdKernel.forward
+
+    def record(kernel, q, k, v, g, beta, initial_state, *rest):
+        seen.append(initial_state.data_ptr())
+        return forward(kernel, q, k, v, g, beta, initial_state, *rest)
+
+    monkeypatch.setattr(GDNDenseDecodeFwdKernel, "forward", record)
+    graph = CapturedGraph((op, inputs))
+    assert inputs[5].data_ptr() in seen
+    fresh = workload.gen_inputs()
+    fresh[10].fill_(2)
+    graph.renew(fresh)
+    graph.replay()
+    check(workload, op, *fresh, runs=lambda *args, **kwargs: graph.outputs[0])
+    assert (storage[:, 48:] == 7).all()
 
 
 @pytest.mark.sm90

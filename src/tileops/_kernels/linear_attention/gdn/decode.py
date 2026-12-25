@@ -76,6 +76,7 @@ class GDNDenseDecodeFwdKernel(StateInput, Kernel, GDNFwdInterface):
         self.beta_sigmoid = call.beta_sigmoid
         self.allow_neg_eigval = call.allow_neg_eigval
         self.pooled = call.pooled
+        self.slot_stride = call.slot_stride
         self.rollback = call.rollback
         self.varlen = call.varlen
         self.tokens = 1 if call.varlen else call.seq_len
@@ -110,6 +111,7 @@ class GDNDenseDecodeFwdKernel(StateInput, Kernel, GDNFwdInterface):
             lane_group=cfg["lane_group"],
             lane_rows=self.lane_rows,
             pooled=self.pooled,
+            slot_stride=self.slot_stride,
             rollback=self.rollback,
             varlen=self.varlen,
             tokens=self.tokens,

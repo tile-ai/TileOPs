@@ -3,6 +3,7 @@ from typing import ClassVar
 
 import torch
 
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.linear_attention import (
     GDNCall,
@@ -141,7 +142,9 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
                 ``use_gate_in_kernel``.
             state_indices: ``int32`` slots of a state pool, or ``None``. With it,
                 ``initial_state`` is the pool, $[P \\times \\mathit{HV} \\times \\ldots]$, updated in
-                place: $[N]$, the slot each sequence starts from and ends in; with
+                place. Single-step decode can access packed slots separated by padding
+                directly when the slot stride is a multiple of 16 bytes.
+                $[N]$ gives the slot each sequence starts from and ends in; with
                 ``num_accepted_tokens``, $[N \\times L]$, slot ``t`` taking the state after
                 token ``t``. A slot of -1 is never written; a sequence starting
                 from it has unspecified outputs and leaves unspecified states in its other
@@ -156,6 +159,18 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
             ``initial_state`` takes, or the pool itself with ``state_indices``.
             $N = B$ unless ``cu_seqlens`` is given.
         """
+        pitch = 0
+        if (
+            state_indices is not None
+            and initial_state is not None
+            and q.shape[1] == 1
+            and cu_seqlens is None
+            and num_accepted_tokens is None
+            and not initial_state.is_contiguous()
+            and initial_state[0].is_contiguous()
+            and initial_state.stride(0) * initial_state.element_size() % VECTOR_ACCESS_BYTES == 0
+        ):
+            pitch = initial_state.stride(0)
         return self._run(
             q,
             k,
@@ -169,6 +184,7 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
             dt_bias,
             state_indices,
             num_accepted_tokens,
+            slot_stride=pitch,
         )
 
     def _delta_call(self, sequences: int, dt_bias: torch.Tensor | None, **facts: object) -> GDNCall:
