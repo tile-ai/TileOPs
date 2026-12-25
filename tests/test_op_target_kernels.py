@@ -723,8 +723,7 @@ class _ClampRecorder:
 
 
 def _clamp_inputs(rows=4, cols=8, dtype=DTYPE, device="cpu"):
-    make = lambda: torch.randn(rows, cols, dtype=dtype, device=device)  # noqa: E731
-    return make(), make(), make()
+    return tuple(torch.randn(rows, cols, dtype=dtype, device=device) for _ in range(3))
 
 
 def test_the_two_one_sided_clamps_are_two_kernels():

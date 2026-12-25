@@ -2484,7 +2484,10 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
             }
             narrow, wide = self._PREFILL_BLOCK_N
             fragment_regs = WGMMA_ROWS * block_m // WARPGROUP_THREADS
-            tiles = lambda width: -(-call.n // width)  # noqa: E731
+
+            def tiles(width):
+                return -(-call.n // width)
+
             block_n = (
                 wide
                 if _prefill_blocks(wide) * fragment_regs <= _ACCUMULATOR_REGS

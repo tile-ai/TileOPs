@@ -207,7 +207,7 @@ class ResultCheck:
         "direct",
         "storages",
         "holding",
-        "aliased",
+        "ask_torch",
     )
 
     def __init__(self, sig: Signature, call: SignatureCall, inputs: tuple, writes: dict):
@@ -241,13 +241,13 @@ class ResultCheck:
         # - `storages`: positions among them of the tensors holding bytes; None when a value
         #   is neither a plain tensor, None nor a number, which only the full check judges.
         # - `holding`: whether each fresh output holds bytes, in slot order.
-        # - `aliased`: whether any of either holds none, so torch is asked of its aliasing.
+        # - `ask_torch`: whether any of either holds none, so torch is asked of its aliasing.
         self.direct = not writes and not any(isinstance(v, (list, tuple)) for v in inputs)
-        storages, aliased = [], False
+        storages, ask_torch = [], False
         for i, t in enumerate((*leaves(inputs), *writes.values())):
             if type(t) is torch.Tensor:
                 if t.numel() == 0 or t.is_meta:
-                    aliased = True
+                    ask_torch = True
                 else:
                     storages.append(i)
             elif not (t is None or isinstance(t, (bool, int, float))):
@@ -260,7 +260,7 @@ class ResultCheck:
             for _, kind, _, shape, _, _ in slots
             if kind == self._FRESH
         )
-        self.aliased = aliased or not all(self.holding)
+        self.ask_torch = ask_torch or not all(self.holding)
 
     def empty_result(self, inputs: tuple, writes: dict) -> object:
         """What ``forward`` returns for a call that writes nothing: each slot as the call
@@ -376,7 +376,7 @@ class ResultCheck:
                 for start, end, item in extents:
                     if first < end and start < last and t.device == item.device:
                         return False
-        if self.aliased and fresh:
+        if self.ask_torch and fresh:
             _check_no_alias(self.name, fresh, (*leaves(inputs), *writes.values()))
         return True
 

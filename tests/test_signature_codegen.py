@@ -625,7 +625,9 @@ def test_a_target_served_spec_only_call_is_checked_before_the_target_is_asked(ac
 
 @pytest.mark.parametrize("boundary", [False, True])
 def test_a_call_on_meta_tensors_completes_and_is_priced(boundary):
-    forward = lambda self, x: x[:, : x.shape[1] // 2].clone()  # noqa: E731
+    def forward(self, x):
+        return x[:, : x.shape[1] // 2].clone()
+
     name = f"ProbeMeta{'Boundary' if boundary else ''}FwdOp"
     op = _probe(name, _SILU, forward, boundary=boundary, roofline={"flops": "M * N"})()
     op(torch.empty(3, 8, dtype=torch.float16, device="meta"))

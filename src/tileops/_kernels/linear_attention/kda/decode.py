@@ -143,7 +143,10 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
         batch = q.shape[0]
         HV, V = v.shape[2], v.shape[3]
         K = q.shape[3]
-        packed = lambda t: t.transpose(0, 1).contiguous()  # noqa: E731
+
+        def packed(t):
+            return t.transpose(0, 1).contiguous()
+
         # A square state: the zero state is the same in either layout.
         state = (
             torch.zeros(batch, HV, K, V, dtype=torch.float32, device=q.device)

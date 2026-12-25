@@ -114,7 +114,10 @@ class SelectiveScanFwdOp(Op):
                 device=u.device,
             ),
         )
-        contiguous = lambda t: None if t is None else t.contiguous()  # noqa: E731
+
+        def contiguous(t):
+            return None if t is None else t.contiguous()
+
         return kernel(
             u.contiguous(),
             delta.contiguous(),

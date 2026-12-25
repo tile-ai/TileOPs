@@ -326,7 +326,10 @@ def _convert(sig: Signature, key: str, value):
         kind = sig.forall[key]
         if kind == "Seq[Int]" and isinstance(value, str):
             value = _value_call(key, value)
-        shape = lambda v: isinstance(v, list) and all(is_integer(x, 0) for x in v)  # noqa: E731
+
+        def shape(v):
+            return isinstance(v, list) and all(is_integer(x, 0) for x in v)
+
         ok = {
             "Dim": lambda v: is_integer(v, 0),
             "Shape": shape,

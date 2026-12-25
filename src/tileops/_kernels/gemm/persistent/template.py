@@ -980,32 +980,31 @@ def _make_prim_func(
                 num_blocks,
                 num_waves,
             )
-        else:
-            if num_math_wgs > 1:
-                math_warpgroup(
-                    A_s1 if split_rows else A_s0,
-                    B_s,
-                    C,
-                    Bias,
-                    full,
-                    empty,
-                    turn,
-                    epi,
-                    grouped_layout,
-                    s_ends if tight_per_row else grouped_layout,
-                    s_cum,
-                    C_l1,
-                    C_cast1,
-                    C_up1,
-                    C_s1,
-                    bias_s1,
-                    1,
-                    pid,
-                    num_m_blocks,
-                    num_n_blocks,
-                    num_blocks,
-                    num_waves,
-                )
+        elif num_math_wgs > 1:
+            math_warpgroup(
+                A_s1 if split_rows else A_s0,
+                B_s,
+                C,
+                Bias,
+                full,
+                empty,
+                turn,
+                epi,
+                grouped_layout,
+                s_ends if tight_per_row else grouped_layout,
+                s_cum,
+                C_l1,
+                C_cast1,
+                C_up1,
+                C_s1,
+                bias_s1,
+                1,
+                pid,
+                num_m_blocks,
+                num_n_blocks,
+                num_blocks,
+                num_waves,
+            )
 
     # The bias is a kernel argument only where the call passes one.
     if has_bias:

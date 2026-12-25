@@ -126,4 +126,3 @@ class MLAKVCacheWriteFwdOp(Op):
                 device=kv_c.device,
             ),
         )(kv_c, k_pe, kv_cache, slot_mapping, kv_scale, positions, cos_sin_cache)
-        return None

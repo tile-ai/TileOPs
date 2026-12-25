@@ -368,17 +368,16 @@ def _top_p_mask_kernel(
                                     ),
                                     fold_fixed[0],
                                 )
-                        else:
-                            # One thread a bin, in one fixed order: float adds do not associate.
-                            if tx < search_bins:
-                                fold_bins[0] = T.float32(0)
-                                for w in T.unroll(WARP_LANES):
-                                    fold_bins[0] += bins[tx, (tx + w) % WARP_LANES]
-                                if fold_bins[0] != T.float32(0):
-                                    T.atomic_add(
-                                        part_bins[(line * passes + level) * search_bins + tx],
-                                        fold_bins[0],
-                                    )
+                        # One thread a bin, in one fixed order: float adds do not associate.
+                        elif tx < search_bins:
+                            fold_bins[0] = T.float32(0)
+                            for w in T.unroll(WARP_LANES):
+                                fold_bins[0] += bins[tx, (tx + w) % WARP_LANES]
+                            if fold_bins[0] != T.float32(0):
+                                T.atomic_add(
+                                    part_bins[(line * passes + level) * search_bins + tx],
+                                    fold_bins[0],
+                                )
                         # The maximum's grid barrier makes the launch cooperative, so every block
                         # this barrier waits for is resident.
                         row_barrier(arrived[line], bx % parts == 0)

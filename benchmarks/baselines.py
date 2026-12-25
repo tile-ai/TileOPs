@@ -206,15 +206,15 @@ class _FlagGemsImportOrder(importlib.abc.MetaPathFinder):
 
     def find_spec(self, fullname, path=None, target=None):
         if fullname != "flag_gems" and not fullname.startswith("flag_gems."):
-            return None
+            return
         if _FlagGemsImportOrder._importing:
-            return None
+            return
         _FlagGemsImportOrder._importing = True
         try:
             _claim_registry_before_flaggems()
         finally:
             _FlagGemsImportOrder._importing = False
-        return None
+        return
 
 
 # Arm the guard once. ``benchmarks/conftest.py`` imports this module for it.

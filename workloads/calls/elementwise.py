@@ -2,9 +2,8 @@
 
 from workloads.elementwise import ElementwiseCall
 
-WORKLOADS = {
-    name: ElementwiseCall
-    for name in (
+WORKLOADS = dict.fromkeys(
+    (
         "AbsFwdOp",
         "AddFwdOp",
         "BitwiseAndFwdOp",
@@ -69,5 +68,6 @@ WORKLOADS = {
         "TruncFwdOp",
         "WhereFwdOp",
         "MaskedFillFwdOp",
-    )
-}
+    ),
+    ElementwiseCall,
+)

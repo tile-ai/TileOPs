@@ -292,7 +292,11 @@ def test_a_state_entered_after_warming_takes_the_registered_operator():
             boundary = type(warm)._call_boundary.__globals__["_boundary"]
             ((effect, branch),) = boundary.branches.items()
             reached = []
-            operator = lambda *args, b=branch[0], r=reached: r.append(1) or b(*args)  # noqa: E731
+
+            def operator(*args, b=branch[0], r=reached):
+                r.append(1)
+                return b(*args)
+
             boundary.branches[effect] = (operator, *branch[1:])
             try:
                 assert _outcome(run, warm) == expected and reached
@@ -338,8 +342,14 @@ def _spread(t: torch.Tensor) -> torch.Tensor:
     return t.as_strided((3,), (1,))
 
 
-_DOUBLED = lambda c: c.x * 2  # noqa: E731
-_TWICE = lambda c: (c.x * 2, c.x * 3)  # noqa: E731
+def _doubled(c):
+    return c.x * 2
+
+
+def _twice(c):
+    return c.x * 2, c.x * 3
+
+
 _E = {"dtype": "T", "shape": "[0]"}
 _NULLABLE = {"outputs": {"y": {**_T, "nullable": "emit"}}}
 _CONTIGUOUS = {"outputs": {"y": {**_T, "contiguous": True}}}
@@ -352,44 +362,44 @@ _WRITTEN = {
 # faulty one, and the error naming it. x views the first half of a storage; e is empty
 # unless the overrides declare it of x's shape.
 _FAULTS = {
-    "count": ({"outputs": _TWO}, _TWICE, lambda c: (c.x,), "returns 1 outputs"),
-    "type": ({}, _DOUBLED, lambda c: [c.x * 2], "is not a tensor"),
-    "presence": (_NULLABLE, _DOUBLED, lambda c: None, "is not a tensor"),
-    "shape": ({}, _DOUBLED, lambda c: (c.x * 2)[:1], "has shape"),
-    "dtype": ({}, _DOUBLED, lambda c: c.x.double(), "has dtype"),
-    "device": ({}, _DOUBLED, lambda c: c.x.to("meta"), "call device"),
-    "layout": (_CONTIGUOUS, _DOUBLED, lambda c: torch.ones(6)[::2], "must be contiguous"),
+    "count": ({"outputs": _TWO}, _twice, lambda c: (c.x,), "returns 1 outputs"),
+    "type": ({}, _doubled, lambda c: [c.x * 2], "is not a tensor"),
+    "presence": (_NULLABLE, _doubled, lambda c: None, "is not a tensor"),
+    "shape": ({}, _doubled, lambda c: (c.x * 2)[:1], "has shape"),
+    "dtype": ({}, _doubled, lambda c: c.x.double(), "has dtype"),
+    "device": ({}, _doubled, lambda c: c.x.to("meta"), "call device"),
+    "layout": (_CONTIGUOUS, _doubled, lambda c: torch.ones(6)[::2], "must be contiguous"),
     "another out": ({"outputs": _OUT}, lambda c: c.out.copy_(c.x), lambda c: c.x * 2, "`out`"),
     "another written input": (_WRITTEN, lambda c: c.x.add_(1), lambda c: c.x + 1, "input x"),
-    "an input": ({}, _DOUBLED, lambda c: c.x, "storage"),
-    "a disjoint view of an input's storage": ({}, _DOUBLED, lambda c: c.x._base[3:], "storage"),
+    "an input": ({}, _doubled, lambda c: c.x, "storage"),
+    "a disjoint view of an input's storage": ({}, _doubled, lambda c: c.x._base[3:], "storage"),
     # Another storage object owning bytes of the input's storage.
-    "an imported input": ({}, _DOUBLED, lambda c: torch.from_dlpack(c.x._base[1:4]), "storage"),
-    "an empty input": ({}, _DOUBLED, lambda c: _spread(c.e), "alias"),
-    "another output": ({"outputs": _TWO}, _TWICE, lambda c: (c.x * 2,) * 2, "storage"),
+    "an imported input": ({}, _doubled, lambda c: torch.from_dlpack(c.x._base[1:4]), "storage"),
+    "an empty input": ({}, _doubled, lambda c: _spread(c.e), "alias"),
+    "another output": ({"outputs": _TWO}, _twice, lambda c: (c.x * 2,) * 2, "storage"),
     # The checks of a second output, which the short path reads in its own loop.
     "a second output's dtype": (
         {"outputs": _TWO},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, c.x.double()),
         "z has dtype",
     ),
     "a second output's device": (
         {"outputs": _TWO},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, c.x.to("meta")),
         "z is not on the call device",
     ),
     "a second output's layout": (
         {"outputs": {"y": _T, "z": {**_T, "contiguous": True}}},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, torch.ones(6)[::2]),
         "z must be contiguous",
     ),
     "an absent output": (
         {"outputs": {"y": _T, "z": {**_T, "nullable": "not emit"}}},
         lambda c: (c.x * 2, None),
-        _TWICE,
+        _twice,
         "z is returned where it is absent",
     ),
     # With no empty input, only the empty fresh output sends the check to torch's aliasing.
@@ -401,13 +411,13 @@ _FAULTS = {
     ),
     "an input after a correct output": (
         {"outputs": _TWO},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, c.x._base[3:]),
         "storage",
     ),
     "an empty input after a correct output": (
         {"outputs": _TWO},
-        _TWICE,
+        _twice,
         lambda c: (c.x * 2, _spread(c.e)),
         "alias",
     ),

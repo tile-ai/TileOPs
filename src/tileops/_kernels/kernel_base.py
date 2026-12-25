@@ -148,10 +148,9 @@ class CompiledProgram:
             raise ValueError(
                 f"Kernel expected {self.inputs} inputs, but {len(inputs)} are provided."
             )
-        device = None
-        for t in inputs:
-            if isinstance(t, torch.Tensor):
-                device = t.device
+        for anchor in inputs:
+            if isinstance(anchor, torch.Tensor):
+                device = anchor.device
                 break
         else:
             if self.returned is not None:
@@ -165,7 +164,7 @@ class CompiledProgram:
                 device.index != torch._C._cuda_getDevice()  # lint: device-api allow: CUDA anchor
             ):
                 return self.jit(*inputs)
-            result = executable(*inputs, t)
+            result = executable(*inputs, anchor)
             return result if returned == 1 else list(result)
         single = self.single
         if single is not None:

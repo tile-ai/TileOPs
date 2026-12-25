@@ -599,14 +599,13 @@ def _moe_grouped_gemm_fp8_kernel(
                                             1,
                                         )
                                     T.cp_async_barrier_noinc(full[slot])
-                                else:
-                                    # The full-barrier release covers the B-scale stores.
-                                    if producer_tx == 0:
-                                        for j in T.unroll(sub_blocks):
-                                            b_scale_shared[slot, j] = B_scale[
-                                                g, b_scale_row(n_start, j), kk
-                                            ]
-                                        T.barrier_arrive(full[slot])
+                                # The full-barrier release covers the B-scale stores.
+                                elif producer_tx == 0:
+                                    for j in T.unroll(sub_blocks):
+                                        b_scale_shared[slot, j] = B_scale[
+                                            g, b_scale_row(n_start, j), kk
+                                        ]
+                                    T.barrier_arrive(full[slot])
                                 if not static_ring:
                                     ring_index = ring_index + 1
                             if static_ring:

@@ -569,18 +569,15 @@ def _gqa_prefill_varlen_ws_kernel(
                         acc_s[i, j] = T.if_then_else(
                             key_tile * block_n + j < kv_len, acc_s[i, j], -T.infinity(accum)
                         )
+            elif is_causal:
+                limit = row + causal_offset - key_tile * block_n
+                for i, j in T.Parallel(half, block_n):
+                    acc_s[i, j] = T.if_then_else(limit + i >= j, acc_s[i, j], -T.infinity(accum))
             else:
-                if is_causal:
-                    limit = row + causal_offset - key_tile * block_n
-                    for i, j in T.Parallel(half, block_n):
-                        acc_s[i, j] = T.if_then_else(
-                            limit + i >= j, acc_s[i, j], -T.infinity(accum)
-                        )
-                else:
-                    for i, j in T.Parallel(half, block_n):
-                        acc_s[i, j] = T.if_then_else(
-                            key_tile * block_n + j < kv_len, acc_s[i, j], -T.infinity(accum)
-                        )
+                for i, j in T.Parallel(half, block_n):
+                    acc_s[i, j] = T.if_then_else(
+                        key_tile * block_n + j < kv_len, acc_s[i, j], -T.infinity(accum)
+                    )
         # A call of long requests waits on the 128-channel PV and releases its V stage before
         # the softmax, since ptxas moves a release placed after it to the end of the step,
         # unless an anchor holds the release there. Short requests keep the PV beside the
@@ -1401,16 +1398,13 @@ def _gqa_prefill_varlen_ws_kernel(
                         if window_right >= 0:
                             visible = visible & (key0 + j <= row + i + causal_offset + window_right)
                         acc_s[i, j] = T.if_then_else(visible, acc_s[i, j], -T.infinity(accum))
-            else:
-                if is_causal and row + causal_offset < block_n - 1:
-                    limit = row + causal_offset
-                    for i, j in T.Parallel(half, block_n):
-                        acc_s[i, j] = T.if_then_else(
-                            limit + i >= j, acc_s[i, j], -T.infinity(accum)
-                        )
-                elif not is_causal and kv_len < block_n:
-                    for i, j in T.Parallel(half, block_n):
-                        acc_s[i, j] = T.if_then_else(j < kv_len, acc_s[i, j], -T.infinity(accum))
+            elif is_causal and row + causal_offset < block_n - 1:
+                limit = row + causal_offset
+                for i, j in T.Parallel(half, block_n):
+                    acc_s[i, j] = T.if_then_else(limit + i >= j, acc_s[i, j], -T.infinity(accum))
+            elif not is_causal and kv_len < block_n:
+                for i, j in T.Parallel(half, block_n):
+                    acc_s[i, j] = T.if_then_else(j < kv_len, acc_s[i, j], -T.infinity(accum))
             if use_softcap:
                 apply_softcap(acc_s)
             T.reduce_max(acc_s, scores_max, dim=1, clear=False)
@@ -1738,20 +1732,19 @@ def _gqa_prefill_varlen_ws_kernel(
                             key0 + j <= position(row, qpos, i) + causal_offset + window_right
                         )
                     acc_s[i, j] = T.if_then_else(visible, acc_s[i, j], -T.infinity(accum))
-        else:
-            # A split item's part starts its scan past key tile 0.
-            if is_causal and first_q + causal_offset < (first_key_tile + 1) * block_n - 1:
-                for i, j in T.Parallel(half, block_n):
-                    acc_s[i, j] = T.if_then_else(
-                        causal_offset + position(row, qpos, i) - first_key_tile * block_n >= j,
-                        acc_s[i, j],
-                        -T.infinity(accum),
-                    )
-            elif not is_causal and kv_len < (first_key_tile + 1) * block_n:
-                for i, j in T.Parallel(half, block_n):
-                    acc_s[i, j] = T.if_then_else(
-                        j < kv_len - first_key_tile * block_n, acc_s[i, j], -T.infinity(accum)
-                    )
+        # A split item's part starts its scan past key tile 0.
+        elif is_causal and first_q + causal_offset < (first_key_tile + 1) * block_n - 1:
+            for i, j in T.Parallel(half, block_n):
+                acc_s[i, j] = T.if_then_else(
+                    causal_offset + position(row, qpos, i) - first_key_tile * block_n >= j,
+                    acc_s[i, j],
+                    -T.infinity(accum),
+                )
+        elif not is_causal and kv_len < (first_key_tile + 1) * block_n:
+            for i, j in T.Parallel(half, block_n):
+                acc_s[i, j] = T.if_then_else(
+                    j < kv_len - first_key_tile * block_n, acc_s[i, j], -T.infinity(accum)
+                )
         if use_softcap:
             apply_softcap(acc_s)
         T.reduce_max(acc_s, scores_max, dim=1, clear=False)

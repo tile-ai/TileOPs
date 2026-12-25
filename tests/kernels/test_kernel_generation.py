@@ -136,7 +136,8 @@ def test_a_failed_tuning_or_build_publishes_nothing(monkeypatch):
         autotune_configs = [{"block_m": 1, "threads": 128, "tile_n": n} for n in (64, 32)]
         default_config = property(lambda self: {**self.autotune_configs[0], "tile_n": 64})
 
-        forward = lambda self, x: x  # noqa: E731
+        def forward(self, x):
+            return x
 
         def __init__(self) -> None:
             super().__init__()
@@ -219,8 +220,11 @@ def test_a_compiled_program_returns_its_outputs_in_the_order_it_names_them():
     from tileops._kernels.kernel_base import CompiledProgram
 
     adapter = object.__new__(TVMFFIKernelAdapter)
-    executable = lambda x, first, second: (first.fill_(10.0), second.fill_(20.0))  # noqa: E731
-    vars(adapter).update(result_idx=[2, 1], params=[_param([1])] * 3, executable=executable)
+    vars(adapter).update(
+        result_idx=[2, 1],
+        params=[_param([1])] * 3,
+        executable=lambda x, first, second: (first.fill_(10.0), second.fill_(20.0)),
+    )
     program = CompiledProgram(SimpleNamespace(adapter=adapter))
     assert [t.item() for t in program(torch.zeros(1))] == [20.0, 10.0]
 
@@ -245,9 +249,9 @@ def _allocating(monkeypatch, returned: int, prim_func=None):
     monkeypatch.setattr(TVMFFIKernelAdapter, "prim_func", property(lambda self: vars(self)["prim"]))
     calls = []
 
-    def executable(*args):
-        calls.append(args)
-        outputs = tuple(torch.full_like(args[-1], float(i)) for i in range(returned))
+    def executable(scalar, tensor, anchor):
+        calls.append((scalar, tensor, anchor))
+        outputs = tuple(torch.full_like(anchor, float(i)) for i in range(returned))
         return outputs[0] if returned == 1 else outputs
 
     adapter = object.__new__(TVMFFIKernelAdapter)
@@ -352,11 +356,10 @@ def test_a_compiled_program_sizes_a_dynamic_output_from_the_input_binding_it():
     from tileops._kernels.kernel_base import CompiledProgram
 
     adapter = object.__new__(TVMFFIKernelAdapter)
-    executable = lambda x, y: y.copy_(x * 2)  # noqa: E731
     vars(adapter).update(
         result_idx=[1],
         params=[_param(["rows", 2])] * 2,
-        executable=executable,
+        executable=lambda x, y: y.copy_(x * 2),
         dynamic_symbolic_map={"rows": (0, 0, 0, 1)},
     )
     program = CompiledProgram(SimpleNamespace(adapter=adapter))

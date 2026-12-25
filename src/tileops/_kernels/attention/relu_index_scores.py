@@ -12,15 +12,10 @@ from tileops._kernels.kernel_base import Entry, Kernel
 __all__ = ["ReLUIndexScoresKernel"]
 
 
-def _padded(heads, dim):
-    """The head count and head dimension a program pads to: powers of two, the dimension at
-    least 16."""
-    return 1 << (heads - 1).bit_length(), max(16, 1 << (dim - 1).bit_length())
-
-
 @target_cache(maxsize=32)
 def _relu_index_scores_kernel(heads, dim, weighted):
-    padded_heads, padded_dim = _padded(heads, dim)
+    padded_heads = 1 << (heads - 1).bit_length()
+    padded_dim = max(16, 1 << (dim - 1).bit_length())
     # At least sixteen query-head rows feed the tensor-core contraction.
     min_block_q = max(1, 16 // padded_heads)
 
@@ -197,8 +192,7 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
         sm90 = self.build_target.arch == 90
         # `refusal`'s head-dimension bound of 256 keeps the wide block's shared memory, BF16 query
         # rows and keys plus FP32 head weights, at 128.5 KiB, within what an SM90 block may hold.
-        padded_heads = _padded(self.heads, self.dim)[0]
-        block_q = max(1, wide_rows // padded_heads)
+        block_q = max(1, wide_rows // (1 << (self.heads - 1).bit_length()))
         batch, queries, keys = q.shape[0], q.shape[1], k.shape[1]
         tiles = batch * -(-queries // block_q) * -(-keys // wide_keys)
         # A call of fewer queries than a wide block would leave rows of every block empty.

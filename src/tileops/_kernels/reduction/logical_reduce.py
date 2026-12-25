@@ -255,17 +255,16 @@ def _logical_fold_kernel(
                             if tx == 0:
                                 for w in T.unroll(1, num_warps):
                                     acc[0] = fold_combine(acc[0], warp_acc[w])
-                        else:
-                            # The whole first warp shuffles; lanes past the warp count hold
-                            # the identity, and xor offsets below the warp count never reach
-                            # them.
-                            if tx < WARP_LANES:
-                                acc[0] = T.if_then_else(
-                                    tx < num_warps, warp_acc[tx % num_warps], T.cast(0, acc_dtype)
-                                )
-                                warp_reduce(
-                                    acc, fold_combine, lanes=num_warps, high_first=True, serial=True
-                                )
+                        # The whole first warp shuffles; lanes past the warp count hold
+                        # the identity, and xor offsets below the warp count never reach
+                        # them.
+                        elif tx < WARP_LANES:
+                            acc[0] = T.if_then_else(
+                                tx < num_warps, warp_acc[tx % num_warps], T.cast(0, acc_dtype)
+                            )
+                            warp_reduce(
+                                acc, fold_combine, lanes=num_warps, high_first=True, serial=True
+                            )
                     if tx == 0:
                         out[row] = T.cast(acc[0], out_dtype)
                 else:

@@ -265,19 +265,18 @@ def task_walk(
                     ) * 4
                     for v in T.vectorized(4):
                         out[row, col // word_elems + v] = staged[src + v]
-        else:
-            if store_box:
-                T.call_intrin(
-                    "handle",
-                    tvm.ir.Op.get("tl.tma_store"),
-                    output_desc,
-                    T.access_ptr(shared_c[tx * block_m * box_cols], "r"),
-                    n_start + tx * box_cols,
-                    m_start,
-                    0,
-                    0,
-                )
-                T.tma_store_arrive()
+        elif store_box:
+            T.call_intrin(
+                "handle",
+                tvm.ir.Op.get("tl.tma_store"),
+                output_desc,
+                T.access_ptr(shared_c[tx * block_m * box_cols], "r"),
+                n_start + tx * box_cols,
+                m_start,
+                0,
+                0,
+            )
+            T.tma_store_arrive()
 
     @T.macro
     def recover_ends(layout, ends, tx, threads):
