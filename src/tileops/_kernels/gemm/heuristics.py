@@ -110,7 +110,7 @@ class _Calibration:
     """The scorer's ranking constants for one board.
 
     Fitted ranking constants, not physical rates: ``l1_tbps`` and ``l2_tbps`` are not
-    the board's SMEM and L2 bandwidths, so they stay here and not in ``perf/profiles/``.
+    the board's SMEM and L2 bandwidths, so they stay here and not in ``_perf/profiles/``.
 
     ``structure_factor`` scales a structure's whole score; a per-structure tensor-core
     rate would drop out of the ``max`` wherever bytes bound the shape.

@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import collections
 import json
-import math
 import struct
 import tempfile
 from collections.abc import Callable, Iterator
@@ -126,16 +125,11 @@ def _iter_slice_files(prof_path: Path, pattern: str) -> list[Path]:
 
 
 def _device_info_path(device_dir: Path) -> Path:
-    """Resolve CANN's ``info.json.<device_id>`` metadata file inside *device_dir*."""
-    if not device_dir.name.startswith("device_"):
+    """The path of CANN's ``info.json.<device_id>`` metadata file inside *device_dir*."""
+    prefix, sep, dev_id = device_dir.name.partition("device_")
+    if prefix or not (sep and dev_id.isascii() and dev_id.isdigit()):
         raise MsprofAttributionError(f"Invalid Ascend device directory name: {device_dir}")
-    dev_id = device_dir.name.removeprefix("device_")
-    if not (dev_id.isascii() and dev_id.isdigit()):
-        raise MsprofAttributionError(f"Invalid Ascend device directory name: {device_dir}")
-    expected = device_dir / f"info.json.{dev_id}"
-    if expected.is_file():
-        return expected
-    raise MsprofAttributionError(f"Missing device clock metadata: {expected}")
+    return device_dir / f"info.json.{dev_id}"
 
 
 def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
@@ -144,36 +138,18 @@ def _read_hwts_mhz(info_path: Path, *, check_platform: bool = False) -> float:
         raise MsprofAttributionError(f"Missing device clock metadata: {info_path}")
     try:
         info = json.loads(info_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        hwts_mhz = float(info["DeviceInfo"][0]["hwts_frequency"])
+    except (ValueError, TypeError, LookupError) as exc:
         raise MsprofAttributionError(
-            f"Malformed device clock metadata in {info_path}: {exc}"
+            f"Malformed device clock metadata in {info_path}: {exc!r}"
         ) from exc
-    if not isinstance(info, dict):
-        raise MsprofAttributionError(f"Invalid device clock metadata in {info_path}")
     # Ascend V6 (AcsqTaskV6) is the only STARS layout decoded here.
     if check_platform and str(info.get("platform_version")) != "15":
         raise MsprofAttributionError(
             f"Unsupported Ascend STARS platform_version: {info.get('platform_version')!r}"
         )
-    device_info = info.get("DeviceInfo")
-    if (
-        not isinstance(device_info, list)
-        or not device_info
-        or not isinstance(device_info[0], dict)
-        or "hwts_frequency" not in device_info[0]
-    ):
-        raise MsprofAttributionError(f"Missing DeviceInfo hwts_frequency in {info_path}")
-    raw_freq = device_info[0]["hwts_frequency"]
-    if isinstance(raw_freq, bool):
-        raise MsprofAttributionError(f"Invalid HWTS frequency in {info_path}: {raw_freq!r}")
-    try:
-        hwts_mhz = float(raw_freq)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise MsprofAttributionError(
-            f"Invalid HWTS frequency in {info_path}: {raw_freq!r}"
-        ) from exc
-    if not math.isfinite(hwts_mhz) or hwts_mhz <= 0:
-        raise MsprofAttributionError(f"Invalid HWTS frequency: {hwts_mhz}")
+    if not hwts_mhz > 0:
+        raise MsprofAttributionError(f"Invalid HWTS frequency in {info_path}: {hwts_mhz}")
     return hwts_mhz
 
 

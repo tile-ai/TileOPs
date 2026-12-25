@@ -236,14 +236,13 @@ class ResultCheck:
         # `(shape, dtype, contiguous)`.
         fresh = len(slots) == 1 and slots[0][1] == self._FRESH
         self.single = slots[0][3:] if fresh else None
-        # What the storage check of a fresh output reads. The specialization fixes each value
-        # passed: its type, a tensor's shape and device, a sequence's length. So it fixes
-        # which tensors passed hold storage bytes, by position among them, which fresh
-        # outputs hold bytes, in slot order, and whether any of either holds none, so that
-        # torch is asked of its aliasing; a call reads only the storages. `storages` is None
-        # when a value passed is neither a plain tensor, None nor a number: the full check
-        # judges every such call. The values passed are the inputs as they are when
-        # `direct`, else the inputs' leaves then the caller's buffers.
+        # What the storage check reads, fixed by the specialization, so a call reads only
+        # storages. The values passed are the inputs as they are when `direct`, else the
+        # inputs' leaves then the caller's buffers.
+        # - `storages`: positions among them of the tensors holding bytes; None when a value
+        #   is neither a plain tensor, None nor a number, which only the full check judges.
+        # - `holding`: whether each fresh output holds bytes, in slot order.
+        # - `aliased`: whether any of either holds none, so torch is asked of its aliasing.
         self.direct = not writes and not any(isinstance(v, (list, tuple)) for v in inputs)
         storages, aliased = [], False
         for i, t in enumerate((*leaves(inputs), *writes.values())):

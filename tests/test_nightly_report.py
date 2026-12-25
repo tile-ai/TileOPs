@@ -432,11 +432,23 @@ BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_perf_history.py"
 _BENCH_XML = _row_xml()
 
 
+def _line_entries(covered: int, total: int) -> str:
+    """*total* coverage lines, the first *covered* of them hit."""
+    return "".join(f'<line number="{i}" hits="{int(i < covered)}"/>' for i in range(total))
+
+
+# Two never-built kernels, one of the fewest lines judged, a half-taken op branch, and
+# roofline and helper lines never run.
 _COVERAGE_XML = (
     "<coverage><packages><package><classes>"
+    f'<class filename="src/tileops/_kernels/dead.py"><lines>{_line_entries(0, 20)}</lines></class>'
+    f'<class filename="src/tileops/_kernels/thin.py"><lines>{_line_entries(2, 24)}</lines></class>'
     '<class filename="src/tileops/_ops/foo.py"><lines>'
-    '<line number="1" hits="1"/><line number="2" hits="0"/>'
-    "</lines></class></classes></package></packages></coverage>"
+    '<line number="1" hits="1" branch="true" condition-coverage="50% (1/2)"/>'
+    '<line number="2" hits="0"/></lines></class>'
+    f'<class filename="src/tileops/_perf/cost.py"><lines>{_line_entries(15, 20)}</lines></class>'
+    f'<class filename="src/tileops/_utils/helper.py"><lines>{_line_entries(1, 3)}</lines></class>'
+    "</classes></package></packages></coverage>"
 )
 
 
@@ -491,11 +503,11 @@ def test_window_entries_carry_the_snapshot_provenance(tmp_path):
         (_meta(3, "1001")["date"], "c1001", "1001")
     ]
     assert runs[0]["coverage"] == {
-        "never_built": 0,
-        "roofline_untested": 0,
+        "never_built": 2,
+        "roofline_untested": 5,
         "op_untested": 1,
-        "op_branches_hit": 0,
-        "op_branches": 0,
+        "op_branches_hit": 1,
+        "op_branches": 2,
     }
 
 
@@ -1045,34 +1057,21 @@ def test_regressions_output_holds_the_regressed_rows_only_with_history(tmp_path)
     ]
 
 
+def _coverage(tmp_path):
+    path = tmp_path / "coverage.xml"
+    path.write_text(_COVERAGE_XML)
+    return parse_coverage_xml(str(path))
+
+
 def test_coverage_signals_classify_private_package_directories(tmp_path):
     """Coverage signals bucket ``_kernels/``, ``_ops/``, and ``_perf/`` separately."""
-    cov_xml = tmp_path / "coverage.xml"
-    kernel_lines = "".join(
-        f'<line number="{i}" hits="{1 if i <= 2 else 0}"/>' for i in range(1, 25)
-    )
-    perf_lines = "".join(f'<line number="{i}" hits="{1 if i <= 15 else 0}"/>' for i in range(1, 21))
-    cov_xml.write_text(
-        "<coverage><packages><package><classes>"
-        f'<class filename="src/tileops/_kernels/unbuilt.py"><lines>{kernel_lines}</lines></class>'
-        '<class filename="src/tileops/_ops/foo.py"><lines>'
-        '<line number="1" hits="1" branch="true" condition-coverage="50% (1/2)"/>'
-        '<line number="2" hits="0"/>'
-        "</lines></class>"
-        f'<class filename="src/tileops/_perf/formulas/bar.py"><lines>{perf_lines}</lines></class>'
-        '<class filename="src/tileops/_utils/helper.py"><lines>'
-        '<line number="1" hits="1"/><line number="2" hits="0"/><line number="3" hits="0"/>'
-        "</lines></class>"
-        "</classes></package></packages></coverage>"
-    )
-
-    files = parse_coverage_xml(str(cov_xml))
-    assert files is not None
-    sig = _coverage_signals(files)
-
-    assert [f["path"] for f in sig["never_built"]] == ["_kernels/unbuilt.py"]
+    sig = _coverage_signals(_coverage(tmp_path))
+    assert [f["path"] for f in sig["never_built"]] == [
+        "_kernels/dead.py",
+        "_kernels/thin.py",
+    ]
     assert sig["roofline_untested"] == 5
-    assert sig["roofline_worst"]["path"] == "_perf/formulas/bar.py"
+    assert sig["roofline_worst"]["path"] == "_perf/cost.py"
     assert sig["op_untested"] == 1
     assert sig["op_branches_hit"] == 1
     assert sig["op_branches"] == 2
@@ -1082,55 +1081,15 @@ def test_coverage_signals_classify_private_package_directories(tmp_path):
 
 def test_coverage_report_renders_private_directory_signals(tmp_path):
     """Rendered nightly reports surface never-built kernels, roofline, and op branch gaps."""
-    cov_xml = tmp_path / "coverage.xml"
-    kernel_lines = "".join(f'<line number="{i}" hits="0"/>' for i in range(1, 22))
-    cov_xml.write_text(
-        "<coverage><packages><package><classes>"
-        f'<class filename="src/tileops/_kernels/dead.py"><lines>{kernel_lines}</lines></class>'
-        '<class filename="src/tileops/_ops/dispatch.py"><lines>'
-        '<line number="1" hits="1" branch="true" condition-coverage="50% (1/2)"/>'
-        '<line number="2" hits="0"/>'
-        "</lines></class>"
-        '<class filename="src/tileops/_perf/cost.py"><lines>'
-        '<line number="1" hits="0"/><line number="2" hits="0"/>'
-        "</lines></class>"
-        "</classes></package></packages></coverage>"
-    )
-    md = _report(coverage=parse_coverage_xml(str(cov_xml)))
-    assert "| **Never-built kernels** | ⚠️ 1 files" in md
+    md = _report(coverage=_coverage(tmp_path))
+    assert "| **Never-built kernels** | ⚠️ 2 files" in md
     assert "`_kernels/dead.py` at 0.0%" in md
-    assert "| **Untested roofline math** | 2 lines in `_perf/` |" in md
+    assert "| **Untested roofline math** | 5 lines in `_perf/`" in md
     assert "| **Untested op logic** | 1 lines in `_ops/`" in md
     assert "50.0% of branches taken" in md
     coverage_section = md[md.index("## Coverage") :]
-    assert "| Untested roofline math | 2 lines in `_perf/` |" in coverage_section
+    assert "| Untested roofline math | 5 lines in `_perf/` |" in coverage_section
     assert "| Untested op logic | 1 lines in `_ops/`, 50.0% of branches |" in coverage_section
-    assert "Everything outside `_kernels/` accounts for 3 untested lines" in coverage_section
+    assert "Everything outside `_kernels/` accounts for 8 untested lines" in coverage_section
     untested_section = md[md.index("Untested pure Python") :]
     assert "`_kernels/dead.py`" not in untested_section
-
-
-def test_coverage_snapshot_tracks_private_directory_counts(tmp_path):
-    """History snapshots record non-zero counts from ``_kernels/``, ``_ops/``, and ``_perf/``."""
-    kernel_lines = "".join(f'<line number="{i}" hits="0"/>' for i in range(1, 21))
-    cov = (
-        "<coverage><packages><package><classes>"
-        f'<class filename="src/tileops/_kernels/k.py"><lines>{kernel_lines}</lines></class>'
-        '<class filename="src/tileops/_ops/o.py"><lines>'
-        '<line number="1" hits="1" branch="true" condition-coverage="100% (2/2)"/>'
-        '<line number="2" hits="0"/>'
-        "</lines></class>"
-        '<class filename="src/tileops/_perf/p.py"><lines>'
-        '<line number="1" hits="0"/>'
-        "</lines></class>"
-        "</classes></package></packages></coverage>"
-    )
-    repo = _snapshot_repo(tmp_path, [(_meta(1, "2001"), _BENCH_XML)], coverage=cov)
-    runs = _build_window(tmp_path, repo)
-    assert runs[0]["coverage"] == {
-        "never_built": 1,
-        "roofline_untested": 1,
-        "op_untested": 1,
-        "op_branches_hit": 2,
-        "op_branches": 2,
-    }

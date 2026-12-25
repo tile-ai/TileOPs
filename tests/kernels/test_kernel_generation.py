@@ -205,6 +205,12 @@ def test_concurrent_launches_build_each_program_once_from_one_generation():
         assert mixed == [False] * 64
 
 
+def _param(shape):
+    """An FP32 tensor parameter of a TileLang program."""
+    dtype = SimpleNamespace(bits=32)
+    return SimpleNamespace(shape=shape, dtype=dtype, torch_dtype=lambda: torch.float32)
+
+
 def test_a_compiled_program_returns_its_outputs_in_the_order_it_names_them():
     """A program naming its outputs out of parameter order returns them in its own order,
     as TileLang does."""
@@ -212,12 +218,9 @@ def test_a_compiled_program_returns_its_outputs_in_the_order_it_names_them():
 
     from tileops._kernels.kernel_base import CompiledProgram
 
-    param = SimpleNamespace(
-        shape=[1], dtype=SimpleNamespace(bits=32), torch_dtype=lambda: torch.float32
-    )
     adapter = object.__new__(TVMFFIKernelAdapter)
     executable = lambda x, first, second: (first.fill_(10.0), second.fill_(20.0))  # noqa: E731
-    vars(adapter).update(result_idx=[2, 1], params=[param] * 3, executable=executable)
+    vars(adapter).update(result_idx=[2, 1], params=[_param([1])] * 3, executable=executable)
     program = CompiledProgram(SimpleNamespace(adapter=adapter))
     assert [t.item() for t in program(torch.zeros(1))] == [20.0, 10.0]
 
@@ -348,15 +351,11 @@ def test_a_compiled_program_sizes_a_dynamic_output_from_the_input_binding_it():
 
     from tileops._kernels.kernel_base import CompiledProgram
 
-    def param(*shape):
-        dtype = SimpleNamespace(bits=32)
-        return SimpleNamespace(shape=list(shape), dtype=dtype, torch_dtype=lambda: torch.float32)
-
     adapter = object.__new__(TVMFFIKernelAdapter)
     executable = lambda x, y: y.copy_(x * 2)  # noqa: E731
     vars(adapter).update(
         result_idx=[1],
-        params=[param("rows", 2), param("rows", 2)],
+        params=[_param(["rows", 2])] * 2,
         executable=executable,
         dynamic_symbolic_map={"rows": (0, 0, 0, 1)},
     )
@@ -367,69 +366,29 @@ def test_a_compiled_program_sizes_a_dynamic_output_from_the_input_binding_it():
 
 
 def test_a_compiled_program_with_no_tensor_inputs_uses_current_device(monkeypatch):
-    """A launch without tensor inputs allocates outputs on ``current_device()`` rather than CUDA."""
+    """A launch without tensor inputs allocates every output, static or sized by a scalar, on
+    ``current_device()``, and on the CPU without an accelerator."""
+    from tilelang.jit.adapter.tvm_ffi import TVMFFIKernelAdapter
+
     from tileops._kernels import kernel_base
-    from tileops._kernels.kernel_base import CompiledProgram
 
-    seen = []
+    def program(*shapes):
+        adapter = object.__new__(TVMFFIKernelAdapter)
+        vars(adapter).update(
+            result_idx=list(range(1, 1 + len(shapes))),
+            params=[None, *map(_param, shapes)],
+            executable=lambda rows, *outputs: [t.fill_(rows) for t in outputs],
+            dynamic_symbolic_map={"rows": (2, 0, None, None)},
+        )
+        return kernel_base.CompiledProgram(SimpleNamespace(adapter=adapter))
 
-    def executable(scale, out):
-        seen.append((scale, out.device))
-        if out.device.type == "cpu":
-            out.fill_(float(scale))
-
-    program = object.__new__(CompiledProgram)
-    program.jit = None
-    program.adapter = SimpleNamespace(executable=executable)
-    program.inputs = 1
-    program.outputs = ((1, (2,), torch.float32, True),)
-    program.single = ((2,), torch.float32)
-    program.order = None
-    program.returned = None
-
-    monkeypatch.setattr(kernel_base, "current_device", lambda: None)
-    cpu_out = program(7)
-    assert cpu_out.device.type == "cpu" and cpu_out.tolist() == [7.0, 7.0]
-
-    monkeypatch.setattr(kernel_base, "current_device", lambda: torch.device("meta"))
-    meta_out = program(3)
-    assert meta_out.device.type == "meta"
-    assert seen == [(7, torch.device("cpu")), (3, torch.device("meta"))]
-
-    # Exercise the general non-single path (multi-output with scalar-bound dynamic extent).
-    multi_seen = []
-
-    def multi_exec(n, first, second):
-        multi_seen.append((n, first.device, tuple(first.shape), second.device, tuple(second.shape)))
-        if first.device.type == "cpu":
-            first.fill_(1.0)
-            second.fill_(2.0)
-
-    multi = object.__new__(CompiledProgram)
-    multi.jit = None
-    multi.adapter = SimpleNamespace(executable=multi_exec)
-    multi.inputs = 1
-    multi.outputs = (
-        (1, ((2, 0, None, None),), torch.float32, False),
-        (2, (2,), torch.float32, True),
-    )
-    multi.single = None
-    multi.order = None
-    multi.returned = None
-
-    monkeypatch.setattr(kernel_base, "current_device", lambda: None)
-    out0, out1 = multi(4)
-    assert out0.device.type == "cpu" and out0.tolist() == [1.0] * 4
-    assert out1.device.type == "cpu" and out1.tolist() == [2.0, 2.0]
-
-    monkeypatch.setattr(kernel_base, "current_device", lambda: torch.device("meta"))
-    meta0, meta1 = multi(3)
-    assert meta0.device.type == "meta" and tuple(meta0.shape) == (3,)
-    assert meta1.device.type == "meta" and tuple(meta1.shape) == (2,)
-    assert multi_seen == [
-        (4, torch.device("cpu"), (4,), torch.device("cpu"), (2,)),
-        (3, torch.device("meta"), (3,), torch.device("meta"), (2,)),
-    ]
+    static, dynamic = program([2]), program(["rows"], [2])
+    for rows, device in ((4, None), (3, torch.device("meta"))):
+        monkeypatch.setattr(kernel_base, "current_device", lambda device=device: device)
+        outputs = [static(rows), *dynamic(rows)]
+        assert [tuple(t.shape) for t in outputs] == [(2,), (rows,), (2,)]
+        assert {t.device.type for t in outputs} == {"cpu" if device is None else "meta"}
+        assert device is not None or all((t == rows).all() for t in outputs)
 
 
 def test_a_program_evicted_by_newer_launch_facts_is_compiled_again():

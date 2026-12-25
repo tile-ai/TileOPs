@@ -187,13 +187,11 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
         # tile is read once for several queries instead of once per query.
         wide_rows, wide_keys = 128, 128
         # With fewer heads a wide tile spans so many queries that its longer epilogue outweighs
-        # the key reads it shares. 16 is chosen between 4 heads, which lost on most shapes timed,
-        # and 32, which won on every shape past the tile-count gate (8 was mixed); it is not a
-        # measured break-even.
+        # the key reads it shares. A choice between the losing and winning head counts timed, not
+        # a measured break-even.
         wide_min_heads = 16
         # A small grid of wide tiles leaves SMs idle that the narrow tiles' larger grid keeps
-        # busy. Three quarters of the SMs is chosen between the losing and winning tile counts
-        # timed at 32 heads on one SM90 part; it is not a measured break-even on others.
+        # busy. Chosen the same way, at 32 heads.
         wide_min_tiles = self.build_target.sm_count * 3 // 4
         # Only SM90 sums a query's heads in the same order in both programs (a run of heads per
         # thread, then a lane shuffle); SM80-89's narrow program joins two warps' partial sums

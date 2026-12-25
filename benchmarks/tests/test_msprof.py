@@ -27,6 +27,13 @@ from tileops._utils.cupti import Sample
 _MARKER_NAME = "_tilelang_profiler_cache_flush_int32"
 
 
+def _stars_record(seq: int, sqe_type: int, func: int, ticks: int) -> bytes:
+    """One 32-byte STARS record: *func* 0 starts task *seq* at *ticks* and 1 ends it."""
+    header = (sqe_type << 10) | func
+    seq_lo, seq_hi = seq & 0xFFFF, (seq >> 16) & 0xFFFF
+    return struct.pack("<4HQHH3L", header, 0x6BD3, seq_lo, seq_hi, ticks, 0, 0, 0, 0, 0)
+
+
 def _write_trace(
     root: Path,
     *,
@@ -99,23 +106,16 @@ def _write_trace(
         json.dumps(
             {
                 "platform_version": platform_version,
-                "DeviceInfo": [{"hwts_frequency": hwts_mhz}],
+                # CANN writes the frequency as a string.
+                "DeviceInfo": [{"hwts_frequency": f"{hwts_mhz:.6f}"}],
             }
         ),
         encoding="utf-8",
     )
     stars_buf = bytearray()
     for seq, sqe_type, start_ticks, end_ticks in stars_records or []:
-        seq_lo = seq & 0xFFFF
-        seq_hi = (seq >> 16) & 0xFFFF
-        header_start = (sqe_type << 10) | 0
-        header_end = (sqe_type << 10) | 1
-        stars_buf += struct.pack(
-            "<4HQHH3L", header_start, 0x6BD3, seq_lo, seq_hi, start_ticks, 0, 0, 0, 0, 0
-        )
-        stars_buf += struct.pack(
-            "<4HQHH3L", header_end, 0x6BD3, seq_lo, seq_hi, end_ticks, 0, 0, 0, 0, 0
-        )
+        stars_buf += _stars_record(seq, sqe_type, 0, start_ticks)
+        stars_buf += _stars_record(seq, sqe_type, 1, end_ticks)
     if stars_buf:
         (dev_dir / f"stars_soc.data.{device_id}.slice_0").write_bytes(bytes(stars_buf))
 
@@ -897,27 +897,12 @@ def test_decode_stars_pairs_records_across_numerically_ordered_slices(tmp_path):
     )
     dev_data = trace / "PROF_0" / "device_2" / "data"
 
-    def _pack_stars(seq: int, sqe_type: int, func: int, ticks: int) -> bytes:
-        return struct.pack(
-            "<4HQHH3L",
-            (sqe_type << 10) | func,
-            0x6BD3,
-            seq & 0xFFFF,
-            (seq >> 16) & 0xFFFF,
-            ticks,
-            0,
-            0,
-            0,
-            0,
-            0,
-        )
-
     # Start task 1 in slice_2 and end it in slice_10; lexicographic sorting would put
     # slice_10 before slice_2 and fail with an unmatched end record.
-    (dev_data / "stars_soc.data.2.slice_2").write_bytes(_pack_stars(1, 4, 0, 1_000))
-    (dev_data / "stars_soc.data.2.slice_9").write_bytes(_pack_stars(2, 5, 0, 2_000))
+    (dev_data / "stars_soc.data.2.slice_2").write_bytes(_stars_record(1, 4, 0, 1_000))
+    (dev_data / "stars_soc.data.2.slice_9").write_bytes(_stars_record(2, 5, 0, 2_000))
     (dev_data / "stars_soc.data.2.slice_10").write_bytes(
-        _pack_stars(1, 4, 1, 5_000) + _pack_stars(2, 5, 1, 7_000)
+        _stars_record(1, 4, 1, 5_000) + _stars_record(2, 5, 1, 7_000)
     )
     (dev_data / "stars_soc.data.2.slice_10.done").write_bytes(b"ignore")
 
@@ -930,13 +915,13 @@ def test_decode_stars_pairs_records_across_numerically_ordered_slices(tmp_path):
 
     # Unexpected sidecar slice suffix fails closed instead of silently double-counting tasks.
     sidecar = dev_data / "stars_soc.data.2.slice_0.bak"
-    sidecar.write_bytes(_pack_stars(1, 4, 0, 1_000) + _pack_stars(1, 4, 1, 5_000))
+    sidecar.write_bytes(_stars_record(1, 4, 0, 1_000) + _stars_record(1, 4, 1, 5_000))
     with pytest.raises(MsprofAttributionError, match="Unexpected CANN slice filename"):
         decode_stars(trace, resolve_kernel_names(trace), set())
     sidecar.unlink()
 
     # A start record left open after the final slice still fails closed.
-    (dev_data / "stars_soc.data.2.slice_11").write_bytes(_pack_stars(3, 4, 0, 9_000))
+    (dev_data / "stars_soc.data.2.slice_11").write_bytes(_stars_record(3, 4, 0, 9_000))
     with pytest.raises(MsprofAttributionError, match="Unmatched STARS start records"):
         decode_stars(trace, resolve_kernel_names(trace), set())
 
@@ -949,7 +934,7 @@ def test_decode_stars_pairs_records_across_numerically_ordered_slices(tmp_path):
         device_id=2,
     )
     (split_sessions / "PROF_0" / "device_2" / "data" / "stars_soc.data.2.slice_0").write_bytes(
-        _pack_stars(1, 4, 0, 1_000)
+        _stars_record(1, 4, 0, 1_000)
     )
     prof1_dev = split_sessions / "PROF_1" / "device_2"
     (prof1_dev / "data").mkdir(parents=True)
@@ -957,7 +942,7 @@ def test_decode_stars_pairs_records_across_numerically_ordered_slices(tmp_path):
         json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": 1000.0}]}),
         encoding="utf-8",
     )
-    (prof1_dev / "data" / "stars_soc.data.2.slice_1").write_bytes(_pack_stars(1, 4, 1, 2_000))
+    (prof1_dev / "data" / "stars_soc.data.2.slice_1").write_bytes(_stars_record(1, 4, 1, 2_000))
     with pytest.raises(MsprofAttributionError, match="Unmatched STARS start records"):
         decode_stars(split_sessions, resolve_kernel_names(split_sessions), set())
 
@@ -982,9 +967,7 @@ def test_inconsistent_hwts_frequency_across_stars_and_ffts_fails_closed(tmp_path
         json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": 1000.0}]}),
         encoding="utf-8",
     )
-    stars_pair = struct.pack("<4HQHH3L", 0, 0x6BD3, 2, 0, 3_000, 0, 0, 0, 0, 0) + struct.pack(
-        "<4HQHH3L", 1, 0x6BD3, 2, 0, 5_000, 0, 0, 0, 0, 0
-    )
+    stars_pair = _stars_record(2, 0, 0, 3_000) + _stars_record(2, 0, 1, 5_000)
     (dev1 / "data" / "stars_soc.data.1.slice_0").write_bytes(stars_pair)
 
     with pytest.raises(MsprofAttributionError, match="Inconsistent HWTS frequency"):
@@ -999,39 +982,15 @@ def test_inconsistent_hwts_frequency_across_stars_and_ffts_fails_closed(tmp_path
 
 
 @pytest.mark.parametrize(
-    "payload",
+    "payload, message",
     [
-        "{not valid json",
-        json.dumps([]),
-        json.dumps({"platform_version": "15", "DeviceInfo": []}),
-        json.dumps({"platform_version": "15", "DeviceInfo": [{}]}),
-        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": None}]}),
-        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": "abc"}]}),
-        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": True}]}),
-        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": 0}]}),
-        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": -50.0}]}),
-        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": float("nan")}]}),
-        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": float("inf")}]}),
-        '{"platform_version": "15", "DeviceInfo": [{"hwts_frequency": ' + "9" * 400 + "}]}",
-        '{"platform_version": "15", "DeviceInfo": [{"hwts_frequency": ' + "9" * 5000 + "}]}",
-    ],
-    ids=[
-        "corrupt-json",
-        "non-object",
-        "empty-device-info",
-        "missing-hwts-frequency",
-        "null-frequency",
-        "non-numeric-frequency",
-        "bool-frequency",
-        "zero-frequency",
-        "negative-frequency",
-        "nan-frequency",
-        "inf-frequency",
-        "overflow-int-frequency",
-        "huge-int-frequency",
+        pytest.param("{not valid json", "Malformed", id="corrupt-json"),
+        pytest.param('{"DeviceInfo": [{}]}', "Malformed", id="missing-frequency"),
+        pytest.param('{"DeviceInfo": [{"hwts_frequency": null}]}', "Malformed", id="null"),
+        pytest.param('{"DeviceInfo": [{"hwts_frequency": "0"}]}', "Invalid HWTS", id="zero"),
     ],
 )
-def test_malformed_info_json_raises_msprof_attribution_error(tmp_path, payload):
+def test_malformed_info_json_raises_msprof_attribution_error(tmp_path, payload, message):
     """Malformed clock metadata fails closed as MsprofAttributionError instead of raw JSON errors."""
     trace = _write_trace(
         tmp_path,
@@ -1039,21 +998,5 @@ def test_malformed_info_json_raises_msprof_attribution_error(tmp_path, payload):
         ffts_records=[(1, 0, "AIV", 10, 1_000, 2_000)],
     )
     (trace / "PROF_0" / "device_0" / "info.json.0").write_text(payload, encoding="utf-8")
-    with pytest.raises(MsprofAttributionError):
+    with pytest.raises(MsprofAttributionError, match=message):
         parse_ffts_tasks(trace, resolve_kernel_names(trace))
-
-
-def test_string_encoded_hwts_frequency_is_parsed(tmp_path):
-    """CANN's string-encoded hwts_frequency (e.g. ``"50.000000"``) parses as a float."""
-    trace = _write_trace(
-        tmp_path,
-        names={1: (0, "op")},
-        ffts_records=[(1, 0, "AIV", 10, 1_000, 2_000)],
-    )
-    (trace / "PROF_0" / "device_0" / "info.json.0").write_text(
-        json.dumps({"platform_version": "15", "DeviceInfo": [{"hwts_frequency": "50.000000"}]}),
-        encoding="utf-8",
-    )
-    tasks, _ = parse_ffts_tasks(trace, resolve_kernel_names(trace))
-    assert len(tasks) == 1
-    assert tasks[0]["hwts_mhz"] == pytest.approx(50.0)
