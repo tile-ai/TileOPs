@@ -29,7 +29,7 @@ from tileops.models.glm5_next import (
 )
 from tileops.models.glm5_next.layers import Indexer, KimiDeltaAttention, Step
 from workloads.device import run_device
-from workloads.models.checkpoint import read_tensors, write_checkpoint
+from workloads.models.checkpoint import dequant_blocks, read_tensors, write_checkpoint
 from workloads.models.glm5_next import (
     GLM5_3_FLASH_CONFIG,
     GLM5_3_FLASH_VISION_CONFIG,
@@ -608,6 +608,56 @@ def test_a_layer_by_layer_run_gives_the_forward_logits(checkpoint):
         torch.testing.assert_close(actual, reference, atol=0, rtol=0)
     assert alone._layers == [None] * whole.config.num_hidden_layers
     assert set(prefill) == set(lengths) and min(prefill.values()) > 0 and decode > 0
+
+
+@pytest.mark.sm90
+def test_fp8_kda_in_proj_matches_hf_with_those_projections_in_fp8(checkpoint, graph_calls):
+    """With ``fp8_kda_in_proj``, the KDA input projections hold FP8 weights, which the default
+    model keeps bfloat16, and the logits of a chunked prefill and of decode steps replayed from
+    CUDA graphs are within rounding of HF's with those projections run as FP8 ones: HF's six
+    projections hold the model's dequantized weight and quantize their inputs."""
+    default, mine = (
+        Glm5NextForCausalLM.from_pretrained(
+            checkpoint, device=run_device(), max_seq_len=160, fp8_kda_in_proj=fp8
+        )
+        for fp8 in (False, True)
+    )
+    for plain, layer in zip(default._layers, mine._layers, strict=True):
+        if isinstance(layer.mixer, KimiDeltaAttention):
+            assert plain.mixer.in_proj.dtype == torch.bfloat16
+            assert layer.mixer.in_proj.weight.dtype == torch.float8_e4m3fn
+    del default
+    lengths = [70, 61] + [1] * 6
+    g = torch.Generator().manual_seed(5)
+    ids = torch.randint(0, _SMALL["text_config"]["vocab_size"], (1, sum(lengths)), generator=g)
+    ids = ids.to(run_device())
+    with torch_paths():
+        exact, rounded = (
+            ReferenceRequest(reference_model(checkpoint, dtype, run_device(), fp8_kda_in_proj=True))
+            for dtype in (torch.float32, torch.bfloat16)
+        )
+        names = ("q_proj", "k_proj", "v_proj", "forget_gate.f_a_proj", "g_a_proj", "b_proj")
+        for layer, hf in zip(mine._layers, exact.model.layers, strict=True):
+            if isinstance(layer.mixer, KimiDeltaAttention):
+                projections = [hf.self_attn.get_submodule(name) for name in names]
+                in_proj = layer.mixer.in_proj
+                torch.testing.assert_close(
+                    torch.cat([p.weight for p in projections]),
+                    dequant_blocks(in_proj.weight, in_proj.scale),
+                    atol=0,
+                    rtol=0,
+                )
+                for name, p in zip(names, projections, strict=True):
+                    hooks = [h.__name__ for h in p._forward_pre_hooks.values()]
+                    assert "quantize_input" in hooks, f"{name} reads unquantized inputs"
+        logits, start = ([], [], []), 0
+        for n in lengths:
+            step = ids[:, start : start + n]
+            for out, model in zip(logits, (mine, exact, rounded), strict=True):
+                out.append(model(step, start))
+            start += n
+    check_within_rounding(*logits, "logits")
+    assert graph_calls["replay"] > 0
 
 
 @pytest.fixture(scope="module")

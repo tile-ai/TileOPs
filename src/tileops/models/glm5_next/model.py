@@ -28,14 +28,27 @@ class Glm5NextForCausalLM(CausalLM):
     With ``mtp``, the model also builds and loads its MTP layer and keeps each call's
     normalized last hidden states, which :meth:`draft` reads. A continuing call of up to
     ``DRAFTS`` tokens then runs as decode steps do, its KDA layers keeping a state per token.
+
+    With ``fp8_kda_in_proj``, the KDA layers' input projections run as the checkpoint's FP8
+    projections do: the loader quantizes their bfloat16 weights, which the published
+    checkpoint leaves unquantized, to FP8 e4m3 with float32 128 x 128 block scales, and each
+    call quantizes their input per row and 128 columns. The logits then differ from the
+    checkpoint's bfloat16 computation by more than its rounding; off by default.
     """
 
     _config_type = Glm5NextConfig
     _load_weights = staticmethod(load_weights)
 
-    def __init__(self, config: Glm5NextConfig, *, mtp: bool = False, **options: Any) -> None:
+    def __init__(
+        self,
+        config: Glm5NextConfig,
+        *,
+        mtp: bool = False,
+        fp8_kda_in_proj: bool = False,
+        **options: Any,
+    ) -> None:
         """``options`` are :class:`CausalLM`'s; ``mtp`` builds the MTP layer, which the
-        config must have."""
+        config must have, and ``fp8_kda_in_proj`` runs the KDA input projections in FP8."""
         super().__init__(config, **options)
         if mtp and config.num_nextn_predict_layers != 1:
             raise ValueError(
@@ -45,7 +58,7 @@ class Glm5NextForCausalLM(CausalLM):
         self._ops = ModelOps(config, self.device)
         drafts = self.DRAFTS if mtp else 1
         self._layers = [
-            DecoderLayer(config, i, self.max_seq_len, self.device, drafts)
+            DecoderLayer(config, i, self.max_seq_len, self.device, drafts, fp8_kda_in_proj)
             for i in range(config.num_hidden_layers)
         ]
         self._mtp = MTPLayer(config, self.max_seq_len, self.device) if mtp else None
