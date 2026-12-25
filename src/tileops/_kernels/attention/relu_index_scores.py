@@ -187,15 +187,13 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
         # tile is read once for several queries instead of once per query.
         wide_rows, wide_keys = 128, 128
         # With fewer heads a wide tile spans so many queries that its longer epilogue outweighs
-        # the key reads it shares. A choice between the losing and winning head counts timed, not
-        # a measured break-even.
+        # the key reads it shares. An estimate, not a measured break-even.
         wide_min_heads = 16
         # A small grid of wide tiles leaves SMs idle that the narrow tiles' larger grid keeps
-        # busy. Chosen the same way, at 32 heads.
+        # busy. Also an estimate.
         wide_min_tiles = self.build_target.sm_count * 3 // 4
-        # Only SM90 sums a query's heads in the same order in both programs (a run of heads per
-        # thread, then a lane shuffle); SM80-89's narrow program joins two warps' partial sums
-        # through shared memory, so the wide tile would change their rounding.
+        # Only SM90 sums a query's heads in the same order in both programs; on SM80-89 the wide
+        # tile would change the rounding.
         sm90 = self.build_target.arch == 90
         # `refusal`'s head-dimension bound of 256 keeps the wide block's shared memory, BF16 query
         # rows and keys plus FP32 head weights, at 128.5 KiB, within what an SM90 block may hold.
@@ -203,8 +201,7 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
         block_q = max(1, wide_rows // padded_heads)
         batch, queries, keys = q.shape[0], q.shape[1], k.shape[1]
         tiles = batch * -(-queries // block_q) * -(-keys // wide_keys)
-        # A call of fewer queries than a wide block, such as a decode step over a long cache,
-        # would leave rows of every block empty.
+        # A call of fewer queries than a wide block would leave rows of every block empty.
         wide = (
             sm90 and self.heads >= wide_min_heads and queries >= block_q and tiles >= wide_min_tiles
         )

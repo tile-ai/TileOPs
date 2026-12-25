@@ -96,11 +96,9 @@ DIAGONAL_LANES = 8
 DIAGONAL_COLUMNS = 4
 # Lanes sharing a row pair, channels a vector, rows a lane and columns a batch in
 # `offdiagonal_left_factors` and `offdiagonal_columns`. Every program forming the
-# off-diagonal tiles reads these, so their FMA chains group, and round, alike. Eight lanes
-# share a row pair, each holding K / 32 4-channel vectors {32 m + 4 part}, so a lane group's
-# 16-byte reads of a right-factor row fill distinct banks. Two rows a lane: every shared
-# right-factor vector feeds four FMAs. A batch of four columns: two rows of two Gram entries
-# fill the sixteen partials of a butterfly.
+# off-diagonal tiles reads these, so their FMA chains group, and round, alike. A lane group's
+# 16-byte reads of a right-factor row fill distinct banks, and a batch's Gram entries fill
+# the sixteen partials of a butterfly.
 OFFDIAGONAL_LANES = 8
 OFFDIAGONAL_VECTOR = 4
 OFFDIAGONAL_ROWS = 2
@@ -121,11 +119,7 @@ def exact_fma(a, b, c):
 
 
 def coefficient_entry(gram, step, dtype):
-    """A strictly lower coefficient entry ``-gram * step`` rounded to *dtype*.
-
-    The split and the one-launch preparations stage the inverse's coefficient tiles,
-    diagonal and attention entries through these helpers, so they round alike.
-    """
+    """A strictly lower coefficient entry ``-gram * step`` rounded to *dtype*."""
     return T.cast(-gram * step, dtype)
 
 

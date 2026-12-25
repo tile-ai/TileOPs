@@ -67,11 +67,9 @@ class CompiledProgram:
     A launch allocates the outputs on the first tensor input's device, else the current one,
     and calls TileLang's executable. A dynamic output extent is read, per launch, from the
     input extent, stride or scalar argument the program binds it to. An executable that
-    allocates its own outputs is called as TileLang calls it, with the first tensor input as
-    the allocator's anchor, when that input is on the current CUDA device. A program with an
-    output extent of another form, without a TVM FFI executable, or with a launch TileLang
-    does more for, is launched through TileLang. Every other attribute is the TileLang
-    program's.
+    allocates its own outputs takes the first tensor input as the allocator's anchor. Any
+    launch this class does not cover goes through TileLang, and every other attribute is the
+    TileLang program's.
     """
 
     __slots__ = ("jit", "adapter", "inputs", "outputs", "single", "order", "returned")

@@ -212,8 +212,7 @@ class ResultCheck:
 
     def __init__(self, sig: Signature, call: SignatureCall, inputs: tuple, writes: dict):
         """Settle the slots of *sig*'s outputs at the effect branch *call* took, and what the
-        storage check reads of a call passing tensors laid out as *inputs*, in signature order,
-        and *writes*, the caller's buffers by name; it holds none of them."""
+        storage check reads of a call shaped like *inputs* and *writes*; it holds neither."""
         self.name, self.device = sig.name, call.device
         self.multiple = len(sig.outputs) > 1
         order = list(sig.inputs)
@@ -287,9 +286,8 @@ class ResultCheck:
         No fresh output may alias an input or an earlier output, empty ones included, as the
         dispatcher requires of an operator, whether or not the call goes through it.
 
-        A result of plain tensors that holds what the call predicts is accepted by
-        :meth:`_accepted` and :meth:`_settled`; anything else, a fault among it, is judged by
-        the full check, which names the fault.
+        :meth:`_accepted` and :meth:`_settled` accept the common correct result; the full check
+        judges anything else and names the fault.
 
         Raises:
             CheckError: A slot holds anything other than what the call predicts for it.
@@ -317,12 +315,8 @@ class ResultCheck:
 
     def _accepted(self, result, inputs: tuple, writes: dict) -> tuple | None:
         """The fresh outputs of *result* when each slot holds what the call predicts for it
-        as a plain tensor, or None when the full check must judge it.
-
-        It accepts only what :meth:`_check` accepts short of the storage extents, which
-        :meth:`_settled` compares, and raises nothing: it runs on every call, so it reads each
-        output once and leaves every fault to the check that names it.
-        """
+        as a plain tensor, or None when the full check must judge it. It compares everything
+        :meth:`_check` does but the storages, which :meth:`_settled` compares."""
         slots = self.slots
         if not slots:
             return None
@@ -354,18 +348,14 @@ class ResultCheck:
         return tuple(fresh)
 
     def _settled(self, fresh: tuple, inputs: tuple, writes: dict) -> bool:
-        """Whether the storage check of the *fresh* outputs, plain tensors as the call
-        predicts them, is settled: True once no one shares a storage byte with another or with
-        a tensor passed, and none aliases one; False when a value passed is not one this check
-        reads or two storages meet, so the full check must judge the call. An empty or meta
-        tensor has no bytes to compare, so its aliasing is asked of torch, as the full check
-        asks it.
+        """Whether the *fresh* outputs :meth:`_accepted` returned share no storage byte with
+        each other or a tensor passed; False when the full check must judge the call. An empty
+        or meta tensor has no bytes to compare, so torch is asked of its aliasing.
 
         Raises:
             RuntimeError: A fresh output aliases an input or another output.
         """
-        # `_overlaps` inlined over the storages the specialization says hold bytes: each extent
-        # is read once, and a device only where two extents meet.
+        # `_overlaps` inlined: each extent is read once, a device only where two extents meet.
         storages = self.storages
         if storages is None:
             return False
