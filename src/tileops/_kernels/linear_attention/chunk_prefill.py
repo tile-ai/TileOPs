@@ -3,7 +3,6 @@ solve, the chunk preparation and the scan, planned to the device's shared memory
 
 import torch
 
-from tileops._kernels.build_target import building_on
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.linear_attention import chunk_programs, prepare_split
 from tileops._kernels.linear_attention.channel_gate import raw_gate_arguments
@@ -76,11 +75,14 @@ def launch_programs(
     offsets_dtype,
     split_output=False,
     strides=None,
+    equal_lengths=False,
 ):
     """The programs one chunked prefill launch runs: the gate cumsum, the block solve, the
     chunk preparation and the scan, ``None`` for a pass the gate mode skips.
 
     A ``Kernel.program`` build: *config* is unread, and the rest are the launch's facts.
+    *equal_lengths* says the host found every sequence of the same length, set only where it
+    changes the walk.
     *strides*, for the split SM90 preparation only, holds the elements between two tokens
     of ``q``, ``k``, ``v``, ``g`` and ``beta``, each ``None`` where that tensor is packed;
     ``None`` where all five are.
@@ -124,13 +126,22 @@ def launch_programs(
         initial_state=initial_state,
         dense=not call.varlen,
         split_output=split_output,
+        equal_lengths=equal_lengths,
         strides=strides,
     )
     return gate, solve, prepare, scan
 
 
 def build_programs(
-    call, num_sequences, *, gate_mode, initial_state, dense, split_output, strides=None
+    call,
+    num_sequences,
+    *,
+    gate_mode,
+    initial_state,
+    dense,
+    split_output,
+    strides=None,
+    equal_lengths=False,
 ):
     """The chunk preparation and the scan of one chunked prefill launch; *strides* is
     ``launch_programs``'s."""
@@ -194,7 +205,8 @@ def build_programs(
     )
     prepare = CompiledProgram(prepare)
     if gate_mode == "channel" or split_output:
-        return prepare, _split_scan(call, num_sequences, total, dtype, initial_state)
+        scan = _split_scan(call, num_sequences, total, dtype, initial_state, equal_lengths)
+        return prepare, scan
     if (
         call.arch == 89
         and gate_mode == "head"
@@ -232,7 +244,34 @@ def build_programs(
     return prepare, CompiledProgram(scan)
 
 
-def _split_scan(call, num_sequences, total, dtype, initial_state):
+def _walk_value_tile(call, num_sequences):
+    """The narrowest value tile whose state-walk CTAs fit one wave, else the whole state."""
+    return next(
+        (
+            width
+            for width in (16, 32, 64)
+            if width <= call.dim_v
+            and num_sequences * call.value_heads * (call.dim_v // width) <= call.sm_count
+        ),
+        call.dim_v,
+    )
+
+
+def _walk_sorts(call, num_sequences):
+    """Whether the state walk of unequal packed lengths runs its sequences longest first.
+
+    Past one wave, a walk launched late finishes late: packed sequences launch their walks
+    sequence by sequence, longest first, in an order sorted on the device, so the longest
+    walks start in the first wave. Within one wave every walk starts at once, and one sequence
+    leaves no order to choose; both keep the interleaved order, as do equal lengths. Like the
+    walk's crossovers, the order is set for the SM90 walk.
+    """
+    tile = _walk_value_tile(call, num_sequences)
+    ctas = num_sequences * call.value_heads * (call.dim_v // tile)
+    return call.arch == 90 and call.varlen and num_sequences > 1 and ctas > call.sm_count
+
+
+def _split_scan(call, num_sequences, total, dtype, initial_state, equal_lengths):
     """The scan as the state walk over the chunks, forming the outputs in the walk or after it.
 
     The returned scan takes the prepared tensors, the initial states (a state pool under
@@ -244,15 +283,7 @@ def _split_scan(call, num_sequences, total, dtype, initial_state):
     the walk saves a launch and a round trip through global memory but lengthens the walk's
     serial chain, so the walk takes them only when its CTAs cover enough of the SMs.
     """
-    value_tile = next(
-        (
-            width
-            for width in (16, 32, 64)
-            if width <= call.dim_v
-            and num_sequences * call.value_heads * (call.dim_v // width) <= call.sm_count
-        ),
-        call.dim_v,
-    )
+    value_tile = _walk_value_tile(call, num_sequences)
     ctas = num_sequences * call.value_heads * (call.dim_v // value_tile)
     chunks = total // (num_sequences * CHUNK_SIZE)
     if call.arch != 90:
@@ -272,13 +303,7 @@ def _split_scan(call, num_sequences, total, dtype, initial_state):
     elif with_output and value_tile == 64:
         # Two warpgroups also share the output's products.
         threads = 256
-    # Past one wave, a walk launched late finishes late: packed sequences launch their walks
-    # sequence by sequence, longest first, in an order sorted on the device, so the longest
-    # walks start in the first wave. Within one wave every walk starts at once, and one
-    # sequence leaves no order to choose; both keep the interleaved order, as do equal lengths
-    # when the caller passes the offsets on the host (`launch` below). Like the crossovers
-    # above, the order is set for the SM90 walk.
-    sequence_major = call.arch == 90 and call.varlen and num_sequences > 1 and ctas > call.sm_count
+    sequence_major = _walk_sorts(call, num_sequences) and not equal_lengths
     walk_options = (
         call.value_heads,
         call.dim_k,
@@ -298,31 +323,13 @@ def _split_scan(call, num_sequences, total, dtype, initial_state):
         "pooled": call.pooled,
     }
 
-    def launch(offsets, host_offsets):
-        """The walk program for this call's lengths and the offsets it reads.
-
-        Lengths the host holds and finds equal keep the interleaved walk; otherwise the
-        sequence-major walk reads, after the offsets, the sequences by decreasing length.
-        """
+    def launch(offsets):
+        """The offsets the walk reads: a sequence-major walk reads, after them, the sequences
+        by decreasing length."""
         if not sequence_major:
-            return state_scan, offsets
-        if host_offsets is not None:
-            lengths = host_offsets.diff()
-            if bool((lengths == lengths[0]).all()):
-                return interleaved(), offsets
+            return offsets
         order = torch.argsort(offsets.diff(), descending=True, stable=True)
-        return state_scan, torch.cat([offsets, order.to(offsets.dtype)])
-
-    # Built on the first packed call of equal lengths, for the call's device.
-    interleaved_walk = []
-
-    def interleaved():
-        """The walk in the interleaved order, for packed calls of equal lengths."""
-        if not interleaved_walk:
-            with building_on(call.device):
-                walk_program = chunk_programs.chunk_state_program(*walk_options, **walk_flags)
-            interleaved_walk.append(CompiledProgram(walk_program))
-        return interleaved_walk[0]
+        return torch.cat([offsets, order.to(offsets.dtype)])
 
     state_scan = chunk_programs.chunk_state_program(
         *walk_options, **walk_flags, sequence_major=sequence_major
@@ -331,11 +338,11 @@ def _split_scan(call, num_sequences, total, dtype, initial_state):
     # A pooled walk takes the slots after the offsets and returns no state.
     if with_output:
 
-        def walk(w, u, qg, kg, aqk, dec, h0, offsets, slots=None, *, host_offsets=None):
-            program, table = launch(offsets, host_offsets)
+        def walk(w, u, qg, kg, aqk, dec, h0, offsets, slots=None):
+            table = launch(offsets)
             if call.pooled:
-                return program(w, u, qg, kg, aqk, dec, h0, table, slots), h0
-            return program(w, u, qg, kg, aqk, dec, h0, table)
+                return state_scan(w, u, qg, kg, aqk, dec, h0, table, slots), h0
+            return state_scan(w, u, qg, kg, aqk, dec, h0, table)
 
         return walk
     output = CompiledProgram(
@@ -344,13 +351,13 @@ def _split_scan(call, num_sequences, total, dtype, initial_state):
         )
     )
 
-    def scan(w, u, qg, kg, aqk, dec, h0, offsets, slots=None, *, host_offsets=None):
-        program, table = launch(offsets, host_offsets)
+    def scan(w, u, qg, kg, aqk, dec, h0, offsets, slots=None):
+        table = launch(offsets)
         if call.pooled:
-            starts, values = program(w, u, kg, dec, h0, table, slots)
+            starts, values = state_scan(w, u, kg, dec, h0, table, slots)
             final_state = h0
         else:
-            starts, values, final_state = program(w, u, kg, dec, h0, table)
+            starts, values, final_state = state_scan(w, u, kg, dec, h0, table)
         return output(qg, aqk, starts, values, offsets), final_state
 
     return scan
@@ -363,8 +370,8 @@ def run_chunk_prefill(
 
     Under ``call.pooled`` the state in *inputs* is a pool and *slots* names each sequence's
     slot; the pool is advanced in place and returned as the final state. *host_offsets*, the
-    packed offsets on the CPU when the caller has them, let the state walk read the lengths
-    without the device.
+    packed offsets on the CPU when the caller has them, let the state walk find equal lengths
+    without reading the device.
 
     A channel gate's split SM90 preparation reads ``q``, ``k``, ``v``, ``g`` and ``beta`` in
     place when each token's row is packed and their tokens lie a whole number of 16-byte
@@ -378,17 +385,22 @@ def run_chunk_prefill(
     q, k, v, beta = (tensor.reshape(1, total, *tensor.shape[2:]) for tensor in (q, k, v, beta))
     if g is not None:
         g = g.reshape(1, total, *g.shape[2:])
-    facts = ()
+    strides = None
     if gate_mode == "channel" and split_prepare_enabled(call):
         q, k, v, g, beta = (token_rows(tensor) for tensor in (q, k, v, g, beta))
         strides = tuple(token_stride(tensor) for tensor in (q, k, v, g, beta))
-        if any(stride is not None for stride in strides):
-            facts = (strides,)
+        if all(stride is None for stride in strides):
+            strides = None
     elif gate_mode == "channel":
         q, k, v, g, beta = (tensor.contiguous() for tensor in (q, k, v, g, beta))
     # The channel-gate walk starts from zero itself when there is no initial state, so the
     # state buffer it is handed need not be filled.
     initial_state = state is not None or gate_mode != "channel"
+    equal_lengths = False
+    walked = gate_mode == "channel" or split_output
+    if walked and host_offsets is not None and _walk_sorts(call, num_sequences):
+        lengths = host_offsets.diff()
+        equal_lengths = bool((lengths == lengths[0]).all())
     programs = kernel.program(
         launch_programs,
         call,
@@ -397,7 +409,8 @@ def run_chunk_prefill(
         initial_state,
         offsets.dtype,
         split_output,
-        *facts,
+        strides,
+        equal_lengths,
     )
     gate_program, solve, prepare, scan = programs
     if gate_mode == "channel":
@@ -424,10 +437,7 @@ def run_chunk_prefill(
         inverse, _ = prefill_blocksolve_A_bthd(solve, k, gate, beta, offsets, l2norm=call.l2norm)
         prepared = prepare(q, k, v, gate, beta, offsets, inverse)
     # Only the state walk reads a pool; the other scans take no slots.
-    walk = {"host_offsets": host_offsets} if gate_mode == "channel" or split_output else {}
     output, final_state = (
-        scan(*prepared, state, offsets, slots, **walk)
-        if call.pooled
-        else scan(*prepared, state, offsets, **walk)
+        scan(*prepared, state, offsets, slots) if call.pooled else scan(*prepared, state, offsets)
     )
     return output.reshape(call.batch, call.seq_len, call.value_heads, call.dim_v), final_state
