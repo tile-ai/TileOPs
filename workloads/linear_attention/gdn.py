@@ -161,6 +161,15 @@ class GDNFwdCall(GatedDeltaCall):
     gates = staticmethod(log_gates)
     decay_parameters = staticmethod(_decay_parameters)
 
+    def gen_inputs(self):
+        inputs = super().gen_inputs()
+        if not self.call.case_id.startswith("qwen3.6-27b-dec-padded-"):
+            return inputs
+        # vLLM's hybrid cache leaves four heads' worth of space between slots.
+        pool = inputs[5]
+        storage = pool.new_empty((pool.shape[0], 52, *pool.shape[2:]))
+        return (*inputs[:5], storage[:, :48].copy_(pool), *inputs[6:])
+
     @staticmethod
     def reference(*inputs, **flags):
         return gdn_ref(*inputs, **flags)

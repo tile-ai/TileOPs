@@ -399,7 +399,9 @@ def private_inputs(run: Callable, inputs: tuple, *positions: int, **kwargs: Any)
     args = list(inputs)
     owned = [i for i in positions if inputs[i] is not None]
     for i in owned:
-        args[i] = inputs[i].clone()
+        # clone() would pack a padded state pool before the timed call.
+        src = inputs[i]
+        args[i] = src.new_empty_strided(src.shape, src.stride()).copy_(src)
 
     def reset() -> None:
         for i in owned:
@@ -419,7 +421,7 @@ def vllm_state_lines(pool: torch.Tensor, slots: torch.Tensor):
     """vLLM's cache lines for *pool*, the line of each of *slots*, and the reset that loads
     the pool into them. vLLM skips cache line 0, its null block, so pool slot i is line i + 1.
     """
-    lines = torch.empty((pool.shape[0] + 1, *pool.shape[1:]), dtype=pool.dtype, device=pool.device)
+    lines = pool.new_empty_strided((pool.shape[0] + 1, *pool.shape[1:]), pool.stride())
 
     def reset() -> None:
         lines[1:].copy_(pool)

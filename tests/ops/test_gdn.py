@@ -863,6 +863,20 @@ def test_gdn_decode_updates_a_strided_pool_in_place() -> None:
     )
 
 
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize("layout", ["strided-heads", "unaligned-pitch"])
+def test_gdn_decode_copies_back_to_incompatible_pool(layout) -> None:
+    """Decode on a packed temporary and update the original view in place."""
+    torch.manual_seed(42)
+    op = GDNFwdOp()
+    check_strided_pool_in_place(
+        _pooled(torch.bfloat16, B=4, S=1, H=2, HV=4, K=128, V=128, P=8), op, layout=layout
+    )
+    [kernel] = op.iter_kernels()
+    assert kernel.slot_stride == 0
+
+
 _QWEN_FLAGS = {
     "use_qk_l2norm_in_kernel": True,
     "use_beta_sigmoid_in_kernel": True,

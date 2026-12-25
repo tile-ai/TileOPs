@@ -167,9 +167,7 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
             and cu_seqlens is None
             and num_accepted_tokens is None
             and not initial_state.is_contiguous()
-            and initial_state.shape[0] > 0
             and initial_state[0].is_contiguous()
-            and initial_state.stride(0) >= initial_state[0].numel()
             and initial_state.stride(0) * initial_state.element_size() % VECTOR_ACCESS_BYTES == 0
         ):
             pitch = initial_state.stride(0)

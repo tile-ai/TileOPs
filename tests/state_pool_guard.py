@@ -73,11 +73,20 @@ def pooled_call(op_name: str, workload_cls: type, dtype: torch.dtype, *, some=()
     return workload_cls(call)
 
 
-def check_strided_pool_in_place(workload, op) -> None:
+def check_strided_pool_in_place(workload, op, *, layout="padded-slots") -> None:
     """Run *op* on *workload*'s inputs with the pool, input 5, as a strided view: the call must
     advance that view and return it."""
     q, k, v, g, beta, pool, *rest = workload.gen_inputs()
-    strided = torch.empty((2 * pool.shape[0], *pool.shape[1:]), device=pool.device)[::2]
+    slots, heads, *dims = pool.shape
+    if layout == "padded-slots":
+        strided = pool.new_empty((2 * slots, heads, *dims))[::2]
+    elif layout == "strided-heads":
+        strided = pool.new_empty((slots, 2 * heads, *dims))[:, ::2]
+    elif layout == "unaligned-pitch":
+        # One extra float per slot, with each slot itself still contiguous.
+        strided = pool.new_empty((slots, pool[0].numel() + 1))[:, :-1].view_as(pool)
+    else:
+        raise ValueError(layout)
     strided.copy_(pool)
 
     def run(*args, **keywords):
