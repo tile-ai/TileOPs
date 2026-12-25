@@ -253,7 +253,13 @@ class W4A8RepackKernel(Kernel, W4A8RepackFwdInterface):
         )
         weight = storage[: words.numel()].view(packed_weight.shape)
         weight.view(-1).copy_(words.view(-1))
-        _w4a8_table_kernel(n, k_groups, n_rows)(
+        self.program(self._compile_tables)(
             weight_group_scale.view(torch.uint8), stored_scale_tables(weight)
         )
         return weight
+
+    def _compile_tables(self, config: dict) -> Callable:
+        """The program writing the scale tables, which reads no config."""
+        return _w4a8_table_kernel(
+            self.n, self.k // W4A8_LAYOUT.tile_k, W4A8_LAYOUT.table_row_count(self.n)
+        )
