@@ -10,12 +10,14 @@ For a sequence occupying packed tokens ``[a, e)``, with ``d`` the dilation and `
     y[a + i, c]    = act(bias[c] + sum_k weight[c, k] * xp[c, i + k * d])
     conv_state[s] <- xp[c, e - a : e - a + span]       (its last span tokens)
 
-An empty sequence (``e == a``) keeps its state. A state has ``L >= span`` token columns; only
-its first ``span`` are read and written. The products accumulate in float32 and the output
-rounds once to the input dtype, so float32 filters over float16 or bfloat16 activations are
-the same arithmetic with a wider weight.
-Draft verification reads its history from column num_accepted_tokens[s] - 1 and keeps
-the last span + q - 1 tokens of history and its q tokens in the state's first columns.
+An empty sequence (``e == a``) keeps its state. A state has ``L >= span`` token columns.
+Prefill and ordinary decode use the first ``span`` columns. Draft verification reads its
+history from column ``num_accepted_tokens[s] - 1`` and keeps the last ``span + q - 1`` tokens
+of history and its ``q`` tokens in the state's first columns.
+
+Products accumulate in float32 and the output rounds to the input dtype. For decode and
+draft verification, ``round_products=True`` also rounds each tap product to the weight
+dtype before accumulation.
 """
 
 import math
@@ -516,9 +518,10 @@ class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
 def _update_block(dim: int, x_stride: int) -> tuple[int, int]:
     """The threads of an update block and the channels a thread convolves.
 
-    Two channels a thread when every token starts on a pair, one otherwise. 128 threads: 16
-    blocks fill an SM's 64 warps, and a block of 256 channels stages ``512 * L`` bytes of
-    16-bit state.
+    When the channel count and token stride are even, a thread reads two adjacent
+    16-bit channels in one aligned 4-byte load per token. Otherwise it reads one channel.
+    At 128 threads, 16 blocks fill an SM's 64 warps and a block of 256 channels stages
+    ``512 * L`` bytes of 16-bit state.
     """
     return 128, math.gcd(dim, x_stride, 2)
 
@@ -549,8 +552,7 @@ def _causal_conv1d_update_kernel(
     # The most tokens a sequence verifies: its state keeps span + q - 1 columns.
     tokens = state_len - span + 1 if varlen else 1
     window = span + tokens
-    # Elements of the state region one 16-byte vector moves; the region of every block
-    # starts and ends on one.
+    # Compact history uses the widest vector up to 16 bytes that divides a slot.
     state_vec = math.gcd(dim * state_len, 16 // DataType(dtype).bytes)
 
     slot_pitch, channel_pitch, history_pitch = state_strides or (None, None, None)
@@ -577,9 +579,9 @@ def _causal_conv1d_update_kernel(
 
         @T.macro
         def step(x, weight, bias, conv_state, slots, accepted, offsets, y):
-            # A block is block_d channels of one sequence; their state rows are one contiguous
-            # region, staged through shared memory in 16-byte vectors, and a thread convolves
-            # vec adjacent channels.
+            # A block handles block_d channels of one sequence, vec per thread.
+            # Compact history forms one contiguous region. For strided history each
+            # thread gathers and scatters its channels one column at a time.
             with T.Kernel(T.ceildiv(dim, block_d), batch, threads=threads) as (bd, b):
                 tx = T.get_thread_binding()
                 c_first = bd * block_d
@@ -693,10 +695,11 @@ class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
     """Decode steps and draft verification: each sequence's tokens in turn from its state, a
     CTA a run of channels of one sequence.
 
-    The block stages the contiguous ``L``-column state rows of its channels in shared memory;
-    a thread reads each of its channels' history from column ``num_accepted_tokens - 1``, or 0
-    without it, and rewrites the row's first ``(W - 1) * dilation + q - 1`` columns, the others
-    as they were, before the block writes the rows back.
+    The block stages its channels' ``L``-column state rows in shared memory. It copies
+    compact rows in vectors and gathers strided rows by indexing each channel and column.
+    A thread reads history from column ``num_accepted_tokens - 1``, or 0 without it, and
+    updates the first ``(W - 1) * dilation + q - 1`` columns. The block writes the rows
+    back in the original layout, preserving the remaining columns.
 
     Args:
         call: The decode step; ``CausalConv1dUpdateCall`` states its fields.
@@ -801,7 +804,7 @@ def _causal_conv1d_update_register_kernel(
     round_products: bool = False,
 ):
     span = (width - 1) * dilation
-    # L == span makes a thread's vec state rows one contiguous block of vec * span tokens.
+    # For compact history, L == span places consecutive channels' windows back to back.
     packed = state_len == span
     # Keep weight and bias vectors at most 16 bytes, independently of the activation dtype.
     weight_vec = min(vec, 128 // DataType(weight_dtype).bits)
@@ -824,9 +827,8 @@ def _causal_conv1d_update_register_kernel(
 
         @T.macro
         def step(x, weight, bias, conv_state, slots, y):
-            # A CTA is block_d channels of one sequence; a thread holds vec of them, whose
-            # vec x W weights and vec x span state tokens are each contiguous when a state
-            # row is exactly its span.
+            # A CTA handles block_d channels of one sequence. A thread holds vec filters
+            # and reads the corresponding history windows using the pool's strides.
             with T.Kernel(T.ceildiv(dim, block_d), batch, threads=threads) as (bd, b):
                 c0 = bd * block_d + T.get_thread_binding() * vec
                 # A state is indexed by its row, so a pool slot stays out of the flat offset.
