@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tests.cuda_graph_contract import check_replay
+from tests.cuda_graph_contract import check_pdl_replay, check_replay
 from tests.workload_test_base import check, smoke_first
 from tileops.norm import RMSNormGatedFwdOp
 from workloads.norm import RMSNormGatedCall, RMSNormGatedTinyGateCall
@@ -259,3 +259,30 @@ def test_rms_norm_gated_graph_replay() -> None:
         "RMSNormGatedFwdOp", _BF16, B=[1], N=6144, some=["z"], bias=None, group_size=128
     )
     check_replay(RMSNormGatedCall(call), RMSNormGatedFwdOp(**call.arguments()))
+
+
+@pytest.mark.sm90
+@pytest.mark.cuda_graph(op="RMSNormGatedFwdOp")
+@pytest.mark.smoke
+def test_rms_norm_gated_pdl_graph_replay() -> None:
+    """GLM-5.3-Flash's decode call, a token's 64 KDA heads of 128 gated by sigmoid after the
+    norm, twice under ``pdl=True``, the second normalizing the first's output: an SM90
+    programmatic dependent launch waits for the kernel it may overlap, so the replay equals
+    the calls without it bitwise."""
+    call = manifest_call(
+        "RMSNormGatedFwdOp",
+        _BF16,
+        B=[1],
+        N=8192,
+        some=["z"],
+        bias=None,
+        group_size=128,
+        activation="sigmoid",
+    )
+    workload = RMSNormGatedCall(call)
+
+    def chain(pdl: bool):
+        op = RMSNormGatedFwdOp(**{**call.arguments(), "pdl": pdl})
+        return lambda x, weight, bias, z: op(op(x, weight, bias, z), weight, bias, z)
+
+    check_pdl_replay(chain, workload.gen_inputs(), workload.gen_inputs())

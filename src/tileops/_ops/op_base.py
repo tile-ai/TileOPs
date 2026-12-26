@@ -256,8 +256,9 @@ class Op(ABC):
     and ``workloads``), and subclasses ``Op`` itself, never an op of ``tileops``. A subclass
     assigns its manifest parameters, calls ``super().__init__(target=target)``, and writes its
     computation in ``forward``; it builds derived attributes and sub-ops after
-    ``super().__init__``. It declares ``kernel_types``, ``interfaces``, ``delegate_types`` and
-    ``injected_parameters``, and ``contraction_dtype_from`` when its FLOPs are matmul contractions;
+    ``super().__init__``. It declares ``kernel_types``, ``interfaces``, ``delegate_types``,
+    ``injected_parameters`` and ``launch_parameters``, and ``contraction_dtype_from`` when its
+    FLOPs are matmul contractions;
     it may override ``dtype``, ``roof_key()``, ``eval_roofline_read_bytes()``,
     ``roofline_written_bytes()`` and ``roofline_data_terms()``. Callers call the op as ``op(...)``,
     never ``forward``. Each member states its contract in its own docstring or comment;
@@ -395,6 +396,11 @@ class Op(ABC):
     # Injected implementation objects ``__init__`` takes beyond ``signature.params`` and the
     # execution-policy parameters every op takes (docs/design/manifest.md § Signature).
     injected_parameters: ClassVar[tuple[str, ...]] = ()
+
+    # Launch-policy parameters ``__init__`` takes beyond those, keyword-only after ``target``:
+    # they change how the op's kernels launch, never its results (docs/design/manifest.md
+    # § Signature).
+    launch_parameters: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, *, target: Target = None) -> None:
         """Build the op; shapes and dtypes arrive with each call. A subclass with manifest

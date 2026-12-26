@@ -133,6 +133,8 @@ class HyperConnectionPostPreCall(CallSpec):
     hc_post_mult_value: float = 0.0
     sinkhorn_repeat: int = 0
     norm_eps: float = 0.0
+    # Whether the op asks for programmatic dependent launch (see HyperConnectionPostPreFwdOp).
+    pdl: bool = False
 
 
 class HyperConnectionPostPreFwdInterface(KernelInterface):

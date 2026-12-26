@@ -53,6 +53,8 @@ class GEMMCall(CallSpec):
     has_bias: bool = False
     out_dtype: torch.dtype | None = None
     activation: str | None = None
+    # Whether the op asks for programmatic dependent launch (see GEMMFwdOp).
+    pdl: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -70,6 +72,8 @@ class GEMMFP8Call(CallSpec):
     scale_b_shape: tuple | None = None
     out_dtype: torch.dtype | None = None
     has_bias: bool = False
+    # Whether the op asks for programmatic dependent launch (see GEMMFP8FwdOp).
+    pdl: bool = False
 
 
 @dataclasses.dataclass(frozen=True)

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tests.cuda_graph_contract import CapturedGraph, check_replay
+from tests.cuda_graph_contract import CapturedGraph, check_pdl_replay, check_replay
 from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm import (
@@ -18,6 +18,7 @@ from tileops._kernels.gemm import (
 from tileops._kernels.gemm.call_spec import GEMMCall, GEMMW4A16Call
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
 from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
+from tileops._kernels.gemm.fp8_swap_ab import GEMMFP8SwapABKernel
 from tileops._kernels.gemm.heuristics import (
     _ring_config,
     best_config,
@@ -38,6 +39,7 @@ from tileops._utils import calibration_key, device_facts
 from tileops.backend import BUILTIN, OpNotAvailableError
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.gemm import GEMMFP8FwdOp, GEMMFwdOp, GEMMINT8W8A8FwdOp, GEMMW4A8FwdOp, GEMMW4A16FwdOp
+from tileops.quantization import FP8QuantPerTokenGroupFwdOp
 from workloads.device import run_device
 from workloads.gemm import (
     GEMMFP8Workload,
@@ -1740,6 +1742,69 @@ def test_gemm_fp8_graph_replay(n: int, k: int) -> None:
     check_replay(GEMMFP8Workload(1, n, k, torch.float8_e4m3fn, "block128x128"), GEMMFP8FwdOp())
 
 
+@pytest.mark.sm90
+@pytest.mark.cuda_graph(op="GEMMFP8FwdOp")
+@pytest.mark.smoke
+@pytest.mark.parametrize("fp8_pdl", [True, False], ids=["fp8-pdl", "fp8-without-pdl"])
+def test_gemm_fp8_pdl_graph_replay(fp8_pdl: bool) -> None:
+    """Block-scaled one-token FP8 projections captured between one-row GEMVs that launch
+    under ``pdl=True``, the projections under ``pdl=True`` or without it. A long float32
+    GEMV, all its CTAs in one wave, writes the first projection's scales and its activation,
+    as the bytes of small whole numbers, which hold no FP8 NaN, so the first's consumer and
+    its TMA producer each read what the kernel before it wrote. The first's K splits in two
+    across a cluster; its output quantized feeds the second, whose K does not split; and a
+    GEMV reads the second's output. An SM90 programmatic dependent launch waits for the
+    kernel it may overlap, and so does the first's K-split pair without ``pdl``, which
+    TileLang launches the same way as a cluster: the replay equals the calls without it
+    bitwise."""
+    first = GEMMFP8Workload(1, 4096, 6144, torch.float8_e4m3fn, "block128x128")
+    second = GEMMFP8Workload(1, 6144, 4096, torch.float8_e4m3fn, "block128x128")
+    tail = GEMMWorkload(1, 1024, 6144, torch.bfloat16, trans_b=True)
+    quant = FP8QuantPerTokenGroupFwdOp(128, eps=1e-4, use_ue8m0=False)
+    width, scales, codes = 32768, first.k // 128, first.k // 4
+
+    def chain(pdl: bool):
+        op = GEMMFP8FwdOp(pdl=pdl and fp8_pdl)
+        gemv, gemv_f32 = GEMMFwdOp(pdl=pdl), GEMMFwdOp(out_dtype=torch.float32, pdl=pdl)
+
+        def run(x, w, b1, b1_scale, b2, b2_scale, w_tail):
+            out = gemv_f32(x, w)
+            a_scale, a = out[:, :scales], out[:, scales:].view(torch.float8_e4m3fn)
+            q, q_scale = quant(op(a, b1, a_scale, b1_scale))[:2]
+            return gemv(op(q, b2, q_scale, b2_scale), w_tail)
+
+        return run
+
+    def signs(rows: int, density: float) -> torch.Tensor:
+        """Entries of 0 and +-1, each nonzero with probability *density*."""
+        shape, device = (rows, width), run_device()
+        sign = torch.randint(0, 2, shape, device=device) * 2 - 1
+        return (sign * (torch.rand(shape, device=device) < density)).to(torch.bfloat16)
+
+    def draw():
+        # Outputs are sums of about 128 (scales) and 16 (codes) +-1 terms: a whole number
+        # below 128 in size has at most 7 significant bits, so no byte of its float32 is an
+        # FP8 NaN (0x7F, 0xFF).
+        x = (torch.randint(0, 2, (1, width), device=run_device()) * 2 - 1).to(torch.bfloat16)
+        w = torch.cat([signs(scales, 1 / 256), signs(codes, 1 / 2048)])
+        _, b1, _, b1_scale = first.gen_inputs()
+        _, b2, _, b2_scale = second.gen_inputs()
+        return x, w, b1, b1_scale, b2, b2_scale, tail.gen_inputs()[1]
+
+    inputs = draw()
+    producer = GEMMFwdOp(out_dtype=torch.float32, pdl=True)
+    producer(*inputs[:2])
+    (kernel,) = (k for k in producer.iter_kernels() if isinstance(k, GemvKernel))
+    if not kernel.pdl or kernel.staged:
+        pytest.skip("the producer GEMV runs without PDL on this device's SM count")
+    projection = GEMMFP8FwdOp(pdl=fp8_pdl)
+    projection(*first.gen_inputs())
+    (stream,) = (k for k in projection.iter_kernels() if isinstance(k, GEMMFP8SwapABKernel))
+    if stream._uses_short_panels() or stream.config["split_k"] != 2:
+        pytest.skip("the first projection does not split K in a pair on this device's SM count")
+    check_pdl_replay(chain, inputs, draw())
+
+
 @pytest.mark.in_tree_kernels
 @GemvBoundaryFixture
 def test_gemv_boundary(n: int, k: int, dtype: torch.dtype, band: str, arch: int) -> None:
@@ -2458,6 +2523,35 @@ def test_gemm_graph_replay(n: int, k: int, out_dtype: torch.dtype | None) -> Non
     """A one-token bfloat16 NT projection of a decode step."""
     workload = GEMMWorkload(1, n, k, torch.bfloat16, trans_b=True, out_dtype=out_dtype)
     check_replay(workload, GEMMFwdOp(out_dtype=out_dtype))
+
+
+@pytest.mark.sm90
+@pytest.mark.cuda_graph(op="GEMMFwdOp")
+@pytest.mark.smoke
+def test_gemm_pdl_graph_replay() -> None:
+    """Two one-token projections captured back to back under ``pdl=True``, the second reading
+    the first's output, as GLM-5.3-Flash's KDA output projection reads its 8192 inputs: an
+    SM90 programmatic dependent launch waits for the kernel it may overlap, so the replay
+    equals the calls without it bitwise. Only the one-row band takes the option; a column
+    vector ``b`` builds the program it builds without it."""
+    first = GEMMWorkload(1, 8192, 8192, torch.bfloat16, trans_b=True)
+    second = GEMMWorkload(1, 4096, 8192, torch.bfloat16, trans_b=True)
+
+    def chain(pdl: bool):
+        op = GEMMFwdOp(pdl=pdl)
+        return lambda a, b1, b2: op(op(a, b1), b2)
+
+    def draw():
+        return (*first.gen_inputs(), second.gen_inputs()[1])
+
+    check_pdl_replay(chain, draw(), draw())
+    row, col = GEMMFwdOp(pdl=True), GEMMFwdOp(trans_b=False, pdl=True)
+    row(*first.gen_inputs())
+    col(*GEMMWorkload(4096, 1, 8192, torch.bfloat16).gen_inputs())
+    bands = {
+        k.band: k.pdl for op in (row, col) for k in op.iter_kernels() if isinstance(k, GemvKernel)
+    }
+    assert bands == {"lhs_row": True, "rhs_col": False}
 
 
 @pytest.mark.in_tree_kernels

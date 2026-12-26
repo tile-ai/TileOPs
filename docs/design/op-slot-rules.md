@@ -57,7 +57,7 @@ rules emit against are in the base classes' docstrings and
 - **Rule.** `signature.params` entries in manifest key order; then `*` and any param declaring
   `kw_only: true`, followed by the execution-policy parameters of
   [manifest.md table 7](./manifest.md#t-policy): `target` on every op, then the op's injected
-  implementation objects where it takes them.
+  implementation objects and launch-policy parameters where it takes them.
 - **Example.**
   ```python
   def __init__(

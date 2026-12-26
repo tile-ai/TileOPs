@@ -643,6 +643,7 @@ def test_an_op_class_overrides_only_what_op_opens_to_subclasses():
             "interfaces",
             "delegate_types",
             "injected_parameters",
+            "launch_parameters",
             "contraction_dtype_from",
             "dtype",
             "roof_key",

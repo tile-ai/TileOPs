@@ -154,6 +154,23 @@ def check_replay(
     check(workload, op, *fresh, runs=lambda *args, **kwargs: output)
 
 
+def check_pdl_replay(
+    chain: Callable[[bool], Callable[..., Any]], inputs: Sequence[Any], fresh: Sequence[Any]
+) -> None:
+    """Capture ``chain(True)``, calls in which an op built with ``pdl=True`` reads what the one
+    before it wrote, on *inputs*; renew them from *fresh* and replay: every output equals that
+    of ``chain(False)``, the same calls without programmatic dependent launch, run eagerly on
+    *fresh*, bitwise."""
+    graph = CapturedGraph((chain(True), inputs))
+    graph.renew(fresh)
+    graph.replay()
+    expected = list(_tensors(chain(False)(*fresh)))
+    actual = list(_tensors(graph.outputs[0]))
+    assert len(actual) == len(expected)
+    for index, (got, want) in enumerate(zip(actual, expected, strict=True)):
+        assert torch.equal(_bits(got), _bits(want)), f"output {index}"
+
+
 def _copy(x: Any, storages: dict) -> Any:
     """*x* if it is no tensor, else *x*'s view of a copy of its storage, one copy a storage."""
     if not isinstance(x, torch.Tensor):

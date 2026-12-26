@@ -223,6 +223,50 @@ def test_an_entry_is_held_to_its_constructor_and_forward(monkeypatch):
     ]
 
 
+def test_a_launch_parameter_is_admitted_only_where_the_class_names_it(monkeypatch):
+    """`pdl` follows `target` where `launch_parameters` names it, keyword-only and `False`;
+    a launch parameter other than `pdl` is refused."""
+    entry = {
+        "family": "probe",
+        "signature": {"params": {"dim": {"type": "int"}}, "inputs": {"x": {"dtype": "T"}}},
+    }
+
+    def probe(launch, default):
+        class ProbeFwdOp:
+            compile_op_names = ("tileops::probe_fwd",)
+            launch_parameters = launch
+
+            def __init__(self, dim, *, target=None, pdl=default):
+                pass
+
+            def forward(self, x):
+                pass
+
+        return ProbeFwdOp
+
+    assert _parity(monkeypatch, probe(("pdl",), False), entry) == []
+    assert _parity(monkeypatch, probe((), False), entry) == [
+        "__init__ parameter 'pdl' is not a signature or execution-policy parameter"
+    ]
+    assert _parity(monkeypatch, probe(("pdl",), None), entry) == [
+        "__init__ launch parameter 'pdl' must be keyword-only, defaulting to False"
+    ]
+
+    class UnknownLaunchFwdOp:
+        compile_op_names = ("tileops::probe_fwd",)
+        launch_parameters = ("foo",)
+
+        def __init__(self, dim, *, target=None, foo=False):
+            pass
+
+        def forward(self, x):
+            pass
+
+    assert _parity(monkeypatch, UnknownLaunchFwdOp, entry) == [
+        "launch parameter 'foo' is not one of ['pdl']"
+    ]
+
+
 def _min_forward(self, x, min=0):
     pass
 

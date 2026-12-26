@@ -150,6 +150,8 @@ class RMSNormGatedCall(CallSpec):
     weight_dtype: torch.dtype = torch.bfloat16
     bias_dtype: torch.dtype | None = None
     z_dtype: torch.dtype | None = None
+    # Whether the op asks for programmatic dependent launch (see RMSNormGatedFwdOp).
+    pdl: bool = False
 
 
 class BatchNormTrainFwdInterface(KernelInterface):

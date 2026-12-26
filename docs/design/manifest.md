@@ -423,10 +423,11 @@ The checks:
 
 **<a id="t-policy"></a>Table 7** Execution-policy parameters (owned by code)
 
-| No. | Class                           | Parameters                                      |
-| --- | ------------------------------- | ----------------------------------------------- |
-| 1   | every op                        | `target`                                        |
-| 2   | injected implementation objects | named by the op's code in `injected_parameters` |
+| No. | Class                           | Parameters                                                 |
+| --- | ------------------------------- | ---------------------------------------------------------- |
+| 1   | every op                        | `target`                                                   |
+| 2   | injected implementation objects | named by the op's code in `injected_parameters`            |
+| 3   | launch policy                   | `pdl`, where the op's code names it in `launch_parameters` |
 
 **<a id="t-roles"></a>Table 8** Roles
 

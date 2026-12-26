@@ -84,7 +84,7 @@ def _stream_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) ->
 
 @target_cache(maxsize=32)
 def _gemm_fp8_stream_kernel(
-    m: int, n: int, k: int, out_dtype: str, block_scaled: bool, split_k: int
+    m: int, n: int, k: int, out_dtype: str, block_scaled: bool, split_k: int, pdl: bool = False
 ) -> Callable:
     """Build the transposed FP8 weight stream; the returned factory takes the ring and grid.
 
@@ -103,6 +103,10 @@ def _gemm_fp8_stream_kernel(
         block_scaled: ``scale_a`` per 1x128 block, ``[m, ceil(k / 128)]``, and ``scale_b``
             per 128x128 block, ``[ceil(n / 128), ceil(k / 128)]``; else both ``[1, 1]``.
         split_k: K slices, dividing ``ceil(k / 128)``.
+        pdl: Whether every thread first lets the next kernel launch. Every thread then waits
+            for the previous one under *pdl*, and in a K-split pair without it, since its
+            cluster launches as a dependent launch either way; ``b`` is read after the wait
+            too, since prefetching it before slowed decode seams.
 
     Returns:
         A ``@tilelang.jit`` factory taking ``(num_stages, ctas)``.
@@ -213,6 +217,10 @@ def _gemm_fp8_stream_kernel(
                 # ``s * k_iters + ki``, the unit loop is scheduled slower.
                 unit_step = T.alloc_local((1,), "int32")
                 tx = T.get_thread_binding()
+                if pdl:
+                    T.pdl_trigger()
+                if pdl or pair:
+                    T.pdl_sync()
                 if pair:
                     if tx == 0:
                         T.call_extern(
@@ -459,6 +467,10 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         out_dtype: ``torch.bfloat16`` or ``torch.float16``.
         device_index: The device the kernel is built for.
         block_scaled: Whether the scales form the 1D2D block128 grid rather than two scalars.
+        pdl: Whether the stream lets the next kernel launch early and waits for the one
+            before it. A K-split pair waits, and TileLang launches its cluster as a
+            dependent launch, at either value; a split-K reduce launch and the short-panel
+            program never do either.
     """
 
     supported_archs: list[int] = [90]
@@ -493,7 +505,16 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         index = call.device_index
         # Two (1, 1) scales are one scale per tensor under either grid.
         block_scaled = (call.scale_a_shape, call.scale_b_shape) != ((1, 1), (1, 1))
-        identity = (call.m, call.n, call.k, call.dtype, call.out_dtype, block_scaled, index)
+        identity = (
+            call.m,
+            call.n,
+            call.k,
+            call.dtype,
+            call.out_dtype,
+            block_scaled,
+            index,
+            call.pdl,
+        )
         return identity, lambda: cls(
             call.m,
             call.n,
@@ -502,6 +523,7 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
             call.out_dtype,
             block_scaled=block_scaled,
             device_index=index,
+            pdl=call.pdl,
         )
 
     def __init__(
@@ -514,6 +536,7 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         device_index: int | None = None,
         *,
         block_scaled: bool,
+        pdl: bool = False,
     ) -> None:
         super().__init__(device_index=device_index)
         self.m = m
@@ -522,6 +545,7 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         self.dtype = dtype
         self.out_dtype = out_dtype
         self.block_scaled = block_scaled
+        self.pdl = pdl
         self.sm_count = self.build_target.sm_count
         self.init_config()
 
@@ -573,7 +597,7 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         split_k = cfg["split_k"]
         out_dtype = self.dtype_to_str(self.out_dtype)
         kernel = _gemm_fp8_stream_kernel(
-            self.m, self.n, self.k, out_dtype, self.block_scaled, split_k
+            self.m, self.n, self.k, out_dtype, self.block_scaled, split_k, self.pdl
         )
         mainloop = kernel(cfg["num_stages"], cfg["ctas"])
         # Set after the build succeeds, so tuning never reads one that failed.
