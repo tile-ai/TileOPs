@@ -504,8 +504,8 @@ def test_a_step_moves_under_another_default_device():
 @pytest.mark.sm90
 @pytest.mark.parametrize(
     ("mtp", "delayed"),
-    [(False, False), (True, False), (False, True)],
-    ids=["decoder", "mtp", "late-side"],
+    [(False, None), (True, None), (False, 0), (False, 1), (False, 2)],
+    ids=["decoder", "mtp", "late-side-0", "late-side-1", "late-side-2"],
 )
 def test_decode_replays_the_eager_step_bitwise(request, mtp, delayed, graph_calls, monkeypatch):
     """Decode steps replayed from CUDA graphs return the eager step's logits bitwise, each kept
@@ -516,12 +516,12 @@ def test_decode_replays_the_eager_step_bitwise(request, mtp, delayed, graph_call
     layer, the decode steps are incremental, whose two phases are before and after the first
     pool closes, and the replayed steps also keep the hidden states it reads: the draft after
     every call equals the eager model's bitwise, a draft after a decode step replaying a graph
-    of its own phase. Delayed side-stream blocks change no result, so the current stream waits
-    for each block it reads."""
-    if delayed:
+    of its own phase. Delaying the blocks of any one side stream changes no result, so the
+    current stream waits for each block it reads."""
+    if delayed is not None:
         # The longest stretch runs from the sparse attention's first fork, through its
         # low-rank projections and the indexer's selection, to its last joins.
-        delay_side_streams(monkeypatch)
+        delay_side_streams(monkeypatch, delayed)
     checkpoint = request.getfixturevalue("mtp_checkpoint" if mtp else "checkpoint")
     eager, graph = (
         Glm5NextForCausalLM.from_pretrained(
@@ -737,15 +737,17 @@ def test_verify_gives_hf_logits_at_the_accepted_tokens(mtp_checkpoint, monkeypat
 
 
 @pytest.mark.sm90
-@pytest.mark.parametrize("delayed", [False, True], ids=["in-order", "late-side"])
+@pytest.mark.parametrize(
+    "delayed", [None, 0, 1, 2], ids=["in-order", "late-side-0", "late-side-1", "late-side-2"]
+)
 def test_verify_replays_the_eager_call_bitwise(mtp_checkpoint, graph_calls, monkeypatch, delayed):
     """Verified calls and decode steps of a model with its MTP layer, replayed from CUDA
     graphs, return the eager calls' logits bitwise over the calls of ``_VERIFIED``, and so do
-    the drafts after them, with side-stream blocks delayed or not. Each call and draft length
-    is captured once before the first pool closes and once after, and replayed by every later
-    call or draft of its length and phase."""
-    if delayed:
-        delay_side_streams(monkeypatch)
+    the drafts after them, with the blocks of one side stream delayed or none. Each call and
+    draft length is captured once before the first pool closes and once after, and replayed by
+    every later call or draft of its length and phase."""
+    if delayed is not None:
+        delay_side_streams(monkeypatch, delayed)
     eager, graph = (
         Glm5NextForCausalLM.from_pretrained(
             mtp_checkpoint, device=run_device(), max_seq_len=64, cuda_graph=cuda_graph, mtp=True
