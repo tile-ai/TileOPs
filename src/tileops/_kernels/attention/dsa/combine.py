@@ -11,26 +11,38 @@ __all__ = ["dsa_paged_combine_kernel"]
 
 @target_cache(maxsize=32)
 def dsa_paged_combine_kernel(
-    batch, seq_len, heads, split, target="sm_90", sink=False, dtype="bfloat16", sums=False
+    batch,
+    seq_len,
+    heads,
+    split,
+    target="sm_90",
+    sink=False,
+    dtype="bfloat16",
+    sums=False,
+    unroll=False,
 ):
     """Cache the merge by its explicit compilation target as well as its shape."""
     builder = tilelang.jit(
         target={"kind": "cuda", "arch": target}, compile_flags=list(CUDA_COMPILE_FLAGS)
     )(_dsa_paged_combine)
-    return builder(batch, seq_len, heads, split, sink, dtype, sums)
+    return builder(batch, seq_len, heads, split, sink, dtype, sums, unroll)
 
 
-def _dsa_paged_combine(batch, seq_len, heads, split, sink, dtype, sums):
+def _dsa_paged_combine(batch, seq_len, heads, split, sink, dtype, sums, unroll):
     """Merge each row's `split` partial outputs by their log-sum-exps into `dtype`; a row with
     no live key gets output 0. With `sink`, ``Sink`` joins each head's denominator.
 
     With `sums`, ``PartLSE`` holds each partial's base-2 row max, then its row sum, apart, so
     the weights keep the sums however large the maxes are, as one float32 log-sum-exp would
     not.
+
+    With `unroll`, the loops over the partials unroll so their loads overlap; every output
+    element takes the same operations in the same order either way.
     """
     dim = 512  # value dims
     threads = 128
     cols = dim // threads
+    over_split = T.unroll if unroll else T.serial
     tokens = batch * seq_len
 
     @T.prim_func
@@ -48,12 +60,12 @@ def _dsa_paged_combine(batch, seq_len, heads, split, sink, dtype, sums):
             peak = T.alloc_var("float", init=-T.infinity("float"))
             total = T.alloc_var("float", init=0.0)
             acc = T.alloc_local([cols], "float")
-            for s in T.serial(split):
+            for s in over_split(split):
                 peak = T.max(peak, PartLSE[0, s, b, h, s_q] if sums else PartLSE[s, b, h, s_q])
             for c in T.serial(cols):
                 acc[c] = 0.0
             if peak > -T.infinity("float"):
-                for s in T.serial(split):
+                for s in over_split(split):
                     w = (
                         PartLSE[1, s, b, h, s_q] * T.exp2(PartLSE[0, s, b, h, s_q] - peak)
                         if sums
