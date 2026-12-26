@@ -367,11 +367,8 @@ class Attention:
     of two tokens attends with its second token's KV row in the spare row, as its first token's
     window still holds the ring slot that row takes, and moves the row there after.
 
-    A decode step captured in a CUDA graph, whose kernels leave much of the device idle, runs
-    work beside its chain of projections and index selection on ``ops.side``: the compressor, the
-    indexer's pooling and its head weights from the input, the normalization, rotation and
-    quantization of the KV rows, whose projection a step of two tokens also runs there, and the
-    normalization and rotation of the queries. Any other call runs them in turn.
+    A decode step captured in a CUDA graph runs independent work on ``ops.side``, as its kernels
+    leave much of the device idle.
     """
 
     def __init__(
@@ -506,8 +503,8 @@ class MoE:
     output before the down projection, and the shared expert joins the float32 combine. The
     input is quantized once, with UE8M0 scales that hold ``act_quant``'s powers of two exactly:
     the shared expert reads its codes, and the routed experts its rows gathered with their
-    scales. A decode step captured in a CUDA graph quantizes the input on one side stream while
-    the router scores it, then runs the shared expert on another beside the routed experts.
+    scales. A decode step captured in a CUDA graph runs independent work on ``ops.side``, as its
+    kernels leave much of the device idle.
     """
 
     def __init__(self, cfg: DeepseekV4FlashConfig, layer_id: int) -> None:
