@@ -1440,6 +1440,8 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
             sink=self.has_attn_sink,
             dtype=self.dtype_str,
             sums=True,
+            # Each step over the partials waits on its loads; unrolled, the loads overlap.
+            unroll=True,
         )
         return CompiledProgram(kernel), CompiledProgram(combine)
 

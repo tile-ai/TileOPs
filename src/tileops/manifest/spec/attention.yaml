@@ -512,6 +512,9 @@ DSADenseFwdOp:
   # Decode of one token over a 4096-token context: kv is the 128-row window and the 1032 entries
   # a 4128-position cache holds.
   - {B: 1, S: 1, S_kv: 1160, H: 64, H_kv: 1, D: 512, K: 640, dim_tail: 0, stride_kv: 1, q_start_index_s: 1160, is_causal: false, some: [attn_sink], dtype_cases: [{T: bfloat16}], label: dsv4-flash-csa-decode}
+  # GLM-5.3-Flash DSA decode of one token over a 4096-token context: the 2048 selected keys
+  # plus the 3 slots of the open 4-token pool, from the 4128-row cache of a 4096 + 32 token run.
+  - {B: 1, S: 1, S_kv: 4128, H: 64, H_kv: 1, D: 512, K: 2051, dim_tail: 0, stride_kv: 1, q_start_index_s: 4128, is_causal: false, dtype_cases: [{T: bfloat16}], label: glm-5.3-flash-decode}
   roofline:
     func: tileops._perf.formulas.dsa_decode_roofline
 
