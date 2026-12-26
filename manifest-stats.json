@@ -1,0 +1,158 @@
+{
+  "by_status": {
+    "implemented": 214
+  },
+  "conformance_gaps": {
+    "implemented_with_fewer_than_two_workloads": [],
+    "implemented_without_roofline": [],
+    "implemented_without_workloads": [],
+    "spec_only_ops": []
+  },
+  "coverage": {
+    "ref_api": 214,
+    "roofline": 214
+  },
+  "families": [
+    {
+      "family": "attention",
+      "implemented": 26,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 26,
+      "workloads": 308
+    },
+    {
+      "family": "convolution",
+      "implemented": 3,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 3,
+      "workloads": 43
+    },
+    {
+      "family": "elementwise",
+      "implemented": 64,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 64,
+      "workloads": 239
+    },
+    {
+      "family": "fft",
+      "implemented": 1,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 1,
+      "workloads": 10
+    },
+    {
+      "family": "gemm",
+      "implemented": 9,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 9,
+      "workloads": 336
+    },
+    {
+      "family": "indexing",
+      "implemented": 3,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 3,
+      "workloads": 24
+    },
+    {
+      "family": "linear_attention",
+      "implemented": 10,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 10,
+      "workloads": 199
+    },
+    {
+      "family": "mamba",
+      "implemented": 5,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 5,
+      "workloads": 49
+    },
+    {
+      "family": "moe",
+      "implemented": 15,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 15,
+      "workloads": 162
+    },
+    {
+      "family": "norm",
+      "implemented": 14,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 14,
+      "workloads": 127
+    },
+    {
+      "family": "pool",
+      "implemented": 13,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 13,
+      "workloads": 44
+    },
+    {
+      "family": "quantization",
+      "implemented": 11,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 11,
+      "workloads": 77
+    },
+    {
+      "family": "reduction",
+      "implemented": 19,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 19,
+      "workloads": 112
+    },
+    {
+      "family": "rope",
+      "implemented": 5,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 5,
+      "workloads": 29
+    },
+    {
+      "family": "sampling",
+      "implemented": 4,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 4,
+      "workloads": 40
+    },
+    {
+      "family": "sequence_modeling",
+      "implemented": 11,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 11,
+      "workloads": 38
+    },
+    {
+      "family": "transform",
+      "implemented": 1,
+      "pct_implemented": 1.0,
+      "spec_only": 0,
+      "total": 1,
+      "workloads": 6
+    }
+  ],
+  "pct_implemented": 1.0,
+  "total_ops": 214,
+  "workloads_avg_per_implemented": 8.61214953271028,
+  "workloads_implemented_total": 1843,
+  "workloads_total": 1843
+}
