@@ -33,7 +33,9 @@ _ROWS = 64
 _BLOCK_K = 128
 
 
-def _stream_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) -> dict | None:
+def _stream_config(
+    m: int, n: int, k: int, sm_count: int, block_scaled: bool, *, ring: str = "default"
+) -> dict | None:
     """K split, grid and ring depth of the FP8 weight stream.
 
     ``None`` where the staged scales leave no room for a ring of two stages (one where a CTA
@@ -43,11 +45,16 @@ def _stream_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) ->
       CTA per SM, each slice keeping ``FP8_MIN_SLICE_K_TILES``; one where the 64-row
       blocks alone fill the SMs.
     - ``ctas``: the fewest that run the units in as many rounds as ``sm_count`` CTAs.
-    - ``num_stages``: the deepest ring the shared memory holds, at most the K steps a CTA
-      streams.
+    - ``num_stages``, by *ring*: ``"deepest"``, the deepest ring the shared memory holds, at
+      most the K steps a CTA streams; ``"in_flight"``, the shallowest that keeps 10 MiB
+      loading across the grid, at most the deepest; ``"default"``, the deepest under a split
+      past a pair, otherwise the in-flight ring, which under block scales rounds to the nearer
+      power of two within the deepest ring from 8 stages up, a tie going down.
 
     Under a split, ``units`` is at most ``sm_count``, so each CTA streams one unit.
     """
+    if ring not in ("default", "in_flight", "deepest"):
+        raise ValueError(f"unknown ring {ring!r}")
     mpad = stream_width(m)[0]
     k_tiles = -(-k // _BLOCK_K)
     blocks = -(-n // _ROWS)
@@ -79,7 +86,23 @@ def _stream_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) ->
     deepest = (BLOCK_SHARED_BYTES_OPT_IN[90] - fixed) // stage
     if deepest < min(2, rounds * k_iters):
         return None
-    return {"num_stages": min(deepest, rounds * k_iters), "ctas": ctas, "split_k": split_k}
+    deepest = min(deepest, rounds * k_iters)
+    # 10 MiB is the DRAM bandwidth times its loaded latency: past it a deeper ring queues loads
+    # without adding bandwidth.
+    in_flight = min(deepest, -(-10 * 2**20 // (ctas * stage)))
+    if ring == "deepest" or (ring == "default" and split_k > 2):
+        # A split past a pair adds a reduce kernel behind the stream. Calibrated on SM90, the
+        # in-flight ring speeds some of those calls and slows others, so they keep the deepest.
+        stages = deepest
+    elif ring == "default" and block_scaled and in_flight >= 8:
+        # Calibrated on SM90: a block-scaled stream runs at or near its fastest on 8 or 16
+        # stages, and between them it mostly runs slower. The ring rounds to the nearer power
+        # of two within the deepest ring, a tie going down.
+        lower = 1 << (in_flight.bit_length() - 1)
+        stages = 2 * lower if 2 * in_flight > 3 * lower and 2 * lower <= deepest else lower
+    else:
+        stages = in_flight
+    return {"num_stages": stages, "ctas": ctas, "split_k": split_k}
 
 
 @target_cache(maxsize=32)
@@ -555,24 +578,13 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
 
     @property
     def autotune_configs(self) -> list[dict]:
-        """The deepest ring and, where it refills its slots, the shallowest that keeps 10 MiB
-        loading across the grid.
-
-        10 MiB is the DRAM bandwidth times its loaded latency; past it a deeper ring queues
-        loads without adding bandwidth. A ring holding every K step a CTA streams issues all
-        of its loads before the first product, so it is the only candidate there.
-        """
-        default = self.default_config
-        k_iters = -(-self.k // _BLOCK_K) // default["split_k"]
-        units = -(-self.n // _ROWS) * default["split_k"]
-        if default["num_stages"] == -(-units // default["ctas"]) * k_iters:
-            return [{"num_stages": default["num_stages"], "ctas": default["ctas"]}]
-        stage = (_ROWS + stream_width(self.m)[0]) * _BLOCK_K
-        in_flight = min(-(-(10 * 2**20) // (default["ctas"] * stage)), default["num_stages"])
-        return [
-            {"num_stages": stages, "ctas": default["ctas"]}
-            for stages in sorted({in_flight, default["num_stages"]})
+        """The default, in-flight and deepest rings."""
+        configs = [
+            _stream_config(self.m, self.n, self.k, self.sm_count, self.block_scaled, ring=ring)
+            for ring in ("default", "in_flight", "deepest")
         ]
+        rings = sorted({config["num_stages"] for config in configs})
+        return [{"num_stages": stages, "ctas": configs[0]["ctas"]} for stages in rings]
 
     def _tuned_config(self, tuned: dict) -> dict:
         # Tuning sweeps the mainloop's ring; the K split stays the default's.

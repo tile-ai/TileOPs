@@ -1717,6 +1717,70 @@ def test_gemm_fp8_short_call_streams_b_in_64_row_blocks(
     check(workload, op, *workload.gen_inputs())
 
 
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    "m, n, k, scale_mode, ring, candidates",
+    [
+        # The split smoke shape, K split in two: the deepest ring, all 12 K steps a CTA streams,
+        # keeps less than 10 MiB loading, and a block-scaled ring rounds it down to 8.
+        pytest.param(
+            12, 1003, 3072, "block128x128", 8, [8, 12], marks=pytest.mark.smoke, id="split"
+        ),
+        # A whole-K stream: 15 stages keep 10 MiB loading across its 80 CTAs, rounded up to 16;
+        # tuning also tries the 15 and the 24 stages the shared memory holds.
+        pytest.param(
+            8, 10240, 5120, "block128x128", 16, [15, 16, 24], marks=pytest.mark.full, id="whole-k"
+        ),
+        # 12 in-flight stages across 96 CTAs, midway between 8 and 16: the tie rounds down.
+        pytest.param(
+            8, 6144, 4096, "block128x128", 8, [8, 12, 24], marks=pytest.mark.full, id="tie"
+        ),
+        # 14 in-flight stages, but a CTA streams only 14 K steps: 16 is past the deepest ring,
+        # so the ring rounds down to 8.
+        pytest.param(
+            8, 1003, 3584, "block128x128", 8, [8, 14], marks=pytest.mark.full, id="past-deepest"
+        ),
+        # Block scales over 6 K steps: a ring below 8 stages, all 6, not rounded.
+        pytest.param(
+            12, 1003, 768, "block128x128", 6, [6], marks=pytest.mark.full, id="short-ring"
+        ),
+        # Per-tensor scales: the 11 stages that keep 10 MiB loading, not rounded.
+        pytest.param(
+            16, 6144, 4096, "per_tensor", 11, [11, 22], marks=pytest.mark.full, id="per-tensor"
+        ),
+        # A K split in four, whose reduce follows the stream: the deepest ring, 14 stages; tuning
+        # also tries the 8 that keep 10 MiB loading.
+        pytest.param(
+            16,
+            2112,
+            7168,
+            "block128x128",
+            14,
+            [8, 14],
+            marks=pytest.mark.full,
+            id="split-past-a-pair",
+        ),
+    ],
+)
+def test_gemm_fp8_short_call_ring_depth(
+    m: int, n: int, k: int, scale_mode: str, ring: int, candidates: list[int]
+) -> None:
+    """A few-row call streams b on the shallowest ring that keeps 10 MiB loading across the
+    grid, under block scales rounded to the nearer power of two within the deepest ring from 8
+    stages up, a tie going down, or on the deepest one when K splits past a pair; tuning tries
+    the default, in-flight and deepest rings."""
+    workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scale_mode)
+    op = GEMMFP8FwdOp(target=BUILTIN)
+    check(workload, op, *workload.gen_inputs())
+    if calibration_key(torch.cuda.get_device_name(torch.device(run_device()))) != "h200":
+        return
+    (kernel,) = op.iter_kernels()
+    assert isinstance(kernel, GEMMFP8SwapABKernel)
+    assert kernel.config["num_stages"] == ring
+    assert [c["num_stages"] for c in kernel.autotune_configs] == candidates
+
+
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="GEMMFP8FwdOp")
 @pytest.mark.parametrize(
