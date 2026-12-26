@@ -369,8 +369,9 @@ class Attention:
 
     A decode step captured in a CUDA graph, whose kernels leave much of the device idle, runs
     work beside its chain of projections and index selection on ``ops.side``: the compressor, the
-    indexer's pooling and its head weights from the input, the KV rows' normalization, rotation
-    and quantization, and the queries'. Any other call runs them in turn.
+    indexer's pooling and its head weights from the input, the normalization, rotation and
+    quantization of the KV rows, whose projection a step of two tokens also runs there, and the
+    normalization and rotation of the queries. Any other call runs them in turn.
     """
 
     def __init__(
@@ -434,14 +435,17 @@ class Attention:
             q_low, kv_proj = q_kv[:, : self.q_rank], q_kv[:, self.q_rank :]
         else:
             xq = ops.act_quant(x)[:2]
-            q_low, kv_proj = self.wq_a(ops, xq), self.wkv(ops, xq)
         side.fork(parallel)
         with side.on(2) as ops2:
+            if not one:
+                kv_proj = self.wkv(ops2, xq)
             kv = kv_proj.view(seqlen, 1, self.head_dim)
             kv = ops2.norm_rope_quant(kv, self.kv_norm, rope.cos, rope.sin, step.starts)
             kv = kv.view(1, seqlen, self.head_dim)
             if start_pos:
                 self.kv_cache.index_copy_(1, step.ring(), kv)
+        if not one:
+            q_low = self.wq_a(ops, xq)
         qr = ops.norm(q_low, self.q_norm)
         if one and self.wq_b_index is not None:
             q_both = self.wq_b_index(ops, qr)
@@ -502,8 +506,8 @@ class MoE:
     output before the down projection, and the shared expert joins the float32 combine. The
     input is quantized once, with UE8M0 scales that hold ``act_quant``'s powers of two exactly:
     the shared expert reads its codes, and the routed experts its rows gathered with their
-    scales. A decode step captured in a CUDA graph runs the shared expert on a side stream,
-    its down projection after the routed gate-up GEMM, which it would otherwise slow.
+    scales. A decode step captured in a CUDA graph quantizes the input on one side stream while
+    the router scores it, then runs the shared expert on another beside the routed experts.
     """
 
     def __init__(self, cfg: DeepseekV4FlashConfig, layer_id: int) -> None:
@@ -524,23 +528,24 @@ class MoE:
         """Return the MoE output for ``x`` (``[T, dim]`` bfloat16) and its ``[T]`` token ids
         in the call of ``step``."""
         parallel = step.start_pos > 0
-        codes, scales, _ = ops.act_quant_e8m0(x)
         ops.side.fork(parallel)
-        with ops.side.on(0) as ops0:
-            shared = ops0.swiglu(self.shared_w13(ops0, (codes, scales.float())))
+        with ops.side.on(1) as ops1:
+            codes, scales, _ = ops1.act_quant_e8m0(x)
         logits = ops.gemm_f32(x, self.gate)
         if self.hash:
             expert_ids = ops.embedding(input_ids, self.tid2eid)
             weights, ids = ops.route(logits, expert_ids=expert_ids)
         else:
             weights, ids = ops.route(logits, self.bias)
+        ops.side.join(1)
+        ops.side.fork(parallel)
+        with ops.side.on(0) as ops0:
+            shared = ops0.swiglu(self.shared_w13(ops0, (codes, scales.float())))
+            shared = self.shared_w2(ops0, shared)
         a, metadata, inverse, a_scale, row_weights = ops.permute(
             codes, ids, hidden_scales=scales, topk_weights=weights
         )
         gate_up = ops.expert_gemm(a, a_scale, self.w13, self.w13_scale, metadata)
-        ops.side.fork(parallel)
-        with ops.side.on(0) as ops0:
-            shared = self.shared_w2(ops0, shared)
         hidden = ops.swiglu(gate_up, scale=row_weights)
         a, a_scale, _ = ops.act_quant_e8m0(hidden)
         expert_out = ops.expert_gemm(a, a_scale, self.w2, self.w2_scale, metadata)
