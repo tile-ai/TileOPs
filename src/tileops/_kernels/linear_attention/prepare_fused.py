@@ -35,7 +35,7 @@ from tileops._kernels.linear_attention.prefill_common import (
     token_tensor,
 )
 
-__all__ = ["fused_prepare_program", "fused_prepare_serves"]
+__all__ = ["fused_prepare_program", "fused_prepare_serves", "prepare_entry"]
 
 
 # The offsets buffer always holds MAX_SEQUENCES + 1 entries: the shared-memory plan orders
@@ -55,6 +55,88 @@ def fused_prepare_serves(total_tokens, num_seqs, heads, dim_k, dim_v, l2norm):
         return False
     chunks = GroupTiling(num_seqs, CHUNK_SIZE).tile_upper_bound(total_tokens)
     return not (l2norm and chunks * heads < SMALL_GRID_CHUNK_HEADS)
+
+
+def prepare_entry(
+    body,
+    total_tokens,
+    num_seqs,
+    heads,
+    key_heads,
+    dim_k,
+    dim_v,
+    dtype,
+    raw,
+    has_bias,
+    q_stride,
+    k_stride,
+    v_stride,
+    g_stride,
+    beta_stride,
+):
+    """The entry of a one-launch preparation whose kernel is the macro *body*.
+
+    It takes ``(q, k, v, g, beta, cu_seqlens)`` and, for a *raw* gate, ``A_log`` and
+    ``dt_bias`` after them, and returns ``(w, u, qg, kg, aqk, dec)``; *body* takes them all in
+    that order, ``None`` for a given gate's two. The five strides are the elements between two
+    tokens of ``q``, ``k``, ``v``, ``g`` and ``beta``, as ``fused_prepare_program``'s *strides*.
+    """
+    BT, K, V, HV = CHUNK_SIZE, dim_k, dim_v, heads
+    G = HV // key_heads
+    accum = "float32"
+    tiling = GroupTiling(num_seqs, BT)
+    outputs = (
+        T.Tensor([1, total_tokens, HV, K], dtype),
+        T.Tensor([1, total_tokens, HV, V], dtype),
+        T.Tensor([1, total_tokens, HV, K], dtype),
+        T.Tensor([1, total_tokens, HV, K], dtype),
+        T.Tensor([1, total_tokens, HV, BT], dtype),
+        # Shaped by the bound the state walk declares, whatever the grid.
+        T.Tensor([tiling.tile_upper_bound(total_tokens), HV, K], accum),
+    )
+    w_t, u_t, qg_t, kg_t, aqk_t, dec_t = outputs
+
+    if raw:
+
+        @T.prim_func
+        def main(
+            q: token_tensor((1, total_tokens, HV // G, K), q_stride, dtype),
+            k: token_tensor((1, total_tokens, HV // G, K), k_stride, dtype),
+            v: token_tensor((1, total_tokens, HV, V), v_stride, dtype),
+            g: token_tensor((1, total_tokens, HV, K), g_stride, dtype),
+            beta: token_tensor((1, total_tokens, HV), beta_stride, dtype),
+            cu: T.Tensor([num_seqs + 1], "int64"),
+            a: T.Tensor([HV], accum),
+            bias: T.Tensor([HV * K if has_bias else HV], accum),
+            w: w_t,
+            u: u_t,
+            qg: qg_t,
+            kg: kg_t,
+            aqk: aqk_t,
+            dec: dec_t,
+        ):
+            body(q, k, v, g, beta, cu, a, bias, w, u, qg, kg, aqk, dec)
+
+    else:
+
+        @T.prim_func
+        def main(
+            q: token_tensor((1, total_tokens, HV // G, K), q_stride, dtype),
+            k: token_tensor((1, total_tokens, HV // G, K), k_stride, dtype),
+            v: token_tensor((1, total_tokens, HV, V), v_stride, dtype),
+            g: token_tensor((1, total_tokens, HV, K), g_stride, dtype),
+            beta: token_tensor((1, total_tokens, HV), beta_stride, dtype),
+            cu: T.Tensor([num_seqs + 1], "int64"),
+            w: w_t,
+            u: u_t,
+            qg: qg_t,
+            kg: kg_t,
+            aqk: aqk_t,
+            dec: dec_t,
+        ):
+            body(q, k, v, g, beta, cu, None, None, w, u, qg, kg, aqk, dec)
+
+    return main
 
 
 @target_cache(maxsize=64)
@@ -96,8 +178,7 @@ def fused_prepare_program(
     # The gate half's threads take one channel each.
     assert half == K, "the gate half covers the K channels, a thread each"
     half_warps = half // 32
-    tiling = GroupTiling(num_seqs, BT)
-    chunks = grid_chunks or tiling.tile_upper_bound(total_tokens)
+    chunks = grid_chunks or GroupTiling(num_seqs, BT).tile_upper_bound(total_tokens)
 
     # The diagonal blocks: one 64-thread lane-group set a block, as _diagonal_program.
     GROUP = DIAGONAL_LANES
@@ -129,6 +210,7 @@ def fused_prepare_program(
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def build():
+        tiling = GroupTiling(num_seqs, BT)
         buffers, row_gram = diagonal_row_gram(K, dtype, qscale)
         left_factors = offdiagonal_left_factors(K, BC, qscale)
         column_buffers, columns = offdiagonal_columns(K, BC, dtype)
@@ -418,57 +500,22 @@ def fused_prepare_program(
                     q_s,
                 )
 
-        outputs = (
-            T.Tensor([1, total_tokens, HV, K], dtype),
-            T.Tensor([1, total_tokens, HV, V], dtype),
-            T.Tensor([1, total_tokens, HV, K], dtype),
-            T.Tensor([1, total_tokens, HV, K], dtype),
-            T.Tensor([1, total_tokens, HV, BT], dtype),
-            # Shaped by the bound the state walk declares, whatever the grid.
-            T.Tensor([tiling.tile_upper_bound(total_tokens), HV, K], accum),
+        return prepare_entry(
+            body,
+            total_tokens,
+            num_seqs,
+            heads,
+            key_heads,
+            K,
+            V,
+            dtype,
+            raw,
+            has_bias,
+            q_stride,
+            k_stride,
+            v_stride,
+            g_stride,
+            beta_stride,
         )
-        w_t, u_t, qg_t, kg_t, aqk_t, dec_t = outputs
-
-        if raw:
-
-            @T.prim_func
-            def main(
-                q: token_tensor((1, total_tokens, HV // G, K), q_stride, dtype),
-                k: token_tensor((1, total_tokens, HV // G, K), k_stride, dtype),
-                v: token_tensor((1, total_tokens, HV, V), v_stride, dtype),
-                g: token_tensor((1, total_tokens, HV, K), g_stride, dtype),
-                beta: token_tensor((1, total_tokens, HV), beta_stride, dtype),
-                cu: T.Tensor([num_seqs + 1], "int64"),
-                a: T.Tensor([HV], accum),
-                bias: T.Tensor([HV * K if has_bias else HV], accum),
-                w: w_t,
-                u: u_t,
-                qg: qg_t,
-                kg: kg_t,
-                aqk: aqk_t,
-                dec: dec_t,
-            ):
-                body(q, k, v, g, beta, cu, a, bias, w, u, qg, kg, aqk, dec)
-
-        else:
-
-            @T.prim_func
-            def main(
-                q: token_tensor((1, total_tokens, HV // G, K), q_stride, dtype),
-                k: token_tensor((1, total_tokens, HV // G, K), k_stride, dtype),
-                v: token_tensor((1, total_tokens, HV, V), v_stride, dtype),
-                g: token_tensor((1, total_tokens, HV, K), g_stride, dtype),
-                beta: token_tensor((1, total_tokens, HV), beta_stride, dtype),
-                cu: T.Tensor([num_seqs + 1], "int64"),
-                w: w_t,
-                u: u_t,
-                qg: qg_t,
-                kg: kg_t,
-                aqk: aqk_t,
-                dec: dec_t,
-            ):
-                body(q, k, v, g, beta, cu, None, None, w, u, qg, kg, aqk, dec)
-
-        return main
 
     return build()
