@@ -452,19 +452,21 @@ def _check_same_caches(layers: list, refs: list) -> None:
 
 
 @pytest.mark.sm90
-@pytest.mark.parametrize("delayed", [False, True], ids=["in-order", "late-side"])
+@pytest.mark.parametrize(
+    "delayed", [None, 0, 1, 2], ids=["in-order", "late-side-0", "late-side-1", "late-side-2"]
+)
 def test_decode_replays_the_eager_step_bitwise_in_every_phase(
     checkpoint, graph_calls, monkeypatch, delayed
 ):
     """Decode steps replayed from CUDA graphs return the eager step's logits bitwise and leave
     the same KV and indexer caches, over two requests: the first, from a one-token prompt, takes
     each of the four phases at least twice; the second replays the graphs the first captured.
-    An indexer top-k of 8 lets its scores reach the logits. Delayed side-stream blocks change
-    no result, so the current stream waits for each block it reads."""
-    if delayed:
+    An indexer top-k of 8 lets its scores reach the logits. Delaying the blocks of any one side
+    stream changes no result, so every reader of a block waits for it."""
+    if delayed is not None:
         # The longest stretch runs from the attention's first fork, through both query
         # projections and the indexer's selection, to its last joins.
-        delay_side_streams(monkeypatch)
+        delay_side_streams(monkeypatch, delayed)
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     eager, graph = (
@@ -595,16 +597,18 @@ def test_verify_gives_the_official_logits_at_the_accepted_tokens(checkpoint):
 
 
 @pytest.mark.sm90
-@pytest.mark.parametrize("delayed", [False, True], ids=["in-order", "late-side"])
+@pytest.mark.parametrize(
+    "delayed", [None, 0, 1, 2], ids=["in-order", "late-side-0", "late-side-1", "late-side-2"]
+)
 def test_verify_replays_the_eager_call_bitwise(checkpoint, graph_calls, monkeypatch, delayed):
     """Verified calls, decode steps and the drafts after them, replayed from CUDA graphs, return
     the eager calls' logits bitwise over the calls of ``_VERIFIED`` and leave the same caches,
-    each call captured once per length and phase, each draft once per length. Delayed
-    side-stream blocks change no result. A rejected draft leaves no trace: with other rejected
+    each call captured once per length and phase, each draft once per length. Delaying the
+    blocks of any one side stream changes no result. A rejected draft leaves no trace: with other rejected
     drafts, which the MTP layer also drafts over before they are rolled back, the logits of the
     accepted tokens, the drafts and the caches are the same bitwise."""
-    if delayed:
-        delay_side_streams(monkeypatch)
+    if delayed is not None:
+        delay_side_streams(monkeypatch, delayed)
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     eager, graph, other = (
