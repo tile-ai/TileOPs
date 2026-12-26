@@ -25,6 +25,11 @@ BMMFwdOp:
   - {B: 64, M: 128, N: 2048, K: 128, dtype_cases: [{T: float16}, {T: bfloat16}], label: mha-decode-qk}
   - {B: 64, M: 128, N: 128, K: 2048, dtype_cases: [{T: float16}, {T: bfloat16}], label: mha-decode-pv}
   - {B: 128, M: 512, N: 512, K: 2048, dtype_cases: [{T: bfloat16}], label: moe-prefill}
+  # GLM-5.3-Flash DSA decode: one query row a head, by w_uk and by w_uv.
+  - {B: 64, M: 1, N: 512, K: 256, dtype_cases: [{T: bfloat16}], label: glm5-dsa-w-uk-decode}
+  - {B: 64, M: 1, N: 256, K: 512, dtype_cases: [{T: bfloat16}], label: glm5-dsa-w-uv-decode}
+  # A 12-token GLM-5.3-Flash DSA prompt by w_uk: a partial tile of 12 rows.
+  - {B: 64, M: 12, N: 512, K: 256, dtype_cases: [{T: bfloat16}], label: glm5-dsa-w-uk-12-tokens}
 
   roofline:
     flops: "2 * B * M * N * K"
