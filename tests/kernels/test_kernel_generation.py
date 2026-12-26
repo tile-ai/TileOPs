@@ -212,15 +212,35 @@ def _param(shape):
     return SimpleNamespace(shape=shape, dtype=dtype, torch_dtype=lambda: torch.float32)
 
 
-def test_a_compiled_program_returns_its_outputs_in_the_order_it_names_them():
-    """A program naming its outputs out of parameter order returns them in its own order,
-    as TileLang does."""
+def _tvm_ffi_adapter(monkeypatch, *, prim_func=None, **attrs):
+    """A TVM FFI adapter holding *attrs* with ``prim_func`` stubbed to *prim_func*."""
     from tilelang.jit.adapter.tvm_ffi import TVMFFIKernelAdapter
 
+    monkeypatch.setattr(TVMFFIKernelAdapter, "prim_func", property(lambda self: vars(self)["prim"]))
+    adapter = object.__new__(TVMFFIKernelAdapter)
+    vars(adapter).update(prim=prim_func or SimpleNamespace(attrs=None), **attrs)
+    return adapter
+
+
+def _host_mapped_prim_func():
+    """A stub ``PrimFunc`` whose parameter 0 is host-mapped global memory."""
+    from tilelang.engine.host_mapped import HOST_MAPPED_PARAMS_ATTR
+
+    mapped = object()
+    return SimpleNamespace(
+        attrs={HOST_MAPPED_PARAMS_ATTR: [0]},
+        params=[mapped],
+        buffer_map={mapped: SimpleNamespace(scope=lambda: "global")},
+    )
+
+
+def test_a_compiled_program_returns_its_outputs_in_the_order_it_names_them(monkeypatch):
+    """A program naming its outputs out of parameter order returns them in its own order,
+    as TileLang does."""
     from tileops._kernels.kernel_base import CompiledProgram
 
-    adapter = object.__new__(TVMFFIKernelAdapter)
-    vars(adapter).update(
+    adapter = _tvm_ffi_adapter(
+        monkeypatch,
         result_idx=[2, 1],
         params=[_param([1])] * 3,
         executable=lambda x, first, second: (first.fill_(10.0), second.fill_(20.0)),
@@ -244,9 +264,6 @@ def _allocating(monkeypatch, returned: int, prim_func=None):
     """A TVM FFI adapter whose executable takes two inputs and an allocator anchor and
     allocates *returned* outputs, and the argument tuples it was called with. Its
     `prim_func`, which TileLang reads from the compiled module, is *prim_func*."""
-    from tilelang.jit.adapter.tvm_ffi import TVMFFIKernelAdapter
-
-    monkeypatch.setattr(TVMFFIKernelAdapter, "prim_func", property(lambda self: vars(self)["prim"]))
     calls = []
 
     def executable(scalar, tensor, anchor):
@@ -254,15 +271,43 @@ def _allocating(monkeypatch, returned: int, prim_func=None):
         outputs = tuple(torch.full_like(anchor, float(i)) for i in range(returned))
         return outputs[0] if returned == 1 else outputs
 
-    adapter = object.__new__(TVMFFIKernelAdapter)
-    vars(adapter).update(
+    adapter = _tvm_ffi_adapter(
+        monkeypatch,
+        prim_func=prim_func,
         result_idx=list(range(2, 2 + returned)),
         params=[None] * (2 + returned),
         executable=executable,
         _ffi_callee_allocated_output_abi=True,
-        prim=prim_func or SimpleNamespace(attrs=None),
     )
     return adapter, calls
+
+
+def _caller_allocated(monkeypatch, returned: int, prim_func=None):
+    """A TVM FFI adapter under the caller-allocated ABI: two inputs followed by *returned*
+    caller-allocated outputs (zero for an ``out_idx=[]`` in-place program)."""
+    calls = []
+
+    def executable(*args):
+        calls.append(args)
+        for i, out in enumerate(args[2:]):
+            out.fill_(float(i))
+
+    adapter = _tvm_ffi_adapter(
+        monkeypatch,
+        prim_func=prim_func,
+        result_idx=list(range(2, 2 + returned)),
+        params=[None, None, *[_param([2])] * returned],
+        executable=executable,
+    )
+    return adapter, calls
+
+
+def _program_for_mode(monkeypatch, mode: str, prim_func=None):
+    """A ``(adapter, calls)`` pair for one of ``CompiledProgram``'s launch paths."""
+    if mode == "callee-allocated":
+        return _allocating(monkeypatch, 1, prim_func)
+    returned = {"in-place": 0, "single-output": 1, "multi-output": 2}[mode]
+    return _caller_allocated(monkeypatch, returned, prim_func)
 
 
 @pytest.mark.cuda_only("cuda-kernel")
@@ -309,54 +354,149 @@ def test_a_program_allocating_its_outputs_leaves_launches_without_dlpack_exchang
     assert calls == []
 
 
-def test_a_program_allocating_its_outputs_leaves_other_launches_to_tilelang(monkeypatch):
-    """A launch with no tensor, one off a CUDA device, and every launch of a program with a
-    host-mapped parameter run through TileLang, which handles each."""
-    from tilelang.engine.host_mapped import HOST_MAPPED_PARAMS_ATTR
+def _tensor_on_device(device) -> torch.Tensor:
+    """A CPU-backed tensor whose ``device`` property reports *device*, for device-guard checks."""
 
-    from tileops._kernels.kernel_base import CompiledProgram
+    class _DeviceTensor(torch.Tensor):
+        @property
+        def device(self):
+            return device
+
+    return _DeviceTensor._make_subclass(_DeviceTensor, torch.ones(2))
+
+
+def test_a_compiled_program_leaves_other_launches_to_tilelang(monkeypatch):
+    """A launch without a tensor or off CUDA runs through TileLang under the callee-allocated
+    ABI, and every host-mapped or NPU launch runs through TileLang regardless of ABI."""
+    from tileops._kernels import kernel_base
 
     adapter, calls = _allocating(monkeypatch, 1)
-    program = CompiledProgram(_Launching(adapter))
+    program = kernel_base.CompiledProgram(_Launching(adapter))
     assert program(3, 4) == "launched by TileLang"
     assert program(3, torch.ones(2)) == "launched by TileLang"
     with pytest.raises(ValueError, match="expected 2 inputs"):
         program(torch.ones(2))
-    mapped = object()
-    prim_func = SimpleNamespace(
-        attrs={HOST_MAPPED_PARAMS_ATTR: [0]},
-        params=[mapped],
-        buffer_map={mapped: SimpleNamespace(scope=lambda: "global")},
-    )
-    adapter, _ = _allocating(monkeypatch, 1, prim_func)
-    program = CompiledProgram(_Launching(adapter))
-    assert program.adapter is None and program(3, 4) == "launched by TileLang"
     assert calls == []
 
+    modes = ("callee-allocated", "in-place", "single-output", "multi-output")
+    prim_func = _host_mapped_prim_func()
+    for mode in modes:
+        adapter, mode_calls = _program_for_mode(monkeypatch, mode, prim_func)
+        program = kernel_base.CompiledProgram(_Launching(adapter))
+        assert program.adapter is None, mode
+        assert program(3, torch.ones(2)) == "launched by TileLang", mode
+        assert mode_calls == []
 
-def test_a_program_allocating_its_outputs_leaves_a_launch_off_the_current_device_to_tilelang(
+    npu = SimpleNamespace(type="npu", index=0)
+    npu_tensor = _tensor_on_device(npu)
+    for mode in modes:
+        adapter, mode_calls = _program_for_mode(monkeypatch, mode)
+        program = kernel_base.CompiledProgram(_Launching(adapter))
+        assert program(3, npu_tensor) == "launched by TileLang", mode
+        assert mode_calls == []
+
+    monkeypatch.setattr(kernel_base, "current_device", lambda: npu)
+    adapter, mode_calls = _caller_allocated(monkeypatch, 1)
+    program = kernel_base.CompiledProgram(_Launching(adapter))
+    assert program(3, 4) == "launched by TileLang"
+    assert mode_calls == []
+
+
+def test_a_compiled_program_leaves_a_launch_off_the_current_device_to_tilelang(
     monkeypatch, two_devices
 ):
-    """A launch whose first tensor is on another device than the current one runs through
-    TileLang, which switches to the tensor's device."""
+    """A launch whose first tensor is on another CUDA device than the current one runs through
+    TileLang, which switches to the tensor's device and restores the current one."""
+    from tileops._kernels.kernel_base import CompiledProgram
+    from workloads.device import run_device_is_cuda
+
+    if not run_device_is_cuda():
+        pytest.skip("off-device CUDA switching runs on CUDA devices only")
+    for mode in ("callee-allocated", "in-place", "single-output", "multi-output"):
+        adapter, calls = _program_for_mode(monkeypatch, mode)
+        program = CompiledProgram(_Launching(adapter))
+        with torch.accelerator.device_index(two_devices[0].index):
+            assert program(3, torch.ones(2, device=two_devices[1])) == "launched by TileLang", mode
+        assert calls == []
+
+
+def test_a_compiled_program_checks_current_cuda_device_for_every_launch_path(monkeypatch):
+    """Every ``CompiledProgram`` launch path falls back to TileLang when a CUDA input is off
+    the current device, and takes the direct executable path when the device matches."""
     from tileops._kernels.kernel_base import CompiledProgram
 
-    adapter, calls = _allocating(monkeypatch, 1)
-    program = CompiledProgram(_Launching(adapter))
-    with torch.accelerator.device_index(two_devices[0].index):
-        assert program(3, torch.ones(2, device=two_devices[1])) == "launched by TileLang"
-    assert calls == []
+    cuda_one = torch.device("cuda", 1)  # lint: device-literal allow: synthetic device without GPU
+    cuda_tensor = _tensor_on_device(cuda_one)
+    monkeypatch.setattr(torch._C, "_cuda_getDevice", lambda: 0, raising=False)
+    for mode in ("callee-allocated", "in-place", "single-output", "multi-output"):
+        adapter, calls = _program_for_mode(monkeypatch, mode)
+        program = CompiledProgram(_Launching(adapter))
+        assert program.adapter is adapter, mode
+        assert program(3, cuda_tensor) == "launched by TileLang", mode
+        assert calls == []
+
+    # Same-device match takes the direct path without allocating device memory for in-place
+    # and callee-allocated launches.
+    monkeypatch.setattr(torch._C, "_cuda_getDevice", lambda: 1, raising=False)
+    for mode in ("in-place", "callee-allocated"):
+        adapter, calls = _program_for_mode(monkeypatch, mode)
+        jit = _Launching(adapter)
+        program = CompiledProgram(jit)
+        if mode == "callee-allocated":
+            # A fake CUDA tensor cannot be passed to ``torch.full_like`` on a CPU build;
+            # return a CPU stand-in to check that ``executable`` itself ran.
+            def fake_exec(scalar, tensor, anchor, _calls=calls):
+                _calls.append((scalar, tensor, anchor))
+                return torch.zeros(2)
+
+            adapter.executable = fake_exec
+        program(3, cuda_tensor)
+        assert jit.launched == [] and len(calls) == 1, mode
 
 
-def test_a_compiled_program_sizes_a_dynamic_output_from_the_input_binding_it():
+@pytest.mark.cuda_only("cuda-kernel")
+def test_a_caller_allocated_program_runs_direct_on_current_cuda_device_and_defers_off_device(
+    monkeypatch,
+):
+    """Caller-allocated and ``out_idx=[]`` programs launch ``executable`` directly on the
+    current CUDA device, and defer to TileLang when the current device differs."""
+    from tileops._kernels.kernel_base import CompiledProgram
+
+    x = torch.ones(2, device="cuda")
+    for mode in ("in-place", "single-output", "multi-output"):
+        adapter, calls = _program_for_mode(monkeypatch, mode)
+        jit = _Launching(adapter)
+        program = CompiledProgram(jit)
+        result = program(3, x)
+        assert jit.launched == [] and len(calls) == 1, mode
+        if mode == "in-place":
+            assert result == []
+        elif mode == "single-output":
+            assert (
+                isinstance(result, torch.Tensor)
+                and result.device == x.device
+                and result[0].item() == 0.0
+            )
+        else:
+            assert (
+                isinstance(result, list)
+                and all(t.device == x.device for t in result)
+                and [t[0].item() for t in result] == [0.0, 1.0]
+            )
+
+        with monkeypatch.context() as patched:
+            patched.setattr(torch._C, "_cuda_getDevice", lambda: x.device.index + 1)
+            assert program(3, x) == "launched by TileLang", mode
+            assert len(calls) == 1, mode
+
+
+def test_a_compiled_program_sizes_a_dynamic_output_from_the_input_binding_it(monkeypatch):
     """An output extent a dynamic symbol names is the input extent that binds the symbol, read
     on each launch."""
-    from tilelang.jit.adapter.tvm_ffi import TVMFFIKernelAdapter
-
     from tileops._kernels.kernel_base import CompiledProgram
 
-    adapter = object.__new__(TVMFFIKernelAdapter)
-    vars(adapter).update(
+    adapter = _tvm_ffi_adapter(
+        monkeypatch,
         result_idx=[1],
         params=[_param(["rows", 2])] * 2,
         executable=lambda x, y: y.copy_(x * 2),
@@ -371,13 +511,11 @@ def test_a_compiled_program_sizes_a_dynamic_output_from_the_input_binding_it():
 def test_a_compiled_program_with_no_tensor_inputs_uses_current_device(monkeypatch):
     """A launch without tensor inputs allocates every output, static or sized by a scalar, on
     ``current_device()``, and on the CPU without an accelerator."""
-    from tilelang.jit.adapter.tvm_ffi import TVMFFIKernelAdapter
-
     from tileops._kernels import kernel_base
 
     def program(*shapes):
-        adapter = object.__new__(TVMFFIKernelAdapter)
-        vars(adapter).update(
+        adapter = _tvm_ffi_adapter(
+            monkeypatch,
             result_idx=list(range(1, 1 + len(shapes))),
             params=[None, *map(_param, shapes)],
             executable=lambda rows, *outputs: [t.fill_(rows) for t in outputs],
