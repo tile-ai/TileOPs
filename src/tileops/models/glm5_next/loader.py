@@ -19,6 +19,7 @@ from tileops.models.glm5_next.layers import (
     SwiGLU,
 )
 from tileops.models.glm5_next.vision import VisionEncoder
+from tileops.quantization import FP8QuantPerBlockFwdOp
 
 if TYPE_CHECKING:
     from tileops.models.glm5_next.model import Glm5NextForCausalLM, Glm5NextForConditionalGeneration
@@ -158,8 +159,13 @@ def _fill_blocks(layer: DecoderLayer | MTPLayer, t: dict[str, torch.Tensor]) -> 
     mixer = layer.mixer
     a = "self_attn."
     if isinstance(mixer, KimiDeltaAttention):
-        mixer.in_proj = torch.cat(
+        in_proj = torch.cat(
             [t.pop(f"{a}{p}_proj.weight") for p in ("q", "k", "v", "f_a", "g_a", "b")]
+        )
+        # The checkpoint keeps it bfloat16. Quantized as its FP8 projections are, the rows
+        # past the last multiple of 128 share a partial scale block, which gemm_fp8 reads.
+        mixer.in_proj = (
+            FP8Linear(*FP8QuantPerBlockFwdOp()(in_proj)) if mixer.fp8_in_proj else in_proj
         )
         mixer.conv_weight = (
             torch.cat([t.pop(f"{a}{p}_conv1d.weight") for p in ("q", "k", "v")]).squeeze(1).float()

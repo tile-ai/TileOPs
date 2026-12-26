@@ -353,7 +353,8 @@ def _state(tensors: dict[str, torch.Tensor], config, dtype: torch.dtype) -> dict
     """``Glm5NextTextModel``'s state dict and the LM head's weight from the checkpoint's
     tensors: conv1d weights concatenated, experts stacked. FP8 weights are dequantized to
     float32 and stay so, as a block-scaled FP8 GEMM computes with them, and so do the
-    parameters the model computes with in float32; the others take ``dtype``."""
+    parameters the model computes with in float32; the others take ``dtype``. Also returns
+    the FP8 projections' names, as stored and as the model's modules."""
     # Checkpoint names to the names of ``Glm5NextTextModel``'s parameters, as transformers'
     # ``conversion_mapping`` renames them for ``glm5_next``.
     renames = (
@@ -376,7 +377,7 @@ def _state(tensors: dict[str, torch.Tensor], config, dtype: torch.dtype) -> dict
             continue
         base = name.removesuffix(".weight")
         weights[name] = dequant_blocks(x, tensors[base + ".weight_scale_inv"]) if base in fp8 else x
-    state = {}
+    state, renamed = {}, set()
     for i in range(config.num_hidden_layers):
         p = f"layers.{i}."
         if config.layer_types[i] == "linear_attention":
@@ -394,8 +395,10 @@ def _state(tensors: dict[str, torch.Tensor], config, dtype: torch.dtype) -> dict
         quantized = name.removesuffix(".weight") in fp8
         for old, new in renames:
             name = name.replace(old, new)
+        if quantized:
+            renamed.add(name.removesuffix(".weight"))
         state[name] = x.float() if quantized or name.endswith(float32) else x.to(dtype)
-    return state, fp8
+    return state, fp8 | renamed
 
 
 def _quantized_gate(apply_gate, experts, dtype: torch.dtype, gate_up: torch.Tensor):
@@ -406,7 +409,7 @@ def _quantized_gate(apply_gate, experts, dtype: torch.dtype, gate_up: torch.Tens
 
 
 def _quantize_activations(model, fp8: set[str], dtype: torch.dtype) -> None:
-    """Run each FP8 projection of ``model`` (named as in the checkpoint) as a block-scaled FP8
+    """Run each FP8 projection of ``model`` (named as its module) as a block-scaled FP8
     GEMM does in a model of ``dtype``: its input quantized as DeepGEMM quantizes it, the
     product in float32 with the float32 weight, the output rounded to ``dtype``; the routed
     experts' gate-up and down projections included."""
@@ -430,10 +433,18 @@ def _quantize_activations(model, fp8: set[str], dtype: torch.dtype) -> None:
             )
 
 
-def reference_model(path: str | Path, dtype: torch.dtype, device: torch.device | str):
+def reference_model(
+    path: str | Path,
+    dtype: torch.dtype,
+    device: torch.device | str,
+    *,
+    fp8_kda_in_proj: bool = False,
+):
     """HF's ``Glm5NextTextModel`` with eager attention and its LM head, holding the text
     decoder of the GLM-5.3-Flash checkpoint at ``path`` in ``dtype`` on ``device``; its FP8
-    projections run as block-scaled FP8 GEMMs do. Returns ``(model, lm_head)``."""
+    projections run as block-scaled FP8 GEMMs do. With ``fp8_kda_in_proj``, so do the KDA
+    layers' q, k, v, f_a, g_a and b projections, which the checkpoint keeps bfloat16, their
+    weights quantized per 128 x 128 block first. Returns ``(model, lm_head)``."""
     from transformers.models.glm5_next.configuration_glm5_next import Glm5NextTextConfig
     from transformers.models.glm5_next.modeling_glm5_next import Glm5NextTextModel
 
@@ -443,11 +454,27 @@ def reference_model(path: str | Path, dtype: torch.dtype, device: torch.device |
     with torch.device("meta"):
         model = Glm5NextTextModel(config)
         lm_head = torch.nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-    state, fp8 = _state(_read(path, device), config, dtype)
+    tensors = _read(path, device)
+    if fp8_kda_in_proj:
+        _quantize_kda_in_proj(tensors)
+    state, fp8 = _state(tensors, config, dtype)
     lm_head.load_state_dict({"weight": state.pop("lm_head.weight")}, assign=True)
     model.load_state_dict(state, strict=True, assign=True)
     _quantize_activations(model, fp8, dtype)
     return model.eval(), lm_head.eval()
+
+
+def _quantize_kda_in_proj(tensors: dict[str, torch.Tensor]) -> None:
+    """Replace the KDA input projections' weights in ``tensors`` by their FP8 codes and 128 x 128
+    block scales, as the checkpoint stores its FP8 projections. Where each projection before
+    ``b_proj`` holds whole 128-row blocks, as GLM-5.3-Flash's do, these are the blocks of
+    ``Glm5NextForCausalLM(fp8_kda_in_proj=True)``'s stacked weight."""
+    from workloads.quantization.quantize import fp8_quant_per_block
+
+    projections = tuple(f"self_attn.{p}_proj.weight" for p in ("q", "k", "v", "f_a", "g_a", "b"))
+    for name in [n for n in tensors if n.endswith(projections)]:
+        codes, scale = fp8_quant_per_block(tensors[name])
+        tensors[name], tensors[name.removesuffix("weight") + "weight_scale_inv"] = codes, scale
 
 
 def vision_reference_model(path: str | Path, dtype: torch.dtype, device: torch.device | str):

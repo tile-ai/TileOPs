@@ -128,10 +128,12 @@ class KimiDeltaAttention:
     """KDA token mixer with its causal-conv and float32 recurrent states, advanced in place.
 
     ``in_proj`` stacks the rows of HF's ``q_proj``, ``k_proj``, ``v_proj``, ``f_a_proj``,
-    ``g_a_proj`` and ``b_proj``, which read the same input. ``conv_weight`` is the q, k and v
-    filters, float32. The forget gate's low-rank output is the raw gate the KDA op bounds by
-    ``lower_bound * sigmoid(exp(A_log) * (g + dt_bias))``. ``norm`` is HF's per-head output
-    norm weight repeated over the heads: the norm runs head by head over a token's row.
+    ``g_a_proj`` and ``b_proj``, which read the same input: a bfloat16 weight, as the checkpoint
+    holds it, or with ``fp8_in_proj`` an :class:`FP8Linear` the loader quantizes it to.
+    ``conv_weight`` is the q, k and v filters, float32. The forget gate's low-rank output is
+    the raw gate the KDA op bounds by ``lower_bound * sigmoid(exp(A_log) * (g + dt_bias))``.
+    ``norm`` is HF's per-head output norm weight repeated over the heads: the norm runs head by
+    head over a token's row.
 
     With ``drafts`` above 1, an incremental call of up to ``drafts`` tokens leaves the state
     after each of its tokens in its own slot of ``state`` and keeps their convolution history
@@ -140,11 +142,18 @@ class KimiDeltaAttention:
     accepted state to.
     """
 
-    def __init__(self, cfg: Glm5NextConfig, device: torch.device, drafts: int = 1) -> None:
+    def __init__(
+        self,
+        cfg: Glm5NextConfig,
+        device: torch.device,
+        drafts: int = 1,
+        fp8_in_proj: bool = False,
+    ) -> None:
         self.heads = cfg.linear_num_heads
         self.head_dim = cfg.linear_head_dim
         self.dim = self.heads * self.head_dim
-        self.in_proj: torch.Tensor
+        self.fp8_in_proj = fp8_in_proj
+        self.in_proj: torch.Tensor | FP8Linear
         self.conv_weight: torch.Tensor
         self.f_b_proj: torch.Tensor
         self.g_b_proj: torch.Tensor
@@ -178,7 +187,10 @@ class KimiDeltaAttention:
     def __call__(self, ops: ModelOps, x: torch.Tensor, step: Step) -> torch.Tensor:
         tokens = x.shape[0]
         h, d, k = self.heads, self.dim, self.head_dim
-        proj = ops.gemm(x, self.in_proj)
+        if isinstance(self.in_proj, FP8Linear):
+            proj = self.in_proj(ops, x)
+        else:
+            proj = ops.gemm(x, self.in_proj)
         mixed, f_a, g_a, b = proj.split([3 * d, k, k, h], dim=-1)
         side = ops.side
         side.fork(step.decode or step.incremental)
@@ -515,8 +527,10 @@ class DecoderLayer:
         max_seq_len: int,
         device: torch.device,
         drafts: int = 1,
+        fp8_kda_in_proj: bool = False,
     ) -> None:
-        """A KDA mixer keeps a state slot for each of ``drafts`` tokens of a call."""
+        """A KDA mixer keeps a state slot for each of ``drafts`` tokens of a call, and runs
+        its input projection in FP8 with ``fp8_kda_in_proj``."""
         self.layer_id = layer_id
         self.input_norm: torch.Tensor
         self.post_norm: torch.Tensor
@@ -524,7 +538,7 @@ class DecoderLayer:
         self.hc_ffn: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
         if cfg.layer_types[layer_id] == LINEAR_ATTENTION:
             self.mixer: KimiDeltaAttention | SparseAttention = KimiDeltaAttention(
-                cfg, device, drafts
+                cfg, device, drafts, fp8_kda_in_proj
             )
         else:
             self.mixer = SparseAttention(cfg, max_seq_len, device)
