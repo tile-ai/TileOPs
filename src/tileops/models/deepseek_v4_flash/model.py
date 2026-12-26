@@ -7,6 +7,7 @@ from typing import Any
 import torch
 
 from tileops.models._causal_lm import CausalLM
+from tileops.models.deepseek_v4_flash.cache import RequestCache
 from tileops.models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from tileops.models.deepseek_v4_flash.layers import Block, MTPBlock, Step
 from tileops.models.deepseek_v4_flash.loader import load_weights
@@ -27,6 +28,8 @@ class DeepseekV4FlashForCausalLM(CausalLM):
     hc_mult, dim]`` bfloat16, which :meth:`draft` reads. The MTP layer runs a request's
     positions as the decoder does: a draft at ``start_pos`` 0 the prefill's first positions, a
     later draft those of a decode step.
+
+    The model runs its request in the one slot of its own :class:`RequestCache`.
     """
 
     _config_type = DeepseekV4FlashConfig
@@ -47,8 +50,10 @@ class DeepseekV4FlashForCausalLM(CausalLM):
             )
         max_seq_len = self.max_seq_len
         self._ops = ModelOps(config, self.device)
-        self._layers = [Block(config, i, max_seq_len, self.device) for i in range(config.n_layers)]
-        self._mtp = MTPBlock(config, max_seq_len, self.device) if mtp else None
+        self._layers = [Block(config, i, self.device) for i in range(config.n_layers)]
+        self._mtp = MTPBlock(config, self.device) if mtp else None
+        cache = RequestCache(config, 1, max_seq_len, self.device, mtp=mtp)
+        self._states = cache.states(cache.allocate())
         blocks = self._layers + ([self._mtp.block] if self._mtp is not None else [])
         self._ratios = tuple(sorted({layer.attn.ratio for layer in self._layers} - {0}))
         self._indexed_ratios = tuple(r for r in self._ratios if config.indexed(r))
@@ -82,8 +87,8 @@ class DeepseekV4FlashForCausalLM(CausalLM):
 
     def _run(self, ids: torch.Tensor, step: Step) -> torch.Tensor:
         h = self._streams(ids)
-        for layer in self._layers:
-            h = layer(self._ops, h, ids, step)
+        for layer, state in zip(self._layers, self._states, strict=False):
+            h = layer(self._ops, h, ids, step, state)
         h = self._ops.hc_post(*h)
         if self._mtp is not None:
             self._keep_hidden(h[0])
@@ -98,7 +103,8 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         leading rows of ``_step_hidden``."""
         ops = self._ops
         rows = self._step_hidden[: ids.shape[1]] if rows is None else rows
-        h = self._mtp(ops, ops.embedding(ids[0], self._embed), rows.unsqueeze(0), ids, step)
+        embeds = ops.embedding(ids[0], self._embed)
+        h = self._mtp(ops, embeds, rows.unsqueeze(0), ids, step, self._states[-1])
         return self._logits(h, self._mtp)
 
     def _phase(self, step: Step) -> tuple[int | bool | None, ...]:

@@ -21,6 +21,7 @@ from tests.models.conftest import (
 )
 from tileops.models._loader import read_checkpoint
 from tileops.models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
+from tileops.models.deepseek_v4_flash.cache import RequestCache
 from tileops.models.deepseek_v4_flash.layers import Step
 from tileops.models.deepseek_v4_flash.loader import load_outside
 from tileops.models.deepseek_v4_flash.ops import RoPETable
@@ -181,8 +182,10 @@ def test_from_pretrained_refuses_an_mtp_layer_it_cannot_fill(tmp_path, mtp_tenso
         DeepseekV4FlashForCausalLM.from_pretrained(tmp_path, device=run_device(), mtp=True)
 
 
-def _check_decode_state(block, official_block, positions: int, fp8_tol: float = 1e-2) -> None:
-    """Assert a TileOPs layer's decoding state matches the official block's after both took the
+def _check_decode_state(
+    block, state, official_block, positions: int, fp8_tol: float = 1e-2
+) -> None:
+    """Assert a TileOPs layer's decoding ``state`` matches the official block's after both took the
     same inputs over ``positions`` tokens; entries are compared once a window has closed.
 
     The bounds admit FP8 and FP4 codes flipped by bfloat16 rounding of the inputs, ``fp8_tol``
@@ -192,16 +195,16 @@ def _check_decode_state(block, official_block, positions: int, fp8_tol: float = 
     fp4_tol = 2e-2
     attn, official = block.attn, official_block.attn
     ring = slice(0, attn.window)
-    pairs = [("window ring", attn.kv_cache[:, ring], official.kv_cache[:, ring], fp8_tol)]
+    pairs = [("window ring", state.kv[:, ring], official.kv_cache[:, ring], fp8_tol)]
     if attn.ratio and positions >= attn.ratio:
         n = positions // attn.ratio
-        actual = attn.kv_cache[:, attn.window + 1 : attn.window + 1 + n]
+        actual = state.kv[:, attn.window + 1 : attn.window + 1 + n]
         pairs.append(
             ("entries", actual, official.kv_cache[:, attn.window : attn.window + n], fp8_tol)
         )
     if attn.indexer is not None and positions >= attn.indexer.ratio:
         n = positions // attn.indexer.ratio
-        actual = attn.indexer.cache[:, :n, 0].float() * attn.indexer.cache_scale[:, :n]
+        actual = state.index.codes[:, :n, 0].float() * state.index.scales[:, :n]
         expected = official.indexer.kv_cache[:, :n]
         pairs.append(("indexer entries", actual, expected, fp4_tol))
     for name, actual, expected, tol in pairs:
@@ -273,8 +276,8 @@ def test_layers_and_logits_match_the_official_model(checkpoint, prompt_len, deco
                 indexer = layer.attn.indexer
                 layer.attn.indexer = Recorded(
                     indexer,
-                    lambda idx, ops, rope, q, weights, step, ratio=indexer.ratio: selections.append(
-                        (idx, step.start_pos, step.offset, ratio)
+                    lambda idx, *call, ratio=indexer.ratio: selections.append(
+                        (idx, call[4].start_pos, call[4].offset, ratio)
                     ),
                 )
         with torch.inference_mode():
@@ -290,15 +293,19 @@ def test_layers_and_logits_match_the_official_model(checkpoint, prompt_len, deco
                     for i, h_in, h_out in trace:
                         actual, expected, rnd = layers[i]
                         layer = mine_tf._layers[i]
-                        out = layer(mine_tf._ops, h_in.contiguous(), tokens, step)
+                        out = layer(
+                            mine_tf._ops, h_in.contiguous(), tokens, step, mine_tf._states[i]
+                        )
                         actual.append(mine_tf._ops.hc_post(*out))
                         expected.append(h_out)
                         rnd.append(rounded_tf.layers[i](h_in.clone(), pos, tokens))
                 for i, outs in layers.items():
                     check_within_rounding(*outs, f"{phase} layer {i} outputs")
                 check_within_rounding(*logits, f"{phase} logits")
-            for layer, official in zip(mine_tf._layers, ref.layers, strict=True):
-                _check_decode_state(layer, official, prompt_len + decode_steps)
+            for layer, state, official in zip(
+                mine_tf._layers, mine_tf._states, ref.layers, strict=True
+            ):
+                _check_decode_state(layer, state, official, prompt_len + decode_steps)
     top_k = _SMALL["index_topk"]
     assert len(selections) == 1 + decode_steps
     for indices, start_pos, offset, ratio in selections:
@@ -419,7 +426,7 @@ def test_mtp_drafts_match_the_official_mtp_block(checkpoint, prompt_len, decode_
         check_within_rounding(*kept, "kept last-layer streams")
         check_within_rounding(*hidden, "MTP output streams")
         check_within_rounding(*drafts, "draft logits")
-        _check_decode_state(mine._mtp.block, refs[0].mtp[0], end, 3e-2)
+        _check_decode_state(mine._mtp.block, mine._states[-1], refs[0].mtp[0], end, 3e-2)
 
 
 @pytest.mark.sm90
@@ -441,13 +448,13 @@ def test_a_call_after_position_0_runs_up_to_two_tokens(checkpoint):
     mine(ids[:, 5:7], 5)
 
 
-def _check_same_caches(layers: list, refs: list) -> None:
-    """Assert ``layers`` hold the KV and indexer caches of ``refs`` bitwise."""
-    for i, (mine, ref) in enumerate(zip(layers, refs, strict=True)):
-        assert torch.equal(mine.attn.kv_cache, ref.attn.kv_cache), f"layer {i} KV cache"
-        if ref.attn.indexer is not None:
-            for name in ("cache", "cache_scale"):
-                state = getattr(mine.attn.indexer, name), getattr(ref.attn.indexer, name)
+def _check_same_caches(states: list, refs: list) -> None:
+    """Assert the layers' ``states`` hold the KV and indexer caches of ``refs`` bitwise."""
+    for i, (mine, ref) in enumerate(zip(states, refs, strict=True)):
+        assert torch.equal(mine.kv, ref.kv), f"layer {i} KV cache"
+        if ref.index is not None:
+            for name in ("codes", "scales"):
+                state = getattr(mine.index, name), getattr(ref.index, name)
                 assert torch.equal(*state), f"layer {i} indexer {name}"
 
 
@@ -488,7 +495,7 @@ def test_decode_replays_the_eager_step_bitwise_in_every_phase(
             logits[pos] = eager(tokens, pos), graph(tokens, pos)
         for pos, (expected, actual) in logits.items():
             assert torch.equal(actual, expected), f"request of {prompt_len}, position {pos}"
-        _check_same_caches(graph._layers, eager._layers)
+        _check_same_caches(graph._states, eager._states)
     decode_steps = sum(end - prompt_len for prompt_len, end in requests)
     assert graph_calls == {"capture_end": 4, "replay": decode_steps - 4}
 
@@ -592,7 +599,7 @@ def test_verify_gives_the_official_logits_at_the_accepted_tokens(checkpoint):
                     out.append(
                         torch.cat([ref(tokens[:, i : i + 1], start + i) for i in range(kept)])
                     )
-            _check_decode_state(mine._layers[0], refs[0].layers[0], start + kept)
+            _check_decode_state(mine._layers[0], mine._states[0], refs[0].layers[0], start + kept)
     check_within_rounding(*logits, "logits of the accepted tokens")
 
 
@@ -648,7 +655,7 @@ def test_verify_replays_the_eager_call_bitwise(checkpoint, graph_calls, monkeypa
             )
             phases += [("call", n, *closing, start + n >= 4), ("draft", kept)]
     for model in (graph, other):
-        _check_same_caches(model._layers + [model._mtp.block], eager._layers + [eager._mtp.block])
+        _check_same_caches(model._states, eager._states)
     assert graph_calls == {
         "capture_end": len(set(phases)),
         "replay": len(phases) - len(set(phases)),
@@ -721,6 +728,82 @@ def test_a_request_after_another_matches_a_fresh_model(checkpoint):
     check_request_after_another(
         used, fresh, (ids[:1], [257, 1]), (ids[1:, :131], [127, 1, 1, 1]), draft=True
     )
+
+
+def test_the_request_cache_gives_a_slot_to_one_request_at_a_time():
+    """Slots are taken lowest first, each by one request until it is freed; an allocation with
+    none free, freeing a slot no request holds and reading the state of one are refused. A
+    slot's tensors keep their addresses from one request to the next."""
+    cache = RequestCache(
+        DeepseekV4FlashConfig.from_hf(_SMALL), 3, 64, torch.device(run_device()), mtp=True
+    )
+    assert [cache.allocate() for _ in range(3)] == [0, 1, 2]
+    with pytest.raises(RuntimeError, match="all 3 slots"):
+        cache.allocate()
+    before = [t.data_ptr() for t in _tensors(cache.states(1))]
+    cache.free(1)
+    for refused in (cache.free, cache.states):
+        for slot in (1, 3, -1):
+            with pytest.raises(ValueError, match=f"slot {slot} holds no request"):
+                refused(slot)
+    assert cache.allocate() == 1
+    assert [t.data_ptr() for t in _tensors(cache.states(1))] == before
+
+
+def _tensors(state) -> list[torch.Tensor]:
+    """The tensors of a layer's state, or of a list of them, viewed as bytes."""
+    if state is None:
+        return []
+    if isinstance(state, torch.Tensor):
+        return [state.view(torch.uint8)]
+    return [t for part in state for t in _tensors(part)]
+
+
+@pytest.mark.sm90
+@pytest.mark.parametrize("cuda_graph", [False, True], ids=["eager", "graph"])
+@pytest.mark.parametrize(
+    ("prompt_len", "calls"),
+    [
+        pytest.param(1, "drrarraada", id="short-prompt"),
+        pytest.param(120, "aaarrarada", id="long-prompt"),
+    ],
+)
+def test_a_request_in_a_dirty_slot_matches_a_fresh_model(checkpoint, prompt_len, calls, cuda_graph):
+    """A request run in the middle slot of a three-slot cache whose every byte is 0x7F, FP8 NaN
+    codes and floats near the largest finite, returns, call by call, the logits and drafts a
+    fresh model returns for it, bitwise, and leaves the other slots' state unchanged. The short
+    request starts before any window has closed; the long one closes a window of 128 tokens and
+    turns the window ring."""
+    path, _ = checkpoint
+    config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
+    mine, fresh = (
+        DeepseekV4FlashForCausalLM(
+            config, device=run_device(), max_seq_len=264, cuda_graph=cuda_graph, mtp=True
+        )
+        for _ in range(2)
+    )
+    for model in (mine, fresh):
+        model.load_weights(read_checkpoint(path))
+    cache = RequestCache(config, 3, 264, mine.device, mtp=True)
+    for t in _tensors(cache.layers):
+        t.fill_(0x7F)
+    others = [t[[0, 2]].clone() for t in _tensors(cache.layers)]
+    cache.allocate()
+    mine._states = cache.states(cache.allocate())
+    g = torch.Generator().manual_seed(8)
+    ids = torch.randint(0, _SMALL["vocab_size"], (1, 264), generator=g).to(run_device())
+    for tokens, start, kept in [
+        (ids[:, :prompt_len], 0, prompt_len),
+        *_verified_calls(ids, prompt_len, calls),
+    ]:
+        after = ids[:, start + 1 : start + kept + 1]
+        run = verified if start else lambda model, tokens, start: model(tokens, start)
+        logits, expected = (run(model, tokens, start) for model in (mine, fresh))
+        assert torch.equal(logits, expected), f"call at position {start}"
+        drafts = [model.draft(after, start) for model in (mine, fresh)]
+        assert torch.equal(*drafts), f"draft after the call at {start}"
+    for t, before in zip(_tensors(cache.layers), others, strict=True):
+        assert torch.equal(t[[0, 2]], before)
 
 
 def test_the_throughput_run_samples_the_first_layer_of_each_kind():

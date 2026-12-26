@@ -1,0 +1,145 @@
+"""The decoding state of DeepSeek-V4-Flash requests, one slot a request in every layer."""
+
+from __future__ import annotations
+
+from typing import Any, NamedTuple
+
+import torch
+
+from tileops.models.deepseek_v4_flash.config import DeepseekV4FlashConfig
+
+__all__ = ["IndexState", "LayerState", "PoolState", "RequestCache", "index_rows"]
+
+
+def _at(state: Any, slot: int) -> Any:
+    """The one-slot view of ``slot`` of a state, or of a tensor or None in one."""
+    if state is None:
+        return None
+    if isinstance(state, torch.Tensor):
+        return state[slot : slot + 1]
+    return type(state)(*(_at(part, slot) for part in state))
+
+
+def index_rows(entries: int) -> int:
+    """``entries`` rounded up to a multiple of four, the key counts
+    ``FP8LightningIndexerFwdOp``'s warp-specialized kernel takes."""
+    return -(-entries // 4) * 4
+
+
+class PoolState(NamedTuple):
+    """A compressor's rings, float32 ``[slots, C * ratio, C * head_dim]``, as
+    ``GatedPoolCompressFwdOp`` reads and writes them: ``C`` is 2 where windows overlap, else 1."""
+
+    kv_state: torch.Tensor
+    score_state: torch.Tensor
+
+    @classmethod
+    def zeros(
+        cls, cfg: DeepseekV4FlashConfig, ratio: int, head_dim: int, slots: int, device: torch.device
+    ) -> PoolState:
+        """The rings of a compressor of ``ratio`` with entries ``head_dim`` wide."""
+        windows = 2 if cfg.indexed(ratio) else 1
+        shape = (slots, windows * ratio, windows * head_dim)
+        return cls(*(torch.zeros(shape, dtype=torch.float32, device=device) for _ in range(2)))
+
+
+class IndexState(NamedTuple):
+    """An indexer's compressed entries and its compressor's rings.
+
+    ``codes`` holds the entries as FP8 e4m3 rows, ``[slots, rows, 1, index_head_dim]``, and
+    ``scales`` their power-of-two float32 scales, ``[slots, rows, 1]``, ``rows`` a multiple of
+    four: one slot is the key batch ``FP8LightningIndexerFwdOp`` reads, and the slots lie end to
+    end, so all of them are one key axis of ``slots * rows``.
+    """
+
+    codes: torch.Tensor
+    scales: torch.Tensor
+    pool: PoolState
+
+
+class LayerState(NamedTuple):
+    """One layer's decoding state, which its calls advance in place.
+
+    ``kv`` holds bfloat16 KV rows, ``[slots, window_size + 1 + entries, head_dim]``: the window
+    ring, one spare row and the compressed entries. A slot is one batch row of
+    ``DSADenseFwdOp``'s keys or one page of ``DSAPagedFwdOp``'s cache. ``pool`` holds the rings of
+    a compressed layer, ``index`` the indexer's state of an indexed one.
+    """
+
+    kv: torch.Tensor
+    pool: PoolState | None
+    index: IndexState | None
+
+    @classmethod
+    def zeros(
+        cls,
+        cfg: DeepseekV4FlashConfig,
+        ratio: int,
+        slots: int,
+        max_seq_len: int,
+        device: torch.device,
+    ) -> LayerState:
+        """The state of a layer of compression ``ratio``."""
+        entries = max_seq_len // ratio if ratio else 0
+        shape = (slots, cfg.window_size + 1 + entries, cfg.head_dim)
+        kv = torch.zeros(shape, dtype=torch.bfloat16, device=device)
+        pool = PoolState.zeros(cfg, ratio, cfg.head_dim, slots, device) if ratio else None
+        if not cfg.indexed(ratio):
+            return cls(kv, pool, None)
+        shape = (slots, index_rows(entries), 1)
+        index = IndexState(
+            torch.zeros(*shape, cfg.index_head_dim, dtype=torch.float8_e4m3fn, device=device),
+            torch.zeros(shape, dtype=torch.float32, device=device),
+            PoolState.zeros(cfg, ratio, cfg.index_head_dim, slots, device),
+        )
+        return cls(kv, pool, index)
+
+
+class RequestCache:
+    """The decoding state of up to ``slots`` requests of up to ``max_seq_len`` tokens.
+
+    ``layers`` holds each decoder layer's state, then the MTP layer's with ``mtp``. The tensors
+    are allocated once, so a CUDA graph may capture their addresses. A request holds a slot from
+    ``allocate`` to ``free``; neither clears it, as no row an earlier request left in a slot
+    reaches the outputs of one starting at position 0.
+    """
+
+    def __init__(
+        self,
+        cfg: DeepseekV4FlashConfig,
+        slots: int,
+        max_seq_len: int,
+        device: torch.device,
+        *,
+        mtp: bool = False,
+    ) -> None:
+        self.layers = [
+            LayerState.zeros(cfg, ratio, slots, max_seq_len, device)
+            for ratio in cfg.compress_ratios[: cfg.n_layers + mtp]
+        ]
+        self.slots = slots
+        self._used: set[int] = set()
+
+    def allocate(self) -> int:
+        """Take the lowest free slot; raises ``RuntimeError`` when none is free."""
+        free = set(range(self.slots)) - self._used
+        if not free:
+            raise RuntimeError(f"all {self.slots} slots hold a request")
+        slot = min(free)
+        self._used.add(slot)
+        return slot
+
+    def free(self, slot: int) -> None:
+        """Give back ``slot``; raises ``ValueError`` unless a request holds it."""
+        self._check(slot)
+        self._used.remove(slot)
+
+    def states(self, slot: int) -> list[LayerState]:
+        """Each layer's one-slot view of ``slot``, for calls that run its request alone; raises
+        ``ValueError`` unless a request holds it."""
+        self._check(slot)
+        return [_at(layer, slot) for layer in self.layers]
+
+    def _check(self, slot: int) -> None:
+        if slot not in self._used:
+            raise ValueError(f"slot {slot} holds no request")
