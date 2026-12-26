@@ -8,6 +8,7 @@ from tileops._kernels.attention import (
     NSACompressedFwdVarlenTMAKernel,
     NSAFwdVarlenGatherKernel,
     NSAFwdVarlenKernel,
+    NSAFwdVarlenTiledKernel,
     NSAFwdVarlenTMAKernel,
     NSATopKVarlenKernel,
 )
@@ -136,7 +137,8 @@ class NSAVarlenFwdOp(Op):
     id does), selects nothing. The kernels compute in float32, flush subnormals to zero, and
     land the softmax weights in the input dtype before they multiply the values, as
     FlashAttention does: inputs whose QK products, scaled scores or value sums pass
-    float32's range are not supported.
+    float32's range are not supported. All rows of ``v`` must be finite, including
+    unselected rows, since tiled prefill multiplies masked values by zero.
     """
 
     contraction_dtype_from = "q"
@@ -145,6 +147,7 @@ class NSAVarlenFwdOp(Op):
         "nsa_fwd_varlen_kernel": NSAFwdVarlenKernel,
         "nsa_fwd_varlen_tma_kernel": NSAFwdVarlenTMAKernel,
         "nsa_fwd_varlen_gather_kernel": NSAFwdVarlenGatherKernel,
+        "nsa_fwd_varlen_tiled_kernel": NSAFwdVarlenTiledKernel,
     }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "nsa_fwd_varlen_kernel": NSAFwdInterface
@@ -241,6 +244,7 @@ class NSAVarlenFwdOp(Op):
                 is_causal=self.is_causal,
                 dtype=q.dtype,
                 separate_keys=cu_seqlens_k is not None,
+                key_rows=k.shape[0],
                 device=q.device,
             ),
         )(*tensors)
