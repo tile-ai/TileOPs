@@ -595,14 +595,21 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
 
     @property
     def autotune_configs(self) -> list[dict]:
-        """The default, in-flight and deepest rings."""
+        """The default, in-flight and deepest rings; without a GPU profile, where all three
+        are the deepest, also 8 and 16 stages where the deepest ring holds them."""
         configs = [
             _stream_config(
                 self.m, self.n, self.k, self.sm_count, self.block_scaled, self.hbm_rate, ring=ring
             )
             for ring in ("default", "in_flight", "deepest")
         ]
-        rings = sorted({config["num_stages"] for config in configs})
+        rings = {config["num_stages"] for config in configs}
+        if not self.hbm_rate:
+            # The depths a block-scaled stream runs at or near its fastest on, calibrated on
+            # SM90, which the default ring rounds to.
+            deepest = configs[2]["num_stages"]
+            rings |= {stages for stages in (8, 16) if stages <= deepest}
+        rings = sorted(rings)
         return [{"num_stages": stages, "ctas": configs[0]["ctas"]} for stages in rings]
 
     def _tuned_config(self, tuned: dict) -> dict:

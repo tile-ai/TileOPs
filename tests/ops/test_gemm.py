@@ -1666,7 +1666,8 @@ def test_gemm_fp8_bias_is_added_before_the_single_rounding(scale_mode: str) -> N
             id="pair-pt",
         ),
         # Per-tensor scales on every K slice of a split past a pair, reduced by a second kernel,
-        # tuned over the deepest ring and, on a device with a GPU profile, the in-flight one.
+        # tuned over the deepest ring and shallower ones: the in-flight ring on a device with a GPU
+        # profile, otherwise 8 and 16 stages.
         pytest.param(
             5,
             1280,
@@ -1720,35 +1721,75 @@ def test_gemm_fp8_short_call_streams_b_in_64_row_blocks(
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
-    "m, n, k, scale_mode, ring, candidates",
+    "m, n, k, scale_mode, ring, candidates, blind_candidates",
     [
-        # Rings are the H200's. The split smoke shape, K split in two: the deepest ring, all 12
-        # K steps a CTA streams, keeps too few bytes loading, and a block-scaled ring rounds it
-        # down to 8.
+        # Rings are the H200's; blind_candidates are the tuning rings without a GPU profile. The
+        # split smoke shape, K split in two: the deepest ring, all 12 K steps a CTA streams, keeps
+        # too few bytes loading, and a block-scaled ring rounds it down to 8.
         pytest.param(
-            12, 1003, 3072, "block128x128", 8, [8, 12], marks=pytest.mark.smoke, id="split"
+            12,
+            1003,
+            3072,
+            "block128x128",
+            8,
+            [8, 12],
+            [8, 12],
+            marks=pytest.mark.smoke,
+            id="split",
         ),
         # A whole-K stream: 15 in-flight stages across its 80 CTAs, rounded up to 16; tuning
         # also tries the 15 and the 24 stages the shared memory holds.
         pytest.param(
-            8, 10240, 5120, "block128x128", 16, [15, 16, 24], marks=pytest.mark.full, id="whole-k"
+            8,
+            10240,
+            5120,
+            "block128x128",
+            16,
+            [15, 16, 24],
+            [8, 16, 24],
+            marks=pytest.mark.full,
+            id="whole-k",
         ),
         # 12 in-flight stages across 96 CTAs, midway between 8 and 16: the tie rounds down.
         pytest.param(
-            8, 6144, 4096, "block128x128", 8, [8, 12, 24], marks=pytest.mark.full, id="tie"
+            8,
+            6144,
+            4096,
+            "block128x128",
+            8,
+            [8, 12, 24],
+            [8, 16, 24],
+            marks=pytest.mark.full,
+            id="tie",
         ),
         # 14 in-flight stages, but a CTA streams only 14 K steps: 16 is past the deepest ring,
         # so the ring rounds down to 8.
         pytest.param(
-            8, 1003, 3584, "block128x128", 8, [8, 14], marks=pytest.mark.full, id="past-deepest"
+            8,
+            1003,
+            3584,
+            "block128x128",
+            8,
+            [8, 14],
+            [8, 14],
+            marks=pytest.mark.full,
+            id="past-deepest",
         ),
         # Block scales over 6 K steps: a ring below 8 stages, all 6, not rounded.
         pytest.param(
-            12, 1003, 768, "block128x128", 6, [6], marks=pytest.mark.full, id="short-ring"
+            12, 1003, 768, "block128x128", 6, [6], [6], marks=pytest.mark.full, id="short-ring"
         ),
         # Per-tensor scales: 11 in-flight stages, not rounded.
         pytest.param(
-            16, 6144, 4096, "per_tensor", 11, [11, 22], marks=pytest.mark.full, id="per-tensor"
+            16,
+            6144,
+            4096,
+            "per_tensor",
+            11,
+            [11, 22],
+            [8, 16, 22],
+            marks=pytest.mark.full,
+            id="per-tensor",
         ),
         # A K split in four, whose reduce follows the stream: the deepest ring, 14 stages; tuning
         # also tries the 8 in-flight stages.
@@ -1759,19 +1800,26 @@ def test_gemm_fp8_short_call_streams_b_in_64_row_blocks(
             "block128x128",
             14,
             [8, 14],
+            [8, 14],
             marks=pytest.mark.full,
             id="split-past-a-pair",
         ),
     ],
 )
 def test_gemm_fp8_short_call_ring_depth(
-    m: int, n: int, k: int, scale_mode: str, ring: int, candidates: list[int]
+    m: int,
+    n: int,
+    k: int,
+    scale_mode: str,
+    ring: int,
+    candidates: list[int],
+    blind_candidates: list[int],
 ) -> None:
     """A few-row call streams b on the shallowest ring that keeps the HBM bandwidth times its
     loaded latency loading across the grid, under block scales rounded to the nearer power of
     two within the deepest ring from 8 stages up, a tie going down, or on the deepest one when
     K splits past a pair or the device has no GPU profile; tuning tries the default, in-flight
-    and deepest rings."""
+    and deepest rings, and without a profile also 8 and 16 stages within the deepest ring."""
     workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scale_mode)
     op = GEMMFP8FwdOp(target=BUILTIN)
     check(workload, op, *workload.gen_inputs())
@@ -1786,6 +1834,10 @@ def test_gemm_fp8_short_call_ring_depth(
         return
     (kernel,) = op.iter_kernels()
     assert isinstance(kernel, GEMMFP8SwapABKernel)
+    hbm_rate = kernel.hbm_rate
+    kernel.hbm_rate = 0.0
+    assert [c["num_stages"] for c in kernel.autotune_configs] == blind_candidates
+    kernel.hbm_rate = hbm_rate
     # The rings below are the H200 profile's; an H200 SKU without one keeps the deepest.
     if not kernel.hbm_rate:
         return
