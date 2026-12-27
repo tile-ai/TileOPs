@@ -1395,12 +1395,20 @@ class GEMMTemplate(Kernel):
         why = self.refusal_for(a, b)
         if why is not None:
             raise ValueError(f"{type(self).__name__}: {why}")
+        desc = self.describe(a, b, bias is not None)
         if bias is not None:
-            n = b.shape[-2] if GEMMTemplate._major_of(b, b.ndim - 1) is Major.K else b.shape[-1]
-            bias_shape = (self.num_groups, n)
+            if self.gemm_type in (
+                GEMMType.DENSE,
+                GEMMType.BATCHED,
+                GEMMType.K_GROUPED_CONTIGUOUS,
+            ):
+                raise ValueError(
+                    f"a bias is one row per group: only the M-grouped GEMMs take one, not "
+                    f"{self.gemm_type.value}"
+                )
+            bias_shape = (self.num_groups, desc.n)
             if tuple(bias.shape) != bias_shape or bias.dtype != b.dtype or not bias.is_contiguous():
                 raise ValueError(f"bias must be a contiguous {list(bias_shape)} {b.dtype}")
-        desc = self.describe(a, b, bias is not None)
         self._check_layout(desc, grouped_layout)
         a_phys = a if desc.major_a is Major.K else a.transpose(-2, -1)
         b_phys = b if desc.major_b is Major.K else b.transpose(-2, -1)

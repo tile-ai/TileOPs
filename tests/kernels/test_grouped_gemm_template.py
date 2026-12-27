@@ -6,6 +6,7 @@ Every numerical condition an op reaches runs through dispatch in ``tests/ops``.
 import dataclasses
 
 import pytest
+import torch
 
 from tileops._kernels.gemm.persistent.heuristics import (
     CONFIG_KEYS,
@@ -531,3 +532,94 @@ def test_spec_rejects_inconsistent_template_parameters():
     assert spec_from_config(_desc(4096, 2880, 2880, **tight), ping).num_math_warpgroups == 2
     with pytest.raises(ValueError, match="num_math_wgs=1"):
         spec_from_config(_desc(4096, 2880, 2880, **tight), {**ping, "num_math_wgs": 1})
+
+
+class _HostGEMMTemplate(GEMMTemplate):
+    """Host-side ``GEMMTemplate`` that records each resolved spec and launch arguments."""
+
+    devices = frozenset({"cpu"})
+    supported_archs = None
+
+    def __init__(self, *args, **kwargs):
+        self.launched = []
+        super().__init__(*args, sm_count=132, **kwargs)
+        self._build_device = torch.device("cpu")
+
+    def _compile(self, cfg, desc, a_strides, c_strides):
+        spec = self._spec_of(cfg, desc)
+
+        def run(*args):
+            self.launched.append((desc, spec, args))
+
+        return run
+
+
+@pytest.mark.smoke
+def test_forward_validates_bias_against_logical_n_for_k_and_mn_major_b():
+    """An M-grouped bias is ``[G, N]`` in ``b``'s logical width, whether ``b`` is K- or MN-major."""
+    groups, m, n, k = 2, 16, 64, 128
+    kernel = _HostGEMMTemplate(GEMMType.M_GROUPED_TIGHT_PSUM, num_groups=groups)
+    a = torch.empty((m, k), dtype=torch.bfloat16)
+    b_k = torch.empty((groups, n, k), dtype=torch.bfloat16)
+    b_mn = torch.empty((groups, k, n), dtype=torch.bfloat16).transpose(-2, -1)
+    ends = torch.tensor([8, m], dtype=torch.int32)
+    bias_n = torch.empty((groups, n), dtype=torch.bfloat16)
+    bias_k = torch.empty((groups, k), dtype=torch.bfloat16)
+    bias_strided = torch.empty((groups, n * 2), dtype=torch.bfloat16)[:, ::2]
+
+    for b, expected_major, expected_b_phys_shape in (
+        (b_k, Major.K, (groups, n, k)),
+        (b_mn, Major.MN, (groups, k, n)),
+    ):
+        out = kernel(a, b, grouped_layout=ends, bias=bias_n)
+        assert out.shape == (m, n)
+        assert out.dtype == torch.bfloat16
+        desc, spec, launched_args = kernel.launched[-1]
+        assert desc.major_b is expected_major
+        assert desc.n == n and desc.has_bias
+        assert spec.major_b is expected_major and spec.has_bias
+        assert launched_args[1].shape == expected_b_phys_shape
+        assert launched_args[1].is_contiguous()
+        assert launched_args[4] is bias_n
+
+        for bad_bias in (bias_k, bias_n.to(torch.float16), bias_strided):
+            with pytest.raises(
+                ValueError, match=r"bias must be a contiguous \[2, 64\] torch\.bfloat16"
+            ):
+                kernel(a, b, grouped_layout=ends, bias=bad_bias)
+
+
+@pytest.mark.smoke
+def test_forward_rejects_bias_on_non_m_grouped_gemm_types():
+    """Non-M-grouped GEMMs refuse a bias before any empty-output or zero-K early return."""
+    n, k = 64, 128
+    cases = (
+        (GEMMType.DENSE, 1, (16, k), (n, k), None),
+        (GEMMType.DENSE, 1, (0, k), (n, k), None),
+        (GEMMType.DENSE, 1, (16, 0), (n, 0), None),
+        (GEMMType.BATCHED, 2, (2, 16, k), (2, n, k), None),
+        (GEMMType.BATCHED, 2, (2, 0, k), (2, n, k), None),
+        (
+            GEMMType.K_GROUPED_CONTIGUOUS,
+            2,
+            (16, k),
+            (n, k),
+            torch.tensor([64, 64], dtype=torch.int32),
+        ),
+        (
+            GEMMType.K_GROUPED_CONTIGUOUS,
+            2,
+            (0, k),
+            (n, k),
+            torch.tensor([64, 64], dtype=torch.int32),
+        ),
+        (GEMMType.K_GROUPED_CONTIGUOUS, 2, (16, 0), (n, 0), torch.zeros(2, dtype=torch.int32)),
+    )
+    for gemm_type, groups, a_shape, b_shape, layout in cases:
+        kernel = _HostGEMMTemplate(gemm_type, num_groups=groups)
+        a = torch.empty(a_shape, dtype=torch.bfloat16)
+        b = torch.empty(b_shape, dtype=torch.bfloat16)
+        bias = torch.empty((groups, n), dtype=torch.bfloat16)
+        with pytest.raises(ValueError, match="only the M-grouped GEMMs take one"):
+            kernel(a, b, grouped_layout=layout, bias=bias)
+        assert kernel.launched == []
