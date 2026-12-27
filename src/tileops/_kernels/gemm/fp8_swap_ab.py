@@ -54,8 +54,9 @@ def _stream_config(
     - ``ctas``: the fewest that run the units in as many rounds as ``sm_count`` CTAs.
     - ``num_stages``, by *ring*: ``"deepest"``, the deepest ring the shared memory holds, at
       most the K steps a CTA streams; ``"in_flight"``, the shallowest that keeps the DRAM
-      bandwidth busy, at most the deepest, and the deepest where ``hbm_rate`` is zero (a device without a GPU
-      profile); ``"default"``, the in-flight ring but for the calls the comments below name.
+      bandwidth busy, at most the deepest, and the deepest where ``hbm_rate`` is zero (a
+      device without a GPU profile); ``"default"``, the in-flight ring but for the calls the
+      comments below name.
 
     Under a split, ``units`` is at most ``sm_count``, so each CTA streams one unit.
     """
