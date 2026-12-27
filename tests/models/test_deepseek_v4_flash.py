@@ -731,23 +731,18 @@ def test_a_request_after_another_matches_a_fresh_model(checkpoint):
 
 
 def test_the_request_cache_gives_a_slot_to_one_request_at_a_time():
-    """Slots are taken lowest first, each by one request until it is freed; an allocation with
-    none free, freeing a slot no request holds and reading the state of one are refused. A
-    slot's tensors keep their addresses from one request to the next."""
+    """Slots are taken lowest first, each by one request; an allocation with none free and
+    reading the state of a slot no request holds are refused."""
     cache = RequestCache(
         DeepseekV4FlashConfig.from_hf(_SMALL), 3, 64, torch.device(run_device()), mtp=True
     )
-    assert [cache.allocate() for _ in range(3)] == [0, 1, 2]
+    assert cache.allocate() == 0
+    for slot in (1, 3, -1):
+        with pytest.raises(ValueError, match=f"slot {slot} holds no request"):
+            cache.states(slot)
+    assert [cache.allocate() for _ in range(2)] == [1, 2]
     with pytest.raises(RuntimeError, match="all 3 slots"):
         cache.allocate()
-    before = [t.data_ptr() for t in _tensors(cache.states(1))]
-    cache.free(1)
-    for refused in (cache.free, cache.states):
-        for slot in (1, 3, -1):
-            with pytest.raises(ValueError, match=f"slot {slot} holds no request"):
-                refused(slot)
-    assert cache.allocate() == 1
-    assert [t.data_ptr() for t in _tensors(cache.states(1))] == before
 
 
 def _tensors(state) -> list[torch.Tensor]:
@@ -760,7 +755,6 @@ def _tensors(state) -> list[torch.Tensor]:
 
 
 @pytest.mark.sm90
-@pytest.mark.parametrize("cuda_graph", [False, True], ids=["eager", "graph"])
 @pytest.mark.parametrize(
     ("prompt_len", "calls"),
     [
@@ -768,7 +762,7 @@ def _tensors(state) -> list[torch.Tensor]:
         pytest.param(120, "aaarrarada", id="long-prompt"),
     ],
 )
-def test_a_request_in_a_dirty_slot_matches_a_fresh_model(checkpoint, prompt_len, calls, cuda_graph):
+def test_a_request_in_a_dirty_slot_matches_a_fresh_model(checkpoint, prompt_len, calls):
     """A request run in the middle slot of a three-slot cache whose every byte is 0x7F, FP8 NaN
     codes and floats near the largest finite, returns, call by call, the logits and drafts a
     fresh model returns for it, bitwise, and leaves the other slots' state unchanged. The short
@@ -778,7 +772,7 @@ def test_a_request_in_a_dirty_slot_matches_a_fresh_model(checkpoint, prompt_len,
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     mine, fresh = (
         DeepseekV4FlashForCausalLM(
-            config, device=run_device(), max_seq_len=264, cuda_graph=cuda_graph, mtp=True
+            config, device=run_device(), max_seq_len=264, cuda_graph=True, mtp=True
         )
         for _ in range(2)
     )

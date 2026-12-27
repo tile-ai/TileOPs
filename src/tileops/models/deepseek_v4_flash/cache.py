@@ -99,9 +99,9 @@ class RequestCache:
     """The decoding state of up to ``slots`` requests of up to ``max_seq_len`` tokens.
 
     ``layers`` holds each decoder layer's state, then the MTP layer's with ``mtp``. The tensors
-    are allocated once, so a CUDA graph may capture their addresses. A request holds a slot from
-    ``allocate`` to ``free``; neither clears it, as no row an earlier request left in a slot
-    reaches the outputs of one starting at position 0.
+    are allocated once, so a CUDA graph may capture their addresses. ``allocate`` gives a request
+    a slot and does not clear it, as no row an earlier request left in a slot reaches the outputs
+    of one starting at position 0.
     """
 
     def __init__(
@@ -129,17 +129,9 @@ class RequestCache:
         self._used.add(slot)
         return slot
 
-    def free(self, slot: int) -> None:
-        """Give back ``slot``; raises ``ValueError`` unless a request holds it."""
-        self._check(slot)
-        self._used.remove(slot)
-
     def states(self, slot: int) -> list[LayerState]:
         """Each layer's one-slot view of ``slot``, for calls that run its request alone; raises
         ``ValueError`` unless a request holds it."""
-        self._check(slot)
-        return [_at(layer, slot) for layer in self.layers]
-
-    def _check(self, slot: int) -> None:
         if slot not in self._used:
             raise ValueError(f"slot {slot} holds no request")
+        return [_at(layer, slot) for layer in self.layers]
