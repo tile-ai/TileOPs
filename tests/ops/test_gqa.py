@@ -13,9 +13,11 @@ from tileops._kernels.attention import (
     GQADecodeNarrowGroupKernel,
     GQADecodeSplitKernel,
     GQADecodeWSKernel,
+    GQADenseFP8DecodeKernel,
     GQADensePersistentWSKernel,
     GQADenseSlidingWindowBandKernel,
     GQAVarlenFP8FwdKernel,
+    GQAVarlenFP8WSFwdKernel,
 )
 from tileops._kernels.attention.call_spec import AttentionCall
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
@@ -292,6 +294,41 @@ def test_gqa_dense_fp8_preserves_running_max_across_kv_tiles(
 
     op = GQADenseFwdOp(is_causal=is_causal, out_dtype=torch.bfloat16)
     check(workload, op, q, k, v, q_scale, k_scale, v_scale)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_gqa_dense_fp8_decode_preserves_small_tail_probabilities() -> None:
+    """Small probabilities on later KV tiles stay representable in float8_e4m3fn against an
+    earlier peak tile rather than flushing to zero while FP32 logsum retains them."""
+    # 32 KV heads cap ctx_splits at 4 over 4096 keys (16 tiles of 256), giving split 0 four
+    # tiles: tile 0 holds the peak key and tiles 1..3 hold 768 tail keys at exp(-7.07) < 2^-10.
+    workload = GQADensePrefillWorkload(
+        1,
+        1,
+        4096,
+        32,
+        32,
+        128,
+        torch.float8_e4m3fn,
+        out_dtype=torch.bfloat16,
+        is_causal=False,
+    )
+    q, k, v, q_scale, k_scale, v_scale, *_ = workload.gen_inputs()
+    q.fill_(1.0)
+    k.fill_(-1.0)
+    k[:, 0].fill_(1.0)
+    k[:, 256:1024].fill_(0.375)
+    v.zero_()
+    v[:, 256:1024].fill_(2.0)
+    q_scale.fill_(1.0)
+    k_scale.fill_(1.0)
+    v_scale.fill_(1.0)
+
+    op = GQADenseFwdOp(is_causal=False, out_dtype=torch.bfloat16, target=BUILTIN)
+    check(workload, op, q, k, v, q_scale, k_scale, v_scale)
+    assert [type(kernel) for kernel in op.iter_kernels()] == [GQADenseFP8DecodeKernel]
 
 
 @pytest.mark.in_tree_kernels
@@ -1664,6 +1701,51 @@ def test_gqa_varlen_fp8_matches_reference(
     inputs = workload.gen_inputs()
     op = GQAVarlenFwdOp(out_dtype=out_dtype, target=BUILTIN, **{"is_causal": True, **params})
     check(workload, op, *inputs)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    "heads, heads_kv, kernel_type",
+    [
+        pytest.param(4, 1, GQAVarlenFP8WSFwdKernel, marks=pytest.mark.smoke, id="ws"),
+        # Group size 3 does not divide 64, leaving the warp-specialized kernel for the general one.
+        pytest.param(3, 1, GQAVarlenFP8FwdKernel, marks=pytest.mark.smoke, id="general"),
+    ],
+)
+def test_gqa_varlen_fp8_preserves_small_tail_probabilities(
+    heads: int, heads_kv: int, kernel_type: type[Kernel]
+) -> None:
+    """Small probabilities on later KV tiles stay representable in float8_e4m3fn against an
+    earlier peak tile in both FP8 varlen kernels rather than flushing to zero in P @ V."""
+    workload = GQAVarlenScaledWorkload(
+        1,
+        [128],
+        [1024],
+        heads,
+        heads_kv,
+        128,
+        False,
+        -1,
+        -1,
+        torch.float8_e4m3fn,
+        out_dtype=torch.bfloat16,
+    )
+    q, k, v, cu_q, cu_kv, q_scale, k_scale, v_scale, *_ = workload.gen_inputs()
+    # Tile 0 holds the peak key (1.0) and keys 256..1023 sit on later tiles at exp(-7.07) < 2^-10.
+    q.fill_(1.0)
+    k.fill_(-1.0)
+    k[0].fill_(1.0)
+    k[256:].fill_(0.375)
+    v.zero_()
+    v[256:].fill_(2.0)
+    q_scale.fill_(1.0)
+    k_scale.fill_(1.0)
+    v_scale.fill_(1.0)
+
+    op = GQAVarlenFwdOp(is_causal=False, out_dtype=torch.bfloat16, target=BUILTIN)
+    check(workload, op, q, k, v, cu_q, cu_kv, q_scale, k_scale, v_scale)
+    assert [type(kernel) for kernel in op.iter_kernels()] == [kernel_type]
 
 
 @pytest.mark.sm90
