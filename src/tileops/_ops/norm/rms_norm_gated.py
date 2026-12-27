@@ -44,12 +44,7 @@ class RMSNormGatedFwdOp(Op):
     dependent launch (PDL): it may start while the kernel before it on the stream still runs,
     waits for that kernel before reading any input, and lets the next kernel start early. Its
     results are bitwise those without it; other calls ignore it.
-
-    The next kernel on the stream must wait for this one as well: a TileLang kernel built
-    with ``T.pdl_sync()`` does, and so does any kernel launched without PDL, but TileLang
-    launches every cluster kernel as PDL, waiting or not, and one that does not wait may
-    read this kernel's output before it is written. Followed by such a kernel, the results
-    are not guaranteed.
+    The next kernel on the stream must wait for this one, as ``Op`` states.
     """
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)

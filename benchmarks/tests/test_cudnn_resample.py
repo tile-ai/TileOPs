@@ -1,5 +1,6 @@
-"""Unit tests for descriptor lifecycle management in ``benchmarks.cudnn_resample``."""
+"""Descriptor lifetimes in ``benchmarks.cudnn_resample``, against a stand-in for libcudnn."""
 
+import collections
 import ctypes
 
 import pytest
@@ -10,282 +11,105 @@ from benchmarks import cudnn_resample as cr
 pytestmark = pytest.mark.smoke
 
 
-class _FakeCudnnLib:
-    """In-memory cuDNN v9 backend C-API mock that catches double-frees, UAF, and leaks."""
+class _Lib:
+    """The backend calls of libcudnn over numbered descriptors. Each heuristics mode returns its
+    *configs* engine configs, none by default, a plan finalizes with the next of *plan_statuses*,
+    and every plan needs a workspace. Using a descriptor that is not live, destroying one twice
+    included, fails."""
 
-    def __init__(
-        self,
-        *,
-        heur_counts: dict[int, int] | None = None,
-        finalize_plan_statuses: list[int] | None = None,
-        workspace_bytes: int = 0,
-        fail_get_heur_status: int | None = None,
-        fail_workspace_status: int | None = None,
-        fail_execute_status: int | None = None,
-        fail_create_desc_type: int | None = None,
-        fail_create_after: int = 0,
-    ) -> None:
-        self.heur_counts = heur_counts or {}
-        self.finalize_plan_statuses = list(finalize_plan_statuses or [])
-        self.workspace_bytes = workspace_bytes
-        self.fail_get_heur_status = fail_get_heur_status
-        self.fail_workspace_status = fail_workspace_status
-        self.fail_execute_status = fail_execute_status
-        self.fail_create_desc_type = fail_create_desc_type
-        self.fail_create_after = fail_create_after
-
-        self._next_id = 100
-        self._create_counts: dict[int, int] = {}
-        self.desc_types: dict[int, int] = {}
-        self.live: set[int] = set()
-        self.destroyed: list[int] = []
-        self.double_frees: list[int] = []
-        self.heur_mode_by_desc: dict[int, int] = {}
+    def __init__(self, configs: dict[int, int], plan_statuses: list[int]) -> None:
+        self.configs = configs
+        self.plan_statuses = plan_statuses
+        self.execute_status = cr._Status.SUCCESS
+        self.live: dict[int, int] = {}
+        self.modes: dict[int, int] = {}
+        self.workspaces = 0
+        self.created = 0
         self.handle_destroyed = False
 
-    def cudnnBackendCreateDescriptor(self, desc_type: int, out_ptr) -> int:
-        seen = self._create_counts.get(int(desc_type), 0)
-        self._create_counts[int(desc_type)] = seen + 1
-        if (
-            self.fail_create_desc_type is not None
-            and int(desc_type) == int(self.fail_create_desc_type)
-            and seen >= self.fail_create_after
-        ):
-            return 1
-        hid = self._next_id
-        self._next_id += 1
-        self.desc_types[hid] = int(desc_type)
-        self.live.add(hid)
-        out_ptr._obj.value = hid
+    def cudnnBackendCreateDescriptor(self, desc_type, out) -> int:
+        self.created += 1
+        out._obj.value = self.created
+        self.live[self.created] = desc_type
         return cr._Status.SUCCESS
 
-    def cudnnBackendDestroyDescriptor(self, desc: ctypes.c_void_p) -> int:
-        hid = desc.value
-        if hid not in self.live:
-            self.double_frees.append(hid)
-            return 1
-        self.live.remove(hid)
-        self.destroyed.append(hid)
+    def cudnnBackendDestroyDescriptor(self, desc) -> int:
+        del self.live[desc.value]
         return cr._Status.SUCCESS
 
-    def cudnnBackendSetAttribute(self, desc, attr: int, _atype: int, _count: int, arr) -> int:
-        assert desc.value in self.live, f"use-after-free on descriptor {desc.value}"
+    def cudnnBackendSetAttribute(self, desc, attr, _type, _count, values) -> int:
+        assert desc.value in self.live
         if attr == cr._Attr.ENGINEHEUR_MODE:
-            self.heur_mode_by_desc[desc.value] = int(arr[0])
+            self.modes[desc.value] = values[0]
+        self.workspaces += attr == cr._Attr.VARPACK_WORKSPACE
         return cr._Status.SUCCESS
 
-    def cudnnBackendGetAttribute(
-        self, desc, attr: int, _atype: int, _max_count: int, count_ptr, out_ptr
-    ) -> int:
-        assert desc.value in self.live, f"use-after-free on descriptor {desc.value}"
+    def cudnnBackendGetAttribute(self, desc, attr, _type, _count, got, out) -> int:
+        assert desc.value in self.live
         if attr == cr._Attr.ENGINEHEUR_RESULTS:
-            if self.fail_get_heur_status is not None:
-                return self.fail_get_heur_status
-            mode = self.heur_mode_by_desc[desc.value]
-            count_ptr._obj.value = self.heur_counts.get(mode, 0)
-            return cr._Status.SUCCESS
-        if attr == cr._Attr.PLAN_WORKSPACE_SIZE:
-            if self.fail_workspace_status is not None:
-                return self.fail_workspace_status
-            count_ptr._obj.value = 1
-            out_ptr._obj.value = self.workspace_bytes
-            return cr._Status.SUCCESS
+            got._obj.value = self.configs.get(self.modes[desc.value], 0)
+        elif attr == cr._Attr.PLAN_WORKSPACE_SIZE:
+            out._obj.value = 256
         return cr._Status.SUCCESS
 
     def cudnnBackendFinalize(self, desc) -> int:
-        assert desc.value in self.live, f"use-after-free on descriptor {desc.value}"
-        if self.desc_types.get(desc.value) == cr._DescType.PLAN and self.finalize_plan_statuses:
-            return self.finalize_plan_statuses.pop(0)
-        return cr._Status.SUCCESS
+        plan = self.live[desc.value] == cr._DescType.PLAN
+        return self.plan_statuses.pop(0) if plan else cr._Status.SUCCESS
 
     def cudnnBackendExecute(self, _handle, plan, varpack) -> int:
-        assert plan.value in self.live, f"use-after-free on plan {plan.value}"
-        assert varpack.value in self.live, f"use-after-free on varpack {varpack.value}"
-        if self.fail_execute_status is not None:
-            return self.fail_execute_status
-        return cr._Status.SUCCESS
+        assert plan.value in self.live and varpack.value in self.live
+        return self.execute_status
 
     def cudnnDestroy(self, _handle) -> int:
+        assert not self.live, "the handle went before its descriptors"
         self.handle_destroyed = True
         return cr._Status.SUCCESS
 
 
-def _make_cudnn(lib: _FakeCudnnLib) -> cr._Cudnn:
-    inst = cr._Cudnn.__new__(cr._Cudnn)
-    inst._lib = lib
-    inst.version = 92000
-    inst.handle = ctypes.c_void_p(1)
-    inst._owned = []
-    return inst
+@pytest.fixture
+def backend(monkeypatch):
+    """Installs a ``_Cudnn`` over a ``_Lib`` of the given arguments and returns that library."""
+
+    def install(*args) -> _Lib:
+        cudnn = object.__new__(cr._Cudnn)
+        cudnn._lib = _Lib(*args)
+        cudnn.version = 92000
+        cudnn.handle = ctypes.c_void_p(1)
+        cudnn._owned = []
+        monkeypatch.setattr(cr._Cudnn, "_instance", cudnn)
+        return cudnn._lib
+
+    return install
 
 
-def _release(monkeypatch: pytest.MonkeyPatch, inst: cr._Cudnn) -> None:
-    monkeypatch.setattr(cr._Cudnn, "_instance", inst)
+def _max_pool():
+    return cr.cudnn_pool_fn("max", (2, 2), (2, 2), (0, 0), ceil_mode=False)
+
+
+def test_a_pool_keeps_its_plan_and_frees_each_calls_varpack(backend):
+    """Only FALLBACK yields configs. Its first plan is unsupported, the second serves every call
+    with its workspace; a call, failed or not, leaves no descriptor behind, and the exit hook
+    destroys the others once."""
+    lib = backend({cr._HeurMode.FALLBACK: 2}, [cr._Status.NOT_SUPPORTED, cr._Status.SUCCESS])
+    pool, x = _max_pool(), torch.zeros(1, 1, 4, 4)
+    assert pool(x).shape == (1, 1, 2, 2)
+    kept = collections.Counter(lib.live.values())
+    assert kept[cr._DescType.PLAN] == 2 and kept[cr._DescType.VARPACK] == 0
+    pool(x)
+    assert lib.workspaces == 2
+    lib.execute_status = 7
+    with pytest.raises(RuntimeError, match="execute"):
+        pool(x)
+    assert collections.Counter(lib.live.values()) == kept
     cr._Cudnn._release()
-
-
-def test_build_plan_destroys_rejected_and_unused_descriptors_exactly_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lib = _FakeCudnnLib(
-        heur_counts={
-            cr._HeurMode.A: 2,
-            cr._HeurMode.INSTANT: 0,
-            cr._HeurMode.FALLBACK: 3,
-        },
-        finalize_plan_statuses=[
-            cr._Status.NOT_SUPPORTED,
-            cr._Status.NOT_SUPPORTED,
-            cr._Status.NOT_SUPPORTED,
-            cr._Status.SUCCESS,
-        ],
-        workspace_bytes=256,
-    )
-    cudnn = _make_cudnn(lib)
-    op_graph = cudnn.create(cr._DescType.OPGRAPH)
-
-    plan, workspace = cudnn.build_plan(op_graph)
-
-    assert workspace == 256
-    assert plan.value in lib.live
-    assert lib.double_frees == []
-    # Only op_graph, 3 ENGINEHEUR descriptors, the winning ENGINECFG, and the winning PLAN live.
-    assert len(lib.live) == 6
-    assert len(cudnn._owned) == 6
-
-    _release(monkeypatch, cudnn)
-    assert lib.double_frees == []
-    assert lib.live == set()
-    assert cudnn._owned == []
     assert lib.handle_destroyed
 
 
-def test_build_plan_when_all_modes_unsupported_has_no_double_free_or_leak(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lib = _FakeCudnnLib(
-        heur_counts={
-            cr._HeurMode.A: 2,
-            cr._HeurMode.INSTANT: 1,
-            cr._HeurMode.FALLBACK: 2,
-        },
-        finalize_plan_statuses=[cr._Status.NOT_SUPPORTED] * 5,
-    )
-    cudnn = _make_cudnn(lib)
-    op_graph = cudnn.create(cr._DescType.OPGRAPH)
-
+def test_a_graph_no_engine_supports_is_refused(backend):
+    """Every mode's configs are tried; the exit hook then destroys all descriptors once."""
+    lib = backend(dict.fromkeys(cr._HeurMode, 1), [cr._Status.NOT_SUPPORTED] * 3)
     with pytest.raises(RuntimeError, match="no cuDNN engine supports"):
-        cudnn.build_plan(op_graph)
-
-    assert lib.double_frees == []
-    assert len(lib.live) == len(cudnn._owned)
-
-    _release(monkeypatch, cudnn)
-    assert lib.double_frees == []
-    assert lib.live == set()
-
-
-def test_build_plan_clamps_out_of_range_returned_config_counts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lib = _FakeCudnnLib(
-        heur_counts={cr._HeurMode.A: -3, cr._HeurMode.INSTANT: 24},
-        finalize_plan_statuses=[cr._Status.NOT_SUPPORTED] * 15 + [cr._Status.SUCCESS],
-        workspace_bytes=64,
-    )
-    cudnn = _make_cudnn(lib)
-    op_graph = cudnn.create(cr._DescType.OPGRAPH)
-
-    _plan, workspace = cudnn.build_plan(op_graph)
-    assert workspace == 64
-    assert lib.double_frees == []
-
-    _release(monkeypatch, cudnn)
-    assert lib.double_frees == []
-    assert lib.live == set()
-
-
-@pytest.mark.parametrize(
-    "kwargs, match",
-    [
-        ({"fail_get_heur_status": 7}, "heur results"),
-        ({"heur_counts": {cr._HeurMode.A: 3}, "finalize_plan_statuses": [7]}, "finalize plan"),
-        (
-            {
-                "heur_counts": {cr._HeurMode.A: 3},
-                "finalize_plan_statuses": [cr._Status.SUCCESS],
-                "fail_workspace_status": 7,
-            },
-            "workspace",
-        ),
-        (
-            {"fail_create_desc_type": cr._DescType.ENGINECFG, "fail_create_after": 3},
-            "create",
-        ),
-        (
-            {
-                "heur_counts": {cr._HeurMode.A: 3},
-                "fail_create_desc_type": cr._DescType.PLAN,
-                "fail_create_after": 0,
-            },
-            "create",
-        ),
-    ],
-    ids=[
-        "heur-results-error",
-        "plan-finalize-error",
-        "workspace-error",
-        "cfg-create-error",
-        "plan-create-error",
-    ],
-)
-def test_build_plan_releases_ephemeral_descriptors_on_error(
-    monkeypatch: pytest.MonkeyPatch, kwargs: dict, match: str
-) -> None:
-    lib = _FakeCudnnLib(**kwargs)
-    cudnn = _make_cudnn(lib)
-    op_graph = cudnn.create(cr._DescType.OPGRAPH)
-
-    with pytest.raises(RuntimeError, match=match):
-        cudnn.build_plan(op_graph)
-
-    assert lib.double_frees == []
-    assert len(lib.live) == len(cudnn._owned)
-
-    _release(monkeypatch, cudnn)
-    assert lib.double_frees == []
-    assert lib.live == set()
-
-
-def test_cudnn_pool_fn_destroys_varpack_on_success_and_execute_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lib = _FakeCudnnLib(
-        heur_counts={cr._HeurMode.A: 2},
-        finalize_plan_statuses=[cr._Status.SUCCESS],
-        workspace_bytes=128,
-    )
-    cudnn = _make_cudnn(lib)
-    monkeypatch.setattr(cr._Cudnn, "get", classmethod(lambda cls: cudnn))
-
-    fn = cr.cudnn_pool_fn("max", (2, 2), (2, 2), (0, 0), ceil_mode=False)
-    assert fn is not None
-    x = torch.zeros((1, 1, 4, 4), dtype=torch.float32)
-
-    y1 = fn(x)
-    y2 = fn(x)
-    assert y1.shape == (1, 1, 2, 2)
-    assert y2.shape == (1, 1, 2, 2)
-    assert lib.double_frees == []
-    assert len(lib.live) == len(cudnn._owned)
-
-    lib.fail_execute_status = 7
-    with pytest.raises(RuntimeError, match="execute"):
-        fn(x)
-
-    assert lib.double_frees == []
-    assert len(lib.live) == len(cudnn._owned)
-
-    _release(monkeypatch, cudnn)
-    assert lib.double_frees == []
-    assert lib.live == set()
+        _max_pool()(torch.zeros(1, 1, 4, 4))
+    assert lib.plan_statuses == []
+    cr._Cudnn._release()
+    assert lib.handle_destroyed

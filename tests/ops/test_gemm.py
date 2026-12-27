@@ -1815,11 +1815,8 @@ def test_gemm_fp8_short_call_ring_depth(
     candidates: list[int],
     blind_candidates: list[int],
 ) -> None:
-    """A few-row call streams b on the shallowest ring that keeps the HBM bandwidth times its
-    loaded latency loading across the grid, under block scales rounded to the nearer power of
-    two within the deepest ring from 8 stages up, a tie going down, or on the deepest one when
-    K splits past a pair or the device has no GPU profile; tuning tries the default, in-flight
-    and deepest rings, and without a profile also 8 and 16 stages within the deepest ring."""
+    """The ring a few-row call streams b on and the rings tuning tries, with the H200's profile
+    and without one, where the default is the deepest ring."""
     workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scale_mode)
     op = GEMMFP8FwdOp(target=BUILTIN)
     check(workload, op, *workload.gen_inputs())

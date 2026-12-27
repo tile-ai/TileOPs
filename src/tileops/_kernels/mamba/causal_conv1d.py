@@ -526,7 +526,17 @@ def _update_block(dim: int, x_stride: int) -> tuple[int, int]:
     return 128, math.gcd(dim, x_stride, 2)
 
 
+def _state_type(slots, dim, state_len, slot_pitch, channel_pitch, history_pitch, dtype):
+    """The state's declaration: a flat row a slot, or ``[slots, D, L]`` at the pitches given."""
+    if slot_pitch is None:
+        return T.Tensor((slots, dim * state_len), dtype)
+    return T.StridedTensor(
+        (slots, dim, state_len), (slot_pitch, channel_pitch, history_pitch), dtype
+    )
+
+
 def _tap_product(weight, x, dtype, round_products):
+    """``weight * x`` in float32, rounded to the weight's *dtype* under *round_products*."""
     product = T.cast(weight, "float32") * T.cast(x, "float32")
     return T.cast(T.cast(product, dtype), "float32") if round_products else product
 
@@ -561,13 +571,9 @@ def _causal_conv1d_update_kernel(
     def _func(threads: int, vec: int):
         batch = T.dynamic("batch")
         pool = T.dynamic("pool")
-        count = pool if pooled else batch
-        state_type = (
-            T.Tensor((count, dim * state_len), dtype)
-            if slot_pitch is None
-            else T.StridedTensor(
-                (count, dim, state_len), (slot_pitch, channel_pitch, history_pitch), dtype
-            )
+        slots_held = pool if pooled else batch
+        state_type = _state_type(
+            slots_held, dim, state_len, slot_pitch, channel_pitch, history_pitch, dtype
         )
         packed = T.dynamic("tokens")
         block_d = threads * vec
@@ -815,13 +821,9 @@ def _causal_conv1d_update_register_kernel(
     def _func(threads: int):
         batch = T.dynamic("batch")
         pool = T.dynamic("pool")
-        count = pool if pooled else batch
-        state_type = (
-            T.Tensor((count, dim * state_len), dtype)
-            if slot_pitch is None
-            else T.StridedTensor(
-                (count, dim, state_len), (slot_pitch, channel_pitch, history_pitch), dtype
-            )
+        slots_held = pool if pooled else batch
+        state_type = _state_type(
+            slots_held, dim, state_len, slot_pitch, channel_pitch, history_pitch, dtype
         )
         block_d = threads * vec
 

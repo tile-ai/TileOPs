@@ -611,9 +611,9 @@ def test_verify_replays_the_eager_call_bitwise(checkpoint, graph_calls, monkeypa
     """Verified calls, decode steps and the drafts after them, replayed from CUDA graphs, return
     the eager calls' logits bitwise over the calls of ``_VERIFIED`` and leave the same caches,
     each call captured once per length and phase, each draft once per length. Delaying the
-    blocks of any one side stream changes no result. A rejected draft leaves no trace: with other rejected
-    drafts, which the MTP layer also drafts over before they are rolled back, the logits of the
-    accepted tokens, the drafts and the caches are the same bitwise."""
+    blocks of any one side stream changes no result. A rejected draft leaves no trace: with
+    other rejected drafts, which the MTP layer also drafts over before they are rolled back, the
+    logits of the accepted tokens, the drafts and the caches are the same bitwise."""
     if delayed is not None:
         delay_side_streams(monkeypatch, delayed)
     path, _ = checkpoint
