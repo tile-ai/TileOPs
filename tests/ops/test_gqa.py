@@ -253,6 +253,47 @@ def test_gqa_dense_fp8_matches_dequantized_reference(
     check(workload, GQADenseFwdOp(out_dtype=out_dtype, is_causal=is_causal), *inputs)
 
 
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    "seq_len_q, seq_len_kv, heads, heads_kv, is_causal",
+    [
+        pytest.param(448, 448, 8, 2, False, marks=pytest.mark.smoke, id="noncausal-short"),
+        pytest.param(128, 512, 8, 2, True, marks=pytest.mark.smoke, id="causal-below-diag"),
+        pytest.param(6945, 6945, 2, 1, False, marks=pytest.mark.smoke, id="noncausal-long"),
+    ],
+)
+def test_gqa_dense_fp8_preserves_running_max_across_kv_tiles(
+    seq_len_q: int, seq_len_kv: int, heads: int, heads_kv: int, is_causal: bool
+) -> None:
+    """Earlier KV tiles with much larger logits than later tiles keep the running maximum
+    monotone so ``scores_scale`` never overflows to inf/NaN across any FP8 softmax path."""
+    workload = GQADensePrefillWorkload(
+        1,
+        seq_len_q,
+        seq_len_kv,
+        heads,
+        heads_kv,
+        128,
+        torch.float8_e4m3fn,
+        out_dtype=torch.bfloat16,
+        is_causal=is_causal,
+    )
+    q, k, v, q_scale, k_scale, v_scale, *_ = workload.gen_inputs()
+    # Exact powers of two in e4m3: tile 0 sits at +65.3 log2 and later tiles at -65.3 log2,
+    # so dropping the running maximum overflows exp2(+130.6) to inf -> NaN.
+    q.fill_(2.0)
+    k.fill_(-2.0)
+    k[:, :224].fill_(2.0)
+    v.fill_(-1.0)
+    v[:, :224].fill_(1.0)
+    q_scale.fill_(1.0)
+    k_scale.fill_(1.0)
+    v_scale.fill_(1.0)
+
+    op = GQADenseFwdOp(is_causal=is_causal, out_dtype=torch.bfloat16)
+    check(workload, op, q, k, v, q_scale, k_scale, v_scale)
+
+
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
@@ -973,6 +1014,28 @@ def test_gqa_dense_decode_combines_splits_at_large_scores() -> None:
     workload = GQADensePrefillWorkload(8, 1, 2048, 8, 2, 128, torch.bfloat16)
     q, k, *rest = workload.gen_inputs()
     check(workload, GQADenseFwdOp(is_causal=True, target=BUILTIN), q * 4, k * 4, *rest)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_gqa_dense_decode_preserves_running_max_across_kv_tiles() -> None:
+    """Earlier KV tiles with much larger logits than later tiles keep the running maximum
+    monotone in ``GQADecodeKernel`` so ``make_online_softmax`` never overflows to inf/NaN."""
+    # Head dim 80 leaves the SM90 warp-specialized and split decode kernels, batch 2 leaves
+    # the batch-1 kernels, and 4096 keys keep at least two 128-key tiles per split at 16 splits.
+    workload = GQADensePrefillWorkload(2, 1, 4096, 8, 2, 80, torch.float16, is_causal=False)
+    q, k, v, *_ = workload.gen_inputs()
+    # Tile 0 sits at +116.1 log2 and later tiles at -116.1 log2, so dropping the running
+    # maximum overflows exp2(+232.3) to inf -> NaN within split 0.
+    q.fill_(3.0)
+    k.fill_(-3.0)
+    k[:, :128].fill_(3.0)
+    v.fill_(-1.0)
+    v[:, :128].fill_(1.0)
+
+    op = GQADenseFwdOp(is_causal=False, target=BUILTIN)
+    check(workload, op, q, k, v)
+    assert [type(kernel) for kernel in op.iter_kernels()] == [GQADecodeKernel]
 
 
 @pytest.mark.in_tree_kernels

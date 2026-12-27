@@ -152,10 +152,10 @@ def fa3_pv(p_regs, v_tile, acc_o):
 
 
 @T.macro
-def fa3_pack_p(acc_s, p_regs):
-    """Pack the probabilities in acc_s into p_regs [112] FP8, the A registers of :func:`fa3_pv`:
-    of each 8 accumulator registers, bytes 0-7 take registers 0, 1, 4, 5, 2, 3, 6, 7, the key
-    order of the transposed value tile."""
+def fa3_pack_p(acc_s, p_regs, scale: float = 1.0):
+    """Pack the probabilities in acc_s (optionally scaled by *scale*) into p_regs [112] FP8,
+    the A registers of :func:`fa3_pv`: of each 8 accumulator registers, bytes 0-7 take
+    registers 0, 1, 4, 5, 2, 3, 6, 7, the key order of the transposed value tile."""
     thread = T.get_thread_binding() % 128
     block_n = int(acc_s.shape[1])
     pair = T.alloc_local([2], "float32")
@@ -164,7 +164,10 @@ def fa3_pack_p(acc_s, p_regs):
             for h in T.unroll(2):
                 for v in T.unroll(2):
                     row, col = _acc_index(block_n, thread, q * 8 + e * 2 + h * 4 + v)
-                    pair[v] = acc_s[row, col]
+                    if scale != 1.0:
+                        pair[v] = acc_s[row, col] * T.cast(scale, "float32")
+                    else:
+                        pair[v] = acc_s[row, col]
                 for v in T.vectorized(2):
                     p_regs[q * 8 + e * 4 + h * 2 + v] = T.cast(pair[v], "float8_e4m3fn")
 

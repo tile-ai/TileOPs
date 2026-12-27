@@ -157,6 +157,33 @@ def _check_partly_filled_cache(seqlen_q: int, is_causal: bool, real_lengths: lis
     assert torch.isfinite(op(*inputs)).all(), "output is not finite for a partly filled cache"
 
 
+@pytest.mark.smoke
+def test_mha_decode_paged_preserves_running_max_across_kv_tiles() -> None:
+    """Earlier KV tiles with much larger logits than later tiles keep the running maximum
+    monotone so ``make_online_softmax`` stays finite and matches the reference."""
+    # Head dim 80 is off a multiple of 32, so the general paged kernel runs on SM90 too;
+    # 32 tiles (2048 / 64) keep at least two tiles per split even at the max 16 splits.
+    batch, heads, seqlen_q, seqlen_kv, dim, page_size = 1, 8, 1, 2048, 80, 64
+    workload = MHADecodePagedWorkload(
+        batch, heads, seqlen_q, seqlen_kv, dim, page_size, False, torch.float16
+    )
+    q, k, v, block_table, cache_seqlens = workload.gen_inputs()
+    block_table.copy_(
+        torch.arange(seqlen_kv // page_size, dtype=torch.int32, device=q.device).view(1, -1)
+    )
+    cache_seqlens.fill_(seqlen_kv)
+    # Tile 0 sits at +116.1 log2 and later tiles at -116.1 log2, so dropping the running
+    # maximum overflows exp2(+232.3) to inf -> NaN.
+    q.fill_(3.0)
+    k.fill_(-3.0)
+    k[:64].fill_(3.0)
+    v.fill_(-1.0)
+    v[:64].fill_(1.0)
+
+    op = MHAPagedFwdOp(page_size=page_size, is_causal=False)
+    check(workload, op, q, k, v, block_table, cache_seqlens)
+
+
 @pytest.mark.sm90
 @pytest.mark.smoke
 def test_mha_decode_paged_wide_head_on_long_pages() -> None:
