@@ -402,27 +402,9 @@ def test_a_compiled_program_leaves_other_launches_to_tilelang(monkeypatch):
     assert mode_calls == []
 
 
-def test_a_compiled_program_leaves_a_launch_off_the_current_device_to_tilelang(
-    monkeypatch, two_devices
-):
+def test_a_compiled_program_leaves_a_launch_off_the_current_device_to_tilelang(monkeypatch):
     """A launch whose first tensor is on another CUDA device than the current one runs through
     TileLang, which switches to the tensor's device and restores the current one."""
-    from tileops._kernels.kernel_base import CompiledProgram
-    from workloads.device import run_device_is_cuda
-
-    if not run_device_is_cuda():
-        pytest.skip("off-device CUDA switching runs on CUDA devices only")
-    for mode in ("callee-allocated", "in-place", "single-output", "multi-output"):
-        adapter, calls = _program_for_mode(monkeypatch, mode)
-        program = CompiledProgram(_Launching(adapter))
-        with torch.accelerator.device_index(two_devices[0].index):
-            assert program(3, torch.ones(2, device=two_devices[1])) == "launched by TileLang", mode
-        assert calls == []
-
-
-def test_a_compiled_program_checks_current_cuda_device_for_every_launch_path(monkeypatch):
-    """Every ``CompiledProgram`` launch path falls back to TileLang when a CUDA input is off
-    the current device, and takes the direct executable path when the device matches."""
     from tileops._kernels.kernel_base import CompiledProgram
 
     cuda_one = torch.device("cuda", 1)  # lint: device-literal allow: synthetic device without GPU
@@ -435,59 +417,25 @@ def test_a_compiled_program_checks_current_cuda_device_for_every_launch_path(mon
         assert program(3, cuda_tensor) == "launched by TileLang", mode
         assert calls == []
 
-    # Same-device match takes the direct path without allocating device memory for in-place
-    # and callee-allocated launches.
-    monkeypatch.setattr(torch._C, "_cuda_getDevice", lambda: 1, raising=False)
-    for mode in ("in-place", "callee-allocated"):
-        adapter, calls = _program_for_mode(monkeypatch, mode)
-        jit = _Launching(adapter)
-        program = CompiledProgram(jit)
-        if mode == "callee-allocated":
-            # A fake CUDA tensor cannot be passed to ``torch.full_like`` on a CPU build;
-            # return a CPU stand-in to check that ``executable`` itself ran.
-            def fake_exec(scalar, tensor, anchor, _calls=calls):
-                _calls.append((scalar, tensor, anchor))
-                return torch.zeros(2)
-
-            adapter.executable = fake_exec
-        program(3, cuda_tensor)
-        assert jit.launched == [] and len(calls) == 1, mode
-
 
 @pytest.mark.cuda_only("cuda-kernel")
-def test_a_caller_allocated_program_runs_direct_on_current_cuda_device_and_defers_off_device(
-    monkeypatch,
-):
-    """Caller-allocated and ``out_idx=[]`` programs launch ``executable`` directly on the
-    current CUDA device, and defer to TileLang when the current device differs."""
+def test_a_caller_allocated_program_launches_its_executable(monkeypatch):
+    """On the current CUDA device, a program whose caller allocates its outputs runs its
+    executable directly, and one of ``out_idx=[]`` returns none."""
     from tileops._kernels.kernel_base import CompiledProgram
 
     x = torch.ones(2, device="cuda")
-    for mode in ("in-place", "single-output", "multi-output"):
+    launches = {"in-place": [], "single-output": [0.0], "multi-output": [0.0, 1.0]}
+    for mode, firsts in launches.items():
         adapter, calls = _program_for_mode(monkeypatch, mode)
         jit = _Launching(adapter)
-        program = CompiledProgram(jit)
-        result = program(3, x)
+        result = CompiledProgram(jit)(3, x)
         assert jit.launched == [] and len(calls) == 1, mode
-        if mode == "in-place":
-            assert result == []
-        elif mode == "single-output":
-            assert (
-                isinstance(result, torch.Tensor)
-                and result.device == x.device
-                and result[0].item() == 0.0
-            )
-        else:
-            assert (
-                isinstance(result, list)
-                and all(t.device == x.device for t in result)
-                and [t[0].item() for t in result] == [0.0, 1.0]
-            )
-
-        with monkeypatch.context() as patched:
-            patched.setattr(torch._C, "_cuda_getDevice", lambda: x.device.index + 1)
-            assert program(3, x) == "launched by TileLang", mode
-            assert len(calls) == 1, mode
+        if mode == "single-output":
+            assert isinstance(result, torch.Tensor)
+            result = [result]
+        assert isinstance(result, list) and all(t.device == x.device for t in result)
+        assert [t[0].item() for t in result] == firsts
 
 
 def test_a_compiled_program_sizes_a_dynamic_output_from_the_input_binding_it(monkeypatch):

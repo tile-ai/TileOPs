@@ -53,12 +53,10 @@ def _stream_config(
       blocks alone fill the SMs.
     - ``ctas``: the fewest that run the units in as many rounds as ``sm_count`` CTAs.
     - ``num_stages``, by *ring*: ``"deepest"``, the deepest ring the shared memory holds, at
-      most the K steps a CTA streams; ``"in_flight"``, the shallowest that keeps
-      ``hbm_rate`` times the loaded DRAM latency loading across the grid, at most the deepest,
-      and the deepest where ``hbm_rate`` is zero (a device without a GPU profile);
-      ``"default"``, the deepest under a split past a pair or without ``hbm_rate``, otherwise
-      the in-flight ring, which under block scales rounds to the nearer power of two within
-      the deepest ring from 8 stages up, a tie going down.
+      most the K steps a CTA streams; ``"in_flight"``, the shallowest that keeps the DRAM
+      bandwidth busy, at most the deepest, and the deepest where ``hbm_rate`` is zero (a
+      device without a GPU profile); ``"default"``, the in-flight ring but for the calls the
+      comments below name.
 
     Under a split, ``units`` is at most ``sm_count``, so each CTA streams one unit.
     """

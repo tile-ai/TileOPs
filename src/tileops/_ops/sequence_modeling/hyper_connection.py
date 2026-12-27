@@ -231,12 +231,7 @@ class HyperConnectionPostPreFwdOp(Op):
     start early. ``fn`` must therefore hold its value before the call is queued, as a weight
     does: no kernel queued before the call may still be writing it. Its results are bitwise
     those without it; longer calls ignore it.
-
-    The next kernel on the stream must wait for this one as well: a TileLang kernel built
-    with ``T.pdl_sync()`` does, and so does any kernel launched without PDL, but TileLang
-    launches every cluster kernel as PDL, waiting or not, and one that does not wait may
-    read this kernel's output before it is written. Followed by such a kernel, the results
-    are not guaranteed.
+    The next kernel on the stream must wait for this one, as ``Op`` states.
     """
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)

@@ -258,11 +258,18 @@ class Op(ABC):
     computation in ``forward``; it builds derived attributes and sub-ops after
     ``super().__init__``. It declares ``kernel_types``, ``interfaces``, ``delegate_types``,
     ``injected_parameters`` and ``launch_parameters``, and ``contraction_dtype_from`` when its
-    FLOPs are matmul contractions;
-    it may override ``dtype``, ``roof_key()``, ``eval_roofline_read_bytes()``,
-    ``roofline_written_bytes()`` and ``roofline_data_terms()``. Callers call the op as ``op(...)``,
-    never ``forward``. Each member states its contract in its own docstring or comment;
+    FLOPs are matmul contractions; it may override ``dtype``, ``roof_key()``,
+    ``eval_roofline_read_bytes()``, ``roofline_written_bytes()`` and
+    ``roofline_data_terms()``. Callers call the op as ``op(...)``, never ``forward``. Each member
+    states its contract in its own docstring or comment;
     docs/design/ops-design.md states the call protocol and kernel caching.
+
+    An op built with ``pdl=True`` launches the calls its own docstring names as programmatic
+    dependent launches (PDL): their kernel may start while the one before it on the stream still
+    runs, and lets the next start early. The kernel after such a call must then wait for it, or
+    the results are not guaranteed: a TileLang kernel built with ``T.pdl_sync()`` waits, and so
+    does any kernel launched without PDL, but TileLang launches every cluster kernel as PDL,
+    waiting or not.
 
     A member whose name starts with an underscore belongs to the base class and its generated
     code; a subclass neither calls nor overrides it.

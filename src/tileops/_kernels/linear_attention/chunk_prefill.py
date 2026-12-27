@@ -244,17 +244,14 @@ def build_programs(
     return prepare, CompiledProgram(scan)
 
 
-def _walk_value_tile(call, num_sequences):
-    """The narrowest value tile whose state-walk CTAs fit one wave, else the whole state."""
-    return next(
-        (
-            width
-            for width in (16, 32, 64)
-            if width <= call.dim_v
-            and num_sequences * call.value_heads * (call.dim_v // width) <= call.sm_count
-        ),
-        call.dim_v,
-    )
+def _walk_grid(call, num_sequences):
+    """The state walk's value tile and CTAs: the narrowest tile whose CTAs fit one wave, else
+    the whole state."""
+    for width in (16, 32, 64):
+        ctas = num_sequences * call.value_heads * (call.dim_v // width)
+        if width <= call.dim_v and ctas <= call.sm_count:
+            return width, ctas
+    return call.dim_v, num_sequences * call.value_heads
 
 
 def _walk_sorts(call, num_sequences):
@@ -266,8 +263,7 @@ def _walk_sorts(call, num_sequences):
     leaves no order to choose; both keep the interleaved order, as do equal lengths. Like the
     walk's crossovers, the order is set for the SM90 walk.
     """
-    tile = _walk_value_tile(call, num_sequences)
-    ctas = num_sequences * call.value_heads * (call.dim_v // tile)
+    _, ctas = _walk_grid(call, num_sequences)
     return call.arch == 90 and call.varlen and num_sequences > 1 and ctas > call.sm_count
 
 
@@ -283,8 +279,7 @@ def _split_scan(call, num_sequences, total, dtype, initial_state, equal_lengths)
     the walk saves a launch and a round trip through global memory but lengthens the walk's
     serial chain, so the walk takes them only when its CTAs cover enough of the SMs.
     """
-    value_tile = _walk_value_tile(call, num_sequences)
-    ctas = num_sequences * call.value_heads * (call.dim_v // value_tile)
+    value_tile, ctas = _walk_grid(call, num_sequences)
     chunks = total // (num_sequences * CHUNK_SIZE)
     if call.arch != 90:
         # The crossovers below are set for the SM90 walk only; other architectures keep

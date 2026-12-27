@@ -372,22 +372,20 @@ def _parity_errors(op_name: str, entry: dict) -> list[str]:
     # with their defaults (docs/design/manifest.md table 7).
     launch_defaults = {"pdl": False}
     launch = tuple(getattr(cls, "launch_parameters", ()))
-    errors += [
-        f"{where}: launch parameter {n!r} is not one of {sorted(launch_defaults)}"
-        for n in launch
-        if n not in launch_defaults
-    ]
-    errors += [
-        f"{where}: __init__ launch parameter {n!r} must be keyword-only, defaulting to "
-        f"{launch_defaults[n]!r}"
-        for n in launch
-        if n in launch_defaults
-        and (
+    for n in launch:
+        if n not in launch_defaults:
+            errors.append(
+                f"{where}: launch parameter {n!r} is not one of {sorted(launch_defaults)}"
+            )
+        elif (
             n not in rest
             or rest[n].kind is not keyword
             or rest[n].default is not launch_defaults[n]
-        )
-    ]
+        ):
+            errors.append(
+                f"{where}: __init__ launch parameter {n!r} must be keyword-only, defaulting to "
+                f"{launch_defaults[n]!r}"
+            )
     allowed = {*_POLICY_PARAMETERS, *getattr(cls, "injected_parameters", ()), *launch}
     errors += [
         f"{where}: __init__ parameter {p.name!r} is not a signature or execution-policy parameter"

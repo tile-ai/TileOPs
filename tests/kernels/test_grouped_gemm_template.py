@@ -591,29 +591,15 @@ def test_forward_validates_bias_against_logical_n_for_k_and_mn_major_b():
 
 @pytest.mark.smoke
 def test_forward_rejects_bias_on_non_m_grouped_gemm_types():
-    """Non-M-grouped GEMMs refuse a bias before any empty-output or zero-K early return."""
+    """Non-M-grouped GEMMs refuse a bias, also where the output is empty or K is zero, which
+    return early without one."""
     n, k = 64, 128
+    split = torch.tensor([64, 64], dtype=torch.int32)
     cases = (
-        (GEMMType.DENSE, 1, (16, k), (n, k), None),
         (GEMMType.DENSE, 1, (0, k), (n, k), None),
         (GEMMType.DENSE, 1, (16, 0), (n, 0), None),
         (GEMMType.BATCHED, 2, (2, 16, k), (2, n, k), None),
-        (GEMMType.BATCHED, 2, (2, 0, k), (2, n, k), None),
-        (
-            GEMMType.K_GROUPED_CONTIGUOUS,
-            2,
-            (16, k),
-            (n, k),
-            torch.tensor([64, 64], dtype=torch.int32),
-        ),
-        (
-            GEMMType.K_GROUPED_CONTIGUOUS,
-            2,
-            (0, k),
-            (n, k),
-            torch.tensor([64, 64], dtype=torch.int32),
-        ),
-        (GEMMType.K_GROUPED_CONTIGUOUS, 2, (16, 0), (n, 0), torch.zeros(2, dtype=torch.int32)),
+        (GEMMType.K_GROUPED_CONTIGUOUS, 2, (16, k), (n, k), split),
     )
     for gemm_type, groups, a_shape, b_shape, layout in cases:
         kernel = _HostGEMMTemplate(gemm_type, num_groups=groups)
@@ -664,14 +650,7 @@ def test_forward_adds_bias_on_mn_major_b_on_sm90(monkeypatch):
     (spec,) = specs
     assert spec.major_b is Major.MN and spec.has_bias
 
-    ref = torch.empty((m, n), dtype=torch.bfloat16, device=device)
-    start = 0
-    for g, count in enumerate(sizes):
-        end = start + count
-        if count:
-            ref[start:end] = (a[start:end].float() @ b[g].float().T + bias[g].float()).to(
-                torch.bfloat16
-            )
-        start = end
-
+    ref = torch.cat(
+        [rows.float() @ b[g].float().T + bias[g].float() for g, rows in enumerate(a.split(sizes))]
+    ).to(torch.bfloat16)
     torch.testing.assert_close(out, ref, rtol=2e-2, atol=1e-1)

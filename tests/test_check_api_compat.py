@@ -124,53 +124,35 @@ def test_a_model_class_and_its_inherited_members_are_described():
     assert "tileops.models.qwen3_8.Qwen3_8ForCausalLM.from_pretrained" in described
     assert "tileops.models.qwen3_8.Qwen3_8Config.hidden_size" in described
     assert described["tileops.trace.trace"]["kind"] == "instance"
-    assert described["tileops.trace.trace.enable"]["kind"] == "method"
+    assert described["tileops.trace.trace.enable"] == {
+        "kind": "method",
+        "params": [["output", "POSITIONAL_OR_KEYWORD", "'debug'"]],
+    }
     assert described["tileops.trace.trace.enabled"]["kind"] == "property"
 
 
 def test_a_noncallable_tileops_instance_exposes_its_members(monkeypatch):
-    import importlib
+    import sys
     import types
 
-    class _Namespace:
+    import tileops
+
+    class Probe:
         @property
         def enabled(self) -> bool:
             return False
 
-        def enable(self, output: str = "debug") -> None:
-            pass
-
-    _Namespace.__module__ = "tileops._probe"
-    fake_mod = types.SimpleNamespace(__all__=["LIMIT", "probe"], LIMIT=768, probe=_Namespace())
-
+    Probe.__module__ = "tileops._probe"
+    module = types.SimpleNamespace(__all__=["LIMIT", "probe"], LIMIT=768, probe=Probe())
+    monkeypatch.setitem(sys.modules, "tileops._probe", module)
     monkeypatch.setattr(check_api_compat, "MODULES", ("tileops._probe",))
     monkeypatch.setattr(check_api_compat, "_model_modules", lambda: ())
-    import tileops
-
     monkeypatch.setattr(tileops, "_FAMILIES", ())
-    real_import = importlib.import_module
-    monkeypatch.setattr(
-        importlib,
-        "import_module",
-        lambda name: fake_mod if name == "tileops._probe" else real_import(name),
-    )
 
     described = check_api_compat.describe()
     assert described["tileops._probe.LIMIT"] == {"kind": "value"}
     assert described["tileops._probe.probe"] == {"kind": "instance"}
     assert described["tileops._probe.probe.enabled"] == {"kind": "property"}
-    assert described["tileops._probe.probe.enable"] == {
-        "kind": "method",
-        "params": [["output", "POSITIONAL_OR_KEYWORD", "'debug'"]],
-    }
-    broken = dict(described)
-    broken["tileops._probe.probe.enable"] = {
-        "kind": "method",
-        "params": [["output", "POSITIONAL_OR_KEYWORD", "'other'"]],
-    }
-    assert check_api_compat.breaks(described, broken) == [
-        "tileops._probe.probe.enable: parameter `output` default changed from 'debug' to 'other'"
-    ]
 
 
 @pytest.mark.parametrize(

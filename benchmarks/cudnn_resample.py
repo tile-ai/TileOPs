@@ -112,8 +112,8 @@ class _Fraction(ctypes.Structure):
 class _Cudnn:
     """The v9 backend, and the descriptor calls this file makes against it.
 
-    One handle per process, on torch's current stream, with every descriptor it
-    hands out destroyed at exit.
+    One handle per process, on torch's current stream. It destroys every descriptor it
+    creates once, at exit, but those created with ``keep=False``, which the caller destroys.
     """
 
     _instance: Optional["_Cudnn"] = None
@@ -231,68 +231,32 @@ class _Cudnn:
             self.set(heur, _Attr.ENGINEHEUR_MODE, _AttrType.HEUR_MODE, [mode], "heur mode")
             self.finalize_or_raise(heur, "heur")
 
-            cfgs: list[ctypes.c_void_p] = []
-            try:
-                for _ in range(16):
-                    cfgs.append(self.create(_DescType.ENGINECFG, keep=False))
-                arr = (ctypes.c_void_p * len(cfgs))(*[c.value for c in cfgs])
-                got = ctypes.c_int64(0)
-                self._check(
-                    self._lib.cudnnBackendGetAttribute(
-                        heur,
-                        _Attr.ENGINEHEUR_RESULTS,
-                        _AttrType.BACKEND_DESCRIPTOR,
-                        len(cfgs),
-                        ctypes.byref(got),
-                        arr,
-                    ),
-                    "heur results",
+            cfgs = [self.create(_DescType.ENGINECFG) for _ in range(16)]
+            arr = (ctypes.c_void_p * len(cfgs))(*[c.value for c in cfgs])
+            got = ctypes.c_int64(0)
+            self._check(
+                self._lib.cudnnBackendGetAttribute(
+                    heur,
+                    _Attr.ENGINEHEUR_RESULTS,
+                    _AttrType.BACKEND_DESCRIPTOR,
+                    len(cfgs),
+                    ctypes.byref(got),
+                    arr,
+                ),
+                "heur results",
+            )
+            for cfg in cfgs[: got.value]:
+                # Heuristic-fetched configs are ready-made; finalizing them again
+                # fails with BAD_PARAM. Go straight to the execution plan.
+                plan = self.create(_DescType.PLAN)
+                self.set(
+                    plan, _Attr.PLAN_HANDLE, _AttrType.HANDLE, [self.handle.value], "plan handle"
                 )
-            except BaseException:
-                for cfg in cfgs:
-                    self.destroy(cfg)
-                raise
-            n_cfgs = max(0, min(got.value, len(cfgs)))
-            for cfg in cfgs[n_cfgs:]:
-                self.destroy(cfg)
-            remaining = cfgs[:n_cfgs]
-            try:
-                while remaining:
-                    cfg = remaining.pop(0)
-                    # Heuristic-fetched configs are ready-made; finalizing them again
-                    # fails with BAD_PARAM. Go straight to the execution plan.
-                    plan: ctypes.c_void_p | None = None
-                    try:
-                        plan = self.create(_DescType.PLAN, keep=False)
-                        self.set(
-                            plan,
-                            _Attr.PLAN_HANDLE,
-                            _AttrType.HANDLE,
-                            [self.handle.value],
-                            "plan handle",
-                        )
-                        self.set(
-                            plan,
-                            _Attr.PLAN_ENGINECFG,
-                            _AttrType.BACKEND_DESCRIPTOR,
-                            [cfg],
-                            "plan cfg",
-                        )
-                        if not self.finalize(plan, "plan"):
-                            self.destroy(plan)
-                            self.destroy(cfg)
-                            continue
-                        workspace = self.get_int64(plan, _Attr.PLAN_WORKSPACE_SIZE, "workspace")
-                    except BaseException:
-                        if plan is not None:
-                            self.destroy(plan)
-                        self.destroy(cfg)
-                        raise
-                    self._owned.extend((cfg, plan))
-                    return plan, workspace
-            finally:
-                for leftover in remaining:
-                    self.destroy(leftover)
+                self.set(
+                    plan, _Attr.PLAN_ENGINECFG, _AttrType.BACKEND_DESCRIPTOR, [cfg], "plan cfg"
+                )
+                if self.finalize(plan, "plan"):
+                    return plan, self.get_int64(plan, _Attr.PLAN_WORKSPACE_SIZE, "workspace")
         raise RuntimeError(f"no cuDNN engine supports this resample graph (cuDNN {self.version})")
 
 
