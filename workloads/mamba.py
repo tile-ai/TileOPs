@@ -299,13 +299,17 @@ def mamba2_verification(dtype):
 
 
 # The depthwise causal convolution ahead of the SSD scan: its references and manifest calls.
-def _dilated_taps(history, x, weight, bias, dilation, silu):
+def _dilated_taps(history, x, weight, bias, dilation, silu, round_products=False):
     """Each token of ``x [q, D]`` convolved in float32 with the ``(W - 1) * dilation`` tokens of
-    ``history [D, ...]`` before it, taps ``dilation`` apart, and that history followed by ``x``."""
+    ``history [D, ...]`` before it, taps ``dilation`` apart, and that history followed by ``x``.
+    ``round_products`` rounds each tap product to ``weight``'s dtype before the sum."""
     width = weight.shape[1]
     xp = torch.cat([history.float().t(), x.float()])
     w = weight.float()
-    acc = sum(w[:, j] * xp[j * dilation : j * dilation + x.shape[0]] for j in range(width))
+    taps = [w[:, j] * xp[j * dilation : j * dilation + x.shape[0]] for j in range(width)]
+    if round_products:
+        taps = [tap.to(weight.dtype).float() for tap in taps]
+    acc = sum(taps)
     if bias is not None:
         acc = acc + bias.float()
     return (F.silu(acc) if silu else acc), xp
@@ -365,6 +369,7 @@ def causal_conv1d_update_ref(
     num_accepted_tokens: torch.Tensor | None = None,
     query_start_loc: torch.Tensor | None = None,
     dilation: int = 1,
+    round_products: bool = False,
 ) -> torch.Tensor:
     """Float32 reference of CausalConv1dUpdateFwdOp (vLLM causal_conv1d_update with
     num_accepted_tokens); advances *conv_state* as the op does. A slot of -1 is never
@@ -384,7 +389,7 @@ def causal_conv1d_update_ref(
             continue
         first = int(num_accepted_tokens[s]) - 1 if num_accepted_tokens is not None else 0
         history = conv_state[slot, :, first : first + span]
-        acc, xp = _dilated_taps(history, x[a:e], weight, bias, dilation, silu)
+        acc, xp = _dilated_taps(history, x[a:e], weight, bias, dilation, silu, round_products)
         out[a:e] = acc.to(x.dtype)
         kept = span + (e - a - 1 if num_accepted_tokens is not None else 0)
         if e > a:
@@ -452,6 +457,7 @@ class CausalConv1dUpdateFwdCall(CallWorkload):
             num_accepted_tokens,
             query_start_loc,
             arguments.get("dilation", 1),
+            arguments.get("round_products", False),
         )
         return output, conv_state
 

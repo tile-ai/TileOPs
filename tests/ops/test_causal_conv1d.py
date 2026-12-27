@@ -949,10 +949,20 @@ def test_causal_conv1d_update_single_strided_slot() -> None:
     "strides, message",
     [
         # The generic write check catches the dense overlap. With pitched columns,
-        # slot 0's last column still aliases slot 1's first, but only the op detects it.
+        # slot 0's last column still aliases slot 1's first, but only the in-tree body detects it.
         pytest.param((512, 1, 256), "conv_state must not overlap", id="dense-overlap"),
-        pytest.param((1024, 1, 512), "disjoint slots", id="overlapping-slots"),
-        pytest.param((1536, 2, 512), "dense channels or history", id="neither-axis-dense"),
+        pytest.param(
+            (1024, 1, 512),
+            "disjoint slots",
+            marks=pytest.mark.in_tree_kernels,
+            id="overlapping-slots",
+        ),
+        pytest.param(
+            (1536, 2, 512),
+            "dense channels or history",
+            marks=pytest.mark.in_tree_kernels,
+            id="neither-axis-dense",
+        ),
     ],
 )
 def test_causal_conv1d_update_refuses_unsafe_history(
