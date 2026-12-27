@@ -1,8 +1,7 @@
 """DeepSeek-V4-Flash blocks composed from TileOPs ops: attention with KV compression, MoE, mHC.
 
-Each layer holds its weights as tensors on one device, in the layouts the ops read, and the
-decoding state of one request, allocated once on that device. A request starting at position 0
-needs no clearing: no row an earlier request left in the state reaches a call's output.
+Each layer holds its weights as tensors on one device, in the layouts the ops read, and static
+configuration; a call takes the one-slot state of its request from the caller and advances it.
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ import torch
 
 from tileops.models._components.fp8_linear import FP8Linear
 from tileops.models._components.hyper_connection import MixedLater
+from tileops.models.deepseek_v4_flash.cache import IndexState, LayerState, PoolState, index_rows
 from tileops.models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from tileops.models.deepseek_v4_flash.ops import ModelOps, RoPETable
 
@@ -29,7 +29,8 @@ class Step:
     prefill, ``[S, min(S, window_size)]``, cache rows in a decode step of one or two tokens,
     ``[S, window_size]``. ``offset`` is where the compressed entries start among a layer's keys:
     after the prompt in a prefill, after the ring and its spare row in a decode step.
-    ``cu_seqlens`` and ``slots`` are the int32 ``[0, S]`` and ``[0]`` the pooling ops read;
+    ``cu_seqlens`` and ``slots`` are the int32 ``[0, S]`` and ``[0]`` the pooling ops read, the
+    layers' states holding one slot;
     ``starts``, int32 ``[start_pos]``, is the position the pooling ops, the RoPE offsets,
     ``closed`` and the cache writes read.
     ``ones``, float32 ``[S, n_activated_experts]``, are the weights the MoE's unpermute applies
@@ -182,39 +183,26 @@ class Compressor:
     compressor's entries are FP8 fake-quantized outside their trailing RoPE dimensions.
     """
 
-    def __init__(
-        self,
-        cfg: DeepseekV4FlashConfig,
-        ratio: int,
-        head_dim: int,
-        rotate: bool,
-        device: torch.device,
-    ) -> None:
-        windows = 2 if cfg.indexed(ratio) else 1
+    def __init__(self, cfg: DeepseekV4FlashConfig, ratio: int, rotate: bool) -> None:
         self.ratio = ratio
         self.rotate = rotate
         self.rope_dim = cfg.rope_head_dim
-        self.width = windows * head_dim
         self.wkv_gate: torch.Tensor
         self.ape: torch.Tensor
         self.norm: torch.Tensor
-        shape = (1, windows * ratio, self.width)
-        self.kv_state = torch.zeros(shape, dtype=torch.float32, device=device)
-        self.score_state = torch.zeros(shape, dtype=torch.float32, device=device)
 
     def __call__(
-        self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step
+        self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step, state: PoolState
     ) -> torch.Tensor | None:
-        """Pool ``x`` (``[S, dim]``) and return the entries of the windows it closes,
-        ``[1, n, head_dim]``, or None."""
-        projected = ops.gemm_f32(x, self.wkv_gate)
-        kv, score = projected[:, : self.width], projected[:, self.width :]
+        """Pool ``x`` (``[S, dim]``) over the rings ``state`` and return the entries of the
+        windows it closes, ``[1, n, head_dim]``, or None."""
+        kv, score = ops.gemm_f32(x, self.wkv_gate).chunk(2, dim=1)
         entries, _ = ops.pools[self.ratio](
             kv,
             score,
             self.ape,
-            self.kv_state,
-            self.score_state,
+            state.kv_state,
+            state.score_state,
             step.cu_seqlens,
             step.starts,
             step.slots,
@@ -252,61 +240,46 @@ class Compressor:
 class Indexer:
     """The lightning indexer: selects each query's top compressed entries of an indexed layer.
 
-    ``cache`` holds the entries as FP8 e4m3 rows, ``[1, n, 1, index_head_dim]``, and
-    ``cache_scale`` their power-of-two scales, ``[1, n, 1]``, the layout
-    ``FP8LightningIndexerFwdOp`` reads, so a decode step reads it in place; ``n`` is
-    ``_keys(max_entries)``. A query row is quantized the same way and its scale folded into its
-    head weight, which the ReLU commutes with, the scale being positive. A power-of-two row
-    scale keeps an FP4 fake-quantized row exact in FP8 while its block scales span at most 14
-    binades and none lies below 2^-30, ``act_quant``'s row scale being at least 2^-22; the
-    logits then leave out only the official indexer's bfloat16 rounding of the scores, the
-    weighted scores and the logits.
+    Its state holds the entries as FP8 rows and power-of-two scales, the layout
+    ``FP8LightningIndexerFwdOp`` reads, so a decode step reads them in place. A query row is
+    quantized the same way and its scale folded into its head weight, which the ReLU commutes
+    with, the scale being positive. A power-of-two row scale keeps an FP4 fake-quantized row
+    exact in FP8 while its block scales span at most 14 binades and none lies below 2^-30,
+    ``act_quant``'s row scale being at least 2^-22; the logits then leave out only the official
+    indexer's bfloat16 rounding of the scores, the weighted scores and the logits.
     """
 
-    def __init__(
-        self, cfg: DeepseekV4FlashConfig, ratio: int, max_entries: int, device: torch.device
-    ) -> None:
+    def __init__(self, cfg: DeepseekV4FlashConfig, ratio: int, device: torch.device) -> None:
         self.n_heads = cfg.index_n_heads
         self.head_dim = cfg.index_head_dim
         self.ratio = ratio
-        self.compressor = Compressor(cfg, ratio, self.head_dim, rotate=True, device=device)
+        self.compressor = Compressor(cfg, ratio, rotate=True)
         self.weights_proj: torch.Tensor
         self.weight_scale = torch.tensor(
             [self.head_dim**-0.5 * self.n_heads**-0.5], dtype=torch.float32, device=device
         )
-        rows = self._keys(max_entries)
-        self.cache = torch.zeros(
-            1, rows, 1, self.head_dim, dtype=torch.float8_e4m3fn, device=device
-        )
-        self.cache_scale = torch.zeros(1, rows, 1, dtype=torch.float32, device=device)
-
-    @staticmethod
-    def _keys(entries: int) -> int:
-        """``entries`` rounded up to a multiple of four, the key counts the op's
-        warp-specialized kernel takes."""
-        return -(-entries // 4) * 4
 
     def pool(
-        self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step
+        self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step, state: IndexState
     ) -> torch.Tensor | None:
-        """Pool ``x`` (``[S, dim]``) into ``cache`` and ``cache_scale`` and return the queries'
-        head weights, ``[S, n_heads]`` bfloat16, or None while no window of ``ratio`` tokens has
-        closed. The pooling calls the ops of side stream 1 of ``ops.side`` and the head weights
-        those of side stream 2, on those streams under a parallel fork, which ``__call__`` waits
-        for before reading any of them."""
+        """Pool ``x`` (``[S, dim]``) into ``state`` and return the queries' head weights,
+        ``[S, n_heads]`` bfloat16, or None while no window of ``ratio`` tokens has closed. The
+        pooling calls the ops of side stream 1 of ``ops.side`` and the head weights those of
+        side stream 2, on those streams under a parallel fork, which ``__call__`` waits for
+        before reading any of them."""
         with ops.side.on(1) as ops1:
-            entries = self.compressor(ops1, rope, x, step)
+            entries = self.compressor(ops1, rope, x, step, state.pool)
             if entries is not None:
                 n = entries.shape[1]
                 codes, scales, _ = ops1.act_quant(entries.view(n, self.head_dim))
                 if step.start_pos == 0:
-                    self.cache[:, :n] = codes.view(1, n, 1, self.head_dim)
-                    self.cache_scale[:, :n] = scales.view(1, n, 1)
+                    state.codes[:, :n] = codes.view(1, n, 1, self.head_dim)
+                    state.scales[:, :n] = scales.view(1, n, 1)
                 else:
                     slot = step.entry_row(self.ratio)
                     codes = codes.view(torch.uint8).view(1, 1, 1, self.head_dim)
-                    self.cache.view(torch.uint8).index_copy_(1, slot, codes)
-                    self.cache_scale.index_copy_(1, slot, scales.view(1, 1, 1))
+                    state.codes.view(torch.uint8).index_copy_(1, slot, codes)
+                    state.scales.index_copy_(1, slot, scales.view(1, 1, 1))
         if not step.has_entries(self.ratio):
             return None
         with ops.side.on(2) as ops2:
@@ -320,11 +293,12 @@ class Indexer:
         q: torch.Tensor,
         weights: torch.Tensor | None,
         step: Step,
+        state: IndexState,
     ) -> torch.Tensor:
         """Return ``[1, S, index_topk]`` int32 indices of compressed entries, shifted by
         ``step.offset`` and padded with -1, for the queries ``q`` (``[S, n_heads *
         head_dim]``) that the attention's ``indexer_wq_b`` projects from its low-rank
-        queries, under the head ``weights`` that ``pool`` returned for the call."""
+        queries, under the head ``weights`` that ``pool`` returned for the call into ``state``."""
         start_pos, seqlen = step.start_pos, step.seqlen
         ops.side.join(2)
         if weights is None:
@@ -336,14 +310,14 @@ class Indexer:
             q.view(seqlen, self.n_heads, self.head_dim), weights, rope.cos, rope.sin, step.starts
         )
         ops.side.join(1)
-        width = self._keys(seqlen // self.ratio) if start_pos == 0 else self.cache.shape[1]
+        width = index_rows(seqlen // self.ratio) if start_pos == 0 else state.codes.shape[1]
         logits = ops.index_logits(
             q.view(1, seqlen, self.n_heads, self.head_dim),
-            self.cache[:, :width],
+            state.codes[:, :width],
             weights,
             step.first_entries().view(-1),
             step.closed(self.ratio).view(-1),
-            self.cache_scale[:, :width],
+            state.scales[:, :width],
         )
         first, closed = step.first_entries(), step.closed(self.ratio)
         return ops.index_topk(logits, first, closed, offset=step.offset).squeeze(2)
@@ -363,17 +337,14 @@ class Attention:
     stack. A one-token call runs one GEMM for each pair, whose output columns lie in place; a
     longer call's would be strided, so it runs the two views on one quantization of the input.
 
-    ``kv_cache`` holds the window ring, one spare row and the compressed entries. A decode step
-    of two tokens attends with its second token's KV row in the spare row, as its first token's
-    window still holds the ring slot that row takes, and moves the row there after.
+    A decode step of two tokens attends with its second token's KV row in the spare row, as its
+    first token's window still holds the ring slot that row takes, and moves the row there after.
 
     A decode step captured in a CUDA graph runs independent work on ``ops.side``, as its kernels
     leave much of the device idle.
     """
 
-    def __init__(
-        self, cfg: DeepseekV4FlashConfig, layer_id: int, max_seq_len: int, device: torch.device
-    ) -> None:
+    def __init__(self, cfg: DeepseekV4FlashConfig, layer_id: int, device: torch.device) -> None:
         self.n_heads = cfg.n_heads
         self.head_dim = cfg.head_dim
         self.rope_dim = cfg.rope_head_dim
@@ -383,15 +354,8 @@ class Attention:
         self.q_rank = cfg.q_lora_rank
         self.q_width = cfg.n_heads * cfg.head_dim
         self.ratio = cfg.compress_ratios[layer_id]
-        self.max_entries = max_seq_len // self.ratio if self.ratio else 0
-        self.compressor = (
-            Compressor(cfg, self.ratio, self.head_dim, rotate=False, device=device)
-            if self.ratio
-            else None
-        )
-        self.indexer = (
-            Indexer(cfg, self.ratio, self.max_entries, device) if cfg.indexed(self.ratio) else None
-        )
+        self.compressor = Compressor(cfg, self.ratio, rotate=False) if self.ratio else None
+        self.indexer = Indexer(cfg, self.ratio, device) if cfg.indexed(self.ratio) else None
         self.wq_a_kv: FP8Linear
         self.wq_a: FP8Linear
         self.q_norm: torch.Tensor
@@ -405,16 +369,11 @@ class Attention:
         self.wo_a_scales: torch.Tensor
         self.wo_b: FP8Linear
         self.attn_sink: torch.Tensor
-        self.kv_cache = torch.zeros(
-            1,
-            self.window + 1 + self.max_entries,
-            self.head_dim,
-            dtype=torch.bfloat16,
-            device=device,
-        )
 
-    def __call__(self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step) -> torch.Tensor:
-        """Attend ``x`` (``[S, dim]`` bfloat16) and return ``[S, dim]``."""
+    def __call__(
+        self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step, state: LayerState
+    ) -> torch.Tensor:
+        """Attend ``x`` (``[S, dim]`` bfloat16) over ``state`` and return ``[S, dim]``."""
         seqlen, start_pos = step.seqlen, step.start_pos
         win, rd = self.window, self.rope_dim
         one = seqlen == 1
@@ -424,9 +383,9 @@ class Attention:
         side.fork(parallel)
         if self.compressor is not None:
             with side.on(0) as ops0:
-                entries = self.compressor(ops0, rope, x, step)
+                entries = self.compressor(ops0, rope, x, step, state.pool)
         if self.indexer is not None:
-            weights = self.indexer.pool(ops, rope, x, step)
+            weights = self.indexer.pool(ops, rope, x, step, state.index)
         if one:
             q_kv = self.wq_a_kv(ops, x)
             q_low, kv_proj = q_kv[:, : self.q_rank], q_kv[:, self.q_rank :]
@@ -440,7 +399,7 @@ class Attention:
             kv = ops2.norm_rope_quant(kv, self.kv_norm, rope.cos, rope.sin, step.starts)
             kv = kv.view(1, seqlen, self.head_dim)
             if start_pos:
-                self.kv_cache.index_copy_(1, step.ring(), kv)
+                state.kv.index_copy_(1, step.ring(), kv)
         if not one:
             q_low = self.wq_a(ops, xq)
         qr = ops.norm(q_low, self.q_norm)
@@ -457,10 +416,10 @@ class Attention:
             q = ops0.norm_rope(q, None, rope.cos, rope.sin, step.starts).unsqueeze(0)
 
         if self.indexer is not None:
-            selected = self.indexer(ops, rope, index_q, weights, step)[0]
+            selected = self.indexer(ops, rope, index_q, weights, step, state.index)[0]
             idx = torch.cat([step.window, selected], dim=-1).view(1, seqlen, 1, -1)
         elif self.ratio:
-            width = seqlen // self.ratio if start_pos == 0 else self.max_entries
+            width = seqlen // self.ratio if start_pos == 0 else state.kv.shape[1] - step.offset
             idx = step.key_indices(self.ratio, width)
         else:
             idx = step.window.view(1, seqlen, 1, -1)
@@ -471,20 +430,20 @@ class Attention:
             first = max(0, seqlen - win)
             slot = first % win
             head = min(win - slot, seqlen - first)
-            self.kv_cache[:, slot : slot + head] = kv[:, first : first + head]
-            self.kv_cache[:, : seqlen - first - head] = kv[:, first + head :]
+            state.kv[:, slot : slot + head] = kv[:, first : first + head]
+            state.kv[:, : seqlen - first - head] = kv[:, first + head :]
             keys = kv
             if entries is not None:
-                self.kv_cache[:, win + 1 : win + 1 + entries.shape[1]] = entries
+                state.kv[:, win + 1 : win + 1 + entries.shape[1]] = entries
                 keys = torch.cat([kv, entries], dim=1)
         else:
             if entries is not None:
-                self.kv_cache.index_copy_(1, step.entry_row(self.ratio, win + 1), entries)
-            keys = self.kv_cache
+                state.kv.index_copy_(1, step.entry_row(self.ratio, win + 1), entries)
+            keys = state.kv
 
         o = ops.attention(q, keys.unsqueeze(2).contiguous(), idx, attn_sink=self.attn_sink)
         if start_pos and seqlen == 2:
-            self.kv_cache.index_copy_(1, step.settled(), kv[:, 1:])
+            state.kv.index_copy_(1, step.settled(), kv[:, 1:])
         ops.rope(o[..., -rd:], rope.cos, rope.neg_sin, seqlen_offsets=step.starts)
         grouped = o.view(seqlen, self.o_groups, -1).transpose(0, 1)
         projected = torch.empty(seqlen, self.o_groups, self.o_rank, dtype=o.dtype, device=o.device)
@@ -553,11 +512,9 @@ class MoE:
 class Block:
     """One decoder layer: mHC around attention and around the MoE, on ``hc_mult`` streams."""
 
-    def __init__(
-        self, cfg: DeepseekV4FlashConfig, layer_id: int, max_seq_len: int, device: torch.device
-    ) -> None:
+    def __init__(self, cfg: DeepseekV4FlashConfig, layer_id: int, device: torch.device) -> None:
         self.layer_id = layer_id
-        self.attn = Attention(cfg, layer_id, max_seq_len, device)
+        self.attn = Attention(cfg, layer_id, device)
         self.ffn = MoE(cfg, layer_id)
         self.attn_norm: torch.Tensor
         self.ffn_norm: torch.Tensor
@@ -566,19 +523,24 @@ class Block:
         self.rope: RoPETable
 
     def __call__(
-        self, ops: ModelOps, h: torch.Tensor | MixedLater, input_ids: torch.Tensor, step: Step
+        self,
+        ops: ModelOps,
+        h: torch.Tensor | MixedLater,
+        input_ids: torch.Tensor,
+        step: Step,
+        state: LayerState,
     ) -> MixedLater:
         """Advance the streams ``h`` (``[1, S, hc_mult, dim]``) of the tokens ``input_ids``
         (``[1, S]``), or the previous layer's output not yet mixed into them, through this
-        layer; its own MoE output is left for the next layer's pre step, or ``ops.hc_post``, to
-        mix in."""
+        layer and its ``state``; its own MoE output is left for the next layer's pre step, or
+        ``ops.hc_post``, to mix in."""
         seqlen, dim = step.seqlen, self.attn_norm.shape[-1]
         if isinstance(h, MixedLater):
             h, post, comb, x = ops.hc_post_pre(*h, *self.hc_attn, self.attn_norm)
         else:
             post, comb, x = ops.hc_pre(h, *self.hc_attn)
             x = ops.norm(x, self.attn_norm)
-        x = self.attn(ops, self.rope, x.view(seqlen, dim), step)
+        x = self.attn(ops, self.rope, x.view(seqlen, dim), step, state)
         h, post, comb, x = ops.hc_post_pre(
             x.view(1, seqlen, dim), h, post, comb, *self.hc_ffn, self.ffn_norm
         )
@@ -598,8 +560,8 @@ class MTPBlock:
     theirs, for the decoder's LM head.
     """
 
-    def __init__(self, cfg: DeepseekV4FlashConfig, max_seq_len: int, device: torch.device) -> None:
-        self.block = Block(cfg, cfg.n_layers, max_seq_len, device)
+    def __init__(self, cfg: DeepseekV4FlashConfig, device: torch.device) -> None:
+        self.block = Block(cfg, cfg.n_layers, device)
         self.e_proj: FP8Linear
         self.h_proj: FP8Linear
         self.enorm: torch.Tensor
@@ -614,6 +576,7 @@ class MTPBlock:
         h: torch.Tensor,
         input_ids: torch.Tensor,
         step: Step,
+        state: LayerState,
     ) -> torch.Tensor:
         """The streams ``[1, S, hc_mult, dim]`` of the positions ``step`` covers, from the
         last decoder layer's streams ``h`` at them, of that shape, and the embeddings
@@ -621,4 +584,4 @@ class MTPBlock:
         dim = h.shape[-1]
         x = self.h_proj(ops, ops.norm(h, self.hnorm).view(-1, dim)).view(h.shape)
         e = self.e_proj(ops, ops.norm(embeds, self.enorm))
-        return ops.hc_post(*self.block(ops, x + e.view(1, -1, 1, dim), input_ids, step))
+        return ops.hc_post(*self.block(ops, x + e.view(1, -1, 1, dim), input_ids, step, state))

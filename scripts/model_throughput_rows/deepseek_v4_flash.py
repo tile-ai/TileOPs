@@ -69,16 +69,18 @@ def deepseek_layer_by_layer(
     decode_steps = [Step.build(cfg, total + t, 1, device) for t in range(len(tokens))]
     h = model._streams(prompt)
     hd = [model._streams(token) for token in tokens]
-    for i, layer in enumerate(model._layers):
+    for i, (layer, state) in enumerate(zip(model._layers, model._states, strict=True)):
         deepseek_loader.load_layer(layer, weights_of(i), cfg.n_routed_experts)
         for n in lengths:
             prefill[n] += layer_call_seconds(
-                functools.partial(layer, ops, first_tokens(h, n), prompt[:, :n], prefill_steps[n])
+                functools.partial(
+                    layer, ops, first_tokens(h, n), prompt[:, :n], prefill_steps[n], state
+                )
             )
         h, hd, seconds = decode_after_prefill(
-            functools.partial(layer, ops, h, prompt, prefill_steps[total]),
-            lambda layer=layer, hd=hd: [
-                layer(ops, x, tok, step)
+            functools.partial(layer, ops, h, prompt, prefill_steps[total], state),
+            lambda layer=layer, hd=hd, state=state: [
+                layer(ops, x, tok, step, state)
                 for x, tok, step in zip(hd, tokens, decode_steps, strict=True)
             ],
         )
