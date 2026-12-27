@@ -18,7 +18,7 @@ from tileops._kernels.gemm import (
 from tileops._kernels.gemm.call_spec import GEMMCall, GEMMW4A16Call
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
 from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
-from tileops._kernels.gemm.fp8_swap_ab import GEMMFP8SwapABKernel
+from tileops._kernels.gemm.fp8_swap_ab import GEMMFP8SwapABKernel, _stream_config
 from tileops._kernels.gemm.heuristics import (
     _ring_config,
     best_config,
@@ -1666,7 +1666,7 @@ def test_gemm_fp8_bias_is_added_before_the_single_rounding(scale_mode: str) -> N
             id="pair-pt",
         ),
         # Per-tensor scales on every K slice of a split past a pair, reduced by a second kernel,
-        # tuned over two ring depths: the deepest ring holds fewer K steps than a CTA streams.
+        # tuned over the deepest ring and, on a device with a GPU profile, the in-flight one.
         pytest.param(
             5,
             1280,
@@ -1722,13 +1722,14 @@ def test_gemm_fp8_short_call_streams_b_in_64_row_blocks(
 @pytest.mark.parametrize(
     "m, n, k, scale_mode, ring, candidates",
     [
-        # The split smoke shape, K split in two: the deepest ring, all 12 K steps a CTA streams,
-        # keeps less than 10 MiB loading, and a block-scaled ring rounds it down to 8.
+        # Rings are the H200's. The split smoke shape, K split in two: the deepest ring, all 12
+        # K steps a CTA streams, keeps too few bytes loading, and a block-scaled ring rounds it
+        # down to 8.
         pytest.param(
             12, 1003, 3072, "block128x128", 8, [8, 12], marks=pytest.mark.smoke, id="split"
         ),
-        # A whole-K stream: 15 stages keep 10 MiB loading across its 80 CTAs, rounded up to 16;
-        # tuning also tries the 15 and the 24 stages the shared memory holds.
+        # A whole-K stream: 15 in-flight stages across its 80 CTAs, rounded up to 16; tuning
+        # also tries the 15 and the 24 stages the shared memory holds.
         pytest.param(
             8, 10240, 5120, "block128x128", 16, [15, 16, 24], marks=pytest.mark.full, id="whole-k"
         ),
@@ -1745,12 +1746,12 @@ def test_gemm_fp8_short_call_streams_b_in_64_row_blocks(
         pytest.param(
             12, 1003, 768, "block128x128", 6, [6], marks=pytest.mark.full, id="short-ring"
         ),
-        # Per-tensor scales: the 11 stages that keep 10 MiB loading, not rounded.
+        # Per-tensor scales: 11 in-flight stages, not rounded.
         pytest.param(
             16, 6144, 4096, "per_tensor", 11, [11, 22], marks=pytest.mark.full, id="per-tensor"
         ),
         # A K split in four, whose reduce follows the stream: the deepest ring, 14 stages; tuning
-        # also tries the 8 that keep 10 MiB loading.
+        # also tries the 8 in-flight stages.
         pytest.param(
             16,
             2112,
@@ -1766,17 +1767,28 @@ def test_gemm_fp8_short_call_streams_b_in_64_row_blocks(
 def test_gemm_fp8_short_call_ring_depth(
     m: int, n: int, k: int, scale_mode: str, ring: int, candidates: list[int]
 ) -> None:
-    """A few-row call streams b on the shallowest ring that keeps 10 MiB loading across the
-    grid, under block scales rounded to the nearer power of two within the deepest ring from 8
-    stages up, a tie going down, or on the deepest one when K splits past a pair; tuning tries
-    the default, in-flight and deepest rings."""
+    """A few-row call streams b on the shallowest ring that keeps the HBM bandwidth times its
+    loaded latency loading across the grid, under block scales rounded to the nearer power of
+    two within the deepest ring from 8 stages up, a tie going down, or on the deepest one when
+    K splits past a pair or the device has no GPU profile; tuning tries the default, in-flight
+    and deepest rings."""
     workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scale_mode)
     op = GEMMFP8FwdOp(target=BUILTIN)
     check(workload, op, *workload.gen_inputs())
-    if calibration_key(torch.cuda.get_device_name(torch.device(run_device()))) != "h200":
+    # Without a GPU profile's HBM rate, the default is the deepest ring.
+    device = torch.device(run_device())
+    sm_count = torch.cuda.get_device_properties(device).multi_processor_count
+    block_scaled = scale_mode != "per_tensor"
+    assert _stream_config(m, n, k, sm_count, block_scaled, 0.0) == _stream_config(
+        m, n, k, sm_count, block_scaled, 0.0, ring="deepest"
+    )
+    if calibration_key(torch.cuda.get_device_name(device)) != "h200":
         return
     (kernel,) = op.iter_kernels()
     assert isinstance(kernel, GEMMFP8SwapABKernel)
+    # The rings below are the H200 profile's; an H200 SKU without one keeps the deepest.
+    if not kernel.hbm_rate:
+        return
     assert kernel.config["num_stages"] == ring
     assert [c["num_stages"] for c in kernel.autotune_configs] == candidates
 

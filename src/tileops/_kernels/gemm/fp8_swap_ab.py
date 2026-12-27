@@ -34,7 +34,14 @@ _BLOCK_K = 128
 
 
 def _stream_config(
-    m: int, n: int, k: int, sm_count: int, block_scaled: bool, *, ring: str = "default"
+    m: int,
+    n: int,
+    k: int,
+    sm_count: int,
+    block_scaled: bool,
+    hbm_rate: float,
+    *,
+    ring: str = "default",
 ) -> dict | None:
     """K split, grid and ring depth of the FP8 weight stream.
 
@@ -46,10 +53,12 @@ def _stream_config(
       blocks alone fill the SMs.
     - ``ctas``: the fewest that run the units in as many rounds as ``sm_count`` CTAs.
     - ``num_stages``, by *ring*: ``"deepest"``, the deepest ring the shared memory holds, at
-      most the K steps a CTA streams; ``"in_flight"``, the shallowest that keeps 10 MiB
-      loading across the grid, at most the deepest; ``"default"``, the deepest under a split
-      past a pair, otherwise the in-flight ring, which under block scales rounds to the nearer
-      power of two within the deepest ring from 8 stages up, a tie going down.
+      most the K steps a CTA streams; ``"in_flight"``, the shallowest that keeps
+      ``hbm_rate`` times the loaded DRAM latency loading across the grid, at most the deepest,
+      and the deepest where ``hbm_rate`` is zero (a device without a GPU profile);
+      ``"default"``, the deepest under a split past a pair or without ``hbm_rate``, otherwise
+      the in-flight ring, which under block scales rounds to the nearer power of two within
+      the deepest ring from 8 stages up, a tie going down.
 
     Under a split, ``units`` is at most ``sm_count``, so each CTA streams one unit.
     """
@@ -87,10 +96,14 @@ def _stream_config(
     if deepest < min(2, rounds * k_iters):
         return None
     deepest = min(deepest, rounds * k_iters)
-    # 10 MiB is the DRAM bandwidth times its loaded latency: past it a deeper ring queues loads
-    # without adding bandwidth.
-    in_flight = min(deepest, -(-10 * 2**20 // (ctas * stage)))
-    if ring == "deepest" or (ring == "default" and split_k > 2):
+    # The DRAM bandwidth times its loaded latency is what keeps the bandwidth busy (Little's
+    # law): past it a deeper ring queues loads without adding bandwidth. The loaded latency,
+    # in seconds, is calibrated on SM90, from the H200's in-flight target over its profile's
+    # HBM rate.
+    loaded_latency = 2.328e-6
+    in_flight_bytes = int(hbm_rate * loaded_latency)
+    in_flight = min(deepest, -(-in_flight_bytes // (ctas * stage))) if in_flight_bytes else deepest
+    if ring == "deepest" or (ring == "default" and (split_k > 2 or not in_flight_bytes)):
         # A split past a pair adds a reduce kernel behind the stream. Calibrated on SM90, the
         # in-flight ring speeds some of those calls and slows others, so they keep the deepest.
         stages = deepest
@@ -516,7 +529,8 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
             return "does not serve a bias"
         if call.k == 0 or call.k % 16:
             return f"k={call.k} is not a positive multiple of 16 (TMA's 16-byte unit in fp8)"
-        if _stream_config(call.m, call.n, call.k, call.sm_count, not per_tensor) is None:
+        # Whether a ring fits doesn't depend on its depth, so no bandwidth is needed here.
+        if _stream_config(call.m, call.n, call.k, call.sm_count, not per_tensor, 0.0) is None:
             return (
                 f"the scales staged for k={call.k} over n={call.n} leave shared memory no room "
                 "for the TMA ring"
@@ -570,17 +584,22 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         self.block_scaled = block_scaled
         self.pdl = pdl
         self.sm_count = self.build_target.sm_count
+        self.hbm_rate = self.build_target.hbm_rate
         self.init_config()
 
     @property
     def default_config(self) -> dict:
-        return _stream_config(self.m, self.n, self.k, self.sm_count, self.block_scaled)
+        return _stream_config(
+            self.m, self.n, self.k, self.sm_count, self.block_scaled, self.hbm_rate
+        )
 
     @property
     def autotune_configs(self) -> list[dict]:
         """The default, in-flight and deepest rings."""
         configs = [
-            _stream_config(self.m, self.n, self.k, self.sm_count, self.block_scaled, ring=ring)
+            _stream_config(
+                self.m, self.n, self.k, self.sm_count, self.block_scaled, self.hbm_rate, ring=ring
+            )
             for ring in ("default", "in_flight", "deepest")
         ]
         rings = sorted({config["num_stages"] for config in configs})
