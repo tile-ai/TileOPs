@@ -489,6 +489,26 @@ def test_nsa_compressed_fwd_varlen_op(
     check(workload, op, *workload.gen_inputs())
 
 
+@pytest.mark.smoke
+def test_nsa_compressed_fwd_preserves_running_max_across_chunk_tiles() -> None:
+    """Earlier compressed chunk tiles with much larger logits than later tiles keep the running
+    maximum monotone so ``scores_scale`` never overflows to inf/NaN."""
+    # Head dim 64 leaves the SM90 TMA kernel, exercising the general compressed varlen kernel
+    # across two 32-chunk tiles (64 chunks for 2048 tokens at block_size=32).
+    workload = NSACompressedFwdWorkload(1, 2048, 16, 64, 64, 16, 0.125, 32, torch.bfloat16)
+    q, k_cmp, v_cmp, cu_seqlens, chunk_offsets, token_indices = workload.gen_inputs()
+    # Chunk tile 0 sits at +184.7 log2 and tile 1 at -184.7 log2, so dropping the running
+    # maximum overflows exp2(+369.3) to inf -> NaN in both output and lse.
+    q.fill_(4.0)
+    k_cmp.fill_(-4.0)
+    k_cmp[:32].fill_(4.0)
+    v_cmp.fill_(-1.0)
+    v_cmp[:32].fill_(1.0)
+
+    op = NSACompressedVarlenFwdOp(sm_scale=0.125, block_size=32)
+    check(workload, op, q, k_cmp, v_cmp, cu_seqlens, chunk_offsets, token_indices)
+
+
 class NSATopKFixture(FixtureBase):
     PARAMS = [
         (

@@ -112,6 +112,7 @@ def make_store_lse(scale, block_rows):
 def make_online_softmax(scale, accum_dtype, block_rows, block_cols):
     """Create the online softmax update step as a T.macro.
 
+    The running maximum never decreases across tiles, so ``scores_scale`` stays in ``[0, 1]``.
     The caller casts ``acc_s`` afterwards and rescales ``acc_o``. A kernel where a block may be
     fully masked uses ``make_online_softmax_with_mask_guard`` instead.
     """
@@ -119,10 +120,9 @@ def make_online_softmax(scale, accum_dtype, block_rows, block_cols):
     @T.macro
     def online_softmax(acc_s, scores_max, scores_max_prev, scores_scale, scores_sum, logsum):
         T.copy(scores_max, scores_max_prev)
-        T.fill(scores_max, -T.infinity(accum_dtype))
         T.reduce_max(acc_s, scores_max, dim=1, clear=False)
         for i in T.Parallel(block_rows):
-            scores_scale[i] = T.exp2(scores_max_prev[i] * scale - scores_max[i] * scale)
+            scores_scale[i] = T.exp2((scores_max_prev[i] - scores_max[i]) * scale)
         for i, j in T.Parallel(block_rows, block_cols):
             acc_s[i, j] = T.exp2(acc_s[i, j] * scale - scores_max[i] * scale)
         T.reduce_sum(acc_s, scores_sum, dim=1)

@@ -105,13 +105,12 @@ def _nsa_compressed_fwd_varlen_kernel(
                     )
 
                     T.copy(scores_max, scores_max_prev)
-                    T.fill(scores_max, -T.infinity(accum_dtype))
-                    T.reduce_max(acc_s, scores_max, dim=1, clear=True)
+                    T.reduce_max(acc_s, scores_max, dim=1, clear=False)
 
                     for i in T.Parallel(group):
                         scores_scale[i] = T.if_then_else(
                             scores_max[i] > -T.infinity(accum_dtype),
-                            T.exp2(scores_max_prev[i] * scale_log2 - scores_max[i] * scale_log2),
+                            T.exp2((scores_max_prev[i] - scores_max[i]) * scale_log2),
                             0.0,
                         )
 

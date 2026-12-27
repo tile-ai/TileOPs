@@ -41,9 +41,9 @@ __all__ = ["GQADenseFP8Kernel"]
 def make_online_softmax_with_score_scale(scale, accum_dtype, block_rows, block_cols):
     """Create an online softmax macro that fuses a positive score scale.
 
-    ``scores_max`` stores the max of the actual scaled logits for the most
-    recent tile, not the raw QK max. This keeps the rescale factor valid even
-    when ``score_scale`` changes between KV tiles.
+    ``scores_max`` stores the running maximum of the actual scaled logits, not
+    the raw QK max, so the rescale factor stays valid even when ``score_scale``
+    changes between KV tiles.
     """
 
     @T.macro
@@ -55,9 +55,8 @@ def make_online_softmax_with_score_scale(scale, accum_dtype, block_rows, block_c
         T.fill(scores_max, -T.infinity(accum_dtype))
         T.reduce_max(acc_s, scores_max, dim=1, clear=False)
         for i in T.Parallel(block_rows):
-            scores_max[i] *= score_scale
-        for i in T.Parallel(block_rows):
-            scores_scale[i] = T.exp2(scores_max_prev[i] * scale - scores_max[i] * scale)
+            scores_max[i] = T.max(scores_max[i] * score_scale, scores_max_prev[i])
+            scores_scale[i] = T.exp2((scores_max_prev[i] - scores_max[i]) * scale)
         for i, j in T.Parallel(block_rows, block_cols):
             acc_s[i, j] = T.exp2(acc_s[i, j] * score_scale_softmax - scores_max[i] * scale)
         T.reduce_sum(acc_s, scores_sum, dim=1)
@@ -126,11 +125,9 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
             scores_sum,
             logsum,
             score_scale,
-            keep_max,
         ):
             """Online softmax that adds each thread's partial row sums; the quad reduces them
-            at finalization. ``keep_max`` keeps the running maximum from falling, for tiles
-            the causal mask may leave without a key. A capped score arrives already capped."""
+            at finalization. A capped score arrives already capped."""
             T.copy(scores_max, scores_max_prev)
             T.fill(scores_max, -T.infinity(accum_dtype))
             T.reduce_max(acc_s, scores_max, dim=1, clear=False)
@@ -147,15 +144,9 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                     )
             else:
                 score_scale_softmax = score_scale * scale
-                if keep_max:
-                    for i in T.Parallel(half_m):
-                        scores_max[i] = T.max(scores_max[i] * score_scale, scores_max_prev[i])
-                        scores_scale[i] = T.exp2(scores_max_prev[i] * scale - scores_max[i] * scale)
-                else:
-                    for i in T.Parallel(half_m):
-                        scores_max[i] *= score_scale
-                    for i in T.Parallel(half_m):
-                        scores_scale[i] = T.exp2(scores_max_prev[i] * scale - scores_max[i] * scale)
+                for i in T.Parallel(half_m):
+                    scores_max[i] = T.max(scores_max[i] * score_scale, scores_max_prev[i])
+                    scores_scale[i] = T.exp2((scores_max_prev[i] - scores_max[i]) * scale)
                 for i, j in T.Parallel(half_m, 224):
                     acc_s[i, j] = T.exp2(acc_s[i, j] * score_scale_softmax - scores_max[i] * scale)
             row_sum(acc_s, scores_sum)
@@ -255,30 +246,6 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                 full_row_sum_softmax(
                     acc_s, scores_max, scores_max_prev, scores_scale, scores_sum, logsum, qk_descale
                 )
-            elif is_causal and not overlap_softmax_pv:
-                # A tile wholly below the diagonal has a key in every row.
-                if (n_idx + 1) * 224 <= causal_offset + row_base + 1:
-                    online_softmax_partial_sum(
-                        acc_s,
-                        scores_max,
-                        scores_max_prev,
-                        scores_scale,
-                        scores_sum,
-                        logsum,
-                        qk_descale,
-                        False,
-                    )
-                else:
-                    online_softmax_partial_sum(
-                        acc_s,
-                        scores_max,
-                        scores_max_prev,
-                        scores_scale,
-                        scores_sum,
-                        logsum,
-                        qk_descale,
-                        True,
-                    )
             else:
                 online_softmax_partial_sum(
                     acc_s,
@@ -288,7 +255,6 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                     scores_sum,
                     logsum,
                     qk_descale,
-                    is_causal,
                 )
 
         @T.macro

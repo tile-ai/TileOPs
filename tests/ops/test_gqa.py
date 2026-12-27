@@ -253,6 +253,47 @@ def test_gqa_dense_fp8_matches_dequantized_reference(
     check(workload, GQADenseFwdOp(out_dtype=out_dtype, is_causal=is_causal), *inputs)
 
 
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    "seq_len_q, seq_len_kv, heads, heads_kv, is_causal",
+    [
+        pytest.param(448, 448, 8, 2, False, marks=pytest.mark.smoke, id="noncausal-short"),
+        pytest.param(128, 512, 8, 2, True, marks=pytest.mark.smoke, id="causal-below-diag"),
+        pytest.param(6945, 6945, 2, 1, False, marks=pytest.mark.smoke, id="noncausal-long"),
+    ],
+)
+def test_gqa_dense_fp8_preserves_running_max_across_kv_tiles(
+    seq_len_q: int, seq_len_kv: int, heads: int, heads_kv: int, is_causal: bool
+) -> None:
+    """Earlier KV tiles with much larger logits than later tiles keep the running maximum
+    monotone so ``scores_scale`` never overflows to inf/NaN across any FP8 softmax path."""
+    workload = GQADensePrefillWorkload(
+        1,
+        seq_len_q,
+        seq_len_kv,
+        heads,
+        heads_kv,
+        128,
+        torch.float8_e4m3fn,
+        out_dtype=torch.bfloat16,
+        is_causal=is_causal,
+    )
+    q, k, v, q_scale, k_scale, v_scale, *_ = workload.gen_inputs()
+    # Exact powers of two in e4m3: tile 0 sits at +65.3 log2 and later tiles at -65.3 log2,
+    # so dropping the running maximum overflows exp2(+130.6) to inf -> NaN.
+    q.fill_(2.0)
+    k.fill_(-2.0)
+    k[:, :224].fill_(2.0)
+    v.fill_(-1.0)
+    v[:, :224].fill_(1.0)
+    q_scale.fill_(1.0)
+    k_scale.fill_(1.0)
+    v_scale.fill_(1.0)
+
+    op = GQADenseFwdOp(is_causal=is_causal, out_dtype=torch.bfloat16)
+    check(workload, op, q, k, v, q_scale, k_scale, v_scale)
+
+
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
