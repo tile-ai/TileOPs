@@ -623,3 +623,55 @@ def test_forward_rejects_bias_on_non_m_grouped_gemm_types():
         with pytest.raises(ValueError, match="only the M-grouped GEMMs take one"):
             kernel(a, b, grouped_layout=layout, bias=bias)
         assert kernel.launched == []
+
+
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_forward_adds_bias_on_mn_major_b_on_sm90(monkeypatch):
+    """On SM90, an M-grouped GEMM with MN-major ``b`` (``N != K``) adds its ``[G, N]`` bias and
+    matches the float32 reference."""
+    import tileops._kernels.gemm.persistent.template as gemm_template
+    from workloads.device import run_device
+
+    device = run_device()
+    sizes = [64, 0, 129, 33]
+    groups, m, n, k = len(sizes), sum(sizes), 256, 512
+    # Scale operands so A @ B^T has unit std beside the standard-normal bias.
+    scale = k**-0.25
+    a = torch.randn((m, k), dtype=torch.bfloat16, device=device).mul_(scale)
+    b = (
+        torch.randn((groups, k, n), dtype=torch.bfloat16, device=device)
+        .mul_(scale)
+        .transpose(-2, -1)
+    )
+    bias = torch.randn((groups, n), dtype=torch.bfloat16, device=device)
+    ends = torch.tensor(sizes, dtype=torch.int32, device=device).cumsum(0, dtype=torch.int32)
+    out = torch.full((m, n), 1e4, dtype=torch.bfloat16, device=device)
+
+    specs = []
+    build = gemm_template._grouped_gemm_kernel
+
+    def recording(spec):
+        specs.append(spec)
+        return build(spec)
+
+    monkeypatch.setattr(gemm_template, "_grouped_gemm_kernel", recording)
+    kernel = GEMMTemplate(
+        GEMMType.M_GROUPED_TIGHT_PSUM, num_groups=groups, device_index=a.device.index
+    )
+    assert kernel(a, b, grouped_layout=ends, out=out, bias=bias) is out
+
+    (spec,) = specs
+    assert spec.major_b is Major.MN and spec.has_bias
+
+    ref = torch.empty((m, n), dtype=torch.bfloat16, device=device)
+    start = 0
+    for g, count in enumerate(sizes):
+        end = start + count
+        if count:
+            ref[start:end] = (a[start:end].float() @ b[g].float().T + bias[g].float()).to(
+                torch.bfloat16
+            )
+        start = end
+
+    torch.testing.assert_close(out, ref, rtol=2e-2, atol=1e-1)
