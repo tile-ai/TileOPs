@@ -308,7 +308,7 @@ def test_gqa_dense_fp8_decode_preserves_small_tail_probabilities() -> None:
         1,
         1,
         4096,
-        32,
+        128,
         32,
         128,
         torch.float8_e4m3fn,
@@ -1704,13 +1704,31 @@ def test_gqa_varlen_fp8_matches_reference(
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.sm90
 @pytest.mark.parametrize(
     "heads, heads_kv, kernel_type",
     [
-        pytest.param(4, 1, GQAVarlenFP8WSFwdKernel, marks=pytest.mark.smoke, id="ws"),
+        pytest.param(
+            4,
+            1,
+            GQAVarlenFP8WSFwdKernel,
+            marks=[pytest.mark.sm90, pytest.mark.smoke],
+            id="ws-sm90",
+        ),
         # Group size 3 does not divide 64, leaving the warp-specialized kernel for the general one.
-        pytest.param(3, 1, GQAVarlenFP8FwdKernel, marks=pytest.mark.smoke, id="general"),
+        pytest.param(
+            3,
+            1,
+            GQAVarlenFP8FwdKernel,
+            marks=[pytest.mark.sm90, pytest.mark.smoke],
+            id="general-sm90",
+        ),
+        pytest.param(
+            3,
+            1,
+            GQAVarlenFP8FwdKernel,
+            marks=[pytest.mark.sm89, pytest.mark.smoke],
+            id="general-sm89",
+        ),
     ],
 )
 def test_gqa_varlen_fp8_preserves_small_tail_probabilities(
