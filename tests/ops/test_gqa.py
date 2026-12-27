@@ -1017,6 +1017,28 @@ def test_gqa_dense_decode_combines_splits_at_large_scores() -> None:
 
 
 @pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+def test_gqa_dense_decode_preserves_running_max_across_kv_tiles() -> None:
+    """Earlier KV tiles with much larger logits than later tiles keep the running maximum
+    monotone in ``GQADecodeKernel`` so ``make_online_softmax`` never overflows to inf/NaN."""
+    # Head dim 80 leaves the SM90 warp-specialized and split decode kernels, batch 2 leaves
+    # the batch-1 kernels, and 4096 keys keep at least two 128-key tiles per split at 16 splits.
+    workload = GQADensePrefillWorkload(2, 1, 4096, 8, 2, 80, torch.float16, is_causal=False)
+    q, k, v, *_ = workload.gen_inputs()
+    # Tile 0 sits at +116.1 log2 and later tiles at -116.1 log2, so dropping the running
+    # maximum overflows exp2(+232.3) to inf -> NaN within split 0.
+    q.fill_(3.0)
+    k.fill_(-3.0)
+    k[:, :128].fill_(3.0)
+    v.fill_(-1.0)
+    v[:, :128].fill_(1.0)
+
+    op = GQADenseFwdOp(is_causal=False, target=BUILTIN)
+    check(workload, op, q, k, v)
+    assert [type(kernel) for kernel in op.iter_kernels()] == [GQADecodeKernel]
+
+
+@pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
 def test_gqa_dense_decode_tunes_the_fused_rope_programs(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -93,6 +93,10 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
     groups = heads // heads_kv
     accum_dtype = "float"
     fp8_dtype = "float8_e4m3fn"
+    # Scale probabilities by 2^8 before e4m3 packing (below the 448.0 max) and undo the
+    # exact power-of-two factor in value_descale so small weights on later tiles do not
+    # flush to zero against a monotone running maximum while logsum keeps them in FP32.
+    fp8_p_scale = 256.0
     attention_scale = sm_scale
     scale = sm_scale * LOG2E
     use_softcap = softcap > 0.0
@@ -351,7 +355,10 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                     accum_dtype,
                     init=q_descale[tile_b, head_kv] * k_descale[tile_b, head_kv],
                 )
-                value_descale = T.alloc_var(accum_dtype, init=v_descale[tile_b, head_kv])
+                value_descale = T.alloc_var(
+                    accum_dtype,
+                    init=v_descale[tile_b, head_kv] * T.cast(1.0 / fp8_p_scale, accum_dtype),
+                )
                 T.tma_copy(
                     q[tile_b, row_base : row_base + half_m, tile_h, :],
                     q_shared,
@@ -387,7 +394,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                         row_base,
                     )
                     rescale(acc_o, scores_scale)
-                    fa3_pack_p(acc_s, p_regs)
+                    fa3_pack_p(acc_s, p_regs, fp8_p_scale)
                     for n_idx in T.serial(1, loop_range):
                         T.sync_threads(own_barrier, 256)
                         T.barrier_wait(k_full[k_consumed % k_stages], (k_consumed // k_stages) % 2)
@@ -428,7 +435,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                             T.barrier_arrive(v_empty_1)
                         v_consumed = v_consumed + 1
                         rescale(acc_o, scores_scale)
-                        fa3_pack_p(acc_s, p_regs)
+                        fa3_pack_p(acc_s, p_regs, fp8_p_scale)
                 else:
                     for n_idx in T.Pipelined(loop_range, num_stages=0):
                         T.barrier_wait(k_full[k_consumed % k_stages], (k_consumed // k_stages) % 2)
@@ -465,7 +472,7 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
                             T.barrier_wait(v_full_0, (v_consumed // 2) % 2)
                         else:
                             T.barrier_wait(v_full_1, (v_consumed // 2) % 2)
-                        fa3_pack_p(acc_s, p_regs)
+                        fa3_pack_p(acc_s, p_regs, fp8_p_scale)
                         if v_consumed % 2 == 0:
                             fa3_pv(p_regs, v_operand_0.access_ptr("r"), acc_o)
                         else:
