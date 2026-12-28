@@ -28,8 +28,11 @@ class FusedAddRMSNormFwdOp(Op):
     Returns dual outputs ``(y, residual_out)`` so downstream residual connections can
     reuse the pre-norm sum without recomputation.
 
-    ``zero_centered`` scales by ``1 + w``, as ``flashinfer.norm.gemma_fused_add_rmsnorm``
-    does: the arithmetic is float32 and ``y`` rounds once to the input dtype.
+    By default, normalization uses the sum rounded to the input dtype. Set
+    ``round_before_norm=False`` to use the float32 sum for both the numerator and
+    the mean square. Both modes return ``residual_out`` in the input dtype.
+
+    Independently, ``zero_centered`` scales by ``1 + w`` in float32.
 
     Supported dtypes:
         ``torch.float16``, ``torch.bfloat16``.
@@ -53,6 +56,7 @@ class FusedAddRMSNormFwdOp(Op):
         eps: float = 1e-6,
         *,
         zero_centered: bool = False,
+        round_before_norm: bool = True,
         target: Target = None,
     ):
         """Build the op; shapes and dtypes arrive with each call.
@@ -61,11 +65,14 @@ class FusedAddRMSNormFwdOp(Op):
             eps: Epsilon for numerical stability. The default ``1e-6`` is that of
                 ``flashinfer.norm.fused_add_rmsnorm``.
             zero_centered: Whether to scale by ``1 + weight`` instead of ``weight``.
+            round_before_norm: Whether to round the residual sum to the input dtype
+                before normalization.
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the
                 in-tree kernels, or ``None`` to decide from the input device.
         """
         self.eps = eps
         self.zero_centered = zero_centered
+        self.round_before_norm = round_before_norm
         super().__init__(target=target)
 
     def forward(
@@ -95,9 +102,11 @@ class FusedAddRMSNormFwdOp(Op):
             lambda: RMSNormCall(
                 device=input.device,
                 n=n,
+                rows=input.numel() // n,
                 eps=self.eps,
                 dtype=input.dtype,
                 zero_centered=self.zero_centered,
+                round_before_norm=self.round_before_norm,
             ),
         )
         y, residual_out = kernel(input, residual, weight)

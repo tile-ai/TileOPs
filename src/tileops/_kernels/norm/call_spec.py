@@ -91,11 +91,13 @@ class RMSNormCall(LayerNormCall):
 
     RMS and fused-add RMS normalization take it. ``zero_centered`` scales by ``1 + weight``
     instead of ``weight``; ``group_size`` is the run of elements each root mean square
-    covers, ``None`` for the whole row.
+    covers, ``None`` for the whole row. For fused addition, ``round_before_norm`` selects
+    whether normalization uses the sum rounded to ``dtype`` or the float32 sum.
     """
 
     zero_centered: bool = False
     group_size: int | None = None
+    round_before_norm: bool = True
 
 
 def whole_row_refusal(call: RMSNormCall) -> str | None:
