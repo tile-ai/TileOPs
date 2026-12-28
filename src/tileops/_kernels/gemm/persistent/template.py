@@ -664,7 +664,13 @@ def _make_prim_func(
         num_blocks,
         num_waves,
     ):
-        """One math warp-group: drain the ring over K for each tile, then store."""
+        """One math warp-group: drain the ring over K for each tile, then store.
+
+        A deferred store inside the wave loop computes its column again from the previous
+        wave's block index. ptxas -O1 and above adds the TMA boxes' column offsets to the
+        current tile's column when the previous one is held in a register across the wave; the
+        held column can come back once the image's ptxas adds them to it.
+        """
         T.inc_max_nreg(math_regs)
         tx = T.get_thread_binding()
         lane = tx % 32
@@ -732,8 +738,10 @@ def _make_prim_func(
                             )
                     mma(A_s, B_s, C_l, slot, ki)
                     if deferred_store and ki == 0 and pending == 1:
+                        prev_rem = (block_idx - T.int32(num_sms)) % (num_m_blocks * num_n_blocks)
+                        prev_col0 = prev_rem // num_m_blocks * T.int32(block_n)
                         store_tile(
-                            C, C_cast, C_up, C_s, p_tile[0], p_tile[1], p_tile[2], wg_rows, wg
+                            C, C_cast, C_up, C_s, p_tile[0], p_tile[1], prev_col0, wg_rows, wg
                         )
                         pending = 0
                     # Drain the previous WGMMA before releasing its pipeline stage.

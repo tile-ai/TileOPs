@@ -135,6 +135,9 @@ def test_bmm_empty_contraction_is_zero(fp8: bool) -> None:
         pytest.param(
             16, 512, 512, 1280, torch.float16, marks=pytest.mark.smoke, id="one-wave-fp16"
         ),
+        pytest.param(
+            64, 384, 512, 256, torch.bfloat16, marks=pytest.mark.full, id="column-differs-by-wave"
+        ),
         pytest.param(32, 512, 512, 1280, torch.bfloat16, marks=pytest.mark.full, id="two-waves"),
         # CTAs run unequal tile counts: the last held tile stores after the wave loop.
         pytest.param(36, 512, 512, 256, torch.bfloat16, marks=pytest.mark.full, id="uneven-waves"),
@@ -151,7 +154,9 @@ def test_bmm_empty_contraction_is_zero(fp8: bool) -> None:
 def test_bmm_wave_filling_shapes_match_the_reference(
     batch: int, m: int, n: int, k: int, dtype: torch.dtype
 ) -> None:
-    """Shapes whose whole tiles fill a persistent wave on the calibrated board."""
+    """Shapes whose whole tiles fill a persistent wave on the calibrated board. Where a CTA's column
+    differs by wave, a tile stored in the next wave wrote all but its first 64 columns at the next
+    tile's."""
     workload = BMMWorkload(batch, m, n, k, dtype)
     op = BMMFwdOp()
     check(workload, op, *workload.gen_inputs())
