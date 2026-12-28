@@ -15,6 +15,9 @@ from workloads.sequence_modeling.hyper_connection import (
     HyperConnectionPreCall,
 )
 from workloads.sequence_modeling.ngram_hash import NGramHashWorkloadCall
+from workloads.sequence_modeling.residual_stream_inject import (
+    ResidualStreamInjectWorkload,
+)
 
 WORKLOADS = {
     "IndexedAttentionDecodeFwdOp": IndexedAttentionDecodeWorkload,
@@ -28,4 +31,5 @@ WORKLOADS = {
     "HyperConnectionPostPreFwdOp": HyperConnectionPostPreCall,
     "HyperConnectionPreFwdOp": HyperConnectionPreCall,
     "NGramHashFwdOp": NGramHashWorkloadCall,
+    "ResidualStreamInjectFwdOp": ResidualStreamInjectWorkload,
 }

@@ -386,3 +386,26 @@ IndexedAttentionDecodeFwdOp:
   - {B: 1, C: 68, H: 24, H_kv: 2, D: 256, K: 17, label: two-splits}
   roofline:
     func: "tileops._perf.formulas.indexed_attention_decode_roofline"
+
+ResidualStreamInjectFwdOp:
+  family: sequence_modeling
+  status: implemented
+  ref_api: workloads.sequence_modeling.residual_stream_inject.ResidualStreamInjectWorkload.ref_program
+  signature:
+    forall: {T: Dim, S: Dim, D: Dim}
+    inputs:
+      residual: {dtype: bfloat16, shape: "[T, S, D]", contiguous: true}
+      branch: {dtype: bfloat16, shape: "[T, D]", contiguous: true}
+      injection: {dtype: bfloat16, shape: "[T, S, 1]", contiguous: true}
+    outputs:
+      output: {dtype: bfloat16, shape: "[T, S, D]"}
+    shape_rules:
+    - "T > 0"
+    - "S > 0"
+    - "D > 0"
+  workloads:
+  - {T: 512, S: 4, D: 2560, label: flash-next-512}
+  - {T: 2048, S: 4, D: 2560, label: flash-next-2048}
+  - {T: 4096, S: 4, D: 2560, label: flash-next-4096}
+  roofline:
+    flops: "2 * T * S * D"

@@ -12,6 +12,7 @@ from tileops._ops.sequence_modeling import (
     IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
     NGramHashFwdOp,
+    ResidualStreamInjectFwdOp,
 )
 
 __all__ = [
@@ -26,4 +27,5 @@ __all__ = [
     "IndexedMoEResidualFwdOp",
     "MoEResidualMergeFwdOp",
     "NGramHashFwdOp",
+    "ResidualStreamInjectFwdOp",
 ]

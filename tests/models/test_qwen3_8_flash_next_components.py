@@ -136,8 +136,7 @@ def test_gdn_reset_clears_both_histories(gdn_case):
     torch.testing.assert_close(component.conv_state, conv, rtol=0, atol=0)
 
 
-def _gated_residual_case(kind):
-    cfg = Qwen3_8FlashNextConfig()
+def _gated_residual_case(kind, cfg):
     case = make_case(kind, asdict(cfg), 17, run_device())
     ops = ModelOps(cfg)
     component = GatedResidual(cfg, use_combine=kind != "final")
@@ -145,9 +144,12 @@ def _gated_residual_case(kind):
     return case, ops, component
 
 
+@pytest.mark.parametrize("hc_count", [4, 2], ids=["fused", "composition"])
 @torch.no_grad()
-def test_gated_residual_mixing_and_injection_match_hf():
-    case, ops, component = _gated_residual_case("residual")
+def test_gated_residual_mixing_and_injection_match_hf(hc_count):
+    cfg = Qwen3_8FlashNextConfig(hc_count=hc_count)
+    case, ops, component = _gated_residual_case("residual", cfg)
+    assert (ops.gated_inject is not None) == (hc_count == 4)
     actual, injection = component.mix(ops, case.x)
     expected, rounded = case.reference(case.x.float()), case.rounded(case.x)
     check_within_rounding(
@@ -166,7 +168,7 @@ def test_gated_residual_mixing_and_injection_match_hf():
 
 @torch.no_grad()
 def test_final_residual_mixer_matches_hf_without_injection():
-    case, ops, component = _gated_residual_case("final")
+    case, ops, component = _gated_residual_case("final", Qwen3_8FlashNextConfig())
     actual, injection = component.mix(ops, case.x)
     expected, rounded = case.reference(case.x.float()), case.rounded(case.x)
     assert injection is None
