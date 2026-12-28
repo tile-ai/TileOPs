@@ -2807,8 +2807,78 @@ def test_gemm_builds_an_entry_per_config_and_a_program_per_m_facts(
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
-def test_gemm_entry_shared_across_ms_serves_each_m_after_its_config_changes() -> None:
-    """A split-K config set on an entry M=36 and M=40 share builds a program per M."""
+def test_gemm_split_k_respects_static_launcher_precedence() -> None:
+    """A higher-priority static launcher still needs the exact M with coop2_splitk set."""
+    for flag in ("coop2s", "coop2", "coop2_swap", "pingpong"):
+        cfg = {flag: True, "coop2_splitk": True}
+        assert GEMMTMAKernel.m_facts(cfg, 129, torch.bfloat16, False) is None, flag
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    ("config", "trans_a", "ms", "short_grid", "n", "bias"),
+    [
+        pytest.param(
+            {**_WS, "split_k": 2},
+            False,
+            (9, 16, 17, 128, 129, 256, 257, 384, 11),
+            ((16, None), (16, 16), (24, None), (128, 128), (128, None), (128, 256)),
+            288,
+            False,
+            marks=pytest.mark.smoke,
+            id="nt",
+        ),
+        pytest.param(
+            {**_WS, "split_k": 2},
+            True,
+            (16, 32, 256, 264, 24),
+            ((128, None), (128, 256)),
+            1032,
+            True,
+            marks=pytest.mark.full,
+            id="tt",
+        ),
+        pytest.param(
+            {"coop2_splitk": True, "block_n": 64, "block_k": 128, "num_stages": 4, "split_k": 2},
+            False,
+            (65, 128, 129, 256, 257, 127),
+            ((128, None),),
+            1032,
+            False,
+            marks=pytest.mark.full,
+            id="coop2",
+        ),
+    ],
+)
+def test_gemm_split_k_reuses_programs_across_m(
+    monkeypatch: pytest.MonkeyPatch,
+    config: dict,
+    trans_a: bool,
+    ms: tuple[int, ...],
+    short_grid: tuple[tuple[int, int | None], ...],
+    n: int,
+    bias: bool,
+) -> None:
+    """Check the A load, B eviction and static M of each distinct split-K program."""
+    monkeypatch.setattr(GEMMTMAKernel, "selected_config", staticmethod(lambda *args: config))
+    built = _counting_launcher(monkeypatch)
+    op = GEMMFwdOp(trans_a=trans_a, trans_b=True, target=BUILTIN)
+    for m in ms:
+        workload = GEMMWorkload(m, n, 1024, torch.bfloat16, trans_a, True, bias=bias)
+        check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    expected = [(rows, "evict_first", m) for rows, m in short_grid] + [(128, None, None)]
+    assert built == [(id(kernel), None, facts) for facts in expected]
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_gemm_entry_shared_across_ms_serves_each_m_after_its_config_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M=36 and M=39 share a partial load after the switch. M=40 fills it exactly."""
     n, k, dtype = 5120, 6144, torch.bfloat16
     op = GEMMFwdOp(trans_b=True, target=BUILTIN)
     first = GEMMWorkload(40, n, k, dtype, False, True)
@@ -2816,20 +2886,37 @@ def test_gemm_entry_shared_across_ms_serves_each_m_after_its_config_changes() ->
     call = GEMMCall(m=40, n=n, k=k, dtype=dtype, trans_b=True, device=run_device())
     split_k = {"block_m": 64, "block_n": 128, "block_k": 64, "num_stages": 4, "panel_size": 8}
     op.kernel_for("gemm", lambda: call).config = {**split_k, "split_k": 2}
-    for m in (36, 40):
+    built = _counting_launcher(monkeypatch)
+    for m in (36, 40, 39):
         workload = GEMMWorkload(m, n, k, dtype, False, True)
         check(workload, op, *workload.gen_inputs())
+    if call.calibration == "h200":
+        assert [facts for _, _, facts in built] == [
+            (40, "evict_first", None),
+            (40, "evict_first", 40),
+        ]
 
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
-@pytest.mark.smoke
-def test_gemm_graphs_of_two_ms_replay_one_program() -> None:
-    """M=100 and M=121 run one basic program on H200, captured in two graphs."""
-    n, k, dtype = 8192, 5120, torch.bfloat16
+@pytest.mark.parametrize(
+    ("n", "k", "ms"),
+    [
+        pytest.param(8192, 5120, (100, 121), marks=pytest.mark.smoke, id="basic"),
+        pytest.param(5120, 17408, (11, 9), marks=pytest.mark.full, id="split-k"),
+    ],
+)
+def test_gemm_graphs_of_two_ms_replay_one_program(
+    monkeypatch: pytest.MonkeyPatch, n: int, k: int, ms: tuple[int, int]
+) -> None:
+    """Two captures share one program on H200, including the split-K reduction."""
+    built = _counting_launcher(monkeypatch)
+    dtype = torch.bfloat16
     op = GEMMFwdOp(trans_b=True, target=BUILTIN)
-    workloads = [GEMMWorkload(m, n, k, dtype, False, True) for m in (100, 121)]
+    workloads = [GEMMWorkload(m, n, k, dtype, False, True) for m in ms]
     graphs = [CapturedGraph((op, w.gen_inputs())) for w in workloads]
+    if calibration_key(torch.cuda.get_device_name(torch.device(run_device()))) == "h200":
+        assert len(built) == 1
     for workload, graph in zip(workloads, graphs, strict=True):
         fresh = workload.gen_inputs()
         graph.renew(fresh)
