@@ -334,6 +334,36 @@ def test_gqa_dense_fp8_decode_preserves_small_tail_probabilities() -> None:
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
+    "heads, heads_kv, dim",
+    [
+        pytest.param(4, 4, 128, marks=pytest.mark.smoke, id="mha"),
+        pytest.param(6, 2, 64, marks=pytest.mark.full, id="group3-d64"),
+    ],
+)
+def test_gqa_dense_fp8_decode_serves_narrow_head_groups(
+    heads: int, heads_kv: int, dim: int
+) -> None:
+    """Batch-1 FP8 decode serves one query head per KV head and non-power-of-two groups."""
+    torch.manual_seed(0)
+    workload = GQADensePrefillWorkload(
+        1,
+        1,
+        2049,
+        heads,
+        heads_kv,
+        dim,
+        torch.float8_e4m3fn,
+        out_dtype=torch.bfloat16,
+    )
+    op = GQADenseFwdOp(is_causal=True, out_dtype=torch.bfloat16, target=BUILTIN)
+    inputs = workload.gen_inputs()
+    check(workload, op, *inputs)
+    assert [type(kernel) for kernel in op.iter_kernels()] == [GQADenseFP8DecodeKernel]
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
     "batch, seq_len_q, seq_len_kv, heads, dim, is_causal, options",
     [
         pytest.param(
