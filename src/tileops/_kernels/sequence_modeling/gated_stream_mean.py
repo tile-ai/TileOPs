@@ -49,7 +49,7 @@ def _gated_stream_mean_kernel(hidden, width):
 
     @tilelang.jit(out_idx=[2], compile_flags=csrc_include("approx_math.h"))
     def build():
-        tokens = T.dynamic("tokens")
+        tokens = T.dynamic("tokens", "int64")
 
         @T.prim_func
         def main(
@@ -58,7 +58,7 @@ def _gated_stream_mean_kernel(hidden, width):
             output: T.Tensor((tokens, hidden), bf),
         ):
             with T.Kernel(tokens * tiles, threads=threads) as pid:
-                token = pid // tiles
+                token = T.cast(pid, "int64") // tiles
                 col = ((pid % tiles) * threads + T.get_thread_binding()) * width
                 gates = T.alloc_local((4, width), bf)
                 x = T.alloc_local((4, width), bf)
@@ -97,13 +97,11 @@ class GatedStreamMeanKernel(Kernel, GatedStreamMeanFwdInterface):
     def refusal(cls, call):
         if call.streams != 4 or call.hidden % cls._VECTOR_WIDTH:
             return f"requires four streams and hidden width divisible by {cls._VECTOR_WIDTH}"
-        if call.tokens * call.streams * call.hidden >= 2**31:
-            return "requires 32-bit element offsets"
         return super().refusal(call)
 
     @classmethod
     def entry_for(cls, call: GatedStreamMeanCall) -> Entry:
-        """Validate offsets at the actual length, then share the program across lengths."""
+        """Share one program across token counts."""
         return replace(call, tokens=0), lambda: cls(call)
 
     def _compile(self, cfg):

@@ -19,7 +19,7 @@ __all__ = ["GatedStreamMeanFwdOp"]
 class GatedStreamMeanFwdOp(Op):
     """Mean of sigmoid(logits) * values across streams, rounding each stage to BF16.
 
-    The kernel supports four streams with D divisible by four and 32-bit element offsets.
+    The kernel supports four streams with D divisible by four.
     """
 
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"gated_mean": GatedStreamMeanKernel}

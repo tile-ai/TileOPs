@@ -35,17 +35,27 @@ def test_gated_stream_mean():
     check_replay(workload, op, fresh=tuple(x * 0.5 for x in inputs))
 
 
-@pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-def test_gated_stream_mean_rounding():
-    """A partial last block and cancellation distinguish the FP32 addition orders."""
+@pytest.mark.parametrize(
+    "tokens,hidden",
+    [
+        pytest.param(513, 516, marks=pytest.mark.smoke, id="partial-tile"),
+        # The last token straddles the signed 32-bit element offset limit.
+        pytest.param(209_716, 2560, marks=pytest.mark.full, id="large-offsets"),
+    ],
+)
+def test_gated_stream_mean_rounding(tokens, hidden):
+    """Cancellation in the last row distinguishes the FP32 addition orders."""
     op = GatedStreamMeanFwdOp()
-    for tokens in (1, 513):
-        logits, values = _case(tokens, hidden=516).gen_inputs()
-        logits[0, :, 0] = 0
-        values[0, :, 0] = values.new_tensor([1e8, 1, -1e8, 1])
+    for count in (1, tokens):
+        logits, values = _case(count, hidden=hidden).gen_inputs()
+        logits[-1, :, 0] = 0
+        values[-1, :, 0] = values.new_tensor([1e8, 1, -1e8, 1])
+        actual = op(logits, values)
+        # Bound the reference temporaries while checking the entire smoke input.
+        logits, values = logits[-513:], values[-513:]
         expected = MeanFwdOp(dim=1)(MulFwdOp()(SigmoidFwdOp()(logits), values))
-        assert torch.equal(op(logits, values).view(torch.int16), expected.view(torch.int16))
+        assert torch.equal(actual[-513:].view(torch.int16), expected.view(torch.int16))
     assert len(op._entries_built("gated_mean")) == 1
 
 

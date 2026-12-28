@@ -132,7 +132,7 @@ class GatedResidual:
         low = ops.silu(ops.gemm(normed, self.mix_down))
         logits = ops.gemm(low, self.mix_up)
         shape = (-1, cfg.hc_count, cfg.hidden_size)
-        if ops.gated_mean is not None and x.shape[0] > 1 and self.use_combine:
+        if ops.gated_mean is not None and x.shape[0] > 1:
             mixed = ops.gated_mean(logits.view(shape), normed.view(shape))
         else:
             mixed = ops.mean(ops.mul(ops.sigmoid(logits), normed).view(shape))
