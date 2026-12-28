@@ -130,8 +130,12 @@ class GatedResidual:
         _check_tokens(x, cfg.hc_count * cfg.hidden_size)
         normed = ops.group_norm(x, self.hc_norm)
         low = ops.silu(ops.gemm(normed, self.mix_down))
-        mix = ops.sigmoid(ops.gemm(low, self.mix_up))
-        mixed = ops.mean(ops.mul(mix, normed).view(-1, cfg.hc_count, cfg.hidden_size))
+        logits = ops.gemm(low, self.mix_up)
+        shape = (-1, cfg.hc_count, cfg.hidden_size)
+        if ops.gated_mean is not None and x.shape[0] > 1:
+            mixed = ops.gated_mean(logits.view(shape), normed.view(shape))
+        else:
+            mixed = ops.mean(ops.mul(ops.sigmoid(logits), normed).view(shape))
         if not self.use_combine:
             return mixed, None
         gate = ops.sigmoid(ops.gemm(normed, self.inject))

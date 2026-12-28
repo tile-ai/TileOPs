@@ -8,6 +8,9 @@ from workloads.sequence_modeling.gated_decode import (
     IndexedMoEResidualWorkload,
     MoEResidualMergeWorkload,
 )
+from workloads.sequence_modeling.gated_stream_mean import (
+    GatedStreamMeanWorkload,
+)
 from workloads.sequence_modeling.hyper_connection import (
     HyperConnectionHeadWorkload,
     HyperConnectionPostPreCall,
@@ -17,6 +20,7 @@ from workloads.sequence_modeling.hyper_connection import (
 from workloads.sequence_modeling.ngram_hash import NGramHashWorkloadCall
 
 WORKLOADS = {
+    "GatedStreamMeanFwdOp": GatedStreamMeanWorkload,
     "IndexedAttentionDecodeFwdOp": IndexedAttentionDecodeWorkload,
     "IndexedMoEResidualFwdOp": IndexedMoEResidualWorkload,
     "FusedGatedDeltaNetDecodeFwdOp": FusedGatedDeltaNetDecodeWorkload,

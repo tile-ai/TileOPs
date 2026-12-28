@@ -12,6 +12,11 @@ from tileops._kernels.sequence_modeling.gated_decode import (
     MoEResidualMergeFwdInterface,
     MoEResidualMergeKernel,
 )
+from tileops._kernels.sequence_modeling.gated_stream_mean import (
+    GatedStreamMeanCall,
+    GatedStreamMeanFwdInterface,
+    GatedStreamMeanKernel,
+)
 from tileops._kernels.sequence_modeling.hyper_connection import (
     HyperConnectionHeadCall,
     HyperConnectionHeadFwdInterface,
@@ -52,6 +57,9 @@ __all__ = [
     "GatedResidualProjectionCall",
     "GatedResidualProjectionFwdInterface",
     "GatedResidualProjectionKernel",
+    "GatedStreamMeanCall",
+    "GatedStreamMeanFwdInterface",
+    "GatedStreamMeanKernel",
     "HyperConnectionHeadCall",
     "HyperConnectionHeadFwdInterface",
     "HyperConnectionHeadKernel",
