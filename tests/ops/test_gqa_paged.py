@@ -1751,13 +1751,6 @@ def test_gqa_paged_packed_query_lengths(
             marks=pytest.mark.full,
             id="qwen3.8-27b-4128",
         ),
-        pytest.param(
-            1,
-            4096,
-            {"heads": 24, "dim": 256, "dtype": torch.bfloat16, "page_size": 1},
-            marks=pytest.mark.full,
-            id="qwen3.8-27b-page1",
-        ),
     ],
 )
 def test_gqa_paged_graph_replay(batch: int, longest: int, call: dict) -> None:

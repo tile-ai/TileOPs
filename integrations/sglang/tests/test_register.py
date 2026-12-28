@@ -28,7 +28,7 @@ def test_register_ends_the_process_under_another_sglang(monkeypatch):
 _SERVED = {
     "tp_size": 1,
     "pp_size": 1,
-    "page_size": 1,
+    "page_size": 64,
     "max_running_requests": 1,
     "disable_radix_cache": True,
     "enable_unified_memory": False,
@@ -51,7 +51,7 @@ _SERVED_GRAPHS = _graphs(Backend.FULL, Backend.DISABLED)
     [
         ({"tp_size": 2}, "tp_size"),
         ({"pp_size": 2}, "pp_size"),
-        ({"page_size": 64}, "page_size"),
+        ({"page_size": 1}, "page_size"),
         ({"graphs": _graphs(Backend.FULL, Backend.BREAKABLE)}, "prefill CUDA graph"),
         ({"graphs": _graphs(Backend.BREAKABLE, Backend.DISABLED)}, "breakable decode"),
         ({"disable_radix_cache": False}, "radix cache"),

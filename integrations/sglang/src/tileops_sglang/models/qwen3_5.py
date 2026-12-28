@@ -25,7 +25,7 @@ def _check_server_args(args, graphs: CudaGraphConfig) -> None:
     overrides = set(json.loads(args.json_model_override_args or "{}")) - {"language_model_only"}
     refused = {
         "tp_size or pp_size other than 1": args.tp_size != 1 or args.pp_size != 1,
-        "page_size other than 1": args.page_size != 1,
+        "page_size other than 64": args.page_size != 64,
         "max_running_requests other than 1": args.max_running_requests != 1,
         "a prefill CUDA graph": graphs.prefill.backend != Backend.DISABLED,
         "a breakable decode CUDA graph": graphs.decode.backend == Backend.BREAKABLE,

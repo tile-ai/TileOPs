@@ -27,7 +27,7 @@ server stops at startup.
 sglang serve \
   --model-path <Qwen3.8-27B> \
   --json-model-override-args '{"language_model_only": true}' \
-  --page-size 1 \
+  --page-size 64 \
   --disable-prefill-cuda-graph \
   --disable-radix-cache \
   --chunked-prefill-size -1 \
@@ -37,7 +37,7 @@ sglang serve \
 | Flag                                                         | Why                                                   |
 | ------------------------------------------------------------ | ----------------------------------------------------- |
 | `--json-model-override-args '{"language_model_only": true}'` | Text only: SGLang builds no vision tower.             |
-| `--page-size 1`                                              | The model reads the KV cache one token per page.      |
+| `--page-size 64`                                             | The model reads 64-token pages of SGLang's KV cache.  |
 | `--disable-prefill-cuda-graph`                               | The model is checked under a decode CUDA graph only.  |
 | `--disable-radix-cache`                                      | The model writes no prefix-cache state snapshots.     |
 | `--chunked-prefill-size -1`                                  | The configuration checked against SGLang's own model. |
@@ -52,7 +52,7 @@ To serve SGLang's own model instead, set `SGLANG_PLUGINS=none`.
 The server refuses at startup:
 
 - tensor or pipeline parallelism;
-- a page size or running-request limit other than 1;
+- a page size other than 64 or a running-request limit other than 1;
 - a prefill CUDA graph, a breakable decode CUDA graph or the radix cache;
 - unified memory, speculative decoding, multi-item scoring or embedding serving;
 - model overrides other than `language_model_only`.
