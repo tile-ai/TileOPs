@@ -185,18 +185,20 @@ def _gqa_dense_fp8_decode_ctx_kernel(
                         )
                         T.mbarrier_arrive(free[tile % ring_depth])
 
-                    for i in T.Parallel(q_per_kv):
-                        glse[bid, hid * q_per_kv + i, sid] = T.if_then_else(
-                            this_len > 0,
-                            T.log2(logsum[i]) + scores_max[i] * LOG2E,
-                            -T.infinity(accum_dtype),
-                        )
-                    for i, j in T.Parallel(q_per_kv, dim):
-                        output_partial[bid, hid * q_per_kv + i, sid, j] = T.if_then_else(
-                            this_len > 0,
-                            acc_o[i, j] * value_scale / logsum[i],
-                            0.0,
-                        )
+                    for i in T.Parallel(block_m):
+                        if i < q_per_kv:
+                            glse[bid, hid * q_per_kv + i, sid] = T.if_then_else(
+                                this_len > 0,
+                                T.log2(logsum[i]) + scores_max[i] * LOG2E,
+                                -T.infinity(accum_dtype),
+                            )
+                    for i, j in T.Parallel(block_m, dim):
+                        if i < q_per_kv:
+                            output_partial[bid, hid * q_per_kv + i, sid, j] = T.if_then_else(
+                                this_len > 0,
+                                acc_o[i, j] * value_scale / logsum[i],
+                                0.0,
+                            )
 
         combine = make_gqa_decode_bs1_combine(
             batch, heads, ctx_splits, dim, out_dtype, accum_dtype, has_sinks=has_sinks
