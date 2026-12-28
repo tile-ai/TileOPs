@@ -65,9 +65,9 @@ def _sampling_from_probs_kernel(
         @T.macro
         def locate(src, n, span, frac, base, lane, pick, edge, acc, idx):
             """Leave in ``pick[0]`` the entry of ``src[0:n]`` the draw lands on and in ``edge[0]`` how
-            much of the draw point is left inside it: the first entry whose inclusive prefix passes
-            ``frac * total + base``, else the last entry carrying weight (a point rounded past the
-            total). Lane ``l`` of warp 0 sums ``src[l * span : (l + 1) * span)``.
+            much of the draw point is left inside it: the first entry with positive weight whose
+            inclusive prefix passes ``frac * total + base``, else the last positive entry (a point
+            rounded past the total). Lane ``l`` of warp 0 sums ``src[l * span : (l + 1) * span)``.
             """
             tx = T.get_thread_binding()
             lane_sums(src, n, span, lane, acc)
@@ -80,20 +80,22 @@ def _sampling_from_probs_kernel(
             T.sync_threads()
             if tx < WARP_LANES:
                 acc[0] = edge[tx + 1]
-                acc[1] = frac * edge[0] + base
+                # Clamped at zero: the level above summed in another order, so the remainder can
+                # be negative, and only positive entries may pass.
+                acc[1] = T.max(frac * edge[0] + base, T.cast(0, "float64"))
                 idx[0] = n
                 idx[1] = -1
                 for i in T.serial(span):
                     if tx * span + i < n:
-                        if (idx[0] == n) & (acc[0] + src[tx * span + i] > acc[1]):
-                            idx[0] = tx * span + i
                         if src[tx * span + i] > T.cast(0, "float64"):
                             idx[1] = tx * span + i
+                            if (idx[0] == n) & (acc[0] + src[tx * span + i] > acc[1]):
+                                idx[0] = tx * span + i
                         acc[0] = acc[0] + src[tx * span + i]
                 pick_entry(idx, pick, n)
             T.sync_threads()
             if tx == 0:
-                acc[1] = frac * edge[0] + base
+                acc[1] = T.max(frac * edge[0] + base, T.cast(0, "float64"))
                 acc[0] = edge[pick[0] // span + 1]
                 for i in T.serial(span):
                     if (pick[0] // span) * span + i < pick[0]:

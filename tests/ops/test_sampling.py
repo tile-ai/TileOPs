@@ -25,6 +25,7 @@ from workloads.sampling import (
     TopKTopPMaskWorkload,
     min_p_mask,
     min_p_mask_verification,
+    philox_uniform,
     sampling_from_probs,
     top_k_mask,
     top_k_mask_verification,
@@ -492,6 +493,51 @@ def test_sampling_from_probs_draws_the_same_token_at_every_launch_shape():
     assert len(set(int(token) for token in drawn.values())) == 1, drawn
     assert (row[torch.stack(list(drawn.values())).long()] > 0).all()
     assert int(drawn[1]) == int(sampling_from_probs(row[None], seed, offset)[0])
+
+
+@pytest.mark.smoke
+def test_sampling_from_probs_skips_zero_weight_entries_at_prefix_boundary():
+    """Zero-weight entries after lane-sum rounding or a negative remainder are never drawn.
+
+    Reuses the ``V = 151936`` single-block (``B = 300``) and multi-block (``B = 1``) launch
+    shapes: lane 0 holds ``u`` and lane 1 accumulates ``2**-55`` weights that underflow
+    ``u + w == u`` per entry yet push lane 2's exclusive prefix above ``u * total``, so a
+    zero-weight entry at the start of lane 2 (``seg``, ``chunks``) or a zero-weight ``tail[0]``
+    receiving the negative remainder must be skipped.
+    """
+    device = run_device()
+    vocab = 151936
+    seed = torch.tensor([184], dtype=torch.int64, device=device)
+    offset = torch.tensor([0], dtype=torch.int64, device=device)
+    u = philox_uniform(seed, offset, 2, 1)[:, 0]
+
+    single = torch.zeros(300, vocab, dtype=torch.float32, device=device)
+    single[2:, 0] = 1.0
+    # Row 0: seg[76] (lane 2, entry 0) is zero; positive weight sits at seg[1180].
+    single[0, 0] = u[0]
+    single[0, 38 * 128 : 76 * 128 : 128] = 2.0**-55
+    single[0, 1180 * 128] = 1.0 - u[0]
+    # Row 1: seg[76] is positive via tail[1] while tail[0] is zero, receiving a negative remainder.
+    single[1, 0] = u[1]
+    single[1, 38 * 128 : 76 * 128 : 128] = 2.0**-55
+    single[1, 76 * 128 + 4] = 1.0 - u[1]
+
+    # Multi-block chunks level: block 0 holds u[0], lane 1 (blocks 3..5) holds 2**-55, block 6 is 0.
+    split = torch.zeros(1, vocab, dtype=torch.float32, device=device)
+    split[0, 0] = u[0]
+    split[0, 3 * 2048 : 6 * 2048 : 2048] = 2.0**-55
+    split[0, 73 * 2048] = 1.0 - u[0]
+
+    op = SamplingFromProbsFwdOp()
+    drawn_single = _run(op, single, seed, offset)
+    assert drawn_single.dtype == torch.int32
+    assert ((drawn_single >= 0) & (drawn_single < vocab)).all()
+    assert (single[torch.arange(single.shape[0], device=device), drawn_single.long()] > 0).all()
+
+    drawn_split = _run(op, split, seed, offset)
+    assert drawn_split.dtype == torch.int32
+    assert 0 <= int(drawn_split[0]) < vocab
+    assert split[0, int(drawn_split[0])] > 0
 
 
 @pytest.mark.smoke
