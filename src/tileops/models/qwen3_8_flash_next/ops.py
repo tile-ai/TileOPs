@@ -32,6 +32,7 @@ from tileops.sequence_modeling import (
     FusedGatedDeltaNetDecodeFwdOp,
     GatedResidualMixFwdOp,
     GatedResidualProjectionFwdOp,
+    GatedStreamMeanFwdOp,
     IndexedAttentionDecodeFwdOp,
     IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
@@ -89,6 +90,9 @@ class ModelOps(GatedDeltaNetOps):
         self.index_scores = ReLUIndexScoresFwdOp()
         self.indexer_prepare = BlockIndexPrepareFwdOp(cfg.rms_norm_eps)
         self.mean = MeanFwdOp(dim=1)
+        self.gated_mean = (
+            GatedStreamMeanFwdOp() if cfg.hc_count == 4 and cfg.hidden_size % 4 == 0 else None
+        )
         self.pool = MeanFwdOp(dim=1, dtype=torch.float32)
         self.group_norm = RMSNormFwdOp(
             (cfg.hc_count * cfg.hidden_size,),

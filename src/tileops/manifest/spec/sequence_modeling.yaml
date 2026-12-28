@@ -211,6 +211,29 @@ NGramHashFwdOp:
   roofline:
     func: "tileops._perf.formulas.ngram_hash_roofline"
 
+GatedStreamMeanFwdOp:
+  family: sequence_modeling
+  status: implemented
+  ref_api: workloads.sequence_modeling.gated_stream_mean.GatedStreamMeanWorkload.ref_program
+  signature:
+    forall: {T: Dim, S: Dim, D: Dim}
+    inputs:
+      logits: {dtype: bfloat16, shape: "[T, S, D]", contiguous: true}
+      values: {dtype: bfloat16, shape: "[T, S, D]", contiguous: true}
+    outputs:
+      mixed: {dtype: bfloat16, shape: "[T, D]"}
+    shape_rules:
+    - "T > 0"
+    - "S > 0"
+    - "D > 0"
+  workloads:
+  - {T: 512, S: 4, D: 2560, label: flash-next-512}
+  - {T: 2048, S: 4, D: 2560, label: flash-next-2048}
+  - {T: 4096, S: 4, D: 2560, label: flash-next-4096}
+  roofline:
+    # Four sigmoid operations, one product and an amortized addition or scaling.
+    flops: "6 * T * S * D"
+
 GatedResidualMixFwdOp:
   family: sequence_modeling
   status: implemented
