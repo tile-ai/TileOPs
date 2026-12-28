@@ -354,6 +354,7 @@ class NSACall(CallSpec):
     is_causal: bool = True
     dtype: torch.dtype | None = None
     separate_keys: bool = False
+    equal_qk_rows: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
