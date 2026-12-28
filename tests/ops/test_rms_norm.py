@@ -602,19 +602,18 @@ def test_fused_add_rms_norm_zero_centered_float16() -> None:
     check(workload, FusedAddRMSNormFwdOp(zero_centered=True), *workload.gen_inputs())
 
 
-@pytest.mark.smoke
 @pytest.mark.parametrize(
-    "dtype, rows, n, centered",
+    "T, rows, n, centered",
     [
-        pytest.param("bfloat16", 1, 4096, True, id="bf16-split-centered"),
-        pytest.param("float16", 4, 1024, False, id="fp16-whole-row"),
+        pytest.param("float16", 4, 1024, False, marks=pytest.mark.smoke, id="fp16-whole-row"),
+        pytest.param("bfloat16", 1, 4096, True, marks=pytest.mark.full, id="bf16-split-centered"),
     ],
 )
-def test_fused_add_rms_norm_residual_rounding(dtype, rows, n, centered) -> None:
+def test_fused_add_rms_norm_residual_rounding(T, rows, n, centered) -> None:
     """Changing only the rounding policy must select a separate kernel."""
     for options in ({}, {"round_before_norm": False}):
         call = manifest_call(
-            "FusedAddRMSNormFwdOp", {"T": dtype}, B=[rows], N=n, zero_centered=centered, **options
+            "FusedAddRMSNormFwdOp", {"T": T}, B=[rows], N=n, zero_centered=centered, **options
         )
         workload = FusedAddRMSNormRoundingCall(call)
         op = FusedAddRMSNormFwdOp(zero_centered=centered, **options)
