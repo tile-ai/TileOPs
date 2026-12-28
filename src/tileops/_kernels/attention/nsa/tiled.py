@@ -169,7 +169,7 @@ class NSAFwdVarlenTiledKernel(Kernel, NSAFwdInterface):
 
     @classmethod
     def refusal(cls, call: NSACall) -> str | None:
-        if call.batch != 1 or call.key_rows != call.c_seq_len or not call.is_causal:
+        if call.batch != 1 or not call.equal_qk_rows or not call.is_causal:
             return "requires one causal request with as many keys as queries"
         shape = (call.heads, call.heads_kv, call.dim)
         if shape != (_HEADS, _KV_HEADS, _HEAD_DIM) or call.dtype != torch.bfloat16:

@@ -244,7 +244,7 @@ class NSAVarlenFwdOp(Op):
                 is_causal=self.is_causal,
                 dtype=q.dtype,
                 separate_keys=cu_seqlens_k is not None,
-                key_rows=k.shape[0],
+                equal_qk_rows=k.shape[0] == c_seq_len,
                 device=q.device,
             ),
         )(*tensors)
