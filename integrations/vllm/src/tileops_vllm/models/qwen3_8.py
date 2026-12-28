@@ -41,8 +41,11 @@ class TileOpsQwen3_8ForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
                 raise ValueError("Use enforce_eager=True or mode=0 with FULL_DECODE_ONLY")
         if mc.dtype != torch.bfloat16 or vllm_config.lora_config or mc.enable_prompt_embeds:
             raise ValueError("tileops-vllm requires BF16 text tokens without LoRA")
-        if callable(mc.hf_overrides) or set(mc.hf_overrides) - {"architectures"}:
-            raise ValueError("tileops-vllm only supports overriding architectures in hf_overrides")
+        if callable(mc.hf_overrides) or set(mc.hf_overrides) - {"architectures", "head_dtype"}:
+            raise ValueError("Only architectures and head_dtype may be set in hf_overrides")
+        self._head_dtype = mc.head_dtype
+        if self._head_dtype not in (torch.bfloat16, torch.float32):
+            raise ValueError("tileops-vllm requires BF16 or FP32 head_dtype")
         # The original text config retains M-RoPE fields normalized by transformers.
         with open(cached_file(mc.model, "config.json", revision=mc.revision)) as f:
             config = Qwen3_8Config.from_hf(json.load(f))
@@ -98,4 +101,6 @@ class TileOpsQwen3_8ForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
         return self._model._hidden_states(input_ids.long(), step, states)
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self._model._ops.gemm_f32(hidden_states, self._model._lm_head)
+        ops = self._model._ops
+        project = ops.gemm_f32 if self._head_dtype == torch.float32 else ops.gemm
+        return project(hidden_states, self._model._lm_head)

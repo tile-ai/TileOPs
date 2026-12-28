@@ -3,8 +3,9 @@
 Serve the TileOPs Qwen3.8-27B text decoder using vLLM 0.35.0. The separate
 wheel registers `TileOpsQwen3_8ForCausalLM` through `vllm.general_plugins`.
 Omit `hf_overrides` below to run the native checkpoint architecture.
-Only the `architectures` override is supported. The decoder reads all other
-settings from the checkpoint.
+The LM head follows vLLM's generation dtype (BF16 by default). To request
+FP32 logits as in the earlier adapter, add `"head_dtype": "float32"` to
+`hf_overrides` in both runs. The decoder reads its settings from the checkpoint.
 
 ## Run
 

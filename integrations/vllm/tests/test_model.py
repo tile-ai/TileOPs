@@ -56,6 +56,7 @@ def config(tmp_path, monkeypatch):
             revision=None,
             enforce_eager=True,
             dtype=torch.bfloat16,
+            head_dtype=torch.bfloat16,
             enable_prompt_embeds=False,
             max_model_len=2048,
             hf_overrides={"architectures": ["TileOpsQwen3_8ForCausalLM"]},
@@ -72,6 +73,7 @@ def config(tmp_path, monkeypatch):
         ("scheduler_config", "max_num_seqs", 2, "max_num_seqs"),
         ("model_config", "dtype", torch.float16, "BF16"),
         ("model_config", "enable_prompt_embeds", True, "text tokens"),
+        ("model_config", "head_dtype", torch.float16, "head_dtype"),
         ("model_config", "hf_overrides", lambda cfg: cfg, "hf_overrides"),
     ],
 )
@@ -157,7 +159,20 @@ def test_serving_uses_interleaved_writer_decoder_and_lm_head(config, monkeypatch
     assert actual_step is step and actual_states is states
 
     decoder._lm_head = torch.empty(8, 4, dtype=torch.bfloat16)
-    logits = torch.ones(2, 8)
+    logits = torch.ones(2, 8, dtype=torch.bfloat16)
+    decoder._ops.gemm = Mock(return_value=logits)
+    assert model.compute_logits(hidden) is logits
+    decoder._ops.gemm.assert_called_once_with(hidden, decoder._lm_head)
+
+
+def test_fp32_head_override(config):
+    config.model_config.hf_overrides["head_dtype"] = "float32"
+    config.model_config.head_dtype = torch.float32
+    model = TileOpsQwen3_8ForCausalLM(vllm_config=config)
+    decoder = model._model
+    decoder._lm_head = torch.empty(8, 4, dtype=torch.bfloat16)
+    hidden = torch.ones(2, 4, dtype=torch.bfloat16)
+    logits = torch.ones(2, 8, dtype=torch.float32)
     decoder._ops.gemm_f32 = Mock(return_value=logits)
     assert model.compute_logits(hidden) is logits
     decoder._ops.gemm_f32.assert_called_once_with(hidden, decoder._lm_head)
