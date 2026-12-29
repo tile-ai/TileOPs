@@ -318,7 +318,9 @@ def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, thre
     # A float16 maximum times log2(e) is finite in fp32, so a float16 term is shifted by
     # max * log2(e) inside one FFMA; a wider type's maximum can overflow that product, and
     # its terms subtract the maximum first.
-    fold = dtype == "float16"
+    # In log-softmax the output subtracts the exact maximum, so rounding the shift
+    # inside the exponential would leave a residual even at a single dominant peak.
+    fold = dtype == "float16" and op_kind == "softmax"
     # A view of 2**31 elements or more indexes its rows in int64: the int32 product of row
     # and row length would overflow.
     wide_index = M * N >= 2**31
@@ -348,13 +350,13 @@ def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, thre
         def fold_pairs(pair, stat, at):
             """Fold the warp's lanes' ``(max, sum)`` *pair* into ``stat[at]``, ``stat[at + 1]``.
 
-            A pair whose max is -inf sums to zero, and is left out so that an all--inf pair
-            cannot make the fold NaN.
+            An all-negative-infinity warp has zero sum. A NaN among those values
+            leaves the same maximum but a NaN sum, which the row must retain.
             """
             stat[at] = warp_max(pair[0])
             stat[at + 1] = warp_sum(
                 T.if_then_else(
-                    pair[0] == neg_inf,
+                    pair[1] == 0,
                     T.cast(0, "float32"),
                     pair[1] * T.exp2((pair[0] - stat[at]) * LOG2E),
                 )
@@ -440,9 +442,7 @@ def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, thre
                                 stat[1] = stat[1] + T.call_extern(
                                     "float32",
                                     "tileops::approx_exp2",
-                                    T.ieee_fmaf(x_f32, LOG2E, -shift[0])
-                                    if fold
-                                    else (x_f32 - pair[0]) * LOG2E + float(exp_bias),
+                                    (x_f32 - pair[0]) * LOG2E + float(exp_bias),
                                 )
                 stat[1] = warp_sum(stat[1])
                 if lane == 0:
@@ -508,9 +508,8 @@ def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, thre
                                     (T.cast(raw[v * vec + i], "float32") - stat[4]) - log_sum,
                                     out_dtype,
                                 )
-                            row = T.cast(cta, "int64") if wide_index else cta
                             for i in T.vectorized(vec):
-                                y[row, (v * threads + tx) * vec + i] = out[i]
+                                y[cta, (v * threads + tx) * vec + i] = out[i]
 
         return main
 
@@ -520,12 +519,12 @@ def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, thre
 class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
     """Softmax of long rows, each split across a thread-block cluster in registers.
 
-    Serves same-dtype softmax calls on SM90 under two plans. A handful of long rows, the
+    Serves same-dtype softmax and log-softmax on SM90. A handful of long rows, the
     calls :class:`SoftmaxSplitKernel` would split, take a 16-CTA cluster a row whose CTAs
     each read and write at most 48 KB of whole 16-byte vectors. Where the split exchanges
     segment statistics through global memory across a grid barrier, a cluster exchanges one
     ``(max, sum)`` pair per CTA through its peers' shared memory, and every fold of pairs is
-    a shuffle tree. Many 16-bit rows take a cluster of 16 or 32 KB shares, one a CTA, each
+    a shuffle tree. For softmax alone, many 16-bit rows take a cluster of 16 or 32 KB shares,
     held whole; see :meth:`_plan`.
     """
 
@@ -559,6 +558,9 @@ class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
             chunk_vectors = call.n // (cluster * vec)
             threads = -(-chunk_vectors // vectors_per_thread)
             return cluster, align_up(threads, WARP_LANES), 0
+        # With many rows the on-chip log-softmax already saturates memory bandwidth.
+        if call.op_kind != "softmax":
+            return None
         # Many rows hold each share in registers and keep every element's fp32 term, so
         # an element is exponentiated once. A 16-bit row at the DRAM rate asks for an
         # exponential every two bytes, twice an fp32 row's rate, which is where a second

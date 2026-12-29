@@ -465,7 +465,9 @@ def _special_value_rows(shape: tuple, dtype) -> torch.Tensor:
     x[0, : shape[1] // 8] = float("-inf")
     x[1, :] = float("-inf")
     x[2, shape[1] // 2] = float("inf")
-    x[3, shape[1] // 3] = float("nan")
+    # A NaN among negative infinities must propagate even if the warp maximum is -inf.
+    x[3, : shape[1] // 2] = float("-inf")
+    x[3, 0] = float("nan")
     return x
 
 
@@ -547,17 +549,15 @@ def test_long_rows_held_whole_across_a_cluster(shape: tuple, dtype, cluster: int
         ),
         pytest.param((4, 32768), torch.float32, False, id="float32", marks=pytest.mark.smoke),
         pytest.param((256, 65536), torch.bfloat16, False, id="vocab-64k", marks=pytest.mark.full),
-        pytest.param((10240, 65536), torch.bfloat16, True, id="many-rows", marks=pytest.mark.full),
     ],
 )
 def test_log_softmax_across_a_cluster(shape: tuple, dtype, special: bool) -> None:
     """Long log_softmax rows split across an SM90 cluster match torch."""
     x = _special_value_rows(shape, dtype) if special else _scaled_rows(shape, dtype)
-    if special and shape[0] >= 7:
-        x[4] -= 1000
-        x[5] += 0.9 * torch.finfo(dtype).max
-        x[6] = float("-inf")
-        x[6, 7] = 0
+    if special:
+        # A single dominant fp16 maximum has log probability zero.
+        x[0] = 0
+        x[0, 0] = 63872
     op = LogSoftmaxFwdOp(dim=-1)
     compare_outputs(op(x), F.log_softmax(x, dim=-1), softmax_verification(dtype, logarithmic=True))
     served = {type(kernel).__name__ for kernel in op._entries_built("softmax").values()}
