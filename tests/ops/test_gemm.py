@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph, check_pdl_replay, check_replay
+from tests.ops.gemm_template_helpers import record_specs
 from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm import (
@@ -735,6 +736,31 @@ def test_gemm_silu_and_mul(m: int, n: int, k: int, trans_b: bool, bias: bool, tu
     if tune:
         op.request_tune()
     check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "ms, n, tiles",
+    [
+        pytest.param((2048,), 1000, {16}, marks=pytest.mark.smoke, id="n-tail"),
+        pytest.param(
+            (2049, 2176, 2049, 2177), 1024, {17, 18}, marks=pytest.mark.full, id="dynamic-m"
+        ),
+    ],
+)
+def test_gemm_silu_and_mul_reuses_a_dynamic_m_spec(
+    monkeypatch: pytest.MonkeyPatch, ms: tuple[int, ...], n: int, tiles: set[int]
+) -> None:
+    specs = record_specs(monkeypatch)
+    op = GEMMFwdOp(activation=_SILU_AND_MUL, target=BUILTIN)
+    for m in ms:
+        workload = GEMMWorkload(m, n, 256, torch.bfloat16, trans_b=True, activation=_SILU_AND_MUL)
+        check(workload, op, *workload.gen_inputs())
+    assert len(list(op.iter_kernels())) == len(tiles)
+    assert len(set(specs)) == len(tiles)
+    assert {spec.gate_m_tiles for spec in specs} == tiles
+    assert all(spec.shape_m == 0 for spec in specs)
 
 
 @pytest.mark.smoke

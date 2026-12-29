@@ -58,6 +58,7 @@ def _make_prim_func(
     num_sms: int,
     activation: str,
     rounded_gate: bool,
+    gate_m_tiles: int,
     epilogue_stage_n: int,
     epilogue_buffers: int,
     swizzle_group_m: int,
@@ -127,12 +128,8 @@ def _make_prim_func(
     # A dense GEMM over more than one wave stores each tile without waiting, so the store
     # overlaps the next tile's mainloop; TMA clips a ragged last tile at the output's edge.
     static_cols = shape_n // 2 if fused else shape_n
-    dense_async_store = (
-        dense
-        and shape_m > 0
-        and shape_n > 0
-        and -(-shape_m // block_m) * -(-static_cols // c_tile_n) > num_sms
-    )
+    row_tiles = gate_m_tiles or -(-shape_m // block_m)
+    dense_async_store = dense and shape_n > 0 and row_tiles * -(-static_cols // c_tile_n) > num_sms
     # Batched tiles hold their cast output and store it under the next tile's first WGMMA.
     # A K shorter than the ring cannot cover the store; ping-pong already hides it.
     deferred_store = (
@@ -886,7 +883,8 @@ def _make_prim_func(
         # staging buffer.
         epi = T.alloc_barrier([release_warps] * 2) if pingpong else None
 
-        num_m_blocks = T.ceildiv(m, block_m)
+        # Keep the persistent scheduler and its last swizzle group constant across M tails.
+        num_m_blocks = T.int32(gate_m_tiles) if gate_m_tiles else T.ceildiv(m, block_m)
         num_n_blocks = T.ceildiv(c_cols, c_tile_n)
 
         tx = T.get_thread_binding()
@@ -1066,6 +1064,7 @@ def _grouped_gemm_kernel(spec: GroupedGEMMSpec):
     num_sms = spec.num_sms
     activation = spec.activation
     rounded_gate = spec.rounded_gate
+    gate_m_tiles = spec.gate_m_tiles
     epilogue_stage_n = spec.epilogue_stage_n
     epilogue_buffers = spec.epilogue_buffers
     swizzle_group_m = spec.swizzle_group_m
@@ -1112,6 +1111,7 @@ def _grouped_gemm_kernel(spec: GroupedGEMMSpec):
             num_sms,
             activation,
             rounded_gate,
+            gate_m_tiles,
             epilogue_stage_n,
             epilogue_buffers,
             swizzle_group_m,
