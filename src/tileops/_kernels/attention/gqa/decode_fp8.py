@@ -18,7 +18,7 @@ from tileops._kernels.attention.gqa.decode_common import (
 )
 from tileops._kernels.attention.gqa.dense_fp8 import validate_fa3_gqa_descales
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import LOG2E
+from tileops._kernels.constants import FP8_PROBABILITY_SCALE, LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 
 __all__ = ["GQADenseFP8DecodeKernel"]
@@ -38,10 +38,6 @@ def _gqa_dense_fp8_decode_ctx_kernel(
     """Build a GQA-head-packed, context-split FP8 decode program."""
     q_per_kv = heads // heads_kv
     fp8_dtype = "float8_e4m3fn"
-    # Scale probabilities by 2^8 before e4m3 packing (below the 448.0 max) and undo the
-    # exact power-of-two factor in value_scale so small weights on later tiles do not
-    # flush to zero against a monotone running maximum while logsum keeps them in FP32.
-    fp8_p_scale = 256.0
     accum_dtype = "float"
     use_softcap = softcap > 0.0
 
@@ -137,7 +133,9 @@ def _gqa_dense_fp8_decode_ctx_kernel(
                     qk_scale = (
                         q_descale[bid, hid] * k_descale[bid, hid] * T.cast(sm_scale, accum_dtype)
                     )
-                    value_scale = v_descale[bid, hid] * T.cast(1.0 / fp8_p_scale, accum_dtype)
+                    value_scale = v_descale[bid, hid] * T.cast(
+                        1.0 / FP8_PROBABILITY_SCALE, accum_dtype
+                    )
 
                     for tile in T.serial(loop_range):
                         T.mbarrier_wait_parity(
@@ -174,7 +172,7 @@ def _gqa_dense_fp8_decode_ctx_kernel(
                         for i, j in T.Parallel(block_m, dim):
                             acc_o[i, j] *= scores_scale[i]
                         for i, j in T.Parallel(block_m, block_n):
-                            acc_s[i, j] *= T.cast(fp8_p_scale, accum_dtype)
+                            acc_s[i, j] *= T.cast(FP8_PROBABILITY_SCALE, accum_dtype)
                         T.copy(acc_s, ps)
                         T.gemm(
                             ps,

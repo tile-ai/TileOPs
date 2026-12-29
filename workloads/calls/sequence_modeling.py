@@ -8,9 +8,7 @@ from workloads.sequence_modeling.gated_decode import (
     IndexedMoEResidualWorkload,
     MoEResidualMergeWorkload,
 )
-from workloads.sequence_modeling.gated_stream_mean import (
-    GatedStreamMeanWorkload,
-)
+from workloads.sequence_modeling.gated_stream_mean import GatedStreamMeanWorkload
 from workloads.sequence_modeling.hyper_connection import (
     HyperConnectionHeadWorkload,
     HyperConnectionPostPreCall,

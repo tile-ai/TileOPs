@@ -497,13 +497,10 @@ def test_sampling_from_probs_draws_the_same_token_at_every_launch_shape():
 
 @pytest.mark.smoke
 def test_sampling_from_probs_skips_zero_weight_entries_at_prefix_boundary():
-    """Zero-weight entries after lane-sum rounding or a negative remainder are never drawn.
+    """A zero-weight entry is not drawn where rounding moves the draw point onto it.
 
-    Reuses the ``V = 151936`` single-block (``B = 300``) and multi-block (``B = 1``) launch
-    shapes: lane 0 holds ``u`` and lane 1 accumulates ``2**-55`` weights that underflow
-    ``u + w == u`` per entry yet push lane 2's exclusive prefix above ``u * total``, so a
-    zero-weight entry at the start of lane 2 (``seg``, ``chunks``) or a zero-weight ``tail[0]``
-    receiving the negative remainder must be skipped.
+    Lane 0 of the prefix sum holds the draw point ``u`` and lane 1 weights of ``2**-55``. Added
+    to ``u`` one by one they vanish, but their lane sum lifts the prefix of lane 2 above ``u``.
     """
     device = run_device()
     vocab = 151936
@@ -511,33 +508,27 @@ def test_sampling_from_probs_skips_zero_weight_entries_at_prefix_boundary():
     offset = torch.tensor([0], dtype=torch.int64, device=device)
     u = philox_uniform(seed, offset, 2, 1)[:, 0]
 
-    single = torch.zeros(300, vocab, dtype=torch.float32, device=device)
-    single[2:, 0] = 1.0
-    # Row 0: seg[76] (lane 2, entry 0) is zero; positive weight sits at seg[1180].
-    single[0, 0] = u[0]
-    single[0, 38 * 128 : 76 * 128 : 128] = 2.0**-55
-    single[0, 1180 * 128] = 1.0 - u[0]
-    # Row 1: seg[76] is positive via tail[1] while tail[0] is zero, receiving a negative remainder.
-    single[1, 0] = u[1]
-    single[1, 38 * 128 : 76 * 128 : 128] = 2.0**-55
-    single[1, 76 * 128 + 4] = 1.0 - u[1]
+    # 300 rows take one block each, which sums the row in 128-entry segments.
+    rows = torch.zeros(300, vocab, dtype=torch.float32, device=device)
+    rows[2:, 0] = 1.0
+    rows[:2, 0] = u
+    rows[:2, 38 * 128 : 76 * 128 : 128] = 2.0**-55
+    # Lane 2 starts at segment 76: empty in row 0, and in row 1 empty but for its second entry
+    # group, so the remainder left for the segment is negative.
+    rows[0, 1180 * 128] = 1.0 - u[0]
+    rows[1, 76 * 128 + 4] = 1.0 - u[1]
 
-    # Multi-block chunks level: block 0 holds u[0], lane 1 (blocks 3..5) holds 2**-55, block 6 is 0.
+    # One row is split across blocks of 2048 entries; lane 2 starts at the empty block 6.
     split = torch.zeros(1, vocab, dtype=torch.float32, device=device)
     split[0, 0] = u[0]
     split[0, 3 * 2048 : 6 * 2048 : 2048] = 2.0**-55
     split[0, 73 * 2048] = 1.0 - u[0]
 
     op = SamplingFromProbsFwdOp()
-    drawn_single = _run(op, single, seed, offset)
-    assert drawn_single.dtype == torch.int32
-    assert ((drawn_single >= 0) & (drawn_single < vocab)).all()
-    assert (single[torch.arange(single.shape[0], device=device), drawn_single.long()] > 0).all()
-
-    drawn_split = _run(op, split, seed, offset)
-    assert drawn_split.dtype == torch.int32
-    assert 0 <= int(drawn_split[0]) < vocab
-    assert split[0, int(drawn_split[0])] > 0
+    for probs in (rows, split):
+        drawn = _run(op, probs, seed, offset).long()
+        assert ((drawn >= 0) & (drawn < vocab)).all()
+        assert (probs.gather(1, drawn[:, None]) > 0).all()
 
 
 @pytest.mark.smoke

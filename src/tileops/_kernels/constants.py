@@ -81,6 +81,11 @@ BF16_SPLIT_EXP2_SPAN: float = 120.0
 # Largest finite float8_e4m3fn value; quantizers clamp to +-FP8_E4M3_MAX.
 FP8_E4M3_MAX: float = 448.0
 
+# Factor a softmax probability takes before it is packed as float8_e4m3fn; the scale of the
+# values undoes it. Unscaled, a probability below 2**-10 rounds to zero while the float32
+# normalizer still counts it; scaled, the largest one stays below FP8_E4M3_MAX.
+FP8_PROBABILITY_SCALE: float = 256.0
+
 # Elements one scale covers in the block-scaled quantization formats the manifest fixes:
 # a run along K for the INT8 and FP8 activation forms, both axes of a tile for the FP8
 # weight form.

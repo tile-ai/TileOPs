@@ -5,9 +5,7 @@ from tileops._ops.sequence_modeling.gated_decode import (
     IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
 )
-from tileops._ops.sequence_modeling.gated_stream_mean import (
-    GatedStreamMeanFwdOp,
-)
+from tileops._ops.sequence_modeling.gated_stream_mean import GatedStreamMeanFwdOp
 from tileops._ops.sequence_modeling.hyper_connection import (
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
