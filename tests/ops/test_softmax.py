@@ -465,7 +465,9 @@ def _special_value_rows(shape: tuple, dtype) -> torch.Tensor:
     x[0, : shape[1] // 8] = float("-inf")
     x[1, :] = float("-inf")
     x[2, shape[1] // 2] = float("inf")
-    x[3, shape[1] // 3] = float("nan")
+    # A NaN among negative infinities must propagate even if the warp maximum is -inf.
+    x[3, : shape[1] // 2] = float("-inf")
+    x[3, 0] = float("nan")
     return x
 
 
@@ -532,6 +534,42 @@ def test_long_rows_held_whole_across_a_cluster(shape: tuple, dtype, cluster: int
     (kernel,) = normalize.iter_kernels()
     assert isinstance(kernel, SoftmaxClusterSplitKernel), type(kernel).__name__
     assert kernel.cluster == cluster, kernel.cluster
+
+
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "shape, dtype, special",
+    [
+        pytest.param(
+            (4, 128256), torch.bfloat16, False, id="partial-vectors", marks=pytest.mark.smoke
+        ),
+        pytest.param(
+            (4, 102400), torch.float16, True, id="special-values", marks=pytest.mark.smoke
+        ),
+        pytest.param((4, 32768), torch.float32, False, id="float32", marks=pytest.mark.smoke),
+        pytest.param((256, 65536), torch.bfloat16, False, id="vocab-64k", marks=pytest.mark.full),
+    ],
+)
+def test_log_softmax_across_a_cluster(shape: tuple, dtype, special: bool) -> None:
+    """Long log_softmax rows split across an SM90 cluster match torch."""
+    x = _special_value_rows(shape, dtype) if special else _scaled_rows(shape, dtype)
+    if special:
+        # Keep the -inf-only warps at the start of the row. The dominant fp16
+        # maximum in its finite tail has log probability zero.
+        x[0, -1] = 63872
+    if dtype == torch.float32:
+        # The small tail contributes about 1.2e-6 to log(sum(exp(x - max))).
+        x[0] = 0
+        x[0, 0] = 24
+    op = LogSoftmaxFwdOp(dim=-1)
+    y = op(x)
+    expected = F.log_softmax(x, dim=-1)
+    compare_outputs(y, expected, softmax_verification(dtype, logarithmic=True))
+    if dtype == torch.float32:
+        torch.testing.assert_close(y[0, 0], expected[0, 0], rtol=0, atol=2e-7)
+    served = {type(kernel).__name__ for kernel in op._entries_built("softmax").values()}
+    assert served == {"SoftmaxClusterSplitKernel"}, served
 
 
 @pytest.mark.sm90
