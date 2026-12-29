@@ -159,6 +159,7 @@ FusedAddLayerNormFwdOp:
   - {B: [2048], N: 8192, dtype_cases: [{T: float16}, {T: bfloat16}], label: llama-70b-prefill}
   - {B: [1], N: 8192, dtype_cases: [{T: bfloat16}], label: llama-70b-decode}
   - {B: [2048], N: 5120, dtype_cases: [{T: float32}], label: llama-13b-prefill}
+  - {B: [264], N: 6531, dtype_cases: [{T: float32}], label: fragment-tail}
   roofline:
     # The residual add (1), then an affine LayerNorm (7).
     flops: "8 * prod(B) * N"

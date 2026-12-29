@@ -455,6 +455,15 @@ class FusedAddLayerNormFixture(FixtureBase):
                     marks=pytest.mark.full,
                     id="1024-3072-dtype8-True",
                 ),
+                # Tune the masked fragment past the two-buffer shared-memory budget.
+                pytest.param(
+                    264,
+                    6531,
+                    torch.float32,
+                    True,
+                    marks=pytest.mark.nightly,
+                    id="fragment-tail-tuned",
+                ),
             ],
         ),
     ]

@@ -27,6 +27,7 @@ from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
     make_corrected_row_reduce,
     rms_scale,
+    select_row_config_by_width,
     select_row_configs,
 )
 from tileops._kernels.norm.call_spec import (
@@ -60,18 +61,18 @@ def _fused_add_layer_norm_kernel(M, N, eps, dtype):
 
     @tilelang.jit(out_idx=[4, 5])
     def _func(block_m, threads):
-        # A tail row block runs past the end unless every index is guarded.
+        # Only the fragments extend past the input width. Mask partial rows and columns.
         row_guard = M % block_m != 0
         row_reduce = make_corrected_row_reduce(block_m, N, N_padded, eps)
 
         @T.prim_func
         def main(
-            x: T.Tensor((M, N_padded), dtype),
-            residual: T.Tensor((M, N_padded), dtype),
-            weight: T.Tensor((N_padded,), dtype),
-            bias: T.Tensor((N_padded,), dtype),
-            y: T.Tensor((M, N_padded), dtype),
-            residual_out: T.Tensor((M, N_padded), dtype),
+            x: T.Tensor((M, N), dtype),
+            residual: T.Tensor((M, N), dtype),
+            weight: T.Tensor((N,), dtype),
+            bias: T.Tensor((N,), dtype),
+            y: T.Tensor((M, N), dtype),
+            residual_out: T.Tensor((M, N), dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
                 x_local = T.alloc_fragment((block_m, N_padded), dtype)
@@ -87,16 +88,16 @@ def _fused_add_layer_norm_kernel(M, N, eps, dtype):
 
                 # Both operands are read once and reduced along the row the thread
                 # already owns, so neither has to pass through shared memory.
-                if row_guard:
+                if row_guard or N_padded != N:
                     for i, j in T.Parallel(block_m, N_padded):
                         x_local[i, j] = T.if_then_else(
-                            pid_m * block_m + i < M,
+                            pid_m * block_m + i < M and j < N,
                             x[pid_m * block_m + i, j],
                             T.cast(0.0, dtype),
                         )
                     for i, j in T.Parallel(block_m, N_padded):
                         r_local[i, j] = T.if_then_else(
-                            pid_m * block_m + i < M,
+                            pid_m * block_m + i < M and j < N,
                             residual[pid_m * block_m + i, j],
                             T.cast(0.0, dtype),
                         )
@@ -124,7 +125,7 @@ def _fused_add_layer_norm_kernel(M, N, eps, dtype):
                 for i, j in T.Parallel(block_m, N_padded):
                     x_local[i, j] = x_local[i, j] + r_local[i, j]
                 for i, j in T.Parallel(block_m, N_padded):
-                    if (not row_guard) or pid_m * block_m + i < M:
+                    if ((not row_guard) or pid_m * block_m + i < M) and j < N:
                         residual_out[pid_m * block_m + i, j] = x_local[i, j]
 
                 for i, j in T.Parallel(block_m, N_padded):
@@ -132,7 +133,7 @@ def _fused_add_layer_norm_kernel(M, N, eps, dtype):
                 row_reduce(centered, squares, shift, acc, acc_squares, centre, offset, rstd)
 
                 for i, j in T.Parallel(block_m, N_padded):
-                    if (not row_guard) or pid_m * block_m + i < M:
+                    if ((not row_guard) or pid_m * block_m + i < M) and j < N:
                         y[pid_m * block_m + i, j] = T.cast(
                             (centered[i, j] - offset[i]) * rstd[i] * T.cast(weight[j], "float32")
                             + T.cast(bias[j], "float32"),
@@ -145,7 +146,7 @@ def _fused_add_layer_norm_kernel(M, N, eps, dtype):
 
 
 class FusedAddLayerNormKernel(_LayerNormRowsKernel, FusedAddLayerNormFwdInterface):
-    """Fused Add + LayerNorm forward over a row block in a register fragment, rows padded to 256.
+    """Fused Add + LayerNorm forward with a masked tail in a register fragment.
 
     Returns ``y = LayerNorm(x + residual)`` and ``x + residual``. Serves the calls
     :class:`FusedAddLayerNormHeldKernel` refuses: rows that queue on every SM while a thread of
@@ -155,8 +156,21 @@ class FusedAddLayerNormKernel(_LayerNormRowsKernel, FusedAddLayerNormFwdInterfac
     _held = FusedAddLayerNormHeldKernel
 
     @property
+    def default_config(self) -> dict:
+        if self.N_padded != self.N:
+            # Masked loads can scalarize. Spread the two inputs across at least
+            # 256 threads and let the row planner widen the block for long rows.
+            return select_row_config_by_width(self.N_padded, widths=(256, 512, 1024))
+        return super().default_config
+
+    @property
     def autotune_configs(self) -> list[dict]:
-        return select_row_configs(self.N_padded, self.dtype, num_buffers=2)
+        return select_row_configs(
+            self.N_padded,
+            self.dtype,
+            num_buffers=2,
+            every_width_past_budget=self.N_padded != self.N,
+        )
 
     def forward(
         self,
@@ -179,9 +193,7 @@ class FusedAddLayerNormKernel(_LayerNormRowsKernel, FusedAddLayerNormFwdInterfac
         bias = bias.reshape(self.N)
 
         program = self.program(self._compile, rows.shape[0])
-        return _run_padded(
-            program, self.N, self.N_padded, original_shape, rows, residual, weight, bias
-        )
+        return [out.reshape(original_shape) for out in program(rows, residual, weight, bias)]
 
     def _compile(self, cfg: dict, m: int):
         """The program for *m* rows."""
