@@ -9,6 +9,8 @@ reads rows of two or more whole thread chunks twice; ``RMSNormPairedKernel`` hol
 two 16-byte vectors a thread.
 """
 
+import functools
+import math
 import operator
 
 import tilelang
@@ -23,7 +25,7 @@ from tileops._kernels.constants import (
     VECTOR_ACCESS_BYTES,
     WARP_LANES,
 )
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
 from tileops._kernels.norm._config import rms_scale, select_row_config, select_row_configs
 from tileops._kernels.norm.call_spec import (
     LayerNormCall,
@@ -156,16 +158,54 @@ def _row_body(n: int, n_padded: int, elem_bytes: int) -> str:
     return "fragment"
 
 
-def _held_row(M, N, eps, dtype, has_weight, threads, vec, blocks=1, *, zero_centered=False):
+# The elements an int32 program serves; ``row_blocks`` caps its grid at the same bound.
+INT32_ELEMENTS = 2**30
+
+
+def row_index(m: int, n: int) -> str:
+    """The offset type of a program for *m* rows of *n* elements: int32 up to
+    ``INT32_ELEMENTS``, the rest of the int32 range covering a block's rows past the last."""
+    return "int32" if m * n <= INT32_ELEMENTS else "int64"
+
+
+def row_blocks(M, index: str, n: int, rows: int = 1):
+    """The blocks of *rows* rows that cover ``M`` rows of *n* elements.
+
+    An int32 program caps them at the blocks of ``INT32_ELEMENTS // n`` rows, which no call
+    it serves exceeds.
+    """
+    blocks = T.ceildiv(M, rows)
+    if index == "int64":
+        return blocks
+    # FIXME(staged-rollout): an int32 program bounds its grid to keep its offsets in int32.
+    #
+    # Broken invariant: the grid is the row blocks, with no bound of its own.
+    # Why: TileLang widens an offset of a row index it cannot bound to 64 bits.
+    # Cleanup: drop the cap once TileLang keeps such offsets in the type of the row count.
+    return T.min(blocks, T.ceildiv(INT32_ELEMENTS // n, rows))
+
+
+def _scaled(rows, rrms, weight, i, j, dtype, has_weight, zero_centered):
+    """Element ``(i, j)`` of the fragment *rows* times ``rrms[i]`` and, where *has_weight*,
+    ``weight[j]`` or one plus it where *zero_centered*, rounded once to *dtype*."""
+    value = T.cast(rows[i, j], "float32") * rrms[i]
+    if has_weight:
+        value = value * rms_scale(T.cast(weight[j], "float32"), zero_centered)
+    return T.cast(value, dtype)
+
+
+def _held_row(N, eps, dtype, has_weight, threads, vec, index, blocks=1, *, zero_centered=False):
     """One row a block, each thread holding ``N / threads`` elements in registers.
 
     Thread ``t`` holds vectors ``k * threads + t``. The sum of
     squares folds across a warp with shuffles, then across warps through shared memory.
-    ``blocks`` is the blocks an SM the launch bound asks the compiler to fit.
+    ``blocks`` is the blocks an SM the launch bound asks the compiler to fit; ``index`` is
+    the offset type :func:`row_index` gives.
     """
     steps = N // (threads * vec)
     held_n = steps * vec
     num_warps = threads // WARP_LANES
+    M = T.dynamic("m", index)
 
     @T.prim_func
     def main(
@@ -173,7 +213,7 @@ def _held_row(M, N, eps, dtype, has_weight, threads, vec, blocks=1, *, zero_cent
         weight: T.Tensor((N if has_weight else 1,), dtype),
         y: T.Tensor((M, N), dtype),
     ):
-        with T.Kernel(M, threads=threads) as row:
+        with T.Kernel(row_blocks(M, index, N), threads=threads) as row:
             if blocks > 1:
                 T.annotate_min_blocks_per_sm(blocks)
             tx = T.get_thread_binding()
@@ -216,7 +256,9 @@ def _held_row(M, N, eps, dtype, has_weight, threads, vec, blocks=1, *, zero_cent
     return main
 
 
-def _two_pass_row(M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tree, weight_first):
+def _two_pass_row(
+    N, eps, dtype, has_weight, threads, vec, chunk, blocks, tree, weight_first, index
+):
     """One row a block, read twice: evict-last to sum its squares, then evict-first to scale it,
     the second read finding the row in L2. ``blocks`` is the blocks an SM the launch bound asks
     the compiler to fit.
@@ -229,6 +271,7 @@ def _two_pass_row(M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tre
     steps = N // (threads * vec)
     num_warps = threads // WARP_LANES
     width = chunk * vec
+    M = T.dynamic("m", index)
     # The held weight is indexed by the step, so its loops unroll to keep it in registers.
     walk = T.unroll if weight_first else T.serial
 
@@ -238,7 +281,7 @@ def _two_pass_row(M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tre
         weight: T.Tensor((N if has_weight else 1,), dtype),
         y: T.Tensor((M, N), dtype),
     ):
-        with T.Kernel(M, threads=threads) as row:
+        with T.Kernel(row_blocks(M, index, N), threads=threads) as row:
             # ``blocks`` blocks an SM where the SM's threads hold them (ptxas ignores a bound
             # past them): without it the compiler spends the registers they would leave free.
             T.annotate_min_blocks_per_sm(blocks)
@@ -300,16 +343,12 @@ def _two_pass_row(M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tre
 def load_warp_rows(held, scale, x, weight, first, step, total, lane, shape, vec, has_weight):
     """Read a lane's vectors of rows ``first``, ``first + step``, ... of *x*, as many as *shape*,
     :func:`warp_row_shape`'s, holds, to *held*, and those of *weight* to *scale*. A row past the
-    last of *total* reads the last."""
+    last of *total* reads the last; a *total* of ``None`` states that every row is inside."""
     lanes, per_lane, rows = shape
     for r in T.unroll(rows):
+        row = first + r * step if total is None else T.min(first + r * step, total - 1)
         for k in T.unroll(per_lane):
-            load16(
-                held,
-                (r * per_lane + k) * vec,
-                x,
-                (T.min(first + r * step, total - 1), (k * lanes + lane) * vec),
-            )
+            load16(held, (r * per_lane + k) * vec, x, (row, (k * lanes + lane) * vec))
     if has_weight:
         for k in T.unroll(per_lane):
             load16(scale, k * vec, weight, (k * lanes + lane) * vec)
@@ -347,7 +386,7 @@ def store_warp_rows(y, out, first, step, total, lane, shape, vec):
     """Write the rows :func:`load_warp_rows` read from *out* to *y*, none past the last."""
     lanes, per_lane, rows = shape
     for r in T.unroll(rows):
-        if first + r * step < total:
+        if total is None or first + r * step < total:
             for k in T.unroll(per_lane):
                 for c in T.vectorized(vec):
                     y[first + r * step, (k * lanes + lane) * vec + c] = out[
@@ -355,9 +394,16 @@ def store_warp_rows(y, out, first, step, total, lane, shape, vec):
                     ]
 
 
-def _warp_rows(M, N, eps, dtype, has_weight, lanes, per_lane, warps, rows, zero_centered):
+def warp_block_rows(lanes: int, warps: int, rows: int) -> int:
+    """The rows a warp-row block of *warps* warps takes: ``rows`` a group of *lanes* lanes."""
+    return WARP_LANES // lanes * warps * rows
+
+
+def _warp_rows(
+    N, eps, dtype, has_weight, lanes, per_lane, warps, rows, zero_centered, index, whole
+):
     """Rows of ``lanes * per_lane`` vectors, ``lanes`` adjacent lanes of a warp a row, ``rows``
-    rows a lane group.
+    rows a lane group; ``whole`` states that the blocks hold whole rows only.
 
     ``block_m`` does not apply: a block of ``warps`` warps takes as many rows as its lanes
     hold.
@@ -370,6 +416,7 @@ def _warp_rows(M, N, eps, dtype, has_weight, lanes, per_lane, warps, rows, zero_
     vec = N // (lanes * per_lane)
     held_n = per_lane * vec
     groups = WARP_LANES // lanes * warps
+    M = T.dynamic("m", index)
 
     @T.prim_func
     def main(
@@ -377,45 +424,69 @@ def _warp_rows(M, N, eps, dtype, has_weight, lanes, per_lane, warps, rows, zero_
         weight: T.Tensor((N if has_weight else 1,), dtype),
         y: T.Tensor((M, N), dtype),
     ):
-        with T.Kernel(T.ceildiv(M, groups * rows), threads=warps * WARP_LANES) as bx:
+        block = warp_block_rows(lanes, warps, rows)
+        with T.Kernel(row_blocks(M, index, N, block), threads=warps * WARP_LANES) as bx:
             tx = T.get_thread_binding()
             lane = tx % lanes
-            first = bx * groups * rows + tx // lanes
+            first = bx * block + tx // lanes
             held = T.alloc_local((rows * held_n,), dtype)
             scale = T.alloc_local((held_n,), dtype)
             out = T.alloc_local((rows * held_n,), dtype)
             part = T.alloc_local((rows,), "float32")
-            load_warp_rows(held, scale, x, weight, first, groups, M, lane, shape, vec, has_weight)
+            total = None if whole else M
+            load_warp_rows(
+                held, scale, x, weight, first, groups, total, lane, shape, vec, has_weight
+            )
             normalize_warp_rows(
                 held, scale, out, part, shape, vec, N, eps, dtype, has_weight, zero_centered
             )
-            store_warp_rows(y, out, first, groups, M, lane, shape, vec)
+            store_warp_rows(y, out, first, groups, total, lane, shape, vec)
 
     return main
 
 
+def partial_fits(N, N_padded, elem_bytes, block_m, threads, smem_budget) -> bool:
+    """Whether a fragment block of *block_m* rows at *threads* threads can take a partial per
+    thread, apart from oversubscription."""
+    return (
+        N_padded == N
+        # A thread count that does not divide the row truncates the walk.
+        and N_padded % threads == 0
+        and N_padded // threads >= 32
+        # The staged rows share the block's shared memory with the reduction's scratch, one
+        # fp32 a thread.
+        and block_m * N_padded * elem_bytes + threads * 4 <= smem_budget
+    )
+
+
 @target_cache(maxsize=32)
-def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budget, zero_centered):
+def _rms_norm_kernel(
+    N, N_padded, eps, dtype, has_weight, index, block_m_cap, whole, smem_budget, zero_centered
+):
+    """The factory of ``RMSNormKernel``'s programs with *index* offsets; ``block_m_cap`` is the
+    largest ``block_m`` whose blocks outnumber the SMs, ``whole`` states that warp-row blocks
+    hold whole rows only."""
     col_guard = N_padded != N
     elem_bytes = getattr(torch, dtype).itemsize
 
     vec = VECTOR_ACCESS_BYTES // elem_bytes
     body = _row_body(N, N_padded, elem_bytes)
+    # Whole warp-row blocks stay inside, which the pass cannot prove: it would guard each row.
+    unchecked = {tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: whole}
 
-    @tilelang.jit(out_idx=[2])
+    @tilelang.jit(out_idx=[2], pass_configs=unchecked)
     def _func(block_m, threads):
         if body == "held_row":
             widths = _held_widths(N, elem_bytes)
             if block_m != 1 or threads not in widths:
                 raise ValueError(f"a held row of {N} takes one row a block at {widths} threads")
             return _held_row(
-                M, N, eps, dtype, has_weight, threads, vec, zero_centered=zero_centered
+                N, eps, dtype, has_weight, threads, vec, index, zero_centered=zero_centered
             )
         if body == "warp_rows":
             # block_m does not apply: a block takes as many rows as its lanes hold.
             lanes, per_lane, rows = warp_row_shape(N, elem_bytes)
             return _warp_rows(
-                M,
                 N,
                 eps,
                 dtype,
@@ -425,23 +496,19 @@ def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budg
                 threads // WARP_LANES,
                 rows,
                 zero_centered,
+                index,
+                whole,
             )
 
         # A partial per thread trades the fp32 fragment's N/threads registers,
         # which cap the resident warps, for a serial walk of shared memory. Only
-        # a grid that oversubscribes the device is paid back for the walk, and
-        # only once a thread owns 32 elements.
-        # A tail row block runs past the end unless every index is guarded.
-        row_guard = M % block_m != 0
-        per_thread_partial = (
-            not col_guard
-            and -(-M // block_m) > sm_count
-            # A thread count that does not divide the row truncates the walk.
-            and N_padded % threads == 0
-            and N_padded // threads >= 32
-            # The staged rows share the block's shared memory with the reduction's
-            # scratch, one fp32 a thread.
-            and block_m * N_padded * elem_bytes + threads * 4 <= smem_budget
+        # blocks that oversubscribe the device pay back the walk, and only once a
+        # thread owns 32 elements.
+        # A block of several rows may run past the last.
+        row_guard = block_m > 1
+        M = T.dynamic("m", index)
+        per_thread_partial = block_m <= block_m_cap and partial_fits(
+            N, N_padded, elem_bytes, block_m, threads, smem_budget
         )
 
         @T.prim_func
@@ -450,7 +517,7 @@ def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budg
             weight: T.Tensor((N if has_weight else 1,), dtype),
             y: T.Tensor((M, N), dtype),
         ):
-            with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
+            with T.Kernel(row_blocks(M, index, N, block_m), threads=threads) as pid_m:
                 x_local = T.alloc_fragment((block_m, N_padded), dtype)
                 reduce_width = threads if per_thread_partial else N_padded
                 xsq_f32 = T.alloc_fragment((block_m, reduce_width), "float32")
@@ -506,21 +573,25 @@ def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budg
                         rrms[i] = T.rsqrt(sumsq[i] / float(N) + eps)
 
                 # y = x * rrms * weight, written from the fragment holding the row.
-                for i, j in T.Parallel(block_m, N_padded):
-                    # Nested: `and` between a Python bool and a TIR comparison is not TIR.
-                    if (not row_guard) or pid_m * block_m + i < M:  # noqa: SIM102
+                if row_guard:
+                    # Every row is scaled in place before the guarded stores, so the weight
+                    # loads ahead of the guard.
+                    for i, j in T.Parallel(block_m, N_padded):
                         if (not col_guard) or j < N:
-                            if has_weight:
-                                y[pid_m * block_m + i, j] = T.cast(
-                                    T.cast(x_local[i, j], "float32")
-                                    * rrms[i]
-                                    * rms_scale(T.cast(weight[j], "float32"), zero_centered),
-                                    dtype,
-                                )
-                            else:
-                                y[pid_m * block_m + i, j] = T.cast(
-                                    T.cast(x_local[i, j], "float32") * rrms[i], dtype
-                                )
+                            x_local[i, j] = _scaled(
+                                x_local, rrms, weight, i, j, dtype, has_weight, zero_centered
+                            )
+                    for i, j in T.Parallel(block_m, N_padded):
+                        # Nested: `and` between a Python bool and a TIR comparison is not TIR.
+                        if pid_m * block_m + i < M:  # noqa: SIM102
+                            if (not col_guard) or j < N:
+                                y[pid_m * block_m + i, j] = x_local[i, j]
+                else:
+                    for i, j in T.Parallel(block_m, N_padded):
+                        if (not col_guard) or j < N:
+                            y[pid_m * block_m + i, j] = _scaled(
+                                x_local, rrms, weight, i, j, dtype, has_weight, zero_centered
+                            )
 
         return main
 
@@ -528,13 +599,14 @@ def _rms_norm_kernel(M, N, N_padded, eps, dtype, has_weight, sm_count, smem_budg
 
 
 class _RMSNormRowsKernel(Kernel, RMSNormFwdInterface):
-    """An RMS normalization kernel built per hidden size and dtype, compiling a program per
-    row count, with or without a weight.
+    """An RMS normalization kernel built per hidden size and dtype, with or without a weight;
+    its programs take the row count at launch.
 
-    A subclass names its builder ``_builder(M, N, eps, dtype, has_weight)``, whose program
+    A subclass names its builder ``_builder(N, eps, dtype, has_weight, index)``, whose program
     takes the launch config as keyword arguments; a builder that also takes a device fact
     overrides ``_compile`` to pass it. A subclass that sets ``serves_zero_centered`` builds a
-    body scaling by ``1 + weight`` and overrides ``_compile`` to pass ``zero_centered``.
+    body scaling by ``1 + weight`` and overrides ``_compile`` to pass ``zero_centered``. A
+    subclass whose program depends on the row count overrides ``m_facts``.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -557,7 +629,7 @@ class _RMSNormRowsKernel(Kernel, RMSNormFwdInterface):
 
     def __init__(self, N: int, eps: float, dtype: torch.dtype, *, zero_centered: bool = False):
         """Build for a hidden size and dtype, scaling by ``1 + weight`` where *zero_centered*;
-        ``forward`` resolves the program per row count."""
+        the row count is a launch argument."""
         super().__init__()
         self.N = N
         self.eps = eps
@@ -568,6 +640,16 @@ class _RMSNormRowsKernel(Kernel, RMSNormFwdInterface):
     @property
     def autotune_configs(self) -> list[dict]:
         return [self.default_config]
+
+    @property
+    def autotune_supply_prog(self):
+        # Two rows an SM put blocks on every SM, as a filled launch does, on a small input.
+        return dynamic_extent_supply(2 * self.build_target.sm_count)
+
+    def m_facts(self, cfg: dict, m: int) -> tuple:
+        """What the program for *m* rows under *cfg* takes from *m*: the offset type by
+        default."""
+        return (row_index(m, self.N),)
 
     def forward(self, x: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:
         """Normalize ``x`` over its trailing ``N`` elements.
@@ -580,15 +662,15 @@ class _RMSNormRowsKernel(Kernel, RMSNormFwdInterface):
         has_weight = weight is not None
         # The prim_func keeps its weight parameter without one; it reads nothing from it.
         weight = weight.reshape(self.N) if has_weight else rows.new_empty(1)
-        facts = (rows.shape[0], has_weight)
+        facts = (*self.m_facts(self.config, rows.shape[0]), has_weight)
         if self._per_device:
             # The device the input is on, not whichever is current.
             facts = (*facts, x.device.index)
         return self.program(self._compile, *facts)(rows, weight).reshape(x.shape)
 
-    def _compile(self, cfg: dict, m: int, has_weight: bool):
-        """The program for *m* rows, with or without a weight."""
-        self.kernel = kernel = self._builder(m, self.N, self.eps, self.dtype_str, has_weight)
+    def _compile(self, cfg: dict, index: str, has_weight: bool):
+        """The program with *index* offsets, with or without a weight."""
+        self.kernel = kernel = self._builder(self.N, self.eps, self.dtype_str, has_weight, index)
         return kernel(**cfg)
 
 
@@ -614,7 +696,7 @@ class RMSNormKernel(_RMSNormRowsKernel):
         )
         super().__init__(N, eps, dtype, zero_centered=zero_centered)
 
-    @property
+    @functools.cached_property
     def _body(self) -> str:
         return _row_body(self.N, self.N_padded, self.dtype.itemsize)
 
@@ -655,28 +737,87 @@ class RMSNormKernel(_RMSNormRowsKernel):
         # Past the shared budget the best width still varies with the row.
         return select_row_configs(self.N_padded, self.dtype, every_width_past_budget=True)
 
-    def _compile(self, cfg: dict, m: int, has_weight: bool, device_index: int):
-        """The program for *m* rows, with or without a weight, on device *device_index*."""
-        self.kernel = kernel = _rms_norm_kernel(
-            m,
-            self.N,
-            self.N_padded,
-            self.eps,
-            self.dtype_str,
-            has_weight,
-            self.build_target.sm_count,
-            self.build_target.smem_budget,
-            self.zero_centered,
-        )
+    def _warp_block_rows(self, threads: int) -> int:
+        """The rows a warp-row block of *threads* threads takes."""
+        lanes, _, rows = warp_row_shape(self.N, self.dtype.itemsize)
+        return warp_block_rows(lanes, threads // WARP_LANES, rows)
+
+    @property
+    def _tuning_rows(self) -> int:
+        """Two rows an SM, which put blocks on every SM as a filled launch does, rounded up to
+        whole warp-row blocks under every config so no candidate times a partial block."""
+        rows = 2 * self.build_target.sm_count
+        if self._body == "warp_rows":
+            configs = self.tuning_candidates(self.autotune_configs)
+            blocks = (self._warp_block_rows(c["threads"]) for c in configs)
+            rows = align_up(rows, math.lcm(*blocks))
+        return rows
+
+    @property
+    def autotune_supply_prog(self):
+        return dynamic_extent_supply(self._tuning_rows)
+
+    def m_facts(self, cfg: dict, m: int) -> tuple:
+        """``(index, block_m, oversubscribed, whole)`` for *m* rows: the offset type; of the
+        fragment body the rows a block and whether its blocks outnumber the SMs; of the
+        warp-row body whether its blocks hold whole rows only."""
+        index = row_index(m, self.N)
         block_m = cfg["block_m"]
+        if self._body == "warp_rows":
+            return index, block_m, False, m % self._warp_block_rows(cfg["threads"]) == 0
+        if self._body != "fragment":
+            return index, block_m, False, False
         if self.N_padded <= self._SHARED_ROW_MAX:
             block_m = min(block_m, 1 << (m - 1).bit_length())
+        # Oversubscription decides only whether the block takes a partial per thread.
+        fits = partial_fits(
+            self.N,
+            self.N_padded,
+            self.dtype.itemsize,
+            block_m,
+            cfg["threads"],
+            self.build_target.smem_budget,
+        )
+        return index, block_m, fits and m > block_m * self.build_target.sm_count, False
+
+    def _compile(
+        self,
+        cfg: dict,
+        index: str,
+        block_m: int,
+        oversubscribed: bool,
+        whole: bool,
+        has_weight: bool,
+        device_index: int,
+    ):
+        """The program with *index* offsets and *block_m* rows a block, with or without a
+        weight, on device *device_index*."""
+
+        def factory(block_m_cap: int):
+            return _rms_norm_kernel(
+                self.N,
+                self.N_padded,
+                self.eps,
+                self.dtype_str,
+                has_weight,
+                index,
+                block_m_cap,
+                whole,
+                self.build_target.smem_budget,
+                self.zero_centered,
+            )
+
+        self.kernel = kernel = factory(block_m if oversubscribed else 0)
+        if self._tune_target is None:
+            # Each candidate's blocks outnumber the SMs at the tuning rows up to this block_m.
+            cap = (self._tuning_rows - 1) // self.build_target.sm_count
+            self._tune_target = (factory(cap), cfg)
         return kernel(block_m, cfg["threads"])
 
 
 @target_cache(maxsize=32)
 def _rms_norm_paired_kernel(
-    M, N, eps, dtype, has_weight, threads_per_sm, resident_ctas, zero_centered
+    N, eps, dtype, has_weight, threads_per_sm, resident_ctas, zero_centered, index
 ):
     elem_bytes = getattr(torch, dtype).itemsize
     threads = paired_width(N, elem_bytes)
@@ -688,13 +829,13 @@ def _rms_norm_paired_kernel(
     @tilelang.jit(out_idx=[2])
     def build():
         return _held_row(
-            M,
             N,
             eps,
             dtype,
             has_weight,
             threads,
             VECTOR_ACCESS_BYTES // elem_bytes,
+            index,
             blocks,
             zero_centered=zero_centered,
         )
@@ -735,11 +876,11 @@ class RMSNormPairedKernel(_RMSNormRowsKernel):
             )
         return super().refusal(call)
 
-    def _compile(self, cfg: dict, m: int, has_weight: bool):
-        """The program for *m* rows, with or without a weight, sized to the build target's SM."""
+    def _compile(self, cfg: dict, index: str, has_weight: bool):
+        """The program with *index* offsets, with or without a weight, sized to the build
+        target's SM."""
         target = self.build_target
         self.kernel = kernel = self._builder(
-            m,
             self.N,
             self.eps,
             self.dtype_str,
@@ -747,12 +888,13 @@ class RMSNormPairedKernel(_RMSNormRowsKernel):
             target.threads_per_sm,
             SM_RESIDENT_BLOCKS[target.arch],
             self.zero_centered,
+            index,
         )
         return kernel(**cfg)
 
 
 @target_cache(maxsize=32)
-def _rms_norm_two_pass_kernel(M, N, eps, dtype, has_weight, threads_per_sm):
+def _rms_norm_two_pass_kernel(N, eps, dtype, has_weight, threads_per_sm, index):
     elem_bytes = getattr(torch, dtype).itemsize
     vec = VECTOR_ACCESS_BYTES // elem_bytes
     shape_threads, chunk, blocks, paired = _two_pass_shape(N, elem_bytes, threads_per_sm)
@@ -765,7 +907,7 @@ def _rms_norm_two_pass_kernel(M, N, eps, dtype, has_weight, threads_per_sm):
         # Two weight vectors fit the registers a thread keeps with every block the SM's
         # threads admit resident.
         return _two_pass_row(
-            M, N, eps, dtype, has_weight, threads, vec, chunk, blocks, tree, weight_first=paired
+            N, eps, dtype, has_weight, threads, vec, chunk, blocks, tree, paired, index
         )
 
     return _func
@@ -806,10 +948,11 @@ class RMSNormTwoPassKernel(_RMSNormRowsKernel):
         shape = _two_pass_shape(self.N, self.dtype.itemsize, self.build_target.threads_per_sm)
         return {"threads": shape[0]}
 
-    def _compile(self, cfg: dict, m: int, has_weight: bool):
-        """The program for *m* rows, with or without a weight, sized to the build target's SM."""
+    def _compile(self, cfg: dict, index: str, has_weight: bool):
+        """The program with *index* offsets, with or without a weight, sized to the build
+        target's SM."""
         threads_per_sm = self.build_target.threads_per_sm
         self.kernel = kernel = self._builder(
-            m, self.N, self.eps, self.dtype_str, has_weight, threads_per_sm
+            self.N, self.eps, self.dtype_str, has_weight, threads_per_sm, index
         )
         return kernel(**cfg)

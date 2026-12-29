@@ -75,6 +75,16 @@ class RMSNormFixture(FixtureBase):
                 pytest.param(33, 256, torch.float16, marks=pytest.mark.full, id="33-256-dtype8"),
                 pytest.param(64, 2048, torch.bfloat16, marks=pytest.mark.full, id="64-2048-dtype9"),
                 pytest.param(4, 32768, torch.float16, marks=pytest.mark.full, id="4-32768-dtype10"),
+                # One row past 2**30 elements: the int64 paired, two-pass and streaming programs.
+                pytest.param(
+                    2**18 + 1, 4096, torch.bfloat16, marks=pytest.mark.full, id="past-int32-paired"
+                ),
+                pytest.param(
+                    32769, 32768, torch.bfloat16, marks=pytest.mark.full, id="past-int32-two-pass"
+                ),
+                pytest.param(
+                    513, 2**21, torch.bfloat16, marks=pytest.mark.full, id="past-int32-streaming"
+                ),
             ],
         ),
     ]
@@ -225,6 +235,8 @@ def test_tuned_rms_norm_in_each_row_body(n: int, many_rows: bool) -> None:
     x, weight = workload.gen_inputs()
     op = RMSNormFwdOp(normalized_shape=(n,), eps=1e-6)
     op.request_tune()
+    # The tune runs after the first launch, so check compares the tuned program.
+    op(x, weight if many_rows else None)
     check(workload, op, x, weight if many_rows else None)
 
 
@@ -236,6 +248,11 @@ def test_tuned_rms_norm_in_each_row_body(n: int, many_rows: bool) -> None:
         pytest.param(5, 8192, marks=pytest.mark.smoke),
         pytest.param(33, 256, marks=pytest.mark.full),
         pytest.param(17, 96, marks=pytest.mark.full),
+        # The int64 warp-row, fragment and held-row programs: one row past 2**30 elements, and
+        # for the fragment body past 2**31, where an int32 offset would wrap.
+        pytest.param(2**20 + 1, 1024, marks=pytest.mark.full, id="past-int32-warp-rows"),
+        pytest.param(2**19 + 1, 4096, marks=pytest.mark.full, id="past-int32-fragment"),
+        pytest.param(2**17 + 1, 8192, marks=pytest.mark.full, id="past-int32-held-row"),
     ],
 )
 def test_rms_norm_zero_centered_in_each_row_body(m: int, n: int) -> None:
@@ -584,6 +601,49 @@ class FusedAddRMSNormFixture(FixtureBase):
 def test_fused_add_rms_norm_op(m: int, n: int, dtype: torch.dtype) -> None:
     workload = FusedAddRMSNormWorkload(m, n, dtype)
     check(workload, FusedAddRMSNormFwdOp(), *workload.gen_inputs())
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("kind", "n", "row_counts", "programs"),
+    [
+        pytest.param("rms-norm", 5120, (2, 5, 33, 200), 1, marks=pytest.mark.smoke, id="rms-norm"),
+        pytest.param("fused-add", 5120, (2, 5, 33, 200), 1, marks=pytest.mark.full, id="fused-add"),
+        # Whole warp-row blocks, then a partial one, which needs the guarded program.
+        pytest.param("warp-rows", 1024, (64, 33), 2, marks=pytest.mark.full, id="warp-rows"),
+    ],
+)
+def test_row_counts_share_one_program(kind: str, n: int, row_counts: tuple, programs: int) -> None:
+    """Calls of one kernel at different row counts launch one program a set of facts."""
+    if kind == "fused-add":
+        op = FusedAddRMSNormFwdOp()
+    else:
+        op = RMSNormFwdOp(normalized_shape=(n,), eps=1e-6, zero_centered=kind == "warp-rows")
+    for rows in row_counts:
+        if kind == "fused-add":
+            workload = FusedAddRMSNormWorkload(rows, n, torch.bfloat16)
+        elif kind == "warp-rows":
+            workload = RMSNormZeroCenteredOffsetWorkload(
+                rows, n, torch.bfloat16, zero_centered=True
+            )
+        else:
+            workload = RMSNormWorkload(rows, n, torch.bfloat16)
+        check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert len(kernel._generation.programs) == programs
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_tuned_fused_add_rms_norm() -> None:
+    """A tuned fused add RMSNorm matches the reference."""
+    workload = FusedAddRMSNormWorkload(1024, 4096, torch.bfloat16)
+    op = FusedAddRMSNormFwdOp()
+    op.request_tune()
+    inputs = workload.gen_inputs()
+    # The tune runs after the first launch, so check compares the tuned program.
+    op(*inputs)
+    check(workload, op, *inputs)
 
 
 @pytest.mark.smoke
