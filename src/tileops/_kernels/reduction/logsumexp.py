@@ -75,10 +75,9 @@ def _logsumexp_split_fold_kernel(M: int, N: int, dtype: str, seg_n: int):
 
 @target_cache(maxsize=64)
 def _logsumexp_kernel_single(M: int, N: int, dtype: str):
-    """Build a logsumexp of ``(M, N)`` rows one shared tile holds; a row off ``ALIGNMENT``
+    """Build a logsumexp of ``(M, N)`` rows one register tile holds; a row off ``ALIGNMENT``
     loads ``-inf`` past its end."""
     N_padded = align_up(N, ALIGNMENT)
-    _needs_pad = N_padded != N
     _neg_inf = float("-inf")
 
     @tilelang.jit(out_idx=[1])
@@ -89,27 +88,18 @@ def _logsumexp_kernel_single(M: int, N: int, dtype: str):
             y: T.Tensor((M,), dtype),
         ):
             with T.Kernel(T.ceildiv(M, block_m), threads=threads) as pid_m:
-                shared_buf = T.alloc_shared((block_m, N_padded), dtype)
-                x_local = T.alloc_fragment((block_m, N_padded), dtype)
                 x_f32 = T.alloc_fragment((block_m, N_padded), "float32")
                 row_max = T.alloc_fragment((block_m,), "float32")
                 row_shift = T.alloc_fragment((block_m,), "float32")
                 row_sum = T.alloc_fragment((block_m,), "float32")
 
-                if _needs_pad:
-                    for i in T.serial(block_m):
-                        for j in T.Parallel(N_padded):
-                            x_f32[i, j] = T.if_then_else(
-                                T.And(pid_m * block_m + i < M, j < N),
-                                T.cast(x[pid_m * block_m + i, j], "float32"),
-                                T.cast(_neg_inf, "float32"),
-                            )
-                else:
-                    T.copy(x[pid_m * block_m, 0], shared_buf)
-                    T.copy(shared_buf, x_local)
-                    for i in T.serial(block_m):
-                        for j in T.Parallel(N_padded):
-                            x_f32[i, j] = T.cast(x_local[i, j], "float32")
+                for i, j in T.Parallel(block_m, N_padded):
+                    row = pid_m * block_m + i
+                    x_f32[i, j] = T.if_then_else(
+                        T.And(row < M, j < N),
+                        T.cast(x[row, j], "float32"),
+                        T.cast(_neg_inf, "float32"),
+                    )
 
                 T.fill(row_max, -T.infinity("float32"))
                 T.reduce_max(x_f32, row_max, dim=1, clear=False)
@@ -489,7 +479,7 @@ class LogSumExpSplitKernel(_LogSumExpKernelBase):
 
 class LogSumExpKernel(SoftmaxFamilyRowKernel, _LogSumExpKernelBase):
     """LogSumExp of rows, ``block_m`` rows a block: the general implementation, serving any call no
-    specialised one does. A row one shared tile holds reduces in one pass; a longer one tiles
+    specialised one does. A row one register tile holds reduces in one pass; a longer one tiles
     with a running max and rescaled sum. Tunes ``tile_n``, ``block_m`` and ``threads``.
     ``forward`` moves ``call.axes`` to rows and back itself.
     """
