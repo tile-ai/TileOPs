@@ -98,6 +98,7 @@ def test_decode_keeps_device_indices_and_full_pools(pools, monkeypatch, padding)
         assert state.state_slots.tolist() == [-1 if padding else slot]
 
 
+@pytest.mark.cuda_only("cuda-graph")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
 def test_graph_replay_tracks_decode_slots_without_reset(pools):
     layers, _ = pools
@@ -183,6 +184,7 @@ def test_page_padding_is_not_a_token(pools):
     assert attn.v_cache.stride(0) == storage.stride(0)
 
 
+@pytest.mark.cuda_only("cuda-kernel")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires FlashAttention scatter")
 def test_writer_skips_padding_slots_and_page_gaps():
     # Keep a guard page before the cache to catch a write through slot -1.
