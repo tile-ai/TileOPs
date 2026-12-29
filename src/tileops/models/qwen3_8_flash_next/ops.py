@@ -83,9 +83,8 @@ class ModelOps(GatedDeltaNetOps):
             renormalize=cfg.norm_topk_prob,
         )
         self.add, self.mul, self.div = AddFwdOp(), MulFwdOp(), DivFwdOp()
-        self.gated_inject = (
-            ResidualStreamInjectFwdOp() if cfg.hc_count == 4 and cfg.hidden_size % 4 == 0 else None
-        )
+        fused_streams = cfg.hc_count == 4 and cfg.hidden_size % 4 == 0
+        self.gated_inject = ResidualStreamInjectFwdOp() if fused_streams else None
         self.silu, self.sigmoid = SiLUFwdOp(), SigmoidFwdOp()
         self.neg = NegFwdOp()
         self.abs, self.clamp = AbsFwdOp(), ClampFwdOp()
@@ -94,9 +93,7 @@ class ModelOps(GatedDeltaNetOps):
         self.index_scores = ReLUIndexScoresFwdOp()
         self.indexer_prepare = BlockIndexPrepareFwdOp(cfg.rms_norm_eps)
         self.mean = MeanFwdOp(dim=1)
-        self.gated_mean = (
-            GatedStreamMeanFwdOp() if cfg.hc_count == 4 and cfg.hidden_size % 4 == 0 else None
-        )
+        self.gated_mean = GatedStreamMeanFwdOp() if fused_streams else None
         self.pool = MeanFwdOp(dim=1, dtype=torch.float32)
         self.group_norm = RMSNormFwdOp(
             (cfg.hc_count * cfg.hidden_size,),

@@ -306,12 +306,12 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
     Computes ``y = RMSNorm(x + residual)`` and returns both ``y`` and ``x + residual``,
     in the four passes over the row that two inputs and two outputs require.
 
-    One CTA reduces a row and writes one chunk of it,
-    through 16-byte accesses, parking that chunk in shared memory while the reduction
-    settles.
+    One CTA reduces a row and writes one chunk of it, through 16-byte accesses, parking that
+    chunk in shared memory while the reduction settles.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
+    _vec = VECTOR_ACCESS_BYTES // 2  # Eight 16-bit elements per access.
 
     @classmethod
     def refusal(cls, call: RMSNormCall) -> str | None:
@@ -337,8 +337,6 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
             zero_centered=call.zero_centered,
             round_before_norm=call.round_before_norm,
         )
-
-    _vec = VECTOR_ACCESS_BYTES // 2  # Eight 16-bit elements per access.
 
     @classmethod
     def _row_schedule(cls, padded: int, *, single_row: bool = False) -> tuple[int, int]:

@@ -44,6 +44,7 @@ from tileops._kernels.attention.varlen import (
 from tileops._kernels.attention.varlen_rope import make_varlen_query_rope
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import (
+    FP8_PROBABILITY_SCALE,
     LOG2E,
     TMA_DTYPE_BFLOAT16,
     TMA_DTYPE_FLOAT16,
@@ -62,10 +63,6 @@ from tileops._kernels.stream_counter import stream_counter
 __all__ = ["GQAVarlenFP8FwdKernel", "GQAVarlenFP8WSFwdKernel"]
 
 _FP8_DTYPE = "float8_e4m3fn"
-# Scale probabilities by 2^8 before e4m3 packing (below the 448.0 max) and undo the
-# exact power-of-two factor in the value descale so small weights on later tiles do not
-# flush to zero against a monotone running maximum while logsum keeps them in FP32.
-_FP8_P_SCALE = 256.0
 
 
 @target_cache(maxsize=32)
@@ -168,7 +165,7 @@ def _gqa_varlen_fp8_fwd_kernel(
                     value_scale = T.alloc_var(
                         accum_dtype,
                         init=v_descale[request[0], cur_kv_head]
-                        * T.cast(1.0 / _FP8_P_SCALE, accum_dtype),
+                        * T.cast(1.0 / FP8_PROBABILITY_SCALE, accum_dtype),
                     )
 
                     for i, d in T.Parallel(block_m, dim):
@@ -245,7 +242,7 @@ def _gqa_varlen_fp8_fwd_kernel(
                             acc_s, scores_max, scores_max_prev, scores_scale, scores_sum, logsum
                         )
                         for i, j in T.Parallel(block_m, block_n):
-                            acc_s[i, j] *= T.cast(_FP8_P_SCALE, accum_dtype)
+                            acc_s[i, j] *= T.cast(FP8_PROBABILITY_SCALE, accum_dtype)
                         T.copy(acc_s, p_shared)
                         rescale(acc_o, scores_scale)
                         T.gemm(p_shared, v_shared, acc_o, policy=T.GemmWarpPolicy.FullRow)
@@ -531,7 +528,7 @@ def _gqa_varlen_fp8_ws_kernel(
                 )
                 value_descale = T.alloc_var(
                     accum_dtype,
-                    init=VD[meta[7], head_kv] * T.cast(1.0 / _FP8_P_SCALE, accum_dtype),
+                    init=VD[meta[7], head_kv] * T.cast(1.0 / FP8_PROBABILITY_SCALE, accum_dtype),
                 )
                 T.barrier_wait(q_full[wg], taken % 2)
                 if fuse_rope:
@@ -615,7 +612,7 @@ def _gqa_varlen_fp8_ws_kernel(
                         logsum,
                         qk_descale,
                     )
-                    fa3_pack_p(acc_s, p_regs, _FP8_P_SCALE)
+                    fa3_pack_p(acc_s, p_regs)
                     T.warpgroup_fence_operand(p_regs, num_regs=28)
                 rescale(acc_o, scores_scale)
                 T.barrier_wait(v_full[v_stage], v_phase)

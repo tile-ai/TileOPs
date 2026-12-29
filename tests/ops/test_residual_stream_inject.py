@@ -9,9 +9,7 @@ from tests.workload_test_base import check
 from tileops.backend import OpNotAvailableError
 from tileops.elementwise import AddFwdOp, MulFwdOp
 from tileops.sequence_modeling import ResidualStreamInjectFwdOp
-from workloads.sequence_modeling.residual_stream_inject import (
-    ResidualStreamInjectWorkload,
-)
+from workloads.sequence_modeling.residual_stream_inject import ResidualStreamInjectWorkload
 from workloads.workload_base import manifest_call
 
 register_compile_contract(ResidualStreamInjectFwdOp)

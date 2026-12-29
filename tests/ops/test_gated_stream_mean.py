@@ -10,9 +10,7 @@ from tileops.backend import OpNotAvailableError
 from tileops.elementwise import MulFwdOp, SigmoidFwdOp
 from tileops.reduction import MeanFwdOp
 from tileops.sequence_modeling import GatedStreamMeanFwdOp
-from workloads.sequence_modeling.gated_stream_mean import (
-    GatedStreamMeanWorkload,
-)
+from workloads.sequence_modeling.gated_stream_mean import GatedStreamMeanWorkload
 from workloads.workload_base import manifest_call
 
 register_compile_contract(GatedStreamMeanFwdOp)
