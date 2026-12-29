@@ -558,8 +558,16 @@ def test_log_softmax_across_a_cluster(shape: tuple, dtype, special: bool) -> Non
         # A single dominant fp16 maximum has log probability zero.
         x[0] = 0
         x[0, 0] = 63872
+    if dtype == torch.float32:
+        # The small tail contributes about 1.2e-6 to log(sum(exp(x - max))).
+        x[0] = 0
+        x[0, 0] = 24
     op = LogSoftmaxFwdOp(dim=-1)
-    compare_outputs(op(x), F.log_softmax(x, dim=-1), softmax_verification(dtype, logarithmic=True))
+    y = op(x)
+    expected = F.log_softmax(x, dim=-1)
+    compare_outputs(y, expected, softmax_verification(dtype, logarithmic=True))
+    if dtype == torch.float32:
+        torch.testing.assert_close(y[0, 0], expected[0, 0], rtol=0, atol=2e-7)
     served = {type(kernel).__name__ for kernel in op._entries_built("softmax").values()}
     assert served == {"SoftmaxClusterSplitKernel"}, served
 

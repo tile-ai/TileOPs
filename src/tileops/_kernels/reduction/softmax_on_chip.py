@@ -10,7 +10,6 @@ a row instead, each CTA's share held in registers; so do many 16-bit rows of who
 of eight vectors a thread, on a portable cluster. See :class:`SoftmaxClusterSplitKernel`.
 """
 
-import math
 import operator
 
 import tilelang
@@ -452,7 +451,9 @@ def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, thre
 
                 # Lane w of every warp folds warp w's pair.
                 pair[0] = T.if_then_else(lane < warps, pairs[2 * T.min(lane, warps - 1)], neg_inf)
-                pair[1] = pairs[2 * T.min(lane, warps - 1) + 1]
+                pair[1] = T.if_then_else(
+                    lane < warps, pairs[2 * T.min(lane, warps - 1) + 1], T.cast(0, "float32")
+                )
                 fold_pairs(pair, stat, 2)
 
                 # Every peer's barrier is initialized past this wait.
@@ -477,8 +478,16 @@ def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, thre
                         lane < cluster, pairs[2 * (warps + T.min(lane, cluster - 1))], neg_inf
                     ),
                 )
+                # A CTA never writes its own peer slot. Padded lanes must contribute a
+                # zero sum even when their clamped address names that unwritten slot.
                 pair[1] = T.if_then_else(
-                    lane == rank, stat[3], pairs[2 * (warps + T.min(lane, cluster - 1)) + 1]
+                    lane == rank,
+                    stat[3],
+                    T.if_then_else(
+                        lane < cluster,
+                        pairs[2 * (warps + T.min(lane, cluster - 1)) + 1],
+                        T.cast(0, "float32"),
+                    ),
                 )
                 fold_pairs(pair, stat, 4)
 
@@ -498,9 +507,9 @@ def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, thre
                             for i in T.vectorized(vec):
                                 y[row, (v * threads + tx) * vec + i] = out[i]
                 else:
-                    # The row sum carries 2**exp_bias; subtract that bias from log(sum), and
-                    # subtract the row max before log(sum) so large maxima do not swallow it.
-                    log_sum = T.log(stat[5]) - float(exp_bias) * math.log(2.0)
+                    # Undo the power-of-two scale exactly before taking the log. Subtracting
+                    # two logs would lose the small correction for a near-unit row sum.
+                    log_sum = T.log(stat[5] * (2.0**-exp_bias))
                     for v in T.unroll(vectors):
                         if whole or v * threads + tx < chunk_vectors:
                             for i in T.unroll(vec):
