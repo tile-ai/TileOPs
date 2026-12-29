@@ -44,10 +44,11 @@ def hybrid_step(
     )
 
     kv_pool, req_pool = get_token_to_kv_pool(), get_req_to_token_pool()
-    if kv_pool.page_size != 1:
-        raise ValueError(f"tileops-sglang serves page size 1, not {kv_pool.page_size}")
-    # Whole rows keep the attention kernel's specialization fixed across decode steps.
-    block_table = req_pool.req_to_token[batch.req_pool_indices]
+    page = kv_pool.page_size
+    # SGLang puts a request's token at position i in row i % page of its (i // page)-th page,
+    # so the slot of each page's first position names the page. Whole rows keep the attention
+    # kernel's specialization fixed across decode steps.
+    block_table = req_pool.req_to_token[:, ::page][batch.req_pool_indices] // page
     kv_slots = batch.out_cache_loc.to(torch.int64)
     state_slots = req_pool.get_mamba_indices(batch.req_pool_indices).to(torch.int32)
     if decode:
@@ -64,9 +65,11 @@ def hybrid_step(
             states.append(GatedDeltaNetState(conv, state, state_slots, continues))
         else:
             k, v = kv_pool.get_key_buffer(layer_id), kv_pool.get_value_buffer(layer_id)
-            _check(k, 3, torch.bfloat16, "KV cache")
-            # Page size 1: each token's KV row is a page.
-            states.append(AttentionState(k.unsqueeze(1), v.unsqueeze(1), block_table, kv_slots))
+            _check(k, 3, torch.bfloat16, "K cache")
+            _check(v, 3, torch.bfloat16, "V cache")
+            # Views, so the model writes SGLang's pages in place.
+            k, v = (t.view(t.shape[0] // page, page, *t.shape[1:]) for t in (k, v))
+            states.append(AttentionState(k, v, block_table, kv_slots))
     return step, states
 
 
