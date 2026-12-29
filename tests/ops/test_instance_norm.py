@@ -71,6 +71,9 @@ def test_instance_norm_trains_on_rows_led_by_an_outlier(n, spatial, kernel, path
     else:
         body = "staged"
     assert (type(built), body) == (kernel, path)
+    if body == "registers":
+        # Training holds two fp32 fragments for each row.
+        assert built.D * built.block_m <= 64 * built.config["threads"]
     stats = [mean.clone(), var.clone()]
     op(x, *stats, weight, bias)
     expected = [mean.double(), var.double()]
