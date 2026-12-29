@@ -564,7 +564,7 @@ class FusedAddRMSNormFixture(FixtureBase):
                 # Standard aligned shapes; bf16 stands for both 2-byte dtypes past smoke.
                 pytest.param(1024, 4096, torch.float16, marks=pytest.mark.smoke),
                 pytest.param(1024, 4096, torch.bfloat16, marks=pytest.mark.smoke),
-                # Non-aligned N: a padded row on the narrow block
+                # A masked tail of whole vectors on the narrow block
                 pytest.param(
                     1024, 3000, torch.bfloat16, marks=pytest.mark.full, id="1024-3000-dtype3"
                 ),
@@ -606,7 +606,7 @@ def test_fused_add_rms_norm_zero_centered_float16() -> None:
     "T, rows, n, centered",
     [
         pytest.param("float16", 4, 1024, False, marks=pytest.mark.smoke, id="fp16-whole-row"),
-        pytest.param("bfloat16", 1, 4096, True, marks=pytest.mark.full, id="bf16-split-centered"),
+        pytest.param("bfloat16", 1, 4095, True, marks=pytest.mark.full, id="bf16-split-centered"),
     ],
 )
 def test_fused_add_rms_norm_residual_rounding(T, rows, n, centered) -> None:
@@ -657,7 +657,8 @@ def test_fused_add_rms_norm_graph_replay() -> None:
     "view, dtype", [("strided", torch.float16), ("3d", torch.bfloat16)], ids=["strided", "3d"]
 )
 def test_fused_add_rms_norm_views(view: str, dtype: torch.dtype) -> None:
-    n = 4096
+    # The short strided row has a partial vector below the four-warp tile.
+    n = 300 if view == "strided" else 4096
     x, residual = _view(view, n, dtype), _view(view, n, dtype)
     weight = torch.randn(n, dtype=dtype, device=run_device())
     workload = FusedAddRMSNormWorkload(x.numel() // n, n, dtype)
@@ -667,7 +668,9 @@ def test_fused_add_rms_norm_views(view: str, dtype: torch.dtype) -> None:
 @pytest.mark.smoke
 def test_fused_add_rms_norm_reads_inputs_off_the_vector_boundary() -> None:
     """A contiguous input, residual and weight may start anywhere in their storage."""
-    workload = FusedAddRMSNormWorkload(4, 1024, torch.float16)
+    # Still whole vectors, but beyond the four-warp span limit. Rounding to 256
+    # columns gives 25856 here, whereas a 1024-column tile would take 26624.
+    workload = FusedAddRMSNormWorkload(4, 25608, torch.float16)
     check(workload, FusedAddRMSNormFwdOp(), *(misaligned(t) for t in workload.gen_inputs()))
 
 

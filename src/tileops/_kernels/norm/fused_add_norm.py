@@ -1,13 +1,12 @@
-"""Fused Add + Norm forward kernels over rows padded to 256 elements.
+"""Fused Add + Norm forward kernels with schedules aligned to 256 elements.
 
 FusedAddLayerNorm: y = LayerNorm(x + residual), also outputs (x + residual)
 FusedAddRMSNorm:   y = RMSNorm(x + residual),   also outputs (x + residual); a zero-centered
                    call scales by 1 + weight, formed in f32
 
 FusedAddLayerNorm's kernel here holds a row block in a register fragment, for rows that queue
-on every SM past what a thread of `FusedAddLayerNormHeldKernel` holds. FusedAddRMSNorm reads
-16-byte accesses and writes nothing until the reduction settles, staging its output chunk in
-shared memory.
+on every SM past what a thread of `FusedAddLayerNormHeldKernel` holds. FusedAddRMSNorm masks
+the tail of each row and stages its output chunk in shared memory until the reduction settles.
 """
 
 import operator
@@ -18,7 +17,12 @@ import torch
 import torch.nn.functional as F
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import MAX_BLOCK_THREADS, VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import (
+    BLOCK_SHARED_BYTES_OPT_IN,
+    MAX_BLOCK_THREADS,
+    VECTOR_ACCESS_BYTES,
+    WARP_LANES,
+)
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops._kernels.norm._config import (
     make_corrected_row_reduce,
@@ -188,6 +192,18 @@ class FusedAddLayerNormKernel(_LayerNormRowsKernel, FusedAddLayerNormFwdInterfac
 # Fused Add + RMSNorm kernel
 
 
+def _rms_span(n: int) -> int:
+    """Keep aligned rows unchanged. Give masked rows a whole four-warp tile when possible."""
+    if n % ALIGNMENT == 0 or n < 4 * ALIGNMENT:
+        return align_up(n, ALIGNMENT)
+    # A single extra 256-element tile can otherwise reduce the block to one warp.
+    span = align_up(n, 4 * ALIGNMENT)
+    # Keep the old footprint near the shared-memory limit, even for FP32 sums.
+    if span * torch.float32.itemsize >= min(BLOCK_SHARED_BYTES_OPT_IN.values()):
+        return align_up(n, ALIGNMENT)
+    return span
+
+
 @target_cache(maxsize=32)
 def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, round_before_norm):
     """Return the factory for one CTA per ``(row, chunk)`` pair.
@@ -196,10 +212,13 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, rou
     reduction has settled, so the two reads and the two writes reach memory as two runs
     rather than interleaved.
 
+    Only the schedule rounds the width up. Masked reads contribute zero to the sum of
+    squares, and both outputs keep the input width without staging padded tensors.
+
     With ``splits > 1`` the CTAs sharing a row each reduce the whole row, paying reads
     that L2 serves to put a single row on more than one SM in one launch.
     """
-    N_padded = align_up(N, ALIGNMENT)
+    N_padded = _rms_span(N)
     chunk = N_padded // splits
     sum_dtype = dtype if round_before_norm else "float32"
 
@@ -209,6 +228,23 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, rou
         rest = (N_padded - chunk) // (threads * vec)  # accesses it only reduces
         warps = threads // WARP_LANES
         inv_n = 1.0 / N  # N, not N_padded: a padded column holds zero
+
+        # When a row can start off a vector boundary, make adjacent lanes access
+        # adjacent elements instead of issuing strided scalar loads and stores.
+        aligned = N % vec == 0
+        access = T.vectorized if aligned else T.unroll
+        lane_step, item_step = (vec, 1) if aligned else (1, threads)
+
+        @T.macro
+        def load_pair(x, residual, row, col, a, b):
+            for i in access(vec):
+                a[i] = T.if_then_else(
+                    col + i * item_step < N, x[row, col + i * item_step], T.cast(0, dtype)
+                )
+            for i in access(vec):
+                b[i] = T.if_then_else(
+                    col + i * item_step < N, residual[row, col + i * item_step], T.cast(0, dtype)
+                )
 
         @T.macro
         def block_rsqrt(tx, acc, warp_sums, rrms):
@@ -227,11 +263,11 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, rou
 
         @T.prim_func
         def main(
-            x: T.Tensor((M, N_padded), dtype),
-            residual: T.Tensor((M, N_padded), dtype),
-            weight: T.Tensor((N_padded,), dtype),
-            y: T.Tensor((M, N_padded), dtype),
-            residual_out: T.Tensor((M, N_padded), dtype),
+            x: T.Tensor((M, N), dtype),
+            residual: T.Tensor((M, N), dtype),
+            weight: T.Tensor((N,), dtype),
+            y: T.Tensor((M, N), dtype),
+            residual_out: T.Tensor((M, N), dtype),
         ):
             with T.Kernel(M * splits, threads=threads) as pid:
                 row = pid // splits
@@ -248,10 +284,8 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, rou
                 acc[0] = T.cast(0, "float32")
                 for step in T.serial(own):
                     base = (step * threads + tx) * vec
-                    for i in T.vectorized(vec):
-                        a[i] = x[row, mine + base + i]
-                    for i in T.vectorized(vec):
-                        b[i] = residual[row, mine + base + i]
+                    col = mine + step * threads * vec + tx * lane_step
+                    load_pair(x, residual, row, col, a, b)
                     for i in T.serial(vec):
                         # Both modes return the same residual: adding in the input dtype
                         # rounds to the same value as casting the float32 sum back to it.
@@ -264,11 +298,8 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, rou
                 # The rest of the row, reduced but not written. Starting past this CTA's
                 # own chunk keeps the CTAs sharing a row off the same lines at once.
                 for step in T.serial(rest):
-                    base = (mine + chunk + (step * threads + tx) * vec) % N_padded
-                    for i in T.vectorized(vec):
-                        a[i] = x[row, base + i]
-                    for i in T.vectorized(vec):
-                        b[i] = residual[row, base + i]
+                    base = (mine + chunk + step * threads * vec + tx * lane_step) % N_padded
+                    load_pair(x, residual, row, base, a, b)
                     for i in T.serial(vec):
                         s[i] = T.cast(a[i], sum_dtype) + T.cast(b[i], sum_dtype)
                         v = T.cast(s[i], "float32")
@@ -281,8 +312,11 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, rou
                     base = (step * threads + tx) * vec
                     for i in T.vectorized(vec):
                         s[i] = summed[base + i]
-                    for i in T.vectorized(vec):
-                        b[i] = weight[mine + base + i]
+                    col = mine + step * threads * vec + tx * lane_step
+                    for i in access(vec):
+                        b[i] = T.if_then_else(
+                            col + i * item_step < N, weight[col + i * item_step], T.cast(0, dtype)
+                        )
                     for i in T.serial(vec):
                         b[i] = T.cast(
                             T.cast(s[i], "float32")
@@ -290,10 +324,12 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, rou
                             * rms_scale(T.cast(b[i], "float32"), zero_centered),
                             dtype,
                         )
-                    for i in T.vectorized(vec):
-                        residual_out[row, mine + base + i] = T.cast(s[i], dtype)
-                    for i in T.vectorized(vec):
-                        y[row, mine + base + i] = b[i]
+                    for i in access(vec):
+                        if col + i * item_step < N:
+                            residual_out[row, col + i * item_step] = T.cast(s[i], dtype)
+                    for i in access(vec):
+                        if col + i * item_step < N:
+                            y[row, col + i * item_step] = b[i]
 
         return main
 
@@ -306,7 +342,7 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
     Computes ``y = RMSNorm(x + residual)`` and returns both ``y`` and ``x + residual``,
     in the four passes over the row that two inputs and two outputs require.
 
-    One CTA reduces a row and writes one chunk of it, through 16-byte accesses, parking that
+    One CTA reduces a row and writes one chunk of it, parking that
     chunk in shared memory while the reduction settles.
     """
 
@@ -315,7 +351,7 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
 
     @classmethod
     def refusal(cls, call: RMSNormCall) -> str | None:
-        padded = align_up(call.n, ALIGNMENT)
+        padded = _rms_span(call.n)
         threads, splits = cls._row_schedule(padded, single_row=call.rows == 1)
         sum_bytes = call.dtype.itemsize if call.round_before_norm else torch.float32.itemsize
         # One shared sum per owned element, one float per warp and one for the inverse RMS.
@@ -379,7 +415,7 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         self.dtype = dtype
         self.zero_centered = zero_centered
         self.round_before_norm = round_before_norm
-        self.N_padded = align_up(N, ALIGNMENT)
+        self.N_padded = _rms_span(N)
         self.init_config()
 
     @property
@@ -414,7 +450,7 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         residual = residual.reshape(-1, self.N)
         weight = weight.reshape(self.N)
         program = self.program(self._compile, rows.shape[0])
-        return _run_padded(program, self.N, self.N_padded, original_shape, rows, residual, weight)
+        return [out.reshape(original_shape) for out in program(rows, residual, weight)]
 
     def _compile(self, cfg: dict, m: int):
         """The program for *m* rows."""

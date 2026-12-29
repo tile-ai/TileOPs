@@ -39,8 +39,7 @@ class FusedAddRMSNormFwdOp(Op):
 
     Note:
         Supports arbitrary leading dimensions (3-D+) via flatten/unflatten.
-        Handles non-contiguous inputs and non-power-of-two hidden dims
-        by padding to 256-element alignment.
+        Handles non-contiguous inputs and masks the tail of unaligned rows.
 
     """
 
