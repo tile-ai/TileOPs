@@ -44,6 +44,9 @@ class _RowNormKernel(Kernel):
     supported_archs: list[int] = [80, 86, 89, 90]
     # Whether the program applies the per-channel affine, ``weight[c]`` and ``bias[c]``.
     _affine = True
+    # A block of at most 256 threads leaves room for 240 centered fp32 values per
+    # thread and reduction scratch. The split kernel uses the same row capacity.
+    _register_limits = (256, 240)
 
     def __init__(self, D: int, eps: float, dtype: torch.dtype):
         super().__init__()
@@ -74,12 +77,15 @@ class _RowNormKernel(Kernel):
             # A padded row takes one width rather than a band: every column a thread
             # carries there also pays the per-element bounds guard.
             low = high = 16
+            max_threads = max(widths)
         else:
-            # Columns one thread carries. Below the floor it has too few accesses in flight
-            # to cover the row's latency; above the ceiling the two fp32 fragments outgrow
-            # what it can hold.
-            low, high = 16, 64
-        banded = tuple(t for t in widths if D_padded % t == 0 and low <= D_padded // t <= high)
+            max_threads, high = cls._register_limits
+            low = 16
+        banded = tuple(
+            t
+            for t in widths
+            if t <= max_threads and D_padded % t == 0 and low <= D_padded // t <= high
+        )
         return banded or widths
 
     @property

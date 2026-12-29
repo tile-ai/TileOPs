@@ -210,14 +210,12 @@ class GroupNormSplitKernel(Kernel, GroupNormFwdInterface):
     @classmethod
     def refusal(cls, call: GroupNormCall) -> str | None:
         d = call.c // call.num_groups * call.spatial
-        # Past 64 columns for each of 1024 threads, a row held in registers runs faster cut up.
-        register_row = 1024 * 64
         # One block a row takes time by the row's length, the pieces by its bytes: past this
         # many columns an fp16 or bf16 row staged through shared memory runs faster cut up.
         staged_two_byte_row = 16384
         d_padded = row_padding(d, call.dtype.itemsize)
         if GroupNormKernel._holds_row_in_registers(d, d_padded):
-            split = d_padded > register_row
+            split = d_padded > math.prod(GroupNormKernel._register_limits)
         elif call.dtype.itemsize == 2 and d_padded > staged_two_byte_row:
             split = True
         else:

@@ -432,6 +432,8 @@ class _InstanceNormTrainKernel(GroupNormNoAffineKernel, InstanceNormTrainFwdInte
     identity the program applies itself.
     """
 
+    # Updating running statistics keeps both the input and its squares in fp32.
+    _register_limits = (1024, 64)
     # Threads a block of several rows may take.
     _MAX_THREADS = 256
 
