@@ -144,9 +144,10 @@ class ReduceKernelBase(Kernel):
 
 
 class RowReduceKernelBase(ReduceKernelBase):
-    """A shared-memory program over the ``(M, N)`` rows the reduced axes flatten to: a row one
-    block pass holds is staged whole, ``block_m`` rows a block; a longer row is reduced
-    ``tile_n`` columns a step.
+    """Reduce the ``(M, N)`` rows the reduced axes flatten to.
+
+    A block reduces ``block_m`` rows at a time. Single-tile kernels can hold the rows in
+    registers or stage them in shared memory. Longer rows advance ``tile_n`` columns per step.
 
     Args:
         call: The call this implementation serves.
