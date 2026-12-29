@@ -16,9 +16,7 @@ from workloads.sequence_modeling.hyper_connection import (
     HyperConnectionPreCall,
 )
 from workloads.sequence_modeling.ngram_hash import NGramHashWorkloadCall
-from workloads.sequence_modeling.residual_stream_inject import (
-    ResidualStreamInjectWorkload,
-)
+from workloads.sequence_modeling.residual_stream_inject import ResidualStreamInjectWorkload
 
 WORKLOADS = {
     "GatedStreamMeanFwdOp": GatedStreamMeanWorkload,

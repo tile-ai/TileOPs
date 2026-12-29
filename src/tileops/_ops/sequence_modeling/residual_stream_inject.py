@@ -17,7 +17,10 @@ __all__ = ["ResidualStreamInjectFwdOp"]
 
 
 class ResidualStreamInjectFwdOp(Op):
-    """Add the weighted branch to each residual stream with a BF16 product."""
+    """Add the weighted branch to each residual stream, rounding the product to BF16 first.
+
+    The kernel supports four streams with D divisible by four.
+    """
 
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"inject": ResidualStreamInjectKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
