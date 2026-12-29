@@ -717,11 +717,13 @@ def _gqa_paged_combine_kernel(
     dtype: str,
     has_sinks: bool,
     block_M: int,
-    splits: int,
+    counts: tuple[int, ...],
 ):
-    """Build the program that merges *splits* chunks of the split scan into the output.
+    """Build the program that merges the chunks of the split scan into the output.
 
-    Compiled per chunk count, so the chunk loops unroll; it reads the tile map the scan wrote.
+    It holds one kernel per chunk count in *counts*, each with its chunk loops unrolled, and
+    a launch runs the kernel of the count ``glse`` carries. It reads the tile map the scan
+    wrote.
     """
     accum_dtype = "float"
     group = heads // heads_kv
@@ -738,9 +740,10 @@ def _gqa_paged_combine_kernel(
         },
         compile_flags=list(CUDA_BF16_COMPILE_FLAGS),
     )
-    def _func():
+    def _func(counts: tuple[int, ...]):
         total_q = T.dynamic("total_q")
         tiles = T.dynamic("tiles")
+        splits = T.dynamic("splits")
         shape_q = (total_q, heads, dim)
         shape_lse = (tiles, heads_kv, splits, block_M)
         shape_partial = (tiles, heads_kv, splits, block_M, dim)
@@ -757,14 +760,8 @@ def _gqa_paged_combine_kernel(
             ),
         )
 
-        @T.prim_func
-        def gqa_paged_combine(
-            Sinks: T.Tensor([heads], "float32"),
-            glse: T.Tensor(shape_lse, accum_dtype),
-            partial: T.Tensor(shape_partial, dtype),
-            tile_map: T.Tensor((tiles, 4), T.int32),
-            Output: T.Tensor(shape_q, dtype),
-        ):
+        @T.macro
+        def merge(Sinks, glse, partial, tile_map, Output, count: int):
             with T.Kernel(tiles, heads_kv, block_M // combine_rows, threads=combine_threads) as (
                 bx,
                 by,
@@ -772,7 +769,7 @@ def _gqa_paged_combine_kernel(
             ):
                 # Each row's weight per chunk, computed row-parallel and stored split-major, so
                 # the threads of one chunk write consecutive words.
-                weight = T.alloc_shared([splits, combine_rows], accum_dtype)
+                weight = T.alloc_shared([count, combine_rows], accum_dtype)
                 lse_max = T.alloc_fragment([combine_rows], accum_dtype)
                 total = T.alloc_fragment([combine_rows], accum_dtype)
                 o_accum = T.alloc_fragment([combine_rows, dim], accum_dtype)
@@ -787,19 +784,19 @@ def _gqa_paged_combine_kernel(
                     for i in T.Parallel(combine_rows):
                         sink = Sinks[by * group + (row0 + i) % group] * LOG2E
                         lse_max[i] = -T.infinity(accum_dtype)
-                        for k in T.unroll(splits):
+                        for k in T.unroll(count):
                             lse_max[i] = T.max(lse_max[i], glse[bx, by, k, m0 + i])
                         if has_sinks:
                             lse_max[i] = T.max(lse_max[i], sink)
                         # Weights relative to the max keep the normalization term from
                         # rounding away.
                         total[i] = 0
-                        for k in T.unroll(splits):
+                        for k in T.unroll(count):
                             total[i] += T.exp2(glse[bx, by, k, m0 + i] - lse_max[i])
                         if has_sinks:
                             total[i] += T.exp2(sink - lse_max[i])
                         total[i] = T.log2(total[i]) + lse_max[i]
-                        for k in T.unroll(splits):
+                        for k in T.unroll(count):
                             # A row no chunk saw a key for, or an infinite sink, is zero.
                             weight[k, i] = T.if_then_else(
                                 (lse_max[i] < T.cast(no_key_lse, accum_dtype))
@@ -808,7 +805,7 @@ def _gqa_paged_combine_kernel(
                                 T.exp2(glse[bx, by, k, m0 + i] - total[i]),
                             )
                     T.clear(o_accum)
-                    for k in T.unroll(splits):
+                    for k in T.unroll(count):
                         for i, d in T.Parallel(combine_rows, dim):
                             if row0 + i < rows:
                                 o_accum[i, d] += partial[bx, by, k, m0 + i, d] * weight[k, i]
@@ -817,9 +814,25 @@ def _gqa_paged_combine_kernel(
                             r = row0 + i
                             Output[q_start + r // group, by * group + r % group, d] = o_accum[i, d]
 
+        @T.prim_func
+        def gqa_paged_combine(
+            Sinks: T.Tensor([heads], "float32"),
+            glse: T.Tensor(shape_lse, accum_dtype),
+            partial: T.Tensor(shape_partial, dtype),
+            tile_map: T.Tensor((tiles, 4), T.int32),
+            Output: T.Tensor(shape_q, dtype),
+        ):
+            for count in counts:
+                if splits == count:
+                    # The buffers again at this count's extent, so the kernel's strides are
+                    # constants.
+                    lse = T.Tensor((tiles, heads_kv, count, block_M), accum_dtype, glse.data)
+                    chunks = T.Tensor((tiles, heads_kv, count, block_M, dim), dtype, partial.data)
+                    merge(Sinks, lse, chunks, tile_map, Output, count)
+
         return gqa_paged_combine
 
-    return _func()
+    return _func(counts)
 
 
 class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
@@ -1171,6 +1184,31 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         rows = total_q * (self.heads // self.heads_kv)
         return max(min(self.batch, total_q), -(-rows // block_m), 1)
 
+    def _sm_holds(self, config: dict) -> int:
+        """Split-scan CTAs of *config* one SM holds where the scan gathers or rotates keys; one
+        where it copies them unrotated."""
+        if self.page_size % config["block_N"] == 0 and not self.fuse_rope:
+            return 1
+        footprint = self._shared_bytes(config) + self._cta_reserved_bytes
+        return min(self._sm_shared_bytes // footprint, self._sm_threads // config["threads"])
+
+    def _split_counts(self, config: dict, few: bool) -> tuple[int, ...]:
+        """The chunk counts the combine holds a kernel for: the one *config* pins, else every
+        count above one that ``_splits_for`` gives to a tile estimate below the request count
+        where *few*, at or above it otherwise.
+
+        ``_splits_for`` gives one chunk once the row tiles' CTAs outnumber those the SMs hold,
+        so the tile counts up to there give them all.
+        """
+        if config.get("num_split"):
+            return (config["num_split"],)
+        if few:
+            tiles = range(1, self.batch)
+        else:
+            last = self._processors * self._sm_holds(config) // self.heads_kv + 1
+            tiles = range(self.batch, max(last, self.batch) + 1)
+        return tuple(sorted({self._splits_for(t, config) for t in tiles} - {1}))
+
     def _splits_for(self, tiles: int, config: dict) -> int:
         """Cover the SMs, then grow towards residency while chunks average eight key tiles.
 
@@ -1183,10 +1221,7 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         processors = self._processors
         block_n = config["block_N"]
         copied = self.page_size % block_n == 0
-        holds = 1
-        if not copied or self.fuse_rope:
-            footprint = self._shared_bytes(config) + self._cta_reserved_bytes
-            holds = min(self._sm_shared_bytes // footprint, self._sm_threads // config["threads"])
+        holds = self._sm_holds(config)
         fill = processors * holds // resident
         cover = max(1, processors // resident if copied else -(-processors // resident))
         start = cover
@@ -1228,9 +1263,8 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         )
         c = self.config
         tiles = self._tile_bound(q.shape[0], c["block_M"])
-        splits = c.get("num_split") or self._splits_for(
-            self._tile_estimate(q.shape[0], c["block_M"]), c
-        )
+        estimate = self._tile_estimate(q.shape[0], c["block_M"])
+        splits = c.get("num_split") or self._splits_for(estimate, c)
         k_pool, v_pool, layout = kv_pool_views(k_pool, v_pool)
         program = self.program(self._compile, splits > 1, *layout)
         if splits == 1:
@@ -1271,7 +1305,9 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
             tile_map,
         )
         out = torch.empty((q.shape[0], self.heads, self.dim), dtype=self.dtype, device=q.device)
-        self.program(self._compile_combine, splits)(sinks, glse, partial, tile_map, out)
+        # Fewer query tokens than requests give the only estimates below the request count.
+        few = estimate < self.batch
+        self.program(self._compile_combine, few)(sinks, glse, partial, tile_map, out)
         return out
 
     def _compile(self, cfg: dict, split: bool, page_rows: int, row_stride: int, head_stride: int):
@@ -1285,8 +1321,9 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         )
         return builder(*tile)
 
-    def _compile_combine(self, cfg: dict, splits: int):
-        """The merge of *splits* chunks of *cfg*'s split scan."""
+    def _compile_combine(self, cfg: dict, few: bool):
+        """The merge of *cfg*'s split scan, for every chunk count it can take on the side of
+        the request count *few* names."""
         return _gqa_paged_combine_kernel(
             self.heads,
             self.heads_kv,
@@ -1294,5 +1331,5 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
             self.dtype_str,
             self.has_sinks,
             cfg["block_M"],
-            splits,
+            self._split_counts(cfg, few),
         )
