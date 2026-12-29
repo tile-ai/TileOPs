@@ -182,14 +182,14 @@ def _row_cases() -> list:
         pytest.param("var", 64, 32768, bf16, marks=full, id="var-64-32768-dtype26"),
         # Both the final block of rows and the last vector of each row are partial.
         pytest.param("var_mean", 8193, 255, bf16, marks=full, id="var-mean-packed-tails"),
-        # Rows off the 16-byte vector: the shared-memory kernels, masked.
+        # Mask rows that end off a 16-byte vector boundary.
         pytest.param("sum", 128, 300, f16, marks=full, id="sum-unaligned-n"),
         pytest.param("prod", 128, 300, f16, marks=full, id="prod-unaligned-n"),
         pytest.param("var", 128, 300, f16, marks=full, id="var-unaligned-n"),
         # Mean divides a padded row by its unpadded N.
         pytest.param("mean", 128, 300, f16, marks=full, id="mean-unaligned-n"),
-        # A last block of block_m rows short.
-        pytest.param("var", 129, 512, f16, marks=full, id="var-tail-m"),
+        # Only the first row in the final packed block is valid.
+        pytest.param("var", 8193, 512, f16, marks=full, id="var-tail-m"),
         pytest.param("sum", 64, 32769, bf16, marks=full, id="sum-tiled-tail"),
         pytest.param("prod", 64, 32769, bf16, marks=full, id="prod-tiled-tail"),
         pytest.param("var", 64, 32769, bf16, marks=full, id="var-tiled-tail"),
