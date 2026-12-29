@@ -37,6 +37,7 @@ from tileops.sequence_modeling import (
     IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
     NGramHashFwdOp,
+    ResidualStreamInjectFwdOp,
 )
 
 __all__ = ["ModelOps"]
@@ -82,6 +83,9 @@ class ModelOps(GatedDeltaNetOps):
             renormalize=cfg.norm_topk_prob,
         )
         self.add, self.mul, self.div = AddFwdOp(), MulFwdOp(), DivFwdOp()
+        self.gated_inject = (
+            ResidualStreamInjectFwdOp() if cfg.hc_count == 4 and cfg.hidden_size % 4 == 0 else None
+        )
         self.silu, self.sigmoid = SiLUFwdOp(), SigmoidFwdOp()
         self.neg = NegFwdOp()
         self.abs, self.clamp = AbsFwdOp(), ClampFwdOp()

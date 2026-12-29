@@ -148,6 +148,9 @@ class GatedResidual:
         branch: torch.Tensor,
         injection: torch.Tensor,
     ) -> torch.Tensor:
+        if ops.gated_inject is not None and residual.shape[0] > 1:
+            streams = residual.view(-1, self.cfg.hc_count, self.cfg.hidden_size)
+            return ops.gated_inject(streams, branch, injection).flatten(1)
         update = ops.mul(injection, branch.unsqueeze(1)).flatten(1)
         return ops.add(residual, update)
 

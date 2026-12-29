@@ -46,6 +46,11 @@ from tileops._kernels.sequence_modeling.ngram_hash import (
     NGramHashFwdInterface,
     NGramHashKernel,
 )
+from tileops._kernels.sequence_modeling.residual_stream_inject import (
+    ResidualStreamInjectCall,
+    ResidualStreamInjectFwdInterface,
+    ResidualStreamInjectKernel,
+)
 
 __all__ = [
     "FusedGatedDeltaNetDecodeCall",
@@ -84,4 +89,7 @@ __all__ = [
     "NGramHashCall",
     "NGramHashFwdInterface",
     "NGramHashKernel",
+    "ResidualStreamInjectCall",
+    "ResidualStreamInjectFwdInterface",
+    "ResidualStreamInjectKernel",
 ]
