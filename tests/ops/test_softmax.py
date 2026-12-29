@@ -555,9 +555,9 @@ def test_log_softmax_across_a_cluster(shape: tuple, dtype, special: bool) -> Non
     """Long log_softmax rows split across an SM90 cluster match torch."""
     x = _special_value_rows(shape, dtype) if special else _scaled_rows(shape, dtype)
     if special:
-        # A single dominant fp16 maximum has log probability zero.
-        x[0] = 0
-        x[0, 0] = 63872
+        # Keep the -inf-only warps at the start of the row. The dominant fp16
+        # maximum in its finite tail has log probability zero.
+        x[0, -1] = 63872
     if dtype == torch.float32:
         # The small tail contributes about 1.2e-6 to log(sum(exp(x - max))).
         x[0] = 0
