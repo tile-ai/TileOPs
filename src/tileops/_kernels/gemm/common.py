@@ -260,7 +260,7 @@ def prim_main(
 @target_cache(maxsize=32)
 def splitk_reduce_kernel(
     split_k: int,
-    m: int,
+    m: int | None,
     n: int,
     dtype: str = "float16",
     activation: str = "none",
@@ -275,7 +275,7 @@ def splitk_reduce_kernel(
     *dtype* when it is ``None``.
 
     ``C`` is a parameter, not a JIT-allocated output, so no allocation sits between the
-    mainloop and reduce launches.
+    mainloop and reduce launches. With ``m=None``, the workspace supplies M at runtime.
 
     Returns:
         JIT factory taking ``(elems_per_cta)``."""
@@ -293,6 +293,10 @@ def splitk_reduce_kernel(
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _splitk_reduce_func(elems_per_cta: int = 1024) -> Callable:
+        rows = T.dynamic("m") if m is None else m
+        # A plain dynamic reduction needs no row/column division to address a slice.
+        flat = m is None and not gated and not has_bias
+
         def _slice_sum(w, bias, row, col):
             expr = w[0, row, col]
             for split in range(1, split_k):
@@ -303,15 +307,20 @@ def splitk_reduce_kernel(
 
         @T.macro
         def _splitk_reduce_body(w, bias, c):
-            total = m * out_n
+            total = rows * out_n
             with T.Kernel(T.ceildiv(total, elems_per_cta), threads=256) as bx:
+                if flat:
+                    flat_w = T.reshape(w, (split_k, 1, rows * n))
+                    flat_c = T.reshape(c, (1, rows * n))
                 base = bx * elems_per_cta
                 for t in T.Parallel(elems_per_cta):
                     idx = base + t
                     if idx < total:
                         row = idx // out_n
                         col = idx % out_n
-                        if gated:
+                        if flat:
+                            flat_c[0, idx] = T.cast(_slice_sum(flat_w, bias, 0, idx), c_dtype)
+                        elif gated:
                             gate = _slice_sum(w, bias, row, col)
                             up = _slice_sum(w, bias, row, out_n + col)
                             c[row, col] = T.cast(gate * T.sigmoid(gate) * up, c_dtype)
@@ -321,8 +330,8 @@ def splitk_reduce_kernel(
         return prim_main(
             "_splitk_reduce",
             _splitk_reduce_body,
-            (((split_k, m, n), accum_dtype),),
-            ((m, out_n), c_dtype),
+            (((split_k, rows, n), accum_dtype),),
+            ((rows, out_n), c_dtype),
             ((n,), dtype) if has_bias else None,
         )
 

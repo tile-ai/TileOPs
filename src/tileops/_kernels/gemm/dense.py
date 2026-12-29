@@ -540,14 +540,14 @@ def _gemm_kernel(
 
 @target_cache(maxsize=32)
 def _gemm_splitk_kernel(
-    m: int, n: int, k: int, trans_a: bool, trans_b: bool, dtype: str = "float16"
+    n: int, k: int, trans_a: bool, trans_b: bool, dtype: str = "float16"
 ) -> Callable:
     """Split-K GEMM writing fp32 ``w[split_k, m, n]`` for ``splitk_reduce_kernel``.
 
     ``split_k`` must divide the K-tile count.
 
     Returns:
-        JIT factory taking ``(block_m, block_n, block_k, num_stages, panel_size, split_k)``."""
+        JIT factory taking the split-K tile and the basic tile's A load and B eviction facts."""
     accum_dtype = "float"
 
     @tilelang.jit(
@@ -562,7 +562,12 @@ def _gemm_splitk_kernel(
         num_stages: int = 4,
         panel_size: int = 16,
         split_k: int = 2,
+        *,
+        a_rows: int,
+        b_evict: str | None,
+        static_m: int | None,
     ) -> Callable:
+        m = T.dynamic("m") if static_m is None else static_m
         threads = 256
         k_iters = T.ceildiv(k, block_k)
         if k_iters % split_k != 0:
@@ -572,13 +577,8 @@ def _gemm_splitk_kernel(
             )
         k_slice = k_iters // split_k
         a_atom = min(block_k, 128 // getattr(torch, dtype).itemsize)
-        if -(-m // block_m) > 1 or block_k % a_atom:
-            a_rows = block_m
-        else:
-            a_rows = min(block_m, align_up(m, 8))
         a_tile = (block_k, block_m) if trans_a else (block_m, block_k)
         b_tile = (block_n, block_k) if trans_b else (block_k, block_n)
-        b_evict = _b_eviction(m, block_m)
 
         @T.prim_func
         def _gemm_splitk_main(
@@ -1749,9 +1749,13 @@ def _gemm_pingpong_kernel(
     return _gemm_pingpong_func
 
 
+# M tile height shared by the two Coop2 split-K consumers and the B eviction policy.
+_COOP2_SPLITK_BLOCK_M = 128
+
+
 @target_cache(maxsize=32)
 def _gemm_coop2_splitk_kernel(
-    m: int, n: int, k: int, trans_a: bool, trans_b: bool, dtype: str = "float16"
+    n: int, k: int, trans_a: bool, trans_b: bool, dtype: str = "float16"
 ) -> Callable:
     """Split-K NT GEMM with two 64-row consumers sharing B.
 
@@ -1759,11 +1763,11 @@ def _gemm_coop2_splitk_kernel(
     ``split_k`` must divide the K-tile count.
 
     Returns:
-        JIT factory taking ``(block_n, block_k, num_stages, split_k)``."""
+        JIT factory taking the split-K tile and B eviction policy."""
     if trans_a or not trans_b:
         raise ValueError("_gemm_coop2_splitk_kernel is NT-only (trans_a=False, trans_b=True)")
     accum_dtype = "float"
-    block_m = 128
+    block_m = _COOP2_SPLITK_BLOCK_M
 
     @tilelang.jit(
         out_idx=[-1],
@@ -1771,10 +1775,15 @@ def _gemm_coop2_splitk_kernel(
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS],
     )
     def _gemm_coop2_splitk_func(
-        block_n: int = 64, block_k: int = 128, num_stages: int = 4, split_k: int = 4
+        block_n: int = 64,
+        block_k: int = 128,
+        num_stages: int = 4,
+        split_k: int = 4,
+        *,
+        b_evict: str | None,
     ) -> Callable:
+        m = T.dynamic("m")
         half_m = block_m // 2
-        b_evict = _b_eviction(m, block_m)
         num_accum_regs = (half_m * block_n) // WARPGROUP_THREADS
         k_iters_total = T.ceildiv(k, block_k)
         if k_iters_total % split_k != 0:
@@ -1896,7 +1905,6 @@ def _gemm_coop2_splitk_kernel(
 
 @target_cache(maxsize=32)
 def _splitk_pair(
-    m: int,
     n: int,
     k: int,
     trans_a: bool,
@@ -1912,6 +1920,10 @@ def _splitk_pair(
     activation: str = "none",
     has_bias: bool = False,
     out_dtype: str | None = None,
+    *,
+    a_rows: int,
+    b_evict: str | None,
+    static_m: int | None,
 ) -> tuple[Callable, Callable]:
     """Resolve the (mainloop, reduce) compiled pair for a split-K config; *has_bias*
     builds the reduction that adds ``bias[n]``, and the reduction writes *out_dtype*.
@@ -1920,15 +1932,26 @@ def _splitk_pair(
     GPU idle.
     """
     if coop2:
-        mainloop = _gemm_coop2_splitk_kernel(m, n, k, trans_a, trans_b, dtype)(
-            block_n, block_k, num_stages, split_k
+        mainloop = _gemm_coop2_splitk_kernel(n, k, trans_a, trans_b, dtype)(
+            block_n, block_k, num_stages, split_k, b_evict=b_evict
         )
     else:
-        mainloop = _gemm_splitk_kernel(m, n, k, trans_a, trans_b, dtype)(
-            block_m, block_n, block_k, num_stages, panel_size, split_k
+        mainloop = _gemm_splitk_kernel(n, k, trans_a, trans_b, dtype)(
+            block_m,
+            block_n,
+            block_k,
+            num_stages,
+            panel_size,
+            split_k,
+            a_rows=a_rows,
+            b_evict=b_evict,
+            static_m=static_m,
         )
-    elems_per_cta = 256 if activation != "none" else 1024
-    reduce_ = splitk_reduce_kernel(split_k, m, n, dtype, activation, has_bias, out_dtype)
+    # Choose the plain reduction's CTA size from N alone to share it across M.
+    # On H200 at M=64, 256 elements per CTA beat 1024 at the router widths (256, 288)
+    # and at N=512. Use 512 as a conservative cutoff since the next power of two favored 1024.
+    elems_per_cta = 256 if activation != "none" or n <= 512 else 1024
+    reduce_ = splitk_reduce_kernel(split_k, static_m, n, dtype, activation, has_bias, out_dtype)
     return mainloop, reduce_(elems_per_cta)
 
 
@@ -2459,7 +2482,7 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
     ``[M, N / 2]``. fp16 / bf16 inputs, fp32 accumulation. The output is ``out_dtype``,
     or the input dtype when it is ``None``; coop2_swap writes the input dtype only.
     Claims only shapes whose operands TMA can address; ``GEMMCpAsyncKernel`` takes the
-    rest. A basic or stream program serves every M with its :meth:`m_facts`.
+    rest. A basic, stream or plain split-K program serves every M with its :meth:`m_facts`.
     """
 
     supported_archs: list[int] = [90]
@@ -2516,16 +2539,26 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
 
     @classmethod
     def m_facts(cls, cfg: dict, m: int, dtype: torch.dtype, trans_a: bool) -> tuple | None:
-        """The facts of *m* a program of *cfg* is built from: the stream tile's width, or
-        the basic tile's :func:`_basic_m_facts`. ``None`` for a structure built for one M.
+        """Return the build-time facts of M, or ``None`` for a structure built for one M.
+
+        Split-K also records a static M when the short grid fills its A loads exactly.
         A config with several flags takes the launcher's first."""
         if cfg.get("simple") or cfg.get("swap_ab"):
             return None
         if cfg.get("stream"):
             return (stream_width(m)[0],)
-        if cfg.get("split_k", 1) > 1 or any(map(cfg.get, cls._STRUCTURE_FLAGS)):
+        if any(cfg.get(flag) for flag in ("coop2s", "coop2", "coop2_swap", "pingpong")):
             return None
-        return _basic_m_facts(m, cfg, dtype.itemsize, trans_a)
+        if cfg.get("coop2_splitk"):
+            block_m = _COOP2_SPLITK_BLOCK_M
+            return (block_m, _b_eviction(m, block_m), None)
+        a_rows, b_evict = _basic_m_facts(m, cfg, dtype.itemsize, trans_a)
+        if cfg.get("split_k", 1) > 1:
+            # Keep constant workspace strides when one or two M tiles have no
+            # unused A rows. Longer grids and partial loads share runtime M.
+            static_m = m if m in (a_rows, 2 * cfg["block_m"]) else None
+            return a_rows, b_evict, static_m
+        return a_rows, b_evict
 
     @classmethod
     def entry_for(cls, call: GEMMCall) -> Entry:
@@ -2621,7 +2654,9 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         build = memo[1].get((m, traced, has_bias))
         if build is None:
             facts = self.m_facts(cfg, m, self.dtype, self.trans_a)
-            rows = m if facts is None else None
+            # Only the 32-token shared expert fuses SiLU into the split-K reduction.
+            # Keep that reduction specialized and key its launcher by the actual M.
+            rows = m if facts is None or self.activation != "none" else None
             build = self.program(self._launcher, traced, has_bias, rows, facts)
             memo[1][m, traced, has_bias] = build
         biases = () if bias is None else (bias,)
@@ -2738,8 +2773,8 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         coop2 = bool(cfg.get("coop2_splitk"))
         split_k = cfg["split_k"] if coop2 else cfg.get("split_k", 1)
         if coop2 or split_k > 1:
+            a_rows, b_evict, static_m = facts
             mainloop, reduce_ = _splitk_pair(
-                m,
                 n,
                 k,
                 trans_a,
@@ -2755,13 +2790,17 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
                 self.activation,
                 has_bias,
                 out,
+                a_rows=a_rows,
+                b_evict=b_evict,
+                static_m=m if self.activation != "none" else static_m,
             )
             out_n = n // 2 if self.activation != "none" else n
             mainloop, reduce_ = CompiledProgram(mainloop), CompiledProgram(reduce_)
             out_dtype = self.out_dtype
 
             def splitk(a: torch.Tensor, b: torch.Tensor, *bias: torch.Tensor) -> torch.Tensor:
-                c = torch.empty((m, out_n), dtype=out_dtype, device=a.device)
+                rows = a.shape[1] if trans_a else a.shape[0]
+                c = torch.empty((rows, out_n), dtype=out_dtype, device=a.device)
                 reduce_(mainloop(a, b), *bias, c)
                 return c
 
