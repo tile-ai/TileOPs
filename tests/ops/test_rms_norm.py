@@ -564,7 +564,7 @@ class FusedAddRMSNormFixture(FixtureBase):
                 # Standard aligned shapes; bf16 stands for both 2-byte dtypes past smoke.
                 pytest.param(1024, 4096, torch.float16, marks=pytest.mark.smoke),
                 pytest.param(1024, 4096, torch.bfloat16, marks=pytest.mark.smoke),
-                # Non-aligned N: a padded row on the narrow block
+                # A masked tail of whole vectors on the narrow block
                 pytest.param(
                     1024, 3000, torch.bfloat16, marks=pytest.mark.full, id="1024-3000-dtype3"
                 ),
@@ -606,7 +606,7 @@ def test_fused_add_rms_norm_zero_centered_float16() -> None:
     "T, rows, n, centered",
     [
         pytest.param("float16", 4, 1024, False, marks=pytest.mark.smoke, id="fp16-whole-row"),
-        pytest.param("bfloat16", 1, 4096, True, marks=pytest.mark.full, id="bf16-split-centered"),
+        pytest.param("bfloat16", 1, 4095, True, marks=pytest.mark.full, id="bf16-split-centered"),
     ],
 )
 def test_fused_add_rms_norm_residual_rounding(T, rows, n, centered) -> None:

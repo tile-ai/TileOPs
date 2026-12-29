@@ -191,6 +191,7 @@ FusedAddRMSNormFwdOp:
   - {B: [2048], N: 16384, dtype_cases: [{T: float16}, {T: bfloat16}], label: llama-405b-prefill}
   - {B: [1], N: 16384, dtype_cases: [{T: bfloat16}], label: llama-405b-decode}
   - {B: [2048], N: 5120, dtype_cases: [{T: bfloat16}], label: llama-13b-prefill}
+  - {B: [2048], N: 1152, dtype_cases: [{T: float16}, {T: bfloat16}], label: unaligned-hidden}
   # Zero-centered decoder norms of Qwen3.6-27B (5120) and Qwen3.6-35B-A3B (2048).
   - {B: [4096], N: 5120, zero_centered: true, dtype_cases: [{T: bfloat16}], label: qwen3.6-27b-prefill}
   - {B: [64], N: 5120, zero_centered: true, dtype_cases: [{T: bfloat16}], label: qwen3.6-27b-decode}
