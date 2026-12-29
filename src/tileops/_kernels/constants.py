@@ -83,7 +83,8 @@ FP8_E4M3_MAX: float = 448.0
 
 # Factor a softmax probability takes before it is packed as float8_e4m3fn; the scale of the
 # values undoes it. Unscaled, a probability below 2**-10 rounds to zero while the float32
-# normalizer still counts it; scaled, the largest one stays below FP8_E4M3_MAX.
+# normalizer still counts it; scaled, the largest one stays below FP8_E4M3_MAX. A power of two,
+# so multiplying by it and by its reciprocal is exact.
 FP8_PROBABILITY_SCALE: float = 256.0
 
 # Elements one scale covers in the block-scaled quantization formats the manifest fixes:
