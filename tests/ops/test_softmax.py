@@ -14,6 +14,7 @@ from tests.run_device import requires_run_device
 from tests.workload_test_base import check
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops._kernels.reduction.call_spec import SoftmaxCall
+from tileops._kernels.reduction.logsumexp import LogSumExpKernel
 from tileops._kernels.reduction.softmax_on_chip import SoftmaxClusterSplitKernel
 from tileops._kernels.tiling import ALIGNMENT
 from tileops._ops.reduction.softmax import LogSoftmaxFwdOp, LogSumExpFwdOp, SoftmaxFwdOp
@@ -93,6 +94,7 @@ def test_softmax_family_op(
     check(workload, op, *workload.gen_inputs())
 
 
+@pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
 @pytest.mark.parametrize(
     "shape, tune",
     [
@@ -108,6 +110,24 @@ def test_logsumexp_tuned(shape: tuple, tune: bool) -> None:
     if tune:
         op.request_tune()
     check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_logsumexp_single_tile_multirow_wide_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 512-thread block packing multiple 256-column rows compiles and matches the reference."""
+    config = {"block_m": 2, "threads": 512, "tile_n": 0}
+
+    def pick_wide(self) -> dict:
+        assert config in self.autotune_configs
+        return dict(config)
+
+    monkeypatch.setattr(LogSumExpKernel, "default_config", property(pick_wide))
+    workload = LogSumExpCase((32, 256), torch.float16, dim=-1)
+    op = LogSumExpFwdOp(dim=-1)
+    check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert isinstance(kernel, LogSumExpKernel) and kernel.config == config
 
 
 @pytest.mark.smoke

@@ -112,9 +112,8 @@ def _logsumexp_kernel_single(M: int, N: int, dtype: str):
                         row_max[i],
                     )
 
-                for i in T.serial(block_m):
-                    for j in T.Parallel(N_padded):
-                        x_f32[i, j] = exp_shifted(x_f32[i, j], row_shift[i])
+                for i, j in T.Parallel(block_m, N_padded):
+                    x_f32[i, j] = exp_shifted(x_f32[i, j], row_shift[i])
                 T.reduce_sum(x_f32, row_sum, dim=1)
 
                 out_local = T.alloc_fragment((block_m,), dtype)
