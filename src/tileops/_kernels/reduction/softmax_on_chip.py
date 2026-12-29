@@ -10,6 +10,7 @@ a row instead, each CTA's share held in registers; so do many 16-bit rows of who
 of eight vectors a thread, on a portable cluster. See :class:`SoftmaxClusterSplitKernel`.
 """
 
+import math
 import operator
 
 import tilelang
@@ -292,8 +293,8 @@ class SoftmaxOnChipKernel(PlannedSoftmaxKernel):
 
 
 @target_cache(maxsize=32)
-def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_blocks):
-    """Build the softmax of ``(M, N)`` rows, each split across ``cluster`` CTAs in registers.
+def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, threads, min_blocks):
+    """Build the softmax or log_softmax of ``(M, N)`` rows, each split across ``cluster`` CTAs in registers.
 
     A CTA holds ``N // cluster`` columns, vector ``v * threads + tx`` in thread ``tx``. The
     row's ``(max, sum)`` is found in three folds -- a warp, the CTA's warps, the cluster's
@@ -371,7 +372,8 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
                 lane = tx % WARP_LANES
                 rank = cta % cluster
                 raw = T.alloc_local([held], dtype)
-                vals = T.alloc_local([held], "float32")
+                if op_kind == "softmax":
+                    vals = T.alloc_local([held], "float32")
                 out = T.alloc_local([vec], out_dtype)
                 peaks = T.alloc_local([vec], dtype)
                 # The warp's (max, sum), then the CTA's, then the row's.
@@ -391,13 +393,14 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
                     if whole or v * threads + tx < chunk_vectors:
                         row = T.cast(cta, "int64") if wide_index else cta
                         load16(raw, v * vec, x, (row, (v * threads + tx) * vec))
-                for v in T.unroll(vectors):
-                    for i in T.unroll(vec):
-                        vals[v * vec + i] = T.if_then_else(
-                            whole or v * threads + tx < chunk_vectors,
-                            T.cast(raw[v * vec + i], "float32"),
-                            neg_inf,
-                        )
+                if op_kind == "softmax":
+                    for v in T.unroll(vectors):
+                        for i in T.unroll(vec):
+                            vals[v * vec + i] = T.if_then_else(
+                                whole or v * threads + tx < chunk_vectors,
+                                T.cast(raw[v * vec + i], "float32"),
+                                neg_inf,
+                            )
                 # The maximum is one of the values: taken in their own type, two 16-bit
                 # elements a lane-wide instruction.
                 for i in T.vectorized(vec):
@@ -419,15 +422,28 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
                     # by a factor within 2**(2**-7) of one.
                     shift[0] = T.ieee_fmaf(pair[0], LOG2E, -float(exp_bias))
                 stat[1] = T.cast(0, "float32")
-                for i in T.unroll(held):
-                    vals[i] = T.call_extern(
-                        "float32",
-                        "tileops::approx_exp2",
-                        T.ieee_fmaf(vals[i], LOG2E, -shift[0])
-                        if fold
-                        else (vals[i] - pair[0]) * LOG2E + float(exp_bias),
-                    )
-                    stat[1] = stat[1] + vals[i]
+                if op_kind == "softmax":
+                    for i in T.unroll(held):
+                        vals[i] = T.call_extern(
+                            "float32",
+                            "tileops::approx_exp2",
+                            T.ieee_fmaf(vals[i], LOG2E, -shift[0])
+                            if fold
+                            else (vals[i] - pair[0]) * LOG2E + float(exp_bias),
+                        )
+                        stat[1] = stat[1] + vals[i]
+                else:
+                    for v in T.unroll(vectors):
+                        if whole or v * threads + tx < chunk_vectors:
+                            for i in T.unroll(vec):
+                                x_f32 = T.cast(raw[v * vec + i], "float32")
+                                stat[1] = stat[1] + T.call_extern(
+                                    "float32",
+                                    "tileops::approx_exp2",
+                                    T.ieee_fmaf(x_f32, LOG2E, -shift[0])
+                                    if fold
+                                    else (x_f32 - pair[0]) * LOG2E + float(exp_bias),
+                                )
                 stat[1] = warp_sum(stat[1])
                 if lane == 0:
                     pairs[2 * (tx // WARP_LANES)] = stat[0]
@@ -466,15 +482,35 @@ def _softmax_cluster_split_kernel(M, N, dtype, out_dtype, cluster, threads, min_
                 )
                 fold_pairs(pair, stat, 4)
 
-                # exp(warp max - row max) / sum: the sum carries the bias, which the
-                # factor puts back so the last multiply alone takes it out.
-                stat[1] = T.exp2((stat[0] - stat[4]) * LOG2E - T.log2(stat[5]) + float(exp_bias))
-                for v in T.unroll(vectors):
-                    for i in T.unroll(vec):
-                        out[i] = T.cast(vals[v * vec + i] * stat[1] * (2.0**-exp_bias), out_dtype)
-                    if whole or v * threads + tx < chunk_vectors:
-                        for i in T.vectorized(vec):
-                            y[cta, (v * threads + tx) * vec + i] = out[i]
+                if op_kind == "softmax":
+                    # exp(warp max - row max) / sum: the sum carries the bias, which the
+                    # factor puts back so the last multiply alone takes it out.
+                    stat[1] = T.exp2(
+                        (stat[0] - stat[4]) * LOG2E - T.log2(stat[5]) + float(exp_bias)
+                    )
+                    for v in T.unroll(vectors):
+                        for i in T.unroll(vec):
+                            out[i] = T.cast(
+                                vals[v * vec + i] * stat[1] * (2.0**-exp_bias), out_dtype
+                            )
+                        if whole or v * threads + tx < chunk_vectors:
+                            row = T.cast(cta, "int64") if wide_index else cta
+                            for i in T.vectorized(vec):
+                                y[row, (v * threads + tx) * vec + i] = out[i]
+                else:
+                    # The row sum carries 2**exp_bias; subtract that bias from log(sum), and
+                    # subtract the row max before log(sum) so large maxima do not swallow it.
+                    log_sum = T.log(stat[5]) - float(exp_bias) * math.log(2.0)
+                    for v in T.unroll(vectors):
+                        if whole or v * threads + tx < chunk_vectors:
+                            for i in T.unroll(vec):
+                                out[i] = T.cast(
+                                    (T.cast(raw[v * vec + i], "float32") - stat[4]) - log_sum,
+                                    out_dtype,
+                                )
+                            row = T.cast(cta, "int64") if wide_index else cta
+                            for i in T.vectorized(vec):
+                                y[row, (v * threads + tx) * vec + i] = out[i]
 
         return main
 
@@ -499,8 +535,7 @@ class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
     @classmethod
     def _plan(cls, call: SoftmaxCall) -> tuple | None:
         """``(cluster, threads, min_blocks)`` for *call*'s rows, or ``None``."""
-        if call.op_kind != "softmax":
-            return None
+
         # A widened output writes each 16-byte input vector as two, which runs slower than
         # the split: it moves six bytes an element instead of four.
         if call.out_dtype != call.dtype:
@@ -561,7 +596,7 @@ class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
     def refusal(cls, call: SoftmaxCall) -> str | None:
         if cls._plan(call) is None:
             return (
-                "not a same-dtype softmax split of whole vectors and at most 48 KB a CTA, "
+                "not a same-dtype split of whole vectors and at most 48 KB a CTA, "
                 "nor many 16-bit rows of whole 16 or 32 KB shares on a portable cluster"
             )
         return super().refusal(call)
@@ -572,6 +607,7 @@ class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
         self.kernel = _softmax_cluster_split_kernel(
             call.m,
             call.n,
+            call.op_kind,
             self.dtype_str,
             self.dtype_to_str(call.out_dtype),
             self.cluster,
