@@ -210,8 +210,9 @@ class GroupNormSplitKernel(Kernel, GroupNormFwdInterface):
     @classmethod
     def refusal(cls, call: GroupNormCall) -> str | None:
         d = call.c // call.num_groups * call.spatial
-        # Past 64 columns for each of 1024 threads, a row held in registers runs faster cut up.
-        register_row = 1024 * 64
+        # Past 240 columns for each of 256 threads, the held fp32 fragment outgrows
+        # 255 registers per thread and runs faster cut up.
+        register_row = 256 * 240
         # One block a row takes time by the row's length, the pieces by its bytes: past this
         # many columns an fp16 or bf16 row staged through shared memory runs faster cut up.
         staged_two_byte_row = 16384

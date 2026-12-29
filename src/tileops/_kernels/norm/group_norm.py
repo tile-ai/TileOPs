@@ -74,12 +74,19 @@ class _RowNormKernel(Kernel):
             # A padded row takes one width rather than a band: every column a thread
             # carries there also pays the per-element bounds guard.
             low = high = 16
+            max_threads = 1024
         else:
-            # Columns one thread carries. Below the floor it has too few accesses in flight
-            # to cover the row's latency; above the ceiling the two fp32 fragments outgrow
-            # what it can hold.
-            low, high = 16, 64
-        banded = tuple(t for t in widths if D_padded % t == 0 and low <= D_padded // t <= high)
+            # A 256-thread block receives the full 255 registers per thread; 512 and 1024
+            # threads halve and quarter that budget across the SM register file, causing
+            # wide rows to spill to local memory. Below the floor a thread has too few
+            # accesses in flight; above the ceiling the live fp32 fragment outgrows 255 regs.
+            low, high = 16, 240
+            max_threads = 256
+        banded = tuple(
+            t
+            for t in widths
+            if t <= max_threads and D_padded % t == 0 and low <= D_padded // t <= high
+        )
         return banded or widths
 
     @property

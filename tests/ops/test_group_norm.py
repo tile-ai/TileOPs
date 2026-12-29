@@ -466,6 +466,31 @@ def test_group_norm_constant_group() -> None:
     check(workload, GroupNormFwdOp(num_groups=1), torch.full_like(x, 10000.0))
 
 
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    "n, c, spatial, g, path, max_threads",
+    [
+        pytest.param(1, 256, (64, 64), 32, "held", 256, marks=pytest.mark.smoke, id="held-32768"),
+        pytest.param(
+            1, 512, (64, 64), 32, "split", None, marks=pytest.mark.smoke, id="split-65536"
+        ),
+        pytest.param(1, 480, (64, 64), 32, "held", 256, marks=pytest.mark.full, id="held-61440"),
+    ],
+)
+def test_group_norm_wide_register_budget_dispatch(
+    n: int, c: int, spatial: tuple, g: int, path: str, max_threads: int | None
+) -> None:
+    """Wide rows stay within 256 threads up to 61,440 elements and split at 65,536."""
+    workload = GroupNormWorkload(n, c, spatial, g, torch.bfloat16)
+    x, weight, bias = workload.gen_inputs()
+    op = GroupNormFwdOp(num_groups=g)
+    check(workload, op, x, weight, bias)
+    (built,) = op.iter_kernels()
+    assert _path(built) == path
+    if max_threads is not None:
+        assert built.config["threads"] <= max_threads
+
+
 @pytest.mark.smoke
 @pytest.mark.parametrize("affine", [True, False], ids=["affine", "no-affine"])
 def test_group_norm_reads_inputs_off_the_vector_boundary(affine: bool) -> None:
