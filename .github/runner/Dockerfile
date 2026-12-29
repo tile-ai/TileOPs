@@ -5,7 +5,8 @@ ARG BASE_IMAGE=nvidia/cuda:13.2.1-devel-ubuntu22.04
 # devel, not runtime: nvcc is needed at build (FA3, tilelang) and at runtime (tilelang JIT).
 FROM ${BASE_IMAGE} AS runtime
 ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1 PIP_BREAK_SYSTEM_PACKAGES=1
-# 22.04 ships python3.10; 3.12 comes from deadsnakes.
+# 22.04 ships python3.10; 3.12 comes from deadsnakes. The CI runner agent, mounted at run time,
+# needs ICU.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         software-properties-common ca-certificates curl gnupg \
@@ -13,7 +14,7 @@ RUN apt-get update \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         python3.12 python3.12-dev python3.12-venv \
-        git build-essential cmake ninja-build unzip xz-utils sudo \
+        git build-essential cmake ninja-build unzip xz-utils sudo libicu70 \
     && apt-get purge -y --auto-remove software-properties-common \
     && apt-get clean && rm -rf /var/lib/apt/lists/* \
     && python3.12 -m ensurepip --upgrade \
@@ -189,8 +190,8 @@ RUN pkg="$(python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])"
 COPY scripts/ci/verify_runtime_stack.py /tmp/verify_runtime_stack.py
 RUN python /tmp/verify_runtime_stack.py
 # The image names itself, so a run can report which image produced it. Asking the registry which
-# tag is newest answers a different question. -e overrides. Last in the stage, so both targets
-# carry it and a tag change invalidates nothing above.
+# tag is newest answers a different question. -e overrides. Last in the stage, so the release
+# target carries it too and a tag change invalidates nothing above.
 ARG TILEOPS_RUNNER_IMAGE=""
 ENV TILEOPS_RUNNER_IMAGE=${TILEOPS_RUNNER_IMAGE}
 
@@ -208,30 +209,3 @@ RUN test -n "${TILEOPS_VERSION}" && test -n "${TILEFOUNDRY_VERSION}" \
     && uv pip install --override /tmp/release-overrides.txt \
         "tileops==${TILEOPS_VERSION}" "tilefoundry==${TILEFOUNDRY_VERSION}" \
     && tilefoundry --version
-
-FROM tilelang AS final
-# The host bind-mounts /ci-cache; the dirs are pre-created for unmounted runs.
-ENV AGENT_TOOLSDIRECTORY=/home/ci-runner/runner/_work/_tool \
-    TILELANG_CACHE_DIR=/ci-cache/tilelang \
-    TILELANG_TMP_DIR=/ci-cache/tilelang/tmp \
-    TRITON_CACHE_DIR=/ci-cache/triton \
-    PIP_CACHE_DIR=/ci-cache/pip \
-    PIP_NO_CACHE_DIR=0
-ARG RUNNER_VERSION=2.338.2
-# UID/GID 1000: the account must own the shared /ci-cache bind-mount across hosts. The chown below
-# matters only unmounted — in CI the bind-mount shadows those dirs.
-RUN groupadd -g 1000 ci-runner && useradd -u 1000 -g 1000 -m -s /bin/bash ci-runner
-WORKDIR /home/ci-runner/runner
-RUN mkdir -p /home/ci-runner/runner/_work/_tool \
-    && curl -fsSL -o runner.tar.gz \
-        "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz" \
-    && tar xzf runner.tar.gz && rm runner.tar.gz \
-    && ./bin/installdependencies.sh \
-    && apt-get clean && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /ci-cache/pip /ci-cache/tilelang/tmp /ci-cache/triton \
-    && chown -R ci-runner:ci-runner /home/ci-runner /ci-cache
-# Absolute and outside the home dir: exec form expands nothing, a relative path breaks any -w run.
-COPY .github/runner/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod 755 /usr/local/bin/entrypoint.sh
-USER ci-runner
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

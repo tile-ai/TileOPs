@@ -3,3 +3,5 @@ self-hosted-runner:
     - tile-ops
     - shared
     - bench
+    - sglang
+    - vllm

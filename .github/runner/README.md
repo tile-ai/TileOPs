@@ -1,19 +1,21 @@
-# Runner and dev images
+# Dev and release images
 
-Multi-stage images for the self-hosted GPU runner and for local development. They bake a
-tilelang wheel plus the test/benchmark stack onto a public CUDA base, so CI never recompiles
-tilelang per PR.
+Multi-stage images for CI and local development. They bake a tilelang wheel plus the
+test/benchmark stack onto a public CUDA base, so CI never recompiles tilelang per PR.
 
-Built **manually on a GPU host** — never in CI. Three packages are built from the same layers,
+Built **manually on a GPU host** — never in CI. Two packages are built from the same layers,
 and the package name says who uses the image:
 
-| Package                             | Target     | Used by                               |
-| ----------------------------------- | ---------- | ------------------------------------- |
-| `ghcr.io/tile-ai/tileops-ci-runner` | `final`    | CI runners; carries the Actions agent |
-| `ghcr.io/tile-ai/tileops-dev`       | `tilelang` | Local development; no agent           |
-| `ghcr.io/tile-ai/tileops-release`   | `release`  | Users; tileops + tilefoundry releases |
+| Package                           | Target     | Used by                               |
+| --------------------------------- | ---------- | ------------------------------------- |
+| `ghcr.io/tile-ai/tileops-dev`     | `tilelang` | CI runners and local development      |
+| `ghcr.io/tile-ai/tileops-release` | `release`  | Users; tileops + tilefoundry releases |
 
-The runner and dev images share one tag, naming the three versions that decide what they can run:
+No image carries the GitHub Actions runner. The CI host mounts the runner agent into the dev image
+at start, so a runner upgrade needs no rebuild; only the agent's system libraries, such as ICU,
+are installed here.
+
+The dev image's tag names the three versions that decide what it can run:
 
 ```
 cuda<major.minor>-torch<major.minor>-tilelang<version>
@@ -34,21 +36,16 @@ The vLLM dev image (`.github/vllm/Dockerfile`) uses the prefix `vllm<version>-`.
 
 Needs a GPU host with a CUDA 13.2-capable driver and `nvcc`, Docker with BuildKit, and the
 GitHub CLI (`gh`). Run from the repository root; the context must contain `constraints.txt`,
-`constraints-runner-lock.txt`, `scripts/ci/`, `.github/runner/overrides.txt`, and
-`.github/runner/entrypoint.sh`.
+`constraints-runner-lock.txt`, `scripts/ci/`, and `.github/runner/overrides.txt`.
 
 ```bash
 TAG=cuda13.2-torch2.14-tilelang$(sed -n 's/^tilelang==\([^ ]*\).*/\1/p' constraints.txt)
-IMG=ghcr.io/tile-ai/tileops-ci-runner:$TAG
 DEV=ghcr.io/tile-ai/tileops-dev:$TAG
 TILEOPS_VERSION=$(gh release view -R tile-ai/TileOPs --json tagName -q .tagName | sed 's/^v//')
 TILEFOUNDRY_VERSION=$(gh release view -R tile-ai/TileFoundry --json tagName -q .tagName | sed 's/^v//')
 REL=ghcr.io/tile-ai/tileops-release:tileops$TILEOPS_VERSION-tilefoundry$TILEFOUNDRY_VERSION-$TAG
 
 # 1. Build the images. Each later one reuses the earlier layers.
-DOCKER_BUILDKIT=1 docker build -f .github/runner/Dockerfile --target final \
-  --provenance=false --sbom=false \
-  --build-arg TILEOPS_RUNNER_IMAGE="$IMG" -t "$IMG" .
 DOCKER_BUILDKIT=1 docker build -f .github/runner/Dockerfile --target tilelang \
   --provenance=false --sbom=false \
   --build-arg TILEOPS_RUNNER_IMAGE="$DEV" -t "$DEV" .
@@ -58,16 +55,14 @@ DOCKER_BUILDKIT=1 docker build -f .github/runner/Dockerfile --target release \
   --build-arg TILEOPS_RUNNER_IMAGE="$REL" -t "$REL" .
 
 # 2. Verify on GPU (the build already ran the GPU-free stack check).
-docker run --rm --gpus all -v "$PWD:/src" "$IMG" python /src/scripts/ci/verify_runner_image.py
 docker run --rm --gpus all -v "$PWD:/src" "$DEV" python /src/scripts/ci/verify_runner_image.py
 scripts/verify_release_image.sh --no-pull --image "$REL"
 
 # 3. Smoke-test against a checkout.
-docker run --rm --gpus all -v "$PWD:/src" -w /src --user root "$IMG" \
+docker run --rm --gpus all -v "$PWD:/src" -w /src "$DEV" \
   bash -c 'scripts/ci/install_tileops.sh && pytest -m smoke'
 
 # 4. Push.
-docker push "$IMG"
 docker push "$DEV"
 docker push "$REL"
 ```
@@ -80,8 +75,8 @@ image a night's numbers were produced on, and a container cannot read its own. T
 starts the runner reads it once and passes it in:
 
 ```bash
-DIGEST="$(docker image inspect "$IMG" --format '{{index .RepoDigests 0}}')"
-docker run ... -e TILEOPS_RUNNER_IMAGE="$IMG" -e TILEOPS_RUNNER_IMAGE_DIGEST="${DIGEST#*@}" ...
+DIGEST="$(docker image inspect "$DEV" --format '{{index .RepoDigests 0}}')"
+docker run ... -e TILEOPS_RUNNER_IMAGE="$DEV" -e TILEOPS_RUNNER_IMAGE_DIGEST="${DIGEST#*@}" ...
 ```
 
 `scripts/ci/collect_env.py` records it, and the published `meta.json` carries it beside the tag.
@@ -89,9 +84,6 @@ Without it the nightly still publishes; the snapshot simply cannot say which ima
 
 What the flags are for:
 
-- `--user root` — `final` runs as `ci-runner`, which cannot write the editable install's
-  `src/tileops.egg-info` into a bind mount owned by the host user. `--target tilelang` sets no
-  user and needs no override.
 - `--provenance=false --sbom=false` — keeps the tag one manifest. BuildKit's default
   attestations add two untagged versions per tag and nothing reads them.
 - `--build-arg TILEOPS_RUNNER_IMAGE` — bakes the tag in, so a run reports which image produced
@@ -130,14 +122,3 @@ the `uv pip compile` command in its own header and read the diff.
 
 `verify_runtime_stack.py` fails the build on any unmet requirement outside `overrides.txt` and
 flag_gems' named pins.
-
-## Runner registration
-
-`entrypoint.sh` registers an ephemeral runner — one job per container — and deregisters on
-exit. It strips `RUNNER_TOKEN` from the environment before the runner starts, so jobs cannot
-read it.
-
-The image expects a cache directory bind-mounted at `/ci-cache`; `TILELANG_CACHE_DIR`,
-`TRITON_CACHE_DIR` and friends point under it and are pre-created, so the container also works
-unmounted. Which labels a runner registers with, and how the pools are provisioned, is a
-maintainer task outside this repository.

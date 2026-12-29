@@ -6,14 +6,15 @@ ARG BASE_IMAGE=nvidia/cuda:13.2.1-devel-ubuntu22.04
 FROM ${BASE_IMAGE}
 ARG DEBIAN_FRONTEND=noninteractive
 ENV PIP_NO_CACHE_DIR=1 PIP_BREAK_SYSTEM_PACKAGES=1 VLLM_NO_USAGE_STATS=1
-# Python 3.12 requires a PPA on Ubuntu 22.04. TorchCodec needs FFmpeg.
+# Python 3.12 requires a PPA on Ubuntu 22.04. TorchCodec needs FFmpeg. The CI runner agent,
+# mounted at run time, needs ICU.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         software-properties-common ca-certificates gnupg \
     && add-apt-repository -y ppa:deadsnakes/ppa \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        python3.12 python3.12-dev python3.12-venv git build-essential ffmpeg \
+        python3.12 python3.12-dev python3.12-venv git build-essential ffmpeg libicu70 \
     && apt-get purge -y --auto-remove software-properties-common \
     && apt-get clean && rm -rf /var/lib/apt/lists/* \
     && python3.12 -m ensurepip --upgrade \
