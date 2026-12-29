@@ -3013,9 +3013,45 @@ def test_gemm_builds_an_entry_per_config_and_a_program_per_m_facts(
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
-def test_gemm_split_k_respects_static_launcher_precedence() -> None:
-    """A higher-priority static launcher still needs the exact M with coop2_splitk set."""
-    for flag in ("coop2s", "coop2", "coop2_swap", "pingpong"):
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param({**_COOP2, "coop2": True, "block_n": 128}, id="coop2"),
+        pytest.param({**_PINGPONG, "block_n": 128}, id="pingpong"),
+    ],
+)
+def test_gemm_dynamic_m_grid_boundary(monkeypatch: pytest.MonkeyPatch, config: dict) -> None:
+    """One program per 128-row grid, including a last tile with just one live row."""
+    built = _counting_launcher(monkeypatch)
+    monkeypatch.setattr(GEMMTMAKernel, "selected_config", staticmethod(lambda *args: config))
+    op = GEMMFwdOp(trans_b=True, target=BUILTIN)
+    for m in (193, 256, 257, 384, 255):
+        workload = GEMMWorkload(m, 1024, 512, torch.bfloat16, trans_b=True)
+        check(workload, op, *workload.gen_inputs())
+    (kernel,) = op.iter_kernels()
+    assert built == [(id(kernel), None, (rows,)) for rows in (256, 384)]
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_gemm_swap_ab_row_limit() -> None:
+    """The runtime-M program has storage for eight rows."""
+    cfg = {"swap_ab": True}
+    assert GEMMTMAKernel.m_facts(cfg, 8, torch.bfloat16, False) == ()
+    with pytest.raises(ValueError, match="m <= 8, got m=9"):
+        GEMMTMAKernel.m_facts(cfg, 9, torch.bfloat16, False)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_gemm_split_k_respects_launcher_precedence() -> None:
+    """Build facts follow the first matching launcher even when coop2_splitk is set."""
+    for flag in ("coop2", "pingpong"):
+        cfg = {flag: True, "coop2_splitk": True}
+        assert GEMMTMAKernel.m_facts(cfg, 129, torch.bfloat16, False) == (256,), flag
+    for flag in ("coop2s", "coop2_swap"):
         cfg = {flag: True, "coop2_splitk": True}
         assert GEMMTMAKernel.m_facts(cfg, 129, torch.bfloat16, False) is None, flag
 
@@ -3110,12 +3146,13 @@ def test_gemm_entry_shared_across_ms_serves_each_m_after_its_config_changes(
     [
         pytest.param(8192, 5120, (100, 121), marks=pytest.mark.smoke, id="basic"),
         pytest.param(5120, 17408, (11, 9), marks=pytest.mark.full, id="split-k"),
+        pytest.param(5120, 17408, (2, 8), marks=pytest.mark.full, id="swap-ab"),
     ],
 )
 def test_gemm_graphs_of_two_ms_replay_one_program(
     monkeypatch: pytest.MonkeyPatch, n: int, k: int, ms: tuple[int, int]
 ) -> None:
-    """Two captures share one program on H200, including the split-K reduction."""
+    """Capture distinct M values separately and reuse one program on H200."""
     built = _counting_launcher(monkeypatch)
     dtype = torch.bfloat16
     op = GEMMFwdOp(trans_b=True, target=BUILTIN)

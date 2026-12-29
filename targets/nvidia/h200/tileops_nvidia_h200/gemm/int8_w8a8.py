@@ -21,6 +21,7 @@ from tileops.contracts.gemm import GEMMINT8W8A8Call, GEMMINT8W8A8FwdInterface
 from tileops_nvidia_h200.gemm.common import (
     CONSUMER_BAR_WG0,
     CONSUMER_BAR_WG1,
+    GRID_BLOCK_M,
     GEMMOutputMixin,
     narrow_grid,
     narrow_grid_tile,
@@ -341,8 +342,8 @@ def _gemm_int8_pingpong_kernel(
         A ``@tilelang.jit`` factory; calling it with ``(num_stages, group_size_m, block_n,
         narrow_n, narrow_rows, narrow_cols)`` returns the compiled ``prim_func``.
     """
-    block_m = 128
-    half_m = 64
+    block_m = GRID_BLOCK_M
+    half_m = block_m // 2
     block_k = 128
 
     @tilelang.jit(

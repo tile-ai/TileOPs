@@ -23,6 +23,7 @@ from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.gemm.common import (
     CONSUMER_BAR_WG0,
     CONSUMER_BAR_WG1,
+    GRID_BLOCK_M,
     GEMMOutputMixin,
     narrow_grid,
     narrow_grid_tile,
@@ -669,7 +670,7 @@ def _gemm_splitk_kernel(
 
 @target_cache(maxsize=32)
 def _gemm_coop2_kernel(
-    m: int,
+    grid_m: int,
     n: int,
     k: int,
     trans_a: bool,
@@ -688,13 +689,15 @@ def _gemm_coop2_kernel(
     after every wide tile. *has_bias* builds the program taking ``bias[n]`` before C.
     C is *out_dtype*, or *dtype* when it is ``None``.
 
+    *grid_m* is M rounded up to a whole 128-row tile. Only the grid uses padded rows.
+
     Returns:
         JIT factory taking ``(block_n, block_k, num_stages, group_size_m, stage_n,
         narrow_n, narrow_rows, narrow_cols)``."""
     accum_dtype = "float"
     c_dtype = out_dtype or dtype
     cast = c_dtype != "float32"
-    block_m = 128
+    block_m = GRID_BLOCK_M
 
     @tilelang.jit(
         out_idx=[-1],
@@ -712,7 +715,8 @@ def _gemm_coop2_kernel(
         narrow_cols: int = 0,
     ) -> Callable:
         half_m = block_m // 2
-        b_evict = _b_eviction(m, block_m)
+        m = T.dynamic("m")
+        b_evict = _b_eviction(grid_m, block_m)
         num_accum_regs = (half_m * block_n) // WARPGROUP_THREADS
         chunk_n = block_n if stage_n <= 0 else stage_n
         # The epilogue stores the tile ``chunk_n`` columns at a time, so a chunk that does not
@@ -720,7 +724,7 @@ def _gemm_coop2_kernel(
         if block_n % chunk_n or chunk_n % 8:
             raise ValueError(f"stage_n must divide block_n and be a multiple of 8, got {chunk_n}")
         n_chunks = block_n // chunk_n
-        grid = narrow_grid(m, n, block_n, narrow_n, narrow_rows, narrow_cols)
+        grid = narrow_grid(grid_m, n, block_n, narrow_n, narrow_rows, narrow_cols)
         mixed = narrow_n > 0
         # Narrow tiles leave through whole TMA-stored chunks over 64-wide K steps.
         if mixed and not (narrow_n >= chunk_n and n % 8 == 0 and block_k == 64):
@@ -1417,7 +1421,7 @@ def _gemm_coop2_swap_kernel(
 
 @target_cache(maxsize=32)
 def _gemm_pingpong_kernel(
-    m: int,
+    grid_m: int,
     n: int,
     k: int,
     trans_a: bool,
@@ -1436,6 +1440,8 @@ def _gemm_pingpong_kernel(
     ``None``. With ``narrow_n`` set, the last ``narrow_rows`` row tiles start with
     ``narrow_cols`` tiles ``narrow_n`` wide that run after every wide tile.
 
+    *grid_m* is M rounded up to a whole 128-row tile. Only the grid uses padded rows.
+
     Returns:
         JIT factory taking ``(block_n, block_k, num_stages, group_size_m, stage_n,
         epi_bufs, narrow_n, narrow_rows, narrow_cols)``."""
@@ -1447,7 +1453,7 @@ def _gemm_pingpong_kernel(
     if (n * getattr(torch, c_dtype).itemsize) % 16:
         raise ValueError(f"_gemm_pingpong_kernel needs {c_dtype} rows of 16-byte units, got n={n}")
     accum_dtype = "float"
-    block_m = 128
+    block_m = GRID_BLOCK_M
     half_m = WGMMA_ROWS
 
     @tilelang.jit(
@@ -1476,9 +1482,10 @@ def _gemm_pingpong_kernel(
         if block_n % chunk_n or chunk_n % 8:
             raise ValueError(f"stage_n must divide block_n and be a multiple of 8, got {chunk_n}")
         n_chunks = block_n // chunk_n
-        b_evict = _b_eviction(m, block_m)
+        m = T.dynamic("m")
+        b_evict = _b_eviction(grid_m, block_m)
         num_accum_regs = (half_m * block_n) // WARPGROUP_THREADS
-        grid = narrow_grid(m, n, block_n, narrow_n, narrow_rows, narrow_cols)
+        grid = narrow_grid(grid_m, n, block_n, narrow_n, narrow_rows, narrow_cols)
         mixed = narrow_n > 0
         if mixed and narrow_n % chunk_n:
             raise ValueError(f"narrow_n {narrow_n} must be whole {chunk_n}-wide epilogue chunks")
@@ -2043,7 +2050,6 @@ def _gemm_simple_kernel(
 
 @target_cache(maxsize=32)
 def _gemm_swap_ab_kernel(
-    m: int,
     n: int,
     k: int,
     trans_a: bool,
@@ -2061,8 +2067,6 @@ def _gemm_swap_ab_kernel(
         JIT factory taking ``(block_nn, block_k, num_stages)``."""
     if trans_a or not trans_b:
         raise ValueError("_gemm_swap_ab_kernel is NT-only (trans_a=False, trans_b=True)")
-    if m > SWAP_AB_MPAD:
-        raise ValueError(f"_gemm_swap_ab_kernel serves m <= {SWAP_AB_MPAD}, got m={m}")
     accum_dtype = "float"
     c_dtype = out_dtype or dtype
     # A float32 C stores the accumulator as it is.
@@ -2070,6 +2074,7 @@ def _gemm_swap_ab_kernel(
 
     @tilelang.jit(out_idx=[-1], compile_flags=[*CUDA_BF16_COMPILE_FLAGS])
     def _gemm_swap_ab_func(block_nn: int = 64, block_k: int = 128, num_stages: int = 4) -> Callable:
+        m = T.dynamic("m")
         mpad = SWAP_AB_MPAD
 
         @T.macro
@@ -2482,7 +2487,7 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
     ``[M, N / 2]``. fp16 / bf16 inputs, fp32 accumulation. The output is ``out_dtype``,
     or the input dtype when it is ``None``; coop2_swap writes the input dtype only.
     Claims only shapes whose operands TMA can address; ``GEMMCpAsyncKernel`` takes the
-    rest. A basic, stream or plain split-K program serves every M with its :meth:`m_facts`.
+    rest. Programs with dynamic M serve every M with the same :meth:`m_facts`.
     """
 
     supported_archs: list[int] = [90]
@@ -2541,14 +2546,25 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
     def m_facts(cls, cfg: dict, m: int, dtype: torch.dtype, trans_a: bool) -> tuple | None:
         """Return the build-time facts of M, or ``None`` for a structure built for one M.
 
+        An empty tuple means the program needs no compile-time M.
         Split-K also records a static M when the short grid fills its A loads exactly.
         A config with several flags takes the launcher's first."""
-        if cfg.get("simple") or cfg.get("swap_ab"):
+        if cfg.get("simple"):
             return None
+        if cfg.get("swap_ab"):
+            if m > SWAP_AB_MPAD:
+                raise ValueError(f"_gemm_swap_ab_kernel serves m <= {SWAP_AB_MPAD}, got m={m}")
+            return ()
         if cfg.get("stream"):
             return (stream_width(m)[0],)
-        if any(cfg.get(flag) for flag in ("coop2s", "coop2", "coop2_swap", "pingpong")):
+        if cfg.get("coop2s"):
             return None
+        if cfg.get("coop2"):
+            return (align_up(m, GRID_BLOCK_M),)
+        if cfg.get("coop2_swap"):
+            return None
+        if cfg.get("pingpong"):
+            return (align_up(m, GRID_BLOCK_M),)
         if cfg.get("coop2_splitk"):
             block_m = _COOP2_SPLITK_BLOCK_M
             return (block_m, _b_eviction(m, block_m), None)
@@ -2689,7 +2705,7 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
                 cfg.get("cluster_m", 1),
             )
         if cfg.get("swap_ab"):
-            return _gemm_swap_ab_kernel(m, n, k, trans_a, trans_b, dtype, has_bias, out)(
+            return _gemm_swap_ab_kernel(n, k, trans_a, trans_b, dtype, has_bias, out)(
                 cfg["block_nn"], cfg["block_k"], cfg["num_stages"]
             )
         if cfg.get("stream"):
@@ -2714,8 +2730,9 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
             "narrow_cols": cfg.get("narrow_cols", 0),
         }
         if cfg.get("coop2"):
+            (grid_m,) = facts
             return _gemm_coop2_kernel(
-                m,
+                grid_m,
                 n,
                 k,
                 trans_a,
@@ -2751,8 +2768,9 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
                 tuple(cfg.get("row_mix", ())),
             )
         if cfg.get("pingpong"):
+            (grid_m,) = facts
             return _gemm_pingpong_kernel(
-                m,
+                grid_m,
                 n,
                 k,
                 trans_a,

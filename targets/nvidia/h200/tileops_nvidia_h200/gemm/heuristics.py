@@ -11,7 +11,7 @@ import math
 from dataclasses import asdict, dataclass
 
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, QUANT_SCALE_BLOCK, WGMMA_ROWS
-from tileops_nvidia_h200.gemm.common import narrow_grid
+from tileops_nvidia_h200.gemm.common import GRID_BLOCK_M, narrow_grid
 from tileops_nvidia_h200.tiling import align_up
 
 __all__ = [
@@ -528,7 +528,7 @@ def _mixed_busiest(
 ) -> int:
     """Columns the busiest CTA computes when the last ``narrow_rows`` row tiles start with
     ``narrow_cols`` tiles ``narrow_n`` wide, run after every wide tile."""
-    rows = math.ceil(m / 128)
+    rows = math.ceil(m / GRID_BLOCK_M)
     tail_cols = math.ceil((n - narrow_cols * narrow_n) / block_n)
     wide = (rows - narrow_rows) * math.ceil(n / block_n) + narrow_rows * tail_cols
     return _busiest_cta(wide, narrow_rows * narrow_cols, block_n, narrow_n, sm_count)
@@ -546,7 +546,7 @@ def _narrow_tiles(
     split as a 16-row group does.
     """
     group_size_m = min(group_size_m, 16)
-    rows = math.ceil(m / 128)
+    rows = math.ceil(m / GRID_BLOCK_M)
     uniform = _mixed_busiest(m, n, block_n, 0, 0, 0, sm_count)
     best = (uniform, 0, 0)
     choice: dict = {}
@@ -1223,7 +1223,7 @@ def int8_pingpong_grid(m: int, n: int, sm_count: int, group_size_m: int) -> dict
         ``block_n``, ``narrow_n``, ``narrow_rows`` and ``narrow_cols``; ``narrow_n`` 0 is a
         uniform grid.
     """
-    rows = -(-m // 128)
+    rows = -(-m // GRID_BLOCK_M)
     uniform = {"block_n": 128, "narrow_n": 0, "narrow_rows": 0, "narrow_cols": 0}
     uniform_load = _pingpong_busiest(rows * -(-n // 128), 0, 128, 0, sm_count)
     # The widest multiple of the 32-column store box whose accumulators (block_n registers

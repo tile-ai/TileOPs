@@ -19,12 +19,14 @@ from tileops._kernels.constants import (
     TMA_OOB_FILL_NONE,
     TMA_SWIZZLE_NONE,
     WARPGROUP_THREADS,
+    WGMMA_ROWS,
 )
 from tileops_nvidia_h200.tiling import grouped_tile_id
 
 __all__ = [
     "CONSUMER_BAR_WG0",
     "CONSUMER_BAR_WG1",
+    "GRID_BLOCK_M",
     "FP8NoBiasMixin",
     "GEMMOutputMixin",
     "NarrowGrid",
@@ -341,9 +343,14 @@ def splitk_reduce_kernel(
     return _splitk_reduce_func
 
 
+# Dense Coop2, dense Pingpong and INT8 Pingpong cover two WGMMA row groups per tile.
+# Grid counts, program reuse and row offsets must use the same tile height.
+GRID_BLOCK_M = 2 * WGMMA_ROWS
+
+
 @dataclasses.dataclass(frozen=True)
 class NarrowGrid:
-    """Tile counts of a persistent 128-row grid whose last ``narrow_rows`` row tiles start
+    """Tile counts of a persistent grid whose last ``narrow_rows`` row tiles start
     with ``narrow_cols`` tiles ``narrow_n`` wide. Tile ids run the full rows, then those
     rows' wide tiles, then the narrow tiles; ``narrow_n`` 0 is the uniform grid."""
 
@@ -363,8 +370,8 @@ class NarrowGrid:
 def narrow_grid(
     m: int, n: int, block_n: int, narrow_n: int, narrow_rows: int, narrow_cols: int
 ) -> NarrowGrid:
-    """The grid of 128 x ``block_n`` tiles over ``m x n`` with the narrow tiles given."""
-    rows, cols = -(-m // 128), -(-n // block_n)
+    """The grid of ``GRID_BLOCK_M x block_n`` tiles over ``m x n`` with the narrow tiles given."""
+    rows, cols = -(-m // GRID_BLOCK_M), -(-n // block_n)
     full_rows, tail_cols = rows, 0
     if narrow_n:
         span = narrow_cols * narrow_n
@@ -376,7 +383,7 @@ def narrow_grid(
         ):
             raise ValueError(
                 f"narrow tiles ({narrow_rows} rows, {narrow_cols} x {narrow_n}) do not fit "
-                f"a {m} x {n} grid of 128 x {block_n} tiles"
+                f"a {m} x {n} grid of {GRID_BLOCK_M} x {block_n} tiles"
             )
         full_rows, tail_cols = rows - narrow_rows, -(-(n - span) // block_n)
     full_tiles = full_rows * cols
