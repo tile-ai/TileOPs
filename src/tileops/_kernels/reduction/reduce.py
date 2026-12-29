@@ -144,9 +144,10 @@ class ReduceKernelBase(Kernel):
 
 
 class RowReduceKernelBase(ReduceKernelBase):
-    """A shared-memory program over the ``(M, N)`` rows the reduced axes flatten to: a row one
-    block pass holds is staged whole, ``block_m`` rows a block; a longer row is reduced
-    ``tile_n`` columns a step.
+    """Reduce the ``(M, N)`` rows the reduced axes flatten to.
+
+    A block reduces ``block_m`` rows at a time. Single-tile kernels can hold the rows in
+    registers or stage them in shared memory. Longer rows advance ``tile_n`` columns per step.
 
     Args:
         call: The call this implementation serves.
@@ -336,9 +337,28 @@ class ReduceProdKernel(ReduceKernelBase, ProdFwdInterface):
 
 
 class WelfordReduceKernel(RowReduceKernelBase, VarianceFwdInterface, VarMeanFwdInterface):
-    """std / var / var_mean of rows, through shared memory; long rows take two tiled passes."""
+    """Compute moments in registers for short rows and in two tiled passes for long rows."""
 
     general = True
+
+    @property
+    def default_config(self) -> dict:
+        cfg = super().default_config
+        if self._needs_tiling:
+            return cfg
+        # Pack short rows into one vector load per thread, leaving at least
+        # four blocks per SM for the two reductions. Respect the planner's
+        # layout constraints for padded rows.
+        threads = cfg["threads"]
+        cols = self._planner.reduce_column_alignment(self.dtype.itemsize, threads)
+        limit = min(cols // self._planner.N_padded, self.M // (4 * self.build_target.sm_count))
+        if limit > 1:
+            cfg["block_m"] = max(
+                c["block_m"]
+                for c in self.autotune_configs
+                if c["threads"] == threads and c["block_m"] <= limit
+            )
+        return cfg
 
     def _untiled(self) -> object:
         return _welford_reduce_kernel(self.M, self.N, self.op_kind, self.correction, self.dtype_str)
@@ -979,24 +999,23 @@ def _welford_reduce_kernel(M, N, op_kind, correction, dtype):
 
     @tilelang.jit(out_idx=[1, 2] if op_kind in ("var_mean", "partials") else [1])
     def _func(block_m, threads):
-        load = _tile_loader(M, N, block_m, N_padded, 0.0)
-
         @T.macro
         def moments(x, pid_m, mean_val, var_sum):
-            shared_buf = T.alloc_shared((block_m, N_padded), dtype)
             x_f32 = T.alloc_fragment((block_m, N_padded), "float32")
             row_sum = T.alloc_fragment((block_m,), "float32")
-            sq_diff = T.alloc_fragment((block_m, N_padded), "float32")
 
-            load(x, shared_buf, x_f32, pid_m, 0)
+            for i, j in T.Parallel(block_m, N_padded):
+                row = pid_m * block_m + i
+                x_f32[i, j] = T.if_then_else(
+                    T.And(row < M, j < N), T.cast(x[row, j], "float32"), 0.0
+                )
             T.reduce_sum(x_f32, row_sum, dim=1)
             for i in T.Parallel(block_m):
                 mean_val[i] = row_sum[i] / float(N)
-            for i in T.serial(block_m):
-                for j in T.Parallel(N_padded):
-                    dev = x_f32[i, j] - mean_val[i]
-                    sq_diff[i, j] = T.if_then_else(j < N, dev * dev, 0.0)
-            T.reduce_sum(sq_diff, var_sum, dim=1)
+            for i, j in T.Parallel(block_m, N_padded):
+                dev = x_f32[i, j] - mean_val[i]
+                x_f32[i, j] = T.if_then_else(j < N, dev * dev, 0.0)
+            T.reduce_sum(x_f32, var_sum, dim=1)
 
         return _welford_program(M, N, op_kind, correction, dtype, block_m, threads, moments)
 
