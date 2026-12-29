@@ -180,6 +180,8 @@ def _row_cases() -> list:
         pytest.param("sum", 64, 32768, bf16, marks=full, id="sum-64-32768-dtype24"),
         pytest.param("prod", 64, 32768, bf16, marks=full, id="prod-64-32768-dtype25"),
         pytest.param("var", 64, 32768, bf16, marks=full, id="var-64-32768-dtype26"),
+        # Both the final block of rows and the last vector of each row are partial.
+        pytest.param("var_mean", 8193, 255, bf16, marks=full, id="var-mean-packed-tails"),
         # Rows off the 16-byte vector: the shared-memory kernels, masked.
         pytest.param("sum", 128, 300, f16, marks=full, id="sum-unaligned-n"),
         pytest.param("prod", 128, 300, f16, marks=full, id="prod-unaligned-n"),
