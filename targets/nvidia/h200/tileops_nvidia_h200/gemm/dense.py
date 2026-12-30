@@ -25,6 +25,7 @@ from tileops_nvidia_h200.gemm.common import (
     CONSUMER_BAR_WG1,
     GEMMOutputMixin,
     RuntimeGrid,
+    fast_divisor,
     narrow_grid,
     native_acc_layout,
     persistent_main,
@@ -62,6 +63,11 @@ __all__ = [
     "GEMMTMAKernel",
     "GemvKernel",
 ]
+
+
+def _last_group(rows: int, group: int) -> int:
+    """The height of the last raster group of *group* rows over *rows* row tiles; 1 for none."""
+    return rows - (rows - 1) // group * group if rows > 0 else 1
 
 
 def _b_eviction(m: int, block_m: int) -> str | None:
@@ -690,8 +696,9 @@ def _gemm_coop2_kernel(
     after every wide tile. *has_bias* builds the program taking ``bias[n]`` before C.
     C is *out_dtype*, or *dtype* when it is ``None``.
 
-    M is the runtime extent of A; the program takes ``group_size_m``, ``narrow_rows`` and
-    ``narrow_cols`` at launch (see :class:`RuntimeGrid`).
+    M is the runtime extent of A; the program takes ``group_size_m``, ``narrow_rows``,
+    ``narrow_cols``, its CTA and wave counts and its divisors at launch (see
+    :class:`RuntimeGrid`).
 
     Returns:
         JIT factory taking ``(block_n, block_k, num_stages, stage_n, narrow_n, b_evict)``."""
@@ -843,7 +850,7 @@ def _gemm_coop2_kernel(
         @T.macro
         def mainloop(a_smem, b_smem, ab_full, ab_empty, acc, prev, gi: T.Ref, narrow):
             for ki in T.Pipelined(k_iters, num_stages=0):
-                slot = gi % num_stages
+                slot = T.cast(gi % num_stages, "int32")
                 T.barrier_wait(ab_full[slot], (gi // num_stages) & 1)
                 _wgmma_step(
                     a_smem,
@@ -883,52 +890,65 @@ def _gemm_coop2_kernel(
             """Consumer warpgroup *wg*: the ``half_m`` rows from ``wg * half_m`` of each tile."""
             T.inc_max_nreg(240)
             bar = CONSUMER_BAR_WG1 if wg else CONSUMER_BAR_WG0
-            for w in T.serial(s.tiles_of(pid)):
+            for w in T.serial(s.waves):
                 flat_id = s.ctas * w + pid
-                runtime_grid_tile(flat_id, mt, nt, grid=s)
-                m_start = mt[0] * block_m
-                n_start = nt[0] if mixed else nt[0] * block_n
-                if wg:
-                    # Rows the second consumer holds; none in a tile ending inside the
-                    # first consumer's half.
-                    bot_rows = T.int32(m) - m_start - T.int32(half_m)
-                # One mainloop per width, so a K step tests nothing.
-                if mixed and nt[1] == 1:
-                    mainloop(a_smem, b_smem, ab_full, ab_empty, acc, prev, gi, 1)
-                else:
-                    mainloop(a_smem, b_smem, ab_full, ab_empty, acc, prev, gi, 0)
-                T.wait_wgmma(0)
-                T.barrier_arrive(ab_empty[prev[0]])
-                T.warpgroup_fence_operand(acc, num_regs=num_accum_regs)
-                if has_bias:
-                    _add_bias(acc, bias, n_start, n, native_layout=wide_wgmma)
-                if cast:
-                    T.copy(acc, acc_cast)
-                if mixed and nt[1] == 1:
-                    store_half_narrow(
-                        c, acc_cast, c_smem, m_start + half_m if wg else m_start, n_start, bar
-                    )
-                elif not wg:
-                    store_half(
-                        c,
-                        acc_cast,
-                        c_smem,
-                        m_start,
-                        T.min(T.int32(half_m), T.int32(m) - m_start),
-                        n_start,
-                        bar,
-                    )
-                elif bot_rows > T.int32(0):
-                    store_half(c, acc_cast, c_smem, m_start + half_m, bot_rows, n_start, bar)
+                if flat_id < s.total_tiles:
+                    runtime_grid_tile(flat_id, mt, nt, grid=s)
+                    m_start = mt[0] * block_m
+                    n_start = nt[0] if mixed else nt[0] * block_n
+                    if wg:
+                        # Rows the second consumer holds; none in a tile ending inside the
+                        # first consumer's half.
+                        bot_rows = T.int32(m) - m_start - T.int32(half_m)
+                    # One mainloop per width, so a K step tests nothing.
+                    if mixed and nt[1] == 1:
+                        mainloop(a_smem, b_smem, ab_full, ab_empty, acc, prev, gi, 1)
+                    else:
+                        mainloop(a_smem, b_smem, ab_full, ab_empty, acc, prev, gi, 0)
+                    T.wait_wgmma(0)
+                    T.barrier_arrive(ab_empty[prev[0]])
+                    T.warpgroup_fence_operand(acc, num_regs=num_accum_regs)
+                    if has_bias:
+                        _add_bias(acc, bias, n_start, n, native_layout=wide_wgmma)
+                    if cast:
+                        T.copy(acc, acc_cast)
+                    if mixed and nt[1] == 1:
+                        store_half_narrow(
+                            c, acc_cast, c_smem, m_start + half_m if wg else m_start, n_start, bar
+                        )
+                    elif not wg:
+                        store_half(
+                            c,
+                            acc_cast,
+                            c_smem,
+                            m_start,
+                            T.min(T.int32(half_m), T.int32(m) - m_start),
+                            n_start,
+                            bar,
+                        )
+                    elif bot_rows > T.int32(0):
+                        store_half(c, acc_cast, c_smem, m_start + half_m, bot_rows, n_start, bar)
             # Drain the last store before the CTA's shared memory goes.
             T.tma_store_wait(0)
 
         @T.macro
-        def _gemm_coop2_body(a, b, bias, c, group_size_m, narrow_rows, narrow_cols):
+        def _gemm_coop2_body(
+            a, b, bias, c, group_size_m, narrow_rows, narrow_cols, ctas, waves, divisors
+        ):
             s = RuntimeGrid(
-                m, n, block_n, narrow_n, group_size_m, narrow_rows, narrow_cols, sm_count
+                m,
+                n,
+                block_n,
+                narrow_n,
+                group_size_m,
+                narrow_rows,
+                narrow_cols,
+                sm_count,
+                ctas,
+                waves,
+                divisors,
             )
-            with T.Kernel(s.ctas, threads=3 * WARPGROUP_THREADS) as (pid,):
+            with T.Kernel(s.launch, threads=3 * WARPGROUP_THREADS) as (pid,):
                 a_smem_top = T.alloc_shared((num_stages,) + a_tile, dtype)
                 a_smem_bot = T.alloc_shared((num_stages,) + a_tile, dtype)
                 b_smem = T.alloc_shared((num_stages,) + b_tile, dtype)
@@ -969,9 +989,10 @@ def _gemm_coop2_kernel(
                 ab_full = T.alloc_barrier([32] * num_stages)
                 ab_empty = T.alloc_barrier([2 * WARPGROUP_THREADS] * num_stages)
 
-                gi_prod = T.alloc_var("int32", init=0)
-                gi_cons_0 = T.alloc_var("int32", init=0)
-                gi_cons_1 = T.alloc_var("int32", init=0)
+                # Unsigned, so a ring slot is a plain modulo under a runtime trip count.
+                gi_prod = T.alloc_var("uint32", init=0)
+                gi_cons_0 = T.alloc_var("uint32", init=0)
+                gi_cons_1 = T.alloc_var("uint32", init=0)
                 prev_0 = T.alloc_local((1,), "int32")
                 prev_1 = T.alloc_local((1,), "int32")
                 mt = T.alloc_local((1,), "int32")
@@ -984,23 +1005,26 @@ def _gemm_coop2_kernel(
                     T.dec_max_nreg(24)
                     # One producer warp avoids redundant barrier work under the power cap.
                     if tx < 32:
-                        for w in T.serial(s.tiles_of(pid)):
+                        for w in T.serial(s.waves):
                             flat_id = s.ctas * w + pid
-                            runtime_grid_tile(flat_id, mt, nt, grid=s)
-                            m_start = mt[0] * block_m
-                            n_start = nt[0] if mixed else nt[0] * block_n
-                            for ki in T.Pipelined(k_iters, num_stages=0):
-                                slot = gi_prod % num_stages
-                                ks = ki * block_k
-                                T.barrier_wait(ab_empty[slot], ((gi_prod // num_stages) & 1) ^ 1)
-                                load_a(a, a_smem_top, ab_full, slot, m_start, ks)
-                                load_a(a, a_smem_bot, ab_full, slot, m_start + half_m, ks)
-                                if mixed and nt[1] == 1:
-                                    load_b(b, b_smem, ab_full, slot, n_start, ks, narrow_n)
-                                else:
-                                    load_b(b, b_smem, ab_full, slot, n_start, ks, block_n)
-                                T.barrier_arrive(ab_full[slot])
-                                gi_prod = gi_prod + 1
+                            if flat_id < s.total_tiles:
+                                runtime_grid_tile(flat_id, mt, nt, grid=s)
+                                m_start = mt[0] * block_m
+                                n_start = nt[0] if mixed else nt[0] * block_n
+                                for ki in T.Pipelined(k_iters, num_stages=0):
+                                    slot = T.cast(gi_prod % num_stages, "int32")
+                                    ks = ki * block_k
+                                    T.barrier_wait(
+                                        ab_empty[slot], ((gi_prod // num_stages) & 1) ^ 1
+                                    )
+                                    load_a(a, a_smem_top, ab_full, slot, m_start, ks)
+                                    load_a(a, a_smem_bot, ab_full, slot, m_start + half_m, ks)
+                                    if mixed and nt[1] == 1:
+                                        load_b(b, b_smem, ab_full, slot, n_start, ks, narrow_n)
+                                    else:
+                                        load_b(b, b_smem, ab_full, slot, n_start, ks, block_n)
+                                    T.barrier_arrive(ab_full[slot])
+                                    gi_prod = gi_prod + 1
 
                 elif tx < 2 * WARPGROUP_THREADS:
                     consumer(
@@ -1432,8 +1456,9 @@ def _gemm_pingpong_kernel(
     the program taking ``bias[n]`` before C. C is *out_dtype*, or *dtype* when it is
     ``None``. With ``narrow_n`` set, the last ``narrow_rows`` row tiles start with
     ``narrow_cols`` tiles ``narrow_n`` wide that run after every wide tile. M is the
-    runtime extent of A; the program takes ``group_size_m``, ``narrow_rows`` and
-    ``narrow_cols`` at launch (see :class:`RuntimeGrid`).
+    runtime extent of A; the program takes ``group_size_m``, ``narrow_rows``,
+    ``narrow_cols``, its CTA and wave counts and its divisors at launch (see
+    :class:`RuntimeGrid`).
 
     Returns:
         JIT factory taking ``(block_n, block_k, num_stages, stage_n, epi_bufs, narrow_n,
@@ -1617,9 +1642,21 @@ def _gemm_pingpong_kernel(
             T.tma_store_wait(0)
 
         @T.macro
-        def _gemm_pingpong_body(a, b, bias, c, group_size_m, narrow_rows, narrow_cols):
+        def _gemm_pingpong_body(
+            a, b, bias, c, group_size_m, narrow_rows, narrow_cols, ctas, waves, divisors
+        ):
             grid = RuntimeGrid(
-                m, n, block_n, narrow_n, group_size_m, narrow_rows, narrow_cols, sm_count, True
+                m,
+                n,
+                block_n,
+                narrow_n,
+                group_size_m,
+                narrow_rows,
+                narrow_cols,
+                sm_count,
+                ctas,
+                waves,
+                divisors,
             )
             with T.Kernel(sm_count, threads=3 * WARPGROUP_THREADS) as (pid,):
                 a_top = T.alloc_shared((num_stages, half_m, block_k), dtype)
@@ -2686,7 +2723,7 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         """``(rows, facts, schedule)`` of a launch over *m* rows: the row count a structure
         compiles in, else None; the facts its program is built from; and the schedule a
         persistent grid takes at launch, the selector's for *m* where it chose *cfg*, else
-        *cfg*'s own."""
+        *cfg*'s own, followed by its CTA count, wave count and divisors."""
         facts = self.m_facts(cfg, m, self.dtype, self.trans_a)
         # Only the 32-token shared expert fuses SiLU into the split-K reduction.
         # Keep that reduction specialized and key its launcher by the actual M.
@@ -2700,9 +2737,30 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
             schedule = persistent_schedule(cfg, m, self.n, self.k, self.sm_count, l2_bytes)
         else:
             schedule = tuple(cfg.get(key, 0) for key in self._SCHEDULE_KEYS)
-            if cfg.get("narrow_n"):
-                narrow_grid(m, self.n, cfg["block_n"], cfg["narrow_n"], *schedule[1:])
-        return rows, facts, schedule
+        width = cfg.get("narrow_n", 0)
+        group, narrow_rows, narrow_cols = schedule if width else (schedule[0], 0, 0)
+        # A narrow width with no narrow rows runs every row full width.
+        total = narrow_grid(
+            m, self.n, cfg["block_n"], width if narrow_rows else 0, narrow_rows, narrow_cols
+        ).total_tiles
+        # The grid the program launches: every SM for ping-pong (built only without coop2,
+        # as in _launcher) or a narrow width, else the fewest CTAs that run the tiles in as
+        # many waves.
+        sm = self.sm_count
+        pingpong = cfg.get("pingpong") and not cfg.get("coop2")
+        ctas = sm if pingpong or width else -(-total // -(-total // sm))
+        # The raster groups of each section: every row, or the rows above the narrow tiles,
+        # and the narrow rows.
+        rows_above = -(-m // 128) - (narrow_rows if width else 0)
+        tail_cols = -(-(self.n - narrow_cols * width) // cfg["block_n"]) if width else 1
+        divisors = [
+            *fast_divisor(group),
+            *fast_divisor(_last_group(rows_above, group)),
+            *fast_divisor(_last_group(narrow_rows, group)),
+            *fast_divisor(max(tail_cols, 1)),
+            *fast_divisor(max(narrow_cols, 1)),
+        ]
+        return rows, facts, (*schedule, ctas, -(-total // ctas), *divisors)
 
     def _launcher(
         self, cfg: dict, traced: bool, has_bias: bool, m: int | None, facts: tuple | None
