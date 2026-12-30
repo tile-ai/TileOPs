@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import torch
 
 from tileops.models._causal_lm import CausalLM
-from tileops.models.deepseek_v4_flash.cache import RequestCache
+from tileops.models.deepseek_v4_flash.cache import LayerState, RequestCache
 from tileops.models.deepseek_v4_flash.config import DeepseekV4FlashConfig
-from tileops.models.deepseek_v4_flash.layers import Block, MTPBlock, Step
+from tileops.models.deepseek_v4_flash.layers import BatchStep, Block, MTPBlock, Step
 from tileops.models.deepseek_v4_flash.loader import load_weights
 from tileops.models.deepseek_v4_flash.ops import ModelOps, RoPETable
 
@@ -30,6 +31,7 @@ class DeepseekV4FlashForCausalLM(CausalLM):
     later draft those of a decode step.
 
     The model runs its request in the one slot of its own :class:`RequestCache`.
+    :meth:`decode_batch` runs the requests of a cache the caller holds.
     """
 
     _config_type = DeepseekV4FlashConfig
@@ -67,6 +69,7 @@ class DeepseekV4FlashForCausalLM(CausalLM):
                     config, base, compressed, max_seq_len, self.device, ratios
                 )
             layer.rope = ropes[compressed]
+        self._ropes = tuple({layer.rope for layer in self._layers})
         self._embed: torch.Tensor
         self._norm: torch.Tensor
         self._head: torch.Tensor
@@ -86,13 +89,59 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         return Step.build(self.config, start_pos, seqlen, self.device)
 
     def _run(self, ids: torch.Tensor, step: Step) -> torch.Tensor:
-        h = self._streams(ids)
-        for layer, state in zip(self._layers, self._states, strict=False):
-            h = layer(self._ops, h, ids, step, state)
-        h = self._ops.hc_post(*h)
+        h = self._decode(ids, step, self._states)
         if self._mtp is not None:
             self._keep_hidden(h[0])
         return self._logits(h, rows=step.seqlen if step.start_pos else 1)
+
+    def _decode(
+        self, ids: torch.Tensor, step: Step | BatchStep, states: list[LayerState]
+    ) -> torch.Tensor:
+        """The last decoder layer's streams, ``[1, S, hc_mult, dim]``, of the call of ``ids``
+        (``[1, S]``) at ``step``, advancing the layers' ``states``."""
+        h = self._streams(ids)
+        for layer, state in zip(self._layers, states, strict=False):
+            h = layer(self._ops, h, ids, step, state)
+        return self._ops.hc_post(*h)
+
+    @torch.inference_mode()
+    def decode_batch(
+        self,
+        ids: torch.Tensor,
+        positions: Sequence[int],
+        slots: Sequence[int],
+        cache: RequestCache,
+    ) -> torch.Tensor:
+        """Decode one token of each of ``B`` requests in one step; return the float32 logits
+        ``[B, vocab_size]``.
+
+        ``ids[b]`` (``[B]``) is the token at ``positions[b]`` of the request in slot ``slots[b]`` of
+        ``cache``, which holds the state of the tokens before it. The state of every other request,
+        ``forward``'s included, stays as it is. Raises ``ValueError``, before any state changes, on
+        a slot given twice or holding no request, a position outside ``cache``, and a cache of
+        another config, longer than the model or whose ``max_seq_len`` is not a multiple of every
+        compression ratio. A step that raises while it runs can be run again."""
+        size, limit = len(positions), cache.max_seq_len
+        if not size or ids.shape != (size,) or len(slots) != size:
+            raise ValueError(
+                f"decode_batch takes a token, a position and a slot a request, got ids of shape "
+                f"{tuple(ids.shape)}, {size} positions and {len(slots)} slots"
+            )
+        cache.check(slots)
+        if cache.config != self.config:
+            raise ValueError("the cache was built from another config than the model")
+        if limit > self.max_seq_len or any(limit % r for r in self._ratios):
+            raise ValueError(
+                f"the cache holds {limit} tokens a request, must be at most {self.max_seq_len} "
+                f"and a multiple of each of {self._ratios}"
+            )
+        if not all(0 <= p < limit for p in positions):
+            raise ValueError(f"positions must be in [0, {limit}), got {list(positions)}")
+        starts, held = torch.tensor([positions, slots], dtype=torch.int32, device=self.device)
+        with torch.accelerator.device_index(self.device.index):
+            step = BatchStep(self.config, cache.layers, starts, held, self._ropes)
+            row = ids.to(self.device, torch.int64).view(1, -1)
+            return self._logits(self._decode(row, step, cache.layers), rows=size)
 
     def _draft(
         self, ids: torch.Tensor, step: Step, rows: torch.Tensor | None = None

@@ -1,13 +1,14 @@
 """DeepSeek-V4-Flash blocks composed from TileOPs ops: attention with KV compression, MoE, mHC.
 
 Each layer holds its weights as tensors on one device, in the layouts the ops read, and static
-configuration; a call takes the one-slot state of its request from the caller and advances it.
+configuration; a call takes the state of its requests from the caller and advances it: the
+one-slot state of one request at a ``Step``, that of all slots at a ``BatchStep``.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import torch
@@ -18,7 +19,7 @@ from tileops.models.deepseek_v4_flash.cache import IndexState, LayerState, PoolS
 from tileops.models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from tileops.models.deepseek_v4_flash.ops import ModelOps, RoPETable
 
-__all__ = ["Attention", "Block", "Compressor", "Indexer", "MTPBlock", "MoE", "Step"]
+__all__ = ["Attention", "BatchStep", "Block", "Compressor", "Indexer", "MTPBlock", "MoE", "Step"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -141,10 +142,10 @@ class Step:
 
         return self._once(("key_indices", ratio, width), derive)
 
-    def ring(self) -> torch.Tensor:
+    def ring(self, ratio: int) -> torch.Tensor:
         """``[S]`` int64: the cache row each token of a decode step takes while its queries
         attend, the first token's window ring slot, the second token's the spare row after the
-        ring."""
+        ring, whatever the layer's ``ratio``."""
 
         def derive() -> torch.Tensor:
             win = self.window.shape[-1]
@@ -191,6 +192,11 @@ class Step:
         first = self.starts + (last + 1 - ratio)
         return entries[:, last : last + 1], table.cos, table.sin, first
 
+    def selectable(self, ratio: int) -> tuple[torch.Tensor, torch.Tensor, int]:
+        """The first and the end, ``[1, S]``, of the entries of ``ratio`` each query may select,
+        and what takes an entry to its key."""
+        return self.first_entries(), self.closed(ratio), self.offset
+
     def moved_to(self, start_pos: int) -> Step:
         """This decode step at ``start_pos``: its tensors rewritten in place."""
         self.starts.fill_(start_pos)
@@ -207,6 +213,99 @@ def _ring_window(starts: torch.Tensor, seqlen: int, win: int) -> torch.Tensor:
     pos = starts + later
     window = torch.where(slots > pos, -1, slots)
     return torch.where((later > 0) & (slots == pos % win), win, window)
+
+
+class BatchStep:
+    """A decode step of one token of each of ``B`` requests, each at its own position in its own
+    slot of a ``RequestCache``, which the layers read as they read a ``Step``.
+
+    ``states`` are the cache's layers, ``starts`` and ``slots``, int32 ``[B]``, the positions and
+    the slots, and ``tables`` the layers' RoPE tables. A layer's slots lie end to end, and an
+    index of its rows is into the one axis of them all.
+    Every token writes the entry of the window it is in, which no query sees before the token
+    that closes the window writes it; for that entry to lie in the slot, the cache's
+    ``max_seq_len`` must be a multiple of every ratio.
+    """
+
+    decoding = True
+
+    def __init__(
+        self,
+        cfg: DeepseekV4FlashConfig,
+        states: Iterable[LayerState],
+        starts: torch.Tensor,
+        slots: torch.Tensor,
+        tables: Iterable[RoPETable],
+    ) -> None:
+        batch, win, device = len(starts), cfg.window_size, starts.device
+        self.seqlen, self.starts, self.slots = batch, starts, slots
+        self.cu_seqlens = torch.arange(batch + 1, dtype=torch.int32, device=device)
+        self.ones = torch.ones(batch, cfg.n_activated_experts, dtype=torch.float32, device=device)
+        self._zero = torch.zeros(1, dtype=torch.int32, device=device)
+        self._ropes, self._entry_ropes = {}, {}
+        for table in tables:
+            self._ropes[table] = table.cos[starts], table.sin[starts], table.neg_sin[starts]
+            for ratio in table.entries:
+                first = (starts + 1 - ratio).clamp(min=0)
+                self._entry_ropes[table, ratio] = table.cos[first], table.sin[first]
+        self._rings, self._entry_rows, self._code_rows = {}, {}, {}
+        self._keys, self._selectable = {}, {}
+        ring = torch.arange(win, device=device)
+        window = torch.where(ring > starts.view(-1, 1), -1, ring)
+        for ratio, state in dict(zip(cfg.compress_ratios, states, strict=False)).items():
+            base, keys = slots * state.kv.shape[1], window
+            self._rings[ratio] = (base + starts % win).long()
+            if ratio:
+                closed = (starts + 1) // ratio
+                self._entry_rows[ratio] = (base + win + 1 + starts // ratio).long()
+                if state.index is not None:
+                    first = slots * state.index.codes.shape[1]
+                    self._code_rows[ratio] = (first + starts // ratio).long()
+                    windows = first.view(-1, 1), (first + closed).view(-1, 1)
+                    self._selectable[ratio] = *windows, base + win + 1 - first
+                else:
+                    entry = torch.arange(state.kv.shape[1] - win - 1, device=device)
+                    seen = torch.where(entry < closed.view(-1, 1), entry + win + 1, -1)
+                    keys = torch.cat([window, seen], dim=1)
+            keys = torch.where(keys < 0, -1, keys + base.view(-1, 1))
+            self._keys[ratio] = keys.int().view(1, batch, 1, -1)
+
+    def has_entries(self, ratio: int) -> bool:
+        """True: whether a query sees an entry of ``ratio`` is up to its ``selectable``."""
+        return True
+
+    def key_indices(self, ratio: int, width: int) -> torch.Tensor:
+        """As ``Step.key_indices``, of a layer whose ``ratio`` gives its ``width``."""
+        return self._keys[ratio]
+
+    def ring(self, ratio: int) -> torch.Tensor:
+        """``[B]`` int64: the KV row each token takes in a layer of ``ratio``."""
+        return self._rings[ratio]
+
+    def settled(self) -> None:
+        """None: every token attends in its window ring slot."""
+        return
+
+    def code_row(self, ratio: int) -> torch.Tensor:
+        """``[B]`` int64: the indexer's row of the window of ``ratio`` each token is in."""
+        return self._code_rows[ratio]
+
+    def entry_row(self, ratio: int) -> torch.Tensor:
+        """``[B]`` int64: the KV row of the window of ``ratio`` each token is in."""
+        return self._entry_rows[ratio]
+
+    def rope(self, table: RoPETable) -> tuple[torch.Tensor, ...]:
+        """As ``Step.rope``, of rows gathered for the step: token ``b`` reads row ``b``."""
+        return *self._ropes[table], self._zero
+
+    def close(self, table: RoPETable, ratio: int, entries: torch.Tensor) -> tuple:
+        """As ``Step.close``, of every token: an entry is unspecified where its token closes no
+        window."""
+        return entries, *self._entry_ropes[table, ratio], self._zero
+
+    def selectable(self, ratio: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """As ``Step.selectable``, each query a batch row, ``[B, 1]``, with a shift of its own."""
+        return self._selectable[ratio]
 
 
 class Compressor:
@@ -226,7 +325,12 @@ class Compressor:
         self.norm: torch.Tensor
 
     def __call__(
-        self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step, state: PoolState
+        self,
+        ops: ModelOps,
+        rope: RoPETable,
+        x: torch.Tensor,
+        step: Step | BatchStep,
+        state: PoolState,
     ) -> torch.Tensor | None:
         """Pool ``x`` (``[S, dim]``) over the rings ``state`` and return the entries ``step``
         closes, ``[1, n, head_dim]``, or None."""
@@ -283,7 +387,12 @@ class Indexer:
         )
 
     def pool(
-        self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step, state: IndexState
+        self,
+        ops: ModelOps,
+        rope: RoPETable,
+        x: torch.Tensor,
+        step: Step | BatchStep,
+        state: IndexState,
     ) -> torch.Tensor | None:
         """Pool ``x`` (``[S, dim]``) into ``state`` and return the queries' head weights,
         ``[S, n_heads]`` bfloat16, or None while no window of ``ratio`` tokens has closed. The
@@ -314,7 +423,7 @@ class Indexer:
         rope: RoPETable,
         q: torch.Tensor,
         weights: torch.Tensor | None,
-        step: Step,
+        step: Step | BatchStep,
         state: IndexState,
     ) -> torch.Tensor:
         """Return ``[1, S, index_topk]`` int32 indices of compressed entries, shifted to their
@@ -337,17 +446,17 @@ class Indexer:
         if not step.decoding:
             width = index_rows(seqlen // self.ratio)
             codes, scales = codes[:, :width], scales[:, :width]
-        first, closed = step.first_entries(), step.closed(self.ratio)
+        first, end, shift = step.selectable(self.ratio)
         logits = ops.index_logits(
             q.view(1, seqlen, self.n_heads, self.head_dim),
             codes.view(1, -1, 1, self.head_dim),
             weights,
             first.view(-1),
-            closed.view(-1),
+            end.view(-1),
             scales.view(1, -1, 1),
         )
         logits = logits.view(*first.shape, -1, 1)
-        return ops.index_topk(logits, first, closed, offset=step.offset).view(1, seqlen, -1)
+        return ops.index_topk(logits, first, end, offset=shift).view(1, seqlen, -1)
 
 
 class Attention:
@@ -398,7 +507,12 @@ class Attention:
         self.attn_sink: torch.Tensor
 
     def __call__(
-        self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step, state: LayerState
+        self,
+        ops: ModelOps,
+        rope: RoPETable,
+        x: torch.Tensor,
+        step: Step | BatchStep,
+        state: LayerState,
     ) -> torch.Tensor:
         """Attend ``x`` (``[S, dim]`` bfloat16) over ``state``, whose slots' rows are one key
         axis, and return ``[S, dim]``."""
@@ -428,7 +542,7 @@ class Attention:
             kv = ops2.norm_rope_quant(kv, self.kv_norm, cos, sin, offset)
             kv = kv.view(1, seqlen, self.head_dim)
             if step.decoding:
-                rows.index_copy_(1, step.ring(), kv)
+                rows.index_copy_(1, step.ring(self.ratio), kv)
         if not one:
             q_low = self.wq_a(ops, xq)
         qr = ops.norm(q_low, self.q_norm)
@@ -509,7 +623,7 @@ class MoE:
         self.shared_w2: FP8Linear
 
     def __call__(
-        self, ops: ModelOps, x: torch.Tensor, input_ids: torch.Tensor, step: Step
+        self, ops: ModelOps, x: torch.Tensor, input_ids: torch.Tensor, step: Step | BatchStep
     ) -> torch.Tensor:
         """Return the MoE output for ``x`` (``[T, dim]`` bfloat16) and its ``[T]`` token ids
         in the call of ``step``."""
@@ -557,7 +671,7 @@ class Block:
         ops: ModelOps,
         h: torch.Tensor | MixedLater,
         input_ids: torch.Tensor,
-        step: Step,
+        step: Step | BatchStep,
         state: LayerState,
     ) -> MixedLater:
         """Advance the streams ``h`` (``[1, S, hc_mult, dim]``) of the tokens ``input_ids``
