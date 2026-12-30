@@ -22,7 +22,7 @@ from tileops._kernels.constants import (
     VECTOR_ACCESS_BYTES,
     WARP_LANES,
 )
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
 from tileops._kernels.norm._config import (
     make_corrected_row_reduce,
     rms_scale,
@@ -204,7 +204,7 @@ def _rms_span(n: int) -> int:
 
 
 @target_cache(maxsize=32)
-def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, round_before_norm):
+def _fused_add_rms_norm_kernel(N, eps, dtype, splits, vec, zero_centered, round_before_norm):
     """Return the factory for one CTA per ``(row, chunk)`` pair.
 
     A CTA reduces a whole row and writes one chunk of it. Nothing is written until the
@@ -227,6 +227,7 @@ def _fused_add_rms_norm_kernel(M, N, eps, dtype, splits, vec, zero_centered, rou
         rest = (N_padded - chunk) // (threads * vec)  # accesses it only reduces
         warps = threads // WARP_LANES
         inv_n = 1.0 / N  # N, not N_padded: a padded column holds zero
+        M = T.dynamic("m", "int64")
 
         # When a row can start off a vector boundary, make adjacent lanes access
         # adjacent elements instead of issuing strided scalar loads and stores.
@@ -431,6 +432,11 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         """
         return [self.default_config]
 
+    @property
+    def autotune_supply_prog(self):
+        # Two rows an SM put blocks on every SM, as a filled launch does, on a small input.
+        return dynamic_extent_supply(2 * self.build_target.sm_count)
+
     def forward(
         self,
         x: torch.Tensor,
@@ -448,20 +454,19 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
         rows = x.reshape(-1, self.N)
         residual = residual.reshape(-1, self.N)
         weight = weight.reshape(self.N)
-        program = self.program(self._compile, rows.shape[0])
+        program = self.program(self._compile, rows.shape[0] == 1)
         return [out.reshape(original_shape) for out in program(rows, residual, weight)]
 
-    def _compile(self, cfg: dict, m: int):
-        """The program for *m* rows."""
+    def _compile(self, cfg: dict, single_row: bool):
+        """The program for one row where *single_row*, else for any row count."""
         # A single row puts several CTAs on it, which wants a different width from the
         # row-per-CTA case and so does not read the configured one.
-        if m == 1:
+        if single_row:
             threads, splits = self._row_schedule(self.N_padded, single_row=True)
         else:
             threads, splits = cfg["threads"], 1
 
         self.kernel = kernel = _fused_add_rms_norm_kernel(
-            m,
             self.N,
             self.eps,
             self.dtype_str,

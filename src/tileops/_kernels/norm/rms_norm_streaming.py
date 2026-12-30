@@ -13,6 +13,7 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.kernel_base import dynamic_extent_supply
 from tileops._kernels.norm._config import block_sum
 from tileops._kernels.norm.call_spec import RMSNormCall
 from tileops._kernels.norm.rms_norm import _RMSNormRowsKernel
@@ -22,7 +23,7 @@ __all__ = ["RMSNormStreamingKernel"]
 
 
 @target_cache(maxsize=32)
-def _rms_norm_streaming_kernel(M, N, eps, dtype, has_weight, ctas):
+def _rms_norm_streaming_kernel(N, eps, dtype, has_weight, index, max_ctas):
     # The widest access that divides the row, so every row starts on one.
     vec = math.gcd(N, VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize)
 
@@ -31,6 +32,8 @@ def _rms_norm_streaming_kernel(M, N, eps, dtype, has_weight, ctas):
         tile = threads * accesses * vec  # elements one pass reads at a time
         tiles = -(-N // tile)
         warps = threads // WARP_LANES
+        M = T.dynamic("m", index)
+        ctas = T.min(M, max_ctas)
 
         def normalize(value, rrms, scale):
             """*value* scaled by the row's reciprocal RMS and, where there is one, the weight."""
@@ -110,11 +113,19 @@ class RMSNormStreamingKernel(_RMSNormRowsKernel):
     def default_config(self) -> dict:
         return {"threads": 512, "accesses": 8}
 
-    def _compile(self, cfg: dict, m: int, has_weight: bool, device_index: int):
-        """The program for *m* rows, with or without a weight, on device *device_index*."""
-        # Two CTAs an SM, each walking its share of the rows.
-        ctas = min(m, 2 * self.build_target.sm_count)
+    @property
+    def autotune_supply_prog(self):
+        # Two rows an SM fill the grid as a filled launch does; a wide row takes fewer, so the
+        # input stays within two shared-memory rows an SM, and at least one row.
+        sm_count, budget = self.build_target.sm_count, self.build_target.smem_budget
+        rows = 2 * sm_count * budget // (self.N * self.dtype.itemsize)
+        return dynamic_extent_supply(max(1, min(2 * sm_count, rows)))
+
+    def _compile(self, cfg: dict, index: str, has_weight: bool, device_index: int):
+        """The program with *index* offsets, with or without a weight, on device
+        *device_index*."""
+        # At most two CTAs an SM, each walking its share of the rows.
         self.kernel = kernel = _rms_norm_streaming_kernel(
-            m, self.N, self.eps, self.dtype_str, has_weight, ctas
+            self.N, self.eps, self.dtype_str, has_weight, index, 2 * self.build_target.sm_count
         )
         return kernel(**cfg)

@@ -26,13 +26,15 @@ _CTAS_PER_SM = 8
 
 
 @target_cache(maxsize=32)
-def _rms_norm_staged_kernel(M, N, eps, dtype, has_weight):
+def _rms_norm_staged_kernel(N, eps, dtype, has_weight, index):
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
     steps = N // (_THREADS * vec)
     warps = _THREADS // WARP_LANES
 
     @tilelang.jit(out_idx=[2])
     def build():
+        M = T.dynamic("m", index)
+
         @T.macro
         def normalize(weight, y, tile, sums, piece, scale, total, tx, row, g, pending):
             """Scale row *g* of the tile once all but *pending* copy groups have landed."""
@@ -113,6 +115,11 @@ class RMSNormStagedKernel(_RMSNormRowsKernel):
     # kernel takes do not fit there, so the shared-memory refusal turns down every call.
     supported_archs: list[int] = [80, 90]
     _builder = staticmethod(_rms_norm_staged_kernel)
+
+    def m_facts(self, cfg: dict, m: int) -> tuple:
+        """int64 offsets at every row count: under the int32 program's grid cap TileLang keeps
+        the guard on each CTA's first row, which costs more than the wider offsets."""
+        return ("int64",)
 
     @classmethod
     def refusal(cls, call: LayerNormCall) -> str | None:
