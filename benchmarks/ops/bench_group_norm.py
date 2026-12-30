@@ -26,9 +26,19 @@ def _bench(case: bench.Case) -> None:
     groups, eps = (case.params["num_groups"], case.params["eps"])
     baseline_fn = case.torch
     n, c, *spatial = x.shape
-    flaggems_fn = flaggems_group_norm(n, c, math.prod(spatial), groups, eps)
+    # flag_gems loads next_power_of_2(C // groups) channels a group and masks them by C.
+    group_size = c // groups
+    flaggems = bench.Implementation(
+        run=flaggems_group_norm(n, c, math.prod(spatial), groups, eps),
+        noncomparable_reason=(
+            "flag_gems group_norm masks by C, not the group's end, so it is wrong when "
+            "C // num_groups is not a power of two"
+            if group_size & (group_size - 1)
+            else None
+        ),
+    )
     implementations = {
-        FLAGGEMS_TAG: flaggems_fn,
+        FLAGGEMS_TAG: flaggems,
         "torch": baseline_fn,
         TORCH_COMPILE_TAG: compiled_reference(baseline_fn),
     }
