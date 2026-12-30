@@ -1012,9 +1012,9 @@ def test_a_written_tensor_sharing_a_byte_with_another_call_tensor_is_rejected_be
 
 def test_a_written_tensor_overlapping_itself_is_rejected_before_the_call():
     """A written input whose elements share an address raises before the implementation
-    runs: an expanded view, and one with more elements than the addresses it spans. A strided
-    view with holes runs, as does one whose strides interleave without sharing an address,
-    and an empty expanded view returns as passed."""
+    runs: an expanded view, one with more elements than the addresses it spans, and one with
+    fewer whose strides meet. A strided view with holes runs, as does one whose strides
+    interleave without sharing an address, and an empty expanded view returns as passed."""
     matrix = {"dtype": "T", "shape": "[A, M]"}
     signature = {
         "forall": {"A": "Dim", "M": "Dim", "T": "DType[float32]"},
@@ -1028,6 +1028,8 @@ def test_a_written_tensor_overlapping_itself_is_rejected_before_the_call():
     for x, other in (
         (torch.zeros(1, 1).expand(2, 2), w),
         (torch.zeros(3).as_strided((2, 2), (1, 1)), w),
+        # 12 elements over 13 addresses: elements (3, 0) and (0, 2) share one.
+        (torch.zeros(13).as_strided((4, 3), (2, 3)), torch.ones(4, 3)),
     ):
         with pytest.raises(ValueError, match="x must not overlap itself in memory"):
             op(x, other)

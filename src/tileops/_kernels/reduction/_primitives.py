@@ -200,8 +200,7 @@ class BlockConfigPlanner:
     ``tune_by_forward`` sweeps.
 
     Args:
-        num_buffers: ``(block_m, tile_n)`` shared buffers alive at once.
-        frag_slots: ``(block_m, tile_n)`` register fragments alive at once.
+        num_buffers: ``(block_m, tile_n)`` shared buffers a tiled kernel holds at once.
         workspace_bytes: Shared memory the tiled kernel allocates besides its tiles.
         split_workspace: Whether ``workspace_bytes`` applies only to a row split over several
             tiles.
@@ -223,7 +222,6 @@ class BlockConfigPlanner:
     elem_bytes: int
     smem_budget: int
     num_buffers: int = 1
-    frag_slots: int = 1
     workspace_bytes: int = 0
     split_workspace: bool = False
 
@@ -233,8 +231,8 @@ class BlockConfigPlanner:
         return self.N_padded * self.elem_bytes
 
     def frag_elems(self, block_m: int, cols: int, threads: int) -> int:
-        """Tile elements one thread holds across every live fragment."""
-        return ceil_div(block_m * cols, threads) * self.frag_slots
+        """Tile elements one thread holds."""
+        return ceil_div(block_m * cols, threads)
 
     def frag_fits(self, block_m: int, cols: int, threads: int) -> bool:
         """Whether a ``(block_m, cols)`` tile stays in registers for this pair."""

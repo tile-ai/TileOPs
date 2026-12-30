@@ -261,7 +261,7 @@ An op without effect declarations reads its inputs and allocates its outputs. Ef
 - An op whose only effect is writing its inputs declares no outputs and returns `None`.
 - An effect is declared only on an input without a scalar member, and never on a tensor sequence.
 - A tensor a call writes, `out` or a written input, shares no byte with another tensor of the call unless it lists that input in `overlaps`. No two of its elements share an address.
-- A call breaking either rule raises before anything runs. Self-overlap that the shape and strides leave undecided is the caller's obligation.
+- A call breaking either rule raises before anything runs.
 - An entry lists an input in `overlaps` only when every implementation finishes reading it before writing the tensor, such as a composite whose earlier stage alone reads it.
 
 ## Workloads

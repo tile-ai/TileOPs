@@ -343,6 +343,7 @@ GroupNormFwdOp:
   - {B: 4, C: 256, L: [28, 28], num_groups: 32, some: [weight, bias], dtype_cases: [{T: float16}, {T: float32}], label: wider-channel-affine}
   - {B: 4, C: 128, L: [30, 30], num_groups: 16, some: [weight, bias], dtype_cases: [{T: float16}], label: tail-spatial-affine}
   - {B: 8, C: 320, L: [64, 64], num_groups: 32, some: [weight, bias], dtype_cases: [{T: float16}, {T: bfloat16}], label: wide-group-affine}
+  - {B: 1, C: 512, L: [64, 64], num_groups: 32, some: [weight, bias], dtype_cases: [{T: bfloat16}], label: split-group-affine}
   roofline:
     # Mean (1), centered variance (3), normalize the centered value (1), and one per present
     # affine tensor.

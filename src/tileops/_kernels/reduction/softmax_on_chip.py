@@ -293,13 +293,15 @@ class SoftmaxOnChipKernel(PlannedSoftmaxKernel):
 
 @target_cache(maxsize=32)
 def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, threads, min_blocks):
-    """Build the softmax or log_softmax of ``(M, N)`` rows, each split across ``cluster`` CTAs in registers.
+    """Build the softmax or log_softmax of ``(M, N)`` rows, each split across ``cluster`` CTAs
+    in registers.
 
     A CTA holds ``N // cluster`` columns, vector ``v * threads + tx`` in thread ``tx``. The
     row's ``(max, sum)`` is found in three folds -- a warp, the CTA's warps, the cluster's
     CTAs -- and each takes the maximum first, so the exponential of a pair is taken once at
     each fold rather than at every step of a pairwise chain. Each element's exponential is
-    taken once, against its warp's maximum, and kept until the output scales it.
+    taken once, against its warp's maximum; softmax keeps it until the output scales it, and
+    log_softmax keeps the element instead.
 
     ``min_blocks`` is the CTAs each SM must keep resident, or 0 for no bound.
     """
@@ -543,7 +545,6 @@ class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
     @classmethod
     def _plan(cls, call: SoftmaxCall) -> tuple | None:
         """``(cluster, threads, min_blocks)`` for *call*'s rows, or ``None``."""
-
         # A widened output writes each 16-byte input vector as two, which runs slower than
         # the split: it moves six bytes an element instead of four.
         if call.out_dtype != call.dtype:

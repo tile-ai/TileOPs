@@ -1178,8 +1178,8 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
     def _tile_estimate(self, total_q: int, block_m: int) -> int:
         """Row tiles this packing is likely to launch, for the split count to be read against.
 
-        At least the larger of the request count and the tiles the packed rows need; exact for a
-        packing of one-token requests.
+        At least the tiles the packed rows need and the requests that can hold a token; exact
+        for a packing of one-token requests.
         """
         rows = total_q * (self.heads // self.heads_kv)
         return max(min(self.batch, total_q), -(-rows // block_m), 1)

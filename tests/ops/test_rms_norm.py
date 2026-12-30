@@ -606,7 +606,7 @@ def test_fused_add_rms_norm_zero_centered_float16() -> None:
     "T, rows, n, centered",
     [
         pytest.param("float16", 4, 1024, False, marks=pytest.mark.smoke, id="fp16-whole-row"),
-        pytest.param("bfloat16", 1, 4095, True, marks=pytest.mark.full, id="bf16-split-centered"),
+        pytest.param("bfloat16", 1, 4095, True, marks=pytest.mark.smoke, id="bf16-split-centered"),
     ],
 )
 def test_fused_add_rms_norm_residual_rounding(T, rows, n, centered) -> None:
