@@ -266,6 +266,7 @@ def splitk_reduce_kernel(
     activation: str = "none",
     has_bias: bool = False,
     out_dtype: str | None = None,
+    slice_rows: int = 0,
 ) -> Callable:
     """Reduce the split-K fp32 workspace into the final output.
 
@@ -275,7 +276,8 @@ def splitk_reduce_kernel(
     *dtype* when it is ``None``.
 
     ``C`` is a parameter, not a JIT-allocated output, so no allocation sits between the
-    mainloop and reduce launches. With ``m=None``, the workspace supplies M at runtime.
+    mainloop and reduce launches. With ``m=None``, the workspace supplies M at runtime,
+    or, for a workspace of *slice_rows* rows a slice, ``C`` does.
 
     Returns:
         JIT factory taking ``(elems_per_cta)``."""
@@ -294,6 +296,7 @@ def splitk_reduce_kernel(
     )
     def _splitk_reduce_func(elems_per_cta: int = 1024) -> Callable:
         rows = T.dynamic("m") if m is None else m
+        w_rows = slice_rows or rows
         # A plain dynamic reduction needs no row/column division to address a slice.
         flat = m is None and not gated and not has_bias
 
@@ -310,7 +313,7 @@ def splitk_reduce_kernel(
             total = rows * out_n
             with T.Kernel(T.ceildiv(total, elems_per_cta), threads=256) as bx:
                 if flat:
-                    flat_w = T.reshape(w, (split_k, 1, rows * n))
+                    flat_w = T.reshape(w, (split_k, 1, w_rows * n))
                     flat_c = T.reshape(c, (1, rows * n))
                 base = bx * elems_per_cta
                 for t in T.Parallel(elems_per_cta):
@@ -330,7 +333,7 @@ def splitk_reduce_kernel(
         return prim_main(
             "_splitk_reduce",
             _splitk_reduce_body,
-            (((split_k, rows, n), accum_dtype),),
+            (((split_k, w_rows, n), accum_dtype),),
             ((rows, out_n), c_dtype),
             ((n,), dtype) if has_bias else None,
         )

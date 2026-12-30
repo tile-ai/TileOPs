@@ -1088,15 +1088,20 @@ def fp8_ws_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) -> 
     - ``block_n``: 128, or 64 where the 128-wide grid does not fill one wave and
       ``m > 8``. Per-tensor, 192 is taken where its whole waves cover fewer columns than
       128's, and 176 replaces 192 where it takes as many waves and pads ``n`` no further.
-    - ring depth: the deepest the budget allows, except block128 with ``m > 8``, whose
-      per-K-step promotion serializes with the next WGMMA: 5 stages with ``block_n`` 64
-      or at most 12 K steps, 3 at 128 K steps or more, else 4.
+    - ring depth: the deepest the budget allows a 128-row tile, which 64-row tiles at
+      ``m <= 64`` keep, except block128 with ``m > 8``, whose per-K-step promotion
+      serializes with the next WGMMA: 5 stages with ``block_n`` 64 or at most 12 K steps, 3
+      at 128 K steps or more, else 4.
     - split-K: only where the sliced grid still fits one wave and every slice keeps at
       least ``FP8_MIN_SLICE_K_TILES`` K steps.
     - one row tile (``m <= 128``): 64 rows and one consumer, with the narrowest
       ``block_n`` of 32, 64 and 128 whose grid fits one wave, where that unsplit grid
       holds at least as many CTAs as the 128-row one with its split. Under block128
       only an unsplit 128-row grid is replaced.
+    - ``max_m``: the largest M the program serves, which fixes its row tiles: 128, 64 for an
+      unsplit program of ``m <= 64``, which takes 64-row tiles and no staged store, or 0 for
+      any M.
+    - ``one_wave``: whether the grid of M fits one wave, which the program then relies on.
     """
     # One consumer warpgroup's rows; the K tile is the block128 scale grid's.
     half_m, block_k = WGMMA_ROWS, QUANT_SCALE_BLOCK
@@ -1153,16 +1158,20 @@ def fp8_ws_config(m: int, n: int, k: int, sm_count: int, block_scaled: bool) -> 
             return {
                 "block_n": narrow_n,
                 "num_stages": min(k_iters, _fp8_ws_stages(half_m, narrow_n)),
-                "group_size_m": 8,
                 "split_k": 1,
                 "block_m": half_m,
+                "max_m": m_tiles * half_m,
+                "one_wave": m_tiles * -(-n // narrow_n) <= sm_count,
             }
+    max_m = 0 if m > 2 * half_m else half_m if m <= half_m and split_k == 1 else 2 * half_m
+    block_m = half_m if max_m == half_m else 2 * half_m
     return {
         "block_n": block_n,
         "num_stages": num_stages,
-        "group_size_m": 8,
         "split_k": split_k,
-        "block_m": 2 * half_m,
+        "block_m": block_m,
+        "max_m": max_m,
+        "one_wave": -(-m // block_m) * -(-n // block_n) <= sm_count,
     }
 
 
