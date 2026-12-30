@@ -191,11 +191,6 @@ class Step:
         first = self.starts + (last + 1 - ratio)
         return entries[:, last : last + 1], table.cos, table.sin, first
 
-    def selectable(self, ratio: int) -> tuple[torch.Tensor, torch.Tensor, int]:
-        """The first and the end, ``[1, S]``, of the entries of ``ratio`` each query may select,
-        and what takes an entry to its key."""
-        return self.first_entries(), self.closed(ratio), self.offset
-
     def moved_to(self, start_pos: int) -> Step:
         """This decode step at ``start_pos``: its tensors rewritten in place."""
         self.starts.fill_(start_pos)
@@ -342,17 +337,17 @@ class Indexer:
         if not step.decoding:
             width = index_rows(seqlen // self.ratio)
             codes, scales = codes[:, :width], scales[:, :width]
-        first, end, shift = step.selectable(self.ratio)
+        first, closed = step.first_entries(), step.closed(self.ratio)
         logits = ops.index_logits(
             q.view(1, seqlen, self.n_heads, self.head_dim),
             codes.view(1, -1, 1, self.head_dim),
             weights,
             first.view(-1),
-            end.view(-1),
+            closed.view(-1),
             scales.view(1, -1, 1),
         )
         logits = logits.view(*first.shape, -1, 1)
-        return ops.index_topk(logits, first, end, offset=shift).view(1, seqlen, -1)
+        return ops.index_topk(logits, first, closed, offset=step.offset).view(1, seqlen, -1)
 
 
 class Attention:
