@@ -100,7 +100,6 @@ class ReduceKernelBase(Kernel):
             call.dtype.itemsize,
             call.smem_budget,
             num_buffers=slots,
-            frag_slots=slots,
             workspace_bytes=0 if slots == 2 else tiled_workspace_bytes,
             split_workspace=True,
         )

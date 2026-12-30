@@ -931,15 +931,24 @@ def test_causal_conv1d_update_pitched_history(drafts: bool, layout: str, padding
 
 
 @pytest.mark.smoke
-def test_causal_conv1d_update_single_strided_slot() -> None:
-    """Unsqueezing transposed history gives a slot stride smaller than its extent."""
-    x = torch.randn(1, 256, device=run_device(), dtype=torch.bfloat16)
+@pytest.mark.parametrize("batch, drafts", [(1, False), (4, False), (4, True)])
+def test_causal_conv1d_update_history_first_pool(batch: int, drafts: bool) -> None:
+    """A pool stored history first has a slot stride smaller than a slot's extent."""
+    tokens, length = (2, 5) if drafts else (1, 3)
+    x = torch.randn(batch * tokens, 256, device=run_device(), dtype=torch.bfloat16)
     w = torch.randn(256, 4, device=x.device, dtype=x.dtype)
-    state = torch.randn(3, 256, device=x.device, dtype=x.dtype).t().unsqueeze(0)
+    state = torch.randn(length, batch, 256, device=x.device, dtype=x.dtype).permute(1, 2, 0)
     ref = state.contiguous()
-    op = CausalConv1dUpdateFwdOp()
-    expected = op(x, w, ref)
-    actual = op(x, w, state)
+    kw = {}
+    if drafts:
+        kw = {
+            "conv_state_indices": torch.tensor([2, 0, 3, 1], device=x.device, dtype=torch.int32),
+            "num_accepted_tokens": torch.tensor([2, 1, 2, 1], device=x.device, dtype=torch.int32),
+            "query_start_loc": torch.arange(0, 9, 2, device=x.device, dtype=torch.int32),
+        }
+    op = CausalConv1dUpdateFwdOp(max_query_len=2 if drafts else -1)
+    expected = op(x, w, ref, **kw)
+    actual = op(x, w, state, **kw)
     assert torch.equal(actual, expected)
     assert torch.equal(state, ref)
 
@@ -948,15 +957,8 @@ def test_causal_conv1d_update_single_strided_slot() -> None:
 @pytest.mark.parametrize(
     "strides, message",
     [
-        # The generic write check catches the dense overlap. With pitched columns,
-        # slot 0's last column still aliases slot 1's first, but only the in-tree body detects it.
-        pytest.param((512, 1, 256), "conv_state must not overlap", id="dense-overlap"),
-        pytest.param(
-            (1024, 1, 512),
-            "disjoint slots",
-            marks=pytest.mark.in_tree_kernels,
-            id="overlapping-slots",
-        ),
+        # Slot 0's last column is slot 1's first.
+        pytest.param((1024, 1, 512), "conv_state must not overlap itself", id="overlapping-slots"),
         pytest.param(
             (1536, 2, 512),
             "dense channels or history",

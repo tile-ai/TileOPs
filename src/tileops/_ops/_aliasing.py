@@ -39,20 +39,35 @@ def _element_span(t: torch.Tensor) -> int:
 def overlaps_itself(t: torch.Tensor) -> bool:
     """Whether two elements of *t*, which holds one, share an address.
 
-    torch decides most layouts. One it cannot is disjoint when, its dimensions of more than
-    one element ordered by stride, each stride passes the farthest element the smaller ones
-    reach, and overlaps when it holds more elements than the addresses it spans; any other
-    is the caller's obligation, since deciding it reads every offset.
+    torch decides most layouts. Another overlaps when it holds more elements than the
+    addresses it spans, or when two of its elements lie no distance apart.
     """
     overlap = torch._debug_has_internal_overlap(t)
     if overlap != 2:
         return overlap == 1
-    reach = 0
-    for stride, size in sorted((s, n) for n, s in zip(t.shape, t.stride(), strict=True) if n > 1):
-        if stride <= reach:
-            return t.numel() > _element_span(t)
-        reach += (size - 1) * stride
-    return False
+    if t.numel() > _element_span(t):
+        return True
+    dims = sorted(((s, n) for n, s in zip(t.shape, t.stride(), strict=True) if n > 1), reverse=True)
+    return _steps_cancel(dims, 0, False)
+
+
+def _steps_cancel(dims: list[tuple[int, int]], gap: int, moved: bool) -> bool:
+    """Whether steps along *dims*, ``(stride, elements)`` from the widest stride down, bring
+    *gap* to zero; *moved* is whether a step was taken already, one being needed.
+
+    Only the steps the narrower dimensions can still undo are tried, so a layout whose strides
+    each pass the reach of the narrower dimensions takes one try a dimension.
+    """
+    if not dims:
+        return moved and gap == 0
+    (stride, size), *inner = dims
+    reach = sum((n - 1) * s for s, n in inner)
+    # Opposite steps cancel alike, so the first one taken is forward.
+    first = max(-((reach + gap) // stride), 1 - size if moved else 0)
+    last = min((reach - gap) // stride, size - 1)
+    return any(
+        _steps_cancel(inner, gap + i * stride, moved or i > 0) for i in range(first, last + 1)
+    )
 
 
 def _byte_layout(t: torch.Tensor) -> tuple:

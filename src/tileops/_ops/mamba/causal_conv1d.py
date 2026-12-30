@@ -254,15 +254,11 @@ class CausalConv1dUpdateFwdOp(Op):
         strides = None
         if not conv_state.is_contiguous():
             slot, channel, history = conv_state.stride()
-            extent = (dim - 1) * channel + (length - 1) * history + 1
             # A singleton slot has no neighbor, so its leading stride is arbitrary.
             if conv_state.size(0) == 1:
-                slot = extent
-            if (
-                not ((history == 1 and channel >= length) or (channel == 1 and history >= dim))
-                or slot < extent
-            ):
-                raise ValueError("conv_state requires disjoint slots and dense channels or history")
+                slot = (dim - 1) * channel + (length - 1) * history + 1
+            if not ((history == 1 and channel >= length) or (channel == 1 and history >= dim)):
+                raise ValueError("conv_state requires dense channels or history")
             strides = (slot, channel, history)
         x_stride = x.stride(0) if x.size(0) > 1 else dim
         if x.stride(1) != 1 or x_stride < dim:

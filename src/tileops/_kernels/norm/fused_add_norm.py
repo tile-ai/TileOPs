@@ -14,7 +14,6 @@ import operator
 import tilelang
 import tilelang.language as T
 import torch
-import torch.nn.functional as F
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import (
@@ -41,18 +40,6 @@ from tileops._kernels.tiling import ALIGNMENT, align_up
 from tileops._kernels.warp_reduce import warp_reduce
 
 __all__ = ["FusedAddLayerNormKernel", "FusedAddRMSNormKernel"]
-
-
-def _run_padded(program, n: int, n_padded: int, shape, *operands) -> list[torch.Tensor]:
-    """*program*'s outputs on *operands* padded from *n* to *n_padded* trailing elements, cut
-    back to *n* and shaped *shape*."""
-    pad = n_padded - n
-    if pad:
-        operands = [F.pad(t, (0, pad)) for t in operands]
-    outputs = program(*operands)
-    if pad:
-        outputs = [out[:, :n] for out in outputs]
-    return [out.reshape(shape) for out in outputs]
 
 
 @target_cache(maxsize=32)
