@@ -35,6 +35,9 @@ from tileops._kernels.kernel_base import Entry, Kernel
 
 __all__ = ["GQAPagedFwdKernel"]
 
+# Registers a consumer thread of the SM90 split scan takes.
+CONSUMER_REGISTERS = 240
+
 
 def _softmax_scale(sm_scale: float, softcap: float) -> float:
     """The exp2 factor the softmax applies to a score. A softcap or a nonpositive scale is
@@ -681,7 +684,7 @@ def _gqa_paged_varlen_kernel(
                 # TileLang's default split, stated: it takes the producer's stored chunk bounds
                 # for a SIMT copy and would leave the registers even.
                 T.annotate_producer_reg_dealloc(24)
-                T.annotate_consumer_reg_alloc(240)
+                T.annotate_consumer_reg_alloc(CONSUMER_REGISTERS)
                 scan(
                     Q,
                     K,
@@ -863,8 +866,8 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
 
     @staticmethod
     def _converts_wide_tiles(cache_dtype: torch.dtype | None, dim: int) -> bool:
-        """Whether the consumers convert FP8 key tiles wider than 128 channels; such a tile
-        needs two warpgroups (one would hold a 256-register accumulator)."""
+        """Whether the consumers convert FP8 key tiles wider than 128 channels; before SM90
+        such a tile needs two warpgroups (one would hold a 256-register accumulator)."""
         return cache_dtype == torch.float8_e4m3fn and dim > 128
 
     @classmethod
@@ -1041,21 +1044,23 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
                 "num_stages": 3,
                 "threads": 2 * WARPGROUP_THREADS,
             }
-        elif wide and self._converts_wide_tiles(self.cache_dtype, self.dim):
-            tile = {
-                "block_M": 2 * WGMMA_ROWS,
-                "block_N": block_n,
-                "num_stages": 2,
-                "threads": 2 * WARPGROUP_THREADS,
-            }
         elif wide:
-            # A key tile of a whole WGMMA's rows leaves the second warpgroup only padding, and
-            # one warpgroup over the wide query tile also refuses the producer.
+            # One warpgroup over the wide query tile holds the fp32 score tile, its 16-bit
+            # copy and the fp32 output accumulator. On SM90, once they fill a consumer
+            # thread's registers they spill, and a second warpgroup halves them; where they
+            # fit, one warpgroup runs faster.
+            block_m = 2 * WGMMA_ROWS
+            row_bytes = block_n * (4 + self.dtype.itemsize) + 4 * self.dim
+            registers = block_m * row_bytes // (4 * WARPGROUP_THREADS)
+            if self.build_target.arch >= 90:
+                split = registers >= CONSUMER_REGISTERS
+            else:
+                split = self._converts_wide_tiles(self.cache_dtype, self.dim)
             tile = {
-                "block_M": 2 * WGMMA_ROWS,
+                "block_M": block_m,
                 "block_N": block_n,
                 "num_stages": 2,
-                "threads": WARPGROUP_THREADS,
+                "threads": (2 if split else 1) * WARPGROUP_THREADS,
             }
         else:
             tile = {
