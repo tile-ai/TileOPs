@@ -11,7 +11,7 @@ import torch
 from tileops.models._causal_lm import CausalLM
 from tileops.models.deepseek_v4_flash.cache import LayerState, RequestCache
 from tileops.models.deepseek_v4_flash.config import DeepseekV4FlashConfig
-from tileops.models.deepseek_v4_flash.layers import BatchStep, Block, MTPBlock, Step
+from tileops.models.deepseek_v4_flash.layers import BatchStep, Block, ChunkStep, MTPBlock, Step
 from tileops.models.deepseek_v4_flash.loader import load_weights
 from tileops.models.deepseek_v4_flash.ops import ModelOps, RoPETable
 
@@ -32,7 +32,7 @@ class DeepseekV4FlashForCausalLM(CausalLM):
     later draft those of a decode step.
 
     The model runs its request in the one slot of its own :class:`RequestCache`.
-    :meth:`decode_batch` runs the requests of a cache the caller holds.
+    :meth:`prefill_batch` and :meth:`decode_batch` run the requests of a cache the caller holds.
     """
 
     _config_type = DeepseekV4FlashConfig
@@ -109,6 +109,65 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         return self._ops.hc_post(*h)
 
     @torch.inference_mode()
+    def prefill_batch(
+        self,
+        ids: Sequence[torch.Tensor],
+        positions: Sequence[int],
+        slots: Sequence[int],
+        cache: RequestCache,
+    ) -> torch.Tensor:
+        """Run the next chunk of each of ``B`` requests, one after the other; return the float32
+        logits of each chunk's last token, ``[B, vocab_size]``.
+
+        ``ids[b]`` (``[S_b]``) are the tokens from ``positions[b]`` on of the request in slot
+        ``slots[b]`` of ``cache``; the position is the number of the request's tokens already run,
+        0 for a new one. However a prompt splits into chunks, :meth:`decode_batch` continues after
+        it. The state of every other request stays as it is. Raises ``ValueError``, before any
+        state changes, on an empty chunk, any other position, tokens past the end of ``cache``,
+        and a slot or cache :meth:`decode_batch` refuses. A request whose chunk raises while it
+        runs is left at position 0."""
+        self._check_requests([t.numel() for t in ids], positions, slots, cache)
+        logits = []
+        with torch.accelerator.device_index(self.device.index):
+            for tokens, start, slot in zip(ids, positions, slots, strict=True):
+                cache.passed[slot] = 0
+                step = ChunkStep.build(self.config, start, tokens.numel(), self.device)
+                row = tokens.to(self.device).view(1, -1)
+                logits.append(self._logits(self._decode(row, step, cache.states(slot))))
+                cache.passed[slot] = start + tokens.numel()
+        return torch.cat(logits)
+
+    def _check_requests(
+        self,
+        lengths: Sequence[int],
+        positions: Sequence[int],
+        slots: Sequence[int],
+        cache: RequestCache,
+    ) -> None:
+        """Raise ``ValueError`` unless the requests in ``slots`` of ``cache`` continue at
+        ``positions`` with ``lengths`` tokens, one or more, and the model can run ``cache``."""
+        limit = cache.max_seq_len
+        if not lengths or not all(lengths) or not len(lengths) == len(positions) == len(slots):
+            raise ValueError(
+                f"a call takes tokens, a position and a slot of each request, got {lengths} "
+                f"tokens, positions {list(positions)} and slots {list(slots)}"
+            )
+        cache.check(slots)
+        if cache.config != self.config:
+            raise ValueError("the cache was built from another config than the model")
+        if limit > self.max_seq_len or any(limit % r for r in self._ratios):
+            raise ValueError(
+                f"the cache holds {limit} tokens a request, must be at most {self.max_seq_len} "
+                f"and a multiple of each of {self._ratios}"
+            )
+        passed = [cache.passed[slot] for slot in slots]
+        if passed != list(positions):
+            raise ValueError(f"the requests continue at positions {passed}, got {list(positions)}")
+        end = max(p + n for p, n in zip(positions, lengths, strict=True))
+        if end > limit:
+            raise ValueError(f"position {end} exceeds the cache's {limit}")
+
+    @torch.inference_mode()
     def decode_batch(
         self,
         ids: torch.Tensor,
@@ -127,25 +186,12 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         requests over a cache captures a graph that later ones replay; the graphs of a cache share a
         memory pool and a logits buffer that are freed with it. Raises ``ValueError``, before any
         state changes, on no request, ``ids``, ``positions`` and ``slots`` of different lengths, a
-        slot given twice or holding no request, a position outside ``cache``, and a cache of another
-        config, longer than the model or whose ``max_seq_len`` is not a multiple of every
-        compression ratio. A step that raises while it runs can be run again."""
-        size, limit = len(positions), cache.max_seq_len
-        if not size or ids.shape != (size,) or len(slots) != size:
-            raise ValueError(
-                f"decode_batch takes a token, a position and a slot a request, got ids of shape "
-                f"{tuple(ids.shape)}, {size} positions and {len(slots)} slots"
-            )
-        cache.check(slots)
-        if cache.config != self.config:
-            raise ValueError("the cache was built from another config than the model")
-        if limit > self.max_seq_len or any(limit % r for r in self._ratios):
-            raise ValueError(
-                f"the cache holds {limit} tokens a request, must be at most {self.max_seq_len} "
-                f"and a multiple of each of {self._ratios}"
-            )
-        if not all(0 <= p < limit for p in positions):
-            raise ValueError(f"positions must be in [0, {limit}), got {list(positions)}")
+        slot given twice or holding no request, a position other than the number of the request's
+        tokens already run or outside ``cache``, and a cache of another config, longer than the
+        model or whose ``max_seq_len`` is not a multiple of every compression ratio. A step that
+        raises while it runs can be run again."""
+        size = ids.numel()
+        self._check_requests([1] * size, positions, slots, cache)
         by_slot = sorted(range(size), key=slots.__getitem__)
         rows = [[positions[b] for b in by_slot], [slots[b] for b in by_slot], by_slot]
         call = torch.cat([ids.to(self.device).view(1, -1), torch.tensor(rows, device=self.device)])
@@ -155,18 +201,20 @@ class DeepseekV4FlashForCausalLM(CausalLM):
                 graph, held, out = graphs[size]
                 held.copy_(call)
                 graph.replay()
-                return out[:size].clone()
-            logits = self._run_batch(call, cache)
-            if self.cuda_graph and self.device.type == "cuda":
-                graph, pool = torch.cuda.CUDAGraph(), None
-                if graphs:
-                    other, _, out = next(iter(graphs.values()))
-                    pool = other.pool()
-                else:
-                    out = logits.new_empty(cache.slots, logits.shape[1])
-                with torch.cuda.graph(graph, pool=pool, stream=self._batch_stream):
-                    out[:size].copy_(self._run_batch(call, cache))
-                graphs[size] = graph, call, out
+                logits = out[:size].clone()
+            else:
+                logits = self._run_batch(call, cache)
+                if self.cuda_graph and self.device.type == "cuda":
+                    graph, pool = torch.cuda.CUDAGraph(), None
+                    if graphs:
+                        other, _, out = next(iter(graphs.values()))
+                        pool = other.pool()
+                    else:
+                        out = logits.new_empty(cache.slots, logits.shape[1])
+                    with torch.cuda.graph(graph, pool=pool, stream=self._batch_stream):
+                        out[:size].copy_(self._run_batch(call, cache))
+                    graphs[size] = graph, call, out
+        cache.passed.update((slot, p + 1) for slot, p in zip(slots, positions, strict=True))
         return logits
 
     def _run_batch(self, call: torch.Tensor, cache: RequestCache) -> torch.Tensor:
