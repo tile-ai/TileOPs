@@ -44,4 +44,4 @@ jobs:
           python -m pip install --no-deps dist/*.whl
 
       - name: Test the plugin
-        run: python -m pytest -q integrations/${{ matrix.engine }}/tests
+        run: python -m pytest -q integrations/${{ matrix.engine }}/tests -m "not cuda_only"

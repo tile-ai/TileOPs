@@ -456,6 +456,17 @@ jobs:
         # isolation is provided by the `fork` runner pool's overlay cache, not the workflow.
         run: bash scripts/ci/install_tileops.sh
 
+      - name: Run vLLM plugin CUDA tests
+        if: needs.security-policy.outputs.scope == 'full-smoke'
+        run: |
+          # Fail before pytest can skip the CUDA tests on a misconfigured runner.
+          python3 -c 'import torch; torch.cuda.init()'
+          # Keep the plugin's entry point out of the rest of GPU smoke.
+          plugin_dir=$(mktemp -d "$RUNNER_TEMP/tileops-vllm.XXXXXX")
+          python3 -m pip install --no-deps --no-build-isolation --target "$plugin_dir" ./integrations/vllm
+          export PYTHONPATH="$plugin_dir${PYTHONPATH:+:$PYTHONPATH}"
+          python3 -m pytest -v integrations/vllm/tests -m cuda_only --timeout=600 --timeout-method=thread
+
       - name: Run tests
         env:
           EVENT_NAME: ${{ github.event_name }}
