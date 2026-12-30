@@ -2450,6 +2450,33 @@ def test_gqa_paged_fp8_tile_scan(
     assert (kernel.config["threads"] == 256) == (workload.dim > 128), kernel.config
 
 
+@pytest.mark.sm90
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize(
+    ("q_len", "cache_len", "split"),
+    [
+        pytest.param(22, 22, False, marks=pytest.mark.smoke, id="unsplit"),
+        pytest.param(200, 1200, True, marks=pytest.mark.full, id="split"),
+    ],
+)
+def test_gqa_paged_wide_tile_takes_two_warpgroups_where_one_spills(
+    q_len: int, cache_len: int, split: bool
+) -> None:
+    """Dimension 256 over the 128-row query tile overflows one warpgroup's registers on
+    SM90, so the default tile takes two, in the unsplit and the split scan."""
+
+    workload = _paged([q_len], [cache_len], 64, torch.bfloat16, heads=24, heads_kv=4, dim=256)
+    op = GQAPagedFwdOp(is_causal=True)
+    inputs = _poisoned_inputs(workload)
+    check(workload, op, *inputs)
+    kernel = _kernel(op, inputs)
+    assert isinstance(kernel, GQAPagedFwdKernel)
+    config = kernel.config
+    assert (config["block_M"], config["threads"]) == (128, 256), config
+    tiles = kernel._tile_estimate(q_len, config["block_M"])
+    assert (kernel._splits_for(tiles, config) > 1) == split
+
+
 @pytest.mark.smoke
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
