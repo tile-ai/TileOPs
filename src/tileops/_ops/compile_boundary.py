@@ -191,6 +191,7 @@ class _CompileBoundary:
 
     A branch is the set of inputs a call writes, whether it passes `out`, and the outputs it
     emits; its operator's schema, written arguments and fake follow from the signature there.
+    A composite method may also need a checked shared destination before its first write.
     """
 
     # Where one output of `forward` comes from on a branch: `_branch` records it, `call` reads it.
@@ -230,11 +231,43 @@ class _CompileBoundary:
                 self._register(f"{stem}{suffix}", *effect), *effect
             )
             registered.append(f"{stem}{suffix}")
+        if hasattr(cls, "preflight_output"):
+            registered.append(f"{stem}_checked_output")
+            cls.checked_output = self._checked_output(registered[-1])
         cls.compile_op_names = tuple(registered)
         # Where each presence-keyed axis sits among the operator's tensor arguments: its
         # index in the signature's inputs, or None for `out`.
         order = list(plan.sig.inputs)
         self.presence = tuple(order.index(a) if a in order else None for a in plan.tensor_axes)
+
+    @staticmethod
+    def _checked_output(name: str):
+        """Keep a composite's dispatch checks on the producer of its shared destination.
+
+        Both launches consume views of this tensor. A separate check returning nothing
+        could be dropped or moved past a state update by the compiler.
+        """
+
+        @torch.library.custom_op(name, mutates_args=())
+        def allocate(
+            like: torch.Tensor, shape: list[int], inputs: list[torch.Tensor | None], key: str
+        ) -> torch.Tensor:
+            out = like.new_empty(shape)
+            get_instance(key).preflight_output(out, *inputs)
+            return out
+
+        @allocate.register_fake
+        def fake(like, shape, inputs, key):
+            return like.new_empty(shape)
+
+        def checked_output(op, like, shape, *inputs):
+            if not _eager_state_plain() or type(like) is not torch.Tensor or like.is_meta:
+                return allocate(like, list(shape), list(inputs), op._instance_key)
+            out = like.new_empty(shape)
+            op.preflight_output(out, *inputs)
+            return out
+
+        return checked_output
 
     def _schema(self, written: frozenset, out: bool, emitted: frozenset) -> str:
         """The operator's schema: every input positional in signature order, a `kw_only` one

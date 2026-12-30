@@ -109,6 +109,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         # A pool is read and written through each sequence's slot, which every pass that
         # touches a state is built for.
         self.pooled = call.pooled
+        self.slot_stride = call.slot_stride
 
     @staticmethod
     @target_cache(maxsize=32)
@@ -285,6 +286,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         initial_state: torch.Tensor | None,
         split: tuple[torch.Tensor, ...],
         state_indices: torch.Tensor | None = None,
+        history: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """The state each partition starts from, and the offsets the recurrence walks."""
         _, _, warmup_program, states_program, correct_program, _ = programs
@@ -321,6 +323,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             seq_map_r2c=seq_map_r2c_t,
             state_v_first=self.state_v_first,
             state_indices=state_indices,
+            history=history,
         )
         return cp_h0, cp_cu_seqlens_t, seq_map_c2r_t, raw_cu_seqlens
 
@@ -334,6 +337,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         uniform: int,
         partitions: int,
         strides: tuple,
+        masked: bool = False,
     ) -> tuple:
         """The programs one launch runs, ``None`` for a pass it skips: the gate cumsum, the
         one-kernel prefill or the block solve, the warmup, partition and correction passes,
@@ -365,6 +369,8 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 state_dtype is not None,
                 state_v_first=self.state_v_first,
                 pooled=self.pooled,
+                slot_stride=self.slot_stride,
+                masked=masked,
                 strides=(q_stride, k_stride, v_stride, None),
                 products=True,
             )
@@ -408,6 +414,8 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 beta_sigmoid=self.beta_sigmoid,
                 allow_neg_eigval=self.allow_neg_eigval,
                 pooled=self.pooled,
+                slot_stride=self.slot_stride,
+                masked=masked,
                 l2norm=self.l2norm,
                 strides=(q_stride, k_stride, v_stride, beta_stride),
             )
@@ -478,6 +486,8 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                     state_dtype is not None,
                     self.state_v_first,
                     pooled=self.pooled,
+                    slot_stride=self.slot_stride,
+                    masked=masked,
                 )
             )
         forward = fused_gdr_fwd_program(
@@ -497,6 +507,8 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             beta_sigmoid=self.beta_sigmoid,
             allow_neg_eigval=self.allow_neg_eigval,
             pooled=self.pooled,
+            slot_stride=self.slot_stride,
+            masked=masked,
             sm_count=self.build_target.sm_count,
             q_stride=q_stride,
             k_stride=k_stride,
@@ -526,6 +538,8 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         dt_bias: torch.Tensor | None = None,
         state_indices: torch.Tensor | None = None,
         num_accepted_tokens: torch.Tensor | None = None,
+        out: torch.Tensor | None = None,
+        has_initial_state: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         del num_accepted_tokens
         self._require_devices(q=q, k=k, v=v, g=g, beta=beta)
@@ -535,6 +549,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             token_rows(tensor.reshape(1, batch * seq_len, *tensor.shape[2:]))
             for tensor in (q, k, v, g, beta)
         )
+        destination = None if out is None else out.view_as(v)
         lengths = host_lengths(batch, seq_len, cu_seqlens, cu_seqlens_cpu)
         if cu_seqlens is None:
             # An equal-length call is a packed call whose offsets step by the row length:
@@ -576,6 +591,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             uniform,
             0 if split is None else split[1].shape[0] - 1,
             tuple(token_stride(tensor) for tensor in (q, k, v, g, beta)),
+            has_initial_state is not None,
         )
         cumsum, solve_program = programs[:2]
         if solve == "products":
@@ -589,10 +605,14 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 cu_seqlens,
                 initial_state=initial_state,
                 state_indices=state_indices,
+                history=has_initial_state,
+                out=destination,
                 products=programs[-1],
                 gate_parameters=(A_log, dt_bias) if self.gate_in_kernel else (),
             )
-            return o.reshape(batch, seq_len, value_heads, dim_v), final_state
+            return (
+                out if out is not None else o.view(batch, seq_len, value_heads, dim_v)
+            ), final_state
         g = cumsum(g, cu_seqlens, A_log, dt_bias) if self.gate_in_kernel else cumsum(g, cu_seqlens)
         if solve == "fused":
             o, final_state = fused_gdr_prefill(
@@ -605,8 +625,12 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 cu_seqlens,
                 initial_state=initial_state,
                 state_indices=state_indices,
+                history=has_initial_state,
+                out=destination,
             )
-            return o.reshape(batch, seq_len, value_heads, dim_v), final_state
+            return (
+                out if out is not None else o.view(batch, seq_len, value_heads, dim_v)
+            ), final_state
         if solve == "warpgroup":
             inverse = prefill_solve_warpgroup(solve_program, k, beta)
             k_rnorm = None
@@ -623,7 +647,17 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             )
         else:
             initial, offsets, cp_seq_map, raw_offsets = self._partitioned_initial_state(
-                programs, k, v, inverse, g, beta, k_rnorm, initial_state, split, state_indices
+                programs,
+                k,
+                v,
+                inverse,
+                g,
+                beta,
+                k_rnorm,
+                initial_state,
+                split,
+                state_indices,
+                has_initial_state,
             )
         o, final_state = fused_gdr_fwd(
             programs[-1],
@@ -640,6 +674,8 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             state_v_first=self.state_v_first,
             k_rnorm=k_rnorm,
             state_indices=state_indices,
+            history=has_initial_state,
             pool=initial_state if self.pooled else None,
+            out=destination,
         )
-        return o.reshape(batch, seq_len, value_heads, dim_v), final_state
+        return (out if out is not None else o.view(batch, seq_len, value_heads, dim_v)), final_state

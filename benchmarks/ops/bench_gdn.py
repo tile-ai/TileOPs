@@ -39,7 +39,7 @@ def _draft_verification(case) -> dict:
     transformed, and pack sequences of one length, the form FlashInfer takes.
     """
     params = case.params
-    q, k, v, g, beta, pool, cu, _cu_cpu, _a_log, _dt_bias, slots, accepted = case.inputs
+    q, k, v, g, beta, pool, cu, _cu_cpu, _a_log, _dt_bias, slots, accepted = case.inputs[:12]
     implementations = {"torch-ref": case.torch}
     if cu is None:
         # Packed offsets drive the reference's loop over tokens, which compiles to no one graph.
@@ -256,7 +256,7 @@ def test_gdn_fwd_bench(case) -> None:
                     "the workload's log decay and step size rounds both"
                 ),
             )
-    slots, accepted = inputs[10:12]
+    slots, accepted, history = inputs[10:13]
     if accepted is not None:
         implementations = _draft_verification(case)
     elif slots is not None:
@@ -268,8 +268,11 @@ def test_gdn_fwd_bench(case) -> None:
                 implementation = bench.Implementation(run=implementation)
             run = implementation.run
 
-            def call(q, k, v, g, beta, pool, cu, cu_cpu, a_log, dt_bias, slots, _accepted):
-                o, final = run(q, k, v, g, beta, pool[slots], cu, cu_cpu, a_log, dt_bias)
+            def call(q, k, v, g, beta, pool, cu, cu_cpu, a_log, dt_bias, slots, _accepted, history):
+                state = pool[slots]
+                if history is not None:
+                    state.masked_fill_(~history[:, None, None, None], 0)
+                o, final = run(q, k, v, g, beta, state, cu, cu_cpu, a_log, dt_bias)
                 pool[slots] = final
                 return o, pool
 
@@ -325,6 +328,9 @@ def test_gdn_fwd_bench(case) -> None:
                 )
 
                 def run():
+                    state = lines[line_of]
+                    if history is not None:
+                        state.masked_fill_(~history[:, None, None, None], 0)
                     o, final = chunk(
                         q,
                         k,
@@ -332,7 +338,7 @@ def test_gdn_fwd_bench(case) -> None:
                         g,
                         beta,
                         scale=scale,
-                        initial_state=lines[line_of],
+                        initial_state=state,
                         output_final_state=True,
                         cu_seqlens=cu,
                         use_qk_l2norm_in_kernel=l2norm,

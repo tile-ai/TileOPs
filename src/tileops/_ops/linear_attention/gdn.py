@@ -111,8 +111,10 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
         A_log: torch.Tensor | None = None,
         dt_bias: torch.Tensor | None = None,
         *,
+        out: torch.Tensor | None = None,
         state_indices: torch.Tensor | None = None,
         num_accepted_tokens: torch.Tensor | None = None,
+        has_initial_state: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run prefill or decode and return ``(o, final_state)``.
 
@@ -140,9 +142,11 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
                 ``use_gate_in_kernel``.
             dt_bias: ``float32`` gate bias, $[\\mathit{HV}]$. Required under
                 ``use_gate_in_kernel``.
+            out: Optional contiguous output buffer matching the shape and dtype of ``v``.
+                Must not overlap any input. Returned as the first result.
             state_indices: ``int32`` slots of a state pool, or ``None``. With it,
                 ``initial_state`` is the pool, $[P \\times \\mathit{HV} \\times \\ldots]$, updated in
-                place. Single-step decode can access packed slots separated by padding
+                place. Single-step decode and SM90 prefill access padded slots
                 directly when the slot stride is a multiple of 16 bytes.
                 $[N]$ gives the slot each sequence starts from and ends in; with
                 ``num_accepted_tokens``, $[N \\times L]$, slot ``t`` taking the state after
@@ -151,6 +155,8 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
                 slots.
             num_accepted_tokens: ``int32`` $[N]$, or ``None``: sequence ``n`` starts from its
                 slot ``num_accepted_tokens[n] - 1``.
+            has_initial_state: Optional boolean mask $[N]$ for pooled prefill. False starts
+                from zero and still writes the sequence's final state to its slot.
 
         Returns:
             ``(o, final_state)``. ``o`` is the output,
@@ -159,18 +165,6 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
             ``initial_state`` takes, or the pool itself with ``state_indices``.
             $N = B$ unless ``cu_seqlens`` is given.
         """
-        pitch = 0
-        if (
-            state_indices is not None
-            and initial_state is not None
-            and q.shape[1] == 1
-            and cu_seqlens is None
-            and num_accepted_tokens is None
-            and not initial_state.is_contiguous()
-            and initial_state[0].is_contiguous()
-            and initial_state.stride(0) * initial_state.element_size() % VECTOR_ACCESS_BYTES == 0
-        ):
-            pitch = initial_state.stride(0)
         return self._run(
             q,
             k,
@@ -184,8 +178,137 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
             dt_bias,
             state_indices,
             num_accepted_tokens,
-            slot_stride=pitch,
+            slot_stride=self._slot_stride(initial_state, state_indices, num_accepted_tokens),
+            has_initial_state=has_initial_state,
+            out=out,
         )
+
+    @staticmethod
+    def _slot_stride(initial_state, state_indices, num_accepted_tokens):
+        pitch = 0
+        if (
+            state_indices is not None
+            and initial_state is not None
+            and num_accepted_tokens is None
+            and not initial_state.is_contiguous()
+            and initial_state.stride(0) * initial_state.element_size() % VECTOR_ACCESS_BYTES == 0
+        ):
+            slot = initial_state[0]
+            if slot.is_contiguous() and initial_state.stride(0) >= slot.numel():
+                pitch = initial_state.stride(0)
+        return pitch
+
+    def _select_gdn(
+        self,
+        q,
+        k,
+        v,
+        g,
+        beta,
+        initial_state,
+        cu_seqlens,
+        cu_seqlens_cpu,
+        A_log,
+        dt_bias,
+        state_indices,
+        num_accepted_tokens,
+        has_initial_state,
+    ):
+        return self._delta_kernel(
+            q,
+            v,
+            initial_state,
+            cu_seqlens,
+            dt_bias,
+            state_indices,
+            num_accepted_tokens,
+            self._slot_stride(initial_state, state_indices, num_accepted_tokens),
+        )
+
+    def mixed(
+        self,
+        decode: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+        prefill: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+        *,
+        decode_state: torch.Tensor,
+        decode_indices: torch.Tensor,
+        prefill_state: torch.Tensor | None,
+        cu_seqlens: torch.Tensor,
+        prefill_indices: torch.Tensor | None = None,
+        prefill_has_initial_state: torch.Tensor | None = None,
+        cu_seqlens_cpu: torch.Tensor | None = None,
+        A_log: torch.Tensor | None = None,
+        dt_bias: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Run single-step decode and packed prefill into one decode-first output.
+
+        Each input tuple holds ``(q, k, v, g, beta)`` in its native layout,
+        ``[D, 1, ...]`` for decode and ``[1, T, ...]`` for prefill. The convolution outputs can thus
+        come from separate allocations. Offsets and prefill state cover prompts only.
+        Decode advances its pool in place. Return ``[D + T, HV, V]`` and the final
+        prompt states or the updated pool. The two groups must use disjoint slots.
+
+        This composes two regular GDN calls. On SM90 both kernels write directly
+        into their slices. SM89 prefill copies its result into the prompt slice.
+        """
+        vd, vp = decode[2], prefill[2]
+        if vd.ndim != 4 or vp.ndim != 4 or vd.size(1) != 1 or vp.size(0) != 1:
+            raise ValueError("expected [D, 1, HV, V] decode and [1, T, HV, V] prefill values")
+        if vd.shape[2:] != vp.shape[2:] or vd.dtype != vp.dtype or vd.device != vp.device:
+            raise ValueError("mixed GDN needs matching value heads, dtype and device")
+        d, t = vd.size(0), vp.size(1)
+        inputs = (
+            *decode,
+            *prefill,
+            decode_state,
+            decode_indices,
+            prefill_state,
+            cu_seqlens,
+            cu_seqlens_cpu,
+            prefill_indices,
+            prefill_has_initial_state,
+            A_log,
+            dt_bias,
+        )
+        out = self.checked_output(vd, (d + t, *vd.shape[2:]), *inputs)
+        (prefix, decode_kw), (suffix, prefill_kw) = self._mixed_calls(out, *inputs)
+        self(*prefix, **decode_kw)
+        _, final = self(*suffix, **prefill_kw)
+        return out, final
+
+    def preflight_output(self, out, *inputs):
+        """Resolve both calls before either can advance a slot."""
+        for args, kwargs in self._mixed_calls(out, *inputs):
+            self.preflight(self._select_gdn, *args, **kwargs)
+
+    @staticmethod
+    def _mixed_calls(out, *inputs):
+        decode, prefill = inputs[:5], inputs[5:10]
+        (
+            decode_state,
+            decode_indices,
+            prefill_state,
+            cu_seqlens,
+            cu_seqlens_cpu,
+            prefill_indices,
+            prefill_has_initial_state,
+            A_log,
+            dt_bias,
+        ) = inputs[10:]
+        d = decode[2].size(0)
+        prefix = (*decode, decode_state)
+        suffix = (*prefill, prefill_state, cu_seqlens, cu_seqlens_cpu)
+        decode_kw = dict(
+            A_log=A_log, dt_bias=dt_bias, state_indices=decode_indices, out=out[:d].unsqueeze(1)
+        )
+        prefill_kw = dict(
+            A_log=A_log,
+            dt_bias=dt_bias,
+            state_indices=prefill_indices,
+            has_initial_state=prefill_has_initial_state,
+            out=out[d:].unsqueeze(0),
+        )
+        return (prefix, decode_kw), (suffix, prefill_kw)
 
     def _delta_call(self, sequences: int, dt_bias: torch.Tensor | None, **facts: object) -> GDNCall:
         return GDNCall(num_sequences=sequences, **facts)

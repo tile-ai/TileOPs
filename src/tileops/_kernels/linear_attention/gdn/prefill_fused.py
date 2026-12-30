@@ -29,7 +29,7 @@ from tileops._kernels.linear_attention.prefill_common import (
     step_size,
     token_tensor,
 )
-from tileops._kernels.state_pool import state_row
+from tileops._kernels.state_pool import state_pool_type, state_row
 
 __all__ = [
     "FUSED_PREFILL_DIM",
@@ -547,6 +547,8 @@ def _build_fused_prefill_kernel(
     v_stride: int | None = None,
     b_stride: int | None = None,
     products: bool = False,
+    slot_stride: int = 0,
+    masked: bool = False,
 ):
     """One CTA walks one (sequence, value head), its 128 x 128 state value-major in registers,
     or under *products* half of it.
@@ -964,7 +966,7 @@ def _build_fused_prefill_kernel(
                     ht[raw_idx, bh, j, row + i] = s_fragment[i, j]
 
     @T.macro
-    def prefill(q, k, v, g, b, tp, factors, h0, slots, cu_seqlens, o, ht):
+    def prefill(q, k, v, g, b, tp, factors, h0, slots, history, cu_seqlens, o, ht):
         with T.Kernel(batch_size * heads * value_split, threads=threads) as (bbhp,):
             bbh, part = bbhp // value_split, bbhp % value_split
             bb, bh = bbh // heads, bbh % heads
@@ -1060,7 +1062,7 @@ def _build_fused_prefill_kernel(
                 state_walk(
                     col0,
                     0,
-                    state_row(slots, bb),
+                    state_row(slots, bb, history if masked else None),
                     bh,
                     state_row(slots, raw_idx),
                     num_iters,
@@ -1090,7 +1092,7 @@ def _build_fused_prefill_kernel(
                 state_walk(
                     rows,
                     rows,
-                    state_row(slots, bb),
+                    state_row(slots, bb, history if masked else None),
                     bh,
                     state_row(slots, raw_idx),
                     num_iters,
@@ -1255,6 +1257,7 @@ def _build_fused_prefill_kernel(
                             )
 
     if pooled:
+        pool_type = state_pool_type(pool_shape, accum_dtype, slot_stride)
         # Each sequence starts from its slot and writes its final state back to it, through
         # the one buffer.
 
@@ -1265,8 +1268,9 @@ def _build_fused_prefill_kernel(
             v: v_type,
             x1: x1_type,
             x2: x2_type,
-            h0: T.Tensor(pool_shape, accum_dtype),
+            h0: pool_type,
             slots: T.Tensor([batch_size], "int32"),
+            history: T.Tensor([batch_size], "uint8" if masked else "int32"),
             cu_seqlens: T.Tensor([batch_size + 1], seqlen_dtype),
             cp_seq_map: T.Tensor([batch_size], seqlen_dtype),
             raw_cu_seqlens: T.Tensor([raw_batch_size + 1], seqlen_dtype),
@@ -1279,6 +1283,7 @@ def _build_fused_prefill_kernel(
                 *((None, None, x1, x2) if products else (x1, x2, None, None)),
                 h0,
                 slots,
+                history,
                 cu_seqlens,
                 o,
                 h0,
@@ -1306,6 +1311,7 @@ def _build_fused_prefill_kernel(
                 v,
                 *((None, None, x1, x2) if products else (x1, x2, None, None)),
                 h0,
+                None,
                 None,
                 cu_seqlens,
                 o,
@@ -1588,6 +1594,8 @@ def fused_gdr_prefill_program(
     l2norm: bool = False,
     strides: tuple = (None, None, None, None),
     products: bool = False,
+    slot_stride: int = 0,
+    masked: bool = False,
 ):
     """The program :func:`fused_gdr_prefill` launches for these heads, dtypes and flags;
     under *pooled*, each sequence's state is its slot of a state pool, updated in place.
@@ -1609,6 +1617,8 @@ def fused_gdr_prefill_program(
         l2norm,
         *strides,
         products,
+        slot_stride,
+        masked,
     )
 
 
@@ -1658,8 +1668,10 @@ def fused_gdr_prefill(
     cu_seqlens: torch.Tensor,
     initial_state: torch.Tensor | None = None,
     state_indices: torch.Tensor | None = None,
+    history: torch.Tensor | None = None,
     products=None,
     gate_parameters: tuple = (),
+    out: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Packed GDN prefill output and final state in one kernel, one CTA a (sequence, value head),
     or under *products* the chunk-products pass and a walk of two CTAs a (sequence, value head).
@@ -1677,10 +1689,12 @@ def fused_gdr_prefill(
         initial_state: ``[rows, heads, 128, 128]`` float32 starting state, or ``None``.
         state_indices: ``int32`` ``[rows]`` slots, where *initial_state* is a state pool: row
             ``r`` starts from ``initial_state[state_indices[r]]`` and ends in it.
+        history: Boolean flags for pooled reads. A false entry starts its row from zero.
         products: What :func:`chunk_products_program` built for these tensors, where
             *program* was built with ``products``, else ``None``.
         gate_parameters: ``(A_log, dt_bias)`` where *products* forms the decay from the raw
             gate, else empty.
+        out: Optional contiguous output view with the shape and dtype of ``v``.
 
     Returns:
         The output, like ``v``, and the float32 final state of every sequence: the pool itself,
@@ -1690,7 +1704,7 @@ def fused_gdr_prefill(
         ValueError: A shape, dtype, layout or device the kernel does not serve.
     """
     _check_inputs(q, k, v, g, b, cu_seqlens, None if state_indices is not None else initial_state)
-    if initial_state is not None:
+    if initial_state is not None and state_indices is None:
         initial_state = initial_state.contiguous()
     dim = k.shape[3]
     heads = v.shape[2]
@@ -1698,7 +1712,7 @@ def fused_gdr_prefill(
     # The program takes a row-to-sequence map and the sequences' offsets it does not read;
     # every row is a whole sequence.
     cp_seq_map, raw_cu_seqlens = cu_seqlens[:-1], cu_seqlens
-    o = torch.empty(v.shape, dtype=v.dtype, device=v.device)
+    o = v.new_empty(v.shape) if out is None else out
     if products is not None:
         tiles = GroupTiling(rows, WGMMA_ROWS).tile_upper_bound(q.shape[1])
         tp = torch.empty(
@@ -1713,7 +1727,18 @@ def fused_gdr_prefill(
         g, b = tp, factors
     if state_indices is not None:
         program(
-            q, k, v, g, b, initial_state, state_indices, cu_seqlens, cp_seq_map, raw_cu_seqlens, o
+            q,
+            k,
+            v,
+            g,
+            b,
+            initial_state,
+            state_indices,
+            state_indices if history is None else history.view(torch.uint8),
+            cu_seqlens,
+            cp_seq_map,
+            raw_cu_seqlens,
+            o,
         )
         return o, initial_state
     if initial_state is None:

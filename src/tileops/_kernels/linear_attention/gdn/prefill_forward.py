@@ -14,7 +14,7 @@ from tileops._kernels.linear_attention.prefill_common import (
     step_size,
     token_tensor,
 )
-from tileops._kernels.state_pool import state_row
+from tileops._kernels.state_pool import state_pool_type, state_row
 
 
 @target_cache(maxsize=32)
@@ -47,6 +47,8 @@ def _build_fused_chunk_gdr_fwd_kernel(
     block_DV=128,
     state_v_first=False,
     pooled=False,
+    slot_stride=0,
+    masked: bool = False,
     q_stride=None,
     k_stride=None,
     v_stride=None,
@@ -85,7 +87,23 @@ def _build_fused_chunk_gdr_fwd_kernel(
     b_type = token_tensor(b_shape, b_stride, b_dtype)
 
     @T.macro
-    def walk(q, k, v, a, g, b, k_rnorm, h0, slots, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, ht):
+    def walk(
+        q,
+        k,
+        v,
+        a,
+        g,
+        b,
+        k_rnorm,
+        h0,
+        slots,
+        history,
+        cu_seqlens,
+        cp_seq_map,
+        raw_cu_seqlens,
+        o,
+        ht,
+    ):
         with T.Kernel(T.ceildiv(DV, block_DV) * batch_size * H, threads=512) as (bbhv,):
             bbh, bv = bbhv // T.ceildiv(DV, block_DV), bbhv % T.ceildiv(DV, block_DV)
             bb, bh = bbh // H, bbh % H
@@ -172,7 +190,9 @@ def _build_fused_chunk_gdr_fwd_kernel(
                     if state_v_first:
                         T.copy(
                             h0[
-                                state_row(None if is_cp else slots, bb),
+                                state_row(
+                                    None if is_cp else slots, bb, history if masked else None
+                                ),
                                 bh,
                                 bv * block_DV : (bv + 1) * block_DV,
                                 0:DK,
@@ -182,7 +202,9 @@ def _build_fused_chunk_gdr_fwd_kernel(
                     else:
                         T.copy(
                             h0[
-                                state_row(None if is_cp else slots, bb),
+                                state_row(
+                                    None if is_cp else slots, bb, history if masked else None
+                                ),
                                 bh,
                                 0:DK,
                                 bv * block_DV : (bv + 1) * block_DV,
@@ -562,6 +584,8 @@ def _build_fused_chunk_gdr_fwd_kernel(
                                         bv * block_DV + j_v,
                                     ] = o_shared[j_s, j_v]
 
+    if pooled:
+        pool_type = state_pool_type(pool_shape, ht_dtype, slot_stride)
     if not pooled:
 
         @T.prim_func
@@ -580,7 +604,23 @@ def _build_fused_chunk_gdr_fwd_kernel(
             o: T.Tensor(o_shape, dtype=o_dtype),
             ht: T.Tensor(ht_shape, dtype=ht_dtype),
         ):
-            walk(q, k, v, a, g, b, k_rnorm, h0, None, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, ht)
+            walk(
+                q,
+                k,
+                v,
+                a,
+                g,
+                b,
+                k_rnorm,
+                h0,
+                None,
+                None,
+                cu_seqlens,
+                cp_seq_map,
+                raw_cu_seqlens,
+                o,
+                ht,
+            )
 
     elif is_cp:
 
@@ -599,10 +639,24 @@ def _build_fused_chunk_gdr_fwd_kernel(
             cp_seq_map: T.Tensor([batch_size], dtype=seqlen_dtype),
             raw_cu_seqlens: T.Tensor([raw_batch_size + 1], dtype=seqlen_dtype),
             o: T.Tensor(o_shape, dtype=o_dtype),
-            ht: T.Tensor(pool_shape, dtype=ht_dtype),
+            ht: pool_type,
         ):
             walk(
-                q, k, v, a, g, b, k_rnorm, h0, slots, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, ht
+                q,
+                k,
+                v,
+                a,
+                g,
+                b,
+                k_rnorm,
+                h0,
+                slots,
+                None,
+                cu_seqlens,
+                cp_seq_map,
+                raw_cu_seqlens,
+                o,
+                ht,
             )
 
     else:
@@ -618,15 +672,30 @@ def _build_fused_chunk_gdr_fwd_kernel(
             g: T.Tensor(g_shape, dtype=g_dtype),
             b: b_type,
             k_rnorm: T.Tensor(rnorm_shape, dtype=accum_dtype),
-            h0: T.Tensor(pool_shape, dtype=h0_dtype),
+            h0: pool_type,
             slots: T.Tensor([batch_size], dtype="int32"),
+            history: T.Tensor([batch_size], "uint8" if masked else "int32"),
             cu_seqlens: T.Tensor([batch_size + 1], dtype=seqlen_dtype),
             cp_seq_map: T.Tensor([batch_size], dtype=seqlen_dtype),
             raw_cu_seqlens: T.Tensor([raw_batch_size + 1], dtype=seqlen_dtype),
             o: T.Tensor(o_shape, dtype=o_dtype),
         ):
             walk(
-                q, k, v, a, g, b, k_rnorm, h0, slots, cu_seqlens, cp_seq_map, raw_cu_seqlens, o, h0
+                q,
+                k,
+                v,
+                a,
+                g,
+                b,
+                k_rnorm,
+                h0,
+                slots,
+                history,
+                cu_seqlens,
+                cp_seq_map,
+                raw_cu_seqlens,
+                o,
+                h0,
             )
 
     return fused_chunk_gdr_fwd_kernel
@@ -673,6 +742,8 @@ def fused_gdr_fwd_program(
     beta_sigmoid=False,
     allow_neg_eigval=False,
     pooled=False,
+    slot_stride=0,
+    masked: bool = False,
     sm_count,
     q_stride=None,
     k_stride=None,
@@ -712,6 +783,8 @@ def fused_gdr_fwd_program(
         block_DV=block_DV,
         state_v_first=state_v_first,
         pooled=pooled,
+        slot_stride=slot_stride,
+        masked=masked,
         q_stride=q_stride,
         k_stride=k_stride,
         v_stride=v_stride,
@@ -734,13 +807,17 @@ def fused_gdr_fwd(
     state_v_first: bool = False,
     k_rnorm: torch.Tensor | None = None,
     state_indices: torch.Tensor | None = None,
+    history: torch.Tensor | None = None,
     pool: torch.Tensor | None = None,
+    out: torch.Tensor | None = None,
 ):
     """Launch *program*, which :func:`fused_gdr_fwd_program` built for these tensors.
 
     With *state_indices*, each sequence's final state goes to its slot of *pool*, which is
     returned as the final state; a whole walk (no *cp_seq_map*) also starts from that slot,
-    and a partitioned one from *initial_state*.
+    unless *history* selects a zero start. A partitioned walk starts from the corrected
+    *initial_state*. The optional *out* is a contiguous
+    view with the shape and dtype of *v*.
     """
     batch_size, num_tokens, Hg, K = k.shape
     _, _, H, V = v.shape
@@ -755,7 +832,7 @@ def fused_gdr_fwd(
 
     if raw_cu_seqlens is None:
         raw_cu_seqlens = torch.empty((real_batch_size + 1,), dtype=seqlen_dtype, device=k.device)
-    o = v.new_empty(v.shape)
+    o = v.new_empty(v.shape) if out is None else out
     if k_rnorm is None:
         k_rnorm = torch.empty((batch_size, 1, Hg), dtype=torch.float32, device=k.device)
     if state_indices is not None:
@@ -763,7 +840,14 @@ def fused_gdr_fwd(
         if partitioned:
             states, written = (initial_state, state_indices), (pool,)
         else:
-            states, written = (pool, state_indices), ()
+            states, written = (
+                (
+                    pool,
+                    state_indices,
+                    state_indices if history is None else history.view(torch.uint8),
+                ),
+                (),
+            )
     else:
         state_axes = (V, K) if state_v_first else (K, V)
         if initial_state is None:

@@ -155,7 +155,7 @@ class GDNCall(CallSpec):
     ``pooled`` is whether ``state_indices`` maps each sequence to its slots of a state
     pool, and ``rollback`` whether ``num_accepted_tokens`` is passed with a slot a token;
     ``drafts`` is then the slots of each sequence, the most tokens it holds.
-    For pooled single-step decode, ``slot_stride`` counts elements between successive
+    For pooled single-step decode and prefill, ``slot_stride`` counts elements between successive
     packed slots. Zero selects the contiguous declaration.
     """
 
@@ -498,12 +498,14 @@ class GDNFwdInterface(KernelInterface):
         dt_bias: torch.Tensor | None = None,
         state_indices: torch.Tensor | None = None,
         num_accepted_tokens: torch.Tensor | None = None,
+        out: torch.Tensor | None = None,
+        has_initial_state: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the recurrence from *initial_state* over the call's sequence.
 
         Every tensor is on ``call.device`` but ``cu_seqlens_cpu``, and contiguous but *q*,
         *k*, *v*, *g* and *beta*, which come in the caller's layout, and a state pool
-        with a nonzero ``call.slot_stride``. Only the state pool is written in place.
+        with a nonzero ``call.slot_stride``. The pool and optional output are written in place.
         Unless ``call.gate_in_kernel``, *g* already carries the
         log-space decay; unless ``call.beta_sigmoid``, *beta* already carries the update
         strength.
@@ -533,9 +535,11 @@ class GDNFwdInterface(KernelInterface):
             num_accepted_tokens: ``int32`` ``(n,)``, passed exactly when ``call.rollback``:
                 sequence ``i`` starts from ``initial_state[state_indices[i, a - 1]]``, ``a`` its
                 entry, at least 1 and at most ``L``.
+            out: Optional contiguous destination shaped like *v*.
+            has_initial_state: Optional pooled prefill mask. False skips reading a slot.
 
         Returns:
-            ``(o, final_state)``: a new ``o`` shaped like *v* in ``call.dtype``, and the
+            ``(o, final_state)``: *out* or a new ``o`` shaped like *v* in ``call.dtype``, and the
             ``float32`` state after the last step, laid out like *initial_state*; under
             ``call.pooled``, *initial_state* itself, updated in place.
         """

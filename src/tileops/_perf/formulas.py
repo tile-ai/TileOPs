@@ -1603,14 +1603,17 @@ def ngram_hash_writes(call: CallView) -> dict[str, int]:
 
 def _delta_rule_bytes(call: CallView) -> int:
     """Each tensor moved once but the recurrent state. Batch-order states are read where
-    passed and written whole; on a pool, each sequence reads its one slot and writes one, or
+    passed and written whole; on a pool, only continuing sequences read a slot. Each writes one, or
     one a token where it keeps the state after each of them."""
     indices = call.indices
     states = ("initial_state", "final_state")
     moved = sum(call.bytes(t) for t in call.tensors if t not in states)
     if not call.present("state_indices"):
         return moved + sum(call.bytes(t) for t in states if call.present(t))
-    return moved + _delta_rule_slot(call) * indices["Ns"] + delta_rule_writes(call)["initial_state"]
+    reads = indices["Ns"]
+    if call.present("has_initial_state"):
+        reads = sum(call.metadata_values("has_initial_state"))
+    return moved + _delta_rule_slot(call) * reads + delta_rule_writes(call)["initial_state"]
 
 
 def _delta_rule_slot(call: CallView) -> int:

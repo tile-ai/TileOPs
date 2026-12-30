@@ -295,7 +295,7 @@ A metadata tensor's type is in the signature; its values come from the generator
 - The generator result is unified with the declaration; shape indices other than the generator's arguments are solved by that unification and are not written in the row.
 - A generator is deterministic or seeded ([table 17](#t-generators)), so a row always yields the same values.
 - A generator's result rank is fixed, or follows its shape argument.
-- A generated tensor declares an integer dtype, `int32` or `int64`, and its values take it. A domain violation or an overflow of the declared dtype raises.
+- A generated tensor declares `int32`, `int64`, or `bool`. A boolean tensor accepts only the integers 0 and 1. A domain violation or an overflow of the declared dtype raises.
 - Generator arguments may be value-primitive calls.
 - `requires` is a list of predicate calls on a metadata tensor's contents ([table 18](#t-predicates)). The constrained tensor's contents are the implicit first argument. Each predicate reads its tensor at a fixed rank, or at any rank for an elementwise bound.
 - A written argument may name another metadata tensor, so one predicate relates two tensors; that tensor is present wherever the constrained one is.
