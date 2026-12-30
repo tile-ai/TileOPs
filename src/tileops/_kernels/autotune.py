@@ -541,8 +541,17 @@ class _SupplyKeyedAutoTune(AutoTuneImpl):
             # Keep results measured while other candidates compile separate.
             timing += ":compile-pipeline"
 
-        def generate_cache_key(parameters: dict, extra_parameters: dict) -> str:
-            key = tilelang_key(parameters, extra_parameters)
+        def generate_cache_key(parameters: dict, extra_parameters: dict) -> str | None:
+            # TileLang gives no key while a supplier is set: take the key it gives without
+            # one, which names the program and its candidates, and add the supplier's.
+            profile_args = tuner.profile_args
+            tuner.profile_args = dataclasses.replace(profile_args, supply_prog=None)
+            try:
+                key = tilelang_key(parameters, extra_parameters)
+            finally:
+                tuner.profile_args = profile_args
+            if key is None:
+                return None
             return hashlib.sha256(f"{key}:{self.supply_key}:{timing}".encode()).hexdigest()
 
         # Instance attributes, as TileLang's own ``get_tunner`` overrides ``run``.
@@ -642,9 +651,10 @@ def autotune(
 ) -> Callable:
     """``tilelang.autotuner.autotune``, keying each result by the fingerprint of *supply_prog*.
 
-    Takes the arguments TileLang's ``autotune`` takes. The key is TileLang's key hashed with
-    :func:`supply_fingerprint`, so the in-process and the on-disk cache both miss once the
-    supplier changes, and both hit while it does not.
+    Takes the arguments TileLang's ``autotune`` takes. The key is TileLang's key without the
+    supplier, hashed with :func:`supply_fingerprint` and the timing method: the in-process and
+    the on-disk cache both miss once the builder's source or free variables, its candidates or
+    the supplier change. A changed helper or macro the builder calls does not miss.
 
     On CUDA, *use_pipeline* overlaps candidate compilation with timing and uses a
     separate result key for that timing schedule.
