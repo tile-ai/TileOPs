@@ -235,8 +235,8 @@ def _registers_case(case: str):
         # other.
         scores = 1.0 + torch.rand(shape, generator=gen, device=run_device())
     elif case == "equal-keys":
-        # More ties than the staging buffer holds. One row has a larger key past the
-        # buffer in the same histogram bin, so it still needs radix refinement.
+        # More ties than the staging buffer holds, so the radix rounds rank them. One row has a
+        # larger key in the same histogram bin.
         scores.fill_(1.0)
         scores[0, 1, -1] = 1.0 + 2**-20
         scores[0, 2, :320] = 2.0
