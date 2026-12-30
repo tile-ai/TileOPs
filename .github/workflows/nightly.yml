@@ -542,6 +542,10 @@ jobs:
     if: ${{ always() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     needs: [nightly-report]
     runs-on: ubuntu-latest
+    # serving.yml writes to the same branch.
+    concurrency:
+      group: publish-snapshots
+      cancel-in-progress: false
     permissions:
       contents: read
     outputs:
@@ -613,6 +617,11 @@ jobs:
           if [ -f _report/regressions.json ]; then
             cp _report/regressions.json _publish/regressions.json
           fi
+          # serving.yml publishes this file; the snapshot below replaces the whole tree.
+          curl -fsS --retry 3 -o serving_results.json \
+            https://raw.githubusercontent.com/tile-ai/TileOPs-nightly/snapshots/serving_results.json \
+            && mv serving_results.json _publish/ \
+            || echo "::warning::the snapshot loses serving_results.json until serving.yml runs again"
           if [ "$ok" -eq 1 ]; then
             # The environment the benchmark job read off its own machine.
             python3 scripts/ci/publish_meta.py \
@@ -626,7 +635,7 @@ jobs:
           echo "ok=${ok}" >> "$GITHUB_OUTPUT"
         shell: bash
 
-      # One commit per run, kept. On a branch of this repository the history
+      # Every run adds a commit, kept, as serving.yml's do. On a branch of this repository the history
       # would grow a repository that everyone clones.
       - name: Publish the snapshot to TileOPs-nightly
         if: ${{ steps.assemble.outputs.ok == '1' && steps.newest.outputs.stale != '1' }}
