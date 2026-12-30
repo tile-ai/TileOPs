@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build the perf history window from the nightly snapshot repository.
 
-One snapshot commit is one nightly run, so the window is every commit inside
-the report's retention period, rebuilt on each use and never written back.
+Every nightly run adds a snapshot commit, and so does every serving run, which leaves the
+benchmark files as they were. The window is every nightly run among the commits inside the
+report's retention period, rebuilt on each use and never written back.
 
     python scripts/build_perf_history.py \
         --url https://github.com/tile-ai/TileOPs-nightly.git \

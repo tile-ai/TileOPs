@@ -1,0 +1,122 @@
+name: Serving
+
+# Serves real checkpoints through the engine plugins: right answers and request times.
+on:
+  schedule:
+    - cron: "0 19 * * *"  # 03:00 in UTC+8
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: serving
+  cancel-in-progress: false
+
+jobs:
+  serve:
+    name: serve (${{ matrix.target }})
+    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: sglang-qwen3.8-27b
+            engine: sglang
+    timeout-minutes: 95
+    # The pool's host mounts the checkpoints and sets TILEOPS_MODEL_ROOT.
+    runs-on: [self-hosted, tile-ops, serving]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Install the checkout's TileOPs and the engine plugin
+        run: |
+          python3 -m pip install --no-deps --no-build-isolation -e . "./integrations/${{ matrix.engine }}"
+          python3 -c 'import os, sys, tileops; sys.exit(not tileops.__file__.startswith(os.getcwd() + "/"))'
+
+      - name: Fetch the past nights
+        continue-on-error: true
+        run: |
+          timeout 300 git clone --quiet --filter=blob:none --no-checkout --branch snapshots \
+            https://github.com/tile-ai/TileOPs-nightly.git .snapshots
+
+      - name: Serve and measure
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          timeout --kill-after=5m 80m python3 scripts/serving_benchmark.py \
+            --target "$TARGET" --model-root "$TILEOPS_MODEL_ROOT" \
+            --output-dir serving_out --snapshots .snapshots
+
+      - name: Post the report to the step summary
+        if: ${{ always() && hashFiles('serving_out/report.md') != '' }}
+        run: cat serving_out/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: serving_${{ matrix.target }}
+          overwrite: true
+          path: serving_out/
+          if-no-files-found: warn
+          retention-days: 14
+
+  publish:
+    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    needs: [serve]
+    runs-on: ubuntu-latest
+    # nightly.yml writes to the same branch.
+    concurrency:
+      group: publish-snapshots
+      cancel-in-progress: false
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Download the results
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: serving_*
+          path: _serving
+        continue-on-error: true
+
+      - name: Merge every target's result into one file
+        run: |
+          mkdir -p _serving _publish
+          python3 -m scripts.serving.snapshot \
+            --results-dir _serving --out _publish/serving_results.json
+
+      - name: Check whether a newer run has published
+        id: newest
+        if: ${{ github.run_attempt != '1' }}
+        run: |
+          set -euo pipefail
+          top=$(timeout 300 git clone --quiet --depth 1 --branch snapshots \
+              https://github.com/tile-ai/TileOPs-nightly.git .newest_snapshot \
+            && python3 -c 'import json, sys; print(max(int(r["run"]["run_id"]) for r in json.load(open(sys.argv[1]))["results"]))' \
+              .newest_snapshot/serving_results.json) || true
+          if [[ ! "$top" =~ ^[0-9]+$ ]]; then
+            echo "::warning::cannot read the newest snapshot's run, so run ${GITHUB_RUN_ID} publishes"
+          elif (( 10#$top > GITHUB_RUN_ID )); then
+            echo "::warning::the snapshot holds newer run ${top}, so run ${GITHUB_RUN_ID} does not publish"
+            echo "stale=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish the file to TileOPs-nightly
+        if: ${{ steps.newest.outputs.stale != '1' }}
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+        with:
+          personal_token: ${{ secrets.BENCH_ARCHIVE_TOKEN }}
+          external_repository: tile-ai/TileOPs-nightly
+          publish_branch: snapshots
+          publish_dir: _publish
+          # The other files are the nightly benchmark's.
+          keep_files: true
+          disable_nojekyll: true
+          full_commit_message: "serving: ${{ github.sha }} (run ${{ github.run_id }})"
+          user_name: "github-actions[bot]"
+          user_email: "41898282+github-actions[bot]@users.noreply.github.com"

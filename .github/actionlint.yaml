@@ -5,3 +5,4 @@ self-hosted-runner:
     - bench
     - sglang
     - vllm
+    - serving
