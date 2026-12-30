@@ -2668,15 +2668,13 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         m = a.shape[1] if self.trans_a else a.shape[0]
         cfg = self.config
         memo = self._launches
-        if memo is None or memo[0] is not cfg:
+        # Every distinct M adds a launch; a full memo starts over.
+        if memo is None or memo[0] is not cfg or len(memo[2]) >= 1024:
             memo = self._launches = (cfg, self._selected == cfg, {})
         launches = memo[2]
         launch = launches.get(m)
         if launch is None:
             launch = self._launch_of(cfg, memo[1], m)
-            # Every distinct M adds a launch; the oldest goes once this many are held.
-            if len(launches) >= 1024:
-                launches.pop(next(iter(launches)))
             launches[m] = launch
         rows, facts, schedule = launch
         # The traced build is another program, chosen by the switch at launch.
