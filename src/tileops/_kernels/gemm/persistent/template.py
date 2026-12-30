@@ -305,6 +305,15 @@ def _make_prim_func(
         for g in T.serial(num_groups):
             s_cum[g + 1] = s_cum[g] + T.max(sizes[g], T.int32(0))
 
+    def batched_n_blk(block_idx, num_m_blocks, num_n_blocks):
+        """Column tile of batched tile ``block_idx`` in column-major order.
+
+        A deferred store in the wave loop takes its held tile's from here, not from a register
+        held across the wave: ptxas -O1 and above adds the TMA boxes' column offsets to the
+        current tile's column instead.
+        """
+        return block_idx % (num_m_blocks * num_n_blocks) // num_m_blocks
+
     @T.macro
     def resolve_tile(
         block_idx,
@@ -359,7 +368,7 @@ def _make_prim_func(
                 n_blk[0] = rem % num_n_blocks
             else:
                 m_blk[0] = rem % num_m_blocks
-                n_blk[0] = rem // num_m_blocks
+                n_blk[0] = batched_n_blk(block_idx, num_m_blocks, num_n_blocks)
             t_row0[0] = m_blk[0] * T.int32(block_m)
             t_rows[0] = T.int32(block_m)
         elif per_group:
@@ -664,13 +673,7 @@ def _make_prim_func(
         num_blocks,
         num_waves,
     ):
-        """One math warp-group: drain the ring over K for each tile, then store.
-
-        A deferred store inside the wave loop computes its column again from the previous
-        wave's block index. ptxas -O1 and above adds the TMA boxes' column offsets to the
-        current tile's column when the previous one is held in a register across the wave; the
-        held column can come back once the image's ptxas adds them to it.
-        """
+        """One math warp-group: drain the ring over K for each tile, then store."""
         T.inc_max_nreg(math_regs)
         tx = T.get_thread_binding()
         lane = tx % 32
@@ -738,8 +741,10 @@ def _make_prim_func(
                             )
                     mma(A_s, B_s, C_l, slot, ki)
                     if deferred_store and ki == 0 and pending == 1:
-                        prev_rem = (block_idx - T.int32(num_sms)) % (num_m_blocks * num_n_blocks)
-                        prev_col0 = prev_rem // num_m_blocks * T.int32(block_n)
+                        prev_n_blk = batched_n_blk(
+                            block_idx - T.int32(num_sms), num_m_blocks, num_n_blocks
+                        )
+                        prev_col0 = prev_n_blk * T.int32(c_tile_n)
                         store_tile(
                             C, C_cast, C_up, C_s, p_tile[0], p_tile[1], prev_col0, wg_rows, wg
                         )
