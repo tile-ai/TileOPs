@@ -875,6 +875,7 @@ def _topk_select_regs_kernel(
                 l_pe = T.alloc_var(T.int32)
                 l_bin = T.alloc_var(T.int32)
                 l_remain = T.alloc_var(T.int32)
+                l_equal = T.alloc_var(T.int32)
                 l_ki = T.alloc_var(T.uint32)
                 l_kj = T.alloc_var(T.uint32)
                 l_rank = T.alloc_var(T.int32)
@@ -1023,7 +1024,22 @@ def _topk_select_regs_kernel(
                             l_prefix = T.Cast(T.uint32, 0)
                             l_mask = T.Cast(T.uint32, 0)
                             l_out = l_above
-                            for round in T.serial(4):
+                            # A repeated score can fill the threshold bin. Check every
+                            # full key, including those past the staging buffer.
+                            l_equal = 1
+                            for i in T.unroll(ITEMS):
+                                if bin_at(l_pk, i) == l_thr and float_key(l_x[i]) != s_tie_key[0]:
+                                    l_equal = 0
+                            l_equal = T.syncthreads_and(l_equal)
+                            if l_equal != 0:
+                                # The packed scan already assigned each tied key a unique slot.
+                                l_pe = l_base >> 16
+                                for i in T.unroll(ITEMS):
+                                    if bin_at(l_pk, i) == l_thr:
+                                        if l_pe < l_remain:
+                                            s_out[l_above + l_pe] = pos(i, tx)
+                                        l_pe = l_pe + 1
+                            for round in T.serial(T.if_then_else(l_equal != 0, 0, 4)):
                                 shift = 24 - round * 8
                                 T.sync_threads()
                                 # Bins 0 .. RADIX, the suffix sums' sentinel included: a

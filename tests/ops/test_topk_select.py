@@ -222,6 +222,8 @@ def _registers_case(case: str):
     batch, seq_len, seq_len_kv, kv_group, topk = 2, 3, 8192, 1, 512
     if case == "groups":
         seq_len_kv, kv_group, topk = 1001, 2, 37
+    elif case == "equal-keys":
+        seq_len_kv = 4096
     elif case == "radix-ties":
         seq_len_kv, topk = 4096, 64
     shape = (batch, seq_len, seq_len_kv, kv_group)
@@ -232,6 +234,15 @@ def _registers_case(case: str):
         # About 128 keys a float16 bucket of [1, 2): the threshold bucket's keys rank each
         # other.
         scores = 1.0 + torch.rand(shape, generator=gen, device=run_device())
+    elif case == "equal-keys":
+        # More ties than the staging buffer holds. One row has a larger key past the
+        # buffer in the same histogram bin, so it still needs radix refinement.
+        scores.fill_(1.0)
+        scores[0, 1, -1] = 1.0 + 2**-20
+        scores[0, 2, :320] = 2.0
+        ends[0, 2] = 320 + 257
+        starts[1, :] = 17
+        scores[1, :, :17] = 3.0
     elif case == "exact-bucket":
         # The top_k keys share one score, far above the rest: their bucket fills top_k.
         scores = scores - 16.0
@@ -268,7 +279,7 @@ def _registers_case(case: str):
         pytest.param("ranked-ties", marks=pytest.mark.smoke),
         *(
             pytest.param(case, marks=pytest.mark.full)
-            for case in ("exact-bucket", "radix-ties", "windows", "groups")
+            for case in ("exact-bucket", "equal-keys", "radix-ties", "windows", "groups")
         ),
     ],
 )
