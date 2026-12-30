@@ -471,6 +471,17 @@ def _fill_cand(m: int, n: int, k: int, sm_count: int, out_bytes: int = 2) -> _Ca
     return _Cand("fill", 64, width, 64, ns, panel_size=0, cluster_m=m_tiles)
 
 
+def persistent_schedule(
+    cfg: dict, m: int, n: int, k: int, sm_count: int, l2_bytes: int
+) -> tuple[int, int, int]:
+    """``(group_size_m, narrow_rows, narrow_cols)`` a coop2 or ping-pong *cfg* runs *m* rows
+    with: the raster group, and the narrow tiles of its ``narrow_n`` width, or none."""
+    group = _group_size_m(m, n, k, cfg["block_n"], l2_bytes)
+    width = cfg.get("narrow_n", 0)
+    narrow = _narrow_tiles(m, n, cfg["block_n"], (width,), group, sm_count) if width else {}
+    return group, narrow.get("narrow_rows", 0), narrow.get("narrow_cols", 0)
+
+
 def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) -> dict | None:
     """The ping-pong config to run in place of a coop2 tile, or None to keep coop2.
 

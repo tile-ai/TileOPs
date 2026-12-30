@@ -257,6 +257,44 @@ def prim_main(
     return main.with_attr("global_symbol", symbol)
 
 
+def persistent_main(name: str, body: Callable, operands: tuple, c: tuple, bias: tuple | None):
+    """:func:`prim_main` of a persistent grid over a runtime M: the program also takes the
+    int32 ``group_size_m``, ``narrow_rows`` and ``narrow_cols`` of a :class:`RuntimeGrid`
+    between the operands (and bias) and C, and runs ``body(a, b, bias, c, *those)``."""
+    (a_shape, a_dtype), (b_shape, b_dtype) = operands
+    c_shape, c_dtype = c
+    if bias is None:
+
+        @T.prim_func
+        def main(
+            a: T.Tensor(a_shape, a_dtype),
+            b: T.Tensor(b_shape, b_dtype),
+            group_size_m: T.int32,
+            narrow_rows: T.int32,
+            narrow_cols: T.int32,
+            c: T.Tensor(c_shape, c_dtype),
+        ) -> None:
+            body(a, b, None, c, group_size_m, narrow_rows, narrow_cols)
+
+    else:
+        bias_shape, bias_dtype = bias
+
+        @T.prim_func
+        def main(
+            a: T.Tensor(a_shape, a_dtype),
+            b: T.Tensor(b_shape, b_dtype),
+            bias: T.Tensor(bias_shape, bias_dtype),
+            group_size_m: T.int32,
+            narrow_rows: T.int32,
+            narrow_cols: T.int32,
+            c: T.Tensor(c_shape, c_dtype),
+        ) -> None:
+            body(a, b, bias, c, group_size_m, narrow_rows, narrow_cols)
+
+    symbol = f"{name}_main" if bias is None else f"{name}_bias_main"
+    return main.with_attr("global_symbol", symbol)
+
+
 @target_cache(maxsize=32)
 def splitk_reduce_kernel(
     split_k: int,
@@ -427,8 +465,72 @@ def narrow_grid_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int):
         _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=group_size_m, narrow=True)
 
 
+class RuntimeGrid:
+    """:class:`NarrowGrid` over a runtime M and runtime narrow counts: the tile counts as
+    expressions of ``m`` and the program's ``group_size_m``, ``narrow_rows`` and
+    ``narrow_cols`` parameters. ``narrow_n`` 0 is the uniform grid; ``narrow_rows`` 0 under a
+    nonzero ``narrow_n`` runs every row full width. ``ctas`` is ``sm_count`` with narrow
+    tiles or *every_sm*, else the fewest CTAs that run the tiles in as many waves."""
+
+    def __init__(
+        self,
+        m,
+        n,
+        block_n,
+        narrow_n,
+        group_size_m,
+        narrow_rows,
+        narrow_cols,
+        sm_count,
+        every_sm=False,
+    ):
+        self.n, self.block_n, self.narrow_n = n, block_n, narrow_n
+        self.cols = -(-n // block_n)
+        self.group_size_m = group_size_m
+        self.rows = T.ceildiv(m, 128)
+        if narrow_n:
+            self.narrow_rows, self.narrow_cols = narrow_rows, narrow_cols
+            self.full_rows = self.rows - narrow_rows
+            self.tail_cols = T.ceildiv(n - narrow_cols * narrow_n, block_n)
+            self.full_tiles = self.full_rows * self.cols
+            self.wide_tiles = self.full_tiles + narrow_rows * self.tail_cols
+            self.total_tiles = self.wide_tiles + narrow_rows * narrow_cols
+            self.ctas = sm_count
+        else:
+            self.total_tiles = self.rows * self.cols
+            self.ctas = T.ceildiv(self.total_tiles, T.ceildiv(self.total_tiles, sm_count))
+        if every_sm:
+            self.ctas = sm_count
+        self.waves = T.ceildiv(self.total_tiles, self.ctas)
+
+    def tiles_of(self, pid):
+        """The tile count CTA *pid* runs: tiles ``pid``, ``pid + ctas``, ... below the total."""
+        return T.ceildiv(self.total_tiles - pid, self.ctas)
+
+
 @T.macro
-def _segment_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int, narrow: bool):
+def runtime_grid_tile(flat_id, mt, nt, *, grid: RuntimeGrid):
+    """:func:`narrow_grid_tile` on a :class:`RuntimeGrid`. A segment's branch runs only for
+    its own tile ids, so an empty segment is never divided by."""
+    g = grid.group_size_m
+    if grid.narrow_n == 0:
+        grouped_tile_id(flat_id, mt, nt, group_size_m=g, num_pid_m=grid.rows, num_pid_n=grid.cols)
+    elif flat_id < grid.full_tiles:
+        grouped_tile_id(
+            flat_id, mt, nt, group_size_m=g, num_pid_m=grid.full_rows, num_pid_n=grid.cols
+        )
+        nt[0] = nt[0] * grid.block_n
+        nt[1] = 0
+    elif flat_id < grid.wide_tiles:
+        _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=g, narrow=False)
+    else:
+        _segment_tile(flat_id, mt, nt, grid=grid, group_size_m=g, narrow=True)
+
+
+@T.macro
+def _segment_tile(
+    flat_id, mt, nt, *, grid: NarrowGrid | RuntimeGrid, group_size_m: int, narrow: bool
+):
     """Tile ``flat_id`` of the last ``narrow_rows`` row tiles: a narrow tile, or a wide one
     right of the narrow tiles."""
     grouped_tile_id(
