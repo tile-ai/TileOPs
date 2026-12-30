@@ -2,8 +2,6 @@ name: Serving
 
 # Serves real checkpoints through the engine plugins: right answers and request times.
 on:
-  schedule:
-    - cron: "0 19 * * *"  # 03:00 in UTC+8
   workflow_dispatch:
 
 permissions:
