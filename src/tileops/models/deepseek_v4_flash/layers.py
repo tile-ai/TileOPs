@@ -35,9 +35,10 @@ class Step:
     ``closed`` and the cache writes read.
     ``ones``, float32 ``[S, n_activated_experts]``, are the weights the MoE's unpermute applies
     to routed rows its SwiGLU has already weighted. Past telling a prefill from a decode step,
-    a layer branches on ``start_pos`` only through ``closing`` and ``has_entries`` and reads the
-    position from the step's tensors, so a decode step moved in place to a position where those
-    two answer the same serves a CUDA graph captured earlier.
+    a layer branches on ``start_pos`` only through ``has_entries`` and ``close``, which picks the
+    token ``closing`` names, and reads the position from the step's tensors, so a decode step
+    moved in place to a position where ``closing`` and ``has_entries`` answer the same serves a
+    CUDA graph captured earlier.
 
     The index tensors many layers read are derived once per ``Step`` object, by the first layer
     that reads them; ``moved_to`` returns a new object, whose first use derives them again. A
@@ -86,6 +87,11 @@ class Step:
             ones=torch.ones(seqlen, cfg.n_activated_experts, dtype=torch.float32, device=device),
         )
 
+    @property
+    def decoding(self) -> bool:
+        """Whether this is a decode step."""
+        return self.start_pos > 0
+
     def closing(self, ratio: int) -> int | None:
         """Which token of this decode step closes a window of ``ratio`` tokens, or None."""
         for i in range(self.seqlen):
@@ -123,7 +129,9 @@ class Step:
         """``[1, S, 1, W + width]`` int32, ``W`` the window's width: each query's window keys,
         then the first ``width`` compressed entries of ``ratio`` from ``offset``, -1 where the
         query does not see one closed: the keys of a layer that attends to every entry it sees
-        closed."""
+        closed, or with ``width`` 0 its window keys alone."""
+        if not width:
+            return self.window.view(1, self.seqlen, 1, -1)
 
         def derive() -> torch.Tensor:
             idx = torch.arange(width, dtype=torch.int32, device=self.window.device)
@@ -145,17 +153,48 @@ class Step:
 
         return self._once(("ring",), derive)
 
-    def settled(self) -> torch.Tensor:
+    def settled(self) -> torch.Tensor | None:
         """``[1]`` int64: the window ring slot of a two-token decode step's second token,
-        which takes its row from the spare row once the queries have attended."""
+        which takes its row from the spare row once the queries have attended; None for any
+        other call."""
+        if not self.decoding or self.seqlen == 1:
+            return None
         win = self.window.shape[-1]
         return self._once(("settled",), lambda: ((self.starts + 1) % win).long())
 
-    def entry_row(self, ratio: int, base: int = 0) -> torch.Tensor:
-        """``[1]`` int64: ``base`` plus the index of the compressed entry of ``ratio`` that
-        holds a decode step's first token, the cache row of the entry the step's closing token,
-        if any, writes."""
-        return self._once(("entry_row", ratio, base), lambda: (self.starts // ratio + base).long())
+    def code_row(self, ratio: int) -> torch.Tensor:
+        """``[1]`` int64: the index of the compressed entry of ``ratio`` that holds a decode
+        step's first token, the indexer's row of the entry the step's closing token, if any,
+        writes."""
+        return self._once(("code_row", ratio), lambda: (self.starts // ratio).long())
+
+    def entry_row(self, ratio: int) -> torch.Tensor:
+        """``[1]`` int64: the KV cache row of the entry ``code_row`` names."""
+        return self._once(("entry_row", ratio), lambda: (self.starts // ratio + self.offset).long())
+
+    def rope(self, table: RoPETable) -> tuple[torch.Tensor, ...]:
+        """The cosines, sines and negated sines that rotate the tokens, and the int32 ``[1]``
+        row of them that the first token reads."""
+        return table.cos, table.sin, table.neg_sin, self.starts
+
+    def close(self, table: RoPETable, ratio: int, entries: torch.Tensor) -> tuple | None:
+        """Of ``entries`` (``[1, S, D]``), one a token, those of the tokens that close a window
+        of ``ratio``, with the cosines and sines that rotate them and the int32 ``[1]`` row of
+        them that the first reads; None when no token closes one."""
+        if not self.decoding:
+            n = self.seqlen // ratio
+            closed = entries[:, ratio - 1 : n * ratio : ratio]
+            return (closed, *table.entries[ratio], self.starts) if n else None
+        last = self.closing(ratio)
+        if last is None:
+            return None
+        first = self.starts + (last + 1 - ratio)
+        return entries[:, last : last + 1], table.cos, table.sin, first
+
+    def selectable(self, ratio: int) -> tuple[torch.Tensor, torch.Tensor, int]:
+        """The first and the end, ``[1, S]``, of the entries of ``ratio`` each query may select,
+        and what takes an entry to its key."""
+        return self.first_entries(), self.closed(ratio), self.offset
 
     def moved_to(self, start_pos: int) -> Step:
         """This decode step at ``start_pos``: its tensors rewritten in place."""
@@ -194,8 +233,8 @@ class Compressor:
     def __call__(
         self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step, state: PoolState
     ) -> torch.Tensor | None:
-        """Pool ``x`` (``[S, dim]``) over the rings ``state`` and return the entries of the
-        windows it closes, ``[1, n, head_dim]``, or None."""
+        """Pool ``x`` (``[S, dim]``) over the rings ``state`` and return the entries ``step``
+        closes, ``[1, n, head_dim]``, or None."""
         kv, score = ops.gemm_f32(x, self.wkv_gate).chunk(2, dim=1)
         entries, _ = ops.pools[self.ratio](
             kv,
@@ -207,21 +246,10 @@ class Compressor:
             step.starts,
             step.slots,
         )
-        ratio, start_pos = self.ratio, step.start_pos
-        if start_pos == 0:
-            n = step.seqlen // ratio
-            if n == 0:
-                return None
-            closed = entries.view(1, step.seqlen, -1)[:, ratio - 1 : n * ratio : ratio]
-            first = 0 if self.rotate else step.starts
-            cos, sin = rope.entries[ratio]
-        else:
-            last = step.closing(ratio)
-            if last is None:
-                return None
-            closed = entries.view(1, step.seqlen, -1)[:, last : last + 1]
-            first = step.starts + (last + 1 - ratio)
-            cos, sin = rope.cos, rope.sin
+        picked = step.close(rope, self.ratio, entries.view(1, step.seqlen, -1))
+        if picked is None:
+            return None
+        closed, cos, sin, first = picked
         if not self.rotate:
             closed = closed.transpose(0, 1)
             return ops.norm_rope_quant(closed, self.norm, cos, sin, first).transpose(0, 1)
@@ -230,7 +258,7 @@ class Compressor:
             closed.unsqueeze(2)[..., -self.rope_dim :],
             cos,
             sin,
-            seqlen_offsets=first,
+            seqlen_offsets=first if step.decoding else 0,
         )
         closed = ops.hadamard(closed)
         ops.fp4_fake_quant(closed)
@@ -272,14 +300,13 @@ class Indexer:
             if entries is not None:
                 n = entries.shape[1]
                 codes, scales, _ = ops1.act_quant(entries.view(n, self.head_dim))
-                if step.start_pos == 0:
+                if not step.decoding:
                     state.codes[:, :n] = codes.view(1, n, 1, self.head_dim)
                     state.scales[:, :n] = scales.view(1, n, 1)
                 else:
-                    slot = step.entry_row(self.ratio)
-                    codes = codes.view(torch.uint8).view(1, 1, 1, self.head_dim)
-                    state.codes.view(torch.uint8).index_copy_(1, slot, codes)
-                    state.scales.index_copy_(1, slot, scales.view(1, 1, 1))
+                    rows, flat = step.code_row(self.ratio), state.codes.view(torch.uint8)
+                    flat.view(-1, self.head_dim).index_copy_(0, rows, codes.view(torch.uint8))
+                    state.scales.view(-1).index_copy_(0, rows, scales.view(-1))
         if not step.has_entries(self.ratio):
             return None
         with ops.side.on(2) as ops2:
@@ -295,32 +322,37 @@ class Indexer:
         step: Step,
         state: IndexState,
     ) -> torch.Tensor:
-        """Return ``[1, S, index_topk]`` int32 indices of compressed entries, shifted by
-        ``step.offset`` and padded with -1, for the queries ``q`` (``[S, n_heads *
-        head_dim]``) that the attention's ``indexer_wq_b`` projects from its low-rank
-        queries, under the head ``weights`` that ``pool`` returned for the call into ``state``."""
-        start_pos, seqlen = step.start_pos, step.seqlen
+        """Return ``[1, S, index_topk]`` int32 indices of compressed entries, shifted to their
+        keys and padded with -1, for the queries ``q`` (``[S, n_heads * head_dim]``) that the
+        attention's ``indexer_wq_b`` projects from its low-rank queries, under the head
+        ``weights`` that ``pool`` returned for the call into ``state``. The slots of ``state``
+        are one key axis, of which each query scores the entries it may select."""
+        seqlen = step.seqlen
         ops.side.join(2)
         if weights is None:
             ops.side.join(1)
             return torch.full(
                 (1, seqlen, ops.index_topk.top_k), -1, dtype=torch.int32, device=q.device
             )
-        q, weights = ops.index_query(
-            q.view(seqlen, self.n_heads, self.head_dim), weights, rope.cos, rope.sin, step.starts
-        )
+        cos, sin, _, offset = step.rope(rope)
+        q = q.view(seqlen, self.n_heads, self.head_dim)
+        q, weights = ops.index_query(q, weights, cos, sin, offset)
         ops.side.join(1)
-        width = index_rows(seqlen // self.ratio) if start_pos == 0 else state.codes.shape[1]
+        codes, scales = state.codes, state.scales
+        if not step.decoding:
+            width = index_rows(seqlen // self.ratio)
+            codes, scales = codes[:, :width], scales[:, :width]
+        first, end, shift = step.selectable(self.ratio)
         logits = ops.index_logits(
             q.view(1, seqlen, self.n_heads, self.head_dim),
-            state.codes[:, :width],
+            codes.view(1, -1, 1, self.head_dim),
             weights,
-            step.first_entries().view(-1),
-            step.closed(self.ratio).view(-1),
-            state.scales[:, :width],
+            first.view(-1),
+            end.view(-1),
+            scales.view(1, -1, 1),
         )
-        first, closed = step.first_entries(), step.closed(self.ratio)
-        return ops.index_topk(logits, first, closed, offset=step.offset).squeeze(2)
+        logits = logits.view(*first.shape, -1, 1)
+        return ops.index_topk(logits, first, end, offset=shift).view(1, seqlen, -1)
 
 
 class Attention:
@@ -373,12 +405,14 @@ class Attention:
     def __call__(
         self, ops: ModelOps, rope: RoPETable, x: torch.Tensor, step: Step, state: LayerState
     ) -> torch.Tensor:
-        """Attend ``x`` (``[S, dim]`` bfloat16) over ``state`` and return ``[S, dim]``."""
-        seqlen, start_pos = step.seqlen, step.start_pos
+        """Attend ``x`` (``[S, dim]`` bfloat16) over ``state``, whose slots' rows are one key
+        axis, and return ``[S, dim]``."""
+        seqlen, parallel = step.seqlen, step.decoding
         win, rd = self.window, self.rope_dim
         one = seqlen == 1
-        parallel = start_pos > 0
         side = ops.side
+        rows = state.kv.view(1, -1, self.head_dim)
+        cos, sin, neg_sin, offset = step.rope(rope)
         entries = weights = None
         side.fork(parallel)
         if self.compressor is not None:
@@ -396,10 +430,10 @@ class Attention:
             if not one:
                 kv_proj = self.wkv(ops2, xq)
             kv = kv_proj.view(seqlen, 1, self.head_dim)
-            kv = ops2.norm_rope_quant(kv, self.kv_norm, rope.cos, rope.sin, step.starts)
+            kv = ops2.norm_rope_quant(kv, self.kv_norm, cos, sin, offset)
             kv = kv.view(1, seqlen, self.head_dim)
-            if start_pos:
-                state.kv.index_copy_(1, step.ring(), kv)
+            if step.decoding:
+                rows.index_copy_(1, step.ring(), kv)
         if not one:
             q_low = self.wq_a(ops, xq)
         qr = ops.norm(q_low, self.q_norm)
@@ -413,20 +447,20 @@ class Attention:
         side.fork(parallel)
         with side.on(0) as ops0:
             q = q_proj.view(seqlen, self.n_heads, self.head_dim)
-            q = ops0.norm_rope(q, None, rope.cos, rope.sin, step.starts).unsqueeze(0)
+            q = ops0.norm_rope(q, None, cos, sin, offset).unsqueeze(0)
 
         if self.indexer is not None:
-            selected = self.indexer(ops, rope, index_q, weights, step, state.index)[0]
-            idx = torch.cat([step.window, selected], dim=-1).view(1, seqlen, 1, -1)
-        elif self.ratio:
-            width = seqlen // self.ratio if start_pos == 0 else state.kv.shape[1] - step.offset
-            idx = step.key_indices(self.ratio, width)
+            selected = self.indexer(ops, rope, index_q, weights, step, state.index)
+            idx = torch.cat([step.key_indices(self.ratio, 0), selected.unsqueeze(2)], dim=-1)
         else:
-            idx = step.window.view(1, seqlen, 1, -1)
+            width = state.kv.shape[1] - win - 1
+            if not step.decoding:
+                width = seqlen // self.ratio if self.ratio else 0
+            idx = step.key_indices(self.ratio, width)
 
         side.join(0)
         side.join(2)
-        if start_pos == 0:
+        if not step.decoding:
             first = max(0, seqlen - win)
             slot = first % win
             head = min(win - slot, seqlen - first)
@@ -438,13 +472,14 @@ class Attention:
                 keys = torch.cat([kv, entries], dim=1)
         else:
             if entries is not None:
-                state.kv.index_copy_(1, step.entry_row(self.ratio, win + 1), entries)
-            keys = state.kv
+                rows.index_copy_(1, step.entry_row(self.ratio), entries)
+            keys = rows
 
         o = ops.attention(q, keys.unsqueeze(2).contiguous(), idx, attn_sink=self.attn_sink)
-        if start_pos and seqlen == 2:
-            state.kv.index_copy_(1, step.settled(), kv[:, 1:])
-        ops.rope(o[..., -rd:], rope.cos, rope.neg_sin, seqlen_offsets=step.starts)
+        settled = step.settled()
+        if settled is not None:
+            rows.index_copy_(1, settled, kv[:, 1:])
+        ops.rope(o[..., -rd:], cos, neg_sin, seqlen_offsets=offset)
         grouped = o.view(seqlen, self.o_groups, -1).transpose(0, 1)
         projected = torch.empty(seqlen, self.o_groups, self.o_rank, dtype=o.dtype, device=o.device)
         if seqlen <= 64:
@@ -483,7 +518,7 @@ class MoE:
     ) -> torch.Tensor:
         """Return the MoE output for ``x`` (``[T, dim]`` bfloat16) and its ``[T]`` token ids
         in the call of ``step``."""
-        parallel = step.start_pos > 0
+        parallel = step.decoding
         ops.side.fork(parallel)
         with ops.side.on(1) as ops1:
             codes, scales, _ = ops1.act_quant_e8m0(x)
