@@ -93,6 +93,7 @@ def test_softmax_family_op(
     check(workload, op, *workload.gen_inputs())
 
 
+@pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
 @pytest.mark.parametrize(
     "shape, tune",
     [
