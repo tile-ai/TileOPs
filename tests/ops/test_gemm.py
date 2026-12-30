@@ -1842,6 +1842,82 @@ def test_gemm_fp8_short_call_ring_depth(
     assert [c["num_stages"] for c in kernel.autotune_configs] == candidates
 
 
+def _counting_fp8_stream(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Record the entry of every GEMMFP8SwapABKernel program built from now on."""
+    built: list[int] = []
+    compile_program = GEMMFP8SwapABKernel._compile
+
+    def counted(self, cfg):
+        built.append(id(self))
+        return compile_program(self, cfg)
+
+    monkeypatch.setattr(GEMMFP8SwapABKernel, "_compile", counted)
+    return built
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    ("n", "k", "ms", "scales"),
+    [
+        pytest.param(
+            1024,
+            3072,
+            (3, 8, 16, 1, 9, 5, 12),
+            "block128x128",
+            marks=pytest.mark.smoke,
+            id="tma-store",
+        ),
+        pytest.param(
+            1003, 1024, (16, 9, 8, 1), "block128x128", marks=pytest.mark.full, id="row-store"
+        ),
+        pytest.param(
+            256, 6144, (1, 16, 8, 9, 5), "per_tensor", marks=pytest.mark.full, id="split-reduce"
+        ),
+        pytest.param(
+            4096, 512, (8, 5, 1, 8), "block128x128", marks=pytest.mark.full, id="short-panels"
+        ),
+    ],
+)
+def test_gemm_fp8_short_calls_build_a_program_per_padded_width(
+    monkeypatch: pytest.MonkeyPatch, n: int, k: int, ms: tuple[int, ...], scales: str
+) -> None:
+    """Calls of 1 to 16 rows build one program for each width, 8 or 16, their rows pad to, in
+    any order, and each M's result is its own. The one shape short panels serve builds its
+    own program beside the stream's."""
+    built = _counting_fp8_stream(monkeypatch)
+    op = GEMMFP8FwdOp(target=BUILTIN)
+    for m in ms:
+        workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scales)
+        check(workload, op, *workload.gen_inputs())
+    assert len(built) == len(set(built)) == 2
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    ("n", "k"),
+    [
+        pytest.param(1024, 3072, marks=pytest.mark.smoke, id="tma-store"),
+        pytest.param(256, 6144, marks=pytest.mark.full, id="split-reduce"),
+    ],
+)
+def test_gemm_fp8_graphs_of_two_ms_replay_one_program(
+    monkeypatch: pytest.MonkeyPatch, n: int, k: int
+) -> None:
+    """Two graphs, captured at one row and at five, replay one program, each with its own M."""
+    built = _counting_fp8_stream(monkeypatch)
+    op = GEMMFP8FwdOp(target=BUILTIN)
+    workloads = [GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, "block128x128") for m in (1, 5)]
+    graphs = [CapturedGraph((op, w.gen_inputs())) for w in workloads]
+    assert len(built) == 1
+    for workload, graph in zip(workloads, graphs, strict=True):
+        fresh = workload.gen_inputs()
+        graph.renew(fresh)
+        graph.replay()
+        check(workload, op, *fresh, runs=lambda *args, graph=graph: graph.outputs[0])
+
+
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="GEMMFP8FwdOp")
 @pytest.mark.parametrize(

@@ -22,7 +22,7 @@ from tileops._kernels.gemm.heuristics import (
     STATIC_SMEM_BYTES,
     stream_width,
 )
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel, dynamic_extent_supply
 from tileops._kernels.tiling import align_up
 
 __all__ = ["GEMMFP8SwapABKernel"]
@@ -118,7 +118,7 @@ def _stream_config(
 
 @target_cache(maxsize=32)
 def _gemm_fp8_stream_kernel(
-    m: int, n: int, k: int, out_dtype: str, block_scaled: bool, split_k: int, pdl: bool = False
+    mpad: int, n: int, k: int, out_dtype: str, block_scaled: bool, split_k: int, pdl: bool = False
 ) -> Callable:
     """Build the transposed FP8 weight stream; the returned factory takes the ring and grid.
 
@@ -129,7 +129,9 @@ def _gemm_fp8_stream_kernel(
     memory, which adds it to its own and writes the block's output.
 
     Args:
-        m: Rows of ``a``, at most sixteen.
+        mpad: The tile's width, 8 or 16; the program serves every M whose :func:`stream_width`
+            it is. The tile's rows past M hold zeros under the last row's scales and are not
+            stored.
         n: Rows of ``b``, columns of the output.
         k: Contraction dim, a multiple of 16 (TMA's 16-byte unit in fp8).
         out_dtype: ``"bfloat16"`` or ``"float16"``; with ``split_k > 2`` the program writes
@@ -146,7 +148,6 @@ def _gemm_fp8_stream_kernel(
         A ``@tilelang.jit`` factory taking ``(num_stages, ctas)``.
     """
     rows, block_k = _ROWS, _BLOCK_K
-    mpad = stream_width(m)[0]
     k_steps = -(-k // block_k)
     k_iters = k_steps // split_k
     nblk = -(-n // rows)
@@ -169,6 +170,7 @@ def _gemm_fp8_stream_kernel(
         ],
     )
     def _gemm_fp8_stream_func(num_stages: int, ctas: int) -> Callable:
+        m = T.dynamic("m")
         per_cta = -(-units // ctas)
         if pair and ctas != units:
             raise ValueError(f"a K-split pair runs one unit a CTA: needs ctas={units}, got {ctas}")
@@ -271,6 +273,8 @@ def _gemm_fp8_stream_kernel(
                     # The consumer holds the sums, partials and step scales; the producer
                     # only issues TMA, so the register file goes to the consumer.
                     T.inc_max_nreg(240)
+                    T.assume(m > 0)
+                    T.assume(m <= mpad)
                     lane = tx % 32
                     # The tile row of this thread's register 0, and its column; register r
                     # holds row ``row0 + r % 4 // 2 * 8`` and column ``r // 4 * 8 + col0 + r % 2``.
@@ -283,10 +287,9 @@ def _gemm_fp8_stream_kernel(
                         for i in T.serial(T.ceildiv(k_steps * mpad, 128)):
                             idx = i * 128 + tx
                             if idx < k_steps * mpad:
-                                col = idx % mpad
-                                sa_smem[idx // mpad, col] = T.if_then_else(
-                                    col < m, scale_a[T.min(col, m - 1), idx // mpad], 0.0
-                                )
+                                step = idx % k_steps
+                                row = T.min(idx // k_steps, m - 1)
+                                sa_smem[step, idx // k_steps] = scale_a[row, step]
                         for i in T.serial(T.ceildiv(per_cta * k_iters, 128)):
                             idx = i * 128 + tx
                             unit = bx + idx // k_iters * ctas
@@ -494,7 +497,8 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
     """FP8 NT GEMM for ``m <= 16``, per-tensor or 1D2D scales, computed as ``(b @ a^T)^T``.
 
     Args:
-        m: Rows of ``a``, at most sixteen.
+        m: Rows of the first call's ``a``, at most sixteen; the entry serves every M of the
+            same :func:`stream_width`, but for the short-panel program's one shape.
         n: Rows of ``b``, columns of the output.
         k: Contraction dim.
         dtype: Operand dtype; ``torch.float8_e4m3fn``.
@@ -540,8 +544,10 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         index = call.device_index
         # Two (1, 1) scales are one scale per tensor under either grid.
         block_scaled = (call.scale_a_shape, call.scale_b_shape) != ((1, 1), (1, 1))
+        short = cls._short_panels(call.m, call.n, call.k, call.out_dtype, block_scaled)
         identity = (
-            call.m,
+            stream_width(call.m)[0],
+            short,
             call.n,
             call.k,
             call.dtype,
@@ -575,6 +581,7 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
     ) -> None:
         super().__init__(device_index=device_index)
         self.m = m
+        self.mpad = stream_width(m)[0]
         self.n = n
         self.k = k
         self.dtype = dtype
@@ -614,12 +621,18 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         # Tuning sweeps the mainloop's ring; the K split stays the default's.
         return {**self.default_config, **tuned}
 
+    @staticmethod
+    def _short_panels(m: int, n: int, k: int, out_dtype: torch.dtype, block_scaled: bool) -> bool:
+        """Whether the short-panel program, built for this one shape, serves the call."""
+        return block_scaled and out_dtype == torch.bfloat16 and (m, n, k) == (8, 4096, 512)
+
     def _uses_short_panels(self) -> bool:
-        return (
-            self.block_scaled
-            and self.out_dtype == torch.bfloat16
-            and (self.m, self.n, self.k) == (8, 4096, 512)
-        )
+        return self._short_panels(self.m, self.n, self.k, self.out_dtype, self.block_scaled)
+
+    @property
+    def autotune_supply_prog(self) -> Callable:
+        """Supply a full tile of rows, so tuning measures the same call whichever M came first."""
+        return dynamic_extent_supply(self.mpad)
 
     def autotune(self, warmup: int = 25, rep: int = 50) -> None:
         # The short program has a fixed consumer warpgroup and no streaming ring.
@@ -633,7 +646,7 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         split_k = cfg["split_k"]
         out_dtype = self.dtype_to_str(self.out_dtype)
         kernel = _gemm_fp8_stream_kernel(
-            self.m, self.n, self.k, out_dtype, self.block_scaled, split_k, self.pdl
+            self.mpad, self.n, self.k, out_dtype, self.block_scaled, split_k, self.pdl
         )
         mainloop = kernel(cfg["num_stages"], cfg["ctas"])
         # Set after the build succeeds, so tuning never reads one that failed.
@@ -643,12 +656,12 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         if split_k <= 2:
             return mainloop
         mainloop = CompiledProgram(mainloop)
-        reduce = CompiledProgram(splitk_reduce_kernel(split_k, self.m, self.n, out_dtype)())
-        m, n, dtype = self.m, self.n, self.out_dtype
+        reduce = CompiledProgram(splitk_reduce_kernel(split_k, None, self.n, out_dtype)())
+        n, dtype = self.n, self.out_dtype
 
         def split(a, b, scale_a, scale_b):
             # Allocated before the mainloop, so no allocation sits between the two launches.
-            c = torch.empty((m, n), dtype=dtype, device=a.device)
+            c = torch.empty((a.shape[0], n), dtype=dtype, device=a.device)
             slices = mainloop(a, b, scale_a, scale_b)
             reduce(slices, c)
             return c
