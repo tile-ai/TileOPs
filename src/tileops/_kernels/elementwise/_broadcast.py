@@ -115,15 +115,6 @@ def takes_flat_grid(inner, rows, threads, num_per_thread, staged):
     )
 
 
-def is_contiguous_same_shape(coalesced_shape, a_strides, b_strides):
-    """Return True when both inputs are contiguous with the same shape (no broadcast)."""
-    return (
-        len(coalesced_shape) == 1
-        and all(s == 1 for s in a_strides)
-        and all(s == 1 for s in b_strides)
-    )
-
-
 def row_broadcast_split(coalesced_shape, a_strides, b_strides):
     """``(rows, inner)`` when the innermost coalesced dim reads at stride 0 or 1.
 

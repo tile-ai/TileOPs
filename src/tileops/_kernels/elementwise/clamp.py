@@ -42,8 +42,8 @@ class ClampFwdKernel(ScalarParamUnaryKernel, BoundedUnaryFwdInterface):
 
     @classmethod
     def entry_for(cls, call: BoundsCall) -> Entry:
-        return call, lambda: cls(
-            call.n_total, call.dtype, min_val=call.min_val, max_val=call.max_val
+        return cls.identity(call), lambda: cls(
+            call.dtype, min_val=call.min_val, max_val=call.max_val
         )
 
     def _make_op_func(self, min_val, max_val):

@@ -35,7 +35,7 @@ from tileops._kernels.norm.call_spec import (
     whole_row_scale_refusal,
 )
 from tileops._kernels.streaming_load import load16, load16_evict_first, load16_evict_last
-from tileops._kernels.tiling import ALIGNMENT, align_up
+from tileops._kernels.tiling import ALIGNMENT, align_up, row_blocks, row_index
 from tileops._kernels.warp_reduce import warp_reduce
 
 __all__ = [
@@ -156,33 +156,6 @@ def _row_body(n: int, n_padded: int, elem_bytes: int) -> str:
     if n > 4096 and _held_widths(n, elem_bytes):
         return "held_row"
     return "fragment"
-
-
-# The elements an int32 program serves; ``row_blocks`` caps its grid at the same bound.
-INT32_ELEMENTS = 2**30
-
-
-def row_index(m: int, n: int) -> str:
-    """The offset type of a program for *m* rows of *n* elements: int32 up to
-    ``INT32_ELEMENTS``, the rest of the int32 range covering a block's rows past the last."""
-    return "int32" if m * n <= INT32_ELEMENTS else "int64"
-
-
-def row_blocks(M, index: str, n: int, rows: int = 1):
-    """The blocks of *rows* rows that cover ``M`` rows of *n* elements.
-
-    An int32 program caps them at the blocks of ``INT32_ELEMENTS // n`` rows, which no call
-    it serves exceeds.
-    """
-    blocks = T.ceildiv(M, rows)
-    if index == "int64":
-        return blocks
-    # FIXME(staged-rollout): an int32 program bounds its grid to keep its offsets in int32.
-    #
-    # Broken invariant: the grid is the row blocks, with no bound of its own.
-    # Why: TileLang widens an offset of a row index it cannot bound to 64 bits.
-    # Cleanup: drop the cap once TileLang keeps such offsets in the type of the row count.
-    return T.min(blocks, T.ceildiv(INT32_ELEMENTS // n, rows))
 
 
 def _scaled(rows, rrms, weight, i, j, dtype, has_weight, zero_centered):

@@ -112,7 +112,7 @@ class ReciprocalFwdKernel(FloatUnaryKernel, ReciprocalFwdInterface):
     @classmethod
     def entry_for(cls, call: ElementwiseCall) -> Entry:
         dtype = torch.float32 if call.dtype in INT_DTYPES else call.dtype
-        return call, lambda: cls(call.n_total, dtype)
+        return cls.identity(call), lambda: cls(dtype)
 
     @staticmethod
     def op_func(x):

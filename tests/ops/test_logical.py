@@ -132,6 +132,8 @@ class LogicalFixture(FixtureBase):
                 pytest.param(1_048_576, torch.int16, marks=pytest.mark.smoke),
                 pytest.param(1_048_576, torch.int32, marks=pytest.mark.smoke),
                 pytest.param(1_048_576, torch.int64, marks=pytest.mark.smoke),
+                # A partial last block: the guarded program of the one-element-a-thread body.
+                pytest.param(4_099, torch.int8, marks=pytest.mark.full),
             ],
         ),
     ]
@@ -187,14 +189,20 @@ def _gen_int_logical_inputs(
 class LogicalIntBoolMatrixFixture(FixtureBase):
     PARAMS = [
         (
-            "op_cls, ref_fn, dtype",
+            "op_cls, ref_fn, dtype, n",
             [
-                pytest.param(LogicalAndFwdOp, torch.logical_and, dt, marks=pytest.mark.smoke)
+                pytest.param(LogicalAndFwdOp, torch.logical_and, dt, 4_096, marks=pytest.mark.smoke)
                 for dt in (*_INT_DTYPES, torch.bool)
             ]
             + [
-                pytest.param(LogicalOrFwdOp, torch.logical_or, dt, marks=pytest.mark.smoke)
+                pytest.param(LogicalOrFwdOp, torch.logical_or, dt, 4_096, marks=pytest.mark.smoke)
                 for dt in (torch.int8, torch.int32, torch.bool)
+            ]
+            # A partial last block: the guarded program of the one-element-a-thread body.
+            + [
+                pytest.param(
+                    LogicalAndFwdOp, torch.logical_and, torch.int8, 4_099, marks=pytest.mark.full
+                )
             ],
         ),
     ]
@@ -205,8 +213,8 @@ def test_logical_int_bool_matrix(
     op_cls,
     ref_fn,
     dtype: torch.dtype,
+    n: int,
 ) -> None:
-    n = 4_096
     if dtype == torch.bool:
         a = torch.randint(0, 2, (n,), device=run_device()).to(torch.bool)
         b = torch.randint(0, 2, (n,), device=run_device()).to(torch.bool)

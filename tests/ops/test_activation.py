@@ -4,7 +4,12 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
-from tests.ops.elementwise_helpers import elementwise_launch_bounds, full_occupancy_bounds
+from tests.ops.elementwise_helpers import (
+    COUNT_CASES,
+    assert_count_programs,
+    elementwise_launch_bounds,
+    full_occupancy_bounds,
+)
 from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._kernels.elementwise import UnaryKernel
 from tileops._ops.elementwise import (
@@ -254,6 +259,22 @@ def test_sigmoid_input_off_a_vector_boundary() -> None:
     check(workload, SigmoidFwdOp(), misaligned(aligned))
 
 
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize("width, token_counts, programs, last_two", COUNT_CASES)
+def test_sigmoid_counts_share_one_program(
+    width: int, token_counts: tuple, programs: int, last_two: list
+) -> None:
+    """Calls of one kernel at different element counts launch one program an offset type and
+    ``whole``."""
+    op = SigmoidFwdOp()
+    for tokens in token_counts:
+        workload = UnaryActivationCase(
+            tokens * width, torch.bfloat16, "SigmoidFwdOp", gen_fn=_randn
+        )
+        check(workload, op, *workload.gen_inputs())
+    assert_count_programs(op, width, token_counts, programs, last_two)
+
+
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 def test_float32_sigmoid_past_l2() -> None:
@@ -357,8 +378,10 @@ def test_prelu_rejects_a_weight_that_does_not_match_the_channel_axis() -> None:
     [pytest.param(False, marks=pytest.mark.smoke), pytest.param(True, marks=pytest.mark.full)],
 )
 def test_gelu_short_row(tune: bool) -> None:
-    """A row the grid-filling shrink reaches: two elements a thread, across a block and its tail."""
-    workload = UnaryActivationCase(257, torch.float32, "GELUFwdOp", gen_fn=_randn)
+    """A row the grid-filling shrink reaches: two elements a thread, across a block and its tail.
+    Tuned, a count launched by default as the count tuning timed, past a whole block."""
+    n_total = 2**18 + 13 if tune else 257
+    workload = UnaryActivationCase(n_total, torch.float32, "GELUFwdOp", gen_fn=_randn)
     op = GELUFwdOp()
     if tune:
         op.request_tune()
@@ -370,7 +393,9 @@ def test_gelu_short_row(tune: bool) -> None:
     [pytest.param(False, marks=pytest.mark.smoke), pytest.param(True, marks=pytest.mark.full)],
 )
 def test_leaky_relu_under_tuning(tune: bool) -> None:
-    workload = UnaryActivationCase(4096 * 7 + 13, torch.float16, "LeakyReLUFwdOp", gen_fn=_randn)
+    # Tuned, a count launched by default as the count tuning timed, past a whole block.
+    n_total = 2**18 + 13 if tune else 4096 * 7 + 13
+    workload = UnaryActivationCase(n_total, torch.float16, "LeakyReLUFwdOp", gen_fn=_randn)
     op = LeakyReLUFwdOp()
     if tune:
         op.request_tune()

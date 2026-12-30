@@ -33,7 +33,7 @@ class NanToNumFwdKernel(ScalarParamUnaryKernel, NanToNumFwdInterface):
         posinf = torch.finfo(dtype).max if call.posinf is None else _cast(call.posinf, dtype)
         neginf = torch.finfo(dtype).min if call.neginf is None else _cast(call.neginf, dtype)
         nan = _cast(call.nan, dtype)
-        return call, lambda: cls(call.n_total, dtype, nan=nan, posinf=posinf, neginf=neginf)
+        return cls.identity(call), lambda: cls(dtype, nan=nan, posinf=posinf, neginf=neginf)
 
     @property
     def BYTES_PER_THREAD(self) -> int:

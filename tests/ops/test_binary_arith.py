@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
+from tests.ops.elementwise_helpers import COUNT_CASES, assert_count_programs
 from tests.run_device import requires_run_device
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise import (
@@ -154,6 +155,23 @@ def test_binary_arith_op(op_cls, make_workload, n_total: int, dtype: torch.dtype
     workload = make_workload(n_total, dtype)
     op = op_cls()
     check(workload, op, *workload.gen_inputs())
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.parametrize("width, token_counts, programs, last_two", COUNT_CASES)
+def test_mul_counts_share_one_program(
+    width: int, token_counts: tuple, programs: int, last_two: list
+) -> None:
+    """Calls at different element counts, operands of one shape but for leading ones among
+    them, launch one program of one kernel an offset type and ``whole``."""
+    op = MulFwdOp()
+    for tokens in token_counts:
+        workload = BinarySameShapeCase(tokens * width, torch.bfloat16, "MulFwdOp")
+        check(workload, op, *workload.gen_inputs())
+    a = torch.randn(1, 200, width, device=run_device(), dtype=torch.bfloat16)
+    b = torch.randn(200, width, device=run_device(), dtype=torch.bfloat16)
+    check(ElementwiseWorkload("MulFwdOp", (a, b)), op, a, b)
+    assert_count_programs(op, width, token_counts, programs, last_two)
 
 
 @pytest.mark.sm90
@@ -610,9 +628,12 @@ def test_max_min_optimized_large(op_cls, n_total: int, dtype: torch.dtype) -> No
     [pytest.param(False, marks=pytest.mark.smoke), pytest.param(True, marks=pytest.mark.full)],
 )
 def test_binary_ops_under_tuning(tune: bool) -> None:
+    # A tuned config serves counts launched by default as the count tuning timed; 2**19
+    # elements are one.
+    n = 2**19 if tune else 4096
     for op_cls in (AddFwdOp, MaximumFwdOp, MinimumFwdOp):
-        a = torch.randn(4096, device=run_device(), dtype=torch.float16)
-        b = torch.randn(4096, device=run_device(), dtype=torch.float16)
+        a = torch.randn(n, device=run_device(), dtype=torch.float16)
+        b = torch.randn(n, device=run_device(), dtype=torch.float16)
         op = op_cls()
         if tune:
             op.request_tune()

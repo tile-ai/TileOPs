@@ -11,7 +11,6 @@ from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.elementwise._broadcast import (
     broadcast_plan_for,
     compute_broadcast_offsets,
-    is_contiguous_same_shape,
     row_broadcast_split,
     row_major_strides,
     strided_offset,
@@ -24,6 +23,7 @@ from tileops._kernels.elementwise._op_body import (
     op_func_for,
 )
 from tileops._kernels.streaming_load import load16_evict_last
+from tileops._kernels.tiling import row_blocks
 
 # Threads a 64K-register SM holds at 32 registers each. A guarded body's fast loop and a
 # ``FULL_OCCUPANCY`` body compile past 32 registers; asking for blocks enough to fill this
@@ -70,18 +70,43 @@ def _apply(op_func, operands, at):
 
 
 @T.macro
-def regcopy_body(srcs, regs, y_reg, y, bx, threads, num_per_thread, lanes, op_func, fast):
-    """Compute a block's results from the operands' fragments *regs* and store them.
+def load_block(src, reg, bx, block_size, whole):
+    """Read block *bx* of *src* to the fragment *reg*, where *whole*, every block inside.
 
-    With a ``GuardedOpFunc``'s *fast* form, a thread whose fast form fails for any element
-    recomputes its elements with *op_func*, reading *srcs* again.
+    A copy guards each element against a count taken at launch, which only a ragged last
+    block needs.
+    """
+    if whole:
+        for i in T.Parallel(block_size):
+            reg[i] = src[bx * block_size + i]
+    else:
+        T.copy(src[bx * block_size : (bx + 1) * block_size], reg)
+
+
+@T.macro
+def store_block(reg, dst, bx, block_size, whole):
+    """Write the fragment *reg* to block *bx* of *dst*; see :func:`load_block`."""
+    if whole:
+        for i in T.Parallel(block_size):
+            dst[bx * block_size + i] = reg[i]
+    else:
+        T.copy(reg, dst[bx * block_size : (bx + 1) * block_size])
+
+
+@T.macro
+def regcopy_body(srcs, regs, y_reg, y, bx, threads, num_per_thread, lanes, op_func, fast, whole):
+    """Compute a block's results from the operands' fragments *regs* and store them, where
+    *whole*, every block inside.
+
+    With a ``GuardedOpFunc``'s *fast* form, which only whole blocks take, a thread whose fast
+    form fails for any element recomputes its elements with *op_func*, reading *srcs* again.
     """
     block_size = threads * num_per_thread
     if fast is None:
         for i, j in T.Parallel(threads, num_per_thread):
             idx = i * num_per_thread + j
             y_reg[idx] = _apply(op_func, regs, idx)
-        T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
+        store_block(y_reg, y, bx, block_size, whole)
     else:
         chunks = num_per_thread // lanes
         # Whether the fast form held for every element of this thread.
@@ -92,12 +117,12 @@ def regcopy_body(srcs, regs, y_reg, y, bx, threads, num_per_thread, lanes, op_fu
             value, holds = _apply(fast, regs, idx)
             y_reg[idx] = value
             held[0] = held[0] and holds
-        T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
+        store_block(y_reg, y, bx, block_size, True)
         if not held[0]:
             for c, i, v in T.Parallel(chunks, threads, lanes):
                 e = (_backwards(c, chunks) * threads + i) * lanes + _backwards(v, lanes)
                 y_reg[e] = _apply(op_func, srcs, bx * block_size + e)
-            T.copy(y_reg, y[bx * block_size : (bx + 1) * block_size])
+            store_block(y_reg, y, bx, block_size, True)
 
 
 def _broadcast_index_terms(plan_name):
@@ -107,29 +132,40 @@ def _broadcast_index_terms(plan_name):
     return row_major_strides(plan.coalesced_shape), plan.a_strides, plan.b_strides
 
 
+def _unchecked(main, whole):
+    """*main*, its accesses left unguarded where its blocks cover the count exactly (*whole*):
+    the safe-access pass cannot prove they stay inside, and would guard every element."""
+    configs = {tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS.value: whole}
+    return main.with_attr("tilelang_pass_configs", configs)
+
+
 @target_cache(maxsize=32)
-def make_unary_direct(N, dtype, op_name, out_dtype):
-    """One element a thread."""
+def make_unary_direct(dtype, op_name, out_dtype):
+    """One element a thread, over a count taken at launch; a program's *index* is the offset
+    type :func:`~tileops._kernels.tiling.row_index` gives, *whole* states that its blocks cover the count exactly."""
 
     @tilelang.jit(out_idx=[1])
-    def kernel(threads):
+    def kernel(threads, index, whole):
         op_func = op_func_for(op_name)
+        N = T.dynamic("n", index)
 
         @T.prim_func
         def main(x: T.Tensor((N,), dtype), y: T.Tensor((N,), out_dtype)):
-            with T.Kernel(T.ceildiv(N, threads), threads=threads) as bx:
+            with T.Kernel(row_blocks(N, index, rows=threads), threads=threads) as bx:
                 for i in T.Parallel(threads):
                     idx = bx * threads + i
                     y[idx] = op_func(x[idx])
 
-        return main
+        return _unchecked(main, whole)
 
     return kernel
 
 
 @target_cache(maxsize=32)
-def make_unary_regcopy(N, dtype, op_name, out_dtype, headers, full_occupancy):
-    """Fragment load, compute, fragment store.
+def make_unary_regcopy(dtype, op_name, out_dtype, headers, full_occupancy):
+    """Fragment load, compute, fragment store, over a count taken at launch; a program's
+    *index* is the offset type :func:`~tileops._kernels.tiling.row_index` gives, *whole* states that its blocks cover
+    the count exactly.
 
     A ``GuardedOpFunc`` body runs its fast form, and the full body only in a thread where
     the guard fails.
@@ -137,26 +173,25 @@ def make_unary_regcopy(N, dtype, op_name, out_dtype, headers, full_occupancy):
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
 
     @tilelang.jit(out_idx=[1], compile_flags=_compile_flags(headers))
-    def kernel(threads, num_per_thread):
+    def kernel(threads, num_per_thread, index, whole):
         op_func = op_func_for(op_name)
         block_size = threads * num_per_thread
+        N = T.dynamic("n", index)
 
         # A narrower result is stored from a thread's own contiguous run, in one
         # store; the fragment layout would split it into one store per vector.
-        contiguous = _narrows(dtype, out_dtype) and N % block_size == 0
-        ragged = N % block_size != 0
+        contiguous = _narrows(dtype, out_dtype) and whole
         # The fragment copy hands a thread one vector in each block-wide chunk, and the
         # guarded loops walk it in that order, so a ragged last block, or a thread holding
         # part of a vector, runs the body per element.
-        whole = not ragged and num_per_thread % vec == 0
-        fast = _fast_of(op_func) if whole and not contiguous else None
+        fast = _fast_of(op_func) if whole and num_per_thread % vec == 0 and not contiguous else None
         # A body over two 16-bit lanes (``LaneMaskedOpFunc``) builds the run's bool bytes
         # four a word, from two lane masks.
         lane_mask = lane_mask_of(op_func, num_per_thread)
 
         @T.prim_func
         def main(x: T.Tensor((N,), dtype), y: T.Tensor((N,), out_dtype)):
-            with T.Kernel(T.ceildiv(N, block_size), threads=threads) as bx:
+            with T.Kernel(row_blocks(N, index, rows=block_size), threads=threads) as bx:
                 if contiguous:
                     base = bx * block_size + T.get_thread_binding() * num_per_thread
                     x_run = T.alloc_local((num_per_thread,), dtype)
@@ -184,12 +219,22 @@ def make_unary_regcopy(N, dtype, op_name, out_dtype, headers, full_occupancy):
                         T.annotate_min_blocks_per_sm(_THREADS_AT_32_REGISTERS // threads)
                     x_reg = T.alloc_fragment((block_size,), dtype)
                     y_reg = T.alloc_fragment((block_size,), out_dtype)
-                    T.copy(x[bx * block_size : (bx + 1) * block_size], x_reg)
+                    load_block(x, x_reg, bx, block_size, whole)
                     regcopy_body(
-                        (x,), (x_reg,), y_reg, y, bx, threads, num_per_thread, vec, op_func, fast
+                        (x,),
+                        (x_reg,),
+                        y_reg,
+                        y,
+                        bx,
+                        threads,
+                        num_per_thread,
+                        vec,
+                        op_func,
+                        fast,
+                        whole,
                     )
 
-        return main
+        return _unchecked(main, whole)
 
     return kernel
 
@@ -912,18 +957,15 @@ def _row_broadcast_prim(
 
 
 @target_cache(maxsize=32)
-def make_binary_register_copy(N_total, dtype, op_name, out_dtype, headers):
-    """Same-shape operands: fragment load, compute, fragment store."""
+def make_binary_direct_flat(dtype, op_name, out_dtype, headers):
+    """Same-shape operands, one element a thread, over a count taken at launch; a program's
+    *index* is the offset type :func:`~tileops._kernels.tiling.row_index` gives, *whole* states that its blocks cover
+    the count exactly."""
 
     @tilelang.jit(out_idx=[2], compile_flags=_compile_flags(headers))
-    def kernel(threads, num_per_thread):
+    def kernel(threads, index, whole):
         op_func = op_func_for(op_name)
-        block_size = threads * num_per_thread
-        # A ragged last block, or a thread holding part of a vector, runs the body per element.
-        lanes = min(num_per_thread, VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize)
-        whole = N_total % block_size == 0 and num_per_thread % lanes == 0
-        fast = _fast_of(op_func) if whole else None
-        contiguous = _narrows(dtype, out_dtype) and N_total % block_size == 0
+        N_total = T.dynamic("n", index)
 
         @T.prim_func
         def main(
@@ -931,7 +973,39 @@ def make_binary_register_copy(N_total, dtype, op_name, out_dtype, headers):
             b: T.Tensor((N_total,), dtype),
             y: T.Tensor((N_total,), out_dtype),
         ):
-            with T.Kernel(T.ceildiv(N_total, block_size), threads=threads) as bx:
+            with T.Kernel(row_blocks(N_total, index, rows=threads), threads=threads) as bx:
+                for i in T.Parallel(threads):
+                    idx = bx * threads + i
+                    y[idx] = op_func(a[idx], b[idx])
+
+        return _unchecked(main, whole)
+
+    return kernel
+
+
+@target_cache(maxsize=32)
+def make_binary_register_copy(dtype, op_name, out_dtype, headers):
+    """Same-shape operands: fragment load, compute, fragment store, over a count taken at
+    launch; a program's *index* is the offset type :func:`~tileops._kernels.tiling.row_index` gives, *whole* states
+    that its blocks cover the count exactly."""
+
+    @tilelang.jit(out_idx=[2], compile_flags=_compile_flags(headers))
+    def kernel(threads, num_per_thread, index, whole):
+        op_func = op_func_for(op_name)
+        block_size = threads * num_per_thread
+        N_total = T.dynamic("n", index)
+        # A ragged last block, or a thread holding part of a vector, runs the body per element.
+        lanes = min(num_per_thread, VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize)
+        fast = _fast_of(op_func) if whole and num_per_thread % lanes == 0 else None
+        contiguous = _narrows(dtype, out_dtype) and whole
+
+        @T.prim_func
+        def main(
+            a: T.Tensor((N_total,), dtype),
+            b: T.Tensor((N_total,), dtype),
+            y: T.Tensor((N_total,), out_dtype),
+        ):
+            with T.Kernel(row_blocks(N_total, index, rows=block_size), threads=threads) as bx:
                 if contiguous:
                     base = bx * block_size + T.get_thread_binding() * num_per_thread
                     a_run = T.alloc_local((num_per_thread,), dtype)
@@ -951,8 +1025,8 @@ def make_binary_register_copy(N_total, dtype, op_name, out_dtype, headers):
                     a_reg = T.alloc_fragment((block_size,), dtype)
                     b_reg = T.alloc_fragment((block_size,), dtype)
                     y_reg = T.alloc_fragment((block_size,), out_dtype)
-                    T.copy(a[bx * block_size : (bx + 1) * block_size], a_reg)
-                    T.copy(b[bx * block_size : (bx + 1) * block_size], b_reg)
+                    load_block(a, a_reg, bx, block_size, whole)
+                    load_block(b, b_reg, bx, block_size, whole)
                     regcopy_body(
                         (a, b),
                         (a_reg, b_reg),
@@ -964,38 +1038,19 @@ def make_binary_register_copy(N_total, dtype, op_name, out_dtype, headers):
                         lanes,
                         op_func,
                         fast,
+                        whole,
                     )
 
-        return main
+        return _unchecked(main, whole)
 
     return kernel
 
 
 @target_cache(maxsize=32)
 def make_binary_direct(N_total, dtype, op_name, plan_name, a_numel, b_numel, out_dtype, headers):
-    """One element a thread, each operand read at its broadcast strides."""
+    """One element a thread, each operand read at its broadcast strides; same-shape operands
+    take :func:`make_binary_direct_flat`."""
     plan = broadcast_plan_for(plan_name)
-
-    if is_contiguous_same_shape(plan.coalesced_shape, plan.a_strides, plan.b_strides):
-
-        @tilelang.jit(out_idx=[2], compile_flags=_compile_flags(headers))
-        def kernel(threads):
-            op_func = op_func_for(op_name)
-
-            @T.prim_func
-            def main(
-                a: T.Tensor((N_total,), dtype),
-                b: T.Tensor((N_total,), dtype),
-                y: T.Tensor((N_total,), out_dtype),
-            ):
-                with T.Kernel(T.ceildiv(N_total, threads), threads=threads) as bx:
-                    for i in T.Parallel(threads):
-                        idx = bx * threads + i
-                        y[idx] = op_func(a[idx], b[idx])
-
-            return main
-
-        return kernel
 
     if row_broadcast_split(plan.coalesced_shape, plan.a_strides, plan.b_strides):
 
