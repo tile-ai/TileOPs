@@ -1,8 +1,7 @@
 """A persisted tuning result is reused only while the inputs it was timed on are unchanged.
 
-TileLang leaves the input supplier out of the key of a tuning result it stores, so a result
-tuned on one supplier's inputs survives a change to the supplier. ``tileops._kernels.autotune``
-adds the supplier's fingerprint to that key.
+TileLang stores no tuning result for a tuner with an input supplier. ``tileops._kernels.autotune``
+keys one on TileLang's key without the supplier plus the supplier's fingerprint.
 """
 
 import csv
@@ -335,27 +334,33 @@ class _DoublingKernel(Kernel):
         return self.kernel(**self.config)(x)
 
 
-def _tune_once(cache_dir: str, fill: float) -> None:
-    """Tune a fresh kernel on inputs filled with *fill*, its results stored in *cache_dir*.
+def _tune_once(cache_dir: str, fill: float, blocks: str) -> None:
+    """Tune a fresh kernel over the comma-separated *blocks* on inputs filled with *fill*, its
+    results stored in *cache_dir*.
 
     Run in a process of its own, as each nightly run is.
     """
     tilelang.env.TILELANG_CACHE_DIR = cache_dir
     tilelang.env.is_cache_enabled = lambda: True
     tilelang.env.is_autotune_cache_disabled = lambda: False
-    _DoublingKernel(_filled_supplier(fill)).autotune(warmup=1, rep=1)
+    kernel = _DoublingKernel(_filled_supplier(fill))
+    kernel.autotune_configs = [{"block": int(block)} for block in blocks.split(",")]
+    kernel.autotune(warmup=1, rep=1)
 
 
-def _supplied_in_new_process(cache_dir: Path, fill: float, seed: str) -> int:
+def _supplied_in_new_process(
+    cache_dir: Path, fill: float, seed: str, blocks: str = "256,512"
+) -> int:
     """How often the supplier fed a tuning run in a new process with hash seed *seed*."""
     script = (
         "import importlib.util, sys;"
         "spec = importlib.util.spec_from_file_location('supply_key_case', sys.argv[1]);"
         "case = importlib.util.module_from_spec(spec); sys.modules['supply_key_case'] = case;"
-        "spec.loader.exec_module(case); case._tune_once(sys.argv[2], float(sys.argv[3]))"
+        "spec.loader.exec_module(case);"
+        "case._tune_once(sys.argv[2], float(sys.argv[3]), sys.argv[4])"
     )
     run = subprocess.run(
-        [sys.executable, "-c", script, __file__, str(cache_dir), str(fill)],
+        [sys.executable, "-c", script, __file__, str(cache_dir), str(fill), blocks],
         capture_output=True,
         text=True,
         env={
@@ -372,7 +377,7 @@ def _supplied_in_new_process(cache_dir: Path, fill: float, seed: str) -> int:
 @pytest.mark.cuda_only("cuda-kernel")
 def test_persisted_result_is_tuned_again_after_the_supplier_changes():
     """Across processes, the stored result is read for an unchanged supplier and tuned
-    again for a changed one."""
+    again for a changed one or for other candidates."""
     # TileLang moves a result into the cache by rename, so the cache stands on the file system
     # of TileLang's cache directory, where its staging lives.
     os.makedirs(tilelang.env.TILELANG_CACHE_DIR, exist_ok=True)
@@ -384,6 +389,9 @@ def test_persisted_result_is_tuned_again_after_the_supplier_changes():
         )
         assert _supplied_in_new_process(cache_dir, 2.0, "3"), (
             "a changed supplier reused the result tuned on the old inputs"
+        )
+        assert _supplied_in_new_process(cache_dir, 2.0, "4", blocks="128,256"), (
+            "other candidates on an unchanged supplier reused the result tuned for the first"
         )
     finally:
         shutil.rmtree(cache_dir, ignore_errors=True)
