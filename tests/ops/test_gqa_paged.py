@@ -117,13 +117,30 @@ def _kernel(op: GQAPagedFwdOp, inputs: tuple) -> object:
     return op.kernel_for("gqa_paged", lambda: call)
 
 
-@pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     ("q_lens", "cache_lens", "pool_pages", "split", "pos_encoding_mode"),
     [
-        pytest.param([3] + [1] * 23, [257] + [33] * 23, 120, False, "none", id="none-unsplit"),
-        pytest.param([3, 1], [257, 33], 10, True, "rope", id="rope-split"),
+        pytest.param(
+            [3] + [1] * 23,
+            [257] + [33] * 23,
+            120,
+            False,
+            "none",
+            marks=pytest.mark.smoke,
+            id="none-unsplit",
+        ),
+        pytest.param([3, 1], [257, 33], 10, True, "rope", marks=pytest.mark.smoke, id="rope-split"),
+        # Fewer query tokens than requests: a tile estimate below the request count.
+        pytest.param(
+            [1] + [0] * 6,
+            [257] + [33] * 6,
+            16,
+            True,
+            "none",
+            marks=pytest.mark.full,
+            id="empty-request-split",
+        ),
     ],
 )
 def test_gqa_paged_split(
@@ -289,6 +306,11 @@ def test_gqa_paged_split_count(
         setattr(kernel, name, value)
     config = {"block_M": 64, "block_N": 64, "num_stages": 2, "threads": 128}
     assert kernel._splits_for(batch, config) == expected
+    # The combine holds a kernel for every count above one that a tile count on its side of
+    # the request count takes.
+    for few, tiles in ((True, range(1, kernel.batch)), (False, range(kernel.batch, 4096))):
+        counts = {kernel._splits_for(t, config) for t in tiles} - {1}
+        assert kernel._split_counts(config, few) == tuple(sorted(counts))
 
 
 @pytest.mark.smoke
@@ -296,8 +318,8 @@ def test_gqa_paged_split_count(
 def test_gqa_paged_split_program_serves_every_chunk_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One config generation builds one split scan, one unsplit scan and a combine per chunk
-    count; a new generation builds them again."""
+    """One config generation builds one split scan, one unsplit scan and one combine program
+    for all chunk counts; a new generation builds them again."""
     built, merged = [], []
     compile_scan = GQAPagedFwdKernel._compile
     compile_combine = GQAPagedFwdKernel._compile_combine
@@ -308,14 +330,22 @@ def test_gqa_paged_split_program_serves_every_chunk_count(
         built.append(split)
         return compile_scan(self, cfg, split, *layout)
 
-    def counted_combine(self, cfg, splits):
-        merged.append(splits)
-        return compile_combine(self, cfg, splits)
+    def counted_combine(self, cfg, few):
+        merged.append(self._split_counts(cfg, few))
+        return compile_combine(self, cfg, few)
 
     monkeypatch.setattr(GQAPagedFwdKernel, "_compile", counted)
     monkeypatch.setattr(GQAPagedFwdKernel, "_compile_combine", counted_combine)
     monkeypatch.setattr(
         GQAPagedFwdKernel, "_splits_for", lambda self, tiles, config: tiles_to_count[tiles]
+    )
+    split_counts = GQAPagedFwdKernel._split_counts
+    monkeypatch.setattr(
+        GQAPagedFwdKernel,
+        "_split_counts",
+        lambda self, config, few: (
+            split_counts(self, config, few) if config.get("num_split") else (2, 4, 7)
+        ),
     )
     op = GQAPagedFwdOp(is_causal=True)
     kernels = set()
@@ -332,7 +362,7 @@ def test_gqa_paged_split_program_serves_every_chunk_count(
         check(workload, op, *inputs)
     assert len(kernels) == 1
     assert built == [True, False, True]
-    assert merged == [4, 7, 2, 4]
+    assert merged == [(2, 4, 7), (4,)]
 
 
 @pytest.mark.smoke
