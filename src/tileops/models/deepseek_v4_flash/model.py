@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import torch
 
@@ -70,6 +71,9 @@ class DeepseekV4FlashForCausalLM(CausalLM):
                 )
             layer.rope = ropes[compressed]
         self._ropes = tuple({layer.rope for layer in self._layers})
+        self._batch_graphs: WeakKeyDictionary[RequestCache, dict[int, tuple]] = WeakKeyDictionary()
+        if self.device.type == "cuda":
+            self._batch_stream = torch.cuda.Stream(self.device)
         self._embed: torch.Tensor
         self._norm: torch.Tensor
         self._head: torch.Tensor
@@ -119,11 +123,13 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         ``cache``, which holds the state of the tokens before it. The state of every other request,
         ``forward``'s included, stays as it is. The layers run the requests in the order of their
         slots, as the indexer scores four rows at a time over all entries from the first of their
-        slots to the last. Raises ``ValueError``, before any state changes, on no request, ``ids``,
-        ``positions`` and ``slots`` of different lengths, a slot given twice or holding no request,
-        a position outside ``cache``, and a cache of another config, longer than the model or whose
-        ``max_seq_len`` is not a multiple of every compression ratio. A step that raises while it
-        runs can be run again."""
+        slots to the last. With ``cuda_graph`` on a CUDA device, the first step of a number of
+        requests over a cache captures a graph that later ones replay; the graphs of a cache share
+        a memory pool that is freed with it. Raises ``ValueError``, before any state changes, on no
+        request, ``ids``, ``positions`` and ``slots`` of different lengths, a slot given twice or
+        holding no request, a position outside ``cache``, and a cache of another config, longer
+        than the model or whose ``max_seq_len`` is not a multiple of every compression ratio. A
+        step that raises while it runs can be run again."""
         size, limit = len(positions), cache.max_seq_len
         if not size or ids.shape != (size,) or len(slots) != size:
             raise ValueError(
@@ -142,12 +148,30 @@ class DeepseekV4FlashForCausalLM(CausalLM):
             raise ValueError(f"positions must be in [0, {limit}), got {list(positions)}")
         by_slot = sorted(range(size), key=slots.__getitem__)
         rows = [[positions[b] for b in by_slot], [slots[b] for b in by_slot], by_slot]
-        starts, held, order = torch.tensor(rows, dtype=torch.int32, device=self.device)
+        call = torch.cat([ids.to(self.device).view(1, -1), torch.tensor(rows, device=self.device)])
+        graphs = self._batch_graphs.setdefault(cache, {})
         with torch.accelerator.device_index(self.device.index):
-            step = BatchStep(self.config, cache.layers, starts, held, self._ropes)
-            row = ids.to(self.device, torch.int64)[order].view(1, -1)
-            h = self._decode(row, step, cache.layers)
-            return self._logits(h[:, order.argsort()], rows=size)
+            if self.cuda_graph and size in graphs:
+                graph, held, logits = graphs[size]
+                held.copy_(call)
+                graph.replay()
+                return logits.clone()
+            logits = self._run_batch(call, cache)
+            if self.cuda_graph and self.device.type == "cuda":
+                graph = torch.cuda.CUDAGraph()
+                pool = next((other.pool() for other, _, _ in graphs.values()), None)
+                with torch.cuda.graph(graph, pool=pool, stream=self._batch_stream):
+                    captured = self._run_batch(call, cache)
+                graphs[size] = graph, call, captured
+        return logits
+
+    def _run_batch(self, call: torch.Tensor, cache: RequestCache) -> torch.Tensor:
+        """The logits of a step over ``cache``, one row a token of ``call``, int64 ``[4, B]``: the
+        tokens, then the positions, the slots and the token of each row the layers run."""
+        ids, starts, slots, order = call.unbind()
+        step = BatchStep(self.config, cache.layers, starts.int(), slots.int(), self._ropes)
+        h = self._decode(ids[order].view(1, -1), step, cache.layers)
+        return self._logits(h.index_copy(1, order, h), rows=step.seqlen)
 
     def _draft(
         self, ids: torch.Tensor, step: Step, rows: torch.Tensor | None = None

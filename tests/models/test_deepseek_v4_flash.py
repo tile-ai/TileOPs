@@ -855,7 +855,7 @@ def test_batched_steps_match_the_official_model_run_a_request_at_a_time(checkpoi
     compressor state from one request to the next, so each starts from a new model's buffers."""
     path, tensors = checkpoint
     mine = DeepseekV4FlashForCausalLM.from_pretrained(
-        path, device=run_device(), max_seq_len=_BATCH_LEN
+        path, device=run_device(), max_seq_len=_BATCH_LEN, cuda_graph=False
     )
     ids = _batch_ids()
     cache, logits = _prefilled(mine, ids), [[] for _ in _PROMPTS]
@@ -881,9 +881,10 @@ def test_batched_steps_match_the_official_model_run_a_request_at_a_time(checkpoi
 @pytest.mark.sm90
 def test_a_batch_of_one_gives_the_one_request_step_bitwise(checkpoint, monkeypatch):
     """Steps of one request in a slot of a cache, the first run again after it raised past the last
-    layer, return the logits ``forward`` returns for it in the model's own cache bitwise, before the
-    first window of 4 closes and over the closing of one of 128, and leave ``forward``'s request
-    where it was. An indexer top-k of 8 lets its scores reach the logits."""
+    layer and the later ones replayed from a CUDA graph, return the logits ``forward`` returns for
+    it in the model's own cache bitwise, before the first window of 4 closes and over the closing of
+    one of 128, and leave ``forward``'s request where it was. An indexer top-k of 8 lets its scores
+    reach the logits."""
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     model = DeepseekV4FlashForCausalLM(config, device=run_device(), max_seq_len=_BATCH_LEN)
@@ -900,6 +901,32 @@ def test_a_batch_of_one_gives_the_one_request_step_bitwise(checkpoint, monkeypat
             expected = model(row[:, p : p + 1], p)
             actual = model.decode_batch(row[:, p], [p], [slot], cache)
             assert torch.equal(actual, expected), f"slot {slot}, position {p}"
+
+
+@pytest.mark.sm90
+def test_batched_steps_replay_the_eager_step_bitwise(checkpoint, graph_calls):
+    """``_batches`` replayed from CUDA graphs return the eager steps' logits bitwise, over two
+    caches in turn, each of which captures one graph a size. Every step's logits are kept to the
+    end, so a replay that writes over them fails."""
+    path, _ = checkpoint
+    config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
+    eager, graph = (
+        DeepseekV4FlashForCausalLM(
+            config, device=run_device(), max_seq_len=_BATCH_LEN, cuda_graph=cuda_graph
+        )
+        for cuda_graph in (False, True)
+    )
+    for model in (eager, graph):
+        model.load_weights(read_checkpoint(path))
+    ids, logits = _batch_ids(), []
+    runs = [(model, _prefilled(model, ids)) for model in (eager, graph, graph)]
+    for slots, positions in _batches():
+        call = ids[slots, positions], positions, slots
+        logits.append([model.decode_batch(*call, cache) for model, cache in runs])
+    for expected, *actual in logits:
+        assert all(torch.equal(rows, expected) for rows in actual)
+    captured = 2 * len(set(_BATCH_SIZES))
+    assert graph_calls == {"capture_end": captured, "replay": 2 * len(logits) - captured}
 
 
 def test_decode_batch_refuses_what_a_cache_cannot_run():

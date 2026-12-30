@@ -220,8 +220,10 @@ class BatchStep:
     slot of a ``RequestCache``, which the layers read as they read a ``Step``.
 
     ``states`` are the cache's layers, ``starts`` and ``slots``, int32 ``[B]``, the positions and
-    the slots, and ``tables`` the layers' RoPE tables. A layer's slots lie end to end, and an
-    index of its rows is into the one axis of them all.
+    the slots, and ``tables`` the layers' RoPE tables. Every index is computed on the device from
+    ``starts`` and ``slots``, so a CUDA graph that captures the construction serves any positions
+    and slots; built before the layers run, on the current stream, it is read on every stream. A
+    layer's slots lie end to end, and an index of its rows is into the one axis of them all.
     Every token writes the entry of the window it is in, which no query sees before the token
     that closes the window writes it; for that entry to lie in the slot, the cache's
     ``max_seq_len`` must be a multiple of every ratio.
