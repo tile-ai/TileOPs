@@ -4,11 +4,14 @@ import tilelang.language as T
 
 __all__ = [
     "ALIGNMENT",
+    "INT32_ELEMENTS",
     "align_up",
     "ceil_div",
     "grouped_tile_id",
     "int32_index_refusal",
     "one_wave_divisor",
+    "row_blocks",
+    "row_index",
 ]
 
 # Element count a row is padded to before ``T.copy`` moves it through shared
@@ -60,3 +63,30 @@ def int32_index_refusal(product: str, elements: int, slack: int = 0) -> str | No
     if elements > 2**31 - 1 - slack:
         return f"indexes elements with int32, and {product} = {elements}"
     return None
+
+
+# The elements an int32 program serves; ``row_blocks`` caps its grid at the same bound.
+INT32_ELEMENTS = 2**30
+
+
+def row_index(m: int, n: int = 1) -> str:
+    """The offset type of a program for *m* rows of *n* elements: int32 up to
+    ``INT32_ELEMENTS``, the rest of the int32 range covering a block's rows past the last."""
+    return "int32" if m * n <= INT32_ELEMENTS else "int64"
+
+
+def row_blocks(M, index: str, n: int = 1, rows: int = 1):
+    """The blocks of *rows* rows that cover ``M`` rows of *n* elements.
+
+    An int32 program caps them at the blocks of ``INT32_ELEMENTS // n`` rows, which no call
+    it serves exceeds.
+    """
+    blocks = T.ceildiv(M, rows)
+    if index == "int64":
+        return blocks
+    # FIXME(staged-rollout): an int32 program bounds its grid to keep its offsets in int32.
+    #
+    # Broken invariant: the grid is the row blocks, with no bound of its own.
+    # Why: TileLang widens an offset of a row index it cannot bound to 64 bits.
+    # Cleanup: drop the cap once TileLang keeps such offsets in the type of the row count.
+    return T.min(blocks, T.ceildiv(INT32_ELEMENTS // n, rows))

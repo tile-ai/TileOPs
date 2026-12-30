@@ -167,11 +167,11 @@ class SiLUFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 
     CSRC_HEADERS = ("approx_math.h",)
 
-    def __init__(self, N_total, dtype):
+    def __init__(self, dtype):
         # The float32 body's IEEE divide costs more than its loads; more blocks hide it.
         if dtype == torch.float32:
             self.MIN_NUM_PER_THREAD = 2
-        super().__init__(N_total, dtype)
+        super().__init__(dtype)
 
     @staticmethod
     def op_func(x):
@@ -185,15 +185,16 @@ class SigmoidFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 
     CSRC_HEADERS = ("approx_math.h",)
 
-    @property
-    def BYTES_PER_THREAD(self) -> int:
+    BYTES_PER_THREAD = 32
+
+    def _bytes_per_thread(self, n: int) -> int:
         """Two 16-byte vectors a thread; one for float32 once its input exceeds L2.
 
         Why: a smaller input stays in L2 between calls, where two run faster.
         """
-        size = self.N_total * self.dtype.itemsize
+        size = n * self.dtype.itemsize
         one = self.dtype == torch.float32 and size > self.build_target.l2_bytes
-        return 16 if one else 32
+        return 16 if one else self.BYTES_PER_THREAD
 
     @staticmethod
     def op_func(x):
@@ -302,7 +303,7 @@ class LeakyReLUFwdKernel(ScalarParamUnaryKernel, LeakyReLUFwdInterface):
 
     @classmethod
     def entry_for(cls, call: LeakyReLUCall) -> Entry:
-        return call, lambda: cls(call.n_total, call.dtype, negative_slope=call.negative_slope)
+        return cls.identity(call), lambda: cls(call.dtype, negative_slope=call.negative_slope)
 
     def _make_op_func(self, negative_slope):
         # The slope multiplies in fp32: in a narrow dtype a large slope would overflow
@@ -321,7 +322,7 @@ class ELUFwdKernel(ScalarParamUnaryKernel, ELUFwdInterface):
 
     @classmethod
     def entry_for(cls, call: ELUCall) -> Entry:
-        return call, lambda: cls(call.n_total, call.dtype, alpha=call.alpha)
+        return cls.identity(call), lambda: cls(call.dtype, alpha=call.alpha)
 
     def _make_op_func(self, alpha):
         def op_func(x):
@@ -339,8 +340,8 @@ class HardtanhFwdKernel(ScalarParamUnaryKernel, BoundedUnaryFwdInterface):
 
     @classmethod
     def entry_for(cls, call: BoundsCall) -> Entry:
-        return call, lambda: cls(
-            call.n_total, call.dtype, min_val=call.min_val, max_val=call.max_val
+        return cls.identity(call), lambda: cls(
+            call.dtype, min_val=call.min_val, max_val=call.max_val
         )
 
     def _make_op_func(self, min_val, max_val):

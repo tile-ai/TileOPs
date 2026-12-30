@@ -1,24 +1,26 @@
 """Elementwise kernel base classes."""
 
+import dataclasses
 import functools
 import math
 
 import tilelang.language as T
 import torch
 
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.elementwise._broadcast import (
     BroadcastPlan,
     broadcast_target,
     coalesce_broadcast_operands,
     expand_flat,
     flat,
-    is_contiguous_same_shape,
     register_broadcast_plan,
     row_broadcast_split,
 )
 from tileops._kernels.elementwise._builders import (
     lane_mask_of,
     make_binary_direct,
+    make_binary_direct_flat,
     make_binary_explicit,
     make_binary_register_copy,
     make_fused_gated_explicit,
@@ -54,7 +56,8 @@ from tileops._kernels.elementwise.call_spec import (
     FusedGatedCall,
     FusedGatedFwdInterface,
 )
-from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
+from tileops._kernels.tiling import align_up, row_index
 
 __all__ = [
     "BinaryKernel",
@@ -90,7 +93,6 @@ class _ElementwiseKernel(Kernel):
     # Extent of the row a broadcast block walks, or ``None`` where blocks are not
     # cut from rows.
     row_broadcast_inner: int | None = None
-    _one_wave_in_l2 = False
 
     @classmethod
     def refusal(cls, call) -> str | None:
@@ -107,21 +109,33 @@ class _ElementwiseKernel(Kernel):
         target = self.build_target
         return target.sm_count * target.threads_per_sm
 
-    @property
-    def default_config(self) -> dict:
+    def _bytes_per_thread(self, n: int) -> int:
+        """The bytes each thread carries over *n* elements: ``BYTES_PER_THREAD``."""
+        return self.BYTES_PER_THREAD
+
+    def _one_wave_in_l2(self, n: int) -> bool:
+        """Whether *n* elements run as one wave held in L2 (``default_launch_config``)."""
+        return False
+
+    def _launch_config(self, n: int) -> dict:
+        """The default launch config over *n* elements."""
         return default_launch_config(
             strategy=self.strategy,
             input_dtype=self.dtype,
             output_dtype=self.output_dtype,
-            n_total=self.N_total,
+            n_total=n,
             stores_bool=not self._bool_via_int8,
-            bytes_per_thread=self.BYTES_PER_THREAD,
+            bytes_per_thread=self._bytes_per_thread(n),
             min_num_per_thread=self.MIN_NUM_PER_THREAD,
             row_broadcast_inner=self.row_broadcast_inner,
             register_copy_num_per_thread=self.REGISTER_COPY_NUM_PER_THREAD,
             resident_threads=self._resident_threads(),
-            one_wave_in_l2=self._one_wave_in_l2,
+            one_wave_in_l2=self._one_wave_in_l2(n),
         )
+
+    @property
+    def default_config(self) -> dict:
+        return self._launch_config(self.N_total)
 
     @property
     def autotune_configs(self) -> list[dict]:
@@ -165,17 +179,10 @@ class _StrategyKernel(_ElementwiseKernel):
     def init_config(self, config=None) -> None:
         Kernel.init_config(self, config)
         self.config = self._tuned_config(self.config)
-        self.program(self._compile)
 
     def _tuned_config(self, tuned: dict) -> dict:
         # Tuning sweeps some axes; the rest keeps its default.
         return {**self.default_config, **tuned, "strategy": self.strategy}
-
-    def _compile(self, cfg: dict):
-        """The program ``forward`` launches, compiled from *cfg*."""
-        if self.strategy == "direct":
-            return self.kernel(cfg["threads"])
-        return self.kernel(cfg["threads"], cfg["num_per_thread"])
 
     def _get_effective_op_func(self):
         """The op body this kernel builds with, and the name that identifies it."""
@@ -197,39 +204,143 @@ class _StrategyKernel(_ElementwiseKernel):
         return f"{cls.__module__}.{cls.__qualname__}|{self.dtype_str}|{out}|{self.strategy}"
 
 
-class UnaryKernel(_StrategyKernel):
-    """Template base class for unary elementwise kernels over ``N_total`` flat elements."""
+def _identity(call, *dropped: str) -> tuple:
+    """*call*'s type and the facts it states but those named *dropped*: the identity of a
+    kernel that takes them at launch."""
+    kept = (f.name for f in dataclasses.fields(call) if f.compare and f.name not in dropped)
+    return (type(call), *(getattr(call, name) for name in kept))
+
+
+class _FlatKernel(_StrategyKernel):
+    """A strategy kernel whose flat programs take the element count at launch.
+
+    The untuned config names the strategy alone, and a launch of ``n`` elements runs
+    ``_launch_config(n)``; a tuned config serves only the counts whose default launch equals
+    that of ``_tune_count``, the count tuning timed. A program
+    is keyed by what it takes from the count (``m_facts``). ``self.kernel`` builds a program
+    from the launch config and, where ``counted``, the offset type ``index`` and ``whole``.
+    """
+
+    # Whether the programs take the count at launch; a program of fixed shapes does not.
+    counted = True
+
+    @property
+    def default_config(self) -> dict:
+        return {"strategy": self.strategy}
+
+    def _block(self, launch: dict) -> int:
+        """The elements a block of the launch config *launch* takes."""
+        return launch["threads"] * (1 if self.strategy == "direct" else launch["num_per_thread"])
+
+    def m_facts(self, cfg: dict, n: int) -> tuple:
+        """``(index, threads, num_per_thread, whole)`` for *n* elements under *cfg*: the offset
+        type, the launch config, and whether its blocks cover the count exactly.
+
+        A tuned *cfg* holds for the counts the default policy launches as it launches the count
+        tuning timed, unless it leaves a partial block of a count taken at launch where the
+        default does not; the others keep the default.
+        """
+        launch = self._launch_config(n)
+        if launch == self._launch_config(self._tune_count):
+            tuned = {**launch, **cfg}
+            # Tuning timed whole blocks; a count the default covers in whole blocks keeps them.
+            if not self.counted or n % self._block(tuned) == 0 or n % self._block(launch) != 0:
+                launch = tuned
+        npt = 1 if self.strategy == "direct" else launch["num_per_thread"]
+        return row_index(n), launch["threads"], npt, n % self._block(launch) == 0
+
+    def _compile(self, cfg: dict, index: str, threads: int, num_per_thread: int, whole: bool):
+        """The program with *index* offsets under the launch config, its blocks covering the
+        count exactly where *whole*."""
+        return self.kernel(**self._program_args(index, threads, num_per_thread, whole))
+
+    def _program_args(self, index: str, threads: int, num_per_thread: int, whole: bool) -> dict:
+        """The arguments ``self.kernel`` builds the program of these facts from."""
+        args = {"threads": threads}
+        if self.strategy != "direct":
+            args["num_per_thread"] = num_per_thread
+        if self.counted:
+            args.update(index=index, whole=whole)
+        return args
+
+    # The config whose facts are memoized, and the facts of each count.
+    _facts: tuple[dict, dict] | None = None
+
+    def _launch(self, n: int, *flats: torch.Tensor):
+        """Run the program for *n* elements on *flats*."""
+        cfg = self.config
+        memo = self._facts
+        # Every distinct count adds an entry; a full memo starts over.
+        if memo is None or memo[0] is not cfg or len(memo[1]) >= 1024:
+            memo = self._facts = (cfg, {})
+        facts = memo[1].get(n)
+        if facts is None:
+            facts = memo[1][n] = self.m_facts(cfg, n)
+        return self.program(self._compile, *facts)(*flats)
+
+    @property
+    def _tune_count(self) -> int:
+        """The count tuning times: a 16-byte vector a resident thread, in whole blocks of every
+        candidate."""
+        blocks = (self._block(c) for c in self.autotune_configs)
+        vectors = self._resident_threads() * VECTOR_ACCESS_BYTES // self.dtype.itemsize
+        return align_up(vectors, math.lcm(*blocks))
+
+    @property
+    def autotune_supply_prog(self):
+        return dynamic_extent_supply(self._tune_count)
+
+    @property
+    def _tune_target(self):
+        n = self._tune_count
+        seed = self._launch_config(n)
+        candidates = self.tuning_candidates(self.autotune_configs, seed)
+        index, threads, npt, _ = self.m_facts(seed, n)
+        # Every candidate's blocks must cover the count for the program to leave them unguarded.
+        whole = all(n % self._block(c) == 0 for c in candidates)
+        return self.kernel, {**seed, **self._program_args(index, threads, npt, whole)}
+
+
+class UnaryKernel(_FlatKernel):
+    """Template base class for unary elementwise kernels over flat elements, whose count a
+    launch takes."""
 
     # Whether the fragment-copy program holds nvcc to 32 registers a thread, so an SM keeps
     # every thread its register file allows resident; set for a body nvcc otherwise compiles
     # past that budget.
     FULL_OCCUPANCY: bool = False
 
+    @staticmethod
+    def identity(call: ElementwiseCall) -> tuple:
+        """The identity of a kernel for *call*: every fact it states but its count."""
+        return _identity(call, "n_total")
+
     @classmethod
     def entry_for(cls, call: ElementwiseCall) -> Entry:
-        return call, lambda: cls(call.n_total, call.dtype)
+        return cls.identity(call), lambda: cls(call.dtype)
 
-    def __init__(self, N_total, dtype):
+    def __init__(self, dtype):
         super().__init__()
-        self.N_total = N_total
         self.dtype = dtype
         self.strategy = choose_strategy(dtype, self.OUTPUT_DTYPE)
         self.output_plan = elementwise_output_plan(dtype, self.OUTPUT_DTYPE, strategy=self.strategy)
         self.output_dtype = self.output_plan.logical_dtype
         self._bool_via_int8 = self.output_plan.bool_via_int8
+        self._body = self._get_effective_op_func()
         self.kernel = self._build_kernel()
         self.init_config()
 
     @functools.cached_property
-    def _one_wave_in_l2(self) -> bool:
-        input_bytes = self.dtype.itemsize
-        output_bytes = self.output_dtype.itemsize
-        if input_bytes != output_bytes:
+    def _simple_in_l2(self) -> bool:
+        """Whether the body is simple and its result as wide as its input, so a wave held in
+        L2 pays."""
+        if self.dtype.itemsize != self.output_dtype.itemsize:
             return False
-        if not is_simple_unary(self._get_effective_op_func()[1], self.dtype_str):
-            return False
-        return self.fits_l2_budget(
-            self.N_total, input_bytes + output_bytes, self.build_target.l2_bytes
+        return is_simple_unary(self._body[1], self.dtype_str)
+
+    def _one_wave_in_l2(self, n: int) -> bool:
+        return self._simple_in_l2 and self.fits_l2_budget(
+            n, 2 * self.dtype.itemsize, self.build_target.l2_bytes
         )
 
     @staticmethod
@@ -238,39 +349,42 @@ class UnaryKernel(_StrategyKernel):
         other quarter is left to other cache traffic."""
         return 4 * n_total * bytes_per_element <= 3 * l2_bytes
 
-    @property
-    def default_config(self) -> dict:
-        cfg = super().default_config
+    def _launch_config(self, n: int) -> dict:
+        cfg = super()._launch_config(n)
         # Block dispatch, not DRAM, paces a long grid of two-lane-form runs
         # (``LaneMaskedOpFunc``); CUDA's largest block cuts the dispatches eightfold.
         widest_threads = 1024
         npt = cfg.get("num_per_thread", 0)
         wide_block = widest_threads * npt
         if (
-            lane_mask_of(self._get_effective_op_func()[1], npt) is not None
-            and self.N_total % wide_block == 0
-            and self.N_total >= wide_block * TARGET_BLOCKS
+            lane_mask_of(self._body[1], npt) is not None
+            and n % wide_block == 0
+            and n >= wide_block * TARGET_BLOCKS
         ):
             cfg["threads"] = widest_threads
         return cfg
 
     def _build_kernel(self):
-        effective_op = register_op_func(*self._get_effective_op_func())
+        effective_op = register_op_func(*self._body)
         out = self.output_plan.kernel_output_dtype
         if self.strategy == "direct":
-            return make_unary_direct(self.N_total, self.dtype_str, effective_op, out)
+            return make_unary_direct(self.dtype_str, effective_op, out)
         return make_unary_regcopy(
-            self.N_total, self.dtype_str, effective_op, out, self.CSRC_HEADERS, self.FULL_OCCUPANCY
+            self.dtype_str, effective_op, out, self.CSRC_HEADERS, self.FULL_OCCUPANCY
         )
 
     def forward(self, x):
         self._require_devices(x=x)
-        result = self.program(self._compile)(flat(x))
+        result = self._launch(x.numel(), flat(x))
         return self._restore_output_dtype(result).reshape(x.shape)
 
 
-class BinaryKernel(_StrategyKernel):
-    """Template base class for binary elementwise kernels with N-dim broadcast."""
+class BinaryKernel(_FlatKernel):
+    """Template base class for binary elementwise kernels with N-dim broadcast.
+
+    A kernel built without operand shapes serves operands of one shape, whose count a launch
+    takes; one built for two shapes serves those.
+    """
 
     # Sixteen elements a thread, capped at two 16-byte vectors, keep two loads of a 2-,
     # 4- or 8-byte operand in flight; a single load streams slower, except for an 8-byte
@@ -279,28 +393,45 @@ class BinaryKernel(_StrategyKernel):
     # sets 8; one whose arithmetic outlasts any load sets 4.
     REGISTER_COPY_NUM_PER_THREAD = 16
 
+    @staticmethod
+    def operand_shapes(call: BroadcastCall) -> tuple:
+        """The operand shapes a kernel for *call* is built for: none where they are one shape
+        but for leading ones, so that neither broadcasts."""
+        a, b = call.a_shape, call.b_shape
+        longer, shorter = (a, b) if len(a) >= len(b) else (b, a)
+        lead = len(longer) - len(shorter)
+        if longer[lead:] == shorter and all(d == 1 for d in longer[:lead]):
+            return None, None
+        return a, b
+
+    @classmethod
+    def identity(cls, call: BroadcastCall) -> tuple:
+        """The identity of a kernel for *call*: every fact it states, its operand shapes only
+        where they differ."""
+        return _identity(call, "a_shape", "b_shape"), cls.operand_shapes(call)
+
     @classmethod
     def entry_for(cls, call: BroadcastCall) -> Entry:
-        return call, lambda: cls(call.a_shape, call.b_shape, call.dtype)
+        return cls.identity(call), lambda: cls(*cls.operand_shapes(call), call.dtype)
 
     def __init__(self, a_shape, b_shape, dtype):
+        """Build for operands of *a_shape* and *b_shape*, or of one shape where both are
+        ``None``."""
         super().__init__()
-        self.a_shape = tuple(a_shape)
-        self.b_shape = tuple(b_shape)
-        out_shape, coalesced_shape, (a_strides, b_strides) = coalesce_broadcast_operands(
-            self.a_shape, self.b_shape
-        )
-        self.result_shape = tuple(torch.broadcast_shapes(self.a_shape, self.b_shape))
-        self.N_total = math.prod(out_shape)
-        self.a_numel = math.prod(self.a_shape)
-        self.b_numel = math.prod(self.b_shape)
+        self.a_shape = a_shape
         self.dtype = dtype
-        self.coalesced_shape = coalesced_shape
-        self.a_strides = a_strides
-        self.b_strides = b_strides
-        same_shape = is_contiguous_same_shape(coalesced_shape, a_strides, b_strides)
-        split = row_broadcast_split(coalesced_shape, a_strides, b_strides)
-        self.row_broadcast_inner = None if same_shape or split is None else split[1]
+        same_shape = a_shape is None
+        if not same_shape:
+            out_shape, coalesced_shape, strides = coalesce_broadcast_operands(a_shape, b_shape)
+            self.result_shape = tuple(torch.broadcast_shapes(a_shape, b_shape))
+            self.N_total = math.prod(out_shape)
+            self.a_numel = math.prod(a_shape)
+            self.b_numel = math.prod(b_shape)
+            self.coalesced_shape = coalesced_shape
+            self.a_strides, self.b_strides = strides
+            split = row_broadcast_split(coalesced_shape, *strides)
+            self.row_broadcast_inner = None if split is None else split[1]
+        self.counted = same_shape
         self.strategy = choose_strategy(dtype, self.OUTPUT_DTYPE, same_shape=same_shape)
         self.output_plan = elementwise_output_plan(dtype, self.OUTPUT_DTYPE, strategy=self.strategy)
         self.output_dtype = self.output_plan.logical_dtype
@@ -323,13 +454,18 @@ class BinaryKernel(_StrategyKernel):
         """Rows sharing a thread's bias vector, or ``None`` for a register-heavy body."""
         return 4
 
+    @property
+    def _tune_count(self) -> int:
+        return super()._tune_count if self.counted else self.N_total
+
     def _build_kernel(self):
         effective_op = register_op_func(*self._get_effective_op_func())
         out = self.output_plan.kernel_output_dtype
-        if self.strategy == "register_copy":
-            return make_binary_register_copy(
-                self.N_total, self.dtype_str, effective_op, out, self.CSRC_HEADERS
+        if self.counted:
+            make = (
+                make_binary_direct_flat if self.strategy == "direct" else make_binary_register_copy
             )
+            return make(self.dtype_str, effective_op, out, self.CSRC_HEADERS)
         plan = register_broadcast_plan(
             BroadcastPlan(self.coalesced_shape, self.a_strides, self.b_strides)
         )
@@ -346,8 +482,14 @@ class BinaryKernel(_StrategyKernel):
 
     def forward(self, a, b):
         self._require_devices(a=a, b=b)
-        result = self.program(self._compile)(flat(a), flat(b))
-        return self._restore_output_dtype(result).reshape(self.result_shape)
+        n = a.numel() if self.counted else self.N_total
+        result = self._launch(n, flat(a), flat(b))
+        if self.a_shape is not None:
+            shape = self.result_shape
+        else:
+            # Neither operand broadcasts: the result takes the shape with more leading ones.
+            shape = a.shape if a.dim() >= b.dim() else b.shape
+        return self._restore_output_dtype(result).reshape(shape)
 
 
 class FusedGatedKernel(_StrategyKernel, FusedGatedFwdInterface):
@@ -379,6 +521,14 @@ class FusedGatedKernel(_StrategyKernel, FusedGatedFwdInterface):
             M, N, self.dtype_str, register_op_func(*self._get_effective_op_func()), self.row_scaled
         )
         self.init_config()
+
+    def init_config(self, config=None) -> None:
+        super().init_config(config)
+        self.program(self._compile)
+
+    def _compile(self, cfg: dict):
+        """The program ``forward`` launches, compiled from *cfg*."""
+        return self.kernel(cfg["threads"], cfg["num_per_thread"])
 
     def _get_effective_op_func(self):
         """The op body this kernel builds with, and the name that identifies it."""
@@ -445,7 +595,7 @@ class Uint8StorageUnaryKernel(UnaryKernel):
 
     @classmethod
     def entry_for(cls, call: ElementwiseCall) -> Entry:
-        return call, lambda: cls(call.n_total, torch.uint8)
+        return cls.identity(call), lambda: cls(torch.uint8)
 
     def forward(self, x):
         as_bool = x.dtype == torch.bool
@@ -465,7 +615,7 @@ class Uint8StorageBinaryKernel(BinaryKernel):
 
     @classmethod
     def entry_for(cls, call: BroadcastCall) -> Entry:
-        return call, lambda: cls(call.a_shape, call.b_shape, torch.uint8)
+        return cls.identity(call), lambda: cls(*cls.operand_shapes(call), torch.uint8)
 
     def forward(self, a, b):
         as_bool = a.dtype == torch.bool
@@ -489,7 +639,9 @@ class AlphaScaledBinaryKernel(BinaryKernel, AlphaScaledBinaryFwdInterface):
 
     @classmethod
     def entry_for(cls, call: AlphaScaledCall) -> Entry:
-        return call, lambda: cls(call.a_shape, call.b_shape, call.dtype, alpha=call.alpha)
+        return cls.identity(call), lambda: cls(
+            *cls.operand_shapes(call), call.dtype, alpha=call.alpha
+        )
 
     def __init__(self, a_shape, b_shape, dtype, *, alpha=1):
         self._alpha = alpha
@@ -548,9 +700,9 @@ class ScalarParamUnaryKernel(UnaryKernel):
 
     SUPPORTED_DTYPES = FLOAT_DTYPES
 
-    def __init__(self, N_total, dtype, **params):
+    def __init__(self, dtype, **params):
         self.params = params
-        super().__init__(N_total, dtype)
+        super().__init__(dtype)
 
     def _make_op_func(self, **params):
         """Return the op body for this specialization's scalars."""
