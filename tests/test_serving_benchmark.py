@@ -630,17 +630,27 @@ def _reasons(result, impl):
     return [r["invalid_reason"] for r in result["requests"] if r["impl"] == impl]
 
 
+def test_a_card_that_empties_before_the_start_voids_no_time(fake_run, monkeypatch):
+    readings = [None, GpuReading(600.0, 140000.0, 1500.0)]
+    monkeypatch.setattr(run_module, "_wait_for_memory", lambda run: None)
+    empty = run_module.read_gpu
+    monkeypatch.setattr(run_module, "read_gpu", lambda: readings.pop(0) if readings else empty())
+    assert _reasons(fake_run(_FakeEngine()), "tileops") == [None] * 6
+
+
 def test_a_process_that_joins_voids_the_later_times(fake_run, monkeypatch):
     # The recheck after the server's stop would void them all.
     monkeypatch.setattr(run_module, "_recheck_card", lambda *args: None)
+    monkeypatch.setattr(run_module, "_RELEASE_S", 0.0)
     result = fake_run(_FakeEngine(card=fake_run.card, join_at=3))
     assert _reasons(result, "tileops") == [None] * 3 + ["gpu_shared"] * 3
 
 
-def test_a_process_that_joins_a_first_request_voids_every_time(fake_run, monkeypatch):
+def test_a_process_that_joins_a_first_request_voids_every_time(fake_run, monkeypatch, tmp_path):
     monkeypatch.setattr(run_module, "_RELEASE_S", 0.0)
     result = fake_run(_FakeEngine(card=fake_run.card, join_at=0))
     assert _reasons(result, "tileops") == ["gpu_shared"] * 6
+    assert "card_busy" in (tmp_path / "out" / "run.log").read_text()
     assert result["run"]["status"] == "pass"
 
 
