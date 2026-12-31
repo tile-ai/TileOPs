@@ -1831,6 +1831,18 @@ def test_gemm_fp8_short_call_ring_depth(
     assert [c["num_stages"] for c in kernel.autotune_configs] == candidates
 
 
+def _check_graph_replays(
+    op: GEMMFwdOp | GEMMFP8FwdOp, workloads: list[GEMMWorkload] | list[GEMMFP8Workload]
+) -> None:
+    """Capture *op* on each workload, then replay every graph on new inputs and check it."""
+    graphs = [CapturedGraph((op, w.gen_inputs())) for w in workloads]
+    for workload, graph in zip(workloads, graphs, strict=True):
+        fresh = workload.gen_inputs()
+        graph.renew(fresh)
+        graph.replay()
+        check(workload, op, *fresh, runs=lambda *args, graph=graph: graph.outputs[0])
+
+
 def _counting_fp8_stream(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Record the entry of every GEMMFP8SwapABKernel program built from now on."""
     built: list[int] = []
@@ -1898,13 +1910,8 @@ def test_gemm_fp8_graphs_of_two_ms_replay_one_program(
     built = _counting_fp8_stream(monkeypatch)
     op = GEMMFP8FwdOp(target=BUILTIN)
     workloads = [GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, "block128x128") for m in (1, 5)]
-    graphs = [CapturedGraph((op, w.gen_inputs())) for w in workloads]
+    _check_graph_replays(op, workloads)
     assert len(built) == 1
-    for workload, graph in zip(workloads, graphs, strict=True):
-        fresh = workload.gen_inputs()
-        graph.renew(fresh)
-        graph.replay()
-        check(workload, op, *fresh, runs=lambda *args, graph=graph: graph.outputs[0])
 
 
 @pytest.mark.sm90
@@ -2979,14 +2986,9 @@ def test_gemm_graphs_of_two_ms_replay_one_program(
     dtype = torch.bfloat16
     op = GEMMFwdOp(trans_b=True, target=BUILTIN)
     workloads = [GEMMWorkload(m, n, k, dtype, False, True) for m in ms]
-    graphs = [CapturedGraph((op, w.gen_inputs())) for w in workloads]
+    _check_graph_replays(op, workloads)
     if calibration_key(torch.cuda.get_device_name(torch.device(run_device()))) == "h200":
         assert len(built) == 1
-    for workload, graph in zip(workloads, graphs, strict=True):
-        fresh = workload.gen_inputs()
-        graph.renew(fresh)
-        graph.replay()
-        check(workload, op, *fresh, runs=lambda *args, graph=graph: graph.outputs[0])
 
 
 @pytest.mark.in_tree_kernels
