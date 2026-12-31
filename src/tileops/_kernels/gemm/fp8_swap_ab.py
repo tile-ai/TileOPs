@@ -656,7 +656,8 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         if split_k <= 2:
             return mainloop
         mainloop = CompiledProgram(mainloop)
-        reduce = CompiledProgram(splitk_reduce_kernel(split_k, None, self.n, out_dtype)())
+        reduce = splitk_reduce_kernel(split_k, None, self.n, out_dtype)(elems_per_cta=256)
+        reduce = CompiledProgram(reduce)
         n, dtype = self.n, self.out_dtype
 
         def split(a, b, scale_a, scale_b):
