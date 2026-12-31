@@ -28,8 +28,9 @@ TARGETS = {
         model="Qwen3.8-27B",
         dtype="bfloat16",
         gpu_count=1,
-        # The weights, the KV pool and the activations of the longest prompt, with a margin.
-        min_free_gib=85,
+        # The weights and the KV pool fit in the memory fraction below, and one prefill chunk's
+        # activations in the rest.
+        min_free_gib=75,
         # integrations/sglang/README.md gives the reason of each flag without one here.
         # The LM head runs in float32 in both servers, as the plugin's does.
         server_args=(

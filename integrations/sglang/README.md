@@ -45,8 +45,8 @@ sglang serve \
 
 The first request of a new prompt length compiles kernels, which takes one to two minutes. Prompts
 longer than a chunk share the full chunks' kernels, so only the length of their last chunk counts.
-The kernels are cached under `TILELANG_CACHE_DIR`, by default `~/.tilelang/cache`. In a container,
-put that directory on a volume: a restart then compiles nothing it has compiled before.
+In a container, keep the [kernel cache](../../docs/stability.md#caching-and-logging) on a volume, so a
+restart does not compile them again.
 
 To serve SGLang's own model instead, set `SGLANG_PLUGINS=none`.
 
