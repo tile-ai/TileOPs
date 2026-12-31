@@ -4,6 +4,7 @@ Non-power-of-two fragment rows use ``block_m=1``: larger row blocks can produce
 replicated layouts, register spills, and serial reductions. Whole 16-byte-vector
 rows up to 1024 elements can instead use an unpadded warp reduction."""
 
+import math
 import operator
 
 import tilelang.language as T
@@ -20,6 +21,7 @@ __all__ = [
     "VARIANCE_FLOOR",
     "block_sum",
     "fold_chains",
+    "group_lanes",
     "make_centred_row_reduce",
     "make_corrected_row_reduce",
     "make_raw_sums_hold",
@@ -150,6 +152,26 @@ def pairwise_sum(terms):
         pairs = [a + b for a, b in zip(terms[::2], terms[1::2], strict=False)]
         terms = pairs + terms[len(terms) // 2 * 2 :]
     return terms[0]
+
+
+def group_lanes(group: int, itemsize: int) -> tuple[int, int, int]:
+    """``(vec, lanes, steps)`` of a group of *group* elements summed by a power-of-two number of
+    lanes: lane ``l``'s access ``k`` holds the *vec* elements from ``(k * lanes + l) * vec``.
+
+    The split fixes the order a float32 sum over the group rounds in, so kernels whose outputs
+    must be bitwise equal take it from here.
+    """
+    # An access moves the widest of 16 bytes, or of a halving of it, that divides the group.
+    vec = math.gcd(group, VECTOR_ACCESS_BYTES // itemsize)
+    accesses = group // vec
+    # A lane makes two accesses where the group has two, so it has two loads of each tensor
+    # in flight, and one where the group has one; a group of up to 64 accesses then fits a
+    # warp or part of one. A wider group doubles its lanes until a lane makes at most four
+    # accesses or the lanes reach 1024; past that a lane makes ceil(accesses / 1024).
+    lanes = min(1 << (-(-accesses // 2) - 1).bit_length(), WARP_LANES)
+    while -(-accesses // lanes) > 4 and lanes < 1024:
+        lanes *= 2
+    return vec, lanes, -(-accesses // lanes)
 
 
 def rms_scale(weight, zero_centered: bool):
