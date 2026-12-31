@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
@@ -562,6 +563,14 @@ class _FakeEngine(SGLangEngine):
         return TokenScores([-0.1] * n, list(output), [-0.1] * n)
 
 
+class _FakeSampler(server_module.GpuSampler):
+    """A sampler that also reads the card when asked, however late its thread runs."""
+
+    def since(self, start):
+        self._samples.append((time.perf_counter(), server_module.read_gpu()))
+        return super().since(start)
+
+
 @pytest.fixture
 def fake_run(tmp_path, monkeypatch):
     """Runs the target on a fake engine, with one scenario and one case. ``fake_run.card`` holds
@@ -574,8 +583,8 @@ def fake_run(tmp_path, monkeypatch):
         server_module, "read_gpu", lambda: GpuReading(card["used"], 140000.0, 1500.0)
     )
     monkeypatch.setattr(run_module, "read_gpu", server_module.read_gpu)
-    monkeypatch.setattr(run_module, "_SETTLE_S", 0.02)
-    monkeypatch.setattr(server_module, "_SAMPLE_S", 0.001)
+    monkeypatch.setattr(run_module, "_SETTLE_S", 0.0)
+    monkeypatch.setattr(run_module, "GpuSampler", _FakeSampler)
     tokenizer = SimpleNamespace(encode=lambda text: [1] * 9, chat=lambda messages: "prompt")
     monkeypatch.setattr(run_module, "Tokenizer", lambda *args: tokenizer)
     scenario = SCENARIOS["chat-short"]
