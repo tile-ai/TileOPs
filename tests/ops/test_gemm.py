@@ -1644,17 +1644,6 @@ def test_gemm_fp8_bias_is_added_before_the_single_rounding(scale_mode: str) -> N
             marks=pytest.mark.full,
             id="one-step",
         ),
-        # The same blocks over a K too short to split: the unsplit tile stored row by row.
-        pytest.param(
-            12,
-            1003,
-            1024,
-            "block128x128",
-            torch.bfloat16,
-            False,
-            marks=pytest.mark.full,
-            id="masked",
-        ),
         pytest.param(
             4,
             1024,

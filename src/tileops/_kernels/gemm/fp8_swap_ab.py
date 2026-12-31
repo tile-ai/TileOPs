@@ -640,7 +640,9 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
             super().autotune(warmup=warmup, rep=rep)
 
     def _compile(self, cfg: dict) -> Callable:
-        """The stream program, with its split-K reduce where ``cfg`` splits K past a pair."""
+        """The stream program, with its split-K reduce where ``cfg`` splits K past a pair. A
+        reduce CTA takes 256 elements, one for each of its threads: at most sixteen rows are few
+        elements, so spreading them over more CTAs is faster than giving a thread several."""
         if self._uses_short_panels():
             return _short_block_scaled_gemm(self.n, self.dtype_to_str(self.out_dtype))
         split_k = cfg["split_k"]
