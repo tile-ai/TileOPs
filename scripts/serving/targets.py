@@ -43,7 +43,7 @@ TARGETS = {
             "--disable-prefill-cuda-graph",
             "--disable-radix-cache",
             "--chunked-prefill-size",
-            "-1",
+            "8192",
             "--max-running-requests",
             "1",
             "--enable-fp32-lm-head",
