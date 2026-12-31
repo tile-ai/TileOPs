@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
@@ -562,6 +563,14 @@ class _FakeEngine(SGLangEngine):
         return TokenScores([-0.1] * n, list(output), [-0.1] * n)
 
 
+class _FakeSampler(server_module.GpuSampler):
+    """A sampler that also reads the card when asked, however late its thread runs."""
+
+    def since(self, start):
+        self._samples.append((time.perf_counter(), server_module.read_gpu()))
+        return super().since(start)
+
+
 @pytest.fixture
 def fake_run(tmp_path, monkeypatch):
     """Runs the target on a fake engine, with one scenario and one case. ``fake_run.card`` holds
@@ -574,8 +583,8 @@ def fake_run(tmp_path, monkeypatch):
         server_module, "read_gpu", lambda: GpuReading(card["used"], 140000.0, 1500.0)
     )
     monkeypatch.setattr(run_module, "read_gpu", server_module.read_gpu)
-    monkeypatch.setattr(run_module, "_SETTLE_S", 0.02)
-    monkeypatch.setattr(server_module, "_SAMPLE_S", 0.001)
+    monkeypatch.setattr(run_module, "_SETTLE_S", 0.0)
+    monkeypatch.setattr(run_module, "GpuSampler", _FakeSampler)
     tokenizer = SimpleNamespace(encode=lambda text: [1] * 9, chat=lambda messages: "prompt")
     monkeypatch.setattr(run_module, "Tokenizer", lambda *args: tokenizer)
     scenario = SCENARIOS["chat-short"]
@@ -630,17 +639,27 @@ def _reasons(result, impl):
     return [r["invalid_reason"] for r in result["requests"] if r["impl"] == impl]
 
 
+def test_a_card_that_empties_before_the_start_voids_no_time(fake_run, monkeypatch):
+    readings = [None, GpuReading(600.0, 140000.0, 1500.0)]
+    monkeypatch.setattr(run_module, "_wait_for_memory", lambda run: None)
+    empty = run_module.read_gpu
+    monkeypatch.setattr(run_module, "read_gpu", lambda: readings.pop(0) if readings else empty())
+    assert _reasons(fake_run(_FakeEngine()), "tileops") == [None] * 6
+
+
 def test_a_process_that_joins_voids_the_later_times(fake_run, monkeypatch):
     # The recheck after the server's stop would void them all.
     monkeypatch.setattr(run_module, "_recheck_card", lambda *args: None)
+    monkeypatch.setattr(run_module, "_RELEASE_S", 0.0)
     result = fake_run(_FakeEngine(card=fake_run.card, join_at=3))
     assert _reasons(result, "tileops") == [None] * 3 + ["gpu_shared"] * 3
 
 
-def test_a_process_that_joins_a_first_request_voids_every_time(fake_run, monkeypatch):
+def test_a_process_that_joins_a_first_request_voids_every_time(fake_run, monkeypatch, tmp_path):
     monkeypatch.setattr(run_module, "_RELEASE_S", 0.0)
     result = fake_run(_FakeEngine(card=fake_run.card, join_at=0))
     assert _reasons(result, "tileops") == ["gpu_shared"] * 6
+    assert "card_busy" in (tmp_path / "out" / "run.log").read_text()
     assert result["run"]["status"] == "pass"
 
 
