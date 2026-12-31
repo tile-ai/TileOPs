@@ -1850,8 +1850,8 @@ def _counting_fp8_stream(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     ("n", "k", "ms", "scales"),
     [
         pytest.param(
-            1024,
-            3072,
+            1536,
+            4096,
             (3, 8, 16, 1, 9, 5, 12),
             "block128x128",
             marks=pytest.mark.smoke,
@@ -1887,7 +1887,7 @@ def test_gemm_fp8_short_calls_build_a_program_per_padded_width(
 @pytest.mark.parametrize(
     ("n", "k"),
     [
-        pytest.param(1024, 3072, marks=pytest.mark.smoke, id="tma-store"),
+        pytest.param(1536, 4096, marks=pytest.mark.smoke, id="tma-store"),
         pytest.param(256, 6144, marks=pytest.mark.full, id="split-reduce"),
     ],
 )
