@@ -1714,6 +1714,9 @@ def _counting_fp8_programs(monkeypatch: pytest.MonkeyPatch) -> list[int]:
             2112, 1024, (2049, 1920, 2048), "per_tensor", 1, marks=pytest.mark.full, id="per-tensor"
         ),
         pytest.param(
+            67600, 512, (64, 17), "per_tensor", 1, marks=pytest.mark.full, id="one-consumer-native"
+        ),
+        pytest.param(
             300, 1000, (129, 17, 128, 300), "block128", 1, marks=pytest.mark.full, id="without-tma"
         ),
     ],

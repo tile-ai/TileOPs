@@ -794,8 +794,9 @@ def _gemm_fp8_ws_kernel(
                     # 0..127, then one consumer warpgroup each.
                     layouts[acc_0] = consumer_acc_layout(acc_0, WARPGROUP_THREADS)
                     layouts[out_0] = consumer_acc_layout(out_0, WARPGROUP_THREADS)
-                    layouts[acc_1] = consumer_acc_layout(acc_1, 2 * WARPGROUP_THREADS)
-                    layouts[out_1] = consumer_acc_layout(out_1, 2 * WARPGROUP_THREADS)
+                    if consumers == 2:
+                        layouts[acc_1] = consumer_acc_layout(acc_1, 2 * WARPGROUP_THREADS)
+                        layouts[out_1] = consumer_acc_layout(out_1, 2 * WARPGROUP_THREADS)
                 T.annotate_layout(layouts)
 
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
@@ -924,8 +925,9 @@ def _gemm_fp8_ws_splitk_kernel(
 ) -> Callable:
     """Split-K FP8 NT GEMM writing fp32 ``slices[split_k, m, n]``, for any M.
 
-    ``split_k`` must divide the block128 K-tile count. Only slice zero adds bias;
-    ``splitk_reduce_kernel`` sums and casts the partials.
+    ``split_k`` must divide the block128 K-tile count. Only slice zero adds bias,
+    with the two roundings of ``_gemm_fp8_ws_kernel``; ``splitk_reduce_kernel`` sums and casts
+    the partials.
 
     Returns:
         JIT factory taking ``(block_n, num_stages, max_m)``; a nonzero ``max_m``
@@ -1028,7 +1030,9 @@ def _gemm_fp8_ws_splitk_kernel(
                     acc[i, j] *= scale_a[0, 0] * scale_b[0, 0]
             if has_bias and bz == 0:
                 for i, j in T.Parallel(half_m, block_n):
-                    acc[i, j] += T.cast(bias[T.min(n_start + j, n - 1)], accum_dtype)
+                    acc[i, j] = T.ieee_add(
+                        acc[i, j], T.cast(bias[T.min(n_start + j, n - 1)], accum_dtype)
+                    )
             for i, j in T.Parallel(half_m, block_n):
                 if i < rows and j < cols:
                     slices[bz, m_start + wg * half_m + i, n_start + j] = acc[i, j]
