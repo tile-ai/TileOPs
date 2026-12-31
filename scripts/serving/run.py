@@ -29,7 +29,7 @@ _PORT = 30000
 _REQUEST_TIMEOUT_S = 10 * 60
 # Longer than the sampling interval, so every request has a reading.
 _SETTLE_S = 1.5
-# The driver frees a killed process's memory within seconds.
+# The driver frees a killed process's memory within seconds, and a short probe of the card ends.
 _RELEASE_S = 30.0
 
 
@@ -154,10 +154,18 @@ def _wait_for_memory(run: Run) -> None:
         time.sleep(10)
 
 
-def _card_is_idle() -> bool:
-    gpu = read_gpu()
-    # Above what an idle card holds, and below what a process's context adds.
-    return gpu is not None and gpu.used_mib <= 64
+def _card_gets_idle(run: Run) -> bool:
+    """Whether the card is empty within ``_RELEASE_S``. The log says what it held if not."""
+    deadline = time.perf_counter() + _RELEASE_S
+    while True:
+        gpu = read_gpu()
+        # Above what an idle card holds, and below what a process's context adds.
+        if gpu and gpu.used_mib <= 64:
+            return True
+        if time.perf_counter() >= deadline:
+            run.log("card_busy", used_mib=gpu and gpu.used_mib)
+            return False
+        time.sleep(1)
 
 
 @contextlib.contextmanager
@@ -166,7 +174,7 @@ def _serving(run: Run, impl: str, caches: Path) -> Iterator[tuple[Server, GpuSam
     target, engine = run.target, run.target.engine
     run.enter("wait_gpu", impl)
     _wait_for_memory(run)
-    idle = _card_is_idle()
+    idle = _card_gets_idle(run)
     run.enter("start", impl)
     server = Server(
         engine,
@@ -218,10 +226,7 @@ def _serving(run: Run, impl: str, caches: Path) -> Iterator[tuple[Server, GpuSam
 def _recheck_card(run: Run, impl: str, record: dict) -> None:
     """Void the stopped server's times if the card is still in use: a process that came during
     the start or a first request is in the memory those times take for the server's own."""
-    deadline = time.perf_counter() + _RELEASE_S
-    while not (idle := _card_is_idle()) and time.perf_counter() < deadline:
-        time.sleep(1)
-    if idle:
+    if _card_gets_idle(run):
         return
     record["gpu_idle"] = False
     for r in run.result["requests"]:
