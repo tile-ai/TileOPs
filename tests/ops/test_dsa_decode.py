@@ -1,3 +1,5 @@
+from unittest import mock
+
 import pytest
 import torch
 
@@ -379,6 +381,64 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
     check(workload, DSADenseFwdOp(0, 1, 0, is_causal=False), *inputs)
 
 
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    ("heads", "heads_kv", "dim_tail", "topk", "is_causal", "spreads", "programs"),
+    [
+        pytest.param(64, 1, 0, 128, False, 2, 4, marks=pytest.mark.smoke, id="two-blocks"),
+        pytest.param(64, 1, 0, 384, False, 5, 7, marks=pytest.mark.full, id="six-blocks"),
+        pytest.param(128, 2, 64, 190, True, 1, 3, marks=pytest.mark.full, id="causal-groups-tail"),
+    ],
+)
+def test_dsa_decode_builds_a_program_per_configuration(
+    monkeypatch: pytest.MonkeyPatch, heads, heads_kv, dim_tail, topk, is_causal, spreads, programs
+) -> None:
+    """Calls of any row and key count at a batch of 1 build one program for each way their rows
+    are spread over the SMs, larger batches one also for each row and key count of a batch, and
+    each call's result is its own. Two blocks a row go to a CTA a row, then a CTA an SM; six
+    first to six CTAs a row, three and a pair; a key tail keeps a CTA a row. The row counts are
+    one, those on both sides of every change of that spread, one past the SM count, and two
+    batches of several rows."""
+    sms = device_facts().sm_count
+    items = heads // 64
+
+    def spread(rows: int) -> tuple:
+        split = DSADecodeWSKernel.split_for(rows * items, topk, dim_tail, sms)
+        return split, split == 1 and DSADecodeWSKernel.persists(rows * items, dim_tail, sms)
+
+    edges = [m for m in range(1, 2 * sms) if spread(m) != spread(m + 1)]
+    assert len(edges) == spreads - 1
+    calls = [(1, m) for edge in edges for m in (edge + 1, edge)]
+    compile_program = mock.Mock(side_effect=DSADecodeWSKernel._compile)
+    monkeypatch.setattr(DSADecodeWSKernel, "_compile", lambda *args: compile_program(*args))
+    op = DSADenseFwdOp(dim_tail, 1, topk // 2, is_causal=is_causal)
+    generator = torch.Generator().manual_seed(0)
+    for batch, rows in [*calls, (1, 1), (1, 2 * sms), (3, 5), (2, sms - 1)]:
+        kv = 400 + rows
+        workload = DSADecodeWorkload(
+            batch,
+            heads,
+            rows,
+            kv,
+            512,
+            dim_tail,
+            topk,
+            1,
+            heads_kv,
+            topk // 2,
+            is_causal=is_causal,
+            dtype=torch.bfloat16,
+        )
+        q, keys, _ = workload.gen_inputs()
+        keys_first = torch.rand(batch, rows, heads_kv, kv, generator=generator).argsort(-1)
+        indices = keys_first[..., :topk]
+        live = torch.randint(0, topk + 1, (batch, rows, heads_kv, 1), generator=generator)
+        indices[torch.arange(topk) >= live] = kv if is_causal else -1
+        check(workload, op, q, keys, indices.to(q.device, torch.int32))
+    assert compile_program.call_count == programs
+
+
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="DSADenseFwdOp")
 @pytest.mark.parametrize(
@@ -391,24 +451,32 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
     ],
 )
 def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
-    """DeepSeek-V4-Flash's decode attention of a token over a layer's window and compressed
-    keys, index-only with a sink, at max_seq_len 4096. The sink is no input of the
-    workload, so the test captures through CapturedGraph; the replayed sinks sit near
-    log(topk), as heavy as the keys, so a sink read stale changes the output."""
-    workload = DSADecodeWorkload(
-        1, 64, 1, seq_len_kv, 512, 0, topk, 1, 1, 0, is_causal=False, dtype=torch.bfloat16
-    )
+    """DeepSeek-V4-Flash's decode attention of one request's token and of three requests' over
+    a layer's window and compressed keys, index-only with a sink, at max_seq_len 4096: two
+    graphs, each replayed after both were captured, with its own number of rows. The sink is no
+    input of the workload, so the test captures through CapturedGraph; the replayed sinks sit
+    near log(topk), as heavy as the keys, so a sink read stale changes the output."""
     op = DSADenseFwdOp(0, 1, 0, is_causal=False)
-    graph = CapturedGraph(
-        (op, (*workload.gen_inputs(), torch.randn(workload.heads, device=run_device())))
-    )
-    q, kv, _ = workload.gen_inputs()
-    indices = _padded_topk_indices(1, 1, 1, topk, seq_len_kv, -1, torch.Generator().manual_seed(0))
-    sinks = torch.randn(workload.heads, device=run_device()) + torch.tensor(topk).log()
-    inputs = (q, kv, indices, sinks)
-    graph.renew(inputs)
-    graph.replay()
-    check(workload, op, *inputs, runs=lambda *args, **kwargs: graph.outputs[0])
+    workloads = [
+        DSADecodeWorkload(
+            1, 64, m, m * seq_len_kv, 512, 0, topk, 1, 1, 0, is_causal=False, dtype=torch.bfloat16
+        )
+        for m in (1, 3)
+    ]
+    graphs = [
+        CapturedGraph((op, (*w.gen_inputs(), torch.randn(w.heads, device=run_device()))))
+        for w in workloads
+    ]
+    generator = torch.Generator().manual_seed(0)
+    for workload, graph in zip(workloads, graphs, strict=True):
+        m, kv_rows = workload.seq_len, workload.seq_len_kv
+        q, kv, _ = workload.gen_inputs()
+        indices = _padded_topk_indices(1, m, 1, topk, kv_rows, -1, generator)
+        sinks = torch.randn(workload.heads, device=run_device()) + torch.tensor(topk).log()
+        inputs = (q, kv, indices, sinks)
+        graph.renew(inputs)
+        graph.replay()
+        check(workload, op, *inputs, runs=lambda *args, graph=graph, **kwargs: graph.outputs[0])
 
 
 @pytest.mark.sm90
@@ -432,7 +500,8 @@ def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
 )
 def test_dsa_decode_skips_dead_tails(batch, seq_len, seq_len_kv, heads, topk, is_causal) -> None:
     """Rows end in dead slots of every length, a row with none live included: the blocks
-    past a row's last live slot weigh nothing, however the rows are spread over the SMs."""
+    past a row's last live slot weigh nothing, however the rows are spread over the SMs. With
+    no keys at all every slot is dead and the output is zero."""
     # Every causal row sees fewer than topk keys.
     q_start = topk // 2 if is_causal else 0
     workload = DSADecodeWorkload(
@@ -458,22 +527,35 @@ def test_dsa_decode_skips_dead_tails(batch, seq_len, seq_len_kv, heads, topk, is
         live = 0 if r == 0 else int(live)
         indices[r, :live] = torch.randperm(seq_len_kv, generator=generator)[:live]
     inputs = [q, kv, indices.view(batch, seq_len, 1, topk).to(q.device)]
+    sink = None
     if not is_causal:
-        sink = torch.randn(heads, generator=generator)
+        sink = torch.randn(heads, generator=generator).to(q.device)
         sink[0], sink[1] = float("inf"), float("-inf")
-        inputs.append(sink.to(q.device))
-    check(workload, DSADenseFwdOp(0, 1, q_start, is_causal=is_causal), *inputs)
+        inputs.append(sink)
+    op = DSADenseFwdOp(0, 1, q_start, is_causal=is_causal)
+    check(workload, op, *inputs)
+    none = torch.full_like(inputs[2], -1)
+    assert op(q, kv[:, :0], none, attn_sink=sink).eq(0).all()
 
 
 @pytest.mark.sm90
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-def test_dsa_decode_refuses_index_only_selection_off_dim_512() -> None:
-    """Only the SM90 kernel for value dim 512 serves is_causal false; the others need the
-    causal mask, so the op refuses a dim-256 call before anything is built."""
-    workload = DSADecodeWorkload(1, 64, 1, 256, 256, 64, 128, 1, 1, 0, is_causal=False)
+@pytest.mark.parametrize(
+    ("dim", "topk", "reason"),
+    [
+        pytest.param(256, 128, "requires dim 512", id="dim-256"),
+        pytest.param(512, 1 << 30, "requires fewer than 1073741824 indices", id="2^30-indices"),
+    ],
+)
+def test_dsa_decode_refuses_index_only_selection(dim, topk, reason) -> None:
+    """Only the SM90 kernel for value dim 512 and fewer than 2^30 indices serves is_causal
+    false; the others need the causal mask, so the op refuses any other call before anything is
+    built."""
     op = DSADenseFwdOp(64, 1, 0, is_causal=False)
-    with pytest.raises(OpNotAvailableError, match="requires dim 512.*requires the causal mask"):
-        op(*workload.gen_inputs())
+    q = torch.zeros(1, 1, 64, dim + 64, dtype=torch.bfloat16, device=run_device())
+    indices = torch.zeros(1, 1, 1, 1, dtype=torch.int32, device=run_device())
+    with pytest.raises(OpNotAvailableError, match=f"{reason}.*requires the causal mask"):
+        op(q, q[:, :, :1], indices.expand(1, 1, 1, topk))
     for interface in DSADenseFwdOp.interfaces:
         assert not op._entries_built(interface)

@@ -20,21 +20,24 @@ def dsa_paged_combine_kernel(
     dtype="bfloat16",
     sums=False,
     unroll=False,
+    any_rows=False,
 ):
     """Cache the merge by its explicit compilation target as well as its shape."""
     builder = tilelang.jit(
         target={"kind": "cuda", "arch": target}, compile_flags=list(CUDA_COMPILE_FLAGS)
     )(_dsa_paged_combine)
-    return builder(batch, seq_len, heads, split, sink, dtype, sums, unroll)
+    return builder(batch, seq_len, heads, split, sink, dtype, sums, unroll, any_rows)
 
 
-def _dsa_paged_combine(batch, seq_len, heads, split, sink, dtype, sums, unroll):
+def _dsa_paged_combine(batch, seq_len, heads, split, sink, dtype, sums, unroll, any_rows):
     """Merge each row's `split` partial outputs by their log-sum-exps into `dtype`; a row with
     no live key gets output 0. With `sink`, ``Sink`` joins each head's denominator.
 
     With `sums`, ``PartLSE`` holds each partial's base-2 row max, then its row sum, apart, so
     the weights keep the sums however large the maxes are, as one float32 log-sum-exp would
     not.
+
+    With `any_rows`, a call has any number of tokens a batch row up to `seq_len`.
 
     With `unroll`, the loops over the partials unroll so their loads overlap; every output
     element takes the same operations in the same order either way.
@@ -43,6 +46,9 @@ def _dsa_paged_combine(batch, seq_len, heads, split, sink, dtype, sums, unroll):
     threads = 128
     cols = dim // threads
     over_split = T.unroll if unroll else T.serial
+    max_tokens = batch * seq_len
+    if any_rows:
+        seq_len = T.dynamic("seq_len")
     tokens = batch * seq_len
 
     @T.prim_func
@@ -54,8 +60,9 @@ def _dsa_paged_combine(batch, seq_len, heads, split, sink, dtype, sums, unroll):
         LSE: T.Tensor([batch, heads, seq_len], "float"),
     ):
         with T.Kernel(heads, tokens, threads=threads) as (h, t):
-            b = t // seq_len
-            s_q = t % seq_len
+            T.assume(t < max_tokens)
+            b = t // seq_len if batch > 1 else 0
+            s_q = t % seq_len if batch > 1 else t
             tx = T.get_thread_binding()
             peak = T.alloc_var("float", init=-T.infinity("float"))
             total = T.alloc_var("float", init=0.0)
