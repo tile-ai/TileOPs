@@ -9,11 +9,13 @@ from sglang.srt.models.registry import ModelRegistry
 
 import tileops_sglang
 from tileops_sglang import _refuse_request
+from tileops_sglang.models.deepseek_v4 import DeepseekV4ForCausalLM
 from tileops_sglang.models.qwen3_5 import Qwen3_5ForConditionalGeneration, _check_server_args
 
 
-def test_register_puts_the_tileops_model_in_the_registry():
+def test_register_puts_the_tileops_models_in_the_registry():
     tileops_sglang.register()
+    assert ModelRegistry.models["DeepseekV4ForCausalLM"] is DeepseekV4ForCausalLM
     assert ModelRegistry.models["Qwen3_5ForConditionalGeneration"] is (
         Qwen3_5ForConditionalGeneration
     )
@@ -88,3 +90,15 @@ def test_a_request_the_model_would_compute_wrongly_is_refused(request_, named):
     _refuse_request(_manager("LlamaForCausalLM"), SimpleNamespace(**{**plain, **request_}), [1])
     with pytest.raises(ValueError, match=named):
         _refuse_request(served, SimpleNamespace(**{**plain, **request_}), [1])
+
+
+@pytest.mark.parametrize("start", [0, 2])
+def test_deepseek_refuses_logprobs_from_a_position_on(start):
+    """In a session the position counts from its first prompt, so 2 may lie before the end."""
+    served, request = _manager("DeepseekV4ForCausalLM"), {"return_logprob": True}
+    _refuse_request(served, SimpleNamespace(**request, logprob_start_len=-1), [1, 2])
+    _refuse_request(served, SimpleNamespace(return_logprob=False, logprob_start_len=start), [1, 2])
+    request = SimpleNamespace(**request, logprob_start_len=start)
+    _refuse_request(_manager("Qwen3_5ForConditionalGeneration"), request, [1, 2])
+    with pytest.raises(ValueError, match="prompt tokens"):
+        _refuse_request(served, request, [1, 2])
