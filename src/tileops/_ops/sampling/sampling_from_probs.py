@@ -5,11 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sampling import (
-    SamplingFromProbsFwdInterface,
-    SamplingFromProbsFwdKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.sampling.call_spec import SamplingFromProbsFwdInterface
 from tileops._ops.sampling._base import _RowSamplingOp
 
 __all__ = ["SamplingFromProbsFwdOp"]
@@ -30,9 +27,6 @@ class SamplingFromProbsFwdOp(_RowSamplingOp):
     samples whatever the batch and whatever grid the call takes.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "sampling_from_probs": SamplingFromProbsFwdKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "sampling_from_probs": SamplingFromProbsFwdInterface
     }

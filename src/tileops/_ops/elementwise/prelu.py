@@ -6,7 +6,6 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise import PReLUFwdKernel
 from tileops._kernels.elementwise.call_spec import PReLUCall, PReLUFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.elementwise._base import ELEMENTWISE
@@ -20,7 +19,6 @@ class PReLUFwdOp(Op):
     with ndim >= 2, dimension 0 for 1-D inputs.
     """
 
-    kernel_types = {"prelu": PReLUFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: PReLUFwdInterface}
 
     def forward(self, input: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:

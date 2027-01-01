@@ -3,12 +3,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.quantization import (
-    FP8QuantCall,
-    FP8QuantFwdInterface,
-    FP8QuantKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.quantization.call_spec import FP8QuantCall, FP8QuantFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -53,7 +49,6 @@ class FP8QuantPerTokenGroupFwdOp(Op):
     ``q`` and ``scale`` being ``None``; otherwise the third slot is ``None``.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"fp8_quant_kernel": FP8QuantKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"fp8_quant": FP8QuantFwdInterface}
 
     def __init__(

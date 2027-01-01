@@ -3,13 +3,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.fft import (
-    FFTC2CCall,
-    FFTC2CFourStepKernel,
-    FFTC2CFwdInterface,
-    FFTC2COneCTAKernel,
-)
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.fft.call_spec import FFTC2CCall, FFTC2CFwdInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 
 __all__ = ["FFTC2CFwdOp"]
@@ -34,10 +29,6 @@ class FFTC2CFwdOp(Op):
     at most 9.8e-07 (complex64) and 1.6e-15 (complex128).
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "fft_c2c_one_cta_kernel": FFTC2COneCTAKernel,
-        "fft_c2c_decomposed_kernel": FFTC2CFourStepKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"fft_c2c": FFTC2CFwdInterface}
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:

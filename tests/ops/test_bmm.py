@@ -11,8 +11,8 @@ from tests.ops.gemm_template_helpers import (
 )
 from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.gemm import BMMCall, BMMW8A16Call
 from tileops._kernels.gemm.bmm import BMMKernel, BMMPingPongKernel
+from tileops._kernels.gemm.call_spec import BMMCall, BMMW8A16Call
 from tileops._kernels.gemm.w8a16 import _ring_config, _tile_config
 from tileops.backend import OpNotAvailableError
 from tileops.gemm import BMMFP8FwdOp, BMMFwdOp, BMMW8A16FwdOp

@@ -5,17 +5,13 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise import (
-    MaskedFillFwdKernel,
-    MaskedFillTensorValueFwdKernel,
-)
 from tileops._kernels.elementwise.call_spec import (
     ElementwiseCall,
     MaskedFillCall,
     MaskedFillFwdInterface,
     MaskedFillTensorValueFwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 
 # The interface of each form of the fill value.
@@ -35,10 +31,6 @@ class MaskedFillFwdOp(Op):
     value reaches the kernel's cache key, since the kernel is built for it.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "masked_fill": MaskedFillFwdKernel,
-        "masked_fill_tensor_value": MaskedFillTensorValueFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         _NUMBER_VALUE: MaskedFillFwdInterface,
         _TENSOR_VALUE: MaskedFillTensorValueFwdInterface,

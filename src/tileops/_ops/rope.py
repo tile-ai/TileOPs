@@ -24,20 +24,13 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.rope.call_spec import (
     RoPECall,
     RoPECosSinCall,
     RoPECosSinFwdInterface,
     RoPENeoxPositionIdsFwdInterface,
     RoPENonNeoxFwdInterface,
-)
-from tileops._kernels.rope.cos_sin import RoPECosSinKernel
-from tileops._kernels.rope.positions import (
-    RoPENeoxPositionIdsKernel,
-    RoPENeoxStagedRowsKernel,
-    RoPENonNeoxKernel,
-    RoPENonNeoxStagedRowsKernel,
 )
 from tileops._ops._signature_codegen import snapshot
 from tileops._ops.op_base import Op
@@ -88,12 +81,6 @@ class _RotaryEmbeddingOp(Op):
     dtype, as vLLM's cache is.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "rope_neox_positions": RoPENeoxPositionIdsKernel,
-        "rope_gptj": RoPENonNeoxKernel,
-        "rope_neox_staged_rows": RoPENeoxStagedRowsKernel,
-        "rope_gptj_staged_rows": RoPENonNeoxStagedRowsKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         _NEOX: RoPENeoxPositionIdsFwdInterface,
         _GPTJ: RoPENonNeoxFwdInterface,
@@ -600,7 +587,6 @@ class RoPECosSinFwdOp(Op):
     not read it.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"rope_cos_sin": RoPECosSinKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "rope_cos_sin": RoPECosSinFwdInterface
     }

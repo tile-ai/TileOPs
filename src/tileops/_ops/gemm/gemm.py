@@ -3,45 +3,25 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise import SiLUAndMulFwdKernel
 from tileops._kernels.elementwise.call_spec import SiLUAndMulCall, SiLUAndMulFwdInterface
-from tileops._kernels.gemm import (
+from tileops._kernels.gemm.call_spec import (
+    W4A8_GROUP_SIZE,
     GEMMCall,
-    GEMMCpAsyncKernel,
-    GEMMFP8Block128WaveFwdKernel,
-    GEMMFP8BlockScaleKernel,
     GEMMFP8Call,
     GEMMFP8FwdInterface,
-    GEMMFP8SwapABKernel,
-    GEMMFP8TensorScaleKernel,
-    GEMMFP81D2DFwdKernel,
     GEMMFwdInterface,
     GEMMINT8W8A8Call,
     GEMMINT8W8A8FwdInterface,
-    GEMMINT8W8A8Kernel,
-    GEMMINT8W8A8PingPongKernel,
-    GEMMINT8W8A8SimpleKernel,
-    GEMMSiLUAndMulKernel,
-    GEMMTMAKernel,
     GEMMW4A8Call,
-    GEMMW4A8DecodeKernel,
     GEMMW4A8FwdInterface,
-    GEMMW4A8PrefillKernel,
     GEMMW4A16Call,
     GEMMW4A16FwdInterface,
-    GEMMW4A16Kernel,
-    GEMMW4A16MMAKernel,
-    GEMMW4A16TwoGroupKernel,
-    GemvKernel,
     W4A8RepackCall,
     W4A8RepackFwdInterface,
-    W4A8RepackKernel,
     W4A16RepackCall,
     W4A16RepackFwdInterface,
-    W4A16RepackKernel,
 )
-from tileops._kernels.gemm.call_spec import W4A8_GROUP_SIZE
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -94,13 +74,6 @@ class GEMMFwdOp(Op):
     contraction_dtype_from = "T"
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gemm_tma": GEMMTMAKernel,
-        "gemm_cp_async": GEMMCpAsyncKernel,
-        "gemv": GemvKernel,
-        "gemm_silu_and_mul": GEMMSiLUAndMulKernel,
-        "silu_and_mul": SiLUAndMulFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gemm": GEMMFwdInterface,
         "silu_and_mul": SiLUAndMulFwdInterface,
@@ -213,13 +186,6 @@ class GEMMFP8FwdOp(Op):
     contraction_dtype_from = "T"
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gemm_fp8_tensor_scale": GEMMFP8TensorScaleKernel,
-        "gemm_fp8_block_scale": GEMMFP8BlockScaleKernel,
-        "gemm_fp8_1d2d": GEMMFP81D2DFwdKernel,
-        "gemm_fp8_block128_wave": GEMMFP8Block128WaveFwdKernel,
-        "gemm_fp8_swap_ab": GEMMFP8SwapABKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"gemm_fp8": GEMMFP8FwdInterface}
 
     def __init__(
@@ -312,11 +278,6 @@ class GEMMINT8W8A8FwdOp(Op):
 
     contraction_dtype_from = "a"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gemm_int8_w8a8": GEMMINT8W8A8Kernel,
-        "gemm_int8_w8a8_pingpong": GEMMINT8W8A8PingPongKernel,
-        "gemm_int8_w8a8_simple": GEMMINT8W8A8SimpleKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gemm_int8_w8a8": GEMMINT8W8A8FwdInterface
     }
@@ -399,12 +360,6 @@ class GEMMW4A16FwdOp(Op):
 
     contraction_dtype_from = "T"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gemm_w4a16": GEMMW4A16Kernel,
-        "gemm_w4a16_two_group": GEMMW4A16TwoGroupKernel,
-        "gemm_w4a16_mma": GEMMW4A16MMAKernel,
-        "w4a16_repack": W4A16RepackKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gemm_w4a16": GEMMW4A16FwdInterface,
         "w4a16_repack": W4A16RepackFwdInterface,
@@ -522,11 +477,6 @@ class GEMMW4A8FwdOp(Op):
 
     contraction_dtype_from = "activation"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gemm_w4a8_decode": GEMMW4A8DecodeKernel,
-        "gemm_w4a8_prefill": GEMMW4A8PrefillKernel,
-        "w4a8_repack": W4A8RepackKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gemm_w4a8": GEMMW4A8FwdInterface,
         "w4a8_repack": W4A8RepackFwdInterface,

@@ -124,7 +124,7 @@ class TestConstruction:
 
         op = KernellessOp(target="acme")
         assert op.target == "acme"
-        assert op._installed_kernel_types == {} and op._keys_by_interface == {}
+        assert op._layers == ()
         for field in (
             "_entries_by_call",
             "_built_entries",
@@ -210,7 +210,7 @@ class TestIterKernels:
             compute_dtype: torch.dtype
 
         op = _SlottedOp(tuned)
-        fwd, aux = op._installed_kernel_types["fwd"], op._installed_kernel_types["aux"]
+        fwd, aux = op._layers[0].kernel_types["fwd"], op._layers[0].kernel_types["aux"]
         fwd.entry_for = classmethod(lambda cls, call: (call.key, lambda: (cls("pre"), cls("bwd"))))
         aux.entry_for = classmethod(
             lambda cls, call: (call.key, lambda: Entry(cls("record"), torch.float32))
@@ -223,8 +223,8 @@ class TestIterKernels:
         """Enumeration is explicit: only kernels built through a role are enumerated."""
         tuned: list[str] = []
         op = _SlottedOp(tuned)
-        op.some_other_attribute = op._installed_kernel_types["fwd"]("hidden")
-        op.private_cache = {torch.float16: op._installed_kernel_types["fwd"]("private")}
+        op.some_other_attribute = op._layers[0].kernel_types["fwd"]("hidden")
+        op.private_cache = {torch.float16: op._layers[0].kernel_types["fwd"]("private")}
         assert list(op.iter_kernels()) == []
         op.request_tune()
         assert tuned == []
@@ -246,7 +246,7 @@ class TestIterKernels:
         shared = delegate.build("fwd", torch.float16, "shared")
 
         composite = _CompositeOp(tuned)
-        composite._installed_kernel_types["fwd"].entry_for = classmethod(
+        composite._layers[0].kernel_types["fwd"].entry_for = classmethod(
             lambda cls, call: (call.key, lambda: shared)
         )
         composite.delegate_for("stage", None, delegate)

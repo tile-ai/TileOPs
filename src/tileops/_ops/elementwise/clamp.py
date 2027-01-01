@@ -5,14 +5,13 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise import ClampFwdKernel, ClampTensorFwdKernel
 from tileops._kernels.elementwise.call_spec import (
     BoundedUnaryFwdInterface,
     BoundsCall,
     ClampTensorCall,
     ClampTensorFwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 
 # The interface of each form of the bounds.
@@ -31,10 +30,6 @@ class ClampFwdOp(Op):
     since the kernel is built for it.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "clamp": ClampFwdKernel,
-        "clamp_tensor": ClampTensorFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         _NUMBER_BOUNDS: BoundedUnaryFwdInterface,
         _TENSOR_BOUNDS: ClampTensorFwdInterface,

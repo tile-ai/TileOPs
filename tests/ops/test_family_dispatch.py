@@ -10,7 +10,7 @@ import torch
 from tileops._kernels.attention.call_spec import AttentionCall
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.gemm.call_spec import GEMMCall
-from tileops._kernels.linear_attention import (
+from tileops._kernels.linear_attention.call_spec import (
     DeltaNetCall,
     DeltaNetChunkCall,
     DeltaNetDecodeCall,

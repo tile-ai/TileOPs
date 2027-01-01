@@ -201,7 +201,7 @@ def test_conv1d(
     ids=["fp16-odd-output", "bf16-bias-even-output"],
 )
 def test_conv1d_short_waveform(dtype, bias, length):
-    from tileops._kernels.convolution import Conv1dDirectKernel
+    from tileops._kernels.convolution.conv1d import Conv1dDirectKernel
 
     x = torch.randn(1, 1, length, device=run_device(), dtype=dtype)
     weight = torch.randn(16, 1, 5, device=x.device, dtype=dtype)

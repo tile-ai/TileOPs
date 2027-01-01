@@ -3,13 +3,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.linear_attention import (
-    GLADecodeCall,
-    GLADecodeFP32Kernel,
-    GLADecodeFwdInterface,
-    GLADecodeKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.linear_attention.call_spec import GLADecodeCall, GLADecodeFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -28,10 +23,6 @@ class GLARecurrentFwdOp(Op):
     The read-only tensor inputs may be non-contiguous.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gla_decode": GLADecodeKernel,
-        "gla_decode_fp32": GLADecodeFP32Kernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gla_decode": GLADecodeFwdInterface
     }

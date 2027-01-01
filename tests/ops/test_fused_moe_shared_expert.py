@@ -8,14 +8,12 @@ from tests.ops.gemm_template_helpers import (
     assert_swept,
     count_tuning_readings,
 )
-from tests.workload_test_base import check
+from tests.workload_test_base import add_kernel, check
 from tileops._kernels.gemm.call_spec import GEMMCall
 from tileops._kernels.gemm.dense import GEMMTMAKernel
-from tileops._kernels.moe import SharedExpertMLPKernel
+from tileops._kernels.moe.shared_expert_mlp import SharedExpertMLPKernel
 from tileops._ops.moe import FusedMoESharedExpertFwdOp, SharedExpertMLPFwdOp
 from tileops._ops.moe.fused_moe import FusedMoEFwdOp
-from tileops.backend import _registry as registry
-from tileops.backend._registry import register_kernel_type
 from workloads.device import run_device
 from workloads.moe import FusedMoESharedExpertWorkload, SharedExpertMLPWorkload
 from workloads.workload_base import manifest_call
@@ -273,7 +271,7 @@ def test_fused_moe_shared_expert_tp_rejects_local_shards():
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
-def test_a_replaced_shared_expert_kernel_is_the_one_built():
+def test_a_replaced_shared_expert_kernel_is_the_one_built(monkeypatch):
     """An implementation registered for the shared half's sub-op is the one built."""
     built = []
 
@@ -285,12 +283,8 @@ def test_a_replaced_shared_expert_kernel_is_the_one_built():
             super().__init__(**kwargs)
 
     T, E, K, H, F, F_s = 32, 8, 2, 64, 32, 16
-    state = registry.snapshot()
-    try:
-        register_kernel_type("SharedExpertMLPFwdOp", "shared_expert_mlp_replacement", Replacement)
-        op = FusedMoESharedExpertFwdOp(top_k=K)
-    finally:
-        registry.restore(state)
+    add_kernel(monkeypatch, SharedExpertMLPFwdOp, "shared_expert_mlp_replacement", Replacement)
+    op = FusedMoESharedExpertFwdOp(top_k=K)
 
     op(*_workload(T, E, K, H, F, S=F_s).gen_inputs())
     assert built, "the replacement was never constructed"

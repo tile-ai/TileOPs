@@ -5,12 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.quantization import (
-    INT8QuantPerBlockFwdInterface,
-    INT8QuantPerBlockFwdKernel,
-    INT8QuantPerBlockShiftedFwdKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.quantization.call_spec import INT8QuantPerBlockFwdInterface
 from tileops._ops.quantization._base import _QuantizeOp
 
 __all__ = ["INT8QuantPerTokenGroupFwdOp"]
@@ -32,10 +28,6 @@ class INT8QuantPerTokenGroupFwdOp(_QuantizeOp):
     about ``8.8e-44``, reachable only in float32) that its ``scale`` rounds to zero.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "int8_quant_per_block_fwd": INT8QuantPerBlockFwdKernel,
-        "int8_quant_per_block_shifted_fwd": INT8QuantPerBlockShiftedFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "int8_quant_per_block_fwd": INT8QuantPerBlockFwdInterface
     }

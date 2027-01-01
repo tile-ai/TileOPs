@@ -5,17 +5,12 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.quantization import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.quantization.call_spec import (
     DequantizeCall,
     INT8DequantPerBlockFwdInterface,
-    INT8DequantPerBlockFwdKernel,
-    INT8DequantPerBlockSmallFwdKernel,
     INT8DequantPerChannelFwdInterface,
-    INT8DequantPerChannelFwdKernel,
     INT8DequantPerTensorFwdInterface,
-    INT8DequantPerTensorFwdKernel,
-    INT8DequantPerTensorSmallFwdKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -72,10 +67,6 @@ class INT8DequantPerTensorFwdOp(_INT8DequantFwdOpBase):
     ``scale`` $[1]$.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "int8_dequant_per_tensor": INT8DequantPerTensorFwdKernel,
-        "int8_dequant_per_tensor_small": INT8DequantPerTensorSmallFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "dequant": INT8DequantPerTensorFwdInterface
     }
@@ -86,9 +77,6 @@ class INT8DequantPerChannelFwdOp(_INT8DequantFwdOpBase):
     ``x = (q.float() * scale[:, None]).to(out_dtype)``, ``scale`` $[M]$.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "int8_dequant_per_channel": INT8DequantPerChannelFwdKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "dequant": INT8DequantPerChannelFwdInterface
     }
@@ -100,10 +88,6 @@ class INT8DequantPerBlockFwdOp(_INT8DequantFwdOpBase):
     ``scale`` $[M \\times \\lceil K / 128 \\rceil]$; the last block of a row may be partial.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "int8_dequant_per_block": INT8DequantPerBlockFwdKernel,
-        "int8_dequant_per_block_small": INT8DequantPerBlockSmallFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "dequant": INT8DequantPerBlockFwdInterface
     }

@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from scripts.ci import check_cuda_graph_coverage as graph
 from scripts.ci import check_packaging_coverage as packaging
@@ -118,3 +119,26 @@ def test_wheel_verification_starts_with_fresh_compiler_caches(tmp_path):
             (path / "compiled-kernel").touch()
         previous = paths
     assert sentinel.read_text() == "existing cache"
+
+
+@pytest.mark.parametrize("workflow", ["nightly", "serving"])
+def test_a_branch_run_publishes_nothing(workflow):
+    """A job holding a secret or write access runs on main alone, or needs a job that does."""
+    path = Path(__file__).resolve().parents[1] / ".github/workflows" / f"{workflow}.yml"
+    jobs = yaml.safe_load(path.read_text())["jobs"]
+
+    def main_only(name: str) -> bool:
+        job = jobs[name]
+        needs = job.get("needs", [])
+        needs = [needs] if isinstance(needs, str) else needs
+        condition = str(job.get("if", ""))
+        return "github.ref == 'refs/heads/main'" in condition or any(
+            f"needs.{need}.result == 'success'" in condition and main_only(need) for need in needs
+        )
+
+    publishing = {
+        name
+        for name, job in jobs.items()
+        if "secrets." in str(job) or "write" in dict(job.get("permissions", {})).values()
+    }
+    assert publishing and {name for name in publishing if not main_only(name)} == set()

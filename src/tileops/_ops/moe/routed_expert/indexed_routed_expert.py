@@ -8,17 +8,13 @@ from typing import ClassVar
 import torch
 from torch import Tensor
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.moe import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.moe.call_spec import (
     IndexedExpertCall,
     IndexedExpertDownFwdInterface,
-    IndexedExpertDownKernel,
     IndexedExpertGateUpFwdInterface,
-    IndexedExpertGateUpKernel,
     IndexedRouteStatsFwdInterface,
-    IndexedRouteStatsKernel,
     IndexedWeightedReduceFwdInterface,
-    IndexedWeightedReduceKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -36,12 +32,6 @@ class IndexedExpertMLPFwdOp(Op):
 
     contraction_dtype_from = "D"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "route_stats": IndexedRouteStatsKernel,
-        "expert_gate_up": IndexedExpertGateUpKernel,
-        "expert_down": IndexedExpertDownKernel,
-        "weighted_reduce": IndexedWeightedReduceKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "route_stats": IndexedRouteStatsFwdInterface,
         "expert_gate_up": IndexedExpertGateUpFwdInterface,

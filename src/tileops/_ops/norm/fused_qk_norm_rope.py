@@ -10,8 +10,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import FusedQKNormRoPEKernel
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import FusedQKNormRoPECall, FusedQKNormRoPEFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -51,9 +50,6 @@ class FusedQKNormRoPEFwdOp(Op):
     is selected.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "fused_qk_norm_rope": FusedQKNormRoPEKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "fused_qk_norm_rope": FusedQKNormRoPEFwdInterface
     }

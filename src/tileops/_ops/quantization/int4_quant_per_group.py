@@ -5,12 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.quantization import (
-    INT4QuantPerGroupFwdInterface,
-    INT4QuantPerGroupFwdKernel,
-    INT4QuantPerGroupRowFwdKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.quantization.call_spec import INT4QuantPerGroupFwdInterface
 from tileops._ops.quantization._base import _QuantizeOp
 from tileops.backend import Target
 
@@ -31,10 +27,6 @@ class INT4QuantPerGroupFwdOp(_QuantizeOp):
     of 128 up to 65536, with ``N * K <= 2**31 - 1``. Nonfinite groups are unspecified.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "int4_quant_per_group_fwd": INT4QuantPerGroupFwdKernel,
-        "int4_quant_per_group_row_fwd": INT4QuantPerGroupRowFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "int4_quant_per_group_fwd": INT4QuantPerGroupFwdInterface
     }

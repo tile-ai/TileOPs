@@ -39,7 +39,7 @@ def _call_with_params(op: Op, base: type, **facts: object) -> object:
 
 
 class UnaryOp(Op):
-    """Template base class for unary elementwise ops; a subclass sets ``kernel_types``."""
+    """Template base class for unary elementwise ops."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: UnaryElementwiseFwdInterface
@@ -67,8 +67,7 @@ class UnaryOp(Op):
 
 
 class BinaryOp(Op):
-    """Template base class for binary elementwise ops with broadcast; a subclass sets
-    ``kernel_types``."""
+    """Template base class for binary elementwise ops with broadcast."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: BinaryElementwiseFwdInterface
@@ -104,8 +103,7 @@ class BinaryOp(Op):
 
 
 class FusedGatedOp(Op):
-    """Template base class for ``activation(input[:, :N]) * input[:, N:]``; a subclass sets
-    ``kernel_types``."""
+    """Template base class for ``activation(input[:, :N]) * input[:, N:]``."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: FusedGatedFwdInterface
@@ -138,7 +136,7 @@ class FusedGatedOp(Op):
 
 
 class _UnaryPredicateOp(UnaryOp):
-    """Shared base for the unary ops with a bool result; each leaf declares ``kernel_types``."""
+    """Shared base for the unary ops with a bool result."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: UnaryPredicateFwdInterface
@@ -146,8 +144,7 @@ class _UnaryPredicateOp(UnaryOp):
 
 
 class _BinaryPredicateOp(BinaryOp):
-    """Shared base for the broadcasting binary ops with a bool result; each leaf declares
-    ``kernel_types``."""
+    """Shared base for the broadcasting binary ops with a bool result."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: BinaryPredicateFwdInterface

@@ -3,18 +3,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention import (
-    GQADecodePagedBs1Kernel,
-    GQAPagedFP8DecodeKernel,
-    GQAPagedFP8WSKernel,
-    GQAPagedFwdKernel,
-    GQAPagedFwdWSKernel,
-)
 from tileops._kernels.attention.call_spec import (
     AttentionCall,
     GQAPagedFwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.attention.gqa.parameters import (
     attention_scale,
     attention_window,
@@ -78,13 +71,6 @@ class GQAPagedFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gqa_decode_paged_bs1_kernel": GQADecodePagedBs1Kernel,
-        "gqa_paged_varlen_kernel": GQAPagedFwdKernel,
-        "gqa_paged_ws_kernel": GQAPagedFwdWSKernel,
-        "gqa_paged_fp8_decode_kernel": GQAPagedFP8DecodeKernel,
-        "gqa_paged_fp8_ws_kernel": GQAPagedFP8WSKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"gqa_paged": GQAPagedFwdInterface}
 
     def roofline_data_terms(self) -> "dict[str, int]":

@@ -11,6 +11,7 @@ import re
 import pytest
 
 import tileops._ops.elementwise as ew
+from tileops.manifest import load_manifest
 
 _SECTION = re.compile(
     r"^\s*(Args|Returns|Raises|Example|Examples|Attributes|Note|Notes|Yields):\s*$"
@@ -49,7 +50,7 @@ def _inheriting_op_classes() -> dict:
             continue
         if "__init__" in vars(cls) or not cls.__dict__.get("__doc__"):
             continue
-        if "kernel_types" not in vars(cls):
+        if name not in load_manifest():  # a template base, not a concrete op
             continue
         found[name] = cls
     return found

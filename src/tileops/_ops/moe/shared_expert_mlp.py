@@ -5,12 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.moe import (
-    SharedExpertMLPCall,
-    SharedExpertMLPFwdInterface,
-    SharedExpertMLPKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.moe.call_spec import SharedExpertMLPCall, SharedExpertMLPFwdInterface
 from tileops._ops.op_base import Op
 
 __all__ = ["SharedExpertMLPFwdOp"]
@@ -25,9 +21,6 @@ class SharedExpertMLPFwdOp(Op):
 
     contraction_dtype_from = "D"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "shared_expert_mlp": SharedExpertMLPKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "shared_expert_mlp": SharedExpertMLPFwdInterface
     }

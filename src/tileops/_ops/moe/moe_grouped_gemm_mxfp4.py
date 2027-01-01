@@ -7,13 +7,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.moe import (
-    MGroupedGEMMMXFP4FwdInterface,
-    MoEGroupedGEMMMXFP4DecodeKernel,
-    MoEGroupedGEMMMXFP4Kernel,
-    MoEGroupedGEMMMXFP4SharedDecodeKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.moe.call_spec import MGroupedGEMMMXFP4FwdInterface
 from tileops._ops.moe._scaled_grouped_gemm import _ScaledGroupedGEMMOp
 
 __all__ = ["MoEGroupedGEMMMXFP4FwdOp"]
@@ -55,11 +50,6 @@ class MoEGroupedGEMMMXFP4FwdOp(_ScaledGroupedGEMMOp):
     rounded to bfloat16.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "grouped_gemm_mxfp4": MoEGroupedGEMMMXFP4Kernel,
-        "grouped_gemm_mxfp4_shared_decode": MoEGroupedGEMMMXFP4SharedDecodeKernel,
-        "grouped_gemm_mxfp4_decode": MoEGroupedGEMMMXFP4DecodeKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "grouped_gemm_mxfp4": MGroupedGEMMMXFP4FwdInterface
     }

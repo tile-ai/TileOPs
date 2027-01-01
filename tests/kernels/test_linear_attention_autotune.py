@@ -461,21 +461,17 @@ def test_default_h_block_v_prefers_a_tiled_width_and_stays_declared() -> None:
 def test_step_decode_kernels_keep_their_interface_forward_names() -> None:
     """The op may pass the step's tensors by keyword, so each kernel's ``forward`` takes the
     names its interface declares."""
-    from tileops._kernels.linear_attention import deltanet, gla
     from tileops._kernels.linear_attention.call_spec import (
         DeltaNetDecodeFwdInterface,
         GLADecodeFwdInterface,
     )
+    from tileops._kernels.linear_attention.registry import KERNELS
 
     def names(method) -> list[str]:
         return list(inspect.signature(method).parameters)
 
-    for kernel, interface in (
-        (deltanet.DeltaNetDecodeKernel, DeltaNetDecodeFwdInterface),
-        (deltanet.DeltaNetDecodeWarpKernel, DeltaNetDecodeFwdInterface),
-        (deltanet.DeltaNetDecodeFP32Kernel, DeltaNetDecodeFwdInterface),
-        (deltanet.DeltaNetDecodeColumnKernel, DeltaNetDecodeFwdInterface),
-        (gla.GLADecodeKernel, GLADecodeFwdInterface),
-        (gla.GLADecodeFP32Kernel, GLADecodeFwdInterface),
-    ):
-        assert names(kernel.forward) == names(interface.forward), kernel.__name__
+    for interface in (DeltaNetDecodeFwdInterface, GLADecodeFwdInterface):
+        kernels = {k for op in KERNELS.values() for k in op.values() if issubclass(k, interface)}
+        assert kernels
+        for kernel in kernels:
+            assert names(kernel.forward) == names(interface.forward), kernel.__name__

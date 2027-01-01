@@ -16,23 +16,18 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.mamba import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.mamba.call_spec import (
     SSDChunkCouplingCall,
     SSDChunkCouplingFwdInterface,
-    SSDChunkCouplingKernel,
     SSDChunkCumsumCall,
     SSDChunkCumsumFwdInterface,
-    SSDChunkCumsumFwdKernel,
     SSDChunkScanCall,
     SSDChunkScanFwdInterface,
-    SSDChunkScanFwdKernel,
     SSDChunkStateCall,
     SSDChunkStateFwdInterface,
-    SSDChunkStateFwdKernel,
     SSDStatePassingCall,
     SSDStatePassingFwdInterface,
-    SSDStatePassingFwdKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -50,13 +45,6 @@ class Mamba2FwdOp(Op):
 
     contraction_dtype_from = "x"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "ssd_chunk_cumsum_fwd": SSDChunkCumsumFwdKernel,
-        "ssd_chunk_coupling": SSDChunkCouplingKernel,
-        "ssd_chunk_state_fwd": SSDChunkStateFwdKernel,
-        "ssd_state_passing_fwd": SSDStatePassingFwdKernel,
-        "ssd_chunk_scan_fwd": SSDChunkScanFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "ssd_chunk_cumsum_fwd": SSDChunkCumsumFwdInterface,
         "ssd_chunk_coupling": SSDChunkCouplingFwdInterface,

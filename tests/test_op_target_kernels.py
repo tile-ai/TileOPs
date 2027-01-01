@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from conftest import _pin_default_target
+from tests.workload_test_base import add_kernel
 from tileops._ops import op_base
 from tileops._ops.norm.instance_norm import InstanceNormFwdOp
 from tileops._ops.norm.rms_norm import RMSNormFwdOp
@@ -490,7 +491,7 @@ def test_builtin_keeps_the_in_tree_kernels_even_when_a_target_claims_the_device(
     assert recorder.calls == [], "BUILTIN went to the in-tree implementation"
 
 
-def test_a_replacement_kernel_runs_on_the_devices_it_declares():
+def test_a_replacement_kernel_runs_on_the_devices_it_declares(monkeypatch):
     """Device support is the kernel class's statement, so a CPU replacement is not refused."""
     from tileops._kernels.kernel_base import Kernel
     from tileops._kernels.norm.call_spec import RMSNormFwdInterface
@@ -506,7 +507,7 @@ def test_a_replacement_kernel_runs_on_the_devices_it_declares():
             return torch.full_like(x, 7)
 
     x, weight = _inputs()
-    registry.register_kernel_type("RMSNormFwdOp", "cpu_rms_norm", CpuRMSNorm)
+    add_kernel(monkeypatch, RMSNormFwdOp, "cpu_rms_norm", CpuRMSNorm)
     op = RMSNormFwdOp(NORMALIZED_SHAPE, target=BUILTIN)
     assert torch.equal(op(x, weight), torch.full_like(x, 7))
 

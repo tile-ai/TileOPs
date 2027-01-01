@@ -5,12 +5,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.sequence_modeling.call_spec import (
     GatedStreamMeanCall,
     GatedStreamMeanFwdInterface,
 )
-from tileops._kernels.sequence_modeling.gated_stream_mean import GatedStreamMeanKernel
 from tileops._ops.op_base import Op
 
 __all__ = ["GatedStreamMeanFwdOp"]
@@ -22,7 +21,6 @@ class GatedStreamMeanFwdOp(Op):
     The kernel supports four streams with D divisible by four.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"gated_mean": GatedStreamMeanKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gated_mean": GatedStreamMeanFwdInterface
     }

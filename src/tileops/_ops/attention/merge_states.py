@@ -9,8 +9,7 @@ from tileops._kernels.attention.call_spec import (
     MergeAttentionStatesCall,
     MergeAttentionStatesFwdInterface,
 )
-from tileops._kernels.attention.merge_states import MergeAttentionStatesKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -30,9 +29,6 @@ class MergeAttentionStatesFwdOp(Op):
     pass its transpose.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "merge_attention_states_kernel": MergeAttentionStatesKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "merge_attention_states": MergeAttentionStatesFwdInterface
     }

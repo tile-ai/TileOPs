@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from tests.workload_test_base import FixtureBase, check
-from tileops._kernels.elementwise import UnaryKernel
+from tileops._kernels.elementwise._base import UnaryKernel
 from tileops._ops.elementwise import LogicalAndFwdOp, LogicalNotFwdOp, LogicalOrFwdOp
 from workloads.device import run_device
 from workloads.elementwise import LogicalCase, LogicalNotWorkload

@@ -7,8 +7,7 @@ from tileops._kernels.attention.call_spec import (
     FP8LightningIndexQueryCall,
     FP8LightningIndexQueryFwdInterface,
 )
-from tileops._kernels.attention.fp8_lightning_index_query import FP8LightningIndexQueryKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -43,9 +42,6 @@ class FP8LightningIndexQueryFwdOp(Op):
     row, row 0 or the last.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "fp8_lightning_index_query": FP8LightningIndexQueryKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "fp8_lightning_index_query": FP8LightningIndexQueryFwdInterface
     }

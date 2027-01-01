@@ -14,10 +14,10 @@ from tests.ops.gemm_template_helpers import (
     skip_off_a_132_sm_h200,
 )
 from tests.run_device import requires_run_device
-from tests.workload_test_base import check, misaligned
+from tests.workload_test_base import add_kernel, check, misaligned
 from tileops._kernels.gemm.persistent.heuristics import GEMMType
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.moe import (
+from tileops._kernels.moe.call_spec import (
     MGroupedGEMMCall,
     MGroupedGEMMFwdInterface,
     PostPermuteCall,
@@ -35,8 +35,6 @@ from tileops._ops.moe import (
     RoutingEpilogueSpec,
 )
 from tileops.backend import BUILTIN
-from tileops.backend import _registry as registry
-from tileops.backend._registry import register_kernel_type
 from tileops.gemm import GEMMFwdOp
 from workloads.device import run_device
 from workloads.moe import (
@@ -156,12 +154,9 @@ class _ExecutableGroupedCandidate(Kernel, MGroupedGEMMFwdInterface):
 
 
 @pytest.fixture
-def registered_candidate():
+def registered_candidate(monkeypatch):
     """``_ExecutableGroupedCandidate`` registered for every grouped GEMM this test builds."""
-    state = registry.snapshot()
-    register_kernel_type("MoEGroupedGEMMFwdOp", _CANDIDATE_KEY, _ExecutableGroupedCandidate)
-    yield
-    registry.restore(state)
+    add_kernel(monkeypatch, MoEGroupedGEMMFwdOp, _CANDIDATE_KEY, _ExecutableGroupedCandidate)
 
 
 @pytest.mark.in_tree_kernels
@@ -198,8 +193,8 @@ def test_experts_install_a_registered_implementation_in_both_gemms(
 ) -> None:
     experts = FusedMoEExpertsFwdOp()
     gate_up, down = experts._gate_up(), experts._down()
-    assert gate_up._installed_kernel_types[_CANDIDATE_KEY] is _ExecutableGroupedCandidate
-    assert down._installed_kernel_types[_CANDIDATE_KEY] is _ExecutableGroupedCandidate
+    assert gate_up._layers[0].kernel_types[_CANDIDATE_KEY] is _ExecutableGroupedCandidate
+    assert down._layers[0].kernel_types[_CANDIDATE_KEY] is _ExecutableGroupedCandidate
     gelu = FusedMoEExpertsFwdOp(activation="gelu_and_mul")
     assert gelu._gate_up().activation == "gelu_and_mul"
 

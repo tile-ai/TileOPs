@@ -5,25 +5,6 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise import (
-    ELUFwdKernel,
-    GELUAndMulFwdKernel,
-    GELUFwdKernel,
-    GELUTanhAndMulFwdKernel,
-    GELUTanhFwdKernel,
-    HardsigmoidFwdKernel,
-    HardswishFwdKernel,
-    HardtanhFwdKernel,
-    LeakyReLUFwdKernel,
-    MishFwdKernel,
-    ReLUFwdKernel,
-    SELUFwdKernel,
-    SigmoidFwdKernel,
-    SiLUAndMulFwdKernel,
-    SiLUFwdKernel,
-    SoftplusFwdKernel,
-    TanhFwdKernel,
-)
 from tileops._kernels.elementwise.call_spec import (
     BoundedUnaryFwdInterface,
     BoundsCall,
@@ -52,8 +33,6 @@ from tileops.backend import Target
 class ReLUFwdOp(_ParamFreeActivationOp):
     """ReLU activation: y = max(x, 0); in place when ``inplace``."""
 
-    kernel_types = {"relu": ReLUFwdKernel}
-
 
 class GELUFwdOp(UnaryOp):
     """Element-wise GELU honoring the manifest ``approximate`` contract.
@@ -63,7 +42,6 @@ class GELUFwdOp(UnaryOp):
     order below half a float16 ulp at 1.0. float32 keeps `erff`.
     """
 
-    kernel_types = {"gelu": GELUFwdKernel, "gelu_tanh": GELUTanhFwdKernel}
     _call_type = GELUCall
 
     def __init__(
@@ -87,8 +65,6 @@ class GELUFwdOp(UnaryOp):
 class SiLUFwdOp(_ParamFreeActivationOp):
     """Element-wise SiLU (Swish): y = x * sigmoid(x); in place when ``inplace``."""
 
-    kernel_types = {"silu": SiLUFwdKernel}
-
 
 class SigmoidFwdOp(UnaryOp):
     """Element-wise sigmoid(x).
@@ -96,43 +72,30 @@ class SigmoidFwdOp(UnaryOp):
     A float16 or bfloat16 result equals ``torch.sigmoid``'s bit for bit at every input.
     """
 
-    kernel_types = {"sigmoid": SigmoidFwdKernel}
-
 
 class TanhFwdOp(UnaryOp):
     """Element-wise tanh(x)."""
-
-    kernel_types = {"tanh": TanhFwdKernel}
 
 
 class HardswishFwdOp(_ParamFreeActivationOp):
     """Element-wise HardSwish: y = x * clamp(x + 3, 0, 6) / 6; in place when ``inplace``."""
 
-    kernel_types = {"hardswish": HardswishFwdKernel}
-
 
 class HardsigmoidFwdOp(_ParamFreeActivationOp):
     """Element-wise HardSigmoid: y = clamp(x + 3, 0, 6) / 6; in place when ``inplace``."""
-
-    kernel_types = {"hardsigmoid": HardsigmoidFwdKernel}
 
 
 class MishFwdOp(_ParamFreeActivationOp):
     """Element-wise Mish: y = x * tanh(softplus(x)); in place when ``inplace``."""
 
-    kernel_types = {"mish": MishFwdKernel}
-
 
 class SELUFwdOp(_ParamFreeActivationOp):
     """Element-wise SELU activation; in place when ``inplace``."""
-
-    kernel_types = {"selu": SELUFwdKernel}
 
 
 class LeakyReLUFwdOp(_UnaryActivationMixin, UnaryOp):
     """Leaky ReLU: y = x if x > 0 else negative_slope * x; in place when ``inplace``."""
 
-    kernel_types = {"leaky_relu": LeakyReLUFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: LeakyReLUFwdInterface}
     _call_type = LeakyReLUCall
 
@@ -159,7 +122,6 @@ class LeakyReLUFwdOp(_UnaryActivationMixin, UnaryOp):
 class ELUFwdOp(_UnaryActivationMixin, UnaryOp):
     """ELU: y = x if x > 0 else alpha * (exp(x) - 1); in place when ``inplace``."""
 
-    kernel_types = {"elu": ELUFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: ELUFwdInterface}
     _call_type = ELUCall
 
@@ -186,7 +148,6 @@ class ELUFwdOp(_UnaryActivationMixin, UnaryOp):
 class HardtanhFwdOp(_UnaryActivationMixin, UnaryOp):
     """Hardtanh: y = clamp(x, min_val, max_val); in place when ``inplace``."""
 
-    kernel_types = {"hardtanh": HardtanhFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: BoundedUnaryFwdInterface
     }
@@ -218,7 +179,6 @@ class HardtanhFwdOp(_UnaryActivationMixin, UnaryOp):
 class SoftplusFwdOp(UnaryOp):
     """Softplus: y = log(1 + exp(x*beta))/beta if x*beta <= threshold else x."""
 
-    kernel_types = {"softplus": SoftplusFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: SoftplusFwdInterface}
     _call_type = SoftplusCall
 
@@ -250,7 +210,6 @@ class SiLUAndMulFwdOp(FusedGatedOp):
     the input dtype, as DeepSeek-V4-Flash's experts apply their routing weights.
     """
 
-    kernel_types = {"silu_and_mul": SiLUAndMulFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: SiLUAndMulFwdInterface
     }
@@ -308,10 +267,6 @@ class GELUAndMulFwdOp(FusedGatedOp):
     float32 keeps `tanhf`.
     """
 
-    kernel_types = {
-        "gelu_and_mul": GELUAndMulFwdKernel,
-        "gelu_tanh_and_mul": GELUTanhAndMulFwdKernel,
-    }
     _call_type = GELUAndMulCall
 
     def __init__(

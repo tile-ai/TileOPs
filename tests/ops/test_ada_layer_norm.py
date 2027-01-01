@@ -12,12 +12,8 @@ from tests.ops.layer_norm_helpers import (
     warp_leads,
 )
 from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring, smoke_first
-from tileops._kernels.norm import (
-    AdaLayerNormHeldKernel,
-    AdaLayerNormKernel,
-    AdaLayerNormZeroHeldKernel,
-    AdaLayerNormZeroKernel,
-)
+from tileops._kernels.norm.ada_layer_norm import AdaLayerNormKernel, AdaLayerNormZeroKernel
+from tileops._kernels.norm.layer_norm_held import AdaLayerNormHeldKernel, AdaLayerNormZeroHeldKernel
 from tileops._ops.norm.ada_layer_norm import AdaLayerNormFwdOp
 from tileops._ops.norm.ada_layer_norm_zero import AdaLayerNormZeroFwdOp
 from tileops._utils import device_facts

@@ -5,7 +5,6 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise import WhereFwdKernel
 from tileops._kernels.elementwise.call_spec import ElementwiseCall, WhereFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.elementwise._base import ELEMENTWISE
@@ -20,7 +19,6 @@ class WhereFwdOp(Op):
     with ``condition`` to produce the output.
     """
 
-    kernel_types = {"where": WhereFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: WhereFwdInterface}
 
     def forward(

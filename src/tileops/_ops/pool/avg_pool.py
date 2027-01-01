@@ -3,16 +3,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.pool import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.pool.call_spec import (
     AvgPool1dFwdInterface,
-    AvgPool1dKernel,
-    AvgPool1dRegisterKernel,
     AvgPool2dFwdInterface,
-    AvgPool2dKernel,
-    AvgPool2dRegisterKernel,
     AvgPool3dFwdInterface,
-    AvgPool3dKernel,
     AvgPoolCall,
 )
 from tileops._ops.pool._window_pool import _WindowPoolFwdOpBase
@@ -24,7 +19,7 @@ __all__ = ["AvgPool1dFwdOp", "AvgPool2dFwdOp", "AvgPool3dFwdOp"]
 class _AvgPoolFwdOpBase(_WindowPoolFwdOpBase):
     """Generic average-pooling forward, parametrized by class-attribute ``ndim``.
 
-    Concrete subclasses set ``ndim``, ``kernel_types`` and ``interfaces``; the signature's
+    Concrete subclasses set ``ndim`` and ``interfaces``; the signature's
     checks, shape inference and roofline are generated per concrete class.
     """
 
@@ -87,10 +82,6 @@ class AvgPool1dFwdOp(_AvgPoolFwdOpBase):
     """Average pooling over PyTorch-compatible NCL inputs."""
 
     ndim = 1
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "avg_pool1d_kernel": AvgPool1dKernel,
-        "avg_pool1d_register": AvgPool1dRegisterKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"avg_pool": AvgPool1dFwdInterface}
 
     def __init__(
@@ -122,10 +113,6 @@ class AvgPool2dFwdOp(_AvgPoolFwdOpBase):
     """Average pooling over PyTorch-compatible NCHW inputs."""
 
     ndim = 2
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "avg_pool2d_kernel": AvgPool2dKernel,
-        "avg_pool2d_register": AvgPool2dRegisterKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"avg_pool": AvgPool2dFwdInterface}
 
 
@@ -133,5 +120,4 @@ class AvgPool3dFwdOp(_AvgPoolFwdOpBase):
     """Average pooling over PyTorch-compatible NCDHW inputs."""
 
     ndim = 3
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"avg_pool3d_kernel": AvgPool3dKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"avg_pool": AvgPool3dFwdInterface}

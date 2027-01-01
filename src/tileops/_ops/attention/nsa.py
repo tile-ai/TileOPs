@@ -3,22 +3,13 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention import (
-    NSACompressedFwdVarlenKernel,
-    NSACompressedFwdVarlenTMAKernel,
-    NSAFwdVarlenGatherKernel,
-    NSAFwdVarlenKernel,
-    NSAFwdVarlenTiledKernel,
-    NSAFwdVarlenTMAKernel,
-    NSATopKVarlenKernel,
-)
 from tileops._kernels.attention.call_spec import (
     NSACall,
     NSACompressedFwdInterface,
     NSAFwdInterface,
     NSATopKFwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -42,9 +33,6 @@ class NSATopKVarlenFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "nsa_topk_varlen_kernel": NSATopKVarlenKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "nsa_topk_varlen_kernel": NSATopKFwdInterface
     }
@@ -143,12 +131,6 @@ class NSAVarlenFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "nsa_fwd_varlen_kernel": NSAFwdVarlenKernel,
-        "nsa_fwd_varlen_tma_kernel": NSAFwdVarlenTMAKernel,
-        "nsa_fwd_varlen_gather_kernel": NSAFwdVarlenGatherKernel,
-        "nsa_fwd_varlen_tiled_kernel": NSAFwdVarlenTiledKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "nsa_fwd_varlen_kernel": NSAFwdInterface
     }
@@ -262,10 +244,6 @@ class NSACompressedVarlenFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "nsa_compressed_fwd_varlen_kernel": NSACompressedFwdVarlenKernel,
-        "nsa_compressed_fwd_varlen_tma_kernel": NSACompressedFwdVarlenTMAKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "nsa_compressed_fwd_varlen_kernel": NSACompressedFwdInterface
     }

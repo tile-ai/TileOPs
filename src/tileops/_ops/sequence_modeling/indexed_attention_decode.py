@@ -5,12 +5,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.sequence_modeling.call_spec import (
     IndexedAttentionDecodeCall,
     IndexedAttentionDecodeFwdInterface,
 )
-from tileops._kernels.sequence_modeling.indexed_attention_decode import IndexedAttentionDecodeKernel
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -28,7 +27,6 @@ class IndexedAttentionDecodeFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"indexed": IndexedAttentionDecodeKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "indexed": IndexedAttentionDecodeFwdInterface
     }

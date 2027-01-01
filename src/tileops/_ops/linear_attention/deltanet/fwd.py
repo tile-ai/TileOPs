@@ -5,14 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.linear_attention import (
-    DeltaNetCall,
-    DeltaNetChunkPrefillFwdKernel,
-    DeltaNetDenseDecodeFwdKernel,
-    DeltaNetDensePrefillFwdKernel,
-    DeltaNetFwdInterface,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.linear_attention.call_spec import DeltaNetCall, DeltaNetFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -43,11 +37,6 @@ class DeltaNetFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "deltanet_dense_decode": DeltaNetDenseDecodeFwdKernel,
-        "deltanet_dense_prefill": DeltaNetDensePrefillFwdKernel,
-        "deltanet_chunk_prefill": DeltaNetChunkPrefillFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"deltanet": DeltaNetFwdInterface}
 
     def __init__(

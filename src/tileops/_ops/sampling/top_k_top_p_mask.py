@@ -5,14 +5,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sampling import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.sampling.call_spec import (
     TopKMaskFwdInterface,
-    TopKMaskFwdKernel,
     TopKTopPMaskFwdInterface,
-    TopKTopPMaskFwdKernel,
     TopPMaskFwdInterface,
-    TopPMaskFwdKernel,
 )
 from tileops._ops.sampling._base import _RowSamplingOp
 
@@ -54,11 +51,6 @@ class TopKTopPMaskFwdOp(_RowSamplingOp):
     within a few rounding steps of ``top_p``.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "top_k_mask_fwd": TopKMaskFwdKernel,
-        "top_p_mask_fwd": TopPMaskFwdKernel,
-        "top_k_top_p_mask_fwd": TopKTopPMaskFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "top_k_mask_fwd": TopKMaskFwdInterface,
         "top_p_mask_fwd": TopPMaskFwdInterface,

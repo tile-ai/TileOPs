@@ -77,7 +77,8 @@ def select_target(requested: Target, device: torch.device) -> Target:
         device: The call device, where detection starts.
 
     Returns:
-        A target name, :data:`~.protocol.BUILTIN`, or ``None``. The last two both run the
+        The name of a target or of a kernel package, :data:`~.protocol.BUILTIN`, or ``None``.
+        The last two both run the
         in-tree implementation and differ only in how that was decided, which is what tells
         the op layer whether to remember the answer.
 
@@ -94,12 +95,20 @@ def select_target(requested: Target, device: torch.device) -> Target:
 
 
 def _check_registered(target: Target) -> None:
-    """Raise `UnknownTargetError` when *target* names a target no backend registered."""
-    if target is not BUILTIN and target not in registry.known_targets():
+    """Raise `UnknownTargetError` when *target* names no target and no kernel package."""
+    if target is BUILTIN:
+        return
+    targets, packages = registry.known_targets(), registry.kernel_packages()
+    if target not in targets | packages:
         raise UnknownTargetError(
-            f"no backend registered target {target!r}; known targets: "
-            f"{sorted(registry.known_targets())}{registry.load_failure_suffix()}"
+            f"no backend registered target {target!r}; known targets: {sorted(targets)}, "
+            f"kernel packages: {sorted(packages)}{registry.load_failure_suffix()}"
         )
+
+
+def kernel_package_of(target: Target) -> str | None:
+    """*target* where it names a kernel package, else None."""
+    return target if isinstance(target, str) and target in registry.kernel_packages() else None
 
 
 def device_facts_of(device: torch.device | None) -> DeviceFacts:

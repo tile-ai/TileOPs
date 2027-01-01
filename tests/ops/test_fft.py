@@ -5,7 +5,8 @@ import pytest
 import torch
 
 from tests.workload_test_base import FixtureBase, check
-from tileops._kernels.fft import FFTC2CCall, FFTC2CFourStepKernel
+from tileops._kernels.fft.c2c import FFTC2CFourStepKernel
+from tileops._kernels.fft.call_spec import FFTC2CCall
 from tileops.fft import FFTC2CFwdOp
 from workloads.device import run_device
 from workloads.fft import FFTWorkload

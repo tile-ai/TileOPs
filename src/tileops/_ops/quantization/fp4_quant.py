@@ -3,12 +3,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.quantization import (
-    FP4QuantCall,
-    FP4QuantFwdInterface,
-    FP4QuantKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.quantization.call_spec import FP4QuantCall, FP4QuantFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -33,7 +29,6 @@ class FP4QuantPerGroupFwdOp(Op):
     the third slot is ``None``. A block holding an infinity or a NaN has no defined result.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"fp4_quant": FP4QuantKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"fp4_quant": FP4QuantFwdInterface}
 
     def __init__(

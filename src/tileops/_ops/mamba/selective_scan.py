@@ -10,13 +10,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.mamba import (
-    SelectiveScanCall,
-    SelectiveScanChunkKernel,
-    SelectiveScanFwdInterface,
-    SelectiveScanStepKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.mamba.call_spec import SelectiveScanCall, SelectiveScanFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -47,10 +42,6 @@ class SelectiveScanFwdOp(Op):
     restart; every step after a restart is exact.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "selective_scan_chunk": SelectiveScanChunkKernel,
-        "selective_scan_step": SelectiveScanStepKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "selective_scan": SelectiveScanFwdInterface
     }

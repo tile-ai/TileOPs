@@ -5,12 +5,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.block_index_prepare import BlockIndexPrepareKernel
 from tileops._kernels.attention.call_spec import (
     BlockIndexPrepareCall,
     BlockIndexPrepareFwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -33,7 +32,6 @@ class BlockIndexPrepareFwdOp(Op):
     Cache rows outside the current raw slot and newly completed block are untouched.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"prepare": BlockIndexPrepareKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "prepare": BlockIndexPrepareFwdInterface
     }

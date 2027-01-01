@@ -6,9 +6,9 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.moe import (
+from tileops._kernels.moe.call_spec import IndexedExpertFP8Call
+from tileops._kernels.moe.indexed_expert_fp8 import (
     IndexedExpertDownFP8Kernel,
-    IndexedExpertFP8Call,
     IndexedExpertGateUpFP8Kernel,
 )
 from tileops.backend import OpNotAvailableError

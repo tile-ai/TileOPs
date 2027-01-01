@@ -16,8 +16,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import GroupNormKernel, GroupNormNoAffineKernel, GroupNormSplitKernel
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import GroupNormCall, GroupNormFwdInterface
 from tileops._ops.norm._base import affine_or_constant
 from tileops._ops.op_base import Op
@@ -44,11 +43,6 @@ class GroupNormFwdOp(Op):
         ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "group_norm": GroupNormKernel,
-        "group_norm_no_affine": GroupNormNoAffineKernel,
-        "group_norm_split": GroupNormSplitKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "group_norm": GroupNormFwdInterface
     }

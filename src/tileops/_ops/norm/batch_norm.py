@@ -23,17 +23,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import (
-    BatchNormBwdKernel,
-    BatchNormBwdSplitKernel,
-    BatchNormBwdWideKernel,
-    BatchNormFwdInferKernel,
-    BatchNormFwdTrainKernel,
-    BatchNormFwdTrainSplitKernel,
-    BatchNormFwdTrainWholeKernel,
-    BatchNormFwdTrainWideKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import (
     BatchNormBwdInterface,
     BatchNormCall,
@@ -73,13 +63,6 @@ class BatchNormFwdOp(Op):
         ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "fwd_train_whole": BatchNormFwdTrainWholeKernel,
-        "fwd_train_wide": BatchNormFwdTrainWideKernel,
-        "fwd_train_split": BatchNormFwdTrainSplitKernel,
-        "fwd_train_kernel": BatchNormFwdTrainKernel,
-        "fwd_infer_kernel": BatchNormFwdInferKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "batch_norm_fwd_train": BatchNormTrainFwdInterface,
         "batch_norm_fwd_infer": BatchNormInferFwdInterface,
@@ -197,11 +180,6 @@ class BatchNormBwdOp(Op):
         ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "bwd_wide": BatchNormBwdWideKernel,
-        "bwd_split": BatchNormBwdSplitKernel,
-        "bwd_kernel": BatchNormBwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "batch_norm_bwd": BatchNormBwdInterface
     }

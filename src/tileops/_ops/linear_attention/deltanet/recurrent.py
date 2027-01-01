@@ -3,14 +3,10 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.linear_attention import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.linear_attention.call_spec import (
     DeltaNetDecodeCall,
-    DeltaNetDecodeColumnKernel,
-    DeltaNetDecodeFP32Kernel,
     DeltaNetDecodeFwdInterface,
-    DeltaNetDecodeKernel,
-    DeltaNetDecodeWarpKernel,
 )
 from tileops._ops.op_base import Op
 
@@ -33,12 +29,6 @@ class DeltaNetRecurrentFwdOp(Op):
     element-wise matvec instead of T.gemm to avoid TF32 mantissa truncation.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "deltanet_decode": DeltaNetDecodeKernel,
-        "deltanet_decode_columns": DeltaNetDecodeColumnKernel,
-        "deltanet_decode_fp32": DeltaNetDecodeFP32Kernel,
-        "deltanet_decode_warp": DeltaNetDecodeWarpKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "deltanet_decode": DeltaNetDecodeFwdInterface
     }

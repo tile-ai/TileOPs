@@ -86,22 +86,24 @@ rules emit against are in the base classes' docstrings and
   super().__init__(target=target)
   ```
 
-- **Common mistakes.** Hard-coding the kernel class instead of declaring it in `kernel_types`;
+- **Common mistakes.** Hard-coding the kernel class instead of listing it in the family's kernel registry;
   assigning `self.target` by hand; calling `super().__init__` before the manifest parameters it
   checks are assigned; storing `self.dtype` at ctor time; a private cache dict in place of
   `Op.kernel_for`.
 
-### Slot S14: <a id="slot-s14"></a> `kernel_types`
+### Slot S14: <a id="slot-s14"></a> `interfaces` and the kernel registry
 
-- **Rule.** A class attribute declaring the op's dispatch keys: `snake_case` keys, Kernel-class
-  values. The code owns `kernel_types`; the manifest lists no kernels. Beside it, `interfaces` maps
-  each place the op calls a kernel to its kernel interface, and every key's class inherits one of
-  them.
+- **Rule.** `interfaces` maps each place the op calls a kernel to its kernel interface. The op
+  names no kernel class. The kernels are listed in `KERNELS` of the family's
+  `_kernels/<family>/registry.py`, by op and dispatch key: `snake_case` keys, Kernel-class
+  values, each class inheriting one of the op's interfaces. The manifest lists no kernels.
+  `kernel_types` reads the op's entry back; only an op defined outside tileops assigns it.
 - **Example.**
   ```python
-  kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-      "example_cumsum_fwd": ExampleCumsumKernel
-  }
+  # _kernels/example/registry.py
+  KERNELS = {"ExampleCumsumFwdOp": {"example_cumsum_fwd": ExampleCumsumKernel}}
+
+  # the op class
   interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
       "example_cumsum_fwd": ExampleCumsumFwdInterface
   }

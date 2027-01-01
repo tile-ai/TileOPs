@@ -32,7 +32,7 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 
 - A test reaches a path with an input that dispatch sends there.
 - A path no input reaches on any device is a dispatch defect: dispatch is fixed, or the code is removed.
-- A stand-in implementation a test adds through `register_kernel_type` tests registration only.
+- A stand-in implementation a test adds with `add_kernel` tests selection only.
 - A path another device selects is tested on that device; a test does not emulate a device.
 - Cache-isolation tests may substitute device facts; this does not establish correctness on the substituted hardware.
 - A test of such a path carries that architecture's marker and is skipped elsewhere. Its docstring names the hardware fact the path depends on, never a byte count or threshold of the current kernel.

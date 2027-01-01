@@ -3,12 +3,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention import (
-    MHADecodePagedKernel,
-    MHADecodePagedWSKernel,
-)
 from tileops._kernels.attention.call_spec import AttentionCall, MHAPagedDecodeFwdInterface
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -28,10 +24,6 @@ class MHAPagedFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "mha_decode_paged_kernel": MHADecodePagedKernel,
-        "mha_decode_paged_ws_kernel": MHADecodePagedWSKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "mha_decode_paged": MHAPagedDecodeFwdInterface
     }

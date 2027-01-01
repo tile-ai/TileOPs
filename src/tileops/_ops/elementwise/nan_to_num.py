@@ -3,7 +3,6 @@
 from collections.abc import Mapping
 from typing import ClassVar
 
-from tileops._kernels.elementwise import NanToNumFwdKernel
 from tileops._kernels.elementwise.call_spec import NanToNumCall, NanToNumFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.elementwise._base import ELEMENTWISE, UnaryOp
@@ -13,7 +12,6 @@ from tileops.backend import Target
 class NanToNumFwdOp(UnaryOp):
     """NanToNum: replace NaN, +Inf, -Inf with specified values."""
 
-    kernel_types = {"nan_to_num": NanToNumFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: NanToNumFwdInterface}
     _call_type = NanToNumCall
 

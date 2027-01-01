@@ -5,11 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.quantization import (
-    INT8QuantPerTensorFwdInterface,
-    INT8QuantPerTensorFwdKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.quantization.call_spec import INT8QuantPerTensorFwdInterface
 from tileops._ops.quantization._base import _QuantizeOp
 
 __all__ = ["INT8QuantPerTensorFwdOp"]
@@ -26,9 +23,6 @@ class INT8QuantPerTensorFwdOp(_QuantizeOp):
     unspecified.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "int8_quant_per_tensor_fwd": INT8QuantPerTensorFwdKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "int8_quant_per_tensor_fwd": INT8QuantPerTensorFwdInterface
     }

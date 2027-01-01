@@ -5,11 +5,10 @@ device; an implementation that cannot run is refused when a kernel is first sele
 import pytest
 import torch
 
-from tests.workload_test_base import check
+from tests.workload_test_base import add_kernel, check
 from tileops._ops.elementwise._base import ELEMENTWISE
 from tileops._utils import forget_device_properties
 from tileops.backend import BUILTIN
-from tileops.backend._registry import register_kernel_type
 from workloads.device import run_device, run_device_available
 from workloads.elementwise import ElementwiseWorkload
 
@@ -52,9 +51,9 @@ def test_construction_succeeds_where_the_device_cannot_be_queried() -> None:
 
 
 @pytest.mark.smoke
-def test_a_bool_call_takes_the_key_preferred_over_the_general_one():
+def test_a_bool_call_takes_the_key_preferred_over_the_general_one(monkeypatch):
     """The bool sibling wins the bool call and builds in the storage it names."""
-    from tileops._kernels.elementwise import BitwiseAndBoolStorageFwdKernel
+    from tileops._kernels.elementwise.bitwise import BitwiseAndBoolStorageFwdKernel
     from tileops._ops.elementwise import BitwiseAndFwdOp
 
     class NativeBoolAnd(BitwiseAndBoolStorageFwdKernel):
@@ -71,7 +70,7 @@ def test_a_bool_call_takes_the_key_preferred_over_the_general_one():
         def forward(self, a, b):
             return a & b
 
-    register_kernel_type("BitwiseAndFwdOp", "native_bool_and", NativeBoolAnd)
+    add_kernel(monkeypatch, BitwiseAndFwdOp, "native_bool_and", NativeBoolAnd)
     op = BitwiseAndFwdOp(target=BUILTIN)
     x = torch.tensor([True, False] * 32, device=run_device())
 

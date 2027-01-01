@@ -3,18 +3,12 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention import (
-    GQABwdMMAKernel,
-    GQABwdPreprocessKernel,
-    GQABwdWGMMAPipelinedKernel,
-    GQABwdWSKernel,
-)
 from tileops._kernels.attention.call_spec import (
     AttentionCall,
     GQABwdInterface,
     GQAPreprocessBwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.attention.gqa.parameters import attention_window, score_softcap
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -37,12 +31,6 @@ class GQADenseBwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gqa_bwd_preprocess_kernel": GQABwdPreprocessKernel,
-        "gqa_bwd_kernel": GQABwdWGMMAPipelinedKernel,
-        "gqa_bwd_ws_kernel": GQABwdWSKernel,
-        "gqa_bwd_mma_kernel": GQABwdMMAKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gqa_bwd_preprocess": GQAPreprocessBwdInterface,
         "gqa_bwd": GQABwdInterface,

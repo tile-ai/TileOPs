@@ -11,8 +11,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.indexing import ConcatCall, ConcatFwdInterface, ConcatKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.indexing.call_spec import ConcatCall, ConcatFwdInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 from tileops.manifest.primitives import normalize_axis
@@ -28,7 +28,6 @@ class ConcatFwdOp(Op):
     exactly.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"concat": ConcatKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"concat": ConcatFwdInterface}
 
     def __init__(self, dim: int = 0, *, target: Target = None) -> None:

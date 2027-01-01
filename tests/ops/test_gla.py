@@ -8,14 +8,10 @@ from fla.ops.gla import chunk_gla, fused_recurrent_gla
 
 from tests.tuning_stubs import sweep_tests
 from tests.workload_test_base import FixtureBase, check
-from tileops._kernels.linear_attention.gla import (
-    GLAChunkBwdKernel,
-    GLAChunkFwdKernel,
-    GLADecodeFP32Kernel,
-    GLADecodeKernel,
-)
 from tileops._kernels.linear_attention.gla import recurrent as gla_recurrent
 from tileops._kernels.linear_attention.gla.call_spec import GLACall
+from tileops._kernels.linear_attention.gla.chunk_bwd import GLAChunkBwdKernel
+from tileops._kernels.linear_attention.gla.chunk_fwd import GLAChunkFwdKernel
 from tileops._kernels.linear_attention.gla.dense_decode import GLADenseDecodeFwdKernel
 from tileops._kernels.linear_attention.gla.dense_prefill_partitioned import (
     GLADensePrefillPartitionedKernel,
@@ -23,6 +19,7 @@ from tileops._kernels.linear_attention.gla.dense_prefill_partitioned import (
 from tileops._kernels.linear_attention.gla.dense_prefill_subchunk import (
     GLADensePrefillSubchunkKernel,
 )
+from tileops._kernels.linear_attention.gla.recurrent import GLADecodeFP32Kernel, GLADecodeKernel
 from tileops.backend import BUILTIN, TensorSpec
 from tileops.backend import _registry as registry
 from tileops.linear_attention import GLAChunkBwdOp, GLAChunkFwdOp, GLAFwdOp, GLARecurrentFwdOp

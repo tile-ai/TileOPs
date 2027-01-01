@@ -10,15 +10,12 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.mamba import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.mamba.call_spec import (
     CausalConv1dCall,
     CausalConv1dFwdInterface,
-    CausalConv1dKernel,
     CausalConv1dUpdateCall,
     CausalConv1dUpdateFwdInterface,
-    CausalConv1dUpdateKernel,
-    CausalConv1dUpdateRegisterKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -48,7 +45,6 @@ class CausalConv1dFwdOp(Op):
     checks it on the CPU on every call.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"causal_conv1d": CausalConv1dKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "causal_conv1d": CausalConv1dFwdInterface
     }
@@ -171,10 +167,6 @@ class CausalConv1dUpdateFwdOp(Op):
     units in the last place.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "causal_conv1d_update": CausalConv1dUpdateKernel,
-        "causal_conv1d_update_register": CausalConv1dUpdateRegisterKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "causal_conv1d_update": CausalConv1dUpdateFwdInterface
     }

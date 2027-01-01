@@ -12,11 +12,12 @@ from types import MappingProxyType
 from typing import (
     Any,
     ClassVar,
+    NamedTuple,
 )
 
 import torch
 
-from tileops._kernels.build_target import building_on, target_of
+from tileops._kernels.build_target import target_of
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel, KernelInterface
@@ -55,10 +56,15 @@ from tileops.backend import (
     OpNotServedError,
     Target,
     TensorSpec,
+    default_target,
     registered_targets,
 )
-from tileops.backend._dispatch import registered_kernel_builder, select_target
-from tileops.backend._registry import REGISTERED_KERNEL_TYPES, ensure_loaded
+from tileops.backend._dispatch import (
+    kernel_package_of,
+    registered_kernel_builder,
+    select_target,
+)
+from tileops.backend._registry import DEFAULT_KERNEL_PACKAGE, ensure_loaded, kernels_of
 
 
 class _Unresolved:
@@ -176,6 +182,23 @@ class _Plan:
         self.scalar = any(m in sig.inputs[t].scalars for t, m in (call.members or {}).items())
 
 
+class _KernelLayer(NamedTuple):
+    """The kernels an op installs from one source, checked against its interfaces."""
+
+    kernel_types: Mapping[str, type[Kernel]]
+    # Each key mapped to the keys its kernel is preferred over, transitively.
+    preferred_over: Mapping[str, frozenset[str]]
+    # The keys of each interface's kernels.
+    keys_by_interface: Mapping[str, tuple[str, ...]]
+
+
+class _DefaultKernels:
+    """``kernel_types`` of an op of tileops: what the default kernel package provides for it."""
+
+    def __get__(self, op: "Op | None", cls: type["Op"]) -> Mapping[str, type[Kernel]]:
+        return kernels_of(cls.__name__, DEFAULT_KERNEL_PACKAGE, check=cls._layer)
+
+
 class _Request:
     """One kernel request a plan holds: its interface, the code of the function that built
     its call spec, the spec, and ``(entry table, entry)`` once the spec resolved."""
@@ -256,9 +279,10 @@ class Op(ABC):
     and ``workloads``), and subclasses ``Op`` itself, never an op of ``tileops``. A subclass
     assigns its manifest parameters, calls ``super().__init__(target=target)``, and writes its
     computation in ``forward``; it builds derived attributes and sub-ops after
-    ``super().__init__``. It declares ``kernel_types``, ``interfaces``, ``delegate_types``,
-    ``injected_parameters`` and ``launch_parameters``, and ``contraction_dtype_from`` when its
-    FLOPs are matmul contractions; it may override ``dtype``, ``roof_key()``,
+    ``super().__init__``. It declares ``interfaces``, ``delegate_types``,
+    ``injected_parameters`` and ``launch_parameters``, ``contraction_dtype_from`` when its
+    FLOPs are matmul contractions, and ``kernel_types`` when it is defined outside ``tileops``;
+    it may override ``dtype``, ``roof_key()``,
     ``eval_roofline_read_bytes()``, ``roofline_written_bytes()`` and
     ``roofline_data_terms()``. Callers call the op as ``op(...)``, never ``forward``. Each member
     states its contract in its own docstring or comment;
@@ -290,13 +314,11 @@ class Op(ABC):
     # sub-op built while it is set is put in tuned mode too.
     _tune_requested: bool = False
 
-    # The implementation installed under each key, in-tree or registered by a backend.
-    # A composite that declares no kernel of its own keeps this empty class value.
-    _installed_kernel_types: Mapping[str, type[Kernel]] = MappingProxyType({})
-    # Each key mapped to the keys its implementation is preferred over, transitively.
-    _preferred_over: Mapping[str, frozenset[str]] = MappingProxyType({})
-    # The keys of each kernel interface's implementations, as installed.
-    _keys_by_interface: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    # The installed kernels, one layer per source, in the order selection asks them: the kernel
+    # package ``target`` names, then ``kernel_types``. A composite installs none.
+    _layers: "tuple[_KernelLayer, ...]" = ()
+    # The kernel package a target names, whose layer is asked first; None where none is named.
+    _kernel_package: str | None = None
     # The binding caches, built empty by ``__init__`` and emptied by ``_reset_binding``: resolved
     # entries by ``(interface, call spec)``, built entries by interface and
     # ``(implementation, identity)``, and the kernels a target built by device and inputs.
@@ -346,7 +368,10 @@ class Op(ABC):
                 rejects.
         """
         super().__init_subclass__(**kwargs)
-        if not in_tree(cls):
+        if in_tree(cls):
+            if cls.interfaces and "kernel_types" not in vars(cls):
+                cls.kernel_types = _DefaultKernels()
+        else:
             for base in cls.__mro__[1:]:
                 if base is not Op and issubclass(base, Op) and in_tree(base):
                     raise TypeError(
@@ -358,8 +383,9 @@ class Op(ABC):
             cls.__call__ = cls.__dict__.get("_call_boundary", Op.__call__)
         install_param_names(cls, entry)
 
-    # The op's dispatch keys and the kernel class each names. An op with no kernel of its own
-    # (a composite) declares none.
+    # The op's dispatch keys and the kernel class each names. An op defined outside tileops
+    # declares them; an op of tileops reads the default kernel package's. An op with no kernel
+    # interface (a composite) has none.
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = MappingProxyType({})
 
     # The places this op calls a kernel, each named and mapped to its kernel interface. An
@@ -417,8 +443,9 @@ class Op(ABC):
         wherever it is imported, and a device it cannot run on is refused at the first call.
 
         Args:
-            target: Which set of kernels serves this op — a target name, ``BUILTIN``
-                for the in-tree kernels, or ``None`` to decide from the input device.
+            target: Which set of kernels serves this op — a target name, a kernel package
+                asked before the in-tree kernels, ``BUILTIN`` for the in-tree kernels, or
+                ``None`` to decide from the input device.
 
         Raises:
             ValueError: A manifest parameter is outside its signature, or an implementation
@@ -431,7 +458,9 @@ class Op(ABC):
         check = type(self)._check_construction
         if check is not None:
             self._construction_indices = check(self)
-        self._install_kernel_types()
+        self._install_kernel_types(
+            kernel_package_of(default_target() if target is None else target)
+        )
         self._instance_identity = register_instance(self)
         self._instance_key = instance_key(self._instance_identity, self._instance_key_state())
         # The binding caches and the sub-op tables, so no method asks whether they exist;
@@ -538,44 +567,65 @@ class Op(ABC):
         dtype = call.tensors[name][1] if name in call.tensors else call.indices[name]
         return tensor_core_roof(dtype)
 
-    def _install_kernel_types(self) -> None:
-        """Install the implementation of each key, from ``kernel_types`` or a backend.
+    def _install_kernel_types(self, package: str | None = None) -> None:
+        """Install the kernels selection chooses from: kernel package *package*'s, where one is
+        named, then ``kernel_types``.
 
         Resolving a kernel *class* needs no device, so installation probes none: a target
         that cannot run the op surfaces when a kernel is first selected, built or called. A
-        composite that declares no kernel of its own installs nothing; its sub-ops install
-        their own. Installing again drops every entry the previous installation built.
+        composite installs nothing; its sub-ops install their own. Installing again drops
+        every entry the previous installation built.
 
         Raises:
-            ValueError: A backend registered a key this op already has, or what
-                :meth:`_check_and_index_keys` raises.
-            TypeError: What :meth:`_check_and_index_keys` raises.
+            BackendError: The default kernel package cannot be imported.
+            ValueError: What :meth:`_layer` raises.
+            TypeError: What :meth:`_layer` raises.
         """
+        # A package serves only the ops of tileops, which it knows by their manifest keys.
+        if not in_tree(type(self)):
+            package = None
+        sources = [self.kernel_types] if self.interfaces or self.kernel_types else []
+        if package not in (None, DEFAULT_KERNEL_PACKAGE):
+            # Of a composite too: the check refuses kernels for an op without an interface.
+            kernels = kernels_of(type(self).__name__, package, check=self._layer)
+            if self.interfaces:
+                sources.insert(0, kernels)
+        # Replaced together, once every source is loaded and checked.
+        self._layers = tuple(self._layer(types) for types in sources)
+        self._kernel_package = package
         self._entries_by_call = {}
         self._built_entries = {}
-        if not self.kernel_types:
-            return
-        name = type(self).__name__
-        added = REGISTERED_KERNEL_TYPES.get(name, {})
-        taken = sorted(set(added) & set(self.kernel_types))
-        if taken:
-            raise ValueError(f"implementations registered for {name} reuse keys it has: {taken}")
-        registered = {**self.kernel_types, **added}
-        self._installed_kernel_types = MappingProxyType(registered)
+
+    @classmethod
+    def _layer(cls, kernel_types: Mapping[str, type[Kernel]]) -> "_KernelLayer":
+        """*kernel_types* as one layer, its preferences closed and each kernel checked.
+
+        Raises:
+            ValueError: What :meth:`_check_and_index_keys` raises.
+            TypeError: What :meth:`_check_and_index_keys` raises.
+        """
         preferred = {}
-        for key in registered:
+        for key in kernel_types:
             seen: set[str] = set()
-            pending = list(getattr(registered[key], "preferred_over", ()))
+            pending = list(getattr(kernel_types[key], "preferred_over", ()))
             while pending:
                 above = pending.pop()
-                if above not in seen and above in registered:
+                if above not in seen and above in kernel_types:
                     seen.add(above)
-                    pending.extend(getattr(registered[above], "preferred_over", ()))
+                    pending.extend(getattr(kernel_types[above], "preferred_over", ()))
             preferred[key] = frozenset(seen)
-        self._preferred_over = MappingProxyType(preferred)
-        self._keys_by_interface = self._check_and_index_keys()
+        return _KernelLayer(
+            MappingProxyType(dict(kernel_types)),
+            MappingProxyType(preferred),
+            cls._check_and_index_keys(kernel_types, preferred),
+        )
 
-    def _check_and_index_keys(self) -> Mapping[str, tuple[str, ...]]:
+    @classmethod
+    def _check_and_index_keys(
+        cls,
+        kernel_types: Mapping[str, type[Kernel]],
+        preferred_over: Mapping[str, frozenset[str]],
+    ) -> Mapping[str, tuple[str, ...]]:
         """Return each kernel interface's keys, each implementation checked against it.
 
         A key belongs to every interface its implementation inherits. The implementation
@@ -589,18 +639,16 @@ class Op(ABC):
                 implementations, or a ``preferred_over`` names no other implementation of
                 its interface, is stated by the general one, or is cyclic.
         """
-        name = type(self).__name__
+        name = cls.__name__
         interface_keys = {}
-        for where, interface in self.interfaces.items():
-            keys = tuple(
-                k for k, cls in self._installed_kernel_types.items() if issubclass(cls, interface)
-            )
+        for where, interface in cls.interfaces.items():
+            keys = tuple(k for k, runs in kernel_types.items() if issubclass(runs, interface))
             parameters = list(inspect.signature(interface.forward).parameters.values())[1:]
             # Each argument as the interface takes it: by position, or by name after `*`.
             arguments = [p.name for p in parameters if p.kind is not p.KEYWORD_ONLY]
             keywords = {p.name: p.name for p in parameters if p.kind is p.KEYWORD_ONLY}
             for key in keys:
-                runs = self._installed_kernel_types[key]
+                runs = kernel_types[key]
                 if not issubclass(runs, Kernel):
                     raise TypeError(
                         f"{name}.{where} {key!r}: {runs.__name__} does not implement "
@@ -625,24 +673,22 @@ class Op(ABC):
                         f"{name}.{where} {key!r}: {runs.__name__}.forward does not take "
                         f"{interface.__name__}'s arguments: {exc}"
                     ) from None
-            general = [k for k in keys if self._installed_kernel_types[k].general]
+            general = [k for k in keys if kernel_types[k].general]
             if len(general) > 1:
                 raise ValueError(
                     f"{name}.{where} has more than one general implementation: {general}"
                 )
             for key in keys:
-                preferred = self._installed_kernel_types[key].preferred_over
+                preferred = kernel_types[key].preferred_over
                 if not preferred <= set(keys) - {key} or (preferred and key in general):
                     raise ValueError(
                         f"{name}.{where} {key!r} is preferred over {sorted(preferred)}; it names "
                         f"other implementations of its interface, and the general one names none"
                     )
-                if key in self._preferred_over[key]:
+                if key in preferred_over[key]:
                     raise ValueError(f"{name}.{where} preferences form a cycle through {key!r}")
             interface_keys[where] = keys
-        unassigned = sorted(
-            set(self._installed_kernel_types) - {k for ks in interface_keys.values() for k in ks}
-        )
+        unassigned = sorted(set(kernel_types) - {k for ks in interface_keys.values() for k in ks})
         if unassigned:
             raise ValueError(f"{name} keys implement none of its kernel interfaces: {unassigned}")
         return MappingProxyType(interface_keys)
@@ -651,57 +697,66 @@ class Op(ABC):
         """Return the key of the one implementation of *interface* that serves *call*.
 
         A key is available where its implementation can run, and it applies where the
-        implementation's ``refusal`` accepts the call. Among the available keys that apply,
-        the answer is the unique one no other is preferred over: ``preferred_over`` orders
-        them, transitively, and the general one is below every other. Neither the order of
-        the keys nor any numeric priority decides it.
+        implementation's ``refusal`` accepts the call. The first of the op's kernel sources
+        with a key that applies decides: the kernel package ``target=`` names, then
+        ``kernel_types``. Within one source the answer is the unique key no other is preferred
+        over: ``preferred_over`` orders them, transitively, and the general one is below every
+        other. Neither the order of the keys nor any numeric priority decides it.
 
         Raises:
             OpNotAvailableError: No implementation serves the call.
-            RuntimeError: Several implementations serve the call and none is preferred over
-                the others.
+            RuntimeError: Several implementations of one source serve the call and none is
+                preferred over the others.
         """
+        return self._select(interface, call)[0]
+
+    def _select(self, interface: str, call: CallSpec) -> tuple[str, type[Kernel]]:
+        """The key and the class of the implementation :meth:`key_for` names."""
         device = getattr(call, "device", None) or current_device()
         on_device = False
-        rules: dict[str, type[Kernel]] = {}
         rejected: list[str] = []
-        for key in self._keys_by_interface[interface]:
-            rule = self._installed_kernel_types[key]
-            on_device = on_device or (device is not None and device.type in rule.devices)
-            reason = rule.unavailable(call) or rule.refusal(call)
-            if reason is None:
-                rules[key] = rule
-            else:
-                rejected.append(f"{key} ({rule.__name__}: {reason})")
-        chosen = [
-            key
-            for key, rule in rules.items()
-            if not any(
-                key in self._preferred_over.get(other, ())
-                or (rule.general and not rules[other].general)
-                for other in rules
-                if other != key
+        for layer in self._layers:
+            rules: dict[str, type[Kernel]] = {}
+            for key in layer.keys_by_interface[interface]:
+                rule = layer.kernel_types[key]
+                on_device = on_device or (device is not None and device.type in rule.devices)
+                reason = rule.unavailable(call) or rule.refusal(call)
+                if reason is None:
+                    rules[key] = rule
+                else:
+                    rejected.append(f"{key} ({rule.__name__}: {reason})")
+            if not rules:
+                continue
+            chosen = [
+                key
+                for key, rule in rules.items()
+                if not any(
+                    key in layer.preferred_over[other]
+                    or (rule.general and not rules[other].general)
+                    for other in rules
+                    if other != key
+                )
+            ]
+            if len(chosen) == 1:
+                return chosen[0], rules[chosen[0]]
+            raise RuntimeError(
+                f"dispatch is ambiguous: {', '.join(chosen)} all serve this call, and none is "
+                f"preferred over the others. Overlapping implementations state which one wins "
+                f"through ``preferred_over``, and an interface has at most one general one. "
+                f"Call: {call}"
             )
-        ]
-        if len(chosen) == 1:
-            return chosen[0]
         if not on_device and rejected:
             where = "a call that names no device" if device is None else str(device)
+            package = self._kernel_package
+            named = f", nor do those of kernel package {package!r}" if package else ""
             raise OpNotAvailableError(
-                f"{type(self).__name__}'s in-tree kernels do not run on {where}; known "
+                f"{type(self).__name__}'s in-tree kernels do not run on {where}{named}; known "
                 f"targets for this op: {registered_targets(type(self).__name__)}"
             )
-        if not chosen:
-            raise OpNotAvailableError(
-                "no implementation serves this call: "
-                + "; ".join(rejected or ["no implementation is installed"])
-                + f". Call: {call}"
-            )
-        raise RuntimeError(
-            f"dispatch is ambiguous: {', '.join(chosen)} all serve this call, and none is "
-            f"preferred over the others. Overlapping implementations state which one wins "
-            f"through ``preferred_over``, and an interface has at most one general one. "
-            f"Call: {call}"
+        raise OpNotAvailableError(
+            "no implementation serves this call: "
+            + "; ".join(rejected or ["no implementation is installed"])
+            + f". Call: {call}"
         )
 
     def kernel_for(self, interface: str, call: Callable[[], CallSpec]) -> object:
@@ -843,13 +898,13 @@ class Op(ABC):
                 f"{type(self).__name__}.{interface} reads the device facts from the call's "
                 f"device; this call spec states {sorted(call.stated_device_facts)}"
             )
-        cls = self._installed_kernel_types[self.key_for(interface, call)]
+        _, cls = self._select(interface, call)
         identity, build = cls.entry_for(call)
         entries = self._built_entries.setdefault(interface, {})
         # Implementation identity alone need not distinguish incompatible targets.
         key = (cls, identity, target_of(call.device))
         entry = entries.get(key)
-        with building_on(call.device):
+        with cls.building(call.device):
             if entry is None:
                 # Calls missing together build one entry, the one tuning reaches.
                 with self._building:
@@ -1406,13 +1461,14 @@ class Op(ABC):
     @property
     def serving_target(self) -> Target:
         """The target that serves this instance: ``None`` until a call selects it, and again
-        if that call fails; ``BUILTIN`` for the in-tree implementation however it was chosen;
-        otherwise the target's name.
+        if that call fails; the name of the kernel package asked first, where one is named;
+        ``BUILTIN`` for the in-tree implementation however it was chosen; otherwise the
+        target's name.
         """
         if self._target_builder is _UNRESOLVED:
             return None
         if self._target_builder is None:
-            return BUILTIN
+            return BUILTIN if self._kernel_package is None else self._kernel_package
         return self._serving_target
 
     def kernel_config(self) -> dict[str, Any] | None:
@@ -1591,6 +1647,14 @@ class Op(ABC):
                 and the op builds kernels of its own.
         """
         target = select_target(self.target, device)
+        package = kernel_package_of(target)
+        if in_tree(type(self)) and package != self._kernel_package:
+            # The process default changed since construction.
+            self._install_kernel_types(package)
+        if package is not None:
+            self._serving_target = package
+            self._target_builder = None
+            return None
         if target is None:
             self._serving_target = None
             self._target_builder = None
@@ -1603,7 +1667,7 @@ class Op(ABC):
         builder = (
             registered_kernel_builder(type(self).__name__, target) if in_tree(type(self)) else None
         )
-        if builder is None and not self.kernel_types:
+        if builder is None and not self.interfaces:
             self._serving_target = target
             self._target_builder = None
             return None

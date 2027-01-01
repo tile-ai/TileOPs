@@ -5,11 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.quantization import (
-    SmoothQuantFwdInterface,
-    SmoothQuantFwdKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.quantization.call_spec import SmoothQuantFwdInterface
 from tileops._ops.quantization._base import _QuantizeOp
 
 __all__ = ["SmoothQuantFwdOp"]
@@ -30,7 +27,6 @@ class SmoothQuantFwdOp(_QuantizeOp):
     row's amax is so small (below about ``8.8e-44``) that its ``scale`` rounds to zero.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"smooth_quant_fwd": SmoothQuantFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "smooth_quant_fwd": SmoothQuantFwdInterface
     }

@@ -16,11 +16,9 @@ from tests.state_pool_guard import (
 from tests.workload_test_base import check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.linear_attention import (
-    GDNCall,
-    GDNDenseDecodeFwdKernel,
-    GDNDensePrefillFwdKernel,
-)
+from tileops._kernels.linear_attention.call_spec import GDNCall
+from tileops._kernels.linear_attention.gdn.decode import GDNDenseDecodeFwdKernel
+from tileops._kernels.linear_attention.gdn.prefill import GDNDensePrefillFwdKernel
 from tileops._utils.utils import device_facts
 from tileops.backend import BUILTIN, OpNotAvailableError, TensorSpec
 from tileops.backend import _registry as registry
@@ -1353,7 +1351,7 @@ def test_gdn_skips_the_states_of_negative_slots(
 )
 def test_gdn_column_decode_uses_the_call_gate_and_beta_shapes(batch, heads, allow_neg_eigval):
     """The Hopper decode reads the given gate and beta for each request and head."""
-    from tileops._kernels.linear_attention import GDNColumnDecodeKernel
+    from tileops._kernels.linear_attention.gdn.decode import GDNColumnDecodeKernel
 
     workload = GDNFwdWorkload(
         batch,

@@ -5,8 +5,7 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.attention.call_spec import TopKSelectCall, TopKSelectFwdInterface
-from tileops._kernels.attention.topk_select import TopKSelectKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -45,7 +44,6 @@ class TopKSelectFwdOp(Op):
     fills.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"topk_select_kernel": TopKSelectKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "topk_select": TopKSelectFwdInterface
     }

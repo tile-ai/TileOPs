@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Final, Union
 
 import torch
@@ -14,6 +14,8 @@ KernelResult = Union[torch.Tensor, tuple[torch.Tensor, ...], None]  # noqa: UP00
 # Called ``build_kernel(*inputs, **params)`` as the ``tileops.backend`` docstring states.
 # Both lists are per-op, which the type system cannot express, hence ``...``.
 BuildKernel = Callable[..., Callable[..., KernelResult]]
+# A kernel package's kernels for one op, by key, as ``register_kernels`` states.
+LoadKernels = Callable[[], Mapping[str, type]]
 # "Is this the kind of device my kernels are written for" — ``False``, not an exception,
 # for the rest. Per-call support is ``build_kernel``'s answer; it sees the dtypes too.
 DetectFn = Callable[[torch.device], bool]

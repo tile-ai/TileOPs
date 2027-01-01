@@ -5,17 +5,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.reduction.call_spec import (
     CumprodFwdInterface,
     CumsumFwdInterface,
     CumulativeCall,
-)
-from tileops._kernels.reduction.cumulative import (
-    CumsumClusterScanKernel,
-    CumulativeKernel,
-    CumulativeParallelScanKernel,
-    CumulativeRowScanKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -100,12 +94,6 @@ class CumsumFwdOp(CumulativeOp):
     """
 
     _op_kind = "sum"
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "cumsum_cluster_scan": CumsumClusterScanKernel,
-        "cumulative_row_scan": CumulativeRowScanKernel,
-        "cumulative_parallel_scan": CumulativeParallelScanKernel,
-        "cumulative_fwd": CumulativeKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "cumulative_fwd": CumsumFwdInterface
     }
@@ -134,11 +122,6 @@ class CumprodFwdOp(CumulativeOp):
     """
 
     _op_kind = "prod"
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "cumulative_row_scan": CumulativeRowScanKernel,
-        "cumulative_parallel_scan": CumulativeParallelScanKernel,
-        "cumulative_fwd": CumulativeKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "cumulative_fwd": CumprodFwdInterface
     }

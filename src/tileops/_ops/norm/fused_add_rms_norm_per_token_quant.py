@@ -4,11 +4,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import (
-    FusedAddRMSNormPerTokenQuantKernel,
-    FusedAddRMSNormPerTokenQuantStreamKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import (
     FusedAddRMSNormPerTokenQuantFwdInterface,
     RMSNormQuantCall,
@@ -56,10 +52,6 @@ class FusedAddRMSNormPerTokenQuantFwdOp(Op):
         ``torch.int8`` codes.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "fused_add_rms_norm_per_token_quant": FusedAddRMSNormPerTokenQuantKernel,
-        "fused_add_rms_norm_per_token_quant_stream": FusedAddRMSNormPerTokenQuantStreamKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "fused_add_rms_norm_per_token_quant": FusedAddRMSNormPerTokenQuantFwdInterface
     }

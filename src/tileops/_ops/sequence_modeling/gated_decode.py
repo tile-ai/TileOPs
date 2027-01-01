@@ -5,7 +5,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.sequence_modeling.call_spec import (
     FusedGatedDeltaNetDecodeCall,
     FusedGatedDeltaNetDecodeFwdInterface,
@@ -18,13 +18,6 @@ from tileops._kernels.sequence_modeling.call_spec import (
     MoEResidualMergeCall,
     MoEResidualMergeFwdInterface,
 )
-from tileops._kernels.sequence_modeling.gated_decode import (
-    FusedGatedDeltaNetDecodeKernel,
-    GatedResidualMixKernel,
-    GatedResidualProjectionKernel,
-    MoEResidualMergeKernel,
-)
-from tileops._kernels.sequence_modeling.indexed_moe_residual import IndexedMoEResidualKernel
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -49,7 +42,6 @@ class GatedResidualMixFwdOp(Op):
     residual mix requires 132 SMs; unsupported calls raise OpNotAvailableError.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"gated_decode": GatedResidualMixKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gated_decode": GatedResidualMixFwdInterface
     }
@@ -106,9 +98,6 @@ class GatedResidualProjectionFwdOp(Op):
     by four; unsupported calls raise OpNotAvailableError.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gated_decode": GatedResidualProjectionKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gated_decode": GatedResidualProjectionFwdInterface
     }
@@ -164,9 +153,6 @@ class FusedGatedDeltaNetDecodeFwdOp(Op):
     by eight, even H and K=128; unsupported calls raise OpNotAvailableError.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gated_decode": FusedGatedDeltaNetDecodeKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gated_decode": FusedGatedDeltaNetDecodeFwdInterface
     }
@@ -233,7 +219,6 @@ class MoEResidualMergeFwdOp(Op):
     by 256; unsupported calls raise OpNotAvailableError.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"gated_decode": MoEResidualMergeKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gated_decode": MoEResidualMergeFwdInterface
     }
@@ -288,7 +273,6 @@ class IndexedMoEResidualFwdOp(Op):
     F divisible by 128. Unsupported calls raise OpNotAvailableError.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"indexed": IndexedMoEResidualKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "indexed": IndexedMoEResidualFwdInterface
     }

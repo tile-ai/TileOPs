@@ -3,21 +3,13 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention import (
-    DSADecodeBasicKernel,
-    DSADecodeKernel,
-    DSADecodeWSKernel,
-    DSAPagedClusterKernel,
-    DSAPagedMMAKernel,
-    DSAPagedWSKernel,
-)
 from tileops._kernels.attention.call_spec import (
     DSADecodeCall,
     DSAPagedCall,
     DSAPagedFwdInterface,
     SparseMLADecodeFwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -38,14 +30,6 @@ class DSADenseFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    # On SM90 DSADecodeWSKernel serves value dim 512 and DSADecodeKernel the other widths it
-    # covers; DSADecodeBasicKernel serves every other architecture. Selection reads the
-    # device when a call arrives.
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "dsa_decode_ws_kernel": DSADecodeWSKernel,
-        "dsa_decode_kernel": DSADecodeKernel,
-        "dsa_decode_basic_kernel": DSADecodeBasicKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "dsa_decode": SparseMLADecodeFwdInterface
     }
@@ -158,11 +142,6 @@ class DSAPagedFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "dsa_paged_mma_kernel": DSAPagedMMAKernel,
-        "dsa_paged_cluster_kernel": DSAPagedClusterKernel,
-        "dsa_paged_ws_kernel": DSAPagedWSKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"dsa_paged": DSAPagedFwdInterface}
 
     def __init__(

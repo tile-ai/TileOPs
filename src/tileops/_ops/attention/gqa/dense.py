@@ -3,26 +3,12 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention import (
-    GQADecodeBs1Kernel,
-    GQADecodeKernel,
-    GQADecodeNarrowGroupKernel,
-    GQADecodeSplitKernel,
-    GQADecodeWSKernel,
-    GQADenseFP8DecodeKernel,
-    GQADenseFP8Kernel,
-    GQADensePersistentWSKernel,
-    GQADensePrefillFwdKernel,
-    GQADenseSlidingWindowBandKernel,
-    GQADenseSlidingWindowKernel,
-    GQADenseWSKernel,
-)
 from tileops._kernels.attention.call_spec import (
     AttentionCall,
     GQADenseFwdInterface,
 )
 from tileops._kernels.constants import LOG2E
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.attention.gqa.parameters import (
     attention_window,
     rope_rotary_dim,
@@ -40,20 +26,6 @@ class _GQADenseFwdOpBase(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gqa_dense_prefill": GQADensePrefillFwdKernel,
-        "gqa_dense": GQADenseWSKernel,
-        "gqa_dense_persistent": GQADensePersistentWSKernel,
-        "gqa_dense_decode": GQADecodeKernel,
-        "gqa_dense_decode_bs1": GQADecodeBs1Kernel,
-        "gqa_dense_fp8": GQADenseFP8Kernel,
-        "gqa_dense_fp8_decode": GQADenseFP8DecodeKernel,
-        "gqa_dense_decode_split": GQADecodeSplitKernel,
-        "gqa_dense_decode_narrow_group": GQADecodeNarrowGroupKernel,
-        "gqa_dense_decode_ws": GQADecodeWSKernel,
-        "gqa_dense_sliding_window": GQADenseSlidingWindowKernel,
-        "gqa_dense_sliding_window_band": GQADenseSlidingWindowBandKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"gqa_dense": GQADenseFwdInterface}
 
     # Whether the kernel also returns each query row's log-sum-exp.

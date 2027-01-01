@@ -17,12 +17,8 @@ from tests.state_pool_guard import (
 from tests.workload_test_base import check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.linear_attention import (
-    KDACall,
-    chunk_prefill,
-    chunk_programs,
-    prepare_split,
-)
+from tileops._kernels.linear_attention import chunk_prefill, chunk_programs, prepare_split
+from tileops._kernels.linear_attention.call_spec import KDACall
 from tileops._kernels.linear_attention.chunk_prefill import run_chunk_prefill
 from tileops._kernels.linear_attention.kda import prefill as kda_prefill
 from tileops._kernels.linear_attention.prepare_fast import fast_prepare_serves

@@ -3,23 +3,14 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.pool import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.pool.call_spec import (
     MaxPool1dFwdInterface,
     MaxPool1dIndicesFwdInterface,
-    MaxPool1dKernel,
-    MaxPool1dWithIndicesKernel,
     MaxPool2dFwdInterface,
     MaxPool2dIndicesFwdInterface,
-    MaxPool2dIndicesRegisterKernel,
-    MaxPool2dKernel,
-    MaxPool2dRegisterKernel,
-    MaxPool2dWarpKernel,
-    MaxPool2dWithIndicesKernel,
     MaxPool3dFwdInterface,
     MaxPool3dIndicesFwdInterface,
-    MaxPool3dKernel,
-    MaxPool3dWithIndicesKernel,
     MaxPoolCall,
 )
 from tileops._ops._spatial import per_axis_values
@@ -39,7 +30,7 @@ __all__ = [
 class _MaxPoolFwdOpBase(_WindowPoolFwdOpBase):
     """Generic max-pooling forward, parametrized by class attributes.
 
-    Concrete subclasses set ``ndim``, ``kernel_types`` and ``interfaces`` and inherit this
+    Concrete subclasses set ``ndim`` and ``interfaces`` and inherit this
     ``__init__``.
     """
 
@@ -113,7 +104,6 @@ class MaxPool1dFwdOp(_MaxPoolFwdOpBase):
     """Max pooling over PyTorch-compatible NCL inputs (return_indices=False)."""
 
     ndim = 1
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"max_pool1d_kernel": MaxPool1dKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"max_pool": MaxPool1dFwdInterface}
 
 
@@ -121,9 +111,6 @@ class MaxPool1dIndicesFwdOp(_MaxPoolIndicesFwdOpBase):
     """Max pooling over PyTorch-compatible NCL inputs (return_indices=True)."""
 
     ndim = 1
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "max_pool1d_with_indices_kernel": MaxPool1dWithIndicesKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "max_pool": MaxPool1dIndicesFwdInterface
     }
@@ -133,11 +120,6 @@ class MaxPool2dFwdOp(_MaxPoolFwdOpBase):
     """Max pooling over PyTorch-compatible NCHW inputs (return_indices=False)."""
 
     ndim = 2
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "max_pool2d_kernel": MaxPool2dKernel,
-        "max_pool2d_register": MaxPool2dRegisterKernel,
-        "max_pool2d_warp_kernel": MaxPool2dWarpKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"max_pool": MaxPool2dFwdInterface}
 
 
@@ -145,10 +127,6 @@ class MaxPool2dIndicesFwdOp(_MaxPoolIndicesFwdOpBase):
     """Max pooling over PyTorch-compatible NCHW inputs (return_indices=True)."""
 
     ndim = 2
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "max_pool2d_with_indices_kernel": MaxPool2dWithIndicesKernel,
-        "max_pool2d_indices_register": MaxPool2dIndicesRegisterKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "max_pool": MaxPool2dIndicesFwdInterface
     }
@@ -158,7 +136,6 @@ class MaxPool3dFwdOp(_MaxPoolFwdOpBase):
     """Max pooling over PyTorch-compatible NCDHW inputs (return_indices=False)."""
 
     ndim = 3
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"max_pool3d_kernel": MaxPool3dKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"max_pool": MaxPool3dFwdInterface}
 
 
@@ -166,9 +143,6 @@ class MaxPool3dIndicesFwdOp(_MaxPoolIndicesFwdOpBase):
     """Max pooling over PyTorch-compatible NCDHW inputs (return_indices=True)."""
 
     ndim = 3
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "max_pool3d_with_indices_kernel": MaxPool3dWithIndicesKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "max_pool": MaxPool3dIndicesFwdInterface
     }

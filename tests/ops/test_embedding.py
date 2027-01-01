@@ -4,7 +4,7 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
 from tileops._kernels.constants import SM_RESIDENT_BLOCKS
-from tileops._kernels.indexing import EmbeddingCall
+from tileops._kernels.indexing.call_spec import EmbeddingCall
 from tileops._kernels.indexing.embedding import _residency_timed
 from tileops.backend import OpNotAvailableError
 from tileops.indexing import EmbeddingFwdOp

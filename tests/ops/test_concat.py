@@ -3,8 +3,7 @@ import torch
 
 from tests.compile_contract import register_compile_contract
 from tests.workload_test_base import check
-from tileops._kernels.indexing import ConcatKernel
-from tileops._kernels.indexing.concat import _GROUP, _THREADS
+from tileops._kernels.indexing.concat import _GROUP, _THREADS, ConcatKernel
 from tileops._utils.utils import device_facts
 from tileops.indexing import ConcatFwdOp
 from workloads.device import run_device

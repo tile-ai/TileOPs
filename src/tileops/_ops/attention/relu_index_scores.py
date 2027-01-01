@@ -6,8 +6,7 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.attention.call_spec import ReLUIndexScoresCall, ReLUIndexScoresFwdInterface
-from tileops._kernels.attention.relu_index_scores import ReLUIndexScoresKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -26,9 +25,6 @@ class ReLUIndexScoresFwdOp(Op):
     """
 
     contraction_dtype_from = "q"
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "relu_index_scores": ReLUIndexScoresKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "relu_index_scores": ReLUIndexScoresFwdInterface
     }

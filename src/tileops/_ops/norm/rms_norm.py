@@ -6,16 +6,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import (
-    RMSNormGroupedKernel,
-    RMSNormKernel,
-    RMSNormOnChipKernel,
-    RMSNormPairedKernel,
-    RMSNormStagedKernel,
-    RMSNormStreamingKernel,
-    RMSNormTwoPassKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import RMSNormCall, RMSNormFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -49,15 +40,6 @@ class RMSNormFwdOp(Op):
         ```
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "rms_norm_grouped": RMSNormGroupedKernel,
-        "rms_norm": RMSNormKernel,
-        "rms_norm_streaming": RMSNormStreamingKernel,
-        "rms_norm_on_chip": RMSNormOnChipKernel,
-        "rms_norm_paired": RMSNormPairedKernel,
-        "rms_norm_staged": RMSNormStagedKernel,
-        "rms_norm_two_pass": RMSNormTwoPassKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"rms_norm": RMSNormFwdInterface}
 
     def __init__(

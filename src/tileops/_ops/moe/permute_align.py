@@ -5,12 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.moe import (
-    MoEPermuteAlignKernel,
-    PermuteAlignCall,
-    PermuteAlignFwdInterface,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.moe.call_spec import PermuteAlignCall, PermuteAlignFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -40,7 +36,6 @@ class MoEPermuteAlignFwdOp(Op):
         ```
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"permute_align": MoEPermuteAlignKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "permute_align": PermuteAlignFwdInterface
     }

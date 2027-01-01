@@ -39,7 +39,7 @@ Refer to:
 - [ ] Manifest `signature` declares indices, inputs, outputs, params and refinements.
 - [ ] Manifest `workloads` rows declare the benchmark calls and their `dtype_cases`; unit-test edge cases are not generated from them.
 - [ ] Manifest `roofline` is present and consumable by `op.eval_roofline()`.
-- [ ] Op constructor and `forward()` match the manifest entry; `kernel_types` lists the kernels the op dispatches.
+- [ ] Op constructor and `forward()` match the manifest entry; the family's kernel registry lists the kernels the op dispatches.
 - [ ] Tests use an independent reference implementation and cover relevant FP16/BF16 and edge cases.
 - [ ] Benchmarks take their cases from `bench.cases`, register the op in `benchmarks/_cases.py`, and compare at least one implementation besides the op unless explicitly justified.
 - [ ] PR title and commits follow the current `[Feat][Scope]` / `[Perf][Scope]` / `[Fix][Scope]` convention.

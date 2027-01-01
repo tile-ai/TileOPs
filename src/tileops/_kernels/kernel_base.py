@@ -409,7 +409,7 @@ class Kernel(ABC):
                     absent = object()
                     before = self.__dict__.get("kernel", absent)
                     try:
-                        with building_on(self._build_device):
+                        with self.building(self._build_device):
                             program = build(generation.config, *facts)
                     except BaseException:
                         if before is absent:
@@ -489,6 +489,12 @@ class Kernel(ABC):
         if archs is not None and call.arch not in archs:
             return f"built for architectures {sorted(archs)}, device reports {call.arch}"
         return None
+
+    @classmethod
+    def building(cls, device: torch.device | None) -> contextlib.AbstractContextManager[None]:
+        """The context this class's programs are built and tuned in: *device* current, and
+        TileLang compiling for it. A kernel that is not a TileLang program overrides it."""
+        return building_on(device)
 
     @classmethod
     def entry_for(cls, call: Any) -> Entry:
@@ -791,7 +797,7 @@ class Kernel(ABC):
         request tunes again."""
         try:
             # A tuner compiles and times its candidates, for the device the kernel is built for.
-            with building_on(self._build_device):
+            with self.building(self._build_device):
                 self.autotune()
         except BaseException:
             self._tune_requested = False

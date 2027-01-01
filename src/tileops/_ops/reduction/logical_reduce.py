@@ -5,17 +5,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.reduction.call_spec import (
     CountNonzeroFwdInterface,
     LogicalReduceCall,
     LogicalReduceFwdInterface,
-)
-from tileops._kernels.reduction.logical_reduce import (
-    CountNonzeroEdgeTwoPassKernel,
-    LogicalReduceEdgeFusedKernel,
-    LogicalReduceEdgeTwoPassKernel,
-    LogicalReduceKernel,
 )
 from tileops._ops.reduction.reduce import _ReduceOpBase
 from tileops.backend import Target
@@ -30,11 +24,6 @@ class _LogicalReduceOpBase(_ReduceOpBase):
     the tensor its manifest declares and the kernel reads it at its own bytes.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "logical_reduce_edge_fused": LogicalReduceEdgeFusedKernel,
-        "logical_reduce_edge_two_pass": LogicalReduceEdgeTwoPassKernel,
-        "logical_reduce": LogicalReduceKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "reduce": LogicalReduceFwdInterface
     }
@@ -89,11 +78,6 @@ class CountNonzeroFwdOp(_LogicalReduceOpBase):
 
     _op_kind = "count_nonzero"
     _output = torch.int64
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "logical_reduce_edge_fused": LogicalReduceEdgeFusedKernel,
-        "logical_reduce_edge_two_pass": CountNonzeroEdgeTwoPassKernel,
-        "logical_reduce": LogicalReduceKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"reduce": CountNonzeroFwdInterface}
 
     def __init__(

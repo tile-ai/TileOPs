@@ -4,16 +4,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.pool import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.pool.call_spec import (
     AdaptiveAvgPool2dFwdInterface,
-    AdaptiveAvgPool2dKernel,
-    AdaptiveAvgPool2dLanesKernel,
     AdaptiveMaxPool2dFwdInterface,
     AdaptiveMaxPool2dIndicesFwdInterface,
-    AdaptiveMaxPool2dKernel,
-    AdaptiveMaxPool2dRegisterKernel,
-    AdaptiveMaxPool2dWithIndicesKernel,
     AdaptivePool2dCall,
 )
 from tileops._ops.op_base import Op
@@ -25,7 +20,7 @@ __all__ = ["AdaptiveAvgPool2dFwdOp", "AdaptiveMaxPool2dFwdOp", "AdaptiveMaxPool2
 class _AdaptivePool2dFwdOpBase(Op):
     """Generic adaptive 2D pooling forward over CHW/NCHW inputs.
 
-    Concrete subclasses set ``kernel_types`` and ``interfaces`` and inherit this ``__init__``.
+    Concrete subclasses set ``interfaces`` and inherit this ``__init__``.
     A CHW input is handed to the kernel as it is; the kernel adds and drops
     the batch axis.
     """
@@ -80,10 +75,6 @@ class _AdaptivePool2dFwdOpBase(Op):
 class AdaptiveAvgPool2dFwdOp(_AdaptivePool2dFwdOpBase):
     """Adaptive average pooling over PyTorch-compatible CHW/NCHW inputs."""
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "adaptive_avg_pool2d_kernel": AdaptiveAvgPool2dKernel,
-        "adaptive_avg_pool2d_lanes": AdaptiveAvgPool2dLanesKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "adaptive_pool": AdaptiveAvgPool2dFwdInterface
     }
@@ -92,10 +83,6 @@ class AdaptiveAvgPool2dFwdOp(_AdaptivePool2dFwdOpBase):
 class AdaptiveMaxPool2dFwdOp(_AdaptivePool2dFwdOpBase):
     """Adaptive max pooling over CHW/NCHW inputs (return_indices=False)."""
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "adaptive_max_pool2d_kernel": AdaptiveMaxPool2dKernel,
-        "adaptive_max_pool2d_register": AdaptiveMaxPool2dRegisterKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "adaptive_pool": AdaptiveMaxPool2dFwdInterface
     }
@@ -104,9 +91,6 @@ class AdaptiveMaxPool2dFwdOp(_AdaptivePool2dFwdOpBase):
 class AdaptiveMaxPool2dIndicesFwdOp(_AdaptivePool2dFwdOpBase):
     """Adaptive max pooling over CHW/NCHW inputs (return_indices=True)."""
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "adaptive_max_pool2d_with_indices_kernel": AdaptiveMaxPool2dWithIndicesKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "adaptive_pool": AdaptiveMaxPool2dIndicesFwdInterface
     }

@@ -9,16 +9,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.transform import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.transform.call_spec import (
     HADAMARD_BASES,
-    HadamardBaseExchangeKernel,
-    HadamardExchangeKernel,
-    HadamardMultiPassKernel,
-    HadamardSharedRowsKernel,
     HadamardTransformCall,
     HadamardTransformFwdInterface,
-    HadamardWarpRowsKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -41,13 +36,6 @@ class HadamardTransformFwdOp(Op):
     to far below the input's magnitude keeps only float32's precision of those terms.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "hadamard_warp_rows": HadamardWarpRowsKernel,
-        "hadamard_exchange": HadamardExchangeKernel,
-        "hadamard_base_exchange": HadamardBaseExchangeKernel,
-        "hadamard_shared_rows": HadamardSharedRowsKernel,
-        "hadamard_multi_pass": HadamardMultiPassKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "hadamard_transform": HadamardTransformFwdInterface
     }

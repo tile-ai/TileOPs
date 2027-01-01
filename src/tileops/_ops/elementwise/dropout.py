@@ -6,8 +6,7 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.elementwise.call_spec import DropoutCall, DropoutFwdInterface
-from tileops._kernels.elementwise.dropout import DropoutKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -36,7 +35,6 @@ class DropoutFwdOp(Op):
     TileOPs' own: it does not reproduce torch's for the same generator state.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"dropout": DropoutKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"dropout": DropoutFwdInterface}
 
     def __init__(
