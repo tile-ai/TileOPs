@@ -1665,16 +1665,16 @@ def test_gemm_fp8_bias_joins_the_rounded_scaled_sum(m: int, n: int, k: int) -> N
     assert torch.equal(out, torch.zeros_like(out))
 
 
-def _counting_fp8_programs(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Record the entry of every program the two general FP8 kernels build from now on."""
+def _counting_fp8_programs(monkeypatch: pytest.MonkeyPatch, kernel: type, build: str) -> list[int]:
+    """Record the entry of every program *kernel*'s method *build* builds from now on."""
     built: list[int] = []
-    launcher = _GEMMFP8Kernel._launcher
+    compile_program = getattr(kernel, build)
 
-    def counted(self, cfg, has_bias):
+    def counted(self, *args):
         built.append(id(self))
-        return launcher(self, cfg, has_bias)
+        return compile_program(self, *args)
 
-    monkeypatch.setattr(_GEMMFP8Kernel, "_launcher", counted)
+    monkeypatch.setattr(kernel, build, counted)
     return built
 
 
@@ -1731,7 +1731,7 @@ def test_gemm_fp8_general_kernels_build_a_program_per_config(
 ) -> None:
     """The Ms that share a configuration run one program, in any order, and each M's result is
     its own: Ms at the edges of a consumer's rows, a tile, a wave of tiles and a tile group."""
-    built = _counting_fp8_programs(monkeypatch)
+    built = _counting_fp8_programs(monkeypatch, _GEMMFP8Kernel, "_launcher")
     op = GEMMFP8FwdOp(target=BUILTIN)
     for m in ms:
         workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scales)
@@ -1752,16 +1752,11 @@ def test_gemm_fp8_general_kernel_graphs_of_two_ms_replay_one_program(
     monkeypatch: pytest.MonkeyPatch, ms: tuple[int, int], n: int, k: int, scales: str
 ) -> None:
     """Two graphs, captured at two Ms, replay one program, each over its own M and grid."""
-    built = _counting_fp8_programs(monkeypatch)
+    built = _counting_fp8_programs(monkeypatch, _GEMMFP8Kernel, "_launcher")
     op = GEMMFP8FwdOp(target=BUILTIN)
     workloads = [GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scales) for m in ms]
-    graphs = [CapturedGraph((op, w.gen_inputs())) for w in workloads]
+    _check_graph_replays(op, workloads)
     assert len(built) == 1
-    for workload, graph in zip(workloads, graphs, strict=True):
-        fresh = workload.gen_inputs()
-        graph.renew(fresh)
-        graph.replay()
-        check(workload, op, *fresh, runs=lambda *args, graph=graph: graph.outputs[0])
 
 
 @pytest.mark.in_tree_kernels
@@ -1997,19 +1992,6 @@ def _check_graph_replays(
         check(workload, op, *fresh, runs=lambda *args, graph=graph: graph.outputs[0])
 
 
-def _counting_fp8_stream(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Record the entry of every GEMMFP8SwapABKernel program built from now on."""
-    built: list[int] = []
-    compile_program = GEMMFP8SwapABKernel._compile
-
-    def counted(self, cfg):
-        built.append(id(self))
-        return compile_program(self, cfg)
-
-    monkeypatch.setattr(GEMMFP8SwapABKernel, "_compile", counted)
-    return built
-
-
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
@@ -2040,7 +2022,7 @@ def test_gemm_fp8_short_calls_build_a_program_per_padded_width(
     """Calls of 1 to 16 rows build one program for each width, 8 or 16, their rows pad to, in
     any order, and each M's result is its own. The one shape short panels serve builds its
     own program beside the stream's."""
-    built = _counting_fp8_stream(monkeypatch)
+    built = _counting_fp8_programs(monkeypatch, GEMMFP8SwapABKernel, "_compile")
     op = GEMMFP8FwdOp(target=BUILTIN)
     for m in ms:
         workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scales)
@@ -2061,7 +2043,7 @@ def test_gemm_fp8_graphs_of_two_ms_replay_one_program(
     monkeypatch: pytest.MonkeyPatch, n: int, k: int
 ) -> None:
     """Two graphs, captured at one row and at five, replay one program, each with its own M."""
-    built = _counting_fp8_stream(monkeypatch)
+    built = _counting_fp8_programs(monkeypatch, GEMMFP8SwapABKernel, "_compile")
     op = GEMMFP8FwdOp(target=BUILTIN)
     workloads = [GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, "block128x128") for m in (1, 5)]
     _check_graph_replays(op, workloads)
