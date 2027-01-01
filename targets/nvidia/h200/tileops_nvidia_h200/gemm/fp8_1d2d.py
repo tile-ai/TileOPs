@@ -27,6 +27,7 @@ from tileops_nvidia_h200.constants import (
     BLOCK_SHARED_BYTES_OPT_IN,
     SHARED_BUFFER_ALIGN_BYTES,
     TMA_DTYPE_BFLOAT16,
+    TMA_DTYPE_FLOAT32,
     TMA_DTYPE_UINT8,
 )
 from tileops_nvidia_h200.gemm.common import FP8NoBiasMixin, tma_2d
@@ -469,9 +470,33 @@ def _gemm_fp8_1d2d_kernel(
     return kernel_func
 
 
+@T.macro
+def _wave_tile_id(flat_id, mt, nt, *, num_pid_m, num_pid_n: int):
+    """Write the (m, n) tile coordinates of a flat tile id over a grid of run-time row tiles.
+
+    Groups of four row tiles run column by column as in ``grouped_tile_id``, so neighbours
+    read the same ``b`` tile. A lone last row tile joins the group before it: in a group of
+    its own, no neighbour would share its ``b`` tiles. Every divisor is a constant, since a
+    division by a run-time group size delays every tile.
+    """
+    flat = T.alloc_var("uint32", init=flat_id)
+    group = T.alloc_var("uint32", init=T.max(num_pid_m + 2, 4) // 4 - 1)
+    group = T.min(flat // T.uint32(4 * num_pid_n), group)
+    within = T.alloc_var("uint32", init=flat - group * T.uint32(4 * num_pid_n))
+    size = T.alloc_var("uint32", init=num_pid_m - T.cast(group, "int32") * 4)
+    size = T.if_then_else(size <= T.uint32(5), size, T.uint32(4))
+    col = T.alloc_var("uint32", init=within >> (size >> T.uint32(1)))
+    if size == T.uint32(3):
+        col = within // T.uint32(3)
+    elif size == T.uint32(5):
+        col = within // T.uint32(5)
+    mt[0] = T.cast(group * T.uint32(4) + within - col * size, "int32")
+    nt[0] = T.cast(col, "int32")
+
+
 @target_cache(maxsize=32)
 def _gemm_fp8_block128_wave_kernel(
-    m: int, n: int, k: int, *, sm_count: int, scale_b_per_row: bool = False
+    m: int | None, n: int, k: int, *, sm_count: int, scale_b_per_row: bool = False
 ) -> Callable:
     """Persistent block-scaled FP8 GEMM whose output tile is ``waves`` x 128 rows by ``block_n``.
 
@@ -485,17 +510,25 @@ def _gemm_fp8_block128_wave_kernel(
     ranges: TileLang's thread storage sync treats ``T.address_of`` as a write and would put
     barriers in the K loop.
 
+    An ``m=None`` program takes any M and launches the fewest CTAs that take as many rounds
+    of tiles as ``sm_count`` do. Its consumers derive their ring position from the round
+    rather than carry it over the tiles: nvcc can keep a count carried over a run-time grid
+    out of the uniform registers, and the K loop then finishes its indexing before it issues
+    the WGMMA. Without ``row_tiles`` its tiles run in groups of four row tiles.
+
     Args:
-        m: Rows of ``a`` and of the output.
+        m: Rows of ``a`` and of the output, or ``None`` for any M, without ``scale_span``,
+            ``k_split`` and ``column_run``.
         n: Rows of ``b``, columns of the output.
         k: Contraction dim; ``ceil(k / 128)`` is a multiple of 4.
-        sm_count: Persistent grid width.
+        sm_count: Persistent grid width; the widest one under ``m=None``.
         scale_b_per_row: Whether ``scale_b`` is per 1x128 block rather than per 128x128.
 
     Returns:
         A ``@tilelang.jit`` factory; calling it with ``(block_n, num_stages,
         group_size_m, waves, prefetch_b, scales_under_wgmma, column_run, scale_span,
-        k_split)`` returns the compiled ``prim_func``.
+        k_split, row_tiles)`` returns the compiled ``prim_func``. A nonzero ``row_tiles``
+        is the number of row tiles of every M an ``m=None`` program serves.
     """
     wave_m = _WAVE_M
     # Rows of one consumer warpgroup's WGMMA.
@@ -528,6 +561,7 @@ def _gemm_fp8_block128_wave_kernel(
     # fp32, as rows of ``scale_a_span`` fp32: a box of ``block_m`` rows of ``scale_group``
     # fp32 costs TMA one request per 16-byte row, longer than the tile's A and B loads.
     scale_a_span = 128
+    scale_a_box = 256
 
     @tilelang.jit(
         out_idx=[-1],
@@ -549,7 +583,11 @@ def _gemm_fp8_block128_wave_kernel(
         column_run: int = 1,
         scale_span: int = 0,
         k_split: int = 1,
+        row_tiles: int = 0,
     ) -> Callable:
+        if m is None and (scale_span or k_split != 1 or column_run != 1):
+            raise ValueError("scale_span, k_split and column_run need a fixed m")
+        rows = T.dynamic("m") if m is None else m
         # ``scale_span`` makes one scale group span all of K, so a tile's ``scale_a`` is one
         # contiguous run staged once a tile; otherwise a group is ``_wave_scale_group``'s.
         if scale_span and scale_b_per_row:
@@ -622,11 +660,15 @@ def _gemm_fp8_block128_wave_kernel(
         # group does not span all of K and each staging is a box of ``block_m`` rows.
         scale_a_rows = (
             block_m * scale_group // scale_a_span
-            if num_scale_groups == 1
+            if m is not None
+            and num_scale_groups == 1
             and k_split == 1
             and (wave_m * scale_group) % scale_a_span == 0
             and (m * k_blocks) % scale_a_span == 0
             else 0
+        )
+        scale_a_boxes = (
+            block_m * scale_group // scale_a_box if m is None and num_scale_groups == 1 else 0
         )
 
         def consumer_acc_layout(buf):
@@ -667,17 +709,20 @@ def _gemm_fp8_block128_wave_kernel(
             warp_col_tiles=block_n,
             chunk=block_k,
         )
-        num_pid_m = -(-m // block_m)
+        num_pid_m = row_tiles or T.ceildiv(rows, block_m)
         num_pid_n = -(-n // block_n)
         total_tiles = num_pid_m * num_pid_n
+        grid = sm_count
+        if m is None:
+            grid = T.ceildiv(total_tiles, T.ceildiv(total_tiles, sm_count))
         # A K-split pair is one tile position: ``sm_count`` CTAs hold ``sm_count / 2`` of them.
-        positions = sm_count // k_split
+        positions = grid // k_split
         if k_split == 2 and (sm_count % 2 or total_tiles > positions):
             raise ValueError(
                 f"k_split=2 runs one tile a CTA pair: needs an even sm_count and at most "
                 f"{positions} tiles, got sm_count={sm_count} and {total_tiles} tiles"
             )
-        max_tiles = -(-total_tiles // positions)
+        max_tiles = T.ceildiv(total_tiles, sm_count // k_split)
         consumer_warps = consumer_threads // 32
         # ``column_run`` consecutive CTAs take ``column_run`` consecutive column tiles of
         # one row tile, so CTAs launched side by side read the same A rows; a run is one
@@ -688,10 +733,13 @@ def _gemm_fp8_block128_wave_kernel(
                 f"{sm_count}, got {column_run}"
             )
         run_cols = num_pid_n // column_run
+        run_time_grid = m is None and not row_tiles
 
         @T.macro
         def decode(flat_id, tile_m, tile_n):
-            if column_run == 1:
+            if run_time_grid:
+                _wave_tile_id(flat_id, tile_m, tile_n, num_pid_m=num_pid_m, num_pid_n=num_pid_n)
+            elif column_run == 1:
                 grouped_tile_id(
                     flat_id,
                     tile_m,
@@ -901,16 +949,38 @@ def _gemm_fp8_block128_wave_kernel(
                     tx % (consumer_threads // 2),
                 )
 
+        @T.macro
+        def load_scale_a_row(scale_a, ring, buf, full, slot, m_start, tx):
+            """Stage a tile's ``scale_a`` of all K blocks into ``ring[buf]`` in an ``m=None``
+            program.
+
+            The descriptor views ``scale_a`` as one row, so no M has to fill whole rows of it:
+            TMA zero-fills the last box past the end. Its boxes are the longest TMA takes.
+            """
+            length = rows * k_blocks
+            row = tma_2d(TMA_DTYPE_FLOAT32, scale_a.data, length, 1, length * 4, scale_a_box, 1)
+            if tx == consumer_threads:
+                T.mbarrier_expect_tx(full[slot], block_m * scale_group * 4)
+                for box in T.serial(scale_a_boxes):
+                    T.tma_load(
+                        row,
+                        full[slot],
+                        T.access_ptr(ring[buf, box, 0], "w", extent=scale_a_box),
+                        m_start * k_blocks + box * scale_a_box,
+                        0,
+                        0,
+                    )
+
         @T.prim_func
         def _gemm_fp8_block128_wave_main(
-            a: T.Tensor((m, k), "float8_e4m3fn"),
+            a: T.Tensor((rows, k), "float8_e4m3fn"),
             b: T.Tensor((n, k), "float8_e4m3fn"),
-            scale_a: T.Tensor((m, k_blocks), "float32"),
+            scale_a: T.Tensor((rows, k_blocks), "float32"),
             scale_b: T.Tensor((scale_n, k_blocks), "float32"),
-            c: T.Tensor((m, n), "bfloat16"),
+            c: T.Tensor((rows, n), "bfloat16"),
         ) -> None:
             with (
-                T.Kernel(sm_count, threads=consumer_threads + producer_threads)
+                T.Kernel(grid, threads=consumer_threads + producer_threads)
                 if k_split == 1
                 else T.ClusterKernel(
                     sm_count, cluster_dims=k_split, threads=consumer_threads + producer_threads
@@ -930,6 +1000,10 @@ def _gemm_fp8_block128_wave_kernel(
                 if scale_a_rows:
                     scale_a_ring_flat = T.reshape(
                         scale_a_ring, (scale_a_buffers, scale_a_rows, scale_a_span)
+                    )
+                elif scale_a_boxes:
+                    scale_a_ring_flat = T.reshape(
+                        scale_a_ring, (scale_a_buffers, scale_a_boxes, scale_a_box)
                     )
                 if scale_b_per_row:
                     scale_b_ring = T.alloc_shared(
@@ -1050,6 +1124,16 @@ def _gemm_fp8_block128_wave_kernel(
                                                     scale_a_ring_flat[buf, :, :],
                                                     barrier=full[slot],
                                                 )
+                                            elif scale_a_boxes:
+                                                load_scale_a_row(
+                                                    scale_a,
+                                                    scale_a_ring_flat,
+                                                    buf,
+                                                    full,
+                                                    slot,
+                                                    m_start,
+                                                    tx,
+                                                )
                                             elif not scale_span:
                                                 T.tma_copy(
                                                     scale_a[
@@ -1158,6 +1242,9 @@ def _gemm_fp8_block128_wave_kernel(
                                 former[0] = T.min(
                                     T.int32(block_n), scale_block_n - n_start % scale_block_n
                                 )
+                            if m is None:
+                                counters[0] = w * k_blocks
+                                counters[1] = w * num_scale_groups
                             T.clear(final0)
                             if waves == 2:
                                 T.clear(final1)
@@ -1452,7 +1539,8 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
     row-major. A shape the device's board holds a schedule for runs it:
     ``_FP8_1D2D_WAVE_CONFIGS`` under 128x128 ``scale_b`` blocks,
     ``_FP8_1D1D_WAVE_CONFIGS`` under 1x128 ones. Any other shape under 128x128 blocks
-    runs the schedule :meth:`_fitted_schedule` derives, where it derives one.
+    runs the schedule :meth:`_fitted_schedule` derives, where it derives one, and one entry
+    serves every M of that schedule.
 
     Args:
         n: Rows of ``b``, columns of the output.
@@ -1573,7 +1661,8 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         """The schedule of this shape, or why there is none.
 
         A shape the board calibrated takes its calibrated schedule; any other one under
-        128x128 ``scale_b`` blocks takes :meth:`_fitted_schedule`'s.
+        128x128 ``scale_b`` blocks takes :meth:`_fitted_schedule`'s, which has no
+        ``sm_count``: its program takes M, and so its grid, at run time.
         """
         configs = cls._FP8_1D1D_WAVE_CONFIGS if per_row else cls._FP8_1D2D_WAVE_CONFIGS
         calibrated = configs.get(calibration, {}).get((m, n, k))
@@ -1589,9 +1678,15 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
 
         Of ``tiles`` (waves, width, time per output element relative to the two-wave tile),
         the one whose rounds of ``sm_count`` tiles times elements times relative time is
-        least, on the fewest CTAs that take as many rounds and the deepest ring shared memory
-        holds, prefetching B into L2 below ``prefetch_below`` K
-        blocks. It refuses a call of at most one wave, a shape ``_wave_scale_group`` refuses,
+        least, on the deepest ring shared memory holds, prefetching B into L2 below
+        ``prefetch_below`` K blocks.
+
+        ``row_tiles`` gives a program its number of row tiles where the setup of a tile of a
+        run-time grid is a large share of the call: in a grid of one round, and under
+        one-wave tiles of fewer than ``prefetch_below`` K blocks, whose K loop is short. It is
+        0 elsewhere, and the program serves any number of them.
+
+        It refuses a call of at most one wave, a shape ``_wave_scale_group`` refuses,
         and a call that one round of its tiles holds where one round of the 1D2D kernel's
         tiles, which load fewer rows of A and B per K step, holds it too.
         """
@@ -1608,21 +1703,21 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         if isinstance(scale_group, str):
             return scale_group
 
-        def rounds(block_m: int, block_n: int) -> tuple[int, int]:
-            count = -(-m // block_m) * -(-n // block_n)
-            return count, -(-count // sm_count)
+        def rounds(block_m: int, block_n: int) -> int:
+            return -(-(-(-m // block_m) * -(-n // block_n)) // sm_count)
 
         def cost(tile: tuple[int, int, float]) -> float:
             waves, block_n, relative_time = tile
             block_m = _WAVE_M * waves
-            return rounds(block_m, block_n)[1] * block_m * block_n * relative_time
+            return rounds(block_m, block_n) * block_m * block_n * relative_time
 
+        short_k = -(-k // 128) < prefetch_below
         waves, block_n, _ = min(tiles, key=cost)
-        count, rounds_taken = rounds(_WAVE_M * waves, block_n)
+        one_round = rounds(_WAVE_M * waves, block_n) == 1
         block_m_1d2d, block_n_1d2d = GEMMFP81D2DFwdKernel._analytic_tile(m, n, sm_count)
         if (
-            rounds_taken == 1
-            and rounds(block_m_1d2d, block_n_1d2d)[1] == 1
+            one_round
+            and rounds(block_m_1d2d, block_n_1d2d) == 1
             and block_m_1d2d + block_n_1d2d < _WAVE_M * waves + block_n
         ):
             return (
@@ -1648,9 +1743,9 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
                 "num_stages": num_stages,
                 "group_size_m": 8,
                 "waves": waves,
-                "prefetch_b": int(-(-k // 128) < prefetch_below),
+                "prefetch_b": int(short_k),
+                "row_tiles": -(-m // block_m) if one_round or (waves == 1 and short_k) else 0,
             },
-            "sm_count": -(-count // rounds_taken),
         }
 
     @classmethod
@@ -1670,7 +1765,10 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
     def entry_for(cls, call: GEMMFP8Call) -> Entry:
         index = call.device_index
         per_row = cls.block_scale_grid(call) == "1d1d"
-        identity = (call.m, call.n, call.k, call.dtype, call.out_dtype, index, per_row)
+        schedule = cls._schedule(call.m, call.n, call.k, call.calibration, call.sm_count, per_row)
+        fixed_m = call.m if "sm_count" in schedule else None
+        config = tuple(sorted(schedule["kernel"].items()))
+        identity = (fixed_m, call.n, call.k, call.dtype, call.out_dtype, index, per_row, config)
         return identity, lambda: cls(
             call.m,
             call.n,
@@ -1697,9 +1795,10 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         if isinstance(schedule, str):
             raise ValueError(f"{type(self).__name__} cannot serve m={m} n={n} k={k}: {schedule}")
         self._schedule_of_shape = schedule
-        self.sm_count = int(schedule["sm_count"])
+        self.sm_count = int(schedule.get("sm_count", target.sm_count))
+        fixed_m = m if "sm_count" in schedule else None
         self.kernel = _gemm_fp8_block128_wave_kernel(
-            m, n, k, sm_count=self.sm_count, scale_b_per_row=scale_b_per_row
+            fixed_m, n, k, sm_count=self.sm_count, scale_b_per_row=scale_b_per_row
         )
         self.init_config()
 
