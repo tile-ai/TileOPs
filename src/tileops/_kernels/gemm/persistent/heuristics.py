@@ -204,6 +204,7 @@ class GroupedGEMMSpec:
     ``c_strides`` are the element strides of a batched GEMM's A and C storage, ending in 1;
     empty for contiguous storage. ``rounded_gate`` gives a dense ``silu_and_mul`` the epilogue
     that rounds gate and up to ``cd_dtype`` before ``SiLUAndMulFwdKernel``'s SiLU.
+    ``gate_m_tiles`` pins the rounded gate's row tile count while M stays dynamic.
     """
 
     gemm_type: GEMMType
@@ -240,6 +241,7 @@ class GroupedGEMMSpec:
     rounded_gate: bool = False
     a_strides: tuple[int, ...] = ()
     c_strides: tuple[int, ...] = ()
+    gate_m_tiles: int = 0
 
     def __post_init__(self) -> None:
         if self.activation not in ACTIVATIONS:
@@ -623,6 +625,9 @@ def _spec(
         a_box_rows=a_box_rows,
         group_starts=desc.group_starts,
         rounded_gate=desc.rounded_gate,
+        gate_m_tiles=(
+            -(-desc.m // layout.block_m) if desc.rounded_gate and "m" not in desc.static_dims else 0
+        ),
     )
 
 

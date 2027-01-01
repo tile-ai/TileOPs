@@ -10,6 +10,7 @@ from tileops._kernels.gemm.persistent.heuristics import GEMMType, dense_block_n
 from tileops._kernels.gemm.persistent.template import GEMMTemplate
 from tileops._kernels.gemm.persistent.wrapper import TemplateKernel
 from tileops._kernels.kernel_base import Entry
+from tileops._kernels.tiling import ceil_div
 
 __all__ = ["GEMMSiLUAndMulKernel"]
 
@@ -27,6 +28,9 @@ class GEMMSiLUAndMulKernel(TemplateKernel, GEMMFwdInterface):
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"gemm_tma"})
     fuses_activation = True
+
+    # The default tile spans two 64-row math warp-groups.
+    _BLOCK_M = 128
 
     @classmethod
     def refusal(cls, call: GEMMCall) -> str | None:
@@ -52,7 +56,8 @@ class GEMMSiLUAndMulKernel(TemplateKernel, GEMMFwdInterface):
     @classmethod
     def entry_for(cls, call: GEMMCall) -> Entry:
         index = call.device_index
-        identity = (call.m, call.n, call.k, call.dtype, index)
+        # Different row grids can select the same width but tune to different configs.
+        identity = (ceil_div(call.m, cls._BLOCK_M), call.n, call.k, call.dtype, index)
         return identity, lambda: cls(call.m, call.n, call.k, call.dtype, device_index=index)
 
     def __init__(
@@ -66,14 +71,14 @@ class GEMMSiLUAndMulKernel(TemplateKernel, GEMMFwdInterface):
     def _template_pins(self) -> dict:
         """128-row tiles on two math warp-groups, the width filling the most of its waves."""
         width = dense_block_n(self.m, self.n // 2, True, self.build_target.sm_count)
-        return {"block_m": 128, "block_n": width, "num_math_wgs": 2}
+        return {"block_m": self._BLOCK_M, "block_n": width, "num_math_wgs": 2}
 
     def _template(self, cfg: dict) -> GEMMTemplate:
         return GEMMTemplate(
             GEMMType.DENSE,
             activation="silu_and_mul",
             rounded_gate=True,
-            static_dims="mnk",
+            static_dims="nk",
             device_index=self.device_index,
             config=cfg,
         )
