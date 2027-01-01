@@ -16,17 +16,19 @@ HOOKS = {
     for hook in repo["hooks"]
 }
 
-# The lints that read kernel code, by hook.
-LINTS = [
-    "comment-code-ref-lint",
-    "comment-narration-lint",
-    "csrc-names-lint",
-    "import-boundary-lint",
-    "interface-names-lint",
-    "module-constant-lint",
-    "shipped-refs-lint",
-    "tilelang-idioms-lint",
-]
+# The lints that read kernel code, by hook, and the constant that names the trees each scans.
+LINTS = {
+    "comment-code-ref-lint": "SCANNED",
+    "comment-narration-lint": "SCANNED",
+    "csrc-names-lint": "SCANNED",
+    "device-api-lint": "KERNELS",
+    "import-boundary-lint": "SCANNED",
+    "interface-names-lint": "SCANNED",
+    "module-constant-lint": "SCANNED",
+    "op-naming-lint": "CLASS_ROOTS",
+    "shipped-refs-lint": "SCANNED",
+    "tilelang-idioms-lint": "SCANNED",
+}
 
 
 @pytest.mark.parametrize("hook", LINTS)
@@ -34,7 +36,7 @@ def test_a_lint_and_its_hook_cover_the_kernel_packages(hook: str) -> None:
     """pre-commit hands a hook the files its pattern matches, so a scanned tree the pattern
     misses is never checked."""
     lint = importlib.import_module(hook.replace("-", "_"))
-    trees = [REPO_ROOT / tree for tree in lint.SCANNED]
+    trees = [REPO_ROOT / tree for tree in getattr(lint, LINTS[hook])]
     pattern = re.compile(HOOKS[hook]["files"])
     for package in kernel_packages().values():
         assert any(tree.is_relative_to(package) or package.is_relative_to(tree) for tree in trees)

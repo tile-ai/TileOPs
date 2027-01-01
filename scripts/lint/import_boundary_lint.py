@@ -79,7 +79,6 @@ _CONTRACT_MODULES = {"call_spec", "constants", "kernel_base"}
 _CORE = (
     "tileops._kernels",
     "tileops._perf",
-    "tileops._utils",
     "tileops.backend",
     "tileops.contracts",
     "tileops.manifest",

@@ -21,7 +21,7 @@ their internals, so each can be replaced without touching the others.
 ### Imports
 
 - Kernels do not import ops at run time; benchmarks, workloads, models and integrations reach ops only through the public op interface.
-- A kernel package, `targets/<vendor>/<device>/`, reads the core through `tileops.contracts` and the core's kernel base, and no op. The core imports no kernel package: it finds kernels through the registry.
+- A kernel package, `targets/<vendor>/<device>/`, imports from the core only `tileops.contracts`, `tileops._kernels`, `tileops._perf`, `tileops.backend`, `tileops.manifest` and `tileops.trace`. The core imports no kernel package: it finds kernels through the registry.
 - Code under `src/tileops/` or `targets/` imports no inference engine.
 - Code under `src/tileops/` or `targets/` imports a single-underscore symbol only from a module in its own package directory.
 

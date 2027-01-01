@@ -3,8 +3,8 @@
 adapted sources the third-party notices leave out.
 
 - ``_REJECTED`` lists the path forms: research and translated notes, logs, SASS dumps, CUDA
-  sources outside ``src/tileops/csrc/``, scratch or staged tests, ``notes/``, agent scratch
-  files and local run output.
+  sources outside the ``csrc/`` of ``src/tileops`` or a kernel package, scratch or staged
+  tests, ``notes/``, agent scratch files and local run output.
 - A source file whose header carries a ``Copyright`` or ``SPDX-FileCopyrightText`` line
   naming any holder other than Tile-AI must be listed by path in ``THIRD_PARTY_NOTICES``;
   the notice is what the license of adapted code asks for, and a moved or split file drops
