@@ -860,19 +860,20 @@ def _prefilled(
 
 @pytest.mark.sm90
 def test_batched_steps_match_the_official_model_run_a_request_at_a_time(checkpoint):
-    """Each request's logits of its prompt, run in chunks cut inside a window of 4 and at the end of
-    one of 128, the last longer than the sliding window, and of its tokens in ``_batches`` match the
-    official model's, which runs it alone, the prompt whole and then one token a step, to within
-    twice the reference's own rounding, and so do the compressed entries of the request that fills
-    its slot: a rotation wrong in some entries hardly moves the logits. These are not ``forward``'s
-    bit for bit, as ops round a row by the batch it is in. The official model keeps compressor state
-    from one request to the next, so each starts from a new model's buffers."""
+    """Each request's logits of its prompt, run in chunks cut inside windows of 4 and at the end of
+    one of 128, the last starting after the window ring has wrapped and longer than the sliding
+    window, and of its tokens in ``_batches`` match the official model's, which runs it alone, the
+    prompt whole and then one token a step, to within twice the reference's own rounding, and so do
+    the compressed entries of the request that fills its slot: a rotation wrong in some entries
+    hardly moves the logits. These are not ``forward``'s bit for bit, as ops round a row by the
+    batch it is in. The official model keeps compressor state from one request to the next, so each
+    starts from a new model's buffers."""
     path, tensors = checkpoint
     mine = DeepseekV4FlashForCausalLM.from_pretrained(
         path, device=run_device(), max_seq_len=_BATCH_LEN, cuda_graph=False
     )
     ids = _batch_ids()
-    cache, logits = _prefilled(mine, ids, (3, 128))
+    cache, logits = _prefilled(mine, ids, (3, 128, 130))
     for slots, positions in _batches():
         out = mine.decode_batch(ids[slots, positions], positions, slots, cache)
         for slot, row in zip(slots, out, strict=True):

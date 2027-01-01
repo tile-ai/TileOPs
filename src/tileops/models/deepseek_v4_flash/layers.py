@@ -513,8 +513,8 @@ class Indexer:
         q, weights = ops.index_query(q, weights, cos, sin, offset)
         ops.side.join(1)
         codes, scales = state.codes, state.scales
-        if step.whole:
-            width = index_rows(seqlen // self.ratio)
+        if not step.decoding:
+            width = index_rows((step.start_pos + seqlen) // self.ratio)
             codes, scales = codes[:, :width], scales[:, :width]
         first, end, shift = step.selectable(self.ratio)
         logits = ops.index_logits(
